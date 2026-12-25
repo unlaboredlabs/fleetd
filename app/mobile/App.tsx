@@ -27,6 +27,8 @@ import { runOnJS, useFrameCallback, useSharedValue } from "react-native-reanimat
 import { initialWindowMetrics, SafeAreaProvider } from "react-native-safe-area-context";
 import { sendAgain } from "./src/appErrors";
 import { appErrors, catchUncaught } from "./src/appErrorsDevice";
+import { metrics } from "./src/metricsDevice";
+import { readOwner } from "./src/reads";
 import { diskCache, diskPreviews, forgetCache, forgetPreviews } from "./src/cacheStore";
 import { watchNetwork } from "./src/networkWatch";
 import { registerFirstScreen } from "./src/firstScreen";
@@ -479,12 +481,15 @@ interface HubProps {
 
 function Hub({ paired, hubs, account, onForget, onRefused, onShow, onSignedIn, onSignedOut, opened, onOpened }: HubProps) {
   const session = useMemo(() => {
-    const made = new Session({ hub: paired.hub, key: paired.key, transport: webSocketTransport, push: pushDeps, pins: pinStoreFor(paired.hub), sections: sectionStoreFor(paired.hub), reads: readStoreFor(paired.hub, paired.key), cache: diskCache, previews: diskPreviews });
+    const made = new Session({ hub: paired.hub, key: paired.key, transport: webSocketTransport, push: pushDeps, pins: pinStoreFor(paired.hub), sections: sectionStoreFor(paired.hub), reads: readStoreFor(paired.hub, paired.key), cache: diskCache, previews: diskPreviews, onAnswered: () => metrics.did("approval_answered") });
+    // Before a screen draws, so an error of its first drawing knows whose it is.
+    metrics.show({ hub: paired.hub, owner: readOwner(paired.hub, paired.key), cloud: paired.cloud === true, state: () => made.state.hub });
     // Start dialling immediately in parallel with React's first render and native view mounting.
     made.start();
     perfMark("session");
     return made;
   }, [paired.hub, paired.key]);
+  useEffect(() => () => metrics.leave(readOwner(paired.hub, paired.key)), [paired.hub, paired.key]);
   // Before anything here is marked read: another person's marks, or another workspace's, stay theirs.
   useLayoutEffect(() => readAs({ hub: paired.hub, key: paired.key }), [paired.hub, paired.key]);
   // Narrow selectors so Hub itself NEVER re-renders on chat_delta, live, latest, orders, etc.
@@ -544,7 +549,10 @@ function Hub({ paired, hubs, account, onForget, onRefused, onShow, onSignedIn, o
     // Only from behind: Control Center, a system alert or Face ID make the app inactive a moment, and its link lives.
     let was = AppState.currentState;
     const sub = AppState.addEventListener("change", (s) => {
-      if (s === "active" && was === "background") session.wake();
+      if (s === "active" && was === "background") {
+        session.wake();
+        metrics.front();
+      }
       if (s === "background") session.sleep();
       was = s;
     });
@@ -563,8 +571,17 @@ function Hub({ paired, hubs, account, onForget, onRefused, onShow, onSignedIn, o
       const r = await session.call("app_error_report", { errors: [...errors] });
       return r.ok || !sendAgain(r.error);
     });
-    const offLive = session.onLive(() => void appErrors.flush());
-    const offState = nav.addListener("state", () => appErrors.at(nav.getCurrentRoute()?.name));
+    const offLive = session.onLive(() => {
+      metrics.live();
+      void appErrors.flush();
+    });
+    const at = () => {
+      const route = nav.isReady() ? nav.getCurrentRoute()?.name : undefined;
+      appErrors.at(route);
+      metrics.at(route);
+    };
+    at();
+    const offState = nav.addListener("state", at);
     return () => {
       offLive();
       offState();

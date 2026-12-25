@@ -11,6 +11,7 @@ import { link } from "../link/server.ts";
 import { store } from "../store/hub_store.ts";
 import type { ExecutorError as ExecutorErrorType, Executors } from "./index.ts";
 import { ExecutorError, READ_TIMEOUT_MS, WATCH_IDLE_MS } from "./index.ts";
+import { executorHooks } from "./hooks.ts";
 import { namesAPr, skillRan } from "./rules.ts";
 import { fromThread, type Summary, withAssistantText } from "./shell_mapper.ts";
 import {
@@ -211,6 +212,8 @@ export class Views {
         const { kind: _kind, ...snapshot } = out;
         applyThreadEvent(w.view, { type: "snapshot", ...snapshot });
         this.ex.feedActivity(r.machineId, { sessionId: r.threadId, at: new Date(this.now()).toISOString(), event: { type: "snapshot", ...snapshot } });
+        // A push made while nobody followed it: the link was down, or the hub restarted.
+        executorHooks(this.ex.hub).foundPushes(r, snapshot.items);
         w.settle({ state: "open" });
       }
       for (;;) {

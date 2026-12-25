@@ -10,6 +10,7 @@ import { File, Paths } from "expo-file-system";
 import * as Updates from "expo-updates";
 import { Dimensions, Platform } from "react-native";
 import { keeper, recovers, type Build } from "./appErrors";
+import { metrics } from "./metricsDevice";
 
 const file = (): File => new File(Paths.document, "app-errors.json");
 
@@ -37,6 +38,8 @@ export const appErrors = keeper({
   build,
   window: () => Dimensions.get("window"),
   now: () => Date.now(),
+  mark: () => metrics.mark(),
+  also: (reports) => metrics.errors(reports),
 });
 
 /** When the JavaScript last started over after a fatal error (epoch ms), kept across the restart it makes. */

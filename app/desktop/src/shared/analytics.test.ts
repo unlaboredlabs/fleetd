@@ -45,6 +45,18 @@ describe("the cloud and app event contract", () => {
   });
 });
 
+it("takes a phone's error by its place in the bundle alone, and only from a phone", () => {
+  const frame = { platform: "hermes", lang: "javascript", filename: "main.jsbundle", function: "?", colno: 4242, in_app: true, chunk_id: "ios-131" };
+  const allowed = (fields: object = {}, surface = "phone") => allowedEvent("$exception", {
+    ...app, surface, screen: "project",
+    $exception_list: [{ type: "TypeError", value: "", mechanism: { handled: false, synthetic: false }, stacktrace: { type: "raw", frames: [{ ...frame, ...fields }] } }],
+  });
+  expect(allowed()).toBe(true);
+  expect(allowed({ chunk_id: "0123456789abcdef".repeat(2) })).toBe(true);
+  for (const fields of [{ function: "secretProject" }, { filename: "/var/mobile/Ada/main.jsbundle" }, { chunk_id: "ada-131" }, { source: "private" }]) expect(allowed(fields)).toBe(false);
+  expect(allowed({}, "web")).toBe(false);
+});
+
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 // build:web runs this against every chunk it just built. The unit suite always

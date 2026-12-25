@@ -1,0 +1,117 @@
+//! The administration pages as one of the workspace's people sees them: `qa/admin.ts` writes the file that
+//! `FLEETD_FIXTURE` names, and today's app reads the same one.
+
+use link::calls::Heard as Any;
+use link::calls::admin::{Heard, What, told};
+use link::calls::settings as about;
+use link::json::Json;
+use link::model::{Conn, Event, Person, Trouble, Workspace};
+use ui::State;
+use ui::screens::settings::{self, Page};
+
+use crate::fixture;
+
+/// The hub's calls, and where the fixture has what fleetd cloud answers.
+const HUB: &[(What, &str)] = &[
+    (What::People, "people_list"),
+    (What::Claude, "claude_accounts_get"),
+    (What::Github, "github_app_get"),
+    (What::Pauses, "usage_status"),
+    (What::Browser, "browser_egress_get"),
+    (What::Shares, "share_links_list"),
+    (What::Usage, "workspace_usage"),
+    (What::Slow, "timings_get"),
+    (What::Audit, "audit_list"),
+    (What::Ran, "project_approvals"),
+];
+const CLOUD: &[(What, &str)] = &[(What::Billing, "billing"), (What::SignIn, "signin")];
+
+pub fn on(s: &mut State, page: Page) {
+    over(s, page, 30);
+}
+
+/// With Usage's period.
+pub fn over(s: &mut State, page: Page, days: u64) {
+    let name = std::env::var("FLEETD_FIXTURE").expect("the file qa/admin.ts wrote");
+    *s = fixture::load(&name, "storefront");
+    let bytes = fixture::read(&name);
+    let json = Json::parse(&bytes).expect("JSON");
+    let calls: Vec<Json> = json
+        .get("calls")
+        .and_then(Json::items)
+        .expect("calls")
+        .collect();
+    // Whose actions without asking are shown until another is picked.
+    let first = s.bots.iter().min_by_key(|b| b.title.to_lowercase());
+    let first = first.map(|b| b.id.project.clone());
+    let answer = |tool: &str| {
+        let mut all = calls.iter();
+        let period = |c: &Json| c.get("input").and_then(|i| i.get("days")?.u64());
+        let call = all.find(|c| {
+            let tool_is = c.get("tool").and_then(Json::str).as_deref() == Some(tool);
+            let of = c.get("input").and_then(|i| i.get("projectId")?.str());
+            let first = of.is_none_or(|id| Some(&*id) == first.as_deref());
+            tool_is && first && period(c).is_none_or(|d| d == days)
+        });
+        call.and_then(|c| c.get("outcome")?.get("output"))
+    };
+    let cloud = json.get("cloud");
+    let hub = json.get("state").and_then(|s| s.get("hub")?.str());
+    let hub = hub.unwrap_or_default().into_owned();
+    s.apply(Event::Conn(Conn::Live {
+        hub,
+        protocol: link::PROTOCOL,
+    }));
+    let info = answer("hub_info").expect("hub_info");
+    let mine = |key| info.get("me").and_then(|me| me.get(key)?.str());
+    let me = Person {
+        id: mine("personId").unwrap_or_default().into(),
+        name: mine("name").unwrap_or_default().into(),
+        picture: None,
+    };
+    s.apply(Event::Workspaces {
+        all: vec![Workspace {
+            id: "acme".into(),
+            name: "acme".into(),
+            ..Workspace::default()
+        }],
+        current: "acme".into(),
+        me,
+    });
+    let without = info
+        .get("leftOut")
+        .and_then(Json::items)
+        .into_iter()
+        .flatten();
+    let info = about::About {
+        version: info
+            .get("version")
+            .and_then(Json::str)
+            .unwrap_or_default()
+            .into(),
+        admin: info.get("admin").and_then(Json::bool) == Some(true),
+        without: without.filter_map(Json::str).map(Into::into).collect(),
+    };
+    settings::heard(s, about::Heard::About(info));
+    let no = || Trouble {
+        message: "Not in the fixture.".into(),
+        ..Trouble::default()
+    };
+    let hub = HUB.iter().map(|(w, tool)| (*w, answer(tool)));
+    let team = CLOUD
+        .iter()
+        .map(|(w, key)| (*w, cloud.and_then(|c| c.get(key))));
+    let mut all: Vec<Heard> = hub
+        .chain(team)
+        .filter_map(|(what, got)| told(what, got.ok_or_else(no)))
+        .collect();
+    if let Some(cloud) = cloud {
+        // The fixture has the list alone.
+        all.extend(told(What::Invites, Ok(cloud)));
+    }
+    for heard in all {
+        s.apply(Event::Heard(Any::Admin(heard)));
+    }
+    s.shell.keep("usage.days", days.to_string());
+    settings::show(s, page);
+}

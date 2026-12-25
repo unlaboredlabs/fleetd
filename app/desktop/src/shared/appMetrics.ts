@@ -7,13 +7,17 @@ import type { AppAnalytics, AppErrorReport } from "./contracts";
 
 // Only the bundle's static name and numeric position survive. No error text, function,
 // address, route, filesystem path or source line is part of the second report.
-const exceptionOf = (report: AppErrorReport) => {
+const exceptionOf = (report: AppErrorReport, frames: readonly object[]) => {
   const type = /\b(TypeError|RangeError|SyntaxError|ReferenceError|URIError|AggregateError):/u.exec(report.message)?.[1] ?? "Error";
-  const frames = reportPositions(report).map((position) => ({
-    platform: "custom", lang: "javascript", ...position, resolved: true, in_app: true,
-  }));
   return [{ type, value: "", mechanism: { handled: !report.fatal, synthetic: false }, stacktrace: { type: "raw", frames } }];
 };
+
+/** What the phone knows of an error it kept, maybe one an earlier run ended on: the release, screen and frames it had. */
+export interface KeptError {
+  readonly release: string;
+  readonly screen: string;
+  readonly frames: readonly object[];
+}
 
 export class AppMetrics {
   readonly #grant: (hub: string) => AppAnalytics | undefined;
@@ -59,15 +63,19 @@ export class AppMetrics {
     this.#timer = undefined;
   }
 
-  error(hub: string, report: AppErrorReport): void {
+  error(hub: string, report: AppErrorReport, kept?: KeptError): void {
     if (this.#active?.hub !== hub) return;
     // Workspace reports shorten a web commit to 32 characters. Keep the full build here,
     // but preserve the exact page version of a desktop window after a hot update.
-    const release = this.#surface === "web" ? this.#build() : report.build;
-    this.#capture(hub, "$exception", { screen: this.#active.screen, $exception_list: exceptionOf(report) }, release);
+    const release = kept?.release ?? (this.#surface === "web" ? this.#build() : report.build);
+    const frames = kept?.frames ?? reportPositions(report).map((position) => ({
+      platform: "custom", lang: "javascript", ...position, resolved: true, in_app: true,
+    }));
+    const fields = { screen: kept?.screen ?? this.#active.screen, $exception_list: exceptionOf(report, frames) };
+    this.#capture(hub, "$exception", fields, release, kept === undefined ? undefined : report.at);
   }
 
-  #capture(hub: string, event: string, fields: Record<string, unknown> = {}, release = this.#build()): void {
+  #capture(hub: string, event: string, fields: Record<string, unknown> = {}, release = this.#build(), at?: string): void {
     const active = this.#active;
     if (active?.hub !== hub || this.#batch.length >= 32) return;
     const grant = this.#grant(hub);
@@ -79,7 +87,7 @@ export class AppMetrics {
     };
     if (!allowedEvent(event, properties)) return;
     this.#batch.push({
-      event, timestamp: new Date().toISOString(),
+      event, timestamp: at ?? new Date().toISOString(),
       properties: { ...properties, distinct_id: grant.distinctId, $geoip_disable: true, $process_person_profile: false },
     });
     if (this.#timer !== undefined) return;
