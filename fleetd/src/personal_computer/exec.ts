@@ -102,7 +102,9 @@ function outputsOf(child: ReturnType<typeof spawn>): Outputs {
   if (process.platform === "linux") {
     for (const fd of [1, 2]) {
       try {
-        links.push(readlinkSync(`/proc/${child.pid}/fd/${fd}`));
+        const link = readlinkSync(`/proc/${child.pid}/fd/${fd}`);
+        // Only the socket we gave it: a shell that has already redirected itself shows a file others may hold too.
+        if (link.startsWith("socket:[")) links.push(link);
       } catch {
         // The shell has already ended.
       }
@@ -118,7 +120,9 @@ function outputsOf(child: ReturnType<typeof spawn>): Outputs {
 
 /** Whether this Linux process holds one of these outputs, or one of these mark files open for writing. */
 function holdsOnLinux(pid: number, marks: string[], links: string[]): boolean {
-  for (const fd of [1, 2, 3]) {
+  if (marks.length === 0 && links.length === 0) return false;
+  // Every fd: a shell can move what it was given to another one (`exec 9>&1 >/dev/null`).
+  for (const fd of readdirSync(`/proc/${pid}/fd`)) {
     try {
       const link = readlinkSync(`/proc/${pid}/fd/${fd}`);
       if (links.includes(link)) return true;

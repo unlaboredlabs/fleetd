@@ -3,7 +3,8 @@
 // 2. Stop kills BOTH the command shell AND a detached (`setsid` / double-forked) descendant process,
 //    and tells the lead the person stopped it (not that it failed).
 // 3. Offline switch-off kills running work immediately without waiting for network and records a pending revoke.
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import * as childProcess from "node:child_process";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -447,12 +448,16 @@ describe("a process that carries no mark in its environment", () => {
 
   test("Stop ends one that left the command's group", () => stopEnds(escape()), 15_000);
 
-  // On a Mac this needs the fds Node gives its own ends of the output; Bun, which runs these tests, doesn't tell them.
+  // On a Mac these two need the fds Node gives its own ends of the output; Bun, which runs these tests, doesn't tell them.
   test.skipIf(process.platform === "darwin")(
     "Stop ends one that holds only the command's output",
     () => stopEnds(escape({ redirect: "3>&-" })),
     15_000,
   );
+
+  test.skipIf(process.platform === "darwin")("Stop ends one that moved the command's output to another fd", () => {
+    return stopEnds(escape({ perl: "setsid; POSIX::dup2(1, 9); POSIX::close($_) for 1..3", then: "sleep 1 while 1" }));
+  }, 15_000);
 
   test("Stop ends one that lets go of everything when asked to end", () => {
     return stopEnds(escape({ perl: "setsid; $SIG{TERM} = sub { POSIX::close($_) for 1..3 }", then: "sleep 1 while 1" }));
@@ -484,6 +489,33 @@ describe("a process that carries no mark in its environment", () => {
     cleanups.push(() => void reader.kill("SIGKILL"));
     await stopEnds(escaped);
     expect(runs(reader.pid!)).toBe(true);
+  }, 15_000);
+
+  test.skipIf(process.platform !== "linux")("Stop leaves another program alone that writes to the same log", async () => {
+    const root = mkdtempSync(join(tmpdir(), "fleetd-pc-log-"));
+    const log = openSync(join(root, "log"), "a");
+    const other = spawn("/bin/sleep", ["60"], { detached: true, stdio: ["ignore", log, log] });
+    closeSync(log);
+    // The shell is past its own redirect before the run looks at its output, as on a busy computer.
+    const realSpawn = childProcess.spawn;
+    const slowSpawn = spyOn(childProcess, "spawn").mockImplementation(((...args: Parameters<typeof realSpawn>) => {
+      const child = realSpawn(...args);
+      const deadline = Date.now() + 5000;
+      while (Date.now() < deadline && !existsSync(join(root, "ready"))) Bun.sleepSync(5);
+      return child;
+    }) as typeof realSpawn);
+    cleanups.push(() => {
+      slowSpawn.mockRestore();
+      other.kill("SIGKILL");
+      rmSync(root, { recursive: true, force: true });
+    });
+    const command = "exec >>log 2>&1; touch ready; exec sleep 60";
+    const run = runPersonalCommand({ runId: crypto.randomUUID(), command, timeoutSec: 60, homeDir: root });
+    slowSpawn.mockRestore();
+    expect(existsSync(join(root, "ready"))).toBe(true);
+    await run.stop();
+    expect(await run.promise).toMatchObject({ stoppedByPerson: true });
+    expect(runs(other.pid!)).toBe(true);
   }, 15_000);
 
   test("a command gives its result when the temp folder can't be used", async () => {
