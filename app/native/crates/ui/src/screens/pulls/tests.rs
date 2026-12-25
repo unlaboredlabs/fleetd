@@ -8,7 +8,7 @@ use link::calls::pulls::{Act, Ask, Changes, Diff, Files, Heard, List, One, Pull,
 use link::json::Json;
 use link::model::{Bot, BotId, Command, Conn, Event};
 use link::wire::Wire;
-use rune::{Cx, El, Env, Runtime, Tx, el, row};
+use rune::{Cx, El, Env, Key, KeyEvent, Runtime, Tx, el, row};
 
 use super::model::{Item, checks, items, meta, moving};
 use super::words::{self, Tone};
@@ -223,6 +223,7 @@ fn window(rows: &[String]) -> (Runtime<App>, Receiver<Command>) {
     let list = format!(r#"{{"at":"2026-12-11T10:05:00Z","prs":[{}]}}"#, rows.join(","));
     hear(&mut s, Heard::List(bot(), None, Ok(of::<List>(&list))));
     let view = |s: &App, cx: &mut Cx<App>| -> El {
+        cx.press_on_return();
         let (tab, over) = (super::tab(s, cx), super::reviewers::layer(s, cx));
         el().w_full()
             .h_full()
@@ -270,6 +271,63 @@ fn acts(sent: &Receiver<Command>) -> Vec<Act> {
         _ => None,
     };
     asked(sent).into_iter().filter_map(act).collect()
+}
+
+#[test]
+fn arrows_go_from_row_to_row_and_enter_opens_the_one_they_are_on() {
+    let (mut rt, _sent) = window(&[row_json(""), row_json(r#""number":234"#), row_json(r#""number":235"#)]);
+    for key in [Key::Tab, Key::Down, Key::Down, Key::Up, Key::Enter] {
+        rt.key(KeyEvent {
+            key,
+            mods: Default::default(),
+        });
+        draw(&mut rt);
+    }
+    let next = super::Name::Known(Pull {
+        number: 234,
+        ..pull()
+    });
+    assert_eq!(rt.state.screens.pulls.bots[&bot()].route.open, Some(next));
+}
+
+#[test]
+fn a_card_that_is_gone_asks_for_no_more_frames() {
+    let (mut rt, _sent) = window(&[row_json("")]);
+    let change = r#"{"changes":[{"changeId":"X1","repo":"acme/storefront","prNumber":233,"branch":"b","state":"ci","createdAt":"2026-12-01T00:00:00Z","updatedAt":"2026-12-01T00:00:00Z"}]}"#;
+    rt.window_focus(true);
+    hear(&mut rt.state, Heard::Train(bot(), Ok(of::<Changes>(change).changes)));
+    draw(&mut rt);
+    let wakes = |s: &App| {
+        let mut tx = Tx::default();
+        s.screens.pulls.band.tick(0.0, &mut tx);
+        tx.has_arming_wakes()
+    };
+    assert!(wakes(&rt.state), "CI's band moves while it is in sight");
+    // Its page takes the list's place.
+    open(&mut rt);
+    assert!(!wakes(&rt.state));
+    super::open(&mut rt.state, None, &mut Tx::default());
+    draw(&mut rt);
+    assert!(wakes(&rt.state), "and again once it is back");
+}
+
+#[test]
+fn others_that_are_read_dont_push_out_the_changes_on_show() {
+    let (mut rt, _sent) = window(&[row_json("")]);
+    open(&mut rt);
+    let s = &mut rt.state;
+    let files = r#"{"files":[{"path":"a.rs","status":"modified","additions":1,"deletions":0}],"total":1}"#;
+    hear(s, Heard::Files(pull(), 0, Ok(of::<Files>(files))));
+    for number in 1000..1040 {
+        let other = Pull { number, ..pull() };
+        hear(s, Heard::Files(other.clone(), 0, Ok(of::<Files>(files))));
+        hear(s, Heard::One(other, Err("no".into())));
+    }
+    let with: Vec<_> = (s.screens.pulls.kept.iter())
+        .filter(|k| k.1.has_changes())
+        .map(|k| k.0.number)
+        .collect();
+    assert_eq!(with, [233, 1036, 1037, 1038, 1039]);
 }
 
 #[test]
@@ -395,7 +453,14 @@ fn it_shows_what_the_list_knows_then_the_rest_and_its_changes_without_a_wait() {
     for key in ["pd.0", "pd.1", "pd.1.1"] {
         assert!(rt.presented(key).is_some(), "no {key}");
     }
+    assert!(<super::State as screens::Part>::wide(&rt.state, Tab::Shipping));
     assert_eq!(asked(&sent), [Ask::Open(Some((bot(), pull())), true)]);
+    // Back goes a step at a time.
+    let mut back = || {
+        let went = <super::State as screens::Part>::back(&mut rt.state, Tab::Shipping, &mut Tx::default());
+        (went, <super::State as screens::Part>::wide(&rt.state, Tab::Shipping))
+    };
+    assert_eq!([back(), back(), back()], [(true, false), (true, false), (false, false)]);
 }
 
 #[test]

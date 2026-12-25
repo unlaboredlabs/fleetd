@@ -170,6 +170,10 @@ struct Chosen {
 }
 
 impl Kept {
+    fn has_changes(&self) -> bool {
+        !self.changes.files.is_empty() || !self.alone.is_empty()
+    }
+
     fn read(&mut self, one: Box<One>) {
         let old = self.one.as_deref();
         if old.is_none_or(|o| o.body != one.body) {
@@ -218,13 +222,14 @@ impl State {
             Some(i) => self.kept.remove(i),
             None => (pull.clone(), Kept::default()),
         };
+        let open = self.opened.0.as_ref().map(|o| &o.1);
         if self.kept.len() >= KEEP {
-            let open = self.opened.0.as_ref().map(|o| &o.1);
             let old = self.kept.iter().position(|k| Some(&k.0) != open);
             self.kept.remove(old.unwrap_or(0));
         }
-        let old = self.kept.len().saturating_sub(KEEP_CHANGES - 1);
-        for (_, kept) in &mut self.kept[..old] {
+        // Newest first, after the one that is asked for.
+        let changes = self.kept.iter_mut().rev().filter(|(p, k)| Some(p) != open && k.has_changes());
+        for (_, kept) in changes.skip(KEEP_CHANGES - 1) {
             (kept.changes, kept.alone) = Default::default();
         }
         self.kept.push(one);
@@ -252,6 +257,27 @@ impl Part for State {
         if let Some(bot) = s.open.clone().filter(|_| came) {
             lone(s, &bot);
         }
+    }
+
+    fn wide(s: &App, tab: Tab) -> bool {
+        let p = &s.screens.pulls;
+        tab == Tab::Shipping && p.opened.0.is_some() && p.opened.1
+    }
+
+    /// From its changes to the pull request, from there to the list.
+    fn back(s: &mut App, tab: Tab, tx: &mut Tx) -> bool {
+        let side = s.screens.pulls.side;
+        let held = here(s).filter(|h| tab == Tab::Shipping && h.route.open.is_some());
+        let Some(held) = held else {
+            return false;
+        };
+        if held.route.changes {
+            changes(s, false, side);
+            tx.instant();
+        } else {
+            open(s, None, tx);
+        }
+        true
     }
 
     fn tick(s: &mut App, now: f64, tx: &mut Tx) -> bool {
