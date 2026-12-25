@@ -91,7 +91,7 @@ export const CAPABILITIES = [
   CAP.REPOS, CAP.DETACHED, CAP.PROJECT_SETTINGS, CAP.WORKTREE_SETUP, CAP.COMPUTER_IMAGE, CAP.CLAUDE_INSTALL, CAP.CLAUDE_LOGIN, CAP.ANTIGRAVITY_LOGIN, CAP.SELF_UPDATE, CAP.UPDATE_FETCH, CAP.PROJECT_ENV_COPY, CAP.ORDER_ENV, CAP.ALLOWED_ONLY, CAP.UPDATE_HOLD, CAP.UPDATE_BUILD,
   CAP.SESSION_SEAL, CAP.EXACT_REVIEW, CAP.EXACT_MODEL, CAP.PROFILE_NAMES, CAP.SYSTEM_PROMPT, CAP.ASSISTANT, CAP.FOLDER_MAKE, CAP.ISOLATED,
   CAP.PROJECT_ERASE, CAP.ONE_LEAD_MODE, CAP.LINK_DEFLATE, CAP.GATED_RESUME, CAP.GATED_SEALED, CAP.GATED_TASK_RUN, CAP.HAS_FILE,
-  CAP.LANDED_LOG, CAP.COMMIT_DIFF, CAP.MCP_SERVERS, CAP.SKILLS, CAP.CLAUDE_ACCOUNTS, CAP.CLAUDE_RESEAL, CAP.CLAUDE_KEY_TRIAL, CAP.CLAUDE_TOKEN_TRIAL, CAP.SECRET_RESEAL, CAP.BOT_SECRETS_RESEAL, CAP.GEMINI_KEY, CAP.GEMINI_KEY_TEST, CAP.MODEL_ACCOUNTS, CAP.MODEL_SIGNIN_RENEW, CAP.OPENAI_KEY, CAP.OPENAI_KEY_TEST, CAP.XAI_KEY, CAP.XAI_KEY_TEST, CAP.CONNECTIONS, CAP.OPENCODE, CAP.GROK_SIGNIN, CAP.CODEX, CAP.ONEPASSWORD,
+  CAP.LANDED_LOG, CAP.COMMIT_DIFF, CAP.MCP_SERVERS, CAP.SKILLS, CAP.CLAUDE_ACCOUNTS, CAP.CLAUDE_RESEAL, CAP.CLAUDE_KEY_TRIAL, CAP.CLAUDE_TOKEN_TRIAL, CAP.SECRET_RESEAL, CAP.BOT_SECRETS_RESEAL, CAP.GEMINI_KEY, CAP.GEMINI_KEY_TEST, CAP.MODEL_ACCOUNTS, CAP.MODEL_SIGNIN_RENEW, CAP.OPENAI_KEY, CAP.OPENAI_KEY_TEST, CAP.XAI_KEY, CAP.XAI_KEY_TEST, CAP.CONNECTIONS, CAP.TOOL_OPTIONS, CAP.OPENCODE, CAP.GROK_SIGNIN, CAP.CODEX, CAP.ONEPASSWORD,
   CAP.ONEPASSWORD_CARDS, CAP.CLAUDE_MODELS, CAP.PROVIDER_MODELS, CAP.MODEL_TEST, CAP.MODEL_TEST_SIGNIN, CAP.BUILD_BUN, CAP.VAULT, CAP.LAUNCH_AHEAD, CAP.CONFIRM_START, CAP.REJOIN, CAP.MCP_TAILNET,
   CAP.SESSION_COPY, CAP.SESSION_RESTORE, CAP.FOLDER_COPY, CAP.FOLDER_RESTORE, CAP.KEY_FALLBACK, CAP.CLAUDE_SIGNIN, CAP.TURN_ACCOUNT, CAP.MODEL_TURN_ACCOUNT, CAP.ACCOUNT_SLOTS,
   CAP.BACKGROUND_UNTIL, CAP.GIT_IDENTITY, CAP.EXACT_LEAD, CAP.LEAD_GROUP, CAP.ROUTINE_JOINS, CAP.USAGE_TAGS, CAP.GIT_HOSTS, CAP.REPO_ACCESS,
@@ -385,6 +385,20 @@ export function markRemoved(home: string, deleted = false): boolean {
 export const deletedLine = (hub: string) =>
   `${hub} was deleted, so fleetd stopped on this machine. Remove fleetd here with fleetd uninstall, or join another workspace with a new code (fleetd init --join).`;
 
+/** How long after its workspace first says it removed this machine the node asks again, before it stops its agents: one
+ * wrong answer never does. */
+export const REMOVED_AGAIN_MS = 60_000;
+
+/** The workspace removed this machine for sure: its agents, which carry on elsewhere, stop here. */
+async function stopAgents(home: string, sessions: SessionService): Promise<void> {
+  try {
+    const stopped = await sessions.leave();
+    process.stderr.write(`fleetd: stopped ${stopped} agent${stopped === 1 ? "" : "s"} here. Nothing was deleted: their folders, with any unpushed work, are in ${join(home, "worktrees")}\n`);
+  } catch (error) {
+    console.warn(`cannot stop this machine's agents: ${String(error)}`);
+  }
+}
+
 /** What a node its workspace removed says, at the refusal and at each start after it. */
 export const removedLine = (config: { machineId: string; hub: string }) =>
   `${config.machineId} was removed from ${config.hub}, so this node stays stopped. To work for it again, join with a new code (fleetd init --join, or Set up this Mac in the app); to take fleetd off this machine, run fleetd uninstall`;
@@ -464,7 +478,7 @@ export async function startNode(
   enrollToken?: string,
   exitWhenEnrolled = false,
   /** Tests: the hosted boxes' maker, with stand-in providers. */
-  o: { boxes?: (home: string, machineId: string, key: NodeBoxKey) => Boxes } = {},
+  o: { boxes?: (home: string, machineId: string, key: NodeBoxKey) => Boxes; removedAgainMs?: number } = {},
 ): Promise<RunningNode> {
   // The hold the node before this one kept for its update ends with it: what it held goes on now.
   clearHold(home);
@@ -808,6 +822,7 @@ export async function startNode(
     machineFingerprint: machineFingerprint(),
     ...(enrollToken ? { enrollToken, joinWithinMs: JOIN_WAIT_MS } : {}),
     ...(enrolled ? { onEnrolled: enrolled } : {}),
+    removedAgainMs: o.removedAgainMs ?? REMOVED_AGAIN_MS,
     onPersonalComputers: (enabled) => {
       hasPersonalComputers = enabled;
     },
@@ -839,8 +854,9 @@ export async function startNode(
     signal: shutdown.signal,
   });
   void fatal.then(
-    (refused) => {
+    async (refused) => {
       if (refused) {
+        if (refused.removed) await stopAgents(home, sessions);
         // The wire's reason for a removal says "hub" for older nodes' sake (shared/node_link.ts): people read this one.
         process.stderr.write(`fleetd: ${refused.removed ? removedLine(config) : refused.message}\n`);
         // Setup on the Mac shows the hub's words, not a wait for checks that never come.

@@ -21,6 +21,7 @@ import { protectStorage, scratchBusy } from "../storage_guard.ts";
 import type { ClaudeAccount, ComputerImage } from "../../shared/contracts.ts";
 import { modelAccountKey } from "../../shared/account_key.ts";
 import { isConnectionModel, keyGiven, type SessionConnection } from "../../shared/connections.ts";
+import { withFlags, withVariables } from "../../shared/tool_options.ts";
 import { copyPiece } from "../../shared/session_copy.ts";
 import { diskFull } from "../../shared/errors.ts";
 import { CODE_CHECKOUT, writerBase } from "../../shared/lean_writer.ts";
@@ -82,9 +83,11 @@ import { gitFiles, hasFile, putFile, rank, readProjectFile } from "./files.ts";
 import { inspect, projectsRoot, scan } from "../repos/index.ts";
 import { accountKey, accountSecrets, accountSettingsEnv, envFor, geminiVars, held, keyFileOf, openaiVars, putOn, tryAccountApi } from "../actions/accounts.ts";
 import { connectionKey } from "../actions/connections.ts";
+import { type Given, keepSessionVariables, optionsFor, sessionVariables } from "../actions/tool_options.ts";
 import { holdsSignin, signinDirFor, signinOf } from "../actions/model_signin.ts";
 import { accountMovedNote, keyFallbackPrompt, signedOutNote } from "../../shared/key_fallback.ts";
 import { privateByName } from "../place/endpoint.ts";
+import { Keeper } from "../share/keep.ts";
 import { answers, boxAnswers, serve as servePort } from "../share/serve.ts";
 import { nodeTailnet } from "../sandbox/tailnet.ts";
 import { handles, nodeCall, type CallContext } from "../actions/calls.ts";
@@ -1129,6 +1132,7 @@ export class SessionService {
     const out = [...project];
     if (row.local.orderId) out.push(...orderValues(this.home, row.summary.projectId, row.local.orderId));
     out.push(...mcp.sessionSecrets(this.home, join(this.home, "sessions", row.summary.sessionId)));
+    out.push(...sessionVariables(join(this.home, "sessions", row.summary.sessionId)));
     const account = row.local.claudeAccount as ClaudeAccount | undefined;
     if (account) {
       try {
@@ -2881,7 +2885,15 @@ export class SessionService {
         (error: Error) => console.warn(`${nowIso()} WARN ${error.message}`),
       );
     }
+    // The flags and variables an admin gave this tool, those it takes: under everything fleetd starts it with.
+    const codingTool = isConnectionModel(row.summary.model) ? "opencode" : agy ? "antigravity" : onGrok ? "grok" : onCodex ? "codex" : "claude";
+    const given: Given = turn || hostedOf(row.local.hosted) !== undefined ? { flags: [], variables: [] } : await optionsFor(this.home, codingTool, this.config.claudeBin, env);
+    delete row.summary.toolOptions;
+    if (given.start) row.summary.toolOptions = given.start;
+    if (given.start) stages.done("tool options");
+    Object.assign(env, Object.fromEntries(given.variables));
     const spec = await this.#spec(row, resume, env);
+    keepSessionVariables(join(this.home, "sessions", id), given.variables);
     // The agent hears that its worktree was rebuilt before anything else, so it checks what is left; and a claude
     // without the system prompt file, its rules; then which MCP servers this start left out (`#spec`).
     const skipped = this.#mcpSkipped.get(id);
@@ -2926,9 +2938,9 @@ export class SessionService {
       dir: spec.hostDir!,
       sessionId: id,
       program: agent?.program ?? this.config.claudeBin,
-      args: agent?.args ?? claude.args(spec),
+      args: withFlags(codingTool, agent?.args ?? claude.args(spec), given.flags),
       cwd: spec.cwd,
-      env: agent?.env ?? { ...claude.spawnEnv(spec, mark) },
+      env: withVariables(agent?.env ?? claude.spawnEnv(spec, mark), given.variables),
       // A binary that isn't there is reported as missing below, not as a scope that failed to start it.
       ...(existsSync(agent?.program ?? this.config.claudeBin) ? { scope: await currentScope() } : {}),
     };
@@ -2987,7 +2999,7 @@ export class SessionService {
     const start = startOf(link.pid);
     if (start !== undefined) latest.local.pidStart = String(start);
     else delete latest.local.pidStart;
-    for (const key of ["mcpSkipped", "mcpChange", "mcpSkippedAt"] as const) {
+    for (const key of ["mcpSkipped", "mcpChange", "mcpSkippedAt", "toolOptions"] as const) {
       if (row.summary[key] === undefined) delete latest.summary[key];
       else Object.assign(latest.summary, { [key]: row.summary[key] });
     }
@@ -4936,7 +4948,11 @@ exec /bin/sh "$@"
     if (this.#removing.has(owner)) throw invalid(`session ${id} already has a worktree removal in progress`);
     const woken = new AbortController();
     this.#removing.set(owner, woken);
-    if (removeWorktree === true) this.storage.removing.add(storageOwner(row));
+    if (removeWorktree === true) {
+      this.storage.removing.add(storageOwner(row));
+      // A removal refused at once (a command still runs there) comes round again too, but not with every heartbeat.
+      this.storage.deferScan(storageOwner(row), this.#now(), 1);
+    }
     try {
       const result = await this.#stopSession(id, removeWorktree, why, superseded, removeWorktree === true ? woken.signal : undefined);
       if (removeWorktree === true && row.local.bench && this.#bench) {
@@ -5523,6 +5539,17 @@ exec /bin/sh "$@"
     for (const id of this.#live.keys()) out[id] = "local";
     for (const [id, provider] of boxPlaces()) out[id] = provider;
     return out;
+  }
+
+  /** The workspace removed this machine: every session ends for good, with whatever its turns left running, the dev
+   * servers its share links kept too: the links ended with the machine. Their folders stay as they are, unpushed work
+   * included. How many agents were stopped. */
+  async leave(): Promise<number> {
+    const stopped = this.#live.size;
+    await this.stopAll();
+    await new Keeper(join(this.home, "hosts"), { now: Date.now, boxed: () => false }).sync([]);
+    await killOrphans(this.config.home, { hosts: [], sessions: new Set(), known: new Set(this.store.sessions().map((row) => row.summary.sessionId)) });
+    return stopped;
   }
 
   /** Ends every session for good (tests, `machine remove`): each host is stopped with its claude. */

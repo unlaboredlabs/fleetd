@@ -2,6 +2,7 @@
 // workstreams, tasks and trains add fields to project_get, the slot board to fleetd_status.
 import type { ProjectRef } from "../../shared/contracts.ts";
 import type { McpStartChange } from "../../shared/sessions.ts";
+import type { ToolOptionsStart } from "../../shared/tool_options.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Caller } from "../api/registry.ts";
 
@@ -27,12 +28,33 @@ export type AsleepHook = (thread: { machineId: string; threadId: string; project
  * node/mcp_reach.ts): told once per start, as its summary first says so, never again for that start's fields carried on. */
 export type McpSkippedHook = (thread: { machineId: string; threadId: string }, change: McpStartChange, at: string | undefined) => void;
 
+/** What a session's start left out of the flags and variables an admin gave its tool (its summary's `toolOptions`): told
+ * once per start. */
+export type ToolOptionsHook = (thread: { machineId: string; threadId: string }, start: ToolOptionsStart) => void;
+
 export class ToolHooks {
   readonly project: ProjectHook[] = [];
   readonly status: StatusHook[] = [];
   readonly prFound: PrFoundHook[] = [];
   readonly asleep: AsleepHook[] = [];
   readonly mcpSkipped: McpSkippedHook[] = [];
+  readonly toolOptions: ToolOptionsHook[] = [];
+
+  /** Told what each session's start took of its tool's own flags and variables. */
+  onToolOptions(hook: ToolOptionsHook): void {
+    this.toolOptions.push(hook);
+  }
+
+  /** Each `onToolOptions` hook, a throwing one logged. */
+  startedWith(thread: { machineId: string; threadId: string }, start: ToolOptionsStart): void {
+    for (const hook of this.toolOptions) {
+      try {
+        hook(thread, start);
+      } catch (error) {
+        console.warn("executor: a tool options hook failed:", error);
+      }
+    }
+  }
 
   /** Told when a session's start left MCP servers out: a lead's chat says which. */
   onMcpSkipped(hook: McpSkippedHook): void {
