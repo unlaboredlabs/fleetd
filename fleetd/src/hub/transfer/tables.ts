@@ -225,6 +225,9 @@ export const REBUILT: Record<string, string> = {
 export const LEFT_OUT: Record<string, string> = {
   host_apps: "the workspace's own app on GitCafe and on Origin, and its key: the cloud has its own app on each, so an admin connects the host again there",
   google_connection: "the workspace's Google sign-ins and its own Composio key: the cloud has its own, so a person signs in to each Google account again there",
+  mail_watches: "New mail's looks and its watches at the old workspace's service: the new one watches its own Google accounts",
+  mail_leaving: "New mail's watches the old workspace still has to end: it ends them itself",
+  mail_handled: "which mails the old workspace's bots read: New mail starts from the moment it is switched on in the new one",
   agent_keys: "keys and device sign-ins: people sign in again, agents get new keys",
   app_builds: "the phone app each device key last reported: it says so again when it links to the new workspace",
   artifact_seen: "the version of each report an agent last read: it reads the newest again before it publishes",

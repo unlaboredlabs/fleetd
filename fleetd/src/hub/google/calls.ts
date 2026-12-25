@@ -9,10 +9,12 @@ import type { Registry } from "../api/registry.ts";
 import { approvals } from "../approvals/index.ts";
 import { leadCalls } from "../lead_calls/index.ts";
 import type { LeadCaller } from "../lead_calls/types.ts";
+import { MAIL_NEVER_SENDS } from "../automations/mail.ts";
 import { provided, verdict } from "../integrations/policy.ts";
 import { hubBoxKey } from "../mcp_oauth/index.ts";
 import { appReturn, returnAddress } from "../mcp_oauth/tools.ts";
 import { forBot, mcpServers } from "../mcp_servers/index.ts";
+import { mailWork } from "../leads/inputs.ts";
 import { administrator } from "../people/tools.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import { openSealed } from "../../shared/sealed_box.ts";
@@ -116,6 +118,7 @@ async function run(hub: Hub, caller: LeadCaller, name: string, tool: string, arg
   const said = verdict(toolName, args, [server]);
   if (said === undefined || "block" in said) return no(said?.block ?? "Blocked by fleetd.");
   if ("ask" in said) {
+    if (mailWork(hub, caller.projectRef, agent, threadId)) return no(MAIL_NEVER_SENDS);
     const { hooks } = approvals(hub).deps;
     const floor = hooks.floor({ ...(args as Record<string, unknown>), tool: toolName });
     if (floor !== undefined) return no(floor);

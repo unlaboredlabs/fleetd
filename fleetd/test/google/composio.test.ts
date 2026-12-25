@@ -246,6 +246,29 @@ test("what a card names is looked up: the mail a reply answers, a changed event 
   expect((await about("gmail_reply", reply, { messages: [] })).about).toBeUndefined();
   expect((await about("gmail_reply", reply, { messages: [mail(["INBOX"], "2026-12-01T10:00:00Z", "a", "s".repeat(900))] })).about?.title).toHaveLength(499);
 
+  // A saved draft, out of Gmail's own parts: everyone it goes to, and its text.
+  const b64 = (text: string) => Buffer.from(text).toString("base64url");
+  const headers = [{ name: "To", value: '"Kowalska, Anna" <anna@example.com>, bo@example.com' }, { name: "Cc", value: "cy@example.com" }, { name: "Subject", value: "Re: Contract" }];
+  const draft = (payload: object) => ({ id: "d1", message: { id: "m1", payload: { headers, ...payload } } });
+  const plain = { mimeType: "text/plain", body: { data: b64("Yes, that's fine.\n\nSam – ok") } };
+  const html = { mimeType: "text/html", body: { data: b64("<div>Q&amp;A &lt;b&gt;<br>Sam</div>") } };
+  const shown = { title: "Re: Contract", to: ['"Kowalska, Anna" <anna@example.com>', "bo@example.com", "cy@example.com"], text: "Yes, that's fine.\n\nSam – ok" };
+  for (const data of [draft({ mimeType: "multipart/alternative", parts: [html, plain] }), { response_data: draft(plain) }]) {
+    expect(await about("gmail_send_draft", { draft_id: "d1" }, data)).toEqual({ about: shown, sent: { tool_slug: "GOOGLESUPER_GET_DRAFT", arguments: { draft_id: "d1", format: "full" } } });
+  }
+  expect((await about("gmail_send_draft", { draft_id: "d1" }, draft(html))).about).toEqual({ ...shown, text: "Q&A <b>\nSam" });
+  // Nobody it goes to, no text to read, or a file with it: the card says it couldn't read all of it.
+  const file = { mimeType: "application/pdf", filename: "offer.pdf", body: { attachmentId: "a1" } };
+  // An empty plain part beside the real text, and a mail with nothing in it.
+  const empty = { mimeType: "text/plain", body: { size: 0 } };
+  expect((await about("gmail_send_draft", { draft_id: "d1" }, draft({ mimeType: "multipart/alternative", parts: [empty, html] }))).about).toEqual({ ...shown, text: "Q&A <b>\nSam" });
+  expect((await about("gmail_send_draft", { draft_id: "d1" }, draft(empty))).about).toEqual({ ...shown, text: "" });
+  // Text that is kept elsewhere, comes in two parts or is only a picture isn't an empty mail.
+  const kept = { mimeType: "text/plain", body: { size: 500, attachmentId: "att1" } };
+  const picture = { mimeType: "text/html", body: { data: Buffer.from('<img src="https://example.com/a.png">').toString("base64url") } };
+  for (const payload of [kept, { mimeType: "text/plain" }, { parts: [kept, html] }, { parts: [empty, { ...kept, mimeType: "text/html" }] }, { parts: [plain, plain] }, picture]) expect((await about("gmail_send_draft", { draft_id: "d1" }, draft(payload))).about).toBeUndefined();
+  for (const data of [{}, draft({}), draft({ parts: [plain, file] }), { message: { to: "anna@example.com", subject: "Re: Contract", messageText: "Yes" } }, { message: { payload: { ...plain, headers: [] } } }]) expect((await about("gmail_send_draft", { draft_id: "d1" }, data)).about).toBeUndefined();
+
   const share = { file_id: "https://drive.google.com/file/d/1Bxi/view", with: "ana@example.com", role: "reader" };
   expect(await about("drive_share", share, { id: "1Bxi", name: "Q3 plan", mimeType: "text/plain" })).toEqual({
     about: { title: "Q3 plan" },
@@ -292,4 +315,49 @@ test("what a card names is looked up: the mail a reply answers, a changed event 
     expect(await s.api.about({ ...RUN, tool, arguments: args })).toEqual({});
     expect(s.calls).toEqual([]);
   }
+});
+
+test("a watch is made for one account and one search, and ending one that's gone is no failure", async () => {
+  const s = service({ status: 201, body: { trigger_id: "ti_1", type: "webhook" } });
+  expect(await s.api.watchMail({ userId: "u1", accountId: "ca_1", query: "in:inbox", url: "https://hub.example/hooks/google" })).toEqual({ triggerId: "ti_1", pushed: true });
+  expect(s.calls[0]).toMatchObject({ method: "POST", path: "/trigger_instances/GOOGLESUPER_NEW_MESSAGE/upsert", body: { user_id: "u1", connected_account_id: "ca_1", trigger_config: { query: "in:inbox" }, polling_interval: 1, egress_url: "https://hub.example/hooks/google" } });
+  expect((await service({ body: { trigger_id: "ti_1", type: "poll" } }).api.watchMail({ userId: "u1", accountId: "ca_1", query: "q" })).pushed).toBe(false);
+  for (const status of [200, 404, 409, 410]) {
+    const e = service({ status });
+    await e.api.unwatchMail("ti_1");
+    expect(e.calls[0]).toMatchObject({ method: "DELETE", path: "/trigger_instances/manage/ti_1" });
+  }
+  expect((await failure(service({ status: 500 }).api.unwatchMail("ti_1"))).kind).toBe("failed");
+  // A key that can't watch still reads mail: it isn't a bad key.
+  const no = { status: 403, body: { error: { code: 812 } } };
+  expect((await failure(service(no).api.watchMail({ userId: "u1", accountId: "ca_1", query: "q" }))).kind).toBe("refused");
+  expect((await failure(service(no).api.unwatchMail("ti_1"))).kind).toBe("refused");
+});
+
+test("the project's one deliveries setting is made once, and someone else's is left as it is", async () => {
+  const url = "https://hub.example/hooks/google";
+  const events = ["composio.trigger.message", "composio.trigger.disabled"];
+  const row = (more: object = {}) => ({ id: "ws_1", webhook_url: url, secret: "s", version: "V3", enabled_events: events, ...more });
+  const none = service({ body: { items: [] } }, { status: 201, body: row() });
+  expect(await none.api.deliveries(url)).toEqual({ id: "ws_1", url, secret: "s" });
+  expect(none.calls[1]).toMatchObject({ method: "POST", body: { webhook_url: url, enabled_events: events, version: "V3" } });
+  const has = service({ body: { items: [row()] } });
+  await has.api.deliveries(url);
+  expect(has.calls).toHaveLength(1);
+  const less = service({ body: { items: [row({ enabled_events: ["composio.connected_account.expired"] })] } }, { body: row() });
+  await less.api.deliveries(url);
+  expect(less.calls[1]).toMatchObject({ method: "PATCH", path: "/webhook_subscriptions/ws_1", body: { enabled_events: ["composio.connected_account.expired", ...events] } });
+  const other = service({ body: { items: [row({ webhook_url: "https://other.example/x" })] } });
+  expect((await other.api.deliveries(url)).url).toBe("https://other.example/x");
+  expect(other.calls).toHaveLength(1);
+  expect((await failure(service({ body: { items: [row({ webhook_url: "https://other.example/x", enabled_events: [] })] } }).api.deliveries(url))).kind).toBe("refused");
+});
+
+test("a look is one call: the mails newest first with the start of their text, no drafts, and where older ones are", async () => {
+  const mail = (id: string, at: string, more: object = {}) => ({ messageId: id, threadId: "t", sender: "Ana <ana@example.com>", subject: "Lunch", messageTimestamp: at, messageText: "x".repeat(9000), labelIds: ["INBOX"], ...more });
+  const s = service(session, { body: { result_type: "completed", error: null, data: { messages: [mail("a", "2026-12-25T09:00:00Z"), mail("b", "2026-12-25T10:00:00Z"), mail("c", "2026-12-25T10:00:00Z", { labelIds: ["DRAFT"] })], nextPageToken: "2" } } });
+  const look = await s.api.mailSince({ authConfigId: "ac_1", userId: "u1", accountId: "ca_1" }, "in:inbox", 1_766_650_000_123);
+  expect([look.mails.map((m) => m.messageId), look.page, look.mails[0]?.text?.length, look.session]).toEqual([["b", "a"], "2", 4000, "s1"].map((x, i) => (i === 3 ? expect.stringMatching(/:s1$/) : x)));
+  expect(s.calls[1]?.body).toMatchObject({ tool_slug: "GOOGLESUPER_FETCH_EMAILS", arguments: { query: "in:inbox after:1766650000", max_results: 50, include_payload: false } });
+  expect(s.calls).toHaveLength(2);
 });

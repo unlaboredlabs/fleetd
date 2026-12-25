@@ -21,7 +21,7 @@ import { taskOrder } from "../chat/about.ts";
 import { sendRunId, turnRefusal } from "../executor/sessions.ts";
 import { executors } from "../executor/index.ts";
 import { failedDispatch, finishRecovery, resolveRecovery } from "./recovery.ts";
-import { bindInput, localOrder, replaceUnsentInput, type LeadInput } from "./inputs.ts";
+import { bindInput, fromMail, localOrder, replaceUnsentInput, type LeadInput } from "./inputs.ts";
 import { leadState } from "./lead_state.ts";
 import { decisionsInProject, leadWiring, openRequests } from "./ports.ts";
 import { LeadRecords, threadOf, workstreamNumber } from "./records.ts";
@@ -582,12 +582,14 @@ export class LeadWakes {
       if (triggers.length === 0) return;
     }
     const payerOf = new Map<string, string>();
-    const payer = (id: string) => payerOf.get(id) ?? payerOf.set(id, JSON.stringify(orderPayer(this.hub, id))).get(id)!;
+    // Work a mail started gets a turn of its own too: what it may not do would hold back any other order in it.
+    const turnOf = (whose: Whose, mail: boolean) => JSON.stringify([whose, mail]);
+    const payer = (id: string) => payerOf.get(id) ?? payerOf.set(id, turnOf(orderPayer(this.hub, id), fromMail(this.hub, id))).get(id)!;
     // A person's reminder or cut-off message makes the turn theirs: an order of anyone else's waits for its own.
     const asker = theirsNow.length ? turnPayer(this.hub, r, { kind: "unknown", asked: theirsNow }) : undefined;
     const firstOrder = triggers.find((t) => t.workstreamId !== undefined)?.workstreamId;
     if (firstOrder !== undefined) {
-      const first = asker !== undefined ? JSON.stringify(asker) : payer(firstOrder);
+      const first = asker !== undefined ? turnOf(asker, false) : payer(firstOrder);
       const later = triggers.filter((t) => t.workstreamId !== undefined && payer(t.workstreamId) !== first);
       for (const t of later) this.trigger(r, t);
       if (later.length) triggers = triggers.filter((t) => !later.includes(t));

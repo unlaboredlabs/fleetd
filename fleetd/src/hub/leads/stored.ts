@@ -37,6 +37,7 @@ export type NewWorkstream = {
   clientRequestId?: string;
   startedBy?: Workstream["startedBy"];
   automationRevision?: string;
+  fromMail?: true;
 };
 
 export type WorkstreamFilter = { projectRef?: ProjectRef; state?: WorkstreamState; limit: number };
@@ -57,6 +58,7 @@ export function encodeWorkstream(w: Workstream): string {
   if (w.startedBy !== undefined) o.startedBy = w.startedBy;
   if (w.recurredAt !== undefined) o.recurredAt = w.recurredAt;
   if (w.recovery !== undefined) o.recovery = w.recovery;
+  if (w.fromMail !== undefined) o.fromMail = w.fromMail;
   return JSON.stringify(o);
 }
 

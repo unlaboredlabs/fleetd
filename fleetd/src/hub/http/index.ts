@@ -6,7 +6,7 @@ import { internalError, NotImplemented } from "../../shared/errors.ts";
 import { VERSION } from "../../shared/version.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Registry } from "../api/registry.ts";
-import { hook } from "../automations/webhook.ts";
+import { googleHook, hook } from "../automations/webhook.ts";
 import { nodeLink } from "../link/socket.ts";
 import { personalComputerLinkRoute } from "../personal_computers/link.ts";
 import { relay } from "../machine_roles/relay.ts";
@@ -52,6 +52,7 @@ export const ROUTES: [method: "GET" | "POST" | "ANY", path: string, route: Route
   ["GET", "/preview/{token}", previewDialRoute],
   ["GET", "/node/tailnet/dial", dialRoute],
   ["POST", "/hooks/{automation_id}/{secret}", hook],
+  ["POST", "/hooks/google", googleHook],
   ["GET", "/oauth/callback", oauthCallback],
   ["GET", "/oauth/google", googleCallback],
 ];

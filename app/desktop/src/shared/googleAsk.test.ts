@@ -32,6 +32,24 @@ describe("what a call through Google sends", () => {
     expect(last()).toEqual({ label: "Replies to", values: [], note: "Couldn't look up which email" });
   });
 
+  it("a saved draft: who it goes to and its text as looked up, or that it couldn't be", () => {
+    const draft = (about?: ToolPreview["about"]) => ask("gmail_send_draft", { draft_id: "d1" }, about === undefined ? {} : { about }) as GoogleAsk;
+    const known = draft({ title: "Re: Contract", to: ["Anna <anna@example.com>", "cy@example.com"], text: "Yes.\r\nSam" });
+    expect(known).toMatchObject({
+      kind: "mail",
+      wants: "send a saved draft",
+      yes: "Send it",
+      fields: [
+        { label: "To", values: ["Anna <anna@example.com>", "cy@example.com"] },
+        { label: "Subject", values: ["Re: Contract"] },
+      ],
+      text: { label: "Message", value: "Yes.\nSam" },
+    });
+    expect(askSheet(known)).toEqual({ above: [{ word: "To", people: ["Anna <anna@example.com>", "cy@example.com"], large: true }], title: { text: "Re: Contract" }, lines: [] });
+    expect(askSheet(draft())).toEqual({ above: [{ pieces: [{ own: "Couldn't read all of the draft. Open it in Gmail before you say yes.", as: "quiet" }] }], lines: [] });
+    expect(ask("gmail_send_draft", { draft_id: "d1", to: ["x@example.com"] })).toBeUndefined();
+  });
+
   it("an invitation: title, time, guests and the rest it was given", () => {
     const event = { title: "Lunch", start: "2026-02-03T12:30:00", end: "2026-02-03T13:30:00", timezone: "Europe/London", guests: ["ana@example.com"], meet: false };
     expect(ask("calendar_create_event", event)?.fields).toEqual([

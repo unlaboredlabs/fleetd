@@ -2,7 +2,7 @@
 // through the workspace's own key (composio.ts), so no machine and no agent ever holds a key or a token. A person signs
 // in on Google's page and comes back to `/oauth/google`; agents call its fixed tools through `google_tool` (calls.ts).
 import { randomBytes } from "node:crypto";
-import type { GoogleState, McpOauth, McpServer, McpTestResult, ProjectRef, ToolAbout } from "../../shared/contracts.ts";
+import type { GoogleState, MailAccount, McpOauth, McpServer, McpTestResult, ProjectRef, ToolAbout } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Caller } from "../api/registry.ts";
@@ -11,7 +11,8 @@ import { BEFORE, NOT_BACK, notBack, oneFor, openOwn, PENDING_MS, removed, say, s
 import { forBot, MCP_SERVERS_MAX, mcpServers } from "../mcp_servers/index.ts";
 import { mayConnect } from "../mcp_servers/rules.ts";
 import { isoMs } from "../store/time.ts";
-import { type Composio, ComposioError, composio, composioUser, GOOGLE_APPS } from "./composio.ts";
+import { type Composio, ComposioError, composio, composioUser, GOOGLE_APPS, type MailWatch } from "./composio.ts";
+import type { Mail } from "./deliveries.ts";
 import { changeGoogle, type GoogleKept, type GooglePending, type GoogleRecord, googleRecord, sealedKey } from "./store.ts";
 import { CANT_ADD, cantAdd, GOOGLE_TOOLS, nextGoogleName, UPDATE_APP } from "./tools.ts";
 
@@ -81,9 +82,13 @@ export async function setKey(hub: Hub, key: string, authConfigId?: string): Prom
       (r) => {
         r.authConfigId = config;
         delete r.keyBad;
+        // Another project's deliveries are signed with another secret.
+        delete r.mail;
       },
       sealOwn(hub, key),
     );
+    // One that may hear of new mail, where the last one couldn't, is asked at once.
+    hub.db.conn.query("UPDATE mail_watches SET watch_after_ms = 0, look_after_ms = 0").run();
     // A key of another project reaches none of what the one before it connected.
     for (const { account } of accounts(hub)) {
       const there = await c.account(account.accountId).catch((e: unknown) => e);
@@ -478,3 +483,71 @@ export async function tidyGoogle(hub: Hub): Promise<void> {
   }
   await leave(hub);
 }
+
+// ---- new mail (automations/mail_watch.ts) ----------------------------------------------------------------------------
+
+/** The server `name` as the bot `r` may hear new mail through it now, or in words why it can't. */
+export function mailServer(hub: Hub, r: ProjectRef, name: string): { address: string; account: GoogleKept } | string {
+  const server = googleServer(hub, name);
+  const account = accountOf(hub, name);
+  if (server === undefined) return "Google was disconnected.";
+  const address = server.oauth?.account ?? name;
+  if (server.oauth?.status !== "connected" || account === undefined) return `${address} signed out of Google. Sign in again in Connections, then switch this on.`;
+  if (!server.enabled || !server.roles.lead || !forBot(server, r)) return `This bot can't use ${address} any more.`;
+  if (server.oauth.missing?.includes("Gmail")) return `Gmail wasn't allowed when ${address} signed in. Sign in again in Connections and tick it.`;
+  return { address, account };
+}
+
+/** The accounts the bot `r` can hear new mail of. */
+export const mailAccounts = (hub: Hub, r: ProjectRef): MailAccount[] =>
+  googleServers(hub).flatMap(({ name }) => {
+    const at = mailServer(hub, r, name);
+    return typeof at === "string" ? [] : [{ name, account: at.address }];
+  });
+
+/** Runs `ask` with the workspace's key as the server `name`'s account; a sign-in or a key that ended is marked as such. */
+async function asAccount<T>(hub: Hub, name: string | undefined, ask: (c: Composio, account: GoogleKept) => Promise<T>): Promise<T> {
+  const c = client(hub);
+  const account = name === undefined ? undefined : accountOf(hub, name);
+  if (c === undefined) throw new ComposioError("bad_key", "The workspace's Composio key no longer works. An owner or admin replaces it in Connections.");
+  if (name !== undefined && account === undefined) throw new ComposioError("expired", ENDED);
+  try {
+    return await ask(c, account!);
+  } catch (e) {
+    if (e instanceof ComposioError && e.kind === "expired" && account !== undefined) signOut(hub, account.accountId, ENDED);
+    if (e instanceof ComposioError && e.kind === "bad_key") keyRefused(hub);
+    throw e;
+  }
+}
+
+/** The mails of the server `name`'s account that match `query` since `sinceMs`, one page. */
+export const mailSince = (hub: Hub, name: string, query: string, sinceMs: number, page?: string): Promise<{ mails: Mail[]; page?: string }> =>
+  asAccount(hub, name, async (c, account) => {
+    const { googleId: _, ...at } = account;
+    const { session, ...found } = await c.mailSince(at, query, sinceMs, page);
+    keepSession(hub, name, account, session);
+    return found;
+  });
+
+/** Has new mail of the server `name`'s account that matches `query` told at `url`. */
+export const watchMail = (hub: Hub, name: string, query: string, url: string): Promise<MailWatch> =>
+  asAccount(hub, name, async (c, account) => {
+    if (googleRecord(hub).mail?.url !== url) {
+      const { secret } = await c.deliveries(url);
+      const sealed = Buffer.from(sealOwn(hub, secret)).toString("base64");
+      changeGoogle(hub, (r) => void (r.mail = { url, secret: sealed }));
+    }
+    return c.watchMail({ userId: account.userId, accountId: account.accountId, query, url });
+  });
+
+/** Ends a watch at the service. */
+export const unwatchMail = (hub: Hub, triggerId: string): Promise<void> => asAccount(hub, undefined, (c) => c.unwatchMail(triggerId));
+
+/** What the service signs its deliveries with; undefined before the first watch. */
+export function mailSecret(hub: Hub): string | undefined {
+  const sealed = googleRecord(hub).mail?.secret;
+  return sealed === undefined ? undefined : openOwn(hub, new Uint8Array(Buffer.from(sealed, "base64")));
+}
+
+/** The next watch asks the service for its secret again: deliveries stopped coming. */
+export const forgetMailSecret = (hub: Hub): void => void changeGoogle(hub, (r) => void delete r.mail);

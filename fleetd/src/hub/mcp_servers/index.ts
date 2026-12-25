@@ -7,7 +7,7 @@ import { type Connect, connectedTo } from "../../../../app/desktop/src/shared/co
 import type { McpScope, McpServer, McpTestFailed, McpTestResult, ProjectRef } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { isCustom, sortedValue } from "../integrations/policy.ts";
-import { asks } from "../project_lead/checker.ts";
+import { asks, holdsSends } from "../project_lead/checker.ts";
 import { holders } from "../repos/store.ts";
 import { suffix as tailnetSuffix } from "../tailnet/index.ts";
 import type { HubDb } from "../store/db.ts";
@@ -219,7 +219,7 @@ export class McpServerStore {
 
   /** What a session of the project gets: `serversFor`'s enabled ones with a role, whose secrets are on its machine, and
    * the MCP servers of its machine's own claude setup, as claude gives them anyway (W817: no switch for them). */
-  sessionConfig(r: ProjectRef, bot: () => ProjectRef = () => r): McpSessionConfig {
+  sessionConfig(r: ProjectRef, bot: () => ProjectRef = () => r, fromMail: () => boolean = () => false): McpSessionConfig {
     const custom: string[] = [];
     const servers: McpSessionServer[] = [];
     for (const s of this.serversFor(r)) {
@@ -233,7 +233,8 @@ export class McpServerStore {
     // unsure its agents leave such a connection's sends to its lead (node/lead_only.ts); on Never nothing is added.
     // The setting is the bot's (`bot`), which `r` isn't for an agent in a repo added to its bot: that folder is a
     // project of its own, with no setting a person sees, or an archived bot's old one.
-    const asking = custom.length > 0 && asks(this.db.conn, bot());
+    // Work a new mail started (`fromMail`) leaves them on Never too, and its lead can't make them either.
+    const asking = custom.length > 0 && (asks(this.db.conn, bot()) || fromMail());
     return { userServers: true, servers, ...(asking ? { asking: custom } : {}) };
   }
 
@@ -258,7 +259,7 @@ export class McpServerStore {
     }
     // The bot's setting is read only when it has a connection: what such a lead's launch hangs on (D2044, D2066).
     const names = Object.keys(servers);
-    const asking = names.length > 0 && asks(this.db.conn, r);
+    const asking = names.length > 0 && holdsSends(this.db.conn, r);
     return { userServers: true, servers, ...(asking ? { asking: names, askRules: true as const } : {}), ...(Object.keys(accounts).length > 0 ? { accounts } : {}) };
   }
 }

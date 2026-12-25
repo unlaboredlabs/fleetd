@@ -14,6 +14,7 @@ const refused = (name: string, args: unknown) => {
 test("the list covers the five apps, stays small and holds nothing that deletes mail or files", () => {
   expect(GOOGLE_TOOLS.map((t) => t.name)).toEqual([
     "gmail_search", "gmail_thread", "gmail_draft", "gmail_send", "gmail_reply",
+    "gmail_send_draft",
     "calendar_events", "calendar_create_event", "calendar_update_event", "calendar_delete_event",
     "drive_search", "drive_read", "drive_share",
     "docs_read", "docs_create", "docs_edit",
@@ -22,7 +23,7 @@ test("the list covers the five apps, stays small and holds nothing that deletes 
   // About 4,000 tokens in an agent's context, all of it.
   expect(JSON.stringify(GOOGLE_TOOLS).length).toBeLessThan(16_000);
   expect(GOOGLE_SLUGS.filter((s) => /DELETE|TRASH|REMOVE/.test(s))).toEqual(["GOOGLESUPER_DELETE_EVENT"]);
-  expect(GOOGLE_SLUGS.length).toBe(22);
+  expect(GOOGLE_SLUGS.length).toBe(24);
 });
 
 test("a tool that isn't on the list is refused, the service's own names and object keys included", () => {
@@ -34,7 +35,7 @@ test("a tool that isn't on the list is refused, the service's own names and obje
 
 test("sending, inviting, sharing and deleting ask; reading and the person's own drafts and files don't", () => {
   const asks = (name: string, args: unknown = {}) => googleAsks(googleAction(name, args) ?? "read");
-  expect(GOOGLE_TOOLS.filter((t) => asks(t.name)).map((t) => t.name)).toEqual(["gmail_send", "gmail_reply", "calendar_update_event", "calendar_delete_event", "drive_share"]);
+  expect(GOOGLE_TOOLS.filter((t) => asks(t.name)).map((t) => t.name)).toEqual(["gmail_send", "gmail_reply", "gmail_send_draft", "calendar_update_event", "calendar_delete_event", "drive_share"]);
   expect(asks("calendar_create_event", { guests: ["a@example.com"] })).toBe(true);
   expect(asks("calendar_create_event", { guests: [] })).toBe(false);
   expect(GOOGLE_TOOLS.filter((t) => t.annotations.readOnlyHint).map((t) => t.name)).toEqual(["gmail_search", "gmail_thread", "calendar_events", "drive_search", "drive_read", "docs_read", "sheets_read"]);

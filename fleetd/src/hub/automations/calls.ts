@@ -5,14 +5,16 @@
 // No lead call marks an automation `confirmed` (the person's go-ahead on its runs): only the person does, in the app or
 // on the card `automation_confirm` brings them, which approvals files and settles. A lead's change to what it runs or
 // when unsets the mark.
-import type { AutomationWatch, PersonRef } from "../../shared/contracts.ts";
+import type { AutomationMail, AutomationWatch, PersonRef } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import { ofPerson } from "../leads/zone.ts";
 import { type LeadCall, type LeadCaller, leadCalls } from "../leads/seams.ts";
 import { botAdminRefusal, requireLeadForAdmin } from "../api/bot_admin.ts";
+import { mailAccounts } from "../google/index.ts";
 import { isCheckIn } from "../watchers/checkin.ts";
 import { automations, type Edit, fromCall, WEBHOOK_BODY_MAX } from "./index.ts";
+import { MAIL_NAME, MAIL_PROMPT, mailWords } from "./mail.ts";
 import { botSettingsPath } from "../../shared/settings_path.ts";
 
 /** A schedule in the lead's calls: a tz left out is the person's (`AutomationScheduleCall`). */
@@ -31,8 +33,10 @@ export const OPS = [
 /** How many runs `automation_runs` lists without a runId. */
 const RUNS_LISTED = 20;
 
-const pauseNext = (paused: boolean) =>
-  paused ? "Paused: its schedule and webhook start nothing until you resume it." : "Resumed: its schedule goes on from now.";
+const pauseNext = (paused: boolean, mail?: AutomationMail) =>
+  mail !== undefined
+    ? paused ? "Paused: it hears of no mail until you resume it." : `Resumed: it hears about ${mailWords(mail)} that comes from now on.`
+    : paused ? "Paused: its schedule and webhook start nothing until you resume it." : "Resumed: its schedule goes on from now.";
 
 export function registerLeadCalls(hub: Hub): void {
   for (const op of OPS) leadCalls(hub).register(op, (caller, call) => answer(hub, caller, call));
@@ -64,10 +68,15 @@ export async function answer(hub: Hub, caller: LeadCaller, call: LeadCall): Prom
         );
       }
       const schedule = call.schedule as AutomationScheduleCall | undefined;
+      const mail = call.mail as AutomationMail | undefined;
+      if (mail === undefined && (call.name === undefined || call.prompt === undefined)) {
+        throw new ToolError("invalid", "An automation needs a name and a prompt.", "Give both; only New mail has its own.");
+      }
       const [automation] = a.create({
         projectRef: r,
-        name: call.name as string,
-        prompt: call.prompt as string,
+        name: (call.name as string | undefined) ?? MAIL_NAME,
+        prompt: (call.prompt as string | undefined) ?? MAIL_PROMPT,
+        ...(mail === undefined ? {} : { mail }),
         ...(schedule === undefined ? {} : { schedule: fromCall(schedule, personZone) }),
         ...(call.watch === undefined ? {} : { watch: call.watch as AutomationWatch, schedule: { tz: schedule?.tz ?? personZone() } }),
         webhook: false,
@@ -77,7 +86,11 @@ export async function answer(hub: Hub, caller: LeadCaller, call: LeadCall): Prom
       });
       const s = automation.schedule;
       let next: string;
-      if (automation.watch !== undefined) {
+      if (automation.mail !== undefined) {
+        next =
+          `On: it hears about ${mailWords(automation.mail)} through ${automation.mail.account} that comes from now on. Tell the person so in one line. ` +
+          "A mail that needs them opens an order for you; the rest stays in its runs, and nothing it starts is ever sent without them.";
+      } else if (automation.watch !== undefined) {
         next =
           `It first looks at ${automation.nextRunAt ?? "its next run"} and opens no order: it says one line in the chat only when ` +
           "something is off, and its row in the person's Automations shows what its looks cost.";
@@ -96,7 +109,8 @@ export async function answer(hub: Hub, caller: LeadCaller, call: LeadCall): Prom
     }
     case "automation_list": {
       const list = a.list(r);
-      return { automations: list, ...(list.length === 0 ? { next: "No automations yet; automation_create makes one." } : {}) };
+      const mailbox = mailAccounts(hub, r);
+      return { automations: list, ...(mailbox.length === 0 ? {} : { mailAccounts: mailbox }), ...(list.length === 0 ? { next: "No automations yet; automation_create makes one." } : {}) };
     }
     case "automation_update": {
       // A lead may switch the check-in off for the person, never on or to something else.
@@ -110,18 +124,24 @@ export async function answer(hub: Hub, caller: LeadCaller, call: LeadCall): Prom
             ? fromCall(call.schedule as AutomationScheduleCall, personZone)
             : undefined;
       // What it runs, or when, changed: the person's go-ahead covers only what they saw.
-      const changesRun = call.prompt !== undefined || schedule !== undefined;
+      const changesRun = call.prompt !== undefined || schedule !== undefined || call.mail !== undefined;
       const edit: Edit = {
         ...(call.name === undefined ? {} : { name: call.name as string }),
         ...(call.prompt === undefined ? {} : { prompt: call.prompt as string }),
         ...(schedule === undefined ? {} : { schedule }),
         ...(call.watch === undefined ? {} : { watch: call.watch as AutomationWatch }),
+        ...(call.mail === undefined ? {} : { mail: call.mail as AutomationMail }),
         ...(changesRun ? { confirmed: false } : {}),
       };
       let [automation] = a.update(id, edit, by);
       const paused = typeof call.paused === "boolean" ? call.paused : undefined;
       if (paused !== undefined) automation = a.pause(id, paused, by);
-      return { automation, ...(paused === undefined ? {} : { next: pauseNext(paused) }) };
+      if (paused !== undefined) return { automation, next: pauseNext(paused, automation.mail) };
+      const heard = automation.mail !== undefined && call.mail !== undefined ? automation.mail : undefined;
+      return {
+        automation,
+        ...(heard === undefined ? {} : { next: `It hears about ${mailWords(heard)}${automation.paused ? " once it is resumed" : " that comes from now on"}. Tell the person so in one line.` }),
+      };
     }
     // Its card, if the person approved it, already marked it: this call only says how it stands.
     case "automation_confirm": {
@@ -144,6 +164,8 @@ export async function answer(hub: Hub, caller: LeadCaller, call: LeadCall): Prom
       const next =
         run.workstreamId !== undefined
           ? `It opened ${run.workstreamId}; it reaches you as a new order.`
+          : run.state === "running" && run.trigger === "manual" && a.get(id)?.mail !== undefined
+            ? "It looks for new mail now: one that needs the person opens an order for you."
           : run.state === "running"
             ? "A watcher: it looks now and says one line in the chat only if something is off."
             : run.why !== undefined

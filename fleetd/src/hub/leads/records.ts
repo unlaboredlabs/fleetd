@@ -220,6 +220,7 @@ export class LeadRecords {
         createdAt: input.at,
         updatedAt: input.at,
         ...(input.startedBy ? { startedBy: input.startedBy } : {}),
+        ...(input.fromMail ? { fromMail: true as const } : {}),
       };
       c.query("UPDATE workstreams SET state = ?, data = ?, model_chips = ? WHERE n = ?")
         .run(workstream.state, encodeWorkstream(workstream), input.chips?.length ? JSON.stringify(input.chips) : null, n);
