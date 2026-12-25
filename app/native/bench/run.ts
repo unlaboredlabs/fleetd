@@ -2,13 +2,15 @@
  * Start, memory, rest, keys, scrolling and a chat with its bot at work, of the window under test and of the almost empty windows
  * that are its floor: `bun bench/run.ts [--electron] [--rounds N] [--only <name>] [--json FILE]`, from app/native,
  * after `cargo build --release -p bench-window -p probe`. On Linux it needs a display (xvfb-run) and the probe watches
- * from outside; `--electron` puts today's app through the same (app/desktop after `pnpm build:test`). On a Mac nothing
- * outside may watch or press keys, so only what the process and the system report is read: start, memory, rest.
+ * from outside; `--electron` puts today's app through the same (app/desktop after `pnpm build:test`). On a Mac start,
+ * memory and rest are what the process and the system report; keys and scrolling are `mac.swift`'s, which needs the
+ * rights to press keys and to record the screen.
  */
 import { closeSync, existsSync, mkdtempSync, openSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import { parsePs, tree } from "../../desktop/perf/memory";
 import { answers } from "./answers";
 
 interface Scene {
@@ -21,8 +23,6 @@ interface Scene {
    * bench's own window draws (`stream`).
    */
   readonly live?: { readonly env: Record<string, string>; readonly clicks?: string[]; readonly program?: string[]; readonly watch: Record<string, number> };
-  /** Where its long chat is in the list, when it opens on another (its bots' order is the fixture's). */
-  readonly click?: string;
   /** Folders whose files leave the system's cache for a cold start. */
   readonly files: string[];
 }
@@ -34,8 +34,19 @@ const desktop = path.resolve(root, "../desktop");
 const { values } = parseArgs({ options: { electron: { type: "boolean" }, rounds: { type: "string", default: "5" }, only: { type: "string" }, json: { type: "string" } } });
 const rounds = Number(values.rounds);
 
+const TODAY = "today's app";
+
 const scratch = mkdtempSync(path.join(tmpdir(), "native-bench-"));
 const fixture = path.join(scratch, "answers.json");
+/** Today's app's chat-long, whose bots all spoke last at one moment: the long chat a little later, so it opens on that one, as ours does. */
+const longFirst = async () => {
+  const long = await Bun.file(path.join(desktop, "fixtures/chat-long.json")).json();
+  const [chat] = long.frames[0].snapshot.chats;
+  chat.lastMessageAt = new Date(Date.parse(chat.lastMessageAt) + 1000).toISOString();
+  const file = path.join(scratch, "long.json");
+  await Bun.write(file, JSON.stringify(long));
+  return file;
+};
 
 const chat = { BENCH_CHAT: path.join(root, "bench/chat.txt") };
 const ours = (name: string, env: Record<string, string>, stream = false): Scene => ({
@@ -72,13 +83,12 @@ if (existsSync(look)) {
 if (values.electron === true) {
   const dist = path.join(desktop, "node_modules/electron/dist");
   scenes.push({
-    name: "today's app",
-    program: [path.join(dist, "electron"), desktop, `--user-data-dir=${scratch}/chromium`, "--no-sandbox"],
-    env: { FLEETD_HOME: `${scratch}/fleetd`, FLEETD_FIXTURE: "chat-long", FLEETD_FIXTURE_DIR: path.join(desktop, "fixtures"), LANG: "en_US.UTF-8" },
+    name: TODAY,
+    program: [path.join(dist, process.platform === "darwin" ? "Electron.app/Contents/MacOS/Electron" : "electron"), desktop, `--user-data-dir=${scratch}/chromium`, "--no-sandbox"],
+    env: { FLEETD_HOME: `${scratch}/fleetd`, FLEETD_FIXTURE: await longFirst(), FLEETD_FIXTURE_DIR: path.join(desktop, "fixtures"), LANG: "en_US.UTF-8" },
     // Its messages have all arrived by then, which moved the chat up the list; the second click goes to the newest, and
     // `end` to what stands under it.
     live: { env: { FLEETD_FIXTURE: fixture }, clicks: ["click:130,160", "click:666,817", "end"], watch: { working: 12, answers: 20.5 } },
-    click: "click:130,210",
     files: [dist, path.join(desktop, "out")],
   });
 }
@@ -121,43 +131,73 @@ const linux = async (scene: Scene): Promise<Numbers> => {
   await probe(scene, ["start"]);
   const warm = await times(rounds, () => probe(scene, ["start"]));
   const cold = await times(3, async () => (await forget(scene.files), await probe(scene, ["start"])));
-  const click = scene.click === undefined ? [] : [scene.click];
-  const rest = await probe(scene, [...click, "rest"]);
+  const rest = await probe(scene, ["rest"]);
   const all = { ...warm, coldFirstMs: cold["firstMs"] ?? Number.NaN, coldChatMs: cold["chatMs"] ?? Number.NaN, ...rest };
   if (scene.live === undefined) return all;
   const { env, watch, clicks = [], program = scene.program } = scene.live;
   const parts = Object.entries(watch).map(([what, from]) => `watch:${String(from)}:3:${what}`);
-  const hands = await times(3, () => probe(scene, [...click, "keys", "scroll"]));
+  const hands = await times(3, () => probe(scene, ["keys", "scroll"]));
   const live = await times(3, () => probe({ ...scene, program }, [...clicks, ...parts], env));
   return { ...all, ...hands, ...live };
 };
 
+/** Every process of the program at once: memory (the footprint the Activity Monitor shows), processor time and wake-ups. */
+const top = async (root: number) => {
+  const rows = await sh(["top", "-l", "1", "-stats", "pid,mem,time,idlew,csw"]);
+  const all = tree(parsePs(await sh(["ps", "-A", "-o", "pid=,ppid=,rss=,args="])), root).map((p) => String(p.pid));
+  const sum = { processes: 0, mb: 0, cpu: 0, wakes: 0, switches: 0 };
+  for (const row of rows.split("\n")) {
+    const [pid = "", mem = "", time = "", idle = "", switches = ""] = row.trim().split(/\s+/u);
+    if (!all.includes(pid)) continue;
+    const unit = { K: 1 / 1024, M: 1, G: 1024 }[/[KMG]/u.exec(mem)?.[0] ?? "M"] ?? 1;
+    const [s = 0, m = 0, h = 0] = time.split(":").map(Number).reverse();
+    sum.processes += 1;
+    sum.mb += Number.parseFloat(mem) * unit;
+    sum.cpu += (h * 3600 + m * 60 + s) * 1000;
+    sum.wakes += Number.parseInt(idle, 10);
+    sum.switches += Number.parseInt(switches, 10);
+  }
+  return sum;
+};
+
+/** What the program says of its own first pictures, in ms from its start: ours in Rune's marks, today's app as its budgets read it. */
+const said = async (app: Bun.Subprocess<"ignore", "pipe", "pipe">, today: boolean): Promise<Numbers> => {
+  const spawned = Date.now();
+  const text = await new Promise<string>((resolve, reject) => {
+    let all = "";
+    const late = setTimeout(() => reject(new Error(`it never said when its chat was shown: ${all.slice(-400)}`)), 60_000);
+    // Read to its end, as today's app takes a closed pipe for a crash.
+    void (async () => {
+      for await (const chunk of today ? app.stderr : app.stdout) {
+        all += new TextDecoder().decode(chunk);
+        if (today ? /words_epoch_ms=.*\n/u.test(all) && /ready_to_show_epoch_ms=.*\n/u.test(all) : all.includes("marks done\n")) {
+          clearTimeout(late);
+          resolve(all);
+        }
+      }
+    })();
+  });
+  if (today) {
+    const at = (name: string) => Number(new RegExp(`${name}_epoch_ms=([\\d.]+)`, "u").exec(text)?.[1]) - spawned;
+    return { firstMs: Math.max(at("first_contentful_paint"), at("ready_to_show")), chatMs: at("words") };
+  }
+  const marks = Object.fromEntries([...text.matchAll(/^mark (\S+) ([\d.]+)$/gmu)].map(([, name = "", ms = ""]) => [name, Number(ms)]));
+  const shown = marks["frame.first.on_display"] ?? marks["frame.first.presented"] ?? marks["frame.first.cpu"];
+  if (shown === undefined) throw new Error(`no first frame in ${Object.keys(marks).join(", ")}`);
+  return { firstMs: shown };
+};
+
 const mac = async (scene: Scene): Promise<Numbers> => {
   const once = async (rest: boolean): Promise<Numbers> => {
-    const app = Bun.spawn(scene.program, { env: environment({ ...scene.env, BENCH_MARKS: "1" }), stdout: "pipe", stderr: "ignore" });
+    const app = Bun.spawn(scene.program, { env: environment({ ...scene.env, BENCH_MARKS: "1", FLEETD_PERF: "1" }), stdin: "ignore", stdout: "pipe", stderr: "pipe" });
     try {
-      const marks: Numbers = {};
-      let said = "";
-      for await (const chunk of app.stdout) {
-        said += new TextDecoder().decode(chunk);
-        if (said.includes("marks done\n")) break;
-      }
-      for (const [, name = "", ms = ""] of said.matchAll(/^mark (\S+) ([\d.]+)$/gmu)) marks[name] = Number(ms);
-      const shown = marks["frame.first.on_display"] ?? marks["frame.first.presented"] ?? marks["frame.first.cpu"];
-      if (shown === undefined) throw new Error(`no first frame in ${Object.keys(marks).join(", ")}`);
-      if (!rest) return { firstMs: shown };
+      const first = await said(app, scene.name === TODAY);
+      if (!rest) return first;
       await Bun.sleep(10_000);
-      const top = async () => {
-        const row = (await sh(["top", "-l", "1", "-pid", String(app.pid), "-stats", "pid,mem,time,idlew,csw"])).trim().split("\n").at(-1)?.trim().split(/\s+/u) ?? [];
-        const [, mem = "", time = "", idle = "", switches = ""] = row;
-        const unit = { K: 1 / 1024, M: 1, G: 1024 }[/[KMG]/u.exec(mem)?.[0] ?? "M"] ?? 1;
-        const [s = 0, m = 0, h = 0] = time.split(":").map(Number).reverse();
-        return { mb: Number.parseFloat(mem) * unit, cpu: (h * 3600 + m * 60 + s) * 1000, wakes: Number.parseInt(idle, 10), switches: Number.parseInt(switches, 10) };
-      };
-      const before = await top();
+      const before = await top(app.pid);
       await Bun.sleep(10_000);
-      const after = await top();
-      return { firstMs: shown, pssMb: after.mb, restCpuMs: after.cpu - before.cpu, restWakes: after.wakes - before.wakes, restSwitches: after.switches - before.switches };
+      const after = await top(app.pid);
+      return { ...first, processes: after.processes, pssMb: after.mb, restCpuMs: after.cpu - before.cpu, restWakes: after.wakes - before.wakes, restSwitches: after.switches - before.switches };
     } finally {
       app.kill();
       await app.exited;
@@ -165,9 +205,21 @@ const mac = async (scene: Scene): Promise<Numbers> => {
   };
   await once(false);
   const start = await times(rounds, () => once(false));
-  return { ...(await once(true)), ...start };
+  const all = { ...(await once(true)), ...start };
+  if (scene.live === undefined || values.electron !== true) return all;
+  const picture = values.json === undefined ? path.join(scratch, "mac.png") : `${values.json}.${scene.name.replace(/\W+/gu, "-")}.png`;
+  let turn = 0;
+  const byHand = async (): Promise<Numbers> => {
+    turn += 1;
+    // Today's app keeps what was typed and where its chat was scrolled to: a folder of its own each time, so all start alike.
+    const program = scene.program.map((part) => (part.startsWith("--user-data-dir=") ? `${part}-${String(turn)}` : part));
+    return JSON.parse(await sh([hands, picture, "--", ...program], environment(scene.env)));
+  };
+  return { ...all, ...(await times(3, byHand)) };
 };
 
+const hands = path.join(scratch, "mac");
+if (process.platform === "darwin" && values.electron === true) await sh(["swiftc", "-O", path.join(root, "bench/mac.swift"), "-o", hands]);
 const results: Record<string, Numbers | string> = {};
 for (const scene of scenes.filter((s) => values.only === undefined || s.name === values.only)) {
   try {

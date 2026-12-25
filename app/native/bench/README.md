@@ -8,7 +8,9 @@ What is measured here, on one machine and with the same made-up data as today's 
 - `bun bench/run.ts [--electron] [--rounds N] [--only <scene>]`: start (cold and warm), memory, work at rest, keys,
   scrolling, and a long chat while its bot works and while whole answers come (neither app shows words before that).
   On Linux run it under X11, or headless with `xvfb-run -a -s "-screen 0 1920x1200x24"`, with nothing else busy on the
-  machine. `--electron` needs `app/desktop` built with `pnpm build:test`.
+  machine. `--electron` needs `app/desktop` built with `pnpm build:test`. On a Mac it reads start, memory,
+  work at rest, keys and scrolling (the last two with `mac.swift`, and only with `--electron`);
+  `gh workflow run native-mac.yml -f today=true` does that for both apps on one of GitHub's, on main.
 - `bun bench/pages.ts [--rounds N] [--only ours|today]`: Factory and Time on 120 days of merges and an order with 15,000
   steps, both apps through the same presses: how long until a page is as it stays, and the pictures while it is
   scrolled and pointed at. Needs `app/desktop` built with `pnpm build:test` and
