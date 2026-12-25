@@ -229,7 +229,8 @@ async function raise(a: Approvals, project: ProjectRef, machine: string, threadI
     }
   }
   // Work a new mail started sends, shares, deletes and spends nothing, in every mode and whoever approved it before.
-  const reaches = hidden || (asking !== undefined && !("allow" in asking)) || (visit !== undefined && hooks.visitCarriesData(input));
+  // Its last step on a site is refused here too: the person's yes would come to nothing (lead_calls/policy.ts).
+  const reaches = hidden || tool === CONFIRM_TOOL || (asking !== undefined && !("allow" in asking)) || (visit !== undefined && hooks.visitCarriesData(input));
   if (reaches && !(decided && "deny" in decided) && hooks.mailStarted(project, threadId)) decided = deny(MAIL_NEVER_SENDS);
   if (a.deps.hub.promptCurrent?.(project, threadId) === false) return;
   if (decided) {

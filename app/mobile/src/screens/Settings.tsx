@@ -1,7 +1,7 @@
 // Settings, behind the person's avatar on Chats: only what a person needs on the go, in the desktop Settings' document
 // look (List.tsx plain sections). Top to bottom:
 // - Account: the person (their picture or initials, which a tap offers to give or take away a photo; their name, changed
-//   in place; their role), the workspace and its connection, Pair Again once it refused this phone, and Disconnect where it does something the account's
+//   in place; their role; the workspace shown and its connection, as words), Pair Again once it refused this phone, and Disconnect where it does something the account's
 //   Sign Out doesn't (team.ts disconnectShown); then the workspaces this phone keeps and the fleetd account (Cloud.tsx).
 // - Notifications: the desktop's three switches for this phone (notifySwitches.ts), where the workspace keeps them, and
 //   Send a test; until iOS allows them, the one row that asks, or opens iOS Settings once refused there.
@@ -17,7 +17,7 @@ import * as Application from "expo-application";
 import Constants from "expo-constants";
 import { useFocusEffect, useNavigation, type NavigationProp } from "@react-navigation/native";
 import * as Notifications from "expo-notifications";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { ActionSheetIOS, Alert, AppState, Linking, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, useWindowDimensions, View } from "react-native";
 import { LOOKS, setLook, useLook } from "../appearance";
 import { newBuildWords } from "../appBuild";
@@ -178,7 +178,11 @@ export function Settings() {
   // At the accessibility text sizes the photo goes above the name and role, which get the row's whole width.
   const big = useWindowDimensions().fontScale >= 1.35;
   const picture = <Avatar person name={name} size={52} picture={me === undefined ? undefined : { personId: me, avatar: meAvatar }} />;
-  const tone = linkTone(hub.phase);
+  const where = (
+    <Text style={[type.subhead, { color: linkTone(hub.phase) === "down" ? t.danger : t.secondary }]} numberOfLines={big ? 4 : 2}>
+      {`${paired.hubName} · ${statusOf(hub.phase)}`}
+    </Text>
+  );
 
   return (
     <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: t.bg }} contentContainerStyle={{ paddingBottom: space.xxl }}>
@@ -187,10 +191,11 @@ export function Settings() {
           {me === undefined || meName === undefined ? (
             <>
               {picture}
-              <View style={[styles.meText, big && styles.meTextStacked]} accessible accessibilityLabel={name}>
+              <View style={[styles.meText, big && styles.meTextStacked]} >
                 <Text style={[styles.name, { color: t.label }]} numberOfLines={1}>
                   {name}
                 </Text>
+                {where}
               </View>
             </>
           ) : (
@@ -198,15 +203,10 @@ export function Settings() {
               <Pressable accessibilityRole="button" accessibilityLabel="Your photo" accessibilityHint="Chooses or removes your photo." hitSlop={8} onPress={onMe} style={({ pressed }) => pressed && styles.pressed}>
                 {picture}
               </Pressable>
-              <MyName saved={meName} role={role} big={big} />
+              <MyName saved={meName} role={role} big={big} where={where} />
             </>
           )}
         </View>
-        <ListRow
-          title={paired.hubName}
-          value={statusOf(hub.phase)}
-          issue={tone === "down" ? "warning" : undefined}
-        />
         {/* Refused (revoked on the workspace): its alert's Not Now leaves the way back here, as its Pair Again does. */}
         {hub.phase === "refused" ? <ListRow title={pairAgainTitle(DEVICE)} onPress={() => forget()} chevron={false} /> : null}
         {disconnectShown(paired, cloud !== null && account !== null) ? <ListRow title="Disconnect" destructive onPress={disconnect} chevron={false} /> : null}
@@ -322,7 +322,7 @@ function ToolOptions() {
  * Back with the keyboard still up takes the screen away before the field hears it was left, so going away saves what was
  * typed too; with no field left to say why the workspace refused that, an alert does.
  */
-function MyName({ saved, role, big }: { saved: string; role: string | undefined; big: boolean }) {
+function MyName({ saved, role, big, where }: { saved: string; role: string | undefined; big: boolean; where: ReactNode }) {
   const t = useTheme();
   const session = useSession();
   const [edit, setEdit] = useState<NameEdit>(atRest);
@@ -371,6 +371,7 @@ function MyName({ saved, role, big }: { saved: string; role: string | undefined;
           {role}
         </Text>
       )}
+      {where}
     </View>
   );
 }

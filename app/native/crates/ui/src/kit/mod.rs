@@ -22,7 +22,7 @@ pub(crate) mod toast;
 
 pub use avatar::{dot, person, workspace};
 pub use button::{Button, Kind, button, icon_button};
-pub use check::check;
+pub use check::{check, tick};
 pub use chip::chip;
 pub use code::{AIR, block, inline, said};
 pub use cover::covers;

@@ -45,6 +45,16 @@ describe("Open on your phone", () => {
     expect(fake.sessions.size).toBe(0);
   });
 
+  it("brings every workspace the computer had in the code, and opens the one it was shown in", async () => {
+    const other = await fake.team("other", ["ada@example.com"]);
+    const url = await fake.team("acme", ["ada@example.com"]);
+    const out = await handoffSignIn(ports(), fake.phoneGrant("acme", "ada@example.com", ["other"]));
+    expect(out).toMatchObject({ ok: true, picked: url });
+    if (!out.ok) return;
+    expect(out.teams.map((t) => t.ok && t.hub.hub).sort()).toEqual([other, url].sort());
+    expect(fake.keys.map((k) => k.team).sort()).toEqual(["acme", "other"]);
+  });
+
   it("a used or expired code is refused and pairs no additional device", async () => {
     await fake.team("acme", ["ada@example.com"]);
     const grant = fake.phoneGrant("acme", "ada@example.com");

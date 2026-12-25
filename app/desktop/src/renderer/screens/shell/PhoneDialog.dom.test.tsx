@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 // Open on your phone's dialog: on a cloud workspace a QR code of the cloud's one-time link, a fresh one as each runs
-// out a few times and then New code; the cloud's refusal as written with Try again; the phone's name once it is in.
+// out, a minute early, for ten minutes, and then New code; the cloud's refusal as written with Try again; the phone's name once it is in.
 // On a self-hosted hub the hub's pairing code, with how long it lasts. The link is never in the page's attributes.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -96,6 +96,32 @@ it("shows the cloud's link as a QR code, never in an attribute, and the iPhone a
   expect(opened).toEqual(["https://apps.apple.com/us/app/fleetd/id6828359033"]);
   expect(text()).toContain("Android: not yet.");
   expect(text()).not.toContain("Workspace");
+});
+
+it("shows each code for a minute of its two, so one scanned as it changes still has time, for ten minutes in all", async () => {
+  render();
+  await settle();
+  const pass = async (ms: number) => {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  };
+  for (let shown = 1; shown <= 8; shown++) {
+    expect(minted).toHaveLength(shown);
+    await pass(59_000);
+    expect(minted).toHaveLength(shown);
+    await pass(1_000);
+  }
+  // The ninth is the last, shown its whole life.
+  expect(minted).toHaveLength(9);
+  await pass(119_000);
+  expect(document.querySelector('svg[role="img"]')).not.toBeNull();
+  await pass(1_000);
+  expect(minted).toHaveLength(9);
+  expect(text()).toContain("This code ran out.");
+  act(() => button("New code")?.click());
+  await settle();
+  expect(minted).toHaveLength(10);
 });
 
 it("on a self-hosted hub, shows its pairing code with how long it lasts, and asks the cloud nothing", async () => {

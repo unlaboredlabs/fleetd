@@ -649,7 +649,7 @@ fn read<T>(
 }
 
 /// The vault's own reasons in the words of this page; anything else as the workspace says it.
-fn trouble(e: CallError) -> Trouble {
+pub(crate) fn trouble(e: CallError) -> Trouble {
     let ours = match e.reason.as_deref() {
         Some("vault_locked") => "The vault is locked. Unlock it under Settings › Vault.",
         Some("vault_rate_limited") => {

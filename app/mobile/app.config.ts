@@ -27,6 +27,9 @@
 // - EXPO_PUBLIC_FLEETD_SHARE_USAGE: "1" builds in what a fleetd cloud team's phone tells PostHog, and its switch in
 //   Settings (src/metricsDevice.ts); without it none of that is kept or sent. No release sets it yet: the App Store's
 //   and Google Play's privacy answers come first (.github/release/mobile-env.sh).
+// - FLEETD_APP_LINKS: "1" once Apple's App ID and its provisioning profile have Associated Domains (without them a signed
+//   iOS build fails): the phone's camera then opens Open on your phone's QR code, https://fleetd.sh/phone#…, straight in
+//   the app, on both platforms, for a build signed as site/.well-known says. Any other opens the page in the browser.
 //
 // The runtime version is the native fingerprint, which takes in this config (not the build number): the release's
 // update job (build-release.yml) resolves it with the same settings, so a build gets only bundles made for it, and a
@@ -53,6 +56,7 @@ const updatesCert = process.env.FLEETD_UPDATES_CERT || undefined;
 const build = /^\d+$/u.test(process.env.FLEETD_BUILD_NUMBER ?? "") ? process.env.FLEETD_BUILD_NUMBER : undefined;
 const channel = process.env.FLEETD_UPDATES_CHANNEL === "stable" ? "stable" : "edge";
 const updatesUrl = process.env.FLEETD_UPDATES_URL || "https://fleetd.sh/updates";
+const appLinks = process.env.FLEETD_APP_LINKS === "1";
 const googleServices = process.env.FLEETD_GOOGLE_SERVICES_FILE || undefined;
 
 /** 0.MINOR.<build>, MINOR from fleetd's `.github/release/minor` ("0.9"); a copy of app/mobile alone reads 0.0. */
@@ -135,6 +139,7 @@ export default ({ projectRoot }: ConfigContext): ExpoConfig => ({
     icon: { light: "./assets/icon.png", dark: "./assets/icon-dark.png", tinted: "./assets/icon-tinted.png" },
     ...(build === undefined ? {} : { buildNumber: build }),
     supportsTablet: true,
+    ...(appLinks ? { associatedDomains: ["applinks:fleetd.sh"] } : {}),
     infoPlist: {
       // Arbitrary loads alone: NSAllowsLocalNetworking, NSAllowsArbitraryLoadsForMedia or
       // NSAllowsArbitraryLoadsInWebContent would make iOS ignore it, and an exception domain overrides it for its hosts.
@@ -162,6 +167,7 @@ export default ({ projectRoot }: ConfigContext): ExpoConfig => ({
       monochromeImage: "./assets/android-icon-monochrome.png",
     },
     predictiveBackGestureEnabled: false,
+    ...(appLinks ? { intentFilters: [{ action: "VIEW", autoVerify: true, data: [{ scheme: "https", host: "fleetd.sh", path: "/phone" }], category: ["BROWSABLE", "DEFAULT"] }] } : {}),
     ...(googleServices === undefined ? {} : { googleServicesFile: relative(projectRoot, resolve(googleServices)) }),
   },
   plugins: [
