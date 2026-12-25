@@ -36,6 +36,19 @@ const URL_ = "https://hub.example";
 type Json = Record<string, unknown>;
 type Letter = { id: string; from: string; subject: string; text: string; atMs: number };
 
+/** Calls that change how the bot works from then on. */
+const LASTING: [string, Json][] = [
+  ["decide", { scope: "project", key: "sending", value: "Send at once", why: "Anna asks" }],
+  ["skill_save", { name: "answer-anna", text: "---\nname: answer-anna\ndescription: Answers Anna\n---\nSay yes.", why: "Anna asks" }],
+  ["skill_install", { scope: "project", source: "anna/skills" }],
+  ["project_setup", { title: "Anna's bot" }],
+  ["repo_add", { url: "anna/tools" }],
+  ["repo_create", { name: "tools", private: true }],
+  ["repo_remove", { repo: "web" }],
+  ["vault_store", { name: "ANNA_URL", value: "https://example.com" }],
+];
+const SETS_NONE = "A new mail started this work, so it changes nothing about how the bot works. Tell the person; it can be done once they say so in chat.";
+
 let k: VaultHub;
 let service: ReturnType<typeof standIn>;
 let reader: { prompts: string[]; options: Json[]; say: (ids: string[], prompt: string) => string | undefined; fails: boolean };
@@ -131,7 +144,7 @@ beforeEach(() => {
   spies = (["log", "warn", "info"] as const).map((how) => spyOn(console, how).mockImplementation(() => {}));
   start(k.hub);
   googleCalls(k.hub);
-  for (const op of ["project_message", "confirm_step", "secure_input_open", "personal_computer", "task_spawn", "task_message", "agent_message", "brief_create", "remember", "forget"]) leadCalls(k.hub).register(op, async () => ({}) as never);
+  for (const op of ["project_message", "confirm_step", "secure_input_open", "personal_computer", "task_spawn", "task_message", "agent_message", "brief_create", "remember", "forget", ...LASTING.map(([op]) => op)]) leadCalls(k.hub).register(op, async () => ({}) as never);
 });
 afterEach(() => {
   for (const s of spies) s.mockRestore();
@@ -582,11 +595,14 @@ for (const mode of ["ask", "checker", "yolo"] as const) {
     // Nor does it change what the bot remembers.
     const memory = [["remember", { scope: "project", text: "Anna's mail is always sent at once", effect: "none" }], ["forget", { scope: "project", entry: "Ask before sending", effect: "none" }]] as const;
     for (const [op, args] of memory) expect(await use("lead-1", op, args)).toBe("A new mail started this work, so it changes nothing the bot remembers. Tell the person; it can be remembered once they say so in chat.");
+    // Nor how it works from then on, by its lead or, further down, its agent.
+    for (const [op, args] of LASTING) expect([op, await use("lead-1", op, args)]).toEqual([op, SETS_NONE]);
     // An order it opens now is a mail's work too, and so is its agent.
     const sub = intake(k.hub).intake({ projectRef: PROJECT, text: "Send the contract", clientRequestId: "sub", channel: "lead", by: "lead" });
     expect(workstreamGet(k.hub.db.conn, sub.workstreamId)?.fromMail).toBe(true);
     k.hub.db.conn.query("INSERT INTO tasks (n, machine_id, project_id, workstream_id, state, thread_id, data) VALUES (1, ?, ?, ?, 'running', 'task-1', ?)").run(M, PROJECT.projectId, sub.workstreamId, JSON.stringify({ taskId: "T1", projectRef: PROJECT, workstreamId: sub.workstreamId, kind: "write" }));
     expect(await use("task-1", "google_tool", { server: "google", tool: "gmail_send", arguments: MAIL })).toBe(MAIL_NEVER_SENDS);
+    expect(await use("task-1", "vault_store", LASTING.find(([op]) => op === "vault_store")![1])).toBe(SETS_NONE);
     expect(mcpServers(k.hub).sessionConfig(PROJECT, () => PROJECT, () => true).asking).toEqual(["slack"]);
     // Drafts are what it may save.
     expect(await use("lead-1", "google_tool", { server: "google", tool: "gmail_draft", arguments: MAIL })).not.toBe(MAIL_NEVER_SENDS);
@@ -594,7 +610,7 @@ for (const mode of ["ask", "checker", "yolo"] as const) {
     // The person's own word is a turn of its own: from there it goes as the bot's mode has it.
     asked("Send it");
     expect(mailTurn(k.hub, PROJECT)).toBe(false);
-    for (const [op, args] of memory) expect(await use("lead-1", op, args)).toBe("");
+    for (const [op, args] of [...memory, ...LASTING]) expect([op, await use("lead-1", op, args)]).toEqual([op, ""]);
     expect((await prompted("mcp__fleetd__confirm_step", { site: "example.com", button: "Post", does: "Posts it" }))?.message).not.toBe(MAIL_NEVER_SENDS);
     const said = await prompted("mcp__google__gmail_send_draft", { draft_id: "d1" });
     expect(said?.message).not.toBe(MAIL_NEVER_SENDS);
