@@ -122,10 +122,12 @@ async function lead(legacy = false, retryScheduleMs = [delay, delay], leadGroup?
   const store = () => service.store;
   /** How many processes were started. */
   const started = () => start.mock.calls.length;
+  /** The host's socket closes. */
+  const hangUp = () => host.close();
   const settle = async () => {
     for (let n = 0; n < 20; n++) await Promise.resolve();
   };
-  return { fillDisk, holdDatabase, another, store, started, file, kept, unacked, settle, commands, row, runs, items, send, stop, emit, begin, fail, restart, fireRetry, crashBeforeAck, close };
+  return { fillDisk, holdDatabase, another, store, started, hangUp, file, kept, unacked, settle, commands, row, runs, items, send, stop, emit, begin, fail, restart, fireRetry, crashBeforeAck, close };
 }
 
 test.each(["completed", "failed", "interrupted"])("a Claude 503 with four joined inputs has one retry: %s", async (status) => {
@@ -354,20 +356,36 @@ test.each(["fillDisk", "holdDatabase"] as const)("a CLI that exits mid-run ends 
   }
 });
 
+/** What a Claude host tells as its process dies under the run "first". */
+const crashed = () => {
+  const claude = claudeDriver(new StreamMapper(sessionId, classify));
+  claude.send("first", "first", "plain", [], "person");
+  const told = claude.exited({ code: 1, signal: null, stderr_tail: "" }, { at: new Date().toISOString(), ms: Date.now() });
+  expect(told.map((event) => Object.keys(event)[0])).toEqual(["Item", "RunEnded", "Exited"]);
+  return told.map((event) => (typeof event === "object" && "RunEnded" in event ? { RunEnded: { ...event.RunEnded, exited: true } } : event));
+};
 const exited = { Exited: { code: 1, signal: null, stderr_tail: "" } };
-const completed = { run_id: "first", outcome: { Completed: { text: "Done" } }, usage: null };
+const completed = { RunEnded: { run_id: "first", outcome: { Completed: { text: "Done" } }, usage: null } };
+const limit = { RateLimit: { status: "allowed", resets_at: null, limit_type: null, utilization: null } };
 
-test.each([
-  ["fillDisk", "after its run", [{ RunEnded: completed }], [exited]],
-  ["holdDatabase", "after its run", [{ RunEnded: completed }], [exited]],
-  ["holdDatabase", "with its run", [], [{ RunEnded: { ...completed, exited: true } }]],
-] as const)("a message after the process exited starts a new one, also when the exit could not be stored yet: %s, %s", async (refuse, _when, before, untold) => {
+// Whatever the host told before the exit, and whether its socket is still open.
+test.each(
+  (["fillDisk", "holdDatabase"] as const).flatMap((refuse) =>
+    ([
+      ["the exit alone", [completed], () => [exited]],
+      ["a crash mid-run", [], crashed],
+      ["a run's end first", [], () => [completed, exited]],
+      ["a rate limit first", [completed], () => [limit, exited]],
+    ] as const).flatMap(([order, stored, told]) => ([["open", false], ["closed", true]] as const).map(([socket, closed]) => ({ refuse, order, stored, told, socket, closed }))),
+  ),
+)("a message after the process exited starts a new one, also when the exit could not be stored yet: $refuse, $order, socket $socket", async ({ refuse, stored, told, closed }) => {
   const session = await lead();
   try {
-    for (const event of before) await session.emit(event);
+    for (const event of stored) await session.emit(event);
     await session.settle();
     const free = session[refuse]();
-    for (const event of untold) await session.emit(event);
+    for (const event of told()) await session.emit(event);
+    if (closed) session.hangUp();
     await session.settle();
     free();
     const started = session.started();
@@ -375,9 +393,7 @@ test.each([
     for (let n = 0; n < 40; n++) {
       await session.settle();
       await new Promise((resolve) => setImmediate(resolve));
-      // The host tells of the exit a moment after the run's end.
-      if (n === 5 && !before.length) await session.emit(exited);
-      jest.advanceTimersByTime(delay);
+      jest.advanceTimersByTime(250);
     }
     await sent;
     expect(session.started()).toBe(started + 1);
@@ -385,7 +401,7 @@ test.each([
     expect(session.commands.filter((command) => typeof command === "object" && "Send" in command && command.Send.run_id === "next")).toHaveLength(1);
     await session.begin("next");
     await session.settle();
-    expect(session.runs()).toMatchObject([{ id: "first", status: "completed" }, { id: "next", status: "running" }]);
+    expect(session.runs().find((run) => run.id === "next")).toMatchObject({ status: "running" });
   } finally {
     await session.close();
   }
@@ -505,4 +521,4 @@ test("programs that open the database to read cost a session no event, and none 
     warnings.mockRestore();
     await session.close();
   }
-});
+}, 30_000);

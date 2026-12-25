@@ -2840,7 +2840,8 @@ export class SessionService {
     if (this.#session(id).local.superseded) throw invalid(`session ${id} was superseded by a newer thread`);
     if (this.#gated(this.#session(id)) && !turn) throw invalid("Bench start requires verification");
     const current = this.#live.get(id);
-    if (current && !current.closing && !current.died && !this.#bench?.offlineSocket) {
+    // `ending`: its process is gone, and the pump has yet to come to the exit.
+    if (current && !current.closing && !current.died && !current.link.ending && !this.#bench?.offlineSocket) {
       if (turn) await turn.check("handoff");
       return [current, undefined];
     }
@@ -3525,8 +3526,6 @@ exec /bin/sh "$@"
       const held = !(typeof raw === "object" && raw !== null && "Delta" in raw) && this.#databaseHeld();
       if (held) {
         refused = raw;
-        // Its process is gone already: a new message waits for the next start, not for this event.
-        if (typeof raw === "object" && raw !== null && ("Exited" in raw || ("RunEnded" in raw && raw.RunEnded.exited))) live.died = true;
         await held;
         if (live.link.detached) break;
         continue;
