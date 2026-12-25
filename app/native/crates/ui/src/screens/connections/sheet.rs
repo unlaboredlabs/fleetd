@@ -140,8 +140,8 @@ pub fn add(s: &mut App, id: &str, tx: &mut Tx) {
                 return;
             }
             let name = model::free_name(entry.id, &me.taken());
-            me.adding = Some((entry.id, Place::team(&name)));
-            s.send(Ask::Save(dialogs::named_set(entry, &name), Then::SignIn).into());
+            me.adding = Some(super::Adding { id: entry.id, place: Place::team(&name), here: true });
+            s.send(Ask::Save(dialogs::named_set(entry, &name), Then::Nothing).into());
         }
     }
 }
@@ -348,7 +348,7 @@ fn tiles(s: &App, cx: &Cx<App>, walk: &Walk, adds: Vec<Addable>, wide: usize, to
         let id = it.id;
         let going = match id {
             "tailscale" => busy(s, &Doing::TailnetOn),
-            _ => s.screens.connections.adding.as_ref().is_some_and(|(a, _)| *a == id),
+            _ => s.screens.connections.adding.as_ref().is_some_and(|a| a.id == id),
         };
         let tile = Tile {
             key: it.key(),

@@ -109,6 +109,13 @@ impl Typed {
     }
 }
 
+struct Adding {
+    id: &'static str,
+    place: Place,
+    /// Where it was pressed is still open, whatever page is on show there.
+    here: bool,
+}
+
 #[derive(Default)]
 pub struct State {
     /// The sheet is open.
@@ -131,7 +138,7 @@ pub struct State {
     doing: BTreeMap<Doing, Option<Trouble>>,
     signing: Option<Signing>,
     /// A service being connected from Add, and what went wrong with one.
-    adding: Option<(&'static str, Place)>,
+    adding: Option<Adding>,
     add_wrong: Option<String>,
     /// Google goes through the workspace's own app: its field shows.
     own_app: bool,
@@ -306,6 +313,9 @@ impl State {
         self.add_find.clear();
         self.since = None;
         self.whole = false;
+        if let Some(adding) = &mut self.adding {
+            adding.here = false;
+        }
     }
 }
 
@@ -622,17 +632,18 @@ fn saved(s: &mut App, at: Place, got: Result<Box<Server>, Trouble>) {
     if me.form.waits_for(&at) {
         return form::saved(s, got);
     }
-    if dialogs::saved(me, &at, &got) {
-        return;
+    if dialogs::adds(me, &at) {
+        return match got {
+            Ok(server) => sign_in_new(s, &server),
+            Err(why) => dialogs::not_added(me, &why),
+        };
     }
-    if let Some((id, _)) = me.adding.take_if(|(_, adding)| *adding == at) {
+    if let Some(Adding { id, here, .. }) = me.adding.take_if(|adding| adding.place == at) {
+        // Gone on to something else, no page opens: the list says that it wants a sign-in.
+        let here = here && matches!(me.nav.view, View::Add | View::List) && me.dialog.is_none();
         match got {
-            // Gone on to something else: the list says that it wants a sign-in.
-            Ok(_) if me.nav.view != View::Add || me.dialog.is_some() => {}
-            Ok(server) => {
-                to_list(me, items::key(&items::Thing::Server(at.clone())));
-                me.dialog = Some(Dialog::signing(&server, true));
-            }
+            Ok(server) if here => sign_in_new(s, &server),
+            Ok(_) => {}
             Err(why) => {
                 let name = model::NAMED.iter().find(|n| n.id == id).map_or(id, |n| n.label);
                 me.add_wrong = Some(format!("{name} didn't connect. {}", settings::parts::said(&why)));
@@ -649,6 +660,12 @@ fn saved(s: &mut App, at: Place, got: Result<Box<Server>, Trouble>) {
         going.wrong = Some(why);
         me.changing.insert(at, going);
     }
+}
+
+/// Its sign-in, over the list it is in now.
+fn sign_in_new(s: &mut App, server: &Server) {
+    to_list(mine(s), items::key(&items::Thing::Server(server.place())));
+    dialogs::sign_in(s, server);
 }
 
 fn removed(me: &mut State, at: &Place, why: Option<Trouble>) {

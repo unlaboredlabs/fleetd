@@ -325,6 +325,7 @@ fn a_named_service_is_one_press_and_its_dialog_closes_by_itself() {
     let new = server("notion", "https://mcp.notion.com/mcp", &oauth("none", ""));
     let at = Place::team("notion");
     w.hear(Heard::Saved(at.clone(), Ok(Box::new(one(&new)))));
+    assert!(matches!(w.ask(), Ask::SignIn(of) if of == at));
     let of = Of::Server(at.clone());
     let step = |step| Heard::Signing(Some(Signing { of: of.clone(), step, why: None, https: false }));
     w.hear(step(Step::Waiting { host: "notion.example".into() }));
@@ -333,6 +334,25 @@ fn a_named_service_is_one_press_and_its_dialog_closes_by_itself() {
     w.hear(works(&at));
     w.hear(step(Step::Done));
     assert!(w.state().dialog.is_none() && w.there("connection.notion"));
+}
+
+#[test]
+fn a_service_added_from_the_list_itself_opens_its_sign_in() {
+    let notion = one(&server("notion", "https://mcp.notion.com/mcp", &oauth("none", "")));
+    let at = Place::team("notion");
+    // An empty workspace has the services in the list's place, a short list has them under it; both on Settings' page too.
+    let ways: [fn() -> Window; 3] =
+        [|| sheet(&[]), || sheet(&[crm()]), || page(NONE, r#"{"apps":[]}"#)];
+    for way in ways {
+        let mut w = way();
+        w.frames();
+        assert!(w.state().nav.view == View::List);
+        w.click("add:notion");
+        w.saved();
+        w.hear(Heard::Saved(at.clone(), Ok(Box::new(notion.clone()))));
+        assert!(matches!(w.ask(), Ask::SignIn(of) if of == at));
+        assert!(w.state().dialog.is_some() && w.shown().contains("Sign in to Notion"));
+    }
 }
 
 #[test]
@@ -732,9 +752,21 @@ fn a_service_saved_late_takes_nobody_from_what_they_type() {
     w.click("add:notion");
     w.click("add:custom");
     w.types("https://mcp.linear.example/mcp");
+    w.asks();
     w.hear(Heard::Saved(Place::team("notion"), Ok(Box::new(one(&new)))));
     assert!(w.state().nav.view == View::Custom(None) && w.state().dialog.is_none());
     assert_eq!(w.state().form.set(&[]).unwrap().place.name, "linear");
+    assert!(!w.asks().iter().any(|ask| matches!(ask, Ask::SignIn(_))), "nor does a browser open");
+    // Nor for a sheet that was closed, though it is open again at its list.
+    let mut w = sheet(&[crm()]);
+    w.click("add:notion");
+    close(&mut w.rt.state);
+    show(&mut w.rt.state);
+    w.frames();
+    w.asks();
+    w.hear(Heard::Saved(Place::team("notion"), Ok(Box::new(one(&new)))));
+    assert!(w.state().dialog.is_none() && w.there("connection.notion"));
+    assert!(!w.asks().iter().any(|ask| matches!(ask, Ask::SignIn(_))));
 }
 
 #[test]

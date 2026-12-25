@@ -139,7 +139,6 @@ pub enum Ask {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Then {
     Nothing,
-    SignIn,
     Test,
 }
 
@@ -1136,10 +1135,8 @@ impl super::Area for Area {
                 let there = out.as_ref().ok().map(|s| s.place());
                 desk.say(Heard::Saved(place, out));
                 self.read(desk, What::Servers);
-                match (there, then) {
-                    (Some(place), Then::SignIn) => self.ask(desk, Ask::SignIn(place)),
-                    (Some(place), Then::Test) => self.test(desk, place),
-                    _ => {}
+                if let (Some(place), Then::Test) = (there, then) {
+                    self.test(desk, place);
                 }
             }
             Tag::Removed(place) => {

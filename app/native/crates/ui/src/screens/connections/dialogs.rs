@@ -9,10 +9,9 @@ use link::model::Trouble;
 use link::seal::Secret;
 use rune::{Cx, El, Tx, col, row, text};
 
-use super::items::{self, Thing};
 use super::model::{self, Named};
 use super::outside::{self, Hook, Made};
-use super::{State, begin, busy, github, hosts, mine, rows, stop, to_list};
+use super::{State, begin, busy, github, hosts, mine, rows, stop};
 use crate::State as App;
 use crate::kit::{self, Kind, field::field};
 use crate::screens::settings::{admin, parts};
@@ -54,7 +53,7 @@ impl Dialog {
         Dialog { over, busy: false, wrong: None }
     }
 
-    pub fn signing(server: &Server, asked: bool) -> Self {
+    fn signing(server: &Server) -> Self {
         let oauth = server.oauth.as_ref();
         let named = model::named_of(server).filter(|_| server.team());
         let named = named.or_else(|| {
@@ -70,7 +69,7 @@ impl Dialog {
             place: server.place(),
             label,
             named: named.is_some(),
-            asked,
+            asked: false,
             again: oauth.is_some_and(|o| o.signed_in.is_some()),
             why: oauth.and_then(|o| o.problem.clone()),
             host: model::Address::of(url).map(|a| a.host).unwrap_or_default(),
@@ -103,7 +102,7 @@ pub fn sign_in(s: &mut App, server: &Server) {
     stop(s);
     let me = mine(s);
     me.typed.wipe();
-    let mut dialog = Dialog::signing(server, false);
+    let mut dialog = Dialog::signing(server);
     if let Over::SignIn { named, asked, place, .. } = &mut dialog.over {
         *asked = *named;
         if *named {
@@ -166,7 +165,7 @@ fn add_another(s: &mut App) {
         dialog.busy = wrong.is_none();
         dialog.wrong = wrong;
         if dialog.busy {
-            s.send(Ask::Save(set, Then::SignIn).into());
+            s.send(Ask::Save(set, Then::Nothing).into());
         }
     }
 }
@@ -242,21 +241,15 @@ pub fn tidy(me: &mut State) {
     }
 }
 
-pub fn saved(me: &mut State, at: &Place, got: &Result<Box<Server>, Trouble>) -> bool {
-    let waits = me.dialog.as_ref().is_some_and(|d| {
+/// Whether the dialog waits for this one, another account of a service.
+pub fn adds(me: &State, at: &Place) -> bool {
+    me.dialog.as_ref().is_some_and(|d| {
         d.busy && matches!(d.over, Over::Another(_)) && me.typed.name.text.trim() == at.name
-    });
-    if !waits {
-        return false;
-    }
-    match got {
-        Ok(server) => {
-            to_list(me, items::key(&Thing::Server(at.clone())));
-            me.dialog = Some(Dialog::signing(server, true));
-        }
-        Err(why) => failed(me, |d| matches!(d, Over::Another(_)), parts::said(why)),
-    }
-    true
+    })
+}
+
+pub fn not_added(me: &mut State, why: &Trouble) {
+    failed(me, |d| matches!(d, Over::Another(_)), parts::said(why));
 }
 
 /// The work of the dialog that `is` it came to nothing. Another one, opened since, is left alone.
