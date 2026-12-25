@@ -1038,7 +1038,7 @@ impl Space {
                     let turn = self.turns.entry(s.bot.clone()).or_default();
                     turn.moved = s.moved;
                     turn.blocked.clone_from(&blocked);
-                    turn.modelless = s.fix.as_deref() == Some("connect_model");
+                    turn.fix = s.fix;
                     turn.paused = s.paused;
                     turn.warning = s.warning;
                     self.turned = true;
@@ -2079,6 +2079,35 @@ mod tests {
             !asks(&mut space, Some(list)),
             "the chat that was open stays"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn what_fixes_a_blocked_bot_is_told_in_the_hubs_word() {
+        let (mut space, all, dir) = heard("fix");
+        for fix in [
+            "connect_model",
+            "switch_on_model",
+            "billing",
+            "open_machine",
+        ] {
+            let json = format!(
+                r#"{{"rows":[{{"projectRef":{{"machineId":"devbox","projectId":"website"}},"agentsRunning":0,
+                "state":"blocked","blockedReason":"It can’t start","blockedFix":"{fix}"}}]}}"#
+            );
+            space.answer(
+                &mut Io::default(),
+                Tag::Status,
+                Ok(Json::parse_str(&json).unwrap()),
+            );
+            space.settled();
+            let told: Vec<Event> = all.lock().unwrap().drain(..).collect();
+            let turns = told.iter().find_map(|e| match e {
+                Event::Turns(turns) => Some(turns),
+                _ => None,
+            });
+            assert_eq!(turns.unwrap()[0].1.fix.as_deref(), Some(fix));
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

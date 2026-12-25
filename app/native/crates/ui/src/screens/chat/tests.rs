@@ -146,6 +146,20 @@ fn a_bill_not_paid_offers_billing_and_a_machine_of_ones_own_in_each_workspace() 
     let own = vec![machine("cloud", "degraded", true), machine("devbox", "online", false)];
     assert_eq!(tell(&mut rt, vec![Event::Machines(own)]), [false, true, false], "one of their own is there");
     assert_eq!(asks(), 0);
+    // Their own machine is away too: what the hub says fixes it is the way out, and nothing else.
+    tell(&mut rt, vec![Event::Machines(vec![machine("cloud", "offline", false)])]);
+    let ways = ["blocked.machine", "blocked.billing", "blocked.add", "blocked.connect", "blocked.models"];
+    for (fix, way) in [
+        ("open_machine", "blocked.machine"),
+        ("billing", "blocked.billing"),
+        ("connect_model", "blocked.connect"),
+        ("switch_on_model", "blocked.models"),
+    ] {
+        let turn = Turn { blocked: Some("It can’t start".into()), fix: Some(fix.into()), ..Turn::default() };
+        tell(&mut rt, vec![Event::Turns(vec![(bot.clone(), turn)])]);
+        let shown: Vec<&str> = ways.into_iter().filter(|key| rt.presented(key).is_some()).collect();
+        assert_eq!(shown, [way], "{fix}");
+    }
 }
 
 /// Each bot numbers its own messages, and a workspace its bots.

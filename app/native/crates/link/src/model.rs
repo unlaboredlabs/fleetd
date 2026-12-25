@@ -132,8 +132,8 @@ pub struct Turn {
     pub held: Option<(String, String)>,
     /// Why it can't start now, as the hub's status has it.
     pub blocked: Option<String>,
-    /// While it is blocked: a model is to be connected; the machine whose usage pause it is.
-    pub modelless: bool,
+    /// While it is blocked: what fixes it, in the hub's word; the machine whose usage pause it is.
+    pub fix: Option<String>,
     pub paused: Option<String>,
     /// What waits on people, loaded or not, and what its lead or an agent wants looked at, oldest first.
     pub open: Vec<Open>,

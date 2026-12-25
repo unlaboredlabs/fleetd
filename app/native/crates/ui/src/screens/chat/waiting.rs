@@ -420,11 +420,15 @@ fn blocked(s: &State, l: &Look) -> Option<El> {
     let turn = turn(s).filter(|t| live && t.held.is_none())?;
     let why = turn.blocked.clone().filter(|_| !super::open_bot(s).is_some_and(|b| b.working))?;
     let admin = pages::admin(s);
+    // A model, a plan or credits is the way out, whatever a machine of theirs does.
+    let fix = turn.fix.as_deref().unwrap_or_default();
+    let (connect, switch_on) = (fix == "connect_model", fix == "switch_on_model");
+    let model = connect || switch_on;
     // Where fleetd's computers took over, its own machine is no obstacle.
     let mut own = s.machines.iter().filter(|m| !m.agents_mac && !m.runner).peekable();
     let alone = own.peek().is_none();
     let down = own.find(|m| m.status != "online" && s.open.as_ref().is_some_and(|b| b.machine == m.id));
-    let down = down.filter(|_| admin && !turn.moved && !turn.modelless).map(|m| m.id.clone());
+    let down = down.filter(|_| admin && !turn.moved && !model && fix != "billing").map(|m| m.id.clone());
     let head = if why.is_empty() { "Blocked" } else { "Blocked:" };
     let label = format!("{head} {why}");
     let opens = |id: String| {
@@ -441,13 +445,14 @@ fn blocked(s: &State, l: &Look) -> Option<El> {
         does(t, "blocked.resume", label, label.into(), press).disabled(going)
     };
     let button = |key, says: &str, to| does(t, key, says, says.into(), page(to));
-    let paid = admin && down.is_none() && !turn.modelless && screens::admin::unpaid(s);
+    let paid = admin && down.is_none() && !model && screens::admin::unpaid(s);
     Some(
         says(l, "blocked", head, t.danger, why)
             .label(label.trim_end().to_string())
             .children(turn.paused.clone().map(resume))
             .children(down.map(|id| does(t, "blocked.machine", "Open machine", "Open machine".into(), opens(id))))
-            .children(turn.modelless.then(|| button("blocked.connect", "Connect", Page::Models)))
+            .children(connect.then(|| button("blocked.connect", "Connect", Page::Models)))
+            .children((admin && switch_on).then(|| button("blocked.models", "AI & models", Page::Models)))
             .children(paid.then(|| button("blocked.billing", "Billing", Page::Billing)))
             .children((paid && alone).then(|| button("blocked.add", "Add a machine", Page::Machines))),
     )
