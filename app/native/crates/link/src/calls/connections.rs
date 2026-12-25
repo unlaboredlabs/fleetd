@@ -337,6 +337,8 @@ pub struct Area {
     sign_in: Option<Follow>,
     turn: u64,
     trip: Option<Going>,
+    /// The guide asked for last: an answer for another one says nothing of what is typed now.
+    guide: Option<HostGuide>,
     /// When what is under way elsewhere is read again, already on its way.
     later: [bool; 2],
     /// How a page is opened, and how long a thread waits for a browser before it asks whether it still should.
@@ -363,6 +365,7 @@ impl Default for Area {
             sign_in: None,
             turn: 0,
             trip: None,
+            guide: None,
             later: [false; 2],
             open: cloud::browse,
             wait: back::WAIT,
@@ -1048,6 +1051,7 @@ impl super::Area for Area {
                 Self::act(desk, "tailnet_disconnect", "{}", SLOW, Act::TailnetOff);
             }
             Ask::HostGuide(g) => {
+                self.guide = Some(g.clone());
                 let input = Obj::new()
                     .str("host", &g.host)
                     .maybe(g.name.as_ref(), |o, v| o.str("name", v))
@@ -1190,6 +1194,7 @@ impl super::Area for Area {
                 desk.say(Heard::Did(Act::HostOff(h), why));
                 self.read(desk, What::Hosts);
             }
+            Tag::Asked(ask) if matches!(&*ask, Ask::HostGuide(g) if self.guide.as_ref() != Some(g)) => {}
             Tag::Asked(ask) => Self::tell(desk, &ask, "", got),
             Tag::Finished(knock) => {
                 let (title, line) = match wired::<FinishOut>(got) {

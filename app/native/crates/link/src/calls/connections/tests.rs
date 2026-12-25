@@ -366,6 +366,35 @@ fn a_code_hosts_key_is_sealed_and_a_disconnect_is_followed() {
     assert!(t.table.calls.is_empty(), "off show, nothing is read");
 }
 
+#[test]
+fn a_guide_for_what_was_typed_before_says_nothing() {
+    let mut t = trial();
+    let guide = |name: &str| HostGuide {
+        host: "gitcafe.com".into(),
+        name: Some(name.into()),
+        organization: None,
+        redirect: None,
+    };
+    let page = |name: &str| {
+        format!(
+            r#"{{"host":"gitcafe.com","page":"https://gitcafe.com/{name}","keyCommands":[],"needs":[],"scopes":[],"values":[]}}"#
+        )
+    };
+    t.ask(Ask::HostGuide(guide("old")));
+    t.ask(Ask::HostGuide(guide("older")));
+    t.ask(Ask::HostGuide(guide("new")));
+    let (first, second) = (t.table.calls.remove(0), t.table.calls.remove(0));
+    t.answer("host_app_guide", &page("new"));
+    t.table.calls = vec![first, second];
+    t.answer("host_app_guide", &page("old"));
+    t.refuse("host_app_guide", CallError::offline());
+    let said: Vec<_> = t.table.said.iter().collect();
+    assert!(
+        matches!(&said[..], [Heard::Guide(Ok(g))] if g.page.ends_with("/new")),
+        "{said:?}"
+    );
+}
+
 const APP: &str = r#"{"name":"fleetd-team","owner":"team","clientId":"Iv1","htmlUrl":"https://github.example/apps/fleetd-team","settingsUrl":"https://github.example/settings","installations":[]}"#;
 
 #[test]
