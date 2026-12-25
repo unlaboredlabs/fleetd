@@ -110,7 +110,10 @@ function ToolRead({ entry }: { entry: ToolOptionsEntry }) {
 function ToolForm({ entry }: { entry: ToolOptionsEntry }) {
   const save = useSaveOptions();
   const [kept, setKept] = useKept<Draft>(KEPT + entry.tool);
-  const draft = kept ?? draftOf(entry);
+  // What stands in the form while it leaves what is saved as it is: a row just added, a space typed. It is nothing to save,
+  // so it is kept no longer than the page is open.
+  const [idle, setIdle] = useState<Draft | null>(null);
+  const draft = kept ?? (idle?.from === savedAs(entry) ? idle : draftOf(entry));
   const edits = changed(draft, entry);
   // Someone else saved this tool since typing began: theirs isn't replaced unseen.
   const over = kept !== null && kept.from !== savedAs(entry);
@@ -121,11 +124,15 @@ function ToolForm({ entry }: { entry: ToolOptionsEntry }) {
   const problems = problemsOf(entry, draft, { flags: left || asked, rows: asked });
   const edit = (next: Partial<Draft>) => {
     setFailed(undefined);
-    setKept((was) => ({ ...(was ?? draftOf(entry)), ...next }));
+    const to = { ...draft, ...next };
+    const same = changed(to, entry) === null;
+    setIdle(same ? to : null);
+    setKept(() => (same ? null : to));
   };
   const setRow = (id: number, to: Partial<Row>) => edit({ variables: draft.variables.map((r) => (r.id === id ? { ...r, ...to } : r)) });
   const discard = () => {
     setKept(() => null);
+    setIdle(null);
     setFailed(undefined);
     setAsked(false);
   };

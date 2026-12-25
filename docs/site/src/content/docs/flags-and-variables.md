@@ -51,8 +51,10 @@ the tool's page in Settings names the machine and what was left out until you ch
 
 - The test shows that the tool starts, not that a value is right. A wrong proxy address still starts, and the first
   request to a model fails instead. Remove the variable to undo it.
-- What runs inside the tool can read a variable, as any program can. fleetd hides the value in chats and transcripts.
-  Values under 4 characters, small numbers and everyday words such as `true` aren't hidden.
+- What runs inside the tool can read a variable, as any program can. fleetd hides a secret value in chats and
+  transcripts, and from the model: one whose name says so (`KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `HEADERS` and the like),
+  or that looks like a key or an address with a password in it. An ordinary value such as `us-east-1` is left as it is,
+  so the agent can read the code it works on. Give a secret a name that says it is one.
 - A tool takes up to 20 flags and 30 variables. A value is one line of at most 4 KB.
 - They are the same for every bot. For a variable only one bot's commands need, use its [Vault](/docs/vault).
 - The phone shows what is set and what was left out. Changing it stays on desktop and web.

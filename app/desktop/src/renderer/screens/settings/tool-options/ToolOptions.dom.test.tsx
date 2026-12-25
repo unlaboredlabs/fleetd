@@ -163,6 +163,33 @@ it("refuses a variable of fleetd's own by name, and one with no value once it is
   expect(handed).toEqual([]);
 });
 
+it("is not saved only while something differs from what is saved", async () => {
+  await render();
+  await codex();
+  const was = flags().value;
+  const back = () => press("Back to Flags and variables");
+  const unsaved = () => document.body.textContent.includes("not saved");
+  await type(flags(), `${was} --more`);
+  expect(has("Discard")).toBe(true);
+  await type(flags(), `${was} `);
+  expect(flags().value).toBe(`${was} `);
+  expect(has("Discard")).toBe(false);
+  await type(flags(), was);
+  const rows = names().length;
+  await press("Add a variable");
+  expect(names()).toHaveLength(rows + 1);
+  expect(has("Discard")).toBe(false);
+  await press("Remove the new variable");
+  expect(names()).toHaveLength(rows);
+  await press("Add a variable");
+  await back();
+  expect(unsaved()).toBe(false);
+  await row("Codex");
+  await type(flags(), `${was} --more`);
+  await back();
+  expect(unsaved()).toBe(true);
+});
+
 it("sends what was typed, keeps a saved value nobody typed over, and forgets the typed one", async () => {
   await render();
   await codex();
