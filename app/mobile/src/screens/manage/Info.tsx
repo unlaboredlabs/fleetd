@@ -31,7 +31,7 @@ import { ListRow, ListSection } from "../../ui/List";
 import { EmptyState } from "../../ui/States";
 import { useNow } from "../time";
 import { deleteProject, readForDelete, readInfo, setArchived, withPart, type Info as InfoRead } from "./api";
-import { agentGroups, checklist, endedDetail, deleteBlocked, deleteWords, glanceOf, machineName, merges, mergesByDay, openChanges, runningFor, type AgentLine, type DeleteWords } from "./model";
+import { agentGroups, agentsListed, checklist, endedDetail, deleteBlocked, deleteWords, glanceOf, machineName, merges, mergesByDay, openChanges, runningFor, type AgentLine, type DeleteWords } from "./model";
 import { AgentLive, Hero, Landed } from "./InfoHero";
 import { useBot } from "../../ui/botState";
 import { errorWords, Problem, useBotLocked } from "./parts";
@@ -220,6 +220,7 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
   const [busy, setBusy] = useState<"delete" | "archive" | null>(null);
   const [typing, setTyping] = useState<DeleteWords | null>(null);
   const v = info.value;
+  const messages = dms ? (v?.dms ?? 0) : 0;
   // Memory lines waiting for this person's OK, as an owner or admin.
   const heldCount = useMemo(() => heldForMe(openItems, me), [openItems, me]);
   const pending = useMemo(
@@ -408,13 +409,13 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
           ))}
         </ListSection>
       ) : null}
-      {idle.length > 0 || finished.length > 0 || dms || v?.agents?.length === 0 || (v?.agents === undefined && info.reading) ? (
+      {agentsListed({ idle: idle.length, finished: finished.length, messages, agents: v?.agents?.length, reading: info.reading }) ? (
         <ListSection header="Agents" plain>
           {v?.agents === undefined && info.reading ? spinner : null}
           {idle.length > 0 ? <ListRow title={`${idle.length} idle`} onPress={() => navigation.push("AgentGroup", { key, group: "Idle", agents: idle })} /> : null}
           {finished.length > 0 ? <ListRow title={`${finished.length} finished`} onPress={() => navigation.push("AgentGroup", { key, group: "Finished", agents: finished })} /> : null}
           {v?.agents?.length === 0 ? <ListRow title="Nothing running" /> : null}
-          {dms && (v?.dms ?? 0) > 0 ? <ListRow title="Agent messages" value={countValue(v?.dms)} onPress={() => navigation.navigate("Dms", { key })} /> : null}
+          {messages > 0 ? <ListRow title="Agent messages" value={countValue(messages)} onPress={() => navigation.navigate("Dms", { key })} /> : null}
         </ListSection>
       ) : null}
 

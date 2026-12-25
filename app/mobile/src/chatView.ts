@@ -837,6 +837,12 @@ export const typedOffset = (y: number, newest: number, card: { readonly start: n
   return Math.abs(to - y) < 1 ? undefined : to;
 };
 
+/**
+ * Where a chat come back to is put, from `y`: its newest end where it was there (not `held` up the thread), and never
+ * past it, over the room a keyboard since gone had made. Undefined where it stands right.
+ */
+export const returnOffset = (y: number, newest: number, held: boolean): number | undefined => (y < newest - 1 || (!held && y > newest + 1) ? newest : undefined);
+
 /** The newest message among the rows on screen: read once seen, as chat apps mark it. */
 export const seenSeq = (rows: readonly ThreadRow[]): number | undefined => {
   let seq: number | undefined;

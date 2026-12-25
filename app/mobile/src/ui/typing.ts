@@ -12,6 +12,19 @@ export interface TypedCard {
 /** The chat's: the card being typed in, or null once its field is left. */
 export const Typing = createContext<(card: TypedCard | null) => void>(() => undefined);
 
+/** One wait at a time: the next takes the place of the one before, so two never scroll over each other. */
+export function oneWait() {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const clear = () => clearTimeout(timer);
+  return {
+    clear,
+    after: (ms: number, run: () => void) => {
+      clear();
+      timer = setTimeout(run, ms);
+    },
+  };
+}
+
 export function useTypedCard() {
   const field = useRef<ComponentRef<typeof TextInput>>(null);
   const card = useRef<ComponentRef<typeof View>>(null);

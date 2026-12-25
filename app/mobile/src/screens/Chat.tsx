@@ -31,7 +31,7 @@ import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { capsuleOf, findPinsShown } from "../messagePins";
 import { arrivalsOf, ENTER_MS, rowKeyOf, type Arrival, type Arrivals } from "../arrivals";
-import { agentName, answersOf, directReplyOf, farFailure, farOpening, farStep, isBotRelay, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, foldPictures, sentStrip, type Picture, cardOf, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, sameRow, seenSeq, selectThread, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, typedOffset, unmarked, viaNote, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
+import { agentName, answersOf, directReplyOf, farFailure, farOpening, farStep, isBotRelay, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, foldPictures, sentStrip, type Picture, cardOf, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, returnOffset, sameRow, seenSeq, selectThread, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, typedOffset, unmarked, viaNote, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
 import { archivedWords, deletedWords, isArchived, messagePlaceholder, chatItems, emptyChat, blockedStatus, holds, leadRun, onlyHello, leadStart, pickTransientStatus, replied, showBlock, transientStatusExpiryMs, useOwnTurn, useWakeHold, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem, type HumanRequest, type ProjectSummary, type SecretRequestItem, proposal, connectedLine, type Proposal } from "../desktop";
 import { shallowEqual, useHubMeta, useHubSelect, useSession, type RootParams } from "../hubContext";
 import { keptRunning } from "../machines";
@@ -89,7 +89,7 @@ import { ApprovalCard, ApprovalOutcomeLine } from "./ApprovalCard";
 import { BotRelayRow } from "./BotRelay";
 import { ArtifactCard, LinkedReports, ReportsList } from "./artifacts/ArtifactCard";
 import { listArtifacts, touchesArtifacts } from "./artifacts/api";
-import { Typing, type TypedCard } from "../ui/typing";
+import { oneWait, Typing, type TypedCard } from "../ui/typing";
 import { SecretCard, SignInCard } from "./SignIn";
 import { ImportCard, ImportOutcomeLine } from "./vault/ImportCard";
 import type { VaultImportCard } from "./vault/types";
@@ -511,6 +511,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   };
   // A card's field with the keyboard up: in view with its answers, once the keyboard and iOS have moved the thread.
   const typing = useRef<TypedCard | null>(null);
+  const [typedWait] = useState(oneWait);
   const frame = useRef<ComponentRef<typeof View>>(null);
   const threadRoom = useRef({ top: 0, end: 0 });
   threadRoom.current = { top, end: height - composerHeight };
@@ -531,12 +532,16 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   }, [keyboard, lift, reduce]);
   const onTyping = useCallback((card: TypedCard | null) => {
     typing.current = card;
-    if (card !== null) setTimeout(showTyped, TYPED_MS);
-  }, [showTyped]);
+    if (card === null) typedWait.clear();
+    else typedWait.after(TYPED_MS, showTyped);
+  }, [showTyped, typedWait]);
   useEffect(() => {
-    const shown = KeyboardEvents.addListener("keyboardDidShow", () => setTimeout(showTyped, TYPED_MS / 4));
-    return () => shown.remove();
-  }, [showTyped]);
+    const shown = KeyboardEvents.addListener("keyboardDidShow", () => typedWait.after(TYPED_MS / 4, showTyped));
+    return () => {
+      shown.remove();
+      typedWait.clear();
+    };
+  }, [showTyped, typedWait]);
   // The status bar's tap goes a screen older, as chat apps' does, never to the newest end.
   const olderByAScreen = () => {
     following.current = false;
@@ -548,12 +553,20 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   // the newest end. Not while the app is away or another screen covers the chat (Info, a live screen).
   const focused = useIsFocused();
   // Another screen over the chat takes the keyboard down, and the thread keeps the room it made for it: back at the
-  // newest end, it is put there again.
+  // newest end, it is put there again. Not as it first opens: it lands by itself then.
+  const covered = useRef(false);
+  const holding = useRef(false);
+  holding.current = heldAt !== null;
   useEffect(() => {
-    if (!focused) return Keyboard.dismiss();
+    if (!focused) {
+      covered.current = true;
+      return Keyboard.dismiss();
+    }
+    if (!covered.current) return;
+    covered.current = false;
     const back = requestAnimationFrame(() => {
-      const { y } = scrolled.current;
-      if (heldAt === null && Math.abs(y - newestEnd()) > 1) list.current?.scrollToOffset({ offset: newestEnd(), animated: false });
+      const offset = returnOffset(scrolled.current.y, newestEnd(), holding.current);
+      if (offset !== undefined) list.current?.scrollToOffset({ offset, animated: false });
     });
     return () => cancelAnimationFrame(back);
   }, [focused]);

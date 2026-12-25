@@ -321,3 +321,6 @@ export const figuresOf = (g: Pick<Glance, "merged" | "orders">): ReadonlyArray<{
   ...(g.orders > 0 ? [{ key: "orders", value: g.orders, label: g.orders === 1 ? "Order open" : "Orders open" }] : []),
 ];
 
+/** Whether a bot's page has an Agents section: only with a row to put in it (its working agents are under Now). */
+export const agentsListed = (a: { readonly idle: number; readonly finished: number; readonly messages: number; readonly agents: number | undefined; readonly reading: boolean }): boolean =>
+  a.idle > 0 || a.finished > 0 || a.messages > 0 || a.agents === 0 || (a.agents === undefined && a.reading);

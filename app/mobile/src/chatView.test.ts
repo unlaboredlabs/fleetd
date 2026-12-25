@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { chatStarters, bubbles, cardOf, isPutAway, openAskParts, previewOf, selectThread, threadRows, typedOffset, withScreens } from "./chatView";
+import { chatStarters, bubbles, cardOf, isPutAway, openAskParts, previewOf, returnOffset, selectThread, threadRows, typedOffset, withScreens } from "./chatView";
 import { chatItems, emptyChat, type ChatItem, type ChatMessage, type ProjectSummary } from "./desktop";
 import { parseReportBlock } from "./report";
 
@@ -98,6 +98,14 @@ it("keeps a card's field and its answers between the bar and the composer while 
   expect(typedOffset(-300, -300, { start: 350, end: 460 }, room)).toBeUndefined();
   // Too tall for the room: the field, over its answers.
   expect(typedOffset(500, -300, { start: 150, end: 700 }, room)).toBe(450);
+});
+
+it("puts a chat come back to at its newest end only where it was there, and never past it", () => {
+  expect(returnOffset(-310, 0, false)).toBe(0);
+  expect(returnOffset(0, 0, false)).toBeUndefined();
+  // Up the thread: left there, unless the keyboard that made the room under it is gone.
+  expect(returnOffset(900, 0, true)).toBeUndefined();
+  expect(returnOffset(-150, 0, true)).toBe(0);
 });
 
 it.each(["command_approval", "secret_request", "sign_in"])("opens the chat at the card that waits, a form's too: %s", (kind) => {

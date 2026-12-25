@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { OrderCard, ProjectSettings, ProjectSummary, PrRow } from "../../desktop";
 import { agentStatus, failedReason } from "../agent/model";
-import { createRefusal, deleteConfirmed, deleteWords, figuresOf, glanceOf, mergesByDay, modelWords, runningFor, type AgentLine } from "./model";
+import { agentsListed, createRefusal, deleteConfirmed, deleteWords, figuresOf, glanceOf, mergesByDay, modelWords, runningFor, type AgentLine } from "./model";
 
 const AT = "2026-10-28T10:00:00Z";
 
@@ -134,6 +134,14 @@ describe("glanceOf", () => {
     const prs = [merged(local(20, 1)), merged(local(14, 12)), merged(local(13, 12))];
     const orders = [{ state: "open" }, { state: "open" }, { state: "closed" }] as OrderCard[];
     expect(glanceOf(agents, prs, orders, now)).toEqual({ working: 2, merged: 2, orders: 2 });
+  });
+
+  it("has no Agents section without a row for it", () => {
+    const none = { idle: 0, finished: 0, messages: 0, agents: 2, reading: false };
+    // Its agents all at work (under Now), and none wrote to another.
+    expect(agentsListed(none)).toBe(false);
+    expect(agentsListed({ ...none, agents: undefined })).toBe(false);
+    expect([{ messages: 3 }, { idle: 1 }, { finished: 1 }, { agents: 0 }, { agents: undefined, reading: true }].map((a) => agentsListed({ ...none, ...a }))).toEqual([true, true, true, true, true]);
   });
 
   it("shows numbers only once there is something to count", () => {
