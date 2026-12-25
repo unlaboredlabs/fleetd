@@ -1,0 +1,93 @@
+# The experimental native desktop app (app/native) on a Mac: checked, built and measured as native.yml does on Linux.
+# Mac runners are few and fleetd's edge, nightly and release builds need them, so no pull request or push starts it. It
+# looks once an hour at main, and only for app code it hasn't checked yet, or by hand (Actions › Native app on a Mac ›
+# Run workflow), always on main. One runs at a time, shared with native-release.yml. It doesn't start while a build of
+# main waits for a Mac, and stops when one begins to (app/native/release/give-way.sh); the next hour tries again.
+name: Native app on a Mac
+
+on:
+  schedule:
+    - cron: "47 * * * *"
+  workflow_dispatch:
+
+# At most one native Mac job in the whole repo.
+concurrency:
+  group: native-mac
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    # Named, so that a failure before a pipe counts.
+    shell: bash
+    working-directory: app/native
+
+# As in native.yml.
+env:
+  FLEETD_NATIVE_ACCOUNTS_URL: https://accounts.fleetd.dev
+  FLEETD_NATIVE_WORKOS_CLIENT_ID: client_01M75KC5MJ3MV0ECKD55KPR1G2
+
+jobs:
+  look:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      go: ${{ steps.look.outputs.go }}
+      tree: ${{ steps.look.outputs.tree }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tree=$(git rev-parse HEAD:app/native)
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+          # A finished run leaves a file named after the code it checked, whether it passed or failed.
+          done=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=native-macos-arm64-$tree" --jq .total_count)
+          if [ "$GITHUB_EVENT_NAME" = schedule ] && [ "$done" != 0 ]; then
+            echo "This code was checked already." | tee -a "$GITHUB_STEP_SUMMARY"
+          elif release/give-way.sh | tee -a "$GITHUB_STEP_SUMMARY"; then
+            echo "go=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  mac:
+    needs: look
+    if: needs.look.outputs.go == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: release/give-way.sh watch
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - run: rustup toolchain install
+      - run: ./rune.sh
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      # What only a Mac can break: its crash records, its menu, and a window without a title bar.
+      - run: cargo test --locked -p fleetd-native
+      - run: cargo test --locked -p ui --test window
+      - run: cargo build --locked --release -p fleetd-native -p bench-window
+      - run: bun bench/run.ts --json target/numbers.json
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: native-macos-arm64-${{ needs.look.outputs.tree }}
+          # The lock file is always there, so a run that failed early counts as done too.
+          path: |
+            app/native/target/release/fleetd-native
+            app/native/target/numbers.json
+            app/native/Cargo.lock
