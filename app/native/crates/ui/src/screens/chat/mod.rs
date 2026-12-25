@@ -29,7 +29,7 @@ use rune::{Cx, El, GrowthSpec, ScrollSpec, Spring, TextEdit, Tx, col, el, memo, 
 use crate::State as App;
 use crate::face::Mood;
 use crate::icons::{self, icon};
-use crate::kit::icon_button;
+use crate::kit::{self, Kind, icon_button};
 use crate::screens::{self, Screen};
 use crate::theme::{self, QUICK, Theme, Weight, radius};
 use crate::words;
@@ -634,7 +634,7 @@ fn older(s: &mut App) {
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let t = theme::of(cx);
     let Some(bot) = open_bot(s) else {
-        return none(s, t);
+        return none(s, cx, t);
     };
     let side = s.shell.room();
     let side = side + super::panel::width(s, cx);
@@ -916,12 +916,14 @@ fn oldest(s: &App, l: &Look) -> El {
         .child(text(says).font(theme::xs()).color(t.quiet))
 }
 
-fn none(s: &App, t: &'static Theme) -> El {
+fn none(s: &App, cx: &Cx<App>, t: &'static Theme) -> El {
     let says = if s.known && s.bots.is_empty() {
         "No bots here yet"
     } else {
         ""
     };
+    let start = |s: &mut App, _: &mut Tx| screens::start::open(s);
+    let start = || kit::button(cx, "chat.start", "Get started", Kind::Primary, start).build();
     col()
         .key("chat")
         .w_full()
@@ -929,6 +931,7 @@ fn none(s: &App, t: &'static Theme) -> El {
         .center()
         .gap(12.0)
         .child(text(says).font(theme::md()).color(t.quiet))
+        .children(screens::start::offered(s).then(start))
 }
 
 const STARTERS: [&str; 3] = [

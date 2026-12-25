@@ -297,6 +297,7 @@ areas! {
     files: Files,
     find: Find,
     projects: Projects,
+    start: Start,
     automations: Automations,
     skills: Skills,
     settings: Settings,
