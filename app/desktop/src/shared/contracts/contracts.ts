@@ -1997,9 +1997,18 @@ export type Automation = {
   /** A one-time schedule that has run: when. It starts nothing more by itself; Run now still runs it. */
   doneAt?: Timestamp;
   lastRun?: AutomationRun;
+  /** The newest mail it has handled. */
+  lastMail?: AutomationLastMail;
+  /**
+   * New mail starts it: a reader with no tools looks at each mail first, and only one that needs the person opens an
+   * order, which saves drafts and never sends. It has no schedule, webhook or watch beside it.
+   */
+  mail?: AutomationMail;
   name: string;
   /** The schedule's next run; absent while paused, without a schedule, or once a one-time schedule has run. */
   nextRunAt?: Timestamp;
+  /** What its row says beside the rest: that it stopped by itself and why, or that so much mail comes that it reports once an hour. */
+  note?: string;
   /** A paused automation's schedule and webhook start nothing; Run now still runs it. */
   paused: boolean;
   projectRef: ProjectRef;
@@ -2020,6 +2029,8 @@ export type Automation = {
 
 export type AutomationCreateInput = {
   clientRequestId: string;
+  /** Start it on new mail, and on nothing else: no schedule, webhook or watch goes with it. */
+  mail?: AutomationMail;
   name: string;
   projectRef: ProjectRef;
   prompt: string;
@@ -2050,18 +2061,37 @@ export type AutomationDeleteOutput = {
 
 export type AutomationId = string;
 
+/** The newest mail an automation has handled. */
+export type AutomationLastMail = {
+  at: Timestamp;
+  from: string;
+  subject: string;
+};
+
 export type AutomationListInput = {
   projectRef: ProjectRef;
 };
 
 export type AutomationListOutput = {
   automations: Automation[];
+  /** The Google accounts this bot can hear new mail of now, none when it has none; absent from older hubs. */
+  mailAccounts?: MailAccount[];
   /** The nightly memory refresh, listed with them as a built-in row; absent from older hubs. */
   memoryRefresh?: MemoryRefreshJob;
   next?: string;
   truncated?: boolean;
   /** The watcher presets this bot can have now (`deploys` only when its GitHub repo has deployments); absent from older hubs. */
   watchable?: WatchKind[];
+};
+
+/** Which new mail starts an automation. With neither `from` nor `search` it is the primary inbox; the two exclude each other. */
+export type AutomationMail = {
+  /** The bot's Google connection by name (google, google-2). Leave out when the bot has one; the hub fills it in. */
+  account?: string;
+  /** Only mail from these: addresses (anna@example.com) or whole domains (example.com). */
+  from?: string[];
+  /** Only mail a Gmail search finds, such as label:invoices. */
+  search?: string;
 };
 
 export type AutomationPauseInput = {
@@ -2096,6 +2126,11 @@ export type AutomationRun = {
   endedAt?: Timestamp;
   /** A scheduled run the hub was down for, run once on its return: by how many minutes. */
   lateMin?: number;
+  /**
+   * A mail run: the mails it read, together when they came together. One that found nothing for the person is done, with
+   * no order and nothing said.
+   */
+  mails?: AutomationRunMail[];
   /** Its message in the bot's chat: the line a watcher posted, or the lead's first message for the run's order. */
   messageId?: ChatMessageId;
   /** A watcher's run on a model whose endpoint publishes no price: it has no `costUsd`. */
@@ -2119,6 +2154,17 @@ export type AutomationRunId = string;
 
 export type AutomationRunInput = {
   automationId: AutomationId;
+};
+
+/** A mail a run was about. Its text is never kept. */
+export type AutomationRunMail = {
+  /** Why it needs the person, in the reader's words; absent when it doesn't. */
+  finding?: string;
+  from: string;
+  /** Gmail's own id of the mail. */
+  messageId: string;
+  subject: string;
+  threadId: string;
 };
 
 export type AutomationRunOutput = {
@@ -2158,12 +2204,14 @@ export type AutomationSchedule = {
 };
 
 /** What started a run. */
-export type KnownAutomationTrigger = "schedule" | "webhook" | "manual";
+export type KnownAutomationTrigger = "schedule" | "webhook" | "mail" | "manual";
 /** KnownAutomationTrigger, or a value from a newer hub. */
 export type AutomationTrigger = KnownAutomationTrigger | (string & {});
 
 export type AutomationUpdateInput = {
   automationId: AutomationId;
+  /** Which mail it hears about now, whole; only for one that new mail starts. */
+  mail?: AutomationMail;
   name?: string;
   prompt?: string;
   /** true: take its schedule off. */
@@ -6975,6 +7023,14 @@ export type MachineStatus = "online" | "offline" | "degraded";
 
 /** How sure the matcher is that new work repeats a piece in flight. */
 export type MatchStrength = "weak" | "strong" | "exact";
+
+/** A Google account a bot can read, by its connection. */
+export type MailAccount = {
+  /** Its address, once known. */
+  account?: string;
+  /** The connection's name: google, google-2. */
+  name: string;
+};
 
 export type McpArg = string;
 
@@ -13074,7 +13130,7 @@ export type ToolPermission = {
 /** The hub's policy for one tool. */
 export type ToolPolicy = "read" | "ask" | "blocked";
 
-/** A thing an asking tool's input names by its id alone, looked up beside it: a mail thread, an event or a file. */
+/** A thing an asking tool's input names by its id alone, looked up beside it: a mail thread, a draft, an event or a file. */
 export type ToolAbout = {
   /** When an event ends as it stands: a local time in `timezone`, or a day. */
   end?: string;
@@ -13090,10 +13146,14 @@ export type ToolAbout = {
   moreGuests?: boolean;
   /** When an event starts as it stands: a local time in `timezone`, or a day. */
   start?: string;
+  /** What a saved draft says, as plain text. */
+  text?: string;
   /** The clock `start` and `end` are read on: the change's own, else the event's. */
   timezone?: string;
-  /** The thread's subject or the event's title, empty when it has none, or the file's name. */
+  /** The thread's, the draft's or the event's own name, empty when it has none, or the file's. */
   title: string;
+  /** Everyone a saved draft goes to, copies included. */
+  to?: string[];
 };
 
 /**
@@ -14532,6 +14592,8 @@ export type Workstream = {
   /** Absent while draft. */
   brief?: Brief;
   createdAt: Timestamp;
+  /** A new mail started it, or work a mail started opened it: nothing goes out from it, in any approval mode. */
+  fromMail?: true;
   headline?: string;
   headlineAt?: Timestamp;
   projectRef: ProjectRef;

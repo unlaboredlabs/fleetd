@@ -3678,8 +3678,16 @@
           "$ref": "#/$defs/AutomationUsage",
           "description": "A watcher's runs over the last 24 hours: how many, how many spoke up, and what they cost."
         },
+        "lastMail": {
+          "$ref": "#/$defs/AutomationLastMail",
+          "description": "The newest mail it has handled."
+        },
         "lastRun": {
           "$ref": "#/$defs/AutomationRun"
+        },
+        "mail": {
+          "$ref": "defs.json#/$defs/AutomationMail",
+          "description": "New mail starts it: a reader with no tools looks at each mail first, and only one that needs the person opens an order,\nwhich saves drafts and never sends. It has no schedule, webhook or watch beside it."
         },
         "name": {
           "maxLength": 80,
@@ -3690,6 +3698,13 @@
         "nextRunAt": {
           "$ref": "defs.json#/$defs/Timestamp",
           "description": "The schedule's next run; absent while paused, without a schedule, or once a one-time schedule has run."
+        },
+        "note": {
+          "maxLength": 300,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string",
+          "description": "What its row says beside the rest: that it stopped by itself and why, or that so much mail comes that it reports once an hour."
         },
         "paused": {
           "description": "A paused automation's schedule and webhook start nothing; Run now still runs it.",
@@ -3737,6 +3752,10 @@
         "clientRequestId": {
           "minLength": 1,
           "type": "string"
+        },
+        "mail": {
+          "$ref": "defs.json#/$defs/AutomationMail",
+          "description": "Start it on new mail, and on nothing else: no schedule, webhook or watch goes with it."
         },
         "name": {
           "maxLength": 80,
@@ -3825,6 +3844,30 @@
       ],
       "type": "object"
     },
+    "AutomationLastMail": {
+      "properties": {
+        "at": {
+          "$ref": "defs.json#/$defs/Timestamp"
+        },
+        "from": {
+          "maxLength": 300,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "subject": {
+          "maxLength": 300,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "at",
+        "from",
+        "subject"
+      ],
+      "type": "object"
+    },
     "AutomationListInput": {
       "properties": {
         "projectRef": {
@@ -3841,6 +3884,14 @@
         "automations": {
           "items": {
             "$ref": "#/$defs/Automation"
+          },
+          "maxItems": 50,
+          "type": "array"
+        },
+        "mailAccounts": {
+          "description": "The Google accounts this bot can hear new mail of now, none when it has none; absent from older hubs.",
+          "items": {
+            "$ref": "#/$defs/MailAccount"
           },
           "maxItems": 50,
           "type": "array"
@@ -3959,6 +4010,14 @@
           "minimum": 0,
           "type": "integer"
         },
+        "mails": {
+          "description": "A mail run: the mails it read, together when they came together. One that found nothing for the person is done, with no\norder and nothing said.",
+          "items": {
+            "$ref": "#/$defs/AutomationRunMail"
+          },
+          "maxItems": 200,
+          "type": "array"
+        },
         "messageId": {
           "$ref": "defs.json#/$defs/ChatMessageId",
           "description": "Its message in the bot's chat: the line a watcher posted, or the lead's first message for the run's order."
@@ -4021,6 +4080,49 @@
       },
       "required": [
         "automationId"
+      ],
+      "type": "object"
+    },
+    "AutomationRunMail": {
+      "description": "A mail a run was about. Its text is never kept.",
+      "properties": {
+        "finding": {
+          "maxLength": 300,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string",
+          "description": "Why it needs the person, in the reader's words; absent when it doesn't."
+        },
+        "from": {
+          "maxLength": 300,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "messageId": {
+          "description": "Gmail's own id of the mail.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_-]*$",
+          "type": "string"
+        },
+        "subject": {
+          "maxLength": 300,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "threadId": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_-]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "messageId",
+        "threadId",
+        "from",
+        "subject"
       ],
       "type": "object"
     },
@@ -4146,7 +4248,8 @@
         {
           "enum": [
             "schedule",
-            "webhook"
+            "webhook",
+            "mail"
           ],
           "type": "string"
         },
@@ -4162,6 +4265,10 @@
       "properties": {
         "automationId": {
           "$ref": "defs.json#/$defs/AutomationId"
+        },
+        "mail": {
+          "$ref": "defs.json#/$defs/AutomationMail",
+          "description": "Which mail it hears about now, whole; only for one that new mail starts."
         },
         "name": {
           "maxLength": 80,
@@ -12354,6 +12461,29 @@
       },
       "required": [
         "machine"
+      ],
+      "type": "object"
+    },
+    "MailAccount": {
+      "description": "A Google account a bot can read, by its connection.",
+      "properties": {
+        "account": {
+          "description": "Its address, once known.",
+          "maxLength": 254,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "name": {
+          "description": "The connection's name: google, google-2.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
       ],
       "type": "object"
     },

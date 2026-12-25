@@ -56,7 +56,7 @@ Each tool below says when only one of them gets it.
 
 ### Automations
 
-- <span id="automation_create"></span>`automation_create`: Make an automation that runs on a schedule, or once at a set time. Lead only.
+- <span id="automation_create"></span>`automation_create`: Make an automation that runs on a schedule, once at a set time, or when new mail comes. Lead only.
 - <span id="automation_list"></span>`automation_list`: List the bot's automations. Lead only.
 - <span id="automation_update"></span>`automation_update`: Change, pause or resume an automation. Lead only.
 - <span id="automation_delete"></span>`automation_delete`: Delete an automation. Lead only.

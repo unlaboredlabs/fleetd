@@ -264,6 +264,20 @@ test("two members' order results in one wake wake the lead once per payer, never
   expect(later).toEqual([result(b), result(shared)]);
 });
 
+test("an order a mail started wakes the lead in a turn of its own, whoever pays for it", async () => {
+  const { hub } = hubOf();
+  const order = (more: object) =>
+    new LeadRecords(hub.db).workstreamCreate({ projectRef: bot, title: "Report", text: "Report", channel: "lead", by: "lead", at: AT, clientRequestId: crypto.randomUUID(), startedBy: ada, ...more } as never).workstream.workstreamId;
+  const [report, mail] = [order({}), order({ fromMail: true })];
+  const wakes = new LeadWakes(hub);
+  const later: unknown[] = [];
+  wakes.trigger = (_r, t) => void later.push(t);
+  leadWiring(hub).ports.send = async () => false;
+  const result = (workstreamId: string) => ({ kind: "line", line: "task_result", workstreamId, text: `${workstreamId} is done` }) as const;
+  await wakes["flushInner"](bot, [result(report), result(mail), result(report)]);
+  expect(later).toEqual([result(mail)]);
+});
+
 test("a node that can't take each turn's account never runs another person's turn on the lead's account", async () => {
   expect(CAPABILITIES).toContain(CAP_TURN_ACCOUNT);
   const { accounts, said, sends, turn } = hubOf({ oldNode: true });

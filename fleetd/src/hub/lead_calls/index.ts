@@ -12,9 +12,10 @@ import type { Hub } from "../api/hub.ts";
 import { offlineBench } from "../train/bench.ts";
 import { jcs } from "../train/bench_jcs.ts";
 import { callOrder, TOUCHING_OPS, touched } from "../chat/about.ts";
+import { leavesMail, mailWork } from "../leads/inputs.ts";
 import { outsideEveryProject, projectIndexForCwd } from "./cwd.ts";
 import { decodeFrame } from "./decode.ts";
-import { checkCall } from "./policy.ts";
+import { checkCall, checkMailWork } from "./policy.ts";
 import { directoryOver, projectsOn, type Directory, type WorkspaceProject } from "./store.ts";
 import type {
   BenchReport,
@@ -278,6 +279,7 @@ export class LeadCalls {
       throw new ToolError("forbidden", "Offline Bench requires a current trial reviewer");
     }
     checkCall(agent, frame.call);
+    checkMailWork(frame.call, () => mailWork(this.hub, projectRef, agent, frame.threadId), () => leavesMail(this.hub, frame.call));
     const caller: LeadCaller = { by: leadBy(projectRef), projectRef, agent, via: machineId };
     if (bench) caller.benchReport = benchReport;
     if (frame.threadId !== undefined) caller.threadId = frame.threadId;
@@ -310,7 +312,10 @@ export class LeadCalls {
       threadId: hosted.threadId,
       via: machineId,
     };
-    return Promise.resolve().then(() => handler(caller, call));
+    return Promise.resolve().then(() => {
+      checkMailWork(call, () => mailWork(this.hub, hosted.projectRef, hosted.agent, hosted.threadId), () => leavesMail(this.hub, call));
+      return handler(caller, call);
+    });
   }
 
   /**

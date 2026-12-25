@@ -14,6 +14,7 @@
 // Orders open and close through the leads area's intake (`intake(hub)`), and a lead starts with `leads(hub).autoStart`.
 import type {
   Automation,
+  AutomationMail,
   AutomationRun,
   AutomationRunState,
   AutomationSchedule,
@@ -35,6 +36,7 @@ import { leads } from "../leads/index.ts";
 import { threadMachineOf, threadOf } from "../leads/stored.ts";
 import { chat } from "../chat/index.ts";
 import { chatPerson } from "../leads/zone.ts";
+import { mailAccounts, mailServer } from "../google/index.ts";
 import { unknownProject } from "../leads/seams.ts";
 import { intake, type IntakeInput } from "../leads/workstreams.ts";
 import { clip } from "../leads/text.ts";
@@ -45,6 +47,8 @@ import { store } from "../store/hub_store.ts";
 import { isoMs, parseMs } from "../store/time.ts";
 import { LATE_AFTER_MS } from "../wakes/index.ts";
 import { checkWatch, cronOf, isCheckIn, lastDay, named, PRESETS, watchers } from "../watchers/index.ts";
+import { checkMail, CROWDED_NOTE, mailOrderText } from "./mail.ts";
+import { mailWatch } from "./mail_watch.ts";
 import {
   atMs,
   AUTOMATIONS_PER_PROJECT,
@@ -103,6 +107,8 @@ export type NewAutomation = {
   clientRequestId?: string;
   /** A watcher (hub/watchers): its schedule comes from `every`, in `schedule`'s zone; it has no webhook. */
   watch?: AutomationWatch;
+  /** New mail starts it (mail_watch.ts), and nothing else does. */
+  mail?: AutomationMail;
 };
 
 /** An edit: only the fields given change. */
@@ -117,6 +123,8 @@ export type Edit = {
   confirmed?: boolean;
   /** A watcher's new frequency or profile; its kind stays. */
   watch?: AutomationWatch;
+  /** Which mail New mail hears about from now on, whole. */
+  mail?: AutomationMail;
 };
 
 /** What starts a run. */
@@ -126,14 +134,16 @@ export type Start =
   /** The webhook, with its body. */
   | { kind: "webhook"; payload: string }
   /** The schedule, due at `dueMs`. */
-  | { kind: "schedule"; dueMs: number };
+  | { kind: "schedule"; dueMs: number }
+  /** New mail that a look found (mail_watch.ts). */
+  | { kind: "mail" };
 
 const decode = (data: string) => JSON.parse(data) as Automation;
 const decodeRun = (data: string) => JSON.parse(data) as AutomationRun;
 
 /** Bind the confirmed fields to the order at intake. A rename or a later confirmation of the same version is fine. */
 const revision = (a: Automation) => new Bun.CryptoHasher("sha256")
-  .update(JSON.stringify([a.automationId, a.prompt, a.schedule?.cron, a.schedule?.at, a.schedule?.tz]))
+  .update(JSON.stringify([a.automationId, a.prompt, a.schedule?.cron, a.schedule?.at, a.schedule?.tz, ...(a.mail === undefined ? [] : [a.mail])]))
   .digest("hex");
 
 const notFound = (id: string) => new ToolError("not_found", `There is no automation ${id}.`, "automation_list shows the bot's automations.");
@@ -330,8 +340,8 @@ export class Automations {
     }
   }
 
-  /** The run whose order is still open, if any: any of its runs, since a skipped trigger is newer than the one it skipped for. */
-  private active(id: string): AutomationRun | undefined {
+  /** The run whose order is still open, or that looks or reads now, if any: any of its runs, since a skipped trigger is newer than the one it skipped for. */
+  active(id: string): AutomationRun | undefined {
     const rows = this.hub.db.all<{ data: string }>(
       "SELECT data FROM automation_runs WHERE automation_id = ? AND state = 'running' ORDER BY at_ms DESC",
       [id],
@@ -355,6 +365,20 @@ export class Automations {
   private watchOf(_r: ProjectRef, w: AutomationWatch): AutomationWatch {
     const { profile: _, ...out } = checkWatch(w);
     return out;
+  }
+
+  /**
+   * Which mail, checked, with its account by name: the one it had (`before`) or the bot's one when none is named. Refused
+   * for an account the bot wasn't given.
+   */
+  private mailOf(r: ProjectRef, m: AutomationMail, before?: string): AutomationMail {
+    const { account, ...which } = checkMail(m);
+    const has = mailAccounts(this.hub, r).map((x) => x.name);
+    if (has.length === 0) throw invalid("This bot has no Google account whose mail it can read.", "A person connects Google in Connections, with Gmail ticked, and gives it to this bot.");
+    const name = account ?? (before !== undefined && has.includes(before) ? before : has.length === 1 ? has[0] : undefined);
+    if (name === undefined) throw invalid("This bot has more than one Google account.", `Name one as mail.account: ${has.join(", ")}.`);
+    if (!has.includes(name)) throw invalid(`This bot can't read mail through '${name}'.`, `It can through ${has.join(", ")}.`);
+    return { account: name, ...which };
   }
 
   get(id: string): Automation | undefined {
@@ -458,6 +482,10 @@ export class Automations {
         webhook: false,
       };
     }
+    if (input.mail !== undefined && (input.schedule !== undefined || input.webhook || watch !== undefined)) {
+      throw invalid("New mail starts this automation, so it has no schedule, webhook or watch.", "Leave them out, or make a second automation for them.");
+    }
+    const mail = input.mail === undefined ? undefined : this.mailOf(r, input.mail);
     const schedule = input.schedule === undefined ? undefined : kept(input.schedule);
     const now = this.now();
     const next = schedule === undefined ? undefined : nextAfter(schedule, now);
@@ -484,6 +512,7 @@ export class Automations {
       paused: false,
       ...(next === undefined ? {} : { nextRunAt: isoMs(next) }),
       ...(watch === undefined ? {} : { watch }),
+      ...(mail === undefined ? {} : { mail }),
       createdBy: input.by,
       ...(input.person ? { askedBy: input.person } : {}),
       confirmed: input.confirmed,
@@ -507,6 +536,7 @@ export class Automations {
         secret === undefined ? null : hex(secretHash(secret)),
         JSON.stringify(a),
       );
+    if (mail !== undefined) mailWatch(this.hub).changed();
     this.changedEvent(a, "created", input.by, input.person);
     this.signal();
     return [a, secret];
@@ -519,6 +549,10 @@ export class Automations {
     a = { ...a };
     if (a.watch !== undefined) edit = this.watchEdit(a, edit);
     else if (edit.watch !== undefined) throw invalid(`${a.name} is an automation, not a watcher.`, "Make a watcher of its own instead.");
+    if (a.mail !== undefined) {
+      if (edit.schedule || edit.webhook === true) throw invalid(`New mail starts ${a.name}, so it has no schedule or webhook.`, "Change which mail it hears about with mail, or make a second automation.");
+      if (edit.mail !== undefined) a.mail = this.mailOf(a.projectRef, edit.mail, a.mail.account);
+    } else if (edit.mail !== undefined) throw invalid(`New mail doesn't start ${a.name}.`, "Make an automation of its own for new mail instead.");
     if (edit.name !== undefined) a.name = edit.name;
     if (edit.prompt !== undefined) a.prompt = edit.prompt;
     if (edit.watch !== undefined) a.watch = edit.watch;
@@ -538,6 +572,7 @@ export class Automations {
     a.updatedAt = isoMs(now);
     this.put(a);
     if (edit.webhook === false || secret !== undefined) this.setHash(id, secret);
+    if (edit.mail !== undefined) mailWatch(this.hub).changed();
     this.changedEvent(a, "edited", by, person);
     this.signal();
     return [this.withLastRun(a), secret];
@@ -580,7 +615,7 @@ export class Automations {
     const a = this.row(id);
     if (!a) throw notFound(id);
     const o = shown !== null && typeof shown === "object" && !Array.isArray(shown) ? (shown as Record<string, unknown>) : {};
-    const same = o.prompt === a.prompt && Bun.deepEquals(o.schedule ?? null, a.schedule ?? null);
+    const same = o.prompt === a.prompt && Bun.deepEquals(o.schedule ?? null, a.schedule ?? null) && Bun.deepEquals(o.mail ?? null, a.mail ?? null);
     if (!same) return a.confirmed === true;
     if (a.confirmed !== true) {
       const marked = { ...a, confirmed: true, updatedAt: isoMs(this.now()) };
@@ -592,18 +627,25 @@ export class Automations {
 
   /**
    * Paused: its schedule and webhook start nothing. Resumed: the schedule goes on from now; what it missed while
-   * paused doesn't run, and a one-time schedule whose time passed meanwhile is refused until it has a new one.
+   * paused doesn't run, and a one-time schedule whose time passed meanwhile is refused until it has a new one. New mail
+   * hears of what comes from now on, and is refused while the bot can't read its account.
    */
   pause(id: string, paused: boolean, by: string, person?: PersonRef): Automation {
     const found = this.row(id);
     if (!found) throw notFound(id);
     if (found.paused === paused) return this.withLastRun(found);
+    if (found.mail !== undefined && !paused) {
+      const at = mailServer(this.hub, found.projectRef, found.mail.account ?? "");
+      if (typeof at === "string") throw invalid(at, "Its account can be changed as well.");
+    }
     const now = this.now();
     const a: Automation = { ...found, paused };
+    delete a.note;
     if (a.schedule !== undefined && !paused && a.doneAt === undefined) a.nextRunAt = isoMs(nextAfter(a.schedule, now));
     else delete a.nextRunAt;
     a.updatedAt = isoMs(now);
     this.put(a);
+    if (a.mail !== undefined) mailWatch(this.hub).changed();
     this.changedEvent(a, paused ? "paused" : "resumed", by, person);
     this.signal();
     return this.withLastRun(a);
@@ -613,6 +655,7 @@ export class Automations {
   rotate(id: string, by: string, person?: PersonRef): [Automation, string] {
     const found = this.row(id);
     if (!found) throw notFound(id);
+    if (found.mail !== undefined) throw invalid(`${found.name} has no webhook.`, "Make a second automation for one.");
     const secret = newSecret();
     const a = { ...found, webhook: true, updatedAt: isoMs(this.now()) };
     this.put(a);
@@ -629,6 +672,7 @@ export class Automations {
       c.query("DELETE FROM automation_runs WHERE automation_id = ?").run(id);
       c.query("DELETE FROM automations WHERE automation_id = ?").run(id);
     });
+    if (a.mail !== undefined) mailWatch(this.hub).changed();
     this.changedEvent(a, "deleted", by, person);
     this.signal();
   }
@@ -646,6 +690,63 @@ export class Automations {
     return a;
   }
 
+  // ---- new mail (mail_watch.ts) --------------------------------------------------------------------------------------
+
+  /** Every automation new mail starts, switched on or not. */
+  ofMail(): Automation[] {
+    return this.hub.db.all<{ data: string }>("SELECT data FROM automations WHERE json_extract(data, '$.mail') IS NOT NULL ORDER BY rowid").map((x) => decode(x.data));
+  }
+
+  /** Switched off by itself, saying why on its row; a person switches it on again. */
+  endMail(id: string, note: string): void {
+    const a = this.row(id);
+    if (!a || a.paused) return;
+    const out: Automation = { ...a, paused: true, note, updatedAt: isoMs(this.now()) };
+    this.put(out);
+    this.changedEvent(out, `stopped hearing about new mail: ${note}`, "hub");
+  }
+
+  /** What its row says beside the rest while it is on; undefined takes it off. */
+  noteMail(id: string, note: string | undefined): void {
+    const a = this.row(id);
+    if (!a || a.paused || a.note === note) return;
+    const { note: _, ...rest } = a;
+    const out: Automation = { ...rest, ...(note === undefined ? {} : { note }) };
+    this.put(out);
+    this.changedEvent(out, note === undefined ? "hears about new mail as usual" : `says: ${note}`, "hub");
+  }
+
+  lastMail(id: string, lastMail: NonNullable<Automation["lastMail"]>): void {
+    const a = this.row(id);
+    if (a) this.put({ ...a, lastMail });
+  }
+
+  /** A run of new mail as it stands; `seen` "read" once its reader's word is on it. */
+  keepRun(run: AutomationRun, seen?: "read"): AutomationRun {
+    const out = storedRun(run);
+    this.putRun(out);
+    if (seen !== undefined) this.hub.db.conn.query("UPDATE automation_runs SET seen = ? WHERE run_id = ?").run(seen, run.runId);
+    return out;
+  }
+
+  /** Ends a run that opened no order. */
+  endRun(run: AutomationRun, state: "done" | "failed" | "stopped", extra: { why: string; costUsd?: number; noPrice?: true }): AutomationRun {
+    const out = storedRun({ ...run, ...extra, why: why(extra.why), state, endedAt: isoMs(this.now()) });
+    this.putRun(out);
+    const a = this.row(run.automationId);
+    if (a) this.runEvent(a, out, state === "done" ? extra.why : `${state}: ${extra.why}`);
+    return out;
+  }
+
+  /** Opens the order for the mails of `run` the reader picked, and starts the lead with it. */
+  async actOnMail(id: string, run: AutomationRun): Promise<void> {
+    const a = this.row(id);
+    if (!a) return;
+    const out = this.openOrder(a, run, undefined);
+    if (out.workstreamId === undefined) this.runEvent(a, out, "failed: its order could not be opened");
+    else await this.wakeLead(a, out);
+  }
+
   // ---- runs ----------------------------------------------------------------------------------------------------------
 
   /**
@@ -659,6 +760,11 @@ export class Automations {
       if (run.state === "running") watchers(this.hub).later(a, run);
       return run;
     }
+    // Run now on New mail looks now; the look of a mail that came is under way already.
+    if (a.mail !== undefined) {
+      if (run.state === "running" && start.kind === "manual") mailWatch(this.hub).later(a, run);
+      return run;
+    }
     await this.wakeLead(a, run);
     return run;
   }
@@ -668,6 +774,7 @@ export class Automations {
     const a = this.get(id);
     if (!a) throw notFound(id);
     if (this.pruneIfRemoved(a)) throw notFound(id);
+    if (a.mail !== undefined && a.paused && start.kind === "manual") throw invalid(`${a.name} is switched off.`, "Switch it on first; it then hears about mail from that moment on.");
     const now = this.now();
     const trigger: AutomationTrigger = start.kind;
     const busy = this.active(id);
@@ -677,7 +784,7 @@ export class Automations {
         ? undefined
         : busy.workstreamId !== undefined
           ? "the last run's order is still open"
-          : a.watch !== undefined
+          : a.watch !== undefined || a.mail !== undefined
             ? "the last look is still going"
             : "the last run is still starting";
     const webhook = start.kind === "webhook";
@@ -751,8 +858,8 @@ export class Automations {
       } else this.runEvent(a, run, `kept for later: ${keptWhy}`);
       return [a, run];
     }
-    // A watcher's run opens no order: watchers start its look.
-    if (a.watch !== undefined) {
+    // A watcher's run opens no order: watchers start its look. New mail's opens one once its reader picked a mail.
+    if (a.watch !== undefined || a.mail !== undefined) {
       this.runEvent(a, run, "looking");
       return [a, run];
     }
@@ -777,12 +884,13 @@ export class Automations {
   private openOrder(a: Automation, run: AutomationRun, payload: string | undefined): AutomationRun {
     const opened = this.intake({
       projectRef: a.projectRef,
-      text: orderText(a, run, payload),
+      text: a.mail === undefined ? orderText(a, run, payload) : this.mailText(a, run),
       clientRequestId: run.runId,
       channel: "automation",
       automationRevision: revision(a),
       by: `automation:${a.automationId}`,
       ...(a.askedBy ? { startedBy: a.askedBy } : {}),
+      ...(a.mail === undefined ? {} : { fromMail: true as const }),
     });
     const out: AutomationRun =
       "workstreamId" in opened
@@ -790,6 +898,19 @@ export class Automations {
         : storedRun({ ...run, state: "failed", why: why(opened.error), endedAt: isoMs(this.now()) });
     this.putRun(out);
     return out;
+  }
+
+  private mailText(a: Automation, run: AutomationRun): string {
+    const account = a.mail?.account ?? "google";
+    const at = mailServer(this.hub, a.projectRef, account);
+    return mailOrderText({
+      automation: a,
+      runId: run.runId,
+      account,
+      ...(typeof at === "string" ? {} : { address: at.address }),
+      mails: (run.mails ?? []).filter((m) => m.finding !== undefined),
+      ...(a.note === CROWDED_NOTE ? { crowded: true } : {}),
+    });
   }
 
   /**
@@ -801,6 +922,12 @@ export class Automations {
     const a = this.row(run.automationId);
     // A watcher's run has no order to open; watchers' sweep ends one whose look a stop cut off.
     if (a?.watch !== undefined) return run;
+    // New mail's has one to open once its reader's word is kept; until then its look goes on, or `MailWatch` ended it.
+    if (a?.mail !== undefined) {
+      const seen = this.hub.db.all<{ seen: string | null }>("SELECT seen FROM automation_runs WHERE run_id = ?", [run.runId])[0]?.seen;
+      if (seen !== "read") return run;
+      if (!run.mails?.some((m) => m.finding !== undefined)) return this.endRun(run, "done", { why: "None of its mail needed you." });
+    }
     const payload = this.hub.db.all<{ payload: string | null }>("SELECT payload FROM automation_runs WHERE run_id = ?", [run.runId])[0]?.payload;
     if (!a) {
       const failed = storedRun({
@@ -914,6 +1041,7 @@ export class Automations {
       ).run(r.machineId, r.projectId);
       c.query("DELETE FROM automations WHERE machine_id = ? AND project_id = ?").run(r.machineId, r.projectId);
     });
+    if (gone.some((a) => a.mail !== undefined)) mailWatch(this.hub).changed();
     for (const a of gone) this.changedEvent(a, "deleted with its bot", "hub");
     if (gone.length > 0) this.signal();
     return gone;
@@ -1103,7 +1231,7 @@ export class Automations {
   }
 
   private runEvent(a: Automation, run: AutomationRun, what: string): void {
-    const by = run.trigger === "schedule" ? "on schedule" : run.trigger === "webhook" ? "from its webhook" : "by Run now";
+    const by = run.trigger === "schedule" ? "on schedule" : run.trigger === "webhook" ? "from its webhook" : run.trigger === "mail" ? "for new mail" : "by Run now";
     this.event(a, "automation.run", clip(`Automation “${a.name}” ran ${by}: ${what}`, 200), {
       runId: run.runId,
       trigger: run.trigger,

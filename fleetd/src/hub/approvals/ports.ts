@@ -159,6 +159,8 @@ export type ApprovalHooks = {
   floor(shown: Record<string, unknown>): string | undefined;
   /** A visit whose link carries data (project_lead/review.rs `visit_url` + `carries_data`). */
   visitCarriesData(input: unknown): boolean;
+  /** Whether a new mail started what the bot's lead does now in `threadId`: then nothing goes out, in any mode. */
+  mailStarted(project: ProjectRef, threadId: string): boolean;
   /** A shell command YOLO still refuses (project_lead/shell_guard.rs `refused`). */
   shellRefused(command: string): string | undefined;
   /** An action the checker never judges (project_lead/checker.rs `always_asks`). */
@@ -239,6 +241,7 @@ export const defaultHooks = (): ApprovalHooks => ({
   siteVisit: () => undefined,
   floor: () => undefined,
   visitCarriesData: () => false,
+  mailStarted: () => false,
   shellRefused: () => undefined,
   alwaysAsks: () => false,
   vaultSealTo: () => undefined,

@@ -897,9 +897,30 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Create a bot automation: name, prompt (each run opens an order), optional schedule (cron 0 9 * * 1-5 or once at 2026-11-03T18:00; tz defaults to last writer). Only people add webhooks. Call automation_confirm if runs act. watch makes a watcher.",
+   "description": "Create a bot automation: name, prompt (each run opens an order), optional schedule (cron 0 9 * * 1-5 or once at 2026-11-03T18:00; tz defaults to last writer). Only people add webhooks. Call automation_confirm if runs act. watch makes a watcher. mail starts it on new Gmail (drafts, never sends), name and prompt optional: tell the person in one line which mail.",
    "inputSchema": {
     "properties": {
+     "mail": {
+      "description": "Only when a person asks for it. {}: the primary inbox; else from or search.",
+      "properties": {
+       "account": {
+        "description": "google or google-2, if several.",
+        "type": "string"
+       },
+       "from": {
+        "description": "Addresses or domains.",
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       "search": {
+        "description": "Gmail search, such as label:invoices.",
+        "type": "string"
+       }
+      },
+      "type": "object"
+     },
      "name": {
       "maxLength": 80,
       "minLength": 1,
@@ -985,10 +1006,6 @@
       "type": "object"
      }
     },
-    "required": [
-     "name",
-     "prompt"
-    ],
     "type": "object"
    }
   },
@@ -1009,12 +1026,30 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Change an automation's name, prompt or schedule (removeSchedule: true drops it), or pause (paused: true) or resume (false) it; fields left out stay.",
+   "description": "Change an automation's name, prompt, mail or schedule (removeSchedule: true drops it), or pause (paused: true) or resume (false) it; fields left out stay.",
    "inputSchema": {
     "properties": {
      "automationId": {
       "pattern": "^au_[A-Za-z0-9_-]{6,40}$",
       "type": "string"
+     },
+     "mail": {
+      "description": "All of which mail, as in automation_create.",
+      "properties": {
+       "account": {
+        "type": "string"
+       },
+       "from": {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       "search": {
+        "type": "string"
+       }
+      },
+      "type": "object"
      },
      "name": {
       "maxLength": 80,
@@ -3945,6 +3980,23 @@
    }
   },
   "automation_create": {
+   "/mail": {
+    "expected": "struct AutomationMail",
+    "fields": [
+     "account",
+     "from",
+     "search"
+    ]
+   },
+   "/mail/account": {
+    "expected": "a string"
+   },
+   "/mail/from": {
+    "expected": "a sequence"
+   },
+   "/mail/search": {
+    "expected": "a string"
+   },
    "/name": {
     "expected": "a string"
    },
@@ -4002,6 +4054,23 @@
    "/automationId": {
     "expected": "a string",
     "pattern": "expected a string matching ^au_[A-Za-z0-9_-]{6,40}$, got {got}"
+   },
+   "/mail": {
+    "expected": "struct AutomationMail",
+    "fields": [
+     "account",
+     "from",
+     "search"
+    ]
+   },
+   "/mail/account": {
+    "expected": "a string"
+   },
+   "/mail/from": {
+    "expected": "a sequence"
+   },
+   "/mail/search": {
+    "expected": "a string"
    },
    "/name": {
     "expected": "a string"

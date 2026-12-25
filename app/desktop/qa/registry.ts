@@ -204,6 +204,8 @@ export interface Screen {
 const CHAT = "#/project/devbox/dcffccea-c5a7-40a6-940d-7f70239ffa22";
 /** The storefront bot's Vault. */
 const BOT_VAULT = "#/settings/project-vault?for=devbox/dcffccea-c5a7-40a6-940d-7f70239ffa22";
+/** Its Automations. */
+const BOT_AUTOMATIONS = "#/settings/automations?for=devbox/dcffccea-c5a7-40a6-940d-7f70239ffa22";
 /** A bot of another workspace (the person's screenshot, W890): no fixture's hub lists it. */
 const STRAY_BOT = "#/project/hosted/9e95bb40-7023-4211-b29d-e790a41455c8";
 
@@ -496,6 +498,31 @@ export const screens: readonly Screen[] = [
         expect((await row.locator("[data-act='open']").boundingBox())?.width ?? 0, `${String(of)}: its name's width`).toBeGreaterThan(30);
       }
       await checkConnectionRows(page);
+    },
+  },
+  // A bot's Automations: New mail's row among the others, its form as it opens and with nothing said, and a run's mails.
+  { id: "settings.automations", route: BOT_AUTOMATIONS, fixtures: ["typical"] },
+  {
+    id: "settings.automations.editor",
+    route: BOT_AUTOMATIONS,
+    fixtures: ["typical"],
+    variant: "new-mail",
+    open: async (page) => {
+      await page.getByRole("button", { name: "New automation" }).click();
+      await page.getByRole("menuitem", { name: "New mail…" }).click();
+      await page.getByRole("button", { name: "Senders" }).click();
+      await page.getByRole("button", { name: "Save" }).click();
+      await page.getByText("Give at least one address or domain.").waitFor();
+    },
+  },
+  {
+    id: "settings.automations.runs",
+    route: BOT_AUTOMATIONS,
+    fixtures: ["typical"],
+    variant: "new-mail",
+    open: async (page) => {
+      await page.getByRole("button", { name: "New mail: more" }).click();
+      await page.getByRole("menuitem", { name: "Runs" }).click();
     },
   },
   { id: "settings.hub.denied", route: "#/settings/hub/usage", fixtures: ["admin-member", "cloud-people-member"] },

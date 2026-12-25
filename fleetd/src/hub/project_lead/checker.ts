@@ -21,6 +21,20 @@ export function approvals(c: Database, r: ProjectRef): ProjectApprovals {
 /** Whether the project's "Ask me before it acts" is one that asks: Every send or When unsure, not Never. */
 export const asks = (c: Database, r: ProjectRef): boolean => approvals(c, r).mode !== "yolo";
 
+/** Whether an order a new mail started is open, whatever became of the automation. */
+export const mailOpen = (c: Database, r: ProjectRef): boolean =>
+  c.query("SELECT 1 FROM workstreams WHERE machine_id = ? AND project_id = ? AND state = 'open' AND json_extract(data, '$.fromMail') = 1 LIMIT 1").get(r.machineId, r.projectId) !== null;
+
+/**
+ * Whether the lead's calls to its connections come to the approval step: on a bot that asks, and on any that has New
+ * mail, on or paused, or an order one started still open, since work a mail started sends nothing on Never either
+ * (approvals/permissions.ts `mailStarted`).
+ */
+export const holdsSends = (c: Database, r: ProjectRef): boolean =>
+  asks(c, r) ||
+  mailOpen(c, r) ||
+  c.query("SELECT 1 FROM automations WHERE machine_id = ? AND project_id = ? AND json_extract(data, '$.mail') IS NOT NULL LIMIT 1").get(r.machineId, r.projectId) !== null;
+
 export function setApprovals(c: Database, r: ProjectRef, mode: ApprovalMode): void {
   c.query(
     `INSERT INTO project_approvals (machine_id, project_id, mode) VALUES (?, ?, ?)

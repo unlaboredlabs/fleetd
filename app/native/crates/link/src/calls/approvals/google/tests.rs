@@ -83,6 +83,29 @@ fn a_reply_says_what_it_answers_or_that_it_could_not_be_looked_up() {
     );
 }
 
+#[test]
+fn a_saved_draft_says_who_it_goes_to_and_its_text_or_that_it_could_not_be_looked_up() {
+    let draft = r#"{"draft_id":"d1"}"#;
+    let known = Looked {
+        to: Some(vec!["Anna <anna@example.com>".into()]),
+        text: Some("Yes.\r\nSam".into()),
+        ..titled("Re: Contract")
+    };
+    let a = asked("gmail_send_draft", draft, &known);
+    assert_eq!(
+        facts(&a),
+        ["To: Anna <anna@example.com>", "Subject: Re: Contract"]
+    );
+    assert_eq!(a.text, Some(("Message", "Yes.\nSam".into())));
+    assert_eq!(above(&a), ["To Anna <anna@example.com>"]);
+    let unknown = ask("gmail_send_draft", draft).unwrap();
+    assert_eq!(
+        above(&unknown),
+        ["Couldn't read all of the draft. Open it in Gmail before you say yes."]
+    );
+    assert_eq!(sheet(&unknown).title, None);
+}
+
 const EVENT: &str = r#""title":"Lunch","start":"2026-02-03T12:30:00","end":"2026-02-03T13:30:00","timezone":"Europe/London","guests":["ana@example.com"]"#;
 
 #[test]
@@ -412,6 +435,7 @@ fn every_card_of_todays_fixture_reads_and_every_fact_of_it_is_on_it() {
                     _ => panic!(),
                 }),
                 more_guests: a.get("moreGuests") == Some(&Value::Bool(true)),
+                ..Looked::default()
             }
         });
         let ask = read(

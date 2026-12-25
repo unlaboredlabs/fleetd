@@ -5,7 +5,7 @@ import { slots } from "../slots/index.ts";
 import { speedOf } from "../../shared/ai_models.ts";
 import { isConnectionModel } from "../../shared/connections.ts";
 import { CAP_ACCOUNT_SLOTS, CAP_TURN_ACCOUNT, CAP_MODEL_TURN_ACCOUNT, CAP_CLAUDE_ACCOUNTS, CAP_CODEX, CAP_XAI_KEY, CAP_EXACT_MODEL, CAP_EXACT_REVIEW, CAP_KEY_FALLBACK, CAP_LEAD_GROUP, CAP_MODEL_ACCOUNTS, CAP_OPENCODE, CAP_PROFILE_NAMES, CAP_ROUTINE_JOINS, CAP_SYSTEM_PROMPT, CAP_USAGE_TAGS } from "../../shared/node_link.ts";
-import { type LeadInput, leadGroup, runInput, wireGroup } from "../leads/inputs.ts";
+import { fromMail, type LeadInput, leadGroup, runInput, wireGroup } from "../leads/inputs.ts";
 import { current, turnPayer } from "../leads/payer.ts";
 import { accountKey, forLead, forTask, isRefusal, type NodeAccounts, type Whose } from "../claude_accounts/index.ts";
 import { TaskRecords } from "../tasks/records.ts";
@@ -29,7 +29,7 @@ import { link } from "../link/server.ts";
 import { mcpServers } from "../mcp_servers/index.ts";
 import { forLaunch, fromThreadKey, keyFallback, ModelAccountStore, offClaude, providerOf, threadKey as modelThreadKey } from "../model_accounts/index.ts";
 import { getOn } from "../people/store.ts";
-import { asks } from "../project_lead/checker.ts";
+import { holdsSends } from "../project_lead/checker.ts";
 import { type Chosen, profiles } from "../projects/profiles.ts";
 import { gitTools } from "../../shared/git_agent.ts";
 import * as repos from "../repos/store.ts";
@@ -58,7 +58,7 @@ export const found: {
 } = {};
 
 /** Per thread (`machine/thread`): its project and a digest of what it last got, so a send carries only changes. */
-type Sent = { mcp: Map<string, [project: string, digest: string, bot?: ProjectRef]>; mcpFixed: Set<string>; skills: Map<string, [string, string]> };
+type Sent = { mcp: Map<string, [project: string, digest: string, bot?: ProjectRef, order?: string]>; mcpFixed: Set<string>; skills: Map<string, [string, string]> };
 const SENT_MAX = 512;
 const sent = (hub: Hub): Sent => hub.area("executor_sent", () => ({ mcp: new Map(), mcpFixed: new Set(), skills: new Map() }));
 function setBounded<V>(map: Map<string, V>, key: string, value: V): void {
@@ -155,10 +155,14 @@ export function runnerRefusal(hub: Hub, m: MachineId, operation: "launch" | "sen
 }
 
 /** The servers of a session in project `r` (a bot's own folder, or a repo added to one), `bot` the bot it works for
- * when that isn't `r`: its "Ask me before it acts" decides what its agents leave to its lead. */
-function mcpConfig(hub: Hub, r: ProjectRef, bot?: () => ProjectRef): McpSessionConfig | undefined {
+ * when that isn't `r`: its "Ask me before it acts" decides what its agents leave to its lead, and so does an `order`
+ * a new mail started. */
+function mcpConfig(hub: Hub, r: ProjectRef, bot?: () => ProjectRef, order?: () => string | undefined): McpSessionConfig | undefined {
   try {
-    return mcpServers(hub).sessionConfig(r, bot) as McpSessionConfig;
+    return mcpServers(hub).sessionConfig(r, bot, () => {
+      const id = order?.();
+      return id !== undefined && fromMail(hub, id);
+    }) as McpSessionConfig;
   } catch (error) {
     console.warn(`MCP servers of ${r.projectId} not read: ${(error as Error).message}`);
     return undefined;
@@ -239,7 +243,7 @@ export async function launch(hub: Hub, m: MachineId, input: LaunchInput, options
     try {
       const servers = mcpServers(hub).serversFor(r);
       const all = leadAsking(servers);
-      const asking = all.length > 0 && asks(hub.db.conn, r) ? all : [];
+      const asking = all.length > 0 && holdsSends(hub.db.conn, r) ? all : [];
       const integrations = launchRules(servers, asking.length > 0);
       rules = { allow: [...rules.allow, ...integrations.allowed], deny: [...rules.deny, ...integrations.disallowed], ...(asking.length ? { asking } : {}) };
     } catch (error) {
@@ -262,7 +266,7 @@ export async function launch(hub: Hub, m: MachineId, input: LaunchInput, options
   if (prompt === "") throw ExecutorError.failed(m, "launch", "the prompt is empty");
   // An agent's bot is its task's (`usageProjectRef`), whichever of the bot's repos it works in.
   const bot = options.usageProjectRef ?? r;
-  const mcp = options.mcp ?? (options.mcpRole !== undefined ? mcpConfig(hub, r, () => bot) : undefined);
+  const mcp = options.mcp ?? (options.mcpRole !== undefined ? mcpConfig(hub, r, () => bot, () => options.orderId) : undefined);
   if (options.mcpRole === "lead" && !options.onlyTools) {
     const git = gitTools(repos.of(hub.db.conn, bot));
     if (git) options = { ...options, gitTools: git };
@@ -316,7 +320,7 @@ export async function launch(hub: Hub, m: MachineId, input: LaunchInput, options
   }
   const key = `${m}/${sessionId}`;
   const s = sent(hub);
-  if (mcp !== undefined) setBounded(s.mcp, key, [input.projectId, digest(mcp), bot]);
+  if (mcp !== undefined) setBounded(s.mcp, key, [input.projectId, digest(mcp), bot, options.orderId]);
   if (options.mcp !== undefined) addBounded(s.mcpFixed, key);
   setBounded(s.skills, key, [input.projectId, digest(skills)]);
   try {
@@ -340,7 +344,7 @@ function projectOfThread(hub: Hub, r: ThreadRef, last: [project: string, ...unkn
 }
 
 /** The thread's MCP servers when they differ from what it last got, and what to record once the send went. */
-function changedMcp(hub: Hub, r: ThreadRef): [McpSessionConfig | undefined, [string, string, ProjectRef?] | undefined] {
+function changedMcp(hub: Hub, r: ThreadRef): [McpSessionConfig | undefined, [string, string, ProjectRef?, string?] | undefined] {
   const key = threadKey(r);
   const s = sent(hub);
   if (s.mcpFixed.has(key)) return [undefined, undefined];
@@ -352,10 +356,16 @@ function changedMcp(hub: Hub, r: ThreadRef): [McpSessionConfig | undefined, [str
   // its task has the thread, then the task's. A lead's thread is in its bot's own project.
   // Read only for a bot with a custom connection, as before.
   let of = last?.[2];
-  const config = mcpConfig(hub, bot, () => (of ??= TaskRecords.byThread(hub.db.conn, r)?.task.projectRef ?? bot));
+  let order = last?.[3];
+  const config = mcpConfig(
+    hub,
+    bot,
+    () => (of ??= TaskRecords.byThread(hub.db.conn, r)?.task.projectRef ?? bot),
+    () => (order ??= TaskRecords.byThread(hub.db.conn, r)?.task.workstreamId),
+  );
   if (!config) return [undefined, undefined];
   const d = digest(config);
-  return last?.[1] === d ? [undefined, undefined] : [config, [project, d, of]];
+  return last?.[1] === d ? [undefined, undefined] : [config, [project, d, of, order]];
 }
 
 /** The thread's hub skills when they differ from what it last got. */

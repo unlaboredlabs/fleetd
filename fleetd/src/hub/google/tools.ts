@@ -46,7 +46,7 @@ const cut = (text: string, max: number) => (text.length <= max ? text : `${text.
 const MAIL_DIV = '<div style="white-space:pre-wrap">';
 /** Composio returns HTML in messageText for replies, even in plain text mode. Only undo our own
  * formatting or a reply with its trailing Gmail quote. Plain text can itself discuss HTML. */
-function mailText(message: string): string {
+export function mailText(message: string): string {
   const text = message.trim();
   const quote = text.search(/<div class="gmail_quote">\s*<div class="gmail_attr">/i);
   const quoted = quote > 0 && /<\/blockquote>\s*<\/div>$/i.test(text);
@@ -198,6 +198,15 @@ const TOOLS: Record<string, Tool> = {
     fields: { thread_id: { type: "string", description: "From gmail_search", required: true }, to: TO, cc: CC, bcc: BCC, body: BODY },
     slug: "GOOGLESUPER_REPLY_TO_THREAD",
     map: (a) => some({ thread_id: a.thread_id, ...to(a), ...mailBody(a, "message_body") }),
+    shape: (d) => some({ sent: true, message_id: str(d.id), thread_id: str(d.threadId) }),
+  },
+  gmail_send_draft: {
+    app: "Gmail",
+    action: "send",
+    description: "Send a draft as it is saved in Gmail, with any change the person made to it. For their yes to a draft you showed them.",
+    fields: { draft_id: { type: "string", description: "From gmail_draft", required: true } },
+    slug: "GOOGLESUPER_SEND_DRAFT",
+    map: (a) => ({ draft_id: a.draft_id }),
     shape: (d) => some({ sent: true, message_id: str(d.id), thread_id: str(d.threadId) }),
   },
   calendar_events: {
@@ -566,6 +575,21 @@ const ABOUT: Record<string, { slug: string; map: (args: Args) => Args; shape: (d
       return { title: said(str(newest.subject) ?? ""), ...(from === undefined ? {} : { from: said(from) }) };
     },
   },
+  gmail_send_draft: {
+    slug: "GOOGLESUPER_GET_DRAFT",
+    map: (a) => ({ draft_id: a.draft_id, format: "full" }),
+    shape: (d) => {
+      const draft = Object.keys(obj(d.response_data)).length > 0 ? obj(d.response_data) : d;
+      const payload = obj(obj(draft.message).payload);
+      const header = (name: string) => list(payload.headers).flatMap((h) => (str(h.name)?.toLowerCase() === name ? (str(h.value) ?? []) : []));
+      const to = ["to", "cc", "bcc"].flatMap(header).flatMap((v) => v.match(/(?:"[^"]*"|[^,"])+/g) ?? []).map((v) => v.trim()).filter((v) => v !== "");
+      const text = draftText(payload);
+      // Half of a mail would read as all of it: a card that can't say who gets what, files included, says so.
+      const files = Array.isArray(obj(draft.message).attachmentList) && (obj(draft.message).attachmentList as unknown[]).length > 0;
+      if (files || mailParts(payload).some((p) => str(p.filename) !== undefined) || to.length === 0 || to.length > GUESTS_MAX || text === undefined || text.length > DRAFT_MAX) return undefined;
+      return { title: said(header("subject")[0] ?? ""), to: to.map(said), text };
+    },
+  },
   calendar_update_event: {
     slug: "GOOGLESUPER_EVENTS_GET",
     map: (a) => ({ calendar_id: a.calendar ?? "primary", event_id: a.event_id }),
@@ -595,7 +619,33 @@ const ABOUT: Record<string, { slug: string; map: (args: Args) => Args; shape: (d
     },
   },
 };
-/** At most what the contract takes of an event's guests. */
+/** At most what the contract takes of a draft's text. */
+const DRAFT_MAX = 100_000;
+
+const mailParts = (p: Args): Args[] => [p, ...list(p.parts).flatMap(mailParts)];
+/**
+ * A draft's text out of Gmail's own parts: its plain one, else its HTML one read as text. Undefined when a part's text
+ * isn't in the answer, or there is more to the mail than the text says; "" only for a mail that is empty.
+ */
+function draftText(payload: Args): string | undefined {
+  const texts = (type: string) => mailParts(payload).filter((p) => p.mimeType === type).map(({ body }) => {
+    const { data, size } = obj(body);
+    return typeof data === "string" && (data !== "" || !size) ? Buffer.from(data, "base64url").toString("utf8").trim() : size === 0 ? "" : undefined;
+  });
+  const [plain, html] = [texts("text/plain"), texts("text/html")];
+  if (plain.length > 1 || html.length > 1 || [...plain, ...html].includes(undefined) || plain.length + html.length === 0) return undefined;
+  if (plain[0] || !html[0]) return plain[0] ?? "";
+  const signs: Record<string, string> = { lt: "<", gt: ">", quot: '"', "#39": "'", "#x27": "'", nbsp: " ", amp: "&" };
+  const text = html[0]
+    .replace(/<(style|script|head)\b[\s\S]*?<\/\1>/gi, "")
+    .replace(/\s*\n\s*/g, " ")
+    .replace(/<br\s*\/?>|<\/(?:div|p|li|tr|h\d)>/gi, "\n")
+    .replace(/<[^>]*>/g, "")
+    .replace(/&(#39|#x27|lt|gt|quot|nbsp|amp);/gi, (_, name: string) => signs[name.toLowerCase()] ?? "")
+    .trim();
+  return text === "" ? undefined : text;
+}
+/** At most what the contract takes of an event's guests, or of those a draft goes to. */
 const GUESTS_MAX = 200;
 /** At most what the contract takes of a name, whole characters. */
 const said = (text: string) => (text.length <= 500 ? text : `${Array.from(text.slice(0, 499)).slice(0, -1).join("")}…`);
@@ -605,6 +655,9 @@ export function googleAbout(name: string, args: unknown): { slug: string; argume
   const about = Object.hasOwn(ABOUT, name) ? ABOUT[name] : undefined;
   return about === undefined || !googleCall(name, args).ok ? undefined : { slug: about.slug, arguments: about.map(given(args)), shape: (data) => about.shape(obj(data), given(args)) };
 }
+
+/** What new mail looks with: the server's own call, and no agent's. */
+export const MAIL_LOOK = "GOOGLESUPER_FETCH_EMAILS";
 
 /** Every tool of the service's a call of this list, or the look-up beside one, runs. */
 export const GOOGLE_SLUGS: ReadonlyArray<string> = [
