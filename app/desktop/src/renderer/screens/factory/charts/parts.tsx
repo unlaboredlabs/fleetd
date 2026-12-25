@@ -121,7 +121,8 @@ export function Legend<K extends string>({ series, compare }: { series: readonly
 export const PLOT_H = 160;
 export const TOP = 8;
 export const BOTTOM = 20;
-export const LEFT = 40;
+/** Left of the plot: room for the longest y label, "10h 30m". */
+export const LEFT = 58;
 /**
  * Right of the plot: room for direct labels, the same on all three charts so a day lines up down the screen (the
  * charts share their x domain). Narrow, just enough for the last x label.

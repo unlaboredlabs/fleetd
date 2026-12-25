@@ -173,6 +173,19 @@ fn pins_are_read_while_the_chat_shows_and_kept_for_the_next_start() {
     };
     t.refuse("chat_message_pin", why.clone());
     assert_eq!(t.table.said.pop(), Some(Heard::NotPinned { pinned: true, why }));
+    // Pinned here, answered with another bot on show: that one's pins stay on screen and in the store.
+    t.ask(Ask::Pin { bot: bot(), message: "m4".into(), pinned: true });
+    let other = BotId { machine: "m".into(), project: "q".into() };
+    t.ask(Ask::Show(Some((other, false))));
+    t.answer("chat_message_pins", &one("n1"));
+    let kept = t.table.kept.clone();
+    t.table.said.clear();
+    t.answer("chat_message_pin", &one("m4"));
+    assert_eq!(t.table.said, []);
+    assert_eq!(t.table.kept, kept);
+    t.ask(Ask::Show(Some((bot(), false))));
+    t.answer("chat_message_pins", &one("m1"));
+    assert_eq!(said(&mut t), ["m1"]);
     // The next start shows them before the hub answers.
     let kept = std::mem::take(&mut t.table.kept);
     let mut t = T::default();
@@ -360,4 +373,32 @@ fn a_leads_lane_is_named_as_the_hub_names_it() {
         project: "🙂".repeat(30),
     };
     assert_eq!(lead_id(&long).encode_utf16().count(), 80);
+}
+
+#[test]
+fn the_bots_own_steps_are_read_while_their_panel_is_open() {
+    let mut t = T::default();
+    t.ask(Ask::Show(Some((bot(), false))));
+    t.ask(Ask::Turn(true));
+    assert_eq!(t.table.calls.len(), 2, "where its work is read from isn't known yet");
+    t.answer("agents_list", &list(&[agent("lead:m/p", "working")]));
+    let steps = |status: &str| {
+        let one = |id: &str, status: &str| {
+            let action = format!(r#"{{"kind":"command","summary":"ls","status":"{status}","failed":false}}"#);
+            format!(r#"{{"kind":"action","id":"{id}","at":"2026-01-01T00:00:00Z","action":{action}}}"#)
+        };
+        format!(r#"{{"steps":[{},{}],"running":true}}"#, one("s1", status), one("s2", "running"))
+    };
+    let asked = t.answer("agent_work", &steps("done"));
+    assert_eq!(asked, r#"{"machineId":"m","threadId":"t-lead:m/p","limit":40}"#);
+    assert!(matches!(t.table.said.last(), Some(Heard::Turn(b, Ok(s))) if *b == bot() && s.len() == 2));
+    t.table.later.clear();
+    t.event(r#"{"type":"thread.item","projectId":"p","threadId":"t-lead:m/p","data":{}}"#);
+    assert_eq!(t.table.later.len(), 1, "a new step");
+    t.back();
+    t.answer("agent_work", &steps("running"));
+    assert_eq!(t.table.later.len(), 1, "two at once are looked at again");
+    t.ask(Ask::Turn(false));
+    t.back();
+    assert!(!t.table.calls.iter().any(|c| c.0 == "agent_work"));
 }

@@ -151,11 +151,13 @@ impl State {
                     self.toast = Some(crate::kit::Toast::new("Couldn’t go to that message", why));
                 }
                 let came = !messages.is_empty();
+                let held = crate::screens::chat::held(self);
                 messages.into_iter().for_each(|m| self.put(m));
                 crate::screens::chat::refresh(self);
                 if came {
-                    crate::screens::chat::between(self);
+                    crate::screens::chat::paged(self, &held);
                 }
+                crate::screens::chat::late(self);
             }
             Event::Gaps { bot, after } if self.open.as_ref() == Some(&bot) => {
                 self.screens.chat.gaps = after;
@@ -174,9 +176,12 @@ impl State {
                 crate::screens::chat::refresh(self);
             }
             Event::NotStopped(bot, why) => {
-                self.toast = Some(crate::kit::Toast::new(why, ""));
-                if self.open.as_ref() == Some(&bot) {
-                    self.screens.chat.unstopped();
+                // Said over the message box while its Stop stands there, which is where it was pressed.
+                let open = self.open.as_ref() == Some(&bot);
+                if !(open && self.screens.chat.unstopped(&why)) {
+                    let title = self.bots.iter().find(|b| b.id == bot).map(|b| &*b.title);
+                    let head = format!("{} wasn’t stopped", title.unwrap_or("The bot"));
+                    self.toast = Some(crate::kit::Toast::new(head, why).bad());
                 }
             }
             Event::Failed(why) => self.toast = Some(crate::kit::Toast::new(why, "")),

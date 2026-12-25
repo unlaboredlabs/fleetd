@@ -15,8 +15,10 @@ export const money = (amount: string, currency: string): string => {
 
 export const totalWords = (total: PurchaseTotal): string => money(total.amount, total.currency);
 
-/** `op://Personal/Visa` as `Visa (Personal)`, as the hub names it. */
+/** A card's name: a vault card's label, never its raw `vault:` id, or `op://Personal/Visa` as `Visa (Personal)`, as the hub names it. */
 export const cardLabel = (card: PaymentCard): string => {
+  if (card.label) return card.label;
+  if (card.ref.startsWith("vault:")) return "a card no longer in the vault";
   const rest = card.ref.replace(/^op:\/\//u, "");
   const slash = rest.indexOf("/");
   return slash < 0 ? rest : `${rest.slice(slash + 1)} (${rest.slice(0, slash)})`;

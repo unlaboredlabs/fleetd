@@ -37,6 +37,17 @@ pub enum Row {
     Wake,
 }
 
+impl Row {
+    /// Whether the message at this place is drawn in it, but for its card.
+    pub fn says(&self, message: usize) -> bool {
+        match *self {
+            Row::Message { at, .. } | Row::Event(at) => at == message,
+            Row::Relays { from, to, .. } => (from..to).contains(&message),
+            _ => false,
+        }
+    }
+}
+
 const RUN: i64 = 5 * 60_000;
 const PAUSE: i64 = 60 * 60_000;
 

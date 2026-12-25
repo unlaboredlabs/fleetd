@@ -7,13 +7,16 @@
 //! what it says along, while in the frame `frame-src` keeps it here.
 //!
 //! A file for the browser would need no port, but one from a snap, Ubuntu's own Firefox say, may not read it.
+//!
+//! A Mac shows the same two pages in the window itself (`Framed`), at an address only the app answers, as today's.
 
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
+use super::Artifact;
 use crate::cloud::{html, landing, random};
 
 /// The pages that still answer: the newest few.
@@ -200,7 +203,13 @@ impl Door {
             if std::mem::replace(&mut page.taken, true) && !field("cookie").is_some_and(has) {
                 return gone("404 Not Found");
             }
-            return page.outer();
+            let (csp, body) = outer(&page.title, &page.inner, &page.key, "'self'");
+            let cookie = format!("report={}; Path=/{}/; HttpOnly; SameSite=Strict", page.cookie, page.token);
+            return Answer {
+                status: "200 OK",
+                more: format!("content-security-policy: {csp}\r\nset-cookie: {cookie}\r\n"),
+                body,
+            };
         }
         // Only ever in the frame: by itself it could leave for another address.
         if rest != page.inner || field("sec-fetch-dest").is_some_and(|d| d != "iframe") {
@@ -214,22 +223,60 @@ impl Door {
     }
 }
 
-impl Page {
-    fn outer(&self) -> Answer {
-        // The page's own secrets do for its nonce: whoever reads it has them all.
-        let nonce = &self.inner;
-        let csp = format!(
-            "default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; img-src data:; \
-             frame-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
-        );
-        let cookie = format!("report={}; Path=/{}/; HttpOnly; SameSite=Strict", self.cookie, self.token);
-        // The title last: it is the only one that could name another.
-        let body = SHELL.replace("{nonce}", nonce).replace("{page}", &self.inner).replace("{key}", &self.key);
-        Answer {
-            status: "200 OK",
-            more: format!("content-security-policy: {csp}\r\nset-cookie: {cookie}\r\n"),
-            body: body.replace("{title}", &html(&self.title)),
+/// fleetd's page around the report at `inner` of `own`, with its policy.
+fn outer(title: &str, inner: &str, key: &str, own: &str) -> (String, String) {
+    // The page's own secrets do for its nonce: whoever reads it has them all.
+    let csp = format!(
+        "default-src 'none'; script-src 'nonce-{inner}'; style-src 'nonce-{inner}'; img-src data:; \
+         frame-src {own}; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
+    );
+    // The title last: it is the only one that could name another.
+    let body = SHELL.replace("{nonce}", inner).replace("{page}", inner).replace("{key}", key);
+    (csp, body.replace("{title}", &html(title)))
+}
+
+/// A report for a web view in the window: what its two addresses say, which nothing else answers.
+pub struct Framed {
+    token: String,
+    inner: String,
+    key: String,
+    /// Whoever shows the report holds it; once it is closed there is nothing left to answer with.
+    of: Weak<Artifact>,
+}
+
+impl Framed {
+    pub const SCHEME: &str = "fleetd-report";
+
+    /// None without random numbers: the browser shows it then, or says so too.
+    pub fn new(of: &Arc<Artifact>) -> Option<Framed> {
+        Some(Framed {
+            token: random::<16>()?,
+            inner: random::<16>()?,
+            key: random::<16>()?,
+            of: Arc::downgrade(of),
+        })
+    }
+
+    /// Of the outer page, the one the web view opens.
+    pub fn address(&self) -> String {
+        format!("{}://{}/", Self::SCHEME, self.token)
+    }
+
+    /// Whether a frame may go there: the window's own to the outer page, the one inside it to the report.
+    pub fn allows(&self, to: &str, main: bool) -> bool {
+        let to = to.split('#').next().unwrap_or_default();
+        to.strip_prefix(&self.address()).is_some_and(|rest| rest == if main { "" } else { &self.inner })
+    }
+
+    /// The policy and the page of an address.
+    pub fn answer(&self, at: &str) -> Option<(String, String)> {
+        let of = self.of.upgrade()?;
+        let own = format!("{}:", Self::SCHEME);
+        if self.allows(at, true) {
+            return Some(outer(&of.this.title, &self.inner, &self.key, &own));
         }
+        self.allows(at, false)
+            .then(|| (format!("{CSP}; frame-ancestors {own}"), fenced(&of.content, &self.key)))
     }
 }
 

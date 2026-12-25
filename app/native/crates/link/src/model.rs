@@ -103,11 +103,20 @@ pub struct Bot {
     pub at: i64,
 }
 
+impl Bot {
+    /// It wants the person, to answer it or to get it going again.
+    pub fn waits(&self) -> bool {
+        self.needs_you || self.blocked
+    }
+}
+
 /// What is known of a bot's turns besides that it works now: why a message waits, and how the last wait ended.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Turn {
     /// Its computer sleeps; the next message starts it.
     pub asleep: bool,
+    /// When the turn that runs began, as far as it was seen here.
+    pub began: Option<i64>,
     /// When its latest turn ended, in ms on the hub's clock, by the hub's word or as seen here; `said`: the hub says it.
     pub ended: Option<i64>,
     pub said: bool,
@@ -121,10 +130,42 @@ pub struct Turn {
     pub held: Option<(String, String)>,
     /// Why it can't start now, as the hub's status has it.
     pub blocked: Option<String>,
+    /// While it is blocked: a model is to be connected; the machine whose usage pause it is.
+    pub modelless: bool,
+    pub paused: Option<String>,
+    /// What waits on people, loaded or not, and what its lead or an agent wants looked at, oldest first.
+    pub open: Vec<Open>,
+    pub looks: Vec<Look>,
     /// What stops nothing but is worth knowing: a check red on main.
     pub warning: Option<String>,
     /// It runs on fleetd's computers while its own machine is away.
     pub moved: bool,
+}
+
+/// A message that waits on someone.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Open {
+    pub message: String,
+    pub kind: Wants,
+    /// The one person it waits on, by their id; none: anyone.
+    pub person: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wants {
+    Approval,
+    Secret,
+    /// A line of the bot's memory to keep or not.
+    Memory,
+    Other,
+}
+
+/// A message to look at, and what there is to see. Flagged once more, it has a new time.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Look {
+    pub message: String,
+    pub at: i64,
+    pub reason: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -194,10 +235,50 @@ pub struct Message {
     /// Why its bot can't have it yet: a machine to come back, or the team's billing.
     pub waits: Option<String>,
     pub payer: Option<String>,
+    /// How it reached the lead, and what it was written in when that isn't an app.
+    pub came: Came,
+    pub client: Option<Box<str>>,
+    /// The one person it is for, by their id.
+    pub whom: Option<Box<str>>,
+    /// A line of the bot's memory that waits for an admin's OK.
+    pub held: Option<Box<Held>>,
     /// The bots and people it names with `@`.
     pub mentions: Vec<Mention>,
+    /// The models picked in its words, in order.
+    pub chips: Vec<Chip>,
     /// The other bot's chat it was written in, for one that came here by naming this bot.
     pub from: Option<Box<Origin>>,
+}
+
+/// How a person's message reached the lead.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Came {
+    #[default]
+    Unsaid,
+    /// It began a turn.
+    Turn,
+    /// Into the turn that runs, at its next step.
+    Step,
+    /// At once: the step that ran was stopped for it.
+    Now,
+    /// It waits for the lead.
+    Queued,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Held {
+    pub text: String,
+    /// Why it is to be forgotten.
+    pub why: Option<String>,
+}
+
+/// A model picked for the work a message asks for, and where its name stands in the words.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Chip {
+    pub at: std::ops::Range<usize>,
+    pub model: String,
+    pub level: Option<String>,
+    pub speed: Option<String>,
 }
 
 /// Who a message names with `@`, by the name they had then.
@@ -252,6 +333,7 @@ pub struct Say {
     pub reply_to: Option<Quote>,
     pub files: Vec<Upload>,
     pub mentions: Vec<Mention>,
+    pub chips: Vec<Chip>,
     /// The bot's skills its words name with `$`.
     pub skills: Vec<String>,
     /// Stops the step the bot is at, so that it reads this at once.

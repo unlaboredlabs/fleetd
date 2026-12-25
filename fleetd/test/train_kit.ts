@@ -88,6 +88,8 @@ export type FakePull = {
   merged: boolean;
   mergeSha?: string;
   mergedAt?: string;
+  /** When it was closed unmerged, by its branch's deletion. */
+  closedAt?: string;
   /** When something last happened on it, where a test sets it: else its merge or its branch's last push. */
   updatedAt?: string;
   labels: string[];
@@ -141,6 +143,8 @@ export class FakeGh implements GhRunner {
   moreWorkflows: { name: string; path: string; state: string }[] = [];
   /** The workflow runs GitHub lists on a commit, beside `runEvents`. */
   shaRuns: (sha: string) => unknown[] = () => [];
+  /** GitHub's answer to cancelling a run, instead of taking it. */
+  cancelReply: (run: number) => GhOut | undefined = () => undefined;
   /** The state of the workflow `.github/workflows/ci.yml` in the repo's Actions settings. */
   workflowState = "active";
   /** What people did to PRs, [PR, event, when, label?, actor?]. */
@@ -219,7 +223,7 @@ export class FakeGh implements GhRunner {
       user: { login: "ada-lovelace", type: "User" },
       created_at: "2026-10-16T09:00:00Z",
       updated_at: updated,
-      closed_at: p.state === "closed" ? (p.mergedAt ?? updated) : null,
+      closed_at: p.state === "closed" ? (p.mergedAt ?? p.closedAt ?? updated) : null,
       merged_by: p.merged ? { login: "ada-lovelace", type: "User" } : null,
       mergeable: p.mergeable ?? null,
       mergeable_state: p.mergeable === true ? "clean" : p.mergeable === false ? "dirty" : "unknown",
@@ -592,7 +596,7 @@ export class FakeGh implements GhRunner {
       const branch = parts.slice(3).join("/");
       gitOut(this.origin, ["update-ref", "-d", `refs/heads/${branch}`]);
       // GitHub closes a PR whose head branch is deleted.
-      for (const p of this.pulls.values()) if (p.branch === branch && p.state === "open") p.state = "closed";
+      for (const p of this.pulls.values()) if (p.branch === branch && p.state === "open") Object.assign(p, { state: "closed", closedAt: new Date(this.now()).toISOString() });
       return ok(null);
     }
     if (a === "git" && b === "ref" && c === "heads") {
@@ -703,6 +707,10 @@ export class FakeGh implements GhRunner {
     if (a === "actions" && b === "runs" && parts.length === 3) {
       const run = this.workflowRuns.get(Number(c));
       return run === undefined ? httpError(404, "Not Found") : ok(run);
+    }
+    if (a === "actions" && b === "runs" && parts[3] === "cancel" && method === "POST") {
+      this.log.push(`cancel run ${c}`);
+      return this.cancelReply(Number(c)) ?? ok({});
     }
     if (a === "actions" && b === "runs" && parts[3] === "rerun-failed-jobs" && method === "POST") {
       this.failedReruns.push(Number(c));

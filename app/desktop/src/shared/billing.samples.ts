@@ -73,7 +73,7 @@ export const BILLING_SAMPLES = {
     usage: { ...month, seconds: 0, cents: 0, bySize: [] },
     held: "none",
     recordingsKeptDays: 30,
-    notice: { message: "Bots on your own machines are free: this workspace has no plan and no credits for fleetd's computers.", fix: "To run bots on fleetd's computers, pick a plan or buy credits.", action: "buy" },
+    notice: { message: "This workspace has no plan and no credits, so fleetd's computers don't run its bots. Bots on your own machines run free.", fix: "To run bots on fleetd's computers, pick a plan or buy credits.", action: "buy" },
   },
   /** The Team plan, renewing, with credits left and $10 of them lapsing within 30 days; two sizes used; a cap; limits; recordings kept 90 days. */
   plan: {

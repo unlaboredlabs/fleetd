@@ -115,7 +115,7 @@ Each tool below says when only one of them gets it.
 
 - <span id="vault_items"></span>`vault_items`: List the vault items it may use, never their values.
 - <span id="vault_store"></span>`vault_store`: Save a secret it holds as a new variable of its bot, never showing the value.
-- <span id="vault_share"></span>`vault_share`: Share one of its bot's variables with other bots of the workspace, or stop. Lead only.
+- <span id="vault_share"></span>`vault_share`: Share one of its bot's variables with other bots of the workspace, or stop; name a secret one for an order, or keep it for the orders that name it. Lead only.
 - <span id="fill_credential"></span>`fill_credential`: Fill a login field from the vault, without seeing it.
 - <span id="fill_variable"></span>`fill_variable`: Fill a web field from a vault variable by name, without showing its value in chat or the recording.
 - <span id="request_sign_in"></span>`request_sign_in`: Sign in to a site: from the vault, else through a secure form you fill in, saved to the vault.
@@ -216,7 +216,7 @@ In the environment of every claude fleetd starts, unless a line says otherwise. 
   - `1h` for leads with repos: A lead often waits more than 5 minutes for reviews and CI. A longer cache saves rewriting its whole context.
   - `1h` for threads you start: Your own thread waits while you read and reply.
   - `5m` for agents: An agent works in one burst and ends, so a 1-hour cache would go unused.
-- `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, unless your environment or `claude.env` sets it (*forced*): When claude compacts the context: once a call's context passes the size below. A message that wakes an agent or lead whose prompt cache ran out, with 100k tokens or more, compacts first too, since the whole context would be written again anyway. fleetd's PreCompact hook tells the summary what to keep, and an agent's first message comes back whole after it:
+- `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, unless your environment or `claude.env` sets it (*forced*): When claude compacts the context: once a call's context passes the size below. A message that wakes an agent or lead whose prompt cache ran out, with 100k tokens or more, compacts first too, since the whole context would be written again anyway. A lead with 240k tokens or more compacts after a turn, while nothing waits, and a person's message stops that and is answered first. fleetd's PreCompact hook tells the summary what to keep, and an agent's first message comes back whole after it:
   - 200k tokens for agents: Agents' model calls averaged 240k tokens, and 75% of what they re-read was in calls past 200k. A summary there keeps each wake's re-read small.
   - 300k tokens for leads with repos: Leads ran at 430–700k tokens a call. Their rules and memory are in the system prompt, which compaction keeps whole.
   - 300k tokens for leads with no repo: As a lead with repos.

@@ -1,0 +1,207 @@
+<!doctype html>
+<!-- fleetd.sh/conductor-alternatives: an answer page (page.css; site/README.md, "A page that answers a search").
+     Its search: an alternative to Conductor, often for Windows or Linux. Each fact is from the product's own page, linked under Sources. -->
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#121212">
+<script>
+// Light or Dark, as on home.html: kept under the docs' starlight-theme key, Dark unless it says "light".
+(function(){
+  var KEY="starlight-theme",root=document.documentElement;
+  var get=function(){try{return localStorage.getItem(KEY)==="light"?"light":"dark"}catch(e){return "dark"}};
+  var apply=function(){
+    var t=get();
+    root.dataset.theme=t;
+    document.querySelector('meta[name="theme-color"]').setAttribute("content",t==="light"?"#f4f4f1":"#121212");
+    document.querySelectorAll("source[data-light]").forEach(function(el){el.setAttribute("media",t==="light"?"all":"not all")});
+  };
+  window.fleetdTheme={get:get,apply:apply,set:function(t){try{localStorage.setItem(KEY,t)}catch(e){}apply()}};
+  apply();
+})();
+</script>
+<title>Conductor alternatives for Mac, Windows and Linux · fleetd</title>
+<meta name="description" content="Conductor runs only on a Mac and is still being developed. T3 Code, Orca, Paradev and fleetd compared: computers, phone apps, price, license and merging.">
+<link rel="canonical" href="https://fleetd.sh/conductor-alternatives">
+<meta property="og:title" content="Conductor alternatives for Mac, Windows and Linux">
+<meta property="og:description" content="Conductor runs only on a Mac and is still being developed. T3 Code, Orca, Paradev and fleetd compared: computers, phone apps, price, license and merging.">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="fleetd">
+<meta property="og:url" content="https://fleetd.sh/conductor-alternatives">
+<meta property="og:image" content="https://fleetd.sh/card.jpg">
+<meta property="og:image:width" content="2400">
+<meta property="og:image:height" content="1260">
+<meta property="og:image:alt" content="fleetd’s bot beside the headline “Software factories, reinvented as fast as the models improve.” with Download for Mac and the install line, curl -fsSL https://fleetd.sh | sh.">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"Article","headline":"Conductor alternatives for Mac, Windows and Linux","url":"https://fleetd.sh/conductor-alternatives","datePublished":"2026-12-24","dateModified":"2026-12-24","image":"https://fleetd.sh/card.jpg","author":{"@type":"Organization","name":"fleetd","url":"https://fleetd.sh/"},"publisher":{"@type":"Organization","@id":"https://fleetd.sh/#org","name":"fleetd","url":"https://fleetd.sh/"}}
+</script>
+<link rel="icon" href="/favicon.ico" sizes="48x48">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="preload" href="/fonts/geist-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/page.css">
+<script src="/page.js" defer></script>
+</head>
+<body>
+
+<header class="w top">
+  <a class="mark" href="/">fleetd</a>
+  <nav class="nav" aria-label="Site">
+    <a href="/pricing">Pricing</a>
+    <a class="docs" href="/docs">Docs</a>
+    <a class="gh" href="https://github.com/unlaboredlabs/fleetd">GitHub</a>
+    <a class="in" href="https://app.fleetd.dev/?sign-in">Sign in</a>
+    <a class="up" href="https://app.fleetd.dev/?sign-up">Sign up</a>
+  </nav>
+</header>
+
+<main>
+<section class="w ask" aria-labelledby="h">
+  <h1 id="h">Conductor alternatives for Mac, Windows and Linux</h1>
+  <p class="answer">Conductor runs only on a Mac. On Windows or Linux, start with T3 Code or Orca. Both are free and open source, and like Conductor they run several coding agents side by side.</p>
+  <p class="answer">If you’d rather give the whole job to one lead agent, which splits it up and has every change reviewed, try fleetd on a Mac or Linux.</p>
+  <p class="when">Updated <time datetime="2026-12-24">24 December 2026</time>. We make fleetd. What we say about the others is from their own pages, read that day.</p>
+</section>
+
+<section class="w sec" aria-labelledby="which">
+  <h2 id="which">Which one fits you</h2>
+  <div>
+    <ul class="points">
+      <li class="first"><b>Stay with Conductor</b> if you work on a Mac and like it. It isn’t shutting down, and it got three updates from 17 to 21 December.</li>
+      <li><b>Take T3 Code</b> if you want one app for every agent and every computer you own. It runs on Mac, Windows and Linux, and in a browser.</li>
+      <li><b>Take Orca</b> if you’re moving existing work out of Conductor. It opens Conductor’s workspaces where they are, with uncommitted changes in place.</li>
+      <li><b>Take fleetd</b> if you’d rather not run the agents yourself. You write to one lead, it starts the others, and another agent reviews each pull request. There’s no Windows app; on Windows you use fleetd cloud in a browser.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="w sec wide" aria-labelledby="table">
+  <h2 id="table">Side by side</h2>
+  <div>
+    <table class="grid">
+      <thead><tr><th scope="col">App</th><th scope="col">Computers</th><th scope="col">Phone app</th><th scope="col">Price and license</th><th scope="col">How a change gets merged</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Conductor</th><td data-label="Computers">Mac</td><td data-label="Phone app">iPhone</td><td data-label="Price">Free, not open source</td><td data-label="Merging">You click Ship it. The agent opens the pull request, fixes failed checks and merges it</td></tr>
+        <tr><th scope="row">T3 Code</th><td data-label="Computers">Mac, Windows, Linux</td><td data-label="Phone app">iPhone and Android</td><td data-label="Price">Free, MIT</td><td data-label="Merging">You review and merge pull requests in the app</td></tr>
+        <tr><th scope="row">Orca</th><td data-label="Computers">Mac, Windows, Linux</td><td data-label="Phone app">iPhone and Android, in beta</td><td data-label="Price">Free, MIT</td><td data-label="Merging">You merge in the app, or let GitHub merge once checks and reviews pass</td></tr>
+        <tr><th scope="row">Paradev, once Superset</th><td data-label="Computers">Mac. Linux is experimental</td><td data-label="Phone app">iPhone and Android, on paid plans</td><td data-label="Price">Free for one person, then from $20 a month each. MIT</td><td data-label="Merging">You review and merge pull requests in the app</td></tr>
+        <tr class="us"><th scope="row">fleetd</th><td class="us" data-label="Computers">Mac, Linux</td><td class="us" data-label="Phone app">iPhone</td><td class="us" data-label="Price">Free on your own machines, MIT. Cloud plans from $20 a month</td><td class="us" data-label="Merging">Another agent reviews it. You merge, or let fleetd merge what passed</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="w sec" aria-labelledby="news">
+  <h2 id="news">Is Conductor shutting down?</h2>
+  <div>
+    <p class="first">No. When Conductor joined Meta, it said that Conductor Cloud would close and that something new would follow. The same page now says: “Plans have changed! We’ll still be developing Conductor.” Some posts written before that still say it is closing.</p>
+    <p>December’s updates cover much of what people used to look for elsewhere:</p>
+    <ul class="points">
+      <li><b>Remote control</b> (17 December) lets you follow and prompt the agents on your Mac from an iPhone.</li>
+      <li><b>Ship it</b> (17 December) has the agent take its change through checks and merge it.</li>
+      <li><b>Conductors</b> (18 December) are long-running chats that start other agents, keep track of them and ask when they need you.</li>
+    </ul>
+    <p>It’s still for Mac only. For Windows and Linux there’s a form to hear when it’s ready.</p>
+  </div>
+</section>
+
+<section class="w sec" aria-labelledby="move">
+  <h2 id="move">Moving your work out of Conductor</h2>
+  <div>
+    <p class="first">A Conductor workspace on your Mac is an ordinary git worktree, so nothing is locked in. To see where yours are, run this in your repo:</p>
+    <div class="code"><pre>git worktree list</pre></div>
+    <ul class="points">
+      <li><b>Push every branch you want to keep</b> before you change anything. Archiving a workspace in Conductor deletes its folder.</li>
+      <li><b>Copy your setup script.</b> It’s in the repository’s settings in Conductor, or in its config file in the repo.</li>
+      <li><b>Keep your <code>.worktreeinclude</code> file.</b> It lists the ignored files, such as <code>.env</code>, that new worktrees need. Orca and Claude Code read it too.</li>
+      <li><b>Sign in with the plans you have.</b> Every app in the table can use your own Claude or ChatGPT plan.</li>
+    </ul>
+    <a class="more" href="https://orca.dev/docs/migrate-from-conductor">Orca’s guide to moving from Conductor</a>
+  </div>
+</section>
+
+<section class="w sec" aria-labelledby="lead">
+  <div>
+    <h2 id="lead">One chat instead of a window for each agent</h2>
+    <p>fleetd is our own app. You write what you want, and its lead agent splits up the work, starts the other agents and answers when it’s done.</p>
+    <a class="more" href="/docs/how-fleetd-works">How fleetd works</a>
+  </div>
+  <div>
+    <figure class="shot">
+      <picture>
+        <source data-light srcset="/showcase-lead-light-small.jpg 1400w, /showcase-lead-light.jpg 2800w" sizes="(min-width: 1001px) 60vw, 100vw" media="not all">
+        <img src="/showcase-lead-dark.jpg" srcset="/showcase-lead-dark-small.jpg 1400w, /showcase-lead-dark.jpg 2800w" sizes="(min-width: 1001px) 60vw, 100vw" width="2800" height="1800" loading="lazy" decoding="async" alt="A chat in the fleetd app. You asked to let shoppers save their cart and pick it up on the web or the iPhone app. The lead answers that it is on it in three parts, each with its own writer and a reviewer for each pull request. The panel beside the chat lists the ten agents at work.">
+      </picture>
+    </figure>
+    <ul class="points">
+      <li><b>A new agent reviews each pull request.</b> Problems, failed tests and merge conflicts go back to the agent that wrote the change.</li>
+      <li><b>It can merge, and undo a merge.</b> Turn on “Let fleetd merge” and it merges what passed. If a merge breaks main, fleetd finds it and takes it out again.</li>
+      <li><b>Agents run where you want them,</b> on a Mac or Linux machine of yours, or on fleetd’s computers. On a machine that stays on, they keep working when your laptop is closed.</li>
+      <li><b>Your team shares the chat.</b> Everyone sees the same lead and the same agents.</li>
+    </ul>
+    <p>If you like to watch and steer each agent yourself, T3 Code, Orca or Conductor will suit you better.</p>
+  </div>
+</section>
+
+<section class="w sec" aria-labelledby="qa">
+  <h2 id="qa">Questions</h2>
+  <div class="qa">
+    <div><h3>Is there a Conductor for Windows or Linux?</h3><p>Not yet, its docs say. T3 Code and Orca both run on Windows and Linux.</p></div>
+    <div><h3>Which alternatives are open source?</h3><p>T3 Code, Orca, Paradev and fleetd are all under the MIT license.</p></div>
+    <div><h3>What about Vibe Kanban and Emdash?</h3><p>Vibe Kanban says it is sunsetting. Emdash Classic still gets fixes, but its new development has moved to a cloud product with a waitlist.</p></div>
+    <div><h3>Can I do this without another app?</h3><p>Yes. Claude Code can run several agents in worktrees by itself. See <a href="/run-multiple-claude-code-agents">how to run multiple Claude Code agents</a>.</p></div>
+  </div>
+</section>
+
+<section class="w sec" aria-labelledby="src">
+  <h2 id="src">Sources</h2>
+  <ul class="src">
+    <li>Conductor: <a href="https://www.conductor.build/docs/installation">Installation</a>, <a href="https://www.conductor.build/announcement">Announcement</a>, <a href="https://www.conductor.build/changelog">Changelog</a>, <a href="https://www.conductor.build/docs/guides/review-and-merge">Review and merge</a>, <a href="https://www.conductor.build/terms">Terms</a></li>
+    <li>T3 Code: <a href="https://github.com/pingdotgg/t3code">Repository</a>, <a href="https://github.com/pingdotgg/t3code/blob/main/docs/user/faq.md">FAQ</a>, <a href="https://github.com/pingdotgg/t3code/blob/main/docs/user/source-control.md">Source control</a></li>
+    <li>Orca: <a href="https://github.com/stablyai/orca">Repository</a>, <a href="https://orca.dev/docs/migrate-from-conductor">Migrate from Conductor</a>, <a href="https://orca.dev/docs/review/github">Hosted reviews</a>, <a href="https://orca.dev/docs/mobile">Mobile companion</a></li>
+    <li>Paradev: <a href="https://github.com/ParadevAI/Paradev">Repository</a>, <a href="https://paradev.com/pricing">Pricing</a>, <a href="https://docs.paradev.com/pull-requests">Pull requests</a></li>
+    <li>Others: <a href="https://github.com/BloopAI/vibe-kanban">Vibe Kanban</a>, <a href="https://emdash.com/classic">Emdash Classic</a></li>
+    <li>fleetd: <a href="/docs/machines">Machines</a>, <a href="/docs/merge-train">Merge train</a>, <a href="/pricing">Pricing</a>, <a href="https://apps.apple.com/us/app/fleetd/id6828359033">iPhone app</a></li>
+    <li>All read on 24 December 2026.</li>
+  </ul>
+</section>
+
+<section class="w end" aria-labelledby="get">
+  <h2 id="get">Try fleetd on your Mac or Linux machine</h2>
+  <p>fleetd is free on your own machines, open source under the MIT license, and needs no fleetd account.</p>
+  <div class="get">
+    <a class="dl" href="/download/mac">Download for Mac</a>
+    <div class="code" data-copy="Copy the install command"><pre>curl -fsSL https://fleetd.sh | sh</pre></div>
+  </div>
+  <p class="facts">The command adds the CLI on macOS and Linux (x64, arm64). <a href="/docs/quick-start">Quick start</a> · <a href="/pricing">Pricing</a></p>
+</section>
+</main>
+
+<footer class="w foot">
+  <div class="fine">
+    <span>fleetd · MIT · Written in TypeScript, on Bun.</span>
+    <nav aria-label="Legal and support">
+      <a href="/terms">Terms</a>
+      <a href="/privacy">Privacy</a>
+      <a href="/refunds">Refunds</a>
+      <a href="/imprint">Imprint</a>
+      <a href="/support">Support</a>
+      <a href="/security">Security</a>
+      <a href="/subprocessors">Subprocessors</a>
+      <a href="https://status.fleetd.dev">Status</a>
+    </nav>
+  </div>
+  <nav aria-label="Footer">
+    <a href="/pricing">Pricing</a>
+    <a href="/docs">Docs</a>
+    <a href="https://github.com/unlaboredlabs/fleetd">GitHub</a>
+    <a href="/fleetd.txt" type="text/plain">Plain text</a>
+    <button class="theme" type="button" id="theme" aria-label="Light theme" title="Light theme"><svg class="i-moon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 9.6A5.6 5.6 0 0 1 6.4 2.8a5.6 5.6 0 1 0 6.8 6.8z"/></svg><svg class="i-sun" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="2.8"/><path d="M8 1.5v1.3M8 13.2v1.3M1.5 8h1.3M13.2 8h1.3M3.4 3.4l.9.9M11.7 11.7l.9.9M3.4 12.6l.9-.9M11.7 4.3l.9-.9"/></svg></button>
+  </nav>
+</footer>
+<script src="/visit.js" defer></script>
+</body>
+</html>

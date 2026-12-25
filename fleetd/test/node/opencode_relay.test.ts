@@ -311,12 +311,25 @@ test("a key around a thought, a sign of life or another block is one text, and w
   expect((await said("chat", chat({ reasoning_content: "I a" }), chat({ reasoning_content: "M" }), chat({ content: "Hi" }), chat({}, "stop"))).split("\n").filter(Boolean).slice(1, 4)).toEqual([chat({ reasoning_content: "" }), chat({ reasoning_content: "M" }), chat({ content: "Hi" })].map((d) => `data: ${JSON.stringify(d)}`));
 });
 
-test("an answer that ends without an end still gives what waited, and a line that isn't JSON is cleaned as text", async () => {
-  const body = `: is ${KEY}\n\nevent: x\ndata: {"choices":[{"index":0,"delta":{"content":"so s"}}]}\n\n`;
+test("the end of an answer still gives what waited, and a line that isn't JSON is cleaned as text", async () => {
+  const body = `: is ${KEY}\n\nevent: x\ndata: {"choices":[{"index":0,"delta":{"content":"so s"}}]}\n\ndata: [DONE]\n\n`;
   const { text } = await raw(body).post();
   expect(text).toStartWith(": is …\n\nevent: x\n");
   expect(joined(text)).toBe("so s");
 });
+
+// OpenCode took one for a step done and asked again at once, 14 times a second for as long as the endpoint did it.
+for (const kind of KINDS) {
+  test(`${kind}: an answer whose stream closes before it says it is whole was dropped, and one that says so wasn't`, async () => {
+    const { ep, relay, post } = setup(kind, () => ({ text: "half an answer" }));
+    const { text } = await post();
+    expect(relay.failure()).toBeUndefined();
+    const cut = raw(text.slice(0, text.lastIndexOf("half an answer")).replace(/[^\n]*$/u, "").replaceAll("[DONE]", ""), { kind });
+    await cut.post().catch(() => {});
+    expect(cut.relay.failure()).toMatchObject({ class: "network", message: "Stand-in dropped its answer halfway" });
+    ep.stop();
+  });
+}
 
 test("a header carries no key, and a key that is a word of the protocol breaks nothing", async () => {
   for (const key of ["event", "assistant", "data", "content", "DONE"]) {

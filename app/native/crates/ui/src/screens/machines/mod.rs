@@ -225,6 +225,15 @@ fn open(s: &mut App, id: &str) {
     mine.open = Some((id.into(), name));
 }
 
+/// The page of a machine another part names, once Settings shows them.
+pub(crate) fn show(s: &mut App, id: &str) {
+    if s.screens.machines.on() != Some(id) {
+        let named = s.machines.iter().find(|m| m.id == id).map(|m| m.name.clone());
+        open(s, id);
+        s.screens.machines.open = Some((id.into(), named.unwrap_or_else(|| id.into())));
+    }
+}
+
 /// Back to the list.
 fn shut(s: &mut App) {
     capacity::leave(s);

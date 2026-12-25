@@ -172,6 +172,25 @@ fn page(seqs: &[u64], more: bool) -> Page {
 }
 
 #[test]
+fn only_the_hits_in_sight_are_built_and_the_next_letter_is_back_at_the_top() {
+    let mut w = Window::new();
+    let all: Vec<u64> = (1..=80).rev().collect();
+    let look = |w: &mut Window, letter: &str| {
+        w.typed(letter);
+        let run = w.asked().expect("the hub is asked").0;
+        w.hear(run, Ok(page(&all, false)));
+    };
+    look(&mut w, "d");
+    let first = w.rows();
+    assert!((7..30).contains(&first), "{first} rows");
+    (0..40).for_each(|_| w.key(Key::Down, false));
+    w.later(0.5);
+    assert!(w.rt.presented("find.40").is_some() && w.rows() == 0);
+    look(&mut w, "e");
+    assert_eq!(w.rows(), first);
+}
+
+#[test]
 fn a_hit_stands_with_the_key_press_and_the_chat_goes_to_it_and_back() {
     let mut w = Window::new();
     assert!(w.sees(80) && !w.sees(20));
@@ -246,10 +265,26 @@ fn a_hit_far_back_opens_at_once_and_the_chat_reads_on_from_it() {
     w.apply([gaps(&[375]), messages(326, 375, true)]);
     assert!(w.sees(322) && w.sees(326), "nothing in sight moved");
     w.read();
+    // The gap in sight, with the end of a message above it: what comes in there pushes it on, and it asks no more.
+    w.rt.update(|_, tx| tx.scroll_center_in_instant("messages.devbox/shop", "row.m901"));
+    w.later(1.0);
+    assert!(w.sees(901));
+    assert_eq!(w.read(), ["after 375"]);
+    w.apply([gaps(&[425]), messages(376, 425, true)]);
+    w.later(1.0);
+    assert!(w.sees(376) && !w.sees(901));
+    assert_eq!(w.read(), [""; 0]);
+    // From below it is above all that is in sight, and one page is asked for, not one after the other.
+    w.rt.update(|_, tx| tx.scroll_center_in_instant("messages.devbox/shop", "row.m912"));
+    w.later(1.0);
+    assert!(!w.sees(425));
+    assert_eq!(w.read(), ["before 901"]);
+    w.apply([messages(851, 900, true)]);
+    w.later(1.0);
+    assert!(w.sees(912), "nothing in sight moved");
+    assert_eq!(w.read(), [""; 0]);
     w.rt.update(|_, tx| tx.scroll_center_in_instant("messages.devbox/shop", "row.m903"));
     w.later(1.0);
-    assert_eq!(w.read(), ["before 901"]);
-    assert!(w.sees(903));
 
     // One that is gone says so, and the chat stays.
     w.key(Key::Enter, false);
@@ -265,6 +300,25 @@ fn a_hit_far_back_opens_at_once_and_the_chat_reads_on_from_it() {
     w.key(Key::Escape, false);
     w.later(1.0);
     assert!(w.sees(980), "closed, the chat is where it was");
+}
+
+#[test]
+fn the_top_reached_past_missing_messages_is_read_on_from_too() {
+    let mut w = Window::holding(901, true);
+    let gaps = |after: u64| Event::Gaps {
+        bot: bot(),
+        after: vec![after],
+    };
+    w.apply([gaps(325), messages(276, 325, true)]);
+    w.rt.update(|_, tx| tx.scroll_center_in_instant("messages.devbox/shop", "row.m322"));
+    w.later(1.0);
+    assert_eq!(w.read(), ["after 325"]);
+    // At the top before that is here: its own page waits, and isn't lost.
+    w.rt.update(|_, tx| tx.scroll_center_in_instant("messages.devbox/shop", "row.m276"));
+    w.later(1.0);
+    assert_eq!(w.read(), [""; 0]);
+    w.apply([gaps(375), messages(326, 375, true)]);
+    assert_eq!(w.read(), ["before 276"]);
 }
 
 #[test]

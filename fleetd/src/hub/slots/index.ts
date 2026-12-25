@@ -11,6 +11,7 @@ import type { HubEventType, MachineId, ProjectRef, SlotState, TaskKind, ThreadRe
 import type { NodeLoad, SandboxTrouble } from "../../shared/node_link.ts";
 import type { Hub } from "../api/hub.ts";
 import type { HubDb } from "../store/db.ts";
+import { keepRunning } from "../serve/every.ts";
 import { type EventLog, events } from "../store/events.ts";
 import { type HubStore, store } from "../store/hub_store.ts";
 import { TaskRecords } from "../tasks/records.ts";
@@ -242,6 +243,10 @@ export class Slots {
   private readonly listeners: ReleaseListener[] = [];
   /** The event log's head when the board was loaded; `run` follows from here. */
   private cursor: number;
+  /** The board's changes not stored yet. */
+  private unsaved: Op[] = [];
+  /** Capacity was freed and the listeners not told yet. */
+  private freed = false;
 
   /**
    * Loads the board and rebuilds held claims from each bound thread's stored status; `run` then follows thread events
@@ -269,19 +274,11 @@ export class Slots {
   }
 
   /** Follows thread events until `signal` aborts: a task's thread running holds its slot, stopping frees it. */
-  async run(log: EventLog, signal: AbortSignal): Promise<void> {
-    while (!signal.aborted) {
-      let page: Awaited<ReturnType<EventLog["wait"]>>;
-      try {
-        page = await log.wait({ cursor: this.cursor, types: THREAD_EVENTS, timeoutSec: 3600 }, signal);
-      } catch (error) {
-        console.warn("slots: event wait failed:", error);
-        await Bun.sleep(1000);
-        continue;
-      }
-      if (signal.aborted) return;
-      this.apply(page);
-    }
+  run(log: EventLog, signal: AbortSignal): Promise<void> {
+    return keepRunning("slots: following events", signal, async () => {
+      const page = await log.wait({ cursor: this.cursor, types: THREAD_EVENTS, timeoutSec: 3600 }, signal);
+      if (!signal.aborted) this.apply(page);
+    });
   }
 
   catchUp(): void {
@@ -289,6 +286,17 @@ export class Slots {
   }
 
   private apply(page: ReturnType<EventLog["page"]>): void {
+    const from = this.cursor;
+    try {
+      this.observeAll(page);
+    } catch (error) {
+      // Not stored, as on a full disk: read again, so what they freed is stored and told once there is room.
+      this.cursor = from;
+      throw error;
+    }
+  }
+
+  private observeAll(page: ReturnType<EventLog["page"]>): void {
     this.locked(() => {
       let freed = false;
       for (const event of page.events) {
@@ -313,11 +321,19 @@ export class Slots {
     const settled = board.tick(this.clock.now());
     const held = board.heldCounts();
     const [result, freedByBody] = body(board);
-    const freed = freedByBody || settled;
-    if (freed) board.evaluate();
+    if (freedByBody || settled) {
+      board.evaluate();
+      this.freed = true;
+    }
     board.noteMoves(held);
-    persist(this.db, board.takeOps());
-    if (freed) this.notify();
+    // Kept until they are stored: a full disk refuses them, and the next change stores them first and tells of them.
+    this.unsaved.push(...board.takeOps());
+    persist(this.db, this.unsaved);
+    this.unsaved = [];
+    if (this.freed) {
+      this.freed = false;
+      this.notify();
+    }
     return result;
   }
 

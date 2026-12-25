@@ -111,7 +111,7 @@ function ImageAttachment({ project, file }: { project: ProjectRef; file: Attachm
     return known === undefined || got.isError ? (
       <FileChip file={file} box={box} />
     ) : (
-      <span ref={box} className={s.attachmentWait} style={known} role="img" aria-busy aria-label={`Loading ${file.name}`} data-picture-wait />
+      <span ref={box} className={s.attachmentWait} style={{ ...known, aspectRatio: `${String(known.width)} / ${String(known.height)}` }} role="img" aria-busy aria-label={`Loading ${file.name}`} data-picture-wait />
     );
   }
   const img = (

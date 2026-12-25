@@ -7,7 +7,7 @@ import { useState, type ReactNode } from "react";
 import type { HostApp, HostAppGuideInput, HostAppHost } from "../../../shared/contracts";
 import { installationIn, installPage, installReturn, wayBack } from "../../../shared/hostInstall";
 import { CallError } from "../../src/data/queries";
-import { useDataLayer, useHub, useToolQuery } from "../../src/data/react";
+import { useDataLayer, useHub, useNoOwnMachine, useToolQuery } from "../../src/data/react";
 import { Button, Field, Input, Text, Textarea } from "../../ui";
 import { Failed, useSignIns } from "../connections/SignInAddress";
 import { appName } from "../github/AdminGithub";
@@ -203,6 +203,7 @@ function KeyForm(props: { host: HostAppHost; fields: readonly IdField[]; redirec
   const [key, setKey] = useState("");
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const ours = useNoOwnMachine();
   const typed = (id: IdField["id"]) => (ids[id] ?? "").trim();
   const ready = !props.blocked && key.trim() !== "" && props.fields.every((f) => typed(f.id) !== "");
   const save = async () => {
@@ -219,7 +220,7 @@ function KeyForm(props: { host: HostAppHost; fields: readonly IdField[]; redirec
       })
       .catch((e: unknown) => ({ ok: false as const, error: { code: "failed", message: errorText(e) } }));
     setBusy(false);
-    if (!out.ok) return setProblem(withNext(props.host, inFormWords(errorText(new CallError(out.error)))));
+    if (!out.ok) return setProblem(withNext(props.host, inFormWords(errorText(new CallError(out.error))), ours));
     setKey("");
     refetch(HOST_READS);
     props.onSaved();
@@ -276,6 +277,7 @@ function Install({ host, app, back }: { host: HostAppHost; app: HostApp | undefi
   const [pasted, setPasted] = useState("");
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const ours = useNoOwnMachine();
   const id = installationIn(pasted);
   if (app === undefined) {
     return (
@@ -297,7 +299,7 @@ function Install({ host, app, back }: { host: HostAppHost; app: HostApp | undefi
       },
       (e: unknown) => {
         setBusy(false);
-        setProblem(withNext(host, inFormWords(errorText(e))));
+        setProblem(withNext(host, inFormWords(errorText(e)), ours));
       },
     );
   };
@@ -337,11 +339,12 @@ export function useHostTest(host: HostAppHost) {
   const refetch = useRefetch();
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const ours = useNoOwnMachine();
   const run = () => {
     setBusy(true);
     setProblem(null);
     hubCall("host_app_test", { host }, { timeoutMs: HOST_CALL_MS })
-      .catch((e: unknown) => setProblem(withNext(host, errorText(e))))
+      .catch((e: unknown) => setProblem(withNext(host, errorText(e), ours)))
       .finally(() => {
         setBusy(false);
         refetch(HOST_READS);

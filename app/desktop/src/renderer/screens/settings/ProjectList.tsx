@@ -69,19 +69,25 @@ export function ProjectList({ defaults, state, remember }: {
       </div>
     );
   }
-  if (defaults && admin) {
+  if (defaults) {
     return (
       <div className={s.scroll} data-screen="settings.projects.list">
         <div className={s.column}>
           <PageHead title={BOT_DEFAULTS} back={{ to: "Bots", onClick: () => navigate({ id: "settings", tab: "projects" }) }} />
-          <Arriving fallback={<GroupNote>Loading…</GroupNote>}>
-            <Part reveal="hub.agents" screen="settings.hub.agents">
-              <Part reveal="hub.tools" screen="settings.hub.tools">
-                <HubSkills />
+          {admin ? (
+            <Arriving fallback={<GroupNote>Loading…</GroupNote>}>
+              <Part reveal="hub.agents" screen="settings.hub.agents">
+                <Part reveal="hub.tools" screen="settings.hub.tools">
+                  <HubSkills />
+                </Part>
+                <BuiltInPrompts project={null} />
               </Part>
-              <BuiltInPrompts project={null} />
-            </Part>
-          </Arriving>
+            </Arriving>
+          ) : (
+            <SettingsSection>
+              <GroupNote>Only owners and admins can see and change what every bot gets.</GroupNote>
+            </SettingsSection>
+          )}
         </div>
       </div>
     );
@@ -125,7 +131,7 @@ export function ProjectList({ defaults, state, remember }: {
                     const first = active[0] ?? archived[0];
                     if (event.key === "Enter" && first) open(first);
                   }} />
-                <span>{matches.length} {matches.length === 1 ? "bot" : "bots"}</span>
+                <span>{active.length} {active.length === 1 ? "bot" : "bots"}</span>
               </div>
               {matches.length === 0 ? <GroupNote>No bots found.</GroupNote> : null}
               {active.length > 0 ? (

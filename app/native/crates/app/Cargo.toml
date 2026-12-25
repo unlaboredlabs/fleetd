@@ -22,3 +22,8 @@ rustix = { version = "1", default-features = false, features = ["fs", "std"] }
 
 [dev-dependencies]
 rune = { workspace = true, features = ["headless", "json", "tooling"] }
+
+# A web view needs the main thread, which cargo's own runner keeps.
+[[test]]
+name = "report"
+harness = false

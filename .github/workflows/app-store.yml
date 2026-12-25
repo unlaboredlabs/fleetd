@@ -5,7 +5,8 @@ name: App Store
 # .github/release/app-store.ts. `check` only reads and says what `submit` would change; `submit` makes or reuses the
 # version being prepared, named after the build's version, attaches the build, sets What's new, releases it by itself
 # once Apple approves, fills the listing and review details from the live version where missing, keeps every country
-# but France and mainland China (D745), and submits it. Pick a build made from a main commit.
+# but France and mainland China (D745), and submits it. Pick a build made from a main commit. It runs on main only:
+# the key is the `release` environment's, which only main's jobs reach.
 run-name: App Store ${{ inputs.action }} of build ${{ inputs.build }}
 
 on:
@@ -35,6 +36,10 @@ concurrency:
 jobs:
   app-store:
     name: app store
+    if: github.ref == 'refs/heads/main'
+    environment:
+      name: release
+      deployment: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

@@ -55,8 +55,11 @@ const scenes: Scene[] = [
 // The interface itself, fed the fixtures by its own scenes: `cargo build --release -p ui --example scenes`.
 const look = path.join(release, "examples/scenes");
 if (existsSync(look)) {
+  // As the program itself (`drawn` in crates/app/src/main.rs).
+  const card = ["/dev/dri", "/dev/nvidiactl", "/dev/dxg"].some(existsSync);
+  const env: Record<string, string> = process.platform === "linux" && !card ? { RUNE_CPU_FIRST: "only" } : {};
   const program = (scene: string) => [look, "--scene", scene, "--size", "1400x900"];
-  scenes.push({ name: "fleetd's list and chat", program: program("long"), env: {}, files: [look], live: { program: program("answers"), env: { FLEETD_FIXTURE: fixture }, watch: { working: 4, answers: 10.5 } } });
+  scenes.push({ name: "fleetd's list and chat", program: program("long"), env, files: [look], live: { program: program("answers"), env: { FLEETD_FIXTURE: fixture }, watch: { working: 4, answers: 10.5 } } });
 }
 if (values.electron === true) {
   const dist = path.join(desktop, "node_modules/electron/dist");

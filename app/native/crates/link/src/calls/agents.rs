@@ -22,6 +22,8 @@ pub use wire::*;
 const STEPS: u64 = 40;
 /// How often an agent that waits on its checks is read again: no event says how far they are.
 const CHECKS: Duration = Duration::from_secs(60);
+/// How often the lead's steps are read again while two of them run at once: no event says that the one before is over.
+const TWO: Duration = Duration::from_secs(5);
 /// Between two texts kept for the next start.
 const KEEP: Duration = Duration::from_secs(60);
 const KEEP_MOST: usize = 512 * 1024;
@@ -32,6 +34,8 @@ pub enum Ask {
     Show(Option<(BotId, bool)>),
     /// Whether what else is under way on the bot's repository is on show.
     Also(bool),
+    /// Another page follows the live feed as well: its frames come with no bot on show too.
+    Feed(bool),
     /// Whether the count of what its agents wrote to each other is on show.
     Letters(bool),
     /// Whether the messages pinned in its chat are on show.
@@ -40,10 +44,10 @@ pub enum Ask {
     Pin { bot: BotId, message: String, pinned: bool },
     /// Whether a simple bot's page is on show: what waits for a person, and what is coming up.
     Simple(bool),
+    /// Whether the steps the bot takes now are on show in its chat.
+    Turn(bool),
     /// A question the person won't answer.
     Dismiss { bot: BotId, message: String, part: u32 },
-    /// Another page follows the live feed as well: its frames come with no bot on show too.
-    Feed(bool),
     /// The page on show; asked again as its agent gets a thread.
     Open(Option<Page>),
     /// The steps before those that were read.
@@ -108,6 +112,8 @@ pub enum Heard {
         before: Option<String>,
         work: Got<Work>,
     },
+    /// The bot's own newest steps.
+    Turn(BotId, Got<Vec<Step>>),
     Stopped(String, Option<CallError>),
     Steered(String, Got<Box<Steer>>),
     TookBack(String, Got<Box<Steer>>),
@@ -127,10 +133,11 @@ pub enum Key {
     Order,
     Task,
     Work,
+    Turn,
 }
 
 impl Key {
-    const ALL: [Key; 10] = [
+    const ALL: [Key; 11] = [
         Key::List,
         Key::Board,
         Key::Also,
@@ -141,6 +148,7 @@ impl Key {
         Key::Order,
         Key::Task,
         Key::Work,
+        Key::Turn,
     ];
 
     /// The least time from one read to the next.
@@ -167,6 +175,7 @@ pub enum Tag {
     Order(String),
     Task(String),
     Work { thread: String, before: Option<String> },
+    Turn(BotId, String),
     Stop(String),
     Steer(String),
     TakeBack(String),
@@ -176,6 +185,8 @@ pub enum Tag {
     Due(Key),
     /// An agent still waits on its checks.
     Checks,
+    /// Two of the bot's steps still run at once.
+    Two,
 }
 
 /// One of the reads.
@@ -193,13 +204,15 @@ struct Read {
 pub struct Area {
     show: Option<(BotId, bool)>,
     also: bool,
+    /// Whether another page follows the feed.
+    fed: bool,
     letters: bool,
     pins: bool,
     simple: bool,
-    /// Whether another page follows the feed.
-    fed: bool,
+    turn: bool,
+    two: bool,
     page: Option<Page>,
-    reads: [Read; 10],
+    reads: [Read; 11],
     /// The list as the hub read it, without the live feed.
     rows: Option<Vec<Agent>>,
     /// The rows are from before this start.
@@ -290,6 +303,13 @@ impl Area {
         }
     }
 
+    /// Where the open bot's own work is read from, once its agents are known.
+    fn lead(&self) -> Option<&Thread> {
+        let id = lead_id(&self.show.as_ref()?.0);
+        let mut rows = self.rows.iter().flatten();
+        rows.find(|a| a.lane.id == id)?.lane.thread.as_ref()
+    }
+
     /// Reads it now, when it is on show; once more after the one on its way.
     fn read(&mut self, desk: D, key: Key) {
         let of = self.show.as_ref().map(|(bot, _)| bot.clone());
@@ -363,6 +383,12 @@ impl Area {
                     before: None,
                 };
                 ("agent_work", work(&thread, None), tag)
+            }
+            Key::Turn => {
+                let Some((b, thread)) = of.filter(|_| self.turn).zip(self.lead().cloned()) else {
+                    return;
+                };
+                ("agent_work", work(&thread, None), Tag::Turn(b, thread.id))
             }
         };
         let r = &mut self.reads[key as usize];
@@ -511,8 +537,12 @@ impl Area {
             self.kept = Some(Instant::now());
             desk.keep("list", &format!("{}\n{raw}", scope(self.scope().as_ref())));
         }
+        let was = self.lead().cloned();
         (self.rows, self.old) = (Some(list), false);
         self.tell(desk);
+        if self.turn && self.lead() != was.as_ref() {
+            self.anew(desk, Key::Turn);
+        }
     }
 
     /// Another chat's pins: as they were kept, until they are read.
@@ -623,6 +653,8 @@ impl super::Area for Area {
                 if of != self.scope() {
                     (self.rows, self.told) = (None, None);
                 }
+                // The panel of its steps closes with its chat.
+                self.turn &= was.as_ref().map(|w| &w.0) == self.show.as_ref().map(|s| &s.0);
                 if first
                     && let Some(kept) = desk.kept("list")
                     && let Some((of, list)) = kept.split_once('\n')
@@ -647,6 +679,12 @@ impl super::Area for Area {
                 }
                 self.also = on;
             }
+            Ask::Feed(on) => {
+                // Asked for again, the hub's next frame is a whole one.
+                if std::mem::replace(&mut self.fed, on) != on && (on || self.show.is_none()) {
+                    self.feed(desk);
+                }
+            }
             Ask::Letters(on) => {
                 if on && !std::mem::replace(&mut self.letters, on) {
                     self.soon(desk, Key::Letters);
@@ -664,6 +702,12 @@ impl super::Area for Area {
                     self.simple(desk);
                 }
                 self.simple = on;
+            }
+            Ask::Turn(on) => {
+                if on && !std::mem::replace(&mut self.turn, on) {
+                    self.anew(desk, Key::Turn);
+                }
+                self.turn = on;
             }
             Ask::Dismiss {
                 bot: b,
@@ -688,12 +732,6 @@ impl super::Area for Area {
                     .bool("pinned", pinned)
                     .end();
                 desk.call("chat_message_pin", &input, CALL_TIMEOUT, Tag::Pin(b, pinned));
-            }
-            Ask::Feed(on) => {
-                // Asked for again, the hub's next frame is a whole one.
-                if std::mem::replace(&mut self.fed, on) != on && (on || self.show.is_none()) {
-                    self.feed(desk);
-                }
             }
             Ask::Open(page) => self.open(desk, page),
             Ask::Older { thread, before } => {
@@ -807,6 +845,8 @@ impl super::Area for Area {
                 }
             },
             Tag::Pin(b, pinned) => match got {
+                // Another bot is on show by now: its pins stay, and these are read when this one shows again.
+                Ok(_) if shown != Some(&b) => {}
                 Ok(_) => {
                     // The next read may say again what the last one did.
                     self.reads[Key::Pins as usize].seen = None;
@@ -847,6 +887,18 @@ impl super::Area for Area {
                     });
                 }
             }
+            Tag::Turn(b, thread) => {
+                let ours = shown == Some(&b) && self.lead().is_some_and(|t| t.id == thread);
+                if ours && self.came(desk, Key::Turn, &got) {
+                    let steps = read::<Work>(got).map(|w| w.steps);
+                    let runs = |s: &&Step| s.action.as_ref().is_some_and(|a| a.status == "running");
+                    let two = steps.iter().flatten().filter(runs).count() > 1;
+                    if two && !std::mem::replace(&mut self.two, true) {
+                        desk.later(TWO, Tag::Two);
+                    }
+                    desk.say(Heard::Turn(b, steps));
+                }
+            }
             Tag::Stop(task) => {
                 let failed = read::<StopOut>(got).err();
                 if failed.is_none() {
@@ -877,7 +929,7 @@ impl super::Area for Area {
                 let told = Told { of: *of, prompts };
                 desk.say(Heard::Told(thread, Ok(Box::new(told))));
             }
-            Tag::Due(_) | Tag::Checks => {}
+            Tag::Due(_) | Tag::Checks | Tag::Two => {}
         }
     }
 
@@ -934,6 +986,9 @@ impl super::Area for Area {
             self.soon(desk, Key::Task);
         }
         let thread = word("threadId");
+        if self.turn && kind.starts_with("thread.") && thread.is_some() && thread.as_deref() == self.lead().map(|t| &*t.id) {
+            self.soon(desk, Key::Turn);
+        }
         if kind.starts_with("thread.")
             && thread.is_some()
             && thread.as_deref() == self.thread().map(|t| t.id.as_str())
@@ -964,6 +1019,12 @@ impl super::Area for Area {
                 self.checks = false;
                 self.soon(desk, Key::List);
             }
+            Tag::Two => {
+                self.two = false;
+                // A step still at it says the same again: that is what is looked for.
+                self.reads[Key::Turn as usize].seen = None;
+                self.soon(desk, Key::Turn);
+            }
             _ => {}
         }
     }
@@ -981,13 +1042,25 @@ impl super::Area for Area {
             let ahead = frame.at.0 - Time::now().0;
             self.ahead = if ahead.abs() < 2000 { 0 } else { ahead };
         }
+        let lead = self.show.as_ref().filter(|_| self.turn).map(|(bot, _)| lead_id(bot));
+        let mut moved = false;
         for mut lane in frame.lanes {
             if lane.status.settled() {
                 self.ended.entry(lane.id.clone()).or_insert(frame.at);
             }
             let was = self.live.remove(&lane.id);
+            if lead.as_ref() == Some(&lane.id) {
+                let now = |l: &LiveIn| l.now.as_ref().map(|n| (n.since, n.activity.kind.clone()));
+                let ends = |l: &LiveIn| l.spark.as_ref().map(|s| s.end);
+                let other = was.as_ref().and_then(now) != now(&lane);
+                let work = lane.spark.as_ref().is_some_and(|s| s.samples.last().is_some_and(|n| *n > 0));
+                moved |= other || work && was.as_ref().and_then(ends) != ends(&lane);
+            }
             lane.spark = lane.spark.or(was.and_then(|w| w.spark));
             self.live.insert(lane.id.clone(), lane);
+        }
+        if moved {
+            self.soon(desk, Key::Turn);
         }
         self.tell(desk);
     }

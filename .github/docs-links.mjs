@@ -1,5 +1,5 @@
 // Every link on fleetd.sh resolves. Run by CI from the repo root:
-//   node .github/docs-links.mjs              internal: each href/src in site/home.html, site/pricing.html, the legal and support pages and the built docs' pages
+//   node .github/docs-links.mjs              internal: each href/src in site/*.html and the built docs
 //                                            (site/docs/**/*.html) names a file in site/ (clean URLs as the Worker serves
 //                                            them) and an id on that page
 //                                            Also: each moved section in docs/site/src/old-anchors.mjs leads to a page
@@ -11,25 +11,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { OLD_ANCHORS } from "../docs/site/src/old-anchors.mjs";
 import { DOCS } from "../site/cloudflare/worker.mjs";
+import { pages } from "../docs/site/pages.mjs";
 import { resolve } from "./docs-serve.mjs";
 
-// Starlight's own assets (_astro/, pagefind/) hold no pages.
-const PAGES = [
-  "site/home.html",
-  "site/pricing.html",
-  "site/terms.html",
-  "site/privacy.html",
-  "site/refunds.html",
-  "site/imprint.html",
-  "site/support.html",
-  "site/security.html",
-  "site/subprocessors.html",
-  "site/dpa.html",
-  ...fs
-    .readdirSync("site/docs", { recursive: true })
-    .filter((n) => n.endsWith(".html") && !/^(_astro|pagefind)\//u.test(n))
-    .map((n) => `site/docs/${n}`),
-];
+const PAGES = pages("site");
 const OWN = /^https:\/\/github\.com\/unlaboredlabs\/fleetd\/(?:blob|tree|edit)\/main\/(.+)$/u;
 // Hosts that are examples or this site itself (production lags a PR), never fetched.
 const SKIP = new Set(["fleetd.sh", "www.fleetd.sh", "127.0.0.1", "localhost", "fleetd.your-tailnet.ts.net"]);
@@ -45,9 +30,34 @@ for (const [from, to] of DOCS) {
 }
 const decode = (s) => s.replaceAll("&amp;", "&").replaceAll("&quot;", '"').replaceAll("&lt;", "<").replaceAll("&gt;", ">");
 
-for (const page of PAGES) {
-  for (const [, raw] of fs.readFileSync(page, "utf8").matchAll(/\s(?:href|src)="([^"]*)"/gu)) {
-    const link = decode(raw);
+const titles = new Set(), descriptions = new Set(), links = new Map();
+for (const { file: page, route, url, tags, meta, indexable } of PAGES) {
+  const anchors = new Set();
+  if (!indexable && ["/", "/docs", "/pricing"].includes(route)) errors.push(`${page}: unexpected noindex`);
+  if (indexable) {
+    links.set(route, anchors);
+    const title = tags.find((t) => t.name === "title")?.children[0]?.value?.trim();
+    const description = meta("description")?.trim();
+    if (!title || titles.has(title)) errors.push(`${page}: missing or duplicate title`);
+    if (!description || descriptions.has(description)) errors.push(`${page}: missing or duplicate description`);
+    titles.add(title);
+    descriptions.add(description);
+    if (tags.filter((t) => t.name === "h1").length !== 1) errors.push(`${page}: expected one h1`);
+    const canonical = tags.filter((t) => t.attributes.rel === "canonical");
+    if (canonical.length !== 1 || canonical[0].attributes.href !== url || meta("og:url") !== url)
+      errors.push(`${page}: canonical and og:url must both be ${url}`);
+    const image = meta("og:image");
+    if (!meta("og:title") || !meta("og:description") || !image?.startsWith("https://fleetd.sh/") || !resolve(new URL(image).pathname))
+      errors.push(`${page}: missing share title, description or picture`);
+    const schemas = tags.filter((t) => t.attributes.type === "application/ld+json");
+    if ((route === "/" || route.startsWith("/docs")) && !schemas.length) errors.push(`${page}: missing structured data`);
+    for (const script of schemas) JSON.parse(script.children[0].value);
+  }
+  for (const { name, attributes } of tags) {
+    const raw = attributes.href ?? attributes.src;
+    if (!raw) continue;
+    const link = decode(raw).replace(/^https?:\/\/(?:www\.)?fleetd\.sh(?=\/)/u, "");
+    if (name === "a" && link.startsWith("/")) anchors.add(new URL(link, url).pathname.replace(/\/$/u, "") || "/");
     if (/^(mailto:|tel:|data:)/u.test(link)) continue;
     const own = OWN.exec(link.split("#")[0]);
     if (own) {
@@ -70,6 +80,15 @@ for (const page of PAGES) {
       errors.push(`${page}: ${link}: ${path.relative(".", target)} has no id="${anchor}"`);
     }
   }
+}
+
+// Only actual links from reachable, indexable pages count. Two orphan pages can link to each other.
+const reached = new Set(["/"]);
+for (const route of reached) for (const next of links.get(route) ?? []) reached.add(next);
+for (const route of links.keys()) if (!reached.has(route)) errors.push(`${route}: no path of links from /`);
+for (const [, link] of fs.readFileSync("site/llms.txt", "utf8").matchAll(/\]\(https:\/\/fleetd\.sh(\/[^)]+)\)/gu)) {
+  if (!resolve(link) || PAGES.some((p) => p.route === link && !p.indexable))
+    errors.push(`llms.txt: broken or non-indexable link to ${link}`);
 }
 
 // A moved section is sent on only while its page has no section of that id, to a page and section that exist.

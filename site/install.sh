@@ -10,8 +10,8 @@
 # /Applications: mac_apps), or an AppImage in ~/.local/share/fleetd/app on Linux (only with a display, or
 # --app); the app then updates itself. The CLI needs macOS 13 (Bun's floor): on an older Mac the installer stops before
 # changing anything. It replaces the earlier GPUI app in the same place; the new app takes over its
-# workspace key when it first opens. Every download is checked against the release's checksums. Safe to run again; it
-# replaces what it installed.
+# workspace key when it first opens. Every download is checked against the release's checksums, which come out of its
+# release.signed, a file fleetd's release key signed (signed). Safe to run again; it replaces what it installed.
 # With a terminal it then runs `fleetd init` (the setup wizard) on it; --no-init, or no terminal, only installs.
 # With --join and a code (the command `fleetd pair --worker` prints) it runs `fleetd init --join` instead, which
 # makes this machine a worker of that workspace without asking for its address or code, with or without a terminal.
@@ -25,12 +25,44 @@
 #
 # FLEETD_CHANNEL=edge|stable picks the release (default edge, the newest build of main; nightly, its name until
 # D203, is edge too). Every build goes out on edge (D701); stable, a tagged release, has none yet, and says so.
-# FLEETD_BASE_URL points at another directory of release assets.
+# FLEETD_BASE_URL points at another directory of release assets: its release.signed is checked the same way, and a
+# directory without one (someone's own build) is read by its release.json or SHA256SUMS.
 #
 # Everything runs from main at the end, so a partly downloaded script does nothing.
 set -eu
 
 REPO="unlaboredlabs/fleetd"
+
+# The oldest build this script installs (at_least): a release or a rollout that offers an older one is not installed.
+# Raise it only to a build everyone has had for 3 hours or more, never halted or pulled (docs: releases, Rings): while
+# the build a release offers is older than this, the script installs nothing.
+min_build=0.9.795
+
+# Who signs fleetd's releases (signed): fleetd/src/update/release-certs.pem, line for line, one or more certificates
+# or public keys. A file signed by any of them is taken, so a new key is listed here before it starts to sign. Only a
+# certificate's key is read, never its dates.
+release_certs() {
+  cat <<'CERTS'
+-----BEGIN CERTIFICATE-----
+MIICzzCCAbegAwIBAgIJUCiNhBB6+n6pMA0GCSqGSIb3DQEBCwUAMBExDzANBgNV
+BAMTBmZsZWV0ZDAeFw0yNjEwMjkwOTU2NDFaFw0zNjEwMjkwOTU2NDFaMBExDzAN
+BgNVBAMTBmZsZWV0ZDCCASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBANN+
+TCCfD15QEOpJ5uLx+hLHCH7wOOWcr+6Um6UAnxRJdMAU1AcsL8864zgf73rzGeDt
+IpAqKzFXPJuYg+ggerW4SQJiFfTPctT65u0Og+eek38QNEDARID/dXLFzin66Fv7
+eKCbtv2rCHyW4sIF5lu9mqguFQ33dp3Ph9KEThmBj8wi066+9zzO0PWo5PYDkUrL
+FYIN/2V7XvnnFTmODrahLMo3BPm4zzzPMgX9teqaRYdUUgKOFf9632DxIRuzDfiy
+ft4YOUguLBspEzHDv/9ZSVqOSITrFKb89t1MDgQTKpKWURM4Zg6ZXqpG6hS+N8xW
+3/KXQv8+rjvWre5znhcCAwEAAaMqMCgwDgYDVR0PAQH/BAQDAgeAMBYGA1UdJQEB
+/wQMMAoGCCsGAQUFBwMDMA0GCSqGSIb3DQEBCwUAA4IBAQCYMGn6PDVMPyLA/ff8
+LzHqcf12jS8Z4cW7mBx3BzRQQ7+Q4EOjUICXks3EcYMoluBM6+1Mt1XrfxlWVE7l
+3T59icRGOC+mEjljEDZ/eH1zV4RgpL+kRIYxylBYeGTYkVLqTG5iGOT5RGPifBxY
+P7xeTVYLKmoO1HMD0D1gbJJTKm7Cn6KM9Tb0BJOhfJsc7CcwPIdfyJGQFBBp/hUP
+z5OYj2SvBSmrnHKosL5H7jtYqgPs4labTTIQqzYZQFg1lbPRvyy3dGiTAL7/do4c
+G7W+XG+dmb/lxLWnYwiUlQ5JwaefpgeL/O13V4R4w0lmrI9ynAeP3aot5cBa1pqE
+uQsG
+-----END CERTIFICATE-----
+CERTS
+}
 
 # Output. On a terminal (stdout and stderr both one, and no NO_COLOR, TERM=dumb or CI) each step shows as it runs, with
 # a spinner, or a progress bar while it downloads, and turns into a ✓ line when done, as `fleetd init`'s checklist
@@ -451,14 +483,91 @@ pin() {
   tr -d ' \t\r\n' < "$tmp/release.json" | sed -n "s/.*\"sha256\":{[^}]*\"$name\":\"\([0-9a-f]\{64\}\)\".*/\1/p"
 }
 
+# signed <kind> <file> <json>: <file> is a release's signed file of <kind> (release or rollout: release.signed,
+# rollout.signed), and one of release_certs signed it: the JSON it holds goes to <json>, byte for byte. Else 1, with
+# $why saying what is wrong with it, and no <json>. The file is its kind's first line, the signature (RSA with
+# SHA-256 over that line and the JSON) in base64 on the second, then the JSON to the end:
+# .github/release/sign.sh writes it, and fleetd's programs read it the same way (fleetd/src/update/signed.ts).
+signed() {
+  command -v openssl >/dev/null 2>&1 || die "need openssl to check fleetd's release
+Install it with this machine's package manager (sudo apt install openssl, say), then run the installer again."
+  why=""
+  sig_dir="$tmp/signed"
+  rm -rf "$sig_dir" "$3"
+  mkdir -p "$sig_dir"
+  if [ "$(head -n 1 "$2" 2>/dev/null)" != "fleetd $1 v1" ]; then
+    why="${2##*/} isn't a signed $1 file (its first line isn't \`fleetd $1 v1\`)"
+    return 1
+  fi
+  sed -n 2p "$2" | openssl base64 -d -A >"$sig_dir/signature" 2>/dev/null || :
+  { printf 'fleetd %s v1\n' "$1" && tail -n +3 "$2"; } >"$sig_dir/signed"
+  release_certs | awk -v dir="$sig_dir" '
+    /^-----BEGIN (CERTIFICATE|PUBLIC KEY)-----/ { n++; on = 1 }
+    on { print > (dir "/cert-" n ".pem") }
+    /^-----END / { on = 0 }'
+  for sig_pem in "$sig_dir"/cert-*.pem; do
+    [ -f "$sig_pem" ] || continue
+    if grep -q 'BEGIN CERTIFICATE' "$sig_pem"; then
+      openssl x509 -in "$sig_pem" -pubkey -noout >"$sig_pem.pub" 2>/dev/null || continue
+    else
+      cp "$sig_pem" "$sig_pem.pub"
+    fi
+    if openssl dgst -sha256 -verify "$sig_pem.pub" -signature "$sig_dir/signature" "$sig_dir/signed" >/dev/null 2>&1; then
+      tail -n +3 "$2" >"$3"
+      return 0
+    fi
+  done
+  why="${2##*/} isn't signed by fleetd's release key"
+  return 1
+}
+
+# at_least <build>: <build> is min_build or a newer one: three numbers (0.9.805), compared one by one. A build numbered
+# any other way (the day-numbered ones from before 0.9, as 2026.11.23.11) is older than any of those.
+at_least() {
+  case "$1" in
+    *[!0-9.]* | .* | *. | *..* | *.*.*.*) return 1 ;;
+    *.*.*) ;;
+    *) return 1 ;;
+  esac
+  al_build="$1"
+  al_floor="$min_build"
+  while [ -n "$al_build$al_floor" ]; do
+    al_a="${al_build%%.*}"
+    al_b="${al_floor%%.*}"
+    case "$al_build" in *.*) al_build="${al_build#*.}" ;; *) al_build="" ;; esac
+    case "$al_floor" in *.*) al_floor="${al_floor#*.}" ;; *) al_floor="" ;; esac
+    case "${al_a:-0}" in *[!0-9]* | ??????????*) return 1 ;; esac
+    [ "${al_a:-0}" -eq "${al_b:-0}" ] && continue
+    [ "${al_a:-0}" -gt "${al_b:-0}" ] && return 0
+    return 1
+  done
+  return 0
+}
+
+# too_old <build>: stop, a release that offers <build> is older than this script installs.
+too_old() {
+  die "the release offers fleetd $1, older than this installer installs ($min_build); nothing was changed
+Run the installer again; if it keeps failing, report it at https://github.com/$REPO/issues."
+}
+
 # offline <curl's exit status>: curl got no answer at all (no DNS, no connection, a timeout, TLS cut off): this machine's
 # network, which asking for another file or release doesn't get past.
 offline() { case "$1" in 6 | 7 | 28 | 35 | 52 | 56) return 0 ;; *) return 1 ;; esac; }
 
-# lists: the release's release.json, else (a release from before it) its SHA256SUMS, into $tmp. With no network it
-# stops at the first: each further try waited up to 90 s on one that never answers.
+# lists: the release's release.signed into $tmp: fleetd's releases all hold one, and nothing else of theirs says what a
+# release is. A directory of someone's own (FLEETD_BASE_URL) without one, and a script that lists no certificate (a
+# fork that signs nothing), give release.json, else (a release from before it) SHA256SUMS. With no network it stops at
+# the first: each further try waited up to 90 s on one that never answers.
 lists() {
   rc=0
+  if release_certs | grep -q '^-----BEGIN '; then
+    get -o "$tmp/release.signed" "$base/release.signed" 2>/dev/null || rc=$?
+    [ "${rc}" != 0 ] || return 0
+    rm -f "$tmp/release.signed"
+    ! offline "${rc}" || return "${rc}"
+    [ -n "${FLEETD_BASE_URL:-}" ] || return "${rc}"
+    rc=0
+  fi
   get -o "$tmp/release.json" "$base/release.json" 2>/dev/null || rc=$?
   [ "${rc}" != 0 ] || return 0
   rm -f "$tmp/release.json"
@@ -563,9 +672,9 @@ Run the installer again; if it keeps failing, report it at https://github.com/$R
 
 # fetch <asset> <dest> <what>: download one release asset and check it. Edge republishes its names in place, and a
 # reader can get one build's checksums and another's bytes under them, so a release.json that pins <asset> names its
-# build's own copy, which never changes: its checksum and bytes are always one build's. A release without pins is
-# checked against SHA256SUMS: one going up replaces its assets first and SHA256SUMS last, so a mismatch reads both
-# again, twice, 10 s apart, before it refuses.
+# build's own copy, which never changes: its checksum and bytes are always one build's. A signed release has no
+# <asset> its release.signed doesn't pin. A release without pins is checked against SHA256SUMS: one going up replaces
+# its assets first and SHA256SUMS last, so a mismatch reads both again, twice, 10 s apart, before it refuses.
 fetch() {
   if consume_prefetch "$1" "$2" "$3"; then
     return 0
@@ -582,6 +691,7 @@ Run the installer again; if it keeps failing, report it at https://github.com/$R
     checked "$actual"
     return 0
   fi
+  [ ! -f "$tmp/release.signed" ] || return 1
   [ -f "$tmp/SHA256SUMS" ] || get -o "$tmp/SHA256SUMS" "$base/SHA256SUMS" || die "could not download $base/SHA256SUMS
 Check this machine's connection and run the installer again."
   tries=0
@@ -1305,15 +1415,15 @@ Install it with this machine's package manager (sudo apt install curl, say), the
   trap '[ -z "$job" ] || kill "$job" 2>/dev/null; kill_pids "$dc_pids $app_bg_pid"; rm -rf "$tmp" "${bin_dir}/.fleetd.new" "${apps:-${HOME}/Applications}/.fleetd.app.new" "${app_dir}.new"; unlive; [ "$rich" = 0 ] || printf "\033[?25h"' EXIT
   trap 'exit 1' INT TERM
   as_root
-  # release.json first: it names the channel's build and pins its assets (fetch). A release without one has SHA256SUMS.
+  # The release's own list first (lists): it names the channel's build and pins its assets (fetch).
   found=0
   spin Release "looking for the $channel release" lists || found=$?
   # No answer at all: the network, which no other release or file gets past.
-  ! offline "${found}" || fetch_failed "${found}" "$base/release.json" "$tmp/release.json"
+  ! offline "${found}" || fetch_failed "${found}" "$base/release.signed" "$tmp/release.signed"
   if [ "${found}" != 0 ]; then
-    # Until the first edge build is out, the nightly release has the newest; from then on it is a copy of edge.
+    # A build going up replaces edge's release.signed, which isn't there for that moment: the second look is 10 s on.
     if [ "$base" = "https://github.com/$REPO/releases/download/edge" ]; then
-      base="https://github.com/$REPO/releases/download/nightly"
+      sleep 10
     fi
     # A workspace built from source runs a version no release was made for: the newest stable build joins it.
     if [ "$base" = "https://github.com/$REPO/releases/download/v${hub_version#v}" ]; then
@@ -1326,9 +1436,15 @@ Install it with this machine's package manager (sudo apt install curl, say), the
         die "fleetd has no stable release yet
 Every build goes out on the edge release, with a staged rollout: run the installer without FLEETD_CHANNEL."
       fi
-      die "could not download $base/release.json or $base/SHA256SUMS
+      die "could not download $base/release.signed${FLEETD_BASE_URL:+, release.json or SHA256SUMS}
 Check this machine's connection, and that the $channel channel has a release, then run the installer again."
     fi
+  fi
+  if [ -f "$tmp/release.signed" ]; then
+    signed release "$tmp/release.signed" "$tmp/release.json" || die "$why; nothing was changed
+Run the installer again; if it keeps failing, report it at https://github.com/$REPO/issues."
+    build="$(tr -d '\n' < "$tmp/release.json" | sed -n 's/.*"build"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+    at_least "$build" || too_old "${build:-a build with no number}"
   fi
   version=""
   [ ! -f "$tmp/release.json" ] ||

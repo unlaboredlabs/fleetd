@@ -332,8 +332,11 @@ impl Stage {
                 .filter(|k| **k != turn.last)
                 .copied()
                 .collect();
-            let from = if others.is_empty() { &waiting } else { &others };
-            let key = from[(turn.random.next() * from.len() as f64) as usize % from.len()];
+            // Never the same one twice running: a face alone on show has its moment once, then rests.
+            if others.is_empty() {
+                return None;
+            }
+            let key = others[(turn.random.next() * others.len() as f64) as usize % others.len()];
             turn.last = key;
             turn.at = now + 1.6 + turn.random.next() * 2.0;
             if let Some(m) = self.members.get_mut(&key) {
@@ -475,4 +478,35 @@ pub(crate) fn hash(s: &str) -> u64 {
     s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
         (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How often a face starts a moment in a minute with `n` idle ones on show.
+    fn moments(n: u64) -> usize {
+        let mut stage = Stage::default();
+        for id in 0..n {
+            let key = (id, 24_f32.to_bits(), true);
+            stage.wear(key, &Look::default(), Mood::Idle, 24.0, false);
+            stage.see(key, true);
+        }
+        let mut last = None;
+        (0..3600)
+            .filter(|i| {
+                stage.take_turn(f64::from(*i) * FRAME);
+                let now = stage.turn.as_ref().map(|t| t.last);
+                let new = now != last && now != Some((0, 0, false));
+                last = now;
+                new
+            })
+            .count()
+    }
+
+    #[test]
+    fn idle_faces_take_turns_and_a_lone_one_rests_after_its_first() {
+        assert_eq!(moments(1), 1);
+        assert!((16..=38).contains(&moments(2)), "{}", moments(2));
+    }
 }

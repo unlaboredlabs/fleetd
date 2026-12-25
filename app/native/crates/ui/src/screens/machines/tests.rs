@@ -252,6 +252,22 @@ fn the_most_agents_of_all_bots_is_a_whole_number() {
     assert!(!w.off("hub.cap.save"), "what was typed stays, to be tried again");
 }
 
+/// Fixed: with no machine, a bot's number went only as far as fleetd's computers fit.
+#[test]
+fn with_no_machine_a_bot_may_go_as_far_as_with_one() {
+    let mut w = window(true, true);
+    let mut says = |slots: &str| {
+        let status = format!(r#"{{"machines":[],"slots":{{"used":0,"queued":0,{slots}}}}}"#);
+        hear(&mut w.rt.state, What::Status, &status);
+        w.frames();
+        w.shown()
+    };
+    assert!(says(r#""cap":10,"perMachine":[]"#).contains("goes up to 64"));
+    assert!(says(r#""cap":100,"perMachine":[]"#).contains("goes up to 100"));
+    assert!(says(r#""cap":10,"fleetCap":30,"perMachine":[]"#).contains("at most 30 agents."));
+    assert!(says(r#""cap":10"#).contains("goes up to 10"), "a hub that knows no machine's own number");
+}
+
 #[test]
 fn agents_at_once_by_the_keys_is_one_change_that_can_be_undone() {
     let mut w = at("lab");
@@ -262,8 +278,8 @@ fn agents_at_once_by_the_keys_is_one_change_that_can_be_undone() {
     w.waits(1.0);
     assert_eq!(w.acts(), [agents(Some(4))]);
     let mut slots = w.rt.state.screens.machines.slots().unwrap().clone();
-    slots.machines[0].set = Some(4);
-    slots.machines[0].cap = 4;
+    let seat = &mut slots.machines.as_mut().unwrap()[0];
+    (seat.set, seat.cap) = (Some(4), 4);
     w.hears(Heard::Slots(slots));
     w.done(agents(Some(4)), None);
     w.click("agents.undo");

@@ -261,13 +261,14 @@ test.skipIf(!chrome)("a login filled from 1Password never reaches the agent, the
   expect(traced.some((seq: number) => filledSeqs.has(seq))).toBe(true);
 });
 
-test.skipIf(!chrome)("a login fills only on its item's site, into a form that sends there, and only with the session's token", async () => {
+test.skipIf(!chrome).each(["a normal browser", "a clean browser"])("a login fills only on its item's site, into a form that sends there, and only with the session's token: %s", async (which) => {
+  const clean = which === "a clean browser";
   const r = await rig();
   cleanups.push(r.done);
   const { site, bodies } = shop();
   const fake = fakeVault({ [USER_REF]: USER, [PASSWORD_REF]: PASSWORD }, ["https://shop.example.test/"]);
   r.broker.credentials.vaultFor = fake.vaultFor;
-  const started = await r.call("session_start", { purpose: "Sign in" });
+  const started = await r.call("session_start", { purpose: "Sign in", clean });
   const d = await driver(String(started.result!.cdp));
   cleanups.push(d.close);
   const page = await d.page();

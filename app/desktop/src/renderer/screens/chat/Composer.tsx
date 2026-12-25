@@ -23,10 +23,10 @@ import { useModelPicker } from "./ModelPicker";
 import { editChips, inlineChips, shiftChips, type DraftChip, type ReplacedSelection } from "./modelChips";
 import marks from "./mentionPicker.module.css";
 import type { ChatItem } from "../../src/data/chat";
-import { useData, useDataLayer } from "../../src/data/react";
+import { useCloudTeam, useData, useDataLayer } from "../../src/data/react";
 import { projectKey as keyOf } from "../../src/data/store";
 import { selectCanStop, selectLeadAtWork, selectLeadHeld, selectLeadParked, selectLeadWorking } from "../../src/data/selectors";
-import { Button, cx, IdChip, preloadable, preloadWhenIdle, Text, Tooltip, Truncate } from "../../ui";
+import { Button, cx, IdChip, onTouch, preloadable, preloadWhenIdle, Text, Tooltip, Truncate } from "../../ui";
 import { useCommands } from "../palette";
 import { fmtBytes, PASTE_AS_FILE, pastedName } from "./attachments";
 import { messagePlaceholder } from "../../../shared/wake";
@@ -132,7 +132,8 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
   const held = useData(selectLeadHeld(projectKey));
   // The hub restarting: what is sent waits for it, and the box says so.
   const away = useData((d) => ((d.hub.phase === "connecting" || d.hub.phase === "retrying") && d.hub.restarting !== undefined ? hubName(d.hub.hub) : undefined));
-  const { chat } = useDataLayer();
+  const layer = useDataLayer();
+  const { chat } = layer;
   const box = useRef<HTMLTextAreaElement>(null);
   const mirror = useRef<HTMLDivElement>(null);
   const pendingCaret = useRef<{ readonly text: string; readonly caret: number } | null>(null);
@@ -140,6 +141,17 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
   const fileInput = useRef<HTMLInputElement>(null);
   const pastes = useRef(0);
   const mentionsServed = useData((st) => st.features.includes(MENTIONS_FEATURE));
+  const mentionsLive = useData((st) => st.fresh && st.hub.phase === "live");
+  // Who `@` can name is read as the box gets the focus, so the first `@` lists them at once; again when the box already
+  // has it as the bot changes or the connection comes up. What was read is kept until an event says it changed.
+  const { machineId, projectId } = project;
+  const readMentions = () => {
+    if (mentionsServed && mentionsLive) layer.queryClient.query(layer.toolQuery("chat_mentions", { projectRef: { machineId, projectId } })).catch(() => undefined);
+  };
+  useEffect(() => {
+    if (document.activeElement === box.current) readMentions();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [layer, machineId, projectId, mentionsServed, mentionsLive]);
   const [mentionCaret, setMentionCaret] = useState(0);
   const mountMentionPicker = (mentionsServed && draft.hasAt) || draftMentions.length > 0 || (draft.pendingMentions?.length ?? 0) > 0;
   const hydrateMentions = (restored: readonly DraftMention[]) =>
@@ -206,7 +218,7 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
     };
   }, [active, name]);
   useEffect(() => {
-    if (active && autoFocus === true) box.current?.focus({ preventScroll: true });
+    if (active && autoFocus === true && !onTouch()) box.current?.focus({ preventScroll: true });
   }, [active, autoFocus, projectKey]);
   // Attach native input/change listeners directly on the textarea so plain typing bypasses React's ChangeEventPlugin,
   // restoreControlledState (defaultValue mutation), and SelectEventPlugin completely.
@@ -287,6 +299,8 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
   const atWork = useData(selectLeadAtWork(projectKey));
   const parked = useData(selectLeadParked(projectKey));
   const own = useOwnTurnIn(projectKey);
+  // On fleetd cloud the banner alone says it: the work carries on, and nothing here is about to stop.
+  const cloud = useCloudTeam();
   const stopOffline = own && atWork === "held";
   const showStop = ((own || parked) && atWork === "live" && canStop) || stopOffline;
 
@@ -489,7 +503,8 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
     () => (
       // While the lead works, how to have it read this now: the pill has no room beside its words for a line of hints.
       <Tooltip content={working === true ? `Send · ${nowKeys()} stops its step and sends now` : "Send"}>
-        <Button variant="primary" size="md" iconOnly aria-label="Send" disabled={!sendable} onClick={() => latest.current.send()}>
+        {/* A press leaves the caret in the box, and with it a phone's keyboard, for the next message. */}
+        <Button variant="primary" size="md" iconOnly aria-label="Send" disabled={!sendable} onMouseDown={(e) => e.preventDefault()} onClick={() => latest.current.send()}>
           <ArrowUp />
         </Button>
       </Tooltip>
@@ -539,7 +554,7 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
             <Text size="xs" tone="quiet">
               Stopping {name} and its agents…
             </Text>
-          ) : stopOffline ? (
+          ) : stopOffline && !cloud ? (
             <Text size="xs" tone="quiet">
               Offline: stop {name} and its agents once the workspace is back.
             </Text>
@@ -625,6 +640,7 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
             onScroll={(e) => {
               if (mirror.current !== null) mirror.current.scrollTop = e.currentTarget.scrollTop;
             }}
+            onFocus={readMentions}
             onKeyDown={onKeyDown}
             onBlur={models.close}
             onMouseDown={models.close}

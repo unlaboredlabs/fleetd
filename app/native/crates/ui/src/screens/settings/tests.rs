@@ -407,6 +407,16 @@ fn with_less_motion_it_opens_and_closes_in_one_picture() {
 }
 
 #[test]
+fn it_stands_still_soon_after_it_opens() {
+    let mut w = window(Page::General, of(true));
+    w.rt.update(|s, _| close(s));
+    w.frames();
+    w.rt.update(|s, _| show(s, Page::General));
+    let pictures = (1..60).find(|_| !w.rt.frame(1.0 / 60.0));
+    assert!(pictures.is_some_and(|n| n <= 24), "{pictures:?}");
+}
+
+#[test]
 fn a_press_turns_the_page_in_one_picture() {
     let mut w = window(Page::General, of(true));
     // As in the app's window: only what a press changed may move.
@@ -485,6 +495,23 @@ fn a_choice_that_is_off_shows_the_chosen_one_and_takes_no_press() {
     rt.frame(0.2);
     assert_eq!(rt.state.0, 1);
     assert!(rt.elements().iter().all(|e| !e.focused));
+}
+
+#[test]
+fn a_pressed_choice_has_its_shade_in_one_picture() {
+    let view = |s: &u8, cx: &mut rune::Cx<u8>| {
+        parts::choice(cx, "pick", "Pick", &[(1, "One"), (2, "Two")], *s, |s: &mut u8, to| *s = to)
+    };
+    let mut rt = Runtime::new(1, view, (300.0, 100.0), Env::new(false, 1.0));
+    rt.frame(0.1);
+    let [x, y, w, h] = rt.presented("pick.Two").unwrap().0;
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    rt.pointer_move(x, y);
+    while rt.frame(0.1) {}
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    assert!(!rt.frame(0.016), "still fading");
+    assert_eq!(rt.state, 2);
 }
 
 /// A choice of a page that has read which one is chosen, or not yet; and what was picked.

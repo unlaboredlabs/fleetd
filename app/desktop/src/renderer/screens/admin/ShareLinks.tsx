@@ -8,7 +8,7 @@ import { useState } from "react";
 import type { ShareLink } from "../../../shared/contracts";
 import { lacksTool } from "../../src/data/errors";
 import { CallError } from "../../src/data/queries";
-import { useData, useHub, useToolQuery } from "../../src/data/react";
+import { useData, useHub, useNoOwnMachine, useToolQuery } from "../../src/data/react";
 import { Button, Input, Select, Text, toast } from "../../ui";
 import { toastStopped, untilText, useMachineName, useOpenPreview } from "../chat/blocks/PreviewCard";
 import { errorText, useHubCall, useLive, useRefetch } from "../settings/hub";
@@ -71,6 +71,8 @@ type Act = (what: string, run: () => Promise<unknown>) => Promise<void>;
 function OpenLinks({ links, disabled, act, share }: { links: readonly ShareLink[]; disabled: boolean; act: Act; share: boolean }) {
   const [open, setOpen] = useState(false);
   const n = links.length;
+  // Share a port is for a machine of the team's own; an agent on fleetd's computers shares its own.
+  const ours = useNoOwnMachine();
   return (
     <SettingsRow
       title="Open links"
@@ -83,7 +85,7 @@ function OpenLinks({ links, disabled, act, share }: { links: readonly ShareLink[
       {open ? (
         <>
           {n === 0 ? <EmptyState icon={<Link2 />} title="No open links. Agents make them as they start dev servers." /> : <LinkList links={links} disabled={disabled} act={act} />}
-          {share ? <SharePort disabled={disabled} act={act} /> : null}
+          {share && !ours ? <SharePort disabled={disabled} act={act} /> : null}
         </>
       ) : null}
     </SettingsRow>

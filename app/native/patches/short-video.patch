@@ -1,0 +1,59 @@
+A video given as a stream plays on Linux when its index is short, as in a phone's recording: GStreamer takes a buffer of
+another size than it asked for as a cut file ("This file is incomplete and cannot be played").
+
+- What was asked for was rounded up to 4 KB and down to 256 KB.
+- A reader may give less than was asked for, while its file is still on its way.
+
+diff --git a/crates/rune-media-av/src/video/linux/ffi/element.rs b/crates/rune-media-av/src/video/linux/ffi/element.rs
+index eec375a..e3ebf9d 100644
+--- a/crates/rune-media-av/src/video/linux/ffi/element.rs
++++ b/crates/rune-media-av/src/video/linux/ffi/element.rs
+@@ -18,9 +18,8 @@ use crate::video::linux::state::{
+ 
+ use super::{GstBusRef, GstCapsRef, GstSampleRef};
+ 
+-// Chunk bounds for `appsrc` reads.
++// What `appsrc` is given when it doesn't say how much it wants.
+ const APPSRC_DEFAULT_CHUNK: usize = 64 * 1024;
+-const APPSRC_MAX_CHUNK: usize = 256 * 1024;
+ 
+ /// Owned, sunk reference to a `GstElement` (always released with `gst_object_unref` on `Drop`).
+ pub(crate) struct GstElementRef {
+@@ -705,21 +704,25 @@ unsafe extern "C" fn on_appsrc_need_data(
+             let _flow = unsafe { (ctx.api.gst_app_src_end_of_stream)(appsrc) };
+             return;
+         }
+-        let want = if length == 0 {
+-            APPSRC_DEFAULT_CHUNK
+-        } else {
+-            (length as usize).clamp(4096, APPSRC_MAX_CHUNK)
++        // A demuxer that pulls takes a buffer of any other size than it asked for as a cut file.
++        let want = match length {
++            0 | c_uint::MAX => APPSRC_DEFAULT_CHUNK,
++            length => length as usize,
+         };
+-        let remaining = usize::try_from(total - pos).unwrap_or(APPSRC_MAX_CHUNK);
++        let remaining = usize::try_from(total - pos).unwrap_or(APPSRC_DEFAULT_CHUNK);
+         let mut buf = vec![0u8; want.min(remaining)];
+-        let read = match stream.read_at(pos, &mut buf) {
+-            Ok(n) if n > 0 => n.min(buf.len()),
+-            _ => {
+-                // SAFETY: `appsrc` is a live `GstAppSrc*`.
+-                let _flow = unsafe { (ctx.api.gst_app_src_end_of_stream)(appsrc) };
+-                return;
++        let mut read = 0;
++        while read < buf.len() {
++            match stream.read_at(pos + read as u64, &mut buf[read..]) {
++                Ok(n) if n > 0 => read = (read + n).min(buf.len()),
++                _ => break,
+             }
+-        };
++        }
++        if read == 0 {
++            // SAFETY: `appsrc` is a live `GstAppSrc*`.
++            let _flow = unsafe { (ctx.api.gst_app_src_end_of_stream)(appsrc) };
++            return;
++        }
+         // SAFETY: `read <= buf.len()`; allocates a `GstBuffer` of `read` bytes, fills it from
+         // `buf[..read]`, and transfers ownership to `gst_app_src_push_buffer` (which unrefs the
+         // buffer even on non-OK flow returns).

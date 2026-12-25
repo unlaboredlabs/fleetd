@@ -1,20 +1,21 @@
 // What scripts/check.sh runs for a change, and what an earlier pass still covers. CI runs every job in full on its own
-// runners and is the gate; this is the pre-push check's pick of the parts a change can break, so whenever it can't
-// tell, it runs more.
+// runners and is the gate; this is the pre-push check's pick of what a change most likely broke, in the few minutes a
+// push waits for.
 //
 //   bun scripts/check_scope.ts plan <tree> <base> <passes file>   the plan, as bash assignments (check.sh evals it)
 //   bun scripts/check_scope.ts tests <path>...                    the fleetd tests the paths (repo-relative) reach
 //
 // The parts, from the changed files (as CI's jobs scope themselves):
 // - fleetd: a change under .github/fleetd-scope.sh's paths. Its generated files, migrations and type check run whole;
-//   its tests only those that reach a changed file (testsFor).
+//   its tests are the changed ones and, of those that reach a changed file (testsFor), the nearest (nearest).
 // - site: the docs build and every site check for a change to the site's own files; for a change to fleetd's paths
 //   (`fleetd help`, the generated docs pages) all but the landing page's layout, which reads only site/'s pages.
-// - desktop: app/desktop, ci.yml, and the hub files the app's tests read (ci.yml's desktop scope).
+// - desktop: app/desktop, ci.yml, and the hub files the app's tests read (ci.yml's desktop scope). ESLint and the unit
+//   tests read the changed files alone, unless a file outside the app changed: then every unit test runs.
 // - mobile: app/mobile, every file outside it that app/mobile imports (transitively: app/desktop/src/shared, fleetd,
 //   site/cloudflare), and the repo files its config and tests read (.github/workflows/mobile-release.yml,
 //   .github/release/minor).
-// - qa: app/desktop's renderer, fixtures and QA screens; app/desktop/qa/touched.ts picks the screens.
+// - qa: app/desktop's renderer, fixtures and QA screens; app/desktop/qa/touched.ts picks the few nearest screens.
 //
 // A pass is "<tree> <base> <check>": the check passed on the tree, whose change is what it holds against the base (the
 // merge base with origin/main then). It still covers a later tree when that tree is the pass's merged cleanly onto a
@@ -171,39 +172,88 @@ function graph(repo: string) {
 }
 
 /**
- * The fleetd tests to run for the changed paths (repo-relative): "all", or test files relative to fleetd/ (maybe none).
+ * Each fleetd test the changed paths (repo-relative) reach, with how many files lie between them (0: a changed test).
+ * `all`: every test may read the change; one it can't be followed to has no entry.
  *
- * A test runs when it reaches a changed file through what it names (its imports, a "../src/x.ts" or
- * join(ROOT, ".github/workflows")) and on through what those name in turn, but not through the wiring of another part
- * (WIRING): a node change runs the node's tests, not the CLI's golden outputs, which reach every module through
- * main.ts. Code outside those parts (src/shared, the contracts, the migrations, the tests' kits) is shared: the walk
- * goes through all wiring, so it runs everything that reads it. Every test runs for a change to what all of
- * them read (EVERY), and for a file no test reaches that way (a deleted one, or one read by a name built at run time: a
- * fixture, a glob), as which tests read it can't be told. A path outside fleetd's scope runs none, as in CI.
+ * A test reaches a changed file through what it names (its imports, a "../src/x.ts" or join(ROOT, ".github/workflows"))
+ * and on through what those name in turn, but not through the wiring of another part (WIRING): a node change reaches the
+ * node's tests, not the CLI's golden outputs, which reach every module through main.ts. Code outside those parts
+ * (src/shared, the contracts, the migrations, the tests' kits) is shared: the walk goes through all wiring, so it
+ * reaches everything that reads it. Every test may read what all of them do (EVERY), and a file no test reaches that way
+ * (a deleted one, or one read by a name built at run time: a fixture, a glob), as which tests read it can't be told. A
+ * path outside fleetd's scope reaches none, as in CI.
  */
-export function testsFor(changed: readonly string[], repo = REPO): "all" | string[] {
-  const mine = changed.filter(under(scopePaths(repo)));
-  if (mine.length === 0) return [];
-  if (mine.some((p) => EVERY.includes(p))) return "all";
+function reached(changed: readonly string[], repo: string): { all: boolean; hops: Map<string, number> } {
   const fleetd = join(repo, "fleetd");
   const { tests, namedBy, seen } = graph(repo);
-  const picked = new Set<string>();
-  for (const path of mine) {
+  const isTest = new Set(tests);
+  const hops = new Map<string, number>();
+  let all = false;
+  for (const path of changed.filter(under(scopePaths(repo)))) {
     const file = join(repo, path);
-    if (!seen.has(file)) return "all";
+    if (EVERY.includes(path) || !seen.has(file)) {
+      all = true;
+      continue;
+    }
     const part = PARTS.find((p) => path.startsWith(`${p}/`));
-    const up = new Set<string>();
-    for (const queue = [file]; queue.length > 0; ) {
-      const at = queue.pop()!;
-      if (up.has(at)) continue;
-      up.add(at);
+    const far = new Map([[file, 0]]);
+    // A Map's keys are walked in the order they were added, those added on the way too: the nearest first.
+    for (const at of far.keys()) {
+      if (isTest.has(at)) {
+        const test = relative(fleetd, at);
+        hops.set(test, Math.min(far.get(at)!, hops.get(test) ?? Infinity));
+      }
       const wires = WIRING[relative(repo, at)];
       if (at !== file && part !== undefined && wires !== undefined && wires !== part) continue;
-      for (const by of namedBy.get(at) ?? []) queue.push(by);
+      for (const by of namedBy.get(at) ?? []) if (!far.has(by)) far.set(by, far.get(at)! + 1);
     }
-    for (const t of tests) if (up.has(t)) picked.add(relative(fleetd, t));
   }
-  return [...picked].sort();
+  return { all, hops };
+}
+
+/** The fleetd tests the changed paths reach: "all", or test files relative to fleetd/ (maybe none). */
+export function testsFor(changed: readonly string[], repo = REPO): "all" | string[] {
+  const { all, hops } = reached(changed, repo);
+  return all ? "all" : [...hops.keys()].sort();
+}
+
+/** How much of the tests' own time (fleetd/test/timings.json, from a 4 CPU, 8 GB fleetd computer) a push waits for: a
+ * minute with four files at once. Of the 478 tests that the last 250 changes to fleetd/src edited, it picks 90%. */
+const TESTS_MS = 240_000;
+
+/** The words of a path that say what it is about: "src/hub/skills/index.ts" is about "skill". */
+const COMMON = new Set(["fleetd", "src", "test", "hub", "node", "cli", "shared", "index"]);
+const about = (path: string) =>
+  path
+    .replace(/(?:\.test)?\.\w+$/, "")
+    .split(/[^a-zA-Z0-9]+/)
+    .map((w) => w.toLowerCase().replace(/s$/, ""))
+    .filter((w) => w.length > 2 && !COMMON.has(w));
+
+/**
+ * The tests a push waits for, relative to fleetd/, and how many more the change reaches, which CI runs: nearly every hub
+ * file reaches nearly every test through a few files in between. Every changed test runs, then the nearest ones to the
+ * change, those named like it first, while they fit in <ms> of the tests' own time.
+ */
+export function nearest(changed: readonly string[], repo = REPO, ms = TESTS_MS): { run: string[]; left: number } {
+  const { all, hops } = reached(changed, repo);
+  const reach = all ? graph(repo).tests.map((t) => relative(join(repo, "fleetd"), t)) : [...hops.keys()];
+  const timings = join(repo, "fleetd/test/timings.json");
+  const known: Record<string, number> = existsSync(timings) ? JSON.parse(readFileSync(timings, "utf8")).files : {};
+  const sorted = Object.values(known).sort((a, b) => a - b);
+  const usual = sorted[sorted.length >> 1] ?? 0;
+  const words = new Set(changed.flatMap(about));
+  const order = reach
+    .map((test) => ({ test, hops: hops.get(test) ?? Infinity, alike: about(test).filter((w) => words.has(w)).length, ms: known[test] ?? usual }))
+    .sort((a, b) => (a.hops === b.hops ? b.alike - a.alike || a.ms - b.ms || (a.test < b.test ? -1 : 1) : a.hops - b.hops));
+  const run: string[] = [];
+  let left = ms;
+  for (const t of order) {
+    if (t.hops > 0 && t.ms > left) continue;
+    run.push(t.test);
+    left -= t.ms;
+  }
+  return { run: run.sort(), left: reach.length - run.length };
 }
 
 /** Every repo-relative file outside app/mobile that app/mobile's type check or unit tests read (walked transitively
@@ -294,11 +344,13 @@ export function mobileReads(repo = REPO): Set<string> {
 
 /** What each part runs for these changed files; a part they don't reach is left out. */
 export type Parts = {
-  /** Generated files, migrations, the type check, and these tests. */
-  fleetd?: "all" | string[];
+  /** Generated files, migrations, the type check, and these tests; `left`, how many more the change reaches. */
+  fleetd?: { run: string[]; left: number };
   /** "full": the docs build and every site check; "help": all but the layout check, for `fleetd help`'s commands. */
   site?: "full" | "help";
-  desktop?: true;
+  /** The changed files under app/desktop, relative to it: its lint reads them, and its unit tests are those they reach,
+   * or every one (`all`) for a file outside it, as which tests read that can't be told by imports. */
+  desktop?: { files: string[]; all: boolean };
   /** Phone app type check and unit tests. */
   mobile?: true;
   /** The changed files under app/desktop, relative to it, for qa/touched.ts. */
@@ -308,17 +360,18 @@ export function partsFor(changed: readonly string[], repo = REPO, getMobile?: ()
   const parts: Parts = {};
   if (changed.length === 0) return parts;
   const fleetd = changed.filter(under(scopePaths(repo)));
-  if (fleetd.length > 0) parts.fleetd = testsFor(fleetd, repo);
+  if (fleetd.length > 0) parts.fleetd = nearest(fleetd, repo);
   if (changed.some(under(SITE))) parts.site = "full";
   else if (fleetd.length > 0) parts.site = "help";
-  if (changed.some(under(DESKTOP))) parts.desktop = true;
+  const app = changed.filter(under(["app/desktop"])).map((p) => p.slice("app/desktop/".length));
+  if (changed.some(under(DESKTOP))) parts.desktop = { files: app, all: changed.some(under(DESKTOP.slice(1))) };
   if (changed.some(under(["app/mobile"]))) {
     parts.mobile = true;
   } else {
     const reads = getMobile ? getMobile() : mobileReads(repo);
     if (changed.some((p) => reads.has(p))) parts.mobile = true;
   }
-  if (changed.some(under(QA))) parts.qa = changed.filter(under(["app/desktop"])).map((p) => p.slice("app/desktop/".length));
+  if (changed.some(under(QA))) parts.qa = app;
   return parts;
 }
 
@@ -425,9 +478,9 @@ export function shell(p: Plan): string {
   }
   const lines = [`needed=${list(p.needed)}`, `covered=${list(Object.keys(p.covered))}`, `notes=${list(notes)}`];
   const { fleetd, site, desktop, mobile, qa } = p.run;
-  if (fleetd !== undefined) lines.push("run_fleetd=1", `fleetd_tests=${list(fleetd === "all" ? ["all"] : fleetd.map((t) => `./${t}`))}`);
+  if (fleetd !== undefined) lines.push("run_fleetd=1", `fleetd_tests=${list(fleetd.run.map((t) => `./${t}`))}`, `fleetd_left=${fleetd.left}`);
   if (site !== undefined) lines.push(`run_site=${site}`);
-  if (desktop) lines.push("run_desktop=1");
+  if (desktop) lines.push("run_desktop=1", `desktop_files=${list(desktop.files)}`, `desktop_tests=${desktop.all ? "all" : ""}`);
   if (mobile) lines.push("run_mobile=1");
   if (qa !== undefined) lines.push("run_qa=1", `qa_files=${list(qa)}`);
   return lines.join("\n");

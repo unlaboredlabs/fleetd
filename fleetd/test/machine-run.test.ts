@@ -100,14 +100,14 @@ test("only leads on allowed workspace machines; disconnected, old, hosted and di
   const input = { command: "true" };
   expect(() => callOf("worker", "machine_run", { machine, ...input })).toThrow();
   expect(await ask(input, false)).toMatchObject({ error: { code: "forbidden" } });
-  expect(await ask(input)).toMatchObject({ error: { code: "not_found" } });
+  expect(await ask(input)).toMatchObject({ error: { code: "not_found", message: expect.stringContaining("your own shell") } });
   store(hub).machineUpsert(target);
   expect(await ask(input)).toMatchObject({ error: { code: "machine_offline", message: expect.stringContaining("devbox is offline") } });
   online = true;
   expect(await ask(input)).toMatchObject({ error: { message: expect.stringContaining("Update fleetd") } });
   capable = true;
   store(hub).machineUpsert({ ...target, machineId: "hosted" });
-  expect(await ask({ machine: "hosted", ...input })).toMatchObject({ error: { code: "forbidden" } });
+  expect(await ask({ machine: "hosted", ...input })).toMatchObject({ error: { code: "forbidden", message: expect.stringContaining("your own shell") } });
   setRoles(hub.db.conn, machine, { agents: false, sessions: true, maxSessions: undefined });
   expect(await ask(input)).toMatchObject({ error: { code: "forbidden", message: expect.stringContaining("screens only") } });
   setToolOn(hub.db.conn, false);

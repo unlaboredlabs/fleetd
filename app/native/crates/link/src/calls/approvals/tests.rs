@@ -192,6 +192,20 @@ fn the_hubs_request_wins_over_the_card_as_it_was_posted() {
 }
 
 #[test]
+fn a_command_names_the_vault_variable_it_starts_with() {
+    let posted = r#"{"kind":"command_approval","requestId":"Q8","machineId":"devbox","state":"open","gated":{
+        "argv":["./ship"],"class":"credential","cwd":"/srv","reason":"r","timeoutSec":60,"secretEnv":[
+        {"name":"PROD_KEY","secretKey":"vault.env","envName":"PROD_KEY"},
+        {"name":"TOKEN","secretKey":"deploy.token"}]}}"#;
+    let item = Item::wire(Json::parse_str(posted).unwrap()).unwrap();
+    let said = |a: &str, b: &str| (a.to_string(), b.to_string());
+    assert_eq!(
+        item.run(None).unwrap().secrets,
+        [said("PROD_KEY", "PROD_KEY"), said("deploy.token", "TOKEN")]
+    );
+}
+
+#[test]
 fn a_changed_command_shows_as_it_would_run() {
     let task = |id: &str| {
         format!(

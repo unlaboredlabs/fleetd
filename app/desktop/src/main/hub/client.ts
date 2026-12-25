@@ -7,7 +7,8 @@
 // tailnet gone without a sleep, a NAT that forgot it) must not keep showing as live, nor wait on TCP's own retries.
 // The steady ping finds a dead idle link within PING_EVERY_MS + PONG_WAIT_MS; one that dies mid-flow (a reply streaming,
 // a call out) goes quiet where it shouldn't, so QUIET_PING_MS after the traffic stops it is pinged once, and given up
-// when nothing comes back in QUIET_PONG_MS; a window coming to the front (check()) pings it the same way.
+// when nothing comes back in QUIET_PONG_MS; a window coming to the front (check()) pings it the same way, and, still
+// silent after WAKE_PROBE_MS, dials a second link beside it: whichever shows life first is the one kept.
 // A wake (woke(): the computer resumed) drops the link at once and dials again on a short deadline, about once a second
 // for WAKE_FAST_MS; the screen unlocking or the network coming back (probe()) ping the link first and do that only if it
 // doesn't answer in WAKE_PROBE_MS, as a plain unlock leaves a healthy link: an attempt that went out before the tailnet was
@@ -120,6 +121,13 @@ interface Pending {
   readonly long: boolean;
 }
 
+/** A link dialled, and whether it has opened. */
+interface Dialled {
+  readonly connection: Connection;
+  readonly dialAt: number;
+  readonly opened: () => boolean;
+}
+
 /** A call's frame not sent yet: MAX_CALLS_IN_FLIGHT were on their way when it was made. */
 interface Waiting {
   readonly text: string;
@@ -133,6 +141,9 @@ export class HubClient implements HubSource {
   readonly #options: HubClientOptions;
   #state: HubState;
   #connection: Connection | null = null;
+  /** A second link dialled beside a silent live one (check()): it takes over once it opens, unless that one is heard first. */
+  #spare: Dialled | null = null;
+  #spareTimer: ReturnType<typeof setTimeout> | null = null;
   #ready = false;
   /** The attempts since the link was last up: the screens read 0 as a first connect, and more as one that failed. */
   #attempt = 0;
@@ -265,22 +276,66 @@ export class HubClient implements HubSource {
     if (this.#probeTimer !== null) return;
     const heard = this.#heardCount;
     this.#connection?.ping();
-    // At least the last link's own handshake: a satellite's round trips take longer than a second, and a healthy link
-    // redialled on every unlock costs a resync.
+    // A healthy link redialled on every unlock costs a resync.
     this.#probeTimer = setTimeout(() => {
       this.#probeTimer = null;
       if (this.#ready && this.#heardCount === heard) this.#redialForWake();
-    }, Math.min(Math.max(WAKE_PROBE_MS, this.#handshakeMs), QUIET_PONG_MS));
+    }, this.#probeMs());
   }
 
   /**
    * A window came to the front, or the page into view: the person is about to read what it shows, so a live link is
    * pinged and given up when nothing comes back in QUIET_PONG_MS, rather than showing a dead one as live until the next
-   * steady ping. One not live is left to its retry.
+   * steady ping. Silent for as long as probe() waits, another is dialled beside it: opening takes that one several round
+   * trips after the ping's one, so a slow link answers first and is kept, and a dead one is replaced seconds sooner.
+   * One not live is left to its retry.
    */
   check(): void {
-    if (this.#stopped || !this.#ready || this.#checkTimer !== null) return;
-    this.#pingAndWait();
+    if (this.#stopped || !this.#ready) return;
+    // An answer asked for before the ping may be crossing ahead of its pong, as may a live screen's picture; one asked for
+    // later comes after it.
+    const crossing = this.#callCrossing() || (this.#connection?.wholeFrames === true && this.#watch !== null);
+    if (!crossing && this.#spareTimer === null && this.#spare === null) {
+      this.#spareTimer = setTimeout(() => {
+        this.#spareTimer = null;
+        if (this.#ready && !this.#longCall() && !this.#snapshotCrossing()) this.#dialSpare();
+      }, this.#probeMs());
+    }
+    if (this.#checkTimer === null) this.#pingAndWait();
+  }
+
+  /** The wait for a live link's answer: at least its own handshake, as a satellite's round trips take over a second. */
+  #probeMs(): number {
+    return Math.min(Math.max(WAKE_PROBE_MS, this.#handshakeMs), QUIET_PONG_MS);
+  }
+
+  #dialSpare(): void {
+    const url = appUrl(this.#options.hub);
+    if (!url.ok) return;
+    this.#spare = this.#dial(url.url);
+  }
+
+  #dropSpare(): void {
+    if (this.#spareTimer !== null) clearTimeout(this.#spareTimer);
+    this.#spareTimer = null;
+    const spare = this.#spare;
+    this.#spare = null;
+    spare?.connection.close();
+  }
+
+  /** The spare opened with the live link still silent: that one is dead, and this one goes on as after a wake. */
+  #takeSpare(spare: Dialled): void {
+    this.#spare = null;
+    const dead = this.#connection;
+    this.#connection = null;
+    dead?.close();
+    this.#dropLink();
+    this.#clearTimers();
+    this.#attempt = 0;
+    this.#fastDials = 0;
+    this.#wakeAt = Date.now();
+    this.#setState({ phase: "connecting", hub: this.#options.hub, attempt: 0, ...this.#awayFields() });
+    this.#connecting(spare);
   }
 
   /**
@@ -347,6 +402,7 @@ export class HubClient implements HubSource {
       clearTimeout(this.#checkTimer);
       this.#checkTimer = null;
     }
+    this.#dropSpare();
   }
 
   #redialForWake(): void {
@@ -507,10 +563,15 @@ export class HubClient implements HubSource {
       return;
     }
     this.#setState({ phase: "connecting", hub: this.#options.hub, attempt: this.#attempt, ...this.#awayFields() });
-    this.#dialAt = Date.now();
+    this.#connecting(this.#dial(url.url));
+  }
+
+  #dial(url: string): Dialled {
+    const dialAt = Date.now();
     let opened = false;
-    const connection = this.#options.transport(url.url, {
+    const connection = this.#options.transport(url, {
       onOpen: () => {
+        if (this.#spare?.connection === connection) this.#takeSpare(this.#spare);
         if (this.#connection !== connection) return;
         opened = true;
         this.#deflateUp = false;
@@ -535,17 +596,25 @@ export class HubClient implements HubSource {
         if (this.#connection === connection) this.#heard();
       },
       onClose: (code, reason, error) => {
+        // It didn't get through: the live link's own silence is still what judges that one.
+        if (this.#spare?.connection === connection) this.#spare = null;
         if (this.#connection !== connection) return;
         this.#connection = null;
         this.#deflateUp = false;
         this.#onClose(code, reason, error, opened);
       },
     }, upgradeHeaders(this.#options.key));
+    return { connection, dialAt, opened: () => opened };
+  }
+
+  /** This is the link now: on its way to ready, and given up when it isn't in time. */
+  #connecting({ connection, dialAt, opened }: Dialled): void {
     this.#connection = connection;
+    this.#dialAt = dialAt;
     const deadline = this.#waking(this.#dialAt) ? Math.min(Math.max(WAKE_READY_TIMEOUT_MS, 3 * this.#handshakeMs), READY_TIMEOUT_MS) : READY_TIMEOUT_MS;
     this.#readyTimer = setTimeout(() => {
       this.#readyTimer = null;
-      this.#abandon(explainAbandon(this.#options.hub, "not-ready", opened, this.#known(), this.#options.cloud === true));
+      this.#abandon(explainAbandon(this.#options.hub, "not-ready", opened(), this.#known(), this.#options.cloud === true));
     }, deadline);
   }
 
@@ -608,6 +677,7 @@ export class HubClient implements HubSource {
           phase: "live",
           hub: this.#options.hub,
           protocol: frame.protocol,
+          ...(frame.analytics === undefined ? {} : { analytics: frame.analytics }),
           ...(frame.version === undefined ? {} : { version: frame.version }),
           ...(frame.features === undefined ? {} : { features: frame.features }),
         });
@@ -810,6 +880,7 @@ export class HubClient implements HubSource {
   }
 
   #clearTimers(): void {
+    this.#dropSpare();
     if (this.#retryTimer !== null) clearTimeout(this.#retryTimer);
     if (this.#resumeTimer !== null) clearTimeout(this.#resumeTimer);
     if (this.#readyTimer !== null) clearTimeout(this.#readyTimer);

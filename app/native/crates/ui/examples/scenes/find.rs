@@ -1,7 +1,7 @@
 //! Find in a chat and the palette, in every state they can be in.
 
-use std::cell::Cell;
-use std::sync::mpsc::channel;
+use std::cell::{Cell, RefCell};
+use std::sync::mpsc::{Receiver, channel};
 
 use link::calls::find::{self, Hit, Other, Page};
 use link::calls::{self, Heard};
@@ -17,6 +17,8 @@ use crate::fixture::load;
 
 thread_local! {
     static RUN: Cell<u64> = const { Cell::new(0) };
+    /// What is asked of the hub in `find-months`, and its one answer to any words.
+    static HUB: RefCell<Option<(Receiver<Command>, Page)>> = const { RefCell::new(None) };
 }
 
 /// A chat with this looked for in it; the hub hasn't answered.
@@ -128,13 +130,34 @@ fn gap(s: &mut State, offline: bool) {
     s.open_chat(bot, id);
 }
 
-fn away() -> Event {
+pub(super) fn away() -> Event {
     Event::Conn(Conn::Offline {
         hub: "http://devbox:4790".into(),
         cloud: false,
         cause: Cause::default(),
         retry_at: 0,
     })
+}
+
+/// Answers at once, as today's app's fixtures do: a real hub's own time comes on top in both.
+pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
+    let said = HUB.with_borrow(|hub| {
+        let (asked, page) = hub.as_ref()?;
+        let run = asked.try_iter().filter_map(|c| match c {
+            Command::Ask(calls::Ask::Find(find::Ask::Words { run, .. })) => Some(run),
+            _ => None,
+        });
+        Some((run.last()?, page.clone()))
+    });
+    let Some((run, page)) = said else {
+        return false;
+    };
+    let page = Ok(page);
+    s.hear(
+        Event::Heard(Heard::Find(find::Heard::Hits { run, page })),
+        tx,
+    );
+    true
 }
 
 /// The chat of `bench/reach.ts`'s file, and all there is to find in it as the hub has answered: to time a search.
@@ -164,6 +187,11 @@ fn months(s: &mut State) {
     if let Some(out) = said("artifacts_list").and_then(find::FilesOut::wire) {
         heard(find::Heard::Files(bot, find::files(out)));
     }
+    if let Some(out) = said("chat_find").and_then(find::HitsOut::wire) {
+        let (link, asked) = channel();
+        s.link = Some(link);
+        HUB.set(Some((asked, find::hits(out))));
+    }
 }
 
 /// A scene's name begins with its part's: "find-…".
@@ -171,6 +199,15 @@ pub const ALL: &[crate::Scene] = &[
     ("find-gap", |s| gap(s, false)),
     ("find-gap-offline", |s| gap(s, true)),
     ("find-months", months),
+    ("find-said", |s| {
+        months(s);
+        look_for(s, "checkout", &mut Tx::default());
+        poll(s, &mut Tx::default());
+    }),
+    ("find-reach", |s| {
+        months(s);
+        toggle_with(s, "checkout", &mut Tx::default());
+    }),
     ("find-palette", |s| palette(s, "in")),
     ("find-palette-long", |s| palette(s, "internal")),
     ("find-palette-none", |s| palette(s, "zebra")),

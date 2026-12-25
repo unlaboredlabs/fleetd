@@ -36,7 +36,7 @@ use crate::State as App;
 use crate::kit::{self, Kind, Toast};
 use crate::theme;
 
-pub use check::{ask as check, question};
+pub use check::ask as check;
 pub use onepassword::account as account_1password;
 pub use plain_env::row_of_bot;
 

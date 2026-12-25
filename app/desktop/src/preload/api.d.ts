@@ -1,3 +1,4 @@
+import type { MetricsAction, ReplayAction } from "../shared/metricsGrant";
 import type { LinkHandlerClaim, LinkHandlerStatus, NotifyRequest, OpenTarget } from "../shared/app";
 import type { MenuCommand } from "../shared/menu";
 import type { BrowserInput, HostAppHost, ProjectRef } from "../shared/contracts";
@@ -10,8 +11,10 @@ import type { ConnectorRequest } from "../shared/connector";
 import type { BrowserProxyRequest, ChatScope, ClaudeAccountRequest, ConnectionRequest, ErrorReport, FileRequest, GithubAppRequest, GoogleKeyRequest, HostAppKeyRequest, McpOauthClientRequest, McpServerRequest, OnePasswordRequest, OrderFocus, ProjectEnvRequest, SandboxKeyRequest, SecretRequest, SessionWindowRequest, VaultCopyRequest, VaultRevealOutcome, VaultRevealRequest, VaultSaveRequest, VaultUnlockRequest } from "../shared/ipc";
 import type { JoinHere, ThisComputer } from "../shared/joinHere";
 import type { MacHealthRead, MacHubUpdateOutcome, MacJoin, MacLeaveOutcome, MacPane, MacRedeemOutcome, MacRedeemRequest, MacRestartOutcome, MacSetupStatus } from "../shared/macSetup";
+import type { MacPersonalPermissionKind, MacPersonalPermissionsStatus } from "../shared/macPersonalScreen";
 import type { MacMenuBarRead } from "../shared/macMenuBar";
 import type { KeyStore, PairOutcome, PairRequest, PairStart, Probe, SetupOutcome } from "../shared/pairing";
+import type { PersonalComputerActionResult, PersonalComputerActive, PersonalComputerSnapshot } from "../shared/personalComputer";
 import type { UpdatesState } from "../shared/updates";
 
 /** An artifact's version, as artifact_get names it. */
@@ -99,13 +102,13 @@ export interface FleetdApi {
      */
     onePassword(hub: HubId, request: OnePasswordRequest): Promise<CallOutcome>;
   };
-  /** The vault's values (main/vault.ts): sealed on the way in, shown only after Touch ID or a confirm. */
+  /** The vault's values (main/vault.ts): sealed on the way in, shown only after the computer's own check (main/vault.ts proveHere). */
   readonly vault: {
     /** Main seals the typed fields to the hub's own key and calls vault_save. The output is the item's metadata. */
     save(hub: HubId, request: VaultSaveRequest): Promise<CallOutcome>;
-    /** After Touch ID or a confirm, the fields asked for, opened in main. Show them briefly; never keep them. */
+    /** After that check, the fields asked for, opened in main. Show them briefly; never keep them. */
     reveal(hub: HubId, request: VaultRevealRequest): Promise<VaultRevealOutcome>;
-    /** After Touch ID or a confirm, main copies the field and empties the clipboard a minute later; the page never sees it. */
+    /** After that check, main copies the field and empties the clipboard a minute later; the page never sees it. */
     copy(hub: HubId, request: VaultCopyRequest): Promise<{ ok: true } | { ok: false; error: HubError }>;
     /** A passphrase-mode vault after a restart: main seals the passphrase to the hub's own key and calls vault_unlock. */
     unlock(hub: HubId, request: VaultUnlockRequest): Promise<CallOutcome>;
@@ -345,6 +348,15 @@ export interface FleetdApi {
     /** Closes this window for the app's own: Welcome, on a Mac that is no agents' Mac. */
     exit(): Promise<void>;
   };
+  /** macOS Accessibility & Screen Recording permissions for "Let bots use this computer" screen/app control. */
+  readonly macPersonal: {
+    /** Reads live TCC permissions without prompting macOS. */
+    permissions(): Promise<MacPersonalPermissionsStatus>;
+    /** Prompts macOS for `kind` and opens its Privacy & Security pane if still off. */
+    request(kind: MacPersonalPermissionKind): Promise<MacPersonalPermissionsStatus>;
+    /** Opens System Settings › Privacy & Security at `kind`. */
+    openPane(kind: MacPersonalPermissionKind): Promise<void>;
+  };
   /** The agents' Mac's menu bar popover (src/main/menuBar.ts). */
   readonly menuBar: {
     /** What the popover shows of this Mac; null until it is joined as the agents' Mac. */
@@ -354,6 +366,16 @@ export interface FleetdApi {
     hide(): Promise<void>;
     /** The icon's menu: Open fleetd, Open at Login, Quit. */
     menu(): Promise<void>;
+  };
+  /** "Let bots use this computer" (src/main/personalComputer.ts): desktop-only (macOS and Linux). */
+  readonly personalComputer: {
+    state(hub: HubId): Promise<PersonalComputerSnapshot>;
+    enable(hub: HubId): Promise<PersonalComputerActionResult>;
+    disable(hub: HubId): Promise<PersonalComputerActionResult>;
+    stop(hub: HubId, runId: string): Promise<PersonalComputerActionResult>;
+    active(): Promise<PersonalComputerActive>;
+    subscribe(hub: HubId, listener: (snapshot: PersonalComputerSnapshot) => void): () => void;
+    subscribeActive(listener: (active: PersonalComputerActive) => void): () => void;
   };
   readonly projects: {
     /** A native folder picker; null when cancelled. */
@@ -401,6 +423,9 @@ export interface FleetdApi {
      * whether there was input. Null only reads; a boolean turns it on or off. On by default.
      */
     presence(on: boolean | null): Promise<boolean>;
+    metrics?(hub: HubId, action: MetricsAction): void;
+    /** Sends part of a masked replay (renderer/src/replay), or with no events asks whether to record; null ends it and drops what is unsent. False: stop recording. Never rejects. */
+    replay?(hub: HubId, action: ReplayAction): Promise<boolean>;
     /** The menu commands enabled now; main greys out the other menu items. */
     setMenuState(enabled: ReadonlyArray<MenuCommand>): Promise<void>;
     /** Logs an error the page caught to the app log (main scrubs it). Never rejects. */

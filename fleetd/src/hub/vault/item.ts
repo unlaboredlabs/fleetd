@@ -136,6 +136,8 @@ export type SaveSpec = {
   held?: boolean;
   /** A bot's variable's users (share.ts): "all", the bots named, or [] for its own bot only. */
   usedBy?: "all" | ProjectRef[];
+  /** A bot's secret variable's reach (share.ts): every agent ("all"), or only the orders that name it ("orders"). */
+  reach?: "all" | "orders";
   /** An agent stored it (`vault_store`): its task and order for the audit, and its note. */
   agent?: { taskId?: string; workstreamId?: string; note?: string };
 };

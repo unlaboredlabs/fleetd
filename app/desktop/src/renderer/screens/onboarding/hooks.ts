@@ -49,9 +49,13 @@ export const useHubProbe = (hub: string | null): Probe | null => {
   useEffect(() => {
     if (hub === null) return;
     let current = true;
-    void window.fleetd.pair.probe(hub).then((probe) => {
-      if (current) setFound({ hub, probe });
-    });
+    // The web has no way to ask (src/web/shell.ts): nothing found there.
+    window.fleetd.pair.probe(hub).then(
+      (probe) => {
+        if (current) setFound({ hub, probe });
+      },
+      () => undefined,
+    );
     return () => {
       current = false;
     };

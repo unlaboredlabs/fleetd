@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { run, type Place } from "../../src/node/update/index.ts";
 import { type Feed } from "../../src/update/index.ts";
 import { tempHome } from "../helpers.ts";
+import { signing } from "../release_signing.ts";
 
 const sha = (b: Uint8Array | string) => new Bun.CryptoHasher("sha256").update(b).digest("hex");
 
@@ -28,7 +29,7 @@ test("a node whose release edge republishes mid-update installs the build its re
       "fleetd-linux-x64": "the next build",
       [pin]: "new build",
     };
-    const feed: Feed = { get: async (name) => new TextEncoder().encode(files[name] ?? "") };
+    const feed: Feed = signing({ get: async (name) => new TextEncoder().encode(files[name] ?? "") });
     const answer = await run({ version: "1.1.0", channel: "edge" }, p.home, { place: p, feed, previous: () => new TextEncoder().encode("old build"), startWatcher: () => {} });
     expect(answer.message).toBe("restarting on 1.1.0");
     expect(readFileSync(p.exe, "utf8")).toBe("new build");

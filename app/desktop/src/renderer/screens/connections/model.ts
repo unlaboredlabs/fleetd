@@ -216,14 +216,17 @@ export interface DraftValue {
   readonly plain?: string;
   /** A value pasted here, kept in the team vault on save. Empty beside a saved value: that one stays. */
   readonly paste?: string;
+  /** As the server holds it (a vault item or a secret): it stays only while the address or command does. */
+  readonly saved?: true;
 }
 
 /** A new header or variable's value: pasted. */
 export const pasteValue = (name: string, prefix: string): DraftValue => ({ name, itemId: "", prefix, paste: "" });
 
-/** How the form shows a value: a field to paste in, a plain one, or set (a vault item or a saved secret). */
-export const valueMode = (v: DraftValue): "paste" | "plain" | "set" =>
-  v.plain !== undefined ? "plain" : v.paste === undefined && (v.itemId !== "" || v.keep === true) ? "set" : "paste";
+/** How the form shows a value: a field to paste in, a plain one, or set (a vault item or a saved secret). Once the
+ * address or command changed (`moved`), a value the server holds is one to paste or pick again. */
+export const valueMode = (v: DraftValue, moved = false): "paste" | "plain" | "set" =>
+  v.plain !== undefined ? "plain" : v.paste === undefined && (v.itemId !== "" || v.keep === true) && !(moved && v.saved === true) ? "set" : "paste";
 
 /** A value pasted in the form, as main's request has it: main seals it to the hub, which keeps it in the team vault. */
 export interface PastedValue {
@@ -264,9 +267,9 @@ export const draftOf = (server: McpServer): Draft => {
     named: true,
     values: values.map((v) =>
       v.kind === "vault"
-        ? { name: v.name, itemId: v.itemId ?? "", prefix: v.prefix ?? "", ...(v.label === undefined ? {} : { label: v.label }) }
+        ? { name: v.name, itemId: v.itemId ?? "", prefix: v.prefix ?? "", ...(v.label === undefined ? {} : { label: v.label }), saved: true as const }
         : v.kind === "secret"
-          ? { name: v.name, itemId: "", prefix: "", keep: true as const }
+          ? { name: v.name, itemId: "", prefix: "", keep: true as const, saved: true as const }
           : { name: v.name, itemId: "", prefix: "", plain: v.value ?? "" },
     ),
     bots: server.scope.kind === "global" ? server.projects : undefined,
@@ -297,6 +300,34 @@ export const splitCommand = (line: string): string[] => {
   }
   if (started) out.push(word);
   return out;
+};
+
+/**
+ * Whether the draft's address or command is no longer the one `saved` was saved with, as the workspace compares them.
+ * A saved value stays with the address or command it was saved for: after a change each is pasted or picked again,
+ * and a sign-in is made again at the new address.
+ */
+export const movedFrom = (draft: Pick<Draft, "kind" | "url" | "command">, saved: McpServer | null): boolean => {
+  if (saved === null) return false;
+  const t = saved.transport;
+  if (t.type !== "stdio") return draft.kind !== "url" || draft.url.trim() !== t.url;
+  if (draft.kind !== "command") return true;
+  const was = [t.command, ...(t.args ?? [])];
+  const now = splitCommand(draft.command);
+  return now.length !== was.length || now.some((w, i) => w !== was[i]);
+};
+
+/** Whether the value is `saved`'s sign-in token: the Authorization header a signed-in server holds. */
+const isSignIn = (saved: McpServer | null, v: DraftValue): boolean => saved?.oauth !== undefined && v.keep === true && isKeyHeader(v.name);
+
+/** Under the values once the address or command changed, while a saved value waits to be given again: why. */
+export const movedLine = (draft: Draft, saved: McpServer | null): string | null => {
+  if (saved === null || !movedFrom(draft, saved)) return null;
+  const waiting = draft.values.filter((v) => v.saved === true && v.plain === undefined && (v.paste ?? "") === "");
+  if (waiting.length === 0) return null;
+  if (waiting.every((v) => isSignIn(saved, v))) return "The address changed: you sign in again at the new one.";
+  const what = saved.transport.type === "stdio" ? "command" : "address";
+  return `The ${what} changed. A saved value stays with the ${what} it was saved for: paste or pick it again.`;
 };
 
 const joinCommand = (words: ReadonlyArray<string>): string => words.map((w) => (w === "" || /[\s"']/u.test(w) ? `"${w.replaceAll('"', "")}"` : w)).join(" ");
@@ -362,6 +393,7 @@ export const toInput = (
   const named = serverNameProblem(name, editing?.name === name ? [] : taken);
   if (named !== null) return { ok: false, problem: named };
   const command = draft.kind === "command";
+  const moved = movedFrom(draft, editing);
   const seen = new Set<string>();
   const values: FormValue[] = [];
   for (const v of draft.values) {
@@ -380,6 +412,10 @@ export const toInput = (
     } else if (pasted !== "") {
       if (pasted.includes("\0") || (!command && /[\r\n]/u.test(pasted))) return { ok: false, problem: `${n}'s value can't hold a line break or NUL.` };
       values.push({ kind: "paste", name: n, value: pasted, ...(v.prefix === "" ? {} : { prefix: v.prefix }) });
+    } else if (moved && v.saved === true) {
+      // The sign-in's token stays behind too: the new address asks to sign in.
+      if (isSignIn(editing, v)) continue;
+      return { ok: false, problem: `Paste ${n}'s value again: the ${editing?.transport.type === "stdio" ? "command" : "address"} changed.` };
     } else if (v.itemId !== "") values.push({ kind: "vault", name: n, itemId: v.itemId, ...(v.prefix === "" ? {} : { prefix: v.prefix }) });
     else if (v.keep === true) values.push({ kind: "keep", name: n });
     else return { ok: false, problem: `Paste ${n}'s value.` };

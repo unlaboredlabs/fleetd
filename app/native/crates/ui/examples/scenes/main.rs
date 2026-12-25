@@ -57,6 +57,7 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
         | models::poll(s, now, tx)
         | ui::poll(s, now, tx)
         | vault::poll(s, tx)
+        | find::poll(s, tx)
         | settings::admin::poll(s)
         | panel::poll(s, tx)
 }

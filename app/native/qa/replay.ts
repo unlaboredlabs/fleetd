@@ -26,8 +26,11 @@ const moved = (file: FixtureFile): FixtureFile => {
 /** What the app asked for, in the order it asked. */
 export type Asked = { tool: string; input: unknown };
 
-/** `change` edits the fixture first, for a step no fixture has. */
-export const replay = (name: string, { port = 0, change }: { port?: number; change?: (file: FixtureFile) => void } = {}) => {
+/** What an app says besides its calls, and the way to say something back. */
+export type Hear = (said: { t: string; session?: string; on?: boolean; seq?: number }, send: (frame: string) => void) => void;
+
+/** `change` edits the fixture first, for a step no fixture has; `hear` is told all that isn't a call. */
+export const replay = (name: string, { port = 0, change, hear }: { port?: number; change?: (file: FixtureFile) => void; hear?: Hear } = {}) => {
   const file = moved(loadFixture(name, fixtures));
   // Today's app takes a workspace without this answer for one from before people; this app needs one that has them.
   if (!file.calls.some((c) => c.tool === "hub_info")) file.calls.push({ tool: "hub_info", outcome: { ok: true, output: { version: "1.0.0", protocol: 1, busy: [], admin: true } } });
@@ -68,6 +71,7 @@ export const replay = (name: string, { port = 0, change }: { port?: number; chan
         const said = JSON.parse(String(text)) as { t: string; id?: string; tool?: string; input?: unknown; session?: string; on?: boolean };
         if (source === undefined) return;
         const send = (frame: unknown) => void ws.send(JSON.stringify(frame));
+        if (said.t !== "call") hear?.(said, (frame) => void ws.send(frame));
         if (said.t === "auth") send({ t: "ready", protocol: live.protocol, version: live.version, features: (live.features ?? []).filter((f) => f !== "deflate") });
         else if (said.t === "snapshot") source.resync();
         else if (said.t === "browser_watch") source.watch(said.session ?? null);

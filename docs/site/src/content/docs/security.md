@@ -8,7 +8,7 @@ small team that trusts each other.
 
 ## The short version
 
-- Agents run as your OS user, with no sandbox. On their machine, they can reach what you can.
+- On your own machines, agents run as your OS user with no sandbox: they can reach what you can.
 - So run agents on machines with nothing on them you'd mind them reading.
 - Give a workspace only to people you trust with every bot on it, and each other's vault logins.
 - fleetd keeps secrets out of agents' tools, transcripts and logs, and limits what its own keys can open.
@@ -77,7 +77,8 @@ Agents reach the workspace through their machine's socket, `~/.fleetd/node/node.
 who is calling from the process tree, not from anything the caller says:
 
 - A process started by an agent's session acts as that agent, on its own bot only.
-- Any other process acts as you.
+- Any other process acts as you, but with no identity on the workspace: it starts or continues no work and answers no
+  review. Do those from the signed-in app.
 
 :::caution[Known limit]
 A process that deliberately leaves its session's process tree (for example with `setsid`) is treated as you. Run
@@ -119,8 +120,8 @@ The [vault](/docs/vault) keeps logins, cards, addresses and variables encrypted 
   uses it.
 - **Filled, never shown.** Agents fill a login only on that login's own sites, and a card only at a checkout they
   recorded first. They have no tool to show, change or delete an item. Fills are limited in how often they can happen, and logged, never with a value.
-- **Revealed only by people.** An item's creator or an admin can reveal it, behind Touch ID, Face ID or a system
-  confirm, at most 30 times an hour.
+- **Revealed only by people.** An item's creator or an admin can reveal it, behind Touch ID or the Mac's password, the
+  phone's Face ID, fingerprint or passcode, or a confirmation on other computers, at most 30 times an hour.
 - **Its limit.** An agent on the workspace's machine can read the root key file and the database, so the whole vault. Run
   agents on other machines if that matters to you.
 
@@ -163,13 +164,23 @@ files on that computer as your OS user, without a card per command.
 
 ## Software {#software}
 
-- **Installs are checksummed.** The installer, `fleetd update` and `fleetd machine add` refuse any file that doesn't
-  match the release's `SHA256SUMS`.
+- **Updates take only a release fleetd has signed.** `fleetd update`, a workspace, its machines and
+  `fleetd machine add` read a release's build and its checksums out of files signed with fleetd's updates key
+  ([Signed files](/docs/releases#signed)), and refuse any download that doesn't match them. A release without those
+  files, or with ones another key signed, installs nothing.
+- **The install line takes only a release fleetd has signed.** The installer reads the release's build and checksums
+  out of the same signed file, checked against the certificates in the script itself, and refuses any download that
+  doesn't match them.
 - **Models only through `claude`.** fleetd never calls a model API itself.
 
 ## On fleetd cloud {#cloud}
 
-On fleetd cloud, fleetd runs the workspace for you. What that means for who can see what:
+On fleetd cloud, fleetd runs the workspace for you.
+
+Agents on [fleetd's computers](/docs/cloud-machines) can't reach your own files or logins, only what their bot was given:
+its repos, secrets and connections. The machine advice above is for agents on your own machines.
+
+Who can see what:
 
 - **What fleetd staff see day to day.** fleetd's staff tools show counts only: people, machines, storage used
   and last activity, never chats, files or secrets.

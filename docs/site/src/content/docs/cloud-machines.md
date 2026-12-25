@@ -22,7 +22,8 @@ A workspace you run yourself uses your own machines only.
      their agent limit.
    - **fleetd's computers only**.
 
-A cloud workspace with no machine of its own runs everything on fleetd's computers, so there's nothing to pick.
+A cloud workspace with no machine of its own runs everything on fleetd's computers, so there's nothing to pick. Only
+Apple's screens and builds need [a Mac of your own](#mac). Add repos by URL or `owner/repo`: a folder needs your own machine.
 
 Your own machines connect out to the cloud workspace, as they would to a self-hosted one, so they need no open port. **Add machine** works
 the same.

@@ -62,7 +62,8 @@ const MAY_NOT = readFileSync(join(HUB, INTERFACE), "utf8")
 
 test("what a host may not be able to do is asked through `supported`, so its answer is never taken for done", () => {
   expect(MAY_NOT).toEqual([
-    "reviewDecision", "scheduledRuns", "workflowRun", "runJobs", "jobLog", "rerunJob", "rerunFailedJobs", "rerunRun", "turnOffStrict",
+    "reviewDecision", "scheduledRuns", "workflowRun", "runJobs", "jobLog", "rerunJob", "rerunFailedJobs", "rerunRun", "cancelRun",
+    "turnOffStrict",
     "updateBranch", "createBranch", "mergeInto", "revertPull", "createRepo",
   ]);
   // train/person.ts holds the PR on an unknown decision. The agent's view reports it as unknown.

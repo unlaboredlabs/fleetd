@@ -51,6 +51,8 @@ export interface WatchPort {
   /** `{ lastFrameMs, tool, waitsUntilMs }`; undefined when no stream is open. */
   progress(k: Key): Progress | undefined;
   interrupt(k: Key): Promise<void>;
+  /** The model the thread runs on. */
+  model?(k: Key): string | undefined;
   /** Appends a thread event; the port fills in the thread's title and project from the store. */
   emit(k: Key, kind: "thread.failed", detail: string, data: Record<string, unknown>): Promise<void> | void;
 }
@@ -128,8 +130,11 @@ export class Watchdog {
     if (idle < limit) return;
     const inTool = !orphanedWaiting && progress.tool !== undefined;
     const why = orphanedWaiting ? waitingWhy(idle) : starting ? startWhy(idle) : stallWhy(idle, inTool);
+    // Under way with no step open, it waited on its model: a stall the model's provider is behind (tasks/recovery.ts).
+    const model = inTool || orphanedWaiting || starting ? undefined : this.port.model?.(k);
     const data = {
       status: "failed",
+      ...(model !== undefined ? { model } : {}),
       runId,
       reason: "stalled",
       inTool,
@@ -271,6 +276,7 @@ export function hubWatch(hub: Hub): WatchPort {
     release: (k) => ex().views.release(ref(k)),
     progress: (k) => ex().views.progress(ref(k)),
     interrupt: (k) => interrupt(hub, ref(k)),
+    model: (k) => store(hub).threadGet(ref(k))?.thread.model,
     emit: (k, kind, detail, data) => {
       const [machineId, threadId] = parts(k);
       const stored = store(hub).threadGet({ machineId, threadId });

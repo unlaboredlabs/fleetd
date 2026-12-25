@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use link::calls::files::{Artifact, Ask, Doc, Heard, Listing, Looked, Sent, Show, To, Trouble, kind};
+use link::calls::files::{Artifact, Ask, Doc, Framed, Heard, Listing, Looked, Sent, Show, To, Trouble, kind};
 use link::model::BotId;
 use rune::{Cx, El, Tx};
 
@@ -26,7 +26,7 @@ pub mod picture;
 mod say;
 mod tree;
 
-pub(crate) use card::{card, moves, own_caption};
+pub(crate) use card::{card, moves, open_sent, own_caption};
 pub(crate) use links::{cards, follow, marked, seen, wanted};
 pub(crate) use say::size;
 
@@ -57,10 +57,11 @@ impl<T> Got<T> {
     }
 }
 
-/// An artifact with its words as its page takes them; none for a web page.
+/// An artifact with its words as its page takes them; none for a web page, which may have a web view.
 struct Report {
     of: Arc<Artifact>,
     words: Arc<str>,
+    web: Option<rune::NativeView>,
 }
 
 enum What {
@@ -106,6 +107,9 @@ pub(crate) struct Way {
     pub opens: bool,
 }
 
+/// Makes the view of a report that is a web page.
+pub type Web = fn(Framed) -> Option<rune::NativeView>;
+
 #[derive(Default)]
 pub struct State {
     /// The tab is on show.
@@ -129,6 +133,8 @@ pub struct State {
     /// The chat's pictures that are on show large or being copied.
     originals: Vec<picture::Original>,
     cache: Option<Arc<rune::ImageCache>>,
+    /// Shows a report that is a web page in the window, where this computer can; else the browser does.
+    web: Option<Web>,
     /// What draws a PDF's pages, when it isn't this program itself.
     pages: Option<PathBuf>,
 }
@@ -232,6 +238,11 @@ pub fn pages_from(s: &mut App, program: PathBuf) {
     s.screens.files.pages = Some(program);
 }
 
+/// The program's own way to show web pages in its window.
+pub fn web_with(s: &mut App, web: Web) {
+    s.screens.files.web = Some(web);
+}
+
 /// Whether the pages of the PDF on show are drawn: a picture of the window waits for them.
 pub fn settled(s: &App) -> bool {
     !matches!(shown(s), Some(Body::Pdf(pdf)) if !pdf.settled())
@@ -279,9 +290,16 @@ pub fn heard(s: &mut App, heard: Heard) {
                     held.trouble = None;
                     return;
                 }
+                let shows = mine.web;
                 held.came(got.map(|of| {
-                    let words = if of.this.format == "html" { "" } else { &of.content };
-                    Report { words: words.into(), of }
+                    let html = of.this.format == "html";
+                    let web = shows.filter(|_| html).and_then(|web| web(Framed::new(&of)?));
+                    let words = if html { "" } else { &of.content };
+                    Report {
+                        words: words.into(),
+                        web,
+                        of,
+                    }
                 }));
             }
         }
@@ -471,6 +489,9 @@ pub fn open_file(s: &mut App, bot: &BotId, file: &Sent) {
 }
 
 pub fn open_report(s: &mut App, bot: BotId, name: String, version: Option<u64>) {
+    if shown(s).is_some() {
+        close(s);
+    }
     s.send(
         Ask::Artifact {
             bot: bot.clone(),

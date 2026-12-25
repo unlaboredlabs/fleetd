@@ -68,6 +68,14 @@ fn half_a_program_is_read_too() {
 }
 
 #[test]
+fn a_yaml_value_of_other_spaces_is_read_past() {
+    for code in ["a: \u{a0}", "a: foo\u{a0}", "a: [\u{a0}]", "a: \u{3000}\u{3000}", "- \u{3000}"] {
+        let marks = read("yaml", code);
+        assert!(marks.iter().all(|(a, b, _)| code.get(*a..*b).is_some()), "{code:?}");
+    }
+}
+
+#[test]
 fn a_text_too_long_to_colour_stays_plain() {
     let line = "let a = 1;\n";
     assert!(!read("rust", &line.repeat(LINES)).is_empty());

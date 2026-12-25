@@ -36,6 +36,20 @@ const SENT_AS: Readonly<Record<string, string>> = { "boat.dev": "boat" };
  */
 export const RUNNER_ID = "hosted";
 
+/** What naming a machine reads of it: any list of the workspace's machines holds as much. */
+interface Named {
+  readonly name?: string | undefined;
+  readonly runner?: boolean | undefined;
+}
+
+/** A machine as a person reads it: its name, else its id; fleetd's computers for the runner, never its id. */
+export const machineLabel = (machines: Readonly<Record<string, Named | undefined>>, machineId: string): string =>
+  machineId === RUNNER_ID || machines[machineId]?.runner === true ? FLEETD_COMPUTERS : (machines[machineId]?.name ?? machineId);
+
+/** None of the machines is the team's own: fleetd's computers alone, or nothing yet. */
+export const noneOwn = (machines: Readonly<Record<string, Named | undefined>>): boolean =>
+  Object.entries(machines).every(([id, m]) => id === RUNNER_ID || m?.runner === true);
+
 /**
  * The line a share link of a port on fleetd's computers shows, on its chat card and its Settings row: the link keeps
  * that computer up, billed as computer time, for at most 2 h past its agent's last step unless a person renews it, and
@@ -147,3 +161,8 @@ export const machinesRun = (kind: Capability, machines: ReadonlyArray<Machine>):
   return machines.some((m) => (m.roles.includes("sessions") || m.mac !== undefined) && (m.hosts ?? []).some((h) => h.host === kind && h.off !== "unsupported"));
 };
 
+/** A bot left on by a machine that was removed is on fleetd's computers: what turning it off does, not a wait for them. */
+export const ownMachineHint = (machineId: string, machine: string): string =>
+  machineId === RUNNER_ID
+    ? "Its machine was removed. Turn this off to run it on fleetd's computers."
+    : `Agents wait for ${machine} when it's full instead of running on fleetd's computers. The lead can use machine tools only on ${machine}.`;

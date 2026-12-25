@@ -61,7 +61,7 @@ wire! {
         secrets "secretEnv": Vec<RawSecretEnv>,
         timeout "timeoutSec": u64,
     }
-    RawSecretEnv = "SecretEnvEntry" { name "name": String, key "secretKey": String }
+    RawSecretEnv = "SecretEnvEntry" { name "name": String, key "secretKey": String, env "envName": Option<String> }
     RawTaskGated = "TaskGatedRunSpec" {
         argv "argv": Vec<String>,
         class "class": Class,
@@ -482,6 +482,16 @@ fn first_line(text: Option<String>) -> Option<String> {
     said(text.map(|t| t.lines().next().unwrap_or_default().trim().into()))
 }
 
+impl RawSecretEnv {
+    /// The stored secret it reads, as a card names it: the bot's Vault variable by its own name, else the secret's key.
+    fn source(&self) -> String {
+        match &self.env {
+            Some(env) if self.key == "vault.env" => env.clone(),
+            _ => self.key.clone(),
+        }
+    }
+}
+
 impl From<RawGated> for Run {
     fn from(g: RawGated) -> Self {
         Self {
@@ -490,7 +500,11 @@ impl From<RawGated> for Run {
             cwd: g.cwd,
             reason: g.reason,
             timeout_sec: g.timeout,
-            secrets: g.secrets.into_iter().map(|s| (s.key, s.name)).collect(),
+            secrets: g
+                .secrets
+                .into_iter()
+                .map(|s| (s.source(), s.name))
+                .collect(),
             confirmation: None,
         }
     }

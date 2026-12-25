@@ -117,8 +117,11 @@ export function GoogleConnect(props: { rows: ReadonlyArray<McpServer>; server: s
 
   const close = useEffectEvent(onClose);
   useEffect(() => {
-    if (phase.kind === "connected") close();
-  }, [phase.kind]);
+    if (phase.kind === "connected") {
+      window.fleetd.app.metrics?.(hub, "account_connected");
+      close();
+    }
+  }, [phase.kind, hub]);
 
   const busy = phase.kind === "saving" || phase.kind === "starting" || phase.kind === "connected";
   if (phase.kind === "key" || phase.kind === "saving") {

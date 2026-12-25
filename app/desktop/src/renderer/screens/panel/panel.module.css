@@ -24,6 +24,17 @@
   flex: 1;
   min-width: 0;
 }
+/* On a phone the panel fills the screen, under its Back, which is also the way up from an item. */
+:root[data-phone] .head {
+  padding-inline-start: var(--after-controls);
+}
+:root[data-phone] .back {
+  min-height: var(--top-bar-height);
+}
+:root[data-phone] .back > *,
+:root[data-phone] .head ~ * .back {
+  display: none;
+}
 /* The project's settings, at the tab row's end (it left the top bar for here). */
 .head > .headTool {
   flex: none;

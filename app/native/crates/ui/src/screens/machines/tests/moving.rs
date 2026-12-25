@@ -1,6 +1,7 @@
 //! Move to the cloud: who is offered it, the workspace that is picked, how it goes, and the line over a moved copy.
 
 use link::calls::machines::{Move, Takes, Target};
+use link::model::{Bot, BotId};
 use link::wire::Time;
 
 use super::*;
@@ -24,17 +25,8 @@ fn team(id: &str, takes: Takes) -> Target {
     }
 }
 
-/// The shell as the window shows it, the line over it.
-fn whole(s: &App, cx: &mut Cx<App>) -> El {
-    crate::over(s, cx, |s, cx| {
-        let under = rune::el().w_full().grow(1.0).min_h(0.0).child(crate::shell::view(s, cx));
-        rune::col().w_full().h_full().children(moved_banner(s, cx)).child(under)
-    })
-}
-
 fn offered(admin: bool, cloud: bool) -> Window {
     let mut w = window(admin, cloud);
-    *w.rt = Runtime::new(std::mem::take(&mut w.rt.state), whole, (1180.0, 820.0), Env::new(false, 1.0));
     w.rt.state.apply(Event::Cloud { available: true, email: None });
     w.hears(moves(&format!(r#""phase":"idle",{LAB}"#)));
     w
@@ -328,9 +320,14 @@ fn a_moved_copy_says_which_one_is_live_and_what_undo_and_remove_do() {
     let done = r#""phase":"done","team":"Acme cloud","machines":[],"skipped":["Screen recordings stay."],"paused":{"team":"Acme cloud"}"#;
     let mut w = offered(true, false);
     settings::close(&mut w.rt.state);
+    let id = BotId { machine: "lab".into(), project: "shop".into() };
+    w.rt.state.apply(Event::Bots(vec![Bot { id: id.clone(), ..Bot::default() }]));
+    w.rt.state.apply(Event::Opened(id));
     w.hears(moves(done));
     let says = "Acme cloud is the live one now. This copy is paused and only keeps Undo and its screen recordings.";
     assert!(w.shown().contains(says), "{}", w.shown());
+    let [_, y, _, h] = w.rt.presented("composer").expect("the chat is under the line").0;
+    assert!(h > 10.0 && y + h < 820.0, "still in the window: {y} {h}");
     assert!(!w.there("moved.open") && !w.there("moved.remove"), "this app doesn't have the other one");
     with_team(&mut w);
     w.click("moved.open");
