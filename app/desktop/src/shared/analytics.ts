@@ -80,7 +80,7 @@ Models MoveToCloud Name NewScreen NewWorkspace OnboardingScreen OnePassword Over
 PauseNotice People PersonalComputerLine PersonalComputerPermissions PhoneDialog PhonePane PictureChip Places PrCard PreviewCard PrDetail ProjectList ProjectPanel Projects
 Prompts Providers RecentSteps Remembered RemoveProjectDialog ReportBlock RestartLine ScreenCard Screens
 ScreensPage ScreensPill SectionName Segmented Select SessionRows SessionView SessionWindow SettingsScreen
-SettingsSheet SetupScreen ShareLinks Shell ShortcutsSheet SignIn SignInForm Signin Skills SkillsPane StartScreen
+SettingsSheet SetupScreen ShareLinks Shell ShortcutsSheet SignIn SignInForm Signin SkillList Skills SkillsPane StartScreen
 Tabs Tailscale TimeScreen Toast ToastList TurnList Updates UpdatesHost Usage UsageTokens Vault VaultForms VaultImportCard
 WorkspaceRow account accounts actions activity addMachine admin.module agentsModel app app-window appMetrics appReplay
 arrow-left artifactLink artifactPage attachments auditModel automations back base64 billing blocks.module

@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { Duplex } from "node:stream";
 import { start as startBrowser } from "../src/node/browser/index.ts";
@@ -179,13 +179,13 @@ test("session_start waits until the phone reaches the internet, and says in one 
     read: async () => { throw new Error("unexpected box read"); },
     dial: async () => new Duplex({ read() {}, write: (_chunk, _encoding, done) => done() }),
   });
-  const start = async (box: AndroidBox, agentBox?: AndroidBox) => {
+  const start = async (box: AndroidBox, agentBox?: AndroidBox, agent = "owner") => {
     const sessions = new AndroidSessions({
       inBox: () => box, agentBox: () => agentBox, call: async () => ({}), send() {}, secrets: () => [],
       recordings: { open: () => ({ append() {}, filled() {}, end: async () => ({ files: [] }) }) },
     });
     cleanups.push(() => sessions.letGo());
-    const answer = browserResult({ result: await sessions.handle("owner", { id: "1", cwd: "/w", call: { op: "session_start", purpose: "test", kind: "android" } } as never) });
+    const answer = browserResult({ result: await sessions.handle(agent, { id: "1", cwd: "/w", call: { op: "session_start", purpose: "test", kind: "android" } } as never) });
     return JSON.stringify(answer);
   };
   const online = await start(phone({}));
@@ -193,6 +193,10 @@ test("session_start waits until the phone reaches the internet, and says in one 
   expect(online).toContain("10.0.2.2:<port>");
   expect(online).toContain("adb reverse");
   expect(online).not.toContain("no internet");
+  // The next agent on the same computer, whose phone joins its Wi-Fi anew: its start waits for the internet too.
+  rmSync(join(root, "looks"));
+  expect(await start(phone({}), undefined, "next")).not.toContain("no internet");
+  expect(readFileSync(join(root, "looks"), "utf8").trim().split("\n").length).toBe(3);
   // An emulator in a box of its own has that box at 10.0.2.2 and behind `adb reverse`, not the agent's.
   const apart = await start(phone({}), phone({}));
   expect(apart).toContain("Plain `adb` is this emulator's too.");

@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { expect, it } from "vitest";
 import { chatStarters, bubbles, cardOf, isPutAway, openAskParts, previewOf, returnOffset, selectThread, threadRows, typedOffset, withScreens } from "./chatView";
@@ -64,6 +65,16 @@ it("shows an ask for a service as its Connect button until it is connected, and 
   const source = (file: string) => readFileSync(path.join(import.meta.dirname, file), "utf8");
   expect(source("screens/Chat.tsx")).toMatch(/bubble\.options\.map\([^]{0,120}\bwrap\b/u);
   expect(source("screens/manage/SimpleInfo.tsx")).not.toContain("numberOfLines");
+});
+
+it("turns an empty chat back the way its list was turned, on Android sideways too", () => {
+  // React Native's inverted list is turned with `scale: -1` on Android and `scaleY: -1` elsewhere: read here as it
+  // is, so an update that changes it fails this.
+  const turned = /verticallyInverted:\s*Platform\.OS === 'android'\s*\? \{transform: \[\{scale: -1\}\]\}\s*: \{transform: \[\{scaleY: -1\}\]\}/u;
+  const list = createRequire(createRequire(import.meta.url).resolve("react-native/package.json")).resolve("@react-native/virtualized-lists/package.json");
+  expect(readFileSync(path.join(path.dirname(list), "Lists/VirtualizedList.js"), "utf8")).toMatch(turned);
+  const source = readFileSync(path.join(import.meta.dirname, "screens/Chat.tsx"), "utf8");
+  expect(source).toMatch(/emptyThread: \{[^\n]*transform: \[Platform\.OS === "android" \? \{ scale: -1 \} : \{ scaleY: -1 \}\]/u);
 });
 
 it("asks for no words in a chat nobody can write to: no starters, no answers", () => {

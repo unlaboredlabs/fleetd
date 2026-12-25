@@ -336,7 +336,8 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
         scrolledWas.current = now;
         if (followRef.current === true && was !== null) {
           const left = readerLeft(was, now);
-          if (left !== undefined) {
+          // A view that just grew (a phone's keyboard went) moves the end too, before the list hears of its height.
+          if (left === false || (left === true && (instance.options.scrollEndThreshold < 0 || el.clientHeight === view))) {
             instance.options.scrollEndThreshold = endThreshold(left);
             setAway(left);
           }

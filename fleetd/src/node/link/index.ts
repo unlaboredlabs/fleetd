@@ -177,7 +177,7 @@ export type RunNodeOptions = {
   /** Runs after the first welcome of a link that carried the enroll token, with the id the hub enrolled it as and
    * what the welcome said the machine sets up (none from a hub before it). */
   onEnrolled?: (machineId: string, uses?: JoinUses) => void;
-  /** Runs at every welcome with whether the workspace currently has at least one enabled personal computer. */
+  /** Runs at every welcome with whether anyone in the workspace has a personal computer, switched on or off again. */
   onPersonalComputers?: (enabled: boolean) => void;
   /** What the hello lists, at each link. */
   capabilities: () => string[];

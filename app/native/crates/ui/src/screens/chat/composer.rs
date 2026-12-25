@@ -9,6 +9,7 @@ use super::{Look, PAD, With, blocks, latest, names, waiting};
 use crate::State;
 use crate::icons::{self, icon};
 use crate::kit::icon_button;
+use crate::screens::panel;
 use crate::theme::{self, QUICK, radius};
 
 pub const FIELD: &str = "composer";
@@ -189,14 +190,19 @@ pub(super) fn dock(s: &State, cx: &mut Cx<State>, bot: &Bot, l: &Look) -> El {
         .h_full()
         .inert()
         .gradient(t.bg.alpha(0.0), t.bg);
+    let live = crate::screens::sessions::live(s, cx);
     let waiting = waiting::pill(s, cx, l);
+    let agents = if bot.simple { None } else { panel::pill(s, cx, l.wide, waiting.is_some()) };
     let band = row()
+        .key(panel::BAND)
         .w_full()
         .h(36.0)
         .items_center()
         .justify_center()
         .gap(8.0)
         .pb(8.0)
+        .children(agents)
+        .children(live)
         .children(waiting)
         .children(latest(s, t));
     col()
