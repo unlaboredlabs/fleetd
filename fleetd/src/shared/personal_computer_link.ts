@@ -336,6 +336,8 @@ export type PcChildToApp =
   | { t: "ready" }
   | { t: "state"; connected: boolean; runs: PcActiveWork[]; error?: string }
   | { t: "revoked"; reason: string }
+  /** The person stopped these bots' commands, and something they started may still be running. */
+  | { t: "may_remain"; botTitle: string }
   | { t: "permission_needed"; missing: PcMacPermission[]; botTitle: string; action: PersonalComputerScreenAction };
 
 /** Builds the `/personal/link` WebSocket URL from a workspace's HTTP(S) or WS(S) base URL. */

@@ -69,3 +69,10 @@ test("held changes print as their own row under Waiting, apart from Waiting to m
   expect(text).toMatch(/Checking +30m +25%\n +Waiting to merge +30m +25%/);
   expect(text).toMatch(/Waiting +1h30m +75%\n +Held changes +1h30m +75%/);
 });
+
+test("a run recorded only from start to end isn't called retries and overhead", () => {
+  const cats = [{ cat: "machine", ms: 7_200_000, n: 2, kinds: [{ kind: "run.unsplit", ms: 5_400_000, n: 1 }, { kind: "runner.other", ms: 1_800_000, n: 1 }] }];
+  const b = { wallMs: 7_200_000, agentMs: 7_200_000, byCategory: cats, coverage: { complete: true } };
+  const text = render(undefined, { target: "", since: "2026-12-16T00:00:00.000Z", json: false }, b, { insights: [] }, "UTC");
+  expect(text).toMatch(/Not broken down +1h30m +75%\n +Retries and overhead +30m +25%/);
+});

@@ -31,6 +31,7 @@ import {
   killRunTree,
   readPersonalFile,
   runPersonalCommand,
+  type RunningPersonalCommand,
   writePersonalFile,
 } from "./exec.ts";
 import { addPendingRevoke, signPersonalComputerMessage } from "./key.ts";
@@ -62,6 +63,8 @@ export type PersonalComputerClientOptions = {
   macScreen?: MacScreenController;
   onState?: (state: { connected: boolean; runs: PcActiveWork[]; error?: string }) => void;
   onRevoked?: (reason: string) => void;
+  /** After a Stop by the person: something these bots started may still be running. */
+  onMayRemain?: (botTitle: string) => void;
   onPermissionNeeded?: (info: {
     missing: PcMacPermission[];
     botTitle: string;
@@ -75,10 +78,12 @@ type ActiveRun = {
   summary: string;
   startedAt: string;
   inputMode?: PcInputMode;
-  stop: (byPerson?: boolean) => Promise<void>;
+  stop: RunningPersonalCommand["stop"];
   done: Promise<void>;
   stoppedByPerson: boolean;
   stoppedByLead: boolean;
+  /** Whether the person was told that something of it may still be running. */
+  mayRemain?: boolean;
 };
 
 type ActiveFileOp = {
@@ -92,6 +97,23 @@ type ActiveFileOp = {
 };
 
 const WS_OPEN = 1;
+
+/** Runs a command once `before` is over, unless it was stopped by then. */
+function runAfter(before: Promise<unknown>, run: () => RunningPersonalCommand): RunningPersonalCommand {
+  let stopped = false;
+  let running: RunningPersonalCommand | undefined;
+  return {
+    promise: before.then(() => {
+      if (stopped) return { stdout: "", stderr: "", exitCode: null, timedOut: false, truncated: false };
+      running = run();
+      return running.promise;
+    }),
+    stop: async (byPerson) => {
+      stopped = true;
+      return running?.stop(byPerson) ?? { found: false, sure: true };
+    },
+  };
+}
 
 function attachSocketListeners(
   ws: PcWebSocketLike,
@@ -168,6 +190,8 @@ export class PersonalComputerClient {
   private readonly activeFileOps = new Map<string, ActiveFileOp>();
   private readonly stoppedFetches = new Map<string, { byPerson: boolean }>();
   private readonly pendingStoppedRuns = new Map<string, { id: string; runId: string }>();
+  /** Every Stop of everything so far, settled once their sweeps are over. */
+  private sweeps: Promise<unknown> = Promise.resolve();
   private readonly clientId: string;
   private macScreen: MacScreenController | undefined;
   /** The key or button a bot holds down between actions, under the id of the action that began it. */
@@ -235,14 +259,23 @@ export class PersonalComputerClient {
       this.clearActiveFileOp(key);
       stoppedFileOp = true;
     }
-    if (targets.length > 0) {
-      await Promise.all(
-        targets.map(async (run) => {
-          await run.stop(byPerson).catch(() => {});
-          await run.done.catch(() => {});
-        }),
-      );
-    }
+    // All at once first: what may be one's or another's is nobody else's then. It also ends what earlier commands left.
+    // A command accepted meanwhile starts after it, as it could not always be told from what must end.
+    const sweep = runId === undefined ? killClientRuns(this.clientId).catch(() => undefined) : undefined;
+    this.sweeps = Promise.all([this.sweeps, sweep]);
+    const unsure: ActiveRun[] = [];
+    await Promise.all(
+      targets.map(async (run) => {
+        const ended = await run.stop(byPerson).catch(() => undefined);
+        const sure = ended?.sure === true || (ended?.unclear === true && (await sweep)?.sure === true);
+        if (!sure) unsure.push(run);
+      }),
+    );
+    // Before the commands are over: one that can't be ended may stay for long. Once, though the workspace may pass on the same Stop.
+    const untold = byPerson ? unsure.filter((run) => run.mayRemain !== true) : [];
+    for (const run of untold) run.mayRemain = true;
+    if (untold.length > 0) this.opts.onMayRemain?.([...new Set(untold.map((run) => run.botTitle))].join(" and "));
+    await Promise.all(targets.map((run) => run.done.catch(() => {})));
     let releasedScreen = false;
     if (this.macScreen && runId !== undefined && this.heldInputMeta?.runId === runId) {
       releasedScreen = await this.macScreen.releaseHeld().catch(() => false);
@@ -252,15 +285,11 @@ export class PersonalComputerClient {
     if (!this.macScreen?.hasHeldInput()) {
       this.heldInputMeta = undefined;
     }
-    // Sweep any processes still carrying this run's or client's mark (e.g. a leftover child spawned by an earlier command).
-    let swept = false;
-    if (runId) {
-      if (findRunPids(runId).length > 0) {
-        swept = true;
-        await killRunTree(undefined, runId).catch(() => {});
-      }
-    } else if (this.activeRuns.size === 0) {
-      swept = await killClientRuns(this.clientId).catch(() => false);
+    // Sweep any processes still carrying this run's mark (e.g. a leftover child spawned by an earlier command).
+    let swept = (await sweep)?.found ?? false;
+    if (runId && findRunPids(runId).length > 0) {
+      swept = true;
+      await killRunTree(undefined, runId).catch(() => {});
     }
     if (targets.length > 0 || swept || stoppedFileOp || releasedScreen) {
       this.publishState();
@@ -569,14 +598,16 @@ export class PersonalComputerClient {
       case "pc_run": {
         const startedAt = new Date().toISOString();
         const activeSummary = pcActionSummary("run", frame.command);
-        const running = runPersonalCommand({
-          runId: frame.runId,
-          clientId: this.clientId,
-          command: frame.command,
-          timeoutSec: frame.timeoutSec,
-          ...(frame.cwd !== undefined ? { cwd: frame.cwd } : {}),
-          ...(this.opts.homeDir !== undefined ? { homeDir: this.opts.homeDir } : {}),
-        });
+        const running = runAfter(this.sweeps, () =>
+          runPersonalCommand({
+            runId: frame.runId,
+            clientId: this.clientId,
+            command: frame.command,
+            timeoutSec: frame.timeoutSec,
+            ...(frame.cwd !== undefined ? { cwd: frame.cwd } : {}),
+            ...(this.opts.homeDir !== undefined ? { homeDir: this.opts.homeDir } : {}),
+          }),
+        );
         const entry: ActiveRun = {
           runId: frame.runId,
           botTitle: frame.botTitle,
@@ -781,6 +812,7 @@ export class PersonalComputerClient {
       inputMode,
       stop: async (byPerson = true) => {
         await controller.stop(frame.runId, byPerson);
+        return { found: true, sure: true };
       },
       done: Promise.resolve(),
       stoppedByPerson: false,

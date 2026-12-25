@@ -28,6 +28,7 @@ Time is split by what was happening, under three headings. Each heading shows it
 | Running commands | Shell commands and git |
 | Other and parallel tools | Reading and editing files, searches, the web and other tools, and stretches where several tools ran at once, commands included |
 | Retries and overhead | Retrying after an error, shortening a long conversation to fit, and the agent's own upkeep |
+| Not broken down | Older runs, of which only the start and end were recorded |
 
 | Checking | Is |
 |---|---|

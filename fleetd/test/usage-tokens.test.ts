@@ -1,12 +1,15 @@
 // What runs' tokens are worth and how they add up: the published prices, each provider's way of counting cached
 // tokens, and the splits of the Usage page's answer.
 import { expect, test } from "bun:test";
+import { store } from "../src/hub/store/hub_store.ts";
+import { ingestNode } from "../src/hub/time/ingest.ts";
 import { assemble, type EndpointModelOf, period, reviewUsage } from "../src/hub/workspace_usage/read.ts";
 import { type FinishedRun, microOf, runRows, type TokenRow, workKind } from "../src/hub/workspace_usage/tokens.ts";
 import { SpanBuilder } from "../src/node/runner/host/spans.ts";
 import { FALLBACK } from "../src/shared/ai_models.ts";
-import type { Person, SpanExtra, WorkspaceUsageTokens } from "../src/shared/contracts.ts";
+import type { Person, SpanExtra, WorkspaceUsageOutput, WorkspaceUsageTokens } from "../src/shared/contracts.ts";
 import { apart, isLong, priceOf, valueUsd } from "../src/shared/model_prices.ts";
+import { testHub } from "./people-kit.ts";
 
 const AT = Date.parse("2026-12-20T10:00:00Z");
 const run = (extra: SpanExtra, over: Partial<FinishedRun> = {}): FinishedRun => ({
@@ -195,12 +198,68 @@ test("the total is the sum of its days, models, bots, people and kinds of work",
   for (const w of out.work!) expect(add(w.models.map((m) => m.tokens))).toEqual(add([w.tokens]));
   for (const d of out.days) expect(Math.round(d.models!.reduce((n, m) => n + m.valueUsd * 1e6, 0))).toBe(Math.round(d.tokens!.valueUsd * 1e6));
 
-  expect(out.bots.map((b) => b.name).sort()).toEqual(["Orvo", "Removed bots"]);
+  expect(out.bots.map((b) => b.name).sort()).toEqual(["Helpers", "Orvo", "Removed bots"]);
   expect(out.members.map((m) => m.person.name).sort()).toEqual(["Maya", "Tom"]);
   expect(out.previous.tokens?.valueUsd).toBe(4);
   expect(out.total.tokens?.billedUsd).toBe(out.models!.find((m) => m.model === "gpt-6.3-astra")!.tokens.valueUsd);
   expect(out.models!.find((m) => m.model === "llama-5-400b")).toMatchObject({ tokens: { valueUsd: 0, unpricedTokens: 4_000 } });
   expect(out.models!.find((m) => m.model === "llama-5-400b")!.company).toBeUndefined();
+});
+
+test("a helper's run in a project that is no bot isn't a removed bot's, and hours there are named for both", () => {
+  const rows = [
+    run({ model: "claude-opus-5-6", inputTokens: 10 }, { kind: "other", p: "checkout" }),
+    run({ model: "claude-opus-5-6", inputTokens: 20 }, { kind: "other" }),
+    run({ model: "claude-opus-5-6", inputTokens: 40 }, { kind: "other", p: "erased" }),
+    run({ model: "claude-opus-5-6", inputTokens: 80 }, { kind: "agent", p: "erased" }),
+  ].flatMap(runRows);
+  const botMs = [{ key: "M1/checkout", ms: 5 }, { key: "M1/orvo", ms: 6 }, { key: "M1/erased", ms: 7 }];
+  const i = { now: AT, tz: "UTC", days: 7 as const, people: [], bots: new Map([["M1/orvo", "Orvo"]]) };
+  const out = assemble({ facts: [], perDay: [], merges: [], fleetMs: [], botMs, personMs: [], now: [], tokens: rows, tokensSince: AT }, i, period(i));
+  expect(Object.fromEntries(out.bots.map((b) => [b.name, [b.counts.tokens?.inputTokens, b.counts.agentMs, b.projectRef?.projectId]]))).toEqual({
+    Orvo: [20, 6, "orvo"],
+    Helpers: [50, 0, undefined],
+    "Removed bots": [80, 0, undefined],
+    "Helpers and removed bots": [0, 12, undefined],
+  });
+});
+
+const MIN = 60_000;
+// Hours are kept by UTC day and by the machine that ran the work; tokens by the viewer's day and the bot's own machine.
+test.each([
+  ["its lead worked just before the period's first midnight", "devbox", [-120, 60], [60, 1], 61, 61],
+  ["the bot had moved to another machine", "devbox-2", [120, 60], [60, 1], 61, 61],
+  ["its lead's only run ended the day before the period", "devbox", [-1440, 1], [60, 60], 61, 60],
+] as const)("a removed bot's hours and a helper's in its project are never passed off as the other's: %s", async (_, machine, lead, helper, in30, in7) => {
+  const kit = testHub();
+  const db = kit.hub.db.conn;
+  const user = kit.device();
+  const tz = "America/Los_Angeles";
+  const { since } = period({ now: kit.clock.now(), tz, days: 7 });
+  db.query("INSERT INTO projects (machine_id, project_id, search, last_activity_at, data) VALUES ('devbox', 'checkout', 'checkout', '', '{}')").run();
+  db.query("INSERT INTO threads (machine_id, thread_id, project_id, last_progress_at, data) VALUES (?, 'helper', 'checkout', '', '{}')").run(machine);
+  db.query("INSERT INTO leads (machine_id, project_id, thread_id, started_at, session_generation) VALUES ('devbox', 'checkout', 'lead', '', 1)").run();
+  db.query("UPDATE leads SET thread_machine = ? WHERE thread_id = 'lead'").run(machine);
+  const worked = (thread: string, [at, minutes]: readonly [number, number], inputTokens: number) => {
+    const startMs = since + at * MIN;
+    const base = { sessionId: thread as never, runId: thread, startMs, endMs: startMs + minutes * MIN, status: "ok" as const };
+    ingestNode(db, machine, 0, [
+      { ...base, key: thread, kind: "run", exclMs: 0, extra: { model: "gpt-6.3-astra", inputTokens } },
+      { ...base, key: `${thread}/think`, parent: thread, kind: "model.thinking", exclMs: minutes * MIN },
+    ]);
+  };
+  worked("lead", lead, 4000);
+  worked("helper", helper, 100);
+  await kit.call(user, "workspace_usage", { days: 30, tz });
+  store(kit.hub).machineProjectForget({ machineId: "devbox", projectId: "checkout" });
+  const shown = async (days: number) => {
+    const out = await kit.call<WorkspaceUsageOutput>(user, "workspace_usage", { days, tz });
+    expect(out.bots.reduce((ms, b) => ms + b.counts.agentMs, 0)).toBe(out.total.agentMs);
+    return Object.fromEntries(out.bots.map((b) => [b.name, [b.counts.tokens?.inputTokens, b.counts.agentMs / MIN]]));
+  };
+  const removed = { "Removed bots": [4000, 0] };
+  expect(await shown(30)).toEqual({ ...removed, Helpers: [100, 0], "Helpers and removed bots": [0, in30] });
+  expect(await shown(7)).toEqual({ ...(lead[0] >= 0 ? removed : {}), Helpers: [100, 0], "Helpers and removed bots": [0, in7] });
 });
 
 test("a period before that runs weren't recorded for is not compared with", () => {

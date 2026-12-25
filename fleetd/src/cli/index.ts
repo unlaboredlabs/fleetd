@@ -162,6 +162,7 @@ export async function main(argv: string[]): Promise<number> {
     if (command === "heavy-slot" || command === "check-slot") return await (await import("../node/heavy_slots.ts")).main(rest);
     if (command === "session-host") return (await import("./session_host.ts")).run(rest);
     if (command === "opencode-snapshot" || command === "opencode-place") return (await import("../node/runner/opencode_db.ts")).main(command, rest);
+    if (command === "tool-options") return await (await import("../node/actions/tool_options.ts")).main(rest);
     if (command === "gated-host") return (await import("../node/gated/host.ts")).main();
     if (command === "machine-shell") return (await import("../node/cmd/machine.ts")).shell(rest);
     if (command === "sandbox-guest") return (await import("../node/sandbox/guest.ts")).main(rest);

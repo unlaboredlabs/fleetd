@@ -48,7 +48,15 @@ it("names a review in the legend as the time shown records it", () => {
   expect(named("reviewing")).toEqual(["reviewing", "fixing"]);
   expect(named("review")).toEqual(["review"]);
   expect(named("review", "reviewing", "fixing")).toEqual(["reviewing", "fixing", "review"]);
-  expect(legendParts(() => false)).toEqual(TIME_PART_IDS.filter((p) => p !== "review"));
+  expect(legendParts(() => false)).toEqual(TIME_PART_IDS.filter((p) => p !== "review" && p !== "unsplit"));
+});
+
+it("keeps runs recorded only from start to end apart from retries and overhead, and says why", () => {
+  const parts = partTotals([cat("machine", 90, ["run.unsplit", 60], ["runner.other", 20], ["compaction", 10])]);
+  expect(parts.map((p) => [TIME_PARTS[p.part].label, p.ms])).toEqual([["Retries and overhead", 30], ["Not broken down", 60]]);
+  expect(partNote("unsplit", parts)).toBe("older runs, recorded only from start to end");
+  expect(partKinds("unsplit")).toEqual(["run.unsplit"]);
+  expect(legendParts((p) => p === "unsplit")).toContain("unsplit");
 });
 
 // Both hubs round each category and each of its kinds on its own, so the kinds can be a few ms over or under.

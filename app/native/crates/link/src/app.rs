@@ -13,10 +13,12 @@ use crate::calls::approvals::{Approvals, Calls, Done};
 use crate::calls::{self, Areas};
 use crate::cloud::{self, Account, Cancel, Config, Joined, SignedIn};
 use crate::conn::{self, CallError, Io, Owner, Target, Turn};
-use crate::json::Json;
+use crate::json::{Json, Obj};
 use crate::keys::Keys;
 use crate::leave::{self, tries};
-use crate::model::{Command, Conn, Event, PairStart, Person, SignInStep, Trouble};
+use crate::model::{
+    AccountTakes, COLORS, Command, Conn, Event, KeyStore, PairStart, Person, SignInStep, Trouble,
+};
 use crate::net::{Wait, Waker};
 use crate::pair::{self, trouble};
 use crate::seal::Secret;
@@ -26,6 +28,8 @@ use crate::terminal;
 
 /// The key ring's name for the cloud session's id.
 const SESSION: &str = "session";
+/// The workspace as fleetd cloud names it for everyone in it.
+const TEAM: &str = "/accounts/v1/team";
 
 /// Bytes over the network since the start, received and sent.
 pub static BYTES: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
@@ -45,7 +49,7 @@ enum Job {
 
 /// What a thread of its own came back with.
 enum Did {
-    Key(String, Result<Option<Secret>, String>),
+    Key(String, Result<Option<Secret>, String>, KeyStore),
     Look(PairStart),
     Paired(Result<Joined, Trouble>),
     Setup(Result<String, Trouble>),
@@ -54,6 +58,13 @@ enum Did {
     /// `None`: cancelled.
     Arrived(u64, Result<SignedIn, Option<Trouble>>),
     Finished(Result<Account, Trouble>),
+    /// A workspace's new name and colour, taken or not where it is named.
+    Label(String, Option<String>, Option<String>, Result<(), Trouble>),
+    Takes(Result<AccountTakes, Trouble>),
+    /// The cloud has deleted the account, or why it hasn't.
+    Deleted(Result<(), Trouble>),
+    /// What the cloud calls the workspace now.
+    Name(String, String),
     /// The keyring asks the person for its password, or is done asking.
     Asks(bool),
 }
@@ -118,8 +129,8 @@ enum SignIn {
 enum Go {
     /// Connects anew: another workspace, another key, or the person asked.
     Dial,
-    /// This workspace leaves the app; `tell`: its key is given back.
-    Out { tell: bool },
+    /// These workspaces leave the app, the one on show among them (`App::leave`).
+    Out { ids: Vec<String>, tell: bool },
 }
 
 struct App {
@@ -146,6 +157,11 @@ fn cloud(book: &Book, config: &Option<Config>) -> Event {
         available: config.is_some(),
         email: book.email.clone(),
     }
+}
+
+fn no_account() -> Trouble {
+    let message = "No workspace of a fleetd account is in this app.";
+    trouble("", message, "Sign in first.")
 }
 
 fn none_on_show(emit: &dyn Fn(Event)) {
@@ -207,27 +223,7 @@ pub fn run(dir: PathBuf, commands: Receiver<Command>, emit: impl Fn(Event) + Sen
                 into.push(Job::Command(command));
             }
         });
-    let heard = emit.clone();
-    let asks = handle.clone();
-    let mut app = App {
-        keys: Keys::new(
-            &dir,
-            Arc::new(move |now| asks.push(Job::Did(Did::Asks(now)))),
-        ),
-        book: Book::read(&dir),
-        config: Config::built(),
-        cards: Approvals::new(handle.clone(), move |h| heard(Event::Card(h))),
-        areas: Areas::new(dir.clone(), handle.clone(), emit.clone()),
-        dir,
-        emit,
-        handle,
-        space: None,
-        key: None,
-        conn: Conn::Starting,
-        go: None,
-        signing: None,
-        sign_in: 0,
-    };
+    let mut app = App::new(dir, Config::built(), handle, emit);
     let hello = cloud(&app.book, &app.config);
     app.say(hello);
     app.open(false);
@@ -238,6 +234,29 @@ pub fn run(dir: PathBuf, commands: Receiver<Command>, emit: impl Fn(Event) + Sen
 }
 
 impl App {
+    fn new(dir: PathBuf, config: Option<Config>, handle: Handle, emit: Emit) -> Self {
+        let (heard, asks) = (emit.clone(), handle.clone());
+        App {
+            keys: Keys::new(
+                &dir,
+                Arc::new(move |now| asks.push(Job::Did(Did::Asks(now)))),
+            ),
+            book: Book::read(&dir),
+            config,
+            cards: Approvals::new(handle.clone(), move |h| heard(Event::Card(h))),
+            areas: Areas::new(dir.clone(), handle.clone(), emit.clone()),
+            dir,
+            emit,
+            handle,
+            space: None,
+            key: None,
+            conn: Conn::Starting,
+            go: None,
+            signing: None,
+            sign_in: 0,
+        }
+    }
+
     fn say(&self, event: Event) {
         (self.emit)(event);
     }
@@ -283,7 +302,8 @@ impl App {
         let keys = self.keys.clone();
         self.handle.aside("key", move || {
             let key = keys.get(&id);
-            Did::Key(id, key)
+            let store = keys.kept(&id);
+            Did::Key(id, key, store)
         });
     }
 
@@ -315,7 +335,7 @@ impl App {
             }
         }
         match self.go.take() {
-            Some(Go::Out { tell }) => self.out(tell),
+            Some(Go::Out { ids, tell }) => self.drop(&ids, tell),
             Some(Go::Dial) | None => self.after(),
         }
     }
@@ -338,20 +358,30 @@ impl App {
         self.open(true);
     }
 
-    /// Out of the workspace on show; for one of the cloud account, out of the account and all it brought.
-    fn out(&mut self, tell: bool) {
-        let Some(entry) = self.book.now().cloned() else {
+    /// Has these workspaces leave the app; `tell`: their keys are given back. The one on show goes once its connection
+    /// has ended.
+    fn leave(&mut self, ids: Vec<String>, tell: bool) {
+        if ids.contains(&self.book.current) {
+            self.go = Some(Go::Out { ids, tell });
             return;
-        };
-        let all = tell && entry.cloud;
-        let ids: Vec<String> = self
-            .book
-            .all
-            .iter()
-            .filter(|e| e.id == entry.id || all && e.cloud)
-            .map(|e| e.id.clone())
-            .collect();
+        }
         self.drop(&ids, tell);
+        if let Some(space) = &mut self.space {
+            space.news = true;
+        }
+    }
+
+    /// The account's workspaces.
+    fn brought(&self) -> Vec<String> {
+        let all = self.book.all.iter().filter(|e| e.cloud);
+        all.map(|e| e.id.clone()).collect()
+    }
+
+    /// Where the account is asked about itself: at any workspace of it.
+    fn account(&self) -> Option<String> {
+        let now = self.book.now().filter(|e| e.cloud);
+        let one = now.or_else(|| self.book.all.iter().find(|e| e.cloud))?;
+        Some(one.hub.clone())
     }
 
     /// Takes workspaces out: from the window and the disk at once, then, behind it, their keys off their hubs.
@@ -431,8 +461,39 @@ impl App {
                     self.go = Some(Go::Dial);
                 }
             }
-            Command::SignOut => self.go = Some(Go::Out { tell: true }),
-            Command::Forget => self.go = Some(Go::Out { tell: false }),
+            Command::Label { id, name, color } => self.label(id, name, color),
+            Command::SignOut => match self.book.now() {
+                Some(entry) if entry.cloud => self.leave(self.brought(), true),
+                Some(entry) => self.leave(vec![entry.id.clone()], true),
+                None => {}
+            },
+            Command::Forget => {
+                if let Some(entry) = self.book.now() {
+                    self.leave(vec![entry.id.clone()], false);
+                }
+            }
+            Command::Remove(id) => {
+                if self.book.all.iter().any(|e| e.id == id) {
+                    self.leave(vec![id], true);
+                }
+            }
+            Command::AccountOut => self.leave(self.brought(), true),
+            Command::AccountLook => match self.account() {
+                Some(at) => {
+                    let dir = self.dir.clone();
+                    let look = move || Did::Takes(cloud::takes(&dir, &at));
+                    self.handle.aside("account", look);
+                }
+                None => self.say(Event::AccountTakes(Err(no_account()))),
+            },
+            Command::AccountDelete(email) => match self.account() {
+                Some(at) => {
+                    let dir = self.dir.clone();
+                    let delete = move || Did::Deleted(cloud::delete(&dir, &at, &email));
+                    self.handle.aside("account", delete);
+                }
+                None => self.say(Event::AccountDeleted(Some(no_account()))),
+            },
 
             Command::PairLook => {
                 let keys = self.keys.clone();
@@ -485,6 +546,64 @@ impl App {
             }
         }
         Turn::Stay
+    }
+
+    /// The cloud names its workspaces for everyone in them, so it is asked first; refused, nothing changes here.
+    fn label(&mut self, id: String, name: Option<String>, color: Option<String>) {
+        let Some(entry) = self.book.all.iter().find(|e| e.id == id) else {
+            return;
+        };
+        let known = |c: &String| c.is_empty() || COLORS.contains(&&**c);
+        let fine = color.as_ref().is_none_or(known);
+        let named = name.as_deref().map(label);
+        if !fine || named == Some(None) {
+            let why = trouble("", "Use a name of 1 to 40 characters.", "");
+            return self.say(Event::Labelled(id, Some(why)));
+        }
+        let name = match named.flatten() {
+            Some(name) if entry.cloud && entry.name != name => name,
+            name => return self.did(Did::Label(id, name, color, Ok(()))),
+        };
+        let (dir, hub) = (self.dir.clone(), entry.hub.clone());
+        self.handle.aside("rename", move || {
+            let body = Obj::new().str("name", &name).end();
+            let got = cloud::team(&dir, &hub, TEAM, Some(&body));
+            Did::Label(id, Some(name), color, got.map(drop))
+        });
+    }
+
+    /// One of the cloud's may have been renamed elsewhere.
+    fn read_name(&self) {
+        let Some(entry) = self.book.now().filter(|e| e.cloud) else {
+            return;
+        };
+        let (dir, hub, id) = (self.dir.clone(), entry.hub.clone(), entry.id.clone());
+        self.handle.aside("name", move || {
+            let got = cloud::team(&dir, &hub, TEAM, None).ok();
+            let name =
+                got.and_then(|body| Json::parse(&body)?.get("name")?.str().map(String::from));
+            Did::Name(id, name.unwrap_or_default())
+        });
+    }
+
+    /// Changes a workspace's line in the book, and tells the window.
+    fn relabel(&mut self, id: &str, name: Option<&str>, color: Option<String>) {
+        let Some(entry) = self.book.all.iter_mut().find(|e| e.id == id) else {
+            return;
+        };
+        let was = entry.clone();
+        if let Some(name) = name.and_then(label) {
+            entry.name = name;
+        }
+        if let Some(color) = color {
+            entry.color = (!color.is_empty()).then_some(color);
+        }
+        if *entry != was {
+            self.book.save(&self.dir);
+            if let Some(space) = &mut self.space {
+                space.news = true;
+            }
+        }
     }
 
     fn pair(
@@ -584,7 +703,10 @@ impl App {
 
     fn did(&mut self, did: Did) {
         match did {
-            Did::Key(id, key) if id == self.book.current && self.key.is_none() => {
+            Did::Key(id, key, store) if id == self.book.current && self.key.is_none() => {
+                if matches!(key, Ok(Some(_))) {
+                    self.say(Event::Keys(store));
+                }
                 let name = self.book.now().map_or("", |e| &e.name);
                 let unread = key.is_err();
                 self.key = Some(match key {
@@ -642,6 +764,19 @@ impl App {
                     Some(why) => SignInStep::Failed(why),
                     None => SignInStep::Cancelled,
                 }));
+            }
+            Did::Label(id, name, color, Ok(())) => {
+                self.relabel(&id, name.as_deref(), color);
+                self.say(Event::Labelled(id, None));
+            }
+            Did::Label(id, _, _, Err(why)) => self.say(Event::Labelled(id, Some(why))),
+            Did::Name(id, name) => self.relabel(&id, Some(&name), None),
+            Did::Takes(it) => self.say(Event::AccountTakes(it)),
+            Did::Deleted(Err(why)) => self.say(Event::AccountDeleted(Some(why))),
+            Did::Deleted(Ok(())) => {
+                self.say(Event::AccountDeleted(None));
+                // Its keys have ended already: nobody is left to give them back to.
+                self.leave(self.brought(), false);
             }
             Did::Asks(now) => self.say(Event::KeyringAsks(now)),
             Did::Finished(result) => {
@@ -776,6 +911,9 @@ impl Owner for App {
         }
         self.cards.reread();
         self.areas.connected(io, resumed);
+        if !resumed {
+            self.read_name();
+        }
     }
 
     fn event(&mut self, io: &mut Io<Tag>, event: Json<'_>) {
@@ -858,3 +996,6 @@ impl Owner for App {
         space.into_iter().chain(self.areas.due()).min()
     }
 }
+
+#[cfg(test)]
+mod tests;

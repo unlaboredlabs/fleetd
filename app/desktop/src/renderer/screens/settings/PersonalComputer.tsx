@@ -47,6 +47,10 @@ export function PersonalComputerSection() {
   const runs = personalComputerRuns(snapshot.status);
   const onNote = personalComputerOnNote(platform);
 
+  const { notice } = snapshot;
+  const mayRemain = notice?.mayRemain === true ? `Stopped ${notice.bot}. Something it started may still be running.` : undefined;
+  const stopped = notice === undefined || mayRemain !== undefined ? "" : `Stopped ${notice.bot}. `;
+
   let line: string | undefined;
   let lineTone: "quiet" | "warning" | "danger" | undefined;
   switch (snapshot.status.kind) {
@@ -57,15 +61,15 @@ export function PersonalComputerSection() {
       line = "Starting…";
       break;
     case "idle":
-      line = snapshot.notice?.kind === "stopped" ? `Stopped ${snapshot.notice.bot}. ${onNote}` : onNote;
+      line = `${stopped}${onNote}`;
       break;
     case "in_use":
       line = undefined;
       break;
     case "offline":
       line =
-        snapshot.notice?.kind === "stopped"
-          ? `Stopped ${snapshot.notice.bot}. Offline. Bots can't reach this computer until fleetd reconnects.`
+        stopped !== ""
+          ? `${stopped}Offline. Bots can't reach this computer until fleetd reconnects.`
           : "Offline. Bots can't reach this computer until fleetd reconnects. Turning off and Stop still work.";
       lineTone = "warning";
       break;
@@ -73,6 +77,11 @@ export function PersonalComputerSection() {
       line = snapshot.status.message;
       lineTone = snapshot.status.quiet === true ? "quiet" : "danger";
       break;
+  }
+  // Said whatever the switch and the other commands do: before what else must be known, instead of the plain notes.
+  if (mayRemain !== undefined) {
+    line = snapshot.status.kind === "offline" || snapshot.status.kind === "error" ? `${mayRemain} ${line ?? ""}` : mayRemain;
+    if (lineTone !== "danger") lineTone = "warning";
   }
 
   const handleToggle = (next: boolean) => {
