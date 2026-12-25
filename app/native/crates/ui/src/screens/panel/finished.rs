@@ -182,7 +182,7 @@ fn report(s: &App, cx: &mut Cx<App>, look: &Look, page: &Page, task: &Task) -> E
         let id = format!("{}.{i}", m.id);
         match &part.block {
             Some(block) => {
-                let drawn = blocks::block(s, block, part, &id, m, &l);
+                let drawn = blocks::block(s, block, part, &id, None, &l);
                 if blocks::is_wide(block) { drawn.w_full() } else { drawn }
             }
             None => {

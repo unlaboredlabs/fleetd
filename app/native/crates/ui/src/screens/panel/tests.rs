@@ -462,6 +462,25 @@ fn an_agent_is_stopped_and_its_page_reads_how_it_ended() {
 }
 
 #[test]
+fn a_question_in_a_report_takes_no_answer() {
+    let (mut rt, sent) = at_its_page();
+    rt.update(|s, tx| go(s, Place::Agent(bot(), "T9".into()), tx));
+    let task = r#"{"task":{"taskId":"T9","projectRef":{"machineId":"devbox","projectId":"shop"},"workstreamId":"W1",
+        "title":"Receipts","kind":"write","state":"done","result":{"at":"2026-10-19T09:30:00.000Z","status":"done",
+        "tail":"Two are free. Which one?","parts":[{"start":0,"end":13},{"start":14,"end":24,
+        "block":{"v":1,"kind":"ask","question":"Which one?","options":["The first","The second"]}}]}}}"#;
+    let task = agents::TaskOut::wire(Json::parse_str(task).unwrap()).expect("a run").task;
+    hear(&mut rt, Heard::Task("T9".into(), Ok(Box::new(task.into()))));
+    pass(&mut rt, 2.0, 2.5);
+    assert!(says(&rt, "Which one?") && says(&rt, "The first") && says(&rt, "The second"));
+    assert!(!says(&rt, "Dismiss"), "there is nothing of the chat's to put away");
+    sent.try_iter().count();
+    press(&mut rt, "report.T9.1.0", 3.0);
+    let went: Vec<_> = sent.try_iter().filter(|c| matches!(c, Told::Send { .. })).collect();
+    assert!(went.is_empty(), "nothing is said in the chat: {went:?}");
+}
+
+#[test]
 fn a_page_stands_at_once_where_the_list_was() {
     let (mut rt, _sent) = in_env((1400.0, 900.0), Env::new(false, 1.0));
     hear(&mut rt, list(None, vec![agent("shop", "T1", "Receipts", "working", 1), agent("shop", "T2", "Other", "working", 2)]));

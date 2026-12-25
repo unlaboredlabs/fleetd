@@ -234,7 +234,7 @@ fn line(s: &State, m: &Message, part: &Part, p: &Place, l: &Look) -> El {
             picture::strip(s, &run, l, most)
         }
         Some(block) => {
-            let drawn = blocks::block(s, block, part, &format!("{}.{}", p.key, p.part), m, l);
+            let drawn = blocks::block(s, block, part, &format!("{}.{}", p.key, p.part), Some(m), l);
             if wide { drawn.w(l.wide) } else { drawn.max_w(most) }
         }
         None => bubble(s, m, part, p, most, l),
