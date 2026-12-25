@@ -607,6 +607,8 @@ export class NodeStore {
 
   /** A session's newest `limit` messages, oldest first, however many. */
   async lastMessages(sessionId: string, limit: number): Promise<ThreadMessage[]> {
+    // Also while the disk is full: what the next model is given to go on with would lack the newest.
+    await this.flushed();
     return (await this.disk.read("newest", "messages", sessionId, limit)).map((json) => JSON.parse(json) as ThreadMessage);
   }
 
