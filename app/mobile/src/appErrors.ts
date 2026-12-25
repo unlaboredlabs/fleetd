@@ -25,8 +25,12 @@ const QUOTED = /(["'`“‘])[^\n"'`“”‘’]{25,}(["'`”’])/gu;
 /** `text` with anything quoted in it longer than a name left out. */
 export const scrub = (text: string): string => text.replace(QUOTED, "$1…$2");
 
-/** A stack frame's file by its name alone: on a phone its path is the app's install folder, long and the same each time. */
-export const shortPaths = (stack: string): string => stack.replace(/(?:\/[^\s/():]+)+\/([^\s/():]+:\d+(?::\d+)?)/gu, "$1");
+/**
+ * A stack frame's file by its name alone: on a phone its path is the app's install folder, long and the same each time.
+ * Hermes names a bundle "(address at <path>:1:<offset>)", and iOS keeps an over-the-air one under "Application Support".
+ */
+export const shortPaths = (stack: string): string =>
+  stack.replace(/\(address at [^\n()]*\//gu, "(address at ").replace(/(?:\/[^\s/():]+)+\/([^\s/():]+:\d+(?::\d+)?)/gu, "$1");
 
 const cut = (text: string, max: number): string => (text.length <= max ? text : `${text.slice(0, max - 1)}…`);
 

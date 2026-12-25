@@ -14,14 +14,18 @@ const HUB = "https://devbox.example";
 const EMBEDDED: Running = { release: "0.9.47", map: "ios-131" };
 const UPDATE: Running = { release: "6e5d8510".repeat(5), map: "0123456789abcdef".repeat(2) };
 
+/** Where iOS keeps an over-the-air bundle, and where Android does; React Native names the script by that path as it is. */
+const IOS_UPDATE = `/var/mobile/Containers/Data/Application/11111111-2222-4333-8444-555555555555/Library/Application Support/.expo-internal/${UPDATE.map}.bundle`;
+const ANDROID_UPDATE = `/data/user/0/dev.fleetd.app/files/.expo-internal/${UPDATE.map}.bundle`;
+
 /** An error as Hermes throws it in a release: its message, function names and paths can hold anything. */
-const failed = (): Error => {
+const failed = (bundle = "/var/mobile/Ada/main.jsbundle"): Error => {
   const error = new TypeError("no meeting with ada@example.org at 9");
   error.stack = [
     "TypeError: no meeting with ada@example.org at 9",
-    "    at secretProject (address at /var/mobile/Ada/main.jsbundle:1:4242)",
+    `    at secretProject (address at ${bundle}:1:4242)`,
     "    at call (native)",
-    "    at anonymous (address at /var/mobile/Ada/main.jsbundle:1:77)",
+    `    at anonymous (address at ${bundle}:1:77)`,
   ].join("\n");
   return error;
 };
@@ -188,6 +192,15 @@ describe("on a cloud workspace", () => {
       }],
     });
     expect(p.raw()).not.toMatch(/ada|meeting|secret|var\/mobile|devbox/iu);
+  });
+
+  it.each([["iOS", IOS_UPDATE], ["Android", ANDROID_UPDATE]])("sends the places of an error in an over-the-air update on %s, and not the folder", async (_, bundle) => {
+    const p = phone();
+    const app = p.run(UPDATE);
+    app.open(true);
+    app.errors.note(failed(bundle), { fatal: false });
+    expect((await p.sent()).at(-1)).toMatchObject({ event: "$exception", properties: { $exception_list: [{ stacktrace: { frames: [{ colno: 77, chunk_id: UPDATE.map }, { colno: 4242, chunk_id: UPDATE.map }] } }] } });
+    expect(p.raw()).not.toMatch(/Application|expo-internal/u);
   });
 
   it("sends the error a run ended on at the next start, with the release, map and time it had", async () => {
