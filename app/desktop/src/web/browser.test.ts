@@ -31,4 +31,14 @@ describe("browserNotify", () => {
     expect(n.asked).toHaveLength(0);
     expect(n.shown).toEqual([]);
   });
+
+  it("asks once a page for the bots' own, and again only on Settings' test", async () => {
+    const n = fake("default", "default");
+    const notify = browserNotify(n.api, () => true);
+    await notify("Fern answered", { body: "", tag: "chat:1" }, () => undefined);
+    await notify("Fern answered", { body: "", tag: "chat:1" }, () => undefined);
+    expect(n.asked).toHaveLength(1);
+    await notify("fleetd", options, () => undefined);
+    expect(n.asked).toHaveLength(2);
+  });
 });

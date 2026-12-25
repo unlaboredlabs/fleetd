@@ -193,13 +193,15 @@ export class WebHub {
   }
 
   /** The tab came back into view: the live feed again, now, on a link that answers (a tab in the back, or a laptop
-   * that slept with it, may hold a dead one). */
+   * that slept with it, may hold a dead one). A phone drops the link of a page in the back, for its own photo picker
+   * too: one that is lost is dialled at once and without a word, not after its next retry's wait. */
   shown(on: boolean): void {
     this.#client.shown(on);
-    if (on) {
-      this.#client.refreshLive();
-      this.#client.check();
-    }
+    if (!on) return;
+    const { phase } = this.#client.state;
+    if (this.#started && (phase === "connecting" || phase === "retrying")) return this.#client.probe();
+    this.#client.refreshLive();
+    this.#client.check();
   }
 
   /** The window came to the front: a dead link is found now, not at the next steady ping. */
