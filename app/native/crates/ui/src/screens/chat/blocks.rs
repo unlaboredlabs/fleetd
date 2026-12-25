@@ -9,6 +9,7 @@ use crate::State;
 use crate::kit::{Button, Kind, Selects};
 use crate::screens::blocks::cards::{self, card};
 use crate::screens::files;
+use crate::screens::panel::simple;
 use crate::theme::{self, Theme, radius};
 
 /// These use the conversation's whole width; a picture and a file are as wide as they are.
@@ -16,7 +17,8 @@ pub fn is_wide(b: &Block) -> bool {
     !matches!(b, Block::Image { .. } | Block::File { .. })
 }
 
-pub fn block(s: &State, b: &Block, part: &Part, id: &str, m: &Message, l: &Look) -> El {
+/// `m` is the chat's message it stands in. One in an agent's report has none: a question there takes no answer.
+pub fn block(s: &State, b: &Block, part: &Part, id: &str, m: Option<&Message>, l: &Look) -> El {
     let t = l.t;
     let ink = Ink::page(t, &s.screens.chat.flips);
     if let Some(card) = cards::draw(s, b, id, l) {
@@ -48,27 +50,39 @@ pub fn block(s: &State, b: &Block, part: &Part, id: &str, m: &Message, l: &Look)
             } else {
                 &options[..]
             };
-            let at = m.parts.iter().position(|p| std::ptr::eq(p, part)).unwrap_or(0) as u32;
+            let quote = m.map(|m| Quote {
+                id: m.id.clone(),
+                part: m.parts.iter().position(|p| std::ptr::eq(p, part)).unwrap_or(0) as u32,
+                text: question.clone(),
+                by: None,
+            });
+            let off = quote.as_ref().is_none_or(|q| simple::is_going(s, &q.id, q.part));
             let buttons = choices.iter().enumerate().map(|(i, words)| {
                 let kind = if options.is_empty() && i == 0 {
                     Kind::Primary
                 } else {
                     Kind::Secondary
                 };
-                let (said, about) = (words.clone(), m.id.clone());
-                let quote = Quote {
-                    id: m.id.clone(),
-                    part: at,
-                    text: question.clone(),
-                    by: None,
-                };
+                let (said, quote) = (words.clone(), quote.clone());
                 Button::new(t, l.still, format!("{id}.{i}"), words.clone(), kind, {
-                    move |s: &mut State, tx: &mut Tx| answer(s, &about, &quote, &said, tx)
+                    move |s: &mut State, tx: &mut Tx| {
+                        if let Some(quote) = &quote {
+                            answer(s, &quote.id, quote, &said, tx);
+                        }
+                    }
                 })
+                .disabled(off)
                 .build()
                 .max_w_full()
             });
-            out = out.child(row().w_full().flex_wrap().gap(8.0).children(buttons));
+            let away = s.open.clone().zip(quote.clone()).map(|(bot, of)| {
+                Button::new(t, l.still, format!("{id}.off"), "Dismiss", Kind::Quiet, move |s: &mut State, _: &mut Tx| {
+                    simple::dismiss(s, &bot, &of.id, of.part);
+                })
+                .disabled(off)
+                .build()
+            });
+            out = out.child(row().w_full().flex_wrap().gap(8.0).children(buttons).children(away));
             out
         }
         _ => el(),

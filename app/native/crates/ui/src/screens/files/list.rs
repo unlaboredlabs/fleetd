@@ -83,13 +83,13 @@ pub(super) fn view(s: &App, cx: &mut Cx<App>) -> El {
         Row::Artifact(i) => {
             let a = &all.artifacts[i];
             let v = &a.newest;
-            memo(format!("a.{}", a.name), (v.version, v.at.0, &v.title, env), || artifact(look, &bot, a))
+            memo(artifact_key(a), (v.version, v.at.0, &v.title, env), || artifact(look, &bot, a))
         }
         Row::Label => label(t, files),
         Row::File(i) => {
             let f = &all.files[i];
             let busy = s.screens.files.way(&f.id).is_some();
-            memo(format!("f.{}", f.id), (busy, env), || file(look, &bot, f, busy))
+            memo(file_key(f), (busy, env), || file(look, &bot, f, busy))
         }
     };
     let rows = col()
@@ -169,10 +169,19 @@ fn line(l: Look, key: String, glyph: &'static rune::Icon, title: &str, at: i64, 
         )
 }
 
+/// A row's key: what its memo is found by too.
+fn artifact_key(a: &Summary) -> String {
+    format!("a.{}", a.name)
+}
+
+fn file_key(f: &Sent) -> String {
+    format!("f.{}", f.id)
+}
+
 fn artifact(l: Look, bot: &BotId, a: &Summary) -> El {
     let v = &a.newest;
     let (bot, name) = (bot.clone(), a.name.clone());
-    line(l, format!("open.{}", a.name), say::format_glyph(&v.format), &v.title, v.at.0, false)
+    line(l, artifact_key(a), say::format_glyph(&v.format), &v.title, v.at.0, false)
         .help(say::detail(v))
         .on_press(move |s: &mut App, _: &mut Tx| super::open_report(s, bot.clone(), name.clone(), None))
 }
@@ -180,7 +189,6 @@ fn artifact(l: Look, bot: &BotId, a: &Summary) -> El {
 fn file(l: Look, bot: &BotId, f: &Sent, busy: bool) -> El {
     let t = l.t;
     let says = format!("{} · {}", say::kind(&f.name, &f.mime), say::size(f.bytes));
-    let key = format!("file.{}", f.id);
     let (b, file) = (bot.clone(), f.clone());
     let opens = move |s: &mut App, _: &mut Tx| super::open_file(s, &b, &file);
     let (b, file) = (bot.clone(), f.clone());
@@ -204,7 +212,7 @@ fn file(l: Look, bot: &BotId, f: &Sent, busy: bool) -> El {
         .child(icon(&icons::DOWNLOAD, 14.0, t.quiet))
         .group_opacity(0.0, 1.0);
     // The button takes the time's place while the row is pointed at.
-    let row = line(l, key, say::glyph(&f.mime), &f.name, f.at.0, !busy)
+    let row = line(l, file_key(f), say::glyph(&f.mime), &f.name, f.at.0, !busy)
         .help(says)
         .on_press(opens)
         .on_secondary_press(menu);

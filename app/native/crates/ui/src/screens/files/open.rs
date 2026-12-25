@@ -9,12 +9,12 @@ use rune::{Cx, El, Image, SurfaceFit, Tx, col, el, row, text};
 use super::{Body, Open, What, again, grid, lines, list, open_report, save_as, say, take, tree};
 use crate::State as App;
 use crate::icons::{self, icon};
-use crate::kit::{Item, Kind, Menu, button, icon_button, item};
+use crate::kit::{Item, Kind, Menu, Selects, button, icon_button, item};
 use crate::screens::blocks::document;
 use crate::theme::{self, Weight, radius};
 
 pub(super) fn view(s: &App, cx: &mut Cx<App>, open: &Open) -> El {
-    let back = button(cx, "files.back", "Artifacts", Kind::Quiet, |s: &mut App, tx: &mut Tx| {
+    let back = button(cx, "files.back", "All artifacts", Kind::Quiet, |s: &mut App, tx: &mut Tx| {
         super::back(s, tx);
     });
     let back = row().w_full().h(36.0).pt(4.0).px(8.0).items_center().child(back.icon(&icons::CHEVRON_LEFT).build());
@@ -46,13 +46,14 @@ fn page(s: &App, cx: &mut Cx<App>, id: &str, words: &Arc<str>) -> El {
 
 fn head(cx: &Cx<App>) -> El {
     let t = theme::of(cx);
-    let head = col().w_full().pt(8.0).px(16.0).pb(12.0).gap(8.0);
+    let head = col().w_full().pt(12.0).px(16.0).pb(12.0).gap(8.0);
     head.border_sides([0.0, 0.0, 1.0, 0.0], t.hairline)
 }
 
 fn title(cx: &Cx<App>, says: &str) -> El {
-    let words = text(says.to_string()).font(theme::lg().medium()).color(theme::of(cx).text);
-    words.wrap_anywhere().role("heading").selectable(true)
+    let t = theme::of(cx);
+    let words = text(says.to_string()).font(theme::lg().medium()).color(t.text);
+    words.wrap_anywhere().role("heading").selects(t)
 }
 
 fn quiet(cx: &Cx<App>, says: impl Into<String>) -> El {
@@ -86,12 +87,12 @@ fn report(s: &App, cx: &mut Cx<App>, open: &Open) -> El {
         tools = tools.child(
             row()
                 .key(KEY)
-                .h(26.0)
+                .h(36.0)
                 .min_w(0.0)
                 .shrink()
-                .pl(10.0)
-                .pr(8.0)
-                .gap(6.0)
+                .pl(12.0)
+                .pr(10.0)
+                .gap(8.0)
                 .items_center()
                 .radius(radius::SM)
                 .border(1.0, t.field_border)
@@ -103,7 +104,7 @@ fn report(s: &App, cx: &mut Cx<App>, open: &Open) -> El {
                 .expanded(on)
                 .focusable(true)
                 .on_press(pick)
-                .child(text(says).font(theme::xs().features("'tnum' 1")).color(t.text).truncate().min_w(0.0).shrink())
+                .child(text(says).font(theme::md()).color(t.text).truncate().min_w(0.0).shrink())
                 .child(icon(&icons::CHEVRON_DOWN, 12.0, t.quiet)),
         );
     } else {
@@ -120,11 +121,14 @@ fn report(s: &App, cx: &mut Cx<App>, open: &Open) -> El {
     }
     let head = head(cx).child(title(cx, &this.title)).child(tools);
     let words = if this.format == "html" {
-        list::note(t, "This report is a web page. This app can’t show it yet.")
+        super::list::note(t, "This report is a web page. This app can’t show it yet.")
     } else {
         page(s, cx, &format!("artifact.{name}"), &r.words)
     };
-    let trouble = got.trouble.as_ref().map(|e| failed(cx, "that version", e));
+    // What was read last stands while the link is down.
+    let stands = version.is_none_or(|v| v == this.version);
+    let trouble = got.trouble.as_ref().filter(|e| !(stands && **e == Trouble::Offline));
+    let trouble = trouble.map(|e| failed(cx, "that version", e));
     col().w_full().grow(1.0).min_h(0.0).child(head).children(trouble).child(words)
 }
 
@@ -240,7 +244,7 @@ fn file(s: &App, cx: &mut Cx<App>, open: &Open) -> El {
         .child(title(cx, &file.name).grow(1.0).min_w(0.0))
         .children((!elsewhere).then(|| in_app(s, cx, bot, file, Kind::Quiet)))
         .children((!elsewhere).then(|| save(cx, bot, file)));
-    let line = format!("{} · {}", say::noun(&file.name, &file.mime), say::size(file.bytes));
+    let line = format!("{} · {}", say::kind(&file.name, &file.mime), say::size(file.bytes));
     let line = row()
         .w_full()
         .min_h(26.0)
@@ -302,6 +306,9 @@ fn picture(cx: &Cx<App>, file: &Sent, image: &Image) -> El {
     if !image.is_ready() {
         return list::loading(t, "Loading the picture");
     }
-    let shown = el().pixels_fit(image.pixels(), SurfaceFit::Fit).role("img").label(file.name.clone());
-    row().w_full().grow(1.0).min_h(0.0).padding(16.0).child(shown.w_full().h_full())
+    let [w, h] = image.size().unwrap_or([1, 1]).map(|n| n as f32);
+    // As large as it is, or as fits.
+    let shown = el().key("files.picture").aspect_fit(w / h).max_w(w).max_h(h).radius(radius::MD);
+    let shown = shown.pixels_fit(image.pixels(), SurfaceFit::Fill).role("img").label(file.name.clone());
+    row().w_full().grow(1.0).min_h(0.0).padding(16.0).center().child(shown)
 }

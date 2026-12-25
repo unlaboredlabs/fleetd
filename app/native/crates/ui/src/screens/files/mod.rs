@@ -240,6 +240,13 @@ pub fn heard(s: &mut App, heard: Heard) {
                 && *n == name
                 && *v == version
             {
+                // The same again: its page stays as it is.
+                if let (Some(good), Ok(of)) = (&held.good, &got)
+                    && good.of == *of
+                {
+                    held.trouble = None;
+                    return;
+                }
                 held.came(got.map(|of| {
                     let words = if of.this.format == "html" { "" } else { &of.content };
                     Report { words: words.into(), of }

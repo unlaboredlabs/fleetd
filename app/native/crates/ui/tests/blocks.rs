@@ -544,6 +544,38 @@ fn a_pull_requests_card_says_where_it_stands() {
     );
 }
 
+#[test]
+fn a_question_is_put_away_once_and_comes_back_when_that_failed() {
+    let (mut rt, sent) = asked(
+        r#"[{"v":1,"kind":"ask","question":"Which one?","options":["The first","The second"]}]"#,
+    );
+    let told = || {
+        let all = sent.try_iter().filter_map(|c| match c {
+            Command::Ask(link::calls::Ask::Agents(agents::Ask::Dismiss {
+                message, part, ..
+            })) => Some(format!("away {message} {part}")),
+            Command::Send { say, .. } => Some(say.text),
+            _ => None,
+        });
+        all.collect::<Vec<_>>()
+    };
+    press(&mut rt, "m.0.off");
+    press(&mut rt, "m.0.off");
+    press(&mut rt, "m.0.1");
+    assert_eq!(told(), ["away m 0"], "and no answer to one on its way out");
+    let why = link::conn::CallError {
+        code: "offline".into(),
+        message: "No connection".into(),
+        fix: None,
+        reason: None,
+    };
+    let heard = link::calls::Heard::Agents(agents::Heard::NotDismissed(why));
+    rt.update(move |s, _| s.apply(Event::Heard(heard.clone())));
+    settle(&mut rt);
+    press(&mut rt, "m.0.1");
+    assert_eq!(told(), ["The second"]);
+}
+
 /// A table of words wraps them and stays in the page; one of many columns keeps them whole and scrolls to its last.
 #[test]
 fn a_table_too_wide_for_the_page_scrolls_and_one_of_words_wraps() {

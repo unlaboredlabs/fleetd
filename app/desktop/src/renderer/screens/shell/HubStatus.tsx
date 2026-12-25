@@ -51,10 +51,10 @@ const pair = (hash: string): void => {
 const Mark = ({ mark }: { mark: LineMark }) =>
   mark === "update" ? <ArrowUp aria-hidden /> : mark === "ring" ? <span className={h.ring} aria-hidden /> : <Dot color={TONE[mark]} />;
 
-/** A row's words. A hub's or machine's `name` in them is the one part cut short when the row is too narrow (a label runs to 40 characters), whole on hover; what is wrong always shows. */
+/** A row's words. A hub's or machine's `name` in them is the one part cut short when the row is too narrow (a label runs to 40 characters), whole on hover; what is wrong always shows, on a second row if it has to. */
 function Words({ children, name }: { children: string; name: string | undefined }) {
   const at = name === undefined || name === "" ? -1 : children.indexOf(name);
-  if (name === undefined || at < 0) return <span className={h.words}>{children}</span>;
+  if (name === undefined || at < 0) return children;
   const before = children.slice(0, at);
   const after = children.slice(at + name.length);
   return (

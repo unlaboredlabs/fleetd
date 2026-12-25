@@ -159,6 +159,10 @@
 }
 .input::placeholder {
   color: var(--faint);
+  /* One line on a phone too: the box is one line tall while it is empty. */
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* The bubble you are answering, over the words. */
