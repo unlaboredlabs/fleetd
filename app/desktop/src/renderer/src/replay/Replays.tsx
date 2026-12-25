@@ -98,8 +98,8 @@ let refusedAt = -Infinity;
 /** Records the screen on show for a person who said yes, and asks on the first chat for one who hasn't answered. */
 export function Replays({ hub, screen, chat }: { hub: HubView; screen: ReplayScreen | null; chat: string | null }) {
   const { records, asked, key, choose } = useReplays(hub);
-  // A chat with a request or approval open isn't recorded, nor is one whose state isn't known yet.
-  const clear = useData((st) => chat !== null && st.fresh && st.chatStates[chat] !== undefined && (st.chatStates[chat].openItems ?? []).length === 0);
+  // A chat that waits on someone, for a card or a question in words, isn't recorded, nor is one whose state isn't known yet.
+  const clear = useData((st) => chat !== null && st.fresh && st.chatStates[chat]?.needsYou === false && (st.chatStates[chat].openItems ?? []).length === 0);
   const shown = screen === "chat" && !clear ? null : screen;
   const running = useRef<Recording | null>(null);
 

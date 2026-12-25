@@ -35,7 +35,7 @@ const workspace = (start: { answer?: "no" | "yes"; cloud?: boolean; grant?: bool
     return Promise.resolve({ ok: true, output: answer === undefined ? {} : { answer } } as never);
   });
   const layer = createDataLayer(hub);
-  const open = (items: unknown[]) => layer.store.setState({ fresh: true, chatStates: { [CHAT]: { openItems: items } } as never });
+  const open = (items: unknown[], needsYou = items.length > 0) => layer.store.setState({ fresh: true, chatStates: { [CHAT]: { openItems: items, needsYou } } as never });
   layer.store.setState({ hub: { phase: "live", hub: "https://workspace.example", protocol: 1, ...(start.grant === false ? {} : { analytics: {
     host: "https://eu.i.posthog.com", token: `phc_${"0".repeat(44)}`,
     distinctId: "10000000-0000-4000-8000-000000000001", workspaceId: "20000000-0000-4000-8000-000000000002",
@@ -68,6 +68,22 @@ it("asks on a clear chat alone, with two answers that look the same, and records
   expect(answers[0]?.className).toBe(answers[1]?.className);
   expect(replay).not.toHaveBeenCalled();
   expect(recordScreen).not.toHaveBeenCalled();
+});
+
+it("neither asks in nor records a chat whose bot asked something in words, without a card", async () => {
+  const { view, open } = workspace();
+  open([], true);
+  await show(view);
+  expect(question()).toBeNull();
+  act(() => open([]));
+  await click(button("Allow"));
+  await settle();
+  expect(recordScreen).toHaveBeenCalledTimes(1);
+  act(() => open([], true));
+  expect(stop).toHaveBeenCalledTimes(1);
+  dom.remount();
+  await show(view);
+  expect(recordScreen).toHaveBeenCalledTimes(1);
 });
 
 it("keeps a no in the workspace and never asks or records again", async () => {
