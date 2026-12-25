@@ -4,7 +4,9 @@
 //    and tells the lead the person stopped it (not that it failed).
 // 3. Offline switch-off kills running work immediately without waiting for network and records a pending revoke.
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Registry } from "../src/hub/api/registry.ts";
@@ -408,15 +410,17 @@ describe("personal computer child process lifecycle", () => {
   }, 15_000);
 });
 
-describe("a process that left the command's group and carries no mark in its environment", () => {
-  // macOS hides the environment of Apple's own programs, so every escaped `sleep` there looks like this one.
-  function escape(redirect = "") {
+describe("a process that carries no mark in its environment", () => {
+  // macOS hides the environment of Apple's own programs, so every `sleep` there looks like this one.
+  /** Runs a command in which one Perl starts another: `parent` is what the first does then, `perl` and `then` the second. */
+  function escape({ parent = "exit", perl = "setsid", then = "exec q(/bin/sleep), 60", redirect = "" } = {}) {
     const root = mkdtempSync(join(tmpdir(), "fleetd-pc-escape-"));
     const pidFile = join(root, "pid");
-    const script = `use POSIX; fork and exit; setsid; open F, q(>${pidFile}); print F $$; close F; exec q(/bin/sleep), 60`;
+    const script = `use POSIX; fork and ${parent}; ${perl}; open F, q(>${pidFile}); print F $$; close F; ${then}`;
+    const runId = crypto.randomUUID();
     const clientId = crypto.randomUUID();
     const run = runPersonalCommand({
-      runId: crypto.randomUUID(),
+      runId,
       clientId,
       command: `env -i /usr/bin/perl -e '${script}' ${redirect}; sleep 60`,
       timeoutSec: 60,
@@ -428,18 +432,38 @@ describe("a process that left the command's group and carries no mark in its env
       await run.stop();
       rmSync(root, { recursive: true, force: true });
     });
-    return { run, clientId, pid };
+    return { run, runId, clientId, pid };
   }
 
   // A process that has ended but isn't reaped yet still answers a signal, so ask ps for its state.
   const runs = (pid: number) => pid > 1 && /^[^Z]/.test(Bun.spawnSync(["ps", "-o", "stat=", "-p", String(pid)]).stdout.toString().trim());
 
-  test("Stop ends it", async () => {
-    const { run, pid } = escape();
+  async function stopEnds({ run, pid }: ReturnType<typeof escape>) {
     await waitFor(() => runs(pid()), 6000, "the escaped process");
     await run.stop();
-    await waitFor(() => !runs(pid()), 1000, "the escaped process to end");
     expect(await run.promise).toMatchObject({ stoppedByPerson: true });
+    await waitFor(() => !runs(pid()), 1000, "the escaped process to end");
+  }
+
+  test("Stop ends one that left the command's group", () => stopEnds(escape()), 15_000);
+
+  // On a Mac this needs the fds Node gives its own ends of the output; Bun, which runs these tests, doesn't tell them.
+  test.skipIf(process.platform === "darwin")(
+    "Stop ends one that holds only the command's output",
+    () => stopEnds(escape({ redirect: "3>&-" })),
+    15_000,
+  );
+
+  test("Stop ends one that lets go of everything when asked to end", () => {
+    return stopEnds(escape({ perl: "setsid; $SIG{TERM} = sub { POSIX::close($_) for 1..3 }", then: "sleep 1 while 1" }));
+  }, 15_000);
+
+  test("Stop ends one that stayed in the command's group, holds nothing and ignores being asked", () => {
+    return stopEnds(escape({ perl: "$SIG{TERM} = q(IGNORE); POSIX::close($_) for 1..3" }));
+  }, 15_000);
+
+  test("Stop ends one known only by its parent, which ends first", () => {
+    return stopEnds(escape({ parent: "do { sleep 60; exit }", perl: "setsid; $SIG{TERM} = q(IGNORE); POSIX::close($_) for 1..3" }));
   }, 15_000);
 
   test("the sweep after a crashed helper ends it", async () => {
@@ -449,11 +473,30 @@ describe("a process that left the command's group and carries no mark in its env
     await waitFor(() => !runs(pid()), 1000, "the escaped process to end");
   }, 15_000);
 
-  test("the command is over after a Stop even when one that can't be found holds its output open", async () => {
-    const { run, pid } = escape("3>&-");
-    await waitFor(() => runs(pid()), 6000, "the escaped process");
-    await run.stop();
-    const result = await Promise.race([run.promise, Bun.sleep(3000).then(() => "still running")]);
-    expect(result).toMatchObject({ stoppedByPerson: true });
+  test("Stop leaves another program alone that only reads the command's mark file", async () => {
+    const escaped = escape();
+    await waitFor(() => runs(escaped.pid()), 6000, "the escaped process");
+    const part = createHash("sha256").update(escaped.runId).digest("hex").slice(0, 32);
+    const mark = readdirSync(tmpdir()).find((name) => name.startsWith("fleetd-pc-") && name.endsWith(part))!;
+    const fd = openSync(join(tmpdir(), mark), "r");
+    const reader = spawn("/bin/sleep", ["60"], { detached: true, stdio: ["ignore", "ignore", "ignore", fd] });
+    closeSync(fd);
+    cleanups.push(() => void reader.kill("SIGKILL"));
+    await stopEnds(escaped);
+    expect(runs(reader.pid!)).toBe(true);
+  }, 15_000);
+
+  test("a command gives its result when the temp folder can't be used", async () => {
+    const root = mkdtempSync(join(tmpdir(), "fleetd-pc-no-temp-"));
+    const before = process.env.TMPDIR;
+    cleanups.push(() => {
+      if (before === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = before;
+      rmSync(root, { recursive: true, force: true });
+    });
+    writeFileSync(join(root, "file"), "");
+    process.env.TMPDIR = join(root, "file");
+    const run = runPersonalCommand({ runId: crypto.randomUUID(), command: "printf ok", timeoutSec: 5, homeDir: root });
+    expect(await run.promise).toMatchObject({ stdout: "ok", exitCode: 0 });
   }, 15_000);
 });

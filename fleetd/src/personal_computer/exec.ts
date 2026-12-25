@@ -72,6 +72,7 @@ export function selectLoginShell(): { shell: string; argsFor: (command: string) 
 
 // Every command also holds an empty file open as fd 3, which what it starts inherits. The environment alone isn't
 // enough: macOS hides it for Apple's own programs (`sleep`, `perl`, `zsh`), and a program can clear it (`env -i`).
+// Only a holder that can write to it counts: that one inherited it, while a file scanner opens it to read.
 const MARK_PREFIX = "fleetd-pc-";
 const markPart = (id: string) => createHash("sha256").update(id).digest("hex").slice(0, 32);
 
@@ -88,12 +89,83 @@ function markFiles(id: string): string[] {
   }
 }
 
-/** Finds every live PID carrying `<key>=<value>` in its environment or holding its mark file (even processes that called `setsid()` or double-forked). */
-export function findTaggedPids(key: string, value: string): number[] {
+/** A command's stdout and stderr, which find what still holds them: Python closes fd 3 for what it starts, but not these. */
+type Outputs = {
+  /** Linux: what the shell's fd 1 and 2 point to (`socket:[…]`). */
+  links: string[];
+  /** macOS: our own ends' fds, asked for each time, as a closed one's number is used again. */
+  fds: () => number[];
+};
+
+function outputsOf(child: ReturnType<typeof spawn>): Outputs {
+  const links: string[] = [];
+  if (process.platform === "linux") {
+    for (const fd of [1, 2]) {
+      try {
+        links.push(readlinkSync(`/proc/${child.pid}/fd/${fd}`));
+      } catch {
+        // The shell has already ended.
+      }
+    }
+  }
+  const fds = () =>
+    [child.stdout, child.stderr].flatMap((stream) => {
+      const fd = (stream as { _handle?: { fd?: number } | null } | null)?._handle?.fd;
+      return fd !== undefined && fd >= 0 ? [fd] : [];
+    });
+  return { links, fds };
+}
+
+/** Whether this Linux process holds one of these outputs, or one of these mark files open for writing. */
+function holdsOnLinux(pid: number, marks: string[], links: string[]): boolean {
+  for (const fd of [1, 2, 3]) {
+    try {
+      const link = readlinkSync(`/proc/${pid}/fd/${fd}`);
+      if (links.includes(link)) return true;
+      if (!marks.includes(link)) continue;
+      const flags = /^flags:\s*(\d+)/m.exec(readFileSync(`/proc/${pid}/fdinfo/${fd}`, "utf8"))?.[1];
+      if ((parseInt(flags ?? "0", 8) & (fsConstants.O_WRONLY | fsConstants.O_RDWR)) !== 0) return true;
+    } catch {
+      // Not open, or the process has ended.
+    }
+  }
+  return false;
+}
+
+/** The same on macOS, for every process at once. An output is a socket pair: our end names the other end's address. */
+function holdersOnMac(marks: string[], ownFds: number[]): number[] {
+  if (marks.length === 0 && ownFds.length === 0) return [];
+  const args = ["-F", "pfadn", ...(ownFds.length > 0 ? ["-U"] : []), ...(marks.length > 0 ? ["--", ...marks] : [])];
+  const { stdout } = spawnSync("/usr/sbin/lsof", args, { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: 3000 });
+  const open: Record<string, string>[] = [];
+  let pid = "";
+  for (const line of (stdout ?? "").split("\n")) {
+    if (line[0] === "p") pid = line.slice(1);
+    else if (line[0] === "f") open.push({ p: pid, f: line.slice(1) });
+    else if (line !== "") open.at(-1)![line[0]!] = line.slice(1);
+  }
+  const outputs = open.filter((o) => Number(o.p) === process.pid && ownFds.includes(Number(o.f))).map((o) => o.n?.replace(/^->/, ""));
+  return open
+    .filter((o) => (o.d !== undefined && outputs.includes(o.d)) || (marks.includes(o.n ?? "") && /[wu]/.test(o.a ?? "")))
+    .map((o) => Number(o.p));
+}
+
+/** Finds every live PID carrying `<key>=<value>` in its environment, or holding its mark file or `outputs` (even processes that called `setsid()` or double-forked). */
+export function findTaggedPids(key: string, value: string, outputs?: Outputs): number[] {
   const needle = `${key}=${value}`;
   const found = new Set<number>();
   const self = process.pid;
   const parent = process.ppid;
+  const add = (pid: number) => {
+    if (pid !== self && pid !== parent && pid > 1) found.add(pid);
+  };
+  const childrenOf = new Map<number, number[]>();
+  const isChild = (pid: number, ppid: number) => childrenOf.set(ppid, [...(childrenOf.get(ppid) ?? []), pid]);
+  // What the found ones started themselves: node closes fd 3 for its children. The set grows while it is walked.
+  const withChildren = (): number[] => {
+    for (const pid of found) childrenOf.get(pid)?.forEach(add);
+    return [...found];
+  };
 
   if (process.platform === "linux") {
     const marks = markFiles(value);
@@ -108,20 +180,18 @@ export function findTaggedPids(key: string, value: string): number[] {
       const pid = Number(entry);
       if (pid === self || pid === parent || pid <= 1) continue;
       try {
+        const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+        isChild(pid, Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]));
         const envRaw = readFileSync(`/proc/${pid}/environ`, "utf8");
-        if (envRaw.split("\0").includes(needle) || (marks.length > 0 && marks.includes(readlinkSync(`/proc/${pid}/fd/3`)))) found.add(pid);
+        if (envRaw.split("\0").includes(needle) || holdsOnLinux(pid, marks, outputs?.links ?? [])) add(pid);
       } catch {
         // Process exited or owned by another user.
       }
     }
-    return [...found];
+    return withChildren();
   }
 
   if (process.platform === "darwin") {
-    const add = (pid: number) => {
-      if (pid !== self && pid !== parent && pid > 1) found.add(pid);
-    };
-    const childrenOf = new Map<number, number[]>();
     try {
       const out = execFileSync("ps", ["eww", "-ax", "-o", "pid=,ppid=,command="], {
         encoding: "utf8",
@@ -133,7 +203,7 @@ export function findTaggedPids(key: string, value: string): number[] {
         if (!match) continue;
         const pid = Number(match[1]);
         const ppid = Number(match[2]);
-        childrenOf.set(ppid, [...(childrenOf.get(ppid) ?? []), pid]);
+        isChild(pid, ppid);
         if (!line.includes(needle)) continue;
         // Verify token boundary around `<key>=<value>`.
         const idx = line.indexOf(needle);
@@ -146,22 +216,16 @@ export function findTaggedPids(key: string, value: string): number[] {
     } catch {
       // Ignore ps failure; process-group kill still runs.
     }
-    const marks = markFiles(value);
-    if (marks.length > 0) {
-      const { stdout } = spawnSync("/usr/sbin/lsof", ["-t", "--", ...marks], { encoding: "utf8", timeout: 3000 });
-      for (const pid of (stdout ?? "").split("\n")) add(Number(pid));
-    }
-    // What these started themselves: node closes fd 3 for its children. The set grows while it is walked.
-    for (const pid of found) childrenOf.get(pid)?.forEach(add);
-    return [...found];
+    holdersOnMac(markFiles(value), outputs?.fds() ?? []).forEach(add);
+    return withChildren();
   }
 
   return [];
 }
 
 /** Finds every live PID carrying `FLEETD_PC_RUN_ID=<runId>` (even processes that called `setsid()` or double-forked). */
-export function findRunPids(runId: string): number[] {
-  return findTaggedPids(PC_RUN_ENV_KEY, runId);
+export function findRunPids(runId: string, outputs?: Outputs): number[] {
+  return findTaggedPids(PC_RUN_ENV_KEY, runId, outputs);
 }
 
 /** Finds every live PID carrying `FLEETD_PC_CLIENT_ID=<clientId>`. */
@@ -202,9 +266,11 @@ const delay = (ms: number) => new Promise<void>((resolveDelay) => setTimeout(res
  * Terminates a running command AND every process it started, including detached / `setsid` / double-forked
  * descendants carrying `FLEETD_PC_RUN_ID=<runId>`. Sends SIGTERM first, waits briefly, then SIGKILLs survivors.
  */
-export async function killRunTree(rootPid: number | undefined, runId: string): Promise<void> {
+export async function killRunTree(rootPid: number | undefined, runId: string, outputs?: Outputs): Promise<void> {
+  let targets: number[] = [];
   const signalPass = (sig: NodeJS.Signals): number[] => {
-    const pids = new Set<number>(findRunPids(runId));
+    // Those found before stay targets: one whose parent has ended since may not be found again.
+    const pids = new Set<number>([...targets.filter(isPidAlive), ...findRunPids(runId, outputs)]);
     if (rootPid !== undefined && rootPid > 1) {
       sendSignalSafe(-rootPid, sig);
       pids.add(rootPid);
@@ -215,13 +281,23 @@ export async function killRunTree(rootPid: number | undefined, runId: string): P
     return [...pids];
   };
 
-  let targets = signalPass("SIGTERM");
+  const anyAlive = (): boolean => {
+    if (targets.some(isPidAlive)) return true;
+    try {
+      // The command's own group, whatever its members hold.
+      if (rootPid !== undefined && rootPid > 1 && process.kill(-rootPid, 0)) return true;
+    } catch {
+      // The group is empty.
+    }
+    return false;
+  };
+
+  targets = signalPass("SIGTERM");
   // Nothing but the ended shell itself: nothing is left that could have started more.
-  if (targets.every((pid) => pid === rootPid && !isPidAlive(pid))) return;
+  if (targets.every((pid) => pid === rootPid) && !anyAlive()) return;
   const deadline = Date.now() + 250;
   while (Date.now() < deadline) {
-    const alive = targets.some((pid) => isPidAlive(pid)) || findRunPids(runId).length > 0;
-    if (!alive) return;
+    if (!anyAlive() && findRunPids(runId, outputs).length === 0) return;
     await delay(25);
   }
 
@@ -229,8 +305,7 @@ export async function killRunTree(rootPid: number | undefined, runId: string): P
   targets = signalPass("SIGKILL");
   const killDeadline = Date.now() + 200;
   while (Date.now() < killDeadline) {
-    const alive = targets.some((pid) => isPidAlive(pid)) || findRunPids(runId).length > 0;
-    if (!alive) return;
+    if (!anyAlive() && findRunPids(runId, outputs).length === 0) return;
     await delay(20);
   }
 }
@@ -324,14 +399,22 @@ export function runPersonalCommand(opts: {
     ...(opts.clientId !== undefined ? { [PC_CLIENT_ENV_KEY]: opts.clientId } : {}),
   };
 
-  // Without a mark file (a full disk) the command still runs, found by its environment alone.
+  // Without a mark file (a full disk, a temp folder it can't use) the command still runs, found by its environment alone.
   const markFile = join(tmpdir(), `${MARK_PREFIX}${markPart(opts.clientId ?? "")}-${markPart(opts.runId)}`);
   let mark: number | undefined;
   try {
     mark = openSync(markFile, "wx", 0o600);
   } catch {}
+  const dropMark = () => {
+    try {
+      if (mark !== undefined) rmSync(markFile, { force: true });
+    } catch {
+      // An empty file left behind is no reason to lose the command's result.
+    }
+  };
 
   let child: ReturnType<typeof spawn> | undefined;
+  let outputs: Outputs | undefined;
   let stoppedByPerson = false;
   let stoppedByLead = false;
   let timedOut = false;
@@ -362,14 +445,9 @@ export function runPersonalCommand(opts: {
   const stop = (byPerson = true): Promise<void> => {
     if (byPerson) stoppedByPerson = true;
     else stoppedByLead = true;
-    if (!stopPromise) {
-      stopPromise = killRunTree(child?.pid, opts.runId);
-      void stopPromise.then(() => endAfterKill());
-    }
+    if (!stopPromise) stopPromise = killRunTree(child?.pid, opts.runId, outputs);
     return stopPromise;
   };
-  // A killed command is over even if something Stop couldn't find still holds its output open.
-  let endAfterKill = (): void => {};
 
   const promise = new Promise<RunPersonalCommandResult>((resolveResult) => {
     try {
@@ -379,9 +457,10 @@ export function runPersonalCommand(opts: {
         detached: true,
         stdio: ["ignore", "pipe", "pipe", mark ?? "ignore"],
       });
+      outputs = outputsOf(child);
     } catch (err) {
       finished = true;
-      rmSync(markFile, { force: true });
+      dropMark();
       resolveResult({
         stdout: "",
         stderr: "",
@@ -398,7 +477,7 @@ export function runPersonalCommand(opts: {
     const timer = setTimeout(() => {
       if (finished) return;
       timedOut = true;
-      void killRunTree(child?.pid, opts.runId).then(() => endAfterKill());
+      void killRunTree(child?.pid, opts.runId, outputs);
     }, Math.max(1, opts.timeoutSec) * 1000);
 
     child.stdout?.on("data", (chunk: Buffer) => {
@@ -418,7 +497,7 @@ export function runPersonalCommand(opts: {
       // (a long command that should outlive its call uses the `background: true` option).
       const waitKill = stopPromise ?? killRunTree(child?.pid, opts.runId);
       void waitKill.finally(() => {
-        rmSync(markFile, { force: true });
+        dropMark();
         if (stoppedByPerson) {
           resolveResult({
             stdout: "",
@@ -442,15 +521,6 @@ export function runPersonalCommand(opts: {
           ...(error !== undefined && !stoppedByLead ? { error } : {}),
         });
       });
-    };
-
-    endAfterKill = () => {
-      setTimeout(() => {
-        if (finished) return;
-        child?.stdout?.destroy();
-        child?.stderr?.destroy();
-        finalize(null);
-      }, 200);
     };
 
     child.on("error", (err) => {
