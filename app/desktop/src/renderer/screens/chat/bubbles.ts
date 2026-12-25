@@ -66,7 +66,9 @@ export function bubblesOf(item: ChatItem): readonly Bubble[] {
   const parts = item.message?.parts;
   let out: readonly Bubble[];
   if (parts === undefined || parts.length === 0) {
-    out = item.text.trim() === "" ? [] : [{ kind: "text", key: "0", text: item.text }];
+    // Files sent with no words, still uploading: their names stand for them, as code so none reads as markdown.
+    const text = item.text.trim() === "" ? (item.names ?? []).map((n) => `\`${n.replaceAll("`", "'")}\``).join(", ") : item.text;
+    out = text === "" ? [] : [{ kind: "text", key: "0", text }];
   } else {
     const list: Bubble[] = [];
     parts.forEach((p, n) => {

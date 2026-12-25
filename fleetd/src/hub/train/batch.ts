@@ -24,7 +24,7 @@ import { landedUntested, watchFinished, watchMerge } from "./watch.ts";
 
 const BATCH_MAX = 8;
 
-import { BASE_MOVED, approvalNote, HELD, LEFT_OUT, LINE_STOPPED, PASSED_WAITING, passedWaiting, RAN_OUT_WAITING, peopleNote, RULES_HELD } from "./notes.ts";
+import { BASE_MOVED, approvalNote, HELD, heldFor, LEFT_OUT, LINE_STOPPED, PASSED_WAITING, passedWaiting, RAN_OUT_WAITING, peopleNote, RULES_HELD } from "./notes.ts";
 
 export { HELD, LEFT_OUT, PEOPLE } from "./notes.ts";
 
@@ -394,8 +394,17 @@ export async function ownCiRed(t: Train, repo: string, change: Change, base: str
     if (stale) return { why: stale.why, red: verdict.red };
   }
   // Green: a later red head is told again (`tellOwnRed`).
-  if (verdict.why === undefined) t.records.endWait(change.changeId, WAIT_OWN_RED);
+  if (verdict.why === undefined) {
+    const wasRed = t.records.wait(change.changeId, WAIT_OWN_RED) !== undefined;
+    t.records.endWait(change.changeId, WAIT_OWN_RED);
+    if (wasRed) mergeableMoved(t, change);
+  }
   return verdict;
+}
+
+/** One a person merges went red, or green again: it is no longer theirs to merge, or is once more. */
+function mergeableMoved(t: Train, change: Change): void {
+  if (heldFor(change) === "person") t.sayHeld(change, "person");
 }
 
 /**
@@ -407,6 +416,7 @@ export async function ownCiRed(t: Train, repo: string, change: Change, base: str
 export async function tellOwnRed(t: Train, change: Change, red: Red[], what = "the merge train leaves it out of every batch"): Promise<void> {
   const head = change.headSha;
   if (!t.records.startWait(change, WAIT_OWN_RED, head, t.nowMs(), "told")) return;
+  mergeableMoved(t, change);
   const url = red.find((r) => r.url)?.url;
   const log = url ? ` (log: ${url})` : "";
   const names = named(red.map((r) => r.name));

@@ -232,6 +232,8 @@ export interface ProjectRow {
   readonly project: ProjectSummary;
   /** The lead is waiting for the person's reply: the hub's chat state, the one source for it. */
   readonly needsYou: boolean;
+  /** The project's changes that wait for a person to merge them (the chat state's `toMerge`). */
+  readonly toMerge?: number | undefined;
   /** The state word without the Status row's own causes; the Status screen passes its row to projectStateWord. */
   readonly state: ProjectStateWord;
   /** The lead or any of the project's agents is at work. */
@@ -265,6 +267,7 @@ const leadState = (lanes: DataState["live"]["lanes"], key: ProjectKey, chat: Pro
 const sameRow = (a: ProjectRow, b: ProjectRow): boolean =>
   a.project === b.project &&
   a.needsYou === b.needsYou &&
+  a.toMerge === b.toMerge &&
   a.running === b.running &&
   a.working === b.working &&
   a.leadWorking === b.leadWorking &&
@@ -295,7 +298,7 @@ export const selectProjectList = memo(
         const working = running > 0 || leadWorking;
         const status = (run === "blocked" ? blockedStatus(leadLane(liveLanes, key)?.activity?.activity) : undefined) ?? chat?.status?.line;
         const start = leadStart(chat?.leadWorking ?? leadWorking, leadLane(liveLanes, key)?.activity?.activity);
-        const row = { key, project, needsYou, running, working, leadWorking, start, notSent: notSent(sends[key]), status, state: projectStateWord(needsYou, working, run === "blocked" ? run : undefined), lastSeq: chat?.lastSeq };
+        const row = { key, project, needsYou, toMerge: chat?.toMerge, running, working, leadWorking, start, notSent: notSent(sends[key]), status, state: projectStateWord(needsYou, working, run === "blocked" ? run : undefined), lastSeq: chat?.lastSeq };
         const prior = before.get(key);
         return prior !== undefined && sameRow(prior, row) ? prior : row;
       })
@@ -329,7 +332,7 @@ export const selectShownProjects = memo(
         const running = before?.running ?? 0;
         const working = before?.working ?? false;
         const leadWorking = before?.leadWorking ?? false;
-        return { key, project, needsYou, running, working, leadWorking, start: before?.start, notSent: notSent(sends[key]), status: chats[key]?.status?.line, state: projectStateWord(needsYou, working), lastSeq: chats[key]?.lastSeq };
+        return { key, project, needsYou, toMerge: chats[key]?.toMerge, running, working, leadWorking, start: before?.start, notSent: notSent(sends[key]), status: chats[key]?.status?.line, state: projectStateWord(needsYou, working), lastSeq: chats[key]?.lastSeq };
       })
       .sort((a, b) => a.project.title.localeCompare(b.project.title) || a.key.localeCompare(b.key));
   },

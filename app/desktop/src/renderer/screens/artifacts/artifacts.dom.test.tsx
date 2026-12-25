@@ -12,6 +12,7 @@ import { DataProvider } from "../../src/data/react";
 import { AT, live } from "../../src/data/fixtures.test-util";
 import { heldOnReload } from "../../src/held";
 import { UiProvider } from "../../ui";
+import { FileCard } from "../chat/blocks/FileCard";
 import { forgetViews } from "../panel/Sections";
 import { ArtifactsTabView } from "./ArtifactsPane";
 
@@ -239,6 +240,15 @@ it("opens an earlier version of a file as one, with the newest a press away", as
   expect(host.querySelector("[aria-label=Version]")?.textContent).toContain("Version 1");
   await click("Show the newest");
   expect(window.location.hash).toContain("F12");
+});
+
+it("says on each of a corrected file's cards in the chat which version it is, and nothing on a file sent once", async () => {
+  files = [CORRECTED, ...FILES];
+  const card = (attachmentId: string, name: string) => <FileCard project={SHOP} file={{ attachmentId, name, mime: "text/csv", bytes: 38 }} />;
+  const cards = [card("F9", "who owes.csv"), card("F12", "who owes.csv"), card(FILES[0]?.attachmentId ?? "", "itinerary.pdf")].map((c, n) => <div key={n}>{c}</div>);
+  const said = () => [...host.querySelectorAll("[data-block=file] [aria-live]")].map((x) => x.textContent.split(" · ").slice(2));
+  await mount(<>{cards}</>, FEATURES);
+  expect(said()).toEqual([["Version 1"], ["Version 2"], []]);
 });
 
 it("offers neither on a hub that keeps no versions", async () => {

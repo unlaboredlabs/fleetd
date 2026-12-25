@@ -131,8 +131,11 @@ export function replying(message: ChatMessage, replied: ChatMessage, part: numbe
   const whenText = day !== undefined && time !== undefined ? (on.slice(0, 10) === day ? `${time} UTC` : `${day} ${time} UTC`) : at;
   const n = mine ? 1 : (replied.parts?.length ?? 1);
   const of = n === 1 ? "" : `, its bubble ${part + 1} of ${n}`;
-  // The app's one-line quote ("> …" and a blank line) gives way to the whole bubble.
-  return `Replying to ${mine ? "their own" : "your"} message at ${whenText}${of}:\n${quote.join("\n")}\n\n${unquote(message.text)}`;
+  // The app's one-line quote ("> …" and a blank line) gives way to the whole bubble. Over a photo sent alone it is all
+  // the text there is.
+  const alone = (message.attachments?.length ?? 0) > 0 && /^> [^\n]*$/u.test(message.text);
+  const own = alone ? "" : unquote(message.text);
+  return `Replying to ${mine ? "their own" : "your"} message at ${whenText}${of}:\n${quote.join("\n")}\n\n${own}`;
 }
 
 /** A reply's words, without the app's one-line quote ("> …" and a blank line) it opens with; any other text as it is. */
