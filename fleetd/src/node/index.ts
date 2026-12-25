@@ -63,6 +63,7 @@ import { noteUpdatesOff } from "../shared/installed.ts";
 import { VERSION } from "../shared/version.ts";
 import { protect } from "./oom.ts";
 import { moveKeptProfiles } from "./own_homes.ts";
+import { unmarkedReads } from "./unmarked_reads.ts";
 import { uploads } from "./uploads.ts";
 import { settingsPath } from "../shared/settings_path.ts";
 import { machineCommand, machineFailure } from "./cmd/machine.ts";
@@ -912,6 +913,7 @@ async function runNodeProcess(home: string, config: NodeConfig, enrollToken: str
   const signalled = new Promise<number>((resolve) => {
     for (const sig of ["SIGINT", "SIGTERM"] as const) process.once(sig, () => resolve(0));
   });
+  void unmarkedReads(home);
   let running: RunningNode;
   try {
     running = await startNode(home, config, enrollToken, exitWhenEnrolled);
