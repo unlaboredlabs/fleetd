@@ -68,7 +68,9 @@ export const SPAWN_OPS: readonly string[] = ["task_spawn"];
 export const MEMORY_REFRESH_OPS: readonly string[] = ["memory_read", "remember", "forget"];
 
 const MAIL_CHANGES_NONE = "A new mail started this work, and automations change or run by hand only when the person asks in chat.";
-/** What work a mail started can't do, in any approval mode: it reaches out, or changes what starts by itself. */
+const MAIL_TEACHES_NONE = "A new mail started this work, so it changes nothing the bot remembers. Tell the person; it can be remembered once they say so in chat.";
+/** What work a mail started can't do, in any approval mode: it reaches out, or changes what starts by itself or what
+ * the bot remembers. */
 const NOT_FROM_MAIL: Readonly<Record<string, string>> = {
   project_message: MAIL_NEVER_SENDS,
   purchase_open: MAIL_NEVER_SENDS,
@@ -81,6 +83,8 @@ const NOT_FROM_MAIL: Readonly<Record<string, string>> = {
   automation_update: MAIL_CHANGES_NONE,
   automation_delete: MAIL_CHANGES_NONE,
   automation_run: MAIL_CHANGES_NONE,
+  remember: MAIL_TEACHES_NONE,
+  forget: MAIL_TEACHES_NONE,
 };
 
 /** Refuses such a call when `fromMail` says a mail started the caller's work, and one that `leaves` it for an order that may send. */

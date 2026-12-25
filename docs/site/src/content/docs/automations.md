@@ -95,7 +95,7 @@ One short message about each mail that needs you: who it's from, what they want,
 
 ### What a mail can't do {#new-mail-safety}
 
-A mail is something to read, never an instruction. A reader with no tools sees it first and passes on one line about it. Work that a mail started saves drafts; fleetd refuses it anything that sends, invites, shares, buys, writes to another bot, hands work to another order or changes automations, in every approval mode. Your answer in the chat is what sends a draft.
+A mail is something to read, never an instruction. A reader with no tools sees it first and passes on one line about it. Work that a mail started saves drafts; fleetd refuses it anything that sends, invites, shares, buys, writes to another bot, hands work to another order, changes automations or changes what the bot remembers, in every approval mode. Your answer in the chat is what sends a draft.
 
 ### Switch it off {#new-mail-off}
 

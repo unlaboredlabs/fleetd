@@ -716,9 +716,10 @@ export class Automations {
     this.changedEvent(out, note === undefined ? "hears about new mail as usual" : `says: ${note}`, "hub");
   }
 
+  /** The last mail that came, of those read: a look at much mail reads the newest first and the older ones later. */
   lastMail(id: string, lastMail: NonNullable<Automation["lastMail"]>): void {
     const a = this.row(id);
-    if (a) this.put({ ...a, lastMail });
+    if (a && !(a.lastMail && a.lastMail.at > lastMail.at)) this.put({ ...a, lastMail });
   }
 
   /** A run of new mail as it stands; `seen` "read" once its reader's word is on it. */

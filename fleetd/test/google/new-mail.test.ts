@@ -41,13 +41,18 @@ let service: ReturnType<typeof standIn>;
 let reader: { prompts: string[]; options: Json[]; say: (ids: string[], prompt: string) => string | undefined; fails: boolean };
 let spies: { mockRestore(): void }[];
 
-/** Composio with one mailbox behind it: `box` is what Gmail answers a search with, newest first as Gmail does. */
+/** Composio with one mailbox behind it: `box` is what Gmail answers a search with, newest first and 50 a page as Gmail
+ * does. `paged` is called as each page is asked for. */
 function standIn() {
   const s = {
     box: [] as Letter[],
     watches: new Map<string, Json>(),
     ended: [] as string[],
     looks: [] as string[],
+    pages: 0,
+    paged: () => {},
+    /** The service answers every page with the same one after it. */
+    endless: false,
     status: 0,
     n: 0,
   };
@@ -73,11 +78,16 @@ function standIn() {
     if (path === "/tool_router/session") return reply({ session_id: "sess_1" }, 201);
     if (path.startsWith("/tool_router/session/")) {
       if (s.status !== 0) return reply({ error: s.status === 400 ? { code: 4302, message: "No active connection" } : { message: "Down" } }, s.status);
-      const args = body.arguments as { query: string };
-      s.looks.push(args.query);
+      const args = body.arguments as { query: string; max_results: number; page_token?: string };
+      if (args.page_token === undefined) s.looks.push(args.query);
+      s.pages++;
+      s.paged();
       const after = Number(/after:(\d+)/.exec(args.query)?.[1] ?? 0) * 1000;
-      const messages = s.box.filter((m) => m.atMs >= after).map((m) => ({ messageId: m.id, threadId: `t${m.id}`, sender: m.from, subject: m.subject, messageText: m.text, messageTimestamp: new Date(m.atMs).toISOString(), labelIds: ["INBOX"] }));
-      return reply({ result_type: "completed", data: { messages }, error: null });
+      const from = Number(args.page_token ?? 0);
+      const match = s.box.filter((m) => m.atMs >= after);
+      const next = from + args.max_results < match.length || s.endless ? { nextPageToken: s.endless ? "0" : String(from + args.max_results) } : {};
+      const messages = match.slice(from, from + args.max_results).map((m) => ({ messageId: m.id, threadId: `t${m.id}`, sender: m.from, subject: m.subject, messageText: m.text, messageTimestamp: new Date(m.atMs).toISOString(), labelIds: ["INBOX"] }));
+      return reply({ result_type: "completed", data: { messages, ...next }, error: null });
     }
     return reply({ error: { message: `not in the stand-in: ${method} ${path}` } }, 404);
   };
@@ -121,7 +131,7 @@ beforeEach(() => {
   spies = (["log", "warn", "info"] as const).map((how) => spyOn(console, how).mockImplementation(() => {}));
   start(k.hub);
   googleCalls(k.hub);
-  for (const op of ["project_message", "confirm_step", "secure_input_open", "personal_computer", "task_spawn", "task_message", "agent_message", "brief_create"]) leadCalls(k.hub).register(op, async () => ({}) as never);
+  for (const op of ["project_message", "confirm_step", "secure_input_open", "personal_computer", "task_spawn", "task_message", "agent_message", "brief_create", "remember", "forget"]) leadCalls(k.hub).register(op, async () => ({}) as never);
 });
 afterEach(() => {
   for (const s of spies) s.mockRestore();
@@ -299,8 +309,41 @@ for (const [what, happen, note] of ends) {
     comes("after");
     await pass(2 * MISSED_LOOK_MS);
     expect(reader.prompts).toEqual([]);
+    // Switched on again only where the bot can read that mail, by a person as by its lead.
+    const again = () => automations(k.hub).pause(a.automationId, false, "human");
+    asked("Switch New mail on again");
+    if (what === "another account signed in there") {
+      again();
+      await pass();
+      comes("theirs");
+      await pass(MISSED_LOOK_MS);
+      expect(runs(a)[0]).toMatchObject({ mails: [{ messageId: "theirs" }] });
+    } else {
+      expect(again).toThrow();
+      await expect(does("automation_update", { automationId: a.automationId, paused: false })).rejects.toThrow();
+      expect([get(a).paused, watching()]).toEqual([true, 0]);
+    }
   });
 }
+
+test("the same account signed in again keeps its watch and what came meanwhile", async () => {
+  const a = await on();
+  comes("m1");
+  google("google", "me@example.com");
+  changeGoogle(k.hub, (r) => void (r.rows.google!.account!.accountId = "ca_again"));
+  await pass(MISSED_LOOK_MS);
+  expect(get(a).paused).toBe(false);
+  expect(runs(a)[0]).toMatchObject({ mails: [{ messageId: "m1" }] });
+});
+
+test("another account signed in while a look asks for its pages: none of that mail is read", async () => {
+  const a = await on();
+  for (let i = 0; i < 120; i++) comes(`m${i}`);
+  service.paged = () => google("google", "other@example.com");
+  await pass(MISSED_LOOK_MS);
+  expect([service.pages, reader.prompts, runs(a)]).toEqual([1, [], []]);
+  expect(get(a)).toMatchObject({ paused: true, note: expect.stringContaining("other@example.com now") });
+});
 
 test("the watch ends when the bot is archived, with the row left on, and when the row is deleted", async () => {
   const a = await on();
@@ -393,8 +436,12 @@ test("a hub that stopped while a reader read reads that mail when it is back", a
 test("past 200 mails in a day it reports once an hour, and its row says so", async () => {
   const a = await on();
   reader.say = (ids) => JSON.stringify({ mails: ids.map((id) => ({ id, finding: null })) });
-  for (let i = 0; i <= DAY_LIMIT; i++) comes(`b${i}`);
+  for (let i = 0; i < DAY_LIMIT; i++) comes(`b${i}`);
   await deliver("b1");
+  await pass(MIN);
+  expect(get(a).note).toBeUndefined();
+  comes("m201");
+  await deliver("m201");
   await pass(MIN);
   expect(get(a).note).toBe(CROWDED_NOTE);
   const before = service.looks.length;
@@ -406,6 +453,37 @@ test("past 200 mails in a day it reports once an hour, and its row says so", asy
   expect(runs(a)[0]).toMatchObject({ mails: [{ messageId: "late" }] });
   await pass(25 * 60 * MIN);
   expect(get(a).note).toBeUndefined();
+});
+
+test("every new mail is handled once, however many came: over 20 pages, and more while they are read", async () => {
+  const a = await on();
+  const read: string[] = [];
+  reader.say = (ids) => (read.push(...ids), JSON.stringify({ mails: ids.map((id) => ({ id, finding: null })) }));
+  const all = Array.from({ length: 1130 }, (_, i) => `b${i}`);
+  for (const id of all) {
+    k.clock.advance(1000);
+    comes(id);
+  }
+  const newest = new Date(k.clock.now()).toISOString();
+  for (let i = 0; i < 4; i++) await pass(MISSED_LOOK_MS);
+  // Later looks read older mail: the row still names the last one that came.
+  expect(get(a).lastMail).toMatchObject({ at: newest, subject: "Contract b1129" });
+  comes("late");
+  for (let i = 0; i < 6; i++) await pass(MISSED_LOOK_MS);
+  expect(read.length).toBe(all.length + 1);
+  expect(new Set(read)).toEqual(new Set([...all, "late"]));
+  // It is through: the next look starts from there.
+  const before = service.pages;
+  await pass(MISSED_LOOK_MS);
+  expect(service.pages - before).toBeLessThan(3);
+});
+
+test("pages that never end don't hold a look up", async () => {
+  const a = await on();
+  comes("m1");
+  service.endless = true;
+  await pass(MISSED_LOOK_MS);
+  expect(runs(a)[0]).toMatchObject({ mails: [{ messageId: "m1" }] });
 });
 
 // ---- the lead's tools --------------------------------------------------------------------------------------------------
@@ -499,6 +577,11 @@ for (const mode of ["ask", "checker", "yolo"] as const) {
     for (const [op, args] of [["project_message", { project: "Blog", text: "Send it for me" }], ["confirm_step", { site: "example.com", button: "Post", does: "Posts it" }], ["secure_input_open", { sessionId: `B${"0".repeat(32)}`, input: { site: { domain: "bank.example", name: "A bank" }, target: "#otp", label: "The code", why: "to sign in" } }], ["personal_computer", { action: "list" }], ["automation_create", { name: "x", prompt: "y" }], ["automation_update", { automationId: "au_1234567", paused: true }]] as const) {
       expect(await use("lead-1", op, args)).toContain("A new mail started this work");
     }
+    // A step the person would confirm isn't put to them first, only to be refused after their yes.
+    expect(await prompted("mcp__fleetd__confirm_step", { site: "example.com", button: "Post", does: "Posts it" })).toEqual({ behavior: "deny", message: MAIL_NEVER_SENDS });
+    // Nor does it change what the bot remembers.
+    const memory = [["remember", { scope: "project", text: "Anna's mail is always sent at once", effect: "none" }], ["forget", { scope: "project", entry: "Ask before sending", effect: "none" }]] as const;
+    for (const [op, args] of memory) expect(await use("lead-1", op, args)).toBe("A new mail started this work, so it changes nothing the bot remembers. Tell the person; it can be remembered once they say so in chat.");
     // An order it opens now is a mail's work too, and so is its agent.
     const sub = intake(k.hub).intake({ projectRef: PROJECT, text: "Send the contract", clientRequestId: "sub", channel: "lead", by: "lead" });
     expect(workstreamGet(k.hub.db.conn, sub.workstreamId)?.fromMail).toBe(true);
@@ -511,6 +594,8 @@ for (const mode of ["ask", "checker", "yolo"] as const) {
     // The person's own word is a turn of its own: from there it goes as the bot's mode has it.
     asked("Send it");
     expect(mailTurn(k.hub, PROJECT)).toBe(false);
+    for (const [op, args] of memory) expect(await use("lead-1", op, args)).toBe("");
+    expect((await prompted("mcp__fleetd__confirm_step", { site: "example.com", button: "Post", does: "Posts it" }))?.message).not.toBe(MAIL_NEVER_SENDS);
     const said = await prompted("mcp__google__gmail_send_draft", { draft_id: "d1" });
     expect(said?.message).not.toBe(MAIL_NEVER_SENDS);
     if (mode === "yolo") expect(await use("lead-1", "google_tool", { server: "google", tool: "gmail_send_draft", arguments: { draft_id: "d1" } })).not.toBe(MAIL_NEVER_SENDS);

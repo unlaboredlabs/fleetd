@@ -28,8 +28,6 @@ const HANDLED_MS = 30 * DAY_MS;
 const READ_LIMIT_MS = 10 * 60_000;
 /** Mail found this long after it came, with no delivery of it: deliveries don't reach the hub. */
 const MISSED_MS = 5 * 60_000;
-/** Pages of one look. */
-const PAGES_MAX = 20;
 const CUT_OFF = "The workspace stopped while it read.";
 const UNREADABLE = "The reader couldn't make sense of this mail.";
 
@@ -264,17 +262,25 @@ export class MailWatch {
     return look;
   }
 
-  /** The mails since the last look that no look read, oldest first; `more` when there are others still. */
+  /**
+   * The mails since the last look that no look read, oldest first; `more` when there are others still. Gmail gives the
+   * newest first, so it goes past every page read before, however many, to the older ones. Stops when the row is
+   * switched off or changed, or its connection is another account by now: the next page would be that one's mail.
+   */
   private async unread(row: Row): Promise<{ mails: Mail[]; more: boolean }> {
     const mails = new Map<string, Mail>();
     const since = lookFrom({ startedMs: row.started_ms, lastLookMs: row.last_look_ms });
     let page: string | undefined;
-    for (let n = 0; n < PAGES_MAX && mails.size < DAY_LIMIT; n++) {
+    while (mails.size < DAY_LIMIT) {
       const got = await mailSince(this.hub, row.account, row.query, since, page);
       const known = this.handled(row.automation_id, got.mails.map((m) => m.messageId));
       for (const m of got.mails) if (!known.has(m.messageId)) mails.set(m.messageId, m);
+      // The same page again would never end.
+      const last = got.page === undefined || got.page === page;
       page = got.page;
-      if (page === undefined) break;
+      if (last) break;
+      this.settle();
+      if (!this.same(row)) break;
     }
     return { mails: [...mails.values()].sort((x, y) => x.atMs - y.atMs), more: page !== undefined };
   }
