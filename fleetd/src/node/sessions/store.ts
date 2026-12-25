@@ -29,8 +29,6 @@ export { SPANS_KEPT, SPANS_KEPT_MS } from "./disk-ops.ts";
 /** A session's steps (`items`: tool calls and their outputs) are kept this long after they last changed; its
  * messages, the chat itself, and the steps of a session at work now are kept whatever their age. */
 export const ITEMS_KEPT_MS = 30 * 24 * 3600 * 1000;
-/** A session unchanged this long has its prompt kept with the others' (`pruneSessions`). */
-export const PROMPT_OWN_MS = 24 * 3600 * 1000;
 /** Sessions read at once by `sessions` and `summaries`, so no other call waits long on it. */
 const SESSIONS_BATCH = 32;
 /** Session ids per read as a starting node lists them. */
@@ -666,15 +664,12 @@ export class NodeStore {
     return [gone, next];
   }
 
-  /** Takes out of the file what grows without end and nothing needs: messages no reader reaches (`SHOWN_MESSAGES`), and
-   * the prompt of each session unchanged since `before` (RFC 3339), kept once for all that share it. A batch at a time
-   * with `pause` between. How many messages went. */
-  async pruneSessions(before: string, pause: () => Promise<unknown>): Promise<number> {
-    const used = new Set<string>();
+  /** Takes out of the file the messages no reader reaches (`SHOWN_MESSAGES`), some sessions at a time with `pause`
+   * between. How many went. */
+  async pruneMessages(pause: () => Promise<unknown>): Promise<number> {
     let gone = 0;
     for (let after: number | undefined = 0; after !== undefined; await pause()) {
-      const { messages, own, shared, next }: ReturnType<typeof reads.spare> = await this.disk.read("spare", after, before);
-      for (const hash of [...shared, ...own.map(([, hash]) => hash)]) used.add(hash);
+      const { messages, next }: ReturnType<typeof reads.unseen> = await this.disk.read("unseen", after);
       for (let i = 0; i < messages.length && !this.#closed; i += PRUNED_AT_ONCE) {
         this.tx(() => {
           for (const [rid, sessionId, id] of messages.slice(i, i + PRUNED_AT_ONCE)) {
@@ -685,14 +680,8 @@ export class NodeStore {
         });
         await this.flushed();
       }
-      for (let i = 0; i < own.length && !this.#closed; i += PRUNED_AT_ONCE) {
-        this.#keep(...own.slice(i, i + PRUNED_AT_ONCE).map((args): Write => ({ op: "sharePrompt", args })));
-        await this.flushed();
-      }
       after = next;
     }
-    const unused = (await this.disk.read("promptHashes")).filter((hash) => !used.has(hash));
-    if (unused.length) this.#keep(...unused.map((hash): Write => ["DELETE FROM prompts WHERE hash = ?", [hash]]));
     return gone;
   }
 

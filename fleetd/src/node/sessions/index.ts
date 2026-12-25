@@ -113,7 +113,7 @@ import { beforeSetup, recordSetup } from "../worktree/outputs.ts";
 import { AUTOPUSH_EVERY_MS, pushTaskBranch } from "../worktree/autopush.ts";
 import { gitCommandEnv } from "../util.ts";
 import { IN_MEMORY } from "./disk-ops.ts";
-import { ITEMS_KEPT_MS, NodeStore, PROMPT_OWN_MS, SPANS_KEPT, yieldTurn, type SessionLocal, type SessionRow } from "./store.ts";
+import { ITEMS_KEPT_MS, NodeStore, SPANS_KEPT, yieldTurn, type SessionLocal, type SessionRow } from "./store.ts";
 import { Health } from "./health.ts";
 import { ownHomeDir, ownHomeEnv } from "../own_homes.ts";
 import { agentHomeDir, agentHomeEnv, agentHomesHere, briefLine as homeBriefLine, homeVars, intoHome, NO_XDG, prepareAgentHome, SHELL_HOME_ENV } from "../agent_home.ts";
@@ -5402,7 +5402,7 @@ exec /bin/sh "$@"
     }, wait);
   }
 
-  /** Prunes the steps older than ITEMS_KEPT_MS and what of the sessions nothing needs, a batch at a time with a pause
+  /** Prunes the steps older than ITEMS_KEPT_MS and the messages past what a chat shows, a batch at a time with a pause
    * between, so sends never queue behind it. How many steps went. */
   async pruneItems(pauseMs = ITEMS_PRUNE_PAUSE_MS): Promise<number> {
     const before = new Date(Date.now() - ITEMS_KEPT_MS).toISOString();
@@ -5416,7 +5416,7 @@ exec /bin/sh "$@"
     }
     if (gone) console.log(`${nowIso()} INFO pruned steps older than 30 days {"gone":${gone}}`);
     if (this.#stopping) return gone;
-    const messages = await this.store.pruneSessions(new Date(Date.now() - PROMPT_OWN_MS).toISOString(), () => Bun.sleep(pauseMs));
+    const messages = await this.store.pruneMessages(() => Bun.sleep(pauseMs));
     if (messages) console.log(`${nowIso()} INFO pruned messages past what a chat shows {"gone":${messages}}`);
     return gone;
   }

@@ -179,60 +179,49 @@ test("a chat's messages past what anything shows go from the file, and what each
       for (const id of numbered(500, "m")) store.putMessage("short", message(id));
     });
     const shown = await store.lastMessages("long");
-    expect(await store.pruneSessions("", turns)).toBe(58);
+    expect(await store.pruneMessages(turns)).toBe(58);
     await store.flushed();
     const left = (id: string) => n.outside((db) => db.query("SELECT id FROM messages WHERE session_id = ? ORDER BY rid").values(id).flat());
     expect([left("long"), left("short")]).toEqual([[...asked, ...numbered(560, "m").slice(60)], numbered(500, "m")]);
     expect(await store.lastMessages("long")).toEqual(shown);
     expect([store.message("long", "m40")?.text, store.message("long", "m41")]).toEqual(["said m40", undefined]);
-    expect(await store.pruneSessions("", turns)).toBe(0);
+    expect(await store.pruneMessages(turns)).toBe(0);
   } finally {
     await n.done();
   }
 });
 
-test("sessions unchanged for a day share one copy of the prompt they have, and each still starts with it", async () => {
+test("an older build a machine is put back on finds every session's prompt after the clean-up, and a prompt kept once for many is read too", async () => {
   const n = await node();
   try {
-    const prompt = "Work in small steps. ".repeat(500);
-    const put = (id: string, updatedAt: string, systemPrompt?: string, projectId = "p1") =>
-      n.store.commit({ summary: { sessionId: id, projectId, updatedAt } as SessionSummary, local: { cwd: `/${id}`, systemPrompt } as never }, [], false);
-    const [old, day, fresh] = ["2026-12-20T06:00:00.000Z", "2026-12-24T06:00:00.000Z", "2026-12-25T06:00:00.000Z"];
+    const at = "2026-10-01T06:00:00.000Z";
     n.store.tx(() => {
-      for (const id of numbered(120, "s")) put(id, old, prompt);
-      put("other", old, "another", "p2");
-      put("fresh", fresh, prompt);
-      put("none", old);
+      for (const id of numbered(120, "s")) n.store.commit({ summary: { sessionId: id, projectId: "p1", updatedAt: at } as SessionSummary, local: { cwd: `/${id}`, systemPrompt: "Work in small steps." } as never }, [], false);
+      for (const id of numbered(560, "m")) n.store.putMessage("s7", message(id));
     });
     await n.store.flushed();
-    const size = () => n.outside((db) => db.query<{ n: number }, []>("SELECT sum(length(local)) AS n FROM sessions").get()!.n);
-    const before = size();
-    await n.store.pruneSessions(day, turns);
-    const store = await n.restart();
-    expect(size()).toBeLessThan(before / 20);
-    const prompts = () => n.outside((db) => db.query("SELECT text FROM prompts ORDER BY text").values().flat());
-    expect(prompts()).toEqual([prompt, "another"]);
+    expect(await n.store.pruneItems(0, at)).toEqual([0, undefined]);
+    expect(await n.store.pruneMessages(turns)).toBe(60);
+    let store = await n.restart();
+    // As the builds before this one read a session: its row, and nothing beside it.
+    const older = (id: string) => n.outside((db) => JSON.parse(db.query<{ local: string }, [string]>("SELECT project_id, summary, local FROM sessions WHERE id = ?").get(id)!.local));
+    for (const id of numbered(120, "s")) expect(older(id)).toEqual({ cwd: `/${id}`, systemPrompt: "Work in small steps." });
 
-    const promptsOf = async () => {
-      const all: Record<string, unknown> = {};
-      for await (const { summary, local } of store.sessions()) all[summary.sessionId] = [local.cwd, local.systemPrompt, local.promptHash];
-      return all;
-    };
-    const every = Object.fromEntries([...numbered(120, "s"), "fresh"].map((id) => [id, [`/${id}`, prompt, undefined]]));
-    expect(await promptsOf()).toEqual({ ...every, other: ["/other", "another", undefined], none: ["/none", undefined, undefined] });
+    // The form a later build may write.
+    n.outside((db) => {
+      db.run("CREATE TABLE prompts (hash TEXT PRIMARY KEY, text TEXT NOT NULL)");
+      db.run("INSERT INTO prompts VALUES ('h1', 'Work in small steps.')");
+      db.run(`UPDATE sessions SET local = json_set(json_remove(local, '$.systemPrompt'), '$.promptHash', 'h1')`);
+    });
+    store = await n.restart();
+    const all: Record<string, unknown> = {};
+    for await (const { summary, local } of store.sessions()) all[summary.sessionId] = local;
+    expect(all).toEqual(Object.fromEntries(numbered(120, "s").map((id) => [id, { cwd: `/${id}`, systemPrompt: "Work in small steps." }])));
     await store.load("s7");
-    expect(store.session("s7")?.local).toEqual({ cwd: "/s7", systemPrompt: prompt } as never);
-    // One that goes on has its own again.
+    // One that changes has its own in its row again.
     store.commit(store.session("s7")!, [], false);
     await store.flushed();
-    const own = () => n.outside((db) => db.query("SELECT id FROM sessions WHERE json_extract(local, '$.systemPrompt') IS NOT NULL ORDER BY id").values().flat());
-    expect(own()).toEqual(["fresh", "s7"]);
-    // A prompt goes with the last session that has it.
-    store.forgetSessions("p2", ["other"]);
-    await store.pruneSessions(day, turns);
-    await store.flushed();
-    expect([prompts(), own()]).toEqual([[prompt], ["fresh"]]);
-    expect(await promptsOf()).toEqual({ ...every, none: ["/none", undefined, undefined] });
+    expect(older("s7")).toEqual({ cwd: "/s7", systemPrompt: "Work in small steps." });
     expect(store.misses).toBe(0);
   } finally {
     await n.done();
