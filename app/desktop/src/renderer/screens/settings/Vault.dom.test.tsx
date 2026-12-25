@@ -7,7 +7,7 @@
 // older hub's items are one list. A new item opens whatever the search shows; the trash has no add button and counts
 // an item's days left; an activity row says "refused" once and names no id; an import or a pasted .env that hits an
 // error keeps going with the rest, names what failed and retries only those, and updates variables the bot already has.
-import { act, type ReactNode } from "react";
+import { act, StrictMode, type ReactNode } from "react";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { VaultAuditEntry, VaultImportCandidate, VaultItemSummary } from "../../../shared/contracts";
 import type { CallOutcome, HubFrame } from "../../../shared/hub";
@@ -172,13 +172,15 @@ const render = async (hash: string, features: string[] = TEAM, page?: ReactNode,
   };
   await act(async () => {
     dom.root.render(
-      <UiProvider>
-        <DataProvider layer={createDataLayer(hub)}>
-          {page ?? (
-            <SettingsSheet onClose={() => undefined} />
-          )}
-        </DataProvider>
-      </UiProvider>,
+      <StrictMode>
+        <UiProvider>
+          <DataProvider layer={createDataLayer(hub)}>
+            {page ?? (
+              <SettingsSheet onClose={() => undefined} />
+            )}
+          </DataProvider>
+        </UiProvider>
+      </StrictMode>,
     );
     await Promise.resolve();
   });

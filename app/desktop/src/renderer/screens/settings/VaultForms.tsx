@@ -259,12 +259,12 @@ export function PasteEnvDialog({ whose, items, onClose }: { whose: Whose; items:
   const [problem, setProblem] = useState<string | null>(null);
   // Closing mid-batch stops unsent variables from being written after the dialog is gone.
   const cancelled = useRef(false);
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    cancelled.current = false;
+    return () => {
       cancelled.current = true;
-    },
-    [],
-  );
+    };
+  }, []);
   const dismiss = () => {
     cancelled.current = true;
     onClose();
