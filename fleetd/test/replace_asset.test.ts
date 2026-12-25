@@ -247,3 +247,34 @@ test("a slow large upload in slot 1 does not head-of-line-block the rest of a >6
   expect(events).not.toContain("blocked asset-1.bin");
   expect(r.names()).toHaveLength(8);
 });
+
+test("side_by_side does not falsely fail when wait -n reaps two jobs at once and later returns 127, and still reports real failures", () => {
+  const scripts = [REPLACE, join(REPLACE, "../web-prune.sh")];
+  for (const script of scripts) {
+    // Reproduces bash 4.4-5.2's double-reap on `wait -n`: reaping two finished jobs in one `wait -n` leaves a
+    // subsequent `wait -n` with no child left (exit 127) even when every job succeeded.
+    const harness = `
+set -euo pipefail
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+eval "$(sed -n '/^side_by_side()/,/^}/p' "$1")"
+wait() {
+  if [ "\${1:-}" = -n ]; then
+    builtin wait -n || return $?
+    builtin wait -n 2>/dev/null || true
+    return 0
+  fi
+  builtin wait "$@"
+}
+ok() { /bin/true; }
+fail7() { [ "$1" != 7 ]; }
+side_by_side ok 1 2 3 4 5 6 7 8 9 10
+if side_by_side fail7 1 2 3 4 5 6 7 8 9 10; then
+  echo "expected fail7 to fail" >&2
+  exit 2
+fi
+`;
+    const proc = Bun.spawnSync(["bash", "-c", harness, "--", script], { stdout: "pipe", stderr: "pipe" });
+    expect([basename(script), proc.exitCode, proc.stderr.toString()]).toEqual([basename(script), 0, ""]);
+  }
+});

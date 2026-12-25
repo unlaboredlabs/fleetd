@@ -31,24 +31,27 @@ side_by_side() {
   shift
   [ $# -gt 0 ] || return 0
   if [ "${BASH_VERSINFO[0]:-0}" -gt 4 ] || { [ "${BASH_VERSINFO[0]:-0}" -eq 4 ] && [ "${BASH_VERSINFO[1]:-0}" -ge 3 ]; }; then
-    local rc=0
+    # Each job marks its own failure and plain `wait` drains the rest, because bash 4.4-5.2 can return 127 from
+    # `wait -n` when two jobs exit together even though every job succeeded.
+    local flag="$work/side-failed-$$-$RANDOM"
+    rm -f "$flag"
     (
-      failed=0 running=0
+      running=0
       for arg in "$@"; do
-        "$run" "$arg" &
+        { "$run" "$arg" || : > "$flag"; } &
         running=$((running + 1))
         if [ "$running" -ge 6 ]; then
-          wait -n || failed=1
+          wait -n || true
           running=$((running - 1))
         fi
       done
-      while [ "$running" -gt 0 ]; do
-        wait -n || failed=1
-        running=$((running - 1))
-      done
-      exit "$failed"
-    ) || rc=$?
-    return "$rc"
+      wait
+    )
+    if [ -e "$flag" ]; then
+      rm -f "$flag"
+      return 1
+    fi
+    return 0
   fi
   local failed=0 pids=() pid
   for arg in "$@"; do
