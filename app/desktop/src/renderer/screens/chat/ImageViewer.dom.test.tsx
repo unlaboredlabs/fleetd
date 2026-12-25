@@ -86,6 +86,8 @@ it("keeps a pinch's zoom through the click Safari sends after it, and a tap late
   await finger("pointermove", 1, 100, 300);
   await finger("pointermove", 2, 300, 300);
   await finger("pointerup", 1, 100, 300);
+  // The second finger may stay a while: the click comes after it.
+  await act(() => new Promise((done) => setTimeout(done, 350)));
   await finger("pointerup", 2, 300, 300);
   await click();
   expect(zoom()).toBe("200%");

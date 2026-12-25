@@ -180,7 +180,8 @@ export function ImageViewer({ project, item, bubbles, strips, at, onAt }: { proj
   };
   const onPointerUp = (e: PointerEvent) => {
     const d = drag.current;
-    if (fingers.current.delete(e.pointerId) && pinch.current !== undefined) {
+    // Each finger of a pinch, also the one left when the first is up: the click comes after the last. Only a pinch has no drag.
+    if (fingers.current.delete(e.pointerId) && d === undefined) {
       pinch.current = undefined;
       pinchedAt.current = e.timeStamp;
     }
