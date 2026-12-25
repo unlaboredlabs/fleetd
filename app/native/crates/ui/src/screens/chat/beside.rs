@@ -7,6 +7,7 @@ use std::borrow::Cow;
 use link::model::{Author, Command, Conn, Message, Notice, Tone};
 use rune::{El, Spring, Transition, Tx, col, row, text};
 
+use super::steps::{self, Steps};
 use super::turn::{self, Act, Facts, Line, Step, Wait};
 use super::{App, Look, bubble, open_bot};
 use crate::face::Mood;
@@ -53,6 +54,8 @@ pub struct Beside {
     opened: bool,
     stirred: bool,
     second: i64,
+    /// The turn's last steps, while they are open over the line.
+    pub(super) steps: Option<Steps>,
     /// The window's clock, as last heard.
     pub clock: f64,
     due: Option<f64>,
@@ -69,10 +72,27 @@ impl Beside {
         };
     }
 
+    /// The words are a step it takes now: a press shows the ones before.
+    pub(super) fn at_it(&self) -> bool {
+        matches!(self.hold, Hold::Shown(_)) && matches!(self.wait, Some(Wait::Thinking | Wait::Working(None) | Wait::Writing(_)))
+    }
+
+    /// The step on show, when it has words of its own.
+    pub(super) fn doing(&self) -> Option<&str> {
+        self.doing.as_deref()
+    }
+
     /// The conversation ends with the bot, or with the room for it.
     pub fn row(&self) -> bool {
         self.hold != Hold::None || self.notice.is_some()
     }
+}
+
+/// From when on its steps are this turn's: since it began, or, when that wasn't seen, since my message.
+pub(super) fn since(s: &App) -> Option<i64> {
+    let f = facts(s);
+    let (began, ended) = f.turn.map_or((None, None), |t| (t.began, t.ended));
+    began.filter(|b| ended.is_none_or(|e| *b >= e)).or(f.asked.max(ended.filter(|_| f.asked.is_some())))
 }
 
 fn person(m: &Message) -> bool {
@@ -213,6 +233,9 @@ pub(super) fn look(s: &mut App) -> bool {
     let is = (b.hold, b.wait.clone(), b.doing.clone(), b.notice.clone());
     b.changed |= is != was.0 || b.stirred != was.1 || (counts && b.second != was.2);
     b.due = due.into_iter().reduce(f64::min);
+    if b.steps.is_some() && !b.at_it() {
+        steps::close(s);
+    }
     waits
 }
 
@@ -337,7 +360,8 @@ fn said(b: &Beside, line: &Line, l: &Look) -> El {
         Tone::Warning => t.warning,
         Tone::Danger => t.danger,
     };
-    let ink = if line.lit && !l.still { t.text } else { ink };
+    let open = b.steps.is_some() && b.at_it();
+    let ink = if open || (line.lit && !l.still) { t.text } else { ink };
     let words = text(line.words.clone()).font(theme::md()).color(ink).a11y_hidden();
     let words = if line.whole { words.wrap().shrink() } else { words.truncate() };
     let words = if line.lit && !l.still { light::through(t, words) } else { words };
@@ -359,6 +383,9 @@ fn said(b: &Beside, line: &Line, l: &Look) -> El {
         .children(count)
         .transition(rises(l.still));
     let all = row().key("beside.words").grow(1.0).min_w(0.0).items_baseline().gap(10.0);
+    if b.at_it() && !line.whole {
+        return all.child(steps::opener(one, b.steps.is_some(), t));
+    }
     if act.is_none() {
         return all.child(one);
     }

@@ -6,6 +6,7 @@ use link::calls::Heard as Any;
 use link::calls::agents::{self, AgentsIn, Ask, Frame, Heard, Page, Prompt, Told, WorkIn};
 use link::calls::automations;
 use link::calls::files;
+use link::calls::models;
 use link::calls::plan;
 use link::calls::pulls;
 use link::calls::screens;
@@ -366,6 +367,100 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     any
 }
 
+/// A chat with a bot at its turn, or between two. `qa/chat.ts` makes it.
+fn chat(s: &mut State) {
+    let name = std::env::var("FLEETD_FIXTURE").unwrap_or("native-chat".into());
+    *s = fixture::load(&name, "storefront");
+    s.features
+        .extend(["ai_chips", "chat_find_pins"].map(String::from));
+    let bot = s.open.clone().expect("a bot");
+    let bytes = fixture::read(&name);
+    let json = Json::parse(&bytes).expect("JSON");
+    let phase = json.get("state").and_then(|s| s.get("phase")?.str());
+    if phase.as_deref() == Some("retrying") {
+        s.apply(super::find::away());
+    }
+    let mut owned = Vec::new();
+    for call in json.get("calls").and_then(Json::items).expect("calls") {
+        let output = |key| call.get("outcome")?.get("output")?.get(key);
+        let of = call.get("input").and_then(|i| i.get("attachmentId")?.str());
+        match call.get("tool").and_then(Json::str).as_deref() {
+            Some("decisions_list") => {
+                let all = output("decisions").and_then(Json::items);
+                let id = |d: Json| Some((d.get("decisionId")?.str()?.into_owned(), None));
+                owned.extend(all.into_iter().flatten().filter_map(id));
+            }
+            Some("status_get") => {
+                let rows = output("rows").and_then(Json::items);
+                let mine =
+                    |r: &Json| r.get("projectRef").and_then(BotId::wire).as_ref() == Some(&bot);
+                let row = rows.and_then(|mut r| r.find(mine)).expect("the bot's row");
+                let word = |key| Some(row.get(key)?.str()?.into_owned());
+                let turn = s.turns.entry(bot.clone()).or_default();
+                let stopped = word("state").as_deref() == Some("blocked");
+                turn.blocked = word("blockedReason").filter(|_| stopped);
+                turn.paused = word("usagePausedOn");
+            }
+            Some("ai_chip_catalog") => {
+                let all = call
+                    .get("outcome")
+                    .and_then(|o| models::Catalog::wire(o.get("output")?));
+                let all = models::Heard::Catalog(Ok(all.expect("models")));
+                s.apply(Event::Heard(Any::Models(all)));
+            }
+            Some("chat_message_pins") => {
+                let bytes = call.get("outcome").and_then(|o| o.get("output"));
+                let pins = bytes.and_then(|o| Vec::<agents::Pin>::wire(o.get("pins")?));
+                let pins = Heard::Pins(bot.clone(), Ok(pins.expect("pins")));
+                s.apply(Event::Heard(Any::Agents(pins)));
+            }
+            Some("ai_presets_get") => {
+                let all = Vec::<models::Preset>::wire(output("presets").expect("presets"));
+                let all = models::Heard::Presets(Ok(all.expect("presets")));
+                s.apply(Event::Heard(Any::Models(all)));
+            }
+            Some("attachment_get") => owned.extend(of.map(|id| {
+                let file = link::model::File {
+                    attachment: id.clone().into_owned(),
+                    name: output("name").and_then(Json::str).expect("a name").into(),
+                    mime: output("mime").and_then(Json::str).expect("a kind").into(),
+                    bytes: output("bytes").and_then(Json::u64).unwrap_or(0),
+                };
+                (id.into_owned(), Some(file))
+            })),
+            _ => {}
+        }
+    }
+    s.apply(Event::Heard(Any::Plan(plan::Heard::Owned(
+        bot.clone(),
+        owned,
+    ))));
+    let began = s.messages.last().map(|m| m.at);
+    s.turns.entry(bot.clone()).or_default().began = began;
+    if name.contains("nudge") {
+        let last = s.messages.last().expect("a message");
+        let look = link::model::Look {
+            message: last.id.clone(),
+            at: last.at,
+            reason: "the new receipt page".into(),
+        };
+        s.turns.entry(bot.clone()).or_default().looks = vec![look];
+    }
+    // Who works comes at once; the turn's steps once the line is pressed: `--script` presses it before then.
+    let answers = answers(s, &name).into_iter().filter_map(|h| match h {
+        Heard::Agents { .. } => Some((100.0, h)),
+        Heard::Work { work: Ok(work), .. } => {
+            Some((900.0, Heard::Turn(bot.clone(), Ok(work.steps))))
+        }
+        _ => None,
+    });
+    fixture::answers(
+        answers
+            .map(|(t, h)| (t, Event::Heard(Any::Agents(h))))
+            .collect(),
+    );
+}
+
 fn offline(s: &mut State) {
     s.apply(Event::Conn(Conn::Offline {
         hub: "http://devbox:4790".into(),
@@ -398,6 +493,7 @@ pub const ALL: &[crate::Scene] = &[
     ("panel-over", |s| page(s, Place::Agent, "T13")),
     ("panel-failed", |s| page(s, Place::Agent, "T14")),
     ("panel-pins", pins),
+    ("chat", chat),
     ("panel-simple", simple),
     ("panel-simple-none", |s| {
         simple(s);

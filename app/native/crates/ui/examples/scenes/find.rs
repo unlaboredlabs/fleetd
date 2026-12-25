@@ -128,7 +128,7 @@ fn gap(s: &mut State, offline: bool) {
     s.open_chat(bot, id);
 }
 
-fn away() -> Event {
+pub(super) fn away() -> Event {
     Event::Conn(Conn::Offline {
         hub: "http://devbox:4790".into(),
         cloud: false,

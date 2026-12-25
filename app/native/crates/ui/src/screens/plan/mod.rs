@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use link::calls::plan::feed::{Kind, types};
 use link::calls::plan::{Ask, Heard, History, Letter, Show};
 use link::conn::CallError;
-use link::model::BotId;
+use link::model::{BotId, File};
 use rune::{Cx, El, Tx, col};
 
 use super::Part;
@@ -49,6 +49,8 @@ pub struct State {
     bots: HashMap<BotId, Held>,
     /// Agents and orders by id, by their titles.
     names: HashMap<String, String>,
+    /// The decisions and files each bot is known to have, by id; a file by what it is.
+    owned: HashMap<BotId, HashMap<String, Option<File>>>,
     /// The panel's tab on show.
     tab: Option<Tab>,
     /// Whether the History tab shows the decisions.
@@ -278,6 +280,10 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
             plan.names.extend(names);
             plan.version += 1;
         }
+        Heard::Owned(bot, all) => {
+            plan.owned.entry(bot).or_default().extend(all);
+            plan.version += 1;
+        }
         Heard::Decisions(bot, got) => plan.decided(&bot, |h| h.hear(got)),
         Heard::History { bot, only, before, got, last } => {
             let got = got.map(|(lines, more)| (lines, more, last));
@@ -299,6 +305,7 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
             }
         }
         Heard::Undone(undo, item, got) => feed::undone(s, &undo, item, got),
+        Heard::Unseen(look) => super::chat::waiting::unseen(s, &look),
     }
 }
 
@@ -324,6 +331,30 @@ pub fn name<'a>(s: &'a App, id: &str) -> Option<&'a str> {
 /// Asks what the agents and orders in `ids` are called, each once.
 pub fn names(s: &App, ids: Vec<String>) {
     ask(s, Ask::Name(ids));
+}
+
+/// Asks whether the open bot has these decisions and files, but for those it is known to have.
+pub fn own(s: &App, mut ids: Vec<String>) {
+    let Some(bot) = &s.open else {
+        return;
+    };
+    if let Some(known) = s.screens.plan.owned.get(bot) {
+        ids.retain(|id| !known.contains_key(id));
+    }
+    if !ids.is_empty() {
+        ask(s, Ask::Own(bot.clone(), ids));
+    }
+}
+
+/// The open bot's file of this id, once the workspace said that it has one.
+pub fn file<'a>(s: &'a App, id: &str) -> Option<&'a File> {
+    s.screens.plan.owned.get(s.open.as_ref()?)?.get(id)?.as_ref()
+}
+
+/// What the open bot calls a decision or a file of its own; a decision has no other name than its id.
+pub fn owned<'a>(s: &'a App, id: &str) -> Option<&'a str> {
+    let (id, file) = s.screens.plan.owned.get(s.open.as_ref()?)?.get_key_value(id)?;
+    Some(file.as_ref().map_or(id, |f| &f.name))
 }
 
 /// Another number at each change of a name or a message between agents.
@@ -368,7 +399,7 @@ fn pull(s: &mut App, bot: &BotId, url: &str, tx: &mut Tx) {
 }
 
 /// Opens the bot's decisions at one.
-fn show_decision(s: &mut App, bot: &BotId, id: &str, tx: &mut Tx) {
+pub fn show_decision(s: &mut App, bot: &BotId, id: &str, tx: &mut Tx) {
     go(s, Place::Tab(bot.clone(), Tab::History), tx);
     decided::open(s, bot, Some(id), tx);
 }

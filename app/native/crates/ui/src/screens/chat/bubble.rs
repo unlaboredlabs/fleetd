@@ -1,6 +1,9 @@
 //! One message: who says it, what it answers, its bubbles and blocks, what stands beside them on hover.
 
-use link::model::{Author, Block, Bot, Image, Mention, Message, Named, Part, Quote, Relay};
+use link::calls::plan::{Ask, feed};
+use link::model::{
+    Author, Block, Bot, Came, Conn, Held, Image, Mention, Message, Named, Part, Quote, Relay,
+};
 use rune::{El, PointerPress, Span, Tx, col, rich, row, text};
 
 use super::{ids, markdown};
@@ -11,6 +14,7 @@ use crate::face::{self, Mood};
 use crate::icons::{self, icon};
 use crate::kit::{self, Item, Menu, Selects, item};
 use crate::screens::files;
+use crate::screens::settings::{self, Page};
 use crate::screens::panel::pins;
 use crate::theme::{self, QUICK, Theme, Weight, radius};
 use crate::words;
@@ -44,6 +48,16 @@ fn who(s: &State, m: &Message, l: &Look) -> Who {
         };
     }
     let bot = s.bots.iter().find(|b| s.open.as_ref() == Some(&b.id));
+    if let (Author::Agent, Some(from)) = (&m.author, &m.from) {
+        let bot = s.bots.iter().find(|b| b.id == from.bot);
+        return Who {
+            name: bot.map_or(&from.title, |b| &b.title).clone(),
+            face: match bot {
+                None => kit::person(l.t, &from.title, 20.0),
+                bot => face_of(s, l, bot, Mood::Idle, 20.0),
+            },
+        };
+    }
     if let (Author::Agent, Some(by)) = (&m.author, &m.by) {
         return Who {
             name: by.clone(),
@@ -75,16 +89,29 @@ pub fn message(s: &State, m: &Message, first: bool, end: bool, l: &Look) -> El {
     out = if mine { out.items_end() } else { out.items_start() };
     if first && !mine {
         let who = who(s, m, l);
-        out = out.child(
-            row()
-                .max_w(l.wide)
-                .items_center()
-                .gap(4.0)
-                .mb(1.0)
-                .child(who.face)
-                .child(text(who.name).font(theme::md().strong()).color(t.text).truncate().min_w(0.0))
-                .a11y_hidden(),
-        );
+        let head = row()
+            .max_w(l.wide)
+            .items_center()
+            .gap(4.0)
+            .mb(1.0)
+            .child(who.face)
+            .child(text(who.name.clone()).font(theme::md().strong()).color(t.text).truncate().min_w(0.0));
+        out = out.child(match m.from.as_deref().filter(|_| m.author == Author::Agent) {
+            // It was written in another bot's chat, and stands there.
+            Some(from) => {
+                let (bot, at) = (from.bot.clone(), from.message.clone());
+                let says = format!("Open direct message from {}", who.name);
+                head.key(format!("source.{key}"))
+                    .role("link")
+                    .label(says.clone())
+                    .help(says)
+                    .focusable(true)
+                    .cursor(rune::Cursor::Pointer)
+                    .child(icon(&icons::MAIL, 13.0, t.quiet))
+                    .on_press(move |s: &mut State, _: &mut Tx| s.open_chat(bot.clone(), Some(at.clone())))
+            }
+            None => head.a11y_hidden(),
+        });
     }
     if let Some(q) = &m.reply_to {
         out = out.child(answers(t, q, mine, l.wide));
@@ -126,8 +153,8 @@ pub fn message(s: &State, m: &Message, first: bool, end: bool, l: &Look) -> El {
     if m.stopped {
         out = out.child(text("Stopped").font(theme::xs()).color(t.quiet).px(14.0));
     }
-    if let Some(why) = &m.failed {
-        out = out.child(unsent(t, &key, why));
+    if queued(s, m) || m.failed.is_some() {
+        out = out.child(unsent(t, &key, m.failed.as_deref()));
     }
     out
 }
@@ -239,9 +266,9 @@ fn line(s: &State, m: &Message, part: &Part, p: &Place, l: &Look) -> El {
         }
         None => bubble(s, m, part, p, most, l),
     };
-    let (words, quote) = about(m, p.part);
+    let (_, quote) = about(m, p.part);
     let key = super::keys::name(p.key, p.part);
-    let menu_quote = quote.clone();
+    let items = menu_of(m, p.part);
     let body = super::ringed(s, t, p.key, body)
         .key(key.clone())
         .label(quote.as_ref().map_or("On its way".into(), |q| q.text.clone()))
@@ -249,8 +276,7 @@ fn line(s: &State, m: &Message, part: &Part, p: &Place, l: &Look) -> El {
         .tab_index(-1)
         .focus_ring(2.0, 2.0, t.focus)
         .on_secondary_press(move |s: &mut State, at: PointerPress, _: &mut Tx| {
-            let (words, quote) = (words.clone(), menu_quote.clone());
-            s.menu = Some(Menu::at(at, "Message", move |s| menu(s, &words, quote.as_ref())));
+            s.menu = Some(Menu::at(at, "Message", items.clone()));
         });
     // Beside a wide block there is no room; its menu holds the same.
     if wide {
@@ -277,7 +303,7 @@ fn line(s: &State, m: &Message, part: &Part, p: &Place, l: &Look) -> El {
     } else {
         aside.children(answer).child(time.a11y_hidden())
     };
-    let mark = receipt(m, p, l);
+    let mark = receipt(m, p, l).filter(|_| !queued(s, m));
     let stamp = (!mine && p.last && m.took > 0 && !l.simple).then(|| {
         row().h(34.0).items_center().absolute(0.0, 0.0).child(
             text(format!("Worked for {}", span(m.took)))
@@ -317,17 +343,21 @@ pub(crate) fn plain_icon(t: &Theme, key: &str, glyph: &'static rune::Icon, label
         .child(icon(glyph, 14.0, t.quiet))
 }
 
-/// Beside the last thing you sent: it goes, or the hub has it.
+/// Beside what you sent: that it goes, or how the bot has it. An older one says only what is out of the ordinary.
 fn receipt(m: &Message, p: &Place, l: &Look) -> Option<El> {
     let t = l.t;
-    if !l.sent || m.failed.is_some() || !p.end {
+    if !m.mine || m.failed.is_some() || !p.end {
         return None;
     }
-    let (color, says) = if m.seq == 0 {
-        (t.faint, "Sending")
-    } else {
-        (t.quiet, "Sent")
-    };
+    let mut says = went(m, l.sent).unwrap_or_default();
+    if let Some(client) = &m.client {
+        says += if says.is_empty() { "From " } else { " · from " };
+        says += client;
+    }
+    if says.is_empty() {
+        return None;
+    }
+    let color = if m.seq == 0 { t.faint } else { t.quiet };
     Some(
         row()
             .key("receipt")
@@ -335,10 +365,34 @@ fn receipt(m: &Message, p: &Place, l: &Look) -> Option<El> {
             .size(16.0, 16.0)
             .mr(4.0)
             .mb(12.0)
-            .help(says)
+            .help(says.clone())
             .label(says)
             .child(icon(&icons::CHECK, 12.0, color)),
     )
+}
+
+/// Written while there is no connection: it goes by itself, and can be taken back until then.
+pub(super) fn queued(s: &State, m: &Message) -> bool {
+    m.seq == 0 && m.failed.is_none() && m.client_id.is_some() && matches!(s.conn, Conn::Offline { .. })
+}
+
+fn went(m: &Message, last: bool) -> Option<String> {
+    let says = match m.came {
+        _ if m.seq == 0 => "Sending…",
+        Came::Now => "Delivered; the bot stopped its step to read this",
+        _ if !last => return None,
+        Came::Turn => "Delivered",
+        Came::Step => "Delivered; the bot reads it at its next step",
+        Came::Queued => match (&m.payer, &m.waits) {
+            (Some(why), _) => return Some(why.clone()),
+            (_, Some(machine)) => {
+                return Some(format!("Sent; it waits for {machine} to come back online"));
+            }
+            _ => "Sent; the bot takes it when it’s free",
+        },
+        Came::Unsaid => "Sent",
+    };
+    Some(says.into())
 }
 
 fn bubble(s: &State, m: &Message, part: &Part, p: &Place, most: f32, l: &Look) -> El {
@@ -372,6 +426,7 @@ fn bubble(s: &State, m: &Message, part: &Part, p: &Place, most: f32, l: &Look) -
     let said = if l.simple { markdown::read } else { markdown::said };
     let mut read = if m.mine { said(&part.text) } else { said(&files::marked(&part.text)) };
     markdown::named(&mut read, &m.mentions, &s.me.id);
+    markdown::picked(&mut read, &m.text, &m.chips);
     ids::name(s, &mut read);
     let id = format!("{}.{}", p.key, p.part);
     let reports = if m.mine { None } else { files::cards(s, t, &part.text, &id) };
@@ -437,7 +492,8 @@ fn answers(t: &Theme, q: &Quote, mine: bool, wide: f32) -> El {
     }
 }
 
-fn unsent(t: &'static Theme, key: &str, why: &str) -> El {
+/// Under one that isn't on its way: why, and what can be done.
+fn unsent(t: &'static Theme, key: &str, why: Option<&str>) -> El {
     let act = |label: &'static str, name: &str, run: fn(&mut State, &str, &mut Tx)| {
         let id = key.to_string();
         rich(label, vec![Span::new(0, label.len()).underline(t.text)])
@@ -453,17 +509,24 @@ fn unsent(t: &'static Theme, key: &str, why: &str) -> El {
         .items_center()
         .gap(8.0)
         .child(
-            text(format!("Not sent: {why}"))
+            text(why.map_or("Queued; sends when the connection is back".into(), |why| format!("Not sent: {why}")))
                 .font(theme::xs())
-                .color(t.danger),
+                .color(if why.is_some() { t.danger } else { t.quiet })
+                .wrap()
+                .shrink(),
         )
-        .child(act("Try again", "again", super::again))
+        .children(why.map(|_| act("Try again", "again", super::again)))
         .child(act("Edit", "edit", super::take_back))
+        .child(act("Dismiss", "dismiss", |s, key, _| {
+            super::give_up(s, key);
+        }))
 }
 
 /// What a bubble's menu copies and answers. What isn't on the hub yet can't be answered.
 pub(super) fn about(m: &Message, part: usize) -> (String, Option<Quote>) {
-    let words = m.parts.get(part).map_or(m.text.as_str(), |p| p.text.as_str()).trim();
+    // A text between bots is drawn as one.
+    let part_of = m.parts.get(part).filter(|_| m.relay.is_none());
+    let words = part_of.map_or(m.text.as_str(), |p| p.text.as_str()).trim();
     let quote = Quote {
         id: m.id.clone(),
         part: part as u32,
@@ -473,7 +536,13 @@ pub(super) fn about(m: &Message, part: usize) -> (String, Option<Quote>) {
     (words.to_string(), (m.seq != 0).then_some(quote))
 }
 
-pub(super) fn menu(s: &State, words: &str, quote: Option<&Quote>) -> Vec<Item> {
+/// A bubble's menu. What two bots wrote each other isn't for the person to answer.
+pub(super) fn menu_of(m: &Message, part: usize) -> impl Fn(&State) -> Vec<Item> + Clone + 'static {
+    let ((words, quote), answers) = (about(m, part), m.relay.is_none());
+    move |s| menu(s, &words, quote.as_ref(), answers)
+}
+
+fn menu(s: &State, words: &str, quote: Option<&Quote>, answers: bool) -> Vec<Item> {
     let mut items = Vec::new();
     if !words.is_empty() {
         let (plain, source) = (plain(words), words.to_string());
@@ -485,15 +554,17 @@ pub(super) fn menu(s: &State, words: &str, quote: Option<&Quote>) -> Vec<Item> {
         items.push(item("Copy as Markdown", move |_, tx| tx.copy(source.clone())).into());
     }
     if let Some(quote) = quote.cloned() {
-        if !items.is_empty() {
-            items.push(Item::Line);
+        if answers {
+            if !items.is_empty() {
+                items.push(Item::Line);
+            }
+            let answer = quote.clone();
+            items.push(
+                item("Reply", move |s, tx| reply(s, answer.clone(), tx))
+                    .icon(&icons::REPLY)
+                    .into(),
+            );
         }
-        let answer = quote.clone();
-        items.push(
-            item("Reply", move |s, tx| reply(s, answer.clone(), tx))
-                .icon(&icons::REPLY)
-                .into(),
-        );
         let pinned = s.open.as_ref().and_then(|bot| pins::is(s, bot, &quote.id));
         if let Some(pinned) = pinned {
             let (says, glyph) = if pinned { ("Unpin", &icons::PIN_OFF) } else { ("Pin", &icons::PIN) };
@@ -502,7 +573,9 @@ pub(super) fn menu(s: &State, words: &str, quote: Option<&Quote>) -> Vec<Item> {
                     pins::set(s, bot, &quote.id, !pinned);
                 }
             };
-            items.push(Item::Line);
+            if !items.is_empty() {
+                items.push(Item::Line);
+            }
             items.push(item(says, set).icon(glyph).into());
         }
     }
@@ -589,10 +662,19 @@ pub fn relays(s: &State, all: &[Message], first: bool, l: &Look) -> El {
         .hover_motion(QUICK, QUICK)
         .role("button")
         .focusable(true)
+        .tab_index(-1)
+        .focus_ring(2.0, 1.0, t.focus)
         .expanded(open)
         .label(format!("{says} {name}"))
         .key(format!("relay.{key}"));
-    let quiet = |words: String| text(words).font(theme::xs().medium()).color(t.quiet).nowrap();
+    if let [one] = all {
+        let items = menu_of(one, 0);
+        label = label.on_secondary_press(move |s: &mut State, at: PointerPress, _: &mut Tx| {
+            s.menu = Some(Menu::at(at, "Message", items.clone()));
+        });
+    }
+    let ink = if open { t.text } else { t.quiet };
+    let quiet = |words: String| text(words).font(theme::xs().medium()).color(ink).group_color(t.text).nowrap();
     label = label
         .child(quiet(says))
         .child(face_of(s, l, bot, Mood::Idle, 16.0))
@@ -605,18 +687,30 @@ pub fn relays(s: &State, all: &[Message], first: bool, l: &Look) -> El {
             ids::name(s, &mut read);
             let head = if m.relay == Some(Relay::To) { "Sent" } else { "Received" };
             let head = format!("{head} {}", words::clock(m.at, l.h24));
-            let key = super::rows::key(m);
-            let one = col()
-                .key(super::keys::name(key, 0))
-                .w_full()
-                .px(14.0)
-                .py(10.0)
-                .gap(4.0)
-                .radius(radius::MD)
-                .fill(t.hover)
-                .child(text(head).font(theme::xs()).color(t.faint))
-                .child(prose::blocks(Ink::page(t, &s.screens.chat.flips), &m.id, &read, theme::md()));
-            list = list.child(super::ringed(s, t, key, one));
+            let (key, items) = (rows::key(m), menu_of(m, 0));
+            let ink = Ink::page(t, &s.screens.chat.flips);
+            list = list.child(super::ringed(
+                s,
+                t,
+                key,
+                col()
+                    .key(super::keys::name(key, 0))
+                    .label(format!("{head}: {}", excerpt(&m.text)))
+                    .focusable(true)
+                    .tab_index(-1)
+                    .focus_ring(2.0, 2.0, t.focus)
+                    .on_secondary_press(move |s: &mut State, at: PointerPress, _: &mut Tx| {
+                        s.menu = Some(Menu::at(at, "Message", items.clone()));
+                    })
+                    .w_full()
+                    .px(14.0)
+                    .py(10.0)
+                    .gap(4.0)
+                    .radius(radius::MD)
+                    .fill(t.hover)
+                    .child(text(head).font(theme::xs()).color(t.faint))
+                    .child(prose::blocks(ink, &format!("{key}.0."), &read, theme::md())),
+            ));
         }
         list
     });
@@ -628,8 +722,95 @@ pub fn relays(s: &State, all: &[Message], first: bool, l: &Look) -> El {
         .children(body)
 }
 
+/// A line for the bot's memory that waits for an admin, folded: pressed, its words and what can be done about it.
+fn held(s: &State, m: &Message, held: &Held, l: &Look) -> El {
+    let t = l.t;
+    let key = rows::key(m).to_string();
+    let open = s.screens.chat.flips.contains(&key);
+    let flip = key.clone();
+    let label = row()
+        .items_center()
+        .gap(6.0)
+        .px(10.0)
+        .py(3.0)
+        .radius(radius::SM)
+        .hover(t.hover)
+        .hover_motion(QUICK, QUICK)
+        .role("button")
+        .focusable(true)
+        .tab_index(-1)
+        .focus_ring(2.0, 1.0, t.focus)
+        .expanded(open)
+        .label("Waiting for an admin's OK")
+        .key(format!("held.{key}"))
+        .child(
+            text("Waiting for an admin's OK")
+                .font(theme::xs().medium())
+                .color(if open { t.text } else { t.quiet })
+                .group_color(t.text)
+                .nowrap(),
+        )
+        .child(
+            text(words::clock(m.at, l.h24))
+                .font(theme::xs().features("'tnum' 1"))
+                .color(t.faint)
+                .nowrap(),
+        )
+        .on_press(move |s: &mut State, _: &mut Tx| s.screens.chat.flip(&flip));
+    let act = |name: &str, says: &'static str, run: fn(&mut State, String, &mut Tx)| {
+        let id = m.id.clone();
+        row()
+            .key(format!("held.{name}.{key}"))
+            .role("button")
+            .label(format!("{says} “{}”", held.text))
+            .focusable(true)
+            .tab_index(-1)
+            .cursor(rune::Cursor::Pointer)
+            .child(text(says).font(theme::sm()).color(t.link))
+            .on_press(move |s: &mut State, tx: &mut Tx| run(s, id.clone(), tx))
+    };
+    let body = open.then(|| {
+        let says = |words: &str, color, style| {
+            let mut read = markdown::said(words);
+            ids::name(s, &mut read);
+            let ink = Ink { text: color, ..Ink::page(t, &s.screens.chat.flips) };
+            prose::blocks(ink, &format!("{key}."), &read, style)
+        };
+        col()
+            .max_w(560.0)
+            .mt(6.0)
+            .px(14.0)
+            .py(10.0)
+            .gap(6.0)
+            .radius(radius::MD)
+            .fill(t.hover)
+            .child(says(&held.text, t.text, theme::md()))
+            .children(held.why.as_ref().map(|why| says(&format!("Why: {why}"), t.quiet, theme::sm())))
+            .child(
+                row()
+                    .gap(8.0)
+                    .child(act("review", "Review", |s, _, tx| {
+                        if let Some(bot) = s.open.clone() {
+                            settings::open_bot(s, bot, Page::BotMemory);
+                            settings::show_at(s, Page::BotMemory, "memory-held", tx);
+                        }
+                    }))
+                    .child(act("undo", "Undo", |s, id, _| {
+                        if let Some(bot) = s.open.clone() {
+                            let undo = feed::Undo { id, of: feed::Undoes::Memory };
+                            s.send(Ask::Undo(bot, undo, None).into());
+                        }
+                    })),
+            )
+    });
+    col().w_full().items_center().pt(16.0).child(label).children(body)
+}
+
 /// A line of the hub's own, centred and quiet.
 pub fn event(s: &State, m: &Message, l: &Look) -> El {
+    if let Some(it) = &m.held {
+        return held(s, m, it, l);
+    }
     let t = l.t;
     let mut read = markdown::said(m.text.trim());
     ids::name(s, &mut read);
@@ -664,6 +845,17 @@ mod tests {
         let parts = vec![says("two"), picture(), says(" "), picture(), says("one"), picture(), answer, picture()];
         let m = Message { parts, ..Message::default() };
         assert_eq!(lines(&m, false), [(0, 0), (1, 2), (4, 0), (5, 1), (6, 2)]);
+    }
+
+    #[test]
+    fn a_message_says_how_far_it_is_and_only_the_last_says_when_the_bot_reads_it() {
+        let m = |came, seq| Message { came, seq, mine: true, ..Message::default() };
+        assert_eq!(went(&m(Came::Unsaid, 0), true).as_deref(), Some("Sending…"));
+        assert_eq!(went(&m(Came::Step, 4), true).as_deref(), Some("Delivered; the bot reads it at its next step"));
+        assert_eq!(went(&m(Came::Step, 4), false), None);
+        assert!(went(&m(Came::Now, 4), false).is_some_and(|s| s.starts_with("Delivered; the bot stopped")));
+        let asleep = Message { waits: Some("devbox".into()), ..m(Came::Queued, 4) };
+        assert_eq!(went(&asleep, true).as_deref(), Some("Sent; it waits for devbox to come back online"));
     }
 
     #[test]
