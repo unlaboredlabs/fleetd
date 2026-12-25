@@ -28,7 +28,7 @@
 // run (../heavy_slots.ts), held browser and local Android emulator now runs in one shared user slice (`AGENTS_SLICE`)
 // configured with the same aggregate memory and swap caps plus a CPU quota (`sliceCpuQuota`) that leaves 1/8 of the
 // cores for the system, the hub and the node. When that shared cap is what fills up, the kernel takes from the
-// session that holds the most: the scores of a session's commands follow what it holds (./host/memory.ts).
+// growing command that holds the most: its processes' scores follow what it holds in all (./host/memory.ts).
 //
 // `systemd-run --scope` moves itself into the new scope and then execs the command, so the host keeps the pid and the
 // session the node gave it. A scope never fails a session: when systemd-run doesn't start the host, the session starts
