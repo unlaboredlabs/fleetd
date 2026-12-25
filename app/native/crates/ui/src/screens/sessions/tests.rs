@@ -1075,3 +1075,108 @@ fn the_steps_follow_a_recording_in_the_window_it_is_in() {
     pass(&mut own, 3.0);
     assert!(sees(&own));
 }
+
+/// The app's window, open for half a minute, and the screen's own, just opened: one state, and a clock for each.
+struct Two {
+    /// The state is in the one looked at last.
+    main: Box<Runtime<App>>,
+    own: Box<Runtime<App>>,
+    at: f64,
+}
+
+impl Two {
+    fn new() -> (Two, Receiver<Command>) {
+        let (mut main, sent) = app((1400.0, 900.0), vec![session("S1")]);
+        main.update(|s, tx| crate::screens::go(s, Place::Live(session("S1").bot, "S1".into()), tx));
+        pass(&mut main, 1.0);
+        click(&mut main, "screen.window", 2.0);
+        let mut own = Runtime::new(App::default(), super::own::view, (1180.0, 820.0), Env::new(true, 1.0));
+        own.set_window_key(Some("screen"));
+        let mut two = Two { main: Box::new(main), own: Box::new(own), at: 0.0 };
+        two.front(true);
+        acts(&sent);
+        (two, sent)
+    }
+
+    /// Runs `f` with the state in the screen's window.
+    fn in_own<R>(&mut self, f: impl FnOnce(&mut Runtime<App>) -> R) -> R {
+        std::mem::swap(&mut self.main.state, &mut self.own.state);
+        self.own.invalidate();
+        let r = f(&mut self.own);
+        std::mem::swap(&mut self.main.state, &mut self.own.state);
+        self.main.invalidate();
+        r
+    }
+
+    /// Goes to one of them.
+    fn front(&mut self, own: bool) {
+        self.lasts(0.2);
+        self.main.window_focus(!own);
+        self.in_own(|rt| rt.window_focus(own));
+        self.lasts(0.2);
+    }
+
+    fn lasts(&mut self, seconds: f64) {
+        let until = self.at + seconds;
+        while self.at < until {
+            self.at += 0.1;
+            let at = self.at;
+            self.in_own(|rt| {
+                rt.update_if(|s, tx| super::own::poll(s, at, tx));
+                rt.frame(at);
+            });
+            self.main.update_if(|s, tx| crate::poll(s, 30.0 + at, tx));
+            self.main.frame(30.0 + at);
+        }
+    }
+}
+
+#[test]
+fn a_toast_stays_its_time_in_the_screens_own_window() {
+    let (mut two, _sent) = Two::new();
+    two.main.state.toast = Some(crate::kit::Toast::new("Couldn’t save it", "").bad());
+    two.lasts(5.0);
+    assert!(two.main.state.toast.is_some(), "it can be read where it came up");
+    two.lasts(2.0);
+    assert!(two.main.state.toast.is_none());
+}
+
+#[test]
+fn a_toast_seen_in_both_windows_goes_after_its_time_and_does_what_it_held_back() {
+    let (mut two, _sent) = Two::new();
+    let toast = crate::kit::Toast::new("Deleted", "").action("Undo", |_, _| ()).gone(|s, _| s.shell.by_name = true);
+    two.main.state.toast = Some(toast);
+    two.lasts(3.0);
+    two.front(false);
+    two.lasts(3.0);
+    assert!(two.main.state.toast.is_some());
+    two.lasts(3.0);
+    assert!(two.main.state.toast.is_none() && two.main.state.shell.by_name);
+}
+
+#[test]
+fn a_new_screen_is_waited_for_by_one_clock_while_another_has_its_window() {
+    let (mut two, sent) = Two::new();
+    two.main.state.screens.sessions.hosts = None;
+    two.front(false);
+    two.main.update(|s, _| super::new::open(s));
+    two.lasts(0.5);
+    heard(&mut two.main.state, Heard::Hosts(Ok(Vec::<Host>::wire(Json::parse_str(HOSTS).unwrap()).unwrap())));
+    two.main.invalidate();
+    two.lasts(0.5);
+    let at = 30.0 + two.at;
+    let [x, y, w, h] = two.main.presented("screen.go").expect("its button").0;
+    two.main.pointer_down(x + w / 2.0, y + h / 2.0);
+    two.main.pointer_up(x + w / 2.0, y + h / 2.0);
+    two.main.frame(at);
+    two.lasts(0.5);
+    let opens = acts(&sent);
+    let [Act::Open(new)] = &opens[..] else { panic!("{opens:?}") };
+    heard(&mut two.main.state, Heard::Did(Box::new(Act::Open(new.clone())), Ok(())));
+    two.main.invalidate();
+    two.lasts(10.0);
+    let waits = |two: &Two| two.main.state.screens.sessions.new.is_some();
+    assert!(waits(&two), "the list may still say it");
+    two.lasts(6.0);
+    assert!(!waits(&two), "it didn't, in its fifteen seconds");
+}

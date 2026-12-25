@@ -48,6 +48,7 @@ use live::Here;
 pub(super) use model::Stands;
 
 pub use asks::{Asked, ask, asks, live};
+pub(crate) use own::KEY as WINDOW;
 pub use rows::{group, row, small};
 
 /// Where the open screen stands.
@@ -354,7 +355,9 @@ impl Part for State {
     }
 
     fn tick(s: &mut App, now: f64, tx: &mut Tx) -> bool {
-        let (opens, later) = new::tick(s, now, tx);
+        // Its dialog is in the app's own window, and goes by that window's clock.
+        let own = tx.window_key() == Some(own::KEY);
+        let (opens, later) = if own { (false, None) } else { new::tick(s, now, tx) };
         // The keys go to the window it is in, which looks at it itself.
         let chosen = own::here(s, tx.window_key()) && live::tick(s, tx);
         if std::mem::take(&mut s.screens.sessions.front) {

@@ -13,7 +13,7 @@ use crate::kit::{self, Toast, icon_button};
 use crate::screens::{Part, Place, Screen};
 use crate::theme;
 
-const KEY: &str = "screen";
+pub(crate) const KEY: &str = "screen";
 /// The app's own, as Rune names it.
 const MAIN: &str = "main";
 const SIZE: (f32, f32) = (1180.0, 820.0);
@@ -73,6 +73,7 @@ fn open(s: &mut App, tx: &mut Tx) {
     if let Some(id) = s.screens.sessions.shown().filter(|x| takes(x)).map(|x| x.id.clone()) {
         act(s, Act::Take(id));
     }
+    kit::toast::opens(s);
     let title = title(s);
     s.screens.sessions.titled.clone_from(&title);
     tx.open_shared_window(spec(title));
@@ -98,14 +99,14 @@ pub(super) fn view(s: &App, cx: &mut Cx<App>) -> El {
     cx.press_on_return();
     let t = theme::of(cx);
     cx.help_look(theme::help(t));
-    let page = col().w_full().h_full().fill(t.bg);
+    let page = col().w_full().h_full().fill(t.bg).on_window_focus(|s: &mut App, on, tx: &mut Tx| kit::toast::front(s, on, tx));
     // A menu of the other window is not for here.
     let menu = if cx.window_focused() { kit::menu::layer(s, cx) } else { Vec::new() };
     let page = if out(s) { page.child(live::view(s, cx, Where::Window)) } else { page };
     page.children(menu).children(kit::toast::layer(s, cx))
 }
 
-fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
+pub(super) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     // Its screen went with its bot or its workspace.
     if !out(s) {
         tx.close_window();
