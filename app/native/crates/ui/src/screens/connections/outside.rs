@@ -90,15 +90,18 @@ pub fn heard(me: &mut State, ask: agents::Ask, got: Result<Did, Trouble>) {
                 }
             }
         },
-        agents::Ask::Disconnect(id) => match got {
-            Ok(_) => {
-                if let Some(all) = &mut me.agents.last {
-                    all.all.retain(|a| a.id != id);
+        agents::Ask::Disconnect(id) => {
+            let its = |over: &Over| matches!(over, Over::DropAgent(of) if *of == id);
+            match got {
+                Ok(_) => {
+                    if let Some(all) = &mut me.agents.last {
+                        all.all.retain(|a| a.id != id);
+                    }
+                    dialogs::done(me, its);
                 }
-                dialogs::done(me);
+                Err(why) => dialogs::failed(me, its, parts::said(&why)),
             }
-            Err(why) => dialogs::failed(me, parts::said(&why)),
-        },
+        }
         agents::Ask::Make { .. } => match got {
             Ok(Did::Made { agent, key, prompt }) => {
                 let name = agent.name.clone();
@@ -111,7 +114,7 @@ pub fn heard(me: &mut State, ask: agents::Ask, got: Result<Did, Trouble>) {
                     }
             }
             Ok(_) => {}
-            Err(why) => dialogs::failed(me, parts::said(&why)),
+            Err(why) => dialogs::failed(me, |d| matches!(d, Over::Make { .. }), parts::said(&why)),
         },
         agents::Ask::Webhook { id, .. } | agents::Ask::Test(id) => hook_heard(me, &id, got),
     }

@@ -254,23 +254,26 @@ pub fn saved(me: &mut State, at: &Place, got: &Result<Box<Server>, Trouble>) -> 
             to_list(me, items::key(&Thing::Server(at.clone())));
             me.dialog = Some(Dialog::signing(server, true));
         }
-        Err(why) => failed(me, parts::said(why)),
+        Err(why) => failed(me, |d| matches!(d, Over::Another(_)), parts::said(why)),
     }
     true
 }
 
-pub fn failed(me: &mut State, why: String) {
-    if let Some(dialog) = me.dialog.as_mut().filter(|d| d.busy) {
+/// The work of the dialog that `is` it came to nothing. Another one, opened since, is left alone.
+pub fn failed(me: &mut State, is: impl FnOnce(&Over) -> bool, why: String) {
+    if let Some(dialog) = me.dialog.as_mut().filter(|d| d.busy && is(&d.over)) {
         dialog.fails(why);
     }
 }
 
-pub fn done(me: &mut State) {
-    me.dialog.take_if(|d| d.busy);
+pub fn done(me: &mut State, is: impl FnOnce(&Over) -> bool) {
+    me.dialog.take_if(|d| d.busy && is(&d.over));
 }
 
-pub fn signed_in(me: &mut State) {
-    if me.dialog.take_if(|d| matches!(d.over, Over::SignIn { .. })).is_some() {
+/// By name: a bot's own server may have become the team's meanwhile.
+pub fn signed_in(me: &mut State, at: &Place) {
+    let its = |d: &mut Dialog| matches!(&d.over, Over::SignIn { place, .. } if place.name == at.name);
+    if me.dialog.take_if(its).is_some() {
         me.typed.wipe();
     }
 }

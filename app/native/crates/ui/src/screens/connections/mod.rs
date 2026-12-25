@@ -34,7 +34,7 @@ pub use github::account_row as account_github;
 pub use hosts::page as hosts;
 pub use items::of_bot;
 
-use dialogs::Dialog;
+use dialogs::{Dialog, Over};
 use form::Form;
 use model::Trial;
 
@@ -595,7 +595,10 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
         Heard::Guide(got) => me.hosted.heard_guide(got),
         Heard::Repos(host, got) => me.hosted.repos.entry(host).or_default().heard(got),
         Heard::Rules(repo, got) => me.hosted.rules.entry(repo).or_default().heard(got),
-        Heard::HostLeft(host, left) => me.hosted.heard_left(host, left),
+        Heard::HostLeft(host, left) => {
+            me.hosted.guiding |= hosts::on_page(me, &host);
+            me.hosted.heard_left(host, left);
+        }
         Heard::BotRepos(all) => me.hosted.bots = Some(all),
         Heard::Open(bot, repos) => {
             me.hosted.waiting.insert(bot, repos);
@@ -624,6 +627,8 @@ fn saved(s: &mut App, at: Place, got: Result<Box<Server>, Trouble>) {
     }
     if let Some((id, _)) = me.adding.take_if(|(_, adding)| *adding == at) {
         match got {
+            // Gone on to something else: the list says that it wants a sign-in.
+            Ok(_) if me.nav.view != View::Add || me.dialog.is_some() => {}
             Ok(server) => {
                 to_list(me, items::key(&items::Thing::Server(at.clone())));
                 me.dialog = Some(Dialog::signing(&server, true));
@@ -647,10 +652,11 @@ fn saved(s: &mut App, at: Place, got: Result<Box<Server>, Trouble>) {
 }
 
 fn removed(me: &mut State, at: &Place, why: Option<Trouble>) {
+    let its = |over: &Over| matches!(over, Over::Disconnect { place, .. } if place == at);
     match why {
         Some(why) => {
             me.changing.remove(at);
-            dialogs::failed(me, settings::parts::said(&why));
+            dialogs::failed(me, its, settings::parts::said(&why));
         }
         None => {
             me.changing.remove(at);
@@ -658,7 +664,7 @@ fn removed(me: &mut State, at: &Place, why: Option<Trouble>) {
                 all.team.retain(|s| s.place() != *at);
                 all.own.retain(|s| s.place() != *at);
             }
-            dialogs::done(me);
+            dialogs::done(me, its);
         }
     }
 }
@@ -676,16 +682,16 @@ fn signing(me: &mut State, got: Option<Signing>) {
                     me.trials.insert(at.clone(), (updated, Trial::Testing));
                 }
             }
-            (Of::Google(_), Step::Done) => {
-                if matches!(me.nav.view, View::Google(_)) {
+            (Of::Google(which), Step::Done) => {
+                if matches!(&me.nav.view, View::Google(open) if open == which) {
                     let name = of.name().to_owned();
                     to_list(me, items::key(&items::Thing::Server(Place::team(&name))));
                 }
                 me.signing = None;
                 return;
             }
-            (Of::Server(_), Step::Done) => {
-                dialogs::signed_in(me);
+            (Of::Server(at), Step::Done) => {
+                dialogs::signed_in(me, at);
                 me.signing = None;
                 return;
             }

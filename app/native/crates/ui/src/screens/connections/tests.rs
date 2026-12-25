@@ -5,7 +5,7 @@ use std::sync::mpsc::{Receiver, channel};
 
 use link::PROTOCOL;
 use link::calls;
-use link::calls::connections::{Give, told};
+use link::calls::connections::{Give, Left, told};
 use link::calls::settings::{About, Heard as Said};
 use link::json::Json;
 use link::model::{Bot, Cause, Command, Conn, Event, Why, Workspace};
@@ -691,4 +691,85 @@ fn hosts_that_cant_be_read_say_so_and_an_older_workspace_has_none() {
     assert!(w.sent.try_iter().any(hosts));
     w.hear(Heard::Hosts(Err(Trouble { code: "not_found".into(), ..trouble("No such call.") })));
     assert!(!w.shown().contains("GitCafe"));
+}
+
+// An answer that comes late, when something else is open
+
+#[test]
+fn a_late_answer_about_one_leaves_the_dialog_about_another_alone() {
+    let there = oauth("connected", r#","signedInAt":"2026-12-01T10:00:00Z""#);
+    let mut w = sheet(&[paper(), server("notion", "https://mcp.notion.com/mcp", &there)]);
+    w.click("connection.paper");
+    w.click("connection.leave");
+    w.click("connections.dialog.go");
+    close(&mut w.rt.state);
+    show(&mut w.rt.state);
+    w.frames();
+    w.click("connection.notion");
+    w.click("connection.leave");
+    w.click("connections.dialog.go");
+    let busy = |w: &Window| w.state().dialog.as_ref().is_some_and(|d| d.busy && d.wrong.is_none());
+    assert!(busy(&w));
+    w.hear(Heard::Removed(Place::team("paper"), Some(trouble("Not now."))));
+    assert!(busy(&w) && !w.shown().contains("Not now."));
+    w.hear(Heard::Removed(Place::team("paper"), None));
+    assert!(busy(&w), "Notion's is still on its way");
+    let gone = |id: &str| agents::Ask::Disconnect(id.into());
+    w.hear(Heard::Agent(gone("c1"), Err(trouble("Not now."))));
+    w.hear(Heard::Agent(gone("c1"), Ok(agents::Did::Disconnected)));
+    let make = agents::Ask::Make { name: "Nightly".into(), send: false, bots: None };
+    w.hear(Heard::Agent(make, Err(trouble("Not now."))));
+    assert!(busy(&w));
+    w.hear(Heard::Removed(Place::team("notion"), None));
+    assert!(w.state().dialog.is_none());
+}
+
+#[test]
+fn a_service_saved_late_takes_nobody_from_what_they_type() {
+    let new = server("notion", "https://mcp.notion.com/mcp", &oauth("none", ""));
+    let mut w = sheet(&[crm()]);
+    w.click("connections.add");
+    w.click("add:notion");
+    w.click("add:custom");
+    w.types("https://mcp.linear.example/mcp");
+    w.hear(Heard::Saved(Place::team("notion"), Ok(Box::new(one(&new)))));
+    assert!(w.state().nav.view == View::Custom(None) && w.state().dialog.is_none());
+    assert_eq!(w.state().form.set(&[]).unwrap().place.name, "linear");
+}
+
+#[test]
+fn a_sign_in_that_ends_late_closes_only_its_own_dialog() {
+    let signs = |name: &str| server(name, "https://signs.example/mcp", &oauth("none", ""));
+    let mut w = sheet(&[signs("one"), signs("two")]);
+    let two = one(&signs("two"));
+    dialogs::sign_in(&mut w.rt.state, &two);
+    let done = |name: &str| {
+        let of = Of::Server(Place::team(name));
+        Heard::Signing(Some(Signing { of, step: Step::Done, why: None, https: false }))
+    };
+    w.hear(done("one"));
+    assert!(w.state().dialog.is_some());
+    w.hear(done("two"));
+    assert!(w.state().dialog.is_none());
+}
+
+#[test]
+fn what_one_host_answers_late_leaves_the_page_of_another_alone() {
+    let app = |host: &str| format!(r#"{{"host":"{host}","name":"fleetd","appId":"42","state":"connected"}}"#);
+    let mut w = page(NONE, &format!(r#"{{"apps":[{},{}]}}"#, app("gitcafe"), app("origin")));
+    w.click("connections.host.origin");
+    let hosted = &mut mine(&mut w.rt.state).hosted;
+    hosted.again = true;
+    hosted.typed.key.text = KEY.into();
+    hosted.typed.installation.text = "7".into();
+    let left = || Left { done: false, said: "Still there.".into(), line: None, uninstall: None };
+    let all = |w: &mut Window, host: &str| {
+        w.hear(Heard::Did(Doing::HostKey(host.into()), None));
+        w.hear(Heard::Did(Doing::HostInstalled(host.into()), None));
+        w.hear(Heard::HostLeft(host.into(), left()));
+        let h = &w.state().hosted;
+        (h.again, h.guiding, h.typed.key.text.clone(), h.typed.installation.text.clone())
+    };
+    assert_eq!(all(&mut w, "gitcafe"), (true, false, KEY.into(), "7".into()));
+    assert_eq!(all(&mut w, "origin"), (false, true, String::new(), String::new()));
 }

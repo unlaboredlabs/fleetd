@@ -344,7 +344,6 @@ impl State {
     }
 
     pub fn heard_left(&mut self, host: String, left: Left) {
-        self.guiding = true;
         if left.done {
             self.held.remove(&host);
             let said = left.said;
@@ -370,16 +369,26 @@ impl State {
     }
 }
 
+/// Whether this host's page is the one open: what is typed is of that one.
+pub fn on_page(me: &super::State, host: &str) -> bool {
+    matches!(&me.nav.view, View::Host(on) if on == host)
+}
+
 pub fn did(me: &mut super::State, act: &Doing) {
+    let its = matches!(act, Doing::HostKey(host) | Doing::HostInstalled(host) if on_page(me, host));
     let hosted = &mut me.hosted;
     match act {
         Doing::HostKey(host) => {
-            hosted.again = false;
-            hosted.typed.key = TextEdit::new("").secure();
+            if its {
+                hosted.again = false;
+                hosted.typed.key = TextEdit::new("").secure();
+            }
             hosted.ended.remove(host);
         }
         Doing::HostInstalled(host) => {
-            hosted.typed.installation = TextEdit::new("");
+            if its {
+                hosted.typed.installation = TextEdit::new("");
+            }
             hosted.asked_repos.remove(host);
             hosted.asked_rules.clear();
         }
