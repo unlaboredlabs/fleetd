@@ -2,8 +2,8 @@
 //
 //   (app/desktop) pnpm build:test; QA_SCALE=2 node ../native/qa/sides.ts <folder> months '#/factory' week 1240x2600 light [press…]
 //
-// Each `press` is a button or a menu's row to press first, by its name; `key:Control+K` is a key, `type:words` types them in
-// the page's last field, and `right:words` opens the menu of what says them.
+// Each `press` is a button or a menu's row to press first, by its name; `key:Control+K` is a key, `type:words` types them where
+// the caret is, else in the page's last field, and `right:words` opens the menu of what says them.
 import path from "node:path";
 import { launch, setView } from "../../desktop/qa/harness.ts";
 import { sizes } from "../../desktop/qa/registry.ts";
@@ -18,7 +18,8 @@ try {
   await run.settled();
   for (const press of presses) {
     if (press.startsWith("type:")) {
-      await run.page.getByRole("textbox").last().click();
+      const writing = await run.page.evaluate(() => document.activeElement?.matches("input, textarea, [contenteditable]"));
+      if (!writing) await run.page.getByRole("textbox").last().click();
       await run.page.keyboard.type(press.slice("type:".length));
       await run.settled();
       continue;
