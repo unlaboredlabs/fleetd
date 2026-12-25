@@ -159,8 +159,9 @@ fn team_at(
         let message = format!("{name} answered {status}.");
         trouble("", message, "Try again in a minute.")
     });
-    // The page tells some refusals apart, so one with no code of its own goes by its status.
-    if why.code.is_empty() {
+    // The page tells some refusals apart, so one with no code of its own goes by its status. "failed" is all the cloud
+    // says beside a 409, which asks for the person's own sign-in first.
+    if why.code.is_empty() || (status == 409 && why.code == "failed") {
         why.code = status.to_string();
     }
     Err(why)
@@ -305,6 +306,9 @@ fn unreadable() -> Trouble {
 
 /// Shows a page in the system's browser.
 pub fn browse(url: &str) {
+    if cfg!(test) {
+        return;
+    }
     let opener = if cfg!(target_os = "macos") {
         "/usr/bin/open"
     } else {
@@ -756,7 +760,9 @@ mod tests {
         let refusal = r#"{"code":"forbidden","message":"Owners only.","fix":"Ask one."}"#;
         let no = format!("HTTP/1.1 403 No\r\nconnection: close\r\n\r\n{refusal}").into_bytes();
         let odd = b"HTTP/1.1 502 Bad\r\nconnection: close\r\n\r\n".to_vec();
-        let (at, asked) = served(vec![ok, no, odd]);
+        let first = r#"{"code":"failed","message":"Connect your GitHub first.","fix":""}"#;
+        let first = format!("HTTP/1.1 409 No\r\nconnection: close\r\n\r\n{first}").into_bytes();
+        let (at, asked) = served(vec![ok, no, odd, first]);
         let origin = address::service(&at, true).unwrap();
         let key = Secret::new("made-up");
         let ask = |path| team_at(&origin, &key, "Storefront", path, None);
@@ -767,6 +773,11 @@ mod tests {
         assert_eq!(
             (&*why.code, &*why.message),
             ("502", "Storefront answered 502.")
+        );
+        let why = ask("/github/v1/install").unwrap_err();
+        assert_eq!(
+            (&*why.code, &*why.message),
+            ("409", "Connect your GitHub first.")
         );
         let asked = asked.join().unwrap();
         assert!(asked[0].starts_with("GET /billing/v1 HTTP/1.1\r\n"));
