@@ -8,7 +8,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
-import type { ToolOptions, ToolOptionsCall, ToolOptionsStart } from "../../shared/tool_options.ts";
+import type { ToolOptions, ToolOptionsAsk, ToolOptionsCall, ToolOptionsStart, ToolOptionsTold, ToolProof } from "../../shared/tool_options.ts";
 import { codingToolName, type CodingToolId, flagName, flagsProblem, isCodingTool, secretValue, type ToolFlag, variableProblem } from "../../shared/tool_options.ts";
 import { mkdirPrivate } from "../config.ts";
 import type { NodeBoxKey } from "../identity.ts";
@@ -68,25 +68,22 @@ export function applyToolOptions(home: string, tools: ToolOptions[]): void {
 }
 
 type Options = { flags: ToolFlag[]; variables: Variables };
-/** What of its options a program takes, by place and by name. */
-type Proof = { key: string; at: number; dropped: { flags: number[]; variables: string[] } };
-
 const namesOf = (flags: readonly ToolFlag[]) => flags.map(([word]) => flagName(word!));
 
 /** One program and one set of options: a program that was updated, options that changed, or fleetd starting the tool
- * another way make another. */
-function keyOf(tool: CodingToolId, program: string, { flags, variables }: Options): string {
+ * another way make another. `anywhere`: the same on every computer that has the program there, whenever it got it. */
+function keyOf(tool: CodingToolId, program: string, { flags, variables }: Options, anywhere = false): string {
   const real = realpathSync(program);
   const { mtimeMs, size } = statSync(real);
-  return createHash("sha256").update(JSON.stringify([real, mtimeMs, size, launchOf(tool, "", {}, "").args, flags, variables.map(([name, value]) => [name, fingerprintOf(value)])])).digest("hex");
+  return createHash("sha256").update(JSON.stringify([real, anywhere ? 0 : mtimeMs, size, launchOf(tool, "", {}, "").args, flags, variables.map(([name, value]) => [name, fingerprintOf(value)])])).digest("hex");
 }
 
 const proofFile = (home: string, tool: CodingToolId) => join(home, DIR, `proved-${tool}.json`);
-const proved = (home: string, tool: CodingToolId, key: string, dropped: Proof["dropped"]) => writeAtomic(proofFile(home, tool), `${JSON.stringify({ key, at: Date.now(), dropped } satisfies Proof)}\n`);
-const NONE: Proof["dropped"] = { flags: [], variables: [] };
+const proved = (home: string, tool: CodingToolId, key: string, dropped: ToolProof["dropped"]) => writeAtomic(proofFile(home, tool), `${JSON.stringify({ key, at: Date.now(), dropped } satisfies ToolProof)}\n`);
+const NONE: ToolProof["dropped"] = { flags: [], variables: [] };
 
 /** What `take` refuses of `options`; undefined when the tool doesn't start without them either, so they aren't why. */
-async function sift(options: Options, take: (o: Options) => Promise<boolean>): Promise<Proof["dropped"] | undefined> {
+async function sift(options: Options, take: (o: Options) => Promise<boolean>): Promise<ToolProof["dropped"] | undefined> {
   if (await take(options)) return NONE;
   if (!(await take({ flags: [], variables: [] }))) return undefined;
   // A machine too busy to answer in time once isn't a flag the tool refuses.
@@ -116,13 +113,13 @@ async function sift(options: Options, take: (o: Options) => Promise<boolean>): P
   };
 }
 
-const proving = new Map<string, Promise<Proof["dropped"] | undefined>>();
+const settled = (p: ToolProof) => p.dropped.flags.length + p.dropped.variables.length === 0 || Date.now() - p.at < ASK_AGAIN_MS;
+const proving = new Map<string, Promise<ToolProof["dropped"] | undefined>>();
 
 /** What `program` refuses of `options`, asked once for each program and set, however many sessions start on them. */
-function refused(home: string, tool: CodingToolId, program: string, env: Env, options: Options, start: Start): Promise<Proof["dropped"] | undefined> {
+function refused(home: string, tool: CodingToolId, program: string, env: Env, options: Options, start: Start): Promise<ToolProof["dropped"] | undefined> {
   const key = keyOf(tool, program, options);
-  const known = parsed<Proof>(proofFile(home, tool));
-  const settled = (p: Proof) => p.dropped.flags.length + p.dropped.variables.length === 0 || Date.now() - p.at < ASK_AGAIN_MS;
+  const known = parsed<ToolProof>(proofFile(home, tool));
   if (known?.key === key && settled(known)) return Promise.resolve(known.dropped);
   const underway = proving.get(key);
   if (underway) return underway;
@@ -188,7 +185,6 @@ export async function tryToolOptions(
   program = programOf,
 ): Promise<{ failure?: string; notHere?: true }> {
   const { tool, flags } = call;
-  const name = codingToolName(tool);
   if (!isCodingTool(tool)) throw new Error("not a coding tool fleetd runs");
   const variables = call.variables.map((v): [string, string] => {
     const value = v.sealed === undefined ? toolVariable(ctx.home, tool, v.name) : opened(v.sealed, toolVariableShown(tool, v.name), ctx.boxKey);
@@ -201,14 +197,51 @@ export async function tryToolOptions(
   } catch (error) {
     return { failure: (error as Error).message, notHere: true };
   }
-  const said = await start(tool, at, ctx.env, flags, variables);
-  if (said !== undefined) {
-    const bare = await start(tool, at, ctx.env, [], []);
-    return bare === undefined ? { failure: said } : { failure: `${name} doesn't start here without them either: ${bare}`, notHere: true };
-  }
+  const failed = await tried(tool, at, ctx.env, { flags, variables }, start);
+  if (failed) return failed;
   mkdirPrivate(join(ctx.home, DIR));
   proved(ctx.home, tool, keyOf(tool, at, { flags, variables }), NONE);
   return {};
+}
+
+/** One start of `program` with `options`: why it failed, and whether it does without them too. */
+async function tried(tool: CodingToolId, program: string, env: Env, { flags, variables }: Options, start: Start): Promise<{ failure: string; notHere?: true } | undefined> {
+  const said = await start(tool, program, env, flags, variables);
+  if (said === undefined) return undefined;
+  const bare = await start(tool, program, env, [], []);
+  return bare === undefined ? { failure: said } : { failure: `${codingToolName(tool)} doesn't start here without them either: ${bare}`, notHere: true };
+}
+
+/** The same on one of fleetd cloud's computers, where the cloud keeps the proof: a trial of options about to be saved, or
+ * what the program there refuses of those saved, asked again only when none of `ask.proofs` is of this program and set. */
+export async function answerAsk(ask: ToolOptionsAsk, env: Env, start: Start = startOnce): Promise<ToolOptionsTold> {
+  const { tool, flags, variables } = ask;
+  if (!isCodingTool(tool)) throw new Error("not a coding tool fleetd runs");
+  const program = Bun.which(ask.program, { PATH: env["PATH"] ?? "" });
+  // The session's own start says why the tool isn't there.
+  if (program === null) return ask.trial ? { failure: `${codingToolName(tool)} isn't on this computer`, notHere: true } : {};
+  const options: Options = { flags, variables };
+  const key = keyOf(tool, program, options, true);
+  const proof = (dropped: ToolProof["dropped"]): ToolOptionsTold => ({ proof: { key, at: Date.now(), dropped } });
+  if (ask.trial) return (await tried(tool, program, env, options, start)) ?? proof(NONE);
+  const known = ask.proofs?.find((p) => p.key === key && settled(p));
+  if (known) return { proof: known };
+  const dropped = await sift(options, async (o) => (await start(tool, program, env, o.flags, o.variables)) === undefined);
+  return dropped === undefined ? {} : proof(dropped);
+}
+
+/** `fleetd tool-options <file>` (`answerAsk`). */
+export async function main(argv: string[]): Promise<number> {
+  const [file] = argv;
+  if (file === undefined) return 2;
+  let text: string;
+  try {
+    text = readFileSync(file, "utf8");
+  } finally {
+    rmSync(file, { force: true });
+  }
+  console.log(JSON.stringify(await answerAsk(JSON.parse(text) as ToolOptionsAsk, process.env as Env)));
+  return 0;
 }
 
 /** Keeps in the session's folder the secret values its tool started with, which are masked in all it reads and says; the
