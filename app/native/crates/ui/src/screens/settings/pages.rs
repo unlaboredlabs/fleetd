@@ -316,8 +316,7 @@ pub static PAGES: [Entry; 24] = [
         .finds(&[
             find("vault.import", "Import from 1Password", &["one password", "vault", "logins", "cards"]),
             find("hub.vault", "Vault key", &["recovery code", "rotate", "unlock", "passphrase", "locked"]).only(admin),
-        ])
-        .unwritten(),
+        ]),
     page(Page::Usage, "Usage", At::Index(Section::Administration), admin, admin::usage)
         .about("Time and spend by person and bot")
         .also(&["stats", "statistics", "activity", "who uses", "per person", "per member", "agent hours", "merged", "spend", "cost", "analytics"]),
@@ -356,8 +355,7 @@ pub static PAGES: [Entry; 24] = [
         ])
         .unwritten(),
     page(Page::BotVault, "Bot variables", At::Under(Page::Bot), has_vault, vault::of_bot)
-        .also(&["vault", "env", ".env", "secrets", "api key", "token"])
-        .unwritten(),
+        .also(&["vault", "env", ".env", "secrets", "api key", "token"]),
     page(Page::BotMemory, "Memory", At::Bot, has_bot, bots::of_bot)
         .also(&["bot memory", "rules", "project", "review", "reviewer", "skills", "held", "keep", "approve"])
         .finds(&[
