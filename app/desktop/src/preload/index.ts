@@ -150,6 +150,7 @@ const api: FleetdApi = {
     show: (path) => ipcRenderer.invoke(IPC.fileShow, path) as Promise<OpenOutcome>,
     copyImage: (hub, request) => ipcRenderer.invoke(IPC.fileCopyImage, hub, request) as Promise<OpenOutcome>,
     saveReport: (request) => ipcRenderer.invoke(IPC.reportSave, request) as Promise<SaveOutcome>,
+    savePageFile: (request) => ipcRenderer.invoke(IPC.pageFileSave, request) as Promise<SaveOutcome>,
     progress: (transfer, listener) => {
       const set = progressListeners.get(transfer) ?? new Set();
       set.add(listener);

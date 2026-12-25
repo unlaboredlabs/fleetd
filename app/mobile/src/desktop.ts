@@ -11,7 +11,8 @@ export { BOTS_EACH, botsOf, withBotOrders } from "../../desktop/src/shared/bots"
 export { inARow } from "../../desktop/src/shared/inARow";
 export { cardOpen, wroteHere } from "../../desktop/src/shared/chatUnseen";
 export { hostNames, hostOf, projectHosts, prUrl, repoText } from "../../desktop/src/shared/gitHost";
-export { onlyHello, openTodos, readWaiting, requestsForMe, showBlock, upcoming, waitingKey, SIMPLE_DESCRIPTION } from "../../desktop/src/shared/simpleBot";
+export { agentsLine, nothingPending, openTodos, readWaiting, requestsForMe, upcoming, waitingKey, SIMPLE_DESCRIPTION } from "../../desktop/src/shared/simpleBot";
+export { onlyHello, showBlock } from "../../desktop/src/shared/simpleChat";
 export type {
   AgentKeyInfo,
   AiChipModel,
@@ -176,7 +177,8 @@ export { settingsPath } from "../../desktop/src/shared/settingsPages";
 export { countOf as toolOptionsCount, listed } from "../../desktop/src/renderer/screens/settings/tool-options/model";
 export { CODE_SHAPE, hubOrigin, normalizeCode, type PairFailure } from "../../desktop/src/shared/pairing";
 export { initials, tintIndex } from "../../desktop/src/shared/avatar";
-export { glyphOf, kindOf, mimeOfFile, TAKES, type FileGlyph } from "../../desktop/src/shared/files";
+export { ARTIFACT_LINK, ARTIFACT_SAVE, dataUrl, linkOf as linkIn, PAGE_FILE_MAX, PAGE_FILE_TOO_BIG, PAGE_FILE_UNREADABLE, saveOf } from "../../desktop/src/shared/artifactLink";
+export { glyphOf, kindOf, mimeOfFile, pageFileName, TAKES, type FileGlyph } from "../../desktop/src/shared/files";
 export { FIRST_PIECE_BYTES, PREVIEW_SIDE, UP_LAST_PIECE_BYTES, readFile, readPreview, sendFile, type Read, type TransferCall, type Wait } from "../../desktop/src/shared/transfer";
 export { advanceRig, BODY, BOT_BODIES, REACH, BOT_COLORS, BOT_PAINT, BOT_SHAPES, botColorLabel, botShapeLabel, botStateOf, colorOf, shapeOf, CROP, DIMMED, drawnAt, frameOf, LARGE, listRest, moment, newRig, paintOf, random, setRigState, type BotColorName, type BotIn, type BotShapeName, type BotState, type Frame, type Rig } from "../../desktop/src/shared/bot";
 export { baseScale, clampPan, clampZoom, cropOf, MAX_ZOOM, zoomAbout } from "../../desktop/src/shared/crop";

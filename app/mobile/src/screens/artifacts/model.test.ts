@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { invalidateArtifacts, peekArtifact, readArtifact, touchesArtifacts } from "./api";
-import { ARTIFACT_CSP, ARTIFACT_LINK, artifactPage, cardLine, FENCE, first, linkOf, loadsOnly, rowLine } from "./model";
+import { ARTIFACT_LINK, ARTIFACT_SAVE } from "../../desktop";
+import { ARTIFACT_CSP, artifactPage, cardLine, FENCE, first, linkOf, loadsOnly, rowLine, savedIn } from "./model";
 
 
 
@@ -43,6 +44,16 @@ describe("an HTML artifact on the phone", () => {
     expect(linkOf(msg("https://github.com/", undefined), "k1")).toBeUndefined();
     for (const href of ["fleetd://pair?x", "javascript:alert(1)", "file:///etc/hosts", "tel:1", 7]) expect(linkOf(msg(href, "k1"), "k1"), String(href)).toBeUndefined();
     for (const data of ["", "not json", "null", "\"https://github.com/\""]) expect(linkOf(data, "k1"), data).toBeUndefined();
+  });
+
+  it("hands a file the page saves to the share sheet, under a safe name, only with the page's key", () => {
+    const msg = (name: unknown, file: unknown, key = "k1") => JSON.stringify({ [ARTIFACT_SAVE]: { name, file }, key });
+    expect(savedIn(msg("week 52.csv", "data:text/csv;base64,YSxiCjEsMg=="), "k1")).toEqual({ name: "week 52.csv", mime: "text/csv", dataB64: "YSxiCjEsMg==" });
+    // A link's own words, as a browser reads them: UTF-8, percent-encoded.
+    expect(savedIn(msg("../caf\u00e9.txt", "data:,caf%C3%A9"), "k1")).toEqual({ name: "caf\u00e9.txt", mime: "text/plain", dataB64: "Y2Fmw6k=" });
+    expect(savedIn(msg("", "data:text/csv;base64,!"), "k1")).toMatchObject({ name: "file", problem: expect.any(String) });
+    for (const [name, file, key] of [["a", "data:,x", "k2"], ["a", 1, "k1"], [1, "data:,x", "k1"]] as const) expect(savedIn(msg(name, file, key), "k1"), String(name)).toBeUndefined();
+    expect(linkOf(msg("a", "data:,x"), "k1")).toBeUndefined();
   });
 
   it("has no storage, cookies, files, camera or popups", () => {

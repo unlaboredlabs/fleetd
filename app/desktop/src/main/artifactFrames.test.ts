@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { linkOf } from "../shared/artifactLink";
+import { dataUrl, linkOf, saveOf } from "../shared/artifactLink";
 import { ARTIFACT_CSP, ArtifactFrames, framedPage } from "./artifactFrames";
 
 const directives = (csp: string): Map<string, string> => new Map(csp.split(";").map((d) => d.trim().split(/\s+/u)).map(([name, ...values]) => [name ?? "", values.join(" ")]));
@@ -33,6 +33,19 @@ describe("artifact frames", () => {
     for (const data of [{ fleetdArtifactLink: "https://x.dev/" }, { fleetdArtifactLink: "https://x.dev/", key: "k2" }, { fleetdArtifactLink: 1, key: "k1" }, "https://x.dev/", null]) {
       expect(linkOf(data, "k1"), JSON.stringify(data)).toBeUndefined();
     }
+  });
+
+  it("take a file from a frame's message only with its page's key, and read a data: URL as a browser does", () => {
+    const blob = new Blob(["a,b"]);
+    expect(saveOf({ fleetdArtifactSave: { name: "a.csv", file: blob }, key: "k1" }, "k1")).toEqual({ name: "a.csv", file: blob });
+    for (const data of [{ fleetdArtifactSave: { name: "a", file: blob }, key: "k2" }, { fleetdArtifactSave: { name: "a", file: { size: 1 } }, key: "k1" }, { fleetdArtifactSave: { file: blob }, key: "k1" }, null]) {
+      expect(saveOf(data, "k1"), JSON.stringify(data)).toBeUndefined();
+    }
+    const text = (url: string) => new TextDecoder().decode(dataUrl(url)?.bytes);
+    expect(dataUrl("data:text/csv;charset=utf-8,a%2Cb%0A1#top")).toMatchObject({ mime: "text/csv" });
+    expect(text("data:text/csv;charset=utf-8,a%2Cb%0A1#top")).toBe("a,b\n1");
+    expect(text("data:image/png;base64,Y2Fmw6k%3D")).toBe("café");
+    for (const url of ["data:;base64,!", "data:x", "https://x.dev/,a"]) expect(dataUrl(url), url).toBeUndefined();
   });
 
   it("run the page's own scripts and styles, load nothing, and sandbox it without its origin", () => {

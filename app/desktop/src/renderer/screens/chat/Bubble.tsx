@@ -7,7 +7,7 @@
 import { Paperclip, Pin, PinOff, Reply, Send } from "lucide-react";
 import { lazy, memo, Suspense, useMemo, useRef, useState, type CSSProperties } from "react";
 import { clock } from "../../../shared/clock";
-import { showBlock } from "../../../shared/simpleBot";
+import { showBlock } from "../../../shared/simpleChat";
 import type { AttachmentRef, ChatAnswers, ChatClosed, ChatMention, ChatMentionOrigin } from "../../../shared/contracts";
 import { PREVIEW_SIDE } from "../../../shared/transfer";
 import type { ChatItem } from "../../src/data/chat";

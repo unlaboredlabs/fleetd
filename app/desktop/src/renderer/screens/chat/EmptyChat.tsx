@@ -24,9 +24,9 @@ export const STARTERS = [
 
 /** A bot with no repo has no code or CI to ask about. */
 export const NO_REPO_STARTERS = [
-  "Draft a launch checklist.",
+  "Build me a small tool I can open in the browser.",
   "Research something and write it up for me.",
-  "Plan a project with me, step by step.",
+  "Draft a launch checklist.",
 ] as const;
 
 /**

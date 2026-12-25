@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import type { Automation, ProjectRepo, TodoItem } from "./contracts";
-import { onlyHello, openTodos, upcoming, withoutCode } from "./simpleBot";
+import { openTodos, upcoming, withoutCode } from "./simpleBot";
+import { onlyHello } from "./simpleChat";
 
 const AT = "2026-12-20T10:00:00.000Z";
 const ref = { machineId: "devbox", projectId: "p1" };

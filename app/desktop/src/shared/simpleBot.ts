@@ -4,6 +4,9 @@ import type { Automation, ChatHistoryInput, ChatHistoryOutput, ChatMessage, Proj
 
 export const SIMPLE_DESCRIPTION = "Show requests, tasks and reminders on one page for everyone using this bot.";
 
+/** What its page says with nothing on it: things any new bot can do, a repo or none. */
+export const nothingPending = (name: string): string => `Ask ${name} to build a small tool, research something, or check a page every morning. You’ll see it here.`;
+
 /** A Simple bot with no repo: the parts about code (who merges, variables, how many agents) wait until it has one. */
 export const withoutCode = (bot: Pick<ProjectSummary, "simpleMode" | "repos"> | undefined): boolean =>
   bot?.simpleMode === true && !(bot.repos ?? []).some((repo) => repo.repoKey !== undefined);
@@ -12,17 +15,12 @@ export const withoutCode = (bot: Pick<ProjectSummary, "simpleMode" | "repos"> | 
 export const openTodos = (items: readonly TodoItem[] | undefined): readonly TodoItem[] =>
   ["doing", "todo"].flatMap((state) => (items ?? []).filter((item) => item.state === state));
 
-/** Only its hello so far: no person wrote, and it asks no more than what to do. The starter questions still fit. */
-export const onlyHello = (items: readonly { author: string; text: string; message?: Pick<ChatMessage, "item" | "parts"> | undefined }[]): boolean =>
-  !items.some((i) => {
-    const asks = i.author === "lead" ? questionParts(i.text, i.message?.parts) : [];
-    return i.author === "human" || i.message?.item !== undefined || i.message?.parts?.some((part) => part.block?.kind === "ask") || asks.reduce((n, ask) => n + ask.count, 0) > 1;
-  });
+/** An order's agents in one line: what the first does ("Starting its computer"), and how many more are on it. */
+export const agentsLine = (now: readonly string[]): string | undefined =>
+  now.length < 2 ? now[0] : `${now[0] ?? ""}, and ${String(now.length - 1)} more ${now.length === 2 ? "agent" : "agents"}`;
 
 /** Watchers of a repo's CI and deployments, which look every few minutes: no reminder to wait for. */
 const CODE_WATCHES: readonly string[] = ["main_ci", "deploys"];
-
-export const showBlock = (kind: string, simple?: boolean) => !simple || !["pr", "agent", "checklist", "diff"].includes(kind);
 
 type HistoryCall = (input: ChatHistoryInput) => Promise<{ ok: true; output: ChatHistoryOutput } | { ok: false }>;
 

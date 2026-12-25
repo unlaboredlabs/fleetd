@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { expect, it, vi } from "vitest";
-import { AT, live, project, snapshot } from "../../src/data/fixtures.test-util";
+import type { Activity } from "../../../shared/contracts";
+import { AT, card, lane, live, liveLane, project, snapshot } from "../../src/data/fixtures.test-util";
 import { createDataLayer } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
@@ -12,10 +13,10 @@ import { SimplePanel } from "./SimplePanel";
 vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "linux", fixture: null }));
 const dom = domRoot();
 
-const show = async (items: unknown[], automations: unknown[]) => {
+const show = async (items: unknown[], automations: unknown[], orders: unknown[] = []) => {
   const state = { projectRef: project, lastSeq: 0, needsYou: false, leadWorking: false };
   const answers: Record<string, unknown> = {
-    orders_board: { orders: [] },
+    orders_board: { orders },
     chat_history: { messages: [], moreBefore: false, moreAfter: false, state },
     checklist_get: { projectRef: project, items, updatedAt: AT },
     automation_list: { automations },
@@ -33,6 +34,7 @@ const show = async (items: unknown[], automations: unknown[]) => {
     push(snapshot(1));
   });
   for (let i = 0; i < 6; i++) await settle();
+  return push;
 };
 
 it("shows what the bot promised: its open to-dos, and the daily check it makes", async () => {
@@ -46,4 +48,31 @@ it("shows what the bot promised: its open to-dos, and the daily check it makes",
   expect(dom.host.textContent).toContain("Coming up");
   expect(dom.host.textContent).toContain("Check the ticket prices");
   expect(dom.host.textContent).not.toContain("Nothing pending");
+});
+
+it("says of an empty page what a new bot can do, with or without a repo", async () => {
+  await show([], []);
+  expect(dom.host.textContent).toContain("Nothing pending");
+  expect(dom.host.textContent).toContain("to build a small tool, research something, or check a page every morning. You’ll see it here.");
+});
+
+it("says what an order's agent does from the moment it starts, with a usual time only once one was measured", async () => {
+  const starting = { kind: "starting", text: "Starting its computer", startedAt: AT } as const;
+  const order = card("W1", { title: "A page that turns CSV into a table", lanes: [lane("T1", "starting")] });
+  vi.useFakeTimers({ now: Date.parse(AT), toFake: ["Date"] });
+  try {
+    const push = await show([], [], [order]);
+    const line = () => [...dom.host.querySelectorAll("section small")].map((x) => x.textContent);
+    const says = (activity: Activity) =>
+      act(() => push({ t: "live", frame: { at: AT, full: true, lanes: [liveLane("T1", "working", { activity: { activity, since: AT } })] } }));
+    says(starting);
+    expect(dom.host.textContent).toContain("In progressA page that turns CSV into a table");
+    expect(line()).toEqual(["Starting its computer"]);
+    says({ ...starting, usualMs: 40_000 });
+    expect(line()).toEqual(["Starting its computer · usually about 40 seconds"]);
+    says({ kind: "edit", path: "index.html" });
+    expect(line()).toEqual(["Editing code"]);
+  } finally {
+    vi.useRealTimers();
+  }
 });

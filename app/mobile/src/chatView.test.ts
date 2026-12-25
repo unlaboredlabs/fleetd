@@ -95,7 +95,7 @@ it("offers a coder's questions only for a bot with a remote repo out of Simple v
   const { repoKey: _, ...folder } = shop;
   expect(chatStarters({ repos: [shop] })).toContain("What failed in CI?");
   for (const bot of [undefined, { repos: [] }, { repos: [folder] }, { repos: [shop], simpleMode: true }])
-    expect(chatStarters(bot)).toEqual(["Draft a launch checklist", "Remind me every Friday to plan my week", "Help me plan a project"]);
+    expect(chatStarters(bot)).toEqual(["Build me a small tool I can open in the browser", "Research something and write it up for me", "Draft a launch checklist"]);
 });
 
 it("keeps a card's field and its answers between the bar and the composer while the keyboard is up", () => {

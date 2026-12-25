@@ -556,7 +556,9 @@ pub fn view(s: &App, cx: &mut Cx<App>, look: Look, width: f32) -> El {
     let fine = !(mine_.asks.failed || mine_.orders.failed || mine_.coming.failed || lost);
     if first && known && (fine || !live) {
         let name = s.bots.iter().find(|b| b.id == *bot).map_or("the bot", |b| &b.title);
-        let line = format!("Ask {name} to set a reminder or help plan a trip. You’ll see it here.");
+        let line = format!(
+            "Ask {name} to build a small tool, research something, or check a page every morning. You’ll see it here."
+        );
         all.push(section("none").child(heading(&look, first, "Nothing pending")).child(quiet(&look, line)));
         first = false;
     } else if first && !known && !live && s.conn != Conn::Starting {

@@ -1,7 +1,7 @@
 import { ArrowUpRight, Circle, CircleDashed, CircleDot, FileText, Pin, Repeat2, Settings } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
-import { openTodos, readWaiting, requestsForMe, upcoming, waitingKey } from "../../../shared/simpleBot";
-import type { BrowserSession } from "../../../shared/contracts";
+import { agentsLine, nothingPending, openTodos, readWaiting, requestsForMe, upcoming, waitingKey } from "../../../shared/simpleBot";
+import type { BrowserSession, OrderCard } from "../../../shared/contracts";
 import { useData, useDataLayer, useToolQuery } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
 import { Button, onPhone } from "../../ui";
@@ -12,6 +12,7 @@ import { goToMessage, usePins } from "../chat/pins/pins";
 import { useTakeOver } from "../chat/ScreenCard";
 import { chatScreens } from "../chat/screenRows";
 import { useNow } from "../live/clock";
+import { agentNow, selectStrip } from "../live/strip";
 import { useSessions } from "../sessions/hub";
 import { navigate } from "../shell/navigation";
 import { usePanelHandle } from "../shell/panel";
@@ -30,6 +31,21 @@ function Takeover({ project, sessionId, screens }: { project: ProjectKey; sessio
       ) : (
         <Button variant="link" onClick={() => navigate(panelRoute(project, { tab: "sessions", session: sessionId }))}>Open screen <ArrowUpRight /></Button>
       )}
+    </div>
+  );
+}
+
+/** An order at work, and what its agents do now, from the moment one is started. */
+function Working({ project, order }: { project: ProjectKey; order: OrderCard }) {
+  const strip = useData(selectStrip(project));
+  const skew = useData((store) => store.live.skewMs ?? 0);
+  const on = strip?.lanes.filter((agent) => order.lanes.some((lane) => lane.laneId === agent.laneId)) ?? [];
+  const now = useNow(on.length > 0, 5_000) + skew;
+  const line = agentsLine(on.map((agent) => agentNow(agent, now)));
+  return (
+    <div className={styles.row}>
+      <CircleDashed />
+      <span>{order.title}{line === undefined ? null : <small>{line}</small>}</span>
     </div>
   );
 }
@@ -98,7 +114,7 @@ export function SimplePanel({ project, files }: { project: ProjectKey; files: bo
       {orders.length > 0 ? (
         <section>
           <h2>In progress</h2>
-          {orders.map((order) => <div key={order.workstreamId} className={styles.row}><CircleDashed /><span>{order.title}</span></div>)}
+          {orders.map((order) => <Working key={order.workstreamId} project={project} order={order} />)}
         </section>
       ) : null}
       {todos.length > 0 ? (
@@ -131,7 +147,7 @@ export function SimplePanel({ project, files }: { project: ProjectKey; files: bo
       ) : null}
       {board.isError || scheduled.isError || checklist.isError ? <p role="alert">Some tasks couldn’t load.</p> : null}
       {loaded && !count && !orders.length && !todos.length && !upcomingTasks.length && board.data && scheduled.data && checklist.data ? (
-        <section><h2>Nothing pending</h2><p>Ask {name} to set a reminder or help plan a trip. You’ll see it here.</p></section>
+        <section><h2>Nothing pending</h2><p>{nothingPending(name ?? "the bot")}</p></section>
       ) : null}
       {files || pins.length ? (
         <section>

@@ -777,7 +777,7 @@ fn a_simple_bots_question_is_answered_or_put_away() {
 #[test]
 fn a_simple_bot_shows_what_comes_and_what_it_works_on() {
     let (mut rt, _sent) = simple(&[]);
-    assert!(says(&rt, "Nothing pending") && says(&rt, "Ask shop to set a reminder"));
+    assert!(says(&rt, "Nothing pending") && says(&rt, "Ask shop to build a small tool"));
     let task = |id: &str, more: &str| format!(r#"{{"automationId":"{id}","name":"{id}","prompt":"Words of {id}"{more}}}"#);
     let all = [
         task("later", r#","nextRunAt":"2026-12-24T09:00:00Z""#),

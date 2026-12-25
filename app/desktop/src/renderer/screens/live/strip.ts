@@ -8,7 +8,8 @@ import type { AgentLane, AgentRole, PrRef } from "./contracts";
 import { projectKey } from "./lanes";
 import { parseMs } from "./format";
 import { ciWaitsIn, isPrOf, mergeWords, waitWords } from "./waits";
-import { describe, isChecker, isFinal, isWorking, notBegun, onOfflineMachine, type Line, waitsForComputer, withoutOldChecks } from "./words";
+import { sentenceCase } from "../../../shared/turnWords";
+import { atTime, describe, isChecker, isFinal, isWorking, notBegun, onOfflineMachine, type Line, waitsForComputer, withoutOldChecks } from "./words";
 
 export interface ProjectRef {
   readonly machineId: string;
@@ -224,6 +225,10 @@ const counts = (lanes: readonly AgentLane[], prs: readonly PrRef[]): Omit<Strip,
     .map((pr) => pr.number)
     .sort((a, b) => a - b),
 });
+
+/** What an agent does at `now`, for where one line says it all: "Starting its computer", "Editing code", a wait with its time. */
+export const agentNow = (a: StripAgent, now: number): string =>
+  sentenceCase(a.state === "working" && a.line.start === undefined ? a.doing : atTime(a.line, now).words);
 
 export const stripHeadline = (s: Strip): string => `${s.agents} ${s.agents === 1 ? "agent" : "agents"}`;
 
