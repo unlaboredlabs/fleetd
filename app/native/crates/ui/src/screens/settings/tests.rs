@@ -948,3 +948,25 @@ fn an_only_owner_is_told_what_to_do_first() {
     a.apply(Event::AccountTakes(Err(no("fleetd took too long."))));
     assert!(a.says("fleetd took too long.") && !a.w.there("hubs.account.typed"));
 }
+
+#[test]
+fn adding_a_workspace_shows_the_form_with_a_way_back_also_while_offline() {
+    let mut a = account(false, &["Devbox"]);
+    let form = |a: &Account| a.w.there("signin.another") && a.w.there("signin.keep");
+    a.w.click("hubs.add.new");
+    assert!(form(&a) && !a.w.mine().open);
+    a.w.press(&[Key::Escape]);
+    assert!(!a.w.there("signin.another"));
+    assert_eq!(crate::screens::shown(&a.w.rt.state), Screen::Chat);
+    // Away, with none of its bots kept here: the form still opens, not the page about the trouble.
+    show(&mut a.w.rt.state, Page::Account);
+    a.w.rt.invalidate();
+    a.w.frames();
+    a.w.click("hubs.add.new");
+    a.w.rt.state.bots.clear();
+    a.w.rt.state.screens.trouble = Default::default();
+    a.apply(away());
+    assert!(form(&a));
+    a.w.click("signin.keep");
+    assert_eq!(crate::screens::shown(&a.w.rt.state), Screen::Trouble);
+}

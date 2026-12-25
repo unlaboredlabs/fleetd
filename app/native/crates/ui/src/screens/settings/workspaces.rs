@@ -9,7 +9,7 @@ use super::parts::{
 };
 use crate::State as App;
 use crate::kit::{self, Dialog, Item, Kind, Toast, dialog, item};
-use crate::screens::{Screen, signin};
+use crate::screens::signin;
 use crate::screens::trouble::explain;
 use crate::theme::{self, Theme, Weight, radius};
 
@@ -176,10 +176,7 @@ pub(super) fn left(s: &mut App, why: Option<Trouble>) {
 }
 
 pub(super) fn page(s: &App, cx: &mut Cx<App>) -> Card {
-    let add = add_button(cx, "hubs.add.new", "Add a workspace", true, |s: &mut App| {
-        super::close(s);
-        s.turn(Screen::SignIn);
-    });
+    let add = add_button(cx, "hubs.add.new", "Add a workspace", true, signin::add);
     let rows: Vec<El> = s.workspaces.iter().map(|w| workspace(s, cx, w).into()).collect();
     card(cx, "Paired workspaces")
         .reveal("hubs.add")

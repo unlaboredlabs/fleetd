@@ -73,7 +73,7 @@ pub struct State {
     form: Form,
     /// The address whose refused key the form was opened for, and whether that key only couldn't be read.
     refused: Option<(String, bool)>,
-    /// A link brought another workspace: the form shows although this one works.
+    /// Another workspace is being added: the form shows although this one works.
     adding: bool,
     step: Step,
     /// None: whichever fits what was found on this computer.
@@ -143,6 +143,16 @@ pub fn prefill(s: &mut App, hub: &str, code: &str) {
     stop(s);
     s.screens.signin.form.linked(hub, code);
     if !out(&s.conn) {
+        s.screens.signin.adding = true;
+    }
+    s.turn(Screen::SignIn);
+}
+
+/// An empty form for one more workspace, with the way back to the one in use.
+pub fn add(s: &mut App) {
+    stop(s);
+    if !out(&s.conn) {
+        s.screens.signin.reopen(Open::FirstRun { note: None });
         s.screens.signin.adding = true;
     }
     s.turn(Screen::SignIn);
@@ -768,7 +778,7 @@ fn set_up(s: &App, cx: &Cx<App>) -> El {
     parts::section(cx, children)
 }
 
-/// A pairing link that came while a workspace is in use.
+/// One more workspace while one is in use: asked for here, or brought by a pairing link.
 fn another(s: &App, cx: &Cx<App>) -> El {
     let t = theme::of(cx);
     let mut children = vec![
