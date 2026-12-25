@@ -38,6 +38,9 @@ export const fixtures = [
   "ai-endpoints-paused",
   "ai-endpoints-member",
   "ai-endpoint-removed",
+  "ai-options",
+  "ai-options-dropped",
+  "ai-options-member",
   // GitCafe and Origin in Settings › Connections (fixtures/connections).
   "connections-hosts",
   "connections-hosts-leaving",
@@ -512,11 +515,48 @@ export const screens: readonly Screen[] = [
       await expect(page.getByRole("alert")).toBeVisible();
     },
   },
+  // Flags and variables: the page's line, the tools, one tool, one with a flag of fleetd's own typed, and a start that failed.
+  { id: "settings.ai.options", route: "#/settings/ai", fixtures: ["ai-options", "ai-options-dropped"], open: async (page) => openProvider(page, "Flags and variables") },
+  { id: "settings.ai.options.tool", route: "#/settings/ai", fixtures: ["ai-options", "ai-options-dropped", "ai-options-member"], open: async (page) => openCodex(page) },
+  {
+    id: "settings.ai.options.tool",
+    route: "#/settings/ai",
+    fixtures: ["ai-options"],
+    variant: "refused",
+    open: async (page) => {
+      await openCodex(page);
+      await page.getByRole("textbox", { name: "Flags" }).fill("--no-alt-screen --model gpt-6");
+      await page.getByRole("button", { name: "Add a variable" }).click();
+      await page.getByRole("textbox", { name: "Name" }).last().fill("OPENAI_API_KEY");
+      await expect(page.getByRole("alert")).toHaveCount(2);
+    },
+  },
+  {
+    id: "settings.ai.options.tool",
+    route: "#/settings/ai",
+    fixtures: ["ai-options"],
+    variant: "failed",
+    open: async (page) => {
+      await openCodex(page);
+      await page.getByRole("textbox", { name: "Flags" }).fill("--no-colour");
+      await page.getByRole("button", { name: "Test and save" }).click();
+      await expect(page.getByRole("alert")).toBeVisible();
+    },
+  },
   // Factory: request time (asking to done, still open longest first) in busy and empty periods.
   { id: "factory", route: "#/factory", fixtures: ["factory-busy", "factory-empty"], sizes: ["narrow", "medium"] },
 ];
 
 const openProvider = (page: Page, name: string) => page.getByRole("listitem", { name, exact: true }).getByRole("button").first().click();
+
+/** Opens Codex's flags and variables by the words at each row's end, where it has some: they open their row too. */
+const openCodex = async (page: Page) => {
+  for (const name of ["Flags and variables", "Codex"]) {
+    const words = page.getByRole("listitem", { name, exact: true }).getByText(/^\d+ (flag|variable|left out)/);
+    if ((await words.count()) > 0) await words.click({ force: true });
+    else await openProvider(page, name);
+  }
+};
 
 /** Every connection row with a "⋯" button keeps 8 px between the button and the row's edge, matching the mark at the left. */
 async function checkConnectionRows(page: Page) {

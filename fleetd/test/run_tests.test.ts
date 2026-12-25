@@ -2,7 +2,7 @@
 // more run by itself, and nothing else does. check.sh itself runs, in a small repo whose plan names one test file.
 import { afterAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { late, workers } from "../scripts/run_tests.ts";
 import { tempHome } from "./helpers.ts";
@@ -44,6 +44,8 @@ ${body}`,
       writeFileSync(join(repo, path), text);
       if (text.startsWith("#!")) chmodSync(join(repo, path), 0o755);
     }
+    // Written in one tick with the installed packages' mark, the lockfile isn't older than it, and check.sh installs.
+    utimesSync(join(repo, "fleetd/bun.lock"), 1, 1);
     copyFileSync(join(root, "scripts/check.sh"), join(repo, "scripts/check.sh"));
     copyFileSync(join(root, "fleetd/scripts/run_tests.ts"), join(repo, "fleetd/scripts/run_tests.ts"));
     const git = (...args: string[]) => {

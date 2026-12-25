@@ -36,7 +36,7 @@ REPO="unlaboredlabs/fleetd"
 # The oldest build this script installs (at_least): a release or a rollout that offers an older one is not installed.
 # Raise it only to a build everyone has had for 3 hours or more, never halted or pulled (docs: releases, Rings): while
 # the build a release offers is older than this, the script installs nothing.
-min_build=0.9.795
+min_build=0.9.819
 
 # Who signs fleetd's releases (signed): fleetd/src/update/release-certs.pem, line for line, one or more certificates
 # or public keys. A file signed by any of them is taken, so a new key is listed here before it starts to sign. Only a

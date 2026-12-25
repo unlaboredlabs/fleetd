@@ -874,6 +874,67 @@ export type AiConnectionModelRemoveInput = {
 
 export type AiConnectionModelRemoveOutput = AiConnectionModelSetOutput;
 
+/** What a start of a coding tool on a machine left out of its flags and variables: the tool no longer takes them. */
+export type ToolOptionsDrop = {
+  at: Timestamp;
+  machineId: MachineId;
+  /** `--search`, `HTTPS_PROXY`: never a value. */
+  names: string[];
+};
+
+/** A variable a coding tool starts with. Its value is on the machines alone and never shown. */
+export type ToolOptionsVariable = {
+  /** Machines without its value yet. */
+  missingOn?: MachineId[];
+  name: string;
+};
+
+/** The command-line flags and environment variables fleetd starts one coding tool with beside its own. */
+export type ToolOptionsEntry = {
+  /** Absent: every machine's last start took them all. */
+  dropped?: ToolOptionsDrop[];
+  /** As typed; empty for none. */
+  flags: string;
+  name: string;
+  /** `claude`, `codex`, `antigravity`, `grok`, `opencode`, or one from a newer hub. */
+  tool: string;
+  variables: ToolOptionsVariable[];
+};
+
+export type ToolOptionsGetInput = { [key: string]: unknown };
+
+export type ToolOptionsGetOutput = {
+  /** The caller may change them: an owner or admin. */
+  canEdit: boolean;
+  next?: string;
+  /** Every coding tool fleetd runs. */
+  tools: ToolOptionsEntry[];
+  truncated?: boolean;
+};
+
+/** A variable as it is to be. */
+export type ToolOptionsSetVariable = {
+  name: string;
+  /** Its value, sealed to each machine. Absent: the saved one stays. */
+  sealed?: ClaudeSeal[];
+};
+
+/** One coding tool's flags and variables as they are to be, in place of the saved ones: a variable not named here goes. */
+export type ToolOptionsSetInput = {
+  flags: string;
+  tool: string;
+  variables: ToolOptionsSetVariable[];
+};
+
+export type ToolOptionsSetOutput = {
+  /** Why nothing was saved: what the tool said as it was started with them. */
+  failure?: string;
+  next?: string;
+  /** As it is now. */
+  tool: ToolOptionsEntry;
+  truncated?: boolean;
+};
+
 /** The endpoint a model is on. */
 export type AiModelConnection = {
   id: AiConnectionId;
@@ -5461,6 +5522,7 @@ export type KnownHubEventType =
   | "ai_picks.changed"
   | "ai_models.changed"
   | "ai_connections.changed"
+  | "tool_options.changed"
   | "artifacts.changed"
   | "browser.session"
   | "screen.wait"
@@ -7666,6 +7728,8 @@ export type MetricsMerge = {
   touches: number;
   url?: string;
   workstreamId?: WorkstreamId;
+  /** The order's own title; `title` is the PR's. Absent with no order, and from older services. */
+  workstreamTitle?: string;
 };
 
 /** One repo's four numbers, for the cross-fleet table under "All projects". */
@@ -12691,6 +12755,7 @@ export type TimeFilters = {
 
 export type TimeInsightsInput = {
   compare?: Period;
+  filters?: TimeFilters;
   scope: TimeScope;
   since: Timestamp;
   until?: Timestamp;
@@ -12699,6 +12764,8 @@ export type TimeInsightsInput = {
 export type TimeInsightsOutput = {
   insights: Insight[];
   next?: string;
+  /** The role the findings were narrowed to; absent without one, and from services that can't narrow them. */
+  role?: AgentRole;
   truncated?: boolean;
 };
 
@@ -12728,7 +12795,14 @@ export type TimeScope = {
 
 export type TimeSpansInput = {
   afterId?: number;
+  /** Only the runs of this CI check, by its exact name. */
+  check?: string;
+  filters?: TimeFilters;
+  /** Only these spans, as a finding or a path names them; `rule` is then not needed. */
+  ids?: number[];
   kinds?: SpanKind[];
+  /** Only spans with exactly this label; with `rule: "slow_commands"`, every run of that command. */
+  label?: string;
   limit?: number;
   rule?: InsightRule;
   scope: TimeScope;
@@ -12741,6 +12815,8 @@ export type TimeSpansOutput = {
   next?: string;
   /** Absent when there are no more. */
   nextAfterId?: number;
+  /** The role the spans were narrowed to; absent without one, and from services that can't narrow them. */
+  role?: AgentRole;
   spans: Span[];
   truncated?: boolean;
 };
@@ -14872,6 +14948,8 @@ export interface ToolMap {
   time_spans: { input: TimeSpansInput; output: TimeSpansOutput };
   timings_get: { input: TimingsGetInput; output: TimingsGetOutput };
   timings_report: { input: TimingsReportInput; output: TimingsReportOutput };
+  tool_options_get: { input: ToolOptionsGetInput; output: ToolOptionsGetOutput };
+  tool_options_set: { input: ToolOptionsSetInput; output: ToolOptionsSetOutput };
   usage_resume: { input: UsageResumeInput; output: UsageResumeOutput };
   usage_status: { input: UsageStatusInput; output: UsageStatusOutput };
   vault_audit: { input: VaultAuditInput; output: VaultAuditOutput };

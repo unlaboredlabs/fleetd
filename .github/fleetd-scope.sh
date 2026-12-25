@@ -62,6 +62,8 @@ paths=(
   app/desktop/src/shared/chatUnseen.ts app/desktop/src/shared/chatUnseenCases.ts
   # How a pick names a model on an added endpoint, which the hub and the apps read alike.
   app/desktop/src/shared/connections.ts
+  # Which flags and variables a coding tool may be given, which the apps, the hub and the machines read alike.
+  app/desktop/src/shared/toolOptions.ts
 )
 
 run=true

@@ -69,7 +69,9 @@ export class Storage {
         owner TEXT NOT NULL, holder TEXT NOT NULL, PRIMARY KEY(owner, holder)
       );
       CREATE TABLE IF NOT EXISTS storage_ended (owner TEXT PRIMARY KEY, sessions TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS storage_retry (owner TEXT PRIMARY KEY, retry_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS storage_deferred (owner TEXT PRIMARY KEY, retry_at INTEGER NOT NULL);
+      -- What was put off before packages and builds were told from work: due again once, at the update.
+      DROP TABLE IF EXISTS storage_retry;
       CREATE TABLE IF NOT EXISTS storage_freed (owner TEXT NOT NULL, kind TEXT NOT NULL, path TEXT NOT NULL, freed_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS storage_pending (trash TEXT PRIMARY KEY, paths TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS storage_outputs (root TEXT PRIMARY KEY, files BLOB NOT NULL);
@@ -100,7 +102,7 @@ export class Storage {
       throw new Error(`Not an owned parent: ${path}`);
     const id = identity(path);
     if (!id) return;
-    this.db.run("DELETE FROM storage_retry WHERE owner = ?", [owner]);
+    this.db.run("DELETE FROM storage_deferred WHERE owner = ?", [owner]);
     this.db.run("DELETE FROM storage_ignored WHERE owner = ?", [owner]);
     const previous = this.entry(path);
     if (previous) {
@@ -124,7 +126,7 @@ export class Storage {
   }
 
   release(holder: string): void {
-    this.db.run("DELETE FROM storage_retry WHERE owner IN (SELECT owner FROM storage_leases WHERE holder = ?)", [holder]);
+    this.db.run("DELETE FROM storage_deferred WHERE owner IN (SELECT owner FROM storage_leases WHERE holder = ?)", [holder]);
     this.db.run("DELETE FROM storage_leases WHERE holder = ?", [holder]);
   }
 
@@ -203,13 +205,14 @@ export class Storage {
       && entry.identity === identity(path) && this.releaseIgnored(owner);
   }
 
-  deferScan(owner: string, now: number): void {
-    this.db.run("INSERT OR REPLACE INTO storage_retry VALUES (?, ?)", [owner, now + 24 * 60 * 60_000]);
+  /** The hub isn't offered `owner`'s session for removal again within `hours`. */
+  deferScan(owner: string, now: number, hours = 24): void {
+    this.db.run("INSERT OR REPLACE INTO storage_deferred VALUES (?, ?)", [owner, now + hours * 60 * 60_000]);
   }
 
   scanned(owner: string): void {
     if (!this.entries(owner).some((entry) => !entry.trash)) {
-      this.db.run("DELETE FROM storage_retry WHERE owner = ?", [owner]);
+      this.db.run("DELETE FROM storage_deferred WHERE owner = ?", [owner]);
       this.db.run("DELETE FROM storage_ignored WHERE owner = ?", [owner]);
     }
   }
@@ -218,7 +221,7 @@ export class Storage {
     const page = (cursor: string, count: number, prefix: string) => {
       const rows = this.db.query<{ owner: string }, [string, number, string, number]>(`
         SELECT DISTINCT owner FROM storage_paths WHERE owner > ? AND owner GLOB 'session:*' AND trash IS NULL
-        AND owner NOT IN (SELECT owner FROM storage_retry WHERE retry_at > ?)
+        AND owner NOT IN (SELECT owner FROM storage_deferred WHERE retry_at > ?)
         AND owner NOT IN (SELECT owner FROM storage_leases) AND instr(path, ?) = 1
         ORDER BY owner LIMIT ?`).all(cursor, now, prefix, count);
       return rows.map(({ owner }) => owner);
@@ -298,10 +301,23 @@ export class Storage {
     }
   }
 
-  async reconcile(start = false): Promise<void> {
+  /** At a start, moves what only the node before this one used out of the way; `reconcile` deletes it. */
+  setAside(): void {
+    for (const entry of this.entries()) {
+      if (entry.trash || !["profile", "transfer", "node-temp"].includes(entry.kind) || entry.path === process.env.TMPDIR) continue;
+      try {
+        this.detach(entry, []);
+      } catch (error) {
+        console.warn(`Storage kept ${entry.path}: ${error}`);
+      }
+    }
+  }
+
+  async reconcile(stopping: () => boolean = () => false): Promise<void> {
     this.pruneReceipts();
     this.db.exec("PRAGMA incremental_vacuum(128)");
     for (const entry of this.entries()) {
+      if (stopping()) return;
       try {
         if (entry.kind === "bun-cache" && entry.trash && entry.path !== entry.trash && identity(entry.path) === entry.identity) {
           this.db.transaction(() => {
@@ -310,7 +326,7 @@ export class Storage {
           })();
           continue;
         }
-        if (entry.trash || (start && ["profile", "transfer", "node-temp"].includes(entry.kind) && entry.path !== process.env.TMPDIR)) {
+        if (entry.trash) {
           await this.erase(entry.path);
         } else {
           const info = await lstat(entry.path).catch((error: NodeJS.ErrnoException) => {

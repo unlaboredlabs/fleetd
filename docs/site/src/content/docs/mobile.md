@@ -118,6 +118,8 @@ Tap your picture at the top of Chats:
 
 - Your photo and name, and on fleetd cloud your workspaces and your account (**Sign Out**, **Delete Account**).
 - The workspace's status and version, the **Vault**, **Notifications** and **About**.
+- The [flags and variables](/docs/flags-and-variables) your coding tools start with, once there are any. Change them on
+  the desktop or the web.
 
 Admins also get **Update** (updates the workspace and every machine) and **Restart Workspace**.
 

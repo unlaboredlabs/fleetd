@@ -195,6 +195,9 @@ export type RunNodeOptions = {
   /** Bounds, for tests. */
   quiet?: { probeMs: number; deadMs: number; bulkMs?: number };
   heartbeatMs?: number;
+  /** How long to wait before asking the hub again once it said it removed this machine: only its second such answer,
+   * with no welcome in between, ends the loop. Absent, the first does. */
+  removedAgainMs?: number;
   /** Ends the loop (the node's shutdown): run resolves with undefined. */
   signal?: AbortSignal;
 };
@@ -213,10 +216,17 @@ export async function runNode(options: RunNodeOptions): Promise<LinkFatal | unde
   const redial = new Redial();
   let downSince: number | undefined;
   let linkedOnce = false;
+  let toldRemoved = false;
   const started = Date.now();
+  const pause = (ms: number) =>
+    new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, ms);
+      options.signal?.addEventListener("abort", () => (clearTimeout(timer), resolve()), { once: true });
+    });
   while (!options.signal?.aborted) {
     const end = await runLinkOnce(options, enrollToken, (hubId, machineId, uses) => {
       redial.linked();
+      toldRemoved = false;
       const since = downSince;
       downSince = undefined;
       if (!linkedOnce) log("info", "linked to workspace", { hubId, machineId: options.settings.machineId });
@@ -231,7 +241,14 @@ export async function runNode(options: RunNodeOptions): Promise<LinkFatal | unde
         enrolled?.(machineId, uses);
       }
     });
-    if (end.kind === "fatal") return end.fatal;
+    if (end.kind === "fatal") {
+      if (!end.fatal.removed || toldRemoved || options.removedAgainMs === undefined) return end.fatal;
+      toldRemoved = true;
+      downSince ??= Date.now();
+      log("warn", "the workspace says this machine was removed; asking once more before stopping here", { inMs: options.removedAgainMs });
+      await pause(options.removedAgainMs);
+      continue;
+    }
     if (end.kind === "woke") {
       log("info", "the machine woke; linking to the workspace again");
       continue;
@@ -249,10 +266,7 @@ export async function runNode(options: RunNodeOptions): Promise<LinkFatal | unde
       downSince = Date.now();
       log("warn", "workspace link lost; reconnecting until it is back", { why: end.why, retryInMs: delay });
     } else log("debug", "workspace link still down", { why: end.why, retryInMs: delay });
-    await new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, delay);
-      options.signal?.addEventListener("abort", () => (clearTimeout(timer), resolve()), { once: true });
-    });
+    await pause(delay);
   }
   return undefined;
 }

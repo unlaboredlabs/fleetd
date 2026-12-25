@@ -10,12 +10,13 @@ const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : 
 
 /**
  * What a well machine is doing, at its row's end: the agents running there and the screens it hosts now, only the
- * kinds it is for; Idle when nothing runs.
+ * kinds it is for, and that its disk has no room for more; Idle when nothing runs.
  */
-export const loadWords = (load: { agents?: number | undefined; screens?: number | undefined }): string => {
+export const loadWords = (load: { agents?: number | undefined; screens?: number | undefined; diskRoom?: number | undefined }): string => {
   const parts = [
     load.agents === undefined || load.agents === 0 ? null : count(load.agents, "agent", "agents"),
     load.screens === undefined || load.screens === 0 ? null : count(load.screens, "screen", "screens"),
+    load.diskRoom === 0 ? "No disk room" : null,
   ].filter((p): p is string => p !== null);
   return parts.length === 0 ? "Idle" : parts.join(" · ");
 };

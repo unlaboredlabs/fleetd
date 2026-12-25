@@ -7,10 +7,12 @@
 // unbounded. Nothing here may need the hub itself, only the database and the job's fields.
 import type { Database } from "bun:sqlite";
 import type {
+  AgentRole,
   CategoryTotal,
   Coverage,
   CriticalPath,
   Gap,
+  Insight,
   RepeatStat,
   Role,
   TimeScope,
@@ -52,7 +54,7 @@ import {
   unionMs,
   wholeDays,
 } from "./stats.ts";
-import { DAY, type Meta, read, readCommandLabels, readMeta, retentionDays, rollupTotals, storedBytes } from "./store.ts";
+import { DAY, labelIdsOf, type Meta, read, readCommandLabels, readMeta, retentionDays, rollupTotals, storedBytes } from "./store.ts";
 
 export { type CiSegments, ciOf, LIVE_CI_MS, MAX_ROWS } from "./stats.ts";
 
@@ -738,8 +740,14 @@ function digestInsights(j: Reading, sel: Selection, input: ToolMap["time_insight
   const want = [...new Set([...ruleLabels(cur), ...(prev ? ruleLabels(prev) : [])])].sort((a, b) => a - b);
   const a = digestRuleInput(c, sel, cur, want, since, until);
   const found = cmp && prev ? compareRules(a, digestRuleInput(c, sel, prev, want, cmp[0], cmp[1])) : findInsights(a);
-  return { next: "time_spans with rule lists every span a finding links to.", insights: found.slice(0, MAX_INSIGHTS) };
+  return insightsOut(found, sel.filter.role);
 }
+
+const insightsOut = (found: Insight[], role: string | undefined): ToolMap["time_insights"]["output"] => ({
+  next: "time_spans with rule lists every span a finding links to.",
+  insights: found.slice(0, MAX_INSIGHTS),
+  ...(role === undefined ? {} : { role: role as AgentRole }),
+});
 
 /** One read's job, as the read worker gets it: the tool, its decoded input, the key it is for and the hub's now. */
 export type TimeJob =
@@ -807,7 +815,7 @@ export function answer(c: Database, job: TimeJob, spansOnly = false): unknown {
   if (job.tool === "time_spans") return spans(j, job.input);
   if (!spansOnly) {
     // Authorization check runs before cache lookup so forbidden callers never read cached entries.
-    const scope = job.tool === "time_breakdown" ? narrow(job.input.scope, job.input.filters) : job.input.scope;
+    const scope = narrow(job.input.scope, job.input.filters);
     check(c, job.caller, scope);
     const sig = timeSignature(c, job.now, scope);
     const key = `${job.tool}|${callerKey(job.caller)}|${JSON.stringify(job.input)}`;
@@ -835,20 +843,35 @@ function spans(j: Reading, input: ToolMap["time_spans"]["input"]): ToolMap["time
   const { c, caller, now } = j;
   const [since, until] = period(input.since, input.until, now);
   const limit = input.limit ?? 200;
-  check(c, caller, input.scope);
-  const f = filterOf(input.scope, since, until);
+  const scope = narrow(input.scope, input.filters);
+  const role = input.filters?.role;
+  const { ids, label } = input;
+  check(c, caller, scope);
+  const f = filterOf(scope, since, until);
+  if (role !== undefined) f.role = role;
   if (input.kinds) f.kinds = input.kinds;
   if (input.afterId !== undefined) f.afterId = input.afterId;
+  if (ids) f.ids = ids;
+  if (input.check !== undefined) f.check = input.check;
+  // Every run of a command the breakdown lists, whether or not it is slow enough to be a finding.
+  const command = input.rule === "slow_commands" && label !== undefined;
+  // A command's or a check's runs are the ones the breakdown counts: those that started in the period.
+  if (command || input.check !== undefined) f.startFrom = since;
   let rows: [Row, Meta][];
-  if (input.rule !== undefined) {
-    const l = readable(j, load(c, input.scope, since, until));
+  if (input.rule !== undefined && !ids && !command) {
+    const l = readable(j, load(c, scope, since, until, role));
     const { input: ri, metas } = ruleInput(c, l, since, until);
     const after = f.afterId ?? 0;
     const wanted = new Set(ruleSpans(ri, input.rule).filter((i) => i > after));
-    rows = ri.rows.map((r, i): [Row, Meta] => [r, metas[i] as Meta]).filter(([r]) => wanted.has(r.id)).slice(0, limit + 1);
+    rows = ri.rows
+      .map((r, i): [Row, Meta] => [r, metas[i] as Meta])
+      .filter(([r]) => wanted.has(r.id) && (label === undefined || r.label === label))
+      .slice(0, limit + 1);
   } else {
+    if (label !== undefined) f.labelIds = labelIdsOf(c, label);
+    if (command) f.kinds = ["tool.bash", "git"];
     let seek: "end" | "kind" | "first" | undefined;
-    if (input.scope.kind === "machine" || input.scope.kind === "fleet") {
+    if (!ids && label === undefined && (scope.kind === "machine" || scope.kind === "fleet")) {
       if (since >= now - DAY) seek = "end";
       else if (f.kinds?.length && f.kinds.every((kind) => kindCode(kind) >= 20)) seek = "kind";
       else if (since >= now - 8 * DAY && f.afterId === undefined) seek = "first";
@@ -856,12 +879,13 @@ function spans(j: Reading, input: ToolMap["time_spans"]["input"]): ToolMap["time
     rows = readMeta(c, f, limit + 1, seek);
   }
   rows = rows.filter(([r]) => mayRead(caller, r));
-  const cov = coverage(c, input.scope, { rows: rows.map(([r]) => r), metas: rows.map(([, m]) => m), weights: rows.map(() => 1), truncated: false }, undefined, since, now);
+  const cov = coverage(c, scope, { rows: rows.map(([r]) => r), metas: rows.map(([, m]) => m), weights: rows.map(() => 1), truncated: false }, undefined, since, now);
   const more = rows.length > limit;
   const shown = rows.slice(0, limit);
   const last = shown[shown.length - 1];
   return {
     ...(more && last ? { nextAfterId: last[0].id } : {}),
+    ...(role === undefined ? {} : { role }),
     spans: shown.map(([r, m]) => toSpan(r, m)),
     coverage: cov,
     next: more ? "More spans: call again with afterId." : "time_breakdown sums these; thread_window opens a span's transcript by its itemId.",
@@ -913,12 +937,14 @@ function insightsOf(j: Reading, input: ToolMap["time_insights"]["input"]): ToolM
   const { c, caller, now } = j;
   const [since, until] = period(input.since, input.until, now);
   const cmp = input.compare ? period(input.compare.since, input.compare.until, now) : undefined;
-  check(c, caller, input.scope);
-  const sel = j.spansOnly || !built(c, since, until, now) || (cmp && !built(c, cmp[0], cmp[1], now)) ? undefined : selectionOf(j, input.scope, undefined);
+  const role = input.filters?.role;
+  const scope = narrow(input.scope, input.filters);
+  check(c, caller, scope);
+  const sel = j.spansOnly || !built(c, since, until, now) || (cmp && !built(c, cmp[0], cmp[1], now)) ? undefined : selectionOf(j, scope, role);
   if (sel) return digestInsights(j, sel, input);
-  const cur = ruleInput(c, readable(j, load(c, input.scope, since, until)), since, until).input;
+  const cur = ruleInput(c, readable(j, load(c, scope, since, until, role)), since, until).input;
   const found = cmp
-    ? compareRules(cur, ruleInput(c, readable(j, load(c, input.scope, cmp[0], cmp[1])), cmp[0], cmp[1]).input)
+    ? compareRules(cur, ruleInput(c, readable(j, load(c, scope, cmp[0], cmp[1], role)), cmp[0], cmp[1]).input)
     : findInsights(cur);
-  return { next: "time_spans with rule lists every span a finding links to.", insights: found.slice(0, MAX_INSIGHTS) };
+  return insightsOut(found, role);
 }

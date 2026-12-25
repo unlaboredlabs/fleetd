@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { type SessionConfig, SessionService } from "../../src/node/sessions/index.ts";
 import type { MachineEvent } from "../../src/shared/sessions.ts";
 import { tempHome } from "../helpers.ts";
+import { until } from "./session-kit.ts";
 
 test("a snapshot subscribe gets the steer receipts stored past the hub's cursor, before the snapshot", async () => {
   const home = tempHome();
@@ -33,6 +34,7 @@ test("a snapshot subscribe gets the steer receipts stored past the hub's cursor,
         if (f.t === "machine_event") got.push(f as never);
       });
       await service.handle({ id: "sub", call: { op: "subscribe", ...call } as never });
+      await until("the snapshot", () => got.some((f) => f.event.type === "snapshot"));
       detach();
       return got.map((f) => (f.event.type === "steer" ? `${f.event.steerId} ${f.event.stage}` : f.event.type));
     };

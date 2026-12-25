@@ -590,8 +590,13 @@ export class Executors {
     const now = isoMs(this.hub.clock.now());
     // Which start's left-out MCP servers each session's summary named before this event (`mcpSkipped`'s time).
     const skippedBefore = new Map(ids.map((id) => [id, slot.shell.threads.get(id)?.mcpSkipped?.at]));
+    const startedBefore = new Map(ids.map((id) => [id, slot.shell.threads.get(id)?.toolOptions?.at]));
     const applied = applyMachineEvent(slot.shell, seq, event, { machineId, now, stored, baseline });
     this.trackedVersion_++;
+    for (const id of ids) {
+      const started = slot.shell.threads.get(id)?.toolOptions;
+      if (started && started.at !== startedBefore.get(id)) queueMicrotask(() => executorHooks(this.hub).startedWith({ machineId, threadId: id }, started));
+    }
     // A start that left MCP servers out, as its summary first says so (the frame a run's start went on: never the one
     // that carries an older start's fields on, which name the same time): told once, whatever frame brought it.
     for (const id of ids) {
