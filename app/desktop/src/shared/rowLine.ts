@@ -1,11 +1,12 @@
 // A chat's second line in the list (W950), the desktop's sidebar and the phone's chat list alike: what waits on you,
 // in words ("Approve: Run the stock migration on staging"), else a message of yours that wasn't sent ("Not sent"), else its start
-// ("Starting…", "Couldn’t start"), else that its lead works ("Working…"), else the line its lead last wrote on where things stand (`checklist`'s `status`), else its newest message, else how many of its agents
+// ("Starting…", "Waiting for a computer", "Couldn’t start"), else that its lead works ("Working…"), else the line its lead last wrote on where things stand (`checklist`'s `status`), else its newest message, else how many of its agents
 // work ("2 agents working"), else "Idle": every row has a line once its newest messages are read, and holds the line's
 // place, empty, until then. The line is the list's one quiet grey whatever its tone: the words say it waits on you, never a colour. Pure, so
 // both apps say it the same.
 import type { CommandApprovalItem } from "./contracts";
 import { proposal } from "./proposal";
+import { WAITS_FOR_COMPUTER, type LeadStart } from "./wake";
 
 /** What waits on you in a chat, the most pressing first: its kind, how many, and the first one's words. */
 export interface Waiting {
@@ -100,7 +101,7 @@ export const agentsWorking = (n: number): string => (n === 1 ? "1 agent working"
 export const rowLine = (o: {
   readonly waiting?: Waiting | undefined;
   readonly notSent?: boolean | undefined;
-  readonly start?: "starting" | "failed" | undefined;
+  readonly start?: LeadStart | undefined;
   readonly leadWorking: boolean;
   readonly status?: string | undefined;
   readonly newest: string | undefined;
@@ -108,7 +109,7 @@ export const rowLine = (o: {
 }): RowLine => {
   if (o.waiting !== undefined) return waitingLine(o.waiting, o.status);
   if (o.notSent === true) return { text: "Not sent" };
-  if (o.start !== undefined) return o.start === "starting" ? { text: "Starting…", tone: "working" } : { text: "Couldn’t start" };
+  if (o.start !== undefined) return o.start === "starting" ? { text: "Starting…", tone: "working" } : { text: o.start === "waiting" ? WAITS_FOR_COMPUTER : "Couldn’t start" };
   if (o.leadWorking) return { text: "Working…", tone: "working" };
   if (o.status !== undefined && o.status !== "") return { text: o.status };
   if (o.newest === undefined) return { text: "" };

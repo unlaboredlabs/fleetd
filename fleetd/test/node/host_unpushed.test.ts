@@ -132,6 +132,16 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (msg.message.content === "start check") Bun.spawnSync(["scripts/check.sh", "--background"]);
   appendFileSync(${JSON.stringify(prompts)}, msg.message.content + "\\n");
   if (msg.uuid) out({ type: "command_lifecycle", command_uuid: msg.uuid, state: "started" });
+  if (msg.message.content === "start server") {
+    // A dev server left up on a port of its own choice, in a session of its own.
+    const listen = 'let port = 22000; const s = require("node:net").createServer().on("error", () => s.listen(++port, "127.0.0.1")).on("listening", () => console.log("up")); s.listen(port, "127.0.0.1")';
+    writeFileSync(${JSON.stringify(join(home, "server.cjs"))}, listen);
+    const shell = Bun.spawn(["sh", "-c", 'setsid "$0" "$1" </dev/null &', process.execPath, ${JSON.stringify(join(home, "server.cjs"))}], { stdin: "ignore", stdout: "pipe" });
+    await shell.stdout.getReader().read();
+    await shell.exited;
+    out({ type: "assistant", message: { id: "serve", content: [{ type: "tool_use", id: "serve", name: "Bash", input: { command: "setsid bun dev &" } }] } });
+    out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "serve", content: "" }] } });
+  }
   out({ type: "result", subtype: "success", is_error: false, result: "Done" });
 }
 `);
@@ -180,6 +190,15 @@ for await (const line of createInterface({ input: process.stdin })) {
 }
 
 describe("writer unpushed-work guard", () => {
+  test.skipIf(process.platform !== "linux")("a dev server left up doesn't let a writer end its turn with a commit it never pushed", async () => {
+    const { wt, turn, nextWake, reminders } = await queuedWriter();
+    writeFileSync(join(wt, "file.txt"), "follow-up\n");
+    git(wt, "commit", "-am", "Follow-up");
+    await turn("start server");
+    expect((await nextWake()).runId).toStartWith("w-monitor-");
+    expect(reminders()).toHaveLength(1);
+  }, 30_000);
+
   test.each(["lease push", "lease push then reap", "model handoff", "train rebase", "unpushed commit", "unpushed rebase"])("recheck a queued push reminder at delivery (%s)", async scenario => {
     const { wt, bare, branch, home, turn, reap, nextWake, reminders, prompts } = await queuedWriter();
     if (scenario === "train rebase" || scenario === "unpushed commit") {
