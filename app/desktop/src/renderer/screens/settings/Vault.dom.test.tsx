@@ -5,8 +5,8 @@
 // the typed fields to main to seal, never to the hub, and names no scope; an item only its creator or an admin may
 // show or change says so; items set aside for the person have a section of their own, only when there are some; an
 // older hub's items are one list. A new item opens whatever the search shows; the trash has no add button and counts
-// an item's days left; an activity row says "refused" once and names no id; an import or a pasted .env that stops
-// partway keeps what it showed and says what was saved.
+// an item's days left; an activity row says "refused" once and names no id; an import or a pasted .env that hits an
+// error keeps going with the rest, names what failed and retries only those, and updates variables the bot already has.
 import { act, type ReactNode } from "react";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { VaultAuditEntry, VaultImportCandidate, VaultItemSummary } from "../../../shared/contracts";
@@ -59,11 +59,13 @@ let unsavable: Set<string>;
 /** The person's 1Password: whether their token is saved, what a search finds, and the refs an import can't store. */
 let onePassword: { token: boolean; found: VaultImportCandidate[]; fails: Set<string> };
 
+let nextItem = 9;
 beforeEach(() => {
   calls = [];
   saves = [];
   reveals = [];
   copies = [];
+  nextItem = 9;
   card = undefined;
   team = [amazon, teamCard];
   bot = [stripe];
@@ -78,9 +80,19 @@ beforeEach(() => {
     copy: () => Promise.resolve(),
     vault: {
       save: (_hub: string, r: VaultSaveRequest): Promise<CallOutcome> => {
-        if (r.envName !== undefined && unsavable.has(r.envName)) return Promise.resolve({ ok: false, error: { code: "unavailable", message: "The workspace didn't answer" } });
+        const name = r.envName ?? r.label;
+        if (name !== undefined && unsavable.has(name)) return Promise.resolve({ ok: false, error: { code: "unavailable", message: "The workspace didn't answer" } });
+        if (
+          r.itemId === undefined &&
+          r.kind === "env" &&
+          r.envName !== undefined &&
+          bot.some((x) => x.kind === "env" && x.scope === "project" && x.machineId === r.machineId && x.projectId === r.projectId && x.meta.sink === undefined && x.envName === r.envName)
+        ) {
+          return Promise.resolve({ ok: false, error: { code: "invalid", message: `There is a variable ${r.envName} here already.`, fix: "Edit that one, or pick another name." } });
+        }
         saves.push(r);
-        const item = { ...amazon, itemId: "V00000000000000000000000000000009", label: r.label ?? "" };
+        const itemId = r.itemId ?? `V${String(nextItem++).padStart(32, "0")}`;
+        const item = { ...amazon, itemId, label: r.label ?? "" };
         if (r.kind !== "env") team = [...team, item];
         return Promise.resolve({ ok: true, output: { item } });
       },
@@ -444,19 +456,57 @@ it("names the page a missing 1Password token is added on", async () => {
   expect(document.body.textContent).not.toContain("Open Accounts");
 });
 
-it("says which pasted variables were saved when one fails, marks them, and saves only the rest next", async () => {
-  unsavable = new Set(["B"]);
+it("keeps saving the rest of a pasted .env when some lines fail, names what failed, and retries only those", async () => {
+  unsavable = new Set(["TWO", "FOUR"]);
   await render("#/settings/project-vault?for=devbox/shop");
   await menuItem("Paste .env…");
   const text = document.querySelector<HTMLTextAreaElement>("textarea[aria-label='.env contents']");
   if (text === null) throw new Error("no .env field");
-  await type(text, "A=one\nB=two\nC=three");
-  await click(button("Save 3"));
-  expect(document.querySelector("[role='alert']")?.textContent).toBe("B wasn't saved: The workspace didn't answer. Saved: A. Not saved yet: C.");
+  await type(text, "ONE=1\nTWO=2\nTHREE=3\nFOUR=4");
+  await click(button("Save 4"));
+  expect(saves.map((r) => r.envName)).toEqual(["ONE", "THREE"]);
+  expect(document.querySelector("[role='alert']")?.textContent).toBe("TWO, FOUR: The workspace didn't answer\nSaved 2 variables.");
   const rows = [...document.querySelectorAll("[role='list'][aria-label='Variables'] [role='listitem']")].map((r) => r.textContent);
-  expect(rows.map((r) => r.endsWith("Saved"))).toEqual([true, false, false]);
-  // The same paste again sends only what isn't saved yet.
+  expect(rows.map((r) => r.endsWith("Saved"))).toEqual([true, false, true, false]);
+  // The same paste again sends only the two that failed.
   unsavable = new Set();
   await click(button("Save 2"));
-  expect(saves.map((r) => r.envName)).toEqual(["A", "B", "C"]);
+  expect(saves.map((r) => r.envName)).toEqual(["ONE", "THREE", "TWO", "FOUR"]);
+  expect(document.querySelector("textarea[aria-label='.env contents']")).toBeNull();
+});
+
+it("updates a bot's existing variable when pasted, keeping its other settings, without touching shared, order or file items", async () => {
+  const shared: VaultItemSummary = { ...stripe, itemId: "V00000000000000000000000000000010", machineId: "devbox", projectId: "billing", label: "TAX_API_KEY", envName: "TAX_API_KEY" };
+  const orderVar: VaultItemSummary = { ...stripe, itemId: "V00000000000000000000000000000011", scope: "order", workstreamId: "W7", label: "ORDER_KEY", envName: "ORDER_KEY" };
+  const fileSink: VaultItemSummary = {
+    ...stripe,
+    itemId: "V00000000000000000000000000000012",
+    label: "DATABASE_URL",
+    envName: "sink:env:devbox:/srv/.env:DATABASE_URL",
+    meta: { source: { kind: "typed" }, secret: true, sink: { kind: "env", machineId: "devbox", path: "/srv/.env" } },
+  };
+  const sharedOwn: VaultItemSummary = { ...deploy, meta: { ...deploy.meta, usedBy: "all" } };
+  bot = [sharedOwn, shared, orderVar, fileSink];
+  unsavable = new Set(["NEW"]);
+  await render("#/settings/project-vault?for=devbox/shop");
+  await menuItem("Paste .env…");
+  const text = document.querySelector<HTMLTextAreaElement>("textarea[aria-label='.env contents']");
+  if (text === null) throw new Error("no .env field");
+  await type(text, "DEPLOY_KEY=rotated\nTAX_API_KEY=mine\nORDER_KEY=bot-level\nDATABASE_URL=db\nNEW=4");
+  await click(button("Save 5"));
+  expect(saves).toEqual([
+    { itemId: deploy.itemId, label: "DEPLOY_KEY", secret: true, fields: { value: "rotated" } },
+    { kind: "env", scope: "project", machineId: "devbox", projectId: "shop", envName: "TAX_API_KEY", label: "TAX_API_KEY", secret: true, fields: { value: "mine" } },
+    { kind: "env", scope: "project", machineId: "devbox", projectId: "shop", envName: "ORDER_KEY", label: "ORDER_KEY", secret: true, fields: { value: "bot-level" } },
+    { kind: "env", scope: "project", machineId: "devbox", projectId: "shop", envName: "DATABASE_URL", label: "DATABASE_URL", secret: true, fields: { value: "db" } },
+  ]);
+  // Editing a variable this paste just created, before the list updates, still updates that item by id.
+  unsavable = new Set();
+  await type(text, "DEPLOY_KEY=rotated\nTAX_API_KEY=mine-2\nORDER_KEY=bot-level\nDATABASE_URL=db\nNEW=4");
+  await click(button("Save 2"));
+  expect(saves.slice(4)).toEqual([
+    { itemId: "V00000000000000000000000000000009", label: "TAX_API_KEY", secret: true, fields: { value: "mine-2" } },
+    { kind: "env", scope: "project", machineId: "devbox", projectId: "shop", envName: "NEW", label: "NEW", secret: true, fields: { value: "4" } },
+  ]);
+  expect(document.querySelector("textarea[aria-label='.env contents']")).toBeNull();
 });

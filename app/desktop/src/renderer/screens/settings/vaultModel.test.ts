@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { VaultAuditEntry, VaultItemSummary } from "../../../shared/contracts";
-import { auditLine, check, draftOf, emptyDraft, givenTo, goneLine, hasReach, orderTag, pasteStopped, reachOf, reachSent, reachWords, secretLine, targetsWords, type VaultNames } from "./vaultModel";
+import { auditLine, check, draftOf, emptyDraft, givenTo, goneLine, hasReach, orderTag, ownEnvItem, pasteFailed, reachOf, reachSent, reachWords, secretLine, targetsWords, type VaultNames } from "./vaultModel";
 
 const NOW = new Date("2026-11-09T12:00:00Z");
 
@@ -174,9 +174,41 @@ describe("the vault's words", () => {
     expect(goneLine(deleted, deleted + 31 * DAY)).toBe("Its 30 days are over: it's gone for good at the next cleanup.");
   });
 
-  it("says which pasted variables were saved when one stops the paste", () => {
-    expect(pasteStopped(["A", "B", "C", "D"], 2, "The vault is locked")).toBe("C wasn't saved: The vault is locked. Saved: A and B. Not saved yet: D.");
-    expect(pasteStopped(["A", "B"], 0, "The workspace didn't answer.")).toBe("A wasn't saved: The workspace didn't answer. Nothing was saved. Not saved yet: B.");
-    expect(pasteStopped(["A"], 0, "no")).toBe("A wasn't saved: no. Nothing was saved.");
+  it("groups pasted variables that failed by reason, and counts how many were saved", () => {
+    expect(
+      pasteFailed(
+        [
+          { name: "TWO", why: "The workspace didn't answer." },
+          { name: "FOUR", why: "The workspace didn't answer." },
+        ],
+        2,
+      ),
+    ).toBe("TWO, FOUR: The workspace didn't answer.\nSaved 2 variables.");
+    expect(
+      pasteFailed(
+        [
+          { name: "A", why: "You can't change A." },
+          { name: "B", why: "The vault is locked." },
+        ],
+        1,
+      ),
+    ).toBe("A: You can't change A.\nB: The vault is locked.\nSaved 1 variable.");
+    expect(pasteFailed([{ name: "A", why: "The vault is locked." }], 0)).toBe("A: The vault is locked.");
+  });
+
+  it("matches only the bot's own project variable for a pasted name", () => {
+    const whose = { kind: "project" as const, machineId: "devbox", projectId: "shop" };
+    const own = item({ itemId: "V1", kind: "env", scope: "project", machineId: "devbox", projectId: "shop", label: "K", envName: "K", meta: { source: { kind: "typed" }, secret: true } });
+    const shared = item({ itemId: "V2", kind: "env", scope: "project", machineId: "devbox", projectId: "other", label: "S", envName: "S", meta: { source: { kind: "typed" }, secret: true } });
+    const order = item({ itemId: "V3", kind: "env", scope: "order", machineId: "devbox", projectId: "shop", workstreamId: "W7", label: "O", envName: "O", meta: { source: { kind: "typed" }, secret: true } });
+    const sink = item({ itemId: "V4", kind: "env", scope: "project", machineId: "devbox", projectId: "shop", label: "F", envName: "F", meta: { source: { kind: "typed" }, secret: true, sink: { kind: "env", machineId: "devbox", path: "/srv/.env" } } });
+    const deleted = item({ itemId: "V5", kind: "env", scope: "project", machineId: "devbox", projectId: "shop", label: "D", envName: "D", deletedMs: 1, meta: { source: { kind: "typed" }, secret: true } });
+    const all = [own, shared, order, sink, deleted];
+    expect(ownEnvItem(whose, all, "K")?.itemId).toBe("V1");
+    expect(ownEnvItem(whose, all, "S")).toBeUndefined();
+    expect(ownEnvItem(whose, all, "O")).toBeUndefined();
+    expect(ownEnvItem(whose, all, "F")).toBeUndefined();
+    expect(ownEnvItem(whose, all, "D")).toBeUndefined();
+    expect(ownEnvItem({ kind: "team" }, all, "K")).toBeUndefined();
   });
 });
