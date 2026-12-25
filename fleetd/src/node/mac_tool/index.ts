@@ -34,7 +34,7 @@ import { eraseIdleSims, FLOOR, Host, LOW_FREE, pruneTaskSimulators, pruneUnavail
 import { macBuilds } from "./protocol.ts";
 import { purgeIndex, workRoot } from "./spotlight.ts";
 import { memTotal } from "../build_slots.ts";
-import { installShim, launchEnv, refreshForwarders, removeForwarder } from "./shim.ts";
+import { binDir, installShim, launchEnv, refreshForwarders, removeForwarder } from "./shim.ts";
 
 export { worktreeOf } from "./client.ts";
 
@@ -81,8 +81,8 @@ export const host = (node: Node, given?: Host) =>
     return h;
   });
 export const client = (node: Node) =>
-  node.area("mac_tool.client", (n) => new MacClient({ home: n.home, call: (op, args, opts) => hubCall(n, op, args, opts) }, () => self(n)));
-/** The command agents' `mac` and agent-device forwarder run: this node's own binary, pinned once per node. */
+  node.area("mac_tool.client", (n) => new MacClient({ home: n.home, call: (op, args, opts) => hubCall(n, op, args, opts) }, () => [join(binDir(n.home), "mac")]));
+/** The command agents' `mac` runs: this node's own binary, pinned once per node. */
 export const self = (node: Node) => node.area("mac_tool.self", (n) => pinSelf(n.home));
 
 export function start(node: Node): void {
@@ -100,13 +100,11 @@ export function start(node: Node): void {
   }
   if (isOwnMac(node)) startOwnMac(node);
   // Every agent session here gets `mac` first on its PATH, and the forwarding agent-device while it holds a simulator.
-  try {
-    installShim(node.home, self(node));
-    // Sessions holding a simulator kept their forwarder across the restart; the pin it ran was the node before's.
-    refreshForwarders(node.home, self(node));
-  } catch (e) {
-    console.warn(`${new Date().toISOString()} WARN the agents' \`mac\` command was not written {"error":${JSON.stringify(String(e))}}`);
-  }
+  const pinned = self(node);
+  void (async () => {
+    await installShim(node.home, pinned);
+    await refreshForwarders(node.home);
+  })().catch((e) => console.warn(`${new Date().toISOString()} WARN the agents' \`mac\` command was not written {"error":${JSON.stringify(String(e))}}`));
   node.area("launch").contribute({
     env: (thread, path) => launchEnv(node.home, thread, path),
     ended: (thread) => removeForwarder(node.home, thread),
@@ -116,7 +114,7 @@ export function start(node: Node): void {
     try {
       if (!session) throw new ToolError("forbidden", "The agents' Mac is for agents' sessions, and this call comes from none.");
       const call = frame.call as unknown as MacCall;
-      return { result: { op: "mac", ...(await c.call(session, worktreeOf(String(frame.cwd ?? "/"), startedIn(node, session)), call)) } };
+      return { result: { op: "mac", ...(await c.call(session, await worktreeOf(String(frame.cwd ?? "/"), startedIn(node, session)), call)) } };
     } catch (e) {
       return { error: e instanceof ToolError ? e.toJSON() : { code: "failed", message: (e as Error).message } };
     }
