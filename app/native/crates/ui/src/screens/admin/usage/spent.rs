@@ -552,7 +552,7 @@ fn bots(p: &Paper) -> Vec<Row> {
     u.bots.iter().map(|b| {
         let gone = b.at.is_none();
         Row {
-            key: b.at.as_ref().map_or("removed".into(), |at| format!("{}/{}", at.machine, at.project)),
+            key: b.at.as_ref().map_or(b.name.clone(), |at| format!("{}/{}", at.machine, at.project)),
             name: b.name.clone(),
             head: name(p, &b.name, gone),
             cells: cells(u, &b.counts, false),

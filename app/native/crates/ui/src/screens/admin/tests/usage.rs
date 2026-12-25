@@ -118,6 +118,20 @@ fn it_is_cut_four_ways() {
 }
 
 #[test]
+fn rows_of_no_bot_are_told_apart() {
+    let mut w = window(Page::Usage, "p1", false);
+    let row = |name: &str| format!(r#"{{"name":"{name}","counts":{}}},"#, COUNTS.replace("TOKENS", &tokens(1, 1.0)));
+    let rows = ["Helpers", "Removed bots"].map(row).concat();
+    hear(&mut w.rt.state, What::Usage, &used(30, false).replace(r#""bots":["#, &format!(r#""bots":[{rows}"#)));
+    w.frames();
+    w.click("usage.By bot");
+    let shown = w.shown();
+    assert!(shown.contains("Helpers") && shown.contains("Removed bots"), "{shown}");
+    let ends = |name: &str| w.rt.elements().iter().filter(|e| e.key.as_deref().is_some_and(|k| k.ends_with(name))).count();
+    assert_eq!([ends("/Helpers"), ends("/Removed bots"), ends("/removed")], [1, 1, 0]);
+}
+
+#[test]
 fn a_workspace_of_ones_own_has_hours_and_no_cloud_spend() {
     let w = open(false);
     let shown = w.shown();
