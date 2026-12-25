@@ -33,7 +33,8 @@ const SUMMARIZE = /^\s*(?:You MUST summarize the conversation above into a struc
 const SUMMARIZE_AGAIN = /^\s*The previous response did not fill in the required summary template/u;
 /** One of the headings asked for: without any, OpenCode takes no summary, and the conversation could never go on. */
 const HEADING = "## Work State\n\n";
-/** Where an answer says it is whole, in each API's words: a stream that closes without it was cut off. */
+/** Where an answer says it is whole, in each API's words: a stream that closes without it was cut off. With it the answer
+ * is done, however its connection ends: OpenCode hangs up at the last event, while an endpoint may hold on for longer. */
 const WHOLE = /^data:\s*\[DONE\]|"(?:finish|stop)_reason":\s*"|"response\.(?:completed|incomplete|failed)"/u;
 
 export type OpencodeRelay = {
@@ -329,13 +330,18 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
       calls.push(call);
       if (shrinking && !again) shrinks++;
       let broke = false;
-      let whole = !/event-stream/iu.test(type);
+      let whole = false;
+      const came = (): void => {
+        whole = true;
+        if (broke) return;
+        failure = undefined;
+        call.answered = true;
+      };
       const read = (line: string): void => {
         if (line.startsWith("data:") && Date.now() - toldMs >= ALIVE_MS) {
           toldMs = Date.now();
           writing?.(usageOf(calls));
         }
-        whole ||= WHOLE.test(line);
         if (!call.answered && /"delta"/u.test(line) && says(json(line.replace(/^data:/u, "")))) call.answered = true;
         if (!/^(?:data:|\{)/u.test(line) || !/"(?:usage|error)"/u.test(line)) return;
         const d = json(line.replace(/^data:/u, ""));
@@ -356,15 +362,18 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
         if (titled !== undefined) bare = false;
         return titled ?? line;
       };
-      return new Response(lines(body, (line) => (read(line), clean.line(heading(line))), (error) => {
+      const each = (line: string): string[] => {
+        read(line);
+        if (!whole && WHOLE.test(line)) came();
+        return clean.line(heading(line));
+      };
+      return new Response(lines(body, each, (error) => {
+        // One that isn't called a stream needn't say that it is whole.
+        if (!whole && !error && !/event-stream/iu.test(type)) came();
+        if (whole || (broke && !error)) return clean.end();
         // OpenCode takes a half answer for a step done and asks again at once, for ever: it hears of a drop instead.
-        if (!error && !whole && !broke) throw new Error("cut off");
-        if (error) fail("network", `${name} dropped its answer halfway`);
-        else if (!broke) {
-          failure = undefined;
-          call.answered = true;
-        }
-        return clean.end();
+        if (!broke) fail("network", `${name} dropped its answer halfway`);
+        return undefined;
       }), { status: answer.status, headers: back });
     },
   });
@@ -418,8 +427,9 @@ function errorOf(d: Json): Json | undefined {
 }
 const errorIn = (text: string) => errorOf(json(text) ?? {});
 
-/** `body` line by line through `each`; `done` once it ended, with the error it broke off with. Both say what goes on. */
-function lines(body: ReadableStream<Uint8Array> | null, each: (line: string) => string[], done: (error?: unknown) => string[]): ReadableStream<Uint8Array> {
+/** `body` line by line through `each`; `done` once it ended, with the error it broke off with. Both say what goes on;
+ * nothing from `done`: the answer was cut off, and its reader hears so. */
+function lines(body: ReadableStream<Uint8Array> | null, each: (line: string) => string[], done: (error?: unknown) => string[] | undefined): ReadableStream<Uint8Array> {
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
   const reader = body?.getReader();
@@ -431,7 +441,10 @@ function lines(body: ReadableStream<Uint8Array> | null, each: (line: string) => 
           const part = await reader?.read();
           if (!part || part.done) {
             const last = rest + decoder.decode();
-            const out = [...(last ? each(last) : []), ...done()];
+            const out = last ? each(last) : [];
+            const end = done();
+            if (!end) return controller.error(new Error("cut off"));
+            out.push(...end);
             if (out.length > 0) controller.enqueue(encoder.encode(`${out.join("\n")}\n`));
             return controller.close();
           }
@@ -444,8 +457,12 @@ function lines(body: ReadableStream<Uint8Array> | null, each: (line: string) => 
           return controller.enqueue(encoder.encode(`${whole.join("\n")}\n`));
         }
       } catch (error) {
-        done(error);
-        controller.error(error);
+        const end = done(error);
+        if (!end) return controller.error(error);
+        try {
+          if (end.length > 0) controller.enqueue(encoder.encode(`${end.join("\n")}\n`));
+          controller.close();
+        } catch {} // its reader hung up
       }
     },
     cancel: (why) => void reader?.cancel(why).catch(() => {}),

@@ -820,8 +820,9 @@ export class SessionService {
         try {
           const link = await place.adopt(dir);
           const needsMask = link && !link.registration.liveOrderMask && row.local.orderId && hostedOf(row.local.hosted) === undefined && !offClaudeModel(row.summary.model);
-          const outdated = needsMask || (link && service.#codexNeedsShellPolicy(id, row));
-          if (outdated) console.log(`${nowIso()} INFO a host without ${needsMask ? "live Claude order masking" : "the current Codex shell policy"} is stopped, not re-adopted {"sessionId":"${id}"}`);
+          const needsDone = link && !link.registration.doneAtLastEvent && hostedOf(row.local.hosted) === undefined && isConnectionModel(row.summary.model);
+          const outdated = needsMask || needsDone || (link && service.#codexNeedsShellPolicy(id, row));
+          if (outdated) console.log(`${nowIso()} INFO a host without ${needsMask ? "live Claude order masking" : needsDone ? "the current OpenCode relay" : "the current Codex shell policy"} is stopped, not re-adopted {"sessionId":"${id}"}`);
           if (link && link.pid === row.local.pid && existsSync(row.local.cwd) && !outdated && !service.#gated(row)) {
             refreshed.push(service.#adopt(row, link));
             adopted.add(id);
