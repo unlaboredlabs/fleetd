@@ -141,7 +141,7 @@ fn rise(still: bool) -> Transition {
     out.insertion.offset = rune::Vec2::new(0.0, 8.0);
     out.insertion.scale = 0.985;
     out.springs = SpringPair::new(
-        Spring::from_response(0.24, 1.0),
+        Spring::from_response(0.12, 1.0),
         Spring::from_response(0.1, 1.0),
     );
     out
