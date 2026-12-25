@@ -349,6 +349,8 @@ pub enum Heard {
 
 pub enum Tag {
     Got(What),
+    /// How this code stands.
+    Code(Once),
     /// What agents changed meanwhile is read now.
     Settled(What),
     /// The update that goes on is read again.
@@ -396,7 +398,11 @@ impl Area {
             (Some(code), What::Code) => Obj::new().str("code", &code.0).end(),
             _ => "{}".into(),
         };
-        desk.call(what.from(), &input, CALL_TIMEOUT, Tag::Got(what));
+        let tag = match (&self.code, what) {
+            (Some(code), What::Code) => Tag::Code(code.clone()),
+            _ => Tag::Got(what),
+        };
+        desk.call(what.from(), &input, CALL_TIMEOUT, tag);
     }
 
     /// An update that goes on is followed.
@@ -407,7 +413,7 @@ impl Area {
     }
 
     fn done(&mut self, desk: &mut dyn Desk<Self>, act: &Act, j: Json<'_>) -> Result<Option<String>, Trouble> {
-        let next = j.get("next").and_then(Json::str).map(|s| s.into_owned());
+        let next = j.get("next").and_then(Json::str).map(|s| s.into_owned()).filter(|s| !s.is_empty());
         match act {
             Act::Cap(_) | Act::Agents { .. } => {
                 let slots = j.get("slots").and_then(Slots::wire).ok_or_else(odd)?;
@@ -516,6 +522,9 @@ impl super::Area for Area {
                     self.fetch(desk, What::Here);
                 }
             }
+            Tag::Code(of) if self.code.as_ref() == Some(&of) => self.answer(desk, Tag::Got(What::Code), got),
+            // It is of a code before the one on show.
+            Tag::Code(_) => {}
             Tag::Join(went) => self.here.answer(desk, &went, got),
             Tag::Got(what) => {
                 let heard = told(what, got.map_err(trouble));
@@ -628,7 +637,7 @@ impl super::Area for Area {
             Tag::Moves(turn) if self.moves.due(turn) => self.read(desk, What::Move),
             Tag::Targets(all) => desk.say(Heard::Targets(all)),
             Tag::Hand(got) => moves::hand(desk, got),
-            Tag::Moves(_) | Tag::Got(_) | Tag::Did(_) => {}
+            Tag::Moves(_) | Tag::Got(_) | Tag::Code(_) | Tag::Did(_) => {}
         }
     }
 }

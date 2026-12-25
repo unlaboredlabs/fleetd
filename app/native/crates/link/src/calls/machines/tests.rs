@@ -211,6 +211,22 @@ fn a_macs_code_is_asked_after_while_it_shows() {
 }
 
 #[test]
+fn what_is_said_of_an_earlier_code_isnt_said_of_the_new_one() {
+    let mut t = Desk::<Area>::default();
+    t.ask(Ask::Show(vec![What::Code]));
+    for code in ["123456", "654321"] {
+        t.ask(Ask::Do(Act::Code { at: None }));
+        let made = format!(r#"{{"code":"{code}","machineId":"mac","expiresAt":"2026-01-01T00:10:00Z"}}"#);
+        t.answer("mac_code_create", &made);
+    }
+    t.table.said.clear();
+    assert_eq!(t.answer("mac_code_status", r#"{"state":"revoked"}"#), r#"{"code":"123456"}"#);
+    assert_eq!(t.table.said, []);
+    assert_eq!(t.answer("mac_code_status", r#"{"state":"used"}"#), r#"{"code":"654321"}"#);
+    assert_eq!(t.table.said, [Heard::CodeIs(Some(CodeState::Used))]);
+}
+
+#[test]
 fn a_machine_that_started_again_without_being_missed_is_back() {
     let mut t = Desk::<Area>::default();
     let live = |at: &str| format!(r#"{{"t":"live","lanes":[],"machines":[{{"machineId":"devbox","linkedSince":"{at}"}},{{"machineId":"lab"}}]}}"#);

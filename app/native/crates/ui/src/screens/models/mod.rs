@@ -589,6 +589,9 @@ fn signs_in(s: &mut App, c: Company, step: Step) {
 /// How something asked for ended.
 fn did(s: &mut App, done: Act, got: Result<Done, Trouble>) {
     let mine = &mut s.screens.models;
+    if got.is_ok() {
+        endpoints::turned(mine, &done);
+    }
     if let Some(at) = mine.doing.iter().position(|a| *a == done) {
         mine.doing.remove(at);
     }

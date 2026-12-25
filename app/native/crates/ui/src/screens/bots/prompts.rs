@@ -608,8 +608,10 @@ fn foot(s: &App, cx: &Cx<App>, place: &Place, it: &Text, draft: &Draft) -> Optio
         let go = kit::button(cx, "prompt.save", label, Kind::Primary, save).busy(busy);
         out.push(go.disabled((!ready || empty || !dirty) && !busy).build());
         let drop = |s: &mut App| {
-            if let Some(draft) = at(s).and_then(|place| mine(s).drafts.get_mut(&place)) {
-                draft.edit = TextEdit::new(draft.from.as_str());
+            let Some(place) = at(s) else { return };
+            let now = detail(s, &place).map(|it| Draft::of(it, place.0.as_ref()));
+            if let (Some(now), Some(draft)) = (now, mine(s).drafts.get_mut(&place)) {
+                *draft = now;
             }
         };
         out.push(kit::button(cx, "prompt.discard", "Discard changes", Kind::Quiet, drop).disabled(busy).build());

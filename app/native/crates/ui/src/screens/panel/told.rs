@@ -307,6 +307,9 @@ pub fn layer(s: &App, cx: &mut Cx<App>) -> Option<El> {
             let (bot, thread) = (open.bot.clone(), open.thread.clone());
             let again = Button::new(t, look.still, "told.again", "Retry", Kind::Quiet, move |s: &mut App, _: &mut Tx| {
                 s.send(Ask::Told { bot: bot.clone(), thread: thread.clone() }.into());
+                if let Some(open) = &mut s.screens.panel.told_open {
+                    (open.got, open.why) = (None, false);
+                }
             });
             let label = if open.why { "Hide details" } else { "Details" };
             let why = Button::new(t, look.still, "told.why", label, Kind::Quiet, on(|o| o.why = !o.why));

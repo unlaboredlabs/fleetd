@@ -158,7 +158,7 @@ fn what_isnt_saved_stays_when_another_changes_it_and_when_the_page_closes() {
     w.click("prompt.lead.start");
     assert_eq!(typed(&w), "Mine.");
     w.click("prompt.discard");
-    assert_eq!(typed(&w), "Lead it well.", "what it was written on, until the hub's text comes again");
+    assert_eq!(typed(&w), "Theirs.", "what the workspace has by now");
     became(&mut w, r#"{"ref":"o1","text":"Lead it well."}"#, r#"{"ref":"o4","text":"Newer."}"#);
     assert_eq!(typed(&w), "Newer.");
 }

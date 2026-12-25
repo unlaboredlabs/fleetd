@@ -670,6 +670,10 @@ fn tested(me: &mut State, at: Place, updated: String, out: Result<Tested, Troubl
 
 fn signing(me: &mut State, got: Option<Signing>) {
     if let Some(Signing { of, step, .. }) = &got {
+        if matches!(of, Of::Google(_)) && !matches!(step, Step::Key | Step::Saving) {
+            // The workspace has the key.
+            me.typed.key = TextEdit::new("").secure();
+        }
         match (of, step) {
             (Of::Server(at), Step::Testing) => {
                 if let Some(updated) = me.server(at).map(|s| s.updated.clone()) {

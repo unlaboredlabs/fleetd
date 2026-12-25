@@ -285,6 +285,7 @@ pub(super) fn shapes() -> Vec<Shape> {
         BoardIn::shape(),
         super::simple::shape(),
         LettersIn::shape(),
+        PinsIn::shape(),
         OrderPage::shape(),
         Work::shape(),
         TaskOut::shape(),

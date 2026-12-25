@@ -546,6 +546,8 @@ fn start(s: &mut App) {
     let folder = picked.as_ref().and_then(|p| repos.into_iter().find(|r| r.full() == *p)?.folder.clone());
     s.screens.start.pressed = Some(crate::now());
     let merges = s.screens.start.merges;
+    // Without a repo there is no switch to see it on.
+    let merges = merges && picked.is_some();
     let new = newbot::First {
         name: picked.is_none().then(|| NO_REPO.into()),
         repo: picked,
