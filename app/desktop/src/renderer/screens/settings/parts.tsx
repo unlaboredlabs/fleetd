@@ -213,7 +213,6 @@ export function SettingsSection(props: {
                 </Text>
               </Hinted>
             )}
-            {hinted ? <HintWords id={hintId} hint={props.hint} /> : null}
             {props.intro === undefined || props.intro === null ? null : (
               <Text size="sm" tone="quiet" className={g.intro}>
                 {props.intro}
@@ -221,6 +220,7 @@ export function SettingsSection(props: {
             )}
           </div>
           {props.aside}
+          {hinted ? <HintWords id={hintId} hint={props.hint} /> : null}
         </div>
       ) : null}
       {props.children === undefined || props.children === null || props.children === false ? null : (
