@@ -61,12 +61,15 @@ impl Want {
             .maybe(self.until, |o, at| o.str("until", &iso(at)))
     }
 
-    fn figures(&self) -> String {
-        let filters = Obj::new()
+    fn filters(&self) -> String {
+        Obj::new()
             .maybe(self.machine.as_ref(), |o, m| o.str("machineId", m))
             .maybe(self.role.as_ref(), |o, r| o.str("role", r))
-            .end();
-        self.period().raw("filters", &filters).end()
+            .end()
+    }
+
+    fn figures(&self) -> String {
+        self.period().raw("filters", &self.filters()).end()
     }
 
     fn findings(&self, before: Option<Span>) -> String {
@@ -75,6 +78,7 @@ impl Want {
             of.str("until", &iso(until)).end()
         };
         self.period()
+            .raw("filters", &self.filters())
             .maybe(before, |o, b| o.raw("compare", &period(b)))
             .end()
     }
@@ -429,6 +433,7 @@ impl super::Area for Area {
             Ask::List(want, pick) => {
                 let input = want
                     .steps(None)
+                    .raw("filters", &want.filters())
                     .maybe(pick.rule.as_ref(), |o, r| o.str("rule", r))
                     .maybe((!pick.kinds.is_empty()).then_some(&pick.kinds), |o, k| {
                         o.strs("kinds", k.iter().copied())
@@ -853,7 +858,11 @@ mod tests {
             "{input}"
         );
         let input = t.answer("time_insights", r#"{"insights":[]}"#);
-        assert!(input.contains(r#""compare":{"since":"2026-10-12T"#) && !input.contains("filters"));
+        assert!(input.contains(r#""compare":{"since":"2026-10-12T"#), "{input}");
+        assert!(
+            input.contains(r#""filters":{"role":"reviewer"}"#),
+            "{input}"
+        );
         // The work of everybody isn't kept up with.
         t.event(r#"{"type":"task.started","workstreamId":"W8"}"#);
         assert!(t.table.later.is_empty() && t.table.calls.is_empty());
@@ -875,6 +884,8 @@ mod tests {
             &page(&[step(3, true), step(4, false)], Some(4)),
         );
         assert!(!first.contains("afterId"), "{first}");
+        // The timeline draws every role's lane.
+        assert!(!first.contains("filters"), "{first}");
         // An event meanwhile is read once the pages are in.
         t.event(r#"{"type":"task.done","data":{"workstreamIds":["W1","W8"]}}"#);
         t.back();
@@ -950,9 +961,15 @@ mod tests {
             rule: None,
             kinds: vec!["ci.check"],
         };
-        t.ask(Ask::List(show(Scope::All).want, pick));
+        let mut want = show(Scope::All).want;
+        want.machine = Some("devbox".into());
+        t.ask(Ask::List(want, pick));
         let input = t.answer("time_spans", &page(&[step(1, false)], Some(1)));
         assert!(input.contains(r#""kinds":["ci.check"]"#), "{input}");
+        assert!(
+            input.contains(r#""filters":{"machineId":"devbox","role":"reviewer"}"#),
+            "{input}"
+        );
         t.ask(Ask::Around(At {
             machine: "devbox".into(),
             thread: "t".into(),
