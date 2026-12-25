@@ -1,4 +1,4 @@
-import { DMG, RELEASES, dmgThere } from "./download-mac.mjs";
+import { RELEASES, macDmg } from "./download-mac.mjs";
 
 const MEDIA = "https://media.unlabored.net";
 const POSTHOG = "https://eu.i.posthog.com";
@@ -97,9 +97,10 @@ async function download(url, fetcher, context) {
   const key = new URL("/download/mac", url).href;
   const cached = await cache?.match(key);
   if (cached) return cached;
-  const location = (await dmgThere(fetcher)) ? DMG : RELEASES;
-  const response = new Response(null, { status: 302, headers: { location, "cache-control": "public, max-age=300" } });
-  if (cache) context.waitUntil(cache.put(key, response.clone()));
+  const dmg = await macDmg(fetcher);
+  const response = new Response(null, { status: 302, headers: { location: dmg ?? RELEASES, "cache-control": "public, max-age=300" } });
+  // Five minutes on what was found: a build's own release stays for hours. Nothing found is asked again at once.
+  if (cache && dmg !== undefined) context.waitUntil(cache.put(key, response.clone()));
   return response;
 }
 

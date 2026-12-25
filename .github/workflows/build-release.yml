@@ -1056,7 +1056,7 @@ jobs:
             echo "R2 ($CHANNEL) already holds these updates"
           fi
           if [ "$release_ok" = false ]; then
-            gh release upload "$tag" "$RUNNER_TEMP/mobile-updates.tar.gz" --clobber
+            .github/release/replace.sh "$tag" "$RUNNER_TEMP/mobile-updates.tar.gz"
           else
             echo "$tag already holds these updates"
           fi

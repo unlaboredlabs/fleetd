@@ -162,17 +162,17 @@ for s in sorted(json.load(sys.stdin)["history"], key=lambda s: s["createdDate"],
     echo "the $TAG release changed while stapling; leaving the new one alone"
     return 0
   fi
-  gh release upload "$TAG" "$work/pins/"* --clobber
-  gh release upload "$TAG" "$work/out/$asset" --clobber
+  "$here/replace.sh" "$TAG" "$work/pins/"*
+  "$here/replace.sh" "$TAG" "$work/out/$asset"
   if [ "$feed_tag" != "$TAG" ]; then
     # The build's own release: the new pin beside the old, then the feed that names it.
-    gh release upload "$feed_tag" "$work/pins/"* --clobber
-    gh release upload "$feed_tag" "$work/out/$feed" --clobber
-    gh release upload "$TAG" "$work/out/$asset.blockmap" --clobber
+    "$here/replace.sh" "$feed_tag" "$work/pins/"*
+    "$here/replace.sh" "$feed_tag" "$work/out/$feed"
+    "$here/replace.sh" "$TAG" "$work/out/$asset.blockmap"
   else
-    [ -z "$feed" ] || gh release upload "$TAG" "$work/out/$asset.blockmap" "$work/out/$feed" --clobber
+    [ -z "$feed" ] || "$here/replace.sh" "$TAG" "$work/out/$asset.blockmap" "$work/out/$feed"
   fi
-  gh release upload "$TAG" "${lists[@]}" --clobber
+  "$here/replace.sh" "$TAG" "${lists[@]}"
   echo "stapled and replaced $asset on $TAG"
   # For the sign job: the zip that was published, by its own bytes, and the stapled one that replaced it.
   if [ -n "${GITHUB_OUTPUT:-}" ]; then
@@ -211,10 +211,10 @@ mirror() {
   local copy=("$work/edge/$asset")
   # Edge's blockmap, once its builds publish one.
   [ ! -f "$work/edge/$asset.blockmap" ] || copy+=("$work/edge/$asset.blockmap")
-  gh release upload nightly "${copy[@]}" --clobber
+  "$here/replace.sh" nightly "${copy[@]}"
   # A feed naming a build's own release is the rollout's (rollout.ts tick writes nightly's too): left as it is.
-  grep -q 'https://' "$work/edge/$feed" || gh release upload nightly "$work/nightly/$feed" --clobber
-  gh release upload nightly "$work/edge/SHA256SUMS" --clobber
+  grep -q 'https://' "$work/edge/$feed" || "$here/replace.sh" nightly "$work/nightly/$feed"
+  "$here/replace.sh" nightly "$work/edge/SHA256SUMS"
   echo "copied edge's $asset to nightly"
 }
 

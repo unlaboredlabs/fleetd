@@ -9,6 +9,7 @@ import { join, resolve } from "node:path";
 import { RELEASE_CERTS, certificates, signedHeader, signedName, verifySigned } from "../src/update/signed.ts";
 import { tempHome } from "./helpers.ts";
 import { signFile, signerEnv, testKey } from "./release_signing.ts";
+import { RELEASE_ASSETS } from "./release_stand_in.ts";
 
 const home = tempHome();
 afterAll(home.done);
@@ -299,7 +300,7 @@ function stapleSign(dir: string, args: string[], more: Record<string, string>): 
   mkdirSync(join(dir, "releases/edge"), { recursive: true });
   writeFileSync(
     join(dir, "bin/gh"),
-    `#!/bin/sh\n[ "$1 $2" = "release download" ] || [ "$1 $2" = "release upload" ] || { echo "unknown $*" >&2; exit 1; }\ncmd="$2"; tag="$3"; shift 3\n` +
+    `#!/bin/sh\n${RELEASE_ASSETS}\nif [ "$1" = api ]; then shift; release_asset_api "$@"; exit; fi\nif [ "$1 $2 $4" = "release view --json" ]; then release_assets "${dir}/releases/$3"; exit; fi\n[ "$1 $2" = "release download" ] || [ "$1 $2" = "release upload" ] || { echo "unknown $*" >&2; exit 1; }\ncmd="$2"; tag="$3"; shift 3\n` +
       `if [ "$cmd" = download ]; then [ -f "${dir}/releases/$tag/$2" ] || { echo "no assets match the file pattern" >&2; exit 1; }; mkdir -p "$4"; cp "${dir}/releases/$tag/$2" "$4/"; exit 0; fi\n` +
       `for f in "$@"; do case "$f" in --*) ;; *) cp "$f" "${dir}/releases/$tag/";; esac; done\n`,
     { mode: 0o755 },

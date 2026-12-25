@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Sourced by publish.sh and build-release.yml's publish job: every call to GitHub ends. On Dec 25 one `gh` call of a
+# Sourced by publish.sh, replace.sh and build-release.yml's publish job: every call to GitHub ends. On Dec 25 one `gh` call of a
 # publish never came back, and the job sat on it until its own 10-minute limit cut everything else off with it.
 #
 # `net <command>...` cuts a try off after NET_TRY seconds (the largest file, 223 MB, takes about 30) and tries again,

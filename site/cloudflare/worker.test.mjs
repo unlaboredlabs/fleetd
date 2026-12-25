@@ -8,7 +8,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { DMG, RELEASES } from "./download-mac.mjs";
+import { DMG, FEED, RELEASES } from "./download-mac.mjs";
 import { serve } from "./worker.mjs";
 import { signS3Request, upload as uploadMobileUpdates } from "../mobile-updates.mjs";
 
@@ -110,21 +110,56 @@ test("static assets handle single byte ranges even when the binding ignores them
   assert.equal(invalid.headers.get("content-range"), "bytes */6");
 });
 
-test("Mac links use the real HEAD check and fall back to the release", async () => {
-  for (const path of ["/download/mac", "/download/mac/", "/api/download-mac"]) {
-    for (const status of [200, 302, 404, 500, null]) {
-      const response = await get(path, {}, (url, init) => {
-        assert.equal(url, DMG);
-        assert.equal(init.method, "HEAD");
-        assert.equal(init.redirect, "manual");
-        if (!status) throw new Error("offline");
-        return new Response(null, { status });
-      }, status === 302 ? "HEAD" : "GET");
-      checkHeaders(response, security);
-      assert.equal(response.status, 302);
-      assert.equal(response.headers.get("location"), status && status < 400 ? DMG : RELEASES);
-      assert.equal(response.headers.get("cache-control"), "public, max-age=0");
+test("the Mac links give the image in the updater's build's own release, else edge's, else the release's page", async () => {
+  const feed = (url) => `version: 0.9.896+20261225.2c87852\nfiles:\n  - url: ${url}\n`;
+  const pinned = feed("https://github.com/unlaboredlabs/fleetd/releases/download/build-0.9.896/fleetd-desktop-macos-universal-2ff41b1069f8525a.zip");
+  const own = "https://github.com/unlaboredlabs/fleetd/releases/download/build-0.9.896/fleetd-desktop-macos-universal.dmg";
+  for (const [body, status, there, expected] of [
+    [pinned, 200, [own, DMG], own],
+    [pinned, 200, [own], own],
+    // A build from before its release had the image.
+    [pinned, 200, [DMG], DMG],
+    // A feed that names no build's release, one that isn't there, and GitHub not answering.
+    [feed("fleetd-desktop-macos-universal.zip"), 200, [own, DMG], DMG],
+    ["Not Found", 404, [own, DMG], DMG],
+    [null, 0, [DMG], DMG],
+    [pinned, 200, [], RELEASES],
+    [null, 0, null, RELEASES],
+  ]) {
+    for (const path of ["/download/mac", "/download/mac/", "/api/download-mac"]) {
+      for (const method of ["GET", "HEAD"]) {
+        const response = await get(path, {}, async (url, init) => {
+          if (url === FEED) {
+            if (body === null) throw new Error("offline");
+            return new Response(body, { status });
+          }
+          assert.equal(init.method, "HEAD");
+          assert.equal(init.redirect, "manual");
+          if (!there) throw new Error("offline");
+          return new Response(null, { status: there.includes(url) ? 302 : 404 });
+        }, method);
+        checkHeaders(response, security);
+        assert.equal(response.status, 302);
+        assert.equal(response.headers.get("location"), expected);
+        assert.equal(response.headers.get("cache-control"), "public, max-age=0");
+      }
     }
+  }
+});
+
+test("the Mac link's answer is kept only when it found an image", async () => {
+  const kept = new Map();
+  globalThis.caches = { default: { match: async (key) => kept.get(key)?.clone(), put: async (key, response) => void kept.set(key, response) } };
+  try {
+    const waits = [];
+    const ask = (there) => serve(new Request("https://fleetd.sh/download/mac"), {}, { waitUntil: (p) => waits.push(p) },
+      async (url) => new Response(null, { status: there && url === DMG ? 302 : 404 }));
+    assert.equal((await ask(false)).headers.get("location"), RELEASES);
+    assert.equal((await ask(true)).headers.get("location"), DMG);
+    await Promise.all(waits);
+    assert.equal((await ask(false)).headers.get("location"), DMG);
+  } finally {
+    delete globalThis.caches;
   }
 });
 
