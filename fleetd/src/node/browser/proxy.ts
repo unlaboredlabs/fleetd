@@ -49,6 +49,7 @@ export class Proxy extends CdpProxy {
       console.warn(`browser proxy: port ${kept.port} is taken; the agents that ran on through the restart lose their browser`);
       proxy = CdpProxy.serve(key, relayed, 0);
     }
+    if (kept?.port === proxy.port) return proxy;
     const path = keptPath(home);
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     const next = `${path}.next`;

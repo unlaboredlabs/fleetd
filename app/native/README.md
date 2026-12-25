@@ -13,6 +13,7 @@ An experimental fleetd desktop app in Rust on [Rune](https://github.com/anomalyc
   window, what it offers the palette, a wake of its own. To open what another part shows, use `screens::go`.
   `src/screens/cards` is what a message carries besides words: approvals, asks, secrets.
 - `crates/app`: the program: windows and wiring; `desktop` (menus, shortcuts, notifications, links), `update`, `crash`.
+- `crates/pages`: draws a PDF's pages in a second run of the program, which can open no file and no connection.
 - `release/`: installers, and [how a release is made](release/README.md).
 - `bench/`: how small and fast it is, measured beside the Electron app.
 

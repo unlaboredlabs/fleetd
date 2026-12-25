@@ -5,7 +5,8 @@
 // and talks to its socket (`sock`) in the lines of ./host_link.ts.
 // Hosts the Rust build started speak the same lines and write the same registration, so a node adopts them as its own.
 import { type ChildProcess, spawn } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, chmodSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { chmod, mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { Env } from "../util.ts";
 import { agentSpawn } from "../oom.ts";
@@ -186,9 +187,9 @@ export async function prepare(dir: string): Promise<void> {
   if (left && hostAlive(left)) killTree(left);
   else if (left) endScope(left);
   await destroyBox(dir);
-  rmSync(dir, { recursive: true, force: true });
-  mkdirSync(dir, { recursive: true });
-  chmodSync(dir, 0o700);
+  await rm(dir, { recursive: true, force: true });
+  await mkdir(dir, { recursive: true });
+  await chmod(dir, 0o700);
 }
 
 /** Ends the host in `dir` and its session, and the box it ran in if any, then removes the dir. */
@@ -208,8 +209,8 @@ export async function stop(dir: string): Promise<void> {
   }
   if (registration) killTree(registration);
   await destroyBox(dir);
-  rmSync(dir, { recursive: true, force: true });
-  rmSync(noteFile(dir), { force: true });
+  await rm(dir, { recursive: true, force: true });
+  await rm(noteFile(dir), { force: true });
 }
 
 /** Where the host in `dir` records the orphans its session leaves it: beside the dir, which the session's next host

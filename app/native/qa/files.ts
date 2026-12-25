@@ -29,6 +29,7 @@ const steps: Record<string, { today: string[]; native: string[] }> = {
   code: { today: ["tab:Artifacts", "row:retry.ts"], native: ["panel.Artifacts", "file:retry.ts"] },
   text: { today: ["tab:Artifacts", "row:deploy.log"], native: ["panel.Artifacts", "file:deploy.log"] },
   notes: { today: ["tab:Artifacts", "row:notes.md"], native: ["panel.Artifacts", "file:notes.md"] },
+  pdf: { today: ["tab:Artifacts", "row:handbook.pdf"], native: ["panel.Artifacts", "file:handbook.pdf"] },
   viewer: { today: ["label:Open page.png"], native: ["picture:page.png"] },
 };
 const wanted = only.length > 0 ? only : Object.keys(steps);
@@ -125,6 +126,9 @@ const today = async () => {
     },
     snap: async (file: string) => {
       await Bun.sleep(700);
+      // A PDF's first page is drawn a while after its place is there.
+      const drawing = `document.querySelector("[aria-label='Zoom in']") !== null && document.querySelector("[data-page='1'][data-state=drawn]") === null`;
+      for (let i = 0; i < 100 && file.includes("pdf") && (await run(drawing)); i++) await Bun.sleep(100);
       writeFileSync(file, Buffer.from((await call("Page.captureScreenshot", { format: "png" })).data, "base64"));
     },
     end: async () => {
@@ -197,6 +201,8 @@ try {
             // It opens only once it is drawn.
             if (kind === "picture") await Bun.sleep(700);
             await app.tap(kind === "artifact" ? `a.${name}` : kind === "file" ? `f.${at.ids[name] ?? ""}` : kind === "picture" ? `picture.${at.ids[name] ?? ""}` : p);
+            // Its first page is drawn after it opens, slowly in a debug build.
+            if (name.endsWith(".pdf")) await Bun.sleep(2500);
           }
         });
       }

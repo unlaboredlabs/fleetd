@@ -20,7 +20,7 @@ import { readAs, seenBy } from "../../shared/repo_access.ts";
 import { NO_XDG } from "../agent_home.ts";
 import { mkdirPrivate } from "../config.ts";
 import { loadOrCreateBoxKey, type NodeBoxKey } from "../identity.ts";
-import { ENV_TOTAL_MAX_BYTES, ENV_VALUE_MAX_BYTES, PROJECT_ENV_MAX, envNameReserved, fingerprintOf, shellQuote, writeAtomic } from "./files.ts";
+import { ENV_TOTAL_MAX_BYTES, ENV_VALUE_MAX_BYTES, PROJECT_ENV_MAX, envNameReserved, fingerprintOf, shellQuote, writeAtomic, writeNow } from "./files.ts";
 
 export type Vars = [name: string, value: string][];
 const PROJECT_DIR = "project-env";
@@ -315,7 +315,7 @@ export function writeSessionEnv(scriptPath: string, botVars: Vars, orderScript?:
   // One that says the same stays: a write waits for the disk, and a start or a bot's change writes many.
   const write = (path: string, text: string) => {
     const info = lstatSync(path, { throwIfNoEntry: false });
-    if (!info?.isFile() || (info.mode & 0o777) !== 0o600 || readFileSync(path, "utf8") !== text) writeAtomic(path, text);
+    if (!info?.isFile() || (info.mode & 0o777) !== 0o600 || readFileSync(path, "utf8") !== text) writeNow(path, text);
   };
   write(varsPath, sessionVarsScript(botVars, secretNames));
   write(scriptPath, sessionEnvScript(scriptPath, varsPath, orderScript, ownHome));
