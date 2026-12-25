@@ -5,6 +5,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { boatStandIn, KEY, type StandIn } from "./stand_ins.ts";
 import { provider, ProviderError, type Provider, type ProviderId } from "../../src/sandbox/providers/index.ts";
+import { INBOUND_AGAIN_MS } from "../../src/sandbox/providers/boat.ts";
 import { envFile } from "../../src/sandbox/providers/shell.ts";
 
 const running: StandIn[] = [];
@@ -210,6 +211,120 @@ for (const id of ["boat"] as const) {
 
   });
 }
+
+describe("the supplier-only inbound setting", () => {
+  /** boat's refusal as its API words one: the code at the top and in `error`. */
+  const refusal = (status: number, code: string, more: Record<string, unknown> = {}) => ({ status, body: { ok: false, type: "sandbox.error", status, code, message: `refused: ${code}`, error: { code, message: `refused: ${code}`, status }, ...more } });
+  const creates = (s: StandIn) => s.calls.filter((c) => c.method === "POST" && c.path.endsWith("/sandboxes")).map((c) => c.body.network?.inbound ?? "open");
+  const logged = async (run: () => Promise<void>): Promise<string[]> => {
+    const lines: string[] = [];
+    const kept = { warn: console.warn, info: console.info };
+    console.warn = console.info = (...a: unknown[]) => void lines.push(a.join(" "));
+    try {
+      await run();
+    } finally {
+      Object.assign(console, kept);
+    }
+    return lines.filter((l) => l.includes("supplier-only inbound setting"));
+  };
+
+  test("a box is made with it", async () => {
+    const { s, p } = make("boat");
+    const box = await create(p);
+    expect(creates(s)).toEqual(["boat-only"]);
+    expect(s.boxes.get(box.id).req.network).toEqual({ inbound: "boat-only" });
+  });
+
+  for (const [status, code, more] of [
+    [403, "plan_required", { perk: "networkControls", requiredPlanDollars: 500 }],
+    [403, "api_key_action_forbidden", {}],
+    [403, "network_policy_managed", {}],
+    [409, "network_policy_unsupported", {}],
+  ] as const) {
+    test(`a ${code} refusal of it still makes the box, open, and is said once`, async () => {
+      const { s, p } = make("boat");
+      s.refuseNetwork = refusal(status, code, more);
+      const lines = await logged(async () => {
+        const first = await create(p, "sess-1");
+        expect(s.boxes.get(first.id).req.network).toBeUndefined();
+        // The next ones aren't asked with it again for now, and say nothing more.
+        await create(p, "sess-2");
+        await create(p, "sess-3");
+      });
+      expect(creates(s)).toEqual(["boat-only", "open", "open", "open"]);
+      expect(s.boxes.size).toBe(3);
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain(code);
+      expect(lines[0]).not.toContain(KEY);
+    });
+  }
+
+  test("any other refusal of a create is thrown as it is, and the next box is asked with the setting again", async () => {
+    for (const [status, code, reason] of [
+      [403, "machine_class_plan_required", "billing"],
+      [402, "billing_required", "billing"],
+      [429, "limit_reached", "limit"],
+      [500, "internal_error", "failed"],
+    ] as const) {
+      const { s, p } = make("boat");
+      s.refuseNetwork = refusal(status, code);
+      const lines = await logged(async () => {
+        const e = await create(p, "sess-1").catch((e) => e);
+        expect(e).toBeInstanceOf(ProviderError);
+        expect([e.status, e.code, e.reason]).toEqual([status, code, reason]);
+      });
+      // No second, open create was made in its place, and nothing was remembered.
+      expect(creates(s)).toEqual(["boat-only"]);
+      expect(s.boxes.size).toBe(0);
+      expect(lines).toEqual([]);
+      delete s.refuseNetwork;
+      await create(p, "sess-2");
+      expect(creates(s)).toEqual(["boat-only", "boat-only"]);
+    }
+  });
+
+  test("a refusal of the setting whose open create is refused too is that create's own: thrown, and not remembered", async () => {
+    const { s, p } = make("boat");
+    s.refuseNetwork = refusal(403, "plan_required");
+    s.fail({ path: /POST \/api\/v1\/sandboxes$/, ...refusal(403, "plan_required"), times: 2 });
+    const lines = await logged(async () => {
+      const e = await create(p, "sess-1").catch((e) => e);
+      expect([e.status, e.code]).toEqual([403, "plan_required"]);
+    });
+    expect(creates(s)).toEqual(["boat-only", "open"]);
+    expect(lines).toEqual([]);
+    delete s.refuseNetwork;
+    await create(p, "sess-2");
+    expect(creates(s)).toEqual(["boat-only", "open", "boat-only"]);
+  });
+
+  test("after a refusal it is asked for again in time, with no restart, and taken once the account may set it", async () => {
+    const s = boatStandIn();
+    running.push(s);
+    let at = 1_000_000;
+    const p = provider("boat", { key: KEY }, { urls: { api: `${s.url}/api/v1` }, pollMs: 5, now: () => at });
+    s.refuseNetwork = refusal(403, "api_key_action_forbidden");
+    const lines = await logged(async () => {
+      await create(p, "sess-1");
+      at += INBOUND_AGAIN_MS - 1;
+      await create(p, "sess-2");
+      expect(creates(s)).toEqual(["boat-only", "open", "open"]);
+      // Still refused when asked again: an open box, and nothing new to say.
+      at += 1;
+      await create(p, "sess-3");
+      expect(creates(s)).toEqual(["boat-only", "open", "open", "boat-only", "open"]);
+      // The key got the permission meanwhile: the next time it is asked, it is taken, and stays.
+      delete s.refuseNetwork;
+      await create(p, "sess-4");
+      at += INBOUND_AGAIN_MS;
+      const closed = await create(p, "sess-5");
+      expect(s.boxes.get(closed.id).req.network).toEqual({ inbound: "boat-only" });
+      await create(p, "sess-6");
+    });
+    expect(creates(s).slice(5)).toEqual(["open", "boat-only", "boat-only"]);
+    expect(lines.map((l) => (l.includes(" WARN ") ? "refused" : "taken again"))).toEqual(["refused", "taken again"]);
+  });
+});
 
 describe("refusals in plain words", () => {
 
