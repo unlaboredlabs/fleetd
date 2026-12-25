@@ -298,6 +298,8 @@
   --space-12: 48px;
 
   /* Fixed heights keep rows and controls aligned across screens. */
+  /* A control that shows on its row's hover is this at rest: unseen, but where nothing hovers (src/web/touch.css). */
+  --at-rest: 0;
   --row: 32px;
   --control: 28px;
   --field: 36px;
@@ -309,6 +311,8 @@
      the top row beside it (macOS below). */
   --side-strip: 0px;
   --hub-row-height: var(--top-bar-height);
+  /* Its last line: you, and Connections. */
+  --side-foot: 46px;
   /* How far a glass capsule (the chat's pill) sits in from the top row's top and bottom edges. */
   --glass-inset: 8px;
   /* The glass's blur, the same in both themes. */

@@ -30,7 +30,6 @@ export default defineConfig({
   integrations: [
     starlight({
       title: "fleetd docs",
-      description: "fleetd runs Claude Code on your own machines.",
       favicon: "/favicon.svg",
       logo: { src: "./src/assets/icon.svg", alt: "" },
       social: [{ icon: "github", label: "GitHub", href: "https://github.com/unlaboredlabs/fleetd" }],
@@ -51,6 +50,7 @@ export default defineConfig({
       head: [
         // The site's link card (site/card.jpg, site/README.md), for the large card Starlight's twitter:card asks for.
         { tag: "meta", attrs: { property: "og:image", content: "https://fleetd.sh/card.jpg" } },
+        { tag: "meta", attrs: { property: "og:image:alt", content: "The fleetd bot beside the headline “Software factories, reinvented as fast as the models improve.”" } },
         { tag: "meta", attrs: { property: "og:image:width", content: "2400" } },
         { tag: "meta", attrs: { property: "og:image:height", content: "1260" } },
         { tag: "link", attrs: { rel: "preload", href: "/docs/fonts/Geist-Variable.woff2", as: "font", type: "font/woff2", crossorigin: "" } },

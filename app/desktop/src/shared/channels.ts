@@ -150,6 +150,12 @@ export const IPC = {
   macSetupLeave: "mac-setup:leave",
   /** invoke() → void. Closes the setup window and opens the app's own (Welcome, on a Mac that is no agents' Mac). */
   macSetupExit: "mac-setup:exit",
+  /** invoke() → MacPersonalPermissionsStatus. Live Accessibility & Screen Recording permissions for this Mac app. */
+  macPersonalPermissions: "mac-personal:permissions",
+  /** invoke(MacPersonalPermissionKind) → MacPersonalPermissionsStatus. Prompts macOS and opens that Privacy pane if still off. */
+  macPersonalRequest: "mac-personal:request",
+  /** invoke(MacPersonalPermissionKind) → void. Opens that pane in System Settings › Privacy & Security. */
+  macPersonalOpenPane: "mac-personal:open-pane",
   /** invoke() → MacMenuBarRead | null. The menu bar popover's read of this Mac (src/main/menuBar.ts); null until joined. */
   menuBarRead: "menu-bar:read",
   /** invoke(height) → void. The popover's page laid out at this height: the popover takes it. */
@@ -158,6 +164,20 @@ export const IPC = {
   menuBarHide: "menu-bar:hide",
   /** invoke() → void. The menu bar icon's menu (Open fleetd, Open at Login, Quit), from the popover's More. */
   menuBarMenu: "menu-bar:menu",
+  /** invoke(HubId) → PersonalComputerSnapshot. Current state for "Let bots use this computer". */
+  personalComputerState: "personal-computer:state",
+  /** invoke(HubId) → PersonalComputerActionResult. Turns "Let bots use this computer" on for a workspace. */
+  personalComputerEnable: "personal-computer:enable",
+  /** invoke(HubId) → PersonalComputerActionResult. Turns it off at once, online or offline. */
+  personalComputerDisable: "personal-computer:disable",
+  /** invoke(HubId, runId?) → PersonalComputerActionResult. Stops the running command at once, online or offline. */
+  personalComputerStop: "personal-computer:stop",
+  /** invoke() → PersonalComputerActive. Active runs across all workspaces, for the quiet in-window line. */
+  personalComputerActive: "personal-computer:active",
+  /** main → renderer: (HubId, PersonalComputerSnapshot), on every change for a workspace. */
+  personalComputerChanged: "personal-computer:changed",
+  /** main → renderer: PersonalComputerActive, whenever active runs across workspaces change. */
+  personalComputerActiveChanged: "personal-computer:active-changed",
   /** invoke() → string | null. A native folder picker; null when cancelled. */
   projectsPickFolder: "projects:pick-folder",
   /** invoke(path) → DropInfo. What a folder or file dropped on the window holds for Add project. */
@@ -221,7 +241,7 @@ export const IPC = {
   onePasswordSubmit: "onepassword:submit",
   /** invoke(VaultSaveRequest) → CallOutcome. Main seals the typed fields to the hub's own key, then calls vault_save. */
   vaultSave: "vault:save",
-  /** invoke(VaultRevealRequest) → VaultRevealOutcome. Main asks for Touch ID (or a confirm), then opens vault_reveal's fields. */
+  /** invoke(VaultRevealRequest) → VaultRevealOutcome. Main asks the computer's own check (main/vault.ts proveHere), then opens vault_reveal's fields. */
   vaultReveal: "vault:reveal",
   /** invoke(VaultCopyRequest) → { ok } | { ok: false, error }. The same, then main copies the field; the page never sees it. */
   vaultCopy: "vault:copy",
@@ -260,6 +280,9 @@ export const IPC = {
   appLinkHandler: "app:linkHandler",
   /** invoke(boolean | null) → boolean. App presence (src/main/presence.ts): null only reads; a boolean turns it on or off. */
   appPresence: "app:presence",
+  appMetrics: "app:metrics",
+  /** invoke(HubId, ReplayAction) → boolean. Part of a masked replay for main to send; false: stop recording. */
+  appReplay: "app:replay",
   /** invoke(MenuCommand[]) → void. The menu commands enabled now; main greys out the rest. */
   appMenuState: "app:menuState",
   /** invoke(ErrorReport) → void. An error the page caught (an error card, an uncaught error); main logs it, scrubbed. */
@@ -296,5 +319,7 @@ type PushChannel =
   | typeof IPC.fileProgress
   | typeof IPC.updatesChanged
   | typeof IPC.machinesJoinHereChanged
-  | typeof IPC.macSetupJoinChanged;
+  | typeof IPC.macSetupJoinChanged
+  | typeof IPC.personalComputerChanged
+  | typeof IPC.personalComputerActiveChanged;
 export type InvokeChannel = Exclude<(typeof IPC)[keyof typeof IPC], PushChannel>;

@@ -67,6 +67,14 @@ export const OPTIONS: ReadonlyArray<SettingsOption> = [
   page("general", ["preferences"]),
   { key: "general.appearance", label: "Appearance", tab: "general", keywords: ["theme", "dark", "light", "mode", "match system", "see-through sidebar", "transparent", "solid sidebar"] },
   { key: "general.presence", label: "Time in the app", tab: "general", keywords: ["presence", "focus", "activity", "privacy", "minutes", "tracking"] },
+  { key: "general.analytics", label: "Share usage and errors", tab: "general", keywords: ["collect", "collection", "data", "privacy", "analytics", "PostHog", "tracking"] },
+  { key: "general.replays", label: "Share masked replays", tab: "general", keywords: ["recording", "record", "session replay", "privacy", "PostHog", "masked"] },
+  {
+    key: "general.personal-computer",
+    label: "Let bots use this computer",
+    tab: "general",
+    keywords: ["this computer", "my computer", "personal computer", "commands", "files", "local", "stop", "access"],
+  },
   { key: "notifications", label: "Notifications", tab: "general", keywords: ["notify me when", "alerts", "mute", "finished", "done", "test notification", "send a test", "try"] },
   { key: "general.updates", label: "Version", tab: "general", keywords: ["version", "update", "check for updates", "edge", "stable", "up to date"] },
   { key: "general.about", label: "About", tab: "general", keywords: ["privacy policy", "terms of service", "legal", "support", "help", "contact"] },
@@ -205,12 +213,24 @@ const SELF_HOSTED: ReadonlyArray<string> = ["hub.listen", "admin.gitcafe", "admi
  * useSetupsShown). Where a workspace takes endpoints (`endpoints`), a provider's models are on its own page, so Providers
  * stands in for Available models.
  */
-export const optionsFor = (administers: boolean, vault = true, billing = false, signin = false, move = false, setups = false, endpoints = false): ReadonlyArray<SettingsOption> =>
+export const optionsFor = (
+  administers: boolean,
+  vault = true,
+  billing = false,
+  signin = false,
+  move = false,
+  setups = false,
+  endpoints = false,
+  analytics = false,
+  desktop = true,
+): ReadonlyArray<SettingsOption> =>
   OPTIONS.filter(
     (o) =>
       (administers || !isHubTab(o.tab)) &&
       (move || o.opens !== "move") &&
       (setups || o.key !== "ai.setup") &&
+      (analytics || (o.key !== "general.analytics" && o.key !== "general.replays")) &&
+      (desktop || o.key !== "general.personal-computer") &&
       o.key !== (endpoints ? "ai.models" : "ai.providers") &&
       (vault || !VAULT_TABS.includes(o.tab)) &&
       (billing || (o.tab !== "hub.billing" && o.key !== "projects.limit")) &&

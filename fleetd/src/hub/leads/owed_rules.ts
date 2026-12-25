@@ -13,8 +13,13 @@
 //   person's message, or to anything else, is never the order's, whatever its wakes were. A run already going when the
 //   result was raised replied to what it had before.
 // Anything else asks the lead once per newest result (`owedLine`), once the result was taken by a turn that ended and no
-// later turn is still to come. Still owed after that, an open order stays on the lead's state (`owedStateLine`) with no
-// further ask. A closed order can't be closed again, so its ask goes only in a wake of its own into no turn already
+// later turn is still to come. Once it was asked, its reply is the answer whatever else came into the turn: the ask's own
+// run's, or, while the order is open, any later run's. On 2026-12-24 answers given in a wake that named two orders, and
+// in a reply to the person's message, were asked for again. A reply that may have been the answer before any ask (`told`:
+// its run had the result among other things, or it settled an earlier result of the order) is confirmed by the lead
+// closing the order, or by its adding nothing when asked.
+// Still owed after its ask, an open order stays on the lead's state (`owedStateLine`) until the lead's next reply, with
+// no further ask. A closed order can't be closed again, so its ask goes only in a wake of its own into no turn already
 // running (`askAlone`), where the run's own reply is its answer; one asked while it was open and closed after with
 // nothing posted is asked once more that way (`askSpent`). When that turn of its own still settles nothing (quiet, a
 // reply that failed to land, or other news or a person's message that joined it), the person gets one line saying
@@ -29,11 +34,13 @@ export const OWED_LINE: LineKind = "research_owed";
 export const ORDER_LINES: ReadonlySet<string> = new Set(["task_result", "task_waiting", OWED_LINE]);
 
 /** The wake line asking the lead, once, to answer the order's finished research; `closed`: the order is closed already,
- * and the wake is about it alone (`askAlone`). */
-export const owedLine = (workstreamId: string, title: string, closed = false) =>
+ * and the wake is about it alone (`askAlone`); `told`: a reply may have given it (`settledBy`), so silence confirms it. */
+export const owedLine = (workstreamId: string, title: string, closed = false, told = false) =>
   closed
     ? `- ${workstreamId}'s agents have all finished: ${oneLine(title, 80)}. ${workstreamId} is closed, but no reply giving its answer was published. Give the person its answer now, in your own words from the results (one message, not the reports); don't close it again. This wake is about ${workstreamId} alone, so your reply in this turn is its answer. If an earlier reply already gave it, say so in one short line instead of repeating it.`
-    : `- ${workstreamId}'s agents have all finished: ${oneLine(title, 80)}. No reply was published for this order: one that mixed in other messages or news doesn't count. Give the person its answer now, in your own words from the results (one message, not the reports), and close ${workstreamId} in this turn if it is done: when this wake names other orders too, only closing it with your reply marks it answered. If an earlier reply already gave it, close ${workstreamId} now with a short line saying so. Until then your state lists it as owed.`;
+    : told
+      ? `- ${workstreamId}'s agents have all finished: ${oneLine(title, 80)}. If your replies haven't given the person its answer, give it now, in your own words from the results (one message, not the reports); if they have, don't repeat it: end with (quiet). Close ${workstreamId} if it is done.`
+      : `- ${workstreamId}'s agents have all finished: ${oneLine(title, 80)}. No reply was published for this order. Give the person its answer now, in your own words from the results (one message, not the reports), and close ${workstreamId} if it is done. If an earlier reply already gave it, say so in one short line instead of repeating it.`;
 
 /** The person's one line for a closed order whose ask of its own settled nothing: no verdict, no request to research
  * again, only where the results are. */
@@ -42,7 +49,7 @@ export const undeliveredLine = (workstreamId: string, title: string, throughMs: 
 
 /** The lead state's line for an order still owed after its ask. */
 export const owedStateLine = (workstreamId: string, throughMs: number) =>
-  `${workstreamId} research answer owed: its agents finished ${new Date(throughMs).toISOString().slice(11, 16)} UTC and no reply for it was published; answer it and close it`;
+  `${workstreamId} research answer owed: its agents finished ${new Date(throughMs).toISOString().slice(11, 16)} UTC and no reply for it was published; answer it`;
 
 /** One wake a lead turn took in: the orders it was bound to, when every line of it was an order's (`lead.woken`'s
  * `orders`). */
@@ -50,6 +57,10 @@ export type OwedWake = { orders?: string[] };
 
 /** A lead run as the settle rule reads it, from the log. */
 export type OwedTurn = {
+  /** The run's id, when the log says. */
+  run?: string;
+  /** The orders its input carried news of, alone or among others. */
+  took?: string[];
   wakes: OwedWake[];
   /** The wakes that reached the run once it began (coalesced after its dispatch), when the log says when it began. */
   joined?: OwedWake[];
@@ -70,13 +81,18 @@ export type OwedTurn = {
   boundTo?: string | null;
 };
 
-/** How the run settled `workstreamId`'s answer, owed for a result raised at `raisedMs` (the hub's clock), or undefined
- * when it didn't. */
-export function settledBy(turn: OwedTurn, workstreamId: string, raisedMs: number): "closed" | "answered" | undefined {
+/** What the run did for `workstreamId`'s answer, owed for a result raised at `raisedMs` (the hub's clock): settled it
+ * ("closed", "answered"), published a reply that may have been it ("told"), or nothing. `asked`: the run that
+ * took the ask for it, and from when any reply answers that ask (an open order's). */
+export function settledBy(turn: OwedTurn, workstreamId: string, raisedMs: number, asked?: { run?: string; fromMs?: number }): "closed" | "answered" | "told" | undefined {
   if (!turn.replied && !(turn.calledMs !== undefined && turn.calledMs >= raisedMs)) return undefined;
   if (turn.closed.includes(workstreamId)) return "closed";
-  if (turn.beganMs === undefined || turn.beganMs < raisedMs) return undefined;
-  return ownRun(turn, workstreamId) ? "answered" : undefined;
+  if (turn.beganMs === undefined) return undefined;
+  if (asked?.run !== undefined && turn.run === asked.run) return "answered";
+  if (asked?.fromMs !== undefined && turn.beganMs >= asked.fromMs) return "answered";
+  if (turn.beganMs < raisedMs) return undefined;
+  if (ownRun(turn, workstreamId)) return "answered";
+  return turn.took?.includes(workstreamId) || turn.wakes.some((w) => w.orders?.includes(workstreamId)) ? "told" : undefined;
 }
 
 /** Whether the run was `workstreamId`'s alone: bound to it alone (unbound, woken for it alone), with no person's message

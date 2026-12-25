@@ -37,6 +37,7 @@ let several: boolean | undefined;
 let me: string | undefined;
 let signsIn: string;
 let closed: number;
+const metrics = vi.fn();
 
 const google = (oauth: Partial<NonNullable<McpServer["oauth"]>>, more: Partial<McpServer> = {}): McpServer => ({
   scope: { kind: "global" },
@@ -60,11 +61,13 @@ beforeEach(() => {
   document.body.appendChild(host);
   root = createRoot(host);
   [opened, calls, keys, team] = [[], [], [], []];
+  metrics.mockClear();
   openedFor.length = 0;
   [needsKey, admin, closed] = [false, true, 0];
   [several, signsIn, me] = [undefined, "google", undefined];
   (globalThis as { fleetd?: unknown }).fleetd = {
     platform: "linux",
+    app: { metrics },
     openExternal: (url: string) => {
       opened.push(url);
       return Promise.resolve({ ok: true });
@@ -295,12 +298,14 @@ it("says a sign-in to another account failed, and which account is still connect
   await heard({ missing: ["Drive"], signingIn: false });
   expect(step()).toBe("connect");
   expect(document.body.textContent).toContain("sam@example.com is still connected.");
+  expect(metrics).not.toHaveBeenCalled();
 
   team = [google({ ...signedIn, signingIn: true })];
   await click(button("Continue to Google"));
   await heard({ signingIn: false, signedInAt: "2026-12-20T11:00:00.000Z", account: "work@example.com" });
   expect(document.querySelector("[data-google]")).toBeNull();
   expect(row().textContent).toContain("work@example.com");
+  expect(metrics.mock.calls).toEqual([["hub", "account_connected"]]);
 });
 
 it("says on the row whose account it is, which apps weren't allowed, and when it needs a new sign-in", async () => {
@@ -442,6 +447,7 @@ it("isn't ended by someone else's sign-in that finishes meanwhile: theirs that f
   await heard([google({ ...signedIn, missing: ["Drive"] }, { connectedBy: "person-sam" }), theirs]);
   expect(step()).toBe("connect");
   expect(document.body.textContent).toContain("sam@example.com is still connected.");
+  expect(metrics).not.toHaveBeenCalled();
 });
 
 it("shows no row for an account added and never signed in while another is there", async () => {

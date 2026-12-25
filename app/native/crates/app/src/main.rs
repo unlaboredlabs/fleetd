@@ -1,12 +1,14 @@
 //! The program: windows, menus, wiring. Each other concern is a file of its own, with one line in `main`.
 
-// Two files may: the handler that writes down a crash in a driver or a system library (crash/signal.rs), and the one
-// that asks a Mac for a finger (touch_id.rs).
+// Three files may: the handler that writes down a crash in a driver or a system library (crash/signal.rs), and the two
+// that ask a Mac for a finger (touch_id.rs) and for a decoder (films.rs).
 #![deny(unsafe_code)]
 
 mod crash;
 mod desktop;
 mod dirs;
+#[cfg(target_os = "macos")]
+mod films;
 #[cfg(target_os = "macos")]
 mod touch_id;
 mod update;
@@ -28,7 +30,7 @@ pub const VERSION: &str = match option_env!("FLEETD_NATIVE_VERSION") {
 };
 
 fn main() {
-    if update::first(&dirs::data()) {
+    if pages::first() || update::first(&dirs::data()) {
         return;
     }
     crash::start(&dirs::data());
@@ -75,6 +77,8 @@ fn main() {
         link::calls::vault::check_with(touch_id::ask);
         #[cfg(not(target_os = "macos"))]
         link::calls::vault::check_with(ui::screens::vault::check);
+        #[cfg(target_os = "macos")]
+        films::prepare();
         let events = handle.clone();
         link::start(dirs::data(), commands, move |event| {
             events.update(move |s: &mut State, tx| desktop::heard(s, event, tx))

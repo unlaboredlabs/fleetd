@@ -25,6 +25,28 @@ pub fn load(s: &mut State, name: &str) {
     for heard in answers(s, name) {
         s.apply(Event::Heard(Any::Agents(heard)));
     }
+    let name = std::env::var("FLEETD_FIXTURE").unwrap_or(name.into());
+    let bytes = fixture::read(&name);
+    seen(s, &Json::parse(&bytes).expect("JSON"));
+}
+
+/// The bot's live screens and those that ended, if the fixture has them.
+fn seen(s: &mut State, json: &Json) {
+    let bot = s.open.clone().expect("a bot");
+    let calls = json.get("calls").and_then(Json::items).expect("calls");
+    for call in
+        calls.filter(|c| c.get("tool").and_then(Json::str).as_deref() == Some("browser_sessions"))
+    {
+        let whose = call
+            .get("input")
+            .and_then(|i| BotId::wire(i.get("projectRef")?));
+        if whose.as_ref() == Some(&bot) {
+            let got = call.get("outcome").and_then(|o| o.get("output"));
+            let list = got.and_then(screens::listed).expect("screens");
+            let heard = screens::Heard::Listed(bot.clone(), Ok(list));
+            s.apply(Event::Heard(Any::Screens(heard)));
+        }
+    }
 }
 
 fn bare(s: &mut State, name: &str) {
@@ -251,11 +273,7 @@ fn simple(s: &mut State) {
         call.and_then(|c| c.get("outcome")?.get("output"))
             .expect("an answer")
     };
-    let screens = screens::listed(of("browser_sessions")).expect("screens");
-    s.apply(Event::Heard(Any::Screens(screens::Heard::Listed(
-        bot.clone(),
-        Ok(screens),
-    ))));
+    seen(s, &json);
     let files = files::Listing::wire(of("artifacts_list")).expect("files");
     let all = Ok(std::sync::Arc::new(files));
     s.apply(Event::Heard(Any::Files(files::Heard::Listed { bot, all })));

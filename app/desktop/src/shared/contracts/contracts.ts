@@ -1459,7 +1459,18 @@ export type AppPresenceData = {
   toMs: number;
 };
 
+/** Only on an eligible fleetd cloud connection. Both IDs are random, issued solely for analytics. */
+export type AppAnalytics = {
+  host: "https://eu.i.posthog.com";
+  token: string;
+  distinctId: string;
+  workspaceId: string;
+  internal?: boolean;
+  test?: boolean;
+};
+
 export type AppServerMessage = {
+  analytics?: AppAnalytics;
   /** The newer client messages it reads ([`APP_FEATURES`]). Absent from older hubs: send them none. */
   features?: string[];
   protocol: number;
@@ -7655,6 +7666,8 @@ export type MetricsMerge = {
   touches: number;
   url?: string;
   workstreamId?: WorkstreamId;
+  /** The order's own title; `title` is the PR's. Absent with no order, and from older services. */
+  workstreamTitle?: string;
 };
 
 /** One repo's four numbers, for the cross-fleet table under "All projects". */
@@ -10555,6 +10568,19 @@ export type RequestKind = "secret" | "approval";
  */
 export type RequestState = "open" | "stored" | "withdrawn" | "approved" | "denied" | "ran" | "failed";
 
+/** A person's own answer to the apps' question about masked replays. Absent: not answered. */
+export type ReplayAnswer = {
+  answer?: "no" | "yes";
+  next?: string;
+  truncated?: boolean;
+};
+
+export type ReplayAnswerGetInput = Record<string, never>;
+
+export type ReplayAnswerSetInput = {
+  answer: "no" | "yes";
+};
+
 /** Where an order's `requested_at` came from. */
 export type RequestedBasis = "source" | "chat" | "opened";
 
@@ -12667,6 +12693,7 @@ export type TimeFilters = {
 
 export type TimeInsightsInput = {
   compare?: Period;
+  filters?: TimeFilters;
   scope: TimeScope;
   since: Timestamp;
   until?: Timestamp;
@@ -12675,6 +12702,8 @@ export type TimeInsightsInput = {
 export type TimeInsightsOutput = {
   insights: Insight[];
   next?: string;
+  /** The role the findings were narrowed to; absent without one, and from services that can't narrow them. */
+  role?: AgentRole;
   truncated?: boolean;
 };
 
@@ -12704,7 +12733,14 @@ export type TimeScope = {
 
 export type TimeSpansInput = {
   afterId?: number;
+  /** Only the runs of this CI check, by its exact name. */
+  check?: string;
+  filters?: TimeFilters;
+  /** Only these spans, as a finding or a path names them; `rule` is then not needed. */
+  ids?: number[];
   kinds?: SpanKind[];
+  /** Only spans with exactly this label; with `rule: "slow_commands"`, every run of that command. */
+  label?: string;
   limit?: number;
   rule?: InsightRule;
   scope: TimeScope;
@@ -12717,6 +12753,8 @@ export type TimeSpansOutput = {
   next?: string;
   /** Absent when there are no more. */
   nextAfterId?: number;
+  /** The role the spans were narrowed to; absent without one, and from services that can't narrow them. */
+  role?: AgentRole;
   spans: Span[];
   truncated?: boolean;
 };
@@ -13212,6 +13250,9 @@ export type KnownVaultAuditAction =
   | "restore"
   | "share"
   | "unshare"
+  | "kept_for_orders"
+  | "for_every_agent"
+  | "named_for_order"
   | "import"
   | "rotate"
   | "unlock"
@@ -13542,6 +13583,11 @@ export type VaultMeta = {
   /** A secret variable's fingerprint, the same as the node reports for it. */
   fingerprint?: SecretFingerprint;
   last4?: CardLast4;
+  /**
+   * A bot's secret variable kept for the orders that name it: the open orders that name it, [] while none does. Only
+   * those orders' agents get it. Absent: every agent of its bots gets it.
+   */
+  orders?: WorkstreamId[];
   /** An env variable that is never shown in a list (it may be revealed). */
   secret?: boolean;
   sink?: VaultEnvSink;
@@ -13637,6 +13683,11 @@ export type VaultSaveInput = {
   /** A variable's project. */
   machineId?: MachineId;
   projectId?: ProjectId;
+  /**
+   * A bot's secret variable: which of its agents get it. `all`: every agent. `orders`: only the agents of the orders
+   * that name it (a lead names them, `vault_share`). Absent: unchanged, and every agent for a new one.
+   */
+  reach?: "all" | "orders";
   /**
    * A new variable's: `project` or `order`. A new login, card or address names none: it goes in the team
    * vault (`person` or `hub` there is an older app's, refused with `vault_update_app`).
@@ -14781,6 +14832,8 @@ export interface ToolMap {
   push_device_remove: { input: PushDeviceRemoveInput; output: PushDeviceRemoveOutput };
   push_devices_list: { input: PushDevicesListInput; output: PushDevicesListOutput };
   push_relay_set: { input: PushRelaySetInput; output: PushRelaySetOutput };
+  replay_answer_get: { input: ReplayAnswerGetInput; output: ReplayAnswer };
+  replay_answer_set: { input: ReplayAnswerSetInput; output: ReplayAnswer };
   requests_list: { input: RequestsListInput; output: RequestsListOutput };
   review_amend: { input: ReviewAmendInput; output: ReviewAmendOutput };
   review_choose: { input: ReviewChooseInput; output: ReviewChooseOutput };
@@ -14962,6 +15015,7 @@ export type PersonalComputerActive = {
   summary: string;
   startedAt: Timestamp;
   count?: number;
+  inputMode?: "command" | "screen" | "pointer_keys";
 };
 
 /** A person's own computer enabled in the desktop app, separate from machines and the agents' Mac. */

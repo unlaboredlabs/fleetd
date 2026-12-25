@@ -1,6 +1,6 @@
 // The browser's WebSocket as the hub client's transport, with the socket faked.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { HubClient, QUIET_PING_MS, QUIET_PONG_MS } from "../main/hub/client";
+import { HubClient, QUIET_PING_MS, QUIET_PONG_MS, WAKE_PROBE_MS } from "../main/hub/client";
 import type { ConnectionEvents } from "../main/hub/link";
 import type { HubFrame } from "../shared/hub";
 import { earlySocketUrl } from "./first";
@@ -66,6 +66,18 @@ describe("the hub client over the browser's WebSocket", () => {
     leave();
   });
 
+  it("lost, says fleetd's cloud is out of reach, never a machine of the workspace's", () => {
+    vi.useFakeTimers();
+    FakeSocket.made = [];
+    const frames: HubFrame[] = [];
+    const leave = new WebHub("https://acme.fleetd.dev", socketUrl("https://app.fleetd.dev", "t/1"), transport, () => undefined).subscribe((f) => frames.push(f));
+    FakeSocket.made[0]?.onclose?.({ code: 1006, reason: "" });
+    const said = JSON.stringify(frames);
+    expect(said).toContain("Can't reach fleetd's cloud");
+    expect(said).not.toContain("machine");
+    leave();
+  });
+
   /** A web client on a fake socket, opened and `ready`: what it shows, and the socket's frames from the hub. */
   const live = () => {
     vi.useFakeTimers();
@@ -94,5 +106,23 @@ describe("the hub client over the browser's WebSocket", () => {
     expect(frames.filter((f) => f.t === "snapshot")).toHaveLength(1);
     expect(client.state.phase).toBe("live");
     expect(FakeSocket.made).toHaveLength(1);
+  });
+
+  it("leaves a link whose answer may still be crossing alone as the page comes back, and dials beside one that owes none", () => {
+    const { client, hub } = live();
+    hub({ t: "snapshot", cursor: 41, machines: [] });
+    void client.call({ tool: "x", input: {} });
+    client.check();
+    vi.advanceTimersByTime(QUIET_PONG_MS - 1);
+    expect(FakeSocket.made).toHaveLength(1);
+    hub({ t: "result", id: "c1", output: {} });
+    client.check();
+    vi.advanceTimersByTime(WAKE_PROBE_MS);
+    expect(FakeSocket.made).toHaveLength(2);
+    // It answers after all: the new one goes.
+    hub({ t: "pong" });
+    expect(FakeSocket.made[1]?.closed).toBe(1000);
+    expect(client.state.phase).toBe("live");
+    client.stop();
   });
 });

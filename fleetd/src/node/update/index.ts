@@ -7,6 +7,10 @@
 // `fetch` comes first, while the hub fetches its own build: the node downloads the build its hub is about to run and
 // keeps it, checked again against the release's checksums before it is installed.
 //
+// The checksums are the ones fleetd signed: a build the hub names with its checksums (the rollout's pick) is looked up
+// in the release's rollout.signed, and what the hub sent only says which build; without a named build they are
+// release.signed's (src/update/signed.ts).
+//
 // The update may name a flavour (the Rust build's `rust` was the other, until Rust's removal): one other than this
 // build's is refused at the install stage, which the hub takes as final.
 import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
@@ -31,13 +35,14 @@ import {
   restore,
   runningBinary,
   retireHelper,
+  signersOf,
   type Feed,
   type Flavour,
   type Sums,
 } from "../../update/index.ts";
 import { isHubService, services, type Service } from "../../update/service.ts";
 import { versionLabel } from "../../update/version.ts";
-import { buildFeed } from "../../update/rollout.ts";
+import { buildFeed, readRollout, sumsOf as pinned } from "../../update/rollout.ts";
 
 /** Where this node's binary and service are, and what it runs: the real ones, or a test's. `asset` is its flavour's. */
 export type Place = { home: string; exe: string; services: Service[]; running: string; releaseBuild: boolean; flavour: Flavour; asset: string };
@@ -102,14 +107,21 @@ const exclusive = <T>(fn: () => Promise<T>): Promise<T> => {
   return run;
 };
 
-/** The checksums of the build `update` names: its own when the hub sent them (the rollout's pick), else the channel's
- * newest build's, from one release.json, refusing a newest build other than `to`. */
-async function sumsOf(update: NodeUpdate, feed: Feed): Promise<Sums> {
+/** The checksums of the build `update` names. A build the hub named with its checksums (the rollout's pick): the ones
+ * the signed rollout of the release at `edge` lists for that build, whatever the hub sent, and a build it doesn't list
+ * is refused; a program that lists no signer (a fork's) takes the hub's. Else the channel's newest build's, from one
+ * release.json, refusing a newest build other than `to`. */
+async function sumsOf(update: NodeUpdate, feed: Feed, edge: Feed): Promise<Sums> {
   if (update.sha256 !== undefined && update.build !== undefined) {
     if (!Object.values(update.sha256).every((h) => typeof h === "string" && /^[0-9a-f]{64}$/.test(h))) {
       throw new Failure("download", "the workspace sent checksums that aren't SHA-256s");
     }
-    return Object.assign(new Map(Object.entries(update.sha256)), { pinned: true as const });
+    if (signersOf(edge).length === 0) return pinned(update.sha256);
+    const listed = (await readRollout(edge))?.builds.find((b) => b.build === update.build && b.version === update.version);
+    if (listed === undefined) {
+      throw new Failure("download", `the release's rollout.signed doesn't list ${versionLabel(update.version)}, the build the workspace named: nothing was installed`);
+    }
+    return pinned(listed.sha256);
   }
   return releaseOf(update.version, feed);
 }
@@ -127,14 +139,15 @@ async function releaseOf(to: string, feed: Feed): Promise<Sums> {
 
 export type NodeUpdate = { version: string; channel: string; flavour?: string; build?: string; sha256?: Record<string, string> };
 
-/** Downloads `update.version` ahead of the update, checked, and keeps it beside the node's binary with the sums. */
-export function fetch(update: NodeUpdate, p: Place, feed: Feed): Promise<void> {
+/** Downloads `update.version` ahead of the update, checked, and keeps it beside the node's binary with the sums.
+ * `edge` is the release whose signed rollout lists a named build: `feed` itself in a test. */
+export function fetch(update: NodeUpdate, p: Place, feed: Feed, edge: Feed = feed): Promise<void> {
   return exclusive(async () => {
     const to = update.version;
     const asset = target(update, p);
     // Nothing the update that follows could install.
     if (runs(update, p) || !p.releaseBuild || !p.services.some((s) => !isHubService(s))) return;
-    const s = await sumsOf(update, feed);
+    const s = await sumsOf(update, feed, edge);
     keepSums(p, to, s);
     // This binary is the hub's too, which the hub puts in place itself.
     if (p.services.some(isHubService) || isBuild(p.exe, s, asset) || isBuild(fetched(p), s, asset)) return;
@@ -145,7 +158,7 @@ export function fetch(update: NodeUpdate, p: Place, feed: Feed): Promise<void> {
 export type Staged = { kind: "current" } | { kind: "restarting"; plan: Plan };
 
 /** Puts `update.version` in place, checked, keeping `previous` (the running binary) for a rollback. */
-export function stage(update: NodeUpdate, p: Place, feed: Feed, previous: () => Uint8Array): Promise<Staged> {
+export function stage(update: NodeUpdate, p: Place, feed: Feed, previous: () => Uint8Array, edge: Feed = feed): Promise<Staged> {
   const to = update.version;
   let asset: string;
   try {
@@ -182,7 +195,7 @@ export function stage(update: NodeUpdate, p: Place, feed: Feed, previous: () => 
       return hashes.get(path) === want;
     };
     const kept = keptSums(p, to);
-    const s = kept && (matches(p.exe, kept) || matches(nextPath, kept)) ? kept : await sumsOf(update, feed);
+    const s = kept && (matches(p.exe, kept) || matches(nextPath, kept)) ? kept : await sumsOf(update, feed, edge);
     // On the hub's machine the hub's update already put this build at the shared path.
     const inPlace = matches(p.exe, s);
     const prev = join(dir(p), "fleetd.prev");
@@ -276,10 +289,13 @@ function feedOf(update: NodeUpdate): Feed {
   return new HttpFeed(baseUrl(channel));
 }
 
+/** The release every build's signed rollout is on. */
+const edgeFeed = (): Feed => new HttpFeed(baseUrl("edge"));
+
 /** The `fetch` node action, after the node answered it: a failure only means the update downloads the build itself. */
 export async function runFetch(update: NodeUpdate, home: string): Promise<void> {
   try {
-    await fetch(update, placeHere(home), feedOf(update));
+    await fetch(update, placeHere(home), feedOf(update), edgeFeed());
   } catch (error) {
     console.warn(`${new Date().toISOString()} WARN update: fetching ${update.version} ahead failed: ${(error as Error).message}`);
   }
@@ -288,7 +304,7 @@ export async function runFetch(update: NodeUpdate, home: string): Promise<void> 
 /** The node action: stage the update, then start the watcher that restarts this node. */
 export async function run(update: NodeUpdate, home: string, opts: { place?: Place; feed?: Feed; previous?: () => Uint8Array; startWatcher?: (plan: Plan, path: string) => void } = {}): Promise<{ message: string; watch?: Watch }> {
   const p = opts.place ?? placeHere(home);
-  const staged = await stage(update, p, opts.feed ?? feedOf(update), opts.previous ?? runningBinary);
+  const staged = await stage(update, p, opts.feed ?? feedOf(update), opts.previous ?? runningBinary, opts.feed ?? edgeFeed());
   if (staged.kind === "current") return { message: `already runs ${versionLabel(update.version)}` };
   const { plan } = staged;
   try {

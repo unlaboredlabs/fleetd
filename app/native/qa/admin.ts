@@ -8,7 +8,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { LEFT_OUT } from "../../desktop/fixtures/cloud/index.ts";
-import { adding, computers, nothing } from "./machines.ts";
+import { adding, computers, moving, nothing } from "./machines.ts";
 
 const [out] = process.argv.slice(2);
 if (out === undefined) throw new Error("bun app/native/qa/admin.ts <empty folder>");
@@ -157,6 +157,8 @@ function seen(person: "Sam" | "Alice" | "Bob", cloud: boolean): Json {
   const admin = me.role !== "member";
   answer(f, "people_list", { ...people, me: me.personId });
   answer(f, "hub_info", { ...said(f, "hub_info"), admin, me, ...(cloud && { leftOut: LEFT_OUT }) });
+  // The two answers that say how many agents fit agree, as a workspace's own do.
+  answer(f, "fleetd_status", { ...said(f, "fleetd_status"), slots: f.frames[0].snapshot.slots });
   ran(f);
   if (cloud) answer(f, "browser_egress_get", { ...ways[person], machines: through, hubBoxKey: f.frames[0].snapshot.machines[0].boxPubKey });
   if (cloud) f.cloud = { email: `${person.toLowerCase()}@example.com`, hub: true, invites, signin, billing: admin ? billing : { ...billing, canBuy: false, limits: { members: [limits.members[2]], bots: [] } } };
@@ -197,6 +199,7 @@ const all: Record<string, Json> = {
   "own-machines": computers(seen("Alice", false), false, answer, at),
   "add-goes": adding(computers(seen("Alice", false), false, answer, at), false, answer, at),
   "add-failed": adding(computers(seen("Alice", false), false, answer, at), true, answer, at),
+  ...moving(() => computers(seen("Alice", false), false, answer, at), answer, at),
   // Usage where little ran, where one model did, where nothing did, and while the workspace still counts.
   quiet: read("usage-quiet"),
   one: read("usage-one-model"),

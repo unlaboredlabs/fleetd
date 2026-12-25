@@ -596,3 +596,95 @@ test("compare totals clip open and inverted edge spans to the full compare perio
     done();
   }
 });
+
+test("findings and step lists keep to the role picked, and say which role they cover", () => {
+  const { hub, done } = testHub();
+  const now = (Math.floor(hub.clock.now() / DAY)) * DAY + 5 * HOUR;
+  const since = new Date(now - 4 * HOUR).toISOString();
+  try {
+    hub.db.transaction((conn) => {
+      let n = 0;
+      const run = (role: "implementer" | "reviewer", label: string, at: number, ms: number) => write(conn, {
+        src: "n:devbox", srcKey: `run-${++n}`, lane: role, kind: "tool.bash", label, status: "ok",
+        ids: { machineId: "devbox", projectId: "p1", threadId: role, role },
+        startMs: now - 3 * HOUR + at * 60_000, endMs: now - 3 * HOUR + at * 60_000 + ms,
+      });
+      for (let i = 0; i < 4; i++) run("implementer", "bun run build", i * 10, 300_000);
+      for (let i = 0; i < 4; i++) run("reviewer", "bun run lint", i * 10, 300_000);
+    });
+    const scope = { kind: "fleet" as const };
+    const ask = <T>(tool: "time_insights" | "time_spans", input: object, spansOnly = false) =>
+      answer(hub.db.conn, { tool, caller: caller("read"), now, input: { scope, since, ...input } } as never, spansOnly) as T;
+    type Found = { role?: string; insights: { message: string }[] };
+    type Listed = { role?: string; spans: { label?: string }[] };
+
+    const every = ask<Found>("time_insights", {});
+    expect(every.role).toBeUndefined();
+    expect(JSON.stringify(every.insights)).toContain("bun run lint");
+    for (const spansOnly of [false, true]) {
+      const one = ask<Found>("time_insights", { filters: { role: "implementer" } }, spansOnly);
+      expect(one.role).toBe("implementer");
+      expect(JSON.stringify(one.insights)).toContain("bun run build");
+      expect(JSON.stringify(one.insights)).not.toContain("bun run lint");
+    }
+    const labels = (l: Listed) => [...new Set(l.spans.map((s) => s.label))];
+    expect(labels(ask("time_spans", { kinds: ["tool.bash"] }))).toEqual(["bun run build", "bun run lint"]);
+    const kinds = ask<Listed>("time_spans", { kinds: ["tool.bash"], filters: { role: "reviewer" } });
+    expect([kinds.role, labels(kinds)]).toEqual(["reviewer", ["bun run lint"]]);
+    expect(labels(ask("time_spans", { rule: "slow_commands", filters: { role: "reviewer" } }))).toEqual(["bun run lint"]);
+  } finally {
+    done();
+  }
+});
+
+test("one command's, one check's or a finding's own steps are found past the first page", () => {
+  const { hub, done } = testHub();
+  const now = hub.clock.now();
+  const start = now - 3 * HOUR;
+  const since = new Date(start).toISOString();
+  try {
+    hub.db.transaction((conn) => {
+      let n = 0;
+      const add = (kind: "tool.bash" | "git" | "ci.check", from: number, ms: number, more: object) => write(conn, {
+        src: "n:devbox", srcKey: `s-${++n}`, lane: "t", kind, status: "ok",
+        ids: { machineId: "devbox", projectId: "p1", threadId: "t", role: "implementer" }, startMs: start + from, endMs: start + from + ms, ...more,
+      });
+      // Eleven slower commands, so the last is past the findings' top ten; and more than a page of quick ones.
+      for (let i = 0; i < 11; i++) add("tool.bash", i * 60_000, 50_000 - i * 1_000, { label: `make part-${i}` });
+      for (let i = 0; i < 600; i++) add("tool.bash", 800_000 + i * 1_000, 10, { label: "ls" });
+      for (let i = 0; i < 600; i++) add("ci.check", 800_000 + i * 1_000, 10, { extra: { check: "lint" } });
+      add("tool.bash", 1_500_000, 500, { label: "git push" });
+      add("git", 1_600_000, 700, { label: "git push" });
+      // It began before the period, so the breakdown doesn't count it either.
+      add("tool.bash", -1_000, 2_000, { label: "git push" });
+      add("ci.check", 1_700_000, 900, { extra: { check: "phone build" } });
+    });
+    for (const scope of [
+      { kind: "fleet" as const },
+      { kind: "machine" as const, machineId: "devbox" },
+      { kind: "project" as const, projectRef: { machineId: "devbox", projectId: "p1" } },
+    ]) {
+      const list = (input: object) =>
+        (answer(hub.db.conn, { tool: "time_spans", caller: caller("read"), now, input: { scope, since, limit: 500, ...input } } as never) as
+          { spans: { id: number; label?: string; startAt: string }[]; nextAfterId?: number });
+      expect(list({ rule: "slow_commands" }).spans.some((s) => s.label === "make part-10")).toBe(false);
+      expect(list({ rule: "slow_commands", label: "make part-10" }).spans.map((s) => s.label)).toEqual(["make part-10"]);
+      expect(list({ rule: "slow_commands", label: "git push" }).spans.length).toBe(2);
+      expect(list({ rule: "slow_commands", label: "no such command" }).spans).toEqual([]);
+      const first = list({ rule: "slow_commands", label: "ls" });
+      expect(first.spans.length).toBe(500);
+      const rest = list({ rule: "slow_commands", label: "ls", afterId: first.nextAfterId });
+      expect([rest.spans.length, rest.nextAfterId]).toEqual([100, undefined]);
+      const phone = list({ kinds: ["ci.check"], check: "phone build" }).spans;
+      expect(phone.length).toBe(1);
+      const ids = [first.spans[3]!.id, phone[0]!.id];
+      expect(list({ rule: "slow_commands", ids }).spans.map((s) => s.id)).toEqual(ids);
+    }
+    expect(() => answer(hub.db.conn, {
+      tool: "time_spans", caller: { ...caller("read", true), grants: [{ role: "read", machines: ["other"] }] }, now,
+      input: { scope: { kind: "fleet" }, filters: { machineId: "devbox" }, since },
+    } as never)).toThrow();
+  } finally {
+    done();
+  }
+});

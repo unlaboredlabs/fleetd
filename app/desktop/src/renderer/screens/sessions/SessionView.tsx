@@ -14,6 +14,7 @@ import { Activity, AppWindow, ArrowLeft, ArrowRight, ChevronLeft, CornerUpLeft, 
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { Button, EmptyState, StateGlyph, Text, Tooltip, Truncate, cx, toast } from "../../ui";
 import { clockFormat } from "../../../shared/clock";
+import { machineLabel, RUNNER_ID } from "../../../shared/providers";
 import { useData, useDataLayer } from "../../src/data/react";
 import { display } from "../../../shared/shortcuts";
 import { ProfilePill } from "../agents/parts";
@@ -219,7 +220,7 @@ function Live({ session: x, windowed, back }: { session: BrowserSession; windowe
   // Its machine isn't linked this moment (it, or the hub, restarting): said over the last picture until its next frame.
   // Not while its frames come on this window's own peer: the machine is reached straight, and the picture is live.
   const waiting = useData((d) =>
-    d.browserWaiting?.sessionId === x.id && d.browserRtc !== x.id ? `Waiting for ${d.machines[d.browserWaiting.machineId]?.name ?? d.browserWaiting.machineId}…` : undefined,
+    d.browserWaiting?.sessionId === x.id && d.browserRtc !== x.id ? `Waiting for ${machineLabel(d.machines, d.browserWaiting.machineId)}…` : undefined,
   );
   const phone = x.kind === "ios" || x.kind === "android";
   const takes = yours && !away && (!phone || waiting === undefined);
@@ -234,7 +235,7 @@ function Live({ session: x, windowed, back }: { session: BrowserSession; windowe
   const [perfOn, setPerf] = usePerfOpen();
   const perfNow = useScreenPerf(x.id, perfOn && !away);
   const direct = useData((d) => d.browserRtc === x.id);
-  const machineName = useData((d) => (x.machineId === undefined ? undefined : d.machines[x.machineId]?.name));
+  const machineName = useData((d) => (x.machineId === undefined || (d.machines[x.machineId] === undefined && x.machineId !== RUNNER_ID) ? undefined : machineLabel(d.machines, x.machineId)));
   // The page's width in this screen's own pixels, read with each second's measures while the panel is open.
   const [shownWidth, setShownWidth] = useState<number | undefined>(undefined);
   useEffect(() => {

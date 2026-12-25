@@ -1,0 +1,232 @@
+<!doctype html>
+<!-- fleetd.sh/run-multiple-claude-code-agents: an answer page (page.css; site/README.md, "A page that answers a search").
+     Its search: running several Claude Code agents at once. Each fact about Claude Code is from the page linked under Sources. -->
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#121212">
+<script>
+// Light or Dark, as on home.html: kept under the docs' starlight-theme key, Dark unless it says "light".
+(function(){
+  var KEY="starlight-theme",root=document.documentElement;
+  var get=function(){try{return localStorage.getItem(KEY)==="light"?"light":"dark"}catch(e){return "dark"}};
+  var apply=function(){
+    var t=get();
+    root.dataset.theme=t;
+    document.querySelector('meta[name="theme-color"]').setAttribute("content",t==="light"?"#f4f4f1":"#121212");
+    document.querySelectorAll("source[data-light]").forEach(function(el){el.setAttribute("media",t==="light"?"all":"not all")});
+  };
+  window.fleetdTheme={get:get,apply:apply,set:function(t){try{localStorage.setItem(KEY,t)}catch(e){}apply()}};
+  apply();
+})();
+</script>
+<title>How to run multiple Claude Code agents in parallel · fleetd</title>
+<meta name="description" content="Give each Claude Code agent its own git worktree and watch them all with claude agents. The commands, every built-in way compared, and what to plan for.">
+<link rel="canonical" href="https://fleetd.sh/run-multiple-claude-code-agents">
+<meta property="og:title" content="How to run multiple Claude Code agents in parallel">
+<meta property="og:description" content="Give each Claude Code agent its own git worktree and watch them all with claude agents. The commands, every built-in way compared, and what to plan for.">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="fleetd">
+<meta property="og:url" content="https://fleetd.sh/run-multiple-claude-code-agents">
+<meta property="og:image" content="https://fleetd.sh/card.jpg">
+<meta property="og:image:width" content="2400">
+<meta property="og:image:height" content="1260">
+<meta property="og:image:alt" content="fleetd’s bot beside the headline “Software factories, reinvented as fast as the models improve.” with Download for Mac and the install line, curl -fsSL https://fleetd.sh | sh.">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"Article","headline":"How to run multiple Claude Code agents in parallel","url":"https://fleetd.sh/run-multiple-claude-code-agents","datePublished":"2026-12-24","dateModified":"2026-12-24","image":"https://fleetd.sh/card.jpg","author":{"@type":"Organization","name":"fleetd","url":"https://fleetd.sh/"},"publisher":{"@type":"Organization","@id":"https://fleetd.sh/#org","name":"fleetd","url":"https://fleetd.sh/"}}
+</script>
+<link rel="icon" href="/favicon.ico" sizes="48x48">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="preload" href="/fonts/geist-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/page.css">
+<script src="/page.js" defer></script>
+</head>
+<body>
+
+<header class="w top">
+  <a class="mark" href="/">fleetd</a>
+  <nav class="nav" aria-label="Site">
+    <a href="/pricing">Pricing</a>
+    <a class="docs" href="/docs">Docs</a>
+    <a class="gh" href="https://github.com/unlaboredlabs/fleetd">GitHub</a>
+    <a class="in" href="https://app.fleetd.dev/?sign-in">Sign in</a>
+    <a class="up" href="https://app.fleetd.dev/?sign-up">Sign up</a>
+  </nav>
+</header>
+
+<main>
+<section class="w ask" aria-labelledby="h">
+  <h1 id="h">How to run multiple Claude Code agents in parallel</h1>
+  <p class="answer">Give each agent its own git worktree, so no two of them edit the same files. <code>claude --worktree</code> starts one agent that way, and <code>claude agents</code> runs many from one screen.</p>
+  <p class="answer">You still split up the work, review each change and merge it. A lead agent can do that part too.</p>
+  <p class="when">Updated <time datetime="2026-12-24">24 December 2026</time>. Commands checked that day against Claude Code’s own docs.</p>
+</section>
+
+<section class="w sec" aria-labelledby="worktree">
+  <h2 id="worktree">Start each agent in its own worktree</h2>
+  <div>
+    <p>A git worktree is a second folder of the same repo, with its own files and branch. Start the first agent and give its worktree a name:</p>
+    <div class="code"><pre>claude --worktree saved-cart</pre></div>
+    <p>Start the next one in a second terminal, under another name:</p>
+    <div class="code"><pre>claude --worktree price-filter</pre></div>
+    <p>Claude Code makes the folder and the branch, starting from your default branch:</p>
+    <div class="tree">
+      <div><code>storefront/</code><span>your own checkout, untouched</span></div>
+      <div><code>.claude/worktrees/saved-cart/</code><span>branch <code>worktree-saved-cart</code></span></div>
+      <div><code>.claude/worktrees/price-filter/</code><span>branch <code>worktree-price-filter</code></span></div>
+    </div>
+    <p>If you haven’t used Claude Code in this repo before, run <code>claude</code> there once first and accept its trust question.</p>
+  </div>
+</section>
+
+<section class="w sec" aria-labelledby="env">
+  <h2 id="env">Copy in the files git leaves out</h2>
+  <div>
+    <p>A new worktree has no <code>.env</code> and no installed packages. List the ignored files each agent needs in a file named <code>.worktreeinclude</code> at the top of the repo, and Claude Code copies them into every worktree it makes:</p>
+    <div class="code"><pre>.env
+.env.local</pre></div>
+    <p>Then ask each agent to install the packages before it starts. Add <code>.claude/worktrees/</code> to your <code>.gitignore</code>, so the folders don’t show up as new files.</p>
+  </div>
+</section>
+
+<section class="w sec" aria-labelledby="view">
+  <h2 id="view">Watch them all on one screen</h2>
+  <div>
+    <p>With more than two or three agents, use agent view instead of a terminal for each. Type a task and press Enter, and it starts another agent in the background. The ones that need your answer are listed first.</p>
+    <div class="code"><pre>claude agents</pre></div>
+    <p>You can also start one straight from the shell:</p>
+    <div class="code"><pre>claude --bg "fix the flaky test"</pre></div>
+    <p>These agents move into a worktree of their own before they edit a file. They keep running when you close the terminal, and stop when the computer shuts down. Agent view is a research preview, so its keys may change.</p>
+  </div>
+</section>
+
+<section class="w sec" aria-labelledby="merge">
+  <h2 id="merge">Review and merge ten finished branches</h2>
+  <div>
+    <p>Starting ten agents takes a minute. Getting ten branches safely into main is where the time goes, because each one was written without seeing the other nine.</p>
+    <ul class="points">
+      <li><b>Ask a new agent to review each branch</b> before you read it. In <a href="https://github.com/unlaboredlabs/fleetd/pulls?q=is%3Apr+is%3Amerged+merged%3A2026-11-24..2026-12-23">fleetd’s own repo</a>, that review found at least one blocking problem in 475 of 1,058 pull requests merged from 24 November to 23 December 2026.</li>
+      <li><b>Merge one branch at a time.</b> Update the next one with the new main and run its tests again before you merge it, even when git reports no conflict.</li>
+      <li><b>Let GitHub do the waiting</b> if your repo has a merge queue. It tests each pull request together with the ones ahead of it, so main stays green.</li>
+      <li><b>Send a failed test back to the agent that wrote the change.</b> It still knows why it did it that way.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="w sec wide" aria-labelledby="ways">
+  <h2 id="ways">Every way to do it, compared</h2>
+  <p>The first six come with Claude Code. With those, you review and merge the changes yourself.</p>
+  <div>
+    <table class="grid">
+      <thead><tr><th scope="col">Way</th><th scope="col">Who splits the work</th><th scope="col">Good for</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Worktrees</th><td data-label="Splits work">You, with a terminal for each agent</td><td data-label="Good for">Two or three tasks you want to steer yourself</td></tr>
+        <tr><th scope="row">Agent view</th><td data-label="Splits work">You, one task at a time</td><td data-label="Good for">Separate tasks you hand off and check on later</td></tr>
+        <tr><th scope="row">Subagents</th><td data-label="Splits work">Claude, inside one session</td><td data-label="Good for">Side tasks that would fill up the main conversation</td></tr>
+        <tr><th scope="row"><code>/batch</code></th><td data-label="Splits work">Claude, into 5 to 30 subagents</td><td data-label="Good for">One large change made across many files</td></tr>
+        <tr><th scope="row">Agent teams</th><td data-label="Splits work">A lead session of Claude Code</td><td data-label="Good for">Agents that need to talk to each other. Experimental, off by default</td></tr>
+        <tr><th scope="row">Projects</th><td data-label="Splits work">Claude, in one long conversation</td><td data-label="Good for">Work over days, in Anthropic’s cloud. Public beta on paid plans</td></tr>
+        <tr class="us"><th scope="row">fleetd</th><td class="us" data-label="Splits work">A lead agent, from your chat message. It also has each change reviewed, and can merge it</td><td class="us" data-label="Good for">A steady flow of changes, on your own machines, with Codex and Antigravity too</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="w sec" aria-labelledby="plan">
+  <h2 id="plan">What to plan for</h2>
+  <div>
+    <ul class="points">
+      <li><b>Your plan runs out sooner.</b> Every agent uses it separately. Anthropic says ten agents use it up roughly ten times as fast as one.</li>
+      <li><b>Worktrees separate files and nothing else.</b> Two agents that start the same dev server or change the same local database still get in each other’s way. Give each its own port and test data.</li>
+      <li><b>Two agents can still change the same lines,</b> each on its own branch. Give them different parts of the code to keep the merge simple.</li>
+      <li><b>You can only read so much.</b> Start with three to five agents, the number Anthropic suggests for agent teams, and add more once you keep up with their changes.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="w sec" aria-labelledby="lead">
+  <div>
+    <h2 id="lead">Let a lead agent run them</h2>
+    <p>fleetd is an open source app for this. You write what you want in one chat, and its lead agent splits up the work and starts the other agents.</p>
+    <a class="more" href="/docs/how-fleetd-works">How fleetd works</a>
+  </div>
+  <div>
+    <figure class="shot">
+      <picture>
+        <source data-light srcset="/showcase-lead-light-small.jpg 1400w, /showcase-lead-light.jpg 2800w" sizes="(min-width: 1001px) 60vw, 100vw" media="not all">
+        <img src="/showcase-lead-dark.jpg" srcset="/showcase-lead-dark-small.jpg 1400w, /showcase-lead-dark.jpg 2800w" sizes="(min-width: 1001px) 60vw, 100vw" width="2800" height="1800" loading="lazy" decoding="async" alt="A chat in the fleetd app. You asked to let shoppers save their cart and pick it up on the web or the iPhone app. The lead answers that it is on it in three parts, each with its own writer and a reviewer for each pull request. The panel beside the chat lists the ten agents at work.">
+      </picture>
+    </figure>
+    <ul class="points">
+      <li><b>Each agent gets its own worktree and branch,</b> and opens a pull request when it’s done.</li>
+      <li><b>A new agent reviews each pull request.</b> Problems, failed tests and merge conflicts go back to the agent that wrote the change.</li>
+      <li><b>You merge, or you turn on “Let fleetd merge”.</b> Then it merges what passed the review and your tests.</li>
+      <li><b>It uses the Claude login on your own machine,</b> so there’s no second bill for the model. Some agents can run on Codex or Antigravity instead.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="w sec" aria-labelledby="qa">
+  <h2 id="qa">Questions</h2>
+  <div class="qa">
+    <div><h3>How many agents can I run at once?</h3><p>Claude Code sets no fixed limit on teammates; your plan and your computer do. fleetd starts from one agent for each CPU core and 2 GB of memory, and you can change that.</p></div>
+    <div><h3>Can Claude Code and Codex work side by side?</h3><p>Yes, if each has its own worktree. Claude Code’s own tools start only Claude agents. In fleetd, the lead can give one task to Claude Code and the next to Codex.</p></div>
+    <div><h3>Do I need git worktrees?</h3><p>Not for agents that only read. Once two of them write in the same repo, give each a worktree or a separate clone.</p></div>
+    <div><h3>Can they run while my laptop is closed?</h3><p>Not on that laptop. Run them on a Mac or Linux machine that stays on, or in the cloud. fleetd does either, and you can follow along on your phone.</p></div>
+  </div>
+</section>
+
+<section class="w sec" aria-labelledby="src">
+  <h2 id="src">Sources</h2>
+  <ul class="src">
+    <li><a href="https://code.claude.com/docs/en/agents">Run agents in parallel</a>, Claude Code docs</li>
+    <li><a href="https://code.claude.com/docs/en/worktrees">Run parallel sessions with worktrees</a>, Claude Code docs</li>
+    <li><a href="https://code.claude.com/docs/en/agent-view">Manage multiple agents with agent view</a>, Claude Code docs</li>
+    <li><a href="https://code.claude.com/docs/en/agent-teams">Orchestrate teams of Claude Code sessions</a>, Claude Code docs</li>
+    <li><a href="https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue">Managing a merge queue</a>, GitHub docs</li>
+    <li><a href="/docs/merge-train">Merge train</a> and <a href="/docs/models">Models and agent limits</a>, fleetd docs</li>
+    <li><a href="https://github.com/unlaboredlabs/fleetd/pulls?q=is%3Apr+is%3Amerged+merged%3A2026-11-24..2026-12-23">Pull requests merged in fleetd’s repo</a>, 24 November to 23 December 2026, with fleetd’s review on each</li>
+    <li>All read on 24 December 2026.</li>
+  </ul>
+</section>
+
+<section class="w end" aria-labelledby="get">
+  <h2 id="get">Try it with the Claude plan you have</h2>
+  <p>fleetd is free on your own machines, open source under the MIT license, and needs no fleetd account.</p>
+  <div class="get">
+    <a class="dl" href="/download/mac">Download for Mac</a>
+    <div class="code" data-copy="Copy the install command"><pre>curl -fsSL https://fleetd.sh | sh</pre></div>
+  </div>
+  <p class="facts">The command adds the CLI on macOS and Linux (x64, arm64). <a href="/docs/quick-start">Quick start</a> · <a href="/pricing">Pricing</a></p>
+</section>
+</main>
+
+<footer class="w foot">
+  <div class="fine">
+    <span>fleetd · MIT · Written in TypeScript, on Bun.</span>
+    <nav aria-label="Legal and support">
+      <a href="/terms">Terms</a>
+      <a href="/privacy">Privacy</a>
+      <a href="/refunds">Refunds</a>
+      <a href="/imprint">Imprint</a>
+      <a href="/support">Support</a>
+      <a href="/security">Security</a>
+      <a href="/subprocessors">Subprocessors</a>
+      <a href="https://status.fleetd.dev">Status</a>
+    </nav>
+  </div>
+  <nav aria-label="Footer">
+    <a href="/pricing">Pricing</a>
+    <a href="/docs">Docs</a>
+    <a href="https://github.com/unlaboredlabs/fleetd">GitHub</a>
+    <a href="/fleetd.txt" type="text/plain">Plain text</a>
+    <button class="theme" type="button" id="theme" aria-label="Light theme" title="Light theme"><svg class="i-moon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 9.6A5.6 5.6 0 0 1 6.4 2.8a5.6 5.6 0 1 0 6.8 6.8z"/></svg><svg class="i-sun" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="2.8"/><path d="M8 1.5v1.3M8 13.2v1.3M1.5 8h1.3M13.2 8h1.3M3.4 3.4l.9.9M11.7 11.7l.9.9M3.4 12.6l.9-.9M11.7 4.3l.9-.9"/></svg></button>
+  </nav>
+</footer>
+<script src="/visit.js" defer></script>
+</body>
+</html>

@@ -19,14 +19,13 @@ use std::collections::{HashMap, HashSet};
 use link::calls::admin::Ask;
 use link::calls::admin::usage::{PERIODS, Slow, Used};
 use link::model::Trouble;
-use rune::{Cx, El, TextStyle, Tx, col, el, row, text};
+use rune::{Cx, El, TextStyle, col, el, row, text};
 
 use self::chart::Over;
 use self::model::{Change, Seen};
 use super::{again, billing, sells};
 use crate::State as App;
-use crate::kit;
-use crate::screens::settings::parts::{Kept, Leaf, leaf, live};
+use crate::screens::settings::parts::{Kept, Leaf, choice, leaf, live};
 use crate::theme::{self, Theme, Weight, radius};
 
 /// The period, kept across starts on this computer.
@@ -121,14 +120,14 @@ pub fn page(s: &App, cx: &mut Cx<App>) -> Leaf {
     let t = theme::of(cx);
     let mine = &s.screens.admin.usage;
     let days = days(s);
-    let words = PERIODS.map(|days| (days.to_string(), format!("{days} days")));
-    let options = words.each_ref().map(|(value, word)| (value.as_str(), word.as_str()));
-    let pick = |s: &mut App, days: &str, _: &mut Tx| {
-        s.shell.keep(DAYS, days);
+    let words = PERIODS.map(|days| (days, format!("{days} days")));
+    let options = words.each_ref().map(|(days, word)| (*days, word.as_str()));
+    let pick = |s: &mut App, days: u64| {
+        s.shell.keep(DAYS, days.to_string());
         s.screens.admin.usage.over = None;
         s.send(Ask::Period(self::days(s)).into());
     };
-    let period = kit::segmented(t, "usage.period", "Period", &options, &days.to_string(), pick);
+    let period = choice(cx, "usage.period", "Period", &options, days, pick);
     let out = leaf().aside(period);
 
     let waits = mine.kept.last.is_none() && mine.kept.trouble.is_none() && live(s);

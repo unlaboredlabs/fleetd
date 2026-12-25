@@ -1,6 +1,6 @@
 // Removing a person from the workspace, the one way the app's person_remove and `fleetd people remove` both take: their
-// devices and open invites go at once, their Claude subscription, 1Password token and GitHub connection are forgotten
-// everywhere, what waited on them in the chats waits on the owner, and each area's own forget (`onPersonRemoved`) runs
+// devices and open invites go at once, the open invites they made for others end with them, their Claude subscription,
+// 1Password token and GitHub connection are forgotten everywhere, what waited on them in the chats waits on the owner, and each area's own forget (`onPersonRemoved`) runs
 // after.
 import type { Person, PersonRef } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
@@ -10,6 +10,7 @@ import { chat } from "../chat/index.ts";
 import { state } from "../chat/flow.ts";
 import { forgetPerson as forgetGitHub } from "../github_app/sessions.ts";
 import { PROVIDERS } from "../model_accounts/providers.ts";
+import { pairCodes } from "../pair/codes.ts";
 import { forgetPerson as forgetModels } from "../model_accounts/tools.ts";
 import { forgetPerson as forgetOnePassword } from "../onepassword/index.ts";
 import { forgetPersonPersonalComputers } from "../personal_computers/index.ts";
@@ -29,8 +30,8 @@ export const unknownPerson = (id: string) =>
 
 /**
  * Removes `id` from the workspace, `by` the owner or admin who asked (absent: from the workspace's machine, by
- * `fleetd people remove`). An owner goes only by an owner's hand, and never the last one. The person, and how many
- * devices were signed out.
+ * `fleetd people remove`). An owner goes only by an owner's hand, and never the last one who can get in. The person,
+ * and how many devices were signed out.
  */
 export async function removeFromWorkspace(hub: Hub, id: string, by?: Person): Promise<{ person: Person; revoked: number }> {
   const all = people(hub);
@@ -38,11 +39,14 @@ export async function removeFromWorkspace(hub: Hub, id: string, by?: Person): Pr
   if (!found || found.removedAt !== undefined) throw unknownPerson(id);
   if (found.role === "owner") {
     if (by !== undefined && by.role !== "owner") throw new ToolError("forbidden", "Only an owner removes an owner.", "Ask an owner.");
-    if (all.owners() <= 1) throw new ToolError("invalid", `${found.name} is the workspace's only owner.`, "Make someone else an owner first.");
+    if (all.otherOwners(id) === 0) throw new ToolError("invalid", `${found.name} is the workspace's only owner.`, "Make someone who has joined an owner first.");
   }
   const removed = all.remove(id);
   if (!removed) throw unknownPerson(id);
-  const { person } = removed;
+  const { person, revoked } = removed;
+  // The invites they made ended with them, and so goes someone only such an invite brought in.
+  const ended = removed.ended.flatMap((inviteId) => pairCodes(hub).invite(inviteId) ?? []);
+  for (const invite of ended) dropNeverJoined(hub, invite.person.personId);
   // Their devices' open app connections close now, not at their next call.
   hub.auth.revokedSome();
   await leave(hub, refOf(person));
@@ -52,8 +56,22 @@ export async function removeFromWorkspace(hub: Hub, id: string, by?: Person): Pr
       : by.personId === person.personId
         ? `${person.name} left the workspace`
         : `${by.name} removed ${person.name} from the workspace`;
-  announce(hub, change("removed", refOf(person), by === undefined ? undefined : refOf(by)), summary);
-  return removed;
+  const byRef = by === undefined ? undefined : refOf(by);
+  announce(hub, change("removed", refOf(person), byRef), summary);
+  for (const invite of ended) {
+    announce(hub, { ...change("invite_revoked", invite.person, byRef), inviteId: invite.inviteId }, `The invite for ${invite.person.name} ended: ${summary}`);
+  }
+  return { person, revoked };
+}
+
+/** Someone invited who never paired a device, and has no open invite left, goes with the invite. An owner stays. */
+function dropNeverJoined(hub: Hub, id: string): void {
+  const all = people(hub);
+  const invited = all.get(id);
+  if (!invited || invited.removedAt !== undefined || invited.role === "owner") return;
+  if (hub.auth.keys.list().some((key) => key.person?.personId === id)) return;
+  if (pairCodes(hub).invites(false).some((invite) => invite.person.personId === id)) return;
+  all.remove(id);
 }
 
 /** What goes with a removed person, after their row and devices. */

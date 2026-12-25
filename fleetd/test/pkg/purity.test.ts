@@ -37,6 +37,13 @@ test("the cloud can import the GitCafe and Origin app, token and login modules",
   }
 });
 
+test("the cloud can import the check of a release's signed files, with the certificates the programs hold", async () => {
+  const signed = await import(Bun.resolveSync("fleetd/update/signed", ROOT));
+  expect(signed.RELEASE_CERTS).toEqual(signed.certificates(readRepo("fleetd/src/update/release-certs.pem")!));
+  expect(signed.RELEASE_CERTS.length).toBeGreaterThan(0);
+  expect(() => signed.verifySigned("rollout", new TextEncoder().encode("fleetd rollout v1\nAAAA\n{}"))).toThrow("isn't signed by fleetd's release key");
+});
+
 test("fleetd/tools lists the tools as the hub's tools/list does: each one, in its order, with its description and schemas", () => {
   // The registry holds a handler for every tool of TOOLS: this stands in for it.
   const names = Object.keys(TOOLS);

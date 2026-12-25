@@ -134,6 +134,8 @@ export type Driver = {
   /** Undefined when the agent no longer waits for the answer. */
   answer(requestId: string, decision: PermissionDecision, by: DecidedBy | undefined, now: Now): Out | undefined;
   hasOpenRun(): boolean;
+  /** Claude: it summarizes its context between turns, which a shutdown cuts like a turn. */
+  summarizing?(): boolean;
   /** ACP: when a turn the agent woke into by itself ends unless it says more (epoch ms), and that end, due by `now`. */
   quietAt?(): number | undefined;
   quiet?(now: Now): Out | undefined;
@@ -171,7 +173,12 @@ export function claudeDriver(mapper: StreamMapper): Driver {
     stderr: (line) => mapper.stderr(line),
     stderrTail: () => mapper.stderrTail(),
     exited: (exit, now) => mapper.exited(exit, now),
-  }, runId => mapper.interruptCold(runId));
+    summarizing: () => mapper.compactingQuietly(),
+  }, runId => mapper.interruptCold(runId), {
+    start: () => mapper.compactQuietly(),
+    running: () => mapper.compactingQuietly(),
+    cut: () => mapper.cutQuiet(),
+  });
 }
 
 /** The ACP driver of the spec `FLEETD_ACP` names (../antigravity.ts), resuming the conversation its state file keeps. */
@@ -568,7 +575,7 @@ class Live {
   #shutdown(grace: number): void {
     this.monitors.stop();
     if (this.#phase !== "running") return;
-    if (this.mapper.hasOpenRun()) for (const line of this.mapper.interrupt()) this.#write(line);
+    if (this.mapper.hasOpenRun() || this.mapper.summarizing?.()) for (const line of this.mapper.interrupt()) this.#write(line);
     this.mapper.stopping();
     this.#stdinOpen = false;
     this.child.stdin!.end();
@@ -818,7 +825,8 @@ class Live {
       signal: sig === null ? null : (constants.signals[sig] ?? null),
       stderr_tail: this.mapper.stderrTail(),
     };
-    this.#push(this.mapper.exited(exit, systemNow()));
+    // `Exited` is told on its own: a turn that ends here says the agent is gone, so no new message goes to it in between.
+    this.#push(this.mapper.exited(exit, systemNow()).map((e) => (typeof e === "object" && "RunEnded" in e ? { RunEnded: { ...e.RunEnded, exited: true } } : e)));
     this.#phase = "killed";
     // On its own, so the exit is not held up by it. A later spawn of the session has another marker.
     void resweep(this.marker, this.#allowed);

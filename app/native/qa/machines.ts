@@ -176,3 +176,32 @@ export function adding(f: Json, failed: boolean, answer: Answer, at: (days: numb
   answer(f, "machine_add", { run });
   return f;
 }
+
+/** Move to the cloud: the workspaces to choose from, none yet, and each way a move stands. */
+export function moving(own: () => Json, answer: Answer, at: (days: number) => string): Record<string, Json> {
+  const team = (hub: string, name: string, takes: string, more: Json = {}) => ({ hub, name, address: `${hub}.fleetd.example`, takes, ...more });
+  const moveTargets = [
+    team("acme-cloud", "acme cloud", "yes", { bots: 0, people: 1, joinedMs: Date.parse(at(-0.2)), made: true }),
+    team("northwind", "Northwind Studio", "has_data", { bots: 4, people: 6, usedMs: Date.parse(at(-0.01)) }),
+    team("lab", "Lab", "offline", { joinedMs: Date.parse(at(-40)) }),
+  ];
+  const states = ["joined", "updating", "rejoining", "waiting", "offline"];
+  const machines = (all: string[]) => ["devbox", "buildbox", "render", "studio", "attic"].map((name, i) => ({ machineId: name, name, state: all[i] }));
+  const waiting = machines(["waiting", "waiting", "waiting", "waiting", "offline"]);
+  const paused = { team: "acme cloud", url: "https://acme-cloud.fleetd.example", since: at(-0.01) };
+  const failure = { reason: "unreachable", message: "The upload to acme cloud stopped: the connection was lost.", fix: "Check this workspace's connection, then press Try again. Nothing changed on either side." };
+  const one = (move: Json, cloud: Json = {}): Json => {
+    const f = own();
+    answer(f, "hub_move_status", { move: { team: "acme cloud", machines: waiting, ...move } });
+    f.cloud = { ...cloud };
+    return f;
+  };
+  return {
+    "move-pick": one({ phase: "idle", team: undefined }, { email: "alice@example.com", moveTargets }),
+    "move-signin": one({ phase: "idle", team: undefined }),
+    "move-goes": one({ phase: "uploading", bytes: 310_000_000, totalBytes: 480_000_000, paused }),
+    "move-packs": one({ phase: "packing", paused }),
+    "move-done": one({ phase: "done", machines: machines(states), skipped: ["Screen recordings (3 files, 1.2 GB) stay on this workspace for now."], paused }),
+    "move-failed": one({ phase: "failed", failure }),
+  };
+}

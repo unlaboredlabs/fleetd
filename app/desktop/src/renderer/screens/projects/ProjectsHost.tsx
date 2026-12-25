@@ -9,7 +9,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Arriving, Text } from "../../ui";
 import { useCommands, useSource, type Command, type Source } from "../palette";
 import type { DataLayer } from "../../src/data/queries";
-import { HubScope, useDataLayer, useHubs } from "../../src/data/react";
+import { HubScope, useDataLayer, useHubs, useNoOwnMachine } from "../../src/data/react";
 import { hubNow, selectMachines } from "../../src/data/selectors";
 import { AddProjectScreen } from "./addScreen";
 import { machineParts } from "./machineText";
@@ -42,8 +42,8 @@ const machinesSource = (layer: DataLayer): Source => ({
   }),
 });
 
-/** What a drop means for Add project, or null when it is nothing it can use. */
-const fromDrop = async (data: DataTransfer): Promise<{ text: string; note?: Note } | null> => {
+/** What a drop means for Add project, or null when it is nothing it can use. `ours`: the team has no machine of its own. */
+const fromDrop = async (data: DataTransfer, ours: boolean): Promise<{ text: string; note?: Note } | null> => {
   const file = data.files[0];
   if (file) {
     const info = await window.fleetd.projects.readDrop(file);
@@ -58,12 +58,12 @@ const fromDrop = async (data: DataTransfer): Promise<{ text: string; note?: Note
       return { text: info.path, note: { text: note, problem: !info.git } };
     }
     if (info.repo !== undefined) {
-      return { text: info.repo, note: { text: `This computer isn't one of your machines, so fleetd clones ${pathOf(info.repo)} from ${hostOf(info.repo).name} instead.`, problem: false } };
+      return { text: info.repo, note: { text: `${ours ? "" : "This computer isn't one of your machines, so "}fleetd clones ${pathOf(info.repo)} from ${hostOf(info.repo).name}${ours ? "" : " instead"}.`, problem: false } };
     }
     return {
       text: "",
       note: {
-        text: `${tilde(info.path)} is on this computer, which isn't one of your machines, and fleetd couldn’t find a remote it can clone. Paste the repo’s URL, or add this computer with fleetd machine add --local.`,
+        text: ours ? `fleetd couldn’t find a remote it can clone in ${tilde(info.path)}. Paste the repo’s URL.` : `${tilde(info.path)} is on this computer, which isn't one of your machines, and fleetd couldn’t find a remote it can clone. Paste the repo’s URL, or add this computer with fleetd machine add --local.`,
         problem: true,
       },
     };
@@ -73,7 +73,7 @@ const fromDrop = async (data: DataTransfer): Promise<{ text: string; note?: Note
   if (t === "") return null;
   const link = linkUrl(t) ?? (githubRepo(t) !== null ? t : null);
   if (link !== null) return { text: link };
-  const other = otherHost(t);
+  const other = otherHost(t, ours);
   return other === null ? null : { text: t, note: { text: other, problem: true } };
 };
 
@@ -164,6 +164,7 @@ function Flow() {
 
 export function ProjectsHost() {
   const [over, setOver] = useState(false);
+  const ours = useNoOwnMachine();
   useAddRoute();
 
   const commands = useMemo<ReadonlyArray<Command>>(
@@ -172,15 +173,15 @@ export function ProjectsHost() {
         // Overrides the palette's default with one that keeps a running add and returns where it came from.
         id: "go:projects.add",
         title: "New bot…",
-        detail: "Start a chat with its own lead: in a new folder, a git repo copied onto a machine, or a folder already on one",
+        detail: ours ? "Start a chat with its own lead, with a repo or without" : "Start a chat with its own lead: in a new folder, a git repo copied onto a machine, or a folder already on one",
         group: "actions",
         keywords: ["add bot", "new", "clone", "repo", "github", "folder"],
         run: () => openAddProject(),
       },
     ],
-    [],
+    [ours],
   );
-  useCommands(commands, []);
+  useCommands(commands, [ours]);
   const layer = useDataLayer();
   useSource(useMemo(() => machinesSource(layer), [layer]));
 
@@ -215,7 +216,7 @@ export function ProjectsHost() {
       e.preventDefault();
       if (data === null) return;
       // A folder or a GitHub link opens Add project; anything else (an image beside the composer) is ignored.
-      void fromDrop(data).then((prefill) => {
+      void fromDrop(data, ours).then((prefill) => {
         if (prefill === null) return;
         openAddProject(prefill);
       });
@@ -230,7 +231,7 @@ export function ProjectsHost() {
       window.removeEventListener("dragover", overHandler);
       window.removeEventListener("drop", drop);
     };
-  }, []);
+  }, [ours]);
 
   return (
     <>

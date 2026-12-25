@@ -26,7 +26,7 @@
   display: flex;
   flex-direction: column;
   width: min(640px, calc(100vw - 64px));
-  max-height: calc(100vh - max(40px, 11vh) - 40px);
+  max-height: calc(var(--window-h, 100vh) - max(40px, 11vh) - 40px);
   transform: translateX(-50%);
   overflow: hidden;
   border-radius: var(--radius-lg);
@@ -829,7 +829,7 @@ button.open:focus-visible::after {
 @media (max-height: 679px) {
   .sheet {
     top: 28px;
-    max-height: calc(100vh - 56px);
+    max-height: calc(var(--window-h, 100vh) - 56px);
   }
   .sheet .list {
     gap: var(--space-4);

@@ -285,8 +285,10 @@ pub fn pill(s: &App, cx: &mut Cx<App>, wide: f32, beside: bool) -> Option<El> {
             .child(small(word.into(), t.quiet))
     });
     let red = warning.map(|_| {
+        // Beside others the dot is enough; alone it would say nothing.
+        let says = label.is_empty().then(|| small("Checks fail on main".into(), t.text));
         label.push("checks fail on main".into());
-        dot(t.danger_fill, 7.0)
+        row().items_center().gap(6.0).child(dot(t.danger_fill, 7.0)).children(says)
     });
     let opens = any(s);
     let el = capsule(t, row())

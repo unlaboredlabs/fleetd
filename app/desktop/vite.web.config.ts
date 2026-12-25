@@ -8,6 +8,7 @@ import { firstLoadChunks } from "./scripts/firstLoadChunks.ts";
 import { pdfjsDecoders } from "./scripts/pdfjsDecoders.ts";
 import { preloadChunks } from "./scripts/preloadChunks.ts";
 import { cornerShape } from "./scripts/cornerShape.ts";
+import { touchHover } from "./scripts/touchHover.ts";
 
 /**
  * What the first chat draws beyond the entry, a chunk loaded by import(): the app (once the session is read). And what
@@ -49,7 +50,7 @@ export default defineConfig({
   root: resolve(import.meta.dirname, "src/web"),
   // From the origin's root: the cloud answers index.html on any path, so a relative asset path would break on a deep one.
   base: "/",
-  css: { postcss: { plugins: [cornerShape()] } },
+  css: { postcss: { plugins: [cornerShape(), touchHover()] } },
   // Desktop sign-in and update indicators have no work on the web. Keep their imports out of the sidebar.
   resolve: { alias: { "./sidebarPlatform": resolve(import.meta.dirname, "src/web/sidebarPlatform.tsx") } },
   plugins: [react(), buildStamp(process.env["FLEETD_WEB_BUILD"]), first.plugin, pdfjsDecoders(), preloadChunks({ entries: [], fonts: /Geist-Regular-basic-/u, bySession: { boot: BOOT, signedIn: SIGNED_IN, signedOut: SIGNED_OUT } }),],

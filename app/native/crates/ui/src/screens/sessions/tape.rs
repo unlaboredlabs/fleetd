@@ -80,6 +80,8 @@ enum Job {
     Piece { dom: bool, at: u64, total: u64, bytes: Vec<u8> },
     /// It has no such file, or it can't be read.
     Without { dom: bool },
+    /// It is read again: what was missing of it may come after all.
+    Again { dom: bool },
     /// The page of a step.
     Page(usize),
 }
@@ -153,7 +155,8 @@ impl Files {
         let which = usize::from(dom);
         let file = if dom { &self.dom } else { &self.actions };
         self.done[which] |= file.whole();
-        for line in lines(file, &mut self.read[which], self.done[which]) {
+        // Where the rest couldn't be read, half a line stays unread: it goes on once the file is asked for again.
+        for line in lines(file, &mut self.read[which], file.whole()) {
             // One that a crash cut short is left out.
             let Some(json) = file.bytes.get(line.clone()).and_then(Json::parse) else {
                 continue;
@@ -255,6 +258,10 @@ impl Shared {
                         files.done[usize::from(dom)] = true;
                         news[usize::from(dom)] = true;
                     }
+                    Job::Again { dom } => {
+                        files.done[usize::from(dom)] = false;
+                        news[usize::from(dom)] = true;
+                    }
                     Job::Page(step) => open = Some(step),
                 }
             }
@@ -305,6 +312,13 @@ impl Tape {
     /// It has no such file, or no more of it can be read.
     pub fn without(&self, file: &File) {
         self.shared.give(Job::Without {
+            dom: *file == File::Dom,
+        });
+    }
+
+    /// The file is asked for again.
+    pub fn again(&self, file: &File) {
+        self.shared.give(Job::Again {
             dom: *file == File::Dom,
         });
     }
@@ -389,6 +403,27 @@ pub(super) mod tests {
         let (step, page) = tape.known().open.expect("the page");
         assert_eq!((step, page.rows.len(), &page.targets[..]), (2, 3, &[1][..]));
         assert!(!format!("{page:?}").contains("hunter2"));
+    }
+
+    #[test]
+    fn a_file_that_broke_off_loses_no_line_when_it_is_read_again() {
+        let tape = Tape::new("S1", None);
+        tape.without(&File::Dom);
+        let (all, total) = (ACTIONS.as_bytes(), ACTIONS.len() as u64);
+        tape.add(&File::Actions, 0, total, all[..400].to_vec());
+        tape.without(&File::Actions);
+        tape.settle();
+        assert!(tape.known().whole && tape.known().steps.len() < 6);
+        tape.again(&File::Actions);
+        tape.settle();
+        assert!(!tape.known().whole);
+        for at in [0, 200, 400, 600] {
+            let end = if at == 600 { all.len() } else { at + 200 };
+            tape.add(&File::Actions, at as u64, total, all[at..end].to_vec());
+            tape.settle();
+        }
+        assert!(tape.known().whole);
+        assert_eq!(tape.known().steps.len(), 6);
     }
 
     #[test]

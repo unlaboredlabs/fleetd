@@ -112,3 +112,19 @@ it("measures scrollMargin when scroller and virtualized rows mount in the same c
   expect(firstIdx).toBeGreaterThanOrEqual(20);
   expect(firstIdx).toBeLessThanOrEqual(36);
 });
+
+it("names each merge's order, and gives every heading whole", async () => {
+  const merges: MetricsMerge[] = [{ ...(makeMerges(1)[0] as MetricsMerge), workstreamId: "W30", workstreamTitle: "Fix the currency cache" }];
+  await act(async () => {
+    dom.root.render(<Harness merges={merges} />);
+    await Promise.resolve();
+  });
+  await settle();
+  const row = dom.host.querySelector("tbody tr:last-child")?.textContent;
+  expect(row).toContain("Fix the currency cache");
+  expect(row).not.toContain("An order");
+  // Headings wrap; one cut short would be drawn in the truncating element.
+  const heads = [...dom.host.querySelectorAll("thead button")];
+  expect(heads.map((b) => b.textContent)).toContain("PR open to merged");
+  expect(heads.every((b) => b.querySelector("span") === null)).toBe(true);
+});

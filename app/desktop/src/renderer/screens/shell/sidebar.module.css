@@ -850,6 +850,10 @@
 .labelTools:has([data-state="open"]) {
   opacity: 1;
 }
+/* A finger holds the label for the same menu. */
+:root[data-touch] .labelTools {
+  display: none;
+}
 /* Held, the label is the section in the hand: no menu at its end. */
 .sectionSlot[data-lifted] > .labelTools {
   opacity: 0;

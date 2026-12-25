@@ -36,9 +36,11 @@ const UPDATE: &str = r#"{"ready":"0.9.1","settings":{"auto":false,"drainMinutes"
 mod adding;
 mod here;
 mod joins;
+mod moving;
 
 struct Window {
-    rt: Runtime<App>,
+    /// Boxed: a few of them in one test are more than its thread's stack holds.
+    rt: Box<Runtime<App>>,
     sent: Receiver<Command>,
     at: f64,
 }
@@ -72,7 +74,7 @@ fn window(admin: bool, cloud: bool) -> Window {
         hear(&mut s, What::Update, UPDATE);
     }
     let rt = Runtime::new(s, crate::view, (1180.0, 820.0), Env::new(false, 1.0));
-    let mut w = Window { rt, sent, at: 0.0 };
+    let mut w = Window { rt: Box::new(rt), sent, at: 0.0 };
     settings::show(&mut w.rt.state, Page::Machines);
     w.frames();
     w
@@ -187,8 +189,8 @@ fn a_member_has_no_machines_page() {
         let mut w = window(false, cloud);
         assert_eq!(w.rt.state.screens.settings.page, Page::General);
         assert!(!w.there("page.Machines"));
-        let read = |a: &Ask| !matches!(a, Ask::Show(all) if all.is_empty());
-        assert!(!w.asked().iter().any(read), "nothing of it is read for them");
+        let read = |a: &Ask| !matches!(a, Ask::Show(all) if all.iter().all(|w| *w == What::Move));
+        assert!(!w.asked().iter().any(read), "nothing of its pages is read for them");
     }
 }
 
@@ -199,9 +201,9 @@ fn the_list_says_how_each_stands_and_reads_only_what_the_workspace_has() {
     for says in ["The disk is full", "Claude isn't logged in", "Agents' Mac", "Offline since", "Update available"] {
         assert!(words.contains(says), "{says} in {words}");
     }
-    // Machines being added are followed wherever they can be.
+    // Machines being added are followed wherever they can be, and whether it moved.
     let of = |w: &mut Window| match &w.asked()[..] {
-        [Ask::Show(what)] => what.iter().copied().filter(|w| *w != What::Runs).collect::<Vec<_>>(),
+        [Ask::Show(what)] => what.iter().copied().filter(|w| !matches!(w, What::Runs | What::Move)).collect::<Vec<_>>(),
         other => panic!("{other:?}"),
     };
     let all = [What::Status, What::Roles, What::Checks, What::Hosts, What::Setup, What::Boxes, What::Update];
@@ -250,6 +252,22 @@ fn the_most_agents_of_all_bots_is_a_whole_number() {
     assert!(!w.off("hub.cap.save"), "what was typed stays, to be tried again");
 }
 
+/// Fixed: with no machine, a bot's number went only as far as fleetd's computers fit.
+#[test]
+fn with_no_machine_a_bot_may_go_as_far_as_with_one() {
+    let mut w = window(true, true);
+    let mut says = |slots: &str| {
+        let status = format!(r#"{{"machines":[],"slots":{{"used":0,"queued":0,{slots}}}}}"#);
+        hear(&mut w.rt.state, What::Status, &status);
+        w.frames();
+        w.shown()
+    };
+    assert!(says(r#""cap":10,"perMachine":[]"#).contains("goes up to 64"));
+    assert!(says(r#""cap":100,"perMachine":[]"#).contains("goes up to 100"));
+    assert!(says(r#""cap":10,"fleetCap":30,"perMachine":[]"#).contains("at most 30 agents."));
+    assert!(says(r#""cap":10"#).contains("goes up to 10"), "a hub that knows no machine's own number");
+}
+
 #[test]
 fn agents_at_once_by_the_keys_is_one_change_that_can_be_undone() {
     let mut w = at("lab");
@@ -260,8 +278,8 @@ fn agents_at_once_by_the_keys_is_one_change_that_can_be_undone() {
     w.waits(1.0);
     assert_eq!(w.acts(), [agents(Some(4))]);
     let mut slots = w.rt.state.screens.machines.slots().unwrap().clone();
-    slots.machines[0].set = Some(4);
-    slots.machines[0].cap = 4;
+    let seat = &mut slots.machines.as_mut().unwrap()[0];
+    (seat.set, seat.cap) = (Some(4), 4);
     w.hears(Heard::Slots(slots));
     w.done(agents(Some(4)), None);
     w.click("agents.undo");
@@ -299,6 +317,42 @@ fn a_mac_for_agents_has_its_own_switch_and_phone() {
     assert_eq!(w.acts(), [Act::Mac { machine: "mini".into(), on: false }]);
     w.click("phone.agents.switch");
     assert_eq!(w.acts(), [Act::Phone { machine: "mini".into(), on: true }]);
+}
+
+#[test]
+fn a_macs_setup_shows_its_own_checks_where_the_workspace_runs_none() {
+    let mut w = window(true, true);
+    w.click("machine.mini");
+    assert!(w.shown().contains("Waiting for this Mac's first checks"));
+    let fix = link::calls::machines::Fix { label: "Accept it".into(), command: Some("sudo xcodebuild -license".into()), on: None };
+    let check = Check {
+        id: "mini/mac_xcode".into(),
+        on: link::calls::machines::On::Machine,
+        machine: Some("mini".into()),
+        status: link::calls::machines::Level::Warn,
+        message: "Its license isn't accepted.".into(),
+        fix: Some(fix),
+    };
+    w.hears(Heard::Macs(vec![("mini".into(), vec![check])]));
+    assert!(w.there("mac.xcode.copy") && !w.shown().contains("Waiting for this Mac's first checks"));
+}
+
+#[test]
+fn the_live_feed_is_on_while_a_page_of_machines_is() {
+    let mut w = window(true, false);
+    let feeds = |w: &mut Window| {
+        let of = |c| match c {
+            Command::Ask(calls::Ask::Agents(agents::Ask::Feed(on))) => Some(on),
+            _ => None,
+        };
+        w.sent.try_iter().filter_map(of).collect::<Vec<_>>()
+    };
+    assert_eq!(feeds(&mut w), [true], "with no bot's chat behind it");
+    w.click("machine.rack");
+    assert!(feeds(&mut w).is_empty());
+    settings::show(&mut w.rt.state, Page::General);
+    w.frames();
+    assert_eq!(feeds(&mut w), [false]);
 }
 
 #[test]

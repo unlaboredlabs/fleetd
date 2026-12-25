@@ -76,11 +76,14 @@ export const idFields = (guide: Pick<HostAppGuideOutput, "needs" | "values">): I
 export const inFormWords = (text: string): string =>
   text.replace(/^(appId|keyId|slug|installationId): /u, (_, id: string) => `${FIELD[id] ?? "Installation ID"}: `);
 
-/** What the hub said a host answered, with what to do where that is only to try again: the host is down, or can't be reached. */
-export const withNext = (host: HostAppHost, text: string): string => {
+/**
+ * What the hub said a host answered, with what to do where that is only to try again: the host is down, or can't be
+ * reached. `ours`: the team has no machine of its own to look at.
+ */
+export const withNext = (host: HostAppHost, text: string, ours = false): string => {
   const name = hostName(host);
-  if (text.startsWith(`${name} can't be reached`)) return `${stopped(text)} What you saved is kept. Check that the workspace's machine is online, then try again.`;
-  if (text.startsWith(`${name} didn't answer`)) return `${stopped(text)} What you saved is kept: try again in a few minutes.`;
+  if (text.startsWith(`${name} can't be reached`) && !ours) return `${stopped(text)} What you saved is kept. Check that the workspace's machine is online, then try again.`;
+  if (text.startsWith(`${name} didn't answer`) || text.startsWith(`${name} can't be reached`)) return `${stopped(text)} What you saved is kept: try again in a few minutes.`;
   return text;
 };
 

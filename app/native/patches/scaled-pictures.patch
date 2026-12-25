@@ -1,0 +1,139 @@
+A picture drawn at another size than its own is drawn six times as fast on the processor: a live screen is a new one
+thirty times a second. 1280x800 into 1112x695 on one thread, in the size build: 94 ms before, 16 ms after.
+
+- Every pixel read four source pixels as floating-point colours, one at a time. A row of a plain, opaque picture is now
+  mixed in whole numbers, within two levels of the exact way (a test holds it).
+- Clear, tinted, repeated and wide-colour pictures, and the round corners, are drawn as before.
+
+diff --git a/crates/rune-cpu-boot/src/raster/image.rs b/crates/rune-cpu-boot/src/raster/image.rs
+index 6ff03aa..ef6ba1a 100644
+--- a/crates/rune-cpu-boot/src/raster/image.rs
++++ b/crates/rune-cpu-boot/src/raster/image.rs
+@@ -86,8 +86,17 @@ impl Painter<'_, '_> {
+                 if va < left_end {
+                     self.image_edge_run(&prep, &row, clip, whole, row_alpha, y, py, va..left_end);
+                 }
+-                let mid_a = ia.max(va);
++                let mut mid_a = ia.max(va);
+                 let mid_b = ib.min(vb);
++                if self.depth == 0
++                    && row_alpha == 1.0
++                    && mid_b > mid_a
++                    && prep.scales_opaque()
++                    && row.scale_opaque(&prep, mid_a, self.surface.row(mid_a, y, mid_b - mid_a))
++                {
++                    self.stats.span_px += u64::from(mid_b - mid_a);
++                    mid_a = mid_b;
++                }
+                 for x in mid_a..mid_b {
+                     let c = row.sample_interior(&prep, x as f32 + 0.5);
+                     if c == [0.0; 4] {
+diff --git a/crates/rune-cpu-boot/src/shade/image_sample.rs b/crates/rune-cpu-boot/src/shade/image_sample.rs
+index 6bd8628..053d9a4 100644
+--- a/crates/rune-cpu-boot/src/shade/image_sample.rs
++++ b/crates/rune-cpu-boot/src/shade/image_sample.rs
+@@ -218,6 +218,18 @@ impl<'p> PreparedImage<'p> {
+         self.interior
+     }
+ 
++    /// Whether [`ImageRow::scale_opaque`] may draw this instance's interior: a plain sRGB picture at
++    /// full opacity, drawn at another size than its own.
++    #[inline]
++    pub(crate) fn scales_opaque(&self) -> bool {
++        self.wrap <= 1
++            && !self.tinted
++            && !self.invert
++            && !self.nearest_at_centres
++            && self.gamut == 0
++            && self.fill[3] == 1.0
++    }
++
+     /// Tightly packed RGBA8 source bytes for interior span `x0..x1` on row `y` of a verified
+     /// `Direct1to1` instance.
+     #[inline]
+@@ -418,6 +430,49 @@ impl<'p> ImageRow<'p> {
+         mix4(top, bottom, self.fy)
+     }
+ 
++    /// Writes the interior pixels from `x0` on into the BGRA8 row `dst`, bilinear in whole numbers: within two
++    /// levels of [`Self::sample_interior`] at a small part of its cost. `false`, with nothing written, when a
++    /// source pixel under them isn't opaque.
++    pub(crate) fn scale_opaque(&self, prep: &PreparedImage<'p>, x0: u32, dst: &mut [u8]) -> bool {
++        let (Some(row0), Some(row1)) = (self.row0, self.row1) else {
++            return false;
++        };
++        let (row0, row1) = (row0.as_chunks::<4>().0, row1.as_chunks::<4>().0);
++        let dst = dst.as_chunks_mut::<4>().0;
++        let scale = f64::from(prep.uv[2]) / f64::from(prep.rect[2]);
++        // Source positions with 16 bits after the point.
++        let step = (scale * 65_536.0) as i64;
++        let start = (f64::from(x0) + 0.5 - f64::from(prep.rect[0])) * scale - 0.5;
++        let start = (start * 65_536.0).floor() as i64;
++        let (lo, hi) = (i64::from(prep.lo[0].max(0)), i64::from(prep.hi[0].max(0)));
++        let texel = |at: i64| (lo + at).clamp(lo, hi) as usize;
++        let (first, last) = (texel(start >> 16), texel(((start + step * dst.len() as i64) >> 16) + 1));
++        let (Some(under0), Some(under1)) = (row0.get(first..=last), row1.get(first..=last)) else {
++            return false;
++        };
++        if !is_span_opaque(under0) || !is_span_opaque(under1) {
++            return false;
++        }
++        // Four colours of one pixel side by side, 16 bits each, so one multiplication weighs them all.
++        let spread = |c: [u8; 4]| {
++            let c = u64::from(u32::from_le_bytes(c));
++            (c | (c << 24)) & 0x00ff_00ff_00ff_00ff
++        };
++        let mix = |a: u64, b: u64, f: u64| ((a * (256 - f) + b * f + 0x0080_0080_0080_0080) >> 8) & 0x00ff_00ff_00ff_00ff;
++        let fy = (self.fy * 256.0) as u64;
++        let mut at = start;
++        for d in dst {
++            let (a, b) = (texel(at >> 16) - first, texel((at >> 16) + 1) - first);
++            let fx = (at >> 8) as u64 & 255;
++            let top = mix(spread(under0[a]), spread(under0[b]), fx);
++            let bottom = mix(spread(under1[a]), spread(under1[b]), fx);
++            let c = mix(top, bottom, fy);
++            *d = [(c >> 16) as u8, (c >> 32) as u8, c as u8, 255];
++            at += step;
++        }
++        true
++    }
++
+     /// Samples an interior pixel where box coverage is guaranteed `1.0` (skips `sd_rounded`).
+     #[inline]
+     pub(crate) fn sample_interior(
+diff --git a/crates/rune-cpu-boot/src/shade/image_sample_tests.rs b/crates/rune-cpu-boot/src/shade/image_sample_tests.rs
+index a2d693f..c5e52d4 100644
+--- a/crates/rune-cpu-boot/src/shade/image_sample_tests.rs
++++ b/crates/rune-cpu-boot/src/shade/image_sample_tests.rs
+@@ -354,6 +354,31 @@ fn scaled_and_filtered_images_nearest_and_bilinear_match_oracle() {
+     );
+ }
+ 
++/// A live screen's picture: another size than its place, moving, and no pixel of it clear.
++#[test]
++fn scaled_opaque_pictures_are_written_as_spans_within_two_levels_of_the_oracle() {
++    let (size, clear) = ((160u32, 96u32), [0.07, 0.11, 0.16, 1.0]);
++    let mut images = ImageAtlas::default();
++    let _guard = place_pixels(&mut images, 8, 8, [255, 0, 255, 255].repeat(64));
++    let src = place_pixels(&mut images, 48, 40, make_rgba_pattern(48, 40, |_, _| 255));
++    let mut rounded = image_inst([2.25, 3.75, 77.5, 61.25], src, 0, 1);
++    rounded.radii = [6.0; 4];
++    let smaller = image_inst([90.0, 5.0, 31.0, 27.0], src, 0, 1);
++    let mut cropped = image_inst([90.0, 40.0, 60.0, 50.0], src, 0, 0);
++    cropped.uv = [src.rect[0] as f32 + 5.0, src.rect[1] as f32 + 7.0, 20.0, 18.0];
++    let instances = [rounded, smaller, cropped];
++    let expected = oracle_paint_images(&instances, &images, size, clear);
++    let atlas = Atlas::new();
++    let scene = Scene::new(&instances, &atlas, &images, size, clear).srgb_blend(true);
++    for threads in [1, 2] {
++        let mut actual = vec![0u8; expected.len()];
++        let report = paint(&scene, &mut Target::new(&mut actual, size.0, size.1), threads).expect("CPU paint succeeds");
++        assert!(report.span_px > 7_000, "drawn pixel by pixel: {}", report.span_px);
++        let worst = actual.iter().zip(&expected).map(|(a, b)| a.abs_diff(*b)).max();
++        assert!(worst <= Some(2), "off by {worst:?}");
++    }
++}
++
+ #[test]
+ fn wrapped_images_extend_repeat_mirror_nearest_and_bilinear_match_oracle() {
+     let (w, h) = (176u32, 96u32);

@@ -18,7 +18,7 @@ name: Mobile release
 # updates (D219; without it the app takes none); FLEETD_UPDATES_URL, where the app asks for them (default
 # https://fleetd.sh/updates, which serves this repository's releases' updates); GOOGLE_SERVICES_JSON, the Firebase
 # project's google-services.json for FCM (without it the Android app gets no notifications). Edge's updates are
-# signed here with the UPDATES_PRIVATE_KEY_PEM secret; build-release.yml signs stable's on each tagged release, with
+# signed here with the UPDATES_PRIVATE_KEY_PEM secret; build-release.yml signs stable's on each stable release, with
 # the same variables (.github/release/mobile-env.sh).
 # A build of a given commit says it in its name, where mobile-due.sh reads which commit a run built.
 run-name: ${{ inputs.sha && format('Mobile release of {0}', inputs.sha) || 'Mobile release' }}
@@ -76,6 +76,11 @@ jobs:
     # Which platforms have their secrets, decided on Linux so a macOS runner starts only to sign; with `only_if_changed`,
     # whether there is anything new to release at all (`due`), so a run with nothing new passes here and starts nothing.
     name: signing
+    # The signing keys are the `release` environment's, which only main's jobs reach: a run on another branch names no
+    # environment and finds none of them, as on a fork (a debug-signed APK, no iOS build, no update).
+    environment:
+      name: ${{ github.ref == 'refs/heads/main' && 'release' || '' }}
+      deployment: false
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -251,6 +256,9 @@ jobs:
     name: android
     needs: [signing, runtime, decide]
     if: needs.decide.outputs.release == 'testflight'
+    environment:
+      name: ${{ github.ref == 'refs/heads/main' && 'release' || '' }}
+      deployment: false
     runs-on: ubuntu-latest
     timeout-minutes: 60
     defaults:
@@ -326,6 +334,9 @@ jobs:
     name: ios
     needs: [signing, runtime, decide]
     if: needs.signing.outputs.ios == 'true' && needs.decide.outputs.release == 'testflight'
+    environment:
+      name: ${{ github.ref == 'refs/heads/main' && 'release' || '' }}
+      deployment: false
     # Xcode 27's iOS 27 SDK: one built against an older SDK runs letterboxed, phone-sized, on the iPhone Duo unfolded,
     # and App Store Connect takes none older from April 2027 (ITMS-90725). macos-latest's default is still Xcode 26.
     runs-on: xcode-27
@@ -428,6 +439,9 @@ jobs:
     name: testflight
     needs: [signing, ios]
     if: needs.signing.outputs.upload == 'true' && needs.ios.result == 'success'
+    environment:
+      name: ${{ github.ref == 'refs/heads/main' && 'release' || '' }}
+      deployment: false
     runs-on: ubuntu-latest
     timeout-minutes: 50
     steps:
@@ -455,6 +469,9 @@ jobs:
     name: update
     needs: [signing, runtime, decide]
     if: needs.decide.outputs.release == 'update'
+    environment:
+      name: ${{ github.ref == 'refs/heads/main' && 'release' || '' }}
+      deployment: false
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:

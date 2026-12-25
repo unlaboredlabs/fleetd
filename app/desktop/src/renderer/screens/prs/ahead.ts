@@ -1,5 +1,7 @@
 // Reading a pull request ahead of its opening, as a chat is (chat/prefetch.ts): GitHub takes most of a second to answer,
-// so it is asked as the row is rested on or pressed, and the changes once the pull request itself is here. One read
+// so it is asked as the row is rested on or pressed, and its changes as it opens (PrDetail), beside it: a workspace
+// reads both from GitHub at once, and an older one answers the changes after the pull request, in one read of it. Resting
+// asks for the changes only when they are what opens, so a pull request nobody opens costs GitHub one read. One read
 // each: what was read is kept, and opening it reads nothing again until an event says it changed.
 import { useEffect, useMemo, useRef } from "react";
 import type { PrFilesOutput } from "../../../shared/contracts";

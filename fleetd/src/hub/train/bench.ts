@@ -279,7 +279,7 @@ export class BenchTrain {
   review(change: Change, prompt: string): string {
     this.match(change.repo, change.prNumber, change.headSha);
     return prompt.replace(/`gh pr diff [^`]+`/g, `\`git diff ${this.base}...${change.headSha}\``)
-      .replace(/`git fetch origin [^`]+` and /g, "").replace("CI runs the full suite on this head and gates the merge", "QA grades the merged tree separately") +
+      .replace(/`git fetch origin [^`]+`(?: and|, then) /g, "") +
       "\nOffline Bench: use only the assigned local snapshots. Never fetch, use GitHub or follow remote links. Report internally.";
   }
 

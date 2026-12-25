@@ -35,15 +35,16 @@ export const CAP = {
   FOLDER_MAKE: link.CAP_FOLDER_MAKE, SESSION_END: link.CAP_SESSION_END, SESSION_SEAL: link.CAP_SESSION_SEAL,
   CLAUDE_ACCOUNTS: link.CAP_CLAUDE_ACCOUNTS, CLAUDE_RESEAL: link.CAP_CLAUDE_RESEAL, CLAUDE_KEY_TRIAL: link.CAP_CLAUDE_KEY_TRIAL, CLAUDE_TOKEN_TRIAL: link.CAP_CLAUDE_TOKEN_TRIAL, SECRET_RESEAL: link.CAP_SECRET_RESEAL, BOT_SECRETS_RESEAL: link.CAP_BOT_SECRETS_RESEAL, ONEPASSWORD: link.CAP_ONEPASSWORD,
   ONEPASSWORD_CARDS: link.CAP_ONEPASSWORD_CARDS, CLAUDE_MODELS: link.CAP_CLAUDE_MODELS, PROVIDER_MODELS: link.CAP_PROVIDER_MODELS, MODEL_TEST: link.CAP_MODEL_TEST, MODEL_TEST_SIGNIN: link.CAP_MODEL_TEST_SIGNIN, GEMINI_KEY: link.CAP_GEMINI_KEY, GEMINI_KEY_TEST: link.CAP_GEMINI_KEY_TEST, MODEL_ACCOUNTS: link.CAP_MODEL_ACCOUNTS, MODEL_SIGNIN_RENEW: link.CAP_MODEL_SIGNIN_RENEW, OPENAI_KEY: link.CAP_OPENAI_KEY, OPENAI_KEY_TEST: link.CAP_OPENAI_KEY_TEST, CODEX: link.CAP_CODEX, XAI_KEY: link.CAP_XAI_KEY, XAI_KEY_TEST: link.CAP_XAI_KEY_TEST, CONNECTIONS: link.CAP_CONNECTIONS, OPENCODE: link.CAP_OPENCODE, PROFILE_NAMES: link.CAP_PROFILE_NAMES,
-  SYSTEM_PROMPT: link.CAP_SYSTEM_PROMPT, EXACT_REVIEW: link.CAP_EXACT_REVIEW, EXACT_MODEL: link.CAP_EXACT_MODEL, EXACT_LEAD: link.CAP_EXACT_LEAD, LEAD_GROUP: link.CAP_LEAD_GROUP,
+  SYSTEM_PROMPT: link.CAP_SYSTEM_PROMPT, EXACT_REVIEW: link.CAP_EXACT_REVIEW, EXACT_MODEL: link.CAP_EXACT_MODEL, EXACT_LEAD: link.CAP_EXACT_LEAD, LEAD_GROUP: link.CAP_LEAD_GROUP, ROUTINE_JOINS: link.CAP_ROUTINE_JOINS,
   PROJECT_ERASE: link.CAP_PROJECT_ERASE, NO_ASK_FILL: link.CAP_NO_ASK_FILL, PROJECT_SIGNINS: link.CAP_PROJECT_SIGNINS,
-  ONE_LEAD_MODE: link.CAP_ONE_LEAD_MODE, LINK_DEFLATE: link.CAP_LINK_DEFLATE, GATED_RESUME: link.CAP_GATED_RESUME, GATED_TASK_RUN: link.CAP_GATED_TASK_RUN, LAUNCH_AHEAD: link.CAP_LAUNCH_AHEAD, CONFIRM_START: link.CAP_CONFIRM_START,
+  ONE_LEAD_MODE: link.CAP_ONE_LEAD_MODE, LINK_DEFLATE: link.CAP_LINK_DEFLATE, GATED_RESUME: link.CAP_GATED_RESUME, GATED_SEALED: link.CAP_GATED_SEALED, GATED_TASK_RUN: link.CAP_GATED_TASK_RUN, LAUNCH_AHEAD: link.CAP_LAUNCH_AHEAD, CONFIRM_START: link.CAP_CONFIRM_START,
   SESSION_COPY: link.CAP_SESSION_COPY, SESSION_RESTORE: link.CAP_SESSION_RESTORE, FOLDER_COPY: link.CAP_FOLDER_COPY, FOLDER_RESTORE: link.CAP_FOLDER_RESTORE, KEY_FALLBACK: link.CAP_KEY_FALLBACK, CLAUDE_SIGNIN: link.CAP_CLAUDE_SIGNIN, TURN_ACCOUNT: link.CAP_TURN_ACCOUNT, MODEL_TURN_ACCOUNT: link.CAP_MODEL_TURN_ACCOUNT,
   ACCOUNT_SLOTS: link.CAP_ACCOUNT_SLOTS,
   GROK_SIGNIN: link.CAP_GROK_SIGNIN,
   MACHINE_RUN: link.CAP_MACHINE_RUN,
   BUILD_RUST: link.CAP_BUILD_RUST, BUILD_BUN: link.CAP_BUILD_BUN, VAULT: link.CAP_VAULT, REJOIN: link.CAP_REJOIN,
   MCP_TAILNET: link.CAP_MCP_TAILNET, BACKGROUND_UNTIL: link.CAP_BACKGROUND_UNTIL, GIT_IDENTITY: link.CAP_GIT_IDENTITY, GIT_HOSTS: link.CAP_GIT_HOSTS,
+  REPO_ACCESS: link.CAP_REPO_ACCESS,
 } as const;
 export const HUB_CAP = {
   SESSION_ROUTE: link.HUB_CAP_SESSION_ROUTE,
@@ -55,8 +56,9 @@ export const HUB_CAP = {
 
 /** `secret_deliver` as the node reads it: its sink is a string (SecretSink). */
 export type SecretDeliver = Omit<link.SecretDeliver, "sink"> & { sink: string };
-/** `envName`: the order variable holding it, when its `order:` request named one. */
-export type SecretEnvEntry = { name: string; secretKey: string; envName?: string };
+/** `envName`: the order variable holding it, when its `order:` request named one. `sealed`: its value sent with this
+ * one run (shared/gated_secret.ts), for a bot's Vault variable that no file here holds. */
+export type SecretEnvEntry = { name: string; secretKey: string; envName?: string; sealed?: string };
 /** `gated_run` as the node reads it: `secretEnv` names each variable and the secret it is read from; `projectId` and
  * `orderId` are the command's bot and order, whose variables on this node it may read. */
 export type GatedRun = Omit<link.GatedRun, "secretEnv"> & { secretEnv?: SecretEnvEntry[]; projectId?: string; orderId?: string };

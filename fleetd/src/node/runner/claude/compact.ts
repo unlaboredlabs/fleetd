@@ -5,6 +5,8 @@
 //   window, `CLAUDE_CODE_AUTO_COMPACT_WINDOW`), mid-turn too.
 // - A cold cache: a message that wakes a session whose prompt cache lapsed since its last model call is sent after a
 //   `/compact` (../host/mapper.ts), since the whole context would be written again at full price anyway.
+// - A quiet moment: a lead whose turn ends with nothing waiting compacts then, from `QUIET_COMPACT_MIN_TOKENS`. The
+//   size above is reached in the middle of a turn, and for the minutes that summary takes no message gets through.
 // - What it keeps: the role's instructions go to claude's summary (a PreCompact hook's output), and an agent's brief,
 //   its first message, comes back whole right after the summary (a SessionStart hook on `compact`). A session's system
 //   prompt (its standing rules and memory) is never summarized.
@@ -49,8 +51,17 @@ export const COLD_COMPACT_MIN_TOKENS = 100_000;
 /** Set for a role that compacts (agents and leads, never a person's own thread): the session's host then compacts a
  * cold wake first, from this many tokens (../host/cold.ts). */
 export const COLD_COMPACT_ENV = "FLEETD_COLD_COMPACT_MIN_TOKENS";
-export const coldCompactEnv = (role: SessionRole): Record<string, string> =>
-  compactAt(role) === undefined ? {} : { [COLD_COMPACT_ENV]: String(COLD_COMPACT_MIN_TOKENS) };
+/** Set for a role people write to: its host compacts after a turn, while nobody waits, from this many tokens. A message
+ * from a person stops it (../host/lead_inputs.ts). */
+export const QUIET_COMPACT_ENV = "FLEETD_QUIET_COMPACT_MIN_TOKENS";
+/** Under a lead's `compactAt` by what a few busy turns add; much lower would summarize more often in a day. */
+export const QUIET_COMPACT_MIN_TOKENS = 240_000;
+/** `env`: a person who set when claude compacts keeps their own. */
+export function coldCompactEnv(role: SessionRole, env: Record<string, string | undefined>): Record<string, string> {
+  if (compactAt(role) === undefined) return {};
+  const quiet = role !== "worker" && !COMPACT_VARS.some((v) => env[v] !== undefined && env[v] !== "");
+  return { [COLD_COMPACT_ENV]: String(COLD_COMPACT_MIN_TOKENS), ...(quiet ? { [QUIET_COMPACT_ENV]: String(QUIET_COMPACT_MIN_TOKENS) } : {}) };
+}
 
 /** claude cuts a hook's output past 10,000 characters; what fleetd's hooks print stays under it. */
 export const HOOK_OUTPUT_MAX = 9_500;

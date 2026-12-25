@@ -245,6 +245,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .h_full()
         .fill(t.bg)
         .children(top())
+        .children(screens::machines::moved_banner(s, cx))
         .child(screens::view(s, cx));
     let panel = (screens::shown(s) == Screen::Chat).then(|| screens::panel::beside(s, cx));
     let panel = panel.flatten();

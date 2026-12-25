@@ -470,14 +470,15 @@ impl Area {
         let Some(seq) = number("seq") else {
             return;
         };
-        // Said first, so the next one is on its way while this one is drawn. Also for one that goes nowhere: the hub
-        // counts them all.
+        // One of the screen watched before, still on its way: the hub counts this one's by themselves.
+        if word("sessionId").as_deref() != Some(&*watch.session) {
+            return;
+        }
+        // Said first, so the next one is on its way while this one is drawn. Also for one that is older than the last:
+        // the hub counts them all.
         if watch.acks {
             let ack = Obj::new().str("t", "browser_frame_ack").num("seq", seq);
             desk.send(&ack.end());
-        }
-        if word("sessionId").as_deref() != Some(&*watch.session) {
-            return;
         }
         let link = number("link").unwrap_or(0);
         // Another link to its computer counts from the start again.

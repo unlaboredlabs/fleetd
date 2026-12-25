@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/link", "crates/ui", "crates/app", "bench/window", "bench/probe"]
+members = ["crates/link", "crates/pages", "crates/ui", "crates/app", "bench/window", "bench/probe"]
 # `cargo build` and `cargo check` mean the app; the bench is named: -p bench-window.
-default-members = ["crates/link", "crates/ui", "crates/app"]
+default-members = ["crates/link", "crates/pages", "crates/ui", "crates/app"]
 exclude = [".rune"]
 
 [workspace.package]
@@ -13,6 +13,7 @@ publish = false
 
 [workspace.dependencies]
 link = { path = "crates/link" }
+pages = { path = "crates/pages" }
 ui = { path = "crates/ui" }
 # One commit of Rune's `dev` with our changes on it: ./rune.sh names the commit and puts it there. Run it first.
 # Features are named one by one: each costs size (bench/README.md).
@@ -54,4 +55,9 @@ opt-level = 3
 opt-level = 3
 
 [profile.release.package.rune-webp]
+opt-level = 3
+
+# The last pass over the whole program runs at this package's level: at "z" the loops that draw aren't vectorized, those
+# of the crates above neither. For 0.5 MB more a live screen costs a third less, and a key in it answers in 15 ms, not 23.
+[profile.release.package.fleetd-native]
 opt-level = 3

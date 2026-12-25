@@ -89,7 +89,7 @@ pub(super) fn can(s: &App) -> bool {
 pub(super) fn open(s: &mut App) {
     let me = &s.screens.sessions;
     let page = super::on_page(s);
-    let own = me.open.as_ref().filter(|o| page || o.beside).map(|o| &o.bot);
+    let own = me.open.as_ref().filter(|o| if page { o.at == super::Where::Page } else { o.at == super::Where::Beside }).map(|o| &o.bot);
     let own = own.or(s.open.as_ref().filter(|_| !page)).cloned();
     let bot = own.clone().or_else(|| s.bots.first().map(|b| b.id.clone()));
     let Some(bot) = bot else {
