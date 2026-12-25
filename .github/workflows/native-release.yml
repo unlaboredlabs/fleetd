@@ -171,7 +171,9 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-          sparse-checkout: app/native/release
+          sparse-checkout: |
+            app/native/release
+            .github/release
       - uses: actions/download-artifact@v8
         with:
           pattern: native-*
@@ -196,8 +198,8 @@ jobs:
           gh release view native > /dev/null 2>&1 ||
             gh release create native --prerelease --latest=false --title "fleetd native" \
               --notes "An experimental fleetd desktop app. It installs beside the fleetd app and updates itself."
-          gh release upload native out/fleetd-native-* --clobber
-          gh release upload native out/latest --clobber
+          .github/release/replace.sh native out/fleetd-native-*
+          .github/release/replace.sh native out/latest
           # The five newest versions stay.
           gh release view native --json assets --jq '.assets[].name' | grep '^fleetd-native-' > names
           sed -E 's/^fleetd-native-([0-9.]+)-.*/\1/' names | sort -Vur | tail -n +6 | while read -r old; do

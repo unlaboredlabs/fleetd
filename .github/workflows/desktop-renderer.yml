@@ -265,16 +265,17 @@ jobs:
           # Nor once a run reserved a generation above this one: the tags outlast a renderer.json lost mid-upload.
           .github/release/renderer-plan.sh latest "$GENERATION"
           archive="$(jq -r .file "$dir/payload.json")"
-          gh release upload edge -R "$GITHUB_REPOSITORY" "$dir/$archive" --clobber
-          gh release upload edge -R "$GITHUB_REPOSITORY" "$dir/renderer.json" --clobber
+          .github/release/replace.sh edge "$dir/$archive"
+          .github/release/replace.sh edge "$dir/renderer.json"
           echo "edge serves the renderer of $(jq -r .version "$dir/payload.json"), generation $GENERATION, as $archive"
-          # Archives no renderer.json names go once they are 2 hours old: an app holding the one before still finds it.
-          cutoff="$(date -u -d '2 hours ago' +%FT%TZ)"
+          # Archives no renderer.json names go once their successor is 2 hours old: an app holding the one before still
+          # finds it.
+          . .github/release/pinned.sh
           pids=()
-          while read -r at name; do
-            if [[ "$name" =~ ^renderer-.+\.bin$ && "$name" != "$archive" && "$at" < "$cutoff" ]]; then
+          while read -r name; do
+            if [ "$name" != "$archive" ]; then
               gh release delete-asset edge "$name" -R "$GITHUB_REPOSITORY" -y &
               pids+=("$!")
             fi
-          done < <(gh release view edge -R "$GITHUB_REPOSITORY" --json assets -q '.assets[] | "\(.createdAt) \(.name)"')
+          done < <(gh release view edge -R "$GITHUB_REPOSITORY" --json assets | superseded '^renderer-.+\.bin$')
           for pid in "${pids[@]}"; do wait "$pid" || true; done

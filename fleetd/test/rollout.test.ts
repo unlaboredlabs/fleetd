@@ -51,6 +51,13 @@ test("an app pulled alone leaves the desktop feeds for the app before it, and it
   expect(pick(r, fast(70), b(1).version, NOW)).toMatchObject({ kind: "move", build: { build: "2026.11.23.2" } });
 });
 
+test("a build everyone gets at once leaves the ones it follows listed for 2 hours, so a download begun on one ends", () => {
+  const nine = (n: number, hours: number, more: Partial<RolloutBuild> = {}) => b(n, { build: `0.9.${n}`, version: `0.9.${n}+20261124.abc1234`, publishedAt: ago(hours), ...more });
+  // 0.9.7's next build came out an hour ago, 0.9.6's 3 hours ago. None before the urgent one passed.
+  const builds = [nine(9, 0.5, { passedAt: ago(24), urgentAt: ago(0.4) }), nine(8, 1), nine(7, 3), nine(6, 6), nine(5, 7)];
+  expect(prune(builds, NOW).map((x) => x.build)).toEqual(["0.9.9", "0.9.8", "0.9.7"]);
+});
+
 test("day-numbered builds stay listed for good, so a hub still on one moves to 0.9.x however long it was away", () => {
   const nine = (n: number, more: Partial<RolloutBuild>) => ({ ...b(n, more), build: `0.9.${n}`, version: `0.9.${n}+20261124.abc1234` });
   const builds = [nine(1, { publishedAt: ago(1), passedAt: ago(0.5) }), nine(0, { publishedAt: ago(5), passedAt: ago(4) }), b(3, { publishedAt: ago(30), passedAt: ago(29) }), b(2, { publishedAt: ago(31), passedAt: ago(30) }), b(1, { publishedAt: ago(32), passedAt: ago(31) })];
