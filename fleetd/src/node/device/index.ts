@@ -154,8 +154,7 @@ export class Devices implements Screens {
     this.cleared.catch((e) => console.warn(`android sessions don't start: the ones before this start weren't cleared: ${(e as Error).message}`));
     const killed = existsSync(deviceDir(node.home)) ? killLeftovers(sdkAt(node.home)) : 0;
     if (killed > 0) console.info(`${killed} emulators a stopped node left running were killed`);
-    const swept = sweepRuns(sdkAt(node.home));
-    if (swept > 0) console.info(`${swept} temporary folders of emulators that ended were removed`);
+    void sweepRuns(sdkAt(node.home)).then((swept) => swept > 0 && console.info(`${swept} temporary folders of emulators that ended were removed`));
     // The node stopped during an install; the next session that asks starts it again.
     if (readState(node.home).installing) writeState(node.home, { installing: false });
     this.readyIfInstalled();
@@ -475,7 +474,7 @@ export class Devices implements Screens {
     } catch (e) {
       const why = (e as Error).message;
       console.warn(`device recording ${dir}: not uploaded yet: ${why}`);
-      const ended = readMeta(dir)?.endedAt;
+      const ended = (await readMeta(dir))?.endedAt;
       if (ended && Date.now() - Date.parse(ended) >= GIVE_UP_MS) await giveUp(this.hub, dir, `its upload kept failing: ${why}`).catch(() => {});
     } finally {
       this.uploading.delete(dir);
@@ -499,7 +498,7 @@ export class Devices implements Screens {
    * temporary folders of emulators proven gone since (one whose child outlived it, or killed at the node's start).
    */
   async housekeep(now = Date.now()): Promise<void> {
-    sweepRuns(sdkAt(this.home));
+    await sweepRuns(sdkAt(this.home));
     const idle = IDLE_MINUTES * 60_000;
     for (const [thread, session] of [...this.sessions]) {
       if (session.idleFor(now) >= idle && session.control() === "agent") {

@@ -17,10 +17,10 @@ import { start } from "../src/hub/share_links/loops.ts";
 import { events } from "../src/hub/store/events.ts";
 import { dial } from "../src/node/share/index.ts";
 import { Keeper } from "../src/node/share/keep.ts";
-import { answers, serve } from "../src/node/share/serve.ts";
+import { answers, recordOwned, serve } from "../src/node/share/serve.ts";
 import { groupAlive, keptGroups, keptSources } from "../src/node/runner/kept.ts";
 import { statOf } from "../src/node/runner/procs.ts";
-import { CAP_PREVIEW_SERVE, CAP_SHARE_KEPT, keptFile, keptLinks, readKept } from "../src/shared/share_kept.ts";
+import { CAP_PREVIEW_SERVE, CAP_SHARE_KEPT, keptFile, keptLinks, type KeptLink, readKept } from "../src/shared/share_kept.ts";
 import type { SessionCall } from "../src/shared/sessions.ts";
 import { tempHome } from "./helpers.ts";
 import { testHub } from "./people-kit.ts";
@@ -112,6 +112,26 @@ function recorded(port: number) {
   if (p?.group) started.push(p.group.pgid);
   return p;
 }
+
+test("a server fleetd started stays kept while the workspace's lists overtake each other", async () => {
+  const [first, second] = [4173, 4174].map((port) => {
+    const child = Bun.spawn(["sleep", "60"], { detached: true, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+    started.push(child.pid);
+    return { pid: child.pid, link: { thread: THREAD, port, untilMs: t.clock.now() + 60_000 } };
+  }) as [{ pid: number; link: KeptLink }, { pid: number; link: KeptLink }];
+  const starts = ({ pid, link }: typeof first) => recordOwned(t.hosts, THREAD, link.port, link.untilMs, pid);
+  starts(first);
+  const older = t.keeper.sync([]);
+  const newer = t.keeper.sync([first.link, second.link]);
+  // Recorded between the look into the sessions' folder and what is made of it.
+  starts(second);
+  await Promise.all([older, newer]);
+  for (const { pid, link } of [first, second]) {
+    const kept = recorded(link.port)!;
+    expect(kept).toMatchObject({ untilMs: link.untilMs, owned: true, group: { pid } });
+    expect(groupAlive(kept.group!)).toBe(true);
+  }
+});
 
 test("a shared preview opens after its agent's turn ends, says it stopped once its server dies, and Restart brings it back", async () => {
   const port = freePort();

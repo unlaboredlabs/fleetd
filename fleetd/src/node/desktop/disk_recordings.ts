@@ -130,7 +130,7 @@ export class DiskDesktopRecordings implements RecordingStore {
    * tries again if it doesn't go. */
   send(id: string): void {
     const dir = join(this.root, id);
-    if (readMeta(dir)?.endedAt) void this.uploads.send(dir);
+    void readMeta(dir).then((meta) => (meta?.endedAt ? this.uploads.send(dir) : undefined));
   }
 
   async sweep(live: string[], now: number): Promise<void> {

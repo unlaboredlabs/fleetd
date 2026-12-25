@@ -41,13 +41,14 @@ export class Emulator {
     private readonly child: Subprocess<"ignore", "pipe", "pipe">,
     readonly port: number,
     /** Its own temporary folder (runs.ts) and the node's record of it: removed once its process group is proven gone. */
-    readonly run?: { dir: string; owner?: Owner },
+    readonly run?: { dir: string; owner?: Owner; recorded?: Promise<void> },
   ) {
     this.serial = `emulator-${port}`;
     // Keep draining its output, or the emulator blocks once a pipe fills; its errors say why a boot failed.
     const drains = [child.stdout, child.stderr].map((out) => this.drain(out));
-    this.exited = Promise.all([child.exited, ...drains]).then(([code]) => {
-      if (run) endRun(run.dir, run.owner);
+    this.exited = Promise.all([child.exited, ...drains]).then(async ([code]) => {
+      await run?.recorded;
+      if (run) await endRun(run.dir, run.owner);
       const how = child.signalCode ? `killed by ${child.signalCode}` : `exited with code ${code}`;
       const said = this.saidText();
       return said ? `${how}: ${said}` : how;
@@ -134,10 +135,10 @@ export function emulatorCommand(sdk: Sdk, args: string[], how: "direct" | "sg" |
   return [sdk.emulator, ...args];
 }
 
-export function spawnEmulator(sdk: Sdk, port: number, readOnly: boolean, kvmCheck: KvmCheck = kvm, scope?: Scope): Emulator {
+export async function spawnEmulator(sdk: Sdk, port: number, readOnly: boolean, kvmCheck: KvmCheck = kvm, scope?: Scope): Promise<Emulator> {
   const k = kvmCheck();
   const how = "ok" in k ? k.ok : undefined;
-  const tmp = newRun(sdk, port);
+  const tmp = await newRun(sdk, port);
   let child: Subprocess<"ignore", "pipe", "pipe">;
   try {
     // At the agent OOM score, and in its own scope inside the shared agents slice (../runner/scope.ts) where systemd
@@ -153,19 +154,13 @@ export function spawnEmulator(sdk: Sdk, port: number, readOnly: boolean, kvmChec
       detached: true,
     });
   } catch (e) {
-    dropRun(tmp);
+    await dropRun(tmp);
     throw new Error(`cannot start ${sdk.emulator}: ${(e as Error).message}`);
   }
   // Its start time, boot and namespace, so a later node can tell it is gone rather than merely out of sight.
   const owner = ownerOf(child.pid);
-  if (owner) {
-    try {
-      writeOwner(tmp, owner);
-    } catch (e) {
-      console.warn(`${tmp}: the emulator's record not written; its folder stays if the node stops first: ${(e as Error).message}`);
-    }
-  }
-  return new Emulator(child, port, { dir: tmp, owner });
+  const recorded = owner && writeOwner(tmp, owner).catch((e: Error) => console.warn(`${tmp}: the emulator's record not written; its folder stays if the node stops first: ${e.message}`));
+  return new Emulator(child, port, { dir: tmp, owner, recorded });
 }
 
 /** Waits until Android says it finished booting, or the emulator quits, or `timeoutMs` passes, or `stop` says so. */
@@ -281,22 +276,22 @@ export class Pool {
       if (scope) {
         if (!existsSync(scope.program)) {
           if (this.usesCurrentScope) scopeFailed(`systemd-run could not be run: ${scope.program} is gone`);
-          emulator = spawnEmulator(this.sdk, port, true, this.kvmCheck, undefined);
+          emulator = await spawnEmulator(this.sdk, port, true, this.kvmCheck, undefined);
         } else {
           const k = this.kvmCheck();
           const [exe] = emulatorCommand(this.sdk, emulatorArgs(port, true), "ok" in k ? k.ok : undefined);
-          emulator = spawnEmulator(this.sdk, port, true, this.kvmCheck, scope);
+          emulator = await spawnEmulator(this.sdk, port, true, this.kvmCheck, scope);
           // Only fall back when systemd-run itself fails before handing over to the emulator; never after the emulator
           // enters its scope or is killed by a signal (such as a cgroup OOM SIGKILL).
           const why = await scopedHandover(emulator.proc, scope, exe!);
           if (why !== undefined) {
             emulator.kill();
             if (this.usesCurrentScope) scopeFailed(why);
-            emulator = spawnEmulator(this.sdk, port, true, this.kvmCheck, undefined);
+            emulator = await spawnEmulator(this.sdk, port, true, this.kvmCheck, undefined);
           }
         }
       } else {
-        emulator = spawnEmulator(this.sdk, port, true, this.kvmCheck, undefined);
+        emulator = await spawnEmulator(this.sdk, port, true, this.kvmCheck, undefined);
       }
       await waitBooted(this.sdk, emulator.serial, emulator, BOOT_TIMEOUT, () => this.closed);
     } catch (e) {

@@ -5,6 +5,7 @@
 // only what its own session started. The node (../share/keep.ts) reads every session's `<host dir>.kept`; a host reads
 // its own session's, in a box too, where whoever drives the box writes it.
 import { readdirSync, readFileSync, readlinkSync } from "node:fs";
+import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { keptFile, readKept, type KeptGroup } from "../../shared/share_kept.ts";
 import { SESSION_MARKER } from "./host/reaper.ts";
@@ -22,11 +23,18 @@ export function keptSources(hosts: string): KeptSource[] {
   try {
     names = readdirSync(hosts);
   } catch {}
-  return names.filter((n) => n.endsWith(".kept")).map((n) => {
+  return keptOf(hosts, names);
+}
+
+/** `keptSources`, off the event loop: for what looks again and again, as a folder that memory let go of comes from the
+ * disk again, which takes seconds while it is busy. */
+export const keptSourcesOff = async (hosts: string): Promise<KeptSource[]> => keptOf(hosts, await readdir(hosts).catch(() => []));
+
+const keptOf = (hosts: string, names: string[]): KeptSource[] =>
+  names.filter((n) => n.endsWith(".kept")).map((n) => {
     const session = n.slice(0, -".kept".length);
     return { session, dir: join(hosts, session), file: join(hosts, n) };
   });
-}
 
 /** Still the group found listening: its listener alive with the same start time, in the same group. */
 export function groupAlive(g: KeptGroup): boolean {

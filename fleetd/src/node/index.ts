@@ -837,7 +837,7 @@ export async function startNode(
     },
     capabilities: () => (hello = helloCapabilities(own, node.area("caps").list(), mac)),
     heartbeat: async () => {
-      const parts = { load: readLoad(sessions.loginLimits() as never, home), steps: [] as unknown[], busy: { threads: sessions.running(), screens: 0, uploads: uploads(home), hosted: 0 } };
+      const parts = { load: readLoad(sessions.loginLimits() as never, home), steps: [] as unknown[], busy: { threads: sessions.running(), screens: 0, uploads: await uploads(home), hosted: 0 } };
       await hb.fill(parts);
       const storage = sessions.storageOwners();
       if (noRoom(parts.load?.disk)) void sessions.freeWaiting((cwd) => diskLow(cwd, home)).catch(console.warn);

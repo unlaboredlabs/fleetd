@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { keptFile, keptText, readKept, type KeptGroup, type KeptLink, type KeptPort } from "../../shared/share_kept.ts";
 import { nowIso } from "../util.ts";
 import { hostAlive, readRegistration } from "../runner/host.ts";
-import { groupAlive, keptSources, listeners, neverKept, sessionOf, type KeptSource } from "../runner/kept.ts";
+import { groupAlive, keptSourcesOff, listeners, neverKept, sessionOf, type KeptSource } from "../runner/kept.ts";
 import { descendants, statOf, table } from "../runner/procs.ts";
 
 /** How often the ports are looked at: ended links' servers stop, groups not found yet are looked for. */
@@ -34,6 +34,8 @@ export class Keeper {
   readonly #tried = new Map<string, number>();
   /** Stops under way, by group, so a tick and a sync never stop one twice. */
   readonly #stopping = new Map<number, Promise<void>>();
+  /** The workspace's newest list: one it overtook changes nothing. */
+  #newest: KeptLink[] | undefined;
 
   constructor(
     readonly hosts: string,
@@ -42,22 +44,23 @@ export class Keeper {
 
   /** The workspace's list of the machine's open agent links: each named port kept, every other let go. */
   async sync(links: KeptLink[]): Promise<void> {
+    this.#newest = links;
     const want = new Map<string, KeptLink[]>();
     for (const l of links) want.set(l.thread, [...(want.get(l.thread) ?? []), l]);
-    const sources = keptSources(this.hosts);
-    for (const s of sources) {
+    const sources = new Map((await keptSourcesOff(this.hosts)).map((s) => [s.session, s]));
+    for (const session of want.keys()) {
+      const dir = join(this.hosts, session);
+      sources.set(session, { session, dir, file: keptFile(dir) });
+    }
+    for (const s of sources.values()) {
+      if (this.#newest !== links) return;
       const had = this.#read(s);
       const now = (want.get(s.session) ?? []).map((l): KeptPort => {
         const old = had.find((p) => p.port === l.port);
         return { port: l.port, untilMs: l.untilMs, ...(old?.group ? { group: old.group, ...(old.owned ? { owned: true } : {}) } : {}) };
       });
       for (const p of had) if (!now.some((n) => n.port === p.port)) await this.#letGo(s, p);
-      this.#write(s, now);
-      want.delete(s.session);
-    }
-    for (const [session, ls] of want) {
-      const dir = join(this.hosts, session);
-      this.#write({ session, dir, file: keptFile(dir) }, ls.map((l) => ({ port: l.port, untilMs: l.untilMs })));
+      if (!now.length || keptText(now) !== keptText(had)) this.#write(s, now);
     }
     await this.tick();
   }
@@ -65,7 +68,7 @@ export class Keeper {
   /** Lets go of the ports whose link ended, and looks for the groups of the rest not found yet. */
   async tick(): Promise<void> {
     const now = this.deps.now();
-    for (const s of keptSources(this.hosts)) {
+    for (const s of await keptSourcesOff(this.hosts)) {
       const ports = this.#read(s);
       const open = ports.filter((p) => p.untilMs > now);
       for (const p of ports) if (p.untilMs <= now) await this.#letGo(s, p);
