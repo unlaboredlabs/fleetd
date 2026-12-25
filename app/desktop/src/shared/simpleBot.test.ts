@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import type { Automation, ProjectRepo, TodoItem } from "./contracts";
 import { onlyHello, withoutCode } from "./simpleBot";
-import { openTodos, upcoming } from "./simplePanel";
+import { openTodos, requestsForMe, upcoming } from "./simplePanel";
 
 const AT = "2026-12-20T10:00:00.000Z";
 const ref = { machineId: "devbox", projectId: "p1" };
@@ -66,4 +66,11 @@ it("shows the schedule's time zone beside its own wall-clock time only when it d
   expect(nyInUtc?.day).toBe("Today");
   const nyTomorrow = upcoming([newYear], Date.parse("2026-12-31T22:30:00.000Z"), "UTC")[0];
   expect(nyTomorrow?.day).toBe("Tomorrow");
+});
+
+it("keeps the repository a bot asks GitHub for under Needs you", () => {
+  const block = { v: 1, kind: "ask", connect: "github", repo: "acme/web", question: "To fix the build" };
+  const message = { messageId: "m4", projectRef: ref, seq: 4, author: "lead", text: "ask", attachments: [], createdAt: AT, state: "final", parts: [{ start: 0, end: 3, block }] };
+  const state = { projectRef: ref, needsYou: true, leadWorking: false, lastSeq: 4 };
+  expect(requestsForMe(state as never, [message] as never, "p1", true, undefined)).toMatchObject([{ id: "m4", title: "To fix the build", connect: { connect: "github", repo: "acme/web" } }]);
 });

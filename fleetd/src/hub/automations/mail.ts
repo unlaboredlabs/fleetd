@@ -72,9 +72,12 @@ export function checkMail(m: AutomationMail): AutomationMail {
   return { ...account, from: each };
 }
 
-/** The Gmail search that finds it. Drafts and sent mail never count, or the bot's own draft would start it again. */
+/**
+ * The Gmail search that finds it. Drafts and sent mail never count, or the bot's own draft would start it again. Mail
+ * the account sent to itself does count (a scanner's, a note to oneself): Gmail has it in the inbox as well as in Sent.
+ */
 export function mailQuery(m: AutomationMail): string {
-  if (m.search !== undefined) return `(${m.search}) -in:drafts -in:sent`;
+  if (m.search !== undefined) return `(${m.search}) -in:drafts (in:inbox OR -in:sent)`;
   if (m.from !== undefined && m.from.length > 0) return `in:inbox from:(${m.from.join(" OR ")})`;
   return "in:inbox category:primary";
 }

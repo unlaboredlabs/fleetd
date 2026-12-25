@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { CONNECT_RETURN, connectService, type ConnectPorts } from "./connectService";
+import { CONNECT_RETURN, connectService, type ConnectPorts, githubLine } from "./connectService";
 import type { McpServer } from "./desktop";
 
 const server = (name: string, over: Partial<McpServer> = {}): McpServer => ({
@@ -62,4 +62,11 @@ it("says why it can't", async () => {
   expect(await connectService(phone({ google: { available: true, needsKey: true } }).ports, "google")).toContain("Composio API key");
   expect(await connectService(phone({ google: { available: false } }).ports, "google")).toBe("This workspace can't connect Google.");
   expect(await connectService(phone({ back: `${CONNECT_RETURN}?state=s&error=access_denied`, done: { ok: false, title: "", text: "Google said no." } }).ports, "google")).toBe("Google said no.");
+});
+
+it("says where GitHub is connected, or who can, in one line", () => {
+  const at = { repo: "acme/web", admin: true, admins: ["Priya"], cloud: true };
+  expect(githubLine(at)).toBe("Open this chat at app.fleetd.dev to connect GitHub for acme/web.");
+  expect(githubLine({ ...at, cloud: false, repo: undefined })).toBe("Open this chat in fleetd on a computer to connect GitHub.");
+  expect(githubLine({ ...at, admin: false })).toBe("Ask Priya to connect GitHub for acme/web.");
 });

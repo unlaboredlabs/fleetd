@@ -2377,9 +2377,9 @@ function BubbleView({
           <Bubble side="them">
             <Markdown text={bubble.question} ink={t.label} fit />
           </Bubble>
-          {bubble.dismissed ? <Text style={[type.footnote, { color: t.secondary }]}>{bubble.connected && bubble.connect ? connectedLine(bubble.connect) : "Closed"}</Text> : !actions.closed && (canAnswer || bubble.connect) && target ? (
+          {bubble.dismissed ? <Text style={[type.footnote, { color: t.secondary }]}>{bubble.connected && bubble.connect ? connectedLine(bubble.connect.connect) : "Closed"}</Text> : !actions.closed && (canAnswer || bubble.connect) && target ? (
             <View style={styles.options}>
-              {bubble.connect ? <ConnectButton service={bubble.connect} /> : bubble.options.map((o) => (
+              {bubble.connect ? <ConnectButton ask={bubble.connect} /> : bubble.options.map((o) => (
                 <Button
                   key={o}
                   label={o}

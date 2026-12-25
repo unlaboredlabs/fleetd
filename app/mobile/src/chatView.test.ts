@@ -59,8 +59,10 @@ it("shows an ask for a service as its Connect button until it is connected, and 
     const text = "ask";
     return bubbles({ text, message: { parts: [{ start: 0, end: 3, block, ...part }] } } as never)[0];
   };
-  expect(ask({})).toMatchObject({ kind: "ask", connect: "google" });
-  expect(ask({ dismissed: true, connected: true })).toMatchObject({ connect: "google", connected: true });
+  expect(ask({})).toMatchObject({ kind: "ask", connect: { connect: "google" } });
+  expect(ask({ dismissed: true, connected: true })).toMatchObject({ connect: { connect: "google" }, connected: true });
+  // GitHub's says which repository it is for.
+  expect(ask({ block: { v: 1, kind: "ask", question: "To fix the build", connect: "github", repo: "acme/web" } })).toMatchObject({ connect: { connect: "github", repo: "acme/web" } });
   // The choices' buttons grow with their words, in the chat and on the bot's page.
   const source = (file: string) => readFileSync(path.join(import.meta.dirname, file), "utf8");
   expect(source("screens/Chat.tsx")).toMatch(/bubble\.options\.map\([^]{0,120}\bwrap\b/u);

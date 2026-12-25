@@ -136,7 +136,7 @@ export function SimpleInfo({ project, navigation }: { project: ProjectSummary; n
               <Text style={[type.title3, { color: theme.label }]}>{request.title}</Text>
               {request.context ? <Text style={quiet}>{request.context}</Text> : null}
               <View style={styles.options}>
-                {request.connect ? <ConnectButton service={request.connect} disabled={!ready} /> : request.options?.length ? request.options.map((option, index) => (
+                {request.connect ? <ConnectButton ask={request.connect} disabled={!ready} /> : request.options?.length ? request.options.map((option, index) => (
                   <Pressable key={index} accessibilityRole="button" accessibilityState={{ disabled: !ready }} disabled={!ready}
                     style={({ pressed }) => [styles.choice, { backgroundColor: theme.accentSoft, opacity: pressed || !ready ? 0.55 : 1 }]}
                     onPress={() => {

@@ -1676,9 +1676,11 @@ export type AskBlock = {
    * A service fleetd connects: the card has its Connect button instead of choices. Once a person connects it
    * the card says so and the lead is woken; no answer is sent.
    */
-  connect?: "google" | "notion" | "paper";
+  connect?: "github" | "google" | "notion" | "paper";
   options?: string[];
   question: string;
+  /** With `connect: "github"`, the repository the bot waits for: the card is done once GitHub reaches it. */
+  repo?: GitHubRepo;
 };
 
 export type AskHandle = string;

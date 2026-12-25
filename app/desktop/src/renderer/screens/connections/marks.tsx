@@ -1,3 +1,4 @@
+import { GithubMark } from "../github/GithubMark";
 import type { Named } from "../settings/namedServers";
 import { GOOGLE_MARK, TAILSCALE_MARK } from "./logos";
 import { initialOf } from "./model";
@@ -15,6 +16,14 @@ function Logo({ id, mark, className }: { id: string; mark: Named["mark"]; classN
 
 export function Mark({ entry }: { entry: Named }) {
   return <Logo id={entry.id} mark={entry.mark} className={c.mark} />;
+}
+
+export function GithubLogo() {
+  return (
+    <span className={c.mark} data-mark="github">
+      <GithubMark />
+    </span>
+  );
 }
 
 export function GoogleMark() {

@@ -74,7 +74,11 @@ import { parts as partsOf, unshown as unshownBlocks } from "./parts.ts";
 import { asksQuestion, type Reach } from "./rules.ts";
 import { OFFER_SOURCE, offerOptions, tapped } from "../watchers/checkin.ts";
 import { stopOrder } from "./stop.ts";
-import { forLead, interruptedLine, stopKept, stopLine } from "./lead_text.ts";
+import { connectedWake, forLead, githubConnectedWake, interruptedLine, stopKept, stopLine } from "./lead_text.ts";
+import { githubApps } from "../github_app/index.ts";
+import * as repos from "../repos/store.ts";
+import { repoKeyOf } from "../../shared/git_host.ts";
+import { type ConnectAsk, CONNECTS } from "../../../../app/desktop/src/shared/contracts/connect.ts";
 import { announceMention, resolveMentions } from "./mentions.ts";
 import { standing, dropFact, reconcileAsks } from "./asks.ts";
 import { dueAskOf, interruptedLeft, interrupting, openFor, othersGoOn, unanswered, unansweredLater } from "./unanswered.ts";
@@ -1294,10 +1298,27 @@ export async function projectStop(hub: Hub, caller: Caller, input: ProjectStopIn
   return { cancelled: done.agents, summary: done.text, next: "Tell the lead in the chat what to do next.", stopped: done.orders };
 }
 
+/** Whether this bot has what a Connect ask waits for. GitHub's is about one repo, or, with none named, about any. */
+function hasConnected(hub: Hub, r: ProjectRef, { connect, repo }: ConnectAsk): boolean {
+  if (connect !== "github") return mcpServers(hub).connected(r, connect).length > 0;
+  const apps = githubApps(hub);
+  return repo === undefined ? (apps.get()?.installations ?? []).length > 0 : apps.reaches(repo) || holdsRepo(hub, r, repo);
+}
+
+const holdsRepo = (hub: Hub, r: ProjectRef, repo: string): boolean =>
+  repos.of(hub.db.conn, r).some((had) => had.repoKey?.toLowerCase() === repoKeyOf(repo).toLowerCase());
+
 /** The chat's asks for a service's Connect button go once this bot has it: now, or already as the ask landed. */
 export function settleConnects(hub: Hub, { machineId, projectId }: ProjectRef): void {
   const r = { machineId, projectId };
-  if (chat(hub).settleConnects(r, (service) => mcpServers(hub).connected(r, service).length > 0)) state(hub, r);
+  const got = chat(hub).settleConnects(r, (ask) => hasConnected(hub, r, ask));
+  if (got.length === 0) return;
+  for (const { connect, repo } of got) {
+    // A repo the bot has already was added meanwhile, which the lead heard of then.
+    if (repo !== undefined && holdsRepo(hub, r, repo)) continue;
+    leads(hub).wakes.trigger(r, { kind: "line", line: "event", text: connect === "github" ? githubConnectedWake(repo) : connectedWake(CONNECTS[connect].label) });
+  }
+  state(hub, r);
 }
 
 export function settleEveryBot(hub: Hub): void {

@@ -7,7 +7,8 @@ import { projectKey } from "../../src/data/store";
 import { Button, onPhone } from "../../ui";
 import { useHubRole } from "../admin/role";
 import { quoteOf } from "../chat/bubbles";
-import { ConnectButton, DismissAsk } from "../chat/blocks/Ask";
+import { DismissAsk } from "../chat/blocks/Ask";
+import { ConnectAction } from "../chat/blocks/ConnectAction";
 import { goToMessage, usePins } from "../chat/pins/pins";
 import { useTakeOver } from "../chat/ScreenCard";
 import { chatScreens } from "../chat/screenRows";
@@ -90,25 +91,31 @@ export function SimplePanel({ project, files }: { project: ProjectKey; files: bo
         <section aria-live="polite" className={styles.needs}>
           <h2><span className={styles.dot} />Needs you{count > 1 ? ` (${String(count)})` : ""}</h2>
           {takeovers.map(({ id }) => <Takeover key={id} project={project} sessionId={id} screens={screens} />)}
-          {requests.map((request) => (
-            <div className={styles.request} key={`${request.id}:${String(request.part)}`}>
-              <span>{request.title}</span>
-              {request.context ? <small>{request.context}</small> : null}
-              {request.connect || request.options?.length ? (
-                <div className={styles.choices}>
-                  {request.connect ? <ConnectButton service={request.connect} disabled={!live || !ready || pending} /> : request.options?.map((text, index) => (
-                    <Button key={index} wrap variant="secondary" disabled={!live || !ready || pending} onClick={() => {
-                      void chat.send(key, { text, replyTo: { messageId: request.id, part: request.part ?? 0 } });
-                      if (onPhone()) panel?.toggle();
-                    }}>{text}</Button>
-                  ))}
-                  <DismissAsk input={{ projectRef, messageId: request.id, part: request.part ?? 0 }} disabled={!live || !ready || pending} onDismiss={() => void waiting.refetch()} />
-                </div>
-              ) : <Button variant="link" onClick={() => goToMessage(key, request.id, request.part === undefined ? undefined : {
-                id: request.id, part: request.part, quote: quoteOf(request.title),
-              })}>{request.action} <ArrowUpRight /></Button>}
-            </div>
-          ))}
+          {requests.map((request) => {
+            const off = !live || !ready || pending;
+            const dismiss = <DismissAsk input={{ projectRef, messageId: request.id, part: request.part ?? 0 }} disabled={off} onDismiss={() => void waiting.refetch()} />;
+            return (
+              <div className={styles.request} key={`${request.id}:${String(request.part)}`}>
+                <span>{request.title}</span>
+                {request.context ? <small>{request.context}</small> : null}
+                {request.connect ? (
+                  <ConnectAction ask={request.connect} disabled={off} className={styles.choices}>{dismiss}</ConnectAction>
+                ) : request.options?.length ? (
+                  <div className={styles.choices}>
+                    {request.options.map((text, index) => (
+                      <Button key={index} wrap variant="secondary" disabled={off} onClick={() => {
+                        void chat.send(key, { text, replyTo: { messageId: request.id, part: request.part ?? 0 } });
+                        if (onPhone()) panel?.toggle();
+                      }}>{text}</Button>
+                    ))}
+                    {dismiss}
+                  </div>
+                ) : <Button variant="link" onClick={() => goToMessage(key, request.id, request.part === undefined ? undefined : {
+                  id: request.id, part: request.part, quote: quoteOf(request.title),
+                })}>{request.action} <ArrowUpRight /></Button>}
+              </div>
+            );
+          })}
         </section>
       ) : null}
       {orders.length > 0 ? (

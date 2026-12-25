@@ -12,7 +12,7 @@ import { canConnect } from "../settings/tailscaleModel";
 import type { Tailnet } from "../settings/Tailscale";
 import { found, type Findable } from "./find";
 import { GOOGLE_APPS } from "./google";
-import { AppMark, GoogleMark, Mark, TailscaleMark } from "./marks";
+import { AppMark, GithubLogo, GoogleMark, Mark, TailscaleMark } from "./marks";
 import { Tile, type Data } from "./rows";
 import { requestOf } from "./signInModel";
 import { useSave } from "./work";
@@ -55,6 +55,8 @@ interface AddProps {
   readonly admin: boolean;
   /** A cloud workspace's outside apps; `manage`: whether this person makes keys. */
   readonly connector: { readonly manage: boolean } | null;
+  /** GitHub's, while nobody has connected it. */
+  readonly onGithub: (() => void) | undefined;
   readonly onGoogle: () => void;
   readonly onSaved: (server: McpServer, entry: Named) => void;
   readonly onAnother: (entry: Named) => void;
@@ -102,6 +104,7 @@ export function useAddables(props: AddProps): { items: ReadonlyArray<Addable>; p
   const google = { id: "google", mark: <GoogleMark />, name: "Google", what: GOOGLE_APPS, onAdd: props.onGoogle };
   if (props.google === "first") services.unshift({ ...google, data: { "data-named": "google", "data-state": "add" } });
   if (props.google === "another") services.unshift({ ...google, again: true, label: "Add another Google account" });
+  if (props.onGithub !== undefined) services.unshift({ id: "github", mark: <GithubLogo />, name: "GitHub", what: "The repositories your bots work on", onAdd: props.onGithub });
   const kindOf = (id: string): string => NAMED.find((n) => n.id === id)?.kind ?? "Documents";
   const many = services.length > MANY;
   const grouped = services.map((s) => ({ ...s, group: many ? kindOf(s.id) : USES }));

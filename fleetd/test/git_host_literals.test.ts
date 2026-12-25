@@ -13,7 +13,7 @@ const allowed = new Map<string, number>([
   ["fleetd/node/device/pins.ts", 1], ["fleetd/node/desktop/mac/agent_desktop.ts", 1],
   ["fleetd/node/runner/codex_release.ts", 2], ["fleetd/node/runner/opencode_release.ts", 1], ["fleetd/sandbox/providers/recipe.ts", 1],
   // GitHub App installation, account examples and API endpoint
-  ["desktop/renderer/screens/github/AdminGithub.tsx", 2], ["fleetd/cli/github_app.ts", 2],
+  ["desktop/renderer/screens/github/AdminGithub.tsx", 1], ["desktop/renderer/screens/github/words.ts", 1], ["fleetd/cli/github_app.ts", 2],
   ["fleetd/hub/mcp/descriptions.ts", 1], ["fleetd/hub/train/gh_api.ts", 1],
   // GitHub skills and the benchmark mirror
   ["fleetd/hub/skills/source.ts", 4], ["fleetd/hub/train/bench_store.ts", 2], ["fleetd/hub/train/bench_mirror.ts", 1],
