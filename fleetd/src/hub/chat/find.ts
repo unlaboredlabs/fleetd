@@ -11,7 +11,7 @@
 import type { Database } from "bun:sqlite";
 import type { ChatAuthor, ChatFindHas, ChatMessage, PersonId, ProjectRef } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
-import { FIND_COUNT_CAP, indexed as isIndexed, indexedText, type Term } from "./find_rules.ts";
+import { FIND_COUNT_CAP, indexed as isIndexed, indexedText, phraseOf, type Term } from "./find_rules.ts";
 import { visibleChatSql } from "./rules.ts";
 import { readStored } from "./stored_answers.ts";
 
@@ -182,21 +182,43 @@ export function timeTags(sinceMs: number | undefined, untilMs: number | undefine
   return Array.from({ length: m1 - m0 + 1 }, (_, i) => `u${String(Math.floor((m0 + i) / 12))}${String(((m0 + i) % 12) + 1).padStart(2, "0")}`);
 }
 
+/** The bots a search over several covers, and the workspace's others, which it leaves out. */
+export type Across = { bots: readonly ProjectRef[]; away: readonly ProjectRef[]; near?: ProjectRef | undefined };
+
 /**
- * The messages holding every term in any of the chats of `bots`, newest first: the workspace's search (hub/find). Each
- * is read by its number: the index `find` reads by starts at one bot, and would be walked whole here.
+ * The messages holding every term in any of the chats of `bots`: the workspace's search (hub/find). Those holding them
+ * in a row first, then those of the bot `near`, then the newest. Each is read by its number: the index `find` reads by
+ * starts at one bot, and would be walked whole here.
  */
-export function findAcross(conn: Database, bots: readonly ProjectRef[], terms: Term[], limit: number): Pick<Found, "messages" | "indexing"> {
-  const tags = bots.map((r) => `p${hex(`${r.machineId}/${r.projectId}`)}`).join(" OR ");
-  const match = [`tags : (${tags})`, ...terms.map((t) => `text : "${t.tokens.join(" ")}"${t.prefix ? "*" : ""}`)].join(" AND ");
-  const rows = conn
-    .query<{ data: string }, [string, number]>(
-      `SELECT data FROM chat_messages WHERE n IN (
-         SELECT f.rowid FROM chat_find f CROSS JOIN chat_messages m NOT INDEXED ON m.n = CAST(f.rowid AS INTEGER)
-         WHERE chat_find MATCH ?1 AND ${visibleChatSql("m.data")} ORDER BY f.rowid DESC LIMIT ?2) ORDER BY n DESC`,
-    )
-    .all(match, limit);
-  return { messages: rows.map((row) => readStored(conn, row.data)), ...(unfilled(conn) > 1 ? { indexing: true } : {}) };
+export function findAcross(conn: Database, { bots, away, near }: Across, terms: Term[], limit: number): Pick<Found, "messages" | "indexing"> {
+  const tagsOfBots = (of: readonly ProjectRef[]) => `tags : (${of.map((r) => `p${hex(`${r.machineId}/${r.projectId}`)}`).join(" OR ")})`;
+  const keys = JSON.stringify(bots.map((r) => `${r.machineId}/${r.projectId}`));
+  const query = conn.query<{ n: number; near: number; data: string }, [string, number, string, string]>(
+    `SELECT n, machine_id || '/' || project_id = ?4 AS near, data FROM chat_messages WHERE n IN (
+       SELECT f.rowid FROM chat_find f CROSS JOIN chat_messages m NOT INDEXED ON m.n = CAST(f.rowid AS INTEGER)
+       WHERE chat_find MATCH ?1 AND m.machine_id || '/' || m.project_id IN (SELECT value FROM json_each(?3)) AND ${visibleChatSql("m.data")}
+       ORDER BY f.rowid DESC LIMIT ?2) ORDER BY n DESC`,
+  );
+  const look = (words: Term[], only?: ProjectRef) => {
+    const text = words.map((t) => `text : "${t.tokens.join(" ")}"${t.prefix ? "*" : ""}`).join(" AND ");
+    // Each bot named costs the index a look of its own, so the shorter list is named; the row itself says its bot.
+    const match = only ? `${tagsOfBots([only])} AND ${text}` : away.length === 0 ? text : away.length < bots.length ? `(${text}) NOT ${tagsOfBots(away)}` : `${tagsOfBots(bots)} AND ${text}`;
+    return query.all(match, limit, keys, near ? `${near.machineId}/${near.projectId}` : "");
+  };
+  const rows = new Map<number, string>();
+  const add = (found: ReturnType<typeof look>) => {
+    for (const row of found) if (rows.size < limit) rows.set(row.n, row.data);
+  };
+  const phrase = phraseOf(terms);
+  if (phrase) {
+    const all = look([phrase]);
+    // Fewer than asked for are all there are, the open bot's among them: a phrase is mostly rare, its words are not.
+    if (near) add(all.length < limit ? all.filter((row) => row.near === 1) : look([phrase], near));
+    add(all);
+  }
+  if (rows.size < limit && near) add(look(terms, near));
+  if (rows.size < limit) add(look(terms));
+  return { messages: [...rows.values()].map((data) => readStored(conn, data)), ...(unfilled(conn) > 1 ? { indexing: true } : {}) };
 }
 
 function seekPins(conn: Database, r: ProjectRef, q: FindQuery): boolean {

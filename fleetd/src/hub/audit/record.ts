@@ -1,6 +1,6 @@
 // What becomes an audit row, and in which words. Two sources, each kind from one of them only:
-// - the tool registry's calls (`observeCall`): who changed people, invites, devices, a bot's safety settings, a bot's
-//   deletion, the workspace's settings and connections, and who answered an approval. A call the workspace refused
+// - the tool registry's calls (`observeCall`): who changed people, invites, devices, a bot's safety settings, a bot
+//   archived, brought back or deleted, the workspace's settings and connections, and who answered an approval. A call the workspace refused
 //   (a member's change of an admin's setting) is a row too, `refused`; one that failed otherwise changed nothing.
 // - the event log (`fromEvent`): what happens outside a tool call: a person joining on an invite, a new device, a merge,
 //   a use of the vault (its own `vault_audit` row, read by number once its outcome is known).
@@ -242,6 +242,12 @@ const PLANS: Record<AuditedTool, Plan> = {
   automation_pause: automationPlan((input) => (input.paused === true ? "Paused" : "Resumed")),
   automation_rotate: automationPlan(() => "Made a new webhook address for"),
   automation_delete: automationPlan(() => "Deleted"),
+  project_archive: (hub, input) => {
+    const bot = botOf(hub, refOf(input));
+    const summary = `${input.archived === false ? "Brought back" : "Archived"} the bot "${bot?.name ?? "?"}"`;
+    // One that was so already answers with no next step.
+    return { kind: "bot.settings", bot, target: bot?.name ?? "a bot", summary, did: (output) => output.next !== undefined };
+  },
   project_remove: (hub, input) => {
     const bot = botOf(hub, refOf(input));
     return { kind: "bot.erased", bot, target: bot?.name ?? "a bot", summary: `Deleted the bot "${bot?.name ?? "?"}"` };
@@ -366,6 +372,8 @@ function requestOf(hub: Hub, requestId: string): { projectRef: ProjectRef; text?
 
 /** Each summary's first word, as "Tried to …" takes it. */
 const BASE: Record<string, string> = {
+  Archived: "archive",
+  Brought: "bring",
   Set: "set",
   Changed: "change",
   Added: "add",
