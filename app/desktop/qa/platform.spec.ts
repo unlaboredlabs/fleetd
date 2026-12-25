@@ -136,7 +136,7 @@ test("an HTML artifact's button saves its file, and still sends nothing", async 
     await settled();
     await app.evaluate(
       ({ dialog, ipcMain }, given) => {
-        dialog.showSaveDialog = ((...args: unknown[]) => Promise.resolve({ canceled: false, filePath: `${given.dir}/${(args.at(-1) as { defaultPath: string }).defaultPath}` })) as typeof dialog.showSaveDialog;
+        dialog.showSaveDialog = ((...args: unknown[]) => Promise.resolve({ canceled: false, filePath: `${given.dir}/${(args.at(-1) as { defaultPath: string }).defaultPath}` }));
         // The report the app shows is this page.
         const handlers = (ipcMain as unknown as { _invokeHandlers: Map<string, (...args: unknown[]) => unknown> })._invokeHandlers;
         const frame = handlers.get("app:artifact-frame");
