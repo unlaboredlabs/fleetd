@@ -18,7 +18,6 @@ import { setRequested } from "./requested.ts";
 import { titleOf } from "./stored.ts";
 import { briefSteps, proofOn } from "./steps.ts";
 import { stallNow } from "./incident.ts";
-import { isLabelBrief } from "../train/label.ts";
 
 export type IntakeInput = {
   projectRef: ProjectRef;
@@ -198,8 +197,9 @@ export class Workstreams {
 
   /**
    * `close` from the lead of `caller`: the workstream is done, with why, and its agents still at it are stopped.
-   * Refused while any of its PRs is still in the train. An incident order closes only with `recovered` (the retry and
-   * what succeeded) or `blocker` (what still stops it), never on a merge or a reply alone.
+   * Refused while any of its PRs is still in the train, or a secret or sign-in form of it is open in front of the
+   * person (`orderForms`). An incident order closes only with `recovered` (the retry and what succeeded) or `blocker`
+   * (what still stops it), never on a merge or a reply alone.
    */
   async close(
     caller: ProjectRef,
@@ -230,14 +230,19 @@ export class Workstreams {
         "Close it once they merge. To drop one, close the PR on GitHub and the train lets it go.",
       );
     }
-    // A person may be typing into a form for this order's variables: it never closes under them. A label's order ends
-    // with its PR, whoever waits: its forms go with it (closeEnded).
-    const forms = isLabelBrief(w.brief) ? [] : approvals(this.hub).orderForms(caller, id);
+    // A person may be typing into a secret or sign-in form of this order (an order's variable is refused once it
+    // closed, an agent's sign-in form goes with its browser). Only its lead's `close` waits for them, as only the lead
+    // can take one back: the train's own close and a person's stop never wait, and its forms go with it (closeEnded).
+    const forms = by.startsWith("lead:")
+      ? approvals(this.hub)
+          .orderForms(caller, id)
+          .map((r) => `${r.requestId} (${r.secureInput?.label ?? r.secret?.key})`)
+      : [];
     if (forms.length > 0) {
       throw new ToolError(
         "invalid",
-        `${id} still waits for the person to enter ${forms.map((r) => `${r.secret?.key ?? "a secret"} (${r.requestId})`).join(", ")}.`,
-        "Close it once they have. If it isn't needed any more, take it back first with request_withdraw.",
+        `${id} still has a secret form open in front of the person: ${forms.join(", ")}.`,
+        "Close it once they fill it in or skip it. If it is no longer needed, take it back with request_withdraw, then close.",
       );
     }
     const done: Workstream = {
