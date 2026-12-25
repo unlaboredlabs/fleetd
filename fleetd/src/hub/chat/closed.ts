@@ -2,11 +2,12 @@
 // reply as the lead's run ends, from the log (the order's workstream.done inside the run) and the order's record (its
 // start, its agents), so it reads the same after a reload as it did live. An order that had come to rest and was taken
 // up again counts from the request the reply answers, not from the day it opened.
-import type { ChatClosed, ChatMessage, ProjectRef, Task } from "../../shared/contracts.ts";
+import type { Change, ChatClosed, ChatMessage, ProjectRef, Task } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { readWorkstream } from "../leads/records.ts";
 import { getRequested, runHuman, runWindow } from "../leads/requested.ts";
 import { isoMs, nowMs, parseMs } from "../store/time.ts";
+import { TERMINAL_STATES } from "../train/states.ts";
 import { chat } from "./index.ts";
 
 const sameRef = (a: ProjectRef, b: ProjectRef) => a.machineId === b.machineId && a.projectId === b.projectId;
@@ -81,13 +82,19 @@ const leadBusy = (hub: Hub, run: RunEnd, atMs: number): boolean =>
   )[0]?.type === "thread.started";
 
 /**
+ * How long nothing of an order must have gone on for it to be at rest: its lead is woken a moment after an agent ends or
+ * a pull request lands, and a message in that moment still joins the same work.
+ */
+const REST_MS = 5 * 60_000;
+
+/**
  * The lead's run of `thread` ended with event `seq`: when it closed an order, its reply (the lead's newest message of
  * the run) carries the stamp, announced: the order's whole time and its agents (the tasks its lead started, its QA
  * reviews among them, never the train's reviews). When a message of the person's took the order up again, the time and
  * the agents count from it: an order left open for weeks and closed in a minute reads "Done in 1m". That is the newest
- * one that came with the order at rest, its lead idle and no agent or train review of it at work, among the one the
- * reply answers and those whose turn started one of its agents (a wake's reply, as they end, names none). A reply
- * already stamped stays as it is, so a later mirror changes nothing.
+ * one that came with the order at rest, its lead idle and, for REST_MS, no agent or train review of it at work and no
+ * pull request of it on the train, among the one the reply answers and those whose turn started one of its agents (a
+ * wake's reply, as they end, names none). A reply already stamped stays as it is, so a later mirror changes nothing.
  */
 export function stampClosed(hub: Hub, r: ProjectRef, thread: string, seq: number): boolean {
   const logged = hub.db.all<{ created_ms: number; machine_id: string }>("SELECT created_ms, machine_id FROM events WHERE seq = ?1", [seq])[0];
@@ -109,10 +116,17 @@ export function stampClosed(hub: Hub, r: ProjectRef, thread: string, seq: number
     .map((t) => JSON.parse(t.data) as Task)
     .map((t) => ({ from: parseMs(t.createdAt) ?? 0, to: parseMs(t.endedAt ?? "") ?? Infinity, counts: t.kind !== "review" || t.qa === true }));
   const agents = tasks.filter((t) => t.counts);
+  const changes = hub.db.all<{ data: string }>(
+    `SELECT data FROM changes WHERE +machine_id = ?1 AND +project_id = ?2
+       AND (CASE WHEN json_valid(data) THEN json_extract(data, '$.workstreamId') END) = ?3`,
+    [r.machineId, r.projectId, order.workstreamId],
+  ).map((c) => JSON.parse(c.data) as Change)
+    .map((c) => ({ from: parseMs(c.createdAt) ?? 0, to: TERMINAL_STATES.includes(c.state) ? parseMs(c.updatedAt) ?? 0 : Infinity }));
+  const work = [...tasks, ...changes];
   let asked: number | undefined;
   for (const ms of [askedMs(hub, r, reply, order.floor, order.since), ...agents.map((a) => runHuman(hub.db, r, thread, a.from)?.atMs)]) {
     if (ms === undefined || ms <= Math.max(order.startMs, asked ?? 0) || ms > order.doneMs) continue;
-    if (!tasks.some((t) => t.from <= ms && t.to > ms) && !leadBusy(hub, run, ms)) asked = ms;
+    if (!work.some((t) => t.from <= ms && t.to + REST_MS > ms) && !leadBusy(hub, run, ms)) asked = ms;
   }
   const closed: ChatClosed = {
     workstreamId: order.workstreamId,

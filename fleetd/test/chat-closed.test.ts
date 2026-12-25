@@ -6,6 +6,8 @@ import { chat } from "../src/hub/chat/index.ts";
 import { LeadRecords } from "../src/hub/leads/records.ts";
 import { setRequested } from "../src/hub/leads/requested.ts";
 import { isoMs } from "../src/hub/store/time.ts";
+import { ChangeRecords } from "../src/hub/train/records.ts";
+import type { ChangeState } from "../src/shared/contracts.ts";
 import { PROJECT, testHub } from "./hub-helpers.ts";
 
 const MIN = 60_000;
@@ -22,6 +24,9 @@ function closing(o: {
   agents?: [from: number, to: number][];
   /** The train's reviews of its pull requests. */
   reviews?: [from: number, to: number][];
+  /** Its pull requests' time on the train: landed at its end, or still there in state `open`. */
+  prs?: [from: number, to: number][];
+  open?: ChangeState;
   /** The person's messages after the order opened, the closing reply naming the first when `named`. */
   said?: number[];
   named?: boolean;
@@ -43,6 +48,12 @@ function closing(o: {
     for (const [kind, from, to] of [...(o.agents ?? []).map((a) => ["write", ...a] as const), ...(o.reviews ?? []).map((a) => ["review", ...a] as const)]) {
       hub.db.conn.run("INSERT INTO tasks (machine_id, project_id, workstream_id, state, data) VALUES (?1, ?2, ?3, 'done', ?4)",
         [PROJECT.machineId, PROJECT.projectId, workstream.workstreamId, JSON.stringify({ kind, createdAt: isoMs(at(from)), endedAt: isoMs(at(to)) })]);
+    }
+    for (const [i, [from, to]] of (o.prs ?? []).entries()) {
+      new ChangeRecords(hub.db).create({
+        changeId: "", projectRef: PROJECT, repo: "acme/shop", prNumber: i + 1, prUrl: `https://github.com/acme/shop/pull/${i + 1}`, branch: "search",
+        workstreamId: workstream.workstreamId, headSha: "abc", state: o.open ?? "merged", reviews: [], createdAt: isoMs(at(from)), updatedAt: isoMs(at(to)),
+      });
     }
     const said = (o.said ?? []).map((min) => chat(hub).add(PROJECT, { author: "human", text: "And now?", createdMs: at(min), delivery: "delivered" }).message.messageId);
     for (const [from, to] of [...(o.turns ?? []), [o.opened + 1, o.opened - 1] as const].sort((a, b) => b[0] - a[0])) {
@@ -80,7 +91,7 @@ describe("the closing reply's stamp", () => {
   });
 
   // Asked, two agents, and the lead woken as they ended.
-  const usual = { opened: 180, agents: [[178, 40], [120, 5]] as [number, number][], began: 4, closed: 1 };
+  const usual = { opened: 180, agents: [[178, 40], [120, 20]] as [number, number][], began: 4, closed: 1 };
 
   test("keeps the order's whole time while its work goes on", () => {
     expect(closing(usual)).toEqual({ minutes: 180, agents: 2 });
@@ -91,6 +102,20 @@ describe("the closing reply's stamp", () => {
 
   test("keeps the order's whole time for a message sent while the train reviews its pull request, and doesn't count the review", () => {
     expect(closing({ ...usual, agents: [[178, 40]], reviews: [[40, 5]], said: [15], named: true, turns: [[15, 14]] })).toEqual({ minutes: 180, agents: 1 });
+  });
+
+  test("keeps the order's whole time for a message sent while its pull request waits on the train, or as the lead is about to be woken", () => {
+    const pr = { ...usual, agents: [[178, 60]] as [number, number][], reviews: [[60, 40]] as [number, number][], prs: [[60, 5]] as [number, number][] };
+    // In CI or the queue, no agent or review at work: the reply names the message, or none and its turn took it in.
+    expect(closing({ ...pr, said: [15], named: true, turns: [[15, 14]] })).toEqual({ minutes: 180, agents: 1 });
+    expect(closing({ ...pr, said: [5.5] })).toEqual({ minutes: 180, agents: 1 });
+    // Sent back by CI, and a second agent started for the message.
+    expect(closing({ ...pr, agents: [[178, 60], [28, 6]], open: "ci_failed", said: [30], turns: [[30, 27]] })).toEqual({ minutes: 180, agents: 2 });
+    // The last work is over, the lead not yet woken.
+    expect(closing({ ...pr, said: [4.5] })).toEqual({ minutes: 180, agents: 1 });
+    expect(closing({ ...usual, agents: [[178, 40], [120, 5]], said: [4.5] })).toEqual({ minutes: 180, agents: 2 });
+    // A pull request that landed weeks ago holds nothing back.
+    expect(closing({ opened: WEEKS, prs: [[WEEKS - 60, WEEKS - 90]], said: [2], began: 2, closed: 1 })).toEqual({ minutes: 1, agents: 0 });
   });
 
   test("keeps the order's whole time when a message still waits behind the closing turn, whose reply answers none", () => {
