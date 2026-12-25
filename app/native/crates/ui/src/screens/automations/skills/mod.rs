@@ -100,6 +100,11 @@ impl State {
         self.doing.get(name).map(|(_, doing)| doing)
     }
 
+    /// Whether the dialog on show is the one a skill of that name is made in.
+    fn names(&self, name: &str) -> bool {
+        matches!(self.asks, Asks::New(_)) && words::slug(&self.name.text) == name
+    }
+
     /// Whether the open one has words nobody saved.
     fn unsaved(&self) -> bool {
         let editing = self.one.as_ref().filter(|one| one.view == View::Edit);
@@ -354,7 +359,7 @@ fn did(s: &mut App, name: String, out: Did, doing: &Doing) {
                 list.skills.push(made(origin.clone(), name.clone()));
             }
             // It starts from a template to be edited, unless its dialog was left meanwhile.
-            if matches!(mine.asks, Asks::New(_)) {
+            if mine.names(&name) {
                 mine.asks = Asks::Nothing;
                 return opens(s, origin, name, View::Edit);
             }
@@ -379,14 +384,19 @@ fn did(s: &mut App, name: String, out: Did, doing: &Doing) {
             says.into()
         }
         Did::Deleted => {
-            (mine.asks, mine.one) = (Asks::Nothing, None);
+            if matches!(&mine.asks, Asks::Delete(of, _) if *of == name) {
+                mine.asks = Asks::Nothing;
+            }
+            mine.one.take_if(|one| one.name == name && one.origin == origin);
             if let Some(list) = &mut mine.list.last {
                 list.skills.retain(|x| x.name != name || x.origin != origin);
             }
             return;
         }
         Did::Installed(names) => {
-            mine.asks = Asks::Nothing;
+            if matches!(mine.asks, Asks::Install(_)) {
+                mine.asks = Asks::Nothing;
+            }
             let names = names.join(", ");
             format!("Installed {names}, fixed at the version fetched. Agents get it from their next start.")
         }
@@ -417,9 +427,11 @@ fn made(origin: Origin, name: String) -> Skill {
 fn failed(s: &mut App, name: String, doing: &Doing, why: String, on: bool) {
     let mine = mine(s);
     let on = on && mine.told.is_some();
+    let names = mine.names(&name);
     match (&mut mine.asks, doing) {
-        (Asks::New(error), Doing::Create) | (Asks::Install(error), Doing::Install) => *error = Some(why),
-        (Asks::Delete(of, error), Doing::Delete) if *of == name => *error = Some(why),
+        (Asks::New(error), Doing::Create) if on && names => *error = Some(why),
+        (Asks::Install(error), Doing::Install) if on => *error = Some(why),
+        (Asks::Delete(of, error), Doing::Delete) if on && *of == name => *error = Some(why),
         // Said where the person looks: on the open one, or on the list for what isn't of one.
         _ if on && mine.one.as_ref().is_none_or(|one| one.name == name) => mine.echo = Some((false, why)),
         _ => {

@@ -248,7 +248,7 @@ fn did(s: &mut App, id: String, doing: Doing, out: Result<Did, link::model::Trou
                 // As it is now, before the list is read again: the switch doesn't step back meanwhile.
                 (Doing::Pause(to), _) => all.filter(|a| a.id == id).for_each(|a| a.paused = *to),
                 (Doing::Delete, _) => {
-                    mine.deleting = None;
+                    mine.deleting.take_if(|d| d.id == id);
                     if let Some(l) = &mut mine.list.last {
                         l.automations.retain(|a| a.id != id);
                     }
@@ -285,10 +285,8 @@ fn did(s: &mut App, id: String, doing: Doing, out: Result<Did, link::model::Trou
         },
         // Its editor was left meanwhile, with what was typed.
         Doing::Save(name) => s.toast = Some(Toast::new(format!("“{name}” isn't saved"), why).bad()),
-        Doing::Delete => {
-            if let Some(deleting) = &mut mine.deleting {
-                deleting.error = Some(why);
-            }
+        Doing::Delete if mine.deleting.as_ref().is_some_and(|d| d.id == id) => {
+            mine.deleting.iter_mut().for_each(|d| d.error = Some(why.clone()));
         }
         // Another bot's page is open by now: nothing of it stays.
         Doing::CheckIn if mine.adding() != Some(&*id) => mine.check_in.retain(|(_, of)| *of != id),

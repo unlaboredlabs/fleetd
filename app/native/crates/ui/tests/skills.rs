@@ -395,6 +395,34 @@ fn one_from_somewhere_else_is_fetched_updated_and_deleted() {
 }
 
 #[test]
+fn a_late_answer_leaves_the_dialog_opened_since_alone() {
+    let mut w = Window::new(Vec::new());
+    w.picks("skills.add", 1);
+    w.press("skills.source");
+    w.types("acme/skills");
+    w.press("skills.go");
+    w.press("skills.cancel");
+    w.asked();
+    // An install that ends, and one made that failed, while another is named.
+    w.picks("skills.add", 0);
+    w.types("one");
+    w.did("", Ok(Did::Installed(vec!["qa".into()])));
+    assert!(w.sees("skills.name.line"), "its dialog stays");
+    w.press("skills.go");
+    assert_eq!(w.asked().len(), 1);
+    w.press("skills.cancel");
+    w.picks("skills.add", 0);
+    w.types("two");
+    w.did("one", Err(trouble("No answer.")));
+    let said = w.rt.elements().into_iter().filter_map(|e| e.text);
+    let said = said.filter(|t| t == "No answer.").count();
+    assert_eq!(said, 1, "on the list, and not at the other's name");
+    w.press("skills.go");
+    let two = w.asked();
+    assert!(matches!(&two[..], [Ask::Set { name, .. }] if name == "two"));
+}
+
+#[test]
 fn one_is_opened_by_its_name_from_elsewhere() {
     let mut w = Window::new(vec![skill("project", "qa", "")]);
     w.page(settings::close);

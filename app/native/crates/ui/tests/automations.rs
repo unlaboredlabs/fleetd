@@ -395,6 +395,29 @@ fn deleting_waits_for_the_answer() {
 }
 
 #[test]
+fn a_late_answer_of_a_deletion_leaves_another_bots_dialog_alone() {
+    for out in [Ok(Did::Changed), Err(trouble("No."))] {
+        let mut w = Window::new(true, vec![own("a1")]);
+        w.picks("automation.a1", 3);
+        w.press("automations.delete.sure");
+        w.rt.update(|s, _| settings::open_bot(s, bot("docs"), Page::Automations));
+        w.pass();
+        w.hear(Heard::List {
+            bot: bot("docs"),
+            list: Ok(List {
+                automations: vec![own("b1")],
+                ..List::default()
+            }),
+        });
+        w.picks("automation.b1", 3);
+        w.did("a1", out);
+        let mut said = w.rt.elements().into_iter().filter_map(|e| e.text);
+        assert!(!said.any(|t| t == "No."));
+        assert!(w.sees("automations.delete.sure"));
+    }
+}
+
+#[test]
 fn a_run_opens_its_message_in_the_chat() {
     let mut w = Window::new(true, vec![own("a1")]);
     w.press("automation.a1.run");
