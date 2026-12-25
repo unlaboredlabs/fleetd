@@ -371,11 +371,10 @@ pub(super) fn tick(s: &mut App, now: f64, tx: &mut Tx) {
     act(s, Act::Prompt(Words { bot, id, text: Some(text), base: None, check: true }));
 }
 
-/// Saves `text` of the open one, or its built-in text again for none.
-fn change(s: &mut App, text: Option<String>) {
+/// Saves `text` of the open one, or its built-in text again for none. It is written against the built-in text `new`,
+/// or for none against the one its draft was: a draft fleetd's change isn't in comes back with both to merge.
+fn change(s: &mut App, text: Option<String>, new: Option<String>) {
     let Some(place) = at(s).filter(|place| !saving(s, place)) else { return };
-    // Both changes are on show, or were: whatever is saved now is written against the new built-in text.
-    let new = detail(s, &place).and_then(|it| stale(it, place.0.as_ref())).map(|it| it.now.id.clone());
     let mine = mine(s);
     mine.went = None;
     let mut base = None;
@@ -587,14 +586,16 @@ fn foot(s: &App, cx: &Cx<App>, place: &Place, it: &Text, draft: &Draft) -> Optio
     let ask = |s: &mut App| mine(s).asks = true;
     let save = |s: &mut App| {
         let typed = at(s).and_then(|place| Some(state(s).drafts.get(&place)?.edit.text.clone()));
-        change(s, typed);
+        change(s, typed, None);
     };
     let mut out = Vec::new();
     if let Some(stale) = stale(it, place.0.as_ref()) {
-        let yours = stale.yours.text.clone();
+        let (yours, now) = (stale.yours.text.clone(), stale.now.id.clone());
         let label = if busy { "Saving…" } else { "Save both changes" };
         let both = kit::button(cx, "prompt.save", label, Kind::Primary, save);
-        let mine = kit::button(cx, "prompt.mine", "Keep mine", Kind::Secondary, move |s: &mut App| change(s, Some(yours.clone())));
+        let mine = kit::button(cx, "prompt.mine", "Keep mine", Kind::Secondary, move |s: &mut App| {
+            change(s, Some(yours.clone()), Some(now.clone()));
+        });
         let new = kit::button(cx, "prompt.reset", "Use the new built-in", Kind::Secondary, ask);
         let help = "Keeps your text as it is, now up to date with the new built-in text";
         out.push(both.busy(busy).disabled((!ready || empty) && !busy).build());
@@ -608,8 +609,13 @@ fn foot(s: &App, cx: &Cx<App>, place: &Place, it: &Text, draft: &Draft) -> Optio
         let go = kit::button(cx, "prompt.save", label, Kind::Primary, save).busy(busy);
         out.push(go.disabled((!ready || empty || !dirty) && !busy).build());
         let drop = |s: &mut App| {
-            if let Some(draft) = at(s).and_then(|place| mine(s).drafts.get_mut(&place)) {
+            let Some(place) = at(s) else { return };
+            if let Some(draft) = mine(s).drafts.get_mut(&place) {
                 draft.edit = TextEdit::new(draft.from.as_str());
+            }
+            // Another's change may have come while one typed. After a read that failed, what was filled in is newer.
+            if kept(s, &Read::Prompt(place.0.clone(), place.1.clone())).trouble.is_none() {
+                came(s, place);
             }
         };
         out.push(kit::button(cx, "prompt.discard", "Discard changes", Kind::Quiet, drop).disabled(busy).build());
@@ -750,7 +756,7 @@ pub(super) fn layer(s: &App, cx: &Cx<App>) -> Option<El> {
     };
     let press = |s: &mut App| {
         mine(s).asks = false;
-        change(s, None);
+        change(s, None, None);
     };
     let dialog = Dialog {
         title,

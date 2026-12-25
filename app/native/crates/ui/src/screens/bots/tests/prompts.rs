@@ -158,9 +158,28 @@ fn what_isnt_saved_stays_when_another_changes_it_and_when_the_page_closes() {
     w.click("prompt.lead.start");
     assert_eq!(typed(&w), "Mine.");
     w.click("prompt.discard");
-    assert_eq!(typed(&w), "Lead it well.", "what it was written on, until the hub's text comes again");
+    assert_eq!(typed(&w), "Theirs.", "what the hub has by now");
     became(&mut w, r#"{"ref":"o1","text":"Lead it well."}"#, r#"{"ref":"o4","text":"Newer."}"#);
     assert_eq!(typed(&w), "Newer.");
+}
+
+/// Else the workspace takes the new built-in text for read, and it is lost unsaid.
+#[test]
+fn words_typed_before_fleetd_changed_its_text_are_saved_against_the_old_one_and_come_back_with_both() {
+    let mut w = editor();
+    write(&mut w, "Lead it very well.");
+    w.hear(read(&lead(), STALE));
+    assert_eq!(typed(&w), "Lead it very well.");
+    w.click("prompt.save");
+    let save = words(Some("Lead it very well."), Some("b1"), false);
+    assert!(w.acts().contains(&save));
+    let both = STALE.replace("Lead it well.", "Lead it very well.").replace("Lead all of it well.", "Lead all of it very well.");
+    w.hear(read(&lead(), &both));
+    w.did(save, saved(Vec::new()));
+    assert!(w.there("prompt.theirs"), "it is still to be merged");
+    assert_eq!(typed(&w), "Lead all of it very well.");
+    w.click("prompt.save");
+    assert!(w.acts().contains(&words(Some("Lead all of it very well."), Some("b2"), false)));
 }
 
 #[test]
