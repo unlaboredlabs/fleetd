@@ -9,7 +9,7 @@
 //! - start: ms from starting the program to the first picture that isn't one colour, and to the first whose chat (the
 //!   middle of the window) is the settled one, so half a chat or a wrong font doesn't count;
 //! - click:<x>,<y>: opens a chat in the list before the parts below;
-//! - open:<press>:<name>: presses `<x>,<y>` or `ctrl+<letter>`: ms until something moved, and until the middle of the
+//! - open:<press>:<name>: presses `<x>,<y>`, `ctrl+<letter>` or a letter alone: ms until something moved, and until the middle of the
 //!   window is as it stays, with the processor time that took;
 //! - beside:<x>,<y>:<name>: the same beside the chat, where agents' marks always move: ms until the whole window shows
 //!   what it settles on, but for such marks;

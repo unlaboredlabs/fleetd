@@ -966,12 +966,12 @@ fn a_message_is_pinned_from_its_menu() {
 /// its menu pins it, and a pin shows it opened.
 #[test]
 fn a_folded_group_is_walked_and_pinned_by_keyboard() {
-    let of = |id: &str, seq, relay, text: &str| Message {
+    let of = |id: &str, seq, relay: bool, text: &str| Message {
         id: id.into(),
         seq,
         text: text.into(),
         author: Author::Lead,
-        by: Some("Garden").filter(|_| relay).map(Into::into),
+        by: relay.then_some("Garden").map(Into::into),
         relay: relay.then_some(Relay::From),
         ..Message::default()
     };

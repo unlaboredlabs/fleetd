@@ -484,22 +484,22 @@ impl Win {
         Ok((at(&opened, 0.5), first, stand))
     }
 
-    /// Presses `<x>,<y>` or `ctrl+<letter>`, and says when something moved and when the page stood as it stays: ms from
+    /// Presses `<x>,<y>`, `ctrl+<letter>` or a letter alone, and says when something moved and when the page stood as it stays: ms from
     /// the press, the processor time until then, and the pictures on the way.
     fn open(&self, pid: u32, press: &str, name: &str) -> Res<String> {
         let page = self.chat();
-        let letter = press.strip_prefix("ctrl+").and_then(|k| k.bytes().next());
-        let codes = match letter {
-            Some(letter) => {
-                self.focus()?;
-                let key = self.keyboard()?;
-                let ctrl = key(CONTROL).ok_or("no Ctrl key")?;
-                Some((ctrl, key(u32::from(letter)).ok_or("no such key")?))
-            }
-            None => {
-                self.point(spot(press)?)?;
-                None
-            }
+        let codes = if press.contains(',') {
+            self.point(spot(press)?)?;
+            None
+        } else {
+            self.focus()?;
+            let key = self.keyboard()?;
+            let letter = press.bytes().last().ok_or("no such key")?;
+            let ctrl = match press.starts_with("ctrl+") {
+                true => Some(key(CONTROL).ok_or("no Ctrl key")?),
+                false => None,
+            };
+            Some((ctrl, key(u32::from(letter)).ok_or("no such key")?))
         };
         // The list's own signs may move all the time, so only the page has to stand still.
         let mut last = self.picture(page)?;
@@ -513,9 +513,13 @@ impl Win {
         while self.changed(Duration::ZERO)? {}
         let (from, before) = (Instant::now(), cpu_ms(pid)?);
         if let Some((ctrl, key)) = codes {
-            self.x.xtest_fake_input(2, ctrl, 0, self.root, 0, 0, 0)?;
+            if let Some(ctrl) = ctrl {
+                self.x.xtest_fake_input(2, ctrl, 0, self.root, 0, 0, 0)?;
+            }
             self.press(2, 3, key)?;
-            self.x.xtest_fake_input(3, ctrl, 0, self.root, 0, 0, 0)?;
+            if let Some(ctrl) = ctrl {
+                self.x.xtest_fake_input(3, ctrl, 0, self.root, 0, 0, 0)?;
+            }
             self.x.flush()?;
         } else {
             self.press(4, 5, 1)?;
