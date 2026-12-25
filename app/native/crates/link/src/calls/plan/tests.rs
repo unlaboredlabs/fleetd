@@ -1,5 +1,6 @@
 use super::*;
 use crate::calls::trial::Trial;
+use crate::conn::CallError;
 
 fn bot(name: &str) -> BotId {
     BotId {
@@ -221,6 +222,31 @@ fn a_rule_is_undone_and_its_change_read_again() {
 }
 
 #[test]
+fn what_the_workspace_did_not_take_as_seen_waits_again() {
+    let mut t = Trial::<Area>::default();
+    let look = Look {
+        message: "m7".into(),
+        at: 0,
+        reason: String::new(),
+    };
+    let ask = |aside| Ask::Look {
+        bot: bot("p"),
+        look: look.clone(),
+        aside,
+    };
+    t.ask(ask(false));
+    let input = t.answer("chat_nudge_clear", "{}");
+    assert!(input.ends_with(r#""messageId":"m7"}"#), "{input}");
+    t.ask(ask(true));
+    let input = t.answer("chat_nudge_clear", "{}");
+    assert!(input.ends_with(r#""messageId":"m7","dismissed":true}"#), "{input}");
+    assert!(t.table.said.is_empty());
+    t.ask(ask(false));
+    t.refuse("chat_nudge_clear", CallError::offline());
+    assert!(matches!(t.table.said.last(), Some(Heard::Unseen(l)) if *l == look));
+}
+
+#[test]
 fn a_to_dos_agent_is_asked_for_by_name() {
     let mut t = Trial::<Area>::default();
     t.ask(Ask::Show(Some(show("p"))));
@@ -300,4 +326,38 @@ fn everyone_in_a_folded_run_of_messages_is_asked_for_by_name() {
     t.answer("events_list", dm);
     // The line itself says "T1 → T2 +1"; the run over several of them says all three.
     assert_eq!(t.answer("names_get", r#"{"names":[]}"#), r#"{"ids":["T1","T2","T3"]}"#);
+}
+
+#[test]
+fn a_decision_and_a_file_are_ours_once_the_bot_has_them() {
+    let owned = |t: &Trial<Area>| -> Vec<(String, Option<String>)> {
+        let said = t.table.said.iter().filter_map(|h| match h {
+            Heard::Owned(_, all) => Some(all.clone()),
+            _ => None,
+        });
+        said.flatten().map(|(id, file)| (id, file.map(|f| f.name))).collect()
+    };
+    let decisions = |ids: &[&str]| {
+        let one = |id: &&str| {
+            format!(
+                r#"{{"decisionId":"{id}","key":"k","value":"v","source":"lead","state":"active","at":"2026-12-24T08:00:00Z","scope":{{"kind":"project"}}}}"#
+            )
+        };
+        let all: Vec<_> = ids.iter().map(one).collect();
+        format!(r#"{{"decisions":[{}],"orders":[],"truncated":false}}"#, all.join(","))
+    };
+    let mut t = Trial::<Area>::default();
+    let ids = ["D1", "D5", "F2", "F12"].map(String::from).to_vec();
+    t.ask(Ask::Own(bot("p"), ids.clone()));
+    let asked = t.answer("attachment_get", r#"{"name":"totals.csv","mime":"text/csv","bytes":9,"offset":0,"dataB64":"YQ=="}"#);
+    assert!(asked.contains(r#""attachmentId":"F2""#) && asked.contains(r#""length":1"#), "{asked}");
+    t.refuse("attachment_get", CallError { code: "not_found".into(), ..CallError::offline() });
+    t.answer("decisions_list", &decisions(&["D5"]));
+    assert_eq!(owned(&t), [("F2".into(), Some("totals.csv".into())), ("D5".into(), None)]);
+    // Asked again, nothing is read again. One recorded later is found then.
+    t.ask(Ask::Own(bot("p"), ids));
+    assert!(waiting(&t).is_empty());
+    t.event(&event(1, "decision.recorded", ""));
+    t.answer("decisions_list", &decisions(&["D1", "D5"]));
+    assert_eq!(owned(&t).last(), Some(&("D1".into(), None)));
 }

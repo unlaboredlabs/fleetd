@@ -35,6 +35,7 @@ pub fn over(s: &State, cx: &mut Cx<State>, page: impl FnOnce(&State, &mut Cx<Sta
     theme::choose(s.shell.look);
     theme::settle(cx.is_reduced_motion());
     s.shell.sized(cx.window_size().0);
+    s.screens.chat.attended.set(cx.window_focused());
     let calm = cx.is_reduced_motion() || !cx.window_focused();
     face::settle(calm);
     glyph::settle(calm);
@@ -51,6 +52,7 @@ pub fn over(s: &State, cx: &mut Cx<State>, page: impl FnOnce(&State, &mut Cx<Sta
         .on_window_focus(|s: &mut State, on, tx: &mut Tx| {
             kit::toast::front(s, on, tx);
             screens::front(s, on, tx);
+            tx.wake_at_key(wake::LOOK, 0.0);
         });
     let root = screens::newbot::drops(root).child(page);
     kit::cover::front(|| {
@@ -69,9 +71,9 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     glyph::tick(now, tx);
     kit::light::tick(now, face::held(now), tx);
     let chat = s.screens.chat.tick(now) | screens::chat::tick(s, now, tx);
-    screens::chat::goto(s, tx);
+    let there = screens::chat::goto(s, tx);
     let parts = screens::tick(s, now, tx);
-    kit::toast::tick(s, now, tx) || chat || parts
+    kit::toast::tick(s, now, tx) || chat || there || parts
 }
 
 /// The time now, in ms since 1970.
