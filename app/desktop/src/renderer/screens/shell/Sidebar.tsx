@@ -289,7 +289,7 @@ const mark = (p: SidebarProject): { readonly node: ReactNode; readonly tip: stri
 };
 
 /** What the row knows of its bot beyond the project's row: why it wants you, and a reply you haven't seen. */
-const botOwn = (p: SidebarProject): Partial<BotIn> => ({ needs: p.want !== undefined && p.want.word !== "blocked", blocked: p.want?.word === "blocked", done: p.unread });
+const botOwn = (p: SidebarProject): Partial<BotIn> => ({ needs: p.want !== undefined && p.want.word !== "blocked" && p.want.word !== "stopped", blocked: p.want?.word === "blocked" || p.stopped !== undefined, done: p.unread });
 
 /** The row's line, as words: what waits on you, "Working…", its lead's status line, or its newest (shared/rowLine.ts). */
 const lineOf = (p: SidebarProject): string => lineWords(p.say);

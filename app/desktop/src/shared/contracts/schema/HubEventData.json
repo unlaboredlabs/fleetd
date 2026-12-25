@@ -178,6 +178,10 @@
           "maxLength": 120,
           "type": "string"
         },
+        "stop": {
+          "$ref": "defs.json#/$defs/ModelStop",
+          "description": "What only a person can end stopped the bot (with `endsWait`)."
+        },
         "tone": {
           "enum": [
             "quiet",
@@ -1495,6 +1499,10 @@
         "proxy": {
           "description": "usage.breaker: a proxy in front of the login decided the limit.",
           "type": "boolean"
+        },
+        "stop": {
+          "$ref": "defs.json#/$defs/ModelStop",
+          "description": "usage.breaker: not a limit that resets: the login was refused for something only a person can end."
         },
         "threads": {
           "description": "usage.resumed: the threads sent \"continue\", in the order they were sent.",

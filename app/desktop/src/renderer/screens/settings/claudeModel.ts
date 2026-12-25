@@ -119,12 +119,15 @@ const pausedFor = (breaker: UsageBreaker, nowMs: number): string => {
   return `${time}${why}`;
 };
 
-/** One account's usage pauses, a line per machine: "Paused on devbox until today 15:00: usage limit reached." */
+/**
+ * One account's usage pauses, a line per machine: "Paused on devbox until today 15:00: usage limit reached." The
+ * workspace key's stop (no credit, refused) is no pause: its failed test already says it, and Resume would only fail again.
+ */
 export function accountPauses(account: ClaudeAccount, usage: ReadonlyArray<UsageStatus>, nowMs: number): Pause[] {
   const key = (a: ClaudeAccount) => (a.kind === "hub" ? "hub" : (a.accountId ?? a.personId));
   return usage.flatMap((m) =>
     (m.accounts ?? [])
-      .filter((a) => key(a.account) === key(account) && a.breaker.state === "open")
+      .filter((a) => key(a.account) === key(account) && a.breaker.state === "open" && !(account.kind === "hub" && a.breaker.stop !== undefined))
       .map((a) => ({ machineId: m.machineId, line: `Paused on ${placeName(m.machineId)}${pausedFor(a.breaker, nowMs)}.` })),
   );
 }

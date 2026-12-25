@@ -455,6 +455,7 @@ const applyChatEvent = (s: DataState, event: HubEvent, nowMs: number): DataState
         ...(data.kind !== undefined ? { kind: data.kind } : {}),
         ...(data.tone !== undefined ? { tone: data.tone } : {}),
         ...(data.endsWait === true ? { endsWait: true as const } : {}),
+        ...(data.stop === undefined ? {} : { stop: data.stop }),
         eventMs,
         receivedAtMs: nowMs,
       };

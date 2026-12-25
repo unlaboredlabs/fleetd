@@ -7,7 +7,7 @@ import { useState } from "react";
 import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, TextInput, View } from "react-native";
 import type { OpenaiStatusOutput } from "../../../desktop/src/shared/contracts";
 import { keyRemoved } from "../../../desktop/src/shared/team";
-import { boxesOf, endpointOk, KEY_LATER, keyOf, keyWords, sealEach } from "../claude";
+import { boxesOf, endpointOk, KEY_LATER, keyFailed, keyOf, keyWords, sealEach } from "../claude";
 import { useHubSelect, useSession } from "../hubContext";
 import { oursOnly } from "../machines";
 import { useModelSetup } from "./useModelSetup";
@@ -140,7 +140,7 @@ export function OpenAI() {
           <ListRow title={busy === "remove" ? "Removing…" : "Remove"} destructive {...(busy === null ? { onPress: remove } : {})} chevron={false} />
         </ListSection>
       )}
-      <Problem text={problem} />
+      <Problem text={problem ?? (works || busy !== null ? undefined : keyFailed(key))} />
     </ScrollView>
   );
 }

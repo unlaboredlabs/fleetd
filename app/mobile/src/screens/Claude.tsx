@@ -7,7 +7,7 @@ import { useEffect, useState } from "react";
 import { ActivityIndicator, AppState, Linking, RefreshControl, ScrollView, StyleSheet, TextInput, View } from "react-native";
 import type { ClaudeAccountsGetOutput, TailnetState } from "../../../desktop/src/shared/contracts";
 import { keyRemoved } from "../../../desktop/src/shared/team";
-import { boxesOf, endpointOk, endpointShown, endpointToSave, KEY_LATER, keyOf, keyWords, sealEach, tailnetLine } from "../claude";
+import { boxesOf, endpointOk, endpointShown, endpointToSave, KEY_LATER, keyFailed, keyOf, keyWords, sealEach, tailnetLine } from "../claude";
 import { useHubSelect, useSession } from "../hubContext";
 import { useModelSetup } from "./useModelSetup";
 import { CONNECT_WAIT_MS, oursOnly, tailnetWaiting } from "../machines";
@@ -192,7 +192,7 @@ export function Claude() {
           <ListRow title={busy === "remove" ? "Removing…" : "Remove"} destructive {...(busy === null ? { onPress: remove } : {})} chevron={false} />
         </ListSection>
       )}
-      <Problem text={problem} />
+      <Problem text={problem ?? (works || busy !== null ? undefined : keyFailed(api))} />
     </ScrollView>
   );
 }

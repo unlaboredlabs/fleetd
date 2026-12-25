@@ -100,7 +100,7 @@ test("a start that fails once its box exists deletes the box and its record, and
   expect(boxes.usable()).toContain("boat");
   // The line the lead's chat shows for it, from the node's own failure text (sessions/index.ts).
   const line = notStartedLine(`could not start ${env.HOME}/.local/bin/claude: ${(failed as Error).message} (cwd ${cwd})`, 1);
-  expect(line).toStartWith("The lead couldn't start: a sandbox at fleetd's computers couldn't reach the workspace's Claude account at ");
+  expect(line).toStartWith("The bot couldn't start: a sandbox at fleetd's computers couldn't reach the workspace's Claude account at ");
   expect(line).toEndWith("It tries again by itself in about 10 minutes, and your message is kept for it.");
   expect(line).not.toContain(home);
   // The box is deleted once, nothing keeps it alive here, and no record is left for the reaper to spare it by.

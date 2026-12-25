@@ -207,10 +207,14 @@ export class LeadWakes {
   private sending = new Map<string, Trigger[]>();
   /** When the pending wake's first trigger came, per project: `lead.woken.firstTriggerAt`. */
   private readonly first = new Map<string, string>();
+  /** The projects with a wake that waits for their lead's login, paused now. */
+  private readonly onLogin = new Set<string>();
   /** Quiet lines that came while no wake was on its way, per project: they go first in the next one. */
   private readonly quietHeld = new Map<string, Trigger[]>();
   /** The idle stretch whose idle line the project's lead was shown: one line per stretch. */
   private readonly idleShown = new Map<string, number>();
+  /** Whether a wake of the project's lead waits for its login. */
+  readonly waitsOnLogin = (r: ProjectRef): boolean => this.onLogin.has(keyOf(r));
   /** A wake to a cold lead, or one whose MCP servers changed, starts a fresh session (set by the leads area). */
   freshIfDue: (r: ProjectRef, first: string, input: LeadInput, follow?: FollowUp) => Promise<boolean> = async () => false;
 
@@ -597,7 +601,12 @@ export class LeadWakes {
     // A wake is a turn, so it waits while the login is paused or the lead is parked, then goes again.
     if (wiring.hooks.usageHold?.(thread) !== undefined) {
       const clear = wiring.hooks.whenClear?.(thread) ?? Promise.resolve();
+      const held = keyOf(r);
+      this.onLogin.add(held);
+      tellChat(this.hub, r);
       void clear.then(() => {
+        this.onLogin.delete(held);
+        if (this.hub.shutdown.signal.aborted) return;
         for (const t of triggers) this.trigger(r, t);
       });
       return;

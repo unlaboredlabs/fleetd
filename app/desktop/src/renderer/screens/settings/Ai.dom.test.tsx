@@ -31,6 +31,8 @@ let noCredits: boolean;
 let people: number | undefined;
 /** This person's work on Google and OpenAI, when it can't run there. */
 let refusedElsewhere: { signedIn: boolean } | undefined;
+/** What ended this person's own sign-ins on Google, OpenAI and xAI. */
+let ended: string | undefined;
 /** The companies connected in the workspace. */
 let connected: string[];
 /** Whether Google takes the key `gemini_key_test` checks. */
@@ -51,6 +53,7 @@ const dom = domRoot({
     noCredits = false;
     people = undefined;
     refusedElsewhere = undefined;
+    ended = undefined;
     connected = [];
     geminiWorks = false;
     sealed = [];
@@ -85,7 +88,9 @@ const answer = (tool: string, input: unknown) => {
     provider,
     leadsRunOn: { kind: "machine_login" },
     settings: claude.settings,
-    me: { person: SAM, mayUseHubApi: false, runsOn: { kind: "machine_login" }, ...(provider === "openai" && openaiPlan !== undefined ? {
+    me: { person: SAM, mayUseHubApi: false, runsOn: { kind: "machine_login" }, ...(ended === undefined ? {} : {
+      subscription: { connectedAt: AT, sealedOn: [], lastTest: { at: AT, machineId: "devbox", ok: false, error: ended } },
+    }), ...(provider === "openai" && openaiPlan !== undefined ? {
       subscription: { connectedAt: AT, sealedOn: [], plan: openaiPlan },
       accounts: [{ account: { kind: "person", personId: SAM.personId }, connectedAt: AT, sealedOn: [], plan: openaiPlan, room: 81 }],
     } : {}) },
@@ -491,6 +496,14 @@ it("keeps a row's warning when their own sign-in there stopped working", async (
   refusedElsewhere = { signedIn: true };
   await render();
   expect(row("openai").textContent).toContain("Your work on it waits.");
+});
+
+it.each([undefined, "The sign-in ended. Sign in again."])("says in each company's row that the person's own sign-in there ended: %s", async (error) => {
+  role = "member";
+  people = 3;
+  ended = error;
+  await render();
+  for (const company of ["openai", "google", "xai"]) expect(row(company).textContent.includes("The sign-in ended.")).toBe(error !== undefined);
 });
 
 it("says each person's work waits for their own sign-in before the workspace's Claude key goes", async () => {

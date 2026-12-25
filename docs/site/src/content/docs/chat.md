@@ -45,6 +45,7 @@ The sidebar marks a bot that waits on you:
 - **reply**: the lead asked you something.
 - **approve**: a command or action waits for your OK.
 - **secret**: the lead needs a key or password.
+- **Stopped**: the model's provider refuses until someone acts: no credit, a refused key, an ended sign-in. **Open AI & models** leads to it, and the bot goes on by itself once the model answers again.
 - **blocked**: something outside the work holds it up, such as an offline machine.
 - **CI red**: a check fails on the main branch. Work goes on.
 

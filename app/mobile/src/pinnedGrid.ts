@@ -1,6 +1,6 @@
 // The pinned chats as Messages draws them over its list (screens/Pinned.tsx), as plain view data: which chats go in
 // the grid and which stay rows, each cell's size, and what each avatar shows. Pure, so it is unit-tested.
-import type { ChatRow, Filter } from "./lists";
+import { rowNeedsMe, type ChatRow, type Filter } from "./lists";
 import type { Key } from "./store";
 
 /**
@@ -39,8 +39,8 @@ export interface PinFace {
   readonly bubble: PinBubble;
   /** The dot beside the name: unread, grey when muted. */
   readonly dot: "unread" | "muted" | undefined;
-  /** The orange dot on the avatar: approvals waiting. */
-  readonly approvals: number;
+  /** The orange dot on the avatar: it needs you. */
+  readonly needsYou: boolean;
 }
 
 export const pinFace = (row: ChatRow): PinFace => {
@@ -48,6 +48,6 @@ export const pinFace = (row: ChatRow): PinFace => {
   return {
     bubble: row.working ? { t: "typing" } : unread && row.preview !== undefined && row.preview !== "" ? { t: "said", text: row.preview } : undefined,
     dot: unread ? (row.muted ? "muted" : "unread") : undefined,
-    approvals: row.approvals,
+    needsYou: rowNeedsMe(row),
   };
 };

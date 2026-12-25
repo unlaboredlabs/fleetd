@@ -2,7 +2,7 @@
 // width apart so they read as one group (one to three make a centred row, four are three and one, nine fill three
 // rows), each name under it at medium weight in the text's own colour. Unread, its newest message rises out of the
 // avatar in a bubble, with a dot before the name, which turns semibold; while its lead works, a typing bubble with the
-// working glyph takes the bubble's place; an approval waiting is an orange dot on the avatar, since a pin has no line to say it in (pinnedGrid.ts). A tap
+// working glyph takes the bubble's place; one that needs you has an orange dot on the avatar, since a pin has no line to say it in (pinnedGrid.ts). A tap
 // opens the chat; held, the avatar lifts for the row's own actions (Mark as Read, Unpin, Mute, Move to Section…) in
 // iOS's menu. A pin grows into its place and an unpinned one shrinks away, on the app's snap curve.
 import type { ComponentProps } from "react";
@@ -63,7 +63,7 @@ export function PinnedGrid({ rows, arrived, onOpen, menu, label }: { rows: reado
               <View style={styles.cell}>
                 <View style={{ width: avatar, height: avatar }}>
                   <PinnedAvatar row={row} size={avatar} />
-                  {face.approvals > 0 ? <Approvals /> : null}
+                  {face.needsYou ? <NeedsYou /> : null}
                   {bubble === null ? null : <View style={[styles.slot, slot]}>{bubble}</View>}
                 </View>
                 <View style={styles.name}>
@@ -122,8 +122,8 @@ function Said({ text, muted }: { text: string; muted: boolean }) {
   );
 }
 
-/** Approvals waiting: an orange dot on the avatar, cut out of the ground; the count is in the pin's label. */
-function Approvals() {
+/** It needs you: an orange dot on the avatar, cut out of the ground; what for is in the pin's label. */
+function NeedsYou() {
   const t = useTheme();
   return <View style={[styles.badge, { backgroundColor: t.warning, borderColor: t.bg }]} />;
 }

@@ -13,6 +13,7 @@ import { linked, nodeCan, offline, sessionCall } from "../link/node_port.ts";
 import { resumeAllIntros } from "../projects/intro.ts";
 import { invalidateServed } from "../projects/served.ts";
 import { signedInAgain } from "../leads/signed_in.ts";
+import type { Usage } from "../usage/service.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
 import { administrator, refOf } from "./people.ts";
@@ -77,6 +78,7 @@ export function register(tools: Registry): void {
     if (before) {
       s.removeGeminiKey();
       await forgetSecret(hub, GEMINI, before.sealedOn.map((x) => x.machineId), "the team's Gemini key");
+      signedInAgain(hub);
     }
     return { ok: true, next: "Agents on Google run on a person's or the machine's Google sign-in from their next start." };
   });
@@ -116,6 +118,8 @@ export async function testGeminiKey(hub: Hub, key: GeminiKey): Promise<ClaudeTes
   const s = accounts(hub);
   const now = s.geminiKey();
   if (now && now.updatedAt === key.updatedAt) s.putGeminiKey({ ...now, lastTest: tried });
+  // What the account's refusal stopped goes on now, not at its next try.
+  if (ok) void hub.peek<Usage>("usage")?.stopsAgain().catch((error) => console.warn("usage: stopped work wasn't tried again:", error));
   // A new bot's intro held for want of a working model starts now.
   if (ok) void resumeAllIntros(hub).catch((error) => console.warn("intros: not started:", error));
   return tried;

@@ -28153,6 +28153,10 @@
         "state": {
           "$ref": "#/$defs/BreakerState"
         },
+        "stop": {
+          "$ref": "defs.json#/$defs/ModelStop",
+          "description": "Not a limit that resets: the login was refused for something only a person can end."
+        },
         "until": {
           "$ref": "defs.json#/$defs/Timestamp",
           "description": "The reset the limits named. Absent while open: `check_at`, else until usage_resume (pool_exhausted)."
