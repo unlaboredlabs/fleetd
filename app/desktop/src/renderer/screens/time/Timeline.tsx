@@ -14,7 +14,8 @@ import { ROW_H, documentTheme, paintPath, paintRows, paletteCache, readPalette, 
 import type { Span } from "./types";
 import s from "./Time.module.css";
 
-const LABEL_W = 300;
+/** The names' column: wider in a wide window, so a long name reads whole there. One value for every row, so the axis stays over its bars. */
+const LABEL_W = "clamp(300px, 22vw, 460px)";
 
 /**
  * A lane's output tokens, one measure whether it runs or not: the live frame's count while it has one, else what its
@@ -48,6 +49,8 @@ type Hover =
 
 export interface TimelineProps {
   readonly model: Model;
+  /** Every step is in: until then an empty stretch may only be one not read yet, and isn't called quiet. */
+  readonly whole: boolean;
   readonly names: Names;
   readonly nowMs: number;
   /** The zoomed range in hub ms; undefined shows the whole order. */
@@ -102,7 +105,7 @@ const sizeCanvas = (c: HTMLCanvasElement, w: number, h: number, dpr: number) => 
   c.style.height = `${h}px`;
 };
 
-export function Timeline({ model: m, names, nowMs, view, onView, lit, onSpan }: TimelineProps) {
+export function Timeline({ model: m, whole, names, nowMs, view, onView, lit, onSpan }: TimelineProps) {
   const theme = useSyncExternalStore(watchDocumentTheme, documentTheme);
   const rootRef = useRef<HTMLDivElement>(null);
   const scrollerRef = useRef<HTMLDivElement>(null);
@@ -286,7 +289,7 @@ export function Timeline({ model: m, names, nowMs, view, onView, lit, onSpan }: 
 
   const total = m.endMs - m.startMs;
   // Long stretches with nothing running, in track px, where their words fit.
-  const quiet = m.quiet.flatMap(([a, b]) => {
+  const quiet = (whole ? m.quiet : []).flatMap(([a, b]) => {
     const x0 = (Math.max(a, v0) - v0) * (size.width / (v1 - v0));
     const x1 = (Math.min(b, v1) - v0) * (size.width / (v1 - v0));
     return x1 - x0 >= QUIET_LABEL_PX ? [{ x0, x1, ms: b - a }] : [];
@@ -334,7 +337,7 @@ export function Timeline({ model: m, names, nowMs, view, onView, lit, onSpan }: 
                       </Text>
                     ) : null}
                     <Truncate expand="none" size={row.kind === "check" ? "sm" : "xs"} mono={row.kind === "check"} tone={row.to > row.from ? "default" : "quiet"}>
-                      {row.kind === "lead" ? "split across its work" : row.name}
+                      {row.kind === "lead" ? "its share here" : row.name}
                     </Truncate>
                     <LaneMeta row={row} />
                   </button>
