@@ -123,6 +123,11 @@
 .statusDanger {
   color: var(--danger);
 }
+/* The button that ends a stop, under its reason. */
+.way {
+  display: block;
+  margin-top: 8px;
+}
 /* Restart lead, and what it came to, after the line it acts on. */
 .reason .act,
 .reason .note {

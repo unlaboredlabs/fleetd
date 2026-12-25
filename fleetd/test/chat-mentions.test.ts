@@ -203,6 +203,7 @@ test("@bot routes to the mentioned bot's lead as the person's own word, carries 
   const { hub, clock, call, launches, sends, sam, dana, samDev, danaDev } = await rig();
 
   // First, Ledger has an open question waiting on Sam.
+  chat(hub).add(LEDGER, { author: "lead", text: "Hi." });
   chat(hub).add(LEDGER, { author: "lead", text: "Should I approve the Q4 invoice?", for: sam });
   expect(chat(hub).state(LEDGER, false)).toMatchObject({ needsYou: true, needsYouFor: [sam.personId] });
 

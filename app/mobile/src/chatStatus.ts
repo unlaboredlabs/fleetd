@@ -1,6 +1,6 @@
 // The line under a chat's name in its header, as a chat app's "online": the link's word while it isn't live, then
-// what the lead does, then whether it waits on you, then whether its machine is offline, then its agents at work,
-// else where the bot runs. Pure, so each case is unit-tested.
+// what the lead does, then whether it stopped or waits on you, then whether its machine is offline, then its agents at
+// work, else where the bot runs. Pure, so each case is unit-tested.
 
 import { WAITS_FOR_COMPUTER, type LeadStart } from "./desktop";
 
@@ -20,6 +20,8 @@ export interface ChatStatusIn {
   readonly waitsOnMe: boolean;
   /** Its agents at work, said while its lead isn't. */
   readonly agents?: number | undefined;
+  /** It stopped until a person acts on its model's account. */
+  readonly stopped?: boolean;
   /** "on devbox": where the bot runs. */
   readonly quiet: string | undefined;
 }
@@ -30,6 +32,7 @@ export const chatStatus = (i: ChatStatusIn): { readonly text: string | undefined
   if (i.link !== undefined) return { text: "Offline", busy: false };
   // No eligible machine is online: never "Working…" beside a bot waiting for a machine.
   const offline = i.ours === true ? "Computers offline" : "No machine online";
+  if (i.stopped === true && !i.working) return { text: "Stopped", busy: false };
   if (i.working && i.machineOffline) return { text: offline, busy: false };
   if (i.start === "waiting") return { text: WAITS_FOR_COMPUTER, busy: false };
   if (i.start === "failed") return { text: "Couldn’t start", busy: false };

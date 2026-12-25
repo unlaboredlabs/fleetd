@@ -2,7 +2,7 @@
 // secret first (the lead can't go on without it), loaded or not, and a bot memory line held for your OK as an admin, else the questions of its newest message since you last wrote that
 // asks any; nothing when it asks nothing. Below all of that, what there is to look at: the messages the lead nudged
 // you about (a showcase, something to try, a risk), until seen. Pure.
-import { overtakenIntro, questionParts } from "../../../shared/chatQuestions";
+import { greeting, questionParts } from "../../../shared/chatQuestions";
 import type { ChatOpenItem, ChatOpenNudge } from "../../../shared/contracts";
 import { approvalNoun, toApprove } from "../../../shared/rowLine";
 import type { ChatItem } from "../../src/data/chat";
@@ -85,9 +85,9 @@ export function waitingOn(items: readonly ChatItem[], { older, open: away = [] }
     return { what: parts.filter((p) => p !== "").join(", "), targets: open.map((i) => ({ id: i.id })) };
   }
   const answered = new Map<string, Set<number>>();
-  const intro = overtakenIntro(items.flatMap((item) => item.message ?? []));
+  const hello = greeting(items.flatMap((item) => item.message ?? []));
   for (const ask of items.toReversed()) {
-    if (ask.kind !== "message" || ask.id === intro) continue;
+    if (ask.kind !== "message" || ask.id === hello) continue;
     if (ask.author === "human") {
       const reply = ask.message?.replyTo ?? ask.replyTo;
       if (reply !== undefined) {

@@ -788,6 +788,7 @@ const applyEvent = (s: State, event: HubEvent, replayed: boolean, nowMs: number)
       ...(data.kind !== undefined ? { kind: data.kind } : {}),
       ...(data.tone !== undefined ? { tone: data.tone } : {}),
       ...(data.endsWait === true ? { endsWait: true as const } : {}),
+      ...(data.stop === undefined ? {} : { stop: data.stop }),
       eventMs,
       receivedAtMs: nowMs,
     };

@@ -1,7 +1,8 @@
 // Whether this app's person sees Settings' Hub group: its sidebar rows, the palette's commands and the pages ask
 // here. Small and in the shell's chunk; the page is its own.
 import { useState } from "react";
-import type { Person } from "../../../shared/contracts";
+import { endsStop } from "../../../shared/chatActivity";
+import type { ModelStop, Person } from "../../../shared/contracts";
 import { lacksTool } from "../../src/data/errors";
 import { CallError } from "../../src/data/queries";
 import { resetLeftOut, useData, useHub, useLeftOut, useToolQuery } from "../../src/data/react";
@@ -46,6 +47,12 @@ export const usePeopleCount = (): number | undefined => useToolQuery("hub_info",
 export const useEveryone = (): string | undefined => everyoneIn(useHub().label, usePeopleCount());
 
 export const useAdministers = (): boolean => useHubRole().administers;
+
+/** Whether this app's person can end a bot's stop, so its way to Settings shows. */
+export function useEndsStop(stop: ModelStop | undefined): boolean {
+  const { me, administers } = useHubRole();
+  return endsStop(stop, me?.personId, administers);
+}
 
 /**
  * The same, held at the last answer while hub_info is asked again: what shows or hides with it (Settings' Hub group,

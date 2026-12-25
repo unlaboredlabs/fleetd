@@ -198,7 +198,7 @@ test.each(["stop", "exhaust", "restart", "newer", "answered", "joined", "stale",
       await tick();
       expect(leads(hub).wakes.pending(project)).toBe(true);
       expect(events(hub).page(0).events.filter((event) => event.type === "chat.activity").map((event) => event.summary)).toEqual([
-        expect.stringContaining("isn't answering. The lead keeps trying and carries on by itself once it does."),
+        expect.stringContaining("isn't answering. The bot keeps trying and goes on by itself once it does."),
       ]);
       expect(chatState(hub, project).waitEndedNotice).toBeUndefined();
       expect(chatState(hub, project).waitEndedAt).toBeUndefined();

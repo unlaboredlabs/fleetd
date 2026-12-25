@@ -13,6 +13,9 @@ import { ASIDE_MS, providerName, RATE_MS, RATE_WORDS, RUNNER_ID } from "../../sh
 import { oneLine } from "./text.ts";
 import { type StoredLead, threadMachineOf } from "./stored.ts";
 import { AI_SETTINGS, settingsPath } from "../../shared/settings_path.ts";
+import { accountStop, stopLine } from "../usage/stop.ts";
+
+export { accountStop, stopLine, stopTest, stopWait } from "../usage/stop.ts";
 
 /** How a run died (tasks/recovery.rs `Kind`), the kinds the lead's wake reads. */
 export type DeathKind = "node_lost" | "stalled" | "exited" | "unreachable" | "no_sandbox" | "signed_out" | "declined" | "context_full" | "cut" | "not_dead" | "fatal";
@@ -95,8 +98,6 @@ export type End =
   | { kind: "declined"; runId?: string }
   | { kind: "completed" };
 
-/** Anthropic's words for a key whose account has no prepaid credit left (its 400 invalid_request_error). */
-const CREDIT_REFUSED = /credit balance is too low/i;
 /** The failure classes of a lead's turn nothing else says in its chat: a limit or a pool is the usage layer's. */
 const UNSAID = new Set(["invalid_request", "content_safety", "other", ""]);
 
@@ -132,14 +133,11 @@ export type LeadModel = { name: string; chosen: "bot" | "workspace" | "auto" };
 export function failedLine(message: string, workspaceKey: boolean, model?: LeadModel): string {
   const where = model?.chosen === "bot" ? "this bot's General › Models & limits on a computer" : "Settings › AI & models › Default models on a computer";
   const retry = `pick another model in ${where}`;
-  if (CREDIT_REFUSED.test(message)) {
-    const key = workspaceKey ? "the workspace’s Anthropic API key" : "the Anthropic API key it runs on";
-    const swap = workspaceKey ? `, put in another key in ${AI_SETTINGS}, or ${retry}` : ` or ${retry}`;
-    return `The lead couldn’t answer: ${key} is out of credit (Anthropic said “Credit balance is too low”). Buy credits or turn on auto-reload in that key’s Anthropic Console (Billing)${swap}, then send your message again.`;
-  }
+  const stop = accountStop("other", message, undefined, workspaceKey ? "hub" : undefined);
+  if (stop) return stopLine(stop, workspaceKey);
   const said = oneLine(message, 300);
   const what = model === undefined ? "its turn" : `${model.name} (${CHOSEN[model.chosen]})`;
-  return `The lead couldn’t answer: ${what} failed before it replied${said === "" ? "" : ` (“${said}”)`}. Send your message again; if it fails the same way, ${retry}.`;
+  return `This bot couldn’t answer: ${what} failed before it replied${said === "" ? "" : ` (“${said}”)`}. Send your message again; if it fails the same way, ${retry}.`;
 }
 
 const CHOSEN: Record<LeadModel["chosen"], string> = {
@@ -154,10 +152,10 @@ const CHOSEN: Record<LeadModel["chosen"], string> = {
  * account it is told where an admin adds the key, which its next turn then runs on (leads/index.ts `accountMoved`). A
  * machine whose key is set in a file (`loginFile`, its runner says: `~/.fleetd/claude.env`) is told to replace it there. */
 export function signedOutLine(account: ClaudeAccount | undefined, machineId?: string, loginFile?: string): string {
-  if (account?.kind === "hub") return `The workspace's Claude API key stopped working for this bot: an admin replaces it in ${AI_SETTINGS}. The lead carries on by itself once it is.`;
-  if (account) return `Your Claude sign-in for this bot stopped working: reconnect it in ${AI_SETTINGS}. The lead carries on by itself once it is.`;
+  if (account?.kind === "hub") return `The workspace's Claude API key stopped working for this bot: an admin replaces it in ${AI_SETTINGS}. The bot goes on by itself once it is.`;
+  if (account) return `Your Claude sign-in for this bot stopped working: reconnect it in ${AI_SETTINGS}. The bot goes on by itself once it is.`;
   if (machineId === RUNNER_ID) {
-    return `This bot has no Claude account to run on yet: an admin adds a Claude API key in ${AI_SETTINGS}. The lead carries on by itself once it is.`;
+    return `This bot has no Claude account to run on yet: an admin adds a Claude API key in ${AI_SETTINGS}. The bot goes on by itself once it is.`;
   }
   // A key set in a file there (claude.env) wins over any `claude auth login`: it is replaced where it is set.
   if (loginFile !== undefined) return `Claude refused the key on this bot's machine: replace it in \`${loginFile}\` there, then send a message.`;
@@ -171,7 +169,7 @@ export function modelSignedOutLine(words: { account: (a: ClaudeAccount) => strin
   // The node's words name the fix when they can (OpenAI's do, node/runner/codex_spec.ts); else where it is set up again.
   const said = why?.trim() ? why.trim().replace(/([^.!?])$/, "$1.") : `${words.account(account)} stopped working for this bot.`;
   const fix = said.includes("Settings") ? "" : ` ${words.connect(account)}.`;
-  return `${said}${fix} The lead carries on by itself once that's done.`;
+  return `${said}${fix} The bot goes on by itself once that's done.`;
 }
 
 /** The chat's line when another provider refused the sign-in of the machine itself (no account the workspace chose):
@@ -179,17 +177,17 @@ export function modelSignedOutLine(words: { account: (a: ClaudeAccount) => strin
 export function machineSignedOutLine(title: string, why?: string): string {
   const said = why?.trim() ? why.trim().replace(/([^.!?])$/, "$1.") : `${title}'s sign-in on this bot's machine stopped working.`;
   const fix = said.includes("Settings") ? "" : ` Connect yours in Settings › AI & models › Providers › ${title} on a computer.`;
-  return `${said}${fix} The lead carries on by itself once that's done.`;
+  return `${said}${fix} The bot goes on by itself once that's done.`;
 }
 
 /** The chat's one line for a lead whose provider doesn't answer, however long that lasts. */
 export const unansweredLine = (provider: string): string =>
-  `${provider} isn't answering. The lead keeps trying and carries on by itself once it does.`;
+  `${provider} isn't answering. The bot keeps trying and goes on by itself once it does.`;
 
 /** The chat's line when the model declined to answer a turn of the lead's (the API's stop reason `refusal`): its node
  * took that turn out of the lead's conversation, which would otherwise have every later turn declined too. */
 export const DECLINED_LINE =
-  "The model declined to answer that message, so fleetd dropped it from the lead's conversation. The lead didn't see it: send your next message as usual, worded differently if you still need it.";
+  "The model declined to answer that message, so fleetd took it out of the bot's conversation. The bot didn't see it: send your next message as usual, worded differently if you still need it.";
 
 /** The wake's line for a lead whose sign-in was reconnected: its last turn was refused before it began. */
 export const SIGNED_IN_LINE =
@@ -222,11 +220,11 @@ export function notStartedLine(message: string, n: number): string {
   const minutes = retryMinutes(n, message);
   const again =
     minutes === undefined
-      ? `It was tried again ${START_RETRIES} times by itself; your message is kept, and the lead tries again when you send another.`
+      ? `It was tried again ${START_RETRIES} times by itself; your message is kept, and the bot tries again when you send another.`
       : `It tries again by itself in about ${minutes === 1 ? "a minute" : `${minutes} minutes`}, and your message is kept for it.`;
   const sent = /no hosted sandbox came up at ([^:]+?):/.exec(message)?.[1];
   const at = sent === undefined ? undefined : providerName(sent);
-  if (at) return `The lead couldn't start: no sandbox came up for it at ${at}. ${again} If it keeps failing, check ${at} in ${settingsPath()} › Machines on a computer.`;
+  if (at) return `The bot couldn't start: no sandbox came up for it at ${at}. ${again} If it keeps failing, check ${at} in ${settingsPath()} › Machines on a computer.`;
   const own = (/^could not start \S+: ([\s\S]*?)(?: \(cwd [^)]*\))?$/.exec(message.trim())?.[1] ?? message)
     // A path the node names (its settings file's) is for the log, not the person.
     .replace(/\s*\([^()]*\/[^()]*\)/g, "")
@@ -235,7 +233,7 @@ export function notStartedLine(message: string, n: number): string {
     .replace(/\s*\(try again in a minute\)/g, "")
     .trim()
     .replace(/[.\s]+$/, "");
-  return `The lead couldn't start${own ? `: ${own}` : ""}. ${again}`;
+  return `The bot couldn't start${own ? `: ${own}` : ""}. ${again}`;
 }
 
 /** The wake's line for a lead started again by itself: the message ahead of it (the node's kept one) never reached it. */

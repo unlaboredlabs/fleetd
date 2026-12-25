@@ -128,7 +128,7 @@ export const ownSection = (section: Section): boolean => section.id !== BOTS.id 
 
 /**
  * The list under the pins: the chats in no section on top, then each section in the person's order under its label,
- * its chats in the list's own order (`rows`': what waits for you, then what spoke last). A section with no chat on show
+ * its chats in the list's own order (`rows`': what spoke last first). A section with no chat on show
  * (all pinned or archived) has no label; a folded one (`folded`: ids, isFolded) is its label alone. Once a label of
  * the person's own shows, the chats in none have theirs too, Bots (BOTS); with none, the list is the chats alone.
  * Hidden comes last, and its dot is only for a bot that needs the person: a new message in a hidden bot stays quiet.

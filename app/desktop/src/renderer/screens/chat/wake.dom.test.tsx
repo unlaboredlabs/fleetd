@@ -35,9 +35,11 @@ const action = (summary: string, seconds = 1) => ({
 type Answer = Awaited<ReturnType<RawCall>>;
 async function openSteps(answer: (tool: string, input: unknown) => Answer | Promise<Answer>) {
   await Promise.all([loadStepWords(), preloadRecentSteps()]);
+  const me = { personId: "p_owner", name: "Sam", role: "owner", createdAt: at(0) };
   const { hub, push } = fakeHub(() => Promise.resolve(ok({})));
   const call = vi.fn<RawCall>((tool, input) => {
     if (tool === "agents_list" || tool === "agent_work") return Promise.resolve(answer(tool, input));
+    if (tool === "hub_info") return Promise.resolve(ok({ version: "0.9.0", protocol: 1, busy: [], admin: me.role === "owner", people: 3, me: { ...me } }));
     return Promise.resolve(ok(tool === "status_get" ? { rows: [] } : { orders: [] }));
   });
   const layer = createDataLayer({ ...hub, call });
@@ -63,7 +65,7 @@ async function openSteps(answer: (tool: string, input: unknown) => Answer | Prom
     const pulse = sparkAt === undefined ? {} : { spark: { endAt: at(sparkAt), samples: [16] } };
     push({ t: "live", frame: { at: since, full: true, lanes: [liveLane(laneId, "working", { activity, ...pulse })] } });
   };
-  return { push, call, state, layer, thinking, render };
+  return { push, call, state, layer, thinking, render, me };
 }
 
 it("recovers on a resumed snapshot even with a lost response and the same activity, ignoring late work", async () => {
@@ -154,4 +156,31 @@ it("says a warning whole, on as many lines as it takes: it ends with what to do"
   }, { timeout: 4000 });
   // The box that lets a passing word give way to the next keeps it to one line, cut at the chat's width.
   expect(line?.children).toHaveLength(0);
+});
+
+it("says a stop whole, over the wait for a reply, with the way to its settings for who can end it", async () => {
+  const { layer, state, me } = await openSteps(() => agents());
+  const label = "Stopped: Claude key is out of credit. Add credit to it, or pick another model. It goes on by itself then.";
+  const stop = { why: "credit" as const, provider: "Claude", line: "Claude key is out of credit" };
+  const own = { ...stop, person: "p_member" };
+  // Whose own sign-in it is ends that one, and nobody else, an owner neither. A question open beside it changes nothing.
+  for (const [personId, admin, stopped, buttons] of [
+    ["p_owner", true, stop, ["Open AI & models"]],
+    ["p_member", false, stop, []],
+    ["p_member", false, own, ["Open AI & models"]],
+    ["p_owner", true, own, []],
+  ] as const) {
+    Object.assign(me, { personId, role: admin ? "owner" : "member" });
+    await update(() => void layer.queryClient.invalidateQueries());
+    await update(() => layer.store.setState({
+      me: personId,
+      chatStates: { [projectKey(project)]: { ...state, leadWorking: false, needsYou: true, waitEndedNotice: { at: at(-60), label, tone: "danger", stop: stopped } } },
+    }));
+    await vi.waitFor(async () => {
+      await settle();
+      const shown = row.host.querySelector('[data-wake="activity"]');
+      expect(shown?.textContent).toContain(label);
+      expect([...(shown?.querySelectorAll("button") ?? [])].map((x) => x.textContent)).toEqual(buttons);
+    }, { timeout: 4000 });
+  }
 });

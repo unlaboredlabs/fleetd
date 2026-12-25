@@ -17,7 +17,7 @@ import { findPinsShown } from "../../messagePins";
 import { DaySheet, FindView, useChatFind } from "./ChatFind";
 import { returnToChat } from "./returnToChat";
 import { listTime } from "../../chatView";
-import { BOT_ADMIN_ONLY, isArchived, mergesOf, repoText, type ProjectSummary, type TodoItem } from "../../desktop";
+import { BOT_ADMIN_ONLY, isArchived, mergesOf, repoText, stoppedOf, type ProjectSummary, type TodoItem } from "../../desktop";
 import { everyoneIn } from "../../../../desktop/src/shared/pairing";
 import { heldForMe, heldValue } from "../../botMemory";
 import { mine, needsMe } from "../../lists";
@@ -34,6 +34,7 @@ import { deleteProject, readForDelete, readInfo, setArchived, withPart, type Inf
 import { agentGroups, agentsListed, checklist, endedDetail, deleteBlocked, deleteWords, glanceOf, machineName, merges, mergesByDay, openChanges, runningFor, type AgentLine, type DeleteWords } from "./model";
 import { AgentLive, Hero, Landed } from "./InfoHero";
 import { useBot } from "../../ui/botState";
+import { OpenModels, useEndsStop } from "../../ui/OpenModels";
 import { errorWords, Problem, useBotLocked } from "./parts";
 import { artifactsShown } from "../artifacts/model";
 import { countValue, dmsShown } from "../dms/model";
@@ -191,6 +192,8 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
   const orders = slice?.orders ?? [];
   const me = slice?.me;
   const botState = useBot(key);
+  const stop = useHubSelect((s) => stoppedOf(s.chatStates[key]));
+  const canEnd = useEndsStop(stop);
   const machine = useMemo(() => machineName(machines, p.machineId, paired.cloud === true), [machines, p.machineId, paired.cloud]);
   const archived = isArchived(p);
   const dms = dmsShown(hub);
@@ -370,11 +373,13 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
       contentContainerStyle={{ paddingBottom: space.xxl }}
       refreshControl={<RefreshControl refreshing={false} onRefresh={() => reload(true)} tintColor={t.secondary} />}
     >
-      <Hero project={p} state={botState} glance={glance} days={days} onBot={editable ? editIcon : undefined} />
+      <Hero project={p} state={botState} stopped={stop?.line} glance={glance} days={days} onBot={editable ? editIcon : undefined} />
 
       {waits || heldCount > 0 || attention.length > 0 ? (
         <ListSection header="Needs attention" plain>
-          {waits ? (
+          {stop !== undefined && canEnd && pending.length === 0 ? (
+            <View style={styles.item}><OpenModels stop={stop} /></View>
+          ) : waits ? (
             <ListRow
               title="Waiting for you"
               {...(pending.length > 1 ? { value: String(pending.length) } : {})}

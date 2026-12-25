@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { chatState } from "../src/hub/chat/flow.ts";
 import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
 import { executors } from "../src/hub/executor/index.ts";
 import { launchIds } from "../src/hub/executor/launch_call.ts";
@@ -91,6 +92,36 @@ test("a usage reset admits parked agents in order as slots free", async () => {
   }
   expect(board.agents(project)).toMatchObject({ running: 0, queued: 0 });
   kit.hub.shutdown.abort();
+});
+
+test("an agent whose model key ran out of credit stops its bot, and goes on by itself once the key is taken again", async () => {
+  const kit = tasksKit();
+  const { hub, clock, t } = kit;
+  kit.ports.parkedOf = parkedOf;
+  const accounts = new ClaudeAccountStore(hub.db);
+  accounts.putHubApi({ sealedOn: [{ machineId: "lab-a", fingerprint: "ab12cd34" }], updatedAt: t.nowIso() });
+  hub.db.conn.query("INSERT INTO people (person_id, name, role, created_ms) VALUES ('p_adaadaad', 'Ada', 'owner', 0)").run();
+  kit.ports.claudeAccountKey = () => "hub" as never;
+  kit.ports.usageGate = () => usage(hub).gateFor("lab-a", "hub") as never;
+  const stop = { why: "credit", provider: "claude", line: "Claude key is out of credit" };
+  const { taskId } = await kit.spawn("Add a cart", "read");
+  accounts.setThreadAccountKey("lab-a", "s1", "hub");
+  kit.threadRow("s1", "failed", "", { model: "claude-opus-5-5" });
+  kit.thread("thread.usage_limited", "s1", { runId: "r1", model: "claude-opus-5-5", usageAccount: "hub", usageClass: "usage_limit", stop });
+  await usage(hub).drain();
+  await t.sweep();
+  // Its lead has nothing waiting: the bot is stopped all the same, and the agent waits, no failure told.
+  expect(chatState(hub, kit.lead.projectRef)).toMatchObject({ needsYou: true, needsYouFor: ["p_adaadaad"], waitEndedNotice: { stop } });
+  expect(t.get(taskId)).toMatchObject({ state: "idle", parked: { stop } });
+  expect(t.get(taskId)?.recovery).toBeUndefined();
+  expect(kit.ports.wakes).toEqual([]);
+  kit.thread("thread.completed", "elsewhere", { model: "claude-opus-5-5", usageAccount: "hub", runId: "r2" });
+  clock.ms += 61_000;
+  await usage(hub)["tick"]();
+  await t.sweep();
+  await t.startsRecorded();
+  expect(kit.ports.sends).toHaveLength(1);
+  hub.shutdown.abort();
 });
 
 async function limitedWriter() {

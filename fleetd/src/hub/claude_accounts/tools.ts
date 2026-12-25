@@ -310,6 +310,8 @@ export async function testAccount(hub: Hub, account: ClaudeAccount, held: Claude
     const sub = s.subscription(accountKey(account));
     if (sub) s.putSubscription(accountKey(account), { ...sub, lastTest: tried });
   }
+  // What the account's refusal stopped goes on now, not at its next try.
+  if (ok) void hub.peek<Usage>("usage")?.stopsAgain().catch((error) => console.warn("usage: stopped work wasn't tried again:", error));
   // A new bot's intro held for want of a working Claude starts now.
   if (ok) void resumeAllIntros(hub).catch((error) => console.warn("intros: not started:", error));
   return tried;

@@ -32,7 +32,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { capsuleOf, findPinsShown } from "../messagePins";
 import { arrivalsOf, ENTER_MS, rowKeyOf, type Arrival, type Arrivals } from "../arrivals";
 import { agentName, answersOf, directReplyOf, farFailure, farOpening, farStep, isBotRelay, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, foldPictures, sentStrip, type Picture, cardOf, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, returnOffset, sameRow, seenSeq, selectThread, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, typedOffset, unmarked, viaNote, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
-import { archivedWords, deletedWords, isArchived, messagePlaceholder, chatItems, emptyChat, blockedStatus, holds, leadRun, onlyHello, leadStart, pickTransientStatus, replied, showBlock, transientStatusExpiryMs, useOwnTurn, useWakeHold, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem, type HumanRequest, type ProjectSummary, type SecretRequestItem, proposal, connectedLine, type Proposal } from "../desktop";
+import { archivedWords, deletedWords, isArchived, messagePlaceholder, chatItems, emptyChat, blockedStatus, holds, leadRun, onlyHello, leadStart, pickTransientStatus, replied, showBlock, stoppedOf, transientStatusExpiryMs, useOwnTurn, useWakeHold, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem, type HumanRequest, type ProjectSummary, type SecretRequestItem, proposal, connectedLine, type Proposal } from "../desktop";
 import { shallowEqual, useHubMeta, useHubSelect, useSession, type RootParams } from "../hubContext";
 import { keptRunning } from "../machines";
 import { openPreview, type Stopped } from "../preview";
@@ -401,7 +401,8 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   const machineOffline = slice?.machineOffline === true;
   const needs = useHubSelect((s) => needsMe(s, chatKey));
   const agents = useHubSelect((s) => s.running[chatKey]);
-  const { text: status, busy } = chatStatus({ link, linkWord: linkWord?.text, working, start: leadStart(working, slice?.leadActivity), machineOffline, ours: slice?.ours === true, waitsOnMe: needs === true, agents, quiet });
+  const stopped = useHubSelect((s) => stoppedOf(s.chatStates[chatKey]) !== undefined) === true;
+  const { text: status, busy } = chatStatus({ link, linkWord: linkWord?.text, working, start: leadStart(working, slice?.leadActivity), machineOffline, ours: slice?.ours === true, waitsOnMe: needs === true, stopped, agents, quiet });
   // Its bot: done a moment after the lead's turn ends, as the desktop's chat title.
   const bot = useBot(chatKey, useJustDone(working));
   const openInfo = useCallback(() => {

@@ -1,4 +1,5 @@
 import type { ClaudeSealedOn, ClaudeTest, OpenaiKey } from "../../shared/contracts.ts";
+import type { Usage } from "../usage/service.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { CAP_CODEX, CAP_OPENAI_KEY, CAP_OPENAI_KEY_TEST, CAP_XAI_KEY, CAP_XAI_KEY_TEST } from "../../shared/node_link.ts";
 import { endpointProblem } from "../../shared/model_endpoint.ts";
@@ -130,6 +131,8 @@ async function testKey(hub: Hub, key: OpenaiKey, provider: Provider): Promise<Cl
   const s = accounts(hub);
   const now = s[`${provider}Key`]();
   if (now && now.updatedAt === key.updatedAt) s[provider === "xai" ? "putXaiKey" : "putOpenaiKey"]({ ...now, lastTest: tried });
+  // What the account's refusal stopped goes on now, not at its next try.
+  if (ok) void hub.peek<Usage>("usage")?.stopsAgain().catch((error) => console.warn("usage: stopped work wasn't tried again:", error));
   if (ok) void resumeAllIntros(hub).catch((error) => console.warn("intros: not started:", error));
   return tried;
 }

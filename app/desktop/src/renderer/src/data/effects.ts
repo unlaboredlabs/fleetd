@@ -134,8 +134,8 @@ export const effectsOf = (event: HubEvent, machines: Readonly<Record<string, unk
   if (startsWithAny(type, TRAIN_PREFIXES)) out.push(forProject("changes_list"));
   if (STATUS_TYPES.has(type) || startsWithAny(type, STATUS_PREFIXES)) out.push({ tool: "status_get" });
   else if (shapesOrders) out.push({ tool: "status_get", ...(bots && { bots }), ...(bots && !startsWithAny(type, STATUS_OWN) && { quiet: true as const }) });
-  // A usage pause where Settings shows it (AI's Claude row, People, a machine's page): gone once Resume lifts it.
-  if (type.startsWith("usage.") || type === "thread.usage_limited") out.push({ tool: "usage_status" }, { tool: "claude_accounts_get" }, { tool: "model_accounts_get" });
+  // A usage pause where Settings shows it (AI's rows and their keys' last Test, People, a machine's page): gone once Resume lifts it.
+  if (type.startsWith("usage.") || type === "thread.usage_limited") out.push({ tool: "usage_status" }, { tool: "claude_accounts_get" }, { tool: "model_accounts_get" }, { tool: "openai_status" }, { tool: "antigravity_status" }, { tool: "xai_status" });
   // Only the open order's time reads: they are scoped `{ kind: "order", workstreamId }`, matched inside `scope`.
   // time_spans is paged; its view fetches new pages itself, so it is not refetched whole here.
   if (startsWithAny(type, TIME_PREFIXES) || TIME_TYPES.has(type)) {

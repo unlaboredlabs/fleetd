@@ -42,6 +42,7 @@ import { mono, shape, space, type, useTheme } from "../theme";
 import { Avatar, type Pictured } from "../ui/Avatar";
 import { useAnnounceChange } from "../ui/announce";
 import { haptics } from "../ui/haptics";
+import { OpenModels, useEndsStop } from "../ui/OpenModels";
 import { SWAP_LEAVE_MS, swapInAfter, swapLeave, useReduceMotion } from "../ui/motion";
 import { readTurnSteps, TurnStepsReader, type TurnStepsView } from "../turnSteps";
 import { Shimmer } from "../ui/Shimmer";
@@ -72,8 +73,9 @@ export function WakeRow({
   title: string;
   picture: Pictured | undefined;
 }) {
-  if (wake === undefined && status !== undefined) {
-    return <ActivityStatusRow status={status} title={title} picture={picture} />;
+  // A bot that stopped says so in place of a wait, too: nothing it waits for comes until someone ends the stop.
+  if (status !== undefined && (wake === undefined || status.stop !== undefined)) {
+    return <ActivityStatusRow chatKey={chatKey} status={status} title={title} picture={picture} />;
   }
   if (wake === undefined) return null;
   if (wake.phase === "held" && needsModel(wake.reason)) return <ModelWait title={title} picture={picture} />;
@@ -105,20 +107,28 @@ function ModelWait({ title, picture }: { title: string; picture: Pictured | unde
 }
 
 /** Transient `chat.activity` status under the lead's bubble while the lead is idle or after a wait-ending event. */
-function ActivityStatusRow({ status, title, picture }: { status: TransientStatus; title: string; picture: Pictured | undefined }) {
+function ActivityStatusRow({ chatKey, status, title, picture }: { chatKey: Key; status: TransientStatus; title: string; picture: Pictured | undefined }) {
   const t = useTheme();
   const reduce = useReduceMotion();
+  const canEnd = useEndsStop(status.stop);
   const pose = status.tone === "danger" ? "error" : "idle";
+  // A warning says why and what to do about it: it wraps, where a passing word gives way on one line.
+  const color = status.tone === "danger" ? t.danger : status.tone === "warning" ? t.warning : undefined;
   return (
     <Animated.View entering={FadeIn.duration(reduce ? 0 : 280)}>
-      <View style={styles.row} accessibilityRole="text" accessibilityLabel={status.label}>
+      <View style={styles.row} accessible={!canEnd} accessibilityRole="text" accessibilityLabel={status.label}>
         <Avatar name={title} size={BOT_SIZE} picture={picture} bot={pose} />
         <View style={styles.words}>
-          <Swap id={`activity:${status.label}`} reduce={reduce}>
-            <Text style={[type.subhead, { color: t.quiet }]} numberOfLines={1}>
-              {status.label}
-            </Text>
-          </Swap>
+          {color === undefined ? (
+            <Swap id={`activity:${status.label}`} reduce={reduce}>
+              <Text style={[type.subhead, { color: t.quiet }]} numberOfLines={1}>
+                {status.label}
+              </Text>
+            </Swap>
+          ) : (
+            <Text style={[type.subhead, { color }]}>{status.label}</Text>
+          )}
+          {canEnd && status.stop ? <View style={styles.way}><OpenModels stop={status.stop} /></View> : null}
         </View>
       </View>
     </Animated.View>
@@ -498,6 +508,7 @@ function ResumeUsage({ machineId }: { machineId: string }) {
 
 const styles = StyleSheet.create({
   row: { flexDirection: "row", alignItems: "center", gap: space.sm + 2, paddingTop: space.sm, paddingBottom: space.xs },
+  way: { width: "100%", marginTop: space.sm },
   words: { flex: 1, flexDirection: "row", flexWrap: "wrap", alignItems: "baseline", columnGap: space.sm + 2 },
   said: { flexShrink: 1 },
   // The words leaving: over the new words' box, no wider (cut short with an ellipsis).

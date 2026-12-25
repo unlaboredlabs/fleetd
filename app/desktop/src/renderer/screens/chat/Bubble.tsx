@@ -39,7 +39,7 @@ import { MessageReceipt, ReceiptMarkView } from "./Composer";
 import { shortClock } from "./format";
 import { ENTER_MS, isBotRelay, isMineRow, viaOf, type Arrival, type Row } from "./model";
 import { Picture } from "./picture";
-import { plainText } from "./plain";
+import { plainText } from "../../../shared/plain";
 import { useLooked } from "./looked";
 import { foldImages, sentStrip, STRIP_BOX, type Shot } from "./shots";
 import { BotRelayWaiting } from "./RelayLabel";

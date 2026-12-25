@@ -121,6 +121,7 @@ test("a lead's text can't approve a command, answer the person's question or rin
   const { hub, texts, done } = twoBots();
   try {
     // Storefront's lead asked its person a question, and a command waits on their approval.
+    chat(hub).add(SHOP, { author: "lead", text: "Hi." });
     chat(hub).add(SHOP, { author: "lead", text: "Ship the redesign on Friday?" });
     const request = approvals(hub).create({
       projectRef: SHOP,
