@@ -9,6 +9,7 @@ import { MENU_COMMANDS } from "./menu";
 import { MAC_PANES } from "./macSetup";
 import { IPC, type InvokeChannel } from "./channels";
 import type { HubError } from "./hub";
+import { REPLAY_EVENT_MAX } from "./metricsGrant";
 
 // A call's input as JSON, at most: in hub.ts, which has no zod, so the hub client reads it without these schemas
 // (the web's first load would otherwise carry zod for one number).
@@ -584,6 +585,11 @@ export const REQUESTS = {
   [IPC.menuBarFit]: z.tuple([z.number().int().min(80).max(4000)]),
   [IPC.menuBarHide]: none,
   [IPC.menuBarMenu]: none,
+  [IPC.personalComputerState]: z.tuple([HubId]),
+  [IPC.personalComputerEnable]: z.tuple([HubId]),
+  [IPC.personalComputerDisable]: z.tuple([HubId]),
+  [IPC.personalComputerStop]: z.tuple([HubId, z.string().min(1).max(1024)]),
+  [IPC.personalComputerActive]: none,
   [IPC.projectsPickFolder]: none,
   [IPC.projectsReadDrop]: z.tuple([DropPath]),
   [IPC.softwareCompositing]: none,
@@ -600,6 +606,9 @@ export const REQUESTS = {
     z.null(), z.enum(["account_connected", "approval_answered"]),
     z.strictObject({ key: z.string().max(128), screen: z.string().max(32) }),
   ])]),
+  [IPC.appReplay]: z.tuple([HubId, z.strictObject({
+    key: z.string().max(128), session: z.uuid(), window: z.uuid(), events: z.array(z.string().max(REPLAY_EVENT_MAX)).max(5000),
+  }).nullable()]),
   [IPC.appPresence]: z.tuple([z.boolean().nullable()]),
   [IPC.appLog]: z.tuple([ErrorReport]),
   [IPC.appReportProblem]: z.tuple([z.string().max(20_000).nullable()]),

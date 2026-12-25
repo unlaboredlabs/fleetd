@@ -4,7 +4,6 @@
 // screen/app control is actually requested; commands and files never spawn it or trigger macOS permissions.
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
-import { dirname, join } from "node:path";
 import {
   PC_REFUSE,
   pcMissingPermissionMessage,
@@ -37,17 +36,14 @@ export interface MacScreenTransport {
 
 const DEFAULT_TIMEOUT_MS = 20_000;
 
-/** Locates `fleetd-mac-screen` inside a packaged `fleetd.app` or via explicit override/env. */
+/**
+ * The `fleetd-mac-screen` the desktop app names (`macScreenHelperPath`), or the environment does. Never looked for in the
+ * app's own bundle: a build has it before the app can walk the person through what it needs, and must not use it then.
+ */
 export function resolveMacScreenHelperPath(configured?: string): string | undefined {
   const candidates: string[] = [];
   if (configured) candidates.push(configured);
   if (process.env.FLEETD_MAC_SCREEN_HELPER) candidates.push(process.env.FLEETD_MAC_SCREEN_HELPER);
-  const resPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
-  if (typeof resPath === "string" && resPath) {
-    // Packaged macOS bundle: <App>/Contents/Resources -> <App>/Contents/Helpers/fleetd-mac-screen
-    candidates.push(join(dirname(resPath), "Helpers", "fleetd-mac-screen"));
-    candidates.push(join(resPath, "fleetd-mac-screen"));
-  }
   for (const p of candidates) {
     if (existsSync(p)) return p;
   }
@@ -385,8 +381,8 @@ export class MacScreenController {
     if (!bin) {
       return {
         error:
-          `The macOS screen helper isn't bundled in this build of fleetd on ${this.computerName}. ` +
-          "Update or reinstall the signed fleetd desktop app to use screen and app control.",
+          `This version of the fleetd app on ${this.computerName} can't show its screen or control its apps yet. ` +
+          "Commands and files work there.",
       };
     }
     this.transport = new ProcessMacScreenTransport(bin);
@@ -559,6 +555,14 @@ export class MacScreenController {
       return hadActive || hadQueued || wasHeld || res.releasedButtons > 0 || res.releasedKeys > 0;
     }
     return hadActive || hadQueued || wasHeld;
+  }
+
+  /** Lets go of what is held down between actions, and stops no action. */
+  async releaseHeld(): Promise<boolean> {
+    if (!this.hasHeldInput()) return false;
+    await this.transport?.releaseAndReset(false);
+    this.clearHeldInput();
+    return true;
   }
 
   async shutdown(): Promise<void> {

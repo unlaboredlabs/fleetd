@@ -10568,6 +10568,19 @@ export type RequestKind = "secret" | "approval";
  */
 export type RequestState = "open" | "stored" | "withdrawn" | "approved" | "denied" | "ran" | "failed";
 
+/** A person's own answer to the apps' question about masked replays. Absent: not answered. */
+export type ReplayAnswer = {
+  answer?: "no" | "yes";
+  next?: string;
+  truncated?: boolean;
+};
+
+export type ReplayAnswerGetInput = Record<string, never>;
+
+export type ReplayAnswerSetInput = {
+  answer: "no" | "yes";
+};
+
 /** Where an order's `requested_at` came from. */
 export type RequestedBasis = "source" | "chat" | "opened";
 
@@ -14819,6 +14832,8 @@ export interface ToolMap {
   push_device_remove: { input: PushDeviceRemoveInput; output: PushDeviceRemoveOutput };
   push_devices_list: { input: PushDevicesListInput; output: PushDevicesListOutput };
   push_relay_set: { input: PushRelaySetInput; output: PushRelaySetOutput };
+  replay_answer_get: { input: ReplayAnswerGetInput; output: ReplayAnswer };
+  replay_answer_set: { input: ReplayAnswerSetInput; output: ReplayAnswer };
   requests_list: { input: RequestsListInput; output: RequestsListOutput };
   review_amend: { input: ReviewAmendInput; output: ReviewAmendOutput };
   review_choose: { input: ReviewChooseInput; output: ReviewChooseOutput };

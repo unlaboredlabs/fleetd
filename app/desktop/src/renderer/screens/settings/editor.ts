@@ -1,6 +1,5 @@
 // The Prompts editor's rules, kept pure so they are tested without a screen.
 import type { PromptDetail, PromptScope, PromptSetOutput, PromptWarning, ProjectRef } from "./contracts";
-import type { SettingsRoute } from "./route";
 
 /** Whose texts the page shows: hub-wide, or one project's (which falls back to hub-wide where it has no edit). */
 export type Scope = { readonly kind: "hub" } | { readonly kind: "project"; readonly ref: ProjectRef };
@@ -58,20 +57,6 @@ export function synced(before: Filled | null, d: PromptDetail, scope: string, ed
 /** The level and project a save or reset of an out-of-date edit changes: the one that owns it, whatever scope is shown. */
 export function updateTarget(d: PromptDetail, s: Scope): { scope: PromptScope; projectRef?: ProjectRef } {
   return d.stale?.scope === "project" && s.kind === "project" ? { scope: "project", projectRef: s.ref } : { scope: "global" };
-}
-
-/** Where the page opens: the route, unless a kept draft for another prompt or scope would be dropped, in which case
- * it opens on the draft and asks before following the route. */
-export function startOn(
-  kept: { filled: Filled; text: string } | null,
-  route: Pick<SettingsRoute, "prompt" | "for">,
-): { scope: Scope; id: string | null; ask: { scope: Scope; id: string | null } | null } {
-  const target = { scope: parseScope(route.for), id: route.prompt };
-  if (!kept || kept.text === kept.filled.text) return { ...target, ask: null };
-  const here = { scope: parseScope(kept.filled.scope), id: kept.filled.id };
-  const to = { scope: target.scope, id: target.id ?? here.id };
-  const same = scopeKey(to.scope) === kept.filled.scope && to.id === here.id;
-  return { ...here, ask: same ? null : to };
 }
 
 /**

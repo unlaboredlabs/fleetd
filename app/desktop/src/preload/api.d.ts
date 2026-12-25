@@ -1,4 +1,4 @@
-import type { MetricsAction } from "../shared/metricsGrant";
+import type { MetricsAction, ReplayAction } from "../shared/metricsGrant";
 import type { LinkHandlerClaim, LinkHandlerStatus, NotifyRequest, OpenTarget } from "../shared/app";
 import type { MenuCommand } from "../shared/menu";
 import type { BrowserInput, HostAppHost, ProjectRef } from "../shared/contracts";
@@ -14,6 +14,7 @@ import type { MacHealthRead, MacHubUpdateOutcome, MacJoin, MacLeaveOutcome, MacP
 import type { MacPersonalPermissionKind, MacPersonalPermissionsStatus } from "../shared/macPersonalScreen";
 import type { MacMenuBarRead } from "../shared/macMenuBar";
 import type { KeyStore, PairOutcome, PairRequest, PairStart, Probe, SetupOutcome } from "../shared/pairing";
+import type { PersonalComputerActionResult, PersonalComputerActive, PersonalComputerSnapshot } from "../shared/personalComputer";
 import type { UpdatesState } from "../shared/updates";
 
 /** An artifact's version, as artifact_get names it. */
@@ -366,6 +367,16 @@ export interface FleetdApi {
     /** The icon's menu: Open fleetd, Open at Login, Quit. */
     menu(): Promise<void>;
   };
+  /** "Let bots use this computer" (src/main/personalComputer.ts): desktop-only (macOS and Linux). */
+  readonly personalComputer: {
+    state(hub: HubId): Promise<PersonalComputerSnapshot>;
+    enable(hub: HubId): Promise<PersonalComputerActionResult>;
+    disable(hub: HubId): Promise<PersonalComputerActionResult>;
+    stop(hub: HubId, runId: string): Promise<PersonalComputerActionResult>;
+    active(): Promise<PersonalComputerActive>;
+    subscribe(hub: HubId, listener: (snapshot: PersonalComputerSnapshot) => void): () => void;
+    subscribeActive(listener: (active: PersonalComputerActive) => void): () => void;
+  };
   readonly projects: {
     /** A native folder picker; null when cancelled. */
     pickFolder(): Promise<string | null>;
@@ -413,6 +424,8 @@ export interface FleetdApi {
      */
     presence(on: boolean | null): Promise<boolean>;
     metrics?(hub: HubId, action: MetricsAction): void;
+    /** Sends part of a masked replay (renderer/src/replay), or with no events asks whether to record; null ends it and drops what is unsent. False: stop recording. Never rejects. */
+    replay?(hub: HubId, action: ReplayAction): Promise<boolean>;
     /** The menu commands enabled now; main greys out the other menu items. */
     setMenuState(enabled: ReadonlyArray<MenuCommand>): Promise<void>;
     /** Logs an error the page caught to the app log (main scrubs it). Never rejects. */

@@ -13,7 +13,8 @@ describe("Settings' search for a member", () => {
     const found = (available: boolean) => searchSettings("collect", optionsFor(false, true, false, true, false, false, false, available)).map((o) => o.key);
     expect(found(true)).toContain("general.analytics");
     expect(found(false)).not.toContain("general.analytics");
-    expect(optionsFor(false).some((o) => o.key === "general.analytics")).toBe(false);
+    expect(optionsFor(false).some((o) => o.key === "general.analytics" || o.key === "general.replays")).toBe(false);
+    expect(searchSettings("recording", optionsFor(false, true, false, true, false, false, false, true)).map((o) => o.key)).toContain("general.replays");
   });
 
   it("offers no Hub page or option", () => {
