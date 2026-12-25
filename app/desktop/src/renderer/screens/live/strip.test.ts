@@ -7,7 +7,7 @@ import { heightsOf, levelOf } from "./PixelStrip";
 import { doingWords, selectStrip, sparkAt, stripHeadline, stripOf } from "./strip";
 import { nowLine } from "../agents/model";
 import { atTime, describe as describeLane } from "./words";
-import { checksProgress, idleWords, mergeWords } from "./waits";
+import { checksProgress, idleWords, mergeWords, queuedWords } from "./waits";
 import { withoutOldChecks } from "./words";
 
 const lane = (over: Partial<AgentLane> & Pick<AgentLane, "laneId" | "status">): AgentLane => ({ role: "implementer", title: over.laneId, ...over });
@@ -213,6 +213,18 @@ describe("waits", () => {
     // No count of reviews: the board's isn't the round's reviewers.
     expect(mergeWords(7, pr("reviewing"))).toEqual({ words: "#7 in review" });
     expect(mergeWords(7, pr("merging")).words).toBe("#7 merging");
+  });
+  it("names fleetd's computers instead of the internal hosted runner id", () => {
+    expect(queuedWords("machine hosted is offline")).toEqual({
+      words: "waiting for fleetd's computers to come back online",
+      stuck: true,
+    });
+    expect(queuedWords("machine devbox is offline")).toEqual({
+      words: "waiting for devbox to come back online",
+      stuck: true,
+    });
+    expect(stripOf([lane({ laneId: "h", status: "queued", statusReason: "machine hosted is offline" })]).lanes[0]?.doing).toBe("fleetd's computers offline");
+    expect(stripOf([lane({ laneId: "d", status: "queued", statusReason: "machine devbox is offline" })]).lanes[0]?.doing).toBe("devbox offline");
   });
 });
 

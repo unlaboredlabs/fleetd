@@ -152,6 +152,8 @@ export const effectsOf = (event: HubEvent, machines: Readonly<Record<string, unk
   // A chat's agent card that isn't in the live list reads its task by id: read again on that task's own events.
   const taskId = type.startsWith("task.") ? dataField(event, "taskId") : undefined;
   if (taskId !== undefined) out.push({ tool: "task_get", where: { taskId } });
+  // A closed turn's popover reads the project's tasks_list: keep it fresh as tasks start and finish.
+  if (type.startsWith("task.")) out.push(forProject("tasks_list"));
   const projectScoped = startsWithAny(type, ["workstream.", "lead.", "thread."]) || type === "project.settings";
   if (projectScoped && pWhere !== undefined) {
     out.push({ tool: "project_get", where: pWhere });

@@ -1,9 +1,11 @@
 // A chat message as the hub keeps and reads it, without the database (index.ts stores them): the limits, a new
 // message's shape, its row's JSON, and when a chat needs the person.
 import { greeting, questionParts } from "../../../../app/desktop/src/shared/chatQuestions.ts";
+import { connectAsk } from "../../../../app/desktop/src/shared/contracts/connectAsk.ts";
 import { isBotCard } from "../../../../app/desktop/src/shared/proposal.ts";
 import type {
   ArtifactPublished,
+  AskBlock,
   AttachmentRef,
   ChatAuthor,
   ChatChip,
@@ -15,6 +17,7 @@ import type {
   ChatMentionOrigin,
   ChatMessage,
   ChatNudge,
+  ChatPart,
   ChatReplyTo,
   LeadText,
   MemoryRefreshed,
@@ -331,4 +334,66 @@ export function waitsFor(waiting: (PersonId | undefined)[], onHub: (person: Pers
 export function nudgeWaiting(nudge: ChatNudge, now: number): boolean {
   const at = parseMs(nudge.at);
   return nudge.cleared === undefined && at !== undefined && now - at < CHAT_NUDGE_MS;
+}
+
+const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+
+function askKey(block: AskBlock): string {
+  const connect = connectAsk(block);
+  if (connect !== undefined) return `connect:${connect.connect}:${connect.repo?.toLowerCase() ?? ""}`;
+  return `ask:${block.question.trim().replace(/\s+/gu, " ").toLowerCase()}`;
+}
+
+function mentionsAsk(text: string, block: AskBlock): boolean {
+  const connect = connectAsk(block);
+  if (connect === undefined) return true;
+  if (connect.connect === "github") {
+    if (connect.repo !== undefined) {
+      const repo = connect.repo.toLowerCase();
+      const slug = repo.includes("/") ? repo.slice(repo.indexOf("/") + 1) : repo;
+      if (text.toLowerCase().includes(repo)) return true;
+      if (slug.length >= 2 && new RegExp(`\\b${escapeRe(slug)}\\b`, "iu").test(text)) return true;
+    }
+    return /\bgithub\b/iu.test(text);
+  }
+  if (connect.connect === "google") return /\b(?:google|gmail|calendar|drive|docs|sheets)\b/iu.test(text);
+  if (connect.connect === "notion") return /\bnotion\b/iu.test(text);
+  if (connect.connect === "paper") return /\bpaper\b/iu.test(text);
+  return true;
+}
+
+/**
+ * Drops any `ask` card from a new lead message when the same card was dismissed earlier in `history` and the person
+ * hasn't brought it up since: Dismiss means "not now", so the lead doesn't post the card again.
+ */
+export function stripDismissedAsks(
+  text: string,
+  parts: ChatPart[] | undefined,
+  history: readonly ChatMessage[],
+): { text: string; parts: ChatPart[] | undefined } {
+  if (!parts?.some((p) => p.block?.kind === "ask")) return { text, parts };
+  const dismissed = new Map<string, AskBlock>();
+  for (const m of history) {
+    if (m.history !== undefined) continue;
+    if (m.author === "lead" && m.state === "final") {
+      for (const p of m.parts ?? []) {
+        if (p.block?.kind === "ask" && p.dismissed === true && p.connected !== true) {
+          dismissed.set(askKey(p.block), p.block);
+        }
+      }
+    } else if (m.author === "human") {
+      for (const [k, block] of dismissed) {
+        if (mentionsAsk(m.text, block)) dismissed.delete(k);
+      }
+    }
+  }
+  if (dismissed.size === 0) return { text, parts };
+  const drop = parts.filter((p) => p.block?.kind === "ask" && dismissed.has(askKey(p.block)));
+  if (drop.length === 0) return { text, parts };
+  let out = text;
+  for (const p of [...drop].sort((a, b) => b.start - a.start)) {
+    out = `${out.slice(0, p.start)}${out.slice(p.end)}`;
+  }
+  const clean = out.replace(/\n{3,}/gu, "\n\n").trim();
+  return { text: clean, parts: clean === "" ? undefined : split(clean) };
 }

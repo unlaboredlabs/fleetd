@@ -168,6 +168,68 @@ test("dismissing an ask clears Needs you, persists without a human answer and wa
   done();
 });
 
+test("a dismissed Connect card is taken as not now and not posted again until the person brings it up", async () => {
+  const { call, hub, done } = withFlow();
+  try {
+    const wakes: { text?: string }[] = [];
+    leads(hub).wakes.trigger = (_, trigger) => { wakes.push(trigger as { text?: string }); };
+    const c = chat(hub);
+    const ghCard = (repo: string, question: string) =>
+      `\`\`\`fleetd-block\n${JSON.stringify({ v: 1, kind: "ask", connect: "github", repo, question })}\n\`\`\``;
+    const googleCard = (question: string) =>
+      `\`\`\`fleetd-block\n${JSON.stringify({ v: 1, kind: "ask", connect: "google", question })}\n\`\`\``;
+
+    // Post a GitHub repo card and dismiss it.
+    const first = c.add(PROJECT, { author: "lead", text: `Can't reach it.\n\n${ghCard("acme/private", "To read acme/private")}`, createdMs: 1_000 }).message;
+    expect(await call(human, "chat_ask_dismiss", { projectRef: PROJECT, messageId: first.messageId, part: 1 })).toEqual({ ok: true });
+    expect(wakes[0]?.text).toContain("not now");
+    expect(wakes[0]?.text).toMatch(/retry|post the same card again/i);
+
+    // Lead tries to post the same repo card again (even reworded) right after dismiss: stripped, prose kept, no Needs you.
+    const repeat = c.add(PROJECT, { author: "lead", text: `I retried, still can't reach it.\n\n${ghCard("acme/private", "Grant access to acme/private")}`, createdMs: 2_000 }).message;
+    expect(repeat.text).toBe("I retried, still can't reach it.");
+    expect(repeat.parts?.some((p) => p.block?.kind === "ask")).toBeFalsy();
+    expect(chatState(hub, PROJECT).needsYou).toBe(false);
+
+    // Same on the streamed-message finish() path.
+    const streamed = c.add(PROJECT, { author: "lead", text: "", streaming: true, createdMs: 2_500 }).message;
+    const finished = c.finish(streamed, `Still blocked.\n\n${ghCard("acme/private", "Allow acme/private")}`);
+    expect(finished.text).toBe("Still blocked.");
+    expect(finished.parts?.some((p) => p.block?.kind === "ask")).toBeFalsy();
+    expect(chatState(hub, PROJECT).needsYou).toBe(false);
+
+    // An unrelated human message does not unlock the dismissed repo card, while a different repo is allowed.
+    c.add(PROJECT, { author: "human", text: "How is the other task going?", createdMs: 3_000 });
+    const stillBlocked = c.add(PROJECT, { author: "lead", text: `Still going.\n\n${ghCard("acme/private", "To read acme/private")}`, createdMs: 4_000 }).message;
+    expect(stillBlocked.parts?.some((p) => p.block?.kind === "ask")).toBeFalsy();
+    const otherRepo = c.add(PROJECT, { author: "lead", text: ghCard("acme/other", "To read acme/other"), createdMs: 4_500 }).message;
+    expect(otherRepo.parts?.[0]?.block).toMatchObject({ kind: "ask", connect: "github", repo: "acme/other" });
+
+    // Once the person brings the repo up again, the card can be posted again.
+    c.add(PROJECT, { author: "human", text: "Actually let's connect acme/private now", createdMs: 5_000 });
+    const reopened = c.add(PROJECT, { author: "lead", text: ghCard("acme/private", "To read acme/private"), createdMs: 6_000 }).message;
+    expect(reopened.parts?.[0]?.block).toMatchObject({ kind: "ask", connect: "github", repo: "acme/private" });
+
+    // Same for other Connect cards and plain asks.
+    const g1 = c.add(PROJECT, { author: "lead", text: googleCard("To send the email"), createdMs: 7_000 }).message;
+    expect(await call(human, "chat_ask_dismiss", { projectRef: PROJECT, messageId: g1.messageId, part: 0 })).toEqual({ ok: true });
+    const g2 = c.add(PROJECT, { author: "lead", text: `Okay.\n\n${googleCard("Connect Google to email")}`, createdMs: 8_000 }).message;
+    expect(g2.text).toBe("Okay.");
+    expect(g2.parts?.some((p) => p.block?.kind === "ask")).toBeFalsy();
+
+    const a1 = c.add(PROJECT, { author: "lead", text: askCard("Ship to prod now?"), createdMs: 9_000 }).message;
+    expect(await call(human, "chat_ask_dismiss", { projectRef: PROJECT, messageId: a1.messageId, part: 0 })).toEqual({ ok: true });
+    const a2 = c.add(PROJECT, { author: "lead", text: `Checking again.\n\n${askCard("Ship to prod now?")}`, createdMs: 10_000 }).message;
+    expect(a2.text).toBe("Checking again.");
+    expect(a2.parts?.some((p) => p.block?.kind === "ask")).toBeFalsy();
+    c.add(PROJECT, { author: "human", text: "What about shipping?", createdMs: 11_000 });
+    const a3 = c.add(PROJECT, { author: "lead", text: askCard("Ship to prod now?"), createdMs: 12_000 }).message;
+    expect(a3.parts?.[0]?.block).toMatchObject({ kind: "ask", question: "Ship to prod now?" });
+  } finally {
+    done();
+  }
+});
+
 test("a Connect ask waits until the service is connected, then says so and wakes the lead once; one sent after settles at once", async () => {
   const { hub, call, done } = withFlow();
   const wakes: unknown[] = [];
@@ -248,12 +310,13 @@ test("a question answered beside a Connect card keeps its answer, and the card i
   const { hub, done } = withFlow();
   try {
     const c = chat(hub);
-    const connect = `\`\`\`fleetd-block\n${JSON.stringify({ v: 1, kind: "ask", connect: "google", question: "To send the report" })}\n\`\`\``;
+    const connect = (service: "google" | "notion" | "paper") =>
+      `\`\`\`fleetd-block\n${JSON.stringify({ v: 1, kind: "ask", connect: service, question: "To send the report" })}\n\`\`\``;
     const lead = (...cards: string[]) => c.add(PROJECT, { author: "lead", text: cards.join("\n\n") }).message;
     const dismissed = (messageId: string) => c.byId(messageId)?.parts?.map((p) => p.dismissed === true);
 
     // Answered with no reply target: only the Connect card is still open.
-    const both = lead(askCard("Weekly or monthly?"), connect);
+    const both = lead(askCard("Weekly or monthly?"), connect("google"));
     c.add(PROJECT, { author: "human", text: "Weekly, I'll send it myself" });
     const state = leads(hub).wakes.digestToSend(PROJECT).text;
     expect(state).toContain(`- ${both.messageId} To send the report`);
@@ -263,12 +326,12 @@ test("a question answered beside a Connect card keeps its answer, and the card i
     expect(dismissed(both.messageId)).toEqual([false, true]);
 
     // The Connect card answered in words, its sibling still waiting.
-    const beside = lead(connect, askCard("Which day?"));
+    const beside = lead(connect("notion"), askCard("Which day?"));
     c.add(PROJECT, { author: "human", text: "I'll mail it myself", replyTo: { messageId: beside.messageId, part: 0 } });
     expect(c.dismissAsk(beside, 0)).toBe(true);
     expect(dismissed(beside.messageId)).toEqual([true, false]);
 
-    const old = lead(connect);
+    const old = lead(connect("paper"));
     for (let i = 0; i < 50; i++) {
       c.add(PROJECT, { author: "human", text: `More ${i}` });
       lead(`Done ${i}`);
