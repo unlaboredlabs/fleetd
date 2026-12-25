@@ -515,11 +515,11 @@ export async function reservedRegions(app: ElectronApplication): Promise<Box[]> 
   if (process.platform !== "darwin") return [];
   const pos = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.getWindowButtonPosition() ?? null);
   // The app sets trafficLightPosition; without one, hiddenInset puts the buttons at about (20, 18).
-  const x = pos?.x ?? 20;
-  const y = pos?.y ?? 18;
-  // Three ~14 px buttons 20 px apart, plus 4 px of margin all round.
-  return [{ x: x - 4, y: y - 4, width: 62, height: 22 }];
+  return [trafficLights(pos ?? { x: 20, y: 18 })];
 }
+
+// Three ~14 px buttons 20 px apart, plus 4 px of margin all round.
+export const trafficLights = ({ x, y }: { readonly x: number; readonly y: number }): Box => ({ x: x - 4, y: y - 4, width: 62, height: 22 });
 
 // Calls one export of the checks bundle in the page.
 const run = <T>(page: Page, call: string) => page.evaluate<T>(`${checksScript()}\n;__fleetdQa.${call}`);
