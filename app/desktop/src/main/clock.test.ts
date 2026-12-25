@@ -25,6 +25,9 @@ it("reads the Mac's own switch, and its region's clock where that is untouched",
   expect(on("darwin", "en-US", "AppleICUForce24HourTime")).toBe(true);
   expect(on("darwin", "de-DE")).toBe(true);
   expect(on("darwin", "de-DE", "AppleICUForce12HourTime")).toBe(false);
+  // A region other than the language's own, a first day of the week, a calendar: macOS adds them after an @.
+  expect(["en-US@rg=dezzzz", "en-US@fw=mon;rg=gbzzzz", "en-GB@fw=mon", "de-DE@calendar=gregorian", "en-RU", "de-DE@rg=uszzzz", "en-US@fw=mon"].map((l) => on("darwin", l)))
+    .toEqual([true, true, true, true, true, false, false]);
   expect(on("linux", "en-GB")).toBe(true);
   expect(on("linux", "not a locale")).toBeNull();
   expect(hoursArgument()).toEqual([]);

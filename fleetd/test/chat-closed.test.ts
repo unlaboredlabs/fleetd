@@ -21,7 +21,7 @@ function closing(o: {
   /** The run that closes it began. */
   began: number;
   closed: number;
-  agents?: [from: number, to: number][];
+  agents?: [from: number, to: number | "open"][];
   /** When each of them got a computer and started, its `from` when absent; "never" for one that ended still waiting. */
   started?: (number | "never")[];
   /** The train's reviews of its pull requests. */
@@ -50,7 +50,7 @@ function closing(o: {
     const work = [...(o.agents ?? []).map(([from, to], i) => ["write", from, to, o.started?.[i] ?? from] as const), ...(o.reviews ?? []).map(([from, to]) => ["review", from, to, from] as const)];
     for (const [kind, from, to, started] of work) {
       hub.db.conn.run("INSERT INTO tasks (machine_id, project_id, workstream_id, state, data) VALUES (?1, ?2, ?3, 'done', ?4)",
-        [PROJECT.machineId, PROJECT.projectId, workstream.workstreamId, JSON.stringify({ kind, createdAt: isoMs(at(from)), ...(started === "never" ? {} : { startedAt: isoMs(at(started)) }), endedAt: isoMs(at(to)) })]);
+        [PROJECT.machineId, PROJECT.projectId, workstream.workstreamId, JSON.stringify({ kind, createdAt: isoMs(at(from)), ...(started === "never" ? {} : { startedAt: isoMs(at(started)) }), ...(to === "open" ? {} : { endedAt: isoMs(at(to)) }) })]);
     }
     for (const [i, [from, to]] of (o.prs ?? []).entries()) {
       new ChangeRecords(hub.db).create({
@@ -113,6 +113,12 @@ describe("the closing reply's stamp", () => {
     expect(closing({ ...usual, agents: [[178, 100], [120, 20]], started: [178, 40], prs: [[100, 30]] })).toEqual({ minutes: 180, agents: 2 });
     // One stopped before it ever got a computer.
     expect(closing({ ...usual, agents: [[178, 60]], started: ["never"] })).toEqual({ minutes: 180 - 118, agents: 1 });
+    // One still waiting as the order closes, stopped just after or not yet.
+    for (const to of [0.5, "open"] as const) {
+      expect(closing({ ...usual, agents: [[178, 60], [5, to]], started: [178, "never"] })).toEqual({ minutes: 180 - 4, agents: 2 });
+    }
+    // One that started only after the close.
+    expect(closing({ ...usual, agents: [[178, 60], [5, 0]], started: [178, 0.5] })).toEqual({ minutes: 180 - 4, agents: 2 });
   });
 
   test("keeps the order's whole time for a message sent while the train reviews its pull request, and doesn't count the review", () => {

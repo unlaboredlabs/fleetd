@@ -681,7 +681,8 @@ it("lists each workspace as one row, with what is off with the one on show under
   const rows = [...document.querySelectorAll<HTMLElement>("[role='menuitem']")];
   // The three names, each after its mark's letter, then the shown one's own notice, and nothing between them.
   expect(rows.slice(0, 3).map((r) => r.textContent)).toEqual(["PPersonal", "AAcme", "NNorthwind"]);
-  expect(rows.map((r) => r.dataset["line"]).filter((l) => l !== undefined)).toEqual(["machines"]);
+  // (Its setup line comes under it once that has loaded.)
+  expect(rows.filter((r) => r.dataset["line"] === "machines")).toHaveLength(1);
   expect(rows.findIndex((r) => r.dataset["line"] === "machines")).toBe(3);
   // Another's says so as a dot at its row's end.
   expect(rows[1]?.querySelector("[role='img']")?.getAttribute("aria-label")).toContain("Acme");

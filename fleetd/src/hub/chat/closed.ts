@@ -95,9 +95,10 @@ function covered(spans: readonly Span[], within: Span): number {
   let total = 0;
   let upTo = within.from;
   for (const s of [...spans].sort((a, b) => a.from - b.from)) {
+    const from = Math.max(s.from, upTo);
     const to = Math.min(s.to, within.to);
-    if (to <= upTo) continue;
-    total += to - Math.max(s.from, upTo);
+    if (to <= from) continue;
+    total += to - from;
     upTo = to;
   }
   return total;

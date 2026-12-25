@@ -53,8 +53,8 @@ it("shows the schedule's time zone beside the time only when it differs from thi
   const other = local === "America/New_York" ? "Europe/Amsterdam" : "America/New_York";
   const next = new Date(Date.now() + 3_600_000).toISOString();
   await show([], [
-    { automationId: "same", projectRef: project, name: "Local reminder", paused: false, nextRunAt: next, schedule: { cron: "0 9 * * *", tz: local } },
-    { automationId: "diff", projectRef: project, name: "Remote reminder", paused: false, nextRunAt: next, schedule: { cron: "0 9 * * *", tz: other } },
+    { automationId: "same", projectRef: project, name: "Local reminder", prompt: "Take a break", createdBy: "human", paused: false, nextRunAt: next, schedule: { cron: "0 9 * * *", tz: local } },
+    { automationId: "diff", projectRef: project, name: "Remote reminder", prompt: "Take a break", createdBy: "human", paused: false, nextRunAt: next, schedule: { cron: "0 9 * * *", tz: other } },
   ]);
   const summaries = [...dom.host.querySelectorAll("summary")];
   const localSummary = summaries.find((el) => el.textContent.includes("Local reminder"));
