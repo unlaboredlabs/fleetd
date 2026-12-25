@@ -10,7 +10,7 @@ import { CallError } from "../../src/data/queries";
 import { useDataLayer, useHub, useNoOwnMachine, useToolQuery } from "../../src/data/react";
 import { Button, Field, Input, Text, Textarea } from "../../ui";
 import { Failed, useSignIns } from "../connections/SignInAddress";
-import { appName } from "../github/AdminGithub";
+import { appName } from "../github/words";
 import { useHubState } from "../onboarding/hooks";
 import { Problem } from "../settings/claudeParts";
 import { errorText, useHubCall, useRefetch } from "../settings/hub";

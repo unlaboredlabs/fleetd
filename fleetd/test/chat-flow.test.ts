@@ -5,6 +5,7 @@ import { registerAll } from "../src/hub/serve/areas.ts";
 import { Registry } from "../src/hub/api/registry.ts";
 import { registerLeadCalls } from "../src/hub/chat/calls.ts";
 import { chat } from "../src/hub/chat/index.ts";
+import { githubApps } from "../src/hub/github_app/index.ts";
 import { chatState, settleConnects, expired, waitsForMachine } from "../src/hub/chat/flow.ts";
 import { mcpServers } from "../src/hub/mcp_servers/index.ts";
 import { againLine } from "../src/hub/chat/resend.ts";
@@ -191,6 +192,30 @@ test("a Connect ask waits until the service is connected, then says so and wakes
   expect(parts?.[0]).toMatchObject({ dismissed: true, connected: true });
   expect(parts?.[1]?.connected).toBeUndefined();
   expect(wakes).toEqual([{ kind: "line", line: "event", text: expect.stringContaining("Google is connected") }]);
+  done();
+});
+
+test("a Connect GitHub ask waits until GitHub reaches its repo, then says so and wakes the lead once with that repo", async () => {
+  const { hub, done } = withFlow();
+  const wakes: unknown[] = [];
+  leads(hub).wakes.trigger = (_, trigger) => { wakes.push(trigger); };
+  const card = (repo: string) => `\`\`\`fleetd-block\n${JSON.stringify({ v: 1, kind: "ask", connect: "github", repo, question: "To fix your site" })}\n\`\`\``;
+  const app = (repositories: string[]) => ({ appId: 7, slug: "fleetd", name: "fleetd", installations: [{ installationId: 1, account: "acme", allRepositories: false, repositoryCount: repositories.length, repositories }] });
+  const apps = githubApps(hub);
+  const { message } = chat(hub).add(PROJECT, { author: "lead", text: card("acme/web") });
+  settleConnects(hub, PROJECT);
+  expect(chatState(hub, PROJECT).needsYou).toBe(true);
+  // Connected, but the person chose another repo: the card stays, and nothing loops.
+  apps.get = () => app(["acme/docs"]) as never;
+  settleConnects(hub, PROJECT);
+  expect(chat(hub).byId(message.messageId)?.parts?.[0]?.connected).toBeUndefined();
+  expect(wakes).toEqual([]);
+  apps.get = () => app(["acme/docs", "Acme/Web"]) as never;
+  settleConnects(hub, PROJECT);
+  settleConnects(hub, PROJECT);
+  expect(chat(hub).byId(message.messageId)?.parts?.[0]).toMatchObject({ dismissed: true, connected: true });
+  expect(chatState(hub, PROJECT).needsYou).toBe(false);
+  expect(wakes).toEqual([{ kind: "line", line: "event", text: expect.stringMatching(/GitHub is connected and reaches acme\/web\. Add it with repo_add now.*without asking the person again/) }]);
   done();
 });
 

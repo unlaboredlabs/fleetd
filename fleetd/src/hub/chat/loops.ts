@@ -11,7 +11,8 @@ import { catchUp } from "../find/docs.ts";
 import { found } from "../project_lead/bridge.ts";
 import { registerLeadCalls } from "./calls.ts";
 import { fill } from "./find.ts";
-import { leadThread, leadWorking, run, state, states } from "./flow.ts";
+import { leadThread, leadWorking, run, settleEveryBot, state, states } from "./flow.ts";
+import { githubApps } from "../github_app/index.ts";
 import { dueAskOf } from "./unanswered.ts";
 import { leadWiring } from "../leads/ports.ts";
 import { chat, chatState, sendAsAgent } from "./index.ts";
@@ -30,6 +31,8 @@ export function start(hub: Hub): void {
     if (got.some((e) => e.type === "chat.message" || e.type === "people.changed")) chat(hub).forgetStates();
   });
   registerLeadCalls(hub);
+  // GitHub was connected, or given another repo: the chats that offer its button for one go on.
+  githubApps(hub).onRead = () => settleEveryBot(hub);
   // fleetd_status (and so the app's snapshot) carries each readable project's chat state.
   executorHooks(hub).extendStatus((h, caller) => ({ chats: states(h, caller) }));
   // A lead's computer that went to sleep or woke: its chat state says so (the sidebar's and the chat's bot).

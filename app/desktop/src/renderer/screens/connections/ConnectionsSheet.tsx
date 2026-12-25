@@ -1,6 +1,6 @@
 // Connections (D653): one window over the app, opened from its button at the sidebar's foot (ConnectionsHost). The
-// window is the list of what is connected, at its full height, under what it is for: what the bots can use (Google's
-// accounts, Paper, Notion, Tailscale, GitCafe and Origin where the workspace has an app there, any other MCP server,
+// window is the list of what is connected, at its full height, under what it is for: what the bots can use (the
+// workspace's GitHub, connected or not, Google's accounts, Paper, Notion, Tailscale, GitCafe and Origin where the workspace has an app there, any other MCP server,
 // the team's and a bot's own) and what can message them (AgentConnector.tsx, a cloud workspace's). A row that works
 // says nothing; one that doesn't says why in its place, with the fix beside it (stand.ts). Once the list is long it has
 // a search field, which finds what there is to add too. Add, beside the title, opens everything there is to connect as
@@ -29,8 +29,9 @@ import { CustomForm } from "./CustomForm";
 import { AnotherAccount, Disconnect, TailscaleOff } from "./dialogs";
 import { found, nextAt, type Findable } from "./find";
 import { GOOGLE_APPS } from "./google";
+import { GithubPage, GithubRow, useGithub } from "./GithubRow";
 import { GoogleConnect } from "./GoogleConnect";
-import { GoogleMark, TailscaleMark } from "./marks";
+import { GithubLogo, GoogleMark, TailscaleMark } from "./marks";
 import { customOf, googleRows, googlesOf } from "./model";
 import { Find, Row, type Act } from "./rows";
 import { HostAppRow, nameOfServer, ServerPage, ServerRow, TailscalePage, TailscaleRow, type ServersAt } from "./servers";
@@ -49,6 +50,8 @@ type View =
   | { readonly kind: "custom"; readonly from: View }
   | { readonly kind: "server"; readonly key: string }
   | { readonly kind: "tailscale" }
+  /** `from`: where it was opened, its row or Add. */
+  | { readonly kind: "github"; readonly from: View }
   | { readonly kind: "app"; readonly id: string }
   | { readonly kind: "apps" | "agent"; readonly from: View }
   /** Google's step: the account it signs in again, or none to add one; `from`: where it was opened. */
@@ -128,6 +131,8 @@ export function ConnectionsSheet({ onClose, inline = false, connect }: { onClose
   const tailnet = useTailnet();
   const signIns = useSignIns();
   const hostApps = useHostApps() ?? [];
+  // On Settings' page GitHub has its own part above this list.
+  const github = useGithub(live && !inline, admin);
   const connector = useConnector(live);
   const tests = useTests();
   const [view, setView] = useState<View>(LIST);
@@ -212,7 +217,7 @@ export function ConnectionsSheet({ onClose, inline = false, connect }: { onClose
     onDisconnect: (server, label) => setDialog({ kind: "disconnect", server, label }),
   };
 
-  const back = () => setView((v) => (v.kind === "google" || v.kind === "custom" || v.kind === "apps" || v.kind === "agent" ? v.from : LIST));
+  const back = () => setView((v) => (v.kind === "google" || v.kind === "github" || v.kind === "custom" || v.kind === "apps" || v.kind === "agent" ? v.from : LIST));
   // Something new is in the list: there, its row in sight once it is read.
   const added = (key: string) => {
     arrived.current = key;
@@ -245,6 +250,8 @@ export function ConnectionsSheet({ onClose, inline = false, connect }: { onClose
         if (connection === undefined) return null;
         return { title: connection.name, mark: appMark(connection), screen: "item", body: <AppPage connection={connection} bots={bots} manage={manage} onDialog={setAppDialog} /> };
       }
+      case "github":
+        return github === null ? null : { title: "GitHub", mark: <GithubLogo />, screen: "github", body: <GithubPage /> };
       case "tailscale":
         return state?.status !== "connected"
           ? null
@@ -261,7 +268,7 @@ export function ConnectionsSheet({ onClose, inline = false, connect }: { onClose
   const form = (editing: McpServer | null, names: ReadonlyArray<string>, to: ReadonlyArray<Bot>) => (
     <CustomForm key={editing === null ? "add" : rowKey(editing)} editing={editing} taken={names} bots={to} tailnet={tailnet} admin={admin} onDone={back} />
   );
-  const reading = live && (read.isPending || !tailnet.settled || (connectorShown(hub) && connector.isPending && connector.failureCount === 0));
+  const reading = live && (read.isPending || (github !== null && github.pending) || !tailnet.settled || (connectorShown(hub) && connector.isPending && connector.failureCount === 0));
   const whole = useWhole(!reading);
   const addables = useAddables({
     team,
@@ -269,6 +276,7 @@ export function ConnectionsSheet({ onClose, inline = false, connect }: { onClose
     tailnet,
     admin,
     connector: connector.data === undefined ? null : { manage },
+    onGithub: github?.offers === true ? () => go({ kind: "github", from: view }, "add:github", "add") : undefined,
     onGoogle: () => go({ kind: "google", server: undefined, from: view }, "add:google", "add"),
     onSaved: (server, named) => {
       added(rowKey(server));
@@ -308,7 +316,7 @@ export function ConnectionsSheet({ onClose, inline = false, connect }: { onClose
     const { name, account } = nameOfServer(server, team);
     return { group: USES, words: [name, account, server.name, server.provider === undefined ? undefined : GOOGLE_APPS], node: <ServerRow key={rowKey(server)} server={forRow(server)} at={at} /> };
   };
-  const entries: Entry[] = [
+  const listed: Entry[] = [
     ...googles.map(serverEntry),
     ...NAMED.flatMap((entry) => accountsOf(entry, team)).map(serverEntry),
     ...(state === undefined || !tailscaleOn
@@ -338,6 +346,11 @@ export function ConnectionsSheet({ onClose, inline = false, connect }: { onClose
           }),
         )),
   ];
+  // GitHub is always in the list, connected or not, unless there is no list yet: then it is the first thing to add.
+  const githubRow = github !== null && !github.pending && (listed.length > 0 || !github.offers);
+  const entries: Entry[] = githubRow
+    ? [{ group: USES, words: ["GitHub", github.account], node: <GithubRow key="github" github={github} onOpen={admin ? () => go({ kind: "github", from: LIST }, "github", "open") : undefined} /> }, ...listed]
+    : listed;
   const ready = read.data !== undefined && whole;
   const alone = ready && entries.length === 0;
   const searches = entries.length >= LONG;
@@ -346,7 +359,7 @@ export function ConnectionsSheet({ onClose, inline = false, connect }: { onClose
   // A search of the list goes on in what there is to add; what is in neither is added by its address.
   const hits = found(addables.items, typed);
   const toAdd = hits.length > 0 || shown.length > 0 ? hits : addables.items.filter((i) => i.id === "custom");
-  const tiles = typed !== "" ? toAdd : entries.length > SHORT ? [] : addables.items.filter((i) => i.again !== true && i.group !== DEVELOPERS).slice(0, 6);
+  const tiles = typed !== "" ? toAdd : entries.length > SHORT ? [] : addables.items.filter((i) => i.again !== true && i.group !== DEVELOPERS && (i.id !== "github" || !githubRow)).slice(0, 6);
   // Settings' own page alone says where services send a sign-in back.
   const returns =
     inline && admin && signIns.state !== undefined ? (

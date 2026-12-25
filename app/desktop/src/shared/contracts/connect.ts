@@ -1,19 +1,21 @@
 // The services a person connects to fleetd with their own sign-in, by the name an `ask` block's `connect` says: what
 // each is called, the pages of its own that the connection stands in for, so no bot asks for a password there, and
-// its hosted MCP server. Google has none: the workspace reaches it itself (`provider`). Pure: the hub, the cloud and
-// the apps share it.
-import type { AskBlock, McpServer } from "./contracts.ts";
+// its hosted MCP server. Google has none: the workspace reaches it itself (`provider`). GitHub is no server either: it
+// is the workspace's GitHub App, and its card is about one repo (`repo`). Pure: the hub, the cloud and the apps share it.
+import { type Connect, CONNECT_LABELS } from "./connectAsk.ts";
+import type { McpServer } from "./contracts.ts";
 
-export type Connect = NonNullable<AskBlock["connect"]>;
+export { type Connect, type ConnectAsk, connectAsk, connectedLine } from "./connectAsk.ts";
 
 export const CONNECTS = {
+  github: { label: CONNECT_LABELS.github, sites: [] as string[], url: undefined },
   google: {
-    label: "Google",
+    label: CONNECT_LABELS.google,
     sites: ["google.com", "accounts.google.com", "mail.google.com", "gmail.com", "calendar.google.com", "drive.google.com", "docs.google.com", "sheets.google.com"],
     url: undefined,
   },
-  notion: { label: "Notion", sites: ["notion.so", "notion.com"], url: "https://mcp.notion.com/mcp" },
-  paper: { label: "Paper", sites: ["paper.design", "app.paper.design"], url: "https://mcp.paper.design" },
+  notion: { label: CONNECT_LABELS.notion, sites: ["notion.so", "notion.com"], url: "https://mcp.notion.com/mcp" },
+  paper: { label: CONNECT_LABELS.paper, sites: ["paper.design", "app.paper.design"], url: "https://mcp.paper.design" },
 } satisfies Record<Connect, { label: string; sites: string[]; url: string | undefined }>;
 
 /** The step before Google's own page, which never opens without it. Its words are the person's own: change them only
@@ -24,9 +26,6 @@ export const CONNECT_STEP = {
   composioUrl: "https://composio.dev",
   termsUrl: "https://composio.dev/terms",
 } as const;
-
-/** What a settled ask says in its button's place. */
-export const connectedLine = (service: Connect): string => `${CONNECTS[service].label} is connected`;
 
 /** The service whose own page `host` is. */
 export function connectFor(host: string): Connect | undefined {

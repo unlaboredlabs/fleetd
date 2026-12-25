@@ -20,6 +20,11 @@ export const GITHUB_TOKEN_ENV = "GH_TOKEN";
 /** The refusal for a writer whose order's starter hasn't connected GitHub, on a repository the App reaches. */
 export const GITHUB_CONNECT_REFUSAL = "Connect your GitHub to open this order's PRs.";
 
+/** What a lead does about `repo`, on GitHub, which fleetd can't read: its chat gets the button, never a way through Settings. */
+export const githubAskFix = (repo: string): string =>
+  `Unless the name looks misspelled (then ask them that), send this fleetd-block in your reply: {"v":1,"kind":"ask","connect":"github","repo":"${repo}","question":"<what you need ${repo} for>"}. ` +
+  `It shows a Connect GitHub button, or who can press it. You're woken once GitHub reaches ${repo}, then add it with repo_add. Don't send the person to Settings, to a command, or ask for the repo again`;
+
 /** Where the App's people sign in: GitHub takes any port on a loopback callback. */
 export const USER_CALLBACK = "http://127.0.0.1/github/callback";
 

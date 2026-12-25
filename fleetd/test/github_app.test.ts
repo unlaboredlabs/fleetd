@@ -320,6 +320,15 @@ test("the code becomes the App, its keys sealed to the workspace and never shown
   expect(new TextDecoder().decode(openSealed(box, new Uint8Array(row.sealed_webhook_secret))!)).toBe(WEBHOOK_SECRET);
 });
 
+test("a read of where the App is installed tells the chats waiting for a repo", async () => {
+  const l = lab();
+  await created(l);
+  const seen: boolean[] = [];
+  githubApps(l.hub).onRead = () => void seen.push(githubApps(l.hub).reaches("acme/web"));
+  await call(l, admin(l.hub), "github_app_test");
+  expect(seen).toEqual([true]);
+});
+
 test("only an owner or admin sets it up; the manifest goes to the account or the organization", async () => {
   const l = lab();
   for (const caller of [member(l.hub), agent]) {
