@@ -1274,6 +1274,37 @@ test("agents' folders move out of the Mac's search index while a job runs in the
   expect(workRoot(fresh.dir)).toBe(join(fresh.dir, "work.noindex"));
 });
 
+test("a job that runs while the update moves agents' folders is still its agent's: running, busy, and ended by a kill", async () => {
+  const home = tempHome();
+  cleanups.push(home.done);
+  const secret = crypto.getRandomValues(new Uint8Array(32));
+  const key = new NodeBoxKey(secret);
+  const caller = { machineId: "devbox", projectId: "p1", taskId: "T1", threadId: "t1" };
+  let n = 0;
+  const ask = async (host: Host, step: Record<string, unknown>) => {
+    const answerKey = crypto.getRandomValues(new Uint8Array(32));
+    const sealed = sealStep(publicKeyOf(secret), { thread: "t1", atMs: Date.now(), nonce: `n${++n}`, answerKey: Buffer.from(answerKey).toString("base64"), step } as never);
+    return (openAnswer(answerKey, (await host.answer({ id: `${n}`, caller, sealed })).sealed!)![0] as any).done;
+  };
+  const before = new Host(join(home.dir, "work"), key);
+  before.freeBytes = () => 60e9;
+  await ask(before, { step: "run", args: ["sleep", "30"], env: [], background: true });
+  const { pid } = JSON.parse(readFileSync(join(home.dir, "work/T1/jobs/1.json"), "utf8"));
+  cleanups.push(() => {
+    try {
+      process.kill(-pid, "SIGKILL");
+    } catch {}
+  });
+  before.stop();
+  const after = new Host(workRoot(home.dir), key);
+  cleanups.push(() => (after.endJobs(), after.stop()));
+  after.freeBytes = () => 60e9;
+  after.adoptJobs();
+  expect([...after.busyJobs()]).toEqual(["T1"]);
+  expect((await ask(after, { step: "ps" })).jobs[0]).toMatchObject({ job: 1, running: true });
+  expect(await ask(after, { step: "kill", job: 1 })).toMatchObject({ killed: true });
+});
+
 test("a short disk gets the simulators' logs, agents' tools' caches and Clang's modules back, a log still open included", async () => {
   const { root, home } = mac();
   const put = (path: string) => {

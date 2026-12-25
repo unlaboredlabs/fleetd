@@ -1688,7 +1688,7 @@ export class Host {
         mine.jobs.set(Number(n), entry);
         for (const f of [file, `${n}.log`, `${n}.end`]) kept.add(f);
         // Its relay, by its pid and the log it holds: a pid another process took since is never its.
-        if (!existsSync(end) && (relays.get(log) === record.pid || relayOf(record.pid, log))) {
+        if (!existsSync(end) && (relays.get(log) === record.pid || relayOf(record.pid, `/${name}/jobs/${n}.log`))) {
           if (record.cwd) storageAt(record.cwd)?.leaseCheckout(record.cwd, `mac:${log}`);
           else if (this.own) {
             const storage = storageAt(this.root);
@@ -1726,7 +1726,8 @@ function alive(pid: number): boolean {
   }
 }
 
-/** Whether `pid` is the relay holding the job's `log` (job.ts), which its command line names. */
+/** Whether `pid` is the relay holding the job's `log` (job.ts), which its command line names: `/T1/jobs/1.log`, as agents'
+ * folders may have moved since it started (spotlight.ts `workRoot`). */
 function relayOf(pid: number, log: string): boolean {
   if (!alive(pid)) return false;
   const ps = Bun.spawnSync(["ps", "-o", "command=", "-p", String(pid)], { stdout: "pipe", stderr: "ignore" });
