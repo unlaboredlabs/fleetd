@@ -155,7 +155,9 @@ const attribute = (tag: string, name: string, value: unknown, css: AppCss): unkn
   if (NUMBER.has(name)) return /^\d{1,7}(?:\.\d+)?$/u.test(String(value)) ? value : undefined;
   if (name === "rr_width" || name === "rr_height") return /^[\d.]+px$/u.test(text(value)) ? value : undefined;
   if (name === "type") return /^[a-z-]{1,20}$/u.test(text(value)) && css.words.has(text(value)) ? value : /^(?:checkbox|radio|text|search|button)$/u.test(text(value)) ? value : undefined;
-  if (name === "href" || name === "src" || name === "value" || name === "id") return undefined;
+  // The app's own mount point (index.html), which its height hangs on; any other id may name something.
+  if (name === "id") return value === "root" ? value : undefined;
+  if (name === "href" || name === "src" || name === "value") return undefined;
   const values = css.attributes.get(name);
   if (values === undefined || typeof value !== "string") return undefined;
   return values.has(value) ? value : values.has("") ? "" : undefined;
