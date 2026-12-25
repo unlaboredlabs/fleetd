@@ -160,6 +160,8 @@ pub enum Did {
     Changed,
     /// Its webhook's address, which the hub says this once.
     Address {
+        /// The automation, also when `Heard::Did` goes by the request that made it.
+        id: String,
         name: String,
         url: String,
     },
@@ -334,7 +336,7 @@ impl super::Area for Area {
 
 fn address(a: Automation, url: Option<String>) -> Did {
     match url {
-        Some(url) => Did::Address { name: a.name, url },
+        Some(url) => Did::Address { id: a.id, name: a.name, url },
         None => Did::Changed,
     }
 }
@@ -457,6 +459,7 @@ mod tests {
             did[..2],
             [
                 Ok(Did::Address {
+                    id: "a1".into(),
                     name: "Deps".into(),
                     url: "https://devbox.example/h/x".into()
                 }),

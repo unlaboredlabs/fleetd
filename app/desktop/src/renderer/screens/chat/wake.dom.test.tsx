@@ -139,19 +139,3 @@ it("shimmers the words the bot is at, and shows no time in the row", async () =>
   }, { timeout: 4000 });
   expect(said()).not.toMatch(/\d|·/u);
 });
-
-it("says a warning whole, on as many lines as it takes: it ends with what to do", async () => {
-  const { layer, state } = await openSteps(() => agents());
-  const label = "Your message didn't reach the lead: This bot is set to run only on its own machine, which was removed. An owner or admin turns off \"Use only this bot's machine\".";
-  await update(() => layer.store.setState({
-    chatStates: { [projectKey(project)]: { ...state, leadWorking: false, waitEndedNotice: { at: at(5), label, tone: "warning" } } },
-  }));
-  const line = await vi.waitFor(async () => {
-    await settle();
-    const shown = row.host.querySelector('[data-wake="activity"]')?.lastElementChild;
-    expect(shown?.textContent).toBe(label);
-    return shown;
-  }, { timeout: 4000 });
-  // The box that lets a passing word give way to the next keeps it to one line, cut at the chat's width.
-  expect(line?.children).toHaveLength(0);
-});

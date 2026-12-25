@@ -2,8 +2,7 @@ import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useReducer, us
 import { CLOUD_TEAM_LINK, inDomain } from "../../../shared/accounts";
 import { ASK_OWNER, notInWorkspace, type HubState } from "../../../shared/hub";
 import { cleanLabel, LABEL_MAX, type HubColor, type PairTarget } from "../../../shared/hubs";
-import { keyStoreLine } from "../../../shared/keyStoreLine";
-import { LOCAL_HUB, protocolFit, type PairFailure, type PairOutcome, type SetupOutcome } from "../../../shared/pairing";
+import { keyStoreLine, LOCAL_HUB, protocolFit, type PairFailure, type PairOutcome, type SetupOutcome } from "../../../shared/pairing";
 import { Button, Field, Input, Text } from "../../ui";
 import { useHub, useHubs, useSeveralHubs } from "../../src/data/react";
 import { ColorPick } from "../shell/ColorPick";

@@ -77,8 +77,8 @@ export function hostedRow(
   // Their own account's limit (its starts a day): nothing to press or change, only when they start again, in the
   // person's time. Never "its plan's limit", which reads as the team's own plan.
   if (trouble?.reason === "limit" && trouble.what === "start") {
-    const line = `${name} can't start more right now${startsAgain(trouble.freeAt, timeZone)}`;
-    return { state: "failed", text: `${line}.`, why: "they can't start more right now", line };
+    const again = startsAgain(trouble.freeAt, timeZone);
+    return { state: "failed", text: `${name} can't start more right now${again}.`, why: "they can't start more right now", line: `${name} can't start more right now${again}` };
   }
   if (trouble !== undefined) {
     const text = trouble.what === "keep_alive" ? sentence(trouble.message) : `Couldn't start: ${sentence(trouble.message)}`;
