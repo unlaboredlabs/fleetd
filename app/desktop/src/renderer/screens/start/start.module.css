@@ -66,6 +66,16 @@
   min-height: 52px;
 }
 
+/* What starts the bot, once the steps are done: the open surface with no number or title of its own. */
+.last {
+  margin-top: var(--space-1);
+  padding-top: var(--space-4);
+}
+
+.last .body {
+  padding-inline-start: 0;
+}
+
 .mark {
   display: inline-flex;
   flex: none;

@@ -5,6 +5,7 @@
 // command for the person to copy. Antigravity and Codex install themselves the same way (antigravity.ts, codex_install.ts).
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { notingClaude } from "../../shared/installed.ts";
 import { homeDir } from "../util.ts";
 import { TESTED } from "./claude_pins.ts";
 
@@ -36,8 +37,10 @@ export type Installer = (version: string) => Promise<{ ok: boolean; said: string
 
 /** Anthropic's installer at `version`; its last lines when it fails. */
 export const realInstaller: Installer = async (version) => {
+  const installed = notingClaude();
   const run = Bun.spawn(["bash", "-c", `curl -fsSL https://claude.ai/install.sh | bash -s ${version}`], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
   const [out, err, code] = await Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text(), run.exited]);
+  if (code === 0) installed();
   return { ok: code === 0, said: `${out}\n${err}`.trim().split("\n").slice(-2).join(" ") };
 };
 

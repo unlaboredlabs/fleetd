@@ -1,11 +1,12 @@
 // A chat's Artifacts, pushed from its Info: the reports its lead and agents published, the newest first, each a row
 // with its title and a line of its format, who, when and its version. Tapping one opens it (Artifact.tsx). Under them,
-// the files sent in the chat: tapping one opens it in iOS's own previewer, as its bubble does. The list reads again on
+// the files sent in the chat: tapping one opens it in iOS's own previewer, as its bubble does; holding one opens an
+// earlier version of it, or removes it with them. The list reads again on
 // artifacts.changed and on a message in the chat, so a new one shows while it is open.
 import { useFocusEffect } from "@react-navigation/native";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef } from "react";
 import { ActivityIndicator, Alert, Pressable, RefreshControl, SectionList, StyleSheet, Text, View, type SectionListData, type SectionListRenderItemInfo } from "react-native";
-import { listTime } from "../../chatView";
+import { listTime, type Clock } from "../../chatView";
 import type { ProjectRef } from "../../desktop";
 import { glyphOf } from "../../desktop";
 import { useHubSelect, useSession, type ChatInfoProps } from "../../hubContext";
@@ -15,12 +16,14 @@ import { haptics } from "../../ui/haptics";
 import { Icon } from "../../ui/Icon";
 import { groupRowStyle, listStyles } from "../../ui/List";
 import { GLYPHS } from "../../ui/Media";
-import { openFile } from "../../shareFile";
+import { HoldMenu } from "../../ui/HoldMenu";
+import type { MenuItem } from "../../ui/Menu";
 import { EmptyState } from "../../ui/States";
 import { errorWords, Problem, Symbol, useRead } from "../manage/parts";
 import { useNow } from "../time";
-import { invalidateArtifacts, listArtifacts, peekArtifacts, touchesArtifacts } from "./api";
-import { fileLine, rowLine, type ArtifactFormat, type ChatFile } from "./model";
+import { invalidateArtifacts, listArtifacts, peekArtifacts, removeChatFile, touchesArtifacts } from "./api";
+import { useOpenFile } from "./useOpenFile";
+import { earlierOf, fileLine, rowLine, type ArtifactFormat, type ChatFile } from "./model";
 
 type ArtifactEntry = { readonly kind: "artifact"; readonly name: string; readonly title: string; readonly format: ArtifactFormat; readonly meta: Parameters<typeof rowLine>[0]; readonly at: string };
 type FileEntry = { readonly kind: "file"; readonly file: ChatFile };
@@ -58,6 +61,32 @@ export function Artifacts({ navigation, route }: ChatInfoProps<"Artifacts">) {
     [navigation, key],
   );
 
+  // Whether the hub keeps a file's versions and lets a person remove one.
+  const keeps = useHubSelect((s) => s.hub.phase === "live" && s.hub.features?.includes("file_versions") === true) === true;
+  const removeFile = useCallback(
+    (file: ChatFile) => {
+      if (p === undefined) return;
+      const gone = (file.versions?.length ?? 1) > 1 ? "It goes with its earlier versions" : "It goes";
+      Alert.alert(`Remove ${file.name}?`, `${gone}, for everyone in this bot, and can't be brought back. A copy someone saved stays theirs.`, [
+        { text: "Keep It", style: "cancel" },
+        {
+          text: "Remove",
+          style: "destructive",
+          onPress: () =>
+            void removeChatFile(session, p, file.attachmentId).then((done) => {
+              if (!done.ok) {
+                haptics.warning();
+                return Alert.alert(`Couldn't remove ${file.name}`, errorWords(done.error));
+              }
+              haptics.success();
+              refresh();
+            }),
+        },
+      ]);
+    },
+    [session, p, refresh],
+  );
+
   const listSections = useMemo<readonly ArtifactSection[]>(() => {
     if (r?.ok !== true) return [];
     const out: ArtifactSection[] = [];
@@ -72,11 +101,12 @@ export function Artifacts({ navigation, route }: ChatInfoProps<"Artifacts">) {
       out.push({
         key: "files",
         header: "Files",
+        footer: keeps ? "Hold a file for its earlier versions, or to remove it." : undefined,
         data: r.value.files.map((f) => ({ kind: "file", file: f })),
       });
     }
     return out;
-  }, [r]);
+  }, [r, keeps]);
 
   const renderSectionHeader = useCallback(
     ({ section }: { section: SectionListData<RowEntry, ArtifactSection> }) =>
@@ -102,11 +132,11 @@ export function Artifacts({ navigation, route }: ChatInfoProps<"Artifacts">) {
         {item.kind === "artifact" ? (
           <ArtifactRow name={item.name} title={item.title} format={item.format} line={rowLine(item.meta, listTime(item.at, now))} onOpen={openArtifact} />
         ) : (
-          <FileRow chatKey={key} file={item.file} when={listTime(item.file.at, now)} />
+          <FileRow chatKey={key} file={item.file} now={now} onRemove={keeps ? removeFile : undefined} />
         )}
       </View>
     ),
-    [t.cell, now, openArtifact, key],
+    [t.cell, now, openArtifact, key, keeps, removeFile],
   );
 
   if (p === undefined) return <EmptyState icon="folder" title="Not Here" body="The workspace doesn't list it any more." />;
@@ -162,47 +192,47 @@ const ArtifactRow = memo(function ArtifactRow({ name, title, format, line, onOpe
   );
 });
 
-/** A file sent in the chat: its kind's tile, its name and a line of its kind, size and when; tapping it reads it from
- * the hub and opens the share sheet (Save to Files, another app), or says why it couldn't. */
-const FileRow = memo(function FileRow({ chatKey, file, when }: { chatKey: string; file: ChatFile; when: string }) {
+/** A file sent in the chat: its kind's tile, its name and a line of its version, kind, size and when. A tap reads it
+ * from the hub and shows it, or says why it couldn't; its hold menu opens an earlier version, or removes it. */
+const FileRow = memo(function FileRow({ chatKey, file, now, onRemove }: { chatKey: string; file: ChatFile; now: Clock; onRemove: ((file: ChatFile) => void) | undefined }) {
   const t = useTheme();
-  const session = useSession();
-  const [busy, setBusy] = useState(false);
+  const { busy, open } = useOpenFile(chatKey);
   const glyph = GLYPHS[glyphOf(file.mime)];
-  const line = fileLine(file, when);
+  const line = fileLine(file, listTime(file.at, now));
+  const items: MenuItem[] = [
+    ...earlierOf(file).map((v): MenuItem => ({ label: `Version ${String(v.version)}, ${listTime(v.at, now)}`, icon: "file", presents: true, onPress: () => open({ attachmentId: v.attachmentId, name: v.name }) })),
+    ...(onRemove === undefined ? [] : [{ label: "Remove…", icon: "trash", destructive: true, presents: true, onPress: () => onRemove(file) } satisfies MenuItem]),
+  ];
   return (
-    <Pressable
+    <HoldMenu
+      items={items}
+      radius={shape.highlight}
+      color={t.cell}
       accessibilityRole="button"
       accessibilityLabel={`${file.name}, ${line}`}
       accessibilityHint="Opens it"
-      disabled={busy}
+      accessibilityState={{ busy }}
       onPress={() => {
-        haptics.tap();
-        setBusy(true);
-        void session
-          .attachment(chatKey, file.attachmentId)
-          .then((got) => (got.ok ? openFile(got.output) : Alert.alert(`Couldn't open ${file.name}`, got.error.message)))
-          .catch((e: unknown) => Alert.alert(`Couldn't open ${file.name}`, e instanceof Error ? e.message : String(e)))
-          .finally(() => setBusy(false));
+        if (!busy) open(file);
       }}
+      style={({ pressed }) => (pressed ? { backgroundColor: t.fillQuiet } : undefined)}
     >
-      {({ pressed }) => (
-        <View style={[styles.row, pressed && { backgroundColor: t.fillQuiet }]}>
-          <View style={[styles.tile, styles.fileTile, { backgroundColor: glyph.tint(t) }]}>
-            <Icon name={glyph.icon} size={17} color="#FFFFFF" />
-          </View>
-          <View style={styles.grow}>
-            <Text style={[type.body, { color: t.label }]} numberOfLines={1} ellipsizeMode="middle">
-              {file.name}
-            </Text>
-            <Text style={[type.footnote, styles.meta, { color: t.secondary }]} numberOfLines={1}>
-              {line}
-            </Text>
-          </View>
-          {busy ? <ActivityIndicator size="small" color={t.secondary} /> : <Icon name="share" size={16} color={t.accent} weight="medium" />}
+      {/* Its own row: the hold lifts a copy of what is in here. */}
+      <View style={styles.row}>
+        <View style={[styles.tile, styles.fileTile, { backgroundColor: glyph.tint(t) }]}>
+          <Icon name={glyph.icon} size={17} color="#FFFFFF" />
         </View>
-      )}
-    </Pressable>
+        <View style={styles.grow}>
+          <Text style={[type.body, { color: t.label }]} numberOfLines={1} ellipsizeMode="middle">
+            {file.name}
+          </Text>
+          <Text style={[type.footnote, styles.meta, { color: t.secondary }]} numberOfLines={1}>
+            {line}
+          </Text>
+        </View>
+        {busy ? <ActivityIndicator size="small" color={t.secondary} /> : <Icon name="share" size={16} color={t.accent} weight="medium" />}
+      </View>
+    </HoldMenu>
   );
 });
 

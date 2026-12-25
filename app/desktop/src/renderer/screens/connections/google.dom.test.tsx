@@ -96,7 +96,7 @@ afterEach(() => {
 
 const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
 let listener: (frame: HubFrame) => void = () => undefined;
-const render = async () => {
+const render = async (connect?: "google") => {
   const hub: HubApi = {
     call: (tool, input) => {
       calls.push(tool);
@@ -115,7 +115,7 @@ const render = async () => {
     root.render(
       <UiProvider>
         <DataProvider layer={createDataLayer(hub)}>
-          <ConnectionsSheet onClose={() => (closed += 1)} />
+          <ConnectionsSheet connect={connect} onClose={() => (closed += 1)} />
         </DataProvider>
       </UiProvider>,
     );
@@ -491,4 +491,18 @@ it("names each of several accounts by its address in the strip and on a bot's pa
   ]);
   expect(usesLine([google(signedIn), work()], bot)).toBe("sam@example.com, work@example.com");
   expect(usesLine([google(signedIn), work({}, { projects: elsewhere })], bot)).toBe("Google");
+});
+
+it("opens at Google's step when a bot asked for it, and closes with it", async () => {
+  await render("google");
+  expect(document.querySelector("[data-google='connect']")).not.toBeNull();
+  await click(button("Cancel"));
+  expect(closed).toBe(1);
+});
+
+it("opens at the account's page when it is connected but off", async () => {
+  team = [google(signedIn, { enabled: false })];
+  await render("google");
+  expect(document.querySelector("[data-google]")).toBeNull();
+  expect(document.body.textContent).toContain("Bots can use it");
 });

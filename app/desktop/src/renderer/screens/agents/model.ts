@@ -5,7 +5,7 @@ import type { AgentRow, ChangeState, ClaimOwner, LaneStatus, RecentLanding, Work
 import type { LiveAgent } from "../../src/data/selectors";
 import { projectKey, type ProjectKey } from "../../src/data/store";
 import { parseMs } from "../live/format";
-import type { Line } from "../live/words";
+import { type Line, withoutOldChecks } from "../live/words";
 import { agoText } from "../projects/machineText";
 import { providerName } from "../../../shared/providers";
 import { wholeId } from "../../../shared/modelLabel";
@@ -30,7 +30,8 @@ const waitingFirst = <T extends { readonly agents: readonly LiveAgent[] }>(group
 ];
 
 /** One project's agents, in the data layer's order (oldest first). Not the lead: its chat is beside them. */
-const mineOf = (agents: readonly LiveAgent[], project: string): readonly LiveAgent[] => agents.filter((a) => a.project === project && a.row.role !== "lead");
+const mineOf = (agents: readonly LiveAgent[], project: string): readonly LiveAgent[] =>
+  withoutOldChecks(agents.filter((a) => a.project === project && a.row.role !== "lead"), (a) => a.row);
 
 /**
  * One project's agents, those waiting on you first, then the data layer's order (oldest first), so a row moves only
@@ -98,13 +99,14 @@ export const agentState = (status: LaneStatus): AgentState => {
 
 /** Each status in one word, beside the dot in an agent's head. */
 /**
- * What the Now line says: the lane's own words, unless they are only "thinking" while its newest step is still
+ * What the Now line says: the lane's own words, unless they are only "thinking" or "starting" while its newest step is still
  * running with words of its own (a start that keeps failing: where it is, why, and when it goes again), which is what
  * it is doing then.
  */
 export const nowLine = (line: Line, steps: ReadonlyArray<WorkStep> | undefined): Line => {
   const last = steps?.[steps.length - 1];
-  if (!line.thinking || last?.kind !== "action" || last.action.status !== "running" || last.action.kind !== "other") return line;
+  const vague = line.thinking || line.words === "starting";
+  if (!vague || last?.kind !== "action" || last.action.status !== "running" || last.action.kind !== "other") return line;
   return { words: last.action.summary, tone: "quiet", thinking: false };
 };
 

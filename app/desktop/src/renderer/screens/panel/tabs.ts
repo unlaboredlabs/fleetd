@@ -1,7 +1,7 @@
 // The panel's views, each with its route (`/<id>` after a project): the one list the routes, the palette's Go to
 // commands and the remembered view all read. The panel's row has fewer tabs than this (Sections.tsx): a tab is one
 // list, and several of these land in it, so no tab has tabs of its own. Screens is the Agents tab's Screens group,
-// Train the head of Shipping's list, Asked work the foot of Plan's, and Decisions opens from History's first row.
+// Train the head of Shipping's list, what it asked of other bots the foot of Plan's, and Decisions opens from History's first row.
 // Agents, Sessions, Pull requests, Skills and Artifacts also name an item in their routes (one agent's work, one
 // session, one PR, one skill, one artifact); every other view is `{ tab }`. Skills is only its one skill, with no tab
 // or Go to command: the list is in the project's settings.
@@ -126,9 +126,9 @@ export const PANEL_TABS = [
   },
   {
     id: "asked",
-    label: "Asked work",
+    label: "Asked of other bots",
     icon: Send,
-    detail: "The work this bot’s lead asked your other bots for, and how each order is going",
+    detail: "The work this bot asked of your other bots that is still open",
     keywords: ["asked", "orders", "requests", "delegated", "factory"],
   },
   {

@@ -1,9 +1,10 @@
-// `workspace_usage`: Settings › Workspace › Usage, for the workspace's owners and admins only (anyone else is refused,
-// as Workspace's other pages are). It folds what is new first, so the answer counts what just happened; the loop
-// (loops.ts) keeps the rest folded, so that is little.
+// `workspace_usage`: Settings › Workspace › Usage, for the workspace's owners and admins. A member's own device gets
+// their own counts alone (read.ts `ownUsage`), for "Your spending" on People; anyone else is refused. It folds what is
+// new first, so the answer counts what just happened; the loop (loops.ts) keeps the rest folded, so that is little.
 import type { Database } from "bun:sqlite";
-import type { WorkspaceUsageOutput } from "../../shared/contracts.ts";
+import type { WorkspaceUsageInput, WorkspaceUsageOutput } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
+import { isHuman } from "../api/grants.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Registry } from "../api/registry.ts";
 import { dateText, localDate, zone } from "../metrics/zone.ts";
@@ -12,7 +13,7 @@ import { connections } from "../connections/index.ts";
 import { people } from "../people/store.ts";
 import { isoMs } from "../store/time.ts";
 import { catchUp } from "./fold.ts";
-import { KEY_FALLBACK_DAYS, period, readWithFacts, type Rows, type WeekCache } from "./read.ts";
+import { KEY_FALLBACK_DAYS, ownUsage, period, readWithFacts, type Rows, type WeekCache } from "./read.ts";
 import type { TokenRow } from "./tokens.ts";
 
 const DAY_MS = 86_400_000;
@@ -295,184 +296,191 @@ export function botNames(c: Database): Map<string, string> {
 
 export function register(tools: Registry): void {
   tools.add("workspace_usage", async (hub: Hub, caller, input) => {
-    if (administrator(hub, caller) === undefined) {
+    if (administrator(hub, caller) !== undefined) return whole(hub, input);
+    const member = isHuman(caller) ? caller.person?.personId : undefined;
+    if (member === undefined) {
       throw new ToolError(
         "forbidden",
         "Usage is for the workspace's owners and admins.",
         "Ask an owner or admin of the workspace: it is on the Workspace pages of the app's Settings.",
       );
     }
-    // Whatever the loop hasn't folded yet (a year of history, the first time), a batch at a time between other work.
-    while (catchUp(hub, "read")) await Bun.sleep(0);
-    const c = hub.db.conn;
-    const now = hub.clock.now();
-    const tz = zone(input.tz);
-    const days = input.days;
-    const peopleList = people(hub).list(true);
-    const bots = botNames(c);
-    const stats = c
-      .query<
-        {
-          mf: number;
-          mm: number;
-          ms: number;
-          q: number;
-          run: number;
-          w: number;
-          fb: number;
-          tk: number;
-          pr: string;
-        },
-        []
-      >(
-        `SELECT
-           (SELECT COALESCE(MAX(at_ms), -1) FROM usage_facts) AS mf,
-           (SELECT COALESCE(MAX(merged_ms), -1) FROM metric_merges) AS mm,
-           (SELECT COALESCE(MAX(start_ms), -1) FROM time_spans WHERE role = 'reviewer' AND kind = 1) AS ms,
-           (SELECT COUNT(*) FROM tasks WHERE state = 'queued') AS q,
-           (SELECT COUNT(*) FROM tasks WHERE state = 'running') AS run,
-           (SELECT COUNT(*) FROM requests WHERE state IN ('open', 'approved') AND state = 'open') AS w,
-           (SELECT COALESCE(MAX(seq), 0) FROM events WHERE type = 'usage.key_fallback') AS fb,
-           (SELECT COALESCE(MAX(n), 0) FROM usage_cursors WHERE source = 'tokens') AS tk,
-           (SELECT COUNT(*) || ',' || COALESCE(GROUP_CONCAT(name || ':' || COALESCE(model, ''), ','), '') FROM profiles)
-             || (SELECT COALESCE(GROUP_CONCAT(id || name || tested_at), '') FROM ai_connections) AS pr`,
-      )
-      .get()!;
-    const peopleSig = peopleList.map((p) => `${p.personId}:${p.name}:${p.role}:${p.removedAt ?? ""}`).join("|");
-    const botsSig = [...bots.entries()].map(([k, v]) => `${k}:${v}`).join("|");
-    const cutoff = Math.floor(now / DAY_MS) * DAY_MS;
-    const v = readVersions(c, cutoff);
-    const untracked = v.history - v.histTracked;
-    const day = dateText(localDate(now, tz));
-    const factSig = `${v.token}:${v.dv}`;
-    const historySig = `${v.history}:${v.dv}`;
-    const recentSig = `${v.recent}:${untracked}:${v.dv}`;
-    const ordersSig = `${v.orders}:${v.dv}`;
-    const endedKindHistSig = `${v.endedKindHist}:${untracked}:${v.dv}`;
-    const endedKindRecSig = `${v.endedKindRec}:${untracked}:${v.dv}`;
-    const mergesSig = `${v.merges}:${v.dv}`;
-    const rFleetSig = `${v.rFleet}:${v.dv}`;
-    const rProjectSig = `${v.rProject}:${v.dv}`;
-    const rOrderSig = `${v.rOrder}:${v.dv}`;
-    const rollupsSig = `${rFleetSig}|${rProjectSig}|${rOrderSig}|${ordersSig}`;
-    const reviewSig = `${v.reviewSpans}:${v.dv}|${stats.pr}`;
-    // The fold counts each run it adds up, on whichever connection.
-    const tokensSig = String(stats.tk);
-    const sig = `${stats.fb}|${peopleSig}|${botsSig}`;
-    const cacheKey = `${days}\u0000${tz}`;
-    let map = usageCache.get(hub);
-    const cached = map?.get(cacheKey);
-    const fbCutoff = now - KEY_FALLBACK_DAYS * DAY_MS;
-    const sameDay = cached !== undefined && cached.day === day;
-    const sameFacts = sameDay && cached.factSig === factSig && now >= cached.now && cached.maxFactAt < cached.now;
-    const sameHistory = sameDay && cached.historySig === historySig;
-    const sameRecent = sameDay && cached.recentSig === recentSig && now >= cached.now && cached.maxFactAt < cached.now;
-    const samePerDayHistory = sameDay && cached.endedKindHistSig === endedKindHistSig;
-    const samePerDayRecent = sameDay && cached.endedKindRecSig === endedKindRecSig && now >= cached.now && cached.maxFactAt < cached.now;
-    const sameMerges = sameDay && cached.mergesSig === mergesSig && cached.ordersSig === ordersSig && now >= cached.now && cached.maxMergeAt < cached.now;
-    const sameReview = sameDay && cached.reviewSig === reviewSig && now >= cached.now && cached.maxSpanAt < cached.now;
-    const sameRollups = sameDay && cached.rollupsSig === rollupsSig;
-    if (
-      sameFacts &&
-      sameMerges &&
-      sameReview &&
-      sameRollups &&
-      cached.tokensSig === tokensSig &&
-      cached.sig === sig &&
-      (cached.oldestFallbackAt === undefined || cached.oldestFallbackAt >= fbCutoff)
-    ) {
-      return { ...cached.out, until: isoMs(now), now: { queued: stats.q, running: stats.run, waiting: stats.w } };
-    }
-    const frame = period({ now, tz, days });
-    const weekCache = getWeekCache(hub, c, v.dv, ordersSig, untracked, cutoff);
-    const rc = getRollupCache(hub);
-    const [allMin, allMax] = dayRange(frame.allDays);
-    const [perMin, perMax] = dayRange(frame.periodDays);
-    const fleetKey = `${rFleetSig}|${allMin}:${allMax}`;
-    const botKey = `${rProjectSig}|${perMin}:${perMax}`;
-    const personKey = `${rOrderSig}|${ordersSig}|${perMin}:${perMax}`;
-    const cachedFleetMs = rc.fleet.get(fleetKey);
-    const cachedBotMs = rc.bot.get(botKey);
-    const cachedPersonMs = rc.person.get(personKey);
-    let tc = tokenCaches.get(hub);
-    if (tc?.sig !== tokensSig) tokenCaches.set(hub, (tc = { sig: tokensSig, rows: new Map() }));
-    const tokensKey = `${frame.prevSince}:${frame.since}:${frame.end}`;
-    const fc = fallbackCaches.get(hub);
-    const cachedFallbacks =
-      fc && fc.fb === stats.fb && fc.dataVersion === v.dv && now >= fc.now && (fc.oldestAt === undefined || fc.oldestAt >= fbCutoff)
-        ? fc.rows
-        : undefined;
-    const { out, tokens, history, recent, rollups, perDayHistory, perDayRecent, merges, keyFallbacks } = await readWithFacts(
-      <T>(sql: string, params: (string | number)[]) => hub.db.read<T>(sql, params),
-      { now, tz, days, people: peopleList, bots, endpointModel: (model) => connections(hub).usageOf(model) },
-      {
-        cutoff,
-        frame,
-        weekCache,
-        history: sameHistory ? cached.counts?.history : undefined,
-        recent: sameRecent ? cached.counts?.recent : undefined,
-        perDayHistory: samePerDayHistory ? cached.perDayHistory : undefined,
-        perDayRecent: samePerDayRecent ? cached.perDayRecent : undefined,
-        merges: sameMerges ? cached.merges : undefined,
-        keyFallbacks: cachedFallbacks,
-        now: [{ queued: stats.q, running: stats.run, waiting: stats.w }],
-        review: sameReview ? cached.out.review : undefined,
-        rollups: { fleetMs: cachedFleetMs, botMs: cachedBotMs, personMs: cachedPersonMs },
-        tokens: tc.rows.get(tokensKey),
-      },
-    );
-    if (tokens.rows.length <= 50_000) {
-      if (tc.rows.size >= 8) tc.rows.clear();
-      tc.rows.set(tokensKey, tokens);
-    }
-    if (!cachedFleetMs && rollups.fleetMs.length <= 1_024) {
-      if (rc.fleet.size >= 16) rc.fleet.clear();
-      rc.fleet.set(fleetKey, rollups.fleetMs);
-    }
-    if (!cachedBotMs && rollups.botMs.length <= 1_024) {
-      if (rc.bot.size >= 16) rc.bot.clear();
-      rc.bot.set(botKey, rollups.botMs);
-    }
-    if (!cachedPersonMs && rollups.personMs.length <= 1_024) {
-      if (rc.person.size >= 16) rc.person.clear();
-      rc.person.set(personKey, rollups.personMs);
-    }
-    const oldestFallbackAt = out.keyFallbacks?.reduce<number | undefined>((min, line) => {
-      const t = Date.parse(line.at);
-      return Number.isFinite(t) && (min === undefined || t < min) ? t : min;
-    }, undefined);
-    if (!cachedFallbacks) {
-      fallbackCaches.set(hub, { fb: stats.fb, dataVersion: v.dv, now, oldestAt: oldestFallbackAt, rows: keyFallbacks });
-    }
-    if (!map) {
-      map = new Map();
-      usageCache.set(hub, map);
-    }
-    if (map.size >= 16) map.clear();
-    map.set(cacheKey, {
-      day,
-      sig,
-      reviewSig,
-      factSig,
-      historySig,
-      recentSig,
-      endedKindHistSig,
-      endedKindRecSig,
-      mergesSig,
-      ordersSig,
-      rollupsSig,
-      tokensSig,
-      counts: history.length + recent.length <= 1_024 ? { history, recent } : undefined,
-      perDayHistory: perDayHistory.length <= 50_000 ? perDayHistory : undefined,
-      perDayRecent: perDayRecent.length <= 50_000 ? perDayRecent : undefined,
-      merges: merges.length <= 50_000 ? merges : undefined,
-      now,
-      maxFactAt: stats.mf,
-      maxMergeAt: stats.mm,
-      maxSpanAt: stats.ms,
-      oldestFallbackAt,
-      out,
-    });
-    return out;
+    return ownUsage(await whole(hub, input), member);
   });
+}
+
+/** The whole workspace's usage, everyone's counts in it: `register` says who may read how much of it. */
+async function whole(hub: Hub, input: WorkspaceUsageInput): Promise<WorkspaceUsageOutput> {
+  // Whatever the loop hasn't folded yet (a year of history, the first time), a batch at a time between other work.
+  while (catchUp(hub, "read")) await Bun.sleep(0);
+  const c = hub.db.conn;
+  const now = hub.clock.now();
+  const tz = zone(input.tz);
+  const days = input.days;
+  const peopleList = people(hub).list(true);
+  const bots = botNames(c);
+  const stats = c
+    .query<
+      {
+        mf: number;
+        mm: number;
+        ms: number;
+        q: number;
+        run: number;
+        w: number;
+        fb: number;
+        tk: number;
+        pr: string;
+      },
+      []
+    >(
+      `SELECT
+         (SELECT COALESCE(MAX(at_ms), -1) FROM usage_facts) AS mf,
+         (SELECT COALESCE(MAX(merged_ms), -1) FROM metric_merges) AS mm,
+         (SELECT COALESCE(MAX(start_ms), -1) FROM time_spans WHERE role = 'reviewer' AND kind = 1) AS ms,
+         (SELECT COUNT(*) FROM tasks WHERE state = 'queued') AS q,
+         (SELECT COUNT(*) FROM tasks WHERE state = 'running') AS run,
+         (SELECT COUNT(*) FROM requests WHERE state IN ('open', 'approved') AND state = 'open') AS w,
+         (SELECT COALESCE(MAX(seq), 0) FROM events WHERE type = 'usage.key_fallback') AS fb,
+         (SELECT COALESCE(MAX(n), 0) FROM usage_cursors WHERE source = 'tokens') AS tk,
+         (SELECT COUNT(*) || ',' || COALESCE(GROUP_CONCAT(name || ':' || COALESCE(model, ''), ','), '') FROM profiles)
+           || (SELECT COALESCE(GROUP_CONCAT(id || name || tested_at), '') FROM ai_connections) AS pr`,
+    )
+    .get()!;
+  const peopleSig = peopleList.map((p) => `${p.personId}:${p.name}:${p.role}:${p.removedAt ?? ""}`).join("|");
+  const botsSig = [...bots.entries()].map(([k, v]) => `${k}:${v}`).join("|");
+  const cutoff = Math.floor(now / DAY_MS) * DAY_MS;
+  const v = readVersions(c, cutoff);
+  const untracked = v.history - v.histTracked;
+  const day = dateText(localDate(now, tz));
+  const factSig = `${v.token}:${v.dv}`;
+  const historySig = `${v.history}:${v.dv}`;
+  const recentSig = `${v.recent}:${untracked}:${v.dv}`;
+  const ordersSig = `${v.orders}:${v.dv}`;
+  const endedKindHistSig = `${v.endedKindHist}:${untracked}:${v.dv}`;
+  const endedKindRecSig = `${v.endedKindRec}:${untracked}:${v.dv}`;
+  const mergesSig = `${v.merges}:${v.dv}`;
+  const rFleetSig = `${v.rFleet}:${v.dv}`;
+  const rProjectSig = `${v.rProject}:${v.dv}`;
+  const rOrderSig = `${v.rOrder}:${v.dv}`;
+  const rollupsSig = `${rFleetSig}|${rProjectSig}|${rOrderSig}|${ordersSig}`;
+  const reviewSig = `${v.reviewSpans}:${v.dv}|${stats.pr}`;
+  // The fold counts each run it adds up, on whichever connection.
+  const tokensSig = String(stats.tk);
+  const sig = `${stats.fb}|${peopleSig}|${botsSig}`;
+  const cacheKey = `${days}\u0000${tz}`;
+  let map = usageCache.get(hub);
+  const cached = map?.get(cacheKey);
+  const fbCutoff = now - KEY_FALLBACK_DAYS * DAY_MS;
+  const sameDay = cached !== undefined && cached.day === day;
+  const sameFacts = sameDay && cached.factSig === factSig && now >= cached.now && cached.maxFactAt < cached.now;
+  const sameHistory = sameDay && cached.historySig === historySig;
+  const sameRecent = sameDay && cached.recentSig === recentSig && now >= cached.now && cached.maxFactAt < cached.now;
+  const samePerDayHistory = sameDay && cached.endedKindHistSig === endedKindHistSig;
+  const samePerDayRecent = sameDay && cached.endedKindRecSig === endedKindRecSig && now >= cached.now && cached.maxFactAt < cached.now;
+  const sameMerges = sameDay && cached.mergesSig === mergesSig && cached.ordersSig === ordersSig && now >= cached.now && cached.maxMergeAt < cached.now;
+  const sameReview = sameDay && cached.reviewSig === reviewSig && now >= cached.now && cached.maxSpanAt < cached.now;
+  const sameRollups = sameDay && cached.rollupsSig === rollupsSig;
+  if (
+    sameFacts &&
+    sameMerges &&
+    sameReview &&
+    sameRollups &&
+    cached.tokensSig === tokensSig &&
+    cached.sig === sig &&
+    (cached.oldestFallbackAt === undefined || cached.oldestFallbackAt >= fbCutoff)
+  ) {
+    return { ...cached.out, until: isoMs(now), now: { queued: stats.q, running: stats.run, waiting: stats.w } };
+  }
+  const frame = period({ now, tz, days });
+  const weekCache = getWeekCache(hub, c, v.dv, ordersSig, untracked, cutoff);
+  const rc = getRollupCache(hub);
+  const [allMin, allMax] = dayRange(frame.allDays);
+  const [perMin, perMax] = dayRange(frame.periodDays);
+  const fleetKey = `${rFleetSig}|${allMin}:${allMax}`;
+  const botKey = `${rProjectSig}|${perMin}:${perMax}`;
+  const personKey = `${rOrderSig}|${ordersSig}|${perMin}:${perMax}`;
+  const cachedFleetMs = rc.fleet.get(fleetKey);
+  const cachedBotMs = rc.bot.get(botKey);
+  const cachedPersonMs = rc.person.get(personKey);
+  let tc = tokenCaches.get(hub);
+  if (tc?.sig !== tokensSig) tokenCaches.set(hub, (tc = { sig: tokensSig, rows: new Map() }));
+  const tokensKey = `${frame.prevSince}:${frame.since}:${frame.end}`;
+  const fc = fallbackCaches.get(hub);
+  const cachedFallbacks =
+    fc && fc.fb === stats.fb && fc.dataVersion === v.dv && now >= fc.now && (fc.oldestAt === undefined || fc.oldestAt >= fbCutoff)
+      ? fc.rows
+      : undefined;
+  const { out, tokens, history, recent, rollups, perDayHistory, perDayRecent, merges, keyFallbacks } = await readWithFacts(
+    <T>(sql: string, params: (string | number)[]) => hub.db.read<T>(sql, params),
+    { now, tz, days, people: peopleList, bots, endpointModel: (model) => connections(hub).usageOf(model) },
+    {
+      cutoff,
+      frame,
+      weekCache,
+      history: sameHistory ? cached.counts?.history : undefined,
+      recent: sameRecent ? cached.counts?.recent : undefined,
+      perDayHistory: samePerDayHistory ? cached.perDayHistory : undefined,
+      perDayRecent: samePerDayRecent ? cached.perDayRecent : undefined,
+      merges: sameMerges ? cached.merges : undefined,
+      keyFallbacks: cachedFallbacks,
+      now: [{ queued: stats.q, running: stats.run, waiting: stats.w }],
+      review: sameReview ? cached.out.review : undefined,
+      rollups: { fleetMs: cachedFleetMs, botMs: cachedBotMs, personMs: cachedPersonMs },
+      tokens: tc.rows.get(tokensKey),
+    },
+  );
+  if (tokens.rows.length <= 50_000) {
+    if (tc.rows.size >= 8) tc.rows.clear();
+    tc.rows.set(tokensKey, tokens);
+  }
+  if (!cachedFleetMs && rollups.fleetMs.length <= 1_024) {
+    if (rc.fleet.size >= 16) rc.fleet.clear();
+    rc.fleet.set(fleetKey, rollups.fleetMs);
+  }
+  if (!cachedBotMs && rollups.botMs.length <= 1_024) {
+    if (rc.bot.size >= 16) rc.bot.clear();
+    rc.bot.set(botKey, rollups.botMs);
+  }
+  if (!cachedPersonMs && rollups.personMs.length <= 1_024) {
+    if (rc.person.size >= 16) rc.person.clear();
+    rc.person.set(personKey, rollups.personMs);
+  }
+  const oldestFallbackAt = out.keyFallbacks?.reduce<number | undefined>((min, line) => {
+    const t = Date.parse(line.at);
+    return Number.isFinite(t) && (min === undefined || t < min) ? t : min;
+  }, undefined);
+  if (!cachedFallbacks) {
+    fallbackCaches.set(hub, { fb: stats.fb, dataVersion: v.dv, now, oldestAt: oldestFallbackAt, rows: keyFallbacks });
+  }
+  if (!map) {
+    map = new Map();
+    usageCache.set(hub, map);
+  }
+  if (map.size >= 16) map.clear();
+  map.set(cacheKey, {
+    day,
+    sig,
+    reviewSig,
+    factSig,
+    historySig,
+    recentSig,
+    endedKindHistSig,
+    endedKindRecSig,
+    mergesSig,
+    ordersSig,
+    rollupsSig,
+    tokensSig,
+    counts: history.length + recent.length <= 1_024 ? { history, recent } : undefined,
+    perDayHistory: perDayHistory.length <= 50_000 ? perDayHistory : undefined,
+    perDayRecent: perDayRecent.length <= 50_000 ? perDayRecent : undefined,
+    merges: merges.length <= 50_000 ? merges : undefined,
+    now,
+    maxFactAt: stats.mf,
+    maxMergeAt: stats.mm,
+    maxSpanAt: stats.ms,
+    oldestFallbackAt,
+    out,
+  });
+  return out;
 }

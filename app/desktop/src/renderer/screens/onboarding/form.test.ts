@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PairStart } from "../../../shared/pairing";
-import { initialForm, reduce } from "./form";
+import { initialForm, misplaced, reduce } from "./form";
 
 const unpaired = { phase: "unpaired" } as const;
 const answering = { answers: true, hub: "http://100.64.0.1:4790", version: "0.5.0", protocol: 1 } as const;
@@ -31,5 +31,17 @@ describe("the connect form", () => {
     expect(reduce(linked, { type: "toggleKey" })).toMatchObject({ useKey: true, hub: "" });
     const typed = reduce(initialForm(unpaired, {}), { type: "edit", field: "hub", value: "http://devbox:4790" });
     expect(reduce(typed, { type: "toggleKey" }).hub).toBe("http://devbox:4790");
+  });
+
+  it("understands an address, a code or a whole link in either field", () => {
+    const link = "fleetd://pair?hub=http%3A%2F%2F100.64.0.1%3A4790&code=ABCD-2345";
+    const read = { link: { hub: "http://100.64.0.1:4790", code: "ABCD-2345" } };
+    expect([misplaced("hub", link), misplaced("code", link)]).toEqual([read, read]);
+    expect(misplaced("code", "http://devbox:4790")).toEqual({ to: "hub", value: "http://devbox:4790" });
+    expect(misplaced("code", "lantern.fleetd.dev")).toEqual({ to: "hub", value: "lantern.fleetd.dev" });
+    expect(misplaced("hub", "ABCD-2345")).toEqual({ to: "code", value: "ABCD-2345" });
+    expect([misplaced("hub", "http://devbox:4790"), misplaced("code", "ABCD-2345")]).toEqual([null, null]);
+    const typed = reduce(initialForm(unpaired, {}), { type: "edit", field: "code", value: "100.64.0.1" });
+    expect(reduce(typed, { type: "moved", to: "hub", value: "100.64.0.1" })).toMatchObject({ hub: "100.64.0.1", code: "" });
   });
 });

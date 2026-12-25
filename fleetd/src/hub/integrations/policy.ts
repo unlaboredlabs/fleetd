@@ -6,7 +6,7 @@
 //
 // A custom connection (a server saved without `integration`, as the Custom MCP form saves every one) has no list of
 // reads and none of these rules: for a bot whose "Ask me before it acts" is Never all its tools run unasked, and for
-// one on Always or When unsure only a tool whose name says it sends, shares, deletes or spends asks (D2044), and
+// one on Every send or When unsure only a tool whose name says it sends, shares, deletes or spends asks (D2044), and
 // says it by its verb: a message, a payment or a share link the name only mentions is no reason to ask.
 import type { McpOauth, McpServer, ToolAction, ToolPolicy, ToolPreview } from "../../shared/contracts.ts";
 import { redact } from "../../shared/redact.ts";
@@ -537,7 +537,7 @@ function holdsCredentialWithText(input: unknown, jsonText: string): boolean {
 /**
  * What a session's claude gets at launch: the read tools in `--allowedTools`, refused ones in `--disallowedTools`.
  * A custom connection is allowed whole, so none of its calls reaches the workspace, unless the bot's setting `asks`
- * (Always or When unsure): then it gets no rule, and each call is answered by `verdict` as it is made.
+ * (Every send or When unsure): then it gets no rule, and each call is answered by `verdict` as it is made.
  */
 export function launchRules(servers: McpServer[], asks = false): { allowed: string[]; disallowed: string[] } {
   const out = { allowed: [] as string[], disallowed: [] as string[] };

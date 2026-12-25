@@ -275,10 +275,14 @@ test("Stop retires a joined retry and interrupts a separate running steer across
     await session.send("next", "boundary");
     await session.fail();
     await session.begin("next");
-    await session.stop();
+    // Answered once the steer has stopped too.
+    const stopping = session.stop();
+    await Promise.resolve();
     expect(session.runs()).toMatchObject([{ status: "interrupted" }, { status: "interrupted" }, { status: "running" }]);
     expect(session.commands).toMatchObject([{ Send: { run_id: "next" } }, "Interrupt"]);
     await session.emit({ RunEnded: { run_id: "next", outcome: "Interrupted", usage: null } });
+    jest.advanceTimersByTime(25);
+    await stopping;
     await session.restart();
     jest.advanceTimersByTime(5_000);
     expect(session.runs().map(run => run.status)).toEqual(["interrupted", "interrupted", "interrupted"]);

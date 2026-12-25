@@ -23,6 +23,7 @@ import type { Hub } from "../api/hub.ts";
 import type { LeadCall, LeadCaller } from "../leads/seams.ts";
 import type { HubDb } from "../store/db.ts";
 import { events } from "../store/events.ts";
+import { catchUp } from "../find/docs.ts";
 import { botNamed, logRead, mayRead, sameBot, splitRef } from "../projects/across.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs, nowMs } from "../store/time.ts";
@@ -195,6 +196,7 @@ export function publish(hub: Hub, caller: LeadCaller, raw: LeadCall): Record<str
     if (agent.kind === "task") saw(c, r, call.name, agent.taskId, v);
     return v;
   });
+  void catchUp(hub);
   const title = call.title;
   events(hub).append({
     at: isoMs(atMs),

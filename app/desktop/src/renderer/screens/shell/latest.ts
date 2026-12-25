@@ -6,16 +6,19 @@
 // again). The last lines are kept on this computer per hub, so a launch shows them before the hub answers, and
 // offline.
 import { useEffect, useSyncExternalStore } from "react";
-import { eventData, type ChatBlock, type ChatMessage, type HubEventOf } from "../../../shared/contracts";
+import { eventData, type ChatBlock, type ChatItem, type ChatMessage, type HubEventOf } from "../../../shared/contracts";
 import { isChatVisible, isPendingRequest } from "../../../shared/chatActivity";
 import type { HubId } from "../../../shared/hubs";
-import { botLine, proposal } from "../../../shared/proposal";
+import { questionParts } from "../../../shared/chatQuestions";
+import { botLine, isBotCard, proposal } from "../../../shared/proposal";
 import type { DataLayer } from "../../src/data/queries";
 import { CHAT_EVENTS } from "../../src/data/chat-contract";
 import type { ProjectRow } from "../../src/data/selectors";
 import { useShownYet } from "../../ui";
 import { replyOf } from "../chat/bubbles";
 import { plainText } from "../chat/plain";
+import { secretTitle } from "../inline/request";
+import type { NotifyKind } from "./notifier";
 
 export interface Latest {
   /** The line, without who wrote it; empty when none of its newest messages is one to show. */
@@ -24,12 +27,22 @@ export interface Latest {
   readonly person?: { readonly id: string; readonly name: string } | undefined;
   /** When that message was written; empty with no line. */
   readonly at: string;
+  /**
+   * When you or the lead last wrote there: the chat's place in the list. It only ever grows, so a request that ends,
+   * leaving the line to an older message, moves nothing. With no line it is the first time known for the chat, which
+   * stays, whatever its agents do. Absent in a line kept by a build from before it: `at` then.
+   */
+  readonly moved?: string | undefined;
   /** The newest seq looked at, line or not: a chat whose lastSeq is past it is read again. */
   readonly seq: number;
   /** When the copy of the message it was made from last changed, so an older copy read late never replaces it. */
   readonly rev?: string | undefined;
   /** Its request had not ended: the line may be out of date after a time offline. */
   readonly pending?: true | undefined;
+  /** What it asks you, when it does: its question, or what its card is for. A notification says this. */
+  readonly asks?: string | undefined;
+  /** The person its request waits on: anyone else's row names them. */
+  readonly waitsOn?: { readonly id: string; readonly name: string } | undefined;
 }
 
 const KEPT = "fleetd.sidebarLatest";
@@ -82,7 +95,7 @@ export const lineOf = (m: ChatMessage): string | null => {
   if (m.item?.kind === "command_approval") {
     // A proposed bot's card stays in the chat once answered, and the row says how it went, as the card does.
     const made = m.item.permission?.preview === undefined ? undefined : proposal(m.item.permission.preview);
-    return made === undefined ? "Asks for your approval" : flat(botLine(made, m.item));
+    return made === undefined ? (m.item.state === "open" ? "Asks for your approval" : null) : flat(botLine(made, m.item));
   }
   if (item === "secret_request") return "Asks for a secret";
   const text = mine ? (replyOf(m.text)?.body ?? m.text) : m.text;
@@ -96,8 +109,36 @@ export const lineOf = (m: ChatMessage): string | null => {
   return line === "" ? null : line;
 };
 
+/** A bot's open card as a notification says it: what you would be saying yes to, or giving. */
+const cardAsks = (item: ChatItem): string => {
+  if (item.kind === "secret_request") return item.secureInput?.signIn === undefined ? `Asks for a secret: ${secretTitle(item)}` : `Asks you to sign in: ${secretTitle(item)}`;
+  if (item.purchase !== undefined) return `Asks to pay ${item.purchase.shop.name}`;
+  if (item.permission?.site !== undefined) return `Asks to open ${item.permission.site}`;
+  const what = item.permission?.summary ?? item.taskGated?.reason ?? item.gated?.reason ?? item.secureInput?.why ?? "";
+  return what === "" ? "Asks for your approval" : `Asks for your approval: ${plainText(what)}`;
+};
+
+/** What a message asks you, or undefined: its card, its choices' question, or its last line that ends in a question
+ * (only the question itself where that line is a long one). */
+export const asksOf = (m: ChatMessage): string | undefined => {
+  if (m.author !== "lead" || m.state === "streaming") return undefined;
+  if (m.item !== undefined) return m.item.state === "open" && !isBotCard(m.item) ? flat(cardAsks(m.item)) : undefined;
+  const parts = m.parts?.length ? m.parts : [{ start: 0, end: m.text.length }];
+  const last = questionParts(m.text, parts).at(-1);
+  const part = last === undefined ? undefined : parts[last.part];
+  if (part === undefined) return undefined;
+  if (part.block?.kind === "ask") return flat(part.block.question);
+  const line = plainText(withoutBlockFences(m.text.slice(part.start, part.end))).split("\n").findLast((l) => /\?[\s)"”]*$/u.test(l))?.trim();
+  if (line === undefined) return undefined;
+  return flat(line.length <= MAX ? line : (line.split(/(?<=[.!?…])\s+/u).at(-1) ?? line));
+};
+
 /** The chat looked at as far, with no line: its message is no longer one to show. */
-const lineless = (l: Latest): Latest => ({ text: "", at: "", seq: l.seq });
+const lineless = (l: Latest): Latest => ({ text: "", at: "", seq: l.seq, moved: placeOf(l) });
+
+/** When you or the lead last wrote in the chat `l` is of (its `moved`). */
+const placeOf = (l: Latest): string | undefined => l.moved ?? (l.at === "" ? undefined : l.at);
+const later = (a: string | undefined, b: string): string => (a !== undefined && a > b ? a : b);
 
 /** Whether a line may be out of date after a time offline: its request had not ended. One kept by a build from before
  * `pending` has only its words to know it by, which were "New bot: Garden" once answered, made or not. */
@@ -122,17 +163,22 @@ export const latestOf = (messages: readonly ChatMessage[], kept?: Latest): Lates
       if (before !== undefined && m.createdAt === before.at && (m.item ?? m.vaultImport) !== undefined) before = lineless(before);
       continue;
     }
+    const asks = asksOf(m);
     const person = m.author === "human" ? { id: m.person?.personId ?? "", name: m.person?.name ?? "" } : undefined;
     return {
       text,
       at: m.createdAt,
       seq,
+      moved: later(before === undefined ? undefined : placeOf(before), m.createdAt),
       ...(person === undefined ? {} : { person }),
       ...(m.item === undefined && m.updatedAt === undefined ? {} : { rev: m.updatedAt ?? m.createdAt }),
-      ...(isPendingRequest(m) ? { pending: true as const } : {}),
+      ...(isPendingRequest(m) ? { pending: true as const, ...(m.for === undefined ? {} : { waitsOn: { id: m.for.personId, name: m.for.name } }) } : {}),
+      ...(asks === undefined ? {} : { asks }),
     };
   }
-  return before === undefined ? { text: "", at: "", seq } : { ...before, seq };
+  if (before !== undefined) return { ...before, seq };
+  // Nobody wrote in as many as were looked at, so not since the oldest of them.
+  return { text: "", at: "", seq, moved: newest.at(-1)?.createdAt };
 };
 
 type Lines = Readonly<Record<string, Latest>>;
@@ -184,7 +230,7 @@ const keepSoon = () => {
 
 const put = (hub: HubId, key: string, next: Latest, batch = false) => {
   const was = lines.get(hub)?.[key];
-  if (was !== undefined && was.text === next.text && was.at === next.at && was.seq === next.seq && was.rev === next.rev) return;
+  if (was !== undefined && was.text === next.text && was.at === next.at && was.seq === next.seq && was.rev === next.rev && was.moved === next.moved && was.asks === next.asks) return;
   lines = new Map(lines).set(hub, { ...lines.get(hub), [key]: next });
   if (batch) scheduleNotify();
   else {
@@ -223,7 +269,18 @@ const refOf = (key: string) => {
   return { machineId: key.slice(0, at), projectId: key.slice(at + 1) };
 };
 
-/** One hub's lines as they stand (tests). */
+/**
+ * What a notification of `kind` about a chat says: what the bot asks you, or how its answer begins. Undefined when its
+ * newest line isn't that: yours, or one not read yet.
+ */
+export const noticeWords = (latest: Latest | undefined, kind: NotifyKind): string | undefined => {
+  if (latest === undefined || latest.text === "" || latest.person !== undefined) return undefined;
+  if (kind === "approval") return latest.pending === true ? (latest.asks ?? latest.text) : undefined;
+  if (kind === "reply") return latest.asks ?? latest.text;
+  return kind === "done" ? latest.text : undefined;
+};
+
+/** One hub's lines as they stand. */
 export const linesOf = (hub: HubId): Lines => lines.get(hub) ?? none;
 
 /** Reads `keys`' newest messages, AT_ONCE at a time, each chat once while one is on its way; `changed`: once more after it. */
@@ -306,6 +363,13 @@ export const useFollowLatest = (layer: DataLayer, rows: ReadonlyArray<ProjectRow
     const waiting = Object.entries(lines.get(layer.hub) ?? none).filter(([key, l]) => chatStates[key] !== undefined && waits(l));
     if (waiting.length > 0) void readAll(layer, waiting.map(([key]) => key), true);
   }, [layer, ready]);
+  // A chat nobody has written in yet keeps the place it has now, while its bot sets up or works.
+  useEffect(() => {
+    if (!live) return;
+    for (const r of rows ?? []) {
+      if (r.lastSeq === 0 && known[r.key] === undefined) put(layer.hub, r.key, { text: "", at: "", seq: 0, moved: r.project.lastActivityAt }, true);
+    }
+  }, [layer, live, rows, known]);
   useEffect(() => {
     if (want !== "") void readAll(layer, want.split("\n"));
   }, [layer, want]);

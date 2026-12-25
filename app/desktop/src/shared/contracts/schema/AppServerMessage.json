@@ -484,6 +484,11 @@
           "const": "claude_signin_needs_credits",
           "description": "The workspace has no plan or credits for a computer to start Claude's sign-in. The app offers Claude Code instead.",
           "type": "string"
+        },
+        {
+          "const": "not_now",
+          "description": "A refusal that passes by itself in a moment (a busy workspace's limit for this minute, an update going on): the app keeps the message and sends it again.",
+          "type": "string"
         }
       ],
       "x-open": true

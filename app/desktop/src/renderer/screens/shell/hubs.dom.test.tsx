@@ -197,6 +197,7 @@ afterEach(() => {
   host.remove();
 });
 
+// The file's first test loads the whole app: 3 to 4 s of the usual 5 on an idle machine, so it gets longer.
 it("opens a bot on its own hub, and that hub alone gets its calls", async () => {
   await mount([
     { id: "hub", label: "Personal" },
@@ -240,7 +241,7 @@ it("opens a bot on its own hub, and that hub alone gets its calls", async () => 
   });
   await settle();
   expect(currentRoute()).toMatchObject({ id: "factory", at: "a1b2" });
-});
+}, 20_000);
 
 it("the Dock badge adds up both hubs' chats with something new, and is gone once each is read, its questions unanswered", async () => {
   for (const [id, bot] of [
@@ -406,6 +407,53 @@ it("makes the bot on the hub picked in Adds to, and opens its chat there once th
   act(() => hub("a1b2").send(project("laptop", "notes")));
   await settle();
   expect(window.location.hash).toBe("#/project/laptop/notes?at=a1b2");
+});
+
+it("gives way to the new bot's chat while its repo still comes in, and asks who merges only once there is a repo", async () => {
+  fake.of("a1b2").discover = { machines: [{ machineId: "laptop", online: true, cloneRoot: "/home/l/src", projectsRoot: "/home/l/fleetd/projects", repos: [] }], github: { owners: [], repos: [] }, best: "laptop" };
+  fake.of("a1b2").add = { machineId: "laptop", path: "/home/l/fleetd/projects/shop", projectId: "shop", created: true, inspect: { ci: { workflows: [], requiredChecks: [] }, merge: { protected: false, rulesets: [] }, leadNeeds: "a plain folder with no git", notes: [] } };
+  await pickAcme(machineOnly("laptop"));
+  const press = async (name: string) => {
+    act(() => [...document.querySelectorAll("button")].find((b) => b.textContent === name || b.getAttribute("aria-label") === name)?.click());
+    await settle();
+  };
+  await type("Name", "Shop");
+  expect(dialog()?.querySelector("[data-merges]")).toBeNull();
+  await press("Add a repo");
+  await type("Repo to add", "acme/shop");
+  expect(dialog()?.querySelector("[data-merges]")).not.toBeNull();
+  await press("Create");
+  await settle();
+  expect(dialog()).toBeNull();
+  act(() => hub("a1b2").send(project("laptop", "shop")));
+  await settle();
+  expect(window.location.hash).toBe("#/project/laptop/shop?at=a1b2");
+  // The fake refuses the repo: a toast says so, and Show brings back why. Nothing says the bot is ready.
+  await until(() => document.body.textContent.includes("Couldn't add shop to Shop"));
+  expect(document.body.textContent).toContain("Couldn't add shop to Shop");
+  expect(document.body.textContent).not.toContain("is ready");
+  await press("Show");
+  expect(dialog()?.textContent).toContain("isn't faked");
+});
+
+it("keeps a bot with no model quiet in the sidebar: its chat asks for one", async () => {
+  const row = { projectRef: { machineId: "devbox", projectId: "storefront" }, title: "storefront", asOf: AT, agentsRunning: 0, state: "blocked", blockedReason: "devbox is offline" };
+  const shown = async (blockedFix?: string) => {
+    fake.of("hub").status = { rows: [{ ...row, ...(blockedFix === undefined ? {} : { blockedFix }) }] };
+    await mount([{ id: "hub", label: "Personal" }]);
+    act(() => {
+      hub("hub").send(live());
+      hub("hub").send(project("devbox", "storefront"));
+      // Nothing of yours to answer, which would come before a blocked bot's word.
+      hub("hub").send(event(2, "chat.waiting", { projectRef: row.projectRef, lastSeq: 1, needsYou: false, leadWorking: false }));
+    });
+    await settle();
+    return host.innerHTML;
+  };
+  expect(await shown()).toMatch(/Blocked/);
+  act(() => root.unmount());
+  host.remove();
+  expect(await shown("connect_model")).not.toMatch(/Blocked/);
 });
 
 const emptyHistory = ({ projectRef }: ChatHistoryInput) => ({ messages: [], moreBefore: false, moreAfter: false, state: { projectRef, lastSeq: 0, needsYou: false, leadWorking: false } });
@@ -591,4 +639,21 @@ it("opens Connections in one click from the sidebar's foot, lit while it is up, 
   act(() => closeConnections());
   await settle();
   expect(button?.getAttribute("aria-expanded")).toBe("false");
+});
+
+it("has one line to add a workspace while none is a cloud one, and it opens the page with both ways in", async () => {
+  await mount([{ id: "hub", label: "Personal" }]);
+  act(() => {
+    hub("hub").send(live());
+    hub("hub").send(project("devbox", "storefront"));
+  });
+  await settle();
+  await act(async () => {
+    host.querySelector("[data-opens='hubs']")?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }));
+    await Promise.resolve();
+  });
+  const items = [...document.querySelectorAll<HTMLElement>("[role='menuitem']")].filter((i) => /workspace/iu.test(i.textContent));
+  expect(items.map((i) => i.textContent)).toEqual(["Add a workspace…"]);
+  act(() => items[0]?.click());
+  expect(window.location.hash).toBe("#/onboarding?add");
 });

@@ -1,5 +1,6 @@
-// Get started (model.ts): one page, the bot and a line of what fleetd is about to do for the person, then three steps,
-// one open at a time: a repo, a model (Settings › AI's company rows), Start. A step done is its title and what it ended on, one still to come its
+// Get started (model.ts): one page, the bot and a line of what fleetd is about to do for the person, then two steps,
+// one open at a time: a repo, a model (Settings › AI's company rows); under them, once both are done, the button that
+// starts the bot. A step done is its title and what it ended on, one still to come its
 // title alone. Nothing to read at rest but the open step's own words; a command only where nothing else can do it
 // (a computer of the person's own joining; `claude setup-token` only behind Claude's failed Sign in). Skip for now goes to the app; the
 // You menu keeps a quiet Finish setting up until no step is left. Opened again with every step done, it says Back to
@@ -73,7 +74,7 @@ export interface StartActions {
   readonly onSkip?: () => void;
 }
 
-const TITLES: Record<StepId, string> = { repo: "Pick a repo", model: "Connect a model", start: "Start", github: "Connect GitHub", project: "Open a bot" };
+const TITLES: Record<Exclude<StepId, "start">, string> = { repo: "Pick a repo", model: "Connect a model", github: "Connect GitHub", project: "Open a bot" };
 /** A plan's sign-in left for later, on the model step's done line: until when. */
 const LATER_WORDS = { checkout: "sign in after checkout", computer: "sign in on your computer" } as const;
 
@@ -99,6 +100,13 @@ export function StartPage({ view, actions = {} }: { view: StartView; actions?: S
             <Step key={step} n={i + 1} id={step} view={view} open={step === open} actions={actions} />
           ))}
         </ol>
+        {view.who === "owner" && open === "start" && !stepDone(view, "start") ? (
+          <section className={cx(s.step, s.open, s.last)} aria-label="Start your bot">
+            <div className={s.body}>
+              <Start view={view} actions={actions} />
+            </div>
+          </section>
+        ) : null}
         {/* Either way on is the app as it is, set up later: the You menu's Finish setting up comes back here. */}
         <div className={s.foot}>
           <Button variant="quiet" onClick={actions.onSkip}>
@@ -110,7 +118,7 @@ export function StartPage({ view, actions = {} }: { view: StartView; actions?: S
   );
 }
 
-function Step({ n, id, view, open, actions }: { n: number; id: StepId; view: StartView; open: boolean; actions: StartActions }) {
+function Step({ n, id, view, open, actions }: { n: number; id: Exclude<StepId, "start">; view: StartView; open: boolean; actions: StartActions }) {
   // A repo skipped is passed, not done: its row says "No repo" without a tick.
   const skipped = id === "repo" && view.who === "owner" && view.repo.at === "picked" && view.repo.repo === null;
   const done = stepDone(view, id);
@@ -169,11 +177,10 @@ function Ended({ id, view, actions }: { id: StepId; view: StartView; actions: St
   return null;
 }
 
-function body(id: StepId, view: StartView, actions: StartActions): ReactNode {
+function body(id: Exclude<StepId, "start">, view: StartView, actions: StartActions): ReactNode {
   if (view.who === "teammate") return id === "github" ? <Github step={view.github} actions={actions} /> : <Projects projects={view.projects} actions={actions} />;
   if (id === "repo") return <Repo step={view.repo} actions={actions} />;
-  if (id === "model") return <Model step={view.model} actions={actions} />;
-  return <Start view={view} actions={actions} />;
+  return <Model step={view.model} actions={actions} />;
 }
 
 // ── 1. Repo ──────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -327,7 +334,7 @@ function Model({ step, actions }: { step: ModelStep; actions: StartActions }) {
   );
 }
 
-// ── 3. Start ─────────────────────────────────────────────────────────────────────────────────────────────────────
+// ── Start ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /** What Start does, who merges, where it runs, and the one button: fleetd's computers bought on the way when needed. */
 function Start({ view, actions }: { view: Extract<StartView, { who: "owner" }>; actions: StartActions }) {

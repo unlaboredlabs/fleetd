@@ -164,14 +164,18 @@ async function finished(hub: Hub, caller: Caller, returned: string): Promise<{ o
   return { ok: false, title: "Google isn't connected", text: google.failed };
 }
 
+/** The phone app's own address, which its sign-in window hands back to it. */
+const PHONE_RETURN = "fleetd://oauth/callback";
+
 /**
- * The starting app's own address on its computer, where the hub's return pages send the browser on: 127.0.0.1 alone,
- * which in anyone else's browser is their own computer. An app that names none is too old to finish a sign-in.
+ * The starting app's own address, where the hub's return pages send the browser on: 127.0.0.1 on a computer, which in
+ * anyone else's browser is their own, or the phone app's. An app that names none is too old to finish a sign-in.
  */
 export function appReturn(returnTo: string | undefined): string {
   if (returnTo === undefined) {
     throw new ToolError("invalid", "This version of fleetd can't finish a sign-in to a connected service.", "Update fleetd, then sign in again.");
   }
+  if (returnTo === PHONE_RETURN) return returnTo;
   let u: URL | undefined;
   try {
     u = new URL(returnTo);
@@ -179,7 +183,7 @@ export function appReturn(returnTo: string | undefined): string {
     u = undefined;
   }
   if (!u || returnTo.length > 200 || u.href !== returnTo || u.protocol !== "http:" || u.hostname !== "127.0.0.1" || u.port === "" || u.username !== "" || u.password !== "" || u.search !== "" || u.hash !== "") {
-    throw new ToolError("invalid", "returnTo isn't an address on the app's own computer.", "Pass http://127.0.0.1:<port>/<path>, where the app listens for the browser.");
+    throw new ToolError("invalid", "returnTo isn't the app's own address.", `Pass http://127.0.0.1:<port>/<path>, where the app listens for the browser, or on a phone ${PHONE_RETURN}.`);
   }
   return returnTo;
 }

@@ -1,5 +1,5 @@
-/* Asked work, a group of the Plan list: one ask a row that opens in place. No cards, no rules, no coloured edges
-   (ui/DESIGN.md). The list it sits in insets its rows, so a row's hover keeps clear of the panel's edges. */
+/* What was asked of other bots, a group of the Plan list: one order a row that opens its page. No cards, no rules, no
+   coloured edges (ui/DESIGN.md). The list it sits in insets its rows, so a row's hover keeps clear of the panel's edges. */
 .rows {
   --pad: var(--space-4);
   --inset: var(--space-2);
@@ -7,15 +7,13 @@
   margin: 0;
   padding: 0;
 }
-/* One ask: a button row that opens it in place. The ask in up to two lines at full voice, its chip at the right,
-   whose word never wraps; under them the project and when, xs and quiet. A done or stopped one steps back. */
+/* The order's title in up to two lines, where it stands in one, then the bot and when, xs and quiet. */
 .row {
   all: unset;
   box-sizing: border-box;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  column-gap: var(--space-3);
-  row-gap: 2px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
   width: 100%;
   padding: var(--space-2) calc(var(--pad) - var(--inset));
   border-radius: var(--radius-row);
@@ -29,7 +27,7 @@
   outline: 2px solid var(--focus);
   outline-offset: -2px;
 }
-.summary {
+.title {
   overflow: hidden;
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -37,24 +35,16 @@
   overflow-wrap: anywhere;
   font-size: var(--text-md);
   line-height: var(--leading-md);
-  font-weight: 500;
 }
-/* Open, the whole message is below: the line keeps to one. */
-.open .summary {
-  -webkit-line-clamp: 1;
-}
-.ask:is([data-state="done"], [data-state="merged"], [data-state="stopped"]) .summary {
-  color: var(--quiet);
-  font-weight: 400;
-}
-.chip {
-  display: flex;
-  align-items: center;
-  height: var(--leading-md);
+.headline {
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+  color: var(--quiet);
 }
 .meta {
-  grid-column: 1 / -1;
   display: flex;
   align-items: baseline;
   gap: var(--space-2);
@@ -63,85 +53,14 @@
   line-height: var(--leading-xs);
   color: var(--quiet);
 }
-/* The project gives way first; when and folded keep their words whole. */
+/* The bot's name gives way; when keeps its words whole. */
 .to {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.word {
+.when {
   flex: none;
   white-space: nowrap;
-}
-.meta > .word:last-child {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* Opened: where it went and the orders opened for it, then the lead's message in full. */
-.detail {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  padding: var(--space-1) calc(var(--pad) - var(--inset)) var(--space-3);
-}
-/* Its line breaks kept; spaces collapse, so none hangs past the edge. */
-.body {
-  margin: 0;
-  white-space: pre-line;
-  overflow-wrap: anywhere;
-}
-.facts {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  column-gap: var(--space-3);
-  row-gap: var(--space-1);
-  margin: 0;
-  font-size: var(--text-xs);
-  line-height: var(--leading-xs);
-}
-.facts dt {
-  grid-column: 1;
-  color: var(--quiet);
-  white-space: nowrap;
-}
-.facts dd {
-  grid-column: 2;
-  margin: 0;
-  min-width: 0;
-}
-.order {
-  display: flex;
-  flex-direction: column;
-}
-.orderHead {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-2);
-  min-width: 0;
-}
-.link {
-  all: unset;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text);
-  cursor: pointer;
-}
-.link:hover {
-  text-decoration: underline;
-  text-decoration-color: var(--faint);
-  text-underline-offset: 2px;
-}
-.link:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
-  border-radius: var(--radius-sm);
-}
-.quiet {
-  color: var(--quiet);
 }

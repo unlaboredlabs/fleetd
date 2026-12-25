@@ -10,7 +10,7 @@ import { lacksTool } from "../../src/data/errors";
 import { CallError } from "../../src/data/queries";
 import { useData, useHub, useNoOwnMachine, useToolQuery } from "../../src/data/react";
 import { Button, Input, Select, Text, toast } from "../../ui";
-import { toastStopped, untilText, useMachineName, useOpenPreview } from "../chat/blocks/PreviewCard";
+import { toastStopped, untilText, useMachineName, useOpenPreview } from "../chat/blocks/previewLink";
 import { errorText, useHubCall, useLive, useRefetch } from "../settings/hub";
 import { EmptyState, GroupNote, SettingsList, SettingsListRow, SettingsRow, SettingsSection, SwitchRow } from "../settings/parts";
 import { selectMachines } from "../../src/data/selectors";

@@ -15,7 +15,7 @@ import type { ShortcutId } from "../../../shared/shortcuts";
  * Listed in this order when nothing is typed; also the tie-break when two items score the same. Projects first:
  * opening a lead's chat is what the palette is mostly for.
  */
-export const GROUPS = ["projects", "go-to", "actions", "prs", "machines", "settings"] as const;
+export const GROUPS = ["projects", "go-to", "actions", "prs", "machines", "settings", "reports", "files", "messages"] as const;
 export type Group = (typeof GROUPS)[number];
 
 export const GROUP_LABELS: Readonly<Record<Group, string>> = {
@@ -25,6 +25,9 @@ export const GROUP_LABELS: Readonly<Record<Group, string>> = {
   prs: "Pull requests",
   machines: "Machines",
   settings: "Settings",
+  reports: "Reports",
+  files: "Files",
+  messages: "Messages",
 };
 
 export interface Command {

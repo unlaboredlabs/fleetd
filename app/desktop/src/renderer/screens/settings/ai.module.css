@@ -37,6 +37,18 @@
   color: var(--text);
 }
 
+/* Use your own endpoint, under the providers: as quiet as Use an API key. */
+.ownEndpoint.ownEndpoint {
+  align-self: flex-start;
+  /* Its words in line with the names over it: a button's border is 1 px. */
+  margin-left: -1px;
+  color: var(--quiet);
+  font-size: var(--text-sm);
+}
+.ownEndpoint.ownEndpoint:hover {
+  color: var(--text);
+}
+
 /* A sign-in under its row: what to do, the page to open, then the code it ends on beside its submit. */
 .signIn {
   display: flex;

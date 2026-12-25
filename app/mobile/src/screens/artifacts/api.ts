@@ -76,6 +76,12 @@ export const listArtifacts = (hub: Hub, p: ProjectRef): Promise<Result<Artifacts
   return run;
 };
 
+/** Takes a file out of the chat with its earlier versions, for everyone in it. */
+export const removeChatFile = async (hub: Hub, p: ProjectRef, attachmentId: string): Promise<Result<true>> => {
+  const r = await hub.call("attachment_remove", { projectRef: ref(p), attachmentId });
+  return r.ok ? { ok: true, value: true } : r;
+};
+
 export const peekArtifact = (hub: Hub, p: ProjectRef, name: string, version?: number): Result<ArtifactRead> | undefined => {
   const c = cacheByHub.get(hub);
   if (c === undefined) return undefined;

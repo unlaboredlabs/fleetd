@@ -22,13 +22,11 @@ export const groupItems = (items: readonly TodoItem[]): readonly ChecklistGroup[
 
 export interface Progress {
   readonly done: number;
-  readonly doing: number;
   readonly total: number;
 }
 
 export const progressOf = (items: readonly TodoItem[]): Progress => ({
   done: items.filter((i) => i.state === "done").length,
-  doing: items.filter((i) => i.state === "doing").length,
   total: items.length,
 });
 

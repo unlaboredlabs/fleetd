@@ -773,6 +773,28 @@ export function reviewUsage(rows: readonly ReviewSpanRow[], endpointModel?: Endp
   };
 }
 
+/**
+ * What a member reads of `out`: their own counts, and nobody else's. No bot, day, model or period before, since each of
+ * those counts everyone's work.
+ */
+export function ownUsage(out: WorkspaceUsageOutput, personId: string): WorkspaceUsageOutput {
+  const members = out.members.filter((m) => m.person.personId === personId);
+  return {
+    bots: [],
+    ...(out.currency === undefined ? {} : { currency: out.currency }),
+    days: [],
+    members,
+    now: { queued: 0, running: 0, waiting: 0 },
+    previous: zero(),
+    since: out.since,
+    ...(out.tokensPending === undefined ? {} : { tokensPending: out.tokensPending }),
+    ...(out.tokensSince === undefined ? {} : { tokensSince: out.tokensSince }),
+    total: members[0]?.counts ?? zero(),
+    unattributed: zero(),
+    until: out.until,
+  };
+}
+
 /** The moves to the workspace's key as Usage lists them, each with its person (a removed one's id as their name). */
 function keyFallbackLines(rows: NonNullable<Rows["keyFallbacks"]>, people: Person[]): WorkspaceUsageKeyFallback[] {
   return rows.flatMap((r) => {

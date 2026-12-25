@@ -39,7 +39,7 @@ test("the named kinds: docs and tests by path, the person kinds by path, a renam
   // A doc renamed from code isn't docs, and a file moved out of auth/ still touches auth.
   expect(matches("docs", { path: "notes.md", previousPath: "src/x.ts", status: "renamed" })).toBe(false);
   const moved: MergeFile = { path: "src/user.ts", previousPath: "src/auth/user.ts", status: "renamed" };
-  expect(decide("people", DEFAULT_RISK_RULES, [moved])).toEqual({ by: "person", why: "src/user.ts matches the always-a-person rule auth" });
+  expect(decide("people", DEFAULT_RISK_RULES, [moved])).toEqual({ by: "person", why: "src/user.ts always waits for a person" });
 });
 
 const LOCK_BUMP = [
@@ -88,11 +88,11 @@ test("decide: fleetd merges all; people hold unless every file merges itself; an
   expect(decide("fleetd", DEFAULT_RISK_RULES, [file("db/migrations/1.sql")])).toEqual({ by: "fleetd" });
   expect(decide("people", DEFAULT_RISK_RULES, [file("docs/a.md"), file("src/x.test.ts")])).toEqual({
     by: "rule",
-    rule: "every file matches the merges-itself rules docs, tests",
+    rule: "all it changes is docs, tests",
   });
   expect(decide("people", DEFAULT_RISK_RULES, [file("docs/a.md"), code])).toEqual({
     by: "person",
-    why: "people merge this bot's PRs, and src/app.ts matches no merges-itself rule",
+    why: "people merge this bot's PRs",
   });
   // Formatting-only code merges itself, unless it is under an always-a-person rule.
   const fmt = file("src/app.ts", "@@ -1 +1,2 @@\n-a = 1  \n+a = 1\n+");
@@ -103,7 +103,7 @@ test("decide: fleetd merges all; people hold unless every file merges itself; an
   expect(decide("people", DEFAULT_RISK_RULES, []).by).toBe("person");
   expect(decide("people", { itself: [], person: [] }, [file("docs/a.md")]).by).toBe("person");
   // A glob of the bot's own.
-  expect(decide("people", { itself: ["site/**"], person: [] }, [file("site/index.html")])).toEqual({ by: "rule", rule: "every file matches the merges-itself rule site/**" });
+  expect(decide("people", { itself: ["site/**"], person: [] }, [file("site/index.html")])).toEqual({ by: "rule", rule: "all it changes is site/**" });
 });
 
 test("the migration keeps every bot a hub has on fleetd merging; a bot made after it defaults to people", () => {

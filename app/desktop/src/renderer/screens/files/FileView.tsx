@@ -1,6 +1,7 @@
 // A file sent in the chat, shown in the wide panel the way an artifact is (`artifacts/file/<id>`): a CSV or a sheet as
 // a table to select in, Markdown rendered, JSON folded, a PDF's pages, text and code with line numbers, a picture
-// fit to the panel. Its head names it and holds Open in app (the desktop's) and Save. It reads only what it shows, in
+// fit to the panel. Its head names it and holds Open in app (the desktop's), Save and Remove, and its versions to pick
+// from once a bot corrected it. It reads only what it shows, in
 // ranges (source.ts): a table's first rows, a note's first megabyte, the PDF pages in view; what it cut short says
 // so under it. Word, PowerPoint and zips open in this computer's app instead (FileCard); a link to one here says so.
 import { Download, ExternalLink, WrapText } from "lucide-react";
@@ -10,20 +11,24 @@ import { glyphOf, kindOf } from "../../../shared/files";
 import { PREVIEW_SIDE } from "../../../shared/transfer";
 import { useDataLayer, useToolQuery } from "../../src/data/react";
 import { onWeb } from "../../src/web";
-import { Button, Markdown, Text, toast, Tooltip } from "../../ui";
+import { Button, Markdown, Select, Text, toast, Tooltip } from "../../ui";
 import { fmtBytes } from "../chat/attachments";
 import { GLYPHS } from "../chat/blocks/FileCard";
 import { usePicture } from "../chat/picture";
-import type { ProjectKey } from "../shell/routes";
+import { when } from "../live/when";
+import { navigate } from "../shell/navigation";
+import { panelRoute, type ProjectKey } from "../shell/routes";
 import { parseDelimited, type Rows } from "./csv";
 import { JsonTree } from "./JsonTree";
 import { kindWord } from "./cardKind";
 import { MAX_ROWS, READ_CAP, showOf, type FileShow } from "./kind";
 import { PdfView } from "./PdfView";
+import { RemoveFile, useFileVersions } from "./RemoveFile";
+import { saySaved } from "./saved";
 import { fileSource, type FileSource } from "./source";
 import { Table } from "./Table";
 import { TextView } from "./TextView";
-import { openWorkbook, readSheet, type Workbook } from "./xlsx";
+import { openWorkbook, readSheet, type SheetRows, type Workbook } from "./xlsx";
 import a from "../artifacts/artifacts.module.css";
 import f from "./files.module.css";
 
@@ -125,8 +130,17 @@ export function FileView({ project, attachmentId }: { project: ProjectKey; attac
     const request = { projectRef: ref, attachmentId };
     const out = await (what === "open" ? window.fleetd.files.open(hub, request) : window.fleetd.files.save(hub, request)).catch((e: unknown) => ({ ok: false as const, message: String(e) }));
     setBusy(false);
-    if (!out.ok) toast({ tone: "danger", title: what === "open" ? `Couldn’t open ${head.name}` : `Couldn’t save ${head.name}`, description: out.message });
+    if (what === "save") saySaved(out, head.name);
+    else if (!out.ok) toast({ tone: "danger", title: `Couldn’t open ${head.name}`, description: out.message });
   };
+
+  // The file as the Artifacts tab lists it: its newest version, with the earlier ones. A card may open an earlier one.
+  const kept = useFileVersions();
+  const list = useToolQuery("artifacts_list", { projectRef: ref }, { enabled: kept });
+  const listed = list.data?.files.find((x) => x.attachmentId === attachmentId || x.versions?.some((v) => v.attachmentId === attachmentId));
+  const versions = listed?.versions ?? [];
+  const [now] = useState(() => Date.now());
+  const go = (id: string | undefined) => navigate(panelRoute(project, { tab: "artifacts", artifact: null, ...(id === undefined ? {} : { file: id }) }));
 
   const web = onWeb();
   const rest = web ? "Save it for the rest." : "Open it in its app for the rest.";
@@ -265,9 +279,26 @@ export function FileView({ project, attachmentId }: { project: ProjectKey; attac
             <Tooltip content="Save…">
               <Button size="sm" variant="quiet" iconOnly icon={<Download />} aria-label={`Save ${head.name}`} disabled={busy} onClick={() => void act("save")} />
             </Tooltip>
+            {listed !== undefined ? <RemoveFile project={ref} file={listed} onRemoved={() => go(undefined)} /> : null}
           </span>
         </div>
         <div className={a.toolbar}>
+          {listed !== undefined && versions.length > 1 ? (
+            <>
+              <Select
+                aria-label="Version"
+                className={a.versions}
+                value={attachmentId}
+                options={versions.map((v) => ({ value: v.attachmentId, label: `Version ${String(v.version)}${v.attachmentId === listed.attachmentId ? " (newest)" : ""} · ${when(v.at, now)}` }))}
+                onValueChange={go}
+              />
+              {attachmentId !== listed.attachmentId ? (
+                <Button size="sm" variant="quiet" onClick={() => go(listed.attachmentId)}>
+                  Show the newest
+                </Button>
+              ) : null}
+            </>
+          ) : null}
           <Text size="xs" tone="quiet" tabular>
             {`${kindWord(head.name, head.mime)} · ${fmtBytes(head.size)}`}
           </Text>
@@ -281,7 +312,7 @@ export function FileView({ project, attachmentId }: { project: ProjectKey; attac
 
 function SheetView(props: { source: FileSource; size: number; book: Workbook; sheet: number; onSheet: (sheet: number) => void; rest: string }) {
   const { source, size, book, sheet, onSheet, rest } = props;
-  const [rows, setRows] = useState<Rows | { error: string } | undefined>(undefined);
+  const [rows, setRows] = useState<SheetRows | { error: string } | undefined>(undefined);
   const one = book.sheets[sheet];
   useEffect(() => {
     if (one === undefined) return;
@@ -325,7 +356,7 @@ function SheetView(props: { source: FileSource; size: number; book: Workbook; sh
         ))}
       </span>
     ) : undefined;
-  return <Table rows={rows.rows} more={rows.more} tabs={tabs} note={rows.more ? `Showing the first ${MAX_ROWS.toLocaleString()} rows. ${rest}` : undefined} />;
+  return <Table rows={rows.rows} more={rows.more} set={rows.widths} looks={rows.looks} tabs={tabs} note={rows.more ? `Showing the first ${MAX_ROWS.toLocaleString()} rows. ${rest}` : undefined} />;
 }
 
 /** A picture linked here rather than opened in the viewer: fit to the panel. */

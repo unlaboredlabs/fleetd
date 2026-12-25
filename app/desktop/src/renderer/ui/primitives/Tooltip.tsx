@@ -5,6 +5,16 @@ import s from "./Overlay.module.css";
 
 const Provided = createContext(false);
 
+/**
+ * Whether the keys are what moves the focus: Tab, or an arrow through tabs. Focus also comes back to a button by itself,
+ * as when Escape closes what it opened; a hint shown then covers what is under it, with no pointer there to leave it.
+ */
+let byKeys = false;
+if (typeof document !== "undefined") {
+  document.addEventListener("keydown", (e) => (byKeys = e.key === "Tab" || e.key.startsWith("Arrow")), true);
+  document.addEventListener("pointerdown", () => (byKeys = false), true);
+}
+
 /** One provider at the root (inside <UiProvider>), so moving between tooltips skips the delay. */
 export function TooltipProvider({ children }: { children: ReactNode }) {
   return (
@@ -63,9 +73,13 @@ export function Tooltip({ content, children, side = "top", align = "center", off
     e.preventDefault();
     if (shown) change(false);
   };
+  const onFocus = (e: SyntheticEvent) => {
+    if (byKeys) guard(e);
+    else e.preventDefault();
+  };
   const tip = (
     <T.Root open={shown} onOpenChange={change} disableHoverableContent={prose} {...(delay === undefined ? {} : { delayDuration: delay })}>
-      <T.Trigger asChild data-tip="" onPointerMove={guard} onFocus={guard}>
+      <T.Trigger asChild data-tip="" onPointerMove={guard} onFocus={onFocus}>
         {children}
       </T.Trigger>
       {/* Gone the moment it closes. Left to Radix, a closed tooltip stays until its fade reports an end, and when the

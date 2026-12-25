@@ -1,7 +1,7 @@
-// The two plain-HTTP requests the app makes outside the /app socket: GET /healthz to find a hub and POST /pair to
+// The plain-HTTP requests the app makes outside the /app socket: GET /healthz to find a hub and POST /pair to
 // trade a code for a key. Both run in main; the renderer has no network.
 import { z } from "zod";
-import { LOCAL_HUB, type PairFailure, type Probe } from "../../shared/pairing";
+import { LOCAL_HUB, type PairFailure, type PairLook, type Probe } from "../../shared/pairing";
 
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 
@@ -9,6 +9,19 @@ const PAIR_TIMEOUT_MS = 15_000;
 
 const Paired = z.object({ key: z.string().min(1), hubUrl: z.string(), hubName: z.string() });
 export type Paired = z.infer<typeof Paired>;
+
+const Looked = z.union([
+  z.object({
+    kind: z.literal("invite"),
+    state: z.enum(["open", "used", "expired", "revoked"]),
+    person: z.string().min(1),
+    role: z.string().min(1),
+    own: z.boolean().default(false),
+    invitedBy: z.string().min(1).optional(),
+    workspace: z.string().min(1).optional(),
+  }),
+  z.object({ kind: z.literal("code") }),
+]);
 
 const HubFailure = z.object({ code: z.string(), message: z.string().min(1), fix: z.string().optional() });
 
@@ -90,4 +103,33 @@ export const redeem = async (
           }
         : { code: "", message: `${origin} answered HTTP ${response.status} to pairing.`, fix: CHECK_ADDRESS },
   };
+};
+
+/** `POST <origin>/pair/look`: what the code of an opened link leads to. It burns nothing. */
+export const look = async (fetch: Fetch, origin: string, code: string): Promise<PairLook> => {
+  let response: Response;
+  try {
+    response = await fetch(`${origin}/pair/look`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ code }),
+      signal: AbortSignal.timeout(PAIR_TIMEOUT_MS),
+      redirect: "error",
+    });
+  } catch {
+    const fix = `It should answer at ${new URL(origin).host}. Check this computer is on the same network as it, or ask whoever sent the link.`;
+    return { kind: "failed", reached: false, failure: { code: "", message: "Can't reach this workspace", fix } };
+  }
+  const body = await readJson(response);
+  if (response.ok) {
+    const looked = Looked.safeParse(body);
+    if (!looked.success || looked.data.kind === "code") return { kind: "code" };
+    const { kind: _kind, ...invite } = looked.data;
+    return { kind: "invite", invite };
+  }
+  // A workspace from before /pair/look, or anything else that isn't its word on the code: the form still pairs.
+  const said = HubFailure.safeParse(body);
+  if (!said.success || !said.data.code.startsWith("pair_")) return { kind: "code" };
+  const { code: hubCode, message, fix } = said.data;
+  return { kind: "failed", reached: true, failure: { code: hubCode, message, ...(fix === undefined ? {} : { fix }) } };
 };

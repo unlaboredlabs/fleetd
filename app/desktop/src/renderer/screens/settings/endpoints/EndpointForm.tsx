@@ -13,6 +13,8 @@ import e from "./endpoints.module.css";
 type At = "address" | "key" | "model" | "context" | "noList" | "other";
 type Failed = { at: At; text: string };
 const NO_LIST: Failed = { at: "noList", text: "This address doesn't list its models. Type one to test it with." };
+/** How much a bot's first request holds, nearly all of it fleetd's instructions: minutes of reading for a model on a CPU. */
+const FIRST_MESSAGE = "The first message is about 20,000 tokens: use a GPU or a hosted model.";
 const FIELDS: ReadonlySet<string> = new Set(["address", "key", "model", "context"]);
 /** What the hub's test says, by its field; one this page doesn't know stands beside the button. */
 export const failedAt = ({ at, text }: { at: string; text: string }): Failed => ({ at: FIELDS.has(at) ? (at as At) : "other", text });
@@ -172,6 +174,7 @@ export function EndpointForm({ saved, noList = false, onDone }: { saved?: AiConn
               ) : null}
             </div>
           )}
+          {saved === undefined ? <p className={e.why}>{FIRST_MESSAGE}</p> : null}
         </div>
         <div className={e.foot}>
           <Button type="submit" variant="primary" disabled={!ready || busy}>

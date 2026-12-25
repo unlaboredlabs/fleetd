@@ -130,7 +130,7 @@ export type LeadModel = { name: string; chosen: "bot" | "workspace" | "auto" };
  * key, which an admin replaces in Settings.
  */
 export function failedLine(message: string, workspaceKey: boolean, model?: LeadModel): string {
-  const where = model?.chosen === "bot" ? "this bot's General › Models & limits on desktop or web" : "Settings › AI & models › Default models on desktop or web";
+  const where = model?.chosen === "bot" ? "this bot's General › Models & limits on a computer" : "Settings › AI & models › Default models on a computer";
   const retry = `pick another model in ${where}`;
   if (CREDIT_REFUSED.test(message)) {
     const key = workspaceKey ? "the workspace’s Anthropic API key" : "the Anthropic API key it runs on";
@@ -178,7 +178,7 @@ export function modelSignedOutLine(words: { account: (a: ClaudeAccount) => strin
  * the node's words, else that it stopped working, and where a person connects their own instead. */
 export function machineSignedOutLine(title: string, why?: string): string {
   const said = why?.trim() ? why.trim().replace(/([^.!?])$/, "$1.") : `${title}'s sign-in on this bot's machine stopped working.`;
-  const fix = said.includes("Settings") ? "" : ` Connect yours in Settings › AI & models › Providers › ${title} on desktop or web.`;
+  const fix = said.includes("Settings") ? "" : ` Connect yours in Settings › AI & models › Providers › ${title} on a computer.`;
   return `${said}${fix} The lead carries on by itself once that's done.`;
 }
 
@@ -226,7 +226,7 @@ export function notStartedLine(message: string, n: number): string {
       : `It tries again by itself in about ${minutes === 1 ? "a minute" : `${minutes} minutes`}, and your message is kept for it.`;
   const sent = /no hosted sandbox came up at ([^:]+?):/.exec(message)?.[1];
   const at = sent === undefined ? undefined : providerName(sent);
-  if (at) return `The lead couldn't start: no sandbox came up for it at ${at}. ${again} If it keeps failing, check ${at} in ${settingsPath()} › Machines on desktop or web.`;
+  if (at) return `The lead couldn't start: no sandbox came up for it at ${at}. ${again} If it keeps failing, check ${at} in ${settingsPath()} › Machines on a computer.`;
   const own = (/^could not start \S+: ([\s\S]*?)(?: \(cwd [^)]*\))?$/.exec(message.trim())?.[1] ?? message)
     // A path the node names (its settings file's) is for the log, not the person.
     .replace(/\s*\([^()]*\/[^()]*\)/g, "")

@@ -43,24 +43,26 @@ const ACT_WORDS: Readonly<Record<ToolAction, string>> = { send: "a send", write:
 export const previewOutcome = (p: ToolPreview, item: CommandApprovalItem): Outcome | undefined => {
   // Its act, not the tool's name: a name is a slug, which the open card shows as code.
   const what = ACT_WORDS[p.action];
+  const who = item.byPerson === undefined ? "" : ` by ${item.byPerson.name}`;
   switch (item.state) {
     case "open":
       return undefined;
     case "approved":
     case "ran":
-      return { tone: "quiet", text: `Approved: ${what}` };
+      return { tone: "quiet", text: `Approved${who}: ${what}` };
     case "failed":
-      return { tone: "danger", text: `Approved, didn't run: ${what}` };
+      return { tone: "danger", text: `Approved${who}, didn't run: ${what}` };
     case "denied":
-      return { tone: "quiet", text: `Declined: ${what}` };
+      return { tone: "quiet", text: who === "" ? `Declined: ${what}` : `Denied${who}: ${what}` };
     default:
       return { tone: "quiet", text: "Changed in a newer fleetd. Update the app to see it." };
   }
 };
 
-/** Who answered and when, after the folded line: "you approved at 09:12". */
+/** Who answered and when, after the folded line: "you approved at 09:12", "Ada approved at 09:12". */
 export const answeredWords = (item: CommandApprovalItem): string => {
   const at = item.answeredAt === undefined ? "" : ` at ${shortClock(item.answeredAt)}`;
   if (item.by === "hub") return `closed${at}`;
-  return item.state === "denied" ? `you said no${at}` : `you approved${at}`;
+  const who = item.byPerson?.name ?? "you";
+  return item.state === "denied" ? `${who} said no${at}` : `${who} approved${at}`;
 };

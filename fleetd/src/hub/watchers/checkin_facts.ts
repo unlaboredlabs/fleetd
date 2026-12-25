@@ -4,9 +4,10 @@ import type { ProjectRef, Task, Workstream } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { openRequests } from "../approvals/index.ts";
 import { inFlight } from "../automations/index.ts";
+import { postedByHub } from "../chat/rules.ts";
 import { workstreamsList } from "../orders/workstreams.ts";
 import { isoMs, parseMs } from "../store/time.ts";
-import { type CheckInFacts, OFFER_SOURCE, PROMISE_MS, promises, STALL_MS, WAIT_MS } from "./checkin.ts";
+import { type CheckInFacts, PROMISE_MS, promises, STALL_MS, WAIT_MS } from "./checkin.ts";
 
 /** Orders, requests and messages read, at most: the newest. */
 const READ = 50;
@@ -43,7 +44,7 @@ export function checkInFacts(hub: Hub, r: ProjectRef): CheckInFacts {
       [r.machineId, r.projectId, now - PROMISE_MS, READ],
     )
     .flatMap(({ data, source }) => {
-      if (source?.startsWith(OFFER_SOURCE)) return [];
+      if (postedByHub(source)) return [];
       const m = JSON.parse(data) as { messageId: string; text?: string; createdAt: string; state?: string; history?: unknown };
       if (m.state !== "final" || m.history !== undefined || !promises(m.text ?? "")) return [];
       return [{ id: m.messageId, text: m.text ?? "", at: m.createdAt }];

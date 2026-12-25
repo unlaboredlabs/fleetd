@@ -60,7 +60,7 @@ afterEach(() => {
 });
 
 const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
-const render = async () => {
+const render = async (connect?: "notion") => {
   let listener: (frame: HubFrame) => void = () => undefined;
   const hub: HubApi = {
     call: (tool, input) => {
@@ -80,7 +80,7 @@ const render = async () => {
     chat: () => Promise.resolve(),
   };
   act(() => {
-    root.render(<UiProvider><DataProvider layer={createDataLayer(hub)}><ConnectionsSheet onClose={() => undefined} /></DataProvider></UiProvider>);
+    root.render(<UiProvider><DataProvider layer={createDataLayer(hub)}><ConnectionsSheet connect={connect} onClose={() => undefined} /></DataProvider></UiProvider>);
   });
   await act(async () => {
     listener({ t: "state", state: { phase: "live", hub: "devbox:4795", protocol: 1 } });
@@ -173,4 +173,13 @@ it.each([
   expect(saves).toBe(1);
   const tiles = button("Connect Notion").closest("section");
   expect(tiles?.querySelector("[role='alert']")?.textContent).toBe("Notion didn't connect. The team has 50 MCP servers. Remove one first.");
+});
+
+it("says why a service a chat asked for couldn't be added, over a list with no tile of it", async () => {
+  team = Array.from({ length: 4 }, (_, i) => server(`docs-${String(i)}`));
+  refuses = "The team has 50 MCP servers.";
+  await render("notion");
+  expect(saves).toBe(1);
+  expect(() => button("Connect Notion")).toThrow();
+  expect(document.querySelector("[role='alert']")?.textContent).toBe("Notion didn't connect. The team has 50 MCP servers. Remove one first.");
 });

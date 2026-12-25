@@ -175,6 +175,11 @@ export interface TrainHost {
   leadNoteAfter?(projectRef: ProjectRef, prNumber: number, prUrl: string, sinceMs: number): number | undefined;
   /** One transient status / Activity line for the project (`chat.activity`); never throws. Absent: none. */
   tellPerson?(projectRef: ProjectRef, text: string): void;
+  /** Says in the project's chat, once per change, that its PR is ready and the person's to merge, with a card that merges
+   * it; `checked`: checks ran on it and passed. False or absent: no chat said it, so the lead does. */
+  readyToMerge?(change: Change, title: string, checked: boolean): boolean;
+  /** A PR merged, by whoever, or closed: what its chat still asks the person about merging it is over. Never throws. */
+  mergeOver?(projectRef: ProjectRef, prNumber: number, prUrl: string): void;
   /** The project's branch prefix (its policy's `branchPrefix`, default `fleetd/`); undefined when unreadable now. */
   branchPrefix(projectRef: ProjectRef): Promise<string | undefined>;
   /** The `Fixes` line a PR of `workstreamId` in `repo` lands with, when the order is a GitHub issue's (hub/issues). */

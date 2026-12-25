@@ -103,10 +103,10 @@ describe("where a sign-in to a connected service ends", () => {
 
   it("stops waiting for a browser that never comes", async () => {
     const sent: Sent[] = [];
-    const to = (await signInReturn(hub(sent, signedIn), 20)) ?? "";
+    const to = (await signInReturn(hub(sent, signedIn), 500)) ?? "";
     const mine = browser();
     await mine.open(signInStart(to, SERVICE) ?? "");
-    await new Promise((r) => setTimeout(r, 60));
+    await new Promise((r) => setTimeout(r, 700));
     expect((await mine.get(`${to}?state=st-1&code=c-1`).catch(() => ({ status: 0 }))).status).not.toBe(200);
     expect(sent).toEqual([]);
   });

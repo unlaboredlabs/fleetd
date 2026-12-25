@@ -33,14 +33,14 @@ import { PersonalComputerLine } from "./PersonalComputerLine";
 import { Boundary } from "../../src/Boundary";
 import { ChatPool, preloadScreens, ScreenHost, screenPart, SettingsSheet } from "./screens";
 import { Sidebar, SidebarTop } from "./Sidebar";
-import { useHeldRows, useSidebar } from "./sidebarState";
+import { useHeldRows, useSidebar, useSidebarBeside, type Sidebar as SidebarOwn } from "./sidebarState";
 import { BOTS_SECTION, showHub, shownRows, unfold, unfoldsFor, useFolded, useSidebarView, viewedHub } from "./sidebarLayout";
 import { useSidebarWidth } from "./sidebarWidth";
+import { useCrowds } from "./panelWidth";
 import { switchHubBy } from "./hubSwipe";
 import { SidebarEdge } from "./ResizeEdge";
 import { arranged } from "./pins";
 import { WorkspacePicker } from "./sidebarPlatform";
-import { useAdministers } from "../admin/role";
 import { FirstOpen } from "../start/firstOpen";
 import { asksFirst } from "../start/kept";
 import { display } from "../../../shared/shortcuts";
@@ -210,7 +210,7 @@ const placedRow = (p: SidebarProject, hub: HubId): Placed => {
   return placed;
 };
 
-function Frame({ route, away, hubs, sidebar, sheetHub, phone }: { route: Routed; away: Screen; hubs: readonly HubView[]; sidebar: ReturnType<typeof useSidebar>; sheetHub: HubView; phone: boolean }) {
+function Frame({ route, away, hubs, sidebar: ownSidebar, sheetHub, phone }: { route: Routed; away: Screen; hubs: readonly HubView[]; sidebar: SidebarOwn; sheetHub: HubView; phone: boolean }) {
   const hub = useHubState();
   const features = useData((st) => st.features);
   // A restart's held view (data/store.ts RESTART_HOLD_MS): what shows is as it was, so it steps back a little.
@@ -223,8 +223,7 @@ function Frame({ route, away, hubs, sidebar, sheetHub, phone }: { route: Routed;
   const view = useSidebarView();
   const viewHub = viewedHub(view, hubs, route.at);
   const folded = useFolded();
-  const heldRows = useHeldRows() !== null;
-  const onShow = useMemo(() => (projects === undefined ? undefined : shownRows(projects, view, viewHub, folded, heldRows)), [projects, view, viewHub, folded, heldRows]);
+  const onShow = useMemo(() => (projects === undefined ? undefined : shownRows(projects, view, viewHub, folded)), [projects, view, viewHub, folded]);
   // A bot opened on another hub (the palette, a notification) brings its hub on show.
   useEffect(() => showHub(route.at), [route.at]);
   const modHeld = useModHeld();
@@ -287,7 +286,6 @@ function Frame({ route, away, hubs, sidebar, sheetHub, phone }: { route: Routed;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [homeRow?.key]);
   const back = useSettingsBack(sheet);
-  const administers = useAdministers();
 
   const open = screen.id === "project" ? screen.project : null;
   // The open project's row key: the hub's own key, prefixed with the hub unless it is the first (hubKey).
@@ -328,6 +326,8 @@ function Frame({ route, away, hubs, sidebar, sheetHub, phone }: { route: Routed;
   const serial = useData((store) => panelProject !== null && projectHosts(store.projects[projectId(panelProject)]?.repos).some((host) => !host.can.batches));
   const simple = useData((store) => panelProject !== null && store.projects[projectId(panelProject)]?.simpleMode);
   const panel = useProjectPanel(screen, phone);
+  // The panel needs room: the list of bots folds before the chat gets narrow.
+  const sidebar = useSidebarBeside(ownSidebar, useCrowds(panel.shown, panel.widths[panel.mode], panel.mode, sidebarPx));
   // What shows under the Settings sheet isn't a chat you opened: it never becomes the one `#/` opens.
   useEffect(() => {
     if (openKey === null || sheet || !listed) return;
@@ -411,10 +411,10 @@ function Frame({ route, away, hubs, sidebar, sheetHub, phone }: { route: Routed;
       {
         id: "hub.people",
         title: "People",
-        detail: "Who is on it, their roles and invites",
+        detail: "Who is on it and their roles",
         group: "go-to",
         keywords: ["people", "invite", "team", "roles", "admin", "administration", "hub"],
-        enabled: () => chrome && administers,
+        enabled: () => chrome,
         run: () => go({ id: "settings", tab: "hub.people" }),
       },
       { id: "sidebar.toggle", title: "Toggle sidebar", group: "actions", enabled: () => chrome, run: toggleSidebar },

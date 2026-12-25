@@ -3,9 +3,10 @@
 // own lines (a refusal's fix, a lead's line, a doctor's check) take the group from here, never write it.
 // scripts/settings-paths.test.ts checks the directions against the sidebar.
 
-// A sign-in failure can reach the phone, where Settings has no AI & models page.
-export const AI_SETTINGS = "Settings › AI & models on desktop or web";
-export const GROK_SETTINGS = "Settings › AI & models › Providers › Grok Build on desktop or web";
+// A sign-in failure can reach the phone, where Settings has no AI & models page. "On a computer" is the desktop app or,
+// on fleetd cloud, the web app too: a self-hosted workspace has no web app, so no line here may name one.
+export const AI_SETTINGS = "Settings › AI & models on a computer";
+export const GROK_SETTINGS = "Settings › AI & models › Providers › Grok Build on a computer";
 
 export type SettingsFlavour = "hub" | "team";
 

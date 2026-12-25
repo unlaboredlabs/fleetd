@@ -1,8 +1,9 @@
 // A screen asking for you, in the chat where it asked (the phone's screen card, on the desktop and the web), laid out as
 // every card that asks for something is (inline/Ask.tsx): its picture, a few a minute (sessions/feed.ts), whose it is,
 // why it asks in its agent's words, and Take over, which takes it and opens it in the panel already yours. The picture
-// opens it in the panel. Once you have it, or it ended, the card stays as it was with how it went in the button's place
-// while the chat is open, and is gone from it after (screenRows.ts): the rest are in the pill over the composer
+// opens it in the panel. While you have it there the card says so; with its panel closed, or the page opened again, it is
+// Take over again, as its agent still waits for you. Once you handed it back, or it ended, the card stays as it was with
+// how it went in the button's place while the chat is open, and is gone from it after (screenRows.ts): the rest are in the pill over the composer
 // (ScreensPill.tsx) and on the Screens page. One that ended while it asked, before you took it over, stays to say so,
 // with Ask again, which tells its agent to open a new one and ask you again; that one's card comes where it asks.
 import { Globe, Laptop, Monitor, Smartphone } from "lucide-react";
@@ -18,8 +19,8 @@ import { isLive, type BrowserSession } from "../sessions/model";
 import { useSessions } from "../sessions/hub";
 import { useScreenFeed, useThumb } from "../sessions/feed";
 import { usePoster } from "../sessions/poster";
-import { navigate } from "../shell/navigation";
-import { panelRoute, toHash, type ProjectKey } from "../shell/routes";
+import { navigate, useRoute } from "../shell/navigation";
+import { panelRoute, sameProject, toHash, type ProjectKey } from "../shell/routes";
 import { cardView, isLeads, KIND_WORD } from "./screens";
 import g from "../inline/GoogleAsk.module.css";
 import s from "./screenCard.module.css";
@@ -53,13 +54,16 @@ export function ScreenCard({ project, sessionId }: { project: ProjectKey; sessio
   const bot = useBotTitle(project);
   const take = useTakeOver(x);
   const again = useAskAgain(x);
+  const route = useRoute();
   const kept = useThumb(sessionId);
   // Once it ended with no live picture kept: its recording's first picture, which its replay opens on too.
   const poster = usePoster(x, x !== undefined && !live && kept === undefined);
   const thumb = kept ?? poster;
   if (x === undefined) return null;
   const card = cardView(x, bot, 0);
-  const waits = card.action === "takeOver" || card.action === "askAgain";
+  const open = route.id === "project" && sameProject(route.project, project) && route.panel?.tab === "sessions" && route.panel.session === sessionId;
+  const takes = card.action === "takeOver" || (x.state === "yours" && x.openedBy === undefined && !open);
+  const waits = takes || card.action === "askAgain";
   const phone = x.kind === "ios" || x.kind === "android";
   const kind = KIND_WORD[x.kind ?? "browser"];
   const need = waits ? "needs" : "needed";
@@ -84,7 +88,7 @@ export function ScreenCard({ project, sessionId }: { project: ProjectKey; sessio
             </a>
           }
           decide={
-            card.action === "takeOver" ? (
+            takes ? (
               <Decide>
                 <Button variant="primary" disabled={take.busy} onClick={take.run}>
                   Take over
@@ -99,13 +103,6 @@ export function ScreenCard({ project, sessionId }: { project: ProjectKey; sessio
             ) : (
               <Decide said={x.endedAsking !== undefined ? card.line : x.state === "yours" ? "You’re in control" : live ? "Handed back" : "Ended"} />
             )
-          }
-          aside={
-            x.state === "yours" ? (
-              <Button variant="quiet" onClick={() => navigate(sessionRoute(x))}>
-                Open
-              </Button>
-            ) : undefined
           }
         >
           <Said text={x.handoff?.reason ?? x.asked?.reason ?? x.purpose} draw={marks} />

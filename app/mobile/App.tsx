@@ -37,7 +37,7 @@ import { webSocketTransport } from "./src/hub/socket";
 import { afterForget, afterSignIn, endSession, revokeDropped, revokeOver, shownAfterSignIn, shownHub, signOutAll, SIGN_OUT_TRY_MS, type KeptHub, type SavedAccount } from "./src/cloud/account";
 import { builtCloudConfig } from "./src/cloud/config";
 import { cloudDomain } from "../desktop/src/shared/accounts";
-import { WORKSPACE_DELETED } from "../desktop/src/shared/hub";
+import { ASK_OWNER, NOT_IN_WORKSPACE, notInWords, WORKSPACE_DELETED } from "../desktop/src/shared/hub";
 import { isPhoneLink, parsePhoneLink } from "../desktop/src/shared/phoneLink";
 import { accountPreview, askedOn, deleteAccount } from "./src/accountDelete";
 import { pairAgainTitle, pairLinkStep, refusedWords } from "./src/hub/pairLink";
@@ -669,7 +669,7 @@ function Hub({ paired, hubs, account, onForget, onRefused, onShow, onSignedIn, o
 
   // A refused key is the one link state that asks something of the person: iOS's own alert, over whatever shows.
   useEffect(() => {
-    onRefused(refused === undefined || refused === WORKSPACE_DELETED ? null : paired.hub);
+    onRefused(refused === undefined || refused === WORKSPACE_DELETED || refused === NOT_IN_WORKSPACE ? null : paired.hub);
     return () => onRefused(null);
   }, [refused, onRefused, paired.hub]);
   // Once per refusal: the effect runs again as the hubs kept change (a repair forgetting this one), and an alert
@@ -685,6 +685,14 @@ function Hub({ paired, hubs, account, onForget, onRefused, onShow, onSignedIn, o
       haptics.warning();
       if (hubs.some((h) => h.hub !== paired.hub)) Alert.alert(`${paired.hubName} Was Deleted`, "It's no longer on fleetd, so it left this phone.");
       onForget(WORKSPACE_DELETED);
+      return;
+    }
+    // Taken out of the workspace: no code brings it back, so it leaves this phone the same way, saying whom to ask.
+    if (refused === NOT_IN_WORKSPACE) {
+      leaving.current = true;
+      haptics.warning();
+      if (hubs.some((h) => h.hub !== paired.hub)) Alert.alert(`You’re No Longer in ${paired.hubName}`, ASK_OWNER);
+      onForget(notInWords(paired.hubName));
       return;
     }
     haptics.warning();
@@ -738,7 +746,7 @@ function Root() {
       setAsked(undefined);
     };
   }, [wide]);
-  const beside = useMemo((): Beside | null => (wide ? { open: openBeside, settings: () => nav.navigate("Settings"), settingsAt: (screen) => nav.navigate("Settings", { screen, initial: screen === "ConnectModel" }), newChat: () => nav.navigate("NewProject"), openKey, asked } : null), [wide, openKey, asked]);
+  const beside = useMemo((): Beside | null => (wide ? { open: openBeside, settings: () => nav.navigate("Settings"), settingsAt: (screen) => nav.navigate("Settings", { screen, initial: screen === "ConnectModel" }), newChat: () => nav.navigate("NewProject"), report: (key, name) => nav.navigate("ChatInfo", { screen: "Artifact", params: { key, name } }), openKey, asked } : null), [wide, openKey, asked]);
   return (
     <BesideContext.Provider value={beside}>
       <View style={styles.panes}>

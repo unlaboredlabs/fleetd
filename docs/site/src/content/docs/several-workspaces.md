@@ -9,9 +9,13 @@ another. Each workspace keeps its own machines, people and keys.
 ## Add a workspace {#add}
 
 1. On the new workspace's machine, run `fleetd pair` to print a pairing code.
-2. In the app, open Settings › Account and click **Add a workspace**.
+2. In the app, open Settings › Account and click **Add a workspace**. When none of your workspaces is on fleetd cloud,
+   the app asks which kind: choose **Use your own workspace**, or **Sign in** for one on fleetd cloud.
 3. Enter a name (Personal, Acme, anything), pick a color if you like, then the workspace's address and the code.
 4. Click **Connect**. Your other workspaces stay connected.
+
+Escape or **Back** returns to where you were. The menu under the workspace's name at the top of the sidebar opens the
+same page.
 
 Opening a `fleetd://pair` link adds a workspace the same way. A link for a workspace you already have pairs it again instead.
 

@@ -14,7 +14,7 @@ export const roleWord = (role: HubRole): string => ROLE_WORD[role] ?? role;
 export const ROLE_HELP: Readonly<Record<string, string>> = {
   owner: "Everything an admin does, and makes or removes owners.",
   admin: "Invites and removes people, and changes workspace-wide settings.",
-  member: "Works in every bot, but can't see the Workspace pages in Settings.",
+  member: "Works in every bot, but can't change workspace-wide settings.",
 };
 
 export interface PersonRow {

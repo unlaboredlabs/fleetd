@@ -16,6 +16,7 @@ import { replied as answeredIn } from "../../../shared/wake";
 import { useWakeHold } from "../../../shared/wakeHold";
 import { useChatWake, useTransientStatus } from "./wake";
 import { WakeRow } from "./WakeRow";
+import { Starters } from "./EmptyChat";
 import { MessageView, useEnter } from "./Bubble";
 import { ChatShotsContext } from "./viewing";
 import { useGlide } from "./glide";
@@ -40,13 +41,14 @@ afterShown(loadKeys);
 /** A screen's card (ScreenCard.tsx): out of the first chat's load, there before a chat with a screen needs it. */
 const ScreenCard = preloadable(() => import("./ScreenCard").then((m) => m.ScreenCard));
 preloadWhenIdle(ScreenCard);
-import type { ChatBlock, ChatItem as InlineItem } from "../../../shared/contracts";
+import type { ChatBlock, ChatItem as InlineItem, PersonRef } from "../../../shared/contracts";
 import { imageFit } from "./attachments";
 import { TOP_BAR } from "../../../shared/frame";
 import { isBotCard } from "../../../shared/proposal";
 import { ProjectAvatar } from "../projects/ProjectAvatar";
 import { ArtifactCard } from "../artifacts/ArtifactCard";
 import { InlineChatItem } from "../inline";
+import { useOther, WaitsOn } from "../inline/waitsOn";
 import type { ProjectRef } from "./slots";
 import { InlineText } from "./text";
 import s from "./view.module.css";
@@ -152,9 +154,13 @@ function Inline({ item, enter }: { item: ChatItem; enter: Arrival | undefined })
 }
 
 /** A lead's proposal to bring items from 1Password, which names its bot as an approval does. */
-function VaultImport({ project: ref, ...card }: { project: ProjectRef } & Pick<ComponentProps<typeof VaultImportCardView>, "card" | "at">) {
+function VaultImport({ project: ref, whose, ...card }: { project: ProjectRef; whose: PersonRef | undefined } & Pick<ComponentProps<typeof VaultImportCardView>, "card" | "at">) {
   const project = useData((d) => d.projects[projectKey(ref)]);
-  return <VaultImportCardView {...card} asker={project?.title} face={project === undefined ? null : <ProjectAvatar project={project} size={20} />} />;
+  return (
+    <WaitsOn value={useOther(whose)}>
+      <VaultImportCardView {...card} asker={project?.title} face={project === undefined ? null : <ProjectAvatar project={project} size={20} />} />
+    </WaitsOn>
+  );
 }
 
 /** An approval or a secret, ringed while it is what Show went to; its card takes the focus. */
@@ -173,6 +179,7 @@ function Waited({ id, children }: { id: string; children: ReactNode }) {
 const heights = new Map<string | number, number>();
 /** The bot in the reply's place: its slot kept empty, then drawn; each while the reply streams or not. */
 const WAKE: readonly Row[] = [false, true].flatMap((writing) => [false, true].map((shown): Row => ({ kind: "wake", key: "wake", writing, shown })));
+const STARTERS: Row = { kind: "starters", key: "starters" };
 const noop = () => {};
 
 const RowView = memo(function RowView(props: {
@@ -237,7 +244,7 @@ const RowView = memo(function RowView(props: {
         return (
           <div className={s.quietRow} data-entry="event" data-glide="row">
             <Suspense fallback={<div aria-busy="true" />}>
-              <VaultImport card={r.item.message.vaultImport} at={shortClock(r.item.at)} project={project} />
+              <VaultImport card={r.item.message.vaultImport} at={shortClock(r.item.at)} project={project} whose={r.item.message.for} />
             </Suspense>
           </div>
         );
@@ -267,6 +274,8 @@ const RowView = memo(function RowView(props: {
         return <RelayGroup row={r} name={bot} afterRelay={props.afterRelay === true} render={(m) => <MessageView row={m} project={project} mineLatest={false} afterRelay enter={undefined} />} />;
       return <FoldLine row={r} project={project} render={(m) => (m.kind === "inline" ? <Inline item={m.item} enter={undefined} /> : null)} />;
     }
+    case "starters":
+      return <Starters project={project} className={s.startersRow} />;
     case "wake":
       return <WakeRow project={project} writing={r.writing} shown={r.shown} />;
     case "screen":
@@ -328,6 +337,8 @@ const estimateRowSize = (r: Row): number => {
       return 36;
     case "wake":
       return 44;
+    case "starters":
+      return 190;
     case "screen":
       return 260;
     case "inline": {
@@ -402,6 +413,8 @@ export const ChatList = memo(function ChatList(props: {
   openTop?: number | undefined;
   /** Bumped when a pooled chat becomes active again (or receives a new target message) so initial placement re-runs. */
   visitSeq?: number;
+  /** Nobody has written to the bot yet: what to ask it, under what it said. */
+  starters?: boolean;
   /** Bumped when the reader sends: back to the end. */
   sent?: number;
   /** Bumped when the reader sends a reply: scrolled up, it stays, and Latest says it went; at the end, as a send. */
@@ -424,7 +437,7 @@ export const ChatList = memo(function ChatList(props: {
   /** Where the reader is: the newest message in view, by id, or undefined at the end (Esc from search goes back there). */
   placeRef?: { current: (() => string | undefined) | undefined } | undefined;
 }) {
-  const { rows, openAt, openSeq, openPart, openTop, visitSeq = 0, sent, entering, active = true } = props;
+  const { rows, openAt, openSeq, openPart, openTop, visitSeq = 0, sent, entering, active = true, starters = false } = props;
   const virtualizer = useRef<Virtualizer<HTMLDivElement, Element> | null>(null);
   const mineLatest = useMemo(() => rows.findLast(isMineRow)?.key, [rows]);
   useGlide(virtualizer, rows, active);
@@ -667,8 +680,9 @@ export const ChatList = memo(function ChatList(props: {
   const wakeShown = wake.shown || status !== undefined;
   const shown = useMemo((): readonly Row[] => {
     const cut = writing && !streamed ? rows.slice(0, -1) : rows;
-    return hasWake ? [...cut, WAKE[Number(writing) * 2 + Number(wakeShown)] as Row] : cut;
-  }, [rows, writing, streamed, hasWake, wakeShown]);
+    const all = hasWake ? [...cut, WAKE[Number(writing) * 2 + Number(wakeShown)] as Row] : cut;
+    return starters && !writing && !hasWake ? [...all, STARTERS] : all;
+  }, [rows, writing, streamed, hasWake, wakeShown, starters]);
   // The picture viewer steps through the whole chat's pictures, not only the message's: read when it opens, so a
   // streamed word re-renders no other message.
   const pictures = useCallback(() => rowsNow.current.flatMap(rowItems).flatMap((r) => (r.kind === "message" ? [r.item] : [])), []);

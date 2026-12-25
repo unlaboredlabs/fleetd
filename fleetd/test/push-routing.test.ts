@@ -9,7 +9,7 @@ import { people } from "../src/hub/people/store.ts";
 import { Follow, step } from "../src/hub/push/index.ts";
 import { events } from "../src/hub/store/events.ts";
 import { openSealed, publicKeyOf } from "../src/shared/sealed_box.ts";
-import type { PersonRef } from "../src/shared/contracts.ts";
+import type { ChatMessage, PersonRef } from "../src/shared/contracts.ts";
 import { tempHome } from "./helpers.ts";
 import { testHub } from "./people-kit.ts";
 
@@ -142,4 +142,52 @@ test("removing a person hands what waited on them to the owner, and forgets thei
   });
   await showRequest(hub, later.requestId);
   expect(chat(hub).bySource(r, `item:${later.requestId}`)?.for).toEqual(sam);
+});
+
+test("with several people an answered approval stays in the chat with who answered it; alone it leaves", async () => {
+  const { hub, call, device, sam, dana, t0, write } = await rig();
+  write(dana, "Resize the old images", t0 + 1000);
+  const ask = async (ms: number) => {
+    const request = approvals(hub).create({
+      projectRef: r,
+      workstreamId: "W3",
+      kind: "approval",
+      text: "Backfill the image sizes",
+      gated: { argv: ["bin/resize-images", "--all"], cwd: "/srv/shop", class: "irreversible", reason: "Backfill the image sizes", timeoutSec: 600 },
+      at: new Date(ms).toISOString(),
+      atMs: ms,
+    });
+    await showRequest(hub, request.requestId);
+    return request.requestId;
+  };
+  /** The card as an app that opens now reads it. */
+  const card = async (requestId: string) => {
+    const { messages } = (await call(device(undefined, dana.personId), "chat_history", { projectRef: r, limit: 50 })) as { messages: ChatMessage[] };
+    return messages.find((m) => m.item?.requestId === requestId)?.item;
+  };
+  const first = await ask(t0 + 2000);
+  // It waits on Dana, whose order it is, and Sam may answer all the same.
+  expect(chat(hub).state(r, false).openItems).toMatchObject([{ kind: "command_approval", for: dana.personId }]);
+  await call(device(undefined, sam.personId), "approval_answer", { requestId: first, decision: "deny" });
+  await showRequest(hub, first);
+  expect(await card(first)).toMatchObject({ state: "denied", byPerson: sam });
+  // Dana leaves: Sam alone knows who answered, and the card goes as it always did.
+  await call(device(undefined, sam.personId), "person_remove", { personId: dana.personId });
+  const second = await ask(t0 + 4000);
+  await call(device(undefined, sam.personId), "approval_answer", { requestId: second, decision: "deny" });
+  await showRequest(hub, second);
+  const { messages } = (await call(device(undefined, sam.personId), "chat_history", { projectRef: r, limit: 50 })) as { messages: ChatMessage[] };
+  expect(messages.some((m) => m.item?.requestId === second)).toBe(false);
+});
+
+test("the news of a message too long to carry still says whose it is, and the lead's done goes to who asked alone", async () => {
+  const { hub, sam, dana, t0, write, pushed } = await rig();
+  const cursor = events(hub).head();
+  write(dana, "x".repeat(200_000), t0 + 1000);
+  const news = events(hub).projectPage(r, undefined, ["chat.message"], false, 5).events.map((e) => e.data as { message?: unknown; personId?: string });
+  expect(news[0]).toMatchObject({ personId: dana.personId });
+  expect(news[0]?.message).toBeUndefined();
+  chat(hub).add(r, { author: "lead", text: "The images are resized.", createdMs: t0 + 2000 });
+  write(sam, "Now the filter", t0 + 3000);
+  expect((await pushed(cursor)).map(([phone]) => phone)).toEqual(["tok-dana"]);
 });

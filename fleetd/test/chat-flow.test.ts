@@ -5,11 +5,13 @@ import { registerAll } from "../src/hub/serve/areas.ts";
 import { Registry } from "../src/hub/api/registry.ts";
 import { registerLeadCalls } from "../src/hub/chat/calls.ts";
 import { chat } from "../src/hub/chat/index.ts";
-import { chatState, expired, waitsForMachine } from "../src/hub/chat/flow.ts";
+import { chatState, settleConnects, expired, waitsForMachine } from "../src/hub/chat/flow.ts";
+import { mcpServers } from "../src/hub/mcp_servers/index.ts";
 import { againLine } from "../src/hub/chat/resend.ts";
 import { leads } from "../src/hub/leads/index.ts";
 import { start } from "../src/hub/leads/loops.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
+import { startIntro } from "../src/hub/projects/intro.ts";
 import { type SendOpts, WriteQueue } from "../src/hub/queue/index.ts";
 import { workstreams } from "../src/hub/leads/workstreams.ts";
 import { store } from "../src/hub/store/hub_store.ts";
@@ -80,6 +82,71 @@ test("the first request overtakes the hello: its answer clears the opening quest
 
 const askCard = (question: string) => `\`\`\`fleetd-block\n${JSON.stringify({ v: 1, kind: "ask", question, options: ["Lean", "Full"] })}\n\`\`\``;
 
+test("a question the lead takes back closes with the message that says so: card, words, banner and dot, with no wake", async () => {
+  const { call, hub, done } = withFlow();
+  try {
+    const wakes: unknown[] = [];
+    leads(hub).wakes.trigger = (_, trigger) => { wakes.push(trigger); };
+    const c = chat(hub);
+    const card = c.add(PROJECT, { author: "lead", text: `[reply:info] One thing first.\n\n${askCard("Where does the list live?")}`, nudge: "Pick one" }).message;
+    const words = c.add(PROJECT, { author: "lead", text: "[reply:ask] Tell me the sender's name" }).message;
+    const other = c.add(PROJECT, { author: "lead", text: "[reply:ask] Which colour?" }).message;
+    // The lead's state names each by its id, with the words that close it.
+    const state = leads(hub).wakes.digestToSend(PROJECT).text;
+    expect(state).toContain("[closes <its id>]");
+    expect(state).toContain(`- ${card.messageId} Where does the list live?`);
+    expect(state).toContain(`- ${words.messageId} Tell me the sender's name`);
+
+    const back = c.add(PROJECT, { author: "lead", text: `[reply:info] [closes ${card.messageId}] No need to answer where the list lives: I found it.\n\n[closes ${words.messageId}] [reply:info] The name was in the settings.` }).message;
+    expect(back.text).toBe("No need to answer where the list lives: I found it.\n\nThe name was in the settings.");
+    expect(c.byId(card.messageId)?.parts?.[1]).toMatchObject({ dismissed: true });
+    expect(c.byId(card.messageId)?.nudge?.cleared).toBe("expired");
+    expect(c.waitingPage(PROJECT, undefined, undefined, 10).messages.map((m) => m.messageId)).toEqual([other.messageId]);
+    expect(leads(hub).wakes.digestToSend(PROJECT).text).not.toContain("Where does the list live?");
+    expect(chatState(hub, PROJECT).needsYou).toBe(true);
+
+    // One bubble may take a question back and ask another; an id that is no open question closes nothing.
+    const again = c.add(PROJECT, { author: "lead", text: `[closes ${other.messageId}] [closes m999] [reply:ask] Forget the colour: which size?` }).message;
+    expect(c.waitingPage(PROJECT, undefined, undefined, 10).messages.map((m) => m.messageId)).toEqual([again.messageId]);
+    c.add(PROJECT, { author: "lead", text: `[closes ${again.messageId}] Medium it is.` });
+    expect(chatState(hub, PROJECT).needsYou).toBe(false);
+    const history = await call(human, "chat_history", { projectRef: PROJECT });
+    expect(history.state.needsYou).toBe(false);
+    expect(wakes).toEqual([]);
+  } finally {
+    done();
+  }
+});
+
+test("a person's first message stops a new bot's hello that hasn't been said, and the next ones join as any do", async () => {
+  const { hub, call, launches, sends, done } = withFlow();
+  try {
+    await startIntro(hub, PROJECT, "later");
+    expect(launches).toHaveLength(1);
+    const say = (text: string) => call(human, "chat_send", { projectRef: PROJECT, text, clientRequestId: text });
+    await say("add dark mode");
+    await say("and fix the footer");
+    expect(sends).toMatchObject([
+      { text: expect.stringContaining("add dark mode"), mode: "now" },
+      { text: expect.stringContaining("and fix the footer"), mode: "boundary" },
+    ]);
+  } finally {
+    done();
+  }
+});
+
+test("a hello already said is left alone by the first message", async () => {
+  const { hub, call, sends, done } = withFlow();
+  try {
+    await startIntro(hub, PROJECT, "later");
+    chat(hub).add(PROJECT, { author: "lead", text: "Hi! What do you want to use this bot for?" });
+    await call(human, "chat_send", { projectRef: PROJECT, text: "add dark mode", clientRequestId: "c1" });
+    expect(sends).toMatchObject([{ mode: "boundary" }]);
+  } finally {
+    done();
+  }
+});
+
 test("dismissing an ask clears Needs you, persists without a human answer and wakes the lead once", async () => {
   const { call, hub, done } = withFlow();
   const wakes: unknown[] = [];
@@ -97,6 +164,33 @@ test("dismissing an ask clears Needs you, persists without a human answer and wa
   expect((await call(human, "chat_history", { projectRef: PROJECT, waiting: true })).messages).toEqual([]);
   expect(wakes).toEqual([{ kind: "line", line: "event", text: expect.stringContaining("dismissed without an answer") }]);
   expect(wakes[0]).toMatchObject({ text: expect.stringContaining(question) });
+  done();
+});
+
+test("a Connect ask waits until the service is connected, then says so and wakes the lead once; one sent after settles at once", async () => {
+  const { hub, call, done } = withFlow();
+  const wakes: unknown[] = [];
+  leads(hub).wakes.trigger = (_, trigger) => { wakes.push(trigger); };
+  const ask = (connect: string) => `\`\`\`fleetd-block\n${JSON.stringify({ v: 1, kind: "ask", connect, question: "To mail your report" })}\n\`\`\``;
+  const { message } = chat(hub).add(PROJECT, { author: "lead", text: `${ask("google")}\n\n${ask("notion")}` });
+  settleConnects(hub, PROJECT);
+  expect(chatState(hub, PROJECT).needsYou).toBe(true);
+  expect(wakes).toEqual([]);
+  // The person says so in words first: the lead still hears of the connection.
+  await call(human, "chat_send", { projectRef: PROJECT, text: "ok, one second", clientRequestId: "wait" });
+  wakes.length = 0;
+  const google = (status: string) =>
+    mcpServers(hub).put({ scope: { kind: "global" }, name: "google", enabled: true, roles: { lead: true, writers: true, reviewers: true }, transport: { type: "http", url: "https://workspace.google.com/" }, provider: "composio", oauth: { status, issuer: "https://accounts.google.com" }, updatedAt: new Date(0).toISOString() } as never);
+  google("signed_out");
+  settleConnects(hub, PROJECT);
+  expect(chat(hub).byId(message.messageId)?.parts?.[0]?.connected).toBeUndefined();
+  google("connected");
+  settleConnects(hub, PROJECT);
+  settleConnects(hub, PROJECT);
+  const parts = chat(hub).byId(message.messageId)?.parts;
+  expect(parts?.[0]).toMatchObject({ dismissed: true, connected: true });
+  expect(parts?.[1]?.connected).toBeUndefined();
+  expect(wakes).toEqual([{ kind: "line", line: "event", text: expect.stringContaining("Google is connected") }]);
   done();
 });
 

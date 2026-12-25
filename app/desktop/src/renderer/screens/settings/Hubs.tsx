@@ -4,7 +4,7 @@
 // restarts it from its row (hubRestart.ts); a member's row has no such button. On a cloud workspace where an admin set
 // the person a spend limit, the row says it and this month's spend against it (admin/Limits.tsx): theirs alone.
 import { useState } from "react";
-import type { HubState } from "../../../shared/hub";
+import { ASK_OWNER, notInWorkspace, overHere, type HubState } from "../../../shared/hub";
 import { LABEL_MAX, type HubColor } from "../../../shared/hubs";
 import { keyStoreLine } from "../../../shared/pairing";
 import type { ToolName } from "../../../shared/contracts";
@@ -79,6 +79,8 @@ function phaseLine(state: HubState): { tone: TextTone; text: string } {
       return { tone: "warning", text: `Can't reach it: ${sentence(state.reason)} ${state.fix === undefined ? "" : `${state.fix} `}Trying again at ${at}.` };
     }
     case "refused":
+      if (notInWorkspace(state)) return { tone: "danger", text: `You’re no longer in it. ${ASK_OWNER}` };
+      if (overHere(state)) return { tone: "danger", text: state.message };
       return { tone: "danger", text: `It no longer accepts this app: ${sentence(state.message)} Pair again to reconnect.` };
     case "unpaired":
       return { tone: "quiet", text: state.note ?? "This app isn't paired with a workspace." };
@@ -224,7 +226,7 @@ function HubSetting({ only }: { only: boolean }) {
   const line = (step.at === "failed" ? null : restartLine(step)) ?? phaseLine(state);
   const failed = step.at === "failed" ? restartLine(step) : null;
   const busy = step.at === "asking" || step.at === "restarting";
-  const again = !onWeb() && (state.phase === "unpaired" || state.phase === "refused");
+  const again = !onWeb() && (state.phase === "unpaired" || state.phase === "refused") && !overHere(state);
   return (
     <SettingsRow
       reveal={only ? "hubs.hub" : `hubs.${self.id}`}

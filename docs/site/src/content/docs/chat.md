@@ -68,9 +68,9 @@ The panel beside the chat (⌥⌘B, or Ctrl+Alt+B) has more:
 |---|---|
 | Agents | Each agent at work and what it's doing |
 | Shipping | The bot's pull requests, their checks and reviews |
-| Plan | The to-do list and work asked of other bots |
+| Plan | The to-do list, and what other bots still owe this one |
 | Artifacts | Reports and files from the chat |
-| History | Everything that happened, step by step |
+| History | What was asked, decided, merged or went wrong; **Show everything** for each step |
 
 ## Pull requests {#prs}
 
@@ -93,7 +93,7 @@ A Markdown report can hold blocks that the app draws in its own look, light or d
 
 | Block | What it draws |
 | --- | --- |
-| `chart` | Line, area or bar chart, stacked or sideways. Hover or use the arrow keys to read every series at a point. Weekly dates get **4W**, **8W** and **12W**. **Table** shows the numbers. |
+| `chart` | Line, area or bar chart, stacked or sideways. Bars whose names don't fit under them lie on their side. Hover or use the arrow keys to read every series at a point. Weekly dates get **4W**, **8W** and **12W**. **Table** shows the numbers. |
 | `stats` | Tiles: a label, a value, its change in green or red by whether it's good news, and a sparkline. |
 | `heatmap` | Rows by columns, shaded by value, with a scale. |
 | `diagram` | Boxes and labelled arrows, laid out by themselves, in groups, some highlighted. |
@@ -117,7 +117,9 @@ Right-click a message (press and hold on the phone) and pick **Pin**. Everyone i
 
 ## Stop everything {#stop}
 
-Click **Stop** beside Send. The lead's turn and all its agents stop, and the chat says what stopped. Merged work stays; write again to start new work.
+Click **Stop** beside Send. The lead's turn and all its agents stop, and the chat keeps a line saying who pressed it. What you had asked in that turn is over; what others in the chat asked goes on by itself. Merged work stays; write again to start new work.
+
+If the bot's computer doesn't confirm it, fleetd says "Couldn't stop it, it's still working". Press **Stop** again.
 
 To redirect the lead without stopping it, see [Steer and stop](/docs/steering).
 

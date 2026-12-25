@@ -19,24 +19,7 @@ import s from "./signin.module.css";
 export const WAYS = {
   signIn: { name: "Sign in", line: "fleetd hosts your workspace. Agents run on fleetd's computers or your own." },
   own: { name: "Use your own workspace", line: "A workspace you run yourself. No fleetd account." },
-  mac: { name: "Set up this Mac for agents", line: "For builds and iOS simulators, with a code from your workspace." },
 } as const;
-
-/** On a Mac: the third way in, for the Mac every bot's agents use (D309). It opens setup's own window in place of
- * this one. */
-export function AgentsMacWay() {
-  return (
-    <button type="button" className={`${s.second} ${s.third}`} data-way="agents-mac" onClick={() => void window.fleetd.macSetup.open()}>
-      <span className={s.secondName}>
-        {WAYS.mac.name}
-        <ChevronRight size={14} aria-hidden />
-      </span>
-      <Text size="sm" tone="quiet">
-        {WAYS.mac.line}
-      </Text>
-    </button>
-  );
-}
 
 /** Why the last sign-in ended without connecting, said above Sign in. A page left to run out is no error. */
 export interface SignInNote {
@@ -159,14 +142,14 @@ export function Stage({ id, children }: { id: string; children: ReactNode }) {
   );
 }
 
-/** The first screen: the character, Sign in, and Use your own hub as a quiet row under it; on a Mac, Set up this Mac
- * for agents as another. */
-export function Ways({ note, onSignIn, onOwn }: { note: SignInNote | null; onSignIn: () => void; onOwn: () => void }) {
+/** The first screen: the character, Sign in, and Use your own hub as a quiet row under it. Opened to add a workspace
+ * beside the ones there are, its title says that, with the way back. */
+export function Ways({ note, onSignIn, onOwn, onBack }: { note: SignInNote | null; onSignIn: () => void; onOwn: () => void; onBack?: (() => void) | undefined }) {
   return (
     <Stage id="onboarding.ways">
       <Bot state={note !== null && !note.quiet ? "error" : "idle"} size={64} />
       <Text as="h1" size="xl" strong className={s.title}>
-        Welcome to fleetd
+        {onBack === undefined ? "Welcome to fleetd" : "Add a workspace"}
       </Text>
       <div className={s.main}>
         {note === null ? null : <Note note={note} />}
@@ -186,7 +169,11 @@ export function Ways({ note, onSignIn, onOwn }: { note: SignInNote | null; onSig
           {WAYS.own.line}
         </Text>
       </button>
-      {window.fleetd.platform === "darwin" ? <AgentsMacWay /> : null}
+      {onBack === undefined ? null : (
+        <Button variant="quiet" className={s.away} onClick={onBack}>
+          Cancel
+        </Button>
+      )}
     </Stage>
   );
 }
@@ -309,7 +296,7 @@ export function AfterBrowser({ signIn }: { signIn: ReturnType<typeof useSignIn> 
   return null;
 }
 
-/** The way back from the own-hub form to the two ways in. */
+/** The way back from the own-hub form: to the two ways in, or to where a workspace was added from. */
 export function BackToWays({ onBack }: { onBack: () => void }) {
   return (
     <div className={s.back}>

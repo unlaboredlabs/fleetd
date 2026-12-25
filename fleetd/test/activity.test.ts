@@ -23,3 +23,15 @@ test("a start item of a run that ended never comes back over the current turn", 
   expect(t.now(T0 + 50)?.activity).toMatchObject({ kind: "starting", step: "box" });
 });
 
+test("a start's measured usual time goes along to the apps, and none is made up", () => {
+  const at = new Date(T0).toISOString();
+  const started = (usual: object) => {
+    const item = { id: "start-r1", runId: "r1", status: "running", title: "", startedAt: at, updatedAt: at, kind: { type: "starting", text: "Starting its computer", step: "box", startedAt: at, ...usual } };
+    const t = new ActivityTracker();
+    t.apply({ type: "snapshot", summary: { sessionId: "s1", projectId: "p1", title: "t", status: "running", activeRunId: "r1" }, messages: [], items: [item], runs: [{ id: "r1", status: "running", ordinal: 1 }], truncated: false } as unknown as ThreadEvent, T0);
+    return t.now(T0 + 10)?.activity;
+  };
+  expect(started({ usualMs: 42_000 })).toMatchObject({ usualMs: 42_000 });
+  expect(started({})).not.toHaveProperty("usualMs");
+});
+

@@ -4,7 +4,7 @@
 // ↓ and ↑) step to the next older and newer one, with "3 of 48" at the field's end. Esc closes it, and the chat goes
 // back to where you were. The hub searches the whole chat (chat_find): nothing here depends on what is loaded.
 import { ChevronDown, ChevronUp, Search, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { ChatFindHit } from "../../../../shared/contracts";
 import { Button, cx } from "../../../ui";
 import { useDataLayer } from "../../../src/data/react";
@@ -12,6 +12,7 @@ import { useNow } from "../../live/clock";
 import type { ProjectRef } from "../slots";
 import { whenOf, whoOf } from "../pins/pins";
 import { asks, chipLabel, chipOf, countLabel, findInput, offers, withChip, type Chip, type Who } from "./model";
+import { marked } from "./marked";
 import s from "./find.module.css";
 
 /** How long typing pauses before the hub is asked. */
@@ -284,19 +285,6 @@ export function Find(props: FindProps) {
       ) : null}
     </div>
   );
-}
-
-/** The line with its marks. */
-export function marked(text: string, marks: readonly (readonly [number, number])[]): ReactNode[] {
-  const out: ReactNode[] = [];
-  let i = 0;
-  for (const [a, b] of marks) {
-    if (a > i) out.push(text.slice(i, a));
-    out.push(<mark key={a}>{text.slice(a, b)}</mark>);
-    i = b;
-  }
-  if (i < text.length) out.push(text.slice(i));
-  return out;
 }
 
 /** The list's last row while more hits are left: scrolling near it reads the next page, as the chat's own ends do. */

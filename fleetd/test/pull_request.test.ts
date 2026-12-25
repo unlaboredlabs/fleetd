@@ -411,12 +411,12 @@ test("GitHub's original tools and prompt templates still render byte for byte", 
   const input = { task, projectTitle: "Shop", decisions: [], elsewhere: [], memory: "", branch, baseBranch: "main" };
   // SHA-256 snapshots of the serialized tools and the rendered prompts before host selection.
   const hash = (v: unknown) => new Bun.CryptoHasher("sha256").update(JSON.stringify(v)).digest("hex");
-  expect(hash(toolList("worker"))).toBe("117006678a82b86ebc47f62ad16c695ef25aebdc12f42d8d4eb9913d8a99c3c2");
-  expect(hash(toolList("lead"))).toBe("10a38582a66e04771a6263e166e46433bc928cdccd13062746d4a979314c534e");
+  expect(hash(toolList("worker"))).toBe("b0adb193b97ebe5db028f70db03e199e3df27e72e1f6ce57e4aeed26d14c2c59");
+  expect(hash(toolList("lead"))).toBe("0f58870cfbead83444dfea6773b0b440d264194228a3d3c9473e6fb82377337a");
   const briefs = (["write", "read", "review"] as const).map(kind => renderTaskPrompt(set, { ...input, task: { ...task, kind }, git }));
   expect(hash(briefs)).toBe("3d9952cb8b5ef7d61b3f1685cb5f80ca737fc6ffd938d9b667f128e49c329ac3");
   expect(hash(renderLeadStart(set, P, "Example", "", "", "", "", undefined, false, gitTools(repos))))
-    .toBe("b1ba70c11864d20ed3c5a57feda1ad1b41cf96a2546155ebca252e65302d22b0");
+    .toBe("eed8f45e244591d993cd625e8aead3a8fca83517dbd796df49845fa02015961b");
   const change = { prNumber: 7, repo: "acme/shop", prUrl: prUrl("acme/shop", 7), headSha: head } as Change;
   expect(hash(reviewPrompt(set, change, undefined, null, undefined)))
     .toBe("4ac1760e2b8cd49ef1e19d08c4cfcddacb62dd79a908d8eb177838164c918b85");
