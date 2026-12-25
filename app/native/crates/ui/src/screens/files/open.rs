@@ -120,7 +120,14 @@ fn report(s: &App, cx: &mut Cx<App>, open: &Open) -> El {
         tools = tools.child(quiet(cx, "Loading…"));
     }
     let head = head(cx).child(title(cx, &this.title)).child(tools);
-    let words = if this.format == "html" {
+    let words = if let Some(view) = &r.web {
+        // White until the report says otherwise, as a page in a browser. The view lies on top, so the line is around it, and
+        // Rune takes it away behind a dialog: under the drawing it would stay, but a window drawn on the CPU is black there.
+        let page = el().key("files.web").w_full().h_full().radius(radius::SM - 1.0).native_view(view);
+        let page = col().w_full().h_full().padding(1.0).radius(radius::SM).fill(rune::Color::WHITE).child(page);
+        let page = page.border(1.0, t.hairline).role("group").label(this.title.clone());
+        col().w_full().grow(1.0).min_h(0.0).padding(12.0).child(page)
+    } else if this.format == "html" {
         web(cx, &r.of)
     } else {
         page(s, cx, &format!("artifact.{name}"), &r.words)
