@@ -37,6 +37,9 @@ fleetd is TypeScript on Bun, and the desktop and phone apps. The shipped `fleetd
   `OPENCODE_TEST_BIN=/absolute/path/to/opencode bun test test/node/{opencode_live,sessions_opencode}.test.ts`: they run
   the real one, without a key, against a stand-in endpoint of each kind. The hostile repo in `opencode_live` proves the
   fence; CI's `fleetd build` runs that one test on the pin, fetched by its sums, and the rest are yours to run.
+  The pin stays on 1.x: OpenCode 2 (tried at 2.6.7) refuses a prompt sent while a turn runs (steering is a call of its
+  own), names and shapes its tools differently, puts MCP tools behind its `execute` tool, keeps conversations in other
+  tables, and fails a turn whose summary isn't in its template. Moving there is a change to the driver, not to the pin.
   OpenCode reads settings twice and its newer reader has no switch, so the fence also hides a repo's settings
   files from it (`FENCE`): when that test fails, a new release looks for them another way. Without
   `OPENCODE_TEST_BIN`, `sessions_opencode` runs on `fake-opencode.ts`; keep its frames as the real one sends them.

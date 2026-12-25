@@ -17,7 +17,7 @@
 import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { keptFile, keptText } from "../../src/shared/share_kept.ts";
-import { agentInfo, configOptions as CONFIG } from "../fixtures/agy-1.6.2-session.json";
+import { agentInfo, configOptions as CONFIG } from "../fixtures/agy-1.6.4-session.json";
 
 if (process.argv[2] === "--version") {
   process.stdout.write(`${agentInfo.version}\n`);
