@@ -278,13 +278,12 @@ fn check_in(s: &App, cx: &Cx<App>, a: &Automation) -> El {
         out = out.line(line);
     }
     out = echoed(s, cx, &a.id, out);
-    if !admin(s) {
-        return out.into();
+    if admin(s) {
+        let id = a.id.clone();
+        let toggle = move |s: &mut App| pause(s, &id, on);
+        let off = !live(s) || matches!(it.is(&a.id), Some(d) if !matches!(d, Doing::Pause(_)));
+        out = out.control(kit::switch(cx, format!("{row}.on"), words::CHECK_IN, on, off, toggle));
     }
-    let id = a.id.clone();
-    let toggle = move |s: &mut App| pause(s, &id, on);
-    let off = !live(s) || matches!(it.is(&a.id), Some(d) if !matches!(d, Doing::Pause(_)));
-    out = out.control(kit::switch(cx, format!("{row}.on"), words::CHECK_IN, on, off, toggle));
     let id = a.id.clone();
     let more = more_button(cx, format!("{row}.more"), words::CHECK_IN, move |s| {
         let off = busy(s, &id);
@@ -294,8 +293,10 @@ fn check_in(s: &App, cx: &Cx<App>, a: &Automation) -> El {
             out.push(does("Check in now", &id, off, run));
         }
         out.push(does("Runs", &id, !live(s), show_runs));
-        out.push(Item::Line);
-        out.push(delete(&id, off, |s, id| asks(s, id, What::CheckIn)));
+        if admin(s) {
+            out.push(Item::Line);
+            out.push(delete(&id, off, |s, id| asks(s, id, What::CheckIn)));
+        }
         out
     });
     out.control(more).into()

@@ -51,6 +51,14 @@ fn bot(project: &str) -> BotId {
     }
 }
 
+fn address(id: &str, hook: &str) -> Did {
+    Did::Address {
+        id: id.into(),
+        name: "Digest".into(),
+        url: format!("https://devbox.example/hook/{hook}"),
+    }
+}
+
 fn trouble(message: &str) -> Trouble {
     Trouble {
         message: message.into(),
@@ -115,6 +123,13 @@ impl Window {
 
     fn sees(&self, key: &str) -> bool {
         self.rt.presented(key).is_some()
+    }
+
+    fn says(&self, words: &str) -> bool {
+        self.rt
+            .elements()
+            .into_iter()
+            .any(|e| e.text.as_deref() == Some(words))
     }
 
     fn press(&mut self, key: &str) {
@@ -204,23 +219,49 @@ fn a_new_one_is_made_once_and_its_address_stays_until_it_is_kept() {
     w.did(&new.id, Err(trouble("No answer.")));
     w.press("automations.save");
     assert_eq!(w.asked(), [Ask::Create(bot("shop"), new.clone())]);
-    let address = Did::Address {
-        name: "Digest".into(),
-        url: "https://devbox.example/hook/made-up".into(),
-    };
-    w.did(&new.id, Ok(address));
-    let kept = format!("automation.{}.kept", new.id);
-    assert!(w.sees(&kept) && !w.sees("automations.save"));
+    w.did(&new.id, Ok(address("a1", "first")));
+    let kept = "automation.a1.kept";
+    assert!(w.sees(kept) && !w.sees("automations.save"));
     // Leaving the page loses nothing: the workspace never says it again.
     w.rt.update(|s, _| settings::close(s));
     w.pass();
     w.rt.update(|s, _| settings::open_bot(s, bot("docs"), Page::Automations));
     w.pass();
-    assert!(!w.sees(&kept), "another bot's page doesn't have it");
+    assert!(!w.sees(kept), "another bot's page doesn't have it");
     w.rt.update(|s, _| settings::open_bot(s, bot("shop"), Page::Automations));
     w.pass();
-    w.press(&kept);
-    assert!(!w.sees(&kept));
+    // A new address takes the place of the one that stopped working.
+    let hook = Automation {
+        webhook: true,
+        ..own("a1")
+    };
+    w.lists(vec![hook]);
+    w.picks("automation.a1", 2);
+    w.did("a1", Ok(address("a1", "second")));
+    assert!(
+        w.says("https://devbox.example/hook/second")
+            && !w.says("https://devbox.example/hook/first")
+    );
+    w.press(kept);
+    assert!(!w.sees(kept));
+}
+
+#[test]
+fn an_address_that_comes_late_stands_on_its_own_bots_page() {
+    let hook = Automation {
+        webhook: true,
+        ..own("a1")
+    };
+    let mut w = Window::new(true, vec![hook]);
+    w.picks("automation.a1", 2);
+    assert_eq!(w.asked(), [Ask::Rotate("a1".into())]);
+    w.rt.update(|s, _| settings::open_bot(s, bot("docs"), Page::Automations));
+    w.pass();
+    w.did("a1", Ok(address("a1", "new")));
+    assert!(!w.sees("automation.a1.kept"), "it is none of this bot's");
+    w.rt.update(|s, _| settings::open_bot(s, bot("shop"), Page::Automations));
+    w.pass();
+    assert!(w.sees("automation.a1.kept") && w.says("https://devbox.example/hook/new"));
 }
 
 #[test]
@@ -459,6 +500,15 @@ fn a_member_looks_and_runs() {
     assert!(w.sees("automation.a1.run") && w.sees("automation.a1.runs"));
     w.press("automation.w1.more");
     assert!(w.sees("menu-1") && !w.sees("menu-2"));
+    // The check-in too, without its switch.
+    let mut w = Window::new(false, vec![watcher("c1", "checkin")]);
+    assert!(!w.sees("automations.checkin.on"));
+    w.press("automations.checkin.more");
+    assert!(w.sees("menu-1") && !w.sees("menu-2"));
+    w.press("menu-0");
+    assert_eq!(w.asked(), [Ask::Run("c1".into())]);
+    w.picks("automations.checkin", 1);
+    assert_eq!(w.asked(), [Ask::Runs(Some("c1".into()))]);
 }
 
 #[test]

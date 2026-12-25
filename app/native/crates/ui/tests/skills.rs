@@ -423,6 +423,39 @@ fn a_late_answer_leaves_the_dialog_opened_since_alone() {
 }
 
 #[test]
+fn a_late_answer_is_for_the_skill_it_was_asked_of() {
+    let mut w = Window::new(vec![
+        skill("project", "release", ""),
+        skill("global", "release", ""),
+        skill("repo_agents", "release", ""),
+    ]);
+    let says = |w: &Window, words: &str| {
+        let mut said = w.rt.elements().into_iter().filter_map(|e| e.text);
+        said.any(|t| t.contains(words))
+    };
+    w.press("skill.project/release");
+    w.reads(of("project", "release", None), text("Ours.", 1));
+    w.press("skill.edit");
+    w.types("Now ");
+    w.press("skill.save");
+    w.press("settings.back");
+    w.press("skill.global/release");
+    w.reads(of("global", "release", None), text("Everybody's.", 0));
+    w.did("release", Ok(Did::Saved(Some(2))));
+    assert!(
+        says(&w, "Everybody's.") && !says(&w, "Now "),
+        "the other's text stays"
+    );
+    assert!(!says(&w, "Saved as version 2."));
+    // The bot's switch is for the workspace's too, and never for a file of the repo.
+    w.press("skill.on");
+    w.did("release", Ok(Did::Off(true)));
+    let off = |s: &State, origin| s.screens.automations.skill_is_off(origin, "release");
+    assert!(off(&w.rt.state, "project") && off(&w.rt.state, "global"));
+    assert!(!off(&w.rt.state, "repo_agents"));
+}
+
+#[test]
 fn one_is_opened_by_its_name_from_elsewhere() {
     let mut w = Window::new(vec![skill("project", "qa", "")]);
     w.page(settings::close);

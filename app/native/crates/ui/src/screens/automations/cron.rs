@@ -1,6 +1,6 @@
 //! A cron of five fields in plain words, as a schedule's preview. The hub decides what runs, and what it can't read is
 //! refused here too, before the save: lists, ranges, steps, names of months and days, 7 for Sunday and `@daily`'s like.
-//! When both day fields are set, either one matches.
+//! When both day fields are set, either one matches; both have to when one of them begins with a star, as `*/2` does.
 
 const MACROS: [(&str, &str); 7] = [
     ("@yearly", "0 0 1 1 *"),
@@ -181,11 +181,15 @@ pub(super) fn words(cron: &str) -> Result<String, String> {
     week.sort_unstable();
     week.dedup();
     let when = times(&minutes, &hours);
-    let days = match (parts[2].starts_with('*'), parts[4].starts_with('*')) {
-        (false, false) => Some(format!("{} or {}", month_days(&of_month), weekdays(&week))),
-        (false, true) => Some(month_days(&of_month)),
-        (true, false) if week.len() < 7 => Some(weekdays(&week)),
-        _ => None,
+    let either = !parts[2].starts_with('*') && !parts[4].starts_with('*');
+    let days = match (of_month.len() < 31, week.len() < 7) {
+        (true, true) if either => Some(format!("{} or {}", month_days(&of_month), weekdays(&week))),
+        (true, true) => Some(format!("{}, only {}", weekdays(&week), month_days(&of_month))),
+        // One of the two is every day.
+        (true, false) | (false, true) if either => None,
+        (true, false) => Some(month_days(&of_month)),
+        (false, true) => Some(weekdays(&week)),
+        (false, false) => None,
     };
     let name = |m: &u32| MONTHS[(*m as usize - 1) % 12].to_string();
     let months = (months.len() < 12).then(|| format!("in {}", list(months.iter().map(name))));
@@ -226,6 +230,11 @@ mod tests {
             ("0 8 1 * *", "At 08:00, on day 1 of the month"),
             ("0 8 1,15 jan,jul *", "At 08:00, on days 1 and 15 of the month, in January and July"),
             ("0 8 1 * 1", "At 08:00, on day 1 of the month or on Monday"),
+            ("0 9 1-31 * 1", "Every day at 09:00"),
+            ("0 9 */10 * *", "At 09:00, on days 1, 11, 21 and 31 of the month"),
+            ("0 9 * * */2", "At 09:00, on Sunday, Tuesday, Thursday and Saturday"),
+            ("0 9 */10 * 1", "At 09:00, on Monday, only on days 1, 11, 21 and 31 of the month"),
+            ("0 9 1,15 * */3", "At 09:00, on Sunday, Wednesday and Saturday, only on days 1 and 15 of the month"),
             ("0 0 * * 0-7", "Every day at 00:00"),
             ("@Weekly", "At 00:00, on Sunday"),
         ] {

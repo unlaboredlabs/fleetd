@@ -39,8 +39,8 @@ pub struct State {
     runs: Kept<Vec<Run>>,
     form: Form,
     watcher: Watcher,
-    /// By the automation, or the request that makes one.
-    doing: BTreeMap<String, Doing>,
+    /// By the automation, or the request that makes one, with the bot it is for.
+    doing: BTreeMap<String, (BotId, Doing)>,
     /// What came of the last act with it, and whether it went well.
     echo: BTreeMap<String, (bool, String)>,
     /// Webhooks made just now. Each is shown this once: they stay until the person has them.
@@ -78,6 +78,7 @@ enum Doing {
 
 struct Address {
     bot: BotId,
+    /// Its automation's.
     id: String,
     name: String,
     url: String,
@@ -100,7 +101,7 @@ enum What {
 
 impl State {
     fn is(&self, id: &str) -> Option<&Doing> {
-        self.doing.get(id)
+        self.doing.get(id).map(|(_, doing)| doing)
     }
 
     fn find(&self, id: &str) -> Option<&Automation> {
@@ -110,6 +111,11 @@ impl State {
     /// The SKILL.md in the editor, as it stands.
     pub fn typed_skill(&self) -> String {
         self.skills.draft.text.to_string()
+    }
+
+    pub fn skill_is_off(&self, origin: &str, name: &str) -> bool {
+        let mut all = self.skills.list.last.iter().flat_map(|l| &l.skills);
+        all.any(|x| x.origin.as_str() == origin && x.name == name && x.off)
     }
 
     /// What the last act with it came to.
@@ -151,10 +157,11 @@ fn mine(s: &mut App) -> &mut State {
 /// One act with one automation at a time.
 fn act(s: &mut App, id: &str, doing: Doing, ask: Ask) {
     let mine = mine(s);
+    let Some(bot) = mine.of.clone() else { return };
     if mine.doing.contains_key(id) {
         return;
     }
-    mine.doing.insert(id.into(), doing);
+    mine.doing.insert(id.into(), (bot, doing));
     mine.echo.remove(id);
     s.send(ask.into());
 }
@@ -230,15 +237,14 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
         }
         Heard::List { .. } | Heard::Runs { .. } => {}
         Heard::Did { id, out } => {
-            if let Some(doing) = mine.doing.remove(&id) {
-                did(s, id, doing, out);
+            if let Some((bot, doing)) = mine.doing.remove(&id) {
+                did(s, bot, id, doing, out);
             }
         }
     }
 }
 
-fn did(s: &mut App, id: String, doing: Doing, out: Result<Did, link::model::Trouble>) {
-    let bot = s.screens.automations.of.clone();
+fn did(s: &mut App, bot: BotId, id: String, doing: Doing, out: Result<Did, link::model::Trouble>) {
     let mine = mine(s);
     let why = match out {
         Err(why) => said(&why),
@@ -260,11 +266,11 @@ fn did(s: &mut App, id: String, doing: Doing, out: Result<Did, link::model::Trou
                     mine.echo.insert(id.clone(), ran(&run, of.as_ref()));
                 }
                 (doing, out) => {
-                    if let (Did::Address { name, url }, Some(bot)) = (out, bot) {
-                        mine.addresses.retain(|a| a.id != id);
+                    if let Did::Address { id: of, name, url } = out {
+                        mine.addresses.retain(|a| a.id != of);
                         mine.addresses.push(Address {
                             bot,
-                            id: id.clone(),
+                            id: of,
                             name,
                             url,
                             copied: 0,

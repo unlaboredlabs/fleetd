@@ -25,7 +25,7 @@ pub struct State {
     told: Option<Place>,
     /// Whose `list` is, which stays when the page is left.
     of: Option<Place>,
-    list: Kept<List>,
+    pub(super) list: Kept<List>,
     one: Option<One>,
     /// Asked for by its name before the list was there.
     wanted: Option<String>,
@@ -140,6 +140,12 @@ fn mine(s: &mut App) -> &mut State {
 /// The skills a person changes here: a bot's own on its page, the workspace's on theirs.
 fn own(place: &Place) -> Origin {
     if place.is_some() { Origin::Bot } else { Origin::Global }
+}
+
+/// Whether an act of this place's page is with the skill of this origin: another may have the same name. The switch is
+/// for the workspace's own too.
+fn meant(place: &Place, doing: &Doing, origin: &Origin) -> bool {
+    *origin == own(place) || (matches!(doing, Doing::Off(_)) && *origin == Origin::Global)
 }
 
 /// One act with one skill at a time.
@@ -309,9 +315,9 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
             if let Some((place, doing)) = mine.doing.remove(&name) {
                 let on = mine.of.as_ref() == Some(&place);
                 match out {
-                    Ok(out) if on => did(s, name, out, &doing),
+                    Ok(out) if on => did(s, &place, name, out, &doing),
                     Ok(_) => {}
-                    Err(why) => failed(s, name, &doing, said(&why), on),
+                    Err(why) => failed(s, &place, name, &doing, said(&why), on),
                 }
             }
         }
@@ -347,11 +353,13 @@ fn becomes(one: &mut One, text: String) {
     }
 }
 
-fn did(s: &mut App, name: String, out: Did, doing: &Doing) {
+fn did(s: &mut App, place: &Place, name: String, out: Did, doing: &Doing) {
     let mine = mine(s);
-    let origin = own(mine.of.as_ref().unwrap_or(&None));
+    let origin = own(place);
     let skills = mine.list.last.iter_mut().flat_map(|l| &mut l.skills);
-    let one = mine.one.as_mut().filter(|one| one.name == name);
+    let open = mine.one.is_some();
+    let one = mine.one.as_mut().filter(|one| one.name == name && meant(place, doing, &one.origin));
+    let elsewhere = open && one.is_none();
     let numbered = |said: &str, v: Option<u64>| v.map(|v| format!("{said} as version {v}."));
     let says = match out {
         Did::Saved(_) if *doing == Doing::Create => {
@@ -379,7 +387,7 @@ fn did(s: &mut App, name: String, out: Did, doing: &Doing) {
             numbered("Restored", v).unwrap_or("Restored.".into())
         }
         Did::Off(off) => {
-            skills.filter(|x| x.name == name).for_each(|x| x.off = off);
+            skills.filter(|x| x.name == name && meant(place, doing, &x.origin)).for_each(|x| x.off = off);
             let says = if off { "Off: its next session doesn't get it." } else { "On: its next session gets it." };
             says.into()
         }
@@ -403,7 +411,10 @@ fn did(s: &mut App, name: String, out: Did, doing: &Doing) {
         Did::Updated(true) => "Updated to the newest commit.".into(),
         Did::Updated(false) => "Already at the newest commit.".into(),
     };
-    mine.echo = Some((true, says));
+    // What names no skill is for the one it is of: not under another opened since.
+    if !elsewhere || matches!(doing, Doing::Create | Doing::Install) {
+        mine.echo = Some((true, says));
+    }
 }
 
 /// A new one until the list is read again.
@@ -424,16 +435,17 @@ fn made(origin: Origin, name: String) -> Skill {
 }
 
 /// `on`: its page is still there to say so.
-fn failed(s: &mut App, name: String, doing: &Doing, why: String, on: bool) {
+fn failed(s: &mut App, place: &Place, name: String, doing: &Doing, why: String, on: bool) {
     let mine = mine(s);
     let on = on && mine.told.is_some();
     let names = mine.names(&name);
+    let its = mine.one.as_ref().is_none_or(|one| one.name == name && meant(place, doing, &one.origin));
     match (&mut mine.asks, doing) {
         (Asks::New(error), Doing::Create) if on && names => *error = Some(why),
         (Asks::Install(error), Doing::Install) if on => *error = Some(why),
         (Asks::Delete(of, error), Doing::Delete) if on && *of == name => *error = Some(why),
         // Said where the person looks: on the open one, or on the list for what isn't of one.
-        _ if on && mine.one.as_ref().is_none_or(|one| one.name == name) => mine.echo = Some((false, why)),
+        _ if on && its => mine.echo = Some((false, why)),
         _ => {
             let title = match doing {
                 Doing::Create => format!("“{name}” isn't made"),
