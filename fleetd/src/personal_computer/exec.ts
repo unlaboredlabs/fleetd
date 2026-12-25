@@ -97,13 +97,21 @@ type Outputs = {
   fds: () => number[];
 };
 
+// On Linux the shell waits for a line before it starts, so `outputsOf` sees its fd 1 and 2 before the command can move
+// them. If the app ends first, the command never runs. bash where there is one: dash drops exported functions.
+const WAIT_THEN_RUN = 'read -r _ && exec "$0" "$@" </dev/null';
+function waitThenRun(shell: string, args: string[]): [string, string[]] {
+  const bash = ["/bin/bash", "/usr/bin/bash"].find(isExecutable);
+  return bash ? [bash, ["--posix", "-c", WAIT_THEN_RUN, shell, ...args]] : ["/bin/sh", ["-c", WAIT_THEN_RUN, shell, ...args]];
+}
+
 function outputsOf(child: ReturnType<typeof spawn>): Outputs {
   const links: string[] = [];
   if (process.platform === "linux") {
     for (const fd of [1, 2]) {
       try {
         const link = readlinkSync(`/proc/${child.pid}/fd/${fd}`);
-        // Only the socket we gave it: a shell that has already redirected itself shows a file others may hold too.
+        // Only a socket: a file may be one that others hold too.
         if (link.startsWith("socket:[")) links.push(link);
       } catch {
         // The shell has already ended.
@@ -455,13 +463,18 @@ export function runPersonalCommand(opts: {
 
   const promise = new Promise<RunPersonalCommandResult>((resolveResult) => {
     try {
-      child = spawn(shell, argsFor(opts.command), {
+      const waits = process.platform === "linux";
+      const [file, args] = waits ? waitThenRun(shell, argsFor(opts.command)) : [shell, argsFor(opts.command)];
+      child = spawn(file, args, {
         cwd,
         env,
         detached: true,
-        stdio: ["ignore", "pipe", "pipe", mark ?? "ignore"],
+        stdio: [waits ? "pipe" : "ignore", "pipe", "pipe", mark ?? "ignore"],
       });
       outputs = outputsOf(child);
+      // It may have been ended already.
+      child.stdin?.on("error", () => {});
+      child.stdin?.end("\n");
     } catch (err) {
       finished = true;
       dropMark();

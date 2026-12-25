@@ -491,32 +491,55 @@ describe("a process that carries no mark in its environment", () => {
     expect(runs(reader.pid!)).toBe(true);
   }, 15_000);
 
+  /** Starts a command whose shell gets half a second before the run looks at its output, as on a busy computer. */
+  const runOnBusyComputer = (command: string, homeDir: string, timeoutSec = 60) => {
+    const realSpawn = childProcess.spawn;
+    const slowSpawn = spyOn(childProcess, "spawn").mockImplementation(((...args: Parameters<typeof realSpawn>) => {
+      const child = realSpawn(...args);
+      Bun.sleepSync(500);
+      return child;
+    }) as typeof realSpawn);
+    try {
+      return runPersonalCommand({ runId: crypto.randomUUID(), command, timeoutSec, homeDir });
+    } finally {
+      slowSpawn.mockRestore();
+    }
+  };
+
   test.skipIf(process.platform !== "linux")("Stop leaves another program alone that writes to the same log", async () => {
     const root = mkdtempSync(join(tmpdir(), "fleetd-pc-log-"));
     const log = openSync(join(root, "log"), "a");
     const other = spawn("/bin/sleep", ["60"], { detached: true, stdio: ["ignore", log, log] });
     closeSync(log);
-    // The shell is past its own redirect before the run looks at its output, as on a busy computer.
-    const realSpawn = childProcess.spawn;
-    const slowSpawn = spyOn(childProcess, "spawn").mockImplementation(((...args: Parameters<typeof realSpawn>) => {
-      const child = realSpawn(...args);
-      const deadline = Date.now() + 5000;
-      while (Date.now() < deadline && !existsSync(join(root, "ready"))) Bun.sleepSync(5);
-      return child;
-    }) as typeof realSpawn);
     cleanups.push(() => {
-      slowSpawn.mockRestore();
       other.kill("SIGKILL");
       rmSync(root, { recursive: true, force: true });
     });
-    const command = "exec >>log 2>&1; touch ready; exec sleep 60";
-    const run = runPersonalCommand({ runId: crypto.randomUUID(), command, timeoutSec: 60, homeDir: root });
-    slowSpawn.mockRestore();
-    expect(existsSync(join(root, "ready"))).toBe(true);
+    const run = runOnBusyComputer("exec >>log 2>&1; touch ready; exec sleep 60", root);
+    await waitFor(() => existsSync(join(root, "ready")), 6000, "the command");
     await run.stop();
     expect(await run.promise).toMatchObject({ stoppedByPerson: true });
     expect(runs(other.pid!)).toBe(true);
   }, 15_000);
+
+  test.skipIf(process.platform !== "linux").each(["Stop", "the time limit"])(
+    "%s ends one that keeps an output the shell moved at once",
+    async (by) => {
+      const root = mkdtempSync(join(tmpdir(), "fleetd-pc-moved-"));
+      const pid = () => (existsSync(join(root, "pid")) ? Number(readFileSync(join(root, "pid"), "utf8")) : 0);
+      cleanups.push(() => {
+        if (runs(pid())) process.kill(pid(), "SIGKILL");
+        rmSync(root, { recursive: true, force: true });
+      });
+      const command = "exec 9>&1 >/dev/null 2>&1; (env -i setsid /bin/sleep 60 3>&- & echo $! >pid); exec sleep 60";
+      const run = runOnBusyComputer(command, root, by === "Stop" ? 60 : 2);
+      await waitFor(() => runs(pid()), 6000, "the detached process");
+      if (by === "Stop") await run.stop();
+      expect(await run.promise).toMatchObject(by === "Stop" ? { stoppedByPerson: true } : { timedOut: true });
+      expect(runs(pid())).toBe(false);
+    },
+    15_000,
+  );
 
   test("a command gives its result when the temp folder can't be used", async () => {
     const root = mkdtempSync(join(tmpdir(), "fleetd-pc-no-temp-"));
