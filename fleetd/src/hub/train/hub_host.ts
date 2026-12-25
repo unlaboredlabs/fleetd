@@ -209,8 +209,8 @@ export class HubHost implements TrainHost {
 
   prWriters(change: Change, after: number) {
     const { machineId, projectId } = change.projectRef;
-    return this.hub.db.all<{ taskId: string; pr: string | null; prUrl: string | null }>(
-      `SELECT 'T' || n AS taskId, json_extract(data, '$.pr') AS pr, json_extract(data, '$.result.prUrl') AS prUrl
+    return this.hub.db.all<{ taskId: string; pr: string | null; prUrl: string | null; createdAt: string }>(
+      `SELECT 'T' || n AS taskId, json_extract(data, '$.pr') AS pr, json_extract(data, '$.result.prUrl') AS prUrl, json_extract(data, '$.createdAt') AS createdAt
        FROM tasks WHERE machine_id = ?1 AND project_id = ?2 AND n > ?4
        AND state NOT IN ('failed', 'cancelled') AND json_extract(data, '$.kind') = 'write'
        AND json_extract(data, '$.integrationOwner') IS NULL
@@ -220,6 +220,13 @@ export class HubHost implements TrainHost {
            AND w.machine_id = ?1 AND w.project_id = ?2 AND w.state = 'open')))
        ORDER BY workstream_id = ?3 DESC, n DESC`,
       [machineId, projectId, change.workstreamId, after, `T${after}`]);
+  }
+
+  notStarted(taskId: string): { title: string; why: string } | undefined {
+    const task = seams.task<Task>(this.hub.db.conn, taskId);
+    if (task?.state === "queued") return { title: task.title, why: `It is queued: ${task.queuedReason ?? "it waits for a slot"}.` };
+    if (task?.state === "running" && task.threadRef && executors(this.hub).waitsToStart(task.threadRef)) return { title: task.title, why: "Its computer hasn't started it yet." };
+    return undefined;
   }
 
   /** The write tasks of the project's open orders that are queued, running or idle, each with its title and prompt. */
