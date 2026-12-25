@@ -17,6 +17,9 @@ pub struct Looked {
     pub location: Option<String>,
     pub guests: Option<Vec<String>>,
     pub more_guests: bool,
+    /// Everyone a saved draft goes to, copies included, and what it says.
+    pub to: Option<Vec<String>>,
+    pub text: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,6 +128,7 @@ fn args(tool: &str) -> Option<Args> {
             ],
             &["thread_id", "to", "body"],
         ),
+        "gmail_send_draft" => (&[("draft_id", Text)], &["draft_id"]),
         "calendar_create_event" => (
             &[
                 ("title", Text),
@@ -554,6 +558,31 @@ pub fn read(
                 ..base
             }
         }
+        "gmail_send_draft" => {
+            let (fields, text) = match about.and_then(|a| Some((a, a.to.clone()?))) {
+                None => {
+                    let note = "Couldn't look up the draft. Open it in Gmail before you say yes.";
+                    (vec![noted("Draft", Vec::new(), note)], None)
+                }
+                Some((about, to)) => (
+                    vec![
+                        field("To", to),
+                        field("Subject", vec![or(&about.title, "(no subject)")]),
+                    ],
+                    about
+                        .text
+                        .as_ref()
+                        .filter(|t| !t.is_empty())
+                        .map(|t| ("Message", t.replace("\r\n", "\n"))),
+                ),
+            };
+            GoogleAsk {
+                wants: "send a saved draft",
+                fields,
+                text,
+                ..base
+            }
+        }
         "calendar_create_event" => {
             let (start, end) = (input.text("start"), input.text("end"));
             GoogleAsk {
@@ -827,6 +856,12 @@ pub fn sheet(ask: &GoogleAsk) -> Sheet {
     let listed = |label: &str| find(label).map(|f| f.values.clone()).unwrap_or_default();
     match ask.kind {
         Kind::Mail | Kind::Reply => {
+            if let Some(note) = find("Draft").and_then(|f| f.note.as_deref()) {
+                return Sheet {
+                    above: vec![quiet(note)],
+                    ..Sheet::default()
+                };
+            }
             let mut above = vec![Line {
                 word: Some("To"),
                 people: listed("To"),

@@ -38,7 +38,7 @@ If you sign in with an address that's already connected, fleetd signs its row in
 
 | App      | Bots can                                                            |
 | -------- | ------------------------------------------------------------------- |
-| Gmail    | Search and read mail, save drafts, send and reply                   |
+| Gmail    | Search and read mail, save drafts and send them, send and reply     |
 | Calendar | Read events, and add, change or delete them, with guests            |
 | Drive    | Find files, read their text, and share a file with an address       |
 | Docs     | Read, create and edit documents                                     |
@@ -49,6 +49,8 @@ Bots have no tool that deletes mail.
 Sending mail, inviting people, changing or deleting an event and sharing a file follow the bot's
 [approval mode](/docs/approvals-and-secrets#modes). Where that asks, only the bot's lead can ask you. Everything else
 in the table runs without asking.
+
+To have a bot tell you about mail by itself, switch on [New mail](/docs/automations#new-mail) for it.
 
 To set which bots get an account, press **Choose bots** in its row's menu.
 
@@ -62,6 +64,14 @@ still only do what the table lists.
 
 Composio keeps the contents of your bots' requests to Google, and Google's answers, for up to one year, in the United
 States. Disconnecting stops access but doesn't erase what it has already kept.
+
+With [New mail](/docs/automations#new-mail) switched on for a bot, Composio also checks that account for new mail every
+couple of minutes, and keeps every mail that matches, whether the bot tells you about it or not: sender, subject and
+text, for the same time and in the same place. Pick **Senders** or **Gmail search** to keep it to the mail you mean.
+Switching New mail off stops that, but doesn't erase what it has already kept.
+
+fleetd keeps the sender, subject and one line about each mail in the automation's runs. The text of the mail is in the
+sessions that read it.
 
 ## If the sign-in ends {#ended}
 
@@ -85,6 +95,18 @@ A workspace you run yourself uses your own Composio account, under your own agre
    - **Write only**: Session management, Session tool execution
 2. In **Connections**, press **Add**, then **Google**, and paste the key. An owner or admin does this once.
 3. fleetd tries the key and keeps it encrypted. Then connect as above.
+
+### New mail {#self-hosted-mail}
+
+[New mail](/docs/automations#new-mail) works with the same key. How soon a mail reaches the bot depends on the workspace's
+address:
+
+- **The internet can reach it over https:** Composio posts to `/hooks/google` there, and a mail reaches the bot in about
+  three minutes. The key then also needs **Read and write** for Triggers and Webhook subscriptions. A key's permissions
+  can't be changed later, so make a new key if yours lacks them.
+- **It can't, or the key lacks those permissions:** fleetd looks every 10 minutes. There's nothing to set up.
+
+### Your own Google app {#own-app}
 
 To sign in through a Google app of your own, create an auth config for it in Composio and enter its ID under
 **Use your own Google app**.

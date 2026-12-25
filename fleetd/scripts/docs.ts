@@ -363,7 +363,7 @@ const TOOL_GROUPS: [string, [string, string][]][] = [
   [
     "Automations",
     [
-      ["automation_create", "Make an automation that runs on a schedule, or once at a set time."],
+      ["automation_create", "Make an automation that runs on a schedule, once at a set time, or when new mail comes."],
       ["automation_list", "List the bot's automations."],
       ["automation_update", "Change, pause or resume an automation."],
       ["automation_delete", "Delete an automation."],

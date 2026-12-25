@@ -428,6 +428,8 @@ impl Wire for Looked {
             location: a.location,
             guests: a.guests,
             more_guests: a.more_guests,
+            to: a.to,
+            text: a.text,
         })
     }
 
@@ -447,6 +449,8 @@ wire! {
         location "location": Option<String>,
         guests "guests": Option<Vec<String>>,
         more_guests "moreGuests": bool,
+        to "to": Option<Vec<String>>,
+        text "text": Option<String>,
     }
 }
 

@@ -14,8 +14,8 @@ export const isMail = (a: Automation): boolean => a.mail !== undefined;
 export type Which = "primary" | "from" | "search";
 export const WHICH: ReadonlyArray<{ value: Which; label: string }> = [
   { value: "primary", label: "Primary inbox" },
-  { value: "from", label: "From these people" },
-  { value: "search", label: "A Gmail search" },
+  { value: "from", label: "Senders" },
+  { value: "search", label: "Gmail search" },
 ];
 
 export interface MailDraft {

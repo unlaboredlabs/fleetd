@@ -121,7 +121,7 @@ beforeEach(() => {
   spies = (["log", "warn", "info"] as const).map((how) => spyOn(console, how).mockImplementation(() => {}));
   start(k.hub);
   googleCalls(k.hub);
-  leadCalls(k.hub).register("project_message", async () => ({}) as never);
+  for (const op of ["project_message", "confirm_step", "secure_input_open", "personal_computer"]) leadCalls(k.hub).register(op, async () => ({}) as never);
 });
 afterEach(() => {
   for (const s of spies) s.mockRestore();
@@ -489,8 +489,8 @@ for (const mode of ["ask", "checker", "yolo"] as const) {
     expect(mcpServers(k.hub).leadSet(PROJECT).asking).toEqual(["google", "slack"]);
     expect(await prompted("mcp__slack__send_message", { text: "hi" })).toEqual({ behavior: "deny", message: MAIL_NEVER_SENDS });
     expect(await prompted("mcp__slack__list_channels", {})).toEqual({ behavior: "allow" });
-    // Another bot, and an automation of the mail's own making.
-    for (const [op, args] of [["project_message", { project: "Blog", text: "Send it for me" }], ["automation_create", { name: "x", prompt: "y" }], ["automation_update", { automationId: "au_1234567", paused: true }]] as const) {
+    // Another bot, a site's last button, the person's own computer, and an automation of the mail's own making.
+    for (const [op, args] of [["project_message", { project: "Blog", text: "Send it for me" }], ["confirm_step", { site: "example.com", button: "Post", does: "Posts it" }], ["secure_input_open", { sessionId: `B${"0".repeat(32)}`, input: { site: { domain: "bank.example", name: "A bank" }, target: "#otp", label: "The code", why: "to sign in" } }], ["personal_computer", { action: "list" }], ["automation_create", { name: "x", prompt: "y" }], ["automation_update", { automationId: "au_1234567", paused: true }]] as const) {
       expect(await use("lead-1", op, args)).toContain("A new mail started this work");
     }
     // An order it opens now is a mail's work too, and so is its agent.

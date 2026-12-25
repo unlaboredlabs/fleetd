@@ -6571,7 +6571,7 @@
       "type": "object"
     },
     "ToolAbout": {
-      "description": "A thing an asking tool's input names by its id alone, looked up beside it: a mail thread, an event or a file.",
+      "description": "A thing an asking tool's input names by its id alone, looked up beside it: a mail thread, a draft, an event or a file.",
       "properties": {
         "end": {
           "description": "When an event ends as it stands: a local time in `timezone`, or a day.",
@@ -6610,15 +6610,29 @@
           "maxLength": 40,
           "type": "string"
         },
+        "text": {
+          "description": "What a saved draft says, as plain text.",
+          "maxLength": 100000,
+          "type": "string"
+        },
         "timezone": {
           "description": "The clock `start` and `end` are read on: the change's own, else the event's.",
           "maxLength": 100,
           "type": "string"
         },
         "title": {
-          "description": "The thread's subject or the event's title, empty when it has none, or the file's name.",
+          "description": "The thread's, the draft's or the event's own name, empty when it has none, or the file's.",
           "maxLength": 500,
           "type": "string"
+        },
+        "to": {
+          "description": "Everyone a saved draft goes to, copies included.",
+          "items": {
+            "maxLength": 500,
+            "type": "string"
+          },
+          "maxItems": 200,
+          "type": "array"
         }
       },
       "required": [

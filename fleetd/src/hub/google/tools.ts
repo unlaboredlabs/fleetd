@@ -575,6 +575,20 @@ const ABOUT: Record<string, { slug: string; map: (args: Args) => Args; shape: (d
       return { title: said(str(newest.subject) ?? ""), ...(from === undefined ? {} : { from: said(from) }) };
     },
   },
+  gmail_send_draft: {
+    slug: "GOOGLESUPER_GET_DRAFT",
+    map: (a) => ({ draft_id: a.draft_id, format: "full" }),
+    shape: (d) => {
+      const draft = Object.keys(obj(d.response_data)).length > 0 ? obj(d.response_data) : d;
+      const payload = obj(obj(draft.message).payload);
+      const header = (name: string) => list(payload.headers).flatMap((h) => (str(h.name)?.toLowerCase() === name ? (str(h.value) ?? []) : []));
+      const to = ["to", "cc", "bcc"].flatMap(header).flatMap((v) => v.match(/(?:"[^"]*"|[^,"])+/g) ?? []).map((v) => v.trim()).filter((v) => v !== "");
+      const text = draftText(payload);
+      // Half of a mail would read as all of it: a card that can't say who gets what says it doesn't know.
+      if (to.length === 0 || to.length > GUESTS_MAX || text === undefined || text.length > DRAFT_MAX) return undefined;
+      return { title: said(header("subject")[0] ?? ""), to: to.map(said), text };
+    },
+  },
   calendar_update_event: {
     slug: "GOOGLESUPER_EVENTS_GET",
     map: (a) => ({ calendar_id: a.calendar ?? "primary", event_id: a.event_id }),
@@ -604,7 +618,28 @@ const ABOUT: Record<string, { slug: string; map: (args: Args) => Args; shape: (d
     },
   },
 };
-/** At most what the contract takes of an event's guests. */
+/** At most what the contract takes of a draft's text. */
+const DRAFT_MAX = 100_000;
+
+/** A mail's text out of Gmail's own parts: its plain one, else its HTML one read as text. */
+function draftText(payload: Args): string | undefined {
+  const parts = (p: Args): Args[] => [p, ...list(p.parts).flatMap(parts)];
+  const of = (type: string) => parts(payload).find((p) => p.mimeType === type && !str(p.filename));
+  const read = (p: Args) => Buffer.from(str(obj(p.body).data) ?? "", "base64url").toString("utf8");
+  const plain = of("text/plain");
+  if (plain !== undefined) return read(plain).trim();
+  const html = of("text/html");
+  if (html === undefined) return undefined;
+  const signs: Record<string, string> = { lt: "<", gt: ">", quot: '"', "#39": "'", "#x27": "'", nbsp: " ", amp: "&" };
+  return read(html)
+    .replace(/<(style|script|head)\b[\s\S]*?<\/\1>/gi, "")
+    .replace(/\s*\n\s*/g, " ")
+    .replace(/<br\s*\/?>|<\/(?:div|p|li|tr|h\d)>/gi, "\n")
+    .replace(/<[^>]*>/g, "")
+    .replace(/&(#39|#x27|lt|gt|quot|nbsp|amp);/gi, (_, name: string) => signs[name.toLowerCase()] ?? "")
+    .trim();
+}
+/** At most what the contract takes of an event's guests, or of those a draft goes to. */
 const GUESTS_MAX = 200;
 /** At most what the contract takes of a name, whole characters. */
 const said = (text: string) => (text.length <= 500 ? text : `${Array.from(text.slice(0, 499)).slice(0, -1).join("")}…`);

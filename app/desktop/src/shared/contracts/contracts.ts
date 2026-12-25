@@ -13125,7 +13125,7 @@ export type ToolPermission = {
 /** The hub's policy for one tool. */
 export type ToolPolicy = "read" | "ask" | "blocked";
 
-/** A thing an asking tool's input names by its id alone, looked up beside it: a mail thread, an event or a file. */
+/** A thing an asking tool's input names by its id alone, looked up beside it: a mail thread, a draft, an event or a file. */
 export type ToolAbout = {
   /** When an event ends as it stands: a local time in `timezone`, or a day. */
   end?: string;
@@ -13141,10 +13141,14 @@ export type ToolAbout = {
   moreGuests?: boolean;
   /** When an event starts as it stands: a local time in `timezone`, or a day. */
   start?: string;
+  /** What a saved draft says, as plain text. */
+  text?: string;
   /** The clock `start` and `end` are read on: the change's own, else the event's. */
   timezone?: string;
-  /** The thread's subject or the event's title, empty when it has none, or the file's name. */
+  /** The thread's, the draft's or the event's own name, empty when it has none, or the file's. */
   title: string;
+  /** Everyone a saved draft goes to, copies included. */
+  to?: string[];
 };
 
 /**

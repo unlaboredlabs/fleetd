@@ -59,6 +59,17 @@
   overflow-wrap: anywhere;
 }
 
+/* A phone has no room for four columns: what it said and read go under when it ran. */
+:root[data-phone] .run {
+  grid-template-columns: 9rem minmax(0, 1fr) auto;
+  row-gap: 2px;
+  margin-bottom: var(--space-1);
+}
+
+:root[data-phone] .run > :is(.said, .mails) {
+  grid-column: 1 / -1;
+}
+
 .saidLink {
   color: var(--text);
   text-decoration: none;

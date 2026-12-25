@@ -246,6 +246,20 @@ test("what a card names is looked up: the mail a reply answers, a changed event 
   expect((await about("gmail_reply", reply, { messages: [] })).about).toBeUndefined();
   expect((await about("gmail_reply", reply, { messages: [mail(["INBOX"], "2026-12-01T10:00:00Z", "a", "s".repeat(900))] })).about?.title).toHaveLength(499);
 
+  // A saved draft, out of Gmail's own parts: everyone it goes to, and its text.
+  const b64 = (text: string) => Buffer.from(text).toString("base64url");
+  const headers = [{ name: "To", value: '"Kowalska, Anna" <anna@example.com>, bo@example.com' }, { name: "Cc", value: "cy@example.com" }, { name: "Subject", value: "Re: Contract" }];
+  const draft = (payload: object) => ({ id: "d1", message: { id: "m1", payload: { headers, ...payload } } });
+  const plain = { mimeType: "text/plain", body: { data: b64("Yes, that's fine.\n\nSam – ok") } };
+  const html = { mimeType: "text/html", body: { data: b64("<div>Q&amp;A &lt;b&gt;<br>Sam</div>") } };
+  const shown = { title: "Re: Contract", to: ['"Kowalska, Anna" <anna@example.com>', "bo@example.com", "cy@example.com"], text: "Yes, that's fine.\n\nSam – ok" };
+  for (const data of [draft({ mimeType: "multipart/alternative", parts: [html, plain] }), { response_data: draft(plain) }]) {
+    expect(await about("gmail_send_draft", { draft_id: "d1" }, data)).toEqual({ about: shown, sent: { tool_slug: "GOOGLESUPER_GET_DRAFT", arguments: { draft_id: "d1", format: "full" } } });
+  }
+  expect((await about("gmail_send_draft", { draft_id: "d1" }, draft(html))).about).toEqual({ ...shown, text: "Q&A <b>\nSam" });
+  // Nobody it goes to, or no text to read: the card says it doesn't know.
+  for (const data of [{}, draft({}), { message: { payload: { ...plain, headers: [] } } }]) expect((await about("gmail_send_draft", { draft_id: "d1" }, data)).about).toBeUndefined();
+
   const share = { file_id: "https://drive.google.com/file/d/1Bxi/view", with: "ana@example.com", role: "reader" };
   expect(await about("drive_share", share, { id: "1Bxi", name: "Q3 plan", mimeType: "text/plain" })).toEqual({
     about: { title: "Q3 plan" },
