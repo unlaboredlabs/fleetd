@@ -54,10 +54,10 @@ export function register(tools: Registry): void {
     const known = store(hub).projectGet(input.projectRef) !== undefined;
     const refresh = known ? job(hub, input.projectRef) : undefined;
     const watchable = known ? await watchers(hub).watchable(input.projectRef) : undefined;
-    const mailbox = known ? mailAccounts(hub, input.projectRef) : [];
     return {
       automations: list,
-      ...(mailbox.length === 0 ? {} : { mailAccounts: mailbox }),
+      // Empty for a bot with no Google account: the app says so where New mail is made.
+      ...(known ? { mailAccounts: mailAccounts(hub, input.projectRef) } : {}),
       ...(refresh === undefined ? {} : { memoryRefresh: refresh }),
       ...(watchable === undefined ? {} : { watchable }),
       ...(list.length === 0 ? { next: "No automations yet; automation_create makes one." } : {}),

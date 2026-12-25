@@ -144,7 +144,7 @@ export const OPTIONS: ReadonlyArray<SettingsOption> = [
   { key: "memory-held", label: "Memory changes waiting for an admin", tab: "bot-memory", keywords: ["waiting", "held", "keep", "approve", "admin", "OK"] },
   { key: "memory", label: "Bot memory", tab: "bot-memory", keywords: ["memory", "remember", "remembered", "MEMORY.md", "forget", "rules", "refresh", "nightly", "tidy"] },
   { key: "project-vault", label: "Bot variables", tab: "project-vault", keywords: ["vault", "env", ".env", "variables", "secrets", "api key", "token"] },
-  page("automations", ["schedule", "cron", "webhook", "recurring", "run now", "trigger"]),
+  page("automations", ["schedule", "cron", "webhook", "recurring", "run now", "trigger", "new mail", "gmail", "email", "inbox"]),
   { key: "automations.checkin", label: "Daily check-in", tab: "automations", keywords: ["check in", "check-in", "daily", "morning", "offer", "preset"] },
   page("prompts", ["prompt", "templates", "system prompt", "lead", "reviewer", "writer", "voice"]),
   page("hub.people", ["team", "roles", "admin", "owner", "member", "remove", "claude account", "github account", "everyone's account", "usage"]),

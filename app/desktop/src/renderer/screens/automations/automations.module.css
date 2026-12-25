@@ -42,6 +42,23 @@
   white-space: nowrap;
 }
 
+/* The mail a run read, a line each under it, from the column its message starts in. */
+.mails {
+  grid-column: 2 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  margin: 0 0 var(--space-1);
+  padding: 0;
+  list-style: none;
+}
+
+.mail {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
 .saidLink {
   color: var(--text);
   text-decoration: none;
