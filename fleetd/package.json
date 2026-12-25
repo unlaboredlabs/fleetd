@@ -8,7 +8,7 @@
     "typecheck": "tsc-rs -p tsconfig.json && tsc -p tsconfig.json",
     "test": "bun test --parallel --timings=test/timings.json",
     "test:shard": "bun test --parallel=4 --timings=test/timings.json --shard",
-    "compile": "bun build --compile --minify --bytecode --sourcemap --root . src/main.ts src/hub/store/read-worker.ts src/hub/projects/avatar-worker.ts src/node/sessions/disk-worker.ts --outfile dist/fleetd",
+    "compile": "bun build --compile --minify --bytecode --sourcemap --root . src/main.ts src/hub/store/read-worker.ts src/hub/projects/avatar-worker.ts src/node/sessions/disk-worker.ts src/node/sessions/mask-worker.ts --outfile dist/fleetd",
     "smoke": "bun scripts/smoke.ts",
     "blackbox": "FLEETD_BIN=dist/fleetd bun test test/blackbox",
     "check": "bun run gen:check && bun run typecheck && bun run test && bun run compile && bun run smoke",

@@ -1,7 +1,8 @@
 # fleetd native
 
 An experimental fleetd desktop app in Rust on [Rune](https://github.com/anomalyco/rune), beside the Electron app in
-`app/desktop`. Rust stays in this folder. Its workflow is `.github/workflows/native.yml`, which no merge waits for.
+`app/desktop`. Rust stays in this folder. Its workflow is `.github/workflows/native.yml`, which no merge waits for;
+`native-mac.yml` checks main on a Mac, at most once an hour and only while no other build waits for one.
 
 - `crates/link`: the connection to a workspace, sign-in, keys, the local store. No Rune.
   The hub's calls for a screen are one file in `src/calls` and one line in `src/calls/mod.rs`: it keeps what it read,

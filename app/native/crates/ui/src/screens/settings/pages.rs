@@ -1,5 +1,5 @@
 //! The one list of pages: the sidebar, the search, the palette and every link read it. A page's writer changes its
-//! line here (`.unwritten()` goes once it is there) and nothing else outside their folder.
+//! line here and nothing else outside their folder.
 
 use rune::Cx;
 
@@ -24,6 +24,8 @@ pub enum Page {
     Hosts,
     /// What bots reach: a sheet of its own, not a page.
     Connections,
+    /// Get started, the first run's guide: a screen of its own.
+    Setup,
     Machines,
     Browser,
     Share,
@@ -94,7 +96,6 @@ pub struct Entry {
     /// Other words that find it.
     pub also: &'static [&'static str],
     pub finds: &'static [Find],
-    pub to_come: bool,
 }
 
 /// One setting of a page, found by its own name.
@@ -124,7 +125,6 @@ const fn page(
         about: "",
         also: &[],
         finds: &[],
-        to_come: false,
     }
 }
 
@@ -137,13 +137,6 @@ impl Entry {
     }
     const fn finds(self, finds: &'static [Find]) -> Self {
         Self { finds, ..self }
-    }
-    #[allow(dead_code, reason = "every page is written now; the next new one starts with it")]
-    const fn unwritten(self) -> Self {
-        Self {
-            to_come: true,
-            ..self
-        }
     }
     /// Where a find on it is, in words.
     fn place(&self) -> String {
@@ -190,6 +183,16 @@ pub fn cloud(s: &App) -> bool {
 fn cloud_admin(s: &App) -> bool {
     admin(s) && cloud(s)
 }
+/// An admin's page, asked for by someone who isn't one, or before the workspace has said who they are.
+pub(super) fn refused(s: &App, page: Page) -> bool {
+    let theirs = match page {
+        Page::BotDefaults | Page::People | Page::Hosts | Page::Machines | Page::Share | Page::Usage | Page::Audit => true,
+        // One's own workspace has none, for anybody.
+        Page::SignIn | Page::Browser | Page::Billing => cloud(s) || s.screens.settings.about.is_none(),
+        _ => false,
+    };
+    theirs && !admin(s)
+}
 fn own(s: &App) -> bool {
     !cloud(s)
 }
@@ -207,7 +210,7 @@ fn with_vault(s: &App) -> bool {
 
 /// In the sidebar's order, a page's own before those opened from it.
 #[rustfmt::skip]
-pub static PAGES: [Entry; 24] = [
+pub static PAGES: [Entry; 25] = [
     page(Page::Connections, "Connections", At::Elsewhere, all, connections::page)
         .also(&["integrations", "apps", "connect", "sign in", "oauth", "mcp", "mcp servers", "custom mcp", "tools", "servers", "global", "headers"])
         .finds(&[
@@ -216,6 +219,8 @@ pub static PAGES: [Entry; 24] = [
             find("connections.notion", "Notion", &["docs", "wiki", "connect"]),
             find("connections.tailscale", "Tailscale", &["tailnet", "network", "vpn", "magicdns", "private", "gateway", "connect"]),
         ]),
+    page(Page::Setup, "Setup guide", At::Elsewhere, admin, connections::page)
+        .also(&["setup", "guided setup", "get started", "first run", "fleetd init", "steps"]),
     page(Page::General, "General", At::Index(Section::Personal), all, general::page)
         .also(&["preferences"])
         .finds(&[
@@ -247,19 +252,16 @@ pub static PAGES: [Entry; 24] = [
         .also(&["remember", "remembered", "user.md", "preferences", "how I work", "you", "forget"])
         .finds(&[
             find("import-memory", "Import memory", &["chatgpt", "claude", "grok", "other assistant", "export", "bring"]),
-        ])
-        .unwritten(),
+        ]),
     page(Page::Bots, "Bots", At::Index(Section::Bots), all, bots::page)
-        .also(&["bot settings", "all bots", "repo", "repository", "delete bot", "rename"])
-        .unwritten(),
+        .also(&["bot settings", "all bots", "repo", "repository", "delete bot", "rename"]),
     page(Page::BotDefaults, "Bot defaults", At::Under(Page::Bots), admin, bots::defaults)
         .about("The skills and built-in prompts every bot gets")
         .also(&["every bot", "all bots", "defaults", "workspace-wide"])
         .finds(&[
             find("hub.tools", "Skills of every bot", &["skill", "SKILL.md", "skills.sh", "workspace-wide", "global"]),
             find("builtin-prompts", "Built-in prompts of every bot", &["prompt", "templates", "system prompt", "workspace-wide", "global"]),
-        ])
-        .unwritten(),
+        ]),
     page(Page::Models, "AI & models", At::Index(Section::Bots), all, models::page)
         .about("What leads and agents think with, and how hard they reason")
         .also(&["ai", "providers", "model", "claude", "anthropic", "google", "antigravity", "gemini", "openai", "chatgpt", "gpt", "codex", "grok build", "xai", "plan", "subscription", "sign in", "setup-token", "token", "api key", "workspace key", "endpoint", "test", "connect"])
@@ -354,21 +356,18 @@ pub static PAGES: [Entry; 24] = [
             find("agents.models", "Bot's models", &["lead model", "reasoning", "effort", "override", "profile", "which profile for what"]),
             find("projects.archive", "Archive bot", &["bring back", "unarchive", "hide", "restore"]),
             find("projects.delete", "Delete bot", &["remove", "forget", "project"]),
-        ])
-        .unwritten(),
+        ]),
     page(Page::BotVault, "Bot variables", At::Under(Page::Bot), has_vault, vault::of_bot)
         .also(&["vault", "env", ".env", "secrets", "api key", "token"]),
     page(Page::BotMemory, "Memory", At::Bot, has_bot, bots::of_bot)
         .also(&["bot memory", "rules", "project", "review", "reviewer", "skills", "held", "keep", "approve"])
         .finds(&[
             find("memory", "Bot memory", &["remember", "remembered", "MEMORY.md", "forget", "rules", "refresh", "nightly", "tidy"]),
-            find("memory-held", "Memory changes waiting for an admin", &["held", "keep", "approve", "OK"]),
-        ])
-        .unwritten(),
+            find("memory-held", "Memory changes waiting for an admin", &["held", "keep", "approve", "OK"]).only(bots::holds),
+        ]),
     page(Page::Prompts, "Built-in prompts", At::Under(Page::BotMemory), has_bot, bots::prompts)
         .about("What fleetd itself tells a bot's agents")
-        .also(&["prompt", "templates", "system prompt", "lead", "reviewer", "writer", "voice"])
-        .unwritten(),
+        .also(&["prompt", "templates", "system prompt", "lead", "reviewer", "writer", "voice"]),
     page(Page::Skills, "Bot skills", At::Under(Page::BotMemory), has_bot, automations::skills::page)
         .also(&["skill", "SKILL.md", "skills.sh", "workflow", "install", ".agents", ".claude", "learned", "history", "versions", "revert"]),
     page(Page::Automations, "Automations", At::Bot, has_bot, automations::page)
@@ -387,8 +386,7 @@ pub static PAGES: [Entry; 24] = [
             find("projects.payments", "Payments", &["card", "credit card", "pay", "purchase", "buy", "book", "checkout", "1password"]),
             find("projects.signins", "Sign-ins", &["browser", "login", "logged in", "cookies", "forget", "sign out"]),
             find("projects.limit", "Spend limit", &["budget", "cost", "fleetd's computers"]).only(admin::sells),
-        ])
-        .unwritten(),
+        ]),
 ];
 
 fn has_bot(s: &App) -> bool {
@@ -450,7 +448,7 @@ impl Hit {
     }
 }
 
-/// All this person may open, in the pages' order. A page to come is there; its settings aren't yet.
+/// All this person may open, in the pages' order.
 pub fn hits(s: &App) -> impl Iterator<Item = Hit> {
     let pages = PAGES.iter().filter(move |e| (e.shows)(s));
     let has = crate::screens::has(&crate::screens::Place::Connections);
@@ -459,7 +457,7 @@ pub fn hits(s: &App) -> impl Iterator<Item = Hit> {
         let finds = entry
             .finds
             .iter()
-            .filter(move |f| !entry.to_come && (f.shows)(s));
+            .filter(move |f| (f.shows)(s));
         let page = Hit { entry, find: None };
         let of = move |find| Hit {
             entry,

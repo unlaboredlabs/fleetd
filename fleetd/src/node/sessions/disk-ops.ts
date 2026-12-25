@@ -14,6 +14,11 @@ const SPANS_DROP_BATCH = 5_000;
 export const ITEMS_PRUNE_BATCH = 500;
 /** Of a session's messages and of its steps, the newest this many are in the node's memory while it's loaded. */
 export const IN_MEMORY = 200;
+/** Of a session's messages, the newest this many are shown or read again; past them, only what each run was asked, and
+ * one opened by its id from Agent time, whose spans are kept as long as steps are. */
+export const SHOWN_MESSAGES = 500;
+/** Sessions the daily prune looks at per read. */
+export const SESSIONS_PRUNE_BATCH = 100;
 
 export const TURN_HISTORY = `json_extract(json, '$.status') IS NOT 'completed'
   OR json_extract(json, '$.joinedTo') IS NOT NULL OR json_extract(json, '$.supersededBy') IS NOT NULL
@@ -76,6 +81,15 @@ export type Kept = {
 /** The tables the node keeps whole in memory. */
 export const WHOLE = ["projects", "bench_checkouts", "storage_paths", "storage_leases", "storage_ended", "storage_deferred", "storage_pending", "storage_ignored"] as const;
 
+/** A session's `local`, its system prompt back in it if it is kept in `prompts` (hash, text), once for all that have the
+ * same one. No build writes that form yet: a machine can be put back on one from before this was read, whose sessions
+ * would then go on without their prompt. The build that starts to must come after all of those are out of reach. */
+function whole(db: Database, local: string): string {
+  const { promptHash, ...rest } = local.includes('"promptHash":') ? (JSON.parse(local) as Record<string, unknown>) : {};
+  if (typeof promptHash !== "string") return local;
+  return JSON.stringify({ ...rest, systemPrompt: db.query<{ text: string }, [string]>("SELECT text FROM prompts WHERE hash = ?").get(promptHash)?.text });
+}
+
 function kept(db: Database, id: string): Kept | undefined {
   const row = db.query<{ project_id: string; summary: string; local: string }, [string]>("SELECT project_id, summary, local FROM sessions WHERE id = ?").get(id);
   if (!row) return undefined;
@@ -89,7 +103,7 @@ function kept(db: Database, id: string): Kept | undefined {
   const messages = part("messages", `OR NOT (${ASKED_NOW})`);
   const items = part("items");
   return {
-    row: [id, row.project_id, row.summary, row.local],
+    row: [id, row.project_id, row.summary, whole(db, row.local)],
     runs: db.query<{ id: string; ordinal: number; json: string }, [string]>("SELECT id, ordinal, json FROM runs WHERE session_id = ? ORDER BY ordinal").all(id).map((r) => [r.id, r.ordinal, r.json]),
     messages: messages.rows,
     items: items.rows,
@@ -129,7 +143,8 @@ export const reads = {
   },
   /** Sessions after row `after`, a project's if it names one, with `local` when it is asked for. */
   sessions(db: Database, after: number, limit: number, local: boolean, projectId: string | null): { rowid: number; summary: string; local?: string }[] {
-    return db.query<{ rowid: number; summary: string; local?: string }, [number, number, string | null]>(`SELECT rowid, summary${local ? ", local" : ""} FROM sessions WHERE rowid > ?1 AND (?3 IS NULL OR project_id = ?3) ORDER BY rowid LIMIT ?2`).all(after, limit, projectId);
+    return db.query<{ rowid: number; summary: string; local?: string }, [number, number, string | null]>(`SELECT rowid, summary${local ? ", local" : ""} FROM sessions WHERE rowid > ?1 AND (?3 IS NULL OR project_id = ?3) ORDER BY rowid LIMIT ?2`).all(after, limit, projectId)
+      .map((r) => (r.local === undefined ? r : { ...r, local: whole(db, r.local) }));
   },
   /** The items around `itemId` and the messages between them, in time order; with the index of the item. */
   window(db: Database, sessionId: string, itemId: string, before: number, after: number): [WindowEntry[], number | undefined] {
@@ -149,7 +164,7 @@ export const reads = {
     const first = (older[0] ?? focus).startedAt;
     const last = (newer[newer.length - 1] ?? focus).updatedAt;
     const messages = db
-      .query<{ json: string }, [string]>("SELECT json FROM messages WHERE session_id = ? ORDER BY rid DESC LIMIT 500")
+      .query<{ json: string }, [string]>(`SELECT json FROM messages WHERE session_id = ? ORDER BY rid DESC LIMIT ${SHOWN_MESSAGES}`)
       .all(sessionId)
       .map((r) => JSON.parse(r.json) as ThreadMessage)
       .filter((m) => m.createdAt >= first && m.createdAt <= last)
@@ -188,6 +203,21 @@ export const reads = {
       .all(after, ITEMS_PRUNE_BATCH);
     const old = rows.filter((r) => r.at !== null && r.at < before);
     return { old: old.map((r) => [r.rid, r.session, r.id]), next: old.length ? rows.at(-1)!.rid : undefined };
+  },
+  /** The messages from before `before` that nothing shows or reads any more, of the SESSIONS_PRUNE_BATCH sessions after
+   * row `after`; and the row to go on after, or undefined at the end. */
+  unseen(db: Database, after: number, before: string): { messages: [rid: number, session: string, id: string][]; next: number | undefined } {
+    const rows = db.query<{ rowid: number; id: string }, [number, number]>("SELECT rowid, id FROM sessions WHERE rowid > ? ORDER BY rowid LIMIT ?").all(after, SESSIONS_PRUNE_BATCH);
+    const unseen = db.query<{ rid: number; id: string }, [string, string]>(
+      `SELECT rid, id FROM messages WHERE session_id = ?1
+         AND rid < (SELECT rid FROM messages WHERE session_id = ?1 ORDER BY rid DESC LIMIT 1 OFFSET ${SHOWN_MESSAGES - 1})
+         AND json_extract(json, '$.createdAt') < ?2
+         AND NOT EXISTS (SELECT 1 FROM runs WHERE runs.session_id = ?1 AND runs.id = messages.id)`,
+    );
+    return {
+      messages: rows.flatMap((r) => unseen.all(r.id, before).map((m): [number, string, string] => [m.rid, r.id, m.id])),
+      next: rows.length < SESSIONS_PRUNE_BATCH ? undefined : rows.at(-1)!.rowid,
+    };
   },
   /** Moves the log into the database, on a thread nothing the node sends waits for: its syncs take seconds on a busy disk. */
   checkpoint(db: Database): void {

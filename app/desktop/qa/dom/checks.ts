@@ -82,7 +82,12 @@ function describe(el: Element) {
 
 function hidden(el: Element) {
   if (el.closest("[aria-hidden='true'], [inert], svg")) return true;
-  return !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+  return !drawn(el);
+}
+
+// Whether the element is painted, whatever a screen reader is told of it.
+function drawn(el: Element) {
+  return el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
 }
 
 // Whether a background hides what is under it: a colour at least 90% opaque, or a backdrop blur.
@@ -249,12 +254,13 @@ export function runChecks(opts: CheckOptions): Finding[] {
   // top row's capsules, the chat's composer island) by design, and a popover or menu (an opaque surface in a fixed
   // positioner, as Radix draws them) opens over it. Where such a surface is the topmost thing over a run, that part of
   // the run is hidden, not overlapping, and is cut from its visible rect.
+  // aria-hidden says nothing of what is drawn: the glass under the window's controls is an empty aria-hidden box.
   const fixedParent = (el: Element) => el.parentElement !== null && style(el.parentElement).position === "fixed";
   const occluders = [...document.body.querySelectorAll("*")].filter((el) => {
     const s = style(el);
     // Glass drawn under a box's content (its ::before, as the composer's pill does) hides what is under it as well.
     const floats = s.position === "sticky" || s.position === "fixed" || fixedParent(el) || el.closest("[data-floats]") !== null;
-    return floats && (opaque(s) || opaque(getComputedStyle(el, "::before"))) && !hidden(el);
+    return floats && (opaque(s) || opaque(getComputedStyle(el, "::before"))) && drawn(el);
   });
   // `v` minus `hit` (a rect inside it): what is left above, below, and beside it, at most four pieces.
   const minus = (v: Rect, hit: Rect): Rect[] =>

@@ -43,6 +43,8 @@ enum On {
 pub struct Choose {
     pub picked: Option<Company>,
     pub run: fn(&mut App, Company),
+    /// Nothing is there yet to sign in on: what putting a sign-in off does.
+    pub later: Option<fn(&mut App, Company)>,
 }
 
 pub fn row_key(c: Company) -> String {
@@ -336,7 +338,9 @@ fn company(s: &App, cx: &mut Cx<App>, c: Company, on: On) -> El {
     } else if matches!(on, On::Whole(_)) && connected {
         Some(facts.words.join(" · "))
     } else if !connected && facts.sign_in() && !matches!(on, On::Page) {
-        which(c).map(Into::into)
+        // Get started's column has no room for it, and Grok's name says it already.
+        let cut = matches!(on, On::Whole(Some(_))) && c == Company::Xai;
+        which(c).filter(|_| !cut).map(Into::into)
     } else {
         None
     };
@@ -432,8 +436,16 @@ fn controls(
         out = out.control(kit::button(cx, format!("{key}.key"), label, kind, go).disabled(!live));
     }
     if f.sign_in() {
-        let go = move |s: &mut App| connect::open(s, c, Form::Plan { add: false });
-        let button = kit::button(cx, format!("{key}.sign-in"), "Sign in", Kind::Secondary, go);
+        let later = match on {
+            On::Whole(Some(choose)) => choose.later,
+            _ => None,
+        };
+        let go = move |s: &mut App| match later {
+            Some(later) => later(s, c),
+            None => connect::open(s, c, Form::Plan { add: false }),
+        };
+        let label = if later.is_some() { "Sign in later" } else { "Sign in" };
+        let button = kit::button(cx, format!("{key}.sign-in"), label, Kind::Secondary, go);
         out = out.control(button.disabled(!live));
     }
     if let On::Whole(Some(choose)) = on

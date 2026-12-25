@@ -71,6 +71,14 @@ fn two() -> Vec<Device> {
     ]
 }
 
+fn refused(s: &mut State, told: bool) {
+    *s = fixture::load("typical", "storefront");
+    if told {
+        settings::heard(s, Heard::About(About::default()));
+    }
+    settings::show(s, Page::People);
+}
+
 fn account(s: &mut State) {
     on(s, Page::General);
     let me = sam(s, s.workspaces.clone());
@@ -216,6 +224,12 @@ pub const ALL: &[crate::Scene] = &[
         on(s, Page::General);
         s.screens.updates.step = Step::Ready("0.1.43".into());
     }),
+    ("settings-setup", |s| {
+        on(s, Page::General);
+        s.apply(Event::Bots(Vec::new()));
+        s.toast = Some(ui::kit::Toast::new("Archived “Shop”", "").action("Undo", |_, _| ()));
+    }),
+    ("settings-bot", |s| on(s, Page::Bot)),
     ("settings-people", |s| admin::on(s, Page::People)),
     ("settings-signin", |s| admin::on(s, Page::SignIn)),
     ("settings-billing", |s| admin::on(s, Page::Billing)),
@@ -225,6 +239,15 @@ pub const ALL: &[crate::Scene] = &[
     ("settings-audit", |s| admin::on(s, Page::Audit)),
     ("settings-usage", |s| admin::on(s, Page::Usage)),
     ("settings-usage-90", |s| admin::over(s, Page::Usage, 90)),
+    // To someone who isn't an admin, and to one the workspace has said nothing to yet.
+    ("settings-refused", |s| refused(s, true)),
+    ("settings-refused-loading", |s| refused(s, false)),
+    ("settings-refused-offline", |s| {
+        refused(s, false);
+        offline(s);
+    }),
+    // Answers what each page asks, as it is opened.
+    ("settings-live", admin::live),
     ("settings-account", devices),
     ("settings-account-loading", account),
     ("settings-account-failed", |s| {

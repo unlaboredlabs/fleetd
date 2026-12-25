@@ -73,6 +73,15 @@ function doctorHub() {
   return { ...t, d, machines, call, probes: () => probes };
 }
 
+test("a folder only a person can delete is a warning with the command that does", () => {
+  const disk = { freeBytes: 100e9, totalBytes: 500e9, minFreeBytes: 20e9 };
+  expect(c.diskSpace("devbox", false, disk, undefined).status).toBe("ok");
+  const check = c.diskSpace("devbox", false, { ...disk, undeletable: ["/home/ada/.fleetd/node/.fleetd-trash-1"] }, undefined);
+  expect(check.status).toBe("warn");
+  expect(check.message).toContain("can't delete it: it holds another user's files");
+  expect(JSON.stringify(check.fix)).toContain("rm -rf '/home/ada/.fleetd/node/.fleetd-trash-1'");
+});
+
 test("doctor_fix answers with the command a person runs, and only for admins or a person's device", async () => {
   const { call } = doctorHub();
   await expect(call("doctor_fix", { checkId: "lab-b/online" }, caller("operate"))).rejects.toMatchObject({ code: "forbidden" });
