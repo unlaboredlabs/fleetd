@@ -61,7 +61,7 @@ function lead(context: number, quiet = true) {
   const over = (uuid: string) => feed({ type: "result", subtype: "success", is_error: false, result: "", user_message_uuid: uuid });
   const send = (id: string, group: string, mode: "plain" | "boundary" | "now" = "boundary") => take(driver.send(id, id, mode, [], group));
   return {
-    driver, events, feed, life, over, send,
+    mapper, driver, events, feed, life, over, send,
     /** A whole turn of `id`, whose model call read `read` tokens; what the host writes as it ends. */
     turn(id: string, read = context) {
       if (!sent.some((s) => s.type === "user" && s.uuid === id)) send(id, "routine");
@@ -144,4 +144,46 @@ test("only leads summarize in quiet moments, and never against a size the person
   expect(["lead", "assistant", "worker", "plain"].map((r) => quiet(r as "lead"))).toEqual([QUIET_COMPACT_MIN_TOKENS, QUIET_COMPACT_MIN_TOKENS, undefined, undefined]);
   expect(quiet("lead", { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "500000" })).toBeUndefined();
   expect(QUIET_COMPACT_MIN_TOKENS).toBeLessThan(compactAt("lead")!);
+});
+
+/** A lead whose turn `wake-1` ended and whose quiet summary took 100 tokens, and every run span it told since. */
+function summarized() {
+  const l = lead(QUIET_COMPACT_MIN_TOKENS);
+  l.turn("wake-1");
+  const { startMs } = runSpans(l.events)[0]!;
+  l.events.length = 0;
+  l.life(l.compact(), "started");
+  l.feed({ type: "result", subtype: "success", is_error: false, result: "", user_message_uuid: l.compact(), usage: { input_tokens: 100, output_tokens: 0 } });
+  expect(runSpans(l.events)).toEqual([]);
+  return { l, startMs };
+}
+const spansOf = (events: RunnerEvent[]) => events.flatMap((e) => (typeof e === "object" && "Spans" in e ? e.Spans : []));
+const runSpans = (events: RunnerEvent[]) => spansOf(events).filter((s) => s.kind === "run");
+
+test("a summary's tokens are told as the process exits before the next turn, once and with no work time", () => {
+  const { l, startMs } = summarized();
+  const events = l.mapper.exited({ code: 0 } as never, at(0));
+  expect(events.map((e) => Object.keys(e)[0])).toEqual(["Spans", "Exited"]);
+  expect(spansOf(events)).toMatchObject([{ kind: "run", runId: "wake-1-leftover", startMs, endMs: startMs, exclMs: 0, status: "ok", extra: { inputTokens: 100 } }]);
+  // Not the turn's own key or id: the hub keeps one span a key, and the hosted runner makes the key from the id.
+  expect(spansOf(events)[0]!.key).toBe("s/wake-1-leftover/run");
+  expect(spansOf(l.mapper.exited({ code: 0 } as never, at(1)))).toEqual([]);
+});
+
+test("a summary's tokens are the next turn's when one follows, and not told again at the exit", () => {
+  const { l } = summarized();
+  l.send("wake-2", "routine");
+  l.life("wake-2", "started");
+  l.feed({ type: "result", subtype: "success", is_error: false, result: "", user_message_uuid: "wake-2", usage: { input_tokens: 2, output_tokens: 0 } });
+  expect(runSpans(l.events).map((s) => [s.runId, s.extra?.inputTokens])).toEqual([["wake-2", 102]]);
+  expect(spansOf(l.mapper.exited({ code: 0 } as never, at(0)))).toEqual([]);
+});
+
+test("claude's own turn for a notice is told at the exit too, in a process that ran nothing else", () => {
+  const m = agent(0);
+  m.feed(line({ type: "result", subtype: "success", is_error: false, result: "", origin: { kind: "task-notification" }, usage: { input_tokens: 100, output_tokens: 0 } }), at(1));
+  const [span, ...rest] = spansOf(m.exited({ code: 0 } as never, at(MIN)));
+  expect(rest).toEqual([]);
+  expect(span).toMatchObject({ kind: "run", startMs: T0 + MIN, endMs: T0 + MIN, exclMs: 0, extra: { inputTokens: 100 } });
+  expect(span!.key).toBe(`s/${T0 + MIN}-leftover/run`);
 });

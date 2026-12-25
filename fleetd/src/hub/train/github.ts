@@ -664,6 +664,16 @@ export class TrainGitHub implements HostApi {
     return statuses;
   }
 
+  /**
+   * Whether Actions job `job`, reported cancelled, was cut off at its `timeout-minutes`: GitHub says so only in the notes
+   * on its check run, whose id is the job's.
+   */
+  hitTimeLimit(repo: string, job: number): Promise<boolean> {
+    return this.json("GET", `repos/${repo}/check-runs/${job}/annotations?per_page=100`, [], (v) =>
+      Array.isArray(v) ? v.some((a) => /exceeded the maximum execution time/i.test(String(a?.message))) : undefined,
+    );
+  }
+
   /** Re-runs Actions job `job` and the jobs that need it, and nothing else of its workflow run. */
   async rerunJob(repo: string, job: number): Promise<void> {
     await this.json("POST", `repos/${repo}/actions/jobs/${job}/rerun`, [], (v) => v ?? null);

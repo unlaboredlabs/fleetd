@@ -289,6 +289,8 @@ export type HostChecks = {
   runJobs(repo: string, run: number): Promise<RunJob[] | Unsupported>;
   /** The log of `job`, with terminal escapes. Never print it raw. */
   jobLog(repo: string, job: number | string): Promise<string | Unsupported>;
+  /** Whether cancelled job `job` was cut off at its time limit, not stopped by someone or a newer push, on a host that re-runs jobs. */
+  hitTimeLimit?(repo: string, job: number): Promise<boolean>;
   /** Runs `job` again and the jobs that need it, and nothing else of its run. */
   rerunJob(repo: string, job: number): Promise<void | Unsupported>;
   rerunFailedJobs(repo: string, run: number): Promise<void | Unsupported>;
