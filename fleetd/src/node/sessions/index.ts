@@ -740,12 +740,12 @@ export class SessionService {
     return !!recordedCheck(dir, readPrePush(row.local.cwd), live?.pid ?? 0, live?.link.registration.marker ?? "");
   }
 
-  async #writerBusy(row: SessionRow, drainMs = 0): Promise<boolean> {
+  async #writerBusy(row: SessionRow, ended = false): Promise<boolean> {
     if (!row.local.branch || row.local.hosted || keepsOpen(hostDir(this.home, row.summary.sessionId), this.#now())) return false;
     const name = scratchName(scratchOwner(row));
     const paths = [agentHomeDir(this.home, name), join(this.home, "tmp", name)];
     const host = this.#live.get(row.summary.sessionId)?.link.registration;
-    return scratchBusy(paths, drainMs, row.local.cwd, host);
+    return scratchBusy(paths, ended ? 500 : 0, row.local.cwd, host, ended);
   }
 
   private constructor(store: NodeStore, config: SessionConfig) {
@@ -4994,7 +4994,7 @@ exec /bin/sh "$@"
     };
     checkRemoval();
     if (removeWorktree && this.#live.has(id)) {
-      if (await this.#writerBusy(this.#session(id), removeWorktree === true ? 500 : 0)) {
+      if (await this.#writerBusy(this.#session(id), removeWorktree === true)) {
         if (removeWorktree === "release") return { kind: "done" };
         throw invalid(`session ${id} not removed: a command is still using its home`);
       }
