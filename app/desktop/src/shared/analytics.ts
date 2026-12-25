@@ -83,7 +83,7 @@ ScreensPage ScreensPill SectionName Segmented Select SessionRows SessionView Ses
 SettingsSheet SetupScreen ShareLinks Shell ShortcutsSheet SignIn SignInForm Signin Skills SkillsPane StartScreen
 Tabs Tailscale TimeScreen Toast ToastList TurnList Updates UpdatesHost Usage UsageTokens Vault VaultForms VaultImportCard
 WorkspaceRow account accounts actions activity addMachine admin.module agentsModel app app-window appMetrics appReplay
-arrow-left artifactLink artifactPage attachments auditModel automations base64 billing blocks.module
+arrow-left artifactLink artifactPage attachments auditModel automations back base64 billing blocks.module
 browserAddress bubbles catalog check checks chevron-left chevron-right circle circle-check circle-dashed circle-x
 claudeEndpoint claudeModel claudeParts claudeToken clipboard clock cloud commands connections connector core
 counts createLucideIcon credit-card css data devicesModel diff dist editor efforts engine-javascript external-link
