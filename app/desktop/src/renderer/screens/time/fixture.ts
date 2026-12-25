@@ -707,6 +707,9 @@ export const fixtureAnswers = (opts: FixtureOptions = {}): ((tool: string, input
     ...(opts.capped === true ? { capped: true } : {}),
     ...(opts.detailSince === undefined ? {} : { detailSince: opts.detailSince }),
   });
+  /** Only one role's steps, by the agent each ran in, as the workspace narrows to a role. */
+  const ofRole = (d: Collected, role: AgentRole | undefined): Collected =>
+    role === undefined ? d : { ...d, spans: d.spans.filter((s) => s.threadId !== undefined && d.roles.get(s.threadId)?.role === role) };
   const answer = (tool: string, input: unknown): unknown => {
     switch (tool) {
       case "time_breakdown": {
@@ -714,10 +717,11 @@ export const fixtureAnswers = (opts: FixtureOptions = {}): ((tool: string, input
         const order = scopeOrder(i);
         const prevOnly =
           order === undefined && i.compare === undefined && i.until !== undefined && Date.parse(i.until) <= Date.parse("2026-10-11T00:00:00.000Z");
-        const d = data(order, prevOnly, i.scope);
+        const role = i.filters?.role;
+        const d = ofRole(data(order, prevOnly, i.scope), role);
         const out: Mutable<TimeBreakdownOutput> = { ...breakdownOf(d), coverage: coverage(d) };
         if (i.compare !== undefined && order === undefined) {
-          const p = breakdownOf(data(undefined, true, i.scope));
+          const p = breakdownOf(ofRole(data(undefined, true, i.scope), role));
           out.compare = { since: i.compare.since, until: i.compare.until, wallMs: p.wallMs, agentMs: p.agentMs, byCategory: p.byCategory };
         }
         const path = d.paths[0];
@@ -727,23 +731,32 @@ export const fixtureAnswers = (opts: FixtureOptions = {}): ((tool: string, input
       case "time_insights": {
         const i = input as TimeInsightsInput;
         const order = scopeOrder(i);
-        const d = data(order, false, i.scope);
-        const prev = i.compare !== undefined && order === undefined ? data(undefined, true, i.scope) : undefined;
-        return { insights: insightsOf(d, prev) };
+        const role = i.filters?.role;
+        const d = ofRole(data(order, false, i.scope), role);
+        const prev = i.compare !== undefined && order === undefined ? ofRole(data(undefined, true, i.scope), role) : undefined;
+        return { insights: insightsOf(d, prev), ...(role === undefined ? {} : { role }) };
       }
       case "time_spans": {
         const i = input as TimeSpansInput;
         const order = scopeOrder(i);
-        const d = data(order, false, i.scope);
-        const ins = i.rule === undefined ? undefined : insightsOf(d, undefined).find((x) => x.rule === i.rule);
-        const linked = ins === undefined ? undefined : new Set(ins.spanIds);
+        const role = i.filters?.role;
+        const d = ofRole(data(order, false, i.scope), role);
+        // Named steps are exactly those; a rule with a command is every run of it.
+        const byRule = i.rule !== undefined && i.ids === undefined && !(i.rule === "slow_commands" && i.label !== undefined);
+        const ins = byRule ? insightsOf(d, undefined).find((x) => x.rule === i.rule) : undefined;
+        const named = i.ids ?? ins?.spanIds;
+        const linked = named === undefined ? undefined : new Set(named);
         const keep = (s: Span) =>
-          (i.kinds === undefined || i.kinds.includes(s.kind)) && (linked === undefined || linked.has(s.id)) && s.id > (i.afterId ?? -1);
+          (i.kinds === undefined || i.kinds.includes(s.kind)) &&
+          (i.label === undefined || s.label === i.label) &&
+          (i.check === undefined || s.extra?.check === i.check) &&
+          (linked === undefined || linked.has(s.id)) &&
+          s.id > (i.afterId ?? -1);
         const limit = i.limit ?? 200;
         const list = d.spans.filter(keep);
         const page = list.slice(0, limit);
         const last = page.at(-1);
-        return { spans: page, ...(list.length > limit && last !== undefined ? { nextAfterId: last.id } : {}), coverage: coverage(d) };
+        return { spans: page, ...(list.length > limit && last !== undefined ? { nextAfterId: last.id } : {}), coverage: coverage(d), ...(role === undefined ? {} : { role }) };
       }
       case "thread_window": {
         const i = input as { threadId: string; itemId: string; before?: number; after?: number };
@@ -836,6 +849,12 @@ export const timeCalls = (opts: FixtureOptions = {}): FixtureCall[] => {
   ];
   const compare = { since: "2026-10-04T00:00:00.000Z", until: "2026-10-11T00:00:00.000Z" };
   const out: FixtureCall[] = [];
+  // A reviewer's own figures, findings and the steps behind them, before every role's (whose inputs they would also match).
+  for (const scope of [order, { kind: "fleet" } as const]) {
+    const filters = { role: "reviewer" as const };
+    for (const rule of RULES) out.push(ok("time_spans", { scope, rule, filters }, { scope, rule, filters, limit: 500 }));
+    out.push(ok("time_insights", { scope, filters }, { scope, filters }), ok("time_breakdown", { scope, filters }, { scope, filters }));
+  }
   // Linked spans by rule and by a breakdown row's kinds, before the pages (whose inputs they would also match).
   for (const scope of [order, ...scopes]) {
     for (const rule of RULES) out.push(ok("time_spans", { scope, rule }, { scope, rule, limit: 500 }));

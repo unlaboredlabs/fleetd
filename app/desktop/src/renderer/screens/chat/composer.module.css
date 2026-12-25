@@ -236,6 +236,10 @@
   line-height: var(--leading-xs);
   min-width: 0;
 }
+/* Wrapped on a phone, its second line stays under the bubble too. */
+:root[data-phone] .receipt {
+  justify-content: flex-end;
+}
 .tone-quiet {
   color: var(--quiet);
 }

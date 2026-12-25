@@ -7,7 +7,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type Ref, 
 import type { MetricsMerge, RepoCoverage } from "../../../shared/contracts";
 import { Button, Text, Truncate, copyText, cx, toast } from "../../ui";
 import { stampMs } from "../time/format";
-import { ROUTE_LABEL, ROUTE_SLOT, fmtMs, knownRoute, mergeName, mergesCsv, type Sort, type SortKey } from "./model";
+import { ROUTE_LABEL, ROUTE_SLOT, fmtMs, knownRoute, mergeName, mergesCsv, orderName, type OrderTitle, type Sort, type SortKey } from "./model";
 import { Timings } from "./Investigation";
 import s from "./Factory.module.css";
 
@@ -16,9 +16,9 @@ export const FIRST_ROWS = 100;
 
 const COLUMNS: readonly { key: SortKey; label: string; width: string; num?: boolean }[] = [
   { key: "date", label: "Merged", width: "11%" },
-  { key: "change", label: "Change", width: "25%" },
-  { key: "route", label: "Route", width: "14%" },
-  { key: "order", label: "Order", width: "12%" },
+  { key: "change", label: "Change", width: "22%" },
+  { key: "route", label: "Route", width: "12%" },
+  { key: "order", label: "Order", width: "17%" },
   { key: "toMerged", label: "Order to merge", width: "9%", num: true },
   { key: "prOpen", label: "PR open to merged", width: "9%", num: true },
   { key: "ci", label: "CI", width: "7%", num: true },
@@ -36,7 +36,7 @@ export interface MergeListProps {
   /** "Oct 12" when a chart's column narrowed the list. */
   readonly narrowed?: string | undefined;
   readonly onShowAll: () => void;
-  readonly orderTitle: (workstreamId: string) => string | undefined;
+  readonly orderTitle: OrderTitle;
   readonly orderHref: (m: MetricsMerge) => string | undefined;
   readonly scrollRef?: RefObject<HTMLDivElement | null> | undefined;
 }
@@ -72,7 +72,7 @@ export const MergeList = memo(function MergeList({ merges, total, coverage, sort
   }, [limit, rows.length]);
   const visibleRows = limit < rows.length ? rows.slice(0, limit) : rows;
   const copy = () => {
-    void copyText(mergesCsv(merges)).then((ok) =>
+    void copyText(mergesCsv(merges, orderTitle)).then((ok) =>
       toast({ title: ok ? `${merges.length} ${merges.length === 1 ? "row" : "rows"} copied as CSV` : "Couldn't copy the table", tone: ok ? "success" : "danger" }),
     );
   };
@@ -114,9 +114,7 @@ export const MergeList = memo(function MergeList({ merges, total, coverage, sort
                       aria-pressed={on}
                       onClick={() => onSort({ key: c.key, desc: on ? !sort.desc : c.key === "date" })}
                     >
-                      <Truncate size="xs" tone="inherit" expand="none">
-                        {c.label}
-                      </Truncate>
+                      {c.label}
                       {on ? sort.desc ? <ArrowDown aria-hidden size={12} /> : <ArrowUp aria-hidden size={12} /> : null}
                     </button>
                   </th>
@@ -277,8 +275,7 @@ const Row = memo(function Row({
   const [expanded, setExpanded] = useState(false);
   const route = knownRoute(m.route);
   const href = orderHref(m);
-  // An order off the board (done before the last day) is named by its number.
-  const order = m.workstreamId === undefined ? undefined : (orderTitle(m.workstreamId) ?? "An order");
+  const order = orderName(m, orderTitle);
   const lines = m.additions === undefined && m.deletions === undefined ? "—" : `+${m.additions ?? 0} −${m.deletions ?? 0}`;
   return (
     <tr ref={rowRef} data-index={index}>
@@ -293,7 +290,7 @@ const Row = memo(function Row({
             <summary>{mergeName(m, coverage)}</summary>
             {expanded ? <Timings merge={m} /> : null}
           </details>
-          {m.title !== undefined ? <Truncate size="xs" tone="quiet">{m.title}</Truncate> : null}
+          {m.title !== undefined ? <Truncate size="xs" tone="quiet" lines={2}>{m.title}</Truncate> : null}
         </span>
       </td>
       <td>
@@ -309,12 +306,12 @@ const Row = memo(function Row({
           </Text>
         ) : href !== undefined ? (
           <a href={href}>
-            <Truncate size="xs" tone="accent" expand="none">
+            <Truncate size="xs" tone="accent" expand="none" lines={3}>
               {order}
             </Truncate>
           </a>
         ) : (
-          <Truncate size="xs">{order}</Truncate>
+          <Truncate size="xs" lines={3}>{order}</Truncate>
         )}
       </td>
       <td className={cx(s.num)}>

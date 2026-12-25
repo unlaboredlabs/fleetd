@@ -7728,6 +7728,8 @@ export type MetricsMerge = {
   touches: number;
   url?: string;
   workstreamId?: WorkstreamId;
+  /** The order's own title; `title` is the PR's. Absent with no order, and from older services. */
+  workstreamTitle?: string;
 };
 
 /** One repo's four numbers, for the cross-fleet table under "All projects". */
@@ -12753,6 +12755,7 @@ export type TimeFilters = {
 
 export type TimeInsightsInput = {
   compare?: Period;
+  filters?: TimeFilters;
   scope: TimeScope;
   since: Timestamp;
   until?: Timestamp;
@@ -12761,6 +12764,8 @@ export type TimeInsightsInput = {
 export type TimeInsightsOutput = {
   insights: Insight[];
   next?: string;
+  /** The role the findings were narrowed to; absent without one, and from services that can't narrow them. */
+  role?: AgentRole;
   truncated?: boolean;
 };
 
@@ -12790,7 +12795,14 @@ export type TimeScope = {
 
 export type TimeSpansInput = {
   afterId?: number;
+  /** Only the runs of this CI check, by its exact name. */
+  check?: string;
+  filters?: TimeFilters;
+  /** Only these spans, as a finding or a path names them; `rule` is then not needed. */
+  ids?: number[];
   kinds?: SpanKind[];
+  /** Only spans with exactly this label; with `rule: "slow_commands"`, every run of that command. */
+  label?: string;
   limit?: number;
   rule?: InsightRule;
   scope: TimeScope;
@@ -12803,6 +12815,8 @@ export type TimeSpansOutput = {
   next?: string;
   /** Absent when there are no more. */
   nextAfterId?: number;
+  /** The role the spans were narrowed to; absent without one, and from services that can't narrow them. */
+  role?: AgentRole;
   spans: Span[];
   truncated?: boolean;
 };

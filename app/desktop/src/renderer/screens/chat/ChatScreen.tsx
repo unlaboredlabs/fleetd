@@ -10,7 +10,7 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BubbleActionsContext, type BubbleActions, type ReplyTarget } from "./actions";
 import { Square } from "lucide-react";
-import { Button, ContextMenuItem, FrameTitle, IdChip, markShown, preloadable, preloadWhenIdle, StatusChip, Text, toast } from "../../ui";
+import { Button, ContextMenuItem, FrameTitle, IdChip, markShown, onPhone, preloadable, preloadWhenIdle, StatusChip, Text, toast } from "../../ui";
 import { hubKey, useCloudTeam, useData, useDataLayer } from "../../src/data/react";
 import { selectCanStop, selectLeadAtWork, selectNeedsYou } from "../../src/data/selectors";
 import { seenOf } from "../../src/data/seen";
@@ -357,10 +357,10 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
   }, [layer, key, toEnd]);
   const panel = usePanelHandle();
   useGoTo(project, useCallback((id: string, reply?: ReplyTarget) => {
-    if (simple && panel?.shown && window.matchMedia("(max-width: 700px)").matches) panel.toggle();
+    if (panel?.shown && onPhone()) panel.toggle();
     if (reply) setReplyTo(reply);
     goTo(id, false);
-  }, [goTo, panel, simple]));
+  }, [goTo, panel]));
   // Back where the reader was before a reload or an update's restart (keptPlace.ts), once the chat is read: the same
   // line at the top, read around it when it is far back. A link to a message opens there instead.
   const placeTaken = useRef(false);
