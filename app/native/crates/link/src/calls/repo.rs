@@ -213,9 +213,9 @@ pub fn linked(url: &str) -> Option<String> {
     pasted(url).filter(|r| host(r) != Host::GitHub || url.contains(GITHUB))
 }
 
-/// The first address of a repository in a file that holds one. A Mac writes its links as binary, the address in it.
+/// The first address of a repository in a text that holds one.
 pub fn first(text: &str) -> Option<String> {
-    let apart = |c: char| !c.is_ascii_graphic() || "<>\"'=".contains(c);
+    let apart = |c: char| c.is_whitespace() || "<>\"'=".contains(c);
     text.split(apart).find_map(linked)
 }
 
@@ -278,9 +278,6 @@ mod tests {
         assert_eq!(first(shortcut), Some("acme/shop".into()));
         let webloc = "<string>https://git.cafe/acme/shop</string>";
         assert_eq!(first(webloc), Some("git.cafe/acme/shop".into()));
-        let binary =
-            "bplist00\u{fffd}\u{1}\u{2}SURL_\u{10}\u{1b}https://git.cafe/acme/shop\u{8}\u{b}\u{f}";
-        assert_eq!(first(binary), Some("git.cafe/acme/shop".into()));
         assert_eq!(first("see usr/bin and https://example.com"), None);
     }
 
