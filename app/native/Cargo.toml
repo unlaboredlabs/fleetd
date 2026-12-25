@@ -56,3 +56,8 @@ opt-level = 3
 
 [profile.release.package.rune-webp]
 opt-level = 3
+
+# The last pass over the whole program runs at this package's level: at "z" the loops that draw aren't vectorized, those
+# of the crates above neither. For 0.5 MB more a live screen costs a third less, and a key in it answers in 15 ms, not 23.
+[profile.release.package.fleetd-native]
+opt-level = 3
