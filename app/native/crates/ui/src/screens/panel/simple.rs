@@ -8,6 +8,7 @@ use link::calls::agents::{Ask, Order, Waits, What};
 use link::calls::approvals::{About, Item};
 use link::calls::automations::{Automation, Kind as Watches};
 use link::calls::plan::refs;
+use link::calls::screens::{Control, Session, State as Runs};
 use link::conn::CallError;
 use link::model::{BotId, Conn, Part, Quote};
 use rune::{Align, Cx, El, ScrollSpec, TextStyle, Tx, col, el, row, text};
@@ -20,7 +21,7 @@ use crate::kit::Selects as _;
 use crate::kit::{self, Kind, Toast, dot};
 use crate::screens::chat::{blocks, bubble, waiting};
 use crate::screens::settings::{self, Page};
-use crate::screens::files;
+use crate::screens::{Place, files, go, sessions};
 use crate::theme::{self, QUICK, Weight, radius};
 use crate::words;
 
@@ -263,6 +264,15 @@ fn mine<'a>(s: &'a App, bot: &BotId) -> Vec<&'a Request> {
     all.iter().filter(is).collect()
 }
 
+/// The screens on which an agent waits for a person, or that ended while it did.
+fn screens<'a>(s: &'a App, bot: &BotId) -> Vec<&'a Session> {
+    let asks = |x: &&Session| match x.state {
+        Runs::Live => !matches!(x.control, Control::Human | Control::HandingBack) && x.wants.is_some(),
+        _ => x.ended_asking.as_ref().is_some_and(|e| e.again.is_none()),
+    };
+    s.screens.sessions.of(bot).iter().filter(asks).collect()
+}
+
 /// What runs by itself next, the soonest first.
 fn upcoming(all: &[Automation]) -> Vec<(&Automation, i64)> {
     let next = |a: &Automation| {
@@ -381,6 +391,27 @@ fn request(s: &App, look: &Look, bot: &BotId, r: &Request, busy: bool) -> El {
     }))
 }
 
+fn screen(look: &Look, bot: &BotId, x: &Session) -> El {
+    let t = look.t;
+    let words = x.wants.clone().unwrap_or("A screen needs your help".into());
+    let place = Place::Live(bot.clone(), x.id.clone());
+    col()
+        .key(format!("simple.{}", x.id))
+        .role("button")
+        .label(format!("{words}. Open screen"))
+        .focusable(true)
+        .w_full()
+        .items_start()
+        .gap(8.0)
+        .radius(radius::XS)
+        .hover_fill(t.hover)
+        .hover_motion(QUICK, QUICK)
+        .focus_ring(2.0, 2.0, t.focus)
+        .on_press(move |s: &mut App, tx: &mut Tx| go(s, place.clone(), tx))
+        .child(title(look, words))
+        .child(row().gap(4.0).items_center().child(quiet(look, "Open screen")).child(icon(&icons::ARROW_UP_RIGHT, 15.0, t.quiet)))
+}
+
 fn working(look: &Look, id: &str, name: &str) -> El {
     row()
         .key(format!("simple.{id}"))
@@ -473,7 +504,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, look: Look, width: f32) -> El {
     let t = look.t;
     let mine_ = &s.screens.panel.simple;
     let live = matches!(s.conn, Conn::Live { .. });
-    let asks = mine(s, bot);
+    let (asks, screens) = (mine(s, bot), screens(s, bot));
     let orders = mine_.orders.of(bot);
     let coming = mine_.coming.of(bot);
     let wide = width - 48.0;
@@ -481,14 +512,15 @@ pub fn view(s: &App, cx: &mut Cx<App>, look: Look, width: f32) -> El {
         // "Tomorrow" is today then.
         cx.wake_at_unix(words::midnight(look.now) - s.screens.panel.ahead);
     }
+    let lost = live && sessions::lost(s, bot);
     let mut all: Vec<El> = Vec::new();
     let note = |words: &str| page::note(&look, words).role("alert").mr(32.0);
-    if live && mine_.asks.failed {
+    if live && (mine_.asks.failed || lost) {
         all.push(note("Some requests couldn’t load. Check the chat."));
     }
     let section = |key: &str| col().key(format!("simple.{key}")).w_full().items_start();
     let mut first = true;
-    let count = asks.len();
+    let count = asks.len() + screens.len();
     if count > 0 {
         let sending = s.messages.iter().any(|m| m.mine && m.seq == 0 && m.failed.is_none());
         let words = if count > 1 { format!("Needs you ({count})") } else { "Needs you".into() };
@@ -501,7 +533,8 @@ pub fn view(s: &App, cx: &mut Cx<App>, look: Look, width: f32) -> El {
             .child(dot(t.warning, 8.0))
             .child(text(words).font(theme::md().strong().lh(20.7)).color(t.warning));
         let asks = asks.into_iter().map(|r| request(s, &look, bot, r, !live || sending));
-        let rows = asks.enumerate().map(|(i, el)| el.mt(if i == 0 { 4.0 } else { 24.0 }));
+        let screens = screens.into_iter().map(|x| screen(&look, bot, x));
+        let rows = asks.chain(screens).enumerate().map(|(i, el)| el.mt(if i == 0 { 4.0 } else { 24.0 }));
         all.push(section("needs").child(head).children(rows));
         first = false;
     }
@@ -520,7 +553,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, look: Look, width: f32) -> El {
         all.push(note("Some tasks couldn’t load."));
     }
     let known = mine_.asks.of(bot).is_some() && orders.is_some() && coming.is_some();
-    let fine = !(mine_.asks.failed || mine_.orders.failed || mine_.coming.failed);
+    let fine = !(mine_.asks.failed || mine_.orders.failed || mine_.coming.failed || lost);
     if first && known && (fine || !live) {
         let name = s.bots.iter().find(|b| b.id == *bot).map_or("the bot", |b| &b.title);
         let line = format!("Ask {name} to set a reminder or help plan a trip. You’ll see it here.");

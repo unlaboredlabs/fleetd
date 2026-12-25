@@ -15,7 +15,7 @@ use crate::glyph::glyph;
 use crate::icons;
 use crate::kit::{Button, Kind, Selects, Toast, empty};
 use crate::screens::chat::markdown::{self, Block};
-use crate::screens::{Place, go, plan};
+use crate::screens::{Place, go, plan, sessions};
 use crate::theme::{self, QUICK, Weight, radius};
 
 type Got<T> = Option<Result<Box<T>, CallError>>;
@@ -429,12 +429,19 @@ fn work(s: &App, cx: &mut Cx<App>, look: Look, page: &Page, agent: &Agent) -> El
     let told = told.map(|b| if place.is_none() { b.ml(-10.0) } else { b });
     let links = (place.is_some() || told.is_some())
         .then(|| row().w_full().gap(8.0).items_center().children(place).children(told));
+    let screen = s.screens.sessions.of(bot).iter().find(|x| {
+        let its = x.task.is_some() && x.task == lane.task;
+        x.ended.is_none() && (its || lane.thread.as_ref().is_some_and(|on| on.id == x.thread))
+    });
+    let screen = screen.cloned().map(|x| sessions::row(s, cx, &x));
+    let screen = screen.map(|r| col().mx(-10.0).child(r));
     let head = head(&look)
         .child(top)
         .child(title(&look, &lane.title))
         .children(origin(s, &look, bot, agent.of.order.as_deref(), agent.of.size.as_deref()))
         .children(links)
-        .child(now(&look, lane, line, page.feed.running()));
+        .child(now(&look, lane, line, page.feed.running()))
+        .children(screen);
     let feed = &page.feed;
     let live = matches!(s.conn, Conn::Live { .. });
     let says = if lane.thread.is_none() {

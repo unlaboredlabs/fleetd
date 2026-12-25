@@ -8,6 +8,7 @@ use link::calls::automations;
 use link::calls::files;
 use link::calls::plan;
 use link::calls::pulls;
+use link::calls::screens;
 use link::json::Json;
 use link::model::{BotId, Command, Conn, Event};
 use link::wire::Wire;
@@ -23,6 +24,28 @@ pub fn load(s: &mut State, name: &str) {
     bare(s, name);
     for heard in answers(s, name) {
         s.apply(Event::Heard(Any::Agents(heard)));
+    }
+    let name = std::env::var("FLEETD_FIXTURE").unwrap_or(name.into());
+    let bytes = fixture::read(&name);
+    seen(s, &Json::parse(&bytes).expect("JSON"));
+}
+
+/// The bot's live screens and those that ended, if the fixture has them.
+fn seen(s: &mut State, json: &Json) {
+    let bot = s.open.clone().expect("a bot");
+    let calls = json.get("calls").and_then(Json::items).expect("calls");
+    for call in
+        calls.filter(|c| c.get("tool").and_then(Json::str).as_deref() == Some("browser_sessions"))
+    {
+        let whose = call
+            .get("input")
+            .and_then(|i| BotId::wire(i.get("projectRef")?));
+        if whose.as_ref() == Some(&bot) {
+            let got = call.get("outcome").and_then(|o| o.get("output"));
+            let list = got.and_then(screens::listed).expect("screens");
+            let heard = screens::Heard::Listed(bot.clone(), Ok(list));
+            s.apply(Event::Heard(Any::Screens(heard)));
+        }
     }
 }
 
@@ -226,6 +249,15 @@ fn pins(s: &mut State) {
     ui::screens::go(s, Place::Tab(bot, Tab::Pinned), &mut Tx::default());
 }
 
+/// The iPhones that Macs lend. `qa/phone.ts` makes the bot.
+fn phone(s: &mut State) {
+    let name = std::env::var("FLEETD_FIXTURE").unwrap_or("native-phone".into());
+    *s = super::screens::load(&name);
+    s.screen = ui::screens::Screen::Chat;
+    let bot = s.open.clone().expect("a bot");
+    ui::screens::go(s, Place::Tab(bot, Tab::Phone), &mut Tx::default());
+}
+
 /// A bot whose panel is one page. `qa/simple.ts` makes it.
 fn simple(s: &mut State) {
     let name = std::env::var("FLEETD_FIXTURE").unwrap_or("native-simple".into());
@@ -241,6 +273,7 @@ fn simple(s: &mut State) {
         call.and_then(|c| c.get("outcome")?.get("output"))
             .expect("an answer")
     };
+    seen(s, &json);
     let files = files::Listing::wire(of("artifacts_list")).expect("files");
     let all = Ok(std::sync::Arc::new(files));
     s.apply(Event::Heard(Any::Files(files::Heard::Listed { bot, all })));
@@ -383,6 +416,22 @@ pub const ALL: &[crate::Scene] = &[
                 Event::Heard(Any::Agents(Heard::Orders(bot.clone(), Vec::new()))),
             ),
         ]);
+        let mut none = s.screens.sessions.of(&bot).to_vec();
+        for x in &mut none {
+            x.wants = None;
+            s.apply(Event::Heard(Any::Screens(screens::Heard::Session(
+                Box::new(x.clone()),
+            ))));
+        }
+    }),
+    ("panel-phone", phone),
+    ("panel-phone-none", |s| {
+        phone(s);
+        s.screens.sessions.hosts = Some(Ok(Vec::new()));
+    }),
+    ("panel-phone-offline", |s| {
+        phone(s);
+        offline(s);
     }),
     ("panel-offline", |s| {
         load(s, "typical");
