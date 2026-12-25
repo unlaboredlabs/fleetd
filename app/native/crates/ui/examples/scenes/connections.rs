@@ -154,6 +154,7 @@ fn machine(m: MachineIn) -> Machine {
         box_pub_key: m.box_pub_key.unwrap_or_default(),
         status: m.status,
         agents_mac: m.agents_mac,
+        runner: m.runner,
     }
 }
 

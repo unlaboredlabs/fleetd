@@ -3,7 +3,7 @@
 // run on processors without AVX2 too; the Linux ones need glibc. Moving the pin: docs/CONTRIBUTING.md "OpenCode".
 
 /** The OpenCode fleetd was tested with. */
-export const TESTED = "1.19.6";
+export const TESTED = "2.6.7";
 
 const NAMES: Readonly<Record<string, string>> = {
   "linux-x86_64": "opencode-linux-x64-baseline.tar.gz",
@@ -27,15 +27,15 @@ export const RELEASE: Release = {
   url: (target) => `https://github.com/anomalyco/opencode/releases/download/v${TESTED}/${NAMES[target]}`,
   member: "opencode",
   sha256: {
-    "linux-x86_64": "8443113b3f3dfebf8b0fa91c4377e5519a62b9231732d9344a5df001e4a852b3",
-    "linux-aarch64": "5b68c1f4c5e75b4134e664cc8f36d634d64208d4fcfe5bcf3b48bab699c2dbac",
-    "macos-x86_64": "5f08d3f7d7555fdef8025f57aef89c5bc2448460827d4e225f815a308ce6976b",
-    "macos-aarch64": "c0be3f34dde2fdcb31b25120f303c6ed5b69b828f16e5e0fbecff21a882adda1",
+    "linux-x86_64": "528ca8f31e1260ac12e3a1898227637fec5254fd0286f0b56dbe740b8ba87217",
+    "linux-aarch64": "0dfa90d9c80b232d017b6d14432306e47ed491eb9e99efdf2a8c2b4e261ee184",
+    "macos-x86_64": "f903b6fc3554c1531b8425da925681b14f29a489ca35858851731ed85d7754f1",
+    "macos-aarch64": "d9e33dc8611784f98bfdf290a43fa3cd08c6c3da81e241bea583fe09c728ce51",
   },
   binarySha256: {
-    "linux-x86_64": "aab0a58cd7fc5a1f17495b76c08e79989d331653d8b63156aca2f6e9e36d1173",
-    "linux-aarch64": "0dc19cfbfaa07fbde5a8b574aab2319e898e2215a138618d7a7bd41ae7dee567",
-    "macos-x86_64": "7bbfae1858ea68bd3a6b9331c5b601e22f1a5a69be6324e6845bae276fe0ad1f",
-    "macos-aarch64": "caf965f08f58574a79a9b5b579856d1cf443e8ed55d310e3529ddd5ae8cf5698",
+    "linux-x86_64": "e92f7128630d206bd32ae5a8e9adfed106b1c97082ffdc591e742ae6a396d34f",
+    "linux-aarch64": "1eeba81d810fff55f6cfbbacbeb566ee8b39c542b21650137000879294643634",
+    "macos-x86_64": "afa41e89206a33ed23b0de3b89b3cc83578a48e81e728373b0e2ce5a18cb24c1",
+    "macos-aarch64": "c9590fb67689521185e5f7d640c34ac40a7bde4a4cd5bc11aefb5c73d78e2edc",
   },
 };

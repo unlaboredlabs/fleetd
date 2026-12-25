@@ -4,6 +4,7 @@
 
 import { Dialog as D } from "radix-ui";
 import { Fragment, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { inARow } from "../../../shared/inARow";
 import { display, isShortcutId, shortcutFor } from "../../../shared/shortcuts";
 import { Button, Kbd, Text, Truncate } from "../../ui";
 import { marked } from "../chat/find/marked";
@@ -50,16 +51,18 @@ export const buildRows = (query: string, items: readonly Command[], frecency: Fr
   const ranked = rank(query, items, frecency);
   const rows: Row[] = ranked.suggested.map((item, i) => ({ item, label: i === 0 ? "Suggestions" : undefined }));
   let group: string | undefined;
-  for (const item of ranked.matches) {
+  const add = (item: Command, row?: FoundRow) => {
     const label = GROUP_LABELS[item.group];
-    rows.push({ item, label: label === group ? undefined : label });
+    rows.push({ item, label: label === group ? undefined : label, ...(row === undefined ? {} : { found: row }) });
     group = label;
-  }
-  for (const item of found) {
-    const label = GROUP_LABELS[item.group];
-    rows.push({ item, label: label === group ? undefined : label, found: item });
-    group = label;
-  }
+  };
+  // What says the words in a row goes over commands that only hold their letters. Each kind's best row is its first, asked of
+  // the words typed now: until their answer comes, `found` is still what the ones before them found.
+  const exact = new Set(found.filter((r, i) => found[i - 1]?.group !== r.group && inARow(query, [r.title, r.line?.text])).map((r) => r.group));
+  const over = exact.size > 0 && !ranked.matches.some((c) => inARow(query, [c.title, ...(c.keywords ?? [])])) ? exact : new Set();
+  for (const row of found) if (over.has(row.group)) add(row, row);
+  for (const item of ranked.matches) add(item);
+  for (const row of found) if (!over.has(row.group)) add(row, row);
   return rows;
 };
 

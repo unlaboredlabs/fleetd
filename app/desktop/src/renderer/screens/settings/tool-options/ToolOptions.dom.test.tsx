@@ -306,6 +306,37 @@ it("counts the same flags left out on its line as on the tools' own", async () =
   expect(one("[role='listitem'][aria-label='Claude Code']").textContent).toContain("1 left out");
 });
 
+it("shows Save and Saving… when every flag and variable is cleared", async () => {
+  let land = () => {};
+  landing = new Promise((r) => (land = r));
+  await render();
+  await codex();
+  await type(flags(), "");
+  // One variable is still left, so saving still starts the tool.
+  expect(has("Test and save")).toBe(true);
+  expect(has("Save")).toBe(false);
+  await press("Remove HTTPS_PROXY");
+  // Nothing left to test: Save, even with an untouched blank row open.
+  expect(has("Save")).toBe(true);
+  expect(has("Test and save")).toBe(false);
+  await press("Add a variable");
+  expect(has("Save")).toBe(true);
+  await type(names()[0] as HTMLElement, "MY_FLAG");
+  expect(has("Test and save")).toBe(true);
+  await press("Remove MY_FLAG");
+  expect(has("Save")).toBe(true);
+  await press("Save");
+  expect(has("Saving…")).toBe(true);
+  expect(has("Starting Codex…")).toBe(false);
+  await press("Back to Flags and variables");
+  await row("Codex");
+  expect(has("Saving…")).toBe(true);
+  land();
+  await rest();
+  expect(handed).toMatchObject([{ tool: "codex", flags: "", variables: [] }]);
+  expect(has("Save")).toBe(false);
+});
+
 it("shows a member the flags and the variables' names, with nothing to change", async () => {
   canEdit = false;
   await render();

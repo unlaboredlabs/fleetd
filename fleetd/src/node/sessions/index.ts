@@ -3122,13 +3122,17 @@ export class SessionService {
     }
     const dir = join(this.home, "sessions", row.summary.sessionId);
     const home = opencodeHome(dir);
+    const stateFile = join(dir, OPENCODE_STATE);
     const { [claude.ORDER_ENV_FILE_ENV]: envFile, ...own } = spec.env;
+    // Only for when OpenCode can't open the conversation it has, as after an update of its own.
+    const history = existsSync(stateFile) ? await this.#conversation(row.summary.sessionId) : undefined;
     const acp = opencodeSpec.spec({
-      ...this.#acpOptions(row, spec, join(dir, OPENCODE_STATE)),
+      ...this.#acpOptions(row, spec, stateFile),
       home,
       connection,
       env: own,
       ...(envFile ? { envFile } : {}),
+      ...(history ? { history } : {}),
     });
     await writeFresh(join(dir, "acp.json"), JSON.stringify(acp));
     return { program, args: opencodeSpec.args(), env: this.#acpEnv(row, opencodeSpec.spawnEnv(own, home), mark) };

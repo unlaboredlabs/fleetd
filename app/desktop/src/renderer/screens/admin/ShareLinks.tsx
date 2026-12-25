@@ -10,7 +10,7 @@ import { lacksTool } from "../../src/data/errors";
 import { CallError } from "../../src/data/queries";
 import { useData, useHub, useNoOwnMachine, useToolQuery } from "../../src/data/react";
 import { Button, Input, Select, Text, toast } from "../../ui";
-import { toastStopped, untilText, useMachineName, useOpenPreview } from "../chat/blocks/previewLink";
+import { endText, toastStopped, useMachineName, useOpenPreview } from "../chat/blocks/previewLink";
 import { errorText, useHubCall, useLive, useRefetch } from "../settings/hub";
 import { EmptyState, GroupNote, SettingsList, SettingsListRow, SettingsRow, SettingsSection, SwitchRow } from "../settings/parts";
 import { selectMachines } from "../../src/data/selectors";
@@ -147,7 +147,7 @@ function LinkList({ links, disabled, act }: { links: readonly ShareLink[]; disab
           }
         >
           <Text size="sm" tone="quiet">
-            {madeBy(l)} · open {untilText(l.expiresAt)}
+            {madeBy(l)} · open {endText(l)}
           </Text>
           {keptRunning(l.machineId) !== undefined ? (
             <Text as="div" size="sm" tone="quiet" data-kept="">

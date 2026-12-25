@@ -29,6 +29,7 @@ use super::{Part, Place, Screen};
 use crate::State as App;
 use crate::commands::{Command, On};
 use crate::wake::{PANEL, PHONE};
+pub(crate) use feed::{label, spoken};
 pub use frame::{door, holds_page};
 // The blocks' card of an agent shows its row.
 pub(crate) use list::{agent_row, agent_seen, line, mine};
@@ -270,6 +271,7 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
                 page.feed.hear(before.as_deref(), work);
             }
         }
+        Heard::Turn(bot, got) => super::chat::took(s, &bot, got),
         Heard::Stopped(task, failed) => page::stopped(s, &task, failed),
         Heard::Steered(request, got) => steer::heard(s, &request, got),
         Heard::TookBack(id, got) => steer::took_back(s, &id, got),

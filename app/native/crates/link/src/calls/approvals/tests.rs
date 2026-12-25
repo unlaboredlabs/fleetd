@@ -265,6 +265,7 @@ fn machine(id: &str) -> Machine {
         box_pub_key: KEY.into(),
         status: "online".into(),
         agents_mac: false,
+        runner: false,
     }
 }
 

@@ -561,6 +561,7 @@ mod tests {
             box_pub_key: String::new(),
             status: status.into(),
             agents_mac: id == "mac",
+            runner: false,
         }
     }
 

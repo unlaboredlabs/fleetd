@@ -164,6 +164,19 @@
   outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
+/* On a phone the word stands above them, on the cards' edge, and every name is whole: as many on a line as fit, tall
+   enough for a thumb. */
+:root[data-phone] .managingLine {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-5) var(--space-2);
+}
+:root[data-phone] .hubChoice {
+  flex: 0 1 auto;
+  max-width: 100%;
+  height: 32px;
+}
 .hubMark {
   flex: none;
   align-self: center;

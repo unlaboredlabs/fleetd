@@ -62,6 +62,7 @@
 .headText {
   display: flex;
   flex-direction: column;
+  flex: 1 1 120px;
   gap: 2px;
   min-width: 0;
 }
@@ -85,6 +86,11 @@
   font-weight: var(--weight-regular);
   line-height: var(--leading-xs);
 }
+/* A section's hint sits full width under the title and its end control so wrapping text never pushes the control down. */
+:root[data-touch] .head > .hint {
+  flex: 1 0 100%;
+  margin-top: calc(2px - var(--space-2));
+}
 /* A label or a title with a hint takes keyboard focus: its ring around its own words, clear of its letters. */
 .title {
   align-self: flex-start;
@@ -102,7 +108,7 @@
 .head:has(> .headText > .intro):not(:has([data-cap-meter])) {
   align-items: flex-start;
 }
-.head:has(> .headText > .intro):not(:has([data-cap-meter])) > :not(.headText) {
+.head:has(> .headText > .intro):not(:has([data-cap-meter])) > :not(.headText):not(.hint) {
   margin-top: -4px;
 }
 

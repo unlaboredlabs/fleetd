@@ -10,7 +10,7 @@ use std::time::Duration;
 use super::{Desk, Reading};
 use crate::conn::{CALL_TIMEOUT, CallError};
 use crate::json::{Json, Obj};
-use crate::model::BotId;
+use crate::model::{BotId, File, Look};
 use crate::row::id_json;
 use crate::wire::{Shape, Time, Wire};
 use crate::{names, wire};
@@ -70,6 +70,9 @@ wire! {
 
     Names = "NamesGetOutput" { names "names": Vec<Name> }
     Name = "NameOf" { id "id": String, title "title": String }
+
+    /// What it says of a file beside its bytes.
+    FileIn = "AttachmentGetOutput" { name "name": String, mime "mime": String, bytes "bytes": u64 }
 
     Memory = "MemoryGetOutput" { changes "changes": Vec<Change> }
     /// A change to what the bot remembers.
@@ -146,6 +149,8 @@ pub enum Ask {
     Again(BotId),
     /// What these agents and orders are called: ids that another part's words hold.
     Name(Vec<String>),
+    /// Whether the bot has these decisions and files: ids that its chat's words hold.
+    Own(BotId, Vec<String>),
     /// What happened before this event.
     Before(u64),
     /// The messages before this one, by its id.
@@ -163,6 +168,8 @@ pub enum Ask {
     },
     /// Takes a change back; one of its rules alone by its place.
     Undo(BotId, feed::Undo, Option<u64>),
+    /// A message to look at was seen, or put aside unseen.
+    Look { bot: BotId, look: Look, aside: bool },
 }
 
 pub type Got<T> = Result<T, CallError>;
@@ -196,8 +203,12 @@ pub enum Heard {
     Removed(BotId, Vec<u64>, Got<List>),
     Overturned(String, Got<()>),
     Undone(feed::Undo, Option<u64>, Got<()>),
+    /// The workspace doesn't know that it was looked at: it waits on.
+    Unseen(Look),
     /// Agents and orders by id, by their titles.
     Names(Vec<(String, String)>),
+    /// Decisions and files the bot has, by id: a file by its name.
+    Owned(BotId, Vec<(String, Option<File>)>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -240,9 +251,13 @@ pub enum Tag {
     Before(u64, Show),
     LettersBefore(String, Show),
     Names(Vec<String>),
+    /// All its decisions.
+    Decided(BotId),
+    File(BotId, String),
     Removed(BotId, Vec<u64>),
     Overturned(String),
     Undone(feed::Undo, Option<u64>),
+    Looked(Look),
     /// The orders have been still for a moment.
     Still,
 }
@@ -262,6 +277,7 @@ pub struct Area {
     news: HashMap<BotId, Vec<u64>>,
     /// The ids whose names were asked for.
     named: HashSet<String>,
+    owns: HashMap<BotId, Owns>,
     /// Off the list here, and not yet at the hub. Kept: closing the app takes them off too, at the next start.
     hidden: Vec<Off>,
     /// Those of them that can't be taken back any more, and that the hub couldn't be told.
@@ -273,6 +289,19 @@ pub struct Area {
     shown: HashSet<String>,
     /// The orders changed a moment ago.
     stirred: bool,
+}
+
+/// What a bot has of what its chat's words name.
+#[derive(Default)]
+struct Owns {
+    decisions: HashSet<String>,
+    reading: Reading,
+    /// Whether the decisions were read since the connection came.
+    read: bool,
+    /// Decisions that were asked for and aren't among them.
+    missing: Vec<String>,
+    /// The files asked for.
+    files: HashSet<String>,
 }
 
 type At<'a> = &'a mut dyn Desk<Area>;
@@ -393,6 +422,52 @@ impl Area {
         for some in new.chunks(500) {
             let input = Obj::new().strs("ids", some.iter().map(|s| &**s)).end();
             desk.call("names_get", &input, CALL_TIMEOUT, Tag::Names(some.into()));
+        }
+    }
+
+    fn own(&mut self, desk: At, bot: BotId, ids: Vec<String>) {
+        let has = self.owns.entry(bot.clone()).or_default();
+        let (files, decisions): (Vec<_>, Vec<_>) = ids.into_iter().partition(|id| id.starts_with('F'));
+        for id in files {
+            if has.files.insert(id.clone()) {
+                // One byte, for its name.
+                let input = Obj::new()
+                    .raw("projectRef", &id_json(&bot))
+                    .str("attachmentId", &id)
+                    .num("offset", 0)
+                    .num("length", 1);
+                desk.call("attachment_get", &input.end(), CALL_TIMEOUT, Tag::File(bot.clone(), id));
+            }
+        }
+        if !decisions.is_empty() {
+            has.missing.extend(decisions);
+            if has.read {
+                self.owned(desk, bot);
+            } else {
+                self.read_decided(desk, bot);
+            }
+        }
+    }
+
+    fn read_decided(&mut self, desk: At, bot: BotId) {
+        let has = self.owns.entry(bot.clone()).or_default();
+        if has.reading.want() {
+            let input = Obj::new().raw("projectRef", &id_json(&bot)).num("limit", 500).end();
+            desk.call("decisions_list", &input, CALL_TIMEOUT, Tag::Decided(bot));
+        }
+    }
+
+    /// Says which of the decisions asked for the bot has. The others may still be recorded.
+    fn owned(&mut self, desk: At, bot: BotId) {
+        let Some(has) = self.owns.get_mut(&bot) else {
+            return;
+        };
+        let missing = std::mem::take(&mut has.missing);
+        let (found, missing) = missing.into_iter().partition(|id| has.decisions.contains(id));
+        has.missing = missing;
+        let found: Vec<String> = found;
+        if !found.is_empty() {
+            desk.say(Heard::Owned(bot, found.into_iter().map(|id| (id, None)).collect()));
         }
     }
 
@@ -629,6 +704,7 @@ impl super::Area for Area {
             }
             Ask::Again(_) => {}
             Ask::Name(ids) => self.ask_names(desk, ids.iter().map(|id| &**id)),
+            Ask::Own(bot, ids) => self.own(desk, bot, ids),
             Ask::Before(seq) => {
                 if let Some(show) = self.show.clone().filter(|s| s.history.is_some()) {
                     let input = events(&show, Some(seq));
@@ -677,6 +753,14 @@ impl super::Area for Area {
                 };
                 desk.call(tool, &input, CALL_TIMEOUT, Tag::Undone(undo, item));
             }
+            Ask::Look { bot, look, aside } => {
+                let input = Obj::new()
+                    .raw("projectRef", &id_json(&bot))
+                    .str("messageId", &look.message)
+                    .maybe(aside.then_some(true), |o, on| o.bool("dismissed", on))
+                    .end();
+                desk.call("chat_nudge_clear", &input, CALL_TIMEOUT, Tag::Looked(look));
+            }
         }
     }
 
@@ -709,6 +793,35 @@ impl super::Area for Area {
                     self.named.remove(id);
                 }),
             },
+            Tag::Decided(bot) => {
+                let has = self.owns.entry(bot.clone()).or_default();
+                if let Ok(all) = typed::<Decisions>(got) {
+                    has.decisions = all.decisions.into_iter().map(|d| d.id).collect();
+                    has.read = true;
+                }
+                if has.reading.came() {
+                    self.read_decided(desk, bot.clone());
+                }
+                self.owned(desk, bot);
+            }
+            Tag::File(bot, id) => match typed::<FileIn>(got) {
+                Ok(f) => {
+                    let file = File {
+                        attachment: id.clone(),
+                        name: f.name,
+                        bytes: f.bytes,
+                        mime: f.mime,
+                    };
+                    desk.say(Heard::Owned(bot, vec![(id, Some(file))]));
+                }
+                // Not one of its files stays words. Without a connection it is asked again.
+                Err(e) if e.code == "not_found" => {}
+                Err(_) => {
+                    if let Some(has) = self.owns.get_mut(&bot) {
+                        has.files.remove(&id);
+                    }
+                }
+            },
             Tag::Removed(bot, ids) => {
                 // Said again once there is a connection.
                 if got.as_ref().is_err_and(|e| e.code == CallError::offline().code) {
@@ -731,6 +844,11 @@ impl super::Area for Area {
                     self.read(desk, Part::Memory);
                 }
                 desk.say(Heard::Undone(undo, item, got));
+            }
+            Tag::Looked(look) => {
+                if got.is_err() {
+                    desk.say(Heard::Unseen(look));
+                }
             }
             Tag::Still => {}
         }
@@ -755,6 +873,9 @@ impl super::Area for Area {
                 None => return,
             },
         };
+        if kind == "decision.recorded" && self.owns.get(&bot).is_some_and(|o| !o.missing.is_empty()) {
+            self.read_decided(desk, bot.clone());
+        }
         let ours = self.shown() == Some(&bot);
         if let Some(line) = feed::line(event, &bot) {
             let news = self.news.entry(bot.clone()).or_default();
@@ -788,6 +909,9 @@ impl super::Area for Area {
 
     fn connected(&mut self, desk: At, resumed: bool) {
         self.wake(desk);
+        for has in self.owns.values_mut() {
+            (has.read, has.reading) = (false, Reading::default());
+        }
         for off in std::mem::take(&mut self.late) {
             self.remove(desk, off.bot, off.ids);
         }
@@ -810,6 +934,8 @@ impl super::Area for Area {
 
 pub const CALLS: &[&str] = &[
     "agent_messages",
+    "attachment_get",
+    "chat_nudge_clear",
     "checklist_get",
     "checklist_remove",
     "decisions_list",
@@ -830,6 +956,7 @@ pub fn shapes() -> Vec<Shape> {
         Letters::shape(),
         Events::shape(),
         Names::shape(),
+        FileIn::shape(),
         Memory::shape(),
     ]
 }

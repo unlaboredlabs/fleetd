@@ -20,9 +20,19 @@ pub fn of_file(path: &str) -> &str {
     name.rsplit_once('.').map_or("", |(_, end)| end)
 }
 
-/// What a button in a message flips, by the name of the thing it stands on.
+/// What a button in a message flips, by its own name.
 pub fn flips(id: String) -> impl Fn(&mut State, &mut Tx) + 'static {
-    move |s, _| s.screens.chat.flip(&id)
+    opens(id.clone(), id)
+}
+
+/// The same for one that has another name than what it flips. It stays under the pointer, and what it opens is there at
+/// once: only what arrives by itself glides in.
+pub fn opens(button: String, id: String) -> impl Fn(&mut State, &mut Tx) + 'static {
+    move |s, tx| {
+        s.screens.chat.flip(&id);
+        tx.keep_on_screen(button.clone());
+        tx.instant();
+    }
 }
 
 /// How code stands in its block: its letters, the room beside it, and over and under it.

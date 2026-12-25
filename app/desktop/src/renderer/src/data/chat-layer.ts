@@ -65,12 +65,13 @@ export interface ChatActions {
   ): Promise<SendOutcome>;
   /**
    * Shows the person's message as sending while a file of it still uploads, under `clientRequestId`, with the files up
-   * so far; nothing is called. `release` sends it once all are up, `discard` takes it back.
+   * so far; nothing is called. `names`: with no words, the files still to come, which the row shows. `release` sends it once all are up, `discard` takes it back.
    */
   hold(
     key: ProjectKey,
     input: Parameters<ChatActions["send"]>[1],
     clientRequestId: string,
+    names?: readonly string[],
   ): void;
   /** A held message's files are all up: it goes with them, in its place. Undefined when it was taken back meanwhile. */
   release(key: ProjectKey, clientRequestId: string, attachments: readonly AttachmentRef[]): Promise<SendOutcome | undefined>;
@@ -312,12 +313,13 @@ export const createChatActions = (
     ...(input.chips?.length ? { chips: input.chips } : {}),
   });
 
-  const hold: ChatActions["hold"] = (key, input, clientRequestId) => putRow(key, { ...rowFor(clientRequestId, input), uploading: true });
+  const hold: ChatActions["hold"] = (key, input, clientRequestId, names) =>
+    putRow(key, { ...rowFor(clientRequestId, input), uploading: true, ...(names === undefined ? {} : { names }) });
 
   const release: ChatActions["release"] = async (key, id, attachments) => {
     const uploaded = rowOf(key, id);
     if (uploaded?.uploading !== true) return undefined;
-    const { uploading: _, ...row } = uploaded;
+    const { uploading: _, names: __, ...row } = uploaded;
     return sendNew(key, { ...row, attachments });
   };
 

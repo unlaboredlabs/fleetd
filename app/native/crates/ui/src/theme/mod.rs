@@ -192,7 +192,7 @@ pub fn pop(still: bool) -> Transition {
             ..Effect::IDENTITY
         },
         removal: Effect::opacity(0.0),
-        springs: SpringPair::new(Spring::from_response(0.14, 1.0), Spring::NONE),
+        springs: SpringPair::new(Spring::from_response(0.11, 1.0), Spring::NONE),
         ..Transition::identity()
     }
 }
