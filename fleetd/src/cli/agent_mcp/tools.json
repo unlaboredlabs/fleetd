@@ -897,7 +897,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Create a bot automation: name, prompt (each run opens an order), optional schedule (cron 0 9 * * 1-5 or once at 2026-11-03T18:00; tz defaults to last writer). Only people add webhooks. Call automation_confirm if runs act. watch makes a watcher. mail starts it on new Gmail (drafts, never sends): tell the person in one line which mail.",
+   "description": "Create a bot automation: name, prompt (each run opens an order), optional schedule (cron 0 9 * * 1-5 or once at 2026-11-03T18:00; tz defaults to last writer). Only people add webhooks. Call automation_confirm if runs act. watch makes a watcher. mail starts it on new Gmail (drafts, never sends), name and prompt optional: tell the person in one line which mail.",
    "inputSchema": {
     "properties": {
      "mail": {
@@ -1006,10 +1006,6 @@
       "type": "object"
      }
     },
-    "required": [
-     "name",
-     "prompt"
-    ],
     "type": "object"
    }
   },

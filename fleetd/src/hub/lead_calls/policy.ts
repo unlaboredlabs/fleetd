@@ -4,7 +4,7 @@
 // order that starts nothing. A lead may have any number of tasks open: those past its bot's max agents queue and start
 // by themselves as slots free.
 import { ToolError } from "../../shared/errors.ts";
-import { MAIL_NEVER_SENDS } from "../automations/mail.ts";
+import { MAIL_KEEPS_TO_ITSELF, MAIL_NEVER_SENDS } from "../automations/mail.ts";
 import type { CallerAgent, LeadCall } from "./types.ts";
 
 /** A lead's tasks are depth 1; a call that would start an agent below that is refused. */
@@ -67,6 +67,7 @@ export const SPAWN_OPS: readonly string[] = ["task_spawn"];
 /** The only calls of a nightly memory refresh's session (hub/memory/refresh). */
 export const MEMORY_REFRESH_OPS: readonly string[] = ["memory_read", "remember", "forget"];
 
+const MAIL_CHANGES_NONE = "A new mail started this work, and automations change or run by hand only when the person asks in chat.";
 /** What work a mail started can't do, in any approval mode: it reaches out, or changes what starts by itself. */
 const NOT_FROM_MAIL: Readonly<Record<string, string>> = {
   project_message: MAIL_NEVER_SENDS,
@@ -76,16 +77,20 @@ const NOT_FROM_MAIL: Readonly<Record<string, string>> = {
   confirm_step: MAIL_NEVER_SENDS,
   secure_input_open: MAIL_NEVER_SENDS,
   personal_computer: MAIL_NEVER_SENDS,
-  automation_create: "A new mail started this work, and automations change only when the person asks in chat.",
-  automation_update: "A new mail started this work, and automations change only when the person asks in chat.",
-  automation_delete: "A new mail started this work, and automations change only when the person asks in chat.",
+  automation_create: MAIL_CHANGES_NONE,
+  automation_update: MAIL_CHANGES_NONE,
+  automation_delete: MAIL_CHANGES_NONE,
+  automation_run: MAIL_CHANGES_NONE,
 };
 
-/** Refuses such a call when `fromMail` says a mail started the caller's work. */
-export function checkMailWork(call: LeadCall, fromMail: () => boolean): void {
-  const why = Object.hasOwn(NOT_FROM_MAIL, call.op) ? NOT_FROM_MAIL[call.op] : undefined;
+/** Refuses such a call when `fromMail` says a mail started the caller's work, and one that `leaves` it for an order that may send. */
+export function checkMailWork(call: LeadCall, fromMail: () => boolean, leaves: () => boolean): void {
+  const why = Object.hasOwn(NOT_FROM_MAIL, call.op) ? NOT_FROM_MAIL[call.op] : HANDS_ON.includes(call.op) && leaves() ? MAIL_KEEPS_TO_ITSELF : undefined;
   if (why !== undefined && fromMail()) throw new ToolError("forbidden", why);
 }
+
+/** The calls that start, brief or steer an order's work (leads/inputs.ts `leavesMail`). */
+const HANDS_ON: readonly string[] = ["task_spawn", "task_message", "agent_message", "brief_create"];
 
 export const depth = (agent: CallerAgent) => (agent.kind === "task" ? 1 : 0);
 

@@ -8,6 +8,8 @@ import { createDataLayer } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { button, type Call, click, domRoot, fakeHub, LIVE, settle } from "../dom.test-util";
+import { ConnectionsSheet } from "../connections/sheet";
+import { closeConnections, useConnectionsOpen } from "../connections/state";
 import { DetailHost } from "../settings/ListDetail";
 import { chooseFromAdd, chooseFromRow } from "../settings/rowMenu.testing";
 import { Automations } from "./Automations";
@@ -29,7 +31,8 @@ beforeEach(() => {
   calls = [];
   rows = [];
 });
-const dom = domRoot();
+const dom = domRoot({ after: closeConnections });
+const Open = () => <output>{String(useConnectionsOpen())}</output>;
 const sent = (tool: string) => calls.filter((c) => c.tool === tool).map((c) => c.input);
 
 /** The bot's Automations on a hub that keeps what is made, changed and paused there. */
@@ -56,6 +59,7 @@ const render = async (accounts: AutomationListOutput["mailAccounts"]) => {
           <DetailHost>
             <Automations route={{ tab: "automations", for: "devbox/storefront", prompt: null }} />
           </DetailHost>
+          <Open />
         </DataProvider>
       </UiProvider>,
     );
@@ -130,6 +134,11 @@ it("sends a bot with no Google account to Connections, and an older hub offers n
   await chooseFromAdd("New automation", "New mail…");
   expect(document.body.textContent).toContain("This bot has no Google account to read.");
   expect([...document.querySelectorAll("button")].some((b) => b.textContent === "Save")).toBe(false);
+  vi.spyOn(ConnectionsSheet, "preload").mockResolvedValue(undefined as never);
+  const at = window.location.hash;
+  await click(button("Open Connections"));
+  // The sheet itself, over the page it was opened from.
+  expect([document.querySelector("output")?.textContent, window.location.hash]).toEqual(["true", at]);
   dom.remount();
   await render(undefined);
   await expect(chooseFromAdd("New automation", "New mail…")).rejects.toThrow("no New mail…");

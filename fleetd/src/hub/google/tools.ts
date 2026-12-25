@@ -623,22 +623,27 @@ const ABOUT: Record<string, { slug: string; map: (args: Args) => Args; shape: (d
 const DRAFT_MAX = 100_000;
 
 const mailParts = (p: Args): Args[] => [p, ...list(p.parts).flatMap(mailParts)];
-/** A draft's text out of Gmail's own parts: its plain one, else its HTML one read as text. */
+/**
+ * A draft's text out of Gmail's own parts: its plain one, else its HTML one read as text. Undefined when a part's text
+ * isn't in the answer, or there is more to the mail than the text says; "" only for a mail that is empty.
+ */
 function draftText(payload: Args): string | undefined {
-  const of = (type: string) => mailParts(payload).find((p) => p.mimeType === type);
-  const read = (p: Args) => Buffer.from(str(obj(p.body).data) ?? "", "base64url").toString("utf8");
-  const plain = of("text/plain");
-  if (plain !== undefined) return read(plain).trim();
-  const html = of("text/html");
-  if (html === undefined) return undefined;
+  const texts = (type: string) => mailParts(payload).filter((p) => p.mimeType === type).map(({ body }) => {
+    const { data, size } = obj(body);
+    return typeof data === "string" && (data !== "" || !size) ? Buffer.from(data, "base64url").toString("utf8").trim() : size === 0 ? "" : undefined;
+  });
+  const [plain, html] = [texts("text/plain"), texts("text/html")];
+  if (plain.length > 1 || html.length > 1 || [...plain, ...html].includes(undefined) || plain.length + html.length === 0) return undefined;
+  if (plain[0] || !html[0]) return plain[0] ?? "";
   const signs: Record<string, string> = { lt: "<", gt: ">", quot: '"', "#39": "'", "#x27": "'", nbsp: " ", amp: "&" };
-  return read(html)
+  const text = html[0]
     .replace(/<(style|script|head)\b[\s\S]*?<\/\1>/gi, "")
     .replace(/\s*\n\s*/g, " ")
     .replace(/<br\s*\/?>|<\/(?:div|p|li|tr|h\d)>/gi, "\n")
     .replace(/<[^>]*>/g, "")
     .replace(/&(#39|#x27|lt|gt|quot|nbsp|amp);/gi, (_, name: string) => signs[name.toLowerCase()] ?? "")
     .trim();
+  return text === "" ? undefined : text;
 }
 /** At most what the contract takes of an event's guests, or of those a draft goes to. */
 const GUESTS_MAX = 200;

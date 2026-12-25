@@ -259,6 +259,14 @@ test("what a card names is looked up: the mail a reply answers, a changed event 
   expect((await about("gmail_send_draft", { draft_id: "d1" }, draft(html))).about).toEqual({ ...shown, text: "Q&A <b>\nSam" });
   // Nobody it goes to, no text to read, or a file with it: the card says it couldn't read all of it.
   const file = { mimeType: "application/pdf", filename: "offer.pdf", body: { attachmentId: "a1" } };
+  // An empty plain part beside the real text, and a mail with nothing in it.
+  const empty = { mimeType: "text/plain", body: { size: 0 } };
+  expect((await about("gmail_send_draft", { draft_id: "d1" }, draft({ mimeType: "multipart/alternative", parts: [empty, html] }))).about).toEqual({ ...shown, text: "Q&A <b>\nSam" });
+  expect((await about("gmail_send_draft", { draft_id: "d1" }, draft(empty))).about).toEqual({ ...shown, text: "" });
+  // Text that is kept elsewhere, comes in two parts or is only a picture isn't an empty mail.
+  const kept = { mimeType: "text/plain", body: { size: 500, attachmentId: "att1" } };
+  const picture = { mimeType: "text/html", body: { data: Buffer.from('<img src="https://example.com/a.png">').toString("base64url") } };
+  for (const payload of [kept, { mimeType: "text/plain" }, { parts: [kept, html] }, { parts: [empty, { ...kept, mimeType: "text/html" }] }, { parts: [plain, plain] }, picture]) expect((await about("gmail_send_draft", { draft_id: "d1" }, draft(payload))).about).toBeUndefined();
   for (const data of [{}, draft({}), draft({ parts: [plain, file] }), { message: { to: "anna@example.com", subject: "Re: Contract", messageText: "Yes" } }, { message: { payload: { ...plain, headers: [] } } }]) expect((await about("gmail_send_draft", { draft_id: "d1" }, data)).about).toBeUndefined();
 
   const share = { file_id: "https://drive.google.com/file/d/1Bxi/view", with: "ana@example.com", role: "reader" };

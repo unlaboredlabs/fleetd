@@ -9,7 +9,7 @@ import { chat } from "../chat/index.ts";
 import { executors } from "../executor/index.ts";
 import { uuidFrom } from "../executor/ids.ts";
 import { getOn, refOf } from "../people/store.ts";
-import { approvals } from "../project_lead/checker.ts";
+import { approvals, mailOpen } from "../project_lead/checker.ts";
 import { checkerSeams } from "../project_lead/checker_turn.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import type { CallerAgent } from "../lead_calls/types.ts";
@@ -156,7 +156,7 @@ export function mailTurn(hub: Hub, r: ProjectRef, threadId?: string): boolean {
   const inputs = turnInputs(hub, r, threadId);
   if (inputs?.some((input) => ordersOf(input).some((id) => fromMail(hub, id)))) return true;
   if (inputs?.every((input) => input.kind !== "unknown" && (input.kind !== "background" || ordersOf(input).length > 0))) return false;
-  return hub.db.all("SELECT 1 FROM workstreams WHERE machine_id = ? AND project_id = ? AND state = 'open' AND json_extract(data, '$.fromMail') = 1 LIMIT 1", [r.machineId, r.projectId]).length > 0;
+  return mailOpen(hub.db.conn, r);
 }
 
 /** Whether `agent` of the bot `r` does work a mail started: its lead's turn, or an agent's order. */
@@ -165,6 +165,15 @@ export function mailWork(hub: Hub, r: ProjectRef, agent: CallerAgent, threadId?:
   if (agent.kind !== "task") return false;
   const order = TaskRecords.get(hub.db.conn, agent.taskId)?.task.workstreamId;
   return order !== undefined && fromMail(hub, order);
+}
+
+/**
+ * Whether `call` gives work to an order no mail started, by its id or its agent's, or to every agent of the bot: that
+ * order sends as the bot's mode has it. One that names no order opens one, which is a mail's too.
+ */
+export function leavesMail(hub: Hub, call: Record<string, unknown>): boolean {
+  const orders = [call.workstreamId, ...[call.taskId, ...(Array.isArray(call.to) ? call.to : [])].map((id) => (id === "bot" ? id : TaskRecords.get(hub.db.conn, String(id))?.task.workstreamId))];
+  return orders.some((id) => typeof id === "string" && !fromMail(hub, id));
 }
 
 /** Only an unambiguous dispatch on this bot's current session can act for a person or a scheduled order. */

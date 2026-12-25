@@ -11,6 +11,9 @@ export const MAIL_PROMPT = "Tell me about mail that needs me, with a draft reply
 /** What a send, an invitation, a share or a change elsewhere is answered in work a mail started, in any approval mode. */
 export const MAIL_NEVER_SENDS =
   "A new mail started this work, so nothing goes out from it. Save a draft and tell the person in chat; it goes out once they say so.";
+/** What a call that hands work to an order no mail started is answered there: that order may send. */
+export const MAIL_KEEPS_TO_ITSELF =
+  "A new mail started this work, so it hands nothing to another order or its agents. Open an order for it, or tell the person in chat; the other order gets it once they say so.";
 
 /** Mail that comes within this long of the first goes together. */
 export const BATCH_MS = 60_000;

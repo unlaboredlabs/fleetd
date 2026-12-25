@@ -3,13 +3,14 @@
 // rest: a mail that needs the person comes as one chat message with a draft, and every other stays in the row's runs.
 import { memo, useState } from "react";
 import type { Automation, MailAccount, ProjectRef } from "../../../shared/contracts";
-import { Button, Dialog, Field, Input, Segmented, Select, Text, Textarea, Toggle } from "../../ui";
+import { Button, Dialog, Field, Input, preloadOnReach, Segmented, Select, Text, Textarea, Toggle } from "../../ui";
 import { useEveryone } from "../admin/role";
+import { ConnectionsSheet } from "../connections/sheet";
+import { openConnections } from "../connections/state";
 import { errorText, useHubCall, useRefetch } from "../settings/hub";
 import { ListDetail } from "../settings/ListDetail";
 import { GroupNote, RowMenu, SettingsRow, SettingsSection } from "../settings/parts";
 import settings from "../settings/settings.module.css";
-import { toHash } from "../shell/routes";
 import { accountWord, MAIL_ABOUT, type MailDraft, mailDraft, mailInput, mailProblems, mailState, mailUpdate, WHICH, type Which, whichWord } from "./mailModel";
 import { PROMPT_MAX } from "./model";
 import { Runs } from "./Runs";
@@ -168,7 +169,7 @@ export function MailEditor(props: { projectRef: ProjectRef; automation?: Automat
       <SettingsSection title="Which mail" hint={MAIL_ABOUT}>
         <GroupNote
           action={
-            <Button size="sm" variant="quiet" onClick={() => (window.location.hash = toHash({ id: "settings", tab: "hub.tools" }))}>
+            <Button size="sm" variant="quiet" onClick={openConnections} data-opens="connections" {...preloadOnReach(ConnectionsSheet)}>
               Open Connections
             </Button>
           }

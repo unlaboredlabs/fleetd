@@ -204,10 +204,6 @@
           "description": "Make it a watcher (a person asked for one): `kind` main_ci or deploys, or other with the one sentence of what to watch as\nthe prompt; `every` sets its schedule, so leave schedule out."
         }
       },
-      "required": [
-        "name",
-        "prompt"
-      ],
       "type": "object"
     },
     "AutomationDeleteCall": {

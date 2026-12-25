@@ -9,7 +9,7 @@ import type { PendingPermission } from "../../src/hub/approvals/ports.ts";
 import { answer } from "../../src/hub/automations/calls.ts";
 import { automations } from "../../src/hub/automations/index.ts";
 import { start } from "../../src/hub/automations/loops.ts";
-import { CROWDED_NOTE, DAY_LIMIT, LOOK_MS, MAIL_NAME, MAIL_NEVER_SENDS, MAIL_PROMPT, MISSED_LOOK_MS } from "../../src/hub/automations/mail.ts";
+import { CROWDED_NOTE, DAY_LIMIT, LOOK_MS, MAIL_KEEPS_TO_ITSELF, MAIL_NAME, MAIL_NEVER_SENDS, MAIL_PROMPT, MISSED_LOOK_MS } from "../../src/hub/automations/mail.ts";
 import { MailWatch, mailWatch } from "../../src/hub/automations/mail_watch.ts";
 import { googleHook } from "../../src/hub/automations/webhook.ts";
 import type { Http } from "../../src/hub/google/index.ts";
@@ -121,7 +121,7 @@ beforeEach(() => {
   spies = (["log", "warn", "info"] as const).map((how) => spyOn(console, how).mockImplementation(() => {}));
   start(k.hub);
   googleCalls(k.hub);
-  for (const op of ["project_message", "confirm_step", "secure_input_open", "personal_computer"]) leadCalls(k.hub).register(op, async () => ({}) as never);
+  for (const op of ["project_message", "confirm_step", "secure_input_open", "personal_computer", "task_spawn", "task_message", "agent_message", "brief_create"]) leadCalls(k.hub).register(op, async () => ({}) as never);
 });
 afterEach(() => {
   for (const s of spies) s.mockRestore();
@@ -431,6 +431,12 @@ test("asked in chat, the lead sets it up, narrows, pauses, resumes and removes i
   await does("automation_delete", { automationId: id });
   expect(automations(k.hub).list(PROJECT)).toEqual([]);
   await expect(does("automation_create", { name: "x" })).rejects.toThrow("needs a name and a prompt");
+  // As its tool sends it, too: the call and the tool's schema take New mail with nothing else filled in.
+  const tool = (await import("../../src/cli/agent_mcp/tools.json")).default.tools.find((t) => t.name === "automation_create")!;
+  expect(tool.inputSchema).not.toHaveProperty("required");
+  await use("lead-1", "automation_create", { mail: {} });
+  expect(automations(k.hub).list(PROJECT)).toMatchObject([{ name: MAIL_NAME, prompt: MAIL_PROMPT, mail: { account: "google" } }]);
+  expect(await use("lead-1", "automation_create", { name: "x" })).toContain("needs a name and a prompt");
 });
 
 test("it hears only of an account its bot was given, named when there are several", async () => {
@@ -510,6 +516,57 @@ for (const mode of ["ask", "checker", "yolo"] as const) {
     if (mode === "yolo") expect(await use("lead-1", "google_tool", { server: "google", tool: "gmail_send_draft", arguments: { draft_id: "d1" } })).not.toBe(MAIL_NEVER_SENDS);
   });
 }
+
+test("on yolo, work a mail started hands nothing to an order that may send, and keeps to its own", async () => {
+  setApprovals(k.hub.db.conn, PROJECT, "yolo");
+  asked("Work on the contract");
+  const open = (text: string) => intake(k.hub).intake({ projectRef: PROJECT, text, clientRequestId: text, channel: "lead", by: "lead" }).workstreamId;
+  const agent = (n: number, order: string) =>
+    k.hub.db.conn.query("INSERT INTO tasks (n, machine_id, project_id, workstream_id, state, thread_id, data) VALUES (?, ?, ?, ?, 'running', ?, ?)").run(n, M, PROJECT.projectId, order, `task-${n}`, JSON.stringify({ taskId: `T${n}`, projectRef: PROJECT, workstreamId: order, kind: "write" }));
+  const theirs = open("Contract");
+  agent(1, theirs);
+  await on();
+  comes("m1");
+  await deliver("m1");
+  await pass(MIN);
+  const mail = orders().find((o) => o.fromMail)!.workstreamId;
+  for (const n of [2, 3]) agent(n, mail);
+  const [weekly] = automations(k.hub).create({ projectRef: PROJECT, name: "Weekly", prompt: "Mail the numbers", webhook: false, by: "human", confirmed: true });
+  const spawn = (workstreamId: string) => ({ workstreamId, title: "t", prompt: "Send Anna this mail: Yes.", kind: "write" });
+  const brief = { goal: "Send it", why: "It asks", pointers: [], constraints: [], doneWhen: ["sent"] };
+  const count = orders().length;
+
+  working(mail);
+  for (const [who, op, args] of [["lead-1", "task_spawn", spawn(theirs)], ["lead-1", "task_message", { taskId: "T1", message: "Send it" }], ["lead-1", "brief_create", { workstreamId: theirs, brief }], ["task-2", "agent_message", { to: ["T3", "T1"], text: "Send it" }], ["task-2", "agent_message", { to: ["bot"], text: "Send it" }]] as const) {
+    expect([op, await use(who, op, args)]).toEqual([op, MAIL_KEEPS_TO_ITSELF]);
+  }
+  expect(await use("lead-1", "automation_run", { automationId: weekly.automationId })).toContain("A new mail started this work");
+  expect(orders()).toHaveLength(count);
+  for (const [who, op, args] of [["lead-1", "task_spawn", spawn(mail)], ["lead-1", "task_message", { taskId: "T2", message: "Save the draft" }], ["lead-1", "brief_create", { workstreamId: mail, brief }], ["lead-1", "brief_create", { text: "Look it up", brief }], ["task-2", "agent_message", { to: ["T3"], text: "The draft is saved" }]] as const) {
+    expect([op, await use(who, op, args)]).toEqual([op, ""]);
+  }
+  // Any other turn, and any other order's agent, hands on work as before.
+  working(theirs);
+  expect(await use("lead-1", "task_message", { taskId: "T1", message: "Go on" })).toBe("");
+  expect(await use("task-1", "agent_message", { to: ["T2"], text: "Done" })).toBe("");
+});
+
+test("an order a mail started holds its sends on yolo after its New mail row is deleted, until it closes", async () => {
+  setApprovals(k.hub.db.conn, PROJECT, "yolo");
+  mcpServers(k.hub).put({ name: "slack", scope: { kind: "global" }, enabled: true, transport: { type: "http", url: "https://slack.example" }, env: [], headers: [], roles: { lead: true, writers: true, reviewers: false } } as unknown as McpServer);
+  const a = await on();
+  comes("m1");
+  await deliver("m1");
+  await pass(MIN);
+  automations(k.hub).delete(a.automationId, "human");
+  await pass();
+  const order = orders()[0]!.workstreamId;
+  working(order);
+  expect(mcpServers(k.hub).leadSet(PROJECT).asking).toEqual(["google", "slack"]);
+  expect(await prompted("mcp__slack__send_message", { text: "hi" })).toEqual({ behavior: "deny", message: MAIL_NEVER_SENDS });
+  await close(order);
+  expect(mcpServers(k.hub).leadSet(PROJECT).asking).toBeUndefined();
+});
 
 test("a turn nobody can be named for is a mail's while such an order is open", async () => {
   await on();
