@@ -152,6 +152,7 @@ export const CARRIED = [
   "time_settings",
   "time_spans",
   "time_wakes",
+  "tool_options",
   "train_base_configs",
   "train_fix_orders",
   "train_main_red",

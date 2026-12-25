@@ -8,6 +8,7 @@ import { start as s2 } from "../chat/loops.ts";
 import { followOthers } from "../store/events.ts";
 import { start as sClaude } from "../claude_accounts/spread.ts";
 import { start as sConnections } from "../connections/follow.ts";
+import { start as sToolOptions } from "../tool_options/follow.ts";
 import { start as s4 } from "../github_app/loops.ts";
 import { start as sHostApps } from "../host_apps/loops.ts";
 import { start as sHostTokens } from "../host_tokens/index.ts";
@@ -61,6 +62,7 @@ export function startAll(hub: Hub): void {
   s2(hub); // hub/chat
   sClaude(hub); // hub/claude_accounts: the team's accounts on machines that joined since
   sConnections(hub); // hub/connections: what runs say of an added endpoint
+  sToolOptions(hub); // hub/tool_options: to each machine that links, and what its starts left out
   s4(hub); // hub/github_app
   sHostTokens(hub); // hub/host_tokens: after GitHub's, whose check at a node's link it follows
   s6(hub); // hub/intake
