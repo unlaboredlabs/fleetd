@@ -3,6 +3,7 @@
 // stored as JSON next to the few columns queries need.
 import { Database } from "bun:sqlite";
 import type { ClaudeAccount } from "../../shared/contracts.ts";
+import { diskFull, refusedForNow } from "../../shared/errors.ts";
 import type { GitTools } from "../../shared/git_agent.ts";
 import type { SessionConnection } from "../../shared/connections.ts";
 import type { AskingServer } from "../../shared/sessions.ts";
@@ -185,8 +186,27 @@ export class NodeStore {
     this.db.close();
   }
 
+  /** The write lock comes first, as in the hub's store: a transaction that reads before it writes is refused at once when
+   * another process holds the lock, without the wait `busy_timeout` gives. A Bun program that only reads the database
+   * takes that lock too, for a moment, as it ends. */
   tx<R>(fn: () => R): R {
-    return this.db.transaction(fn)();
+    return this.db.transaction(fn).immediate();
+  }
+
+  /** Whether a write goes through now, or another process holds the write lock. Waits for it only a moment: the wait
+   * stops the whole node. */
+  writable(): boolean {
+    if (this.#closed) return true;
+    this.db.run("PRAGMA busy_timeout = 100");
+    try {
+      this.tx(() => {});
+      return true;
+    } catch (error) {
+      // Any other fault is the write's own to meet.
+      return diskFull(error) || !refusedForNow(error);
+    } finally {
+      this.db.run("PRAGMA busy_timeout = 5000");
+    }
   }
 
   #append(event: MachineEvent): MachineEventFrame {
