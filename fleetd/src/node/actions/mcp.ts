@@ -5,13 +5,14 @@
 // nothing replaces it. Same files as the Rust node: a secret is opened with the node's box key, files are written
 // atomically at mode 0600 in 0700 directories, and errors name a value, never show it.
 import { readFileSync, rmSync } from "node:fs";
+import { mkdir, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { McpServerName, McpTransport } from "../../shared/contracts.ts";
 import type { McpAgentRole, McpField, McpSecretKey, McpSecretSaved, McpSecretScope, McpSecretSet, McpSessionConfig, McpSessionServer } from "../../shared/sessions.ts";
 import { mkdirPrivate } from "../config.ts";
 import type { NodeBoxKey } from "../identity.ts";
 import { HARNESS_AUTH_VARS, type Vars } from "../secrets/env.ts";
-import { ENV_VALUE_MAX_BYTES, fingerprintOf, shellQuote, writeAtomic, writeNow, writeSynced } from "../secrets/files.ts";
+import { ENV_VALUE_MAX_BYTES, fingerprintOf, shellQuote, writeAtomic, writeFresh, writeSynced } from "../secrets/files.ts";
 import { nowIso } from "../util.ts";
 import type { Resolved } from "./mcp_probe.ts";
 import { viaHub } from "./mcp_tailnet.ts";
@@ -155,7 +156,7 @@ export type Kept = { role: McpAgentRole; config: McpSessionConfig };
 
 /** Keeps a new session's servers in its directory for its starts: on the disk once done, as the hub sends them once. */
 export async function keepFirst(dir: string, kept: Kept): Promise<void> {
-  mkdirPrivate(dir);
+  await mkdir(dir, { recursive: true, mode: 0o700 });
   await writeSynced(join(dir, KEPT), JSON.stringify(kept));
 }
 
@@ -284,17 +285,17 @@ export function stdioWrapperScript(command: string, args: readonly string[], val
  * left out, with a warning naming them), then fleetd's own server, which no configured one can replace. A server that
  * signs in with OAuth is reached through `relay` (when given): its token, which the hub renews every few minutes, never
  * sits in the file, and a running agent always sends the newest. */
-export function sessionConfig(
+export async function sessionConfig(
   home: string,
   k: Kept | undefined,
   fleetd: Record<string, unknown> | undefined,
   sessionId: string,
   relay?: RelayEntry,
   stdio?: StdioLaunch,
-): SessionMcp {
+): Promise<SessionMcp> {
   const servers: Record<string, unknown> = {};
   const secrets: Vars = [];
-  if (stdio?.kind === "wrap") rmSync(stdio.dir, { recursive: true, force: true });
+  if (stdio?.kind === "wrap") await rm(stdio.dir, { recursive: true, force: true });
   let wrapped = 0;
   for (const server of k ? ofRole(k) : []) {
     if (server.name.toLowerCase() === FLEETD_SERVER) continue;
@@ -303,9 +304,9 @@ export function sessionConfig(
       if (relay && relayed(server)) {
         servers[resolved.name] = relay(resolved.name);
       } else if (resolved.transport.type === "stdio" && stdio?.kind === "wrap") {
-        mkdirPrivate(stdio.dir);
+        await mkdir(stdio.dir, { recursive: true, mode: 0o700 });
         const script = join(stdio.dir, `${wrapped++}.sh`);
-        writeNow(script, stdioWrapperScript(resolved.transport.command, resolved.transport.args ?? [], resolved.values, stdio.envFile));
+        await writeFresh(script, stdioWrapperScript(resolved.transport.command, resolved.transport.args ?? [], resolved.values, stdio.envFile));
         servers[resolved.name] = { type: "stdio", command: "/bin/sh", args: [script], env: {} };
       } else {
         servers[resolved.name] = entry(resolved, stdio?.kind === "env" ? stdio.vars : undefined);

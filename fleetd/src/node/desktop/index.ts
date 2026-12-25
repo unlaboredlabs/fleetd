@@ -21,7 +21,8 @@
 // is installed, and its action log, scrubbed of its agent session's secrets (for a session hosted here for an agent
 // elsewhere, the ones its node sealed to this one). Once it ends the recording goes to the hub, tried again each
 // minute until it does, with any a Rust node left here, iOS screens' included.
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { HostCheck } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
@@ -32,6 +33,7 @@ import { findFfmpeg, Steps } from "../browser/record.ts";
 import { installDir as browserInstallDir } from "../browser/chrome.ts";
 import { ensureFfmpeg, sdkAt } from "../device/sdk.ts";
 import { router, type Screens } from "../device/router.ts";
+import { inOrder, writeInto } from "../secrets/files.ts";
 import { router as sessionRoute } from "../session_route/index.ts";
 import { homeDir } from "../util.ts";
 import { image as pinnedImage, Runtime } from "./container.ts";
@@ -310,7 +312,7 @@ export class Desktops extends DesktopSessions implements Screens {
   /** Nothing starts here unless node.json turns them on explicitly; the first linux_desktop `session_start` prepares
    * them otherwise. */
   start(): void {
-    rmSync(statePath(this.node.home), { force: true });
+    inOrder(statePath(this.node.home), () => rm(statePath(this.node.home), { force: true })).catch(() => {});
     // Where it lends the Mac's screen, agent-desktop is installed now, so the first Mac screen doesn't wait for it.
     if (macEnabled(this.mac)) {
       void installAgentDesktop(this.node.home).catch((e: Error) => console.warn(`agent-desktop not installed yet: ${e.message}`));
@@ -328,12 +330,7 @@ export class Desktops extends DesktopSessions implements Screens {
   }
 
   private writeState(h: DesktopHealth): void {
-    try {
-      mkdirSync(desktopDir(this.node.home), { recursive: true, mode: 0o700 });
-      const next = `${statePath(this.node.home)}.next`;
-      writeFileSync(next, JSON.stringify(h), { mode: 0o600 });
-      renameSync(next, statePath(this.node.home));
-    } catch {}
+    writeInto(statePath(this.node.home), JSON.stringify(h)).catch(() => {});
   }
 
   /** Starts preparing, once: picks the backend, clears what a dead node left, builds the image if it must, then
@@ -451,7 +448,7 @@ export class Desktops extends DesktopSessions implements Screens {
       this.sessions.set(thread, session);
       session.open();
       session.logStep("session_start", { purpose, kind: "linux_desktop", backend: display.backend, worktree: mount ?? null }, true);
-      const app = this.startApp(thread, display, session);
+      const app = await this.startApp(thread, display, session);
       await this.report(session, "live");
       return {
         sessionId: session.id,
@@ -468,13 +465,13 @@ export class Desktops extends DesktopSessions implements Screens {
   /** What the session's launch starts on its desktop (SessionLaunch.desktopStart), on this machine in its worktree; for
    * an agent in a box, its box starts it (DesktopSessions' boxStart). Says how it went, for session_start's answer
    * (`app`), and in the session's steps. */
-  private startApp(thread: string, display: Display, session: Session): string | undefined {
+  private async startApp(thread: string, display: Display, session: Session): Promise<string | undefined> {
     const command = this.hooks.startFor?.(thread);
     const cwd = this.hooks.worktreeFor(thread);
     if (command === undefined || cwd === undefined || agentInBox(thread)) return undefined;
     let why: string | undefined;
     try {
-      display.startHere(command, cwd);
+      await display.startHere(command, cwd);
     } catch (e) {
       why = (e as Error).message;
     }
@@ -763,7 +760,7 @@ export async function prepare(home: string, config: DesktopConfig, state: (h: De
   const cleared = await clearLeftovers(root, runtime);
   if (cleared > 0) console.info(`${cleared} desktop displays a stopped node left running were cleared`);
   try {
-    mkdirSync(root, { recursive: true, mode: 0o700 });
+    await mkdir(root, { recursive: true, mode: 0o700 });
   } catch (e) {
     throw new Error(`cannot make ${root}: ${(e as Error).message}`);
   }

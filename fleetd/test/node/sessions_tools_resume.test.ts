@@ -7,6 +7,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { toolMarks } from "../../src/cli/agent_mcp/tools.ts";
 import { sessionFile } from "../../src/node/runner/claude.ts";
+import { changesMade } from "../../src/node/secrets/files.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
 import { tempHome } from "../helpers.ts";
 import { hubCalls, sessionConfig, until } from "./session-kit.ts";
@@ -47,6 +48,7 @@ beforeAll(async () => {
   await ok("project_upsert", { projectId: "p1", title: "demo", workspaceRoot: repo });
   await ok("launch", { sessionId: ID, projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "one", runId: "r1", role: "lead" });
   await done("r1");
+  await changesMade();
 });
 
 afterAll(async () => {
@@ -70,6 +72,7 @@ test("after an update changes a tool it has, the next turn resumes it once, and 
   expect([said("four"), said("ok: four"), said("five"), said("ok: five")]).toEqual([1, 1, 1, 1]);
   expect(resumes()).toHaveLength(1);
   expect(resumes()[0]!.runId).toBe("r4");
+  await changesMade();
   expect(JSON.parse(readFileSync(marksFile(), "utf8"))).toEqual(toolMarks("lead"));
   // Its saved request came out before the resume, and nothing else did: claude reads its tools afresh.
   const kept = readFileSync(transcript(), "utf8");

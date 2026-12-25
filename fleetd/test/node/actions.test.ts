@@ -163,7 +163,7 @@ test("a session gets its role's MCP servers, its skills as a plugin and its Clau
   // A send's servers and skills are kept for the next start.
   await ok("send", { sessionId: "s1", runId: "r2", text: "again", mcp: { userServers: true, servers: [] }, skills: [] });
   expect(JSON.parse(readFileSync(join(dir, "mcp-servers.json"), "utf8"))).toEqual({ role: "lead", config: { userServers: true, servers: [] } });
-  expect(existsSync(join(dir, "hub-skills.json"))).toBe(false);
+  await until("the skills taken away", () => !existsSync(join(dir, "hub-skills.json")) || undefined);
   await until("the second run", () => service.store.session("s1")?.summary.latestRun?.id === "r2" && service.store.session("s1")?.summary.latestRun?.status === "completed");
   await ok("stop", { sessionId: "s1" });
 });
@@ -178,7 +178,7 @@ test("mcp_test and session mcp.json pass bot and order variables to stdio server
     ],
     remove: [],
   });
-  deliverOrderVar(nodeHome, "p1", "W9", "GH_TOKEN", new TextEncoder().encode("ghs_mcp_order_token"));
+  await deliverOrderVar(nodeHome, "p1", "W9", "GH_TOKEN", new TextEncoder().encode("ghs_mcp_order_token"));
   const envCheck = (wantKey: string, wantBotVar: string) => {
     const p = join(home.dir, `mcp-env-${wantKey || "global"}.sh`);
     const init = JSON.stringify({ jsonrpc: "2.0", id: 0, result: { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "env-mcp", version: "1" } } });

@@ -3,19 +3,51 @@
 import { closeSync, fsyncSync, openSync, renameSync, rmSync, writeSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
-import { open, rename, rm } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, rename, rm } from "node:fs/promises";
 
 const beside = (target: string) => join(dirname(target), `.${basename(target)}.fleetd-${randomBytes(6).toString("hex")}`);
+
+/** What is under way for each file, folder or set of files: one's changes are made in the order they were asked for. */
+const under = new Map<string, Promise<unknown>>();
+
+/** Does `change` once every one asked for before it under `key` is over. */
+export function inOrder<T>(key: string, change: () => Promise<T>): Promise<T> {
+  const done = (under.get(key) ?? Promise.resolve()).then(change, change);
+  under.set(key, done);
+  const over = () => void (under.get(key) === done && under.delete(key));
+  done.then(over, over);
+  return done;
+}
+
+/** Once every change asked for so far is made: the node stops only then. */
+export const changesMade = async (): Promise<void> => void (await Promise.allSettled([...under.values()]));
 
 /** `writeAtomic` off the event loop and without the fsync, which waits as long as the disk is busy: for what is
  * written afresh before it is next needed (a launch's files, the node's own commands), so nothing reads it after a
  * power cut. */
-export const writeFresh = (target: string, bytes: Uint8Array | string, mode = 0o600): Promise<void> => writeOff(target, bytes, mode, false);
+export const writeFresh = (target: string, bytes: Uint8Array | string, mode = 0o600): Promise<void> =>
+  inOrder(target, () => replaceOff(target, bytes, mode, false));
+
+/** `writeFresh`, its folder made (only the node's to read) where there is none. */
+export const writeInto = (target: string, bytes: Uint8Array | string, mode = 0o600): Promise<void> =>
+  inOrder(target, async () => {
+    await mkdir(dirname(target), { recursive: true, mode: 0o700 });
+    await replaceOff(target, bytes, mode, false);
+  });
 
 /** `writeAtomic` off the event loop: the disk holds it once this is done, for what no one writes again. */
-export const writeSynced = (target: string, bytes: Uint8Array | string, mode = 0o600): Promise<void> => writeOff(target, bytes, mode, true);
+export const writeSynced = (target: string, bytes: Uint8Array | string, mode = 0o600): Promise<void> =>
+  inOrder(target, () => replaceOff(target, bytes, mode, true));
 
-async function writeOff(target: string, bytes: Uint8Array | string, mode: number, synced: boolean): Promise<void> {
+/** `writeFresh`, unless the file already says the same: a change to a bot's variables looks at every session's. */
+export const writeChanged = (target: string, text: string): Promise<void> =>
+  inOrder(target, async () => {
+    const info = await lstat(target).catch(() => undefined);
+    if (info?.isFile() && (info.mode & 0o777) === 0o600 && (await readFile(target, "utf8")) === text) return;
+    await replaceOff(target, text, 0o600, false);
+  });
+
+async function replaceOff(target: string, bytes: Uint8Array | string, mode: number, synced: boolean): Promise<void> {
   const tmp = beside(target);
   try {
     const file = await open(tmp, "wx", mode);
@@ -32,26 +64,14 @@ async function writeOff(target: string, bytes: Uint8Array | string, mode: number
   }
 }
 
-/** `writeAtomic` for a session's files that every start writes again: the next read finds it, and it goes to the disk
- * behind the answer. */
-export function writeNow(target: string, bytes: Uint8Array | string, mode = 0o600): void {
-  replaceWith(target, bytes, mode, false);
-  void open(target)
-    .then((file) => file.sync().finally(() => file.close()))
-    // Written again or gone with its session meanwhile.
-    .catch(() => {});
-}
-
+/** `writeSynced`, holding up every agent of the machine for as long as the disk is busy: only for what is written now
+ * and then by a person's hand, or by a program of its own. */
 export function writeAtomic(target: string, bytes: Uint8Array | string, mode = 0o600): void {
-  replaceWith(target, bytes, mode, true);
-}
-
-function replaceWith(target: string, bytes: Uint8Array | string, mode: number, synced: boolean): void {
   const tmp = beside(target);
   const fd = openSync(tmp, "wx", mode);
   try {
     writeSync(fd, typeof bytes === "string" ? Buffer.from(bytes) : bytes);
-    if (synced) fsyncSync(fd);
+    fsyncSync(fd);
   } finally {
     closeSync(fd);
   }

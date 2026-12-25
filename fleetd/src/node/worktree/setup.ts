@@ -5,7 +5,8 @@
 // Nor where the agent's box starts from its bot's computer image (../place/image.ts), which ran the same commands with the
 // same inputs, unless they wrote into the checkout, which an image doesn't hold.
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, statSync } from "node:fs";
+import { rm, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import type { Place } from "../place/index.ts";
 import type { Env } from "../util.ts";
@@ -70,12 +71,11 @@ export function invalidate(cwd: string): void {
 }
 
 /** Records that the worktree at `cwd` was set up with this digest; none clears it. */
-export function record(cwd: string, d: string | undefined): void {
+export async function record(cwd: string, d: string | undefined): Promise<void> {
   const dir = gitDir(cwd);
   if (!dir) return;
   try {
-    if (d) writeFileSync(join(dir, MARKER), `${d}\n`);
-    else if (existsSync(join(dir, MARKER))) rmSync(join(dir, MARKER));
+    await (d ? writeFile(join(dir, MARKER), `${d}\n`) : rm(join(dir, MARKER), { force: true }));
   } catch (error) {
     console.warn(`setup digest not saved for ${cwd}: ${String(error)}`);
   }
@@ -96,7 +96,7 @@ export async function run(
 ): Promise<Outcome> {
   const d = digest(setup, cwd);
   if (image && !image.worktree && (setup.commands ?? []).length) {
-    record(cwd, d);
+    await record(cwd, d);
     return { kind: "image", builtAt: image.builtAt };
   }
   if (d && reusable(cwd, d)) return { kind: "reused" };
@@ -111,10 +111,10 @@ export async function run(
     ended(i, one);
     ran.push(one);
     if (!ok(one)) {
-      record(cwd, undefined);
+      await record(cwd, undefined);
       return { kind: "failed", ran, skipped: commands.slice(i + 1) };
     }
   }
-  record(cwd, d);
+  await record(cwd, d);
   return { kind: "done", ran };
 }

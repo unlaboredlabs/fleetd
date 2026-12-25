@@ -3,7 +3,8 @@ import { parseRepo, hostOf, withoutHttpUsername } from "../../shared/git_host.ts
 import type { GitTools } from "../../shared/git_agent.ts";
 import { isGithubToken } from "../repos/github.ts";
 import { ghAt } from "../runner/gh_first.ts";
-import { existsSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
+import { rm, writeFile } from "node:fs/promises";
 import { ANSWER_MS } from "../sandbox/box.ts";
 import { type BoxFs, noRecentGh, q, sh } from "../sandbox/remote/box_files.ts";
 import { isAbsolute, join } from "node:path";
@@ -93,13 +94,13 @@ export async function pushTaskBranch(cwd: string, taskBranch: string, token?: st
     const inBox = `g=$(git -C ${q(cwd)} rev-parse --absolute-git-dir) || exit 1\n`;
     try {
       if (box) await sh(box, "marking a push", inBox + `: > "$g/${name}" && ${noRecentGh}`, {}, MARK_TIMEOUT_SEC);
-      else writeFileSync(mark, "");
+      else await writeFile(mark, "");
       if (inProgressOp(gitDir) || !await beforePr(cwd, remoteName, taskBranch, token, tools)) return "skipped";
       await gitRemote(cwd, ["push", "--no-verify", remoteName, `${headSha}:refs/heads/${taskBranch}`], PUSH_TIMEOUT_MS, token);
       return "pushed";
     } finally {
       if (box) await sh(box, "clearing a push", inBox + `rm -f "$g/${name}"`, {}, MARK_TIMEOUT_SEC);
-      else rmSync(mark, { force: true });
+      else await rm(mark, { force: true });
     }
   } catch {
     return "failed";

@@ -7,13 +7,14 @@
 // was left out, for people to see. So a wrong flag or variable never stops a bot.
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { ToolOptions, ToolOptionsAsk, ToolOptionsCall, ToolOptionsStart, ToolOptionsTold, ToolProof } from "../../shared/tool_options.ts";
 import { codingToolName, type CodingToolId, flagName, flagsProblem, isCodingTool, secretValue, type ToolFlag, variableProblem } from "../../shared/tool_options.ts";
 import { mkdirPrivate } from "../config.ts";
 import type { NodeBoxKey } from "../identity.ts";
 import { launchOf, programOf, type Start, startOnce, type Variables } from "../runner/tool_start.ts";
-import { fingerprintOf, writeAtomic, writeNow } from "../secrets/files.ts";
+import { fingerprintOf, writeAtomic, writeFresh } from "../secrets/files.ts";
 import { type Env, nowIso } from "../util.ts";
 import { applySecret, opened, readSecret } from "./accounts.ts";
 
@@ -246,10 +247,10 @@ export async function main(argv: string[]): Promise<number> {
 
 /** Keeps in the session's folder the secret values its tool started with, which are masked in all it reads and says; the
  * file goes with the last of them. */
-export function keepSessionVariables(dir: string, variables: Variables): void {
+export async function keepSessionVariables(dir: string, variables: Variables): Promise<void> {
   const file = join(dir, SESSION_FILE);
   const masked = variables.filter(([name, value]) => secretValue(name, value));
-  if (masked.length === 0) rmSync(file, { force: true });
-  else writeNow(file, JSON.stringify(masked));
+  if (masked.length === 0) await rm(file, { force: true });
+  else await writeFresh(file, JSON.stringify(masked));
 }
 export const sessionVariables = (dir: string): Variables => parsed<Variables>(join(dir, SESSION_FILE)) ?? [];

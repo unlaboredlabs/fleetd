@@ -328,14 +328,14 @@ export class Devices implements Screens {
       } catch (e) {
         throw new ToolError("failed", `The Android emulator did not start: ${(e as Error).message}.`, "try session_start again");
       }
-      return this.openOn(thread, cwd, purpose, lent, pool.sdk, started);
+      return await this.openOn(thread, cwd, purpose, lent, pool.sdk, started);
     } finally {
       this.starting.delete(thread);
     }
   }
 
   /** A session on an emulator lent to it, recorded and streamed from here. */
-  private openOn(thread: string, cwd: string, purpose: string, lent: Lent, sdk: Sdk, started: number): Record<string, unknown> {
+  private async openOn(thread: string, cwd: string, purpose: string, lent: Lent, sdk: Sdk, started: number): Promise<Record<string, unknown>> {
     const serial = lent.emulator.serial;
     try {
       writeConfig(this.home, thread, serial);
@@ -351,7 +351,7 @@ export class Devices implements Screens {
     try {
       // A host key's are what its agent's node sealed to this one; this node's own sessions' are its own.
       const secrets = sessionRoute(this.node).secretsOf(thread);
-      session = Session.open(
+      session = await Session.open(
         lent,
         sdk,
         { id, thread, cwd, purpose, dir: join(recordingsDir(this.home), id), home: this.home, secrets, steps: this.steps },
@@ -412,7 +412,7 @@ export class Devices implements Screens {
       }
       this.booting.delete(thread);
       if ("e" in done) throw new ToolError("failed", `The Android emulator did not start in your sandbox: ${done.e.message}.`, "do without it and say so in your result");
-      return this.openOn(thread, cwd, purpose, done.v.lent, done.v.sdk, started);
+      return await this.openOn(thread, cwd, purpose, done.v.lent, done.v.sdk, started);
     } finally {
       this.starting.delete(thread);
     }
@@ -510,7 +510,7 @@ export class Devices implements Screens {
     }
     // A recording a stopped node left (this one's or a Rust node's) is ended and sent too.
     const live = [...this.sessions.values()].map((s) => s.id).concat([...this.ending]);
-    for (const dir of waitingIn(recordingsDir(this.home), live, now)) await this.send(dir);
+    for (const dir of await waitingIn(recordingsDir(this.home), live, now)) await this.send(dir);
   }
 
   /** Ends the agent session's screen `id` if it is open here; whether it was. */
@@ -553,8 +553,7 @@ export class Devices implements Screens {
     const ok = item.status === "completed" && (kind.exitCode === undefined || kind.exitCode === 0);
     session.step("agent-device", { command: kind.command }, ok, kind.output, durationMs);
     if (session.control() === "handing_back") {
-      session.setControl("agent", "agent");
-      void this.report(session, "live");
+      void session.setControl("agent", "agent").then(() => this.report(session, "live"));
     }
   }
 
@@ -642,8 +641,7 @@ export class Devices implements Screens {
     const now = session.control();
     const next: BrowserControl = to === "human" ? "human" : now === "human" ? "handing_back" : now;
     this.pressed.delete(session.id);
-    session.setControl(next, frame.by);
-    void this.report(session, "live");
+    void session.setControl(next, frame.by).then(() => this.report(session, "live"));
   }
 
   /** The agent's environment for agent-device: the wrapper first on PATH, where agents get it. An agent in a hosted

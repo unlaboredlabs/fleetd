@@ -170,7 +170,7 @@ export class SimScreen {
       if (existsSync(this.controlFile)) this.controlNow = "human";
     }
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
-    this.writeMeta();
+    void this.writeMeta();
     const live = tools.live?.(this.udid);
     if (live) this.openVideo(resumed !== undefined);
     else this.setNote("no video: this Mac can't stream the simulator's screen");
@@ -267,12 +267,10 @@ export class SimScreen {
     };
   }
 
-  private writeMeta(endedAt?: string): void {
-    try {
-      writeMeta(this.dir, this.meta(endedAt));
-    } catch (e) {
-      console.warn(`iOS screen ${this.id}: session file not written: ${(e as Error).message}`);
-    }
+  private writeMeta(endedAt?: string): Promise<void> {
+    return writeMeta(this.dir, this.meta(endedAt)).catch((e: Error) => {
+      console.warn(`iOS screen ${this.id}: session file not written: ${e.message}`);
+    });
   }
 
   private frame(frame: Frame): void {
@@ -381,11 +379,7 @@ export class SimScreen {
       ...(result === undefined ? {} : { result: [...result].slice(0, RESULT_CHARS).join("") }),
       durationMs,
     };
-    try {
-      appendAction(this.dir, action, this.scrub, this.steps, this.id);
-    } catch (e) {
-      console.warn(`iOS screen ${this.id}: action not logged: ${(e as Error).message}`);
-    }
+    appendAction(this.dir, action, this.scrub, this.steps, this.id);
   }
 
   /** Stops the live view and a person's queue, finishes the video and gives the agent its agent-device back. */
@@ -395,7 +389,7 @@ export class SimScreen {
     if (note !== undefined) this.setNote(note);
     rmSync(this.controlFile, { force: true });
     this.closeVideo();
-    this.writeMeta(new Date().toISOString());
+    await this.writeMeta(new Date().toISOString());
     return recordedFiles(this.dir);
   }
 
@@ -576,7 +570,7 @@ export class SimScreens {
   /** Sends the recordings still waiting for the hub, a stopped node's among them. */
   async housekeep(now = Date.now()): Promise<void> {
     const live = this.recording().concat(this.others?.() ?? []);
-    for (const dir of waitingIn(recordingsDir(this.home), live, now)) await this.send(dir);
+    for (const dir of await waitingIn(recordingsDir(this.home), live, now)) await this.send(dir);
   }
 
   // ---- live view ----

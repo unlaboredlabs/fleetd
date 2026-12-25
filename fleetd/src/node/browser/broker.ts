@@ -174,7 +174,7 @@ export type BrokerHost = {
    */
   downloads?: (sessionId: string, box?: ScreenBox) => DownloadList | undefined;
   /** Removes the downloads of ended sessions once they are a day old. */
-  sweepDownloads?: (live: string[], now: number) => void;
+  sweepDownloads?: (live: string[], now: number) => void | Promise<void>;
   /**
    * The box's port where the agent's AGENT_BROWSER_CDP points (`driver`), relayed to this broker's proxy: given, a
    * hosted session's agent-browser commands run next to its Chrome in the box (box_driver.ts), the guest sending that
@@ -1244,7 +1244,7 @@ export class BrowserBroker {
     }
     const live = [...this.sessions.values()].map((o) => o.session.id).concat([...this.ending]);
     await this.host.recordings.sweep?.(live, now);
-    this.host.sweepDownloads?.(live, now);
+    await this.host.sweepDownloads?.(live, now);
   }
 
   /** A finished thread item of `thread`'s: an `agent-browser` command is a step of its live session. */

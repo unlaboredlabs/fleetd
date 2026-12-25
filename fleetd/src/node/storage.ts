@@ -1,5 +1,5 @@
-import { constants, lstatSync, readdirSync, realpathSync, renameSync, rmSync } from "node:fs";
-import { lstat, open, readdir, rm } from "node:fs/promises";
+import { constants, lstatSync, readdirSync, realpathSync } from "node:fs";
+import { lstat, open, readdir, rename, rm } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 import type { Ledger } from "./sessions/store.ts";
 import { protectStorage, scratchBusy } from "./storage_guard.ts";
@@ -54,7 +54,10 @@ async function removeTrash(path: string, expected: string): Promise<void> {
 export class Storage {
   readonly recording = new Set<string>();
   readonly removing = new Set<string>();
+  /** The folders being deleted, by their identity, as deleting one first moves it. */
   private readonly draining = new Map<string, Promise<void>>();
+  /** The folders on their way out of their place. */
+  private readonly leaving = new Map<string, Promise<unknown>>();
   private readonly canonical: string;
   /** Moved out of the way, but holding what only another user can delete: left alone until the node next starts. */
   private readonly stuck = new Set<string>();
@@ -218,7 +221,19 @@ export class Storage {
     return [...new Set([...volume, ...all])].map((owner) => owner.slice("session:".length));
   }
 
-  private detach(entry: Entry, nested: string[]): string | undefined {
+  /** Done once no folder is on its way out of `path`: it can be made again then, and not before. */
+  async left(path: string): Promise<void> {
+    await this.leaving.get(path)?.catch(() => {});
+  }
+
+  /** Moves the folder out of the way, off the event loop: a rename waits for as long as the disk is busy. */
+  private detach(entry: Entry, nested: string[]): Promise<string | undefined> {
+    const leaving = this.moveAside(entry, nested).finally(() => this.leaving.delete(entry.path));
+    this.leaving.set(entry.path, leaving);
+    return leaving;
+  }
+
+  private async moveAside(entry: Entry, nested: string[]): Promise<string | undefined> {
     const { path, owner, kind } = entry;
     if (kind === "worktree" || this.held(owner)) throw new Error(`${path} still held by ${owner}`);
     const id = identity(path);
@@ -239,7 +254,7 @@ export class Storage {
       this.db.run("INSERT OR IGNORE INTO storage_pending VALUES (?, ?)", [trash, JSON.stringify([path, ...nested.slice(0, RECEIPT_SAMPLE - 1)])]);
       this.db.run("UPDATE storage_paths SET trash = ? WHERE path = ?", [trash, path]);
     })();
-    renameSync(path, trash);
+    await rename(path, trash);
     this.db.run("UPDATE storage_paths SET path = trash WHERE path = ?", [path]);
     return trash;
   }
@@ -253,19 +268,28 @@ export class Storage {
   }
 
   async erase(path: string, nested: string[] = []): Promise<void> {
-    const running = this.draining.get(path);
-    if (running) return running;
     const entry = this.entry(path);
     if (!entry) return;
-    const trash = this.detach(entry, nested);
-    if (!trash || this.stuck.has(trash)) return;
-    const done = this.remove(trash, entry.identity).then(() => this.complete(entry, trash), (error: NodeJS.ErrnoException) => {
-      if (error.code !== "EACCES" && error.code !== "EPERM") throw error;
-      this.stuck.add(trash);
-      console.warn(`${trash} holds another user's files, which fleetd can't delete: ${error.message}`);
-    }).finally(() => this.draining.delete(trash));
-    this.draining.set(trash, done);
+    const running = this.draining.get(entry.identity);
+    if (running) return running;
+    const done = this.drain(entry, nested).finally(() => this.draining.delete(entry.identity));
+    this.draining.set(entry.identity, done);
     return done;
+  }
+
+  private async drain(entry: Entry, nested: string[]): Promise<void> {
+    const trash = await this.detach(entry, nested);
+    if (!trash || this.stuck.has(trash)) return;
+    try {
+      await this.remove(trash, entry.identity);
+    } catch (error) {
+      const { code, message } = error as NodeJS.ErrnoException;
+      if (code !== "EACCES" && code !== "EPERM") throw error;
+      this.stuck.add(trash);
+      console.warn(`${trash} holds another user's files, which fleetd can't delete: ${message}`);
+      return;
+    }
+    this.complete(entry, trash);
   }
 
   /** The folders only a person can delete, for the workspace's Doctor. */
@@ -305,11 +329,11 @@ export class Storage {
   }
 
   /** At a start, moves what only the node before this one used out of the way; `reconcile` deletes it. */
-  setAside(): void {
+  async setAside(): Promise<void> {
     for (const entry of this.entries()) {
       if (entry.trash || !["profile", "transfer", "node-temp"].includes(entry.kind) || entry.path === process.env.TMPDIR) continue;
       try {
-        this.detach(entry, []);
+        await this.detach(entry, []);
       } catch (error) {
         console.warn(`Storage kept ${entry.path}: ${error}`);
       }
@@ -348,8 +372,11 @@ export class Storage {
   }
 }
 
-export function discard(path: string): void {
+/** Deletes a folder of the node's: done once it is out of the way, its files going behind that. */
+export async function discard(path: string): Promise<void> {
   const storage = storageAt(path);
-  if (!storage) return rmSync(path, { recursive: true, force: true });
-  void storage.erase(path).catch((error) => console.warn(`Storage kept ${path}: ${error}`));
+  const kept = (error: unknown) => console.warn(`Storage kept ${path}: ${error}`);
+  if (!storage) return rm(path, { recursive: true, force: true }).catch(kept);
+  storage.erase(path).catch(kept);
+  await storage.left(path);
 }

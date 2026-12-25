@@ -8,6 +8,7 @@ import { appendFileSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { appendAction, Scrub, Steps } from "../../src/node/browser/record.ts";
 import { loadOrCreateBoxKey } from "../../src/node/identity.ts";
+import { changesMade } from "../../src/node/secrets/files.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
 import { tempHome } from "../helpers.ts";
 import { gitRepo, hubCalls, sealer, sessionConfig, until } from "./session-kit.ts";
@@ -76,6 +77,7 @@ test("a command printing a secret, whole and line by line, leaves only the marke
   // A screen's recording: its action log, scrubbed with the session's secrets.
   const dir = join(home.dir, "recording");
   appendAction(dir, { seq: 1, at: new Date(0).toISOString(), offsetMs: 0, tool: "eval", args: {}, ok: true, result: outputs.join("") + KEY, durationMs: 1 } as never, new Scrub(service.secretsFor("s1")), new Steps(), "s1");
+  await changesMade();
   const log = readFileSync(join(dir, "actions.jsonl"), "utf8");
   expect(log).toContain("***APP_KEY***");
   for (const text of [JSON.stringify(items), JSON.stringify(service.store.session("s1")?.summary), said, log]) expect(leaks(text)).toEqual([]);

@@ -138,7 +138,7 @@ const ioCode = (error: unknown) => (error as { code?: string }).code ?? "an unex
 const head = (text: string) => headUtf16(text, 500);
 
 /** Handles one `secret_deliver` and always answers it. Errors name the sink, never the value. */
-export function deliverSecret(frame: SecretDeliver, ctx: SecretsContext): SecretResult {
+export async function deliverSecret(frame: SecretDeliver, ctx: SecretsContext): Promise<SecretResult> {
   const fail = (error: string): SecretResult => ({ id: frame.id, error: head(error) });
   if (!ctx.boxKey) return fail("this node takes no secrets: it has no box key");
   const sink = parseSecretSink(frame.sink);
@@ -153,8 +153,7 @@ export function deliverSecret(frame: SecretDeliver, ctx: SecretsContext): Secret
     if (!plain) return fail(notSealed);
     const fingerprint = fingerprintOf(plain);
     try {
-      deliverOrderVar(ctx.home, frame.projectId, sink.path, name, plain);
-      ctx.orderDelivered?.(frame.projectId, sink.path, name);
+      await deliverOrderVar(ctx.home, frame.projectId, sink.path, name, plain, () => ctx.orderDelivered?.(frame.projectId!, sink.path, name));
     } catch (error) {
       return fail((error as Error).message);
     } finally {

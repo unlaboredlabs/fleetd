@@ -74,7 +74,7 @@ test("vault variables reach shell commands via CLAUDE_ENV_FILE without leaking i
   expect(saved.secrets.map((s: { name: string }) => s.name)).toEqual(["STRIPE_KEY", "ANTHROPIC_API_KEY"]);
   const ctx = { machineId: "devbox", roots: [repo], home: nodeHome, boxKey };
   for (const [name, value] of [["DEPLOY_TOKEN", ORDER_SECRET], ["SHARED", "from-order"]] as const) {
-    const delivered = deliverSecret({ id: `d-${name}`, sink: "order:devbox:W7", sealed: sealed(value), secretKey: `vault.${name}`, envName: name, projectId: "p1" } as never, ctx);
+    const delivered = await deliverSecret({ id: `d-${name}`, sink: "order:devbox:W7", sealed: sealed(value), secretKey: `vault.${name}`, envName: name, projectId: "p1" } as never, ctx);
     expect(delivered.error).toBeUndefined();
   }
   // The node's files are its own: 0600.
@@ -170,13 +170,13 @@ test("a session that only reads or reviews takes its order's read tokens, never 
     deliverSecret({ id: `d-${order}-${name}`, sink: `order:devbox:${order}`, sealed: sealed(value), secretKey: `vault.${name}`, envName: name, projectId: "p2" } as never, ctx);
   // As the hub hands them: the writer's under the usual names, the read ones under fleetd's own.
   for (const [name, value] of [["GH_TOKEN", WRITE], ["FLEETD_GIT_TOKEN", HOST_WRITE], ["FLEETD_READ_GH_TOKEN", READ], ["FLEETD_READ_GIT_TOKEN", HOST_READ], ["DEPLOY_TOKEN", ORDER_SECRET]] as const) {
-    expect(hand("W21", name, value).error).toBeUndefined();
+    expect((await hand("W21", name, value)).error).toBeUndefined();
   }
   // A read token's place takes only a token of the host, as the writer's does.
-  expect(hand("W21", "FLEETD_READ_GIT_TOKEN", "not-a-host-token").error).toBeDefined();
+  expect((await hand("W21", "FLEETD_READ_GIT_TOKEN", "not-a-host-token")).error).toBeDefined();
   // An order whose read token hasn't come holds its writer's alone.
-  expect(hand("W22", "GH_TOKEN", WRITE).error).toBeUndefined();
-  expect(hand("W22", "FLEETD_GIT_TOKEN", HOST_WRITE).error).toBeUndefined();
+  expect((await hand("W22", "GH_TOKEN", WRITE)).error).toBeUndefined();
+  expect((await hand("W22", "FLEETD_GIT_TOKEN", HOST_WRITE)).error).toBeUndefined();
   const launch = (sessionId: string, orderId: string, read: boolean) =>
     ok("launch", { sessionId, projectId: "p2", orderId, runtimeMode: "full-access", workspace: { type: "root" }, role: "worker", prompt: `typed ${WRITE} and ${READ}`, runId: `r-${sessionId}`, ...(read ? { repoAccess: "read" } : {}) });
   await launch("s-writer", "W21", false);
@@ -211,7 +211,7 @@ test("a session that only reads or reviews takes its order's read tokens, never 
   for (const id of ["s-writer", "s-reader"]) expect(summary(id)?.latestAssistantTail).toBe("ok: typed ***GH_TOKEN*** and ***FLEETD_READ_GH_TOKEN***");
   // A renewed read token reaches the reader at its next command, and the writer's script stays the writer's.
   const RENEWED = "ghs_readers0token0Secr3t0005";
-  expect(hand("W21", "FLEETD_READ_GH_TOKEN", RENEWED).error).toBeUndefined();
+  expect((await hand("W21", "FLEETD_READ_GH_TOKEN", RENEWED)).error).toBeUndefined();
   expect(shellEnvOf("s-reader", ["GH_TOKEN"])[0] === RENEWED).toBe(true);
   expect(seen("s-writer")[0]).toBe("writer's");
   // Taken back, it is gone from the reader, which never falls back to the writer's.
@@ -267,7 +267,7 @@ for (const runner of ["Codex", "Claude"]) test(`${runner} picks up an order vari
     expect(masker().empty).toBe(true);
     expect(probe()).toEqual(shells.map(() => 1));
     const ctx = { machineId: "devbox", roots: [repo], home: nodeHome, boxKey, orderDelivered: service.orderDelivered.bind(service) };
-    const delivered = deliverSecret({ id: "late", sink: `order:devbox:${orderId}`, projectId: "p2", secretKey: "devbox.late_var", sealed: sealed("devbox-fixture-only") } as never, ctx);
+    const delivered = await deliverSecret({ id: "late", sink: `order:devbox:${orderId}`, projectId: "p2", secretKey: "devbox.late_var", sealed: sealed("devbox-fixture-only") } as never, ctx);
     expect(delivered.error).toBeUndefined();
     expect(masker().empty).toBe(false);
     await ok("send", { sessionId, runId: "next", text: "check presence" });

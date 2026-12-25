@@ -38,7 +38,7 @@ test("a bot's profile from before is its own, one browser at a time, and keeps o
   for (const file of ["History", "Login Data", "Cookies"]) writeFileSync(join(def, file), "x");
   writeFileSync(join(def, "Preferences"), JSON.stringify({ intl: { accept_languages: "de" }, profile: { name: "x" } }));
   symlinkSync("devbox-123", join(ada.dir, "SingletonLock"));
-  readyKept(ada.dir);
+  await readyKept(ada.dir);
   expect(existsSync(join(def, "Cookies"))).toBe(true);
   for (const gone of ["Cache", "History", "Login Data"]) expect(existsSync(join(def, gone))).toBe(false);
   expect(() => lstatSync(join(ada.dir, "SingletonLock"))).toThrow();

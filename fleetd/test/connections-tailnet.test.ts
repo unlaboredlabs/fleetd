@@ -137,7 +137,7 @@ test("a machine off the tailnet reaches a tailnet MCP server through the workspa
     await refresh();
     expect(viaHub()).toBe(true);
     expect(relayed(tinyServer)).toBe(true);
-    expect(JSON.parse(sessionConfig(nodeHome, { role: "writer", config: { userServers: false, servers: [tinyServer] } }, undefined, session, (n) => ({ type: "stdio", command: "fleetd", args: ["mcp-relay", "--server", n] })).json)).toEqual({
+    expect(JSON.parse((await sessionConfig(nodeHome, { role: "writer", config: { userServers: false, servers: [tinyServer] } }, undefined, session, (n) => ({ type: "stdio", command: "fleetd", args: ["mcp-relay", "--server", n] }))).json)).toEqual({
       mcpServers: { tiny: { type: "stdio", command: "fleetd", args: ["mcp-relay", "--server", "tiny"] } },
     });
     // Only to the server's own address.
@@ -170,7 +170,7 @@ test("a machine off the tailnet reaches a tailnet MCP server through the workspa
     setLocalTailscale(async () => ({ running: true, suffix: "tail1234.ts.net" }));
     await refresh();
     expect(relayed(tinyServer)).toBe(false);
-    expect(JSON.parse(sessionConfig(nodeHome, { role: "writer", config: { userServers: false, servers: [tinyServer] } }, undefined, session).json).mcpServers.tiny).toEqual({
+    expect(JSON.parse((await sessionConfig(nodeHome, { role: "writer", config: { userServers: false, servers: [tinyServer] } }, undefined, session)).json).mcpServers.tiny).toEqual({
       type: "http",
       url: `http://${NAME}:8765/mcp`,
       headers: { "X-Who": "fleetd" },

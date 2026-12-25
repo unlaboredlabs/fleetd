@@ -63,13 +63,13 @@ test("a sealed secret lands in its env sink (0600) and an approved command reads
     const sealed = Buffer.from(box.seal(new TextEncoder().encode("s3cr3t-value"))).toString("base64");
     const env = join(home.dir, "app.env");
     writeFileSync(env, "export STRIPE_KEY=old\nOTHER=1\nSTRIPE_KEY=dup\n");
-    const result = deliverSecret({ id: "d1", sink: `env:devbox:${env}`, sealed, secretKey: "stripe.key" }, ctx);
+    const result = await deliverSecret({ id: "d1", sink: `env:devbox:${env}`, sealed, secretKey: "stripe.key" }, ctx);
     expect(result.fingerprint).toMatch(/^[0-9a-f]{8}$/);
     expect(readFileSync(env, "utf8")).toBe("export STRIPE_KEY=s3cr3t-value\nOTHER=1\n");
     expect(statSync(env).mode & 0o777).toBe(0o600);
-    expect(deliverSecret({ id: "d2", sink: `env:other:${env}`, sealed, secretKey: "stripe.key" }, ctx).error).toBe("the sink is on other, not on devbox");
-    expect(deliverSecret({ id: "d3", sink: "env:devbox:/etc/x", sealed, secretKey: "stripe.key" }, ctx).error).toContain("outside cmdRoots");
-    expect(deliverSecret({ id: "d4", sink: `file:devbox:${home.dir}/k`, sealed: "AAAA", secretKey: "k" }, ctx).error).toContain("was not sealed to devbox");
+    expect((await deliverSecret({ id: "d2", sink: `env:other:${env}`, sealed, secretKey: "stripe.key" }, ctx)).error).toBe("the sink is on other, not on devbox");
+    expect((await deliverSecret({ id: "d3", sink: "env:devbox:/etc/x", sealed, secretKey: "stripe.key" }, ctx)).error).toContain("outside cmdRoots");
+    expect((await deliverSecret({ id: "d4", sink: `file:devbox:${home.dir}/k`, sealed: "AAAA", secretKey: "k" }, ctx)).error).toContain("was not sealed to devbox");
 
     const gated = new GatedRuns(home.dir, "devbox");
     const run = { id: "g1", argv: ["sh", "-c", "echo key=$K"], cwd: home.dir, timeoutSec: 10, secretEnv: [{ name: "K", secretKey: "stripe.key" }], requestId: "Q1" };
@@ -145,7 +145,7 @@ test("a sink whose folders are missing gets them (0700) under the roots, never o
     const ctx: SecretsContext = { machineId: "devbox", roots: [root], home: home.dir, boxKey: box };
     const sealed = Buffer.from(box.seal(new TextEncoder().encode("s3cr3t-value"))).toString("base64");
     const env = join(root, ".config", "orvo", "production.env");
-    const result = deliverSecret({ id: "d1", sink: `env:devbox:${env}`, sealed, secretKey: "orvo.key" }, ctx);
+    const result = await deliverSecret({ id: "d1", sink: `env:devbox:${env}`, sealed, secretKey: "orvo.key" }, ctx);
     expect(result.error).toBeUndefined();
     expect(readFileSync(env, "utf8")).toBe("ORVO_KEY=s3cr3t-value\n");
     expect(statSync(join(root, ".config")).mode & 0o777).toBe(0o700);
@@ -153,10 +153,10 @@ test("a sink whose folders are missing gets them (0700) under the roots, never o
     const ran = await runGated({ id: "g1", argv: ["sh", "-c", "echo key=$K"], cwd: root, timeoutSec: 10, secretEnv: [{ name: "K", secretKey: "orvo.key" }] }, ctx);
     expect(ran).toMatchObject({ exitCode: 0, outputTail: "key=[secret]\n" });
     // Outside the roots, through a symlink or not, nothing is created.
-    const viaLink = deliverSecret({ id: "d2", sink: `env:devbox:${join(root, "link", "new", "x.env")}`, sealed, secretKey: "orvo.key" }, ctx);
+    const viaLink = await deliverSecret({ id: "d2", sink: `env:devbox:${join(root, "link", "new", "x.env")}`, sealed, secretKey: "orvo.key" }, ctx);
     expect(viaLink.error).toContain("outside cmdRoots");
     expect(existsSync(join(outside, "new"))).toBe(false);
-    const beside = deliverSecret({ id: "d3", sink: `file:devbox:${join(outside, "a", "b")}`, sealed, secretKey: "k" }, ctx);
+    const beside = await deliverSecret({ id: "d3", sink: `file:devbox:${join(outside, "a", "b")}`, sealed, secretKey: "k" }, ctx);
     expect(beside.error).toContain("outside cmdRoots");
     expect(existsSync(join(outside, "a"))).toBe(false);
   } finally {
@@ -170,8 +170,8 @@ test("an approved command of order W reads a secret delivered to order:<machine>
     const box = loadOrCreateBoxKey(home.dir);
     const ctx: SecretsContext = { machineId: "devbox", roots: [home.dir], home: home.dir, boxKey: box };
     const seal = (v: string) => Buffer.from(box.seal(new TextEncoder().encode(v))).toString("base64");
-    deliverSecret({ id: "o1", sink: "order:devbox:W21", sealed: seal("dummy-order-value"), secretKey: "stripe.live_key", projectId: "p1" }, ctx);
-    deliverSecret({ id: "o2", sink: "order:devbox:W21", sealed: seal("dummy-named"), secretKey: "gh.token", envName: "GH_TOKEN", projectId: "p1" }, ctx);
+    await deliverSecret({ id: "o1", sink: "order:devbox:W21", sealed: seal("dummy-order-value"), secretKey: "stripe.live_key", projectId: "p1" }, ctx);
+    await deliverSecret({ id: "o2", sink: "order:devbox:W21", sealed: seal("dummy-named"), secretKey: "gh.token", envName: "GH_TOKEN", projectId: "p1" }, ctx);
     const gated = new GatedRuns(home.dir, "devbox");
     const run = {
       id: "g1",
@@ -193,7 +193,7 @@ test("an approved command of order W reads a secret delivered to order:<machine>
     expect(none.error).toContain("run this command again with workstreamId W21");
     // A Vault variable of the order comes as vault.env under its own name: the entry names it, else the error lists the
     // order's names (never a value).
-    deliverSecret({ id: "o3", sink: "order:devbox:W21", sealed: seal("dummy-vault"), secretKey: "vault.env", envName: "stripe_Key", projectId: "p1" }, ctx);
+    await deliverSecret({ id: "o3", sink: "order:devbox:W21", sealed: seal("dummy-vault"), secretKey: "vault.env", envName: "stripe_Key", projectId: "p1" }, ctx);
     const vaultRun = { ...run, argv: ["sh", "-c", 'test "$V" = dummy-vault && echo ok'], secretEnv: [{ name: "V", secretKey: "stripe.key" }] };
     const unnamed = await gated.run({ ...vaultRun, id: "g5", requestId: "Q5" }, "hub-1", ctx);
     expect(unnamed.error).toBe(
@@ -230,7 +230,7 @@ test("an approved command reads its bot's vault variable by name; the order's ow
     const named = { ...frame, id: "g3", secretEnv: [{ name: "DATABENTO_API_KEY", secretKey: "vault.env", envName: "DATABENTO_API_KEY" }] };
     expect(await runGated(named, ctx)).toMatchObject({ exitCode: 0, outputTail: "set [secret]\n" });
     // The order's variable of the same name is ahead of the bot's.
-    deliverSecret({ id: "o1", sink: "order:devbox:W31", sealed: seal("dummy-order-value"), secretKey: "databento.api_key", projectId: "p1" }, ctx);
+    await deliverSecret({ id: "o1", sink: "order:devbox:W31", sealed: seal("dummy-order-value"), secretKey: "databento.api_key", projectId: "p1" }, ctx);
     const ordered = { ...frame, id: "g4", orderId: "W31", argv: ["sh", "-c", 'test "$DATABENTO_API_KEY" = dummy-order-value && echo ok'] };
     expect(await runGated(ordered, ctx)).toMatchObject({ exitCode: 0, outputTail: "ok\n" });
     // Another bot's command, or one naming no bot, still gets today's refusal, without the value.
@@ -261,7 +261,7 @@ test("a refused command suggests only a matching Vault variable of its own bot",
 
     // A broken local sink takes precedence even with an explicit envName. Keep the command's alias in the hint.
     const path = join(home.dir, "app.env");
-    expect(deliverSecret({ id: "d1", sink: `env:devbox:${path}`, sealed, secretKey: "hf.old" }, ctx).error).toBeUndefined();
+    expect((await deliverSecret({ id: "d1", sink: `env:devbox:${path}`, sealed, secretKey: "hf.old" }, ctx)).error).toBeUndefined();
     writeFileSync(path, "");
     const alias = await runGated({ ...frame, secretEnv: [{ name: "TOKEN", secretKey: "hf.old", envName: "HF_TOKEN" }] }, ctx);
     expect(alias.error).toContain('{"name":"TOKEN","secretKey":"vault.env","envName":"HF_TOKEN"}');
@@ -322,7 +322,7 @@ test("a value the hub sends with one approved command is used for that run alone
 
     // The command's own order's variable of that name still comes first.
     const seal = (v: string) => Buffer.from(box.seal(Buffer.from(v))).toString("base64");
-    deliverSecret({ id: "o1", sink: "order:devbox:W31", sealed: seal("dummy-order-value"), secretKey: "vault.env", envName: "PROD_KEY", projectId: "p1" }, ctx);
+    await deliverSecret({ id: "o1", sink: "order:devbox:W31", sealed: seal("dummy-order-value"), secretKey: "vault.env", envName: "PROD_KEY", projectId: "p1" }, ctx);
     const ordered = { ...frame, id: "g8", orderId: "W31", argv: ["sh", "-c", 'test "$PROD_KEY" = dummy-order-value && echo order'] };
     expect(await runGated(ordered, ctx)).toMatchObject({ exitCode: 0, outputTail: "order\n" });
   } finally {
@@ -345,7 +345,7 @@ test("a computer image's build gets the bot's own variables, never an order's", 
     const seal = (v: string) => Buffer.from(box.seal(Buffer.from(v))).toString("base64");
     applyProjectEnv(home.dir, "p1", [{ name: "EVERY_AGENT", sealed: seal("dummy-every-agent"), kind: "secret" }], [], box);
     // A variable kept for the orders that name it reaches the computer only as an order's variable.
-    deliverSecret({ id: "o1", sink: "order:devbox:W31", sealed: seal("dummy-named-only"), secretKey: "vault.env", envName: "NAMED_ONLY", projectId: "p1" }, ctx);
+    await deliverSecret({ id: "o1", sink: "order:devbox:W31", sealed: seal("dummy-named-only"), secretKey: "vault.env", envName: "NAMED_ONLY", projectId: "p1" }, ctx);
     const image = service.imageVars("p1");
     expect(image.env.EVERY_AGENT).toBe("dummy-every-agent");
     expect(image.env).not.toHaveProperty("NAMED_ONLY");
@@ -370,7 +370,7 @@ test("Vault guidance accounts for order overrides and local sinks keyed vault.en
       secretEnv: [{ name: "HF_TOKEN", secretKey: "hf.key" }],
     };
     const source = { projectId: "p1", secretKey: "vault.env" };
-    expect(deliverSecret({ ...source, id: "d1", sink: "order:devbox:W31", envName: "HF_TOKEN", sealed: seal("order-fixture") }, ctx).error).toBeUndefined();
+    expect((await deliverSecret({ ...source, id: "d1", sink: "order:devbox:W31", envName: "HF_TOKEN", sealed: seal("order-fixture") }, ctx)).error).toBeUndefined();
     const order = await runGated({ ...frame, orderId: "W31" }, ctx);
     expect(order.error).toContain("order's variable takes precedence");
     expect(order.error).toContain("omit workstreamId");
@@ -378,7 +378,7 @@ test("Vault guidance accounts for order overrides and local sinks keyed vault.en
     expect(await runGated({ ...frame, secretEnv: [entry] }, ctx)).toMatchObject({ exitCode: 0, outputTail: "bot\n" });
 
     const sink = `env:devbox:${home.dir}/app.env`;
-    expect(deliverSecret({ ...source, id: "d2", sink, envName: "OTHER_NAME", sealed: seal("sink-fixture") }, ctx).error).toBeUndefined();
+    expect((await deliverSecret({ ...source, id: "d2", sink, envName: "OTHER_NAME", sealed: seal("sink-fixture") }, ctx)).error).toBeUndefined();
     const local = await runGated(frame, ctx);
     expect(local.error).toContain("local sink takes precedence for vault.env");
     expect(local.error).not.toContain("{");

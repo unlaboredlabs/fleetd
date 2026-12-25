@@ -8,7 +8,8 @@
 //   apps launched as the node's user with a fresh home directory in the display's own folder, which goes with them.
 import { type ChildProcess, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
+import { chmod, mkdir, open, rm, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import type { Runtime } from "./container.ts";
 import { NAME_PREFIX } from "./container.ts";
@@ -181,14 +182,14 @@ export class Display implements Lent {
     const tag = hex(new Uint8Array(randomBytes(6)));
     const dir = join(settings.root, tag);
     try {
-      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      await mkdir(dir, { recursive: true, mode: 0o700 });
     } catch (e) {
       throw new Error(`cannot make ${dir}: ${(e as Error).message}`);
     }
     try {
       return settings.backend === "xvfb" ? await Display.startXvfb(settings, dir, cookie) : await Display.startContainer(settings, dir, cookie, tag, mount);
     } catch (e) {
-      rmSync(dir, { recursive: true, force: true });
+      await rm(dir, { recursive: true, force: true });
       throw e;
     }
   }
@@ -198,11 +199,11 @@ export class Display implements Lent {
     if (!xvfb) throw new Error("this machine has no Xvfb");
     const auth = join(dir, "xauth");
     try {
-      writeFileSync(auth, xauth(cookie), { mode: 0o600 });
+      await writeFile(auth, xauth(cookie), { mode: 0o600 });
     } catch (e) {
       throw new Error(`cannot write the X cookie: ${(e as Error).message}`);
     }
-    for (const sub of ["home", "run"]) mkdirSync(join(dir, sub), { recursive: true, mode: 0o700 });
+    for (const sub of ["home", "run"]) await mkdir(join(dir, sub), { recursive: true, mode: 0o700 });
     let last = "";
     // A number another X server takes meanwhile is tried again with the next.
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -210,14 +211,14 @@ export class Display implements Lent {
       if (number === undefined) throw new Error("every X display number from 100 to 599 is taken");
       try {
         const log = join(dir, "xvfb.log");
-        const out = openSync(log, "w");
+        const out = await open(log, "w");
         let child: Child;
         try {
           const args = [`:${number}`, "-screen", "0", `${SIZE[0]}x${SIZE[1]}x24`, "-nolisten", "tcp", "-nolisten", "local", "-noreset", "-auth", auth];
           // At the agent OOM score, so memory pressure takes the desktop before the node (oom.ts).
-          child = track(spawn(...agentSpawn(xvfb, args), { stdio: ["ignore", out, out], detached: true }));
+          child = track(spawn(...agentSpawn(xvfb, args), { stdio: ["ignore", out.fd, out.fd], detached: true }));
         } finally {
-          closeSync(out);
+          await out.close();
         }
         const pid = child.proc.pid;
         if (pid === undefined) {
@@ -226,7 +227,7 @@ export class Display implements Lent {
         }
         // With its start time: a cleanup after a reboot kills only this process, never one that took its pid.
         try {
-          writeFileSync(join(dir, "xvfb.pid"), `${pid} ${startTime(pid) ?? ""}`);
+          await writeFile(join(dir, "xvfb.pid"), `${pid} ${startTime(pid) ?? ""}`);
         } catch {}
         const socket = join(x11Dir(settings), `X${number}`);
         try {
@@ -247,7 +248,7 @@ export class Display implements Lent {
         const wm = (settings.windowManagers ?? WINDOW_MANAGERS).map((w) => (w.startsWith("/") ? w : onPath(w))).find((p) => p !== undefined);
         if (wm) {
           try {
-            display.spawnHost(wm, undefined, "wm.log");
+            await display.spawnHost(wm, undefined, "wm.log");
           } catch {}
         }
         return display;
@@ -262,18 +263,18 @@ export class Display implements Lent {
     const runtime = settings.runtime;
     if (!runtime) throw new Error("this machine has no container runtime");
     const sockets = join(dir, "x11");
-    mkdirSync(sockets, { recursive: true });
+    await mkdir(sockets, { recursive: true });
     // Xvfb in the container makes its socket here, as whichever user the runtime maps it to.
-    chmodSync(sockets, 0o1777);
+    await chmod(sockets, 0o1777);
     const auth = join(dir, "xauth");
     try {
-      writeFileSync(auth, xauth(cookie));
+      await writeFile(auth, xauth(cookie));
     } catch (e) {
       throw new Error(`cannot write the X cookie: ${(e as Error).message}`);
     }
-    chmodSync(auth, 0o644);
+    await chmod(auth, 0o644);
     // The display's folder is the node's own; the container's user must reach the two above through it.
-    chmodSync(dir, 0o711);
+    await chmod(dir, 0o711);
     const name = `${NAME_PREFIX}${tag}`;
     await runtime.run(name, settings.image, sockets, auth, mount);
     const socket = join(sockets, "X0");
@@ -320,16 +321,17 @@ export class Display implements Lent {
     return env;
   }
 
-  private spawnHost(command: string, cwd: string | undefined, log: string, env: Record<string, string> = this.hostEnv()): number {
-    const out = openSync(join(this.dir, log), "w");
+  private async spawnHost(command: string, cwd: string | undefined, log: string, env: Record<string, string> = this.hostEnv()): Promise<number> {
+    const out = await open(join(this.dir, log), "w");
     let child: Child;
     try {
+      if (this.dropped) throw new Error("the desktop ended");
       const at = cwd && isDir(cwd) ? cwd : join(this.dir, "home");
-      child = track(spawn("/bin/sh", ["-c", `${agentScoreLine()}${command}`], { cwd: at, env, stdio: ["ignore", out, out], detached: true }));
+      child = track(spawn("/bin/sh", ["-c", `${agentScoreLine()}${command}`], { cwd: at, env, stdio: ["ignore", out.fd, out.fd], detached: true }));
     } catch (e) {
       throw new Error(`cannot start it: ${(e as Error).message}`);
     } finally {
-      closeSync(out);
+      await out.close();
     }
     if (child.proc.pid === undefined) throw new Error("cannot start it");
     this.apps.push(child);
@@ -340,8 +342,8 @@ export class Display implements Lent {
    * the app a screen check tries (SessionLaunch.desktopStart), built and run from the worktree with this machine's tools,
    * which a container's image lacks. A host app reaches a container's X server by its socket's path. It goes with the
    * display's other apps. Its output: `start.log` in the display's folder. */
-  startHere(command: string, cwd: string): number {
-    for (const sub of ["home", "run"]) mkdirSync(join(this.dir, sub), { recursive: true, mode: 0o700 });
+  async startHere(command: string, cwd: string): Promise<number> {
+    for (const sub of ["home", "run"]) await mkdir(join(this.dir, sub), { recursive: true, mode: 0o700 });
     return this.spawnHost(command, cwd, "start.log", { ...this.hostEnv(), ...(this.container ? { DISPLAY: this.socket } : {}) });
   }
 
@@ -351,7 +353,7 @@ export class Display implements Lent {
     const settle = 500;
     if (this.container) return this.container.runtime.launch(this.container.name, command, cwd, n, settle);
     const log = `launch-${n}.log`;
-    const pid = this.spawnHost(command, cwd, log);
+    const pid = await this.spawnHost(command, cwd, log);
     await Bun.sleep(settle);
     const app = this.apps.find((c) => c.proc.pid === pid);
     return app?.exited ? { pid, exited: { code: app.exited.code, output: tail(join(this.dir, log), 1500) } } : { pid };
@@ -374,7 +376,7 @@ export class Display implements Lent {
       if (Number.isInteger(n)) forgetKilled(this.settings, n, xvfb.proc.pid);
     }
     if (this.container) await this.container.runtime.remove(this.container.name);
-    rmSync(this.dir, { recursive: true, force: true });
+    await rm(this.dir, { recursive: true, force: true });
   }
 }
 
@@ -433,7 +435,7 @@ export async function clearLeftovers(root: string, runtime: Runtime | undefined)
         cleared++;
       } catch {}
     }
-    rmSync(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true });
   }
   if (runtime) cleared += await runtime.removeLeftovers();
   return cleared;
