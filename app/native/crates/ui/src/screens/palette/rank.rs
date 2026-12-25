@@ -3,8 +3,10 @@
 //! lately rises.
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
-use super::{Group, Item};
+use super::Group;
+use super::items::{Action, Item};
 
 /// How often each row was run, and when last (ms since 1970).
 pub type Uses = BTreeMap<String, (u64, i64)>;
@@ -130,7 +132,7 @@ fn score(query: &str, letters: &[char], item: &Item) -> Option<i32> {
 
 /// The rows for what is typed, each group once, as places in `items`; with nothing typed the most used come first, and
 /// how many those are.
-pub fn rank(query: &str, items: &[Item], uses: &Uses, now: i64) -> (usize, Vec<usize>) {
+pub fn rank(query: &str, items: &[Rc<Item>], uses: &Uses, now: i64) -> (usize, Vec<usize>) {
     let use_of = |i: usize| uses.get(&items[i].id).map_or(0.0, |u| weight(u, now));
     let letters = letters(query);
     if letters.is_empty() {
@@ -167,11 +169,28 @@ pub fn rank(query: &str, items: &[Item], uses: &Uses, now: i64) -> (usize, Vec<u
     (0, found.into_iter().map(|(_, i)| i).collect())
 }
 
+/// A row's further actions for what is typed, as places in `actions`; in their own order with nothing typed.
+pub fn actions(query: &str, actions: &[Action]) -> Vec<usize> {
+    let letters = letters(query);
+    let found = |(i, action): (usize, &Action)| {
+        let score = if letters.is_empty() {
+            0
+        } else {
+            find(&letters, action.title)?.0
+        };
+        (score >= floor(&letters)).then_some((score, i))
+    };
+    let mut found: Vec<(i32, usize)> = actions.iter().enumerate().filter_map(found).collect();
+    found.sort_by_key(|&(score, _)| -score);
+    found.into_iter().map(|(_, i)| i).collect()
+}
+
 #[cfg(test)]
 mod tests {
+    use super::super::items::At;
     use super::*;
 
-    fn titles(query: &str, items: &[Item], uses: &Uses) -> Vec<String> {
+    fn titles(query: &str, items: &[Rc<Item>], uses: &Uses) -> Vec<String> {
         let (_, rows) = rank(query, items, uses, 0);
         rows.iter().map(|&i| items[i].title.clone()).collect()
     }
@@ -183,7 +202,11 @@ mod tests {
                 machine: "devbox".into(),
                 project: title.into(),
             };
-            Item::bot(id, title.into())
+            let at = At {
+                workspace: "w".into(),
+                bot: id,
+            };
+            Rc::new(Item::bot(at, title, None))
         };
         let all = [
             bot("desktop-notify"),
@@ -199,7 +222,7 @@ mod tests {
         assert_eq!(lit("та", "Штаб"), [(2, 6)]);
         // What was run often comes first when nothing is typed.
         let mut uses = Uses::new();
-        used(&mut uses, "bot:devbox/Штаб", 0);
+        used(&mut uses, "bot:w:devbox/Штаб", 0);
         assert_eq!(titles("", &all, &uses)[0], "Штаб");
     }
 }

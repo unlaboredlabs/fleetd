@@ -28,6 +28,16 @@ mod todo;
 
 use parts::Look;
 
+/// Shows what the open bot's lead and the person decided, in the History tab.
+pub fn decisions(s: &mut App) {
+    s.screens.plan.settled = true;
+}
+
+/// Shows what happened in the open bot, in the History tab.
+pub fn activity(s: &mut App) {
+    s.screens.plan.settled = false;
+}
+
 #[derive(Default)]
 pub struct State {
     bots: HashMap<BotId, Held>,

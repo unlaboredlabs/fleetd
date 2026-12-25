@@ -7,8 +7,9 @@
 #   TAG=edge .github/release/staple-sign.sh <asset> <the SHA-256 it had> <the SHA-256 it has now>
 #
 # What it signs is the release.signed that is there, checked (sign.sh verify), with that one line changed; one that
-# doesn't check stops it. Nothing to do, exit 0: the release has no release.signed yet (the next publish signs the
-# first), its line for the asset is the new one already, or is another build's (a publish replaced the app meanwhile).
+# doesn't check stops it, and so does a release of fleetd's own repo that has none: release.json is never signed in
+# its place. Nothing to do, exit 0: a fork's release has no release.signed yet (its next publish signs the first), its
+# line for the asset is the new one already, or is another build's (a publish replaced the app meanwhile).
 # Env: TAG, GH_TOKEN, UPDATES_PRIVATE_KEY_PEM (sign.sh says what happens without it).
 set -euo pipefail
 : "${TAG:?}"
@@ -34,6 +35,10 @@ held() {
 }
 
 if ! held "$work/was"; then
+  if [ "${GITHUB_REPOSITORY:-}" = unlaboredlabs/fleetd ]; then
+    echo "::error::$TAG has no release.signed: the stapled $asset's checksum has no signed file to go into, and release.json is not signed in its place" >&2
+    exit 1
+  fi
   echo "$TAG has no release.signed yet; the next publish signs its release.json"
   exit 0
 fi

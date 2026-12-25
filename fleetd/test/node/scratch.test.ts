@@ -220,6 +220,25 @@ test.each(["send", "takeover"])("a %s arriving during idle release continues the
   }
 });
 
+test.skipIf(process.platform !== "linux").each([
+  ["agent-browser's daemon, with the browser it opened,", false, "AGENT_BROWSER_DAEMON=1 exec -a agent-browser bash -c 'sleep 60 & echo; wait'"],
+  ["Codex's own code-mode program", false, "exec -a /opt/codex-code-mode-host bash -c 'echo; read x'"],
+  ["a command that only waits", true, "exec -a ssh bash -c 'echo; read x'"],
+])("%s keeps the scratch dir of an agent at work, and of a finished one: %p", async (_name, holds, command) => {
+  const home = tempHome();
+  const left = Bun.spawn(["bash", "-c", command], { env: { HOME: home.dir, PATH: process.env.PATH }, stdin: "pipe", stdout: "pipe", detached: true });
+  const host = { protocol: 1, hostPid: process.pid, pid: process.pid, marker: "" };
+  try {
+    await left.stdout.getReader().read();
+    expect(await scratchBusy([home.dir], 0, undefined, host)).toBe(true);
+    expect(await scratchBusy([home.dir], 0, undefined, host, true)).toBe(holds);
+  } finally {
+    process.kill(-left.pid, "SIGKILL");
+    await left.exited;
+    home.done();
+  }
+});
+
 test("takeover setup cannot claim an existing draft by making it ignored", async () => {
   const kit = await nodeKit();
   try {

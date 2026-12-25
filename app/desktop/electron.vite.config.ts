@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "electron-vite";
@@ -24,6 +25,10 @@ const license = { fileName: "licenses.md" };
 // anything but 64 hex is inlined as "unknown", exactly as when none is passed: main's contract then can't tell them apart.
 const shellInputs = process.env["MAIN_VITE_FLEETD_SHELL_INPUTS"] ?? "";
 
+// Who signs fleetd's releases, the list fleetd's other programs carry: the AppImage installs only an update the
+// signed rollout lists (src/main/update-signed.ts).
+const releaseCerts = readFileSync(resolve(import.meta.dirname, "../../fleetd/src/update/release-certs.pem"), "utf8");
+
 export default defineConfig({
   // zod and ws are bundled: loading zod's ESM build file by file took ~25 ms of startup, and ws's CommonJS files ~6 ms more.
   main: {
@@ -37,7 +42,10 @@ export default defineConfig({
         },
       },
     },
-    define: { "import.meta.env.MAIN_VITE_FLEETD_SHELL_INPUTS": JSON.stringify(/^[0-9a-f]{64}$/u.test(shellInputs) ? shellInputs : "unknown") },
+    define: {
+      "import.meta.env.MAIN_VITE_FLEETD_SHELL_INPUTS": JSON.stringify(/^[0-9a-f]{64}$/u.test(shellInputs) ? shellInputs : "unknown"),
+      "import.meta.env.MAIN_VITE_FLEETD_RELEASE_CERTS": JSON.stringify(releaseCerts),
+    },
   },
   // A sandboxed preload can't require anything but `electron`, so it is one self-contained CommonJS file.
   preload: {
