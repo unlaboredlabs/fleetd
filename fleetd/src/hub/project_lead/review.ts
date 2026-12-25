@@ -16,6 +16,7 @@
 // Rust's regex classes are Unicode (`\w`, `\d`, `\b`) and its `str::len` counts UTF-8 bytes: both are kept here.
 import type { CheckerNote, CheckerVerdict } from "../../shared/contracts.ts";
 import { called, gateway, never, neverNamed, neverWhy, sortedValue, words } from "../integrations/policy.ts";
+import { publicName } from "../../shared/public_name.ts";
 import { holdsToken, redact } from "../../shared/redact.ts";
 import { visit } from "./site_visit.ts";
 import { siteOf } from "./sites.ts";
@@ -573,8 +574,7 @@ export function plainRead(url: string, person: string[], reads: Read[]): boolean
   if (!parsed) return false;
   let isPublic = false;
   if (parsed.host && "domain" in parsed.host) {
-    const host = parsed.host.domain.replace(/\.+$/, "").toLowerCase();
-    isPublic = host.includes(".") && ![".local", ".localhost", ".internal", ".lan", ".home.arpa", ".ts.net"].some((end) => host.endsWith(end));
+    isPublic = publicName(parsed.host.domain);
   }
   const path = parsed.url.pathname;
   if (

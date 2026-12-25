@@ -11,6 +11,8 @@ import { uuidFrom } from "../executor/ids.ts";
 import { getOn, refOf } from "../people/store.ts";
 import { approvals } from "../project_lead/checker.ts";
 import { checkerSeams } from "../project_lead/checker_turn.ts";
+import { TaskRecords } from "../tasks/records.ts";
+import type { CallerAgent } from "../lead_calls/types.ts";
 import { LeadRecords, readWorkstream, threadOf } from "./records.ts";
 
 // An internal follow-up can continue specific existing orders without acting as their starters or
@@ -99,10 +101,13 @@ export function leadGroup(hub: Hub, project: ProjectRef, input: LeadInput | unde
 /**
  * The group a run goes to its node with (shared/lead_groups.ts): a person's, or background work's with whose it is, so
  * that person's message may join its turn. None for work of several people's orders, and for a confirmed automation's
- * run where the checker asks: a message in it would end the go-ahead its person gave it (`standing`).
+ * run where the checker asks: a message in it would end the go-ahead its person gave it (`standing`). None for work a
+ * new mail started either.
  */
 export function wireGroup(hub: Hub, project: ProjectRef, input: LeadInput | undefined): string | undefined {
   if (input?.kind !== "order" && input?.kind !== "background") return leadGroup(hub, project, input);
+  // A person's word in work a mail started would look like its go-ahead: it waits for a turn of its own.
+  if (ordersOf(input).some((id) => fromMail(hub, id))) return undefined;
   if (input.kind === "order" && approvals(hub.db.conn, project).mode === "checker" &&
     checkerSeams(hub).running(project, input.workstreamId).some((a) => a.confirmed)) return undefined;
   const starters = new Set(ordersOf(input).map((id) => readWorkstream(hub.db.conn, id)?.startedBy?.personId));
@@ -137,6 +142,29 @@ function turnInputs(hub: Hub, r: ProjectRef, threadId?: string): LeadInput[] | u
     inputs.push(input);
   }
   return inputs;
+}
+
+/** Whether a new mail started the order `id`, or work a mail started opened it. */
+export const fromMail = (hub: Hub, id: string): boolean => readWorkstream(hub.db.conn, id)?.fromMail === true;
+
+/**
+ * Whether the lead's current turn is, or may be, work a mail started: any order it is about is such an order, whoever's
+ * words entered it too. A turn that can't be read, or holds something nobody can be named for, may be while the bot has
+ * such an order open. Nothing goes out from one (automations/mail.ts `MAIL_NEVER_SENDS`).
+ */
+export function mailTurn(hub: Hub, r: ProjectRef, threadId?: string): boolean {
+  const inputs = turnInputs(hub, r, threadId);
+  if (inputs?.some((input) => ordersOf(input).some((id) => fromMail(hub, id)))) return true;
+  if (inputs?.every((input) => input.kind !== "unknown" && (input.kind !== "background" || ordersOf(input).length > 0))) return false;
+  return hub.db.all("SELECT 1 FROM workstreams WHERE machine_id = ? AND project_id = ? AND state = 'open' AND json_extract(data, '$.fromMail') = 1 LIMIT 1", [r.machineId, r.projectId]).length > 0;
+}
+
+/** Whether `agent` of the bot `r` does work a mail started: its lead's turn, or an agent's order. */
+export function mailWork(hub: Hub, r: ProjectRef, agent: CallerAgent, threadId?: string): boolean {
+  if (agent.kind === "lead") return mailTurn(hub, r, threadId);
+  if (agent.kind !== "task") return false;
+  const order = TaskRecords.get(hub.db.conn, agent.taskId)?.task.workstreamId;
+  return order !== undefined && fromMail(hub, order);
 }
 
 /** Only an unambiguous dispatch on this bot's current session can act for a person or a scheduled order. */

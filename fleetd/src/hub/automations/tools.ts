@@ -8,9 +8,11 @@ import type { Hub } from "../api/hub.ts";
 import { requireBotAdmin } from "../api/bot_admin.ts";
 import { isHuman, requireRole } from "../api/grants.ts";
 import type { Caller, Registry } from "../api/registry.ts";
+import { mailAccounts } from "../google/index.ts";
 import { job } from "../memory/refresh.ts";
 import { store } from "../store/hub_store.ts";
 import { watchers } from "../watchers/index.ts";
+import { mailWords } from "./mail.ts";
 import { automations, type Edit, RUNS_KEPT, webhookUrl } from "./index.ts";
 
 /** Who a call is by, as the automation and its runs record it. */
@@ -52,8 +54,10 @@ export function register(tools: Registry): void {
     const known = store(hub).projectGet(input.projectRef) !== undefined;
     const refresh = known ? job(hub, input.projectRef) : undefined;
     const watchable = known ? await watchers(hub).watchable(input.projectRef) : undefined;
+    const mailbox = known ? mailAccounts(hub, input.projectRef) : [];
     return {
       automations: list,
+      ...(mailbox.length === 0 ? {} : { mailAccounts: mailbox }),
       ...(refresh === undefined ? {} : { memoryRefresh: refresh }),
       ...(watchable === undefined ? {} : { watchable }),
       ...(list.length === 0 ? { next: "No automations yet; automation_create makes one." } : {}),
@@ -70,6 +74,7 @@ export function register(tools: Registry): void {
       ...(input.schedule === undefined ? {} : { schedule: input.schedule }),
       webhook: input.webhook === true,
       ...(input.watch === undefined ? {} : { watch: input.watch }),
+      ...(input.mail === undefined ? {} : { mail: input.mail }),
       by: by(caller),
       ...(caller.person ? { person: caller.person } : {}),
       // Made in the app, the person wrote it.
@@ -82,6 +87,8 @@ export function register(tools: Registry): void {
         ? URL_ONCE
         : automation.webhook
           ? "Already made by this request; automation_rotate shows a new webhook URL."
+          : automation.mail !== undefined
+            ? `It hears about ${mailWords(automation.mail)} that comes from now on; a mail that needs the person opens an order for the bot's lead.`
           : automation.watch !== undefined
             ? "It looks on its schedule and says one line in the chat only when something is off; automation_run looks now."
             : "Its runs open orders for the bot's lead; automation_run runs it now.";
@@ -92,7 +99,7 @@ export function register(tools: Registry): void {
     const a = changeable(hub, caller, input.automationId);
     const schedule: Edit["schedule"] = input.removeSchedule === true ? null : input.schedule;
     // Edited in the app, the person stands behind what they saw; another key's change to what it runs or when unsets it.
-    const confirmed = isHuman(caller) ? true : input.prompt !== undefined || schedule !== undefined ? false : undefined;
+    const confirmed = isHuman(caller) ? true : input.prompt !== undefined || schedule !== undefined || input.mail !== undefined ? false : undefined;
     const [automation, secret] = automations(hub).update(
       a.automationId,
       {
@@ -101,6 +108,7 @@ export function register(tools: Registry): void {
         ...(schedule === undefined ? {} : { schedule }),
         ...(input.webhook === undefined ? {} : { webhook: input.webhook }),
         ...(input.watch === undefined ? {} : { watch: input.watch }),
+        ...(input.mail === undefined ? {} : { mail: input.mail }),
         ...(confirmed === undefined ? {} : { confirmed }),
       },
       by(caller),
@@ -113,7 +121,9 @@ export function register(tools: Registry): void {
   tools.add("automation_pause", (hub, caller, input) => {
     const a = changeable(hub, caller, input.automationId);
     const automation = automations(hub).pause(a.automationId, input.paused, by(caller), caller.person);
-    const next = input.paused ? "Paused: its schedule and webhook start nothing; Run now still runs it." : "Resumed: its schedule goes on from now.";
+    const next = automation.mail !== undefined
+      ? input.paused ? "Off: it hears of no mail until it is switched on." : `On: it hears about ${mailWords(automation.mail)} that comes from now on.`
+      : input.paused ? "Paused: its schedule and webhook start nothing; Run now still runs it." : "Resumed: its schedule goes on from now.";
     return { automation, next };
   });
 
@@ -137,6 +147,8 @@ export function register(tools: Registry): void {
         ? `It opened ${run.workstreamId} for the lead; watch it with order_get.`
         : a.watch !== undefined && run.state === "running"
           ? "Looking now: it says one line in the chat only if something is off."
+          : a.mail !== undefined && run.state === "running"
+          ? "Looking for new mail now."
           : run.why !== undefined
           ? `Not run: ${run.why}.`
           : "";

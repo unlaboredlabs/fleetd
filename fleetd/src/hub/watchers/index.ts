@@ -61,7 +61,7 @@ const DEPLOYS_FRESH_MS = 30 * 60_000;
 /** A run recorded as running with no session this long after it opened lost its start to a hub stop. */
 const START_LOST_MS = 2 * 60_000;
 const SWEEP_MS = 60_000;
-const END_EVENTS = new Set(["thread.completed", "thread.failed", "thread.interrupted", "thread.usage_limited"]);
+export const END_EVENTS = new Set(["thread.completed", "thread.failed", "thread.interrupted", "thread.usage_limited"]);
 /** The runtime's read tools an "other" watcher always has. */
 const WEB_TOOLS = ["WebFetch", "WebSearch"];
 
@@ -96,7 +96,7 @@ function hubPorts(hub: Hub): WatcherPorts {
 }
 
 /** What a look cost, or that its endpoint publishes no price. */
-type Cost = { costUsd?: number; noPrice?: true };
+export type Cost = { costUsd?: number; noPrice?: true };
 type RunRow = { data: string; thread_id: string | null; started_ms: number | null; seen: string | null; automation: string };
 
 const str = (v: unknown) => (typeof v === "string" ? v : undefined);
@@ -218,7 +218,7 @@ export class Watchers {
   }
 
   /** What `thread`'s look cost, as its run keeps it. */
-  private async costOf(thread: ThreadRef): Promise<Cost> {
+  async costOf(thread: ThreadRef): Promise<Cost> {
     try {
       const cost = await this.port.cost(thread);
       return cost === undefined ? {} : cost === "none" ? { noPrice: true } : { costUsd: cost };
@@ -313,30 +313,37 @@ export class Watchers {
       // Named integrations are lead connections. Send only the listed ones even to nodes predating the node-side filter.
       options = { role: "plain", mcpRole: "lead", mcp: keptTo(config, tools, sources), onlyTools: [...WEB_TOOLS, ...tools] };
     }
+    let threadId: string;
+    try {
+      threadId = await this.session(r, options, {
+        prompt: prompt ?? message(w, a.prompt, evidence, tools),
+        title: `fleetd ${isCheckIn(w) ? "check-in" : "watcher"}: ${a.name}`,
+        clientRequestId: `fleetd-watch:${run.runId}`,
+      });
+    } catch (error) {
+      return this.end(run, "failed", { why: `Its look didn't start: ${(error as Error).message}` });
+    }
+    return this.save(run, { thread: threadId, startedMs: this.now() });
+  }
+
+  /** Starts a session of `r`'s that holds only `options.onlyTools`, on the bot's Agents pick: its thread id. Throws why it didn't start. */
+  async session(r: ProjectRef, options: LaunchOptions, says: Pick<LaunchInput, "prompt" | "title" | "clientRequestId">): Promise<string> {
     const account = forLead(this.hub.db, (m) => nodeAccounts(this.hub, m), r);
-    if (isRefusal(account)) return this.end(run, "failed", { why: account.message });
-    if (account !== undefined) options.claudeAccount = account;
-    // A watch's own profile, from an app from before Settings › AI, is ignored: it runs on the bot's Agents pick.
+    if (isRefusal(account)) throw new Error(account.message);
+    // A watch's own profile, from an app from before Settings › AI, is ignored.
     let profile = "legacy";
     try {
       profile = pickProfile(this.hub, r, "agents");
     } catch {}
     const input: LaunchInput = {
+      ...says,
       projectId: r.projectId,
-      prompt: prompt ?? message(w, a.prompt, evidence, tools),
+      title: [...(says.title ?? "")].slice(0, 80).join(""),
       profile,
       // Its node refuses any tool not in onlyTools.
       runtimeMode: "approval-required",
-      title: [...`fleetd ${isCheckIn(w) ? "check-in" : "watcher"}: ${a.name}`].slice(0, 80).join(""),
-      clientRequestId: `fleetd-watch:${run.runId}`,
     };
-    let threadId: string;
-    try {
-      threadId = await this.port.launch(r.machineId, input, options);
-    } catch (error) {
-      return this.end(run, "failed", { why: `Its look didn't start: ${(error as Error).message}` });
-    }
-    return this.save(run, { thread: threadId, startedMs: this.now() });
+    return this.port.launch(r.machineId, input, account === undefined ? options : { ...options, claudeAccount: account });
   }
 
   /** `look`, after the follow-ups queued before it: a schedule or Run now doesn't wait for GitHub or the launch. */
@@ -349,7 +356,7 @@ export class Watchers {
     const row = this.hub.db.all<RunRow>(
       `SELECT r.data, r.thread_id, r.started_ms, r.seen, r.automation_id AS automation FROM automation_runs r
          JOIN automations a ON a.automation_id = r.automation_id
-       WHERE r.thread_id = ? AND r.state = 'running' AND a.machine_id = ?`,
+       WHERE r.thread_id = ? AND r.state = 'running' AND a.machine_id = ? AND json_extract(a.data, '$.watch') IS NOT NULL`,
       [thread.threadId, thread.machineId],
     )[0];
     if (!row) return undefined;

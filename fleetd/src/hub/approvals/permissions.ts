@@ -10,6 +10,7 @@
 // prompt files a card for the person.
 import type { CheckerNote, HubEvent, HumanRequest, ProjectRef, ToolPermission, ToolPreview } from "../../shared/contracts.ts";
 import { inMachineWords, machineWords } from "../../shared/sandbox.ts";
+import { MAIL_NEVER_SENDS } from "../automations/mail.ts";
 import { isoMs } from "../store/time.ts";
 import { custom, customGateway, provided, verdict as policyVerdict } from "../integrations/policy.ts";
 import { forBot } from "../mcp_servers/model.ts";
@@ -227,6 +228,9 @@ async function raise(a: Approvals, project: ProjectRef, machine: string, threadI
       else if (allowed !== undefined) site = host;
     }
   }
+  // Work a new mail started sends, shares, deletes and spends nothing, in every mode and whoever approved it before.
+  const reaches = hidden || (asking !== undefined && !("allow" in asking)) || (visit !== undefined && hooks.visitCarriesData(input));
+  if (reaches && !(decided && "deny" in decided) && hooks.mailStarted(project, threadId)) decided = deny(MAIL_NEVER_SENDS);
   if (a.deps.hub.promptCurrent?.(project, threadId) === false) return;
   if (decided) {
     await answerByRule(a, project, machine, threadId, prompt, decided);

@@ -12,7 +12,7 @@ import { leadWakes } from "./seams.ts";
 import { checkQueued, leadWiring, unlanded } from "./ports.ts";
 import { isClosed, LeadRecords } from "./records.ts";
 import { askedBy } from "./requested_by.ts";
-import { turnAskers, turnChips } from "./inputs.ts";
+import { mailTurn, turnAskers, turnChips } from "./inputs.ts";
 import { getOn, refOf } from "../people/store.ts";
 import { setRequested } from "./requested.ts";
 import { titleOf } from "./stored.ts";
@@ -31,6 +31,8 @@ export type IntakeInput = {
   requestedBy?: string;
   /** An automation's: the person who made it (`Automation.askedBy`), who asked for its orders. */
   startedBy?: PersonRef;
+  /** A new mail started it (`Workstream.fromMail`). One the lead opens in such work's turn is so by itself. */
+  fromMail?: true;
 };
 
 const sameProject = (a: ProjectRef, b: ProjectRef) => a.machineId === b.machineId && a.projectId === b.projectId;
@@ -123,6 +125,7 @@ export class Workstreams {
       clientRequestId: input.clientRequestId,
       ...(input.automationRevision ? { automationRevision: input.automationRevision } : {}),
       ...(asker ? { startedBy: asker.person } : {}),
+      ...(input.fromMail || (input.channel === "lead" && mailTurn(this.hub, input.projectRef)) ? { fromMail: true as const } : {}),
       ...(input.channel === "lead" ? { chips: asker?.message ? asker.message.chips ?? [] : turnChips(this.hub, input.projectRef) } : {}),
     });
     const id = workstream.workstreamId;

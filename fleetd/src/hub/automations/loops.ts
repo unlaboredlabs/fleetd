@@ -3,9 +3,11 @@ import { isAdminPerson } from "../api/bot_admin.ts";
 import type { Hub } from "../api/hub.ts";
 import { approvals } from "../approvals/index.ts";
 import { checkerSeams } from "../project_lead/checker_turn.ts";
+import { mailTurn } from "../leads/inputs.ts";
 import { registerLeadCalls } from "./calls.ts";
 import { watchers } from "../watchers/index.ts";
 import { automations } from "./index.ts";
+import { mailWatch } from "./mail_watch.ts";
 
 /**
  * Starts automations (Rust: automations.start): the lead calls, the scheduler and the followers of removed projects,
@@ -16,6 +18,7 @@ import { automations } from "./index.ts";
 export function start(hub: Hub): void {
   registerLeadCalls(hub);
   Object.assign(approvals(hub).deps.hooks, {
+    mailStarted: (project: ProjectRef, threadId: string) => mailTurn(hub, project, threadId),
     ownAutomation: async (project: ProjectRef, id: string) => {
       try {
         return automations(hub).own(project, id);
@@ -44,4 +47,5 @@ export function start(hub: Hub): void {
   checkerSeams(hub).running = (r, order) => automations(hub).running(r, order);
   automations(hub).start();
   watchers(hub).start();
+  mailWatch(hub).start();
 }
