@@ -189,7 +189,6 @@ const started: Record<string, string> = {
   "repo-pick": "repo-pick",
   "repo-none": "repo-none",
   model: "model",
-  "model-testing": "model-testing",
   start: "start",
   "without-repo": "start-without-repo",
   member: "start-member",

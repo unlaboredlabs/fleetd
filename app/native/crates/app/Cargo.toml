@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 link.workspace = true
+pages.workspace = true
 ui.workspace = true
 rune.workspace = true
 ring = "0.17"
@@ -18,3 +19,6 @@ libc.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 rune-objc.workspace = true
 rustix = { version = "1", default-features = false, features = ["fs", "std"] }
+
+[dev-dependencies]
+rune = { workspace = true, features = ["headless", "json", "tooling"] }

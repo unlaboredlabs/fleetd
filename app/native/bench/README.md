@@ -13,6 +13,8 @@ What is measured here, on one machine and with the same made-up data as today's 
   steps, both apps through the same presses: how long until a page is as it stays, and the pictures while it is
   scrolled and pointed at. Needs `app/desktop` built with `pnpm build:test` and
   `cargo build --release -p probe -p ui --example scenes --bin probe`. `clock.cjs` gives today's app the data's date.
+- `bun bench/setup.ts [--rounds N] [--only ours|today] [--page start|newbot|automations|skills|skill]`: New bot, 60
+  automations and 80 skills, the same way: opened, scrolled and left alone; Get started only left alone.
 - `window/`: the smallest window with fleetd's list and the long chat (1,550 messages), and the almost empty windows
   that show the floor. Its Rune features can be turned off one by one.
 - `probe/`: starts any X11 program and looks at it only from outside, so both apps are measured alike: when its first
@@ -25,6 +27,10 @@ What is measured here, on one machine and with the same made-up data as today's 
   the file: a real hub's time comes on top, in both.
 - `answers.ts`: writes that long chat from today's app's `stream-in-long` fixture, for both apps.
 - `report.ts`: writes a long report full of every block, for both apps (`probe click:… down`).
+- `files.ts <folder> [picture…]`: starts a throwaway hub on this machine with made-up files, everyday ones and very big
+  ones (a 20 MB table and log, long reports, the pictures given), and gives a pairing code to each GET, for both apps.
+  `probe open:<x>,<y>:<name>` then presses a file and counts until the window settles; `wheel:<x>,<y>:<name>` scrolls
+  over that spot.
 - `fixture.ts`: writes `chat.txt` from today's app's `stream-in-long` fixture.
 - `agents.ts`: writes months of a bot's agents for the panel beside the chat, for both apps: 240 at work, an order of
   1,200 and an agent of 5,000 steps. `bun bench/agents.ts <file>`, then the probe with `FLEETD_FIXTURE=<file>` and

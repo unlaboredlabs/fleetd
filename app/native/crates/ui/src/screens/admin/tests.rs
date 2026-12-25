@@ -402,8 +402,13 @@ fn a_workspace_is_deleted_only_once_its_name_is_typed() {
     assert_eq!(w.acts(), std::slice::from_ref(&delete));
     w.press(Key::Escape);
     assert!(w.there("admin.yes"), "it can't be taken back now");
-    w.done(delete, Some("Type its name as it is."));
+    w.done(delete.clone(), Some("Type its name as it is."));
     assert!(w.shown().contains("Type its name as it is."));
+    assert!(!w.sent.try_iter().any(|c| matches!(c, Command::Remove(_))), "it is still there");
+    // Gone from the cloud: this app forgets it too, with its key.
+    w.done(delete, None);
+    assert!(!w.there("admin.yes") && w.shown().contains("acme deleted"));
+    assert!(w.sent.try_iter().any(|c| matches!(c, Command::Remove(id) if id == "w1")));
 }
 
 /// What the search promises of Billing is there; the frame's own test has no workspace with a Billing.
@@ -445,6 +450,8 @@ fn account_says_the_persons_own_limit_once_one_is_set_for_them() {
     let mut w = window(Page::Account, "p3", true);
     let (words, stopped) = line(&mut w, "p3").expect("a limit");
     assert!(stopped && words.starts_with("You reached your spend limit: EUR 5 of EUR 5 this month. Your"), "{words}");
+    w.frames();
+    assert!(w.shown().contains("You reached your spend limit: EUR 5"), "on the workspace's row");
     assert_eq!(line(&mut w, "p1"), None);
     hear(&mut w.rt.state, What::Billing, &BILLING.replace("MAY", "false").replace("true}],", "false}],"));
     assert_eq!(line(&mut w, "p3"), Some(("Your spend limit: EUR 5 of EUR 5 this month.".into(), false)));
