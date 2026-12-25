@@ -24,6 +24,8 @@ const CLICK_ZOOM = 2.5;
 const STEP_ZOOM = 1.5;
 /** How far a finger goes sideways to step to the next picture. */
 const SWIPE = 48;
+/** iOS sends a click between the two fingers just after a quick pinch (13 ms on an iPhone): it is the pinch's. */
+const PINCH_CLICK_MS = 300;
 
 type View = { readonly z: number; readonly x: number; readonly y: number };
 const FIT: View = { z: 1, x: 0, y: 0 };
@@ -93,6 +95,7 @@ export function ImageViewer({ project, item, bubbles, strips, at, onAt }: { proj
   const drag = useRef<{ x: number; y: number; vx: number; vy: number; moved: boolean } | undefined>(undefined);
   const fingers = useRef(new Map<number, Pointed>());
   const pinch = useRef<{ readonly apart: number; readonly z: number } | undefined>(undefined);
+  const pinchedAt = useRef(-PINCH_CLICK_MS);
   const box = () => boxOf(img.current, stage.current);
   const pointOf = (e: Pointed, v: View) => pointIn(img.current, e, v);
   const zoomTo = (z: number, from?: Pointed) => setView((v) => zoomAbout(v, z, from === undefined ? { x: v.x, y: v.y } : pointOf(from, v), box()));
@@ -143,7 +146,7 @@ export function ImageViewer({ project, item, bubbles, strips, at, onAt }: { proj
   // A click anywhere but the image, its caption or a button closes it, as a click on the backdrop would; one on the
   // image zooms in there, or fits it again.
   const onClick = (e: MouseEvent) => {
-    if (inMenu(e) || !(e.target instanceof Element)) return;
+    if (inMenu(e) || !(e.target instanceof Element) || e.timeStamp - pinchedAt.current < PINCH_CLICK_MS) return;
     if (e.target === img.current) {
       if (drag.current?.moved !== true) zoomTo(view.z > 1 ? 1 : CLICK_ZOOM, e);
       return;
@@ -177,7 +180,10 @@ export function ImageViewer({ project, item, bubbles, strips, at, onAt }: { proj
   };
   const onPointerUp = (e: PointerEvent) => {
     const d = drag.current;
-    if (fingers.current.delete(e.pointerId)) pinch.current = undefined;
+    if (fingers.current.delete(e.pointerId) && pinch.current !== undefined) {
+      pinch.current = undefined;
+      pinchedAt.current = e.timeStamp;
+    }
     if (e.type === "pointerup" && e.pointerType === "touch" && d !== undefined && view.z <= 1) {
       const dx = e.clientX - d.x;
       const to = dx > 0 ? before : after;
