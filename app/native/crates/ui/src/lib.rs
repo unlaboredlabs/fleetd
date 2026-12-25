@@ -51,7 +51,7 @@ pub fn over(s: &State, cx: &mut Cx<State>, page: impl FnOnce(&State, &mut Cx<Sta
             kit::toast::front(s, on, tx);
             screens::front(s, on, tx);
         });
-    let root = root.child(page);
+    let root = screens::newbot::drops(root).child(page);
     kit::cover::front(|| {
         root.children(screens::cards::layer(s, cx))
             .children(screens::chat::viewer::layer(s, cx))

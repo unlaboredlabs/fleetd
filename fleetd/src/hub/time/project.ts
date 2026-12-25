@@ -16,6 +16,7 @@ import { mergeExtra, queueKind, requestsLane, workstreamFromSummary } from "./wi
 const CURSOR = "events";
 const BUSY_LOOKBACK_MS = 6 * 3600 * 1000;
 const QUEUE: SpanKind[] = ["queue.slot", "queue.lease", "queue.offline", "queue.usage"];
+const TASK_WAIT: SpanKind[] = [...QUEUE, "park.usage"];
 
 /**
  * Projects the log from its cursor in the background, and again after every append, until the hub stops. As the Rust
@@ -32,6 +33,7 @@ export function startProjector(hub: Hub): Promise<void> {
   };
   const unsubscribe = events(hub).subscribe(nudge);
   stop.addEventListener("abort", nudge, { once: true });
+  let repaired = false;
   return (async () => {
     try {
       for (;;) {
@@ -42,7 +44,13 @@ export function startProjector(hub: Hub): Promise<void> {
         if (stop.aborted) return;
         try {
           // A transaction that failed waits for the next append, as the Rust projector's does.
-          if (!projectSome(hub, BATCH_MS)) dirty = false;
+          if (!projectSome(hub, BATCH_MS)) {
+            if (!repaired) {
+              hub.db.transaction((c) => closeLeftParks(c));
+              repaired = true;
+            }
+            dirty = false;
+          }
         } catch (error) {
           console.error("time: events not projected:", error);
           dirty = false;
@@ -180,7 +188,7 @@ export function apply(c: Database, e: HubEvent): void {
     case "task.cancelled": {
       const task = dataStr(e, "taskId");
       if (task === undefined) return;
-      closeOpen(c, QUEUE, "task_id = ?2", [task], at);
+      closeOpen(c, TASK_WAIT, "task_id = ?2", [task], at);
       if (e.type === "task.started" && m !== undefined && t !== undefined) {
         // Node spans that arrived before the task knew its thread.
         const ids = taskIds(c, task);
@@ -202,6 +210,7 @@ export function apply(c: Database, e: HubEvent): void {
     }
     case "thread.usage_limited": {
       if (m === undefined || t === undefined) return;
+      closeOpen(c, ["park.usage"], "machine_id = ?2 AND thread_id = ?3", [m, t], at);
       const ids = { ...who(c, m, t).ids };
       const run = dataStr(e, "runId");
       if (run !== undefined) ids.runId = run;
@@ -211,6 +220,16 @@ export function apply(c: Database, e: HubEvent): void {
     case "thread.started":
       if (m === undefined || t === undefined) return;
       closeOpen(c, ["park.usage"], "machine_id = ?2 AND thread_id = ?3", [m, t], at);
+      return;
+    case "lead.started":
+      if (m === undefined || e.projectId === undefined || t === undefined) return;
+      closeOpen(
+        c,
+        ["park.usage"],
+        "role = 'lead' AND (machine_id = ?2 OR machine_id = ?3) AND project_id = ?4 AND thread_id IS NOT ?5",
+        [m, dataStr(e, "runMachine") ?? m, e.projectId, t],
+        at,
+      );
       return;
     case "request.opened":
     case "request.updated": {
@@ -290,6 +309,7 @@ export function apply(c: Database, e: HubEvent): void {
     case "workstream.done": {
       const w = dataStr(e, "workstreamId");
       if (w === undefined) return;
+      closeOpen(c, TASK_WAIT, "workstream_id = ?2", [w], at);
       c.query("UPDATE time_orders SET end_ms = ?2 WHERE workstream_id = ?1 AND end_ms IS NULL").run(w, at);
       const path = orderPath(c, w, at);
       if (path !== undefined) {
@@ -299,6 +319,101 @@ export function apply(c: Database, e: HubEvent): void {
         ).run(w, at, JSON.stringify(path));
       }
       return;
+    }
+  }
+}
+
+/**
+ * Closes open `park.usage` spans left behind when a task ended or restarted on a new thread, an order closed, a lead
+ * started a new thread, or the thread already moved on in the projected event log. Reads only the partial
+ * `time_spans_open` index and returns immediately when no usage park is open.
+ */
+export function closeLeftParks(c: Database): void {
+  const openParks = c
+    .query<
+      {
+        src_key: string;
+        start_ms: number;
+        task_id: string | null;
+        workstream_id: string | null;
+        machine_id: string | null;
+        thread_id: string | null;
+        project_id: string | null;
+        role: string | null;
+      },
+      [number]
+    >(
+      `SELECT src_key, start_ms, task_id, workstream_id, machine_id, thread_id, project_id, role
+       FROM time_spans INDEXED BY time_spans_open
+       WHERE src = 'h' AND end_ms IS NULL AND kind = ?1`,
+    )
+    .all(kindCode("park.usage"));
+  if (openParks.length === 0) return;
+  const cursorSeq = cursor(c, CURSOR);
+  const orders = new Set<string>();
+  for (const p of openParks) {
+    let orphaned = false;
+    const ends: number[] = [];
+    const noteEnd = (ts?: number) => {
+      orphaned = true;
+      if (ts !== undefined && ts >= p.start_ms) ends.push(ts);
+    };
+    if (p.task_id !== null) {
+      const n = /^T[0-9]+$/.test(p.task_id) ? Number(p.task_id.slice(1)) : -1;
+      const t = c
+        .query<{ state: string; thread_id: string | null; ended_at: string | null; started_at: string | null }, [number]>(
+          `SELECT state, thread_id, COALESCE(ended_at, json_extract(data, '$.endedAt')) AS ended_at,
+             json_extract(data, '$.startedAt') AS started_at
+           FROM tasks WHERE n = ?1`,
+        )
+        .get(n);
+      if (!t) {
+        noteEnd();
+      } else if (t.state === "done" || t.state === "failed" || t.state === "cancelled") {
+        noteEnd(t.ended_at !== null ? parseMs(t.ended_at) : undefined);
+      } else if (p.thread_id !== null && t.thread_id !== null && t.thread_id !== p.thread_id) {
+        noteEnd(t.started_at !== null ? parseMs(t.started_at) : undefined);
+      }
+    }
+    if (p.workstream_id !== null) {
+      const ord = c.query<{ end_ms: number | null }, [string]>("SELECT end_ms FROM time_orders WHERE workstream_id = ?1").get(p.workstream_id);
+      if (ord?.end_ms !== null && ord?.end_ms !== undefined) noteEnd(ord.end_ms);
+    }
+    if (p.role === "lead" && p.machine_id !== null && p.project_id !== null) {
+      const leads = c
+        .query<{ machine_id: string; thread_machine: string | null; thread_id: string; started_at: string }, [string]>(
+          "SELECT machine_id, thread_machine, thread_id, started_at FROM leads WHERE project_id = ?1",
+        )
+        .all(p.project_id);
+      const lead = leads.find((row) => row.machine_id === p.machine_id || row.thread_machine === p.machine_id) ?? (leads.length === 1 ? leads[0] : undefined);
+      if (lead && lead.thread_id !== p.thread_id) noteEnd(parseMs(lead.started_at));
+    }
+    if (cursorSeq !== undefined && p.machine_id !== null && p.thread_id !== null) {
+      const seqMatch = /\/([0-9]+)$/.exec(p.src_key);
+      if (seqMatch) {
+        const next = c
+          .query<{ created_ms: number }, [string, string, number, number, number]>(
+            `SELECT created_ms FROM events INDEXED BY events_thread_runs
+             WHERE machine_id = ?1 AND json_extract(data, '$.threadId') = ?2 AND created_ms >= ?3
+               AND seq > ?4 AND seq <= ?5
+               AND type IN ('thread.started', 'thread.completed', 'thread.failed', 'thread.interrupted', 'thread.usage_limited')
+             ORDER BY seq LIMIT 1`,
+          )
+          .get(p.machine_id, p.thread_id, p.start_ms, Number(seqMatch[1]), cursorSeq);
+        if (next) noteEnd(next.created_ms);
+      }
+    }
+    if (orphaned) {
+      close(c, p.src_key, p.start_ms, ends.length > 0 ? Math.min(...ends) : p.start_ms);
+      if (p.workstream_id !== null) orders.add(p.workstream_id);
+    }
+  }
+  for (const w of orders) {
+    const saved = c.query<{ computed_ms: number }, [string]>("SELECT computed_ms FROM time_paths WHERE workstream_id = ?1").get(w);
+    if (!saved) continue;
+    const path = orderPath(c, w, saved.computed_ms);
+    if (path !== undefined) {
+      c.query("UPDATE time_paths SET data = ?2 WHERE workstream_id = ?1").run(w, JSON.stringify(path));
     }
   }
 }

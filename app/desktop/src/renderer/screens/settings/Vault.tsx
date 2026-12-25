@@ -193,7 +193,7 @@ function VaultList({ whose }: { whose: Whose }) {
         ) : null}
       </div>
       {adding?.kind === "item" ? <VaultEditor whose={whose} kind={adding.item} onClose={() => setAdding(null)} onSaved={(item) => (setAdding(null), setTrash(false), setOpen(item.itemId))} /> : null}
-      {adding?.kind === "paste" ? <PasteEnvDialog whose={whose} onClose={() => setAdding(null)} /> : null}
+      {adding?.kind === "paste" ? <PasteEnvDialog whose={whose} items={listed} onClose={() => setAdding(null)} /> : null}
       {adding?.kind === "import" ? <ImportDialog onClose={() => setAdding(null)} /> : null}
     </div>
   );

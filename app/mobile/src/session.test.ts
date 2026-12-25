@@ -115,6 +115,11 @@ describe("Session", () => {
     live(over);
     expect(shown()).toEqual(["Couldn’t start", true, "working", "error", "failed"]);
     expect(header(over)).toEqual({ text: "Couldn’t start", busy: false });
+    // In line for one of fleetd's computers: nothing failed.
+    const inLine: Activity = { ...quick, failed: { reason: "fleetd's computers are at capacity", retryAt: "2026-10-28T10:05:00Z", freeAt: "2026-10-28T10:05:00Z" } };
+    live(inLine);
+    expect(shown()).toEqual(["Waiting for a computer", true, "working", "idle", "failed"]);
+    expect(header(inLine)).toEqual({ text: "Waiting for a computer", busy: false });
     await status(false);
     // No model connected: its own chat asks for one, so its row and title don't call it blocked.
     live({ kind: "starting", text: "Starting", failed: { reason: "Connect a model to start." } });

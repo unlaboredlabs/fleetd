@@ -13,7 +13,7 @@ import { useHubCall, useRefetch } from "./hub";
 import { chooseKind, keptChoices, pastedVars, type EnvKind, type KindChoices } from "./projectModel";
 import { VAULT_READS, vaultError } from "./vaultParts";
 import { PAGE_LABEL } from "./sidebar";
-import { brandName, brandOf, check, clearable, draftOf, emptyDraft, fieldsOf, kindWords, pasteStopped, placeOf, reachLine, reachSent, secretLine, shareable, titleOf, vaultErrorWords, type Draft, type ItemKind, type Whose } from "./vaultModel";
+import { brandName, brandOf, check, clearable, draftOf, emptyDraft, fieldsOf, kindWords, ownEnvItem, pasteFailed, placeOf, reachLine, reachSent, secretLine, shareable, titleOf, vaultErrorWords, type Draft, type ItemKind, type Whose } from "./vaultModel";
 import s from "./settings.module.css";
 import v from "./vault.module.css";
 import { onWeb } from "../../src/web";
@@ -250,56 +250,80 @@ export function VaultEditor({ whose = { kind: "team" }, kind, item, onClose, onS
 }
 
 /** A pasted .env, each variable a secret unless the person makes it plain, saved as the project's variables. */
-export function PasteEnvDialog({ whose, onClose }: { whose: Whose; onClose: () => void }) {
+export function PasteEnvDialog({ whose, items, onClose }: { whose: Whose; items: readonly VaultItemSummary[]; onClose: () => void }) {
   const { hub } = useDataLayer();
   const refetch = useRefetch();
   const [text, setText] = useState("");
   const [kinds, setKinds] = useState<KindChoices>(() => new Map());
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
-  // Each variable is saved on its own, so a save that stops partway leaves the earlier ones in the vault: they're
-  // kept here as they were saved, shown as Saved, and Save again sends only the rest.
-  const [saved, setSaved] = useState<ReadonlyMap<string, string>>(() => new Map());
+  // Closing mid-batch stops unsent variables from being written after the dialog is gone.
+  const cancelled = useRef(false);
+  useEffect(() => {
+    cancelled.current = false;
+    return () => {
+      cancelled.current = true;
+    };
+  }, []);
+  const dismiss = () => {
+    cancelled.current = true;
+    onClose();
+  };
+  // Each variable is saved on its own. One that fails holds up no other: those that succeeded stay marked Saved,
+  // keeping their id so editing one before the list reads again still updates it, and Save tries only the rest.
+  const [saved, setSaved] = useState<ReadonlyMap<string, { readonly as: string; readonly itemId: string | undefined }>>(() => new Map());
   const vars = pastedVars(text, kinds);
   const good = vars.filter((p) => p.problem === null);
   const asSaved = (p: { kind: EnvKind; value: string }) => `${p.kind}\n${p.value}`;
-  const isSaved = (p: { name: string; kind: EnvKind; value: string }) => saved.get(p.name) === asSaved(p);
+  const isSaved = (p: { name: string; kind: EnvKind; value: string }) => saved.get(p.name)?.as === asSaved(p);
   const left = good.filter((p) => !isSaved(p));
   const save = async () => {
     setBusy(true);
     setProblem(null);
     const done = new Map(saved);
-    for (const [at, p] of left.entries()) {
-      const out = await window.fleetd.vault.save(hub, { kind: "env", ...placeOf(whose), envName: p.name, label: p.name, secret: p.kind === "secret", fields: { value: p.value } });
-      if (!out.ok) {
-        setSaved(done);
-        setBusy(false);
-        refetch([...VAULT_READS]);
-        setProblem(
-          pasteStopped(
-            left.map((x) => x.name),
-            at,
-            vaultErrorWords(out.error) ?? out.error.message,
-          ),
-        );
-        return;
+    const failed: Array<{ name: string; why: string }> = [];
+    for (const p of left) {
+      if (cancelled.current) break;
+      const existingId = done.get(p.name)?.itemId ?? ownEnvItem(whose, items, p.name)?.itemId;
+      // The hub derives an env item's label from envName (up to 128 chars), whereas IPC's label field caps at 120.
+      const request: VaultSaveRequest =
+        existingId === undefined
+          ? { kind: "env", ...placeOf(whose), envName: p.name, secret: p.kind === "secret", fields: { value: p.value } }
+          : { itemId: existingId, secret: p.kind === "secret", fields: { value: p.value } };
+      try {
+        const out = await window.fleetd.vault.save(hub, request);
+        if (!out.ok) {
+          const why = vaultErrorWords(out.error) ?? (out.error.fix ? `${out.error.message} ${out.error.fix}` : out.error.message);
+          failed.push({ name: p.name, why });
+          continue;
+        }
+        const returnedId = (out.output as { item?: { itemId?: string } } | undefined)?.item?.itemId;
+        done.set(p.name, { as: asSaved(p), itemId: returnedId ?? existingId });
+      } catch (e: unknown) {
+        failed.push({ name: p.name, why: vaultError(e) });
       }
-      done.set(p.name, asSaved(p));
     }
     refetch([...VAULT_READS]);
-    toast({ title: `Saved ${String(good.length)} ${good.length === 1 ? "variable" : "variables"}`, description: "Agents get them from their next start." });
+    if (cancelled.current) return;
+    setSaved(done);
+    setBusy(false);
+    if (failed.length > 0) {
+      setProblem(pasteFailed(failed, done.size));
+      return;
+    }
+    toast({ title: `Saved ${String(done.size)} ${done.size === 1 ? "variable" : "variables"}`, description: "Agents get them from their next start." });
     onClose();
   };
   return (
     <Dialog
       open
       wide
-      onOpenChange={(o) => (o ? undefined : onClose())}
+      onOpenChange={(o) => (o ? undefined : dismiss())}
       title="Paste a .env"
       description="Each line becomes a variable. A name that's already in the vault here gets the new value."
       footer={
         <>
-          <Button variant="secondary" onClick={onClose}>
+          <Button variant="secondary" onClick={dismiss}>
             Cancel
           </Button>
           <Button variant="primary" disabled={busy || left.length === 0} onClick={() => void save()}>
@@ -313,6 +337,7 @@ export function PasteEnvDialog({ whose, onClose }: { whose: Whose; onClose: () =
           mono
           aria-label=".env contents"
           value={text}
+          disabled={busy}
           minRows={6}
           maxRows={14}
           placeholder={"DATABASE_URL=postgres://localhost/app\nSTRIPE_KEY=sk_test_…"}
@@ -336,6 +361,7 @@ export function PasteEnvDialog({ whose, onClose }: { whose: Whose; onClose: () =
                     { value: "plain", label: "Plain" },
                   ]}
                   value={p.kind}
+                  disabled={busy}
                   onChange={(k: EnvKind) => setKinds((was) => chooseKind(was, p, k))}
                 />
                 {p.problem !== null ? (
@@ -353,7 +379,7 @@ export function PasteEnvDialog({ whose, onClose }: { whose: Whose; onClose: () =
         )}
         {problem === null ? null : (
           <div role="alert">
-            <Text size="sm" tone="danger">
+            <Text size="sm" tone="danger" preserveLines>
               {problem}
             </Text>
           </div>
