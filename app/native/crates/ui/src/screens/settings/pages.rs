@@ -247,19 +247,16 @@ pub static PAGES: [Entry; 24] = [
         .also(&["remember", "remembered", "user.md", "preferences", "how I work", "you", "forget"])
         .finds(&[
             find("import-memory", "Import memory", &["chatgpt", "claude", "grok", "other assistant", "export", "bring"]),
-        ])
-        .unwritten(),
+        ]),
     page(Page::Bots, "Bots", At::Index(Section::Bots), all, bots::page)
-        .also(&["bot settings", "all bots", "repo", "repository", "delete bot", "rename"])
-        .unwritten(),
+        .also(&["bot settings", "all bots", "repo", "repository", "delete bot", "rename"]),
     page(Page::BotDefaults, "Bot defaults", At::Under(Page::Bots), admin, bots::defaults)
         .about("The skills and built-in prompts every bot gets")
         .also(&["every bot", "all bots", "defaults", "workspace-wide"])
         .finds(&[
             find("hub.tools", "Skills of every bot", &["skill", "SKILL.md", "skills.sh", "workspace-wide", "global"]),
             find("builtin-prompts", "Built-in prompts of every bot", &["prompt", "templates", "system prompt", "workspace-wide", "global"]),
-        ])
-        .unwritten(),
+        ]),
     page(Page::Models, "AI & models", At::Index(Section::Bots), all, models::page)
         .about("What leads and agents think with, and how hard they reason")
         .also(&["ai", "providers", "model", "claude", "anthropic", "google", "antigravity", "gemini", "openai", "chatgpt", "gpt", "codex", "grok build", "xai", "plan", "subscription", "sign in", "setup-token", "token", "api key", "workspace key", "endpoint", "test", "connect"])
@@ -354,21 +351,18 @@ pub static PAGES: [Entry; 24] = [
             find("agents.models", "Bot's models", &["lead model", "reasoning", "effort", "override", "profile", "which profile for what"]),
             find("projects.archive", "Archive bot", &["bring back", "unarchive", "hide", "restore"]),
             find("projects.delete", "Delete bot", &["remove", "forget", "project"]),
-        ])
-        .unwritten(),
+        ]),
     page(Page::BotVault, "Bot variables", At::Under(Page::Bot), has_vault, vault::of_bot)
         .also(&["vault", "env", ".env", "secrets", "api key", "token"]),
     page(Page::BotMemory, "Memory", At::Bot, has_bot, bots::of_bot)
         .also(&["bot memory", "rules", "project", "review", "reviewer", "skills", "held", "keep", "approve"])
         .finds(&[
             find("memory", "Bot memory", &["remember", "remembered", "MEMORY.md", "forget", "rules", "refresh", "nightly", "tidy"]),
-            find("memory-held", "Memory changes waiting for an admin", &["held", "keep", "approve", "OK"]),
-        ])
-        .unwritten(),
+            find("memory-held", "Memory changes waiting for an admin", &["held", "keep", "approve", "OK"]).only(bots::holds),
+        ]),
     page(Page::Prompts, "Built-in prompts", At::Under(Page::BotMemory), has_bot, bots::prompts)
         .about("What fleetd itself tells a bot's agents")
-        .also(&["prompt", "templates", "system prompt", "lead", "reviewer", "writer", "voice"])
-        .unwritten(),
+        .also(&["prompt", "templates", "system prompt", "lead", "reviewer", "writer", "voice"]),
     page(Page::Skills, "Bot skills", At::Under(Page::BotMemory), has_bot, automations::skills::page)
         .also(&["skill", "SKILL.md", "skills.sh", "workflow", "install", ".agents", ".claude", "learned", "history", "versions", "revert"]),
     page(Page::Automations, "Automations", At::Bot, has_bot, automations::page)
@@ -387,8 +381,7 @@ pub static PAGES: [Entry; 24] = [
             find("projects.payments", "Payments", &["card", "credit card", "pay", "purchase", "buy", "book", "checkout", "1password"]),
             find("projects.signins", "Sign-ins", &["browser", "login", "logged in", "cookies", "forget", "sign out"]),
             find("projects.limit", "Spend limit", &["budget", "cost", "fleetd's computers"]).only(admin::sells),
-        ])
-        .unwritten(),
+        ]),
 ];
 
 fn has_bot(s: &App) -> bool {
