@@ -9,9 +9,9 @@ import { getOn } from "../people/store.ts";
 import { events } from "../store/events.ts";
 import { isoMs } from "../store/time.ts";
 import {
-  countEnabled,
   createPersonalComputer,
   getPersonalComputer,
+  hasPersonalComputers,
   listEnabledForPerson,
   revokePersonalComputer,
   toWireComputer,
@@ -77,7 +77,7 @@ export function register(tools: Registry): void {
 
   tools.add("personal_computer_enable", (hub, caller, input) => {
     const personId = requireActiveHuman(hub, caller);
-    const before = countEnabled(hub.db.conn);
+    const before = hasPersonalComputers(hub.db.conn);
     const stored = createPersonalComputer(hub.db.conn, {
       personId,
       name: input.name,
@@ -86,7 +86,7 @@ export function register(tools: Registry): void {
       nowMs: hub.clock.now(),
     });
     const hooks = runtimeHooks(hub);
-    if (before === 0) hooks.notifyPresenceChanged(true);
+    if (!before) hooks.notifyPresenceChanged(true);
     emitPersonalComputerChanged(
       hub,
       { personId, computerId: stored.computerId, change: "enabled" },
@@ -103,10 +103,8 @@ export function register(tools: Registry): void {
       throw new ToolError("forbidden", "You can only turn off your own personal computer.");
     }
     const revoked = revokePersonalComputer(hub.db.conn, input.computerId, hub.clock.now());
-    const hooks = runtimeHooks(hub);
-    hooks.disconnectRevoked(input.computerId, "personal computer switch turned off");
+    runtimeHooks(hub).disconnectRevoked(input.computerId, "personal computer switch turned off");
     if (revoked) {
-      if (countEnabled(hub.db.conn) === 0) hooks.notifyPresenceChanged(false);
       emitPersonalComputerChanged(
         hub,
         { personId, computerId: existing.computerId, change: "disabled" },

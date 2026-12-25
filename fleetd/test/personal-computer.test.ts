@@ -22,12 +22,14 @@ import { pairCodes } from "../src/hub/pair/codes.ts";
 import { removeFromWorkspace } from "../src/hub/people/leave.ts";
 import { people } from "../src/hub/people/store.ts";
 import {
+  forgetPersonPersonalComputers,
   personalComputerDigestLine,
   personalComputerLinkArea,
   personalComputerTurnOwner,
   wirePersonalComputers,
 } from "../src/hub/personal_computers/index.ts";
-import { register as registerPersonalComputers } from "../src/hub/personal_computers/tools.ts";
+import { hasPersonalComputers } from "../src/hub/personal_computers/store.ts";
+import { register as registerPersonalComputers, runtimeHooks, setRuntimeHooks } from "../src/hub/personal_computers/tools.ts";
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { HIDDEN, Masker } from "../src/node/mask.ts";
@@ -804,6 +806,49 @@ describe("personal computer actions, masking, fetch_file, stop, switch-off, and 
     expect(JSON.stringify(fgDone2)).not.toContain("SHOULD_NOT_ARRIVE");
   });
 
+  test("a lead keeps the tool once the switch is off, and learns that it was switched off, not that the computer is offline", async () => {
+    const { hub, tools, enableComputer, connectComputer, callAsLead } = setupRig();
+    const told: boolean[] = [];
+    setRuntimeHooks(hub, { ...runtimeHooks(hub), notifyPresenceChanged: (has) => void told.push(has) });
+    const off = (computerId: string) => tools.call(hub, caller("operate", true, ALICE), "personal_computer_disable", { computerId });
+    answering(hub, BOT, chat(hub).add(BOT, { author: "human", person: ALICE, text: "Look at my Mac", delivery: "turn" }).message);
+
+    // Never turned on: no tool at all.
+    expect(hasPersonalComputers(hub.db.conn)).toBe(false);
+    expect((await callAsLead({ action: "run", command: "true" })).error?.message).toBe(PC_REFUSE.noComputer);
+
+    // The app has quit with the switch on: offline.
+    const mac = await enableComputer(ALICE, "Alice Mac", "macos");
+    const client = await connectComputer(mac);
+    await client.shutdown(false);
+    await waitFor(() => !personalComputerLinkArea(hub).isOnline(mac.computerId));
+    expect((await callAsLead({ action: "run", command: "true" })).error).toMatchObject({ code: "machine_offline", message: PC_REFUSE.offline("Alice Mac") });
+
+    // Switched off: every action says so, whatever name it gives, and the machines aren't told to take the tool away.
+    await off(mac.computerId);
+    const switchedOff = { code: "forbidden", message: PC_REFUSE.switchedOff("Alice Mac") };
+    expect((await callAsLead({ action: "run", command: "true" })).error).toMatchObject(switchedOff);
+    expect((await callAsLead({ action: "read_file", path: "a.txt", computer: "my laptop" })).error).toMatchObject(switchedOff);
+    expect((await callAsLead({ action: "list" })).result).toMatchObject({ computers: [], notice: switchedOff.message });
+    expect(told).toEqual([true]);
+    expect(hasPersonalComputers(hub.db.conn)).toBe(true);
+
+    // With another one still on, only the one switched off is refused by its name.
+    const linux = await enableComputer(ALICE, "Alice Linux");
+    await connectComputer(linux);
+    expect((await callAsLead({ action: "run", command: "true", computer: "alice mac" })).error).toMatchObject(switchedOff);
+    expect((await callAsLead({ action: "run", command: "true" })).error).toBeUndefined();
+    expect((await callAsLead({ action: "list" })).result?.notice).toBeUndefined();
+
+    // A teammate's switched-off computer is named to nobody else, and the tool goes with the last person who had one.
+    expect(personalComputerDigestLine(hub, BOB.personId)).toBeUndefined();
+    answering(hub, BOT, chat(hub).add(BOT, { author: "human", person: BOB, text: "Look at my Mac", delivery: "turn" }).message);
+    expect((await callAsLead({ action: "run", command: "true" })).error?.message).toBe(PC_REFUSE.noComputer);
+    hub.db.conn.query("UPDATE people SET removed_ms = 5 WHERE person_id = ?1").run(ALICE.personId);
+    await forgetPersonPersonalComputers(hub, ALICE.personId);
+    expect(hasPersonalComputers(hub.db.conn)).toBe(false);
+  });
+
   test("coexists with machines without appearing in machine lists, gates per-person digest + tool visibility, and requires operate scope", async () => {
     const rig = setupRig();
     const { hub, tools, enableComputer, connectComputer } = rig;
@@ -1255,11 +1300,11 @@ describe("security regression tests", () => {
     expect(joinedEvent?.summary).toContain("Switched off");
     expect(joinedEvent?.summary).toContain("Bob");
 
-    // Subsequent lead call in Alice's own turn is now refused (no enabled computer).
+    // Subsequent lead call in Alice's own turn is now refused, saying it was switched off.
     answering(hub, BOT, aliceMsg);
     expect((await callAsLead({ action: "run", command: "echo after-invite" })).error).toMatchObject({
       code: "forbidden",
-      message: PC_REFUSE.noComputer,
+      message: PC_REFUSE.switchedOff("Alice Laptop"),
     });
   });
 
