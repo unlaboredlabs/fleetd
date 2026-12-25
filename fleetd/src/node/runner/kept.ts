@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { keptFile, readKept, type KeptGroup } from "../../shared/share_kept.ts";
 import { SESSION_MARKER } from "./host/reaper.ts";
 import { readRegistration } from "./host.ts";
-import { argsAndEnv, markerSession, spareGroups, statOf, table } from "./procs.ts";
+import { argsAndEnv, descendants, markerSession, spareGroups, statOf, table } from "./procs.ts";
 
 const linux = process.platform === "linux";
 
@@ -43,8 +43,8 @@ export function sessionOf(pid: number): string | undefined {
   return marker ? (markerSession(marker) ?? marker) : undefined;
 }
 
-/** The sockets listening on TCP `port`, by inode, from /proc/net/tcp and tcp6. */
-function listeningInodes(port: number): Set<string> {
+/** The sockets listening on a TCP port `wanted` picks, by inode, from /proc/net/tcp and tcp6. */
+function listeningInodes(wanted: (port: number) => boolean): Set<string> {
   const out = new Set<string>();
   for (const file of ["/proc/net/tcp", "/proc/net/tcp6"]) {
     let text = "";
@@ -56,7 +56,7 @@ function listeningInodes(port: number): Set<string> {
     for (const line of text.split("\n").slice(1)) {
       const f = line.trim().split(/\s+/);
       // local_address is hex `addr:port`, st 0A is LISTEN, the inode the 10th field.
-      if (f[3] === "0A" && Number.parseInt(f[1]?.split(":")[1] ?? "", 16) === port && f[9]) out.add(f[9]);
+      if (f[3] === "0A" && f[9] && wanted(Number.parseInt(f[1]?.split(":")[1] ?? "", 16))) out.add(f[9]);
     }
   }
   return out;
@@ -69,7 +69,7 @@ export function listeners(port: number, among?: number[]): number[] {
     const out = Bun.spawnSync(["lsof", "-nP", "-t", `-iTCP:${port}`, "-sTCP:LISTEN"], { env: {}, stderr: "ignore" });
     return out.stdout.toString().split("\n").map(Number).filter((n) => Number.isInteger(n) && n > 1);
   }
-  const inodes = listeningInodes(port);
+  const inodes = listeningInodes((p) => p === port);
   if (!inodes.size) return [];
   let pids = among;
   if (!pids) {
@@ -79,6 +79,11 @@ export function listeners(port: number, among?: number[]): number[] {
       return [];
     }
   }
+  return holding(inodes, pids);
+}
+
+/** Those of `pids` with one of the sockets `inodes` open. */
+function holding(inodes: Set<string>, pids: number[]): number[] {
   return pids.filter((pid) => {
     let fds: string[];
     try {
@@ -95,6 +100,18 @@ export function listeners(port: number, among?: number[]): number[] {
       }
     });
   });
+}
+
+/** Whether `root`, or a process under it, is a server (Linux): it listens on a port someone chose, below those the
+ * system hands out, which a test run's own short-lived servers get. */
+export function serves(root: number): boolean {
+  if (!linux) return false;
+  let first = 32768;
+  try {
+    first = Number.parseInt(readFileSync("/proc/sys/net/ipv4/ip_local_port_range", "utf8"), 10) || first;
+  } catch {}
+  const inodes = listeningInodes((p) => p < first);
+  return inodes.size > 0 && holding(inodes, [root, ...descendants(table(), root).map((p) => p.pid)]).length > 0;
 }
 
 /** The groups never kept for `dir`'s session: its claude's and its host's, whose sparing would keep the agent itself. */

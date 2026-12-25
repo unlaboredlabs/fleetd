@@ -23,6 +23,7 @@ import { followJob } from "../../../cli/mac_tool.ts";
 import { dispatchMonitor } from "../../monitor_wake.ts";
 import { CODE_CHECKOUT, writerBase } from "../../../shared/lean_writer.ts";
 import { nowIso } from "../../util.ts";
+import { serves } from "../kept.ts";
 import { dedupe, signal, statOf, type Proc } from "../procs.ts";
 import { sessionCgroups } from "../scope.ts";
 import { graceMs, type DecidedBy, type ExitInfo, type RunnerEvent, type SessionCommand } from "./events.ts";
@@ -731,7 +732,8 @@ class Live {
     for (const child of jobs) {
       this.#push([{ Item: {
         id: id(child), runId, status: "completed", title: title(child), startedAt: at, completedAt: at, updatedAt: at,
-        kind: { type: "command", command: title(child), background: true, waitForExit: true },
+        // A server it leaves up is no wait: it never ends by itself, and its lead is told the agent is done.
+        kind: { type: "command", command: title(child), background: true, ...(serves(child.pid) ? {} : { waitForExit: true }) },
       } }]);
     }
   }
