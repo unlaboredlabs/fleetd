@@ -177,9 +177,12 @@ impl State {
                 crate::screens::chat::refresh(self);
             }
             Event::NotStopped(bot, why) => {
-                self.toast = Some(crate::kit::Toast::new(why, ""));
-                if self.open.as_ref() == Some(&bot) {
-                    self.screens.chat.unstopped();
+                // Said over the message box while its Stop stands there, which is where it was pressed.
+                let open = self.open.as_ref() == Some(&bot);
+                if !(open && self.screens.chat.unstopped(&why)) {
+                    let title = self.bots.iter().find(|b| b.id == bot).map(|b| &*b.title);
+                    let head = format!("{} wasn’t stopped", title.unwrap_or("The bot"));
+                    self.toast = Some(crate::kit::Toast::new(head, why).bad());
                 }
             }
             Event::Failed(why) => self.toast = Some(crate::kit::Toast::new(why, "")),

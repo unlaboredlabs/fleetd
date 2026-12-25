@@ -116,6 +116,8 @@ function recorded(port: number) {
 test("a shared preview opens after its agent's turn ends, says it stopped once its server dies, and Restart brings it back", async () => {
   const port = freePort();
   const shared = await agentShares(port, SHOP);
+  // The time is the latest: the link ends with its order too (loops.ts), and the agent says so to whoever it tells.
+  expect(shared.next).toContain(`until ${shared.link.expiresAt} at the latest: it ends sooner if your order closes`);
   expect(shared.next).toContain("fleetd started your command and keeps it running past your turn");
   const first = recorded(port)!;
   expect(first.owned).toBe(true);

@@ -26,7 +26,7 @@ pub mod picture;
 mod say;
 mod tree;
 
-pub(crate) use card::{card, moves, own_caption};
+pub(crate) use card::{card, moves, open_sent, own_caption};
 pub(crate) use links::{cards, follow, marked, seen, wanted};
 pub(crate) use say::size;
 

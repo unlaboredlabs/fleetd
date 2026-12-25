@@ -214,7 +214,7 @@ async function agentShare(hub: Hub, caller: LeadCaller, call: Record<string, unk
     block,
     next:
       "Put the block in your message (a lead) or your result (a task) as a ```fleetd-block fence: the chat shows it as an Open preview card. " +
-      `Only the workspace's signed-in members open it, until ${link.expiresAt}; share_port again renews it. ` +
+      `Only the workspace's signed-in members open it, until ${link.expiresAt} at the latest: it ends sooner if your order closes. share_port again renews it. ` +
       server,
   };
 }
