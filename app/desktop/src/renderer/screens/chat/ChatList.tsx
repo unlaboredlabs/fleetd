@@ -458,6 +458,14 @@ export const ChatList = memo(function ChatList(props: {
   const unpin = useRef<() => void>(undefined);
   /** Puts the pinned place back, called by the list after each commit before it paints (VirtualList onLayout). */
   const repin = useRef<() => void>(undefined);
+  /** Whether the view is where the reader put it: they scrolled there, or asked for that message. Only such a place is
+   * kept across a reload; one the app or a resize left the list at isn't where anyone was reading. */
+  const theirs = useRef(false);
+  /** The reader's own scrolling has been seen since the list was placed: a wheel, a finger, a key or its scroll bar. */
+  const scrolling = useRef(false);
+  const onScrolled = useCallback(() => {
+    if (scrolling.current) theirs.current = true;
+  }, []);
   // A layout effect, so the chat's first frame is already at its end (or at the message it opens at): as an effect it
   // pinned after the first paint, and the chat opened at the rows' guessed heights' end (mid-chat for one never drawn
   // before, 4 px short for the island measured after the list) and moved there a frame later.
@@ -468,6 +476,8 @@ export const ChatList = memo(function ChatList(props: {
     const inner = el?.firstElementChild;
     if (!v || !el || !inner) return;
     let pinned = true;
+    theirs.current = openKey !== undefined && openKey !== "new";
+    scrolling.current = false;
     let ro: ResizeObserver | undefined;
     const release = () => {
       if (!pinned) return;
@@ -477,6 +487,11 @@ export const ChatList = memo(function ChatList(props: {
       ro = undefined;
     };
     unpin.current = release;
+    const input = (e: Event) => {
+      // A press on a message moves nothing; one on the list's own box is on its scroll bar.
+      if (e.type !== "pointerdown" || e.target === el) scrolling.current = true;
+      release();
+    };
     let tries = 0;
     /** The list's and the view's heights when the pin last placed it. */
     let placedAt = "";
@@ -536,17 +551,19 @@ export const ChatList = memo(function ChatList(props: {
     repin.current = () => {
       if (pinned && heights(false) !== placedAt) pin(false);
     };
-    el.addEventListener("wheel", release, { passive: true });
-    el.addEventListener("pointerdown", release);
-    el.addEventListener("keydown", release);
+    el.addEventListener("wheel", input, { passive: true });
+    el.addEventListener("touchmove", input, { passive: true });
+    el.addEventListener("pointerdown", input);
+    el.addEventListener("keydown", input);
     ro = new ResizeObserver(() => pin(true));
     ro.observe(inner);
     ro.observe(el);
     return () => {
       release();
-      el.removeEventListener("wheel", release);
-      el.removeEventListener("pointerdown", release);
-      el.removeEventListener("keydown", release);
+      el.removeEventListener("wheel", input);
+      el.removeEventListener("touchmove", input);
+      el.removeEventListener("pointerdown", input);
+      el.removeEventListener("keydown", input);
     };
   }, [openKey, openSeq, openPart, openTop, sent, visitSeq, active]);
 
@@ -625,14 +642,14 @@ export const ChatList = memo(function ChatList(props: {
     };
   });
   // Its place, for a reload or an update's restart to open at again (keptPlace.ts): the message at the view's top and how
-  // far down it the top is, while it is scrolled back from its end or open far back; nothing at its end.
+  // far down it the top is, while the reader has it scrolled back from its end or open far back; nothing at its end.
   const placeKey = projectKey(props.project);
   useEffect(() => {
     if (!active) return undefined;
     return keepPlace(placeKey, () => {
       const v = virtualizer.current;
       const el = v?.scrollElement;
-      if (!v || !el || (windowNow.current === undefined && el.scrollHeight - el.scrollTop - el.clientHeight <= 24)) return undefined;
+      if (!v || !el || !theirs.current || (windowNow.current === undefined && el.scrollHeight - el.scrollTop - el.clientHeight <= 24)) return undefined;
       const top = el.scrollTop;
       for (const i of v.getVirtualItems()) {
         const row = rowsNow.current[i.index];
@@ -710,6 +727,7 @@ export const ChatList = memo(function ChatList(props: {
           className={s.scroller}
           virtualizerRef={virtualizer}
           onLayout={onLayout}
+          onScrolled={onScrolled}
           aria-label="Conversation with the bot"
           tabIndex={0}
           onKeyDown={(e) => chatKeys?.onChatKey(e)}

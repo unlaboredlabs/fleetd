@@ -7,12 +7,13 @@
 // WebRTC away (no CSP sees its STUN and TURN) and hands a person's click on a link to the app with the page's key,
 // which only that script holds. A report gets no frames: a frame's fresh window would bring WebRTC back, so its tags
 // are taken out of the source, and the first script refuses to make one. The WebView keeps no storage, cookies or
-// files, and loads nothing past the page itself; the only message the app takes from it is such a link, which opens in
-// the browser as a Markdown link does. On iOS its own data store sends every connection to a proxy that goes nowhere
+// files, and loads nothing past the page itself; the only messages the app takes from it are such a link, which opens in
+// the browser as a Markdown link does, and a file the person saves in it, whose bytes go to the share sheet. On iOS its own data store sends every connection to a proxy that goes nowhere
 // (patches/react-native-webview), as the desktop's does: no CSP covers a preconnect. Android has no such proxy, so there
 // the page shows still, its scripts off (stillPage).
 import { fileSize } from "../../chatView";
-import { artifactTarget, botNamed, kindOf, type ArtifactFormat, type ArtifactPublished, type ArtifactSummary, type ArtifactVersion, type ChatFile, type HubState, type ProjectSummary } from "../../desktop";
+import { toBase64 } from "../../bytes";
+import { ARTIFACT_LINK, ARTIFACT_SAVE, artifactTarget, botNamed, dataUrl, kindOf, linkIn, PAGE_FILE_MAX, PAGE_FILE_TOO_BIG, PAGE_FILE_UNREADABLE, pageFileName, saveOf, type ArtifactFormat, type ArtifactPublished, type ArtifactSummary, type ArtifactVersion, type ChatFile, type HubState, type ProjectSummary } from "../../desktop";
 
 export type { ArtifactFormat, ArtifactPublished, ArtifactSummary, ArtifactVersion, ChatFile };
 
@@ -132,14 +133,13 @@ export const ARTIFACT_CSP = [
   "trusted-types default",
 ].join("; ");
 
-/** The message a person's click on a link in an HTML artifact sends the app: `{ [ARTIFACT_LINK]: href, key }`. */
-export const ARTIFACT_LINK = "fleetdArtifactLink";
-
 /**
  * The page's first script, holding its key. It takes itself out of the document, so the page's code never reads the
  * key, and keeps the WebView's own message handler as it is now, so a page that swaps window.webkit or
  * window.ReactNativeWebView later can't listen in. A person's tap on a link (a trusted event; a script's click isn't)
- * goes to the app instead of navigating the page; a #fragment stays in it.
+ * goes to the app instead of navigating the page; a #fragment stays in it. So does a file the page saves, as on the
+ * desktop (artifactPage.ts there): its bytes, as a data: URL. The key goes into a message past anything the page can
+ * have put in place of JSON's own.
  *
  * WebRTC's constructors go from every window the page can reach, and the page gets no frame, whose fresh window would
  * bring them back: making one (createElement, a customized built-in, XSLT) is refused, HTML strings with one are refused
@@ -152,6 +152,8 @@ export const first = (key: string): string => `<script>(() => {
   document.currentScript.remove();
   const handler = window.webkit?.messageHandlers?.ReactNativeWebView ?? window.ReactNativeWebView;
   const post = handler === undefined ? () => {} : handler.postMessage.bind(handler);
+  const text = JSON.stringify;
+  const tell = (what, value) => post('{"' + what + '":' + text(value) + ',"key":"${key}"}');
   const RTC = ["RTCPeerConnection", "webkitRTCPeerConnection", "RTCDataChannel", "RTCIceTransport", "RTCSctpTransport", "RTCDtlsTransport", "RTCRtpSender", "RTCRtpReceiver", "RTCRtpTransceiver", "RTCIceCandidate", "RTCSessionDescription", "RTCCertificate"];
   const FRAME = /^(iframe|frame|frameset|object|embed)$/iu;
   const lock = (o, name, desc) => { try { Object.defineProperty(o, name, { ...desc, configurable: false }); } catch {} };
@@ -213,12 +215,40 @@ export const first = (key: string): string => `<script>(() => {
     createScriptURL: (s) => s,
   });
   harden(window);
+  const now = performance.now.bind(performance);
+  const blobs = new Map();
+  const { createObjectURL, revokeObjectURL } = URL;
+  URL.createObjectURL = (o) => { const url = createObjectURL.call(URL, o); if (o instanceof Blob) blobs.set(url, o); return url; };
+  URL.revokeObjectURL = (url) => { blobs.delete(String(url)); revokeObjectURL.call(URL, url); };
+  let files = 0;
+  let until = 0;
+  for (const type of ["click", "keydown"]) window.addEventListener(type, (e) => { if (e.isTrusted) { files = 10; until = now() + 30000; } }, true);
+  const save = (a) => {
+    const file = a.hasAttribute("download") ? blobs.get(a.href) ?? (/^data:/iu.test(a.href) ? a.href : undefined) : undefined;
+    if (file === undefined) return false;
+    if (files > 0 && now() < until) {
+      files -= 1;
+      if (typeof file === "string") tell("${ARTIFACT_SAVE}", { name: a.download, file });
+      else {
+        const reader = new FileReader();
+        const { download: name } = a;
+        reader.onload = () => tell("${ARTIFACT_SAVE}", { name, file: reader.result });
+        reader.readAsDataURL(file);
+      }
+    }
+    return true;
+  };
   window.addEventListener("click", (e) => {
     const a = e.target instanceof Element ? e.target.closest("a[href]") : null;
     if (a === null || a.getAttribute("href").startsWith("#")) return;
     e.preventDefault();
-    if (e.isTrusted) post(JSON.stringify({ ${ARTIFACT_LINK}: a.href, key: "${key}" }));
+    if (!save(a) && e.isTrusted) tell("${ARTIFACT_LINK}", a.href);
   }, true);
+  const loose = (a) => a instanceof HTMLAnchorElement && !a.isConnected && save(a);
+  const { click } = HTMLElement.prototype;
+  const { dispatchEvent } = EventTarget.prototype;
+  HTMLElement.prototype.click = function () { if (!loose(this)) click.call(this); };
+  EventTarget.prototype.dispatchEvent = function (e) { return (e?.type === "click" && loose(this)) || dispatchEvent.call(this, e); };
 })();</script>`;
 
 /** The page's own frame tags, made inert: the HTML parser makes a frame only of these, whatever their case. */
@@ -250,8 +280,8 @@ export const hasScripts = (source: string): boolean => /<script[\s/>]/iu.test(so
  * The page as Android shows it: still, its own scripts off. Android's web view has no proxy to nowhere to send every
  * connection to, as iOS's has, and a script can always add a preconnect; so the page stands in a frame without scripts,
  * and can't navigate, submit, or reach the app. Around it is a host of fleetd's own, whose policy the frame inherits and
- * whose one script takes a person's tap on a link: a #fragment scrolls to its place, a web link goes to the app with the
- * host's `key`. The tags that reach out by themselves are taken out of the source.
+ * whose one script takes a person's tap on a link: a #fragment scrolls to its place, a web link, or a file the link
+ * itself holds (`download`, data:), goes to the app with the host's `key`. The tags that reach out by themselves are taken out of the source.
  */
 export const stillPage = (source: string, key: string): string => {
   const page = `<!doctype html><meta http-equiv="x-dns-prefetch-control" content="off">${source.replace(/^\s*<!doctype[^>]*>/iu, "").replace(REACHING_TAG, "<!")}`;
@@ -265,6 +295,7 @@ export const stillPage = (source: string, key: string): string => {
       if (!a) return;
       e.preventDefault();
       const href = a.getAttribute("href");
+      if (a.hasAttribute("download") && /^data:/iu.test(href)) return window.ReactNativeWebView.postMessage(JSON.stringify({ ${ARTIFACT_SAVE}: { name: a.download, file: a.href }, key: "${key}" }));
       if (!href.startsWith("#")) return window.ReactNativeWebView.postMessage(JSON.stringify({ ${ARTIFACT_LINK}: a.href, key: "${key}" }));
       const id = decodeURIComponent(href.slice(1));
       (page.getElementById(id) ?? page.getElementsByName(id)[0])?.scrollIntoView({ behavior: "smooth" });
@@ -275,17 +306,28 @@ export const stillPage = (source: string, key: string): string => {
 })();</script>`;
 };
 
-/** The web link a WebView message names when it carries the page's `key`; undefined for any other message. */
-export const linkOf = (data: string, key: string): string | undefined => {
-  let parsed: unknown;
+const parsedOf = (data: string): unknown => {
   try {
-    parsed = JSON.parse(data);
+    return JSON.parse(data) as unknown;
   } catch {
     return undefined;
   }
-  if (typeof parsed !== "object" || parsed === null) return undefined;
-  const { [ARTIFACT_LINK]: href, key: carried } = parsed as Record<string, unknown>;
-  return typeof href === "string" && carried === key && /^(https?:\/\/|mailto:)/iu.test(href) ? href : undefined;
+};
+
+/** The web link a WebView message names when it carries the page's `key`; undefined for any other message. */
+export const linkOf = (data: string, key: string): string | undefined => {
+  const href = linkIn(parsedOf(data), key);
+  return href !== undefined && /^(https?:\/\/|mailto:)/iu.test(href) ? href : undefined;
+};
+
+/** The file a WebView message hands over when it carries the page's `key`, ready to share, or why it can't be. */
+export const savedIn = (data: string, key: string): { readonly name: string; readonly mime: string; readonly dataB64: string } | { readonly name: string; readonly problem: string } | undefined => {
+  const saved = saveOf(parsedOf(data), key);
+  if (saved === undefined || typeof saved.file !== "string") return undefined;
+  const name = pageFileName(saved.name);
+  const read = dataUrl(saved.file);
+  if (read === undefined) return { name, problem: PAGE_FILE_UNREADABLE };
+  return read.bytes.byteLength > PAGE_FILE_MAX ? { name, problem: PAGE_FILE_TOO_BIG } : { name, mime: read.mime, dataB64: toBase64(read.bytes) };
 };
 
 /** The only address the WebView loads: the page itself. A link, form, script or redirect elsewhere is refused. */

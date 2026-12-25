@@ -3,8 +3,20 @@
   const frame = document.querySelector("iframe");
   addEventListener("message", (e) => {
     if (e.source !== frame.contentWindow || typeof e.data !== "object" || e.data === null) return;
-    const { fleetdArtifactLink: href, key } = e.data;
-    if (key !== "{key}" || typeof href !== "string" || href.length > 2048) return;
+    const { fleetdArtifactLink: href, fleetdArtifactSave: save, key } = e.data;
+    if (key !== "{key}") return;
+    if (typeof save === "object" && save !== null) {
+      const { name, file } = save;
+      const blob = file instanceof Blob;
+      if (typeof name !== "string" || !(blob || (typeof file === "string" && /^data:/iu.test(file)))) return;
+      const a = document.createElement("a");
+      a.href = blob ? URL.createObjectURL(new Blob([file])) : file;
+      a.download = name || "file";
+      a.click();
+      if (blob) setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+      return;
+    }
+    if (typeof href !== "string" || href.length > 2048) return;
     let to;
     try { to = new URL(href); } catch { return; }
     if (!/^https?:$/u.test(to.protocol) || to.origin === location.origin || to.username !== "" || to.password !== "") return;

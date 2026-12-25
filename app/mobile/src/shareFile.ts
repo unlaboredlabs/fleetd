@@ -35,13 +35,18 @@ export const openFile = async (a: AttachmentGetOutput): Promise<void> => {
 /** Where Android's picker opens: Documents. Its own start, the whole storage, is a folder it refuses. */
 const DOCUMENTS = "content://com.android.externalstorage.documents/document/primary%3ADocuments";
 
+/** A report's words, or the bytes of a file a report's page made. */
+type Page = { readonly name: string; readonly mime: string } & ({ readonly text: string } | { readonly dataB64: string });
+
+const writeTo = (file: File, page: Page): unknown => ("text" in page ? file.write(page.text) : file.write(page.dataB64, { encoding: "base64" }));
+
 /**
- * Hands a report on as a file: iOS's share sheet, to print, save or send it. Android's (React Native's) takes no file, so
+ * Hands a report, or a file its page made, on as a file: iOS's share sheet, to print, save or send it. Android's (React Native's) takes no file, so
  * the person picks a folder there and it is saved in it; backing out of the picker is no failure.
  */
-export const sharePage = async (page: { readonly name: string; readonly mime: string; readonly text: string }): Promise<void> => {
+export const sharePage = async (page: Page): Promise<void> => {
   if (Platform.OS === "ios") {
-    await Share.share({ url: await onDisk(page.name, (f) => f.write(page.text)) });
+    await Share.share({ url: await onDisk(page.name, (f) => writeTo(f, page)) });
     return;
   }
   let folder: Directory;
@@ -50,6 +55,6 @@ export const sharePage = async (page: { readonly name: string; readonly mime: st
   } catch {
     return;
   }
-  await folder.createFile(page.name, page.mime).write(page.text);
+  await writeTo(folder.createFile(page.name, page.mime), page);
   ToastAndroid.show("Saved", ToastAndroid.SHORT);
 };

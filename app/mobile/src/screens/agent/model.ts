@@ -1,7 +1,7 @@
 // One agent's page on the phone (Agent.tsx), from the workspace's answers: its head line while it works and once it
 // ends, its steps as rows, and which of a bot's agents its Info lists. Pure, so the tests pin them; the finished
 // words are the desktop's (shared/finished.ts).
-import { activityLabel, changeStat, endedWord, fileParts, plainStep, ranFor, sentenceCase, startWait, stepLabel, type AgentRow, type Task, type WorkStep } from "../../desktop";
+import { activityLabel, agentsLine, changeStat, endedWord, fileParts, plainStep, ranFor, sentenceCase, startWait, stepLabel, type AgentRow, type OrderCard, type Task, type WorkStep } from "../../desktop";
 
 /** Its report as its page lays it out: its words, and each file or picture it put in the chat (chat_file) as a card. */
 export type ReportPiece =
@@ -89,6 +89,10 @@ export const agentStatus = (row: Pick<AgentRow, "status" | "statusReason" | "liv
   if (row.status === "working" && activity !== undefined) return plainStep(activityLabel(activity) ?? "Working");
   return STATUS[row.status];
 };
+
+/** What an order's agents do now, in one line under its title ("Starting its computer"); undefined with none at work. */
+export const orderNow = (order: Pick<OrderCard, "lanes">, agents: readonly AgentRow[], nowMs: number): string | undefined =>
+  agentsLine(agents.filter((a) => a.role !== "lead" && !hasEnded(a) && order.lanes.some((lane) => lane.laneId === a.laneId)).map((a) => agentStatus(a, nowMs)));
 
 /** Why a failed agent failed, in plain words for its row (the hub's reason, the last line of its report), when it says. */
 export const failedReason = (row: Pick<AgentRow, "status" | "statusReason">): string | undefined => {

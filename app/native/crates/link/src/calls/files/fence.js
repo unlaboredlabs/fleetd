@@ -62,12 +62,34 @@
     createScriptURL: (s) => s,
   });
   harden(window);
+  const now = performance.now.bind(performance);
+  const blobs = new Map();
+  const { createObjectURL, revokeObjectURL } = URL;
+  URL.createObjectURL = (o) => { const url = createObjectURL.call(URL, o); if (o instanceof Blob) blobs.set(url, o); return url; };
+  URL.revokeObjectURL = (url) => { blobs.delete(String(url)); revokeObjectURL.call(URL, url); };
+  let files = 0;
+  let until = 0;
+  for (const type of ["click", "keydown"]) window.addEventListener(type, (e) => { if (e.isTrusted) { files = 10; until = now() + 30000; } }, true);
+  const save = (a) => {
+    const file = a.hasAttribute("download") ? blobs.get(a.href) ?? (/^data:/iu.test(a.href) ? a.href : undefined) : undefined;
+    if (file === undefined) return false;
+    if (files > 0 && now() < until) {
+      files -= 1;
+      post({ fleetdArtifactSave: { name: a.download, file }, key: "{key}" }, "*");
+    }
+    return true;
+  };
   window.addEventListener("click", (e) => {
     const a = e.target instanceof Element ? e.target.closest("a[href]") : null;
     if (a === null || a.getAttribute("href").startsWith("#")) return;
     e.preventDefault();
-    if (e.isTrusted) post({ fleetdArtifactLink: a.href, key: "{key}" }, "*");
+    if (!save(a) && e.isTrusted) post({ fleetdArtifactLink: a.href, key: "{key}" }, "*");
   }, true);
+  const loose = (a) => a instanceof HTMLAnchorElement && !a.isConnected && save(a);
+  const { click } = HTMLElement.prototype;
+  const { dispatchEvent } = EventTarget.prototype;
+  HTMLElement.prototype.click = function () { if (!loose(this)) click.call(this); };
+  EventTarget.prototype.dispatchEvent = function (e) { return (e?.type === "click" && loose(this)) || dispatchEvent.call(this, e); };
   let told = -Infinity;
   const used = (e) => {
     if (!e.isTrusted) return;

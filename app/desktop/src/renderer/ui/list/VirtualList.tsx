@@ -127,6 +127,8 @@ export interface VirtualListProps<T> {
   startAtEnd?: boolean;
   /** Start near this item index instead of the top or end (e.g. opening a chat at a quoted or unread message). */
   initialIndex?: number | undefined;
+  /** The view moved and its box is the size it was: not the window resizing. */
+  onScrolled?: () => void;
   /** Notifies when the reader crosses past `24 px` from the end, coalesced onto the list's own scroll observer. */
   onAwayChange?: (away: boolean) => void;
   className?: string | undefined;
@@ -214,8 +216,12 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
     return est === undefined ? 28 : typeof est === "number" ? est : item === undefined ? 28 : est(item, index);
   };
   const onAwayChangeRef = useRef(props.onAwayChange);
+  const onScrolledRef = useRef(props.onScrolled);
   const wasFarAway = useRef(false);
+  /** The box has a new size the list hasn't heard of yet, so how far the view is from the end isn't known. */
+  const resizing = useRef(false);
   const checkFarAway = useRef((top: number, height: number, view: number) => {
+    if (resizing.current) return;
     const far = height - top - view > 24;
     if (far === wasFarAway.current) return;
     wasFarAway.current = far;
@@ -301,6 +307,7 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
         if (rw <= 0 || rh <= 0) return;
         if (rw !== widthRef.current || rh !== heightRef.current) {
           // A phone's keyboard takes the view's foot, and turning it all of the view: a reader at the end stays there.
+          resizing.current = false;
           const stays = followRef.current === true && instance.options.scrollEndThreshold >= 0 && !wasFarAway.current;
           apply(rw, rh, true);
           if (stays) {
@@ -327,17 +334,21 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
       let scrolling = false;
       const report = (top: number, isScrolling: boolean) => {
         scrolling = setListScrolling(scrolling, isScrolling);
-        cb(top, isScrolling);
         const view = heightRef.current > 0 ? heightRef.current : el.clientHeight;
+        // A box that just changed size moves the view itself, before the list hears of it (observeElementRect, which keeps
+        // a reader at the end there): that says nothing of where they were reading.
+        const still = Math.abs(el.clientHeight - view) <= 1 && Math.abs(el.clientWidth - widthRef.current) <= 1;
+        resizing.current = !still;
+        cb(top, isScrolling);
         const total = instance.getTotalSize();
         const height = total > 0 ? Math.max(total, view) : el.scrollHeight;
         const now: Scrolled = { top, height, view };
         const was = scrolledWas.current;
         scrolledWas.current = now;
+        if (still && was !== null && was.top !== top && was.view === view) onScrolledRef.current?.();
         if (followRef.current === true && was !== null) {
           const left = readerLeft(was, now);
-          // A view that just grew (a phone's keyboard went) moves the end too, before the list hears of its height.
-          if (left === false || (left === true && (instance.options.scrollEndThreshold < 0 || el.clientHeight === view))) {
+          if (left === false || (left === true && (instance.options.scrollEndThreshold < 0 || still))) {
             instance.options.scrollEndThreshold = endThreshold(left);
             setAway(left);
           }
@@ -462,6 +473,7 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
   // Keep latest callbacks/flags synchronized inside layout effect (never assigning refs during render).
   useLayoutEffect(() => {
     onAwayChangeRef.current = props.onAwayChange;
+    onScrolledRef.current = props.onScrolled;
     followRef.current = followOutput;
     awayRef.current = away;
     virtualizerRefInternal.current = virtualizer;

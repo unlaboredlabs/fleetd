@@ -400,7 +400,8 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   // Not while its lead moved to fleetd's computers: it answers from there.
   const machineOffline = slice?.machineOffline === true;
   const needs = useHubSelect((s) => needsMe(s, chatKey));
-  const { text: status, busy } = chatStatus({ link, linkWord: linkWord?.text, working, start: leadStart(working, slice?.leadActivity), machineOffline, ours: slice?.ours === true, waitsOnMe: needs === true, quiet });
+  const agents = useHubSelect((s) => s.running[chatKey]);
+  const { text: status, busy } = chatStatus({ link, linkWord: linkWord?.text, working, start: leadStart(working, slice?.leadActivity), machineOffline, ours: slice?.ours === true, waitsOnMe: needs === true, agents, quiet });
   // Its bot: done a moment after the lead's turn ends, as the desktop's chat title.
   const bot = useBot(chatKey, useJustDone(working));
   const openInfo = useCallback(() => {

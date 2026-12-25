@@ -5,12 +5,12 @@
 // project has one of either and the hub serves them, or while it is open; and Phone (the real iPhone agents borrow, apart
 // from the Agents tab's screens), which joins it only while a Mac in the workspace has its phone turned on. One skill (`skills/<name>`, from a chat line
 // or Settings › Agents › Skills, where the list is) opens in the panel with no tab of its own. One compact row: each
-// tab its word, at any width, with its count on the word's baseline, and what it is in its tooltip (hover or keyboard focus), never
+// tab its whole word, at any width, with its count on the word's baseline, and what it is in its tooltip (hover or keyboard focus), never
 // in a line under the row. A tab is one list (ui/DESIGN.md): no tab has tabs of its own. The views are tabs.ts's, each
 // with its route; several land in one tab, the first of them its list and the others a place in it. A view the hub
 // doesn't serve (tabs.ts `feature`) isn't there: Agents without Sessions has no Screens group, and a tab whose every
 // view needs a feature shows once it is served.
-import type { ComponentType, ReactNode } from "react";
+import { useEffect, useRef, type ComponentType, type ReactNode } from "react";
 import { Tab, TabList, Tooltip } from "../../ui";
 import { forgetFolds } from "./folds";
 import { served, type PaneProps, type PanelTab } from "./tabs";
@@ -122,13 +122,18 @@ export const forgetViews = (): void => forgetFolds();
 
 /**
  * The panel's one row of tabs (inside its Tabs, whose value is a tab's id), each tooltip the line for the views the
- * hub serves; `extra` names the tucked ones to show.
+ * hub serves; `extra` names the tucked ones to show, `open` the one that is open, which a row too long for its room keeps
+ * in view.
  */
-export function SectionTabs({ count, features, extra }: { count: (tab: PanelTab) => ReactNode; features: readonly string[]; extra: readonly string[] }) {
+export function SectionTabs({ open, count, features, extra }: { open: string; count: (tab: PanelTab) => ReactNode; features: readonly string[]; extra: readonly string[] }) {
   const shown = shownSections(features, extra);
+  const row = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    row.current?.querySelector(`[data-section="${open}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [open, shown.length]);
   return (
     // A container can't style itself by its own width: the row carries how many tabs it holds for its rules to read.
-    <TabList aria-label="Panel" className={s.bar} data-tabs={shown.length}>
+    <TabList ref={row} aria-label="Panel" className={s.bar} data-tabs={shown.length}>
       {shown.map((section) => {
         const g = servedSection(section, features);
         return (

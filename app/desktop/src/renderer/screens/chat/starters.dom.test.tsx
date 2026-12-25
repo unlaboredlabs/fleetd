@@ -4,7 +4,7 @@ import { act } from "react";
 import { expect, it, vi } from "vitest";
 import type { Activity, ProjectSummary } from "../../../shared/contracts";
 import { leadLaneId } from "../../../shared/turnWords";
-import { AT, live, liveLane, project, snapshot } from "../../src/data/fixtures.test-util";
+import { AT, card, lane, live, liveLane, project, snapshot } from "../../src/data/fixtures.test-util";
 import { createDataLayer } from "../../src/data/queries";
 import { DataProvider, HubScope } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
@@ -29,11 +29,11 @@ const line = (seq: number, author: "human" | "lead", text: string) => ({ message
 const HELLO = line(1, "lead", "Hi, I'm Storefront. What shall we start with?");
 const shop = { repoId: "R1", name: "shop", checkout: project, repoKey: "github.com/acme/shop" };
 
-const open = async (messages: ReturnType<typeof line>[], more: Partial<ProjectSummary> = {}, status: Record<string, unknown> = {}, starting?: Extract<Activity, { kind: "starting" }>, cloudMachineOff = false) => {
+const open = async (messages: ReturnType<typeof line>[], more: Partial<ProjectSummary> = {}, status: Record<string, unknown> = {}, starting?: Extract<Activity, { kind: "starting" }>, cloudMachineOff = false, orders: unknown[] = []) => {
   const ok = (output: unknown) => Promise.resolve({ ok: true as const, output });
   const { hub, push } = fakeHub((tool) => {
     if (tool === "chat_history") return ok({ messages, moreBefore: false, moreAfter: false, state: { projectRef: project, lastSeq: messages.length, needsYou: false, leadWorking: starting !== undefined } });
-    if (tool === "orders_board") return ok({ orders: [] });
+    if (tool === "orders_board") return ok({ orders });
     if (tool === "status_get") return ok({ rows: [{ projectRef: project, title: "storefront", asOf: AT, agentsRunning: 0, state: "idle", ...status }] });
     return Promise.resolve({ ok: false as const, error: { code: "not_found", message: `${tool} isn't faked` } });
   });
@@ -86,6 +86,16 @@ it("asks about code only for a bot with a repo, outside Simple view", async () =
   dom.remount();
   await open([], { repos: [shop], simpleMode: true });
   expect(offered()).toEqual([...NO_REPO_STARTERS]);
+});
+
+it("shows a Simple bot's agent over the message box from the moment one is started, and nothing with none", async () => {
+  const said = () => dom.host.querySelector("[data-island]")?.textContent;
+  await open([HELLO], { simpleMode: true });
+  expect(said()).toBeUndefined();
+  dom.remount();
+  const agent = { ...lane("T1", "starting"), live: { laneId: "T1", status: "starting" as const, activity: { activity: { kind: "starting" as const, text: "Starting its computer" }, since: AT } } };
+  await open([HELLO], { simpleMode: true }, {}, undefined, false, [card("W1", { lanes: [agent] })]);
+  expect(said()).toBe("1 agentStarting its computer");
 });
 
 it("says once, and calmly, that a model is to be connected", async () => {

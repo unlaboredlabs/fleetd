@@ -21,6 +21,7 @@ const FRAME = "fleetd-artifact://0123456789abcdef0123456789abcdef/";
 const framed: string[] = [];
 const opened: string[] = [];
 const removed: unknown[] = [];
+const made: string[][] = [];
 const saved: { title: string; html: string; kind: string }[] = [];
 vi.hoisted(() =>
   vi.stubGlobal("fleetd", {
@@ -33,6 +34,7 @@ vi.hoisted(() =>
     files: {
       open: (_hub: unknown, r: { attachmentId: string }) => (opened.push(`open ${r.attachmentId}`), Promise.resolve({ ok: true })),
       save: (_hub: unknown, r: { attachmentId: string }) => (opened.push(`save ${r.attachmentId}`), Promise.resolve({ ok: true })),
+      savePageFile: (r: { name: string; bytes: Uint8Array }) => (made.push([r.name, new TextDecoder().decode(r.bytes)]), Promise.resolve({ ok: true })),
       saveReport: (r: { title: string; html: string; kind: string }) => (saved.push(r), Promise.resolve({ ok: true })),
     },
   }),
@@ -255,6 +257,21 @@ it("offers neither on a hub that keeps no versions", async () => {
   await mount(view(null));
   expect(button("Save itinerary.pdf")).toBeDefined();
   expect(button("Remove itinerary.pdf")).toBeUndefined();
+});
+
+it("saves the file an HTML report made, from its own frame with its key alone", async () => {
+  await mount(view("build-times"));
+  const source = host.querySelector("iframe")?.contentWindow as Window;
+  const tell = (name: string, file: Blob | string, key = "k1", from: Window = source) =>
+    act(async () => {
+      window.dispatchEvent(new MessageEvent("message", { data: { fleetdArtifactSave: { name, file }, key }, source: from }));
+      await new Promise((r) => setTimeout(r, 20));
+    });
+  await tell("times.csv", new Blob(["step,s"]));
+  await tell("a/b.txt", "data:,from%20a%20link");
+  await tell("x", "data:,x", "the page's guess");
+  await tell("x", "data:,x", "k1", window);
+  expect(made).toEqual([["times.csv", "step,s"], ["a b.txt", "from a link"]]);
 });
 
 it("holds an update's restart while an HTML report is read, and once something is entered in it, until it closes", async () => {
