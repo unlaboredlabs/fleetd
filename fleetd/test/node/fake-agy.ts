@@ -57,6 +57,14 @@ let asked = 0;
 let dropped = false;
 
 async function prompt(id: unknown, sessionId: string, text: string): Promise<void> {
+  if (text === "detached-many") {
+    const command = "for i in 1 2 3 4 5 6; do setsid sh -c 'while [ ! -e go ]; do sleep 0.05; done; exit 0' </dev/null >/dev/null 2>&1 & done";
+    const call = { toolCallId: "many", name: "run_command", kind: "execute", title: "Start servers", rawInput: { CommandLine: command, toolSummary: "Start servers" } };
+    update(sessionId, { sessionUpdate: "tool_call", status: "in_progress", ...call });
+    update(sessionId, { sessionUpdate: "tool_call_update", ...call, status: "completed", rawOutput: { exit_code: Bun.spawnSync(["sh", "-c", command]).exitCode } });
+    update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Started." } });
+    return void reply(id, { stopReason: "end_turn" });
+  }
   if (["detached-check", "native-check", "shared-check"].includes(text)) {
     const command = text === "native-check" ? "bun test" : "setsid sh -c 'echo $$ > ready; read answer < release; exit 23' </dev/null >/dev/null 2>&1 & cat ready";
     const call = { toolCallId: "check", name: "run_command", kind: "execute", title: "Run check", rawInput: { CommandLine: command, toolSummary: "Run check" } };
