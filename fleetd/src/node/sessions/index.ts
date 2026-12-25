@@ -705,6 +705,8 @@ export class SessionService {
   #retries = new Map<string, number>();
   /** Sends (including retries) not yet handed to a host. An older host exiting cannot close them. */
   #dispatching = new Set<string>();
+  /** The wait under way for another process to let go of the database (`#databaseHeld`). */
+  #heldWait: Promise<void> | undefined;
   /** Node retries waiting out their delay, by run: a new message to the session sends its retry at once (`#retryNow`). */
   #retryWaits = new Map<string, { sessionId: string; timer: ReturnType<typeof setTimeout>; fire: () => void }>();
   /** This node's claude refused `--append-system-prompt-file`: until the node restarts, every start passes a session's
@@ -3476,6 +3478,18 @@ exec /bin/sh "$@"
     };
   }
 
+  /** While another process holds the database: the wait until it is asked again, one for all sessions, so however many
+   * wait, the node stands still for one short try at a time and goes on answering the hub. */
+  #databaseHeld(): Promise<void> | undefined {
+    if (this.#heldWait || this.store.writable()) return this.#heldWait;
+    const { promise, resolve } = Promise.withResolvers<void>();
+    setTimeout(() => {
+      this.#heldWait = undefined;
+      resolve();
+    }, REFUSED_RETRY_MS);
+    return (this.#heldWait = promise);
+  }
+
   /** Applies one process's events in order until it exits. Text deltas go only to followers, at most one frame per
    * DELTA_EVERY_MS. */
   async #pump(id: string, live: Live, startRun: string | undefined, stoppedRetryIds?: Set<string>): Promise<void> {
@@ -3506,6 +3520,14 @@ exec /bin/sh "$@"
         // A hosted session's box that stopped says so, in place of the link's silence.
         const why = boxEnd(id);
         raw = { Exited: { code: null, signal: null, stderr_tail: why ?? "the runner stopped reporting on claude", ...(why ? { why } : {}) } };
+      }
+      // Asked before the event changes anything the node only remembers: one told again finds that as it was.
+      const held = !(typeof raw === "object" && raw !== null && "Delta" in raw) && this.#databaseHeld();
+      if (held) {
+        refused = raw;
+        await held;
+        if (live.link.detached) break;
+        continue;
       }
       const more = this.screens?.filledSince(id, filled.length);
       if (more || live.secrets !== secrets) {
@@ -4698,6 +4720,7 @@ exec /bin/sh "$@"
   #resend(id: string, runId: string, delayMs: number, unread: boolean, instead?: string, uncounted = false): void {
     const fire = async () => {
       this.#retryWaits.delete(runId);
+      if (this.#databaseHeld()) return this.#resend(id, runId, REFUSED_RETRY_MS, unread, instead, uncounted);
       if (!this.store.runs(id).some((r) => r.id === runId && isActive(r.status))) return;
       const text = instead ?? (unread ? this.#unreadInput(id, runId) : RETRY_MESSAGE);
       try {
@@ -4726,7 +4749,8 @@ exec /bin/sh "$@"
   /** Each of the session's runs waiting out a node retry goes again now: someone wrote to it (a message, a wake), so
    * nobody waits out a delay Claude may be back well before. One that fails again waits its next delay. */
   #retryNow(id: string): void {
-    for (const [runId, wait] of this.#retryWaits) {
+    // A copy: one that can't be stored yet is set to wait again at once.
+    for (const [runId, wait] of [...this.#retryWaits]) {
       if (wait.sessionId !== id) continue;
       clearTimeout(wait.timer);
       this.#retryWaits.delete(runId);
