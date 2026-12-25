@@ -206,64 +206,60 @@ test("the total is the sum of its days, models, bots, people and kinds of work",
   expect(out.models!.find((m) => m.model === "llama-5-400b")!.company).toBeUndefined();
 });
 
-test("a helper's run in a project that is no bot isn't a removed bot's, and neither are its hours", () => {
+test("a helper's run in a project that is no bot isn't a removed bot's, and hours there are named for both", () => {
   const rows = [
     run({ model: "claude-opus-5-6", inputTokens: 10 }, { kind: "other", p: "checkout" }),
     run({ model: "claude-opus-5-6", inputTokens: 20 }, { kind: "other" }),
     run({ model: "claude-opus-5-6", inputTokens: 40 }, { kind: "other", p: "erased" }),
     run({ model: "claude-opus-5-6", inputTokens: 80 }, { kind: "agent", p: "erased" }),
   ].flatMap(runRows);
-  const day = Math.floor(AT / 86_400_000);
-  const shown = (botMs: { key: string; ms: number; day: number }[], ran: { key: string; helpers: number; others: number }[], tokensSince = AT) => {
-    const i = { now: AT, tz: "UTC", days: 7 as const, people: [], bots: new Map([["M1/orvo", "Orvo"]]) };
-    const out = assemble({ facts: [], perDay: [], merges: [], fleetMs: [], botMs, personMs: [], now: [], tokens: rows, ran, tokensSince }, i, period(i));
-    return Object.fromEntries(out.bots.map((b) => [b.name, [b.counts.tokens?.inputTokens, b.counts.agentMs, b.projectRef?.projectId]]));
-  };
-  const checkout = { key: "M1/checkout", helpers: 1, others: 0 };
-  const hours = [{ key: "M1/checkout", ms: 5, day }, { key: "M1/orvo", ms: 6, day }];
-  const tokensOnly = { Orvo: [20, 6, "orvo"], Helpers: [50, 0, undefined], "Removed bots": [80, 0, undefined] };
-  expect(shown(hours, [checkout])).toEqual({ ...tokensOnly, Helpers: [50, 5, undefined] });
-  // Where both worked, no one can say whose the hours are; where only others did, they are the removed bot's.
-  const erased = { key: "M1/erased", ms: 7, day };
-  expect(shown([...hours, erased], [checkout, { key: "M1/erased", helpers: 1, others: 1 }])).toEqual({
-    ...tokensOnly,
-    Helpers: [50, 5, undefined],
-    "Helpers and removed bots": [0, 7, undefined],
+  const botMs = [{ key: "M1/checkout", ms: 5 }, { key: "M1/orvo", ms: 6 }, { key: "M1/erased", ms: 7 }];
+  const i = { now: AT, tz: "UTC", days: 7 as const, people: [], bots: new Map([["M1/orvo", "Orvo"]]) };
+  const out = assemble({ facts: [], perDay: [], merges: [], fleetMs: [], botMs, personMs: [], now: [], tokens: rows, tokensSince: AT }, i, period(i));
+  expect(Object.fromEntries(out.bots.map((b) => [b.name, [b.counts.tokens?.inputTokens, b.counts.agentMs, b.projectRef?.projectId]]))).toEqual({
+    Orvo: [20, 6, "orvo"],
+    Helpers: [50, 0, undefined],
+    "Removed bots": [80, 0, undefined],
+    "Helpers and removed bots": [0, 12, undefined],
   });
-  expect(shown([...hours, erased], [checkout, { key: "M1/erased", helpers: 0, others: 1 }])).toEqual({
-    ...tokensOnly,
-    Helpers: [50, 5, undefined],
-    "Removed bots": [80, 7, undefined],
-  });
-  // Hours from before runs were counted can be anyone's.
-  expect(shown([{ ...hours[0]!, day: day - 1 }, hours[1]!], [checkout])).toEqual({ ...tokensOnly, "Helpers and removed bots": [0, 5, undefined] });
 });
 
-// The first UTC day of a period starts before its first calendar day does: hours count from the one, tokens from the other.
-test("a removed bot's hours aren't a helper's when its lead worked just before the period's first midnight", async () => {
+const MIN = 60_000;
+// Hours are kept by UTC day and by the machine that ran the work; tokens by the viewer's day and the bot's own machine.
+test.each([
+  ["its lead worked just before the period's first midnight", "devbox", [-120, 60], [60, 1], 61, 61],
+  ["the bot had moved to another machine", "devbox-2", [120, 60], [60, 1], 61, 61],
+  ["its lead's only run ended the day before the period", "devbox", [-1440, 1], [60, 60], 61, 60],
+] as const)("a removed bot's hours and a helper's in its project are never passed off as the other's: %s", async (_, machine, lead, helper, in30, in7) => {
   const kit = testHub();
   const db = kit.hub.db.conn;
   const user = kit.device();
   const tz = "America/Los_Angeles";
   const { since } = period({ now: kit.clock.now(), tz, days: 7 });
   db.query("INSERT INTO projects (machine_id, project_id, search, last_activity_at, data) VALUES ('devbox', 'checkout', 'checkout', '', '{}')").run();
-  db.query("INSERT INTO threads (machine_id, thread_id, project_id, last_progress_at, data) VALUES ('devbox', 'helper', 'checkout', '', '{}')").run();
+  db.query("INSERT INTO threads (machine_id, thread_id, project_id, last_progress_at, data) VALUES (?, 'helper', 'checkout', '', '{}')").run(machine);
   db.query("INSERT INTO leads (machine_id, project_id, thread_id, started_at, session_generation) VALUES ('devbox', 'checkout', 'lead', '', 1)").run();
-  const worked = (thread: string, startMs: number, ms: number, inputTokens: number) => {
-    const base = { sessionId: thread as never, runId: thread, startMs, endMs: startMs + ms, status: "ok" as const };
-    ingestNode(db, "devbox", 0, [
+  db.query("UPDATE leads SET thread_machine = ? WHERE thread_id = 'lead'").run(machine);
+  const worked = (thread: string, [at, minutes]: readonly [number, number], inputTokens: number) => {
+    const startMs = since + at * MIN;
+    const base = { sessionId: thread as never, runId: thread, startMs, endMs: startMs + minutes * MIN, status: "ok" as const };
+    ingestNode(db, machine, 0, [
       { ...base, key: thread, kind: "run", exclMs: 0, extra: { model: "gpt-6.3-astra", inputTokens } },
-      { ...base, key: `${thread}/think`, parent: thread, kind: "model.thinking", exclMs: ms },
+      { ...base, key: `${thread}/think`, parent: thread, kind: "model.thinking", exclMs: minutes * MIN },
     ]);
   };
-  worked("lead", since - 7_200_000, 3_600_000, 4000);
-  worked("helper", since + 3_600_000, 60_000, 100);
+  worked("lead", lead, 4000);
+  worked("helper", helper, 100);
   await kit.call(user, "workspace_usage", { days: 30, tz });
   store(kit.hub).machineProjectForget({ machineId: "devbox", projectId: "checkout" });
-  const shown = async (days: number) =>
-    (await kit.call<WorkspaceUsageOutput>(user, "workspace_usage", { days, tz })).bots.map((b) => [b.name, b.counts.tokens?.inputTokens, b.counts.agentMs / 60_000]);
-  expect(await shown(30)).toEqual([["Removed bots", 4000, 0], ["Helpers", 100, 0], ["Helpers and removed bots", 0, 61]]);
-  expect(await shown(7)).toEqual([["Helpers", 100, 0], ["Helpers and removed bots", 0, 61]]);
+  const shown = async (days: number) => {
+    const out = await kit.call<WorkspaceUsageOutput>(user, "workspace_usage", { days, tz });
+    expect(out.bots.reduce((ms, b) => ms + b.counts.agentMs, 0)).toBe(out.total.agentMs);
+    return Object.fromEntries(out.bots.map((b) => [b.name, [b.counts.tokens?.inputTokens, b.counts.agentMs / MIN]]));
+  };
+  const removed = { "Removed bots": [4000, 0] };
+  expect(await shown(30)).toEqual({ ...removed, Helpers: [100, 0], "Helpers and removed bots": [0, in30] });
+  expect(await shown(7)).toEqual({ ...(lead[0] >= 0 ? removed : {}), Helpers: [100, 0], "Helpers and removed bots": [0, in7] });
 });
 
 test("a period before that runs weren't recorded for is not compared with", () => {

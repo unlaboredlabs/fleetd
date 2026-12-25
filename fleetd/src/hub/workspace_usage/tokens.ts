@@ -79,7 +79,7 @@ export const workKind = (role: string | null | undefined, task: boolean): WorkKi
 /** The rows of the runs of no bot the workspace has: fleetd's own short runs, and those of bots removed since. */
 export const HELPERS = "Helpers";
 export const REMOVED_BOTS = "Removed bots";
-/** Only for agent hours, which are kept by project and not by run: those of a project where both worked. */
+/** Only for agent hours, which are kept by project and not by run: those of the projects that are no bot. */
 export const SHARED_HOURS = "Helpers and removed bots";
 
 const count = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.round(v) : 0);
