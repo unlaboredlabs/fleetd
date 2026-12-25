@@ -215,8 +215,11 @@ async function tried(tool: CodingToolId, program: string, env: Env, { flags, var
 /** The same on one of fleetd cloud's computers, where the cloud keeps the proof: a trial of options about to be saved, or
  * what the program there refuses of those saved, asked again only when none of `ask.proofs` is of this program and set. */
 export async function answerAsk(ask: ToolOptionsAsk, env: Env, start: Start = startOnce): Promise<ToolOptionsTold> {
-  const { tool, program, flags, variables } = ask;
+  const { tool, flags, variables } = ask;
   if (!isCodingTool(tool)) throw new Error("not a coding tool fleetd runs");
+  const program = Bun.which(ask.program, { PATH: env["PATH"] ?? "" });
+  // The session's own start says why the tool isn't there.
+  if (program === null) return ask.trial ? { failure: `${codingToolName(tool)} isn't on this computer`, notHere: true } : {};
   const options: Options = { flags, variables };
   const key = keyOf(tool, program, options, true);
   const proof = (dropped: ToolProof["dropped"]): ToolOptionsTold => ({ proof: { key, at: Date.now(), dropped } });

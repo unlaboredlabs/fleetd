@@ -3,7 +3,7 @@
 // (./fake-tool.sh); the session's test runs fleetd's own host over it. Made-up values only.
 import { afterAll, beforeAll, beforeEach, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { applyConnectionKey } from "../../src/node/actions/connections.ts";
 import { applyToolOptions, applyToolVariable, optionsFor, toolVariable, tryToolOptions } from "../../src/node/actions/tool_options.ts";
 import { loadOrCreateBoxKey } from "../../src/node/identity.ts";
@@ -157,7 +157,7 @@ test("a computer that keeps nothing proves them with one command, on the proofs 
   const ask = (more: Partial<ToolOptionsAsk> = {}) => {
     const file = join(node, "ask.json");
     writeFileSync(file, JSON.stringify({ tool: "codex", program: bin, flags: [["--search"], ["--fancy", "3"]], variables: [["FANCY", SECRET], ["PLAIN", "x"]], ...more } satisfies ToolOptionsAsk));
-    const ran = Bun.spawnSync([process.execPath, join(import.meta.dir, "../../src/main.ts"), "tool-options", file], { env, stdout: "pipe", stderr: "pipe" });
+    const ran = Bun.spawnSync([process.execPath, join(import.meta.dir, "../../src/main.ts"), "tool-options", file], { env: { ...env, PATH: `${dirname(bin)}:${env.PATH}` }, stdout: "pipe", stderr: "pipe" });
     expect([ran.exitCode, existsSync(file), `${ran.stdout}${ran.stderr}`.includes(SECRET)]).toEqual([0, false, false]);
     return JSON.parse(ran.stdout.toString()) as ToolOptionsTold;
   };
@@ -181,6 +181,14 @@ test("a computer that keeps nothing proves them with one command, on the proofs 
   update("app-server");
   expect(ask()).toEqual({});
   expect(ask({ trial: true })).toMatchObject({ notHere: true });
+
+  // By its name alone it is the one on PATH; one that isn't there is an answer too, not a crash.
+  update();
+  const before = starts().length;
+  expect(ask({ program: "tool", trial: true }).proof?.dropped).toEqual({ flags: [], variables: [] });
+  expect(starts()).toHaveLength(before + 1);
+  expect(ask({ program: join(node, "nowhere"), trial: true })).toEqual({ failure: "Codex isn't on this computer", notHere: true });
+  expect(ask({ program: join(node, "nowhere") })).toEqual({});
 });
 
 test("no variable that fleetd starts a tool with can be given by an admin, and a proxy never hides this machine", () => {
