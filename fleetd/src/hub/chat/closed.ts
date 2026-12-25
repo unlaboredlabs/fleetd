@@ -5,7 +5,7 @@
 import type { ChatClosed, ChatMessage, ProjectRef, Task } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { readWorkstream } from "../leads/records.ts";
-import { getRequested, runWindow } from "../leads/requested.ts";
+import { getRequested, runHuman, runWindow } from "../leads/requested.ts";
 import { isoMs, nowMs, parseMs } from "../store/time.ts";
 import { chat } from "./index.ts";
 
@@ -51,14 +51,19 @@ function runClosed(hub: Hub, r: ProjectRef, run: RunEnd): { workstreamId: string
   return undefined;
 }
 
-/** When the person asked for what `reply` answers: the first message it names, else the first its run took in. */
+/**
+ * When the person asked for what `reply` answers: the first message it names, else the first its run took in. One that
+ * says it answers none (`[]`: a message still waits behind its turn) has no such moment.
+ */
 function askedMs(hub: Hub, r: ProjectRef, reply: ChatMessage, floor: number, since: number): number | undefined {
-  const c = chat(hub);
-  const named = (reply.addressed ?? []).flatMap((id) => {
-    const m = c.byId(id);
-    return m && m.author === "human" && sameRef(m.projectRef, r) ? [parseMs(m.createdAt) ?? Infinity] : [];
-  });
-  if (named.length > 0) return Math.min(...named);
+  if (reply.addressed !== undefined) {
+    const c = chat(hub);
+    const named = reply.addressed.flatMap((id) => {
+      const m = c.byId(id);
+      return m && m.author === "human" && sameRef(m.projectRef, r) ? [parseMs(m.createdAt) ?? Infinity] : [];
+    });
+    return named.length > 0 ? Math.min(...named) : undefined;
+  }
   return hub.db.all<{ ms: number | null }>(
     `SELECT MIN(created_ms) AS ms FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND created_ms > ?3 AND created_ms <= ?4
        AND held = 0 AND json_extract(data, '$.author') = 'human' AND json_extract(data, '$.history') IS NULL`,
@@ -78,10 +83,11 @@ const leadBusy = (hub: Hub, run: RunEnd, atMs: number): boolean =>
 /**
  * The lead's run of `thread` ended with event `seq`: when it closed an order, its reply (the lead's newest message of
  * the run) carries the stamp, announced: the order's whole time and its agents (the tasks its lead started, its QA
- * reviews among them, never the train's reviews). When the message the reply answers came with the order at rest, its
- * lead idle and none of its agents at work, the time and the agents count from that message: an order left open for
- * weeks and closed in a minute reads "Done in 1m". A reply already stamped stays as it is, so a later mirror changes
- * nothing.
+ * reviews among them, never the train's reviews). When a message of the person's took the order up again, the time and
+ * the agents count from it: an order left open for weeks and closed in a minute reads "Done in 1m". That is the newest
+ * one that came with the order at rest, its lead idle and no agent or train review of it at work, among the one the
+ * reply answers and those whose turn started one of its agents (a wake's reply, as they end, names none). A reply
+ * already stamped stays as it is, so a later mirror changes nothing.
  */
 export function stampClosed(hub: Hub, r: ProjectRef, thread: string, seq: number): boolean {
   const logged = hub.db.all<{ created_ms: number; machine_id: string }>("SELECT created_ms, machine_id FROM events WHERE seq = ?1", [seq])[0];
@@ -99,17 +105,19 @@ export function stampClosed(hub: Hub, r: ProjectRef, thread: string, seq: number
   const c = chat(hub);
   const reply = row && c.byId(`m${row.n}`);
   if (!reply || reply.closed !== undefined) return false;
-  const agents = hub.db.all<{ data: string }>("SELECT data FROM tasks WHERE workstream_id = ?1", [order.workstreamId])
+  const tasks = hub.db.all<{ data: string }>("SELECT data FROM tasks WHERE workstream_id = ?1", [order.workstreamId])
     .map((t) => JSON.parse(t.data) as Task)
-    .filter((t) => t.kind !== "review" || t.qa === true)
-    .map((t) => ({ from: parseMs(t.createdAt) ?? 0, to: parseMs(t.endedAt ?? "") ?? Infinity }));
-  const asked = askedMs(hub, r, reply, order.floor, order.since);
-  const again = asked !== undefined && asked > order.startMs && asked <= order.doneMs
-    && !agents.some((a) => a.from <= asked && a.to > asked) && !leadBusy(hub, run, asked);
+    .map((t) => ({ from: parseMs(t.createdAt) ?? 0, to: parseMs(t.endedAt ?? "") ?? Infinity, counts: t.kind !== "review" || t.qa === true }));
+  const agents = tasks.filter((t) => t.counts);
+  let asked: number | undefined;
+  for (const ms of [askedMs(hub, r, reply, order.floor, order.since), ...agents.map((a) => runHuman(hub.db, r, thread, a.from)?.atMs)]) {
+    if (ms === undefined || ms <= Math.max(order.startMs, asked ?? 0) || ms > order.doneMs) continue;
+    if (!tasks.some((t) => t.from <= ms && t.to > ms) && !leadBusy(hub, run, ms)) asked = ms;
+  }
   const closed: ChatClosed = {
     workstreamId: order.workstreamId,
-    ms: order.doneMs - (again ? asked : order.startMs),
-    agents: again ? agents.filter((a) => a.from > asked).length : agents.length,
+    ms: order.doneMs - (asked ?? order.startMs),
+    agents: asked === undefined ? agents.length : agents.filter((a) => a.from > asked).length,
     since: isoMs(order.floor),
     until: isoMs(order.since),
   };

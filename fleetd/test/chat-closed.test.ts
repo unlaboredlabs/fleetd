@@ -20,9 +20,13 @@ function closing(o: {
   began: number;
   closed: number;
   agents?: [from: number, to: number][];
+  /** The train's reviews of its pull requests. */
+  reviews?: [from: number, to: number][];
   /** The person's messages after the order opened, the closing reply naming the first when `named`. */
   said?: number[];
   named?: boolean;
+  /** They still wait behind the closing run, whose reply answers none of them. */
+  waiting?: boolean;
   /** The lead's turns before it. */
   turns?: [from: number, to: number][];
 }) {
@@ -36,9 +40,9 @@ function closing(o: {
     const text = "Search is slow";
     const { workstream } = records.workstreamCreate({ projectRef: PROJECT, title: text, text, channel: "lead", by: "lead", at: isoMs(at(o.opened)) });
     setRequested(hub.db, workstream, { basis: "chat", atMs: at(o.opened + 1) });
-    for (const [from, to] of o.agents ?? []) {
+    for (const [kind, from, to] of [...(o.agents ?? []).map((a) => ["write", ...a] as const), ...(o.reviews ?? []).map((a) => ["review", ...a] as const)]) {
       hub.db.conn.run("INSERT INTO tasks (machine_id, project_id, workstream_id, state, data) VALUES (?1, ?2, ?3, 'done', ?4)",
-        [PROJECT.machineId, PROJECT.projectId, workstream.workstreamId, JSON.stringify({ kind: "write", createdAt: isoMs(at(from)), endedAt: isoMs(at(to)) })]);
+        [PROJECT.machineId, PROJECT.projectId, workstream.workstreamId, JSON.stringify({ kind, createdAt: isoMs(at(from)), endedAt: isoMs(at(to)) })]);
     }
     const said = (o.said ?? []).map((min) => chat(hub).add(PROJECT, { author: "human", text: "And now?", createdMs: at(min), delivery: "delivered" }).message.messageId);
     for (const [from, to] of [...(o.turns ?? []), [o.opened + 1, o.opened - 1] as const].sort((a, b) => b[0] - a[0])) {
@@ -50,6 +54,7 @@ function closing(o: {
     if (o.closed > o.began) (closes(), began()); else (began(), closes());
     const reply = chat(hub).add(PROJECT, {
       author: "lead", text: `${o.named ? `[${said[0]}] ` : ""}Search is fast now.`, source: "lead:lead-1:b", createdMs: NOW - 1000,
+      ...(o.waiting ? { reach: () => "waiting" as const } : {}),
     }).message;
     stampClosed(hub, PROJECT, "lead-1", event(0, "thread.completed", { threadId: "lead-1" }));
     const stamp = chat(hub).byId(reply.messageId)?.closed;
@@ -66,18 +71,30 @@ describe("the closing reply's stamp", () => {
     const old: [number, number] = [WEEKS - 2, WEEKS - 60];
     // Asked today, closed a minute later with no agent.
     expect(closing({ opened: WEEKS, agents: [old], said: [2], began: 2, closed: 1 })).toEqual({ minutes: 1, agents: 0 });
-    // Asked today, an agent of today did it, and the reply names the message.
-    expect(closing({ opened: WEEKS, agents: [old, [58, 5]], said: [60], named: true, turns: [[60, 57]], began: 4, closed: 1 }))
-      .toEqual({ minutes: 59, agents: 1 });
+    // Asked today, an agent of today did it, and the reply as it ended names the message, or none as most do.
+    const today = { opened: WEEKS, agents: [old, [58, 5]] as [number, number][], said: [60], turns: [[60, 57]] as [number, number][], began: 4, closed: 1 };
+    expect(closing({ ...today, named: true })).toEqual({ minutes: 59, agents: 1 });
+    expect(closing(today)).toEqual({ minutes: 59, agents: 1 });
+    // A second agent for a message sent while the first works doesn't start the time over.
+    expect(closing({ ...today, agents: [old, [58, 5], [38, 6]], said: [60, 40], turns: [[60, 57], [40, 37]] })).toEqual({ minutes: 59, agents: 2 });
   });
 
+  // Asked, two agents, and the lead woken as they ended.
+  const usual = { opened: 180, agents: [[178, 40], [120, 5]] as [number, number][], began: 4, closed: 1 };
+
   test("keeps the order's whole time while its work goes on", () => {
-    // Asked, two agents, and the lead woken as they ended.
-    const usual = { opened: 180, agents: [[178, 40], [120, 5]] as [number, number][], began: 4, closed: 1 };
     expect(closing(usual)).toEqual({ minutes: 180, agents: 2 });
     // "Any news?" while an agent works, named or not, or while the lead's closing turn runs.
     expect(closing({ ...usual, said: [30], named: true, turns: [[30, 29]] })).toEqual({ minutes: 180, agents: 2 });
     expect(closing({ ...usual, said: [3] })).toEqual({ minutes: 180, agents: 2 });
+  });
+
+  test("keeps the order's whole time for a message sent while the train reviews its pull request, and doesn't count the review", () => {
+    expect(closing({ ...usual, agents: [[178, 40]], reviews: [[40, 5]], said: [15], named: true, turns: [[15, 14]] })).toEqual({ minutes: 180, agents: 1 });
+  });
+
+  test("keeps the order's whole time when a message still waits behind the closing turn, whose reply answers none", () => {
+    expect(closing({ ...usual, said: [4.5], waiting: true })).toEqual({ minutes: 180, agents: 2 });
   });
 
   test("isn't on a reply whose run began after the order had closed", () => {
