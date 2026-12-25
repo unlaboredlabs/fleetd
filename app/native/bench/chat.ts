@@ -29,10 +29,10 @@ const made = async (kind: string): Promise<{ file: string; now: number }> => {
 };
 
 /** Where to press at 1400x900; today's app has a menu bar of 26 px on Linux. What moves by itself, such as
- * faces, is not waited for. Today's app has no light in a working bot's line without a graphics card, so more is let
- * pass there. */
+ * faces, is not waited for. The light through a working bot's line is let pass too: only this app has it without a
+ * graphics card, and its own processor time is in this app's numbers. */
 const parts: Record<string, { chat: string; ours: string[]; today: string[] }> = {
-  steps: { chat: "steps", ours: ["beside:375,403:steps:6000"], today: ["beside:375,425:steps:6000"] },
+  steps: { chat: "steps", ours: ["beside:375,403:steps:12000"], today: ["beside:375,425:steps:12000"] },
   relays: { chat: "relays", ours: ["beside:616,369:relays"], today: ["beside:612,367:relays"] },
   models: { chat: "models", ours: ["click:420,862", "open:/:models"], today: ["click:420,862", "open:/:models"] },
   idle: { chat: "relays", ours: ["rest"], today: ["rest"] },
