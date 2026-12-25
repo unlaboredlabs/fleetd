@@ -8,6 +8,7 @@
 // memory_set, a human key's write.
 import { ChevronDown, ChevronRight, MessageSquareText, Pencil, Trash2 } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
+import { clockFormat } from "../../../shared/clock";
 import type { ChatMessage, MemoryChange, MemoryFile, MemoryHeld, MemoryNote, MemorySetInput, ProjectRef } from "../../../shared/contracts";
 import { Button, ContextMenu, ContextMenuItem, cx, Field, Input, Text, Textarea, toast, Tooltip } from "../../ui";
 import { useActable, useToolQuery } from "../../src/data/react";
@@ -35,7 +36,7 @@ import { DangerButton, GroupNote, SettingsList, SettingsListRow, SettingsSection
 import m from "./Memory.module.css";
 import s from "./settings.module.css";
 
-const when = (at: string) => new Date(at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+const when = (at: string) => clockFormat(undefined, { month: "short", day: "numeric" }).format(new Date(at));
 
 /** The files of one project, for its cap across them all. */
 interface ProjectFiles {

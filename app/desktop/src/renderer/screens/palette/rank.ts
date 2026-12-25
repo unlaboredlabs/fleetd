@@ -81,7 +81,9 @@ const MAX_BOOST = 8;
 export const boost = (frecency: number): number => Math.min(MAX_BOOST, Math.round(4 * Math.log2(1 + frecency)));
 
 export interface Ranked {
-  /** The most used items, shown first when nothing is typed. */
+  /** Every bot, the one used last first, when nothing is typed: they head the list. */
+  readonly bots: readonly Command[];
+  /** The most used of the other items, shown next when nothing is typed. */
   readonly suggested: readonly Command[];
   /** The rest, grouped: each group appears once. */
   readonly matches: readonly Command[];
@@ -90,24 +92,26 @@ export interface Ranked {
 const SUGGESTED = 5;
 
 /**
- * The rows for `query`. With nothing typed: the most used items, then everything not `searchOnly`, by group.
+ * The rows for `query`. With nothing typed: the bots by last use, the most used of the rest, then everything else not
+ * `searchOnly`, by group.
  * Typed: by score plus a small boost for use, then each group gathered under its best match, so a group heads the
  * list once.
  */
 export const rank = (query: string, items: readonly Command[], frecency: Frecency = new Map(), limit = 60): Ranked => {
   const q = query.trim();
   if (q === "") {
+    const bots = items.filter((item) => item.bot !== undefined).sort((a, b) => (b.bot?.usedAt ?? "").localeCompare(a.bot?.usedAt ?? ""));
     const suggested = items
-      .filter((item) => (frecency.get(item.id) ?? 0) > 0)
+      .filter((item) => item.bot === undefined && (frecency.get(item.id) ?? 0) > 0)
       .sort((a, b) => (frecency.get(b.id) ?? 0) - (frecency.get(a.id) ?? 0))
       .slice(0, SUGGESTED);
-    const shown = new Set(suggested.map((item) => item.id));
+    const shown = new Set([...bots, ...suggested].map((item) => item.id));
     const rest = items
       .map((item, index) => ({ item, index }))
       .filter(({ item }) => !item.searchOnly && !shown.has(item.id))
       .sort((a, b) => groupOrder(a.item.group) - groupOrder(b.item.group) || a.index - b.index)
       .map(({ item }) => item);
-    return { suggested, matches: rest.slice(0, Math.max(0, limit - suggested.length)) };
+    return { bots, suggested, matches: rest.slice(0, Math.max(0, limit - suggested.length)) };
   }
   const floor = 2 * Array.from(q).filter((c) => !/\s/u.test(c)).length;
   const scored: { item: Command; score: number; index: number }[] = [];
@@ -126,5 +130,5 @@ export const rank = (query: string, items: readonly Command[], frecency: Frecenc
   top.forEach((item, i) => {
     if (!first.has(item.group)) first.set(item.group, i);
   });
-  return { suggested: [], matches: top.sort((a, b) => (first.get(a.group) ?? 0) - (first.get(b.group) ?? 0)) };
+  return { bots: [], suggested: [], matches: top.sort((a, b) => (first.get(a.group) ?? 0) - (first.get(b.group) ?? 0)) };
 };

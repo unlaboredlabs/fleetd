@@ -105,11 +105,13 @@ const initialHubs = ((): readonly HubEntry[] => {
   }
 })();
 const vibrancy = process.argv.includes("--fleetd-vibrancy");
+const hours = arg("fleetd-hours");
 
 const api: FleetdApi = {
   shell: "desktop",
   fixture,
   vibrancy,
+  hours24: hours === null ? null : hours === "24",
   softwareCompositing: () => ipcRenderer.invoke(IPC.softwareCompositing) as Promise<boolean>,
   version: arg("fleetd-version") ?? "unknown",
   platform: process.platform === "darwin" || process.platform === "linux" || process.platform === "win32" ? process.platform : "other",

@@ -1,6 +1,6 @@
 // What a project's screens show and offer, from the hub's answers: pure, so the tests pin them. The hub checks every
 // call; these say in the desktop's words what a delete does.
-import { connectionModel, deleteWords as eraseWords, isMerged, ranName, reviewModel, RUNNER_ID, runModel, settingsPath, tilde, type AgentRow, type OffReason, type OrderCard, type PrRow, type ProjectSettings, type ProjectSummary, type TodoItem } from "../../desktop";
+import { connectionModel, deleteWords as eraseWords, isMerged, ranName, reviewModel, RUNNER_ID, runModel, settingsPath, tilde, twinLines, type AgentRow, type OffReason, type OrderCard, type PrRow, type ProjectSettings, type ProjectSummary, type TodoItem } from "../../desktop";
 import type { Machine } from "../../store";
 import { agentStatus, failedReason, hasEnded, recentlyEnded } from "../agent/model";
 
@@ -14,6 +14,20 @@ export const offFooter = (off: OffReason, admin: boolean, ask: string | null, cl
   if (!admin) return ask === null ? {} : { footer: ask };
   if (off.fix === "none") return {};
   return { footer: `Fix it in the desktop app, under ${settingsPath(cloud, "Machines", ...(off.fix === "update" ? ["Updates"] : []))}.` };
+};
+
+/** A bot in Settings › Bots. `twin` tells it from another of its name. */
+export interface BotEntry {
+  readonly key: string;
+  readonly project: ProjectSummary;
+  readonly twin?: string | undefined;
+}
+
+/** Settings › Bots: those with a Simple switch, by name. */
+export const settingsBots = (projects: Readonly<Record<string, ProjectSummary>>, nowMs: number): BotEntry[] => {
+  const listed = Object.entries(projects).filter(([, p]) => p.simpleMode !== undefined);
+  const twins = twinLines(listed.map(([, p]) => p), nowMs);
+  return listed.map(([key, project]) => ({ key, project, twin: twins.get(key) })).sort((a, b) => a.project.title.localeCompare(b.project.title));
 };
 
 /** What an agent or task ran on, as the hub says it: its model's short name (`modelName`, from hubs with Leads and

@@ -5,6 +5,7 @@ import { onWeb } from "./web";
 import { App } from "./App";
 import { benignError } from "./benignError";
 import { Boundary, reportError } from "./Boundary";
+import { followClock } from "../../shared/clock";
 import { FIRST_HUB } from "../../shared/hubs";
 import { createHubSet } from "./data/hubs";
 import { HubsProvider } from "./data/react";
@@ -14,6 +15,7 @@ import "./held";
 
 document.documentElement.dataset["platform"] = window.fleetd.platform;
 if (window.fleetd.vibrancy) document.documentElement.dataset["vibrancy"] = "";
+followClock(window.fleetd.hours24);
 // In full screen macOS hides the traffic lights, and the top row stops making room for them (ui/tokens.css).
 window.fleetd.app.onFullScreen((on) => {
   if (on) document.documentElement.dataset["fullScreen"] = "";

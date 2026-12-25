@@ -316,6 +316,7 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
     platform: deps.platform,
     fixture: null,
     vibrancy: false,
+    hours24: null,
     softwareCompositing: () => Promise.resolve(false),
     version: deps.version,
     copy: (text) => deps.copy(text),

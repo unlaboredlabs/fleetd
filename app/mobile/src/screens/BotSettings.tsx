@@ -1,18 +1,14 @@
 import { memo, useCallback, useMemo, useState } from "react";
 import { Alert, FlatList, ScrollView, StyleSheet, Switch } from "react-native";
-import { SIMPLE_DESCRIPTION, type ProjectSummary } from "../desktop";
+import { SIMPLE_DESCRIPTION } from "../desktop";
 import { shallowEqual, useHubSelect, useSession, type SettingsProps } from "../hubContext";
 import { refOf } from "../projectKey";
 import type { Key } from "../store";
 import { space, useTheme } from "../theme";
 import { ListRow, ListSection, Plain } from "../ui/List";
 import { Avatar } from "../ui/Avatar";
+import { settingsBots, type BotEntry } from "./manage/model";
 import { errorWords } from "./manage/parts";
-
-interface BotEntry {
-  readonly key: Key;
-  readonly project: ProjectSummary;
-}
 
 const sameBotEntries = (a: readonly BotEntry[] | undefined, b: readonly BotEntry[] | undefined): boolean => {
   if (a === b) return true;
@@ -22,6 +18,7 @@ const sameBotEntries = (a: readonly BotEntry[] | undefined, b: readonly BotEntry
     const y = b[i]!;
     if (
       x.key !== y.key ||
+      x.twin !== y.twin ||
       x.project.title !== y.project.title ||
       x.project.simpleMode !== y.project.simpleMode ||
       x.project.avatar !== y.project.avatar
@@ -41,10 +38,11 @@ const BotRow = memo(function BotRow({
   bg: string;
   onOpen: (key: Key, title: string) => void;
 }) {
-  const { key, project } = entry;
+  const { key, project, twin } = entry;
   return (
     <ListRow
       title={project.title}
+      detail={twin}
       mark={<Avatar picture={project} name={project.title} size={28} />}
       tint={bg}
       value={project.simpleMode ? "Simple" : undefined}
@@ -57,17 +55,10 @@ const botKey = (entry: BotEntry): string => entry.key;
 
 export function Bots({ navigation }: SettingsProps<"Bots">) {
   const theme = useTheme();
-  // Only re-render when a bot's title, avatar, or simpleMode actually changes — never on background message/activity ticks.
+  // Only re-render when a bot's title, avatar, simpleMode or what tells it from its namesake actually changes — never on background message/activity ticks.
   const entries = useHubSelect((s): readonly BotEntry[] => {
     const ps = s.projects;
-    if (ps === undefined) return EMPTY_BOTS;
-    const out: BotEntry[] = [];
-    for (const key in ps) {
-      const project = ps[key]!;
-      if (project.simpleMode !== undefined) out.push({ key, project });
-    }
-    out.sort((first, second) => first.project.title.localeCompare(second.project.title));
-    return out;
+    return ps === undefined ? EMPTY_BOTS : settingsBots(ps, Date.now());
   }, sameBotEntries) ?? EMPTY_BOTS;
 
   const onOpen = useCallback(

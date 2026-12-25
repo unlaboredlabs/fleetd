@@ -28,6 +28,15 @@ export const DOCS = new Map([
   ["/docs/several-hubs", "/docs/several-workspaces"],
 ]);
 
+/** Addresses people type or guess. The phone app's page opens by saying that Android isn't in a store yet. */
+const APP_STORE = "https://apps.apple.com/us/app/fleetd/id6828359033";
+export const TYPED = new Map([
+  ["/ios", APP_STORE],
+  ["/iphone", APP_STORE],
+  ["/android", "/docs/mobile"],
+  ["/download", "/docs/install"],
+]);
+
 /**
  * Cache-Control policy for static assets served by the Worker.
  * Content-hashed bundles and search chunks are immutable; unhashed static assets cache briefly with
@@ -294,6 +303,8 @@ export async function serve(request, env, context, fetcher = fetch) {
     const destination = clean.replace(/\.html$/u, "").replace(/\/index$/u, "").replace(/^\/+/u, "/");
     return redirect(request, (destination || "/") + redirectQuery(search));
   }
+  // 302: where they lead changes, as when Android is in a store.
+  if (TYPED.has(clean.toLowerCase())) return redirect(request, TYPED.get(clean.toLowerCase()) + redirectQuery(search), 302);
   if (DOCS.has(clean)) return redirect(request, DOCS.get(clean) + redirectQuery(search));
   if (/^\/updates\/(edge|stable)\/assets\/[^/]+$/u.test(pathname)) {
     return redirect(request, MEDIA + pathname + redirectQuery(search), 302, undefined, IMMUTABLE);

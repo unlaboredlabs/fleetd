@@ -6,6 +6,7 @@ import { CallError } from "../../src/data/queries";
 import { useToolQuery } from "../../src/data/react";
 import { Button, Code, Dialog, IdChip, Text, Tooltip } from "../../ui";
 import { Message } from "./text";
+import { clockFormat } from "../../../shared/clock";
 import type { PromptSummary, SessionPrompt, ThreadRef } from "../../../shared/contracts";
 import { toldView, type ToldGroup, type ToldWho } from "./told";
 import s from "./view.module.css";
@@ -41,7 +42,7 @@ function Body({ prompt, registry, who }: { prompt: SessionPrompt; registry: read
   const Chevron = defaultsOpen ? ChevronDown : ChevronRight;
   // An unparseable time would read "Invalid Date"; leave it out instead.
   const startedMs = Date.parse(prompt.startedAt);
-  const started = Number.isNaN(startedMs) ? "" : ` · started ${new Date(startedMs).toLocaleString()}`;
+  const started = Number.isNaN(startedMs) ? "" : ` · started ${clockFormat(undefined, { day: "numeric", month: "short", year: "numeric" }).format(startedMs)}`;
   return (
     <div className={s.told} data-screen="order.told">
       <div className={s.receipt}>

@@ -41,7 +41,7 @@ it("shows what the bot promised: its open to-dos, and the daily check it makes",
   const todo = (id: number, state: string, text: string) => ({ id, state, text, updatedAt: AT });
   await show(
     [todo(1, "todo", "Book the hall"), todo(2, "doing", "Compare caterers"), todo(3, "done", "Pick a date")],
-    [{ automationId: "a1", projectRef: project, name: "Check the ticket prices", paused: false, nextRunAt: new Date(Date.now() + 3_600_000).toISOString(), watch: { kind: "other", every: "day" } }],
+    [{ automationId: "a1", projectRef: project, name: "Check the ticket prices", prompt: "Look at the ticket prices", createdBy: "lead:devbox/storefront", paused: false, nextRunAt: new Date(Date.now() + 3_600_000).toISOString(), watch: { kind: "other", every: "day" } }],
   );
   expect([...dom.host.querySelectorAll("[data-todo]")].map((x) => x.textContent)).toEqual(["Compare caterers", "Book the hall"]);
   expect(dom.host.textContent).not.toContain("Pick a date");
@@ -82,12 +82,25 @@ it("shows the schedule's time zone beside the time only when it differs from thi
   const other = local === "America/New_York" ? "Europe/Amsterdam" : "America/New_York";
   const next = new Date(Date.now() + 3_600_000).toISOString();
   await show([], [
-    { automationId: "same", projectRef: project, name: "Local reminder", paused: false, nextRunAt: next, schedule: { cron: "0 9 * * *", tz: local } },
-    { automationId: "diff", projectRef: project, name: "Remote reminder", paused: false, nextRunAt: next, schedule: { cron: "0 9 * * *", tz: other } },
+    { automationId: "same", projectRef: project, name: "Local reminder", prompt: "Take a break", createdBy: "human", paused: false, nextRunAt: next, schedule: { cron: "0 9 * * *", tz: local } },
+    { automationId: "diff", projectRef: project, name: "Remote reminder", prompt: "Take a break", createdBy: "human", paused: false, nextRunAt: next, schedule: { cron: "0 9 * * *", tz: other } },
   ]);
   const summaries = [...dom.host.querySelectorAll("summary")];
   const localSummary = summaries.find((el) => el.textContent.includes("Local reminder"));
   const remoteSummary = summaries.find((el) => el.textContent.includes("Remote reminder"));
   expect(localSummary?.textContent).not.toContain(local);
   expect(remoteSummary?.textContent).toContain(other);
+});
+
+it("keeps the bot's notes to itself out of a reminder it set, and shows what a person wrote", async () => {
+  const at = new Date(Date.now() + 3_600_000).toISOString();
+  const reminder = (automationId: string, name: string, prompt: string, createdBy: string) => ({ automationId, projectRef: project, name, prompt, createdBy, paused: false, nextRunAt: at, schedule: { at, tz: "UTC" } });
+  await show([], [
+    reminder("a1", "Order the coffee beans", "Remind them to order beans. Start no agents; close the order once the reminder is sent.", "lead:devbox/storefront"),
+    reminder("a2", "Weekly numbers", "Add up last week's sales", "human"),
+  ]);
+  expect(dom.host.textContent).toContain("Order the coffee beans");
+  expect(dom.host.textContent).not.toContain("Start no agents");
+  expect(dom.host.textContent).toContain("Add up last week's sales");
+  expect(dom.host.querySelectorAll("details button").length).toBe(2);
 });

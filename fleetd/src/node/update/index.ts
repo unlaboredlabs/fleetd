@@ -13,7 +13,7 @@
 //
 // The update may name a flavour (the Rust build's `rust` was the other, until Rust's removal): one other than this
 // build's is refused at the install stage, which the hub takes as final.
-import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { UpdateStage } from "../../shared/contracts.ts";
 import { VERSION } from "../../shared/version.ts";
@@ -221,22 +221,9 @@ export function stage(update: NodeUpdate, p: Place, feed: Feed, previous: () => 
       retireHelper(p.exe, prev);
       try {
         mkdirSync(dir(p), { recursive: true });
-        // If `p.exe` still holds the exact running binary (already hashed above), hard-link it into `prev`
-        // instead of writing and fsyncing a second copy of the binary; `renameSync` below replaces `p.exe` atomically.
-        const exeHash = hashes.get(p.exe);
-        const canLink = exeHash !== undefined && exeHash !== null && new Bun.CryptoHasher("sha256").update(running).digest("hex") === exeHash;
-        let linked = false;
-        if (canLink) {
-          const prevTmp = `${prev}.tmp-${process.pid}-${Date.now()}`;
-          try {
-            linkSync(p.exe, prevTmp);
-            renameSync(prevTmp, prev);
-            linked = true;
-          } catch {
-            rmSync(prevTmp, { force: true });
-          }
-        }
-        if (!linked) replaceFile(prev, running);
+        // A copy, never a hard link or a rename of the binary itself: macOS names a running program by its file, so
+        // what still runs from it (a job on the Mac outlives an update) would ask for permissions as "fleetd.prev".
+        replaceFile(prev, running);
       } catch (error) {
         throw new Failure("install", `couldn't keep the previous binary: ${errText(error)}; nothing was changed`);
       }

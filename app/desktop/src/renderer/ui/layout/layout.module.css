@@ -143,6 +143,16 @@
 :root[data-vibrancy]:not([data-solid-sidebar]) .translucent > .side:not([data-motion="out"]) {
   background: transparent;
 }
+/* In dark the material turns a mid grey over a bright window, where the quiet greys sink into it. The whole side takes
+   some of its own tone (it stays see-through, and its rows stay clear) and its two greys a step up, so names and lines
+   keep 4.5 to 1 and times 3 to 1 over white, on the open chat's row too (seeThrough.test.ts). */
+:root[data-vibrancy][data-theme="dark"]:not([data-solid-sidebar]) .translucent > .side {
+  --quiet: #c0c4cb;
+  --faint: #9298a1;
+}
+:root[data-vibrancy][data-theme="dark"]:not([data-solid-sidebar]) .translucent > .side:not([data-motion="out"]) {
+  background: color-mix(in srgb, var(--sidebar) 55%, transparent);
+}
 
 /* A side its toggle opens (AppFrame's useSlide) slides in from the window's edge, already at its own width, while the
    main area beside has laid out once for it; one it closes has left the grid already, so it is drawn over the main

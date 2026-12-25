@@ -1,7 +1,7 @@
 // Show's mark on what the lead waits on: the bubble or card it went to takes a soft ring that fades (view.module.css
 // .waited), and focus once, so a keyboard or a screen reader is there too. The row mounts as the list scrolls to it,
 // so the mark goes on as it mounts; one remounted while the ring fades picks it up where it was, without taking the
-// focus back. Once faded it is a plain bubble again: no ring, and no longer focusable once focus has left it.
+// focus back; nor does it take it from the chat's search, whose Enter goes on to the next hit. Once faded it is a plain bubble again: no ring, and no longer focusable once focus has left it.
 import { useEffect, useState, type RefObject } from "react";
 import type { WaitTarget } from "./attentionModel";
 
@@ -24,8 +24,9 @@ const focused = new WeakSet<ShownMark>();
 const over = new WeakSet<ShownMark>();
 
 /**
- * The mark on `ref`'s element, on while it rings or holds the focus it was given. Focuses it once per press; `inside`,
- * the card in it that takes focus itself (an approval's keys work while focus is in it).
+ * The mark on `ref`'s element, on while it rings or holds the focus it was given. Focuses it once per press, unless the
+ * chat's search has the focus (find/Find.tsx); `inside`, the card in it that takes focus itself (an approval's keys work
+ * while focus is in it).
  */
 export function useShown(ref: RefObject<HTMLElement | null>, mark: ShownMark | undefined, inside = false): boolean {
   const [, ended] = useState(0);
@@ -35,7 +36,8 @@ export function useShown(ref: RefObject<HTMLElement | null>, mark: ShownMark | u
     if (!focused.has(mark)) {
       focused.add(mark);
       // The list centres it; focus mustn't scroll it again.
-      ((inside ? el.querySelector<HTMLElement>("[tabindex='-1']") : null) ?? el).focus({ preventScroll: true });
+      if (document.activeElement?.closest("[data-find]") == null)
+        ((inside ? el.querySelector<HTMLElement>("[tabindex='-1']") : null) ?? el).focus({ preventScroll: true });
     }
     const since = Date.now() - mark.at;
     if (since < SHOWN_MS) {

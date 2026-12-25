@@ -1,4 +1,5 @@
 import { questionParts } from "./chatQuestions";
+import { clock } from "./clock";
 import { type ConnectAsk, connectAsk } from "./contracts/connectAsk";
 import type { Automation, ChatHistoryInput, ChatHistoryOutput, ChatMessage, ProjectChatState, ProjectRef, TodoItem } from "./contracts";
 
@@ -115,7 +116,7 @@ export function upcoming(automations: readonly Automation[], now: number, here =
     const todayDay = dayOf(nowDate, zone);
     const tzOpt = zone ? { timeZone: zone } : undefined;
     const day = dateDay === todayDay ? "Today" : dateDay === todayDay + 86_400_000 ? "Tomorrow" : date.toLocaleDateString(undefined, { month: "short", day: "numeric", ...tzOpt });
-    const time = date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit", ...tzOpt });
+    const time = clock(date, zone);
     return [{ entry, at: date.getTime(), day, time, ...(zone ? { zone } : {}), repeats: !!entry.schedule?.cron || entry.watch !== undefined }];
   }).sort((first, second) => first.at - second.at);
 }

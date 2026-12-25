@@ -3,12 +3,13 @@
 // several hubs each row says its hub beside its machine, and opens on that hub.
 
 import { FIRST_HUB, type HubEntry } from "../../../shared/hubs";
-import type { HubSetStore } from "../../src/data/hubs";
+import { twinLines } from "../../../shared/twins";
+import type { HubSetStore, HubView } from "../../src/data/hubs";
 import { hubKey } from "../../src/data/react";
-import type { DataState } from "../../src/data/store";
 import { selectProjects } from "../../src/data/selectors";
 import { projectKey } from "../../src/data/store";
 import { focusSliderNext } from "../settings/focusProject";
+import { linesOf } from "../shell/latest";
 import { panelRoute, parseHash, toHash } from "../shell/routes";
 import { chatRoute } from "./defaults";
 import type { Command, Source } from "./registry";
@@ -23,17 +24,24 @@ const settingsFor = (tab: "projects" | "agents" | "bot-memory", p: { readonly ma
 const onHub = (hash: string, on: HubEntry | undefined): string => (on === undefined ? hash : `${hash}${hash.includes("?") ? "&" : "?"}at=${on.id}`);
 
 /**
- * One row per project. `on`, given only when there are several hubs, names the hub, and the row opens on it.
+ * One row per bot of `hub`. With `several` hubs its row names this one, and opens on it. Of bots with one name each says
+ * what tells it from the others.
  */
-export const projectItems = (state: DataState, go: (hash: string) => void, on?: HubEntry): Command[] => {
+export const projectItems = (hub: HubView, go: (hash: string) => void, several: boolean): Command[] => {
+  const on = several ? hub : undefined;
   const there = (hash: string) => go(onHub(hash, on));
-  return (selectProjects(state) ?? []).map((p): Command => {
-    const where = on?.label ?? "";
+  const all = selectProjects(hub.layer.store.getState()) ?? [];
+  const twins = twinLines(all, Date.now());
+  const lines = linesOf(hub.id);
+  return all.map((p): Command => {
+    const key = projectKey(p);
     return {
       id: itemId(p, on?.id),
       title: p.title,
-      detail: where === "" ? "Chat with the lead" : `Chat with the lead · ${where}`,
+      detail: [twins.get(key) ?? "Chat with the lead", ...(on === undefined ? [] : [on.label])].join(" · "),
       group: "projects",
+      // Its place in the sidebar (shell/latest.ts), so the list here is that one's order across every workspace.
+      bot: { project: p, hub, usedAt: lines[key]?.moved ?? p.lastActivityAt },
       keywords: on === undefined ? [p.projectId] : [p.projectId, on.label],
       run: () => there(chatRoute(p.machineId, p.projectId)),
       actions: [
@@ -79,7 +87,7 @@ export const projectSource = (hubs: HubSetStore): Source => ({
     const go = (hash: string) => {
       window.location.hash = hash;
     };
-    return all.flatMap((h) => projectItems(h.layer.store.getState(), go, all.length > 1 ? h : undefined));
+    return all.flatMap((h) => projectItems(h, go, all.length > 1));
   },
   subscribe: (onChange) => followHubs(hubs, onChange),
 });

@@ -21,7 +21,9 @@ function closing(o: {
   /** The run that closes it began. */
   began: number;
   closed: number;
-  agents?: [from: number, to: number][];
+  agents?: [from: number, to: number | "open"][];
+  /** When each of them got a computer and started, its `from` when absent; "never" for one that ended still waiting. */
+  started?: (number | "never")[];
   /** The train's reviews of its pull requests. */
   reviews?: [from: number, to: number][];
   /** Its pull requests' time on the train: landed at its end, or still there in state `open`. */
@@ -45,9 +47,10 @@ function closing(o: {
     const text = "Search is slow";
     const { workstream } = records.workstreamCreate({ projectRef: PROJECT, title: text, text, channel: "lead", by: "lead", at: isoMs(at(o.opened)) });
     setRequested(hub.db, workstream, { basis: "chat", atMs: at(o.opened + 1) });
-    for (const [kind, from, to] of [...(o.agents ?? []).map((a) => ["write", ...a] as const), ...(o.reviews ?? []).map((a) => ["review", ...a] as const)]) {
+    const work = [...(o.agents ?? []).map(([from, to], i) => ["write", from, to, o.started?.[i] ?? from] as const), ...(o.reviews ?? []).map(([from, to]) => ["review", from, to, from] as const)];
+    for (const [kind, from, to, started] of work) {
       hub.db.conn.run("INSERT INTO tasks (machine_id, project_id, workstream_id, state, data) VALUES (?1, ?2, ?3, 'done', ?4)",
-        [PROJECT.machineId, PROJECT.projectId, workstream.workstreamId, JSON.stringify({ kind, createdAt: isoMs(at(from)), endedAt: isoMs(at(to)) })]);
+        [PROJECT.machineId, PROJECT.projectId, workstream.workstreamId, JSON.stringify({ kind, createdAt: isoMs(at(from)), ...(started === "never" ? {} : { startedAt: isoMs(at(started)) }), ...(to === "open" ? {} : { endedAt: isoMs(at(to)) }) })]);
     }
     for (const [i, [from, to]] of (o.prs ?? []).entries()) {
       new ChangeRecords(hub.db).create({
@@ -98,6 +101,24 @@ describe("the closing reply's stamp", () => {
     // "Any news?" while an agent works, named or not, or while the lead's closing turn runs.
     expect(closing({ ...usual, said: [30], named: true, turns: [[30, 29]] })).toEqual({ minutes: 180, agents: 2 });
     expect(closing({ ...usual, said: [3] })).toEqual({ minutes: 180, agents: 2 });
+  });
+
+  test("leaves out the time its agents only waited for a computer", () => {
+    // Asked, then 7h 50m with its one agent waiting for a computer, eight minutes of work, and the close.
+    const footer = { opened: 480, agents: [[479, 2]] as [number, number][], started: [10], began: 2, closed: 1 };
+    expect(closing(footer)).toEqual({ minutes: 480 - 469, agents: 1 });
+    // While another agent works, or a pull request is on the train, the wait is not all that goes on.
+    expect(closing({ ...usual, started: [178, 45] })).toEqual({ minutes: 180, agents: 2 });
+    expect(closing({ ...usual, agents: [[178, 100], [120, 20]], started: [178, 40] })).toEqual({ minutes: 120, agents: 2 });
+    expect(closing({ ...usual, agents: [[178, 100], [120, 20]], started: [178, 40], prs: [[100, 30]] })).toEqual({ minutes: 180, agents: 2 });
+    // One stopped before it ever got a computer.
+    expect(closing({ ...usual, agents: [[178, 60]], started: ["never"] })).toEqual({ minutes: 180 - 118, agents: 1 });
+    // One still waiting as the order closes, stopped just after or not yet.
+    for (const to of [0.5, "open"] as const) {
+      expect(closing({ ...usual, agents: [[178, 60], [5, to]], started: [178, "never"] })).toEqual({ minutes: 180 - 4, agents: 2 });
+    }
+    // One that started only after the close.
+    expect(closing({ ...usual, agents: [[178, 60], [5, 0]], started: [178, 0.5] })).toEqual({ minutes: 180 - 4, agents: 2 });
   });
 
   test("keeps the order's whole time for a message sent while the train reviews its pull request, and doesn't count the review", () => {
