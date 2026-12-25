@@ -316,9 +316,24 @@ impl Pdf {
         self.wish();
     }
 
+    /// Another pick, or none: what the one before was to be copied for is over.
+    fn pick(&mut self, picked: Option<[Spot; 2]>) {
+        if self.picked != picked {
+            (self.picked, self.copies) = (picked, false);
+            self.wish();
+        }
+    }
+
     fn pick_all(&mut self) {
         let last = self.pages().len().saturating_sub(1);
-        self.picked = Some([(0, 0), (last, usize::MAX)]);
+        self.pick(Some([(0, 0), (last, usize::MAX)]));
+    }
+
+    /// How many of the pages that are picked have their words here, and of how many.
+    fn copying(&self) -> Option<(usize, usize)> {
+        let (from, to) = self.range().filter(|_| self.copies)?;
+        let picked = self.pages().get(from.0..=to.0)?;
+        Some((picked.iter().filter(|p| p.words.is_some()).count(), picked.len()))
     }
 
     fn spot(&self, x: f32, y: f32) -> Spot {
@@ -413,12 +428,14 @@ fn zoom(to: usize) -> impl Fn(&mut App, &mut Tx) + 'static {
 
 fn on_key(s: &mut App, e: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(pdf) = mine(s) else { return false };
-    if e.is_command('a') {
+    // With Shift or Alt they are the app's own.
+    let command = |key| e.is_command(key) && !e.mods.shift && !e.mods.alt;
+    if command('a') {
         pdf.pick_all();
-    } else if e.is_command('c') && pdf.range().is_some() {
+    } else if command('c') && pdf.range().is_some() {
         pdf.copy();
     } else if e.key == Key::Escape && pdf.range().is_some() {
-        pdf.picked = None;
+        pdf.pick(None);
     } else if !e.mods.cmd
         && !e.mods.alt
         && let Some((x, y)) = pdf.step(e)
@@ -537,9 +554,8 @@ pub fn view(cx: &Cx<App>, pdf: &Pdf, id: &str) -> El {
 fn foot(cx: &Cx<App>, pdf: &Pdf) -> El {
     let t = theme::of(cx);
     let all = pdf.pages().len();
-    let says = if pdf.copies {
-        let done = pdf.pages().iter().filter(|p| p.words.is_some()).count();
-        format!("Copying: {} of {} pages", say::count(done), say::count(all))
+    let says = if let Some((done, of)) = pdf.copying() {
+        format!("Copying: {} of {} {}", say::count(done), say::count(of), if of == 1 { "page" } else { "pages" })
     } else if all == 0 {
         "PDF".into()
     } else {

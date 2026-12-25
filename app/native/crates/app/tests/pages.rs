@@ -166,6 +166,24 @@ impl Window {
         self.command('c');
         self.rt.take_copy_request().map(|c| c.to_string())
     }
+
+    /// One key, before anything is heard of the second run.
+    fn key(&mut self, key: Key, shift: bool) {
+        let cmd = matches!(key, Key::Command(_));
+        let mods = Mods {
+            cmd,
+            shift,
+            ..Mods::default()
+        };
+        self.rt.key(KeyEvent { key, mods });
+    }
+
+    fn shows(&self, says: &str) -> bool {
+        self.rt
+            .elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some(says))
+    }
 }
 
 fn three(second: String) -> Vec<u8> {
@@ -199,6 +217,45 @@ fn its_words_are_picked_and_copied() {
         mods: Mods::default(),
     });
     assert_eq!(w.copied(), None);
+}
+
+#[test]
+fn a_copy_ends_with_what_was_picked_for_it() {
+    let mut w = Window::open(three(says(&["Sent by post"])));
+    let (x, y) = w.on("pdf.page.1", 50.0, 445.0);
+    w.rt.pointer_down(x, y);
+    w.rt.pointer_up(x, y);
+    // Shift makes it the app's own command.
+    w.key(Key::Command('a'), true);
+    w.settle();
+    assert_eq!(w.copied(), None);
+    // The words of the pages further down take a while.
+    w.key(Key::Command('a'), false);
+    w.key(Key::Command('c'), false);
+    w.rt.frame(w.now);
+    assert!(w.shows("Copying: 2 of 3 pages"));
+    w.key(Key::Escape, false);
+    w.rt.frame(w.now);
+    assert!(w.shows("Page 1 of 3"));
+    w.settle();
+    w.command('a');
+    assert_eq!(
+        w.rt.take_copy_request().map(|c| c.to_string()),
+        None,
+        "nobody asked for it again"
+    );
+    // Only the pages that are picked count: the first, by now out of sight, and the second.
+    w.rt.pointer_down(x, y);
+    for key in [Key::End, Key::Up, Key::Up, Key::Up, Key::Up] {
+        w.key(key, false);
+        w.settle();
+    }
+    let (x, y) = w.on("pdf.page.2", 200.0, 10.0);
+    w.rt.pointer_move(x, y);
+    w.rt.pointer_up(x, y);
+    w.key(Key::Command('c'), false);
+    w.rt.frame(w.now);
+    assert!(w.shows("Copying: 1 of 2 pages"));
 }
 
 #[test]
