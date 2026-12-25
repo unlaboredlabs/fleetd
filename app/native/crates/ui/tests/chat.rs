@@ -491,7 +491,7 @@ fn an_answer_rises_from_where_the_bot_was_at_work() {
         text: "One line.\n\n".repeat(if mine { 1 } else { 5 }),
         ..Message::default()
     };
-    let rise = |still: bool| {
+    let rise = |from: u64, still: bool| {
         let mut s = State::default();
         s.apply(Event::Conn(Conn::Live {
             hub: String::new(),
@@ -505,7 +505,7 @@ fn an_answer_rises_from_where_the_bot_was_at_work() {
         s.apply(Event::Opened(bot()));
         s.apply(Event::Page {
             bot: bot(),
-            messages: (1..20).map(|seq| said(seq, seq % 2 == 1)).collect(),
+            messages: (from..20).map(|seq| said(seq, seq % 2 == 1)).collect(),
             more: false,
         });
         let mut rt = Runtime::new(s, ui::view, (1000.0, 700.0), Env::new(false, 1.0));
@@ -532,14 +532,18 @@ fn an_answer_rises_from_where_the_bot_was_at_work() {
         }
         tops
     };
-    let tops = rise(false);
+    let tops = rise(1, false);
     assert!(tops[0] - tops[39] > 50.0, "it made room: {tops:?}");
     assert!(tops[0] - tops[1] < 30.0, "not in one step: {tops:?}");
     assert!(tops.is_sorted_by(|a, b| a >= b), "and never back: {tops:?}");
 
-    let tops = rise(true);
+    let tops = rise(1, true);
     assert!(tops[0] - tops[39] > 50.0, "it made room: {tops:?}");
     assert_eq!(tops[1], tops[39], "at once for who wants less motion");
+
+    // In a chat shorter than its window it comes under what is there, which stands still.
+    let tops = rise(19, false);
+    assert!(tops.iter().all(|t| *t == tops[0]), "{tops:?}");
 }
 
 fn file(attachment: &str, name: &str, mime: &str) -> File {
@@ -1033,6 +1037,30 @@ fn a_folded_group_is_walked_and_pinned_by_keyboard() {
     rt.state.screens.chat.goto = Some("m3".into());
     go(&mut rt, Up);
     assert!(rt.presented("say.m3.0").is_some());
+}
+
+/// Opened at the end of a long chat, a group's line stays under the pointer and its texts are there with the press.
+#[test]
+fn a_group_opens_under_the_line_that_was_pressed() {
+    let said = |n: u64, relay: bool| Message {
+        id: format!("m{n}"),
+        seq: n,
+        text: "One line.\n\nAnother.\n\nA third.".into(),
+        author: Author::Lead,
+        by: relay.then_some("Garden").map(Into::into),
+        relay: relay.then_some(Relay::From),
+        ..Message::default()
+    };
+    let (mut rt, _sent) = chat((1..20).map(|n| said(n, n == 17 || n == 18)).collect());
+    let line = |rt: &Runtime<State>| rt.presented("relay.m17").expect("the line").0[1];
+    let before = line(&rt);
+    press(&mut rt, "relay.m17");
+    assert_eq!(line(&rt), before);
+    let texts = rt.presented("say.m17.0").expect("the first text").0;
+    assert!(
+        texts[1] > before && texts[3] > 40.0,
+        "whole at once: {texts:?}"
+    );
 }
 
 fn focused(rt: &Runtime<State>) -> Option<String> {

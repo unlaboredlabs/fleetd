@@ -9,6 +9,7 @@ use rune::{El, PointerPress, Span, Tx, col, rich, row, text};
 use super::{ids, markdown};
 use super::prose::{self, Ink};
 use super::{Look, blocks, picture, reply, rows};
+use crate::screens::blocks::code;
 use crate::State;
 use crate::face::{self, Mood};
 use crate::icons::{self, icon};
@@ -679,7 +680,7 @@ pub fn relays(s: &State, all: &[Message], first: bool, l: &Look) -> El {
         .child(quiet(says))
         .child(face_of(s, l, bot, Mood::Idle, 16.0))
         .child(quiet(name))
-        .on_press(move |s: &mut State, _: &mut Tx| s.screens.chat.flip(&key));
+        .on_press(code::opens(format!("relay.{key}"), key));
     let body = open.then(|| {
         let mut list = col().w_full().max_w(560.0).mt(6.0).gap(6.0);
         for m in all {
@@ -756,7 +757,7 @@ fn held(s: &State, m: &Message, held: &Held, l: &Look) -> El {
                 .color(t.faint)
                 .nowrap(),
         )
-        .on_press(move |s: &mut State, _: &mut Tx| s.screens.chat.flip(&flip));
+        .on_press(code::opens(format!("held.{key}"), flip));
     let act = |name: &str, says: &'static str, run: fn(&mut State, String, &mut Tx)| {
         let id = m.id.clone();
         row()

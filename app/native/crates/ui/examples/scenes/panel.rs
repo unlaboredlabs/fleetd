@@ -368,19 +368,24 @@ fn chat(s: &mut State) {
         };
         s.turns.entry(bot.clone()).or_default().looks = vec![look];
     }
-    // Who works comes at once; the turn's steps once the line is pressed: `--script` presses it before then.
-    let answers = answers(s, &name).into_iter().filter_map(|h| match h {
-        Heard::Agents { .. } => Some((100.0, h)),
-        Heard::Work { work: Ok(work), .. } => {
-            Some((900.0, Heard::Turn(bot.clone(), Ok(work.steps))))
-        }
-        _ => None,
-    });
-    fixture::answers(
-        answers
-            .map(|(t, h)| (t, Event::Heard(Any::Agents(h))))
-            .collect(),
-    );
+    // Who works comes at once; the turn's steps when its line asks for them.
+    let who = answers(s, &name)
+        .into_iter()
+        .filter(|h| matches!(h, Heard::Agents { .. }));
+    fixture::answers(who.map(|h| (100.0, Event::Heard(Any::Agents(h)))).collect());
+    let calls = json.get("calls").and_then(Json::items).expect("calls");
+    let says = calls
+        .filter(|c| c.get("tool").and_then(Json::str).as_deref() == Some("agent_work"))
+        .filter_map(|c| {
+            Some((
+                TURN.into(),
+                c.get("outcome")?.get("output")?.raw().to_owned(),
+            ))
+        });
+    let (tx, asked) = channel();
+    let says = says.collect();
+    s.link = Some(tx);
+    HUB.set(Some(Hub { asked, says }));
 }
 
 /// The hub's answers by what is asked for, as it sends them.
@@ -388,6 +393,9 @@ struct Hub {
     asked: Receiver<Command>,
     says: HashMap<String, String>,
 }
+
+/// What the open bot's own turn did, among the hub's answers.
+const TURN: &str = "turn";
 
 thread_local! {
     static HUB: RefCell<Option<Hub>> = const { RefCell::new(None) };
@@ -448,6 +456,13 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
                 })) => {
                     heard.extend(of.and_then(order));
                     heard.extend(thread.and_then(|t| work(t.id, None)));
+                }
+                Ask::Turn(true) => {
+                    let steps = work(TURN.into(), None).and_then(|h| match h {
+                        Heard::Work { work, .. } => Some(work.map(|w| w.steps)),
+                        _ => None,
+                    });
+                    heard.extend(s.open.clone().zip(steps).map(|(b, s)| Heard::Turn(b, s)));
                 }
                 Ask::Older { thread, before } => heard.extend(work(thread.id, Some(before))),
                 _ => {}

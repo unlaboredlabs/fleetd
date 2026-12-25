@@ -827,7 +827,6 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, head: f32, dock: f32) -> 
         .child(
             col()
                 .w_full()
-                .min_h_frac(1.0)
                 .items_center()
                 .pt(head)
                 .pb(dock + PAD)
