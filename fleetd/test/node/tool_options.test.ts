@@ -15,7 +15,7 @@ import { launchOf, type Start, startOnce, whyOf } from "../../src/node/runner/to
 import { SessionService } from "../../src/node/sessions/index.ts";
 import type { SessionConnection } from "../../src/shared/connections.ts";
 import { runActive } from "../../src/shared/sessions.ts";
-import { CODING_TOOLS, type CodingToolId, variableProblem, withFlags, withVariables } from "../../src/shared/tool_options.ts";
+import { CODING_TOOLS, type CodingToolId, type ToolOptionsAsk, type ToolOptionsTold, variableProblem, withFlags, withVariables } from "../../src/shared/tool_options.ts";
 import { tempHome } from "../helpers.ts";
 import { fakeEndpoint } from "./fake-endpoint.ts";
 import { gitRepo, hubCalls, sealer, sessionConfig, until } from "./session-kit.ts";
@@ -151,6 +151,36 @@ test("a flag that became fleetd's own is left out, and options that can't be rea
   expect(await given("claude")).toMatchObject({ flags: [["--fancy"]], variables: [], start: { dropped: ["--model", "HOME"] } });
   writeFileSync(join(node, "tool-options/state.json"), "{");
   expect(await given("claude")).toEqual({ flags: [], variables: [] });
+});
+
+test("a computer that keeps nothing proves them with one command, on the proofs it is handed", () => {
+  const ask = (more: Partial<ToolOptionsAsk> = {}) => {
+    const file = join(node, "ask.json");
+    writeFileSync(file, JSON.stringify({ tool: "codex", program: bin, flags: [["--search"], ["--fancy", "3"]], variables: [["FANCY", SECRET], ["PLAIN", "x"]], ...more } satisfies ToolOptionsAsk));
+    const ran = Bun.spawnSync([process.execPath, join(import.meta.dir, "../../src/main.ts"), "tool-options", file], { env, stdout: "pipe", stderr: "pipe" });
+    expect([ran.exitCode, existsSync(file), `${ran.stdout}${ran.stderr}`.includes(SECRET)]).toEqual([0, false, false]);
+    return JSON.parse(ran.stdout.toString()) as ToolOptionsTold;
+  };
+  const { proof } = ask({ trial: true });
+  expect(proof?.dropped).toEqual({ flags: [], variables: [] });
+  expect(starts()).toHaveLength(1);
+  // The same program on another computer, which got it at another time.
+  update();
+  expect(ask({ proofs: [proof!] })).toEqual({ proof: proof! });
+  expect(starts()).toHaveLength(1);
+
+  // A newer one.
+  writeFileSync(bin, `${readFileSync(bin, "utf8")}# newer\n`);
+  update("--fancy", "FANCY");
+  const left = ask({ proofs: [proof!] });
+  expect(left.proof?.dropped).toEqual({ flags: [1], variables: ["FANCY"] });
+  const asked = starts().length;
+  expect(ask({ proofs: [proof!, left.proof!] })).toEqual(left);
+  expect(starts()).toHaveLength(asked);
+  expect(ask({ trial: true })).toEqual({ failure: "error: unknown option '--fancy'" });
+  update("app-server");
+  expect(ask()).toEqual({});
+  expect(ask({ trial: true })).toMatchObject({ notHere: true });
 });
 
 test("no variable that fleetd starts a tool with can be given by an admin, and a proxy never hides this machine", () => {
