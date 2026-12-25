@@ -402,11 +402,16 @@ fn googles_key_is_asked_for_first_and_never_shows() {
     w.click("connections.add");
     w.click("add:google");
     w.asks();
-    let of = Of::Google(None);
-    w.hear(Heard::Signing(Some(Signing { of, step: Step::Key, why: None, https: false })));
+    let at = |step| Heard::Signing(Some(Signing { of: Of::Google(None), step, why: None, https: false }));
+    w.hear(at(Step::Key));
     w.click("connections.google.key");
     w.types(KEY);
     assert!(!w.shown().contains(KEY));
+    w.hear(at(Step::Ready));
+    assert!(w.state().typed.key.text.is_empty(), "the workspace has it");
+    w.hear(at(Step::Key));
+    w.click("connections.google.key");
+    w.types(KEY);
     w.click("connections.google.go");
     let ask = w.ask();
     assert!(matches!(ask, Ask::GoogleKey { .. }) && !format!("{ask:?}").contains(KEY));
@@ -470,6 +475,10 @@ fn a_saved_value_stays_with_the_address_it_was_saved_for() {
     let (line, set) = moved(&with(crm(), "X-Key"));
     assert!(line.unwrap().starts_with("The address changed. A saved value stays with the address"));
     assert_eq!(set.unwrap_err(), "Paste X-Key's value again: the address changed.");
+    // A saved item goes back as it came, the field of it too.
+    let vault = r#""headers":[{"name":"X-Key","kind":"vault","itemId":"i1","field":"token"}]"#;
+    let set = form::Form::new(Some(one(&crm().replace(r#""headers":[]"#, vault)))).set(&[]).unwrap();
+    assert!(matches!(&set.headers[..], [Give::Vault { field: Some(field), .. }] if field == "token"));
     // The token of a sign-in is no more for another address than a key is.
     let (line, set) = moved(&with(paper(), "Authorization"));
     assert_eq!(line.unwrap(), "The address changed: you sign in again at the new one.");

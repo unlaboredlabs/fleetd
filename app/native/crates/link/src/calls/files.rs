@@ -565,7 +565,7 @@ impl Transfer {
     fn piece(&mut self, part: std::ops::Range<u64>, answer: Json<'_>) -> Result<(), Fault> {
         let first = self.size == 0 && part.start == 0;
         let got = self.fetch.came(part, answer)?;
-        if first && got.data.len() as u64 != got.size {
+        if first && got.data.len() as u64 != got.size && got.size > FIRST {
             self.fetch.want(FIRST..got.size);
         }
         self.size = got.size;

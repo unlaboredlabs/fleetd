@@ -314,6 +314,7 @@ pub fn tabs(s: &App, cx: &Cx<App>) -> El {
         Some(e) if drawn => {
             let what = match page.tab {
                 Tab::Timeline => "steps",
+                Tab::Findings => "insights",
                 _ => "figures",
             };
             let words = format!("Showing last {what} · {}", why(e));

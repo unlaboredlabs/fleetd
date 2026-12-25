@@ -571,7 +571,7 @@ fn google(s: &App, cx: &Cx<App>, server: Option<&str>) -> Page {
         // It failed, and the account that was there still works.
         let there = server.and_then(|name| me.server(&Place::team(name)));
         let there = there.filter(|s| model::account(s) == model::Account::Connected);
-        if let Some(account) = there.and_then(|s| s.oauth.as_ref()?.account.clone()) {
+        if let Some(account) = there.and_then(|s| s.oauth.as_ref()?.account.clone()).filter(|a| !why.contains(a.as_str())) {
             why = format!("{} {account} is still connected.", model::sentence(&why));
         }
         body.push(rows::problem(t, &why));

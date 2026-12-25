@@ -1334,6 +1334,39 @@ fn removing_an_endpoint_says_whose_model_goes_back_to_auto() {
 }
 
 #[test]
+fn a_model_switched_off_stays_off_though_the_answer_leaves_it_out() {
+    let mut w = endpoints().open();
+    w.click("ai.e5f6a7b8");
+    let on = |w: &Window| {
+        let mine = w.mine();
+        let list = mine.list("e5f6a7b8").and_then(|l| l.last.as_ref()).unwrap();
+        let m = list.iter().find(|m| m.id == "moonshotai/kimi-k3").unwrap();
+        mine.model_now("e5f6a7b8", m).on
+    };
+    assert!(on(&w));
+    let left = endpoint_json("e5f6a7b8", "Fireworks", "");
+    let left = format!(r#"{{"connection":{left}}}"#);
+    w.says("ai_connection_model_set", left);
+    w.click("ai.of.moonshotai/kimi-k3.on");
+    assert_eq!(w.asked("ai_connection_model_set").len(), 1);
+    assert!(!on(&w));
+
+    // Switched on and off again before the first is through: only that one holds when the other fails.
+    w.hub.held = vec!["ai_connection_model_set"];
+    w.click("ai.of.moonshotai/kimi-k3.on");
+    w.click("ai.of.moonshotai/kimi-k3.on");
+    assert!(!on(&w));
+    let second = w.hub.calls.split_off(1);
+    w.lets_go();
+    assert!(!on(&w));
+    w.hub.calls.extend(second);
+    w.refuses("ai_connection_model_set", no("Try again later."));
+    w.refuses("ai_connection_models_get e5f6a7b8", no("Try again later."));
+    w.goes_on();
+    assert!(on(&w));
+}
+
+#[test]
 fn a_models_size_is_asked_before_it_is_switched_on() {
     let mut w = endpoints().open();
     w.click("ai.e5f6a7b8");

@@ -80,6 +80,28 @@ pub fn heard(mine: &mut super::State, one: Endpoint) {
     sort(&mut got.all);
 }
 
+pub fn edited(m: &mut EndpointModel, edit: &Edit) {
+    match edit {
+        Edit::On(on) => m.on = *on,
+        Edit::Context(n) => (m.context, m.on) = (Some(*n), true),
+        Edit::Levels(Some(levels)) => (m.levels, m.set) = (levels.clone(), true),
+        Edit::Levels(None) => {
+            m.levels = m.said.clone().unwrap_or_else(usual);
+            m.set = false;
+        }
+    }
+}
+
+/// A model of it changed. One switched off is none of [`heard`]'s any more, and the list is read again only later.
+pub fn turned(mine: &mut super::State, act: &Act) {
+    let Act::EndpointModel(at, id, edit) = act else { return };
+    let list = mine.read.lists.iter_mut().find(|(of, _)| of == at);
+    let list = list.and_then(|(_, l)| l.last.as_mut());
+    if let Some(m) = list.and_then(|l| l.iter_mut().find(|m| m.id == *id)) {
+        edited(m, edit);
+    }
+}
+
 fn name_of(s: &App, endpoint: &str) -> String {
     let e = s.screens.models.endpoint(endpoint);
     e.map(|e| e.name.clone()).unwrap_or_default()
