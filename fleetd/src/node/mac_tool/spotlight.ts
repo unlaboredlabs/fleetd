@@ -23,8 +23,10 @@ export function workRoot(home: string): string {
 }
 
 /** The request macOS makes itself when its disk is nearly full, for the index alone, at the lowest urgency. It has no
- * command, so it goes through the system's own framework. Prints how much less the index then has to give. */
-const PURGE = `function run([bytes]) {
+ * command, so it goes through the system's own framework. The call stops waiting after a minute while macOS carries on
+ * (5 GB took two on Dec 25), and the index's figure changes only at the end: so this looks again for up to 5 minutes
+ * more. Prints how much less the index then has to give. */
+export const PURGE_SCRIPT = `function run([bytes]) {
   ObjC.import("Foundation");
   if (!$.NSBundle.bundleWithPath("/System/Library/PrivateFrameworks/CacheDelete.framework").load) throw new Error("no CacheDelete");
   ObjC.bindFunction("CacheDeleteCopyItemizedPurgeableSpaceWithInfo", ["id", ["id"]]);
@@ -34,12 +36,17 @@ const PURGE = `function run([bytes]) {
   const left = () => ObjC.deepUnwrap($.CacheDeleteCopyItemizedPurgeableSpaceWithInfo($(disk)))[index] ?? 0;
   const before = left();
   $.CacheDeletePurgeSpaceWithInfoSync($({ ...disk, CACHE_DELETE_AMOUNT: Number(bytes), CACHE_DELETE_SERVICES: [index] }));
-  return String(before - left());
+  let freed = before - left();
+  for (let waited = 0; freed < bytes / 5 && waited < 300; waited += 10) {
+    delay(10);
+    freed = before - left();
+  }
+  return String(freed);
 }`;
 
 /** Asks macOS to free `bytes` of its search index; what it freed, once it has: 9 s a gigabyte, 90 s beside a build. */
 export async function purgeIndex(bytes: number): Promise<number> {
-  const child = Bun.spawn(["/usr/bin/osascript", "-l", "JavaScript", "-e", PURGE, String(bytes)], { stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 15 * 60_000 });
+  const child = Bun.spawn(["/usr/bin/osascript", "-l", "JavaScript", "-e", PURGE_SCRIPT, String(bytes)], { stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 15 * 60_000 });
   const [freed, error, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
   if (code !== 0 || !Number.isFinite(parseFloat(freed))) throw new Error(error.trim() || `osascript ended with ${code}`);
   return Number(freed);
