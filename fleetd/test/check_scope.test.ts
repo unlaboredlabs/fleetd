@@ -3,7 +3,7 @@
 // the change's files, and only then.
 import { afterAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { mobileReads, nearest, partsFor, plan, shell, since, testsFor, type Pass } from "../scripts/check_scope.ts";
 import { tempHome } from "./helpers.ts";
@@ -229,5 +229,21 @@ describe("desktop scope", () => {
     expect(partsFor([app]).desktop).toEqual({ files: ["src/renderer/x.ts"], all: false });
     expect(partsFor([app, "fleetd/src/hub/app_ws/server.ts"]).desktop).toEqual({ files: ["src/renderer/x.ts"], all: true });
     expect(partsFor(["fleetd/src/hub/skills/index.ts"]).desktop).toBeUndefined();
+  });
+});
+
+describe("the check's temp folder in memory", () => {
+  const home = tempHome();
+  afterAll(() => home.done());
+
+  test.skipIf(process.platform !== "linux")("a new run drops an ended run's folder, and keeps a live one's that it may not signal", () => {
+    const script = readFileSync(join(import.meta.dir, "../../scripts/check.sh"), "utf8");
+    const memoryTmp = /^memory_tmp\(\) \{\n[\s\S]*?^\}\n/m.exec(script)?.[0] ?? "";
+    expect(memoryTmp).toContain("/dev/shm/fleetd-check.");
+    const ended = spawnSync("true").pid;
+    // Process 1 is root's: like another agent's run, it lives and refuses a signal from here.
+    for (const pid of [1, ended]) mkdirSync(join(home.dir, `fleetd-check.${pid}`));
+    spawnSync("bash", ["-c", `${memoryTmp.replaceAll("/dev/shm", home.dir)}\nmemory_tmp; [ -z "\${tmp:-}" ] || rm -rf "$tmp"`]);
+    expect(readdirSync(home.dir).filter((name) => name.startsWith("fleetd-check."))).toEqual(["fleetd-check.1"]);
   });
 });
