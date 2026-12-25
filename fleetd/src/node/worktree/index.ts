@@ -295,7 +295,7 @@ export const removeDetached = (root: string, path: string, head?: string, before
 
 /** Frees the output proven to be a build's or an install's in a worktree whose agent may still come back; the rest stays. */
 export const freeOutputs = (root: string, path: string, invalidate: () => void, woken: AbortSignal): Promise<unknown> =>
-  serial(root, () => checkOutputs(path, path, true, invalidate, woken));
+  serial(root, () => checkOutputs(path, path, true, invalidate, woken, false));
 
 export const uncommitted = async (path: string) => (await git(path, ["status", "--porcelain", "--untracked-files=normal"])).trim() !== "";
 
