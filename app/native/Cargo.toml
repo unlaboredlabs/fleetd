@@ -61,3 +61,5 @@ opt-level = 3
 # of the crates above neither. For 0.5 MB more a live screen costs a third less, and a key in it answers in 15 ms, not 23.
 [profile.release.package.fleetd-native]
 opt-level = 3
+# With a profile of its own cargo leaves its symbols in, 10 MB of them.
+strip = "symbols"
