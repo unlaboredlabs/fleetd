@@ -62,9 +62,9 @@ export function useChatData(project: ProjectRef): ChatData {
   const machines = useData((s) => s.machines);
   // Blocked because no eligible machine is online: Open machine opens one that is offline or degraded.
   const fix = state === "blocked" ? row?.blockedFix : undefined;
-  // Not while what's missing is a model, a plan or credits: that is the way out, whatever a machine of theirs does.
+  // Not while what's missing is a model: the machine is fine, and a model is the way out.
   const downMachine =
-    state === "blocked" && row?.leadMoved !== true && fix !== "billing" && !modelFix(fix)
+    state === "blocked" && row?.leadMoved !== true && !modelFix(fix)
       ? Object.values(machines).find((m) => m.agentsMac !== true && m.runner !== true && m.status !== "online")?.machineId
       : undefined;
   const machineDown = downMachine;

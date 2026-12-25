@@ -10,14 +10,14 @@
 // it. A cloud bot asleep arrives asleep, stirs, and wakes with its computer's steps, one quiet word beside it that rises
 // out as the next rises in. A failed try slumps, with the whole reason, when it tries again by itself, and a Try again
 // that goes at once when pressed; a press that starts nothing says why beside it.
-import { Suspense, useEffect, useState, type ComponentType, type ReactNode } from "react";
-import type * as StepsChunk from "./RecentSteps";
+import { Suspense, useEffect, useState, type ReactNode } from "react";
+import type { RecentSteps as RecentStepsView } from "./RecentSteps";
 import type { TransientStatus } from "../../../shared/chatActivity";
 import { plainWords, StepText } from "../agents/StepText";
 import { useSteady } from "../../../shared/steady";
 import { leadLaneId } from "../../../shared/turnWords";
-import { accountAtLimit, askedAt, atWork, endedAt, lineKey, needsModel, STIR_MS, waitingFor, wakePose, wakeWords, workingLine, type Wake } from "../../../shared/wake";
-import { useData } from "../../src/data/react";
+import { accountAtLimit, askedAt, atWork, endedAt, lineKey, needsModel, restartNote, STIR_MS, tryAgainNow, waitingFor, wakePose, wakeWords, workingLine, type Wake } from "../../../shared/wake";
+import { useData, useDataLayer } from "../../src/data/react";
 import { projectKey, type DataState, type ProjectKey } from "../../src/data/store";
 import { Avatar, Popover, PopoverContent, PopoverTrigger, preloadable, preloadWhenIdle, retryChunk } from "../../ui";
 import { usePicture } from "../projects/ProjectAvatar";
@@ -70,8 +70,7 @@ function ActivityStatus({ project, status }: { project: ProjectRef; status: Tran
         <Avatar name={summary?.title ?? ""} size={BOT_SIZE} src={picture} bot={pose} color={summary?.avatarColor} shape={summary?.avatarShape} />
       </span>
       <span className={toneClass === undefined ? s.reason : `${s.reason} ${toneClass}`}>
-        {/* A warning says why and what to do about it: it wraps, where a passing word gives way on one line. */}
-        {toneClass === undefined ? <Swap id={`activity:${String(status.seq)}`}>{status.label}</Swap> : status.label}
+        <Swap id={`activity:${String(status.seq)}`}>{status.label}</Swap>
       </span>
     </div>
   );
@@ -142,10 +141,8 @@ function Woken({ project, wake, status }: { project: ProjectRef; wake: Wake; sta
       ) : (
         <span className={plain ? s.reason : s.words}>
           {words === undefined ? null : plain ? words : <Swap id={said?.count === undefined ? (said?.words ?? "") : "slow"}>{words}</Swap>}
-          <Suspense>
-            {wake.phase === "failed" ? <TryAgain key={`${wake.reason}|${String(wake.retryAt)}`} project={project} /> : null}
-            {wake.phase === "unstarted" ? <RestartLead project={project} /> : null}
-          </Suspense>
+          {wake.phase === "failed" ? <TryAgain key={`${wake.reason}|${String(wake.retryAt)}`} project={project} /> : null}
+          {wake.phase === "unstarted" ? <RestartLead project={project} /> : null}
           {wake.phase === "held" && needsModel(wake.reason) ? <ConnectModel className={s.act} /> : null}
           {wake.phase === "held" && accountAtLimit(wake.reason) ? (
             <button type="button" className={s.act} onClick={() => navigate({ id: "settings", tab: "ai" })}>AI &amp; models</button>
@@ -173,15 +170,11 @@ function useLeadStep(key: ProjectKey): string | undefined {
   return useSteady(now, now ?? "", now === undefined);
 }
 
-const stepsPart = <P,>(name: string, of: (m: typeof StepsChunk) => ComponentType<P>) =>
-  preloadable(() => import("./RecentSteps").then(of, retryChunk<ComponentType<P>>("RecentSteps", name)));
-const RecentSteps = stepsPart("RecentSteps", (m) => m.RecentSteps);
-// Beside a start that failed or never came, which the first chat rarely shows: they come with the steps' chunk.
-const TryAgain = stepsPart("TryAgain", (m) => m.TryAgain);
-const RestartLead = stepsPart("RestartLead", (m) => m.RestartLead);
-export const StartFailedLine = stepsPart("StartFailedLine", (m) => m.StartFailedLine);
-preloadWhenIdle(RecentSteps, TryAgain, RestartLead, StartFailedLine);
-export const preloadRecentSteps = () => Promise.all([RecentSteps, TryAgain, RestartLead, StartFailedLine].map((c) => c.preload()));
+const RecentSteps = preloadable(() =>
+  import("./RecentSteps").then((m) => m.RecentSteps, retryChunk<typeof RecentStepsView>("RecentSteps")),
+);
+preloadWhenIdle(RecentSteps);
+export const preloadRecentSteps = () => RecentSteps.preload();
 
 /** The line as a button: pressed, the turn's last few steps open above it. */
 function TurnSteps({ project, since, doing, children }: { project: ProjectRef; since: number | undefined; doing: string | undefined; children: ReactNode }) {
@@ -201,6 +194,71 @@ function TurnSteps({ project, since, doing, children }: { project: ProjectRef; s
         ) : null}
       </PopoverContent>
     </Popover>
+  );
+}
+
+/** Try again: the start's waiting try goes now. A press that started nothing says why beside it (shared/wake.ts tryAgainNote). */
+function TryAgain({ project }: { project: ProjectRef }) {
+  const layer = useDataLayer();
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string>();
+  return (
+    <>
+      <button
+        type="button"
+        className={s.act}
+        disabled={busy}
+        onClick={() => {
+          setBusy(true);
+          setNote(undefined);
+          void tryAgainNow(() => layer.call("chat_start_now", { projectRef: project })).then((said) => {
+            setNote(said);
+            setBusy(false);
+          });
+        }}
+      >
+        Try again
+      </button>
+      {note === undefined ? null : (
+        <span className={s.note} role="status">
+          {note}
+        </span>
+      )}
+    </>
+  );
+}
+
+/** Restart lead, beside a start that never came: the lead's Restart lead (project_set leadRestart), and what it came to. */
+function RestartLead({ project }: { project: ProjectRef }) {
+  const layer = useDataLayer();
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string>();
+  return (
+    <>
+      <button
+        type="button"
+        className={s.act}
+        disabled={busy}
+        onClick={() => {
+          setBusy(true);
+          setNote(undefined);
+          void layer
+            .call("project_set", { ...project, leadRestart: true })
+            .then(restartNote, (error: unknown) => restartNote({ ok: false, error: { message: error instanceof Error ? error.message : String(error) } }))
+            .then((said) => {
+              setNote(said);
+              setBusy(false);
+            });
+        }}
+      >
+        Restart bot
+      </button>
+      {note === undefined ? null : (
+        <span className={s.note} role="status">
+          {note}
+        </span>
+      )}
+    </>
   );
 }
 
