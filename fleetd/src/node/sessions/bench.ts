@@ -1,9 +1,8 @@
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { createConnection } from "node:net";
-import type { Database } from "bun:sqlite";
 import { git, refSha } from "../worktree/index.ts";
 import type { SessionLaunch } from "./types.ts";
-import type { SessionRow } from "./store.ts";
+import type { Ledger, SessionRow } from "./store.ts";
 
 type Project = { trialId: string; repoId: string };
 type Reason = "fresh" | "reuse" | "restore" | "takeover" | "handoff";
@@ -60,12 +59,10 @@ export async function advanceCheckout(root: string, previous: SessionRow, launch
 type Checkout = { identity: Identity; root: string; baseRef: string; branch?: string | undefined };
 
 export class PendingCheckouts {
-  constructor(readonly db: Database) {
-    db.exec("CREATE TABLE IF NOT EXISTS bench_checkouts (session TEXT PRIMARY KEY, project TEXT NOT NULL, checkout TEXT NOT NULL)");
-  }
+  constructor(readonly db: Ledger) {}
 
   keep(checkout: Checkout) {
-    this.db.query("INSERT OR REPLACE INTO bench_checkouts VALUES (?, ?, ?)").run(checkout.identity.sessionId, checkout.identity.projectId, JSON.stringify(checkout));
+    this.db.run("INSERT OR REPLACE INTO bench_checkouts VALUES (?, ?, ?)", [checkout.identity.sessionId, checkout.identity.projectId, JSON.stringify(checkout)]);
   }
 
   get(id: string): Checkout | undefined {
@@ -78,7 +75,7 @@ export class PendingCheckouts {
   }
 
   forget(id: string) {
-    this.db.query("DELETE FROM bench_checkouts WHERE session = ?").run(id);
+    this.db.run("DELETE FROM bench_checkouts WHERE session = ?", [id]);
   }
 }
 

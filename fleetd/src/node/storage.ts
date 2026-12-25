@@ -1,7 +1,7 @@
-import type { Database } from "bun:sqlite";
-import { constants, lstatSync, realpathSync, renameSync, rmSync } from "node:fs";
+import { constants, lstatSync, readdirSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { lstat, open, readdir, rm } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
+import type { Ledger } from "./sessions/store.ts";
 import { protectStorage, scratchBusy } from "./storage_guard.ts";
 import { exec } from "./util.ts";
 
@@ -59,24 +59,7 @@ export class Storage {
   private cursor = "";
   private volumeCursor = "";
 
-  constructor(readonly home: string, readonly db: Database) {
-    db.exec(`
-      CREATE TABLE IF NOT EXISTS storage_paths (
-        path TEXT PRIMARY KEY, owner TEXT NOT NULL, kind TEXT NOT NULL, identity TEXT NOT NULL, trash TEXT UNIQUE
-      );
-      CREATE INDEX IF NOT EXISTS storage_by_owner ON storage_paths(owner);
-      CREATE TABLE IF NOT EXISTS storage_leases (
-        owner TEXT NOT NULL, holder TEXT NOT NULL, PRIMARY KEY(owner, holder)
-      );
-      CREATE TABLE IF NOT EXISTS storage_ended (owner TEXT PRIMARY KEY, sessions TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS storage_deferred (owner TEXT PRIMARY KEY, retry_at INTEGER NOT NULL);
-      -- What was put off before packages and builds were told from work: due again once, at the update.
-      DROP TABLE IF EXISTS storage_retry;
-      CREATE TABLE IF NOT EXISTS storage_freed (owner TEXT NOT NULL, kind TEXT NOT NULL, path TEXT NOT NULL, freed_at INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS storage_pending (trash TEXT PRIMARY KEY, paths TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS storage_outputs (root TEXT PRIMARY KEY, files BLOB NOT NULL);
-      CREATE TABLE IF NOT EXISTS storage_ignored (owner TEXT PRIMARY KEY, ended INTEGER NOT NULL);
-    `);
+  constructor(readonly home: string, readonly db: Ledger) {
     nodes.set(resolve(home), this);
     this.canonical = realpathSync(home);
     nodes.set(this.canonical, this);
@@ -179,10 +162,9 @@ export class Storage {
   }
 
   freed(entry: Pick<Entry, "owner" | "kind">, paths: string[]): void {
-    const record = this.db.query("INSERT INTO storage_freed VALUES (?, ?, ?, ?)");
     const at = Date.now();
     this.db.transaction(() => {
-      for (const path of paths.slice(0, RECEIPT_SAMPLE)) record.run(entry.owner, entry.kind, path, at);
+      for (const path of paths.slice(0, RECEIPT_SAMPLE)) this.db.run("INSERT INTO storage_freed VALUES (?, ?, ?, ?)", [entry.owner, entry.kind, path, at]);
       this.pruneReceipts();
     })();
   }
@@ -237,11 +219,12 @@ export class Storage {
   private detach(entry: Entry, nested: string[]): string | undefined {
     const { path, owner, kind } = entry;
     if (kind === "worktree" || this.held(owner)) throw new Error(`${path} still held by ${owner}`);
-    if (entry.trash && identity(entry.trash) === entry.identity) {
-      this.db.run("UPDATE storage_paths SET path = trash WHERE path = ?", [path]);
-      return entry.trash;
-    }
     const id = identity(path);
+    const moved = entry.trash ?? (id ? undefined : this.moved(entry));
+    if (moved && identity(moved) === entry.identity) {
+      this.db.run("UPDATE storage_paths SET path = ?, trash = ? WHERE path = ?", [moved, moved, path]);
+      return moved;
+    }
     if (!id) {
       if (entry.trash) this.complete(entry, entry.trash);
       else this.db.run("DELETE FROM storage_paths WHERE path = ?", [path]);
@@ -257,6 +240,14 @@ export class Storage {
     renameSync(path, trash);
     this.db.run("UPDATE storage_paths SET path = trash WHERE path = ?", [path]);
     return trash;
+  }
+
+  /** Where `detach` moved a folder, if the node stopped before its database heard. */
+  private moved({ path, identity: id }: Entry): string | undefined {
+    const parent = dirname(path);
+    if (!identity(parent)) return undefined;
+    return readdirSync(parent).filter((name) => name.startsWith(".fleetd-trash-")).map((name) => join(parent, name))
+      .find((trash) => lstatSync(trash, { throwIfNoEntry: false })?.isDirectory() && identity(trash) === id);
   }
 
   async erase(path: string, nested: string[] = []): Promise<void> {
@@ -282,7 +273,8 @@ export class Storage {
     })();
   }
 
-  async pruneBunCaches(live: (id: string) => boolean, limitKiB = 4 * 1024 ** 2): Promise<void> {
+  /** `inUse`: whether any of these sessions still is. */
+  async pruneBunCaches(inUse: (ids: string[]) => Promise<boolean>, limitKiB = 4 * 1024 ** 2): Promise<void> {
     for (const entry of this.entries()) {
       if (entry.kind !== "bun-cache" || entry.trash) continue;
       const { path } = entry;
@@ -291,8 +283,9 @@ export class Storage {
         const usage = await exec(["/usr/bin/du", "-skx", path], 60_000);
         if (usage.error || !(parseInt(usage.stdout, 10) > limitKiB)) continue;
         const nested = await protectStorage(path);
-        const busy = this.entries().some(other => other.kind === "worktree" && dirname(other.path) === dirname(path) &&
-          (this.held(other.owner) || !other.owner.startsWith("session:") || live(other.owner.slice("session:".length))));
+        const beside = () => this.entries().filter((other) => other.kind === "worktree" && dirname(other.path) === dirname(path)).map((other) => other.owner);
+        const busy = await inUse(beside().filter((owner) => owner.startsWith("session:")).map((owner) => owner.slice("session:".length)))
+          || beside().some((owner) => this.held(owner) || !owner.startsWith("session:"));
         if (busy || this.entry(path)?.identity !== entry.identity) continue;
         await this.erase(path, nested);
       } catch (error) {
@@ -315,7 +308,7 @@ export class Storage {
 
   async reconcile(stopping: () => boolean = () => false): Promise<void> {
     this.pruneReceipts();
-    this.db.exec("PRAGMA incremental_vacuum(128)");
+    this.db.shrink();
     for (const entry of this.entries()) {
       if (stopping()) return;
       try {
@@ -333,7 +326,10 @@ export class Storage {
             if (error.code !== "ENOENT") throw error;
           });
           if (info && !info.isDirectory()) throw new Error(`Not an owned directory: ${entry.path}`);
-          if (!info && !identity(entry.path)) this.forget(entry.path);
+          if (!info && !identity(entry.path)) {
+            if (this.moved(entry)) await this.erase(entry.path);
+            else this.forget(entry.path);
+          }
         }
       } catch (error) {
         console.warn(`Storage kept ${entry.path}: ${error}`);

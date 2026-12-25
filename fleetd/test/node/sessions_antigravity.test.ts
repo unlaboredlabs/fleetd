@@ -10,7 +10,7 @@ import type { SpanWire } from "../../src/node/runner/host/spans.ts";
 import { ACCOUNT_MOVED_NOTE } from "../../src/shared/key_fallback.ts";
 import { KEY_GONE_MARK, signedOutRefusal } from "../../src/shared/sessions.ts";
 import { tempHome } from "../helpers.ts";
-import { gitRepo, hubCalls, until as waitFor } from "./session-kit.ts";
+import { gitRepo, hubCalls, until as waitFor, untilTruthy } from "./session-kit.ts";
 
 const home = tempHome();
 const repo = join(home.dir, "repo");
@@ -162,7 +162,7 @@ test("a run's span says it ran on the workspace's Gemini key only when it did: o
   const teamKey = join(home.dir, "node", "gemini-key.json");
   const ranOn = async (id: string) => {
     await ok("launch", { sessionId: id, projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "hi", runId: "r1", role: "worker", profile: "gemini", model: "gemini-4-neon", effort: "high" });
-    const span = await until(`${id}'s span`, () => service.store.spansAfter(0, 1_000).map(([, s]) => s as SpanWire).find((s) => s.sessionId === id && s.kind === "run"));
+    const span = await untilTruthy(`${id}'s span`, async () => (await service.store.spansAfter(0, 1_000)).map(([, s]) => s as SpanWire).find((s) => s.sessionId === id && s.kind === "run"));
     const key = (JSON.parse(readFileSync(started, "utf8")) as { env: Record<string, string> }).env.GEMINI_API_KEY;
     await ok("stop", { sessionId: id });
     return [key, span.extra?.paid];

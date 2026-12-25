@@ -51,10 +51,10 @@ export const until = async <T>(what: string, fn: () => T | undefined | false, ms
 };
 
 /** What `fn` gives once it is truthy, checked every 20 ms for `ms`. */
-export const untilTruthy = async <T>(what: string, fn: () => T | undefined | false, ms = 20_000): Promise<T> => {
+export const untilTruthy = async <T>(what: string, fn: () => T | undefined | false | Promise<T | undefined | false>, ms = 20_000): Promise<T> => {
   const end = Date.now() + ms;
   for (;;) {
-    const got = fn();
+    const got = await fn();
     if (got) return got;
     if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
     await Bun.sleep(20);

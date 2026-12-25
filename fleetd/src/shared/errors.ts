@@ -44,10 +44,6 @@ export const diskFull = (error: unknown): boolean => String((error as { code?: u
 export const saysDiskFull = (error: unknown): boolean =>
   diskFull(error) || /database or disk is full|\bENOSPC\b/i.test(String((error as { message?: unknown } | undefined)?.message ?? ""));
 
-/** Whether SQLite refused a write that goes through later: there is no room now, or another process holds the database. */
-export const refusedForNow = (error: unknown): boolean =>
-  diskFull(error) || String((error as { code?: unknown } | undefined)?.code ?? "").startsWith("SQLITE_BUSY");
-
 /** Store failures and crashes: logged, and answered with this. A full disk or a damaged database (`cause`, as SQLite
  * names it), which no retry gets past, says so. */
 export const internalError = (cause?: unknown) => {

@@ -19,18 +19,20 @@ mkdir -p dist
 work="$(mktemp -d "$root/dist/.work.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 cd fleetd
+# The entry points of package.json's `compile`: the program and each thread it starts, which a binary lacks unless named.
+read -ra entries <<< "$(bun -e 'console.log(require("./package.json").scripts.compile.match(/src\/\S+\.ts/g).join(" "))')"
 pids=()
 for pair in linux-x64:bun-linux-x64-baseline linux-arm64:bun-linux-arm64 darwin-arm64:bun-darwin-arm64 darwin-x64:bun-darwin-x64-baseline; do
   asset="fleetd-bun-${pair%%:*}"
   meta=()
   # Every target bundles the same files; only linux-x64 needs to write the metafile for notices.ts.
   if [ "$asset" = fleetd-bun-linux-x64 ]; then meta=(--metafile="$work/$asset.meta.json"); fi
-  # The entry points and flags of package.json's `compile`, for one target, run in parallel across all 4 targets.
+  # With the flags of package.json's `compile`, for one target, run in parallel across all 4 targets.
   (
     bun build --compile --minify --bytecode --sourcemap --target="${pair#*:}" \
       --define "process.env.FLEETD_VERSION=\"$FLEETD_VERSION\"" \
       "${meta[@]}" \
-      --root . src/main.ts src/hub/store/read-worker.ts src/hub/projects/avatar-worker.ts --outfile "$work/$asset"
+      --root . "${entries[@]}" --outfile "$work/$asset"
     mv "$work/$asset" "$root/dist/$asset"
   ) &
   pids+=("$!")

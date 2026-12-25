@@ -1,70 +1,37 @@
-// `<node home>/sessions.sqlite`: the node's projects, sessions, runs, messages, items
-// and machine event log, with the same schema the Rust node keeps, so either opens the other's. Contract types are
-// stored as JSON next to the few columns queries need.
+// `<node home>/sessions.sqlite`: the node's projects, sessions, runs, messages, items and machine event log. Contract
+// types are stored as JSON next to the few columns queries need.
+//
+// The node works on a copy in its memory, of the same schema: what it changes there goes to the file in order, one
+// transaction there for one here, on another thread (./disk.ts). A disk so busy that a page takes seconds then holds up
+// no agent. The copy has what is at work: every project, and the sessions in use with their runs and newest messages
+// and steps; `load` brings another session in, `unload` lets go of those done with, and the reads of what is only in
+// the file (`window`, `newest`, `eventsAfter`, …) are asked for and awaited. What rests on a change leaves the node only
+// once the file has it (`saved`).
 import { Database } from "bun:sqlite";
 import type { ClaudeAccount } from "../../shared/contracts.ts";
-import { diskFull, refusedForNow } from "../../shared/errors.ts";
 import type { GitTools } from "../../shared/git_agent.ts";
 import type { SessionConnection } from "../../shared/connections.ts";
 import type { AskingServer } from "../../shared/sessions.ts";
 import type { Plan } from "../worktree/setup.ts";
 import type { BenchState } from "./bench.ts";
+import { Disk } from "./disk.ts";
+import { ASKED_NOW, IN_MEMORY, type Kept, reads, SCHEMA, SPANS_KEPT, TURN_HISTORY, UNSETTLED, type Value, type Write } from "./disk-ops.ts";
 import type { Track } from "./steers.ts";
 import type { MachineEvent, MachineEventFrame, ProjectInfo, RunInfo, SessionRole, SessionSummary, ThreadItem, ThreadMessage, WindowEntry, PendingPermission } from "./types.ts";
 
 /** How many machine events are kept for `subscribe{after}`; an older cursor gets a snapshot. */
 export const EVENTS_KEPT = 10_000;
+export { SPANS_KEPT, SPANS_KEPT_MS } from "./disk-ops.ts";
 
-/** The span outbox keeps at most this many rows, and none older than SPANS_KEPT_MS, while the hub is away. Past either
- * bound the oldest rows go and one `gap` span says how many, so the loss shows in coverage. The gap spans these drops
- * add have keys under `node/gap/`. */
-export const SPANS_KEPT = 500_000;
-export const SPANS_KEPT_MS = 7 * 24 * 3600 * 1000;
-const SPANS_DROP_BATCH = 5_000;
 /** A session's steps (`items`: tool calls and their outputs) are kept this long after they last changed; its
  * messages, the chat itself, and the steps of a session at work now are kept whatever their age. */
 export const ITEMS_KEPT_MS = 30 * 24 * 3600 * 1000;
-/** Rows pruneItems looks at per transaction, so no other store call waits long on it. */
-export const ITEMS_PRUNE_BATCH = 500;
-
-const TURN_HISTORY = `json_extract(json, '$.status') IS NOT 'completed'
-  OR json_extract(json, '$.joinedTo') IS NOT NULL OR json_extract(json, '$.supersededBy') IS NOT NULL
-  OR json_array_length(json, '$.carriedRunIds') > 0 OR json_extract(json, '$.failure.class') = 'sandbox'`;
-
-/** The sessions a starting node has something to do for: a host or run of theirs may go on, or others share what they
- * keep. Indexed, as reading every session a machine ever had takes minutes on a busy disk; a change here needs a new
- * name for the index, or a node that has the old one can't use it. */
-const UNSETTLED = `json_extract(local, '$.pid') IS NOT NULL OR json_extract(local, '$.scratchOf') IS NOT NULL
-  OR json_extract(local, '$.legacyWaiting') IS NOT NULL OR json_array_length(local, '$.monitors') > 0
-  OR json_extract(summary, '$.activeRunId') IS NOT NULL OR json_extract(summary, '$.pendingPermission') IS NOT NULL`;
-/** Sessions read at once by `summaries`, so no other call waits long on it. */
-const SUMMARIES_BATCH = 32;
-
-const SCHEMA = `
-CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, json TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS sessions (
-  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, summary TEXT NOT NULL, local TEXT NOT NULL);
-CREATE INDEX IF NOT EXISTS sessions_unsettled ON sessions (id) WHERE ${UNSETTLED};
-CREATE TABLE IF NOT EXISTS runs (
-  session_id TEXT NOT NULL, id TEXT NOT NULL, ordinal INTEGER NOT NULL, json TEXT NOT NULL,
-  PRIMARY KEY (session_id, id));
-CREATE INDEX IF NOT EXISTS runs_by_ordinal ON runs (session_id, ordinal);
-CREATE INDEX IF NOT EXISTS runs_turn_history ON runs (session_id, ordinal) WHERE ${TURN_HISTORY};
-CREATE TABLE IF NOT EXISTS messages (
-  rid INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, id TEXT NOT NULL, json TEXT NOT NULL,
-  UNIQUE (session_id, id));
-CREATE INDEX IF NOT EXISTS messages_by_session ON messages (session_id, rid);
-CREATE TABLE IF NOT EXISTS items (
-  rid INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, id TEXT NOT NULL, json TEXT NOT NULL,
-  UNIQUE (session_id, id));
-CREATE INDEX IF NOT EXISTS items_by_session ON items (session_id, rid);
-CREATE TABLE IF NOT EXISTS machine_events (
-  seq INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, json TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS spans (
-  rid INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, at_ms INTEGER NOT NULL, json TEXT NOT NULL);
-CREATE INDEX IF NOT EXISTS spans_by_at ON spans (at_ms);
-PRAGMA user_version = 2;
-`;
+/** Sessions read at once by `sessions` and `summaries`, so no other call waits long on it. */
+const SESSIONS_BATCH = 32;
+/** Session ids per read as a starting node lists them. */
+const IDS_BATCH = 500;
+/** Steps the prune deletes in one transaction. */
+const ITEMS_DELETED_AT_ONCE = 25;
 
 /** What the node keeps about a session beyond its summary: everything a respawn needs to resume it in place. Fields
  * this port doesn't use (an MCP role, skills, a Claude account) are kept as the Rust node wrote them. */
@@ -162,66 +129,252 @@ export type SessionRow = { summary: SessionSummary; local: SessionLocal };
 /** The event's JSON as serde writes an internally tagged enum: its tag first, then its fields. */
 const eventJson = (event: MachineEvent) => JSON.stringify(event);
 
+/** The ids of a loaded session's messages and steps that are only in the file. */
+type Older = { messages: Set<string>; items: Set<string> };
+
+/** Where the clean-up of folders (../storage.ts) and the checkouts still to verify (./bench.ts) keep their records. */
+export type Ledger = {
+  query: Database["query"];
+  run(sql: string, params?: Value[]): unknown;
+  transaction<R>(fn: () => R): () => R;
+  /** What setup's files were at a worktree, and gives room back to the disk: only in the file. */
+  outputs(root: string): Promise<Uint8Array<ArrayBuffer> | undefined>;
+  keepOutputs(root: string, files: Uint8Array<ArrayBuffer>): void;
+  shrink(): void;
+};
+
 export class NodeStore {
-  readonly db: Database;
-  /** The rid of the last gap span the outbox's drops added (0 when none): later drops raise its count while it's still
-   * in the outbox and not sent yet. */
-  #openGap = 0;
+  /** What is at work, in memory. */
+  readonly db = new Database(":memory:", { strict: true });
+  /** What the transaction under way changed so far, for the file. */
+  readonly #log: Write[] = [];
+  /** The newest machine event's seq. */
+  #seq = 0;
   #closed = false;
+  /** The sessions only the file has; while `#listing`, those found so far. */
+  readonly #away = new Set<string>();
+  /** The sessions deleted while `#listing`, which may still find them in the file. */
+  readonly #forgotten = new Set<string>();
+  /** Reading which sessions the file has, which a node doesn't wait for as it starts: many seconds' work on a busy disk. */
+  #listing: Promise<void> | undefined;
+  readonly #loading = new Map<string, Promise<void>>();
+  readonly #older = new Map<string, Older>();
+  /** When each loaded session was last asked for. */
+  readonly #used = new Map<string, number>();
+  /** Reads the node waited for on its own thread, as what they asked for should have been loaded: each may hold it up. */
+  misses = 0;
+  #file: Database | undefined;
   /** The sessions changed since each `snapshot` under way began. */
   readonly #readers = new Set<Set<string>>();
-  constructor(
-    path: string,
-    readonly eventsKept = EVENTS_KEPT,
+
+  private constructor(
+    readonly path: string,
+    readonly disk: Disk,
+    readonly eventsKept: number,
   ) {
-    this.db = new Database(path, { create: true, strict: true });
-    if (this.db.query("PRAGMA page_count").values()[0]?.[0] === 0) this.db.exec("PRAGMA auto_vacuum = INCREMENTAL");
-    // As the Rust store: WAL with NORMAL syncs at checkpoints, not on every commit.
-    this.db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
-    this.db.exec(SCHEMA);
+    this.db.run(SCHEMA);
   }
 
-  close(): void {
+  static async open(path: string, eventsKept = EVENTS_KEPT): Promise<NodeStore> {
+    const store = new NodeStore(path, await Disk.open(path), eventsKept);
+    const { tables, unsettled, seqs } = await store.disk.read("start");
+    store.db.transaction(() => {
+      for (const [table, rows] of Object.entries(tables))
+        for (const row of rows) store.db.query(`INSERT INTO ${table} (${Object.keys(row).join(", ")}) VALUES (${Object.keys(row).map(() => "?").join(", ")})`).run(...Object.values(row));
+      // A message or step has the same row number here as in the file.
+      for (const table of ["messages", "items"] as const) store.db.run("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)", [table, seqs[table]]);
+    })();
+    store.#seq = seqs.machine_events;
+    for (const kept of unsettled) store.#take(kept.row[0], kept);
+    store.#listing = store.#list().finally(() => {
+      store.#listing = undefined;
+      store.#forgotten.clear();
+    });
+    return store;
+  }
+
+  async #list(): Promise<void> {
+    for (let after = ""; !this.#closed; ) {
+      const ids = await this.disk.read("sessionIds", after, IDS_BATCH).catch((error) => {
+        if (!this.#closed) console.warn(`${new Date().toISOString()} WARN the node's sessions weren't listed: ${(error as Error).message}`);
+      });
+      if (this.#closed) return;
+      if (!ids) {
+        await Bun.sleep(1_000);
+        continue;
+      }
+      for (const id of ids) if (!this.#held(id) && !this.#forgotten.has(id)) this.#away.add(id);
+      if (ids.length < IDS_BATCH) return;
+      after = ids.at(-1)!;
+    }
+  }
+
+  /** Stores what is left and closes the file. What is in memory stays readable. */
+  async close(): Promise<void> {
     this.#closed = true;
-    this.db.close();
+    await this.disk.close();
+    this.#file?.close();
+    this.#file = undefined;
   }
 
-  /** The write lock comes first, as in the hub's store: a transaction that reads before it writes is refused at once when
-   * another process holds the lock, without the wait `busy_timeout` gives. A Bun program that only reads the database
-   * takes that lock too, for a moment, as it ends. */
+  /** Runs `fn` as one transaction, here and in the file. It throws, with nothing changed, while the file takes no
+   * writes. */
   tx<R>(fn: () => R): R {
-    return this.db.transaction(fn).immediate();
+    if (!this.db.inTransaction && this.disk.refused) throw this.disk.refused;
+    const mark = this.#log.length;
+    const seq = this.#seq;
+    let out: R;
+    try {
+      out = this.db.transaction(fn)();
+    } catch (error) {
+      this.#log.length = mark;
+      this.#seq = seq;
+      throw error;
+    }
+    if (!this.db.inTransaction && this.#log.length) this.disk.write(this.#log.splice(0));
+    return out;
   }
 
-  /** Whether a write goes through now, or another process holds the write lock. Waits for it only a moment: the wait
-   * stops the whole node. */
-  writable(): boolean {
-    if (this.#closed) return true;
-    this.db.run("PRAGMA busy_timeout = 100");
-    try {
-      this.tx(() => {});
-      return true;
-    } catch (error) {
-      // Any other fault is the write's own to meet.
-      return diskFull(error) || !refusedForNow(error);
-    } finally {
-      this.db.run("PRAGMA busy_timeout = 5000");
+  /** Runs `fn` once the file has every change made so far, in the order asked; at once when it does. */
+  saved(fn: () => void): void {
+    this.disk.saved(fn, this.#log.length > 0);
+  }
+
+  /** `saved`, awaited. It throws once the node stops without that. */
+  flushed(): Promise<void> {
+    return new Promise((resolve, reject) => this.disk.saved(resolve, this.#log.length > 0, reject));
+  }
+
+  /** A statement run here and in the file. */
+  #run(sql: string, params: Value[] = []) {
+    return this.tx(() => {
+      const done = this.db.query(sql).run(...params);
+      this.#log.push([sql, params]);
+      return done;
+    });
+  }
+
+  /** A write only the file gets: what the node never reads back from memory. */
+  #keep(...writes: Write[]): void {
+    this.tx(() => void this.#log.push(...writes));
+  }
+
+  readonly ledger: Ledger = {
+    query: ((sql: string) => this.db.query(sql)) as Database["query"],
+    run: (sql, params) => this.#run(sql, params),
+    transaction: (fn) => () => this.tx(fn),
+    outputs: (root) => this.disk.read("outputs", root),
+    keepOutputs: (root, files) => this.#keep(["INSERT OR REPLACE INTO storage_outputs VALUES (?, ?)", [root, files]]),
+    shrink: () => this.#keep({ op: "shrink", args: [] }),
+  };
+
+  #held(id: string): boolean {
+    return this.db.query("SELECT 1 FROM sessions WHERE id = ?").get(id) !== null;
+  }
+
+  /** Whether only the file has the session, or may have. */
+  away(id: unknown): id is string {
+    return typeof id === "string" && (this.#away.has(id) || (!!this.#listing && !this.#held(id) && !this.#forgotten.has(id)));
+  }
+
+  /** Those of `ids` there is a session of. */
+  async known(ids: string[]): Promise<Set<string>> {
+    const asked = ids.filter((id) => this.away(id));
+    return new Set([...ids.filter((id) => this.#held(id)), ...(asked.length ? await this.disk.read("known", asked) : [])]);
+  }
+
+  /** Brings a session into memory, unless it is there or there is none: what asks for it then doesn't wait on the disk. */
+  async load(id: string | undefined): Promise<void> {
+    if (!this.away(id)) return;
+    let loading = this.#loading.get(id);
+    if (!loading) {
+      loading = this.disk.read("kept", id).then(async (kept) => {
+        // Else deleted meanwhile.
+        if (this.#loading.get(id) === loading) this.#take(id, kept);
+        if (!kept) await this.#listing;
+      }).finally(() => this.#loading.get(id) === loading && this.#loading.delete(id));
+      this.#loading.set(id, loading);
+    }
+    await loading;
+  }
+
+  /** Whether the session is in memory. One that isn't has nothing under way (`UNSETTLED`). */
+  loaded(id: string): boolean {
+    return this.#held(id);
+  }
+
+  #take(id: string, kept: Kept | undefined): void {
+    this.#away.delete(id);
+    // Brought in by `#here` meanwhile.
+    if (!kept || this.#held(id)) return;
+    this.db.transaction(() => {
+      this.db.query("INSERT INTO sessions (id, project_id, summary, local) VALUES (?, ?, ?, ?)").run(...kept.row);
+      const run = this.db.query("INSERT INTO runs (session_id, id, ordinal, json) VALUES (?, ?, ?, ?)");
+      for (const row of kept.runs) run.run(id, ...row);
+      for (const table of ["messages", "items"] as const) {
+        const put = this.db.query(`INSERT INTO ${table} (rid, session_id, id, json) VALUES (?, ?, ?, ?)`);
+        for (const [rid, key, json] of kept[table]) put.run(rid, id, key, json);
+      }
+    })();
+    this.#older.set(id, { messages: new Set(kept.older.messages), items: new Set(kept.older.items) });
+    this.#used.set(id, Date.now());
+  }
+
+  /** A read of the file on the node's own thread, for what no `load` brought in ahead. Nothing of it waits to be stored. */
+  #missed(what: string): Database {
+    this.misses++;
+    console.warn(`${new Date().toISOString()} WARN the node waited on its database for ${what}`);
+    return (this.#file ??= new Database(this.path, { readonly: true, strict: true }));
+  }
+
+  /** Has the session in memory before it is read or changed. */
+  #here(id: string): void {
+    if (this.away(id)) this.#take(id, reads.kept(this.#missed(`session ${id}`), id));
+    else this.#used.set(id, Date.now());
+  }
+
+  /** Lets go of what nothing needs in memory: sessions with nothing under way that `inUse` doesn't name and nobody asked
+   * for since `before`, and of the rest, the ended steps and the messages past the newest IN_MEMORY. */
+  unload(inUse: (id: string) => boolean, before: number): void {
+    // Else the file lacks some of it.
+    if (!this.disk.idle || this.#closed) return;
+    for (const { id, idle } of this.db.query<{ id: string; idle: number }, []>(`SELECT id, (${UNSETTLED}) IS NOT TRUE AS idle FROM sessions`).all()) {
+      if (idle && !inUse(id) && (this.#used.get(id) ?? 0) < before) {
+        for (const table of ["runs", "messages", "items"]) this.db.query(`DELETE FROM ${table} WHERE session_id = ?`).run(id);
+        this.db.query("DELETE FROM sessions WHERE id = ?").run(id);
+        this.#older.delete(id);
+        this.#used.delete(id);
+        this.#away.add(id);
+        continue;
+      }
+      for (const table of ["messages", "items"] as const) {
+        const gone = this.db
+          .query<{ id: string }, [string]>(
+            `DELETE FROM ${table} WHERE session_id = ?1 AND rid < (SELECT rid FROM ${table} WHERE session_id = ?1 ORDER BY rid DESC LIMIT 1 OFFSET ${IN_MEMORY - 1})
+               AND ${table === "items" ? "json_extract(json, '$.status') <> 'running'" : ASKED_NOW} RETURNING id`,
+          )
+          .all(id);
+        if (!gone.length) continue;
+        const older = this.#older.get(id) ?? { messages: new Set(), items: new Set() };
+        for (const row of gone) older[table].add(row.id);
+        this.#older.set(id, older);
+      }
     }
   }
 
   #append(event: MachineEvent): MachineEventFrame {
     const at = new Date().toISOString();
-    const { lastInsertRowid } = this.db.query("INSERT INTO machine_events (at, json) VALUES (?, ?)").run(at, eventJson(event));
-    const seq = Number(lastInsertRowid);
-    this.db.query("DELETE FROM machine_events WHERE seq <= ?").run(Math.max(0, seq - this.eventsKept));
+    const seq = ++this.#seq;
+    this.#keep(
+      ["INSERT INTO machine_events (seq, at, json) VALUES (?, ?, ?)", [seq, at, eventJson(event)]],
+      ["DELETE FROM machine_events WHERE seq <= ?", [Math.max(0, seq - this.eventsKept)]],
+    );
     return { seq, at, event };
   }
 
   upsertProject(project: ProjectInfo): MachineEventFrame {
     return this.tx(() => {
-      this.db
-        .query("INSERT INTO projects (id, json) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json")
-        .run(project.projectId, JSON.stringify(project));
+      this.#run("INSERT INTO projects (id, json) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json", [project.projectId, JSON.stringify(project)]);
       return this.#append({ type: "project_upserted", ...project });
     });
   }
@@ -233,22 +386,27 @@ export class NodeStore {
   /** undefined when there was no such project. */
   removeProject(id: string): MachineEventFrame | undefined {
     return this.tx(() => {
-      if (this.db.query("DELETE FROM projects WHERE id = ?").run(id).changes === 0) return undefined;
+      if (this.#run("DELETE FROM projects WHERE id = ?", [id]).changes === 0) return undefined;
       return this.#append({ type: "project_removed", projectId: id });
     });
   }
 
-  /** Deletes the project's sessions and everything they hold, and their summaries from the machine stream. */
-  forgetSessions(projectId: string): void {
-    if (this.#readers.size) this.#changed(this.db.query<{ id: string }, [string]>("SELECT id FROM sessions WHERE project_id = ?").all(projectId).map((r) => r.id));
+  /** Deletes the project's sessions, `ids`, and everything they hold, and their summaries from the machine stream. */
+  forgetSessions(projectId: string, ids: string[]): void {
+    this.#changed(ids);
     this.tx(() => {
       for (const table of ["runs", "messages", "items", "spans"])
-        this.db.query(`DELETE FROM ${table} WHERE session_id IN (SELECT id FROM sessions WHERE project_id = ?)`).run(projectId);
-      this.db.query("DELETE FROM sessions WHERE project_id = ?").run(projectId);
-      this.db
-        .query("DELETE FROM machine_events WHERE json_extract(json, '$.type') = 'session_updated' AND json_extract(json, '$.projectId') = ?")
-        .run(projectId);
+        this.#run(`DELETE FROM ${table} WHERE session_id IN (SELECT id FROM sessions WHERE project_id = ?)`, [projectId]);
+      this.#run("DELETE FROM sessions WHERE project_id = ?", [projectId]);
+      this.#keep(["DELETE FROM machine_events WHERE json_extract(json, '$.type') = 'session_updated' AND json_extract(json, '$.projectId') = ?", [projectId]]);
     });
+    for (const id of ids) {
+      if (this.#listing) this.#forgotten.add(id);
+      this.#away.delete(id);
+      this.#loading.delete(id);
+      this.#older.delete(id);
+      this.#used.delete(id);
+    }
   }
 
   project(id: string): ProjectInfo | undefined {
@@ -261,42 +419,45 @@ export class NodeStore {
   }
 
   session(id: string): SessionRow | undefined {
+    this.#here(id);
     const row = this.db.query<{ summary: string; local: string }, [string]>("SELECT summary, local FROM sessions WHERE id = ?").get(id);
     return row ? { summary: JSON.parse(row.summary), local: JSON.parse(row.local) } : undefined;
   }
 
-  /** Every session at once: on a machine that ran thousands this holds the node up, so only for rare, small uses. */
-  sessions(): SessionRow[] {
-    return this.#rows("SELECT summary, local FROM sessions ORDER BY rowid");
-  }
-
-  #rows(sql: string): SessionRow[] {
-    return this.db.query<{ summary: string; local: string }, []>(sql).all()
-      .map((r) => ({ summary: JSON.parse(r.summary), local: JSON.parse(r.local) }));
-  }
-
   /** The sessions a starting node has something to do for (`UNSETTLED`). */
   unsettled(): SessionRow[] {
-    return this.#rows(`SELECT summary, local FROM sessions INDEXED BY sessions_unsettled WHERE ${UNSETTLED} ORDER BY rowid`);
+    return this.db.query<{ summary: string; local: string }, []>(`SELECT summary, local FROM sessions WHERE ${UNSETTLED} ORDER BY rowid`).all()
+      .map((r) => ({ summary: JSON.parse(r.summary), local: JSON.parse(r.local) }));
   }
 
   #changed(ids: string[]): void {
     for (const reader of this.#readers) for (const id of ids) reader.add(id);
   }
 
-  sessionIds(): string[] {
-    return this.db.query<{ id: string }, []>("SELECT id FROM sessions").all().map((r) => r.id);
+  async sessionIds(): Promise<string[]> {
+    await this.#listing;
+    return [...this.#away, ...this.db.query<{ id: string }, []>("SELECT id FROM sessions").all().map((r) => r.id)];
   }
 
-  /** Every session's summary, a few read at a time with the node's other work let in between: one changed meanwhile is
-   * as it was when its turn came. Ends early once the store closes. */
+  /** Every session, or a project's, a few read at a time with the node's other work let in between: one changed
+   * meanwhile is as it was when its turn came. Ends early once the store closes. */
+  async *sessions(projectId?: string): AsyncGenerator<SessionRow> {
+    for await (const row of this.#each(true, projectId)) yield { summary: JSON.parse(row.summary), local: JSON.parse(row.local!) };
+  }
+
+  /** Every session's summary, as `sessions`. */
   async *summaries(): AsyncGenerator<SessionSummary> {
+    for await (const row of this.#each(false)) yield JSON.parse(row.summary);
+  }
+
+  async *#each(local: boolean, projectId?: string) {
     for (let after = 0; !this.#closed; await yieldTurn()) {
-      const rows = this.db
-        .query<{ rowid: number; summary: string }, [number, number]>("SELECT rowid, summary FROM sessions WHERE rowid > ? ORDER BY rowid LIMIT ?")
-        .all(after, SUMMARIES_BATCH);
-      for (const row of rows) yield JSON.parse(row.summary);
-      if (rows.length < SUMMARIES_BATCH) return;
+      const rows = await this.disk.read("sessions", after, SESSIONS_BATCH, local, projectId ?? null).catch((error) => {
+        if (this.#closed) return [];
+        throw error;
+      });
+      yield* rows;
+      if (rows.length < SESSIONS_BATCH) return;
       after = rows.at(-1)!.rowid;
     }
   }
@@ -307,6 +468,8 @@ export class NodeStore {
     const changed = new Set<string>();
     this.#readers.add(changed);
     try {
+      // What changed before is in the file then, also while the disk is full: `latestSeq` counts it.
+      await this.flushed();
       const sessions = new Map<string, SessionSummary>();
       for await (const summary of this.summaries()) {
         if (!wanted()) return undefined;
@@ -327,24 +490,27 @@ export class NodeStore {
   /** Saves the session and the runs that changed in one transaction; with `announce`, appends its summary to the
    * machine stream and returns that frame. */
   commit(row: SessionRow, runs: RunInfo[], announce: boolean): MachineEventFrame | undefined {
-    this.#changed([row.summary.sessionId]);
+    const id = row.summary.sessionId;
+    this.#here(id);
+    this.#changed([id]);
     return this.tx(() => {
-      this.db
-        .query(
-          `INSERT INTO sessions (id, project_id, summary, local) VALUES (?, ?, ?, ?)
-           ON CONFLICT(id) DO UPDATE SET summary = excluded.summary, local = excluded.local`,
-        )
-        .run(row.summary.sessionId, row.summary.projectId, JSON.stringify(row.summary), JSON.stringify(row.local));
-      const put = this.db.query(
-        `INSERT INTO runs (session_id, id, ordinal, json) VALUES (?, ?, ?, ?)
-         ON CONFLICT(session_id, id) DO UPDATE SET ordinal = excluded.ordinal, json = excluded.json`,
+      this.#run(
+        `INSERT INTO sessions (id, project_id, summary, local) VALUES (?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET summary = excluded.summary, local = excluded.local`,
+        [id, row.summary.projectId, JSON.stringify(row.summary), JSON.stringify(row.local)],
       );
-      for (const run of runs) put.run(row.summary.sessionId, run.id, run.ordinal, JSON.stringify(run));
+      for (const run of runs)
+        this.#run(
+          `INSERT INTO runs (session_id, id, ordinal, json) VALUES (?, ?, ?, ?)
+           ON CONFLICT(session_id, id) DO UPDATE SET ordinal = excluded.ordinal, json = excluded.json`,
+          [id, run.id, run.ordinal, JSON.stringify(run)],
+        );
       return announce ? this.#append({ type: "session_updated", ...row.summary }) : undefined;
     });
   }
 
   runs(sessionId: string): RunInfo[] {
+    this.#here(sessionId);
     return this.db
       .query<{ json: string }, [string]>("SELECT json FROM runs WHERE session_id = ? ORDER BY ordinal")
       .all(sessionId)
@@ -352,6 +518,7 @@ export class NodeStore {
   }
 
   turnRuns(sessionId: string, runId: string): RunInfo[] {
+    this.#here(sessionId);
     return this.db
       .query<{ json: string }, [string, string, string, string]>(
         `SELECT json FROM runs WHERE rowid IN (
@@ -365,13 +532,20 @@ export class NodeStore {
   }
 
   nextOrdinal(sessionId: string): number {
+    this.#here(sessionId);
     return this.db.query<{ next: number }, [string]>("SELECT count(*) + 1 AS next FROM runs WHERE session_id = ?").get(sessionId)!.next;
   }
 
   #put(table: "messages" | "items", sessionId: string, id: string, json: string): void {
-    this.db
-      .query(`INSERT INTO ${table} (session_id, id, json) VALUES (?, ?, ?) ON CONFLICT(session_id, id) DO UPDATE SET json = excluded.json`)
-      .run(sessionId, id, json);
+    this.#row(table, sessionId, id);
+    this.tx(() => {
+      const { rid } = this.db
+        .query<{ rid: number }, [string, string, string]>(
+          `INSERT INTO ${table} (session_id, id, json) VALUES (?, ?, ?) ON CONFLICT(session_id, id) DO UPDATE SET json = excluded.json RETURNING rid`,
+        )
+        .get(sessionId, id, json)!;
+      this.#keep([`INSERT INTO ${table} (rid, session_id, id, json) VALUES (?, ?, ?, ?) ON CONFLICT(session_id, id) DO UPDATE SET json = excluded.json`, [rid, sessionId, id, json]]);
+    });
   }
 
   putMessage(sessionId: string, message: ThreadMessage): void {
@@ -382,30 +556,45 @@ export class NodeStore {
     this.#put("items", sessionId, item.id, JSON.stringify(item));
   }
 
-  #get<T>(table: string, sessionId: string, id: string): T | undefined {
+  /** A message or step of a session, brought into memory if only the file has it. */
+  #row<T>(table: "messages" | "items", sessionId: string, id: string): T | undefined {
+    this.#here(sessionId);
+    if (this.#older.get(sessionId)?.[table].delete(id)) {
+      const kept = reads.row(this.#missed(`an older one of ${table}`), table, sessionId, id);
+      if (kept) this.db.query(`INSERT INTO ${table} (rid, session_id, id, json) VALUES (?, ?, ?, ?)`).run(kept[0], sessionId, id, kept[2]);
+    }
     const row = this.db.query<{ json: string }, [string, string]>(`SELECT json FROM ${table} WHERE session_id = ? AND id = ?`).get(sessionId, id);
     return row ? (JSON.parse(row.json) as T) : undefined;
   }
 
   run(sessionId: string, id: string): RunInfo | undefined {
-    return this.#get("runs", sessionId, id);
+    this.#here(sessionId);
+    const row = this.db.query<{ json: string }, [string, string]>("SELECT json FROM runs WHERE session_id = ? AND id = ?").get(sessionId, id);
+    return row ? (JSON.parse(row.json) as RunInfo) : undefined;
   }
 
   message(sessionId: string, id: string): ThreadMessage | undefined {
-    return this.#get("messages", sessionId, id);
+    return this.#row("messages", sessionId, id);
   }
 
   item(sessionId: string, id: string): ThreadItem | undefined {
-    return this.#get("items", sessionId, id);
+    return this.#row("items", sessionId, id);
   }
 
-  #newest<T>(table: string, sessionId: string, limit: number): [T[], boolean] {
+  /** `item`, awaited: also one only the file has. */
+  async readItem(sessionId: string, id: string): Promise<ThreadItem | undefined> {
+    const row = await this.disk.read("row", "items", sessionId, id);
+    return row && (JSON.parse(row[2]) as ThreadItem);
+  }
+
+  /** At most IN_MEMORY of a session's newest messages or steps, oldest first; and whether there are older ones. */
+  #newest<T>(table: "messages" | "items", sessionId: string, limit: number): [T[], boolean] {
+    this.#here(sessionId);
     const rows = this.db
       .query<{ json: string }, [string, number]>(`SELECT json FROM ${table} WHERE session_id = ? ORDER BY rid DESC LIMIT ?`)
       .all(sessionId, limit + 1)
       .map((r) => JSON.parse(r.json) as T);
-    const truncated = rows.length > limit;
-    return [rows.slice(0, limit).reverse(), truncated];
+    return [rows.slice(0, limit).reverse(), rows.length > limit || !!this.#older.get(sessionId)?.[table].size];
   }
 
   newestMessages(sessionId: string, limit: number): [ThreadMessage[], boolean] {
@@ -416,163 +605,80 @@ export class NodeStore {
     return this.#newest("items", sessionId, limit);
   }
 
-  /** The newest outbox row ever written (0 when none). */
-  spansHead(): number {
-    return this.db.query<{ seq: number }, []>("SELECT seq FROM sqlite_sequence WHERE name = 'spans'").get()?.seq ?? 0;
+  /** A session's newest `limit` messages, oldest first, however many. */
+  async lastMessages(sessionId: string, limit: number): Promise<ThreadMessage[]> {
+    return (await this.disk.read("newest", "messages", sessionId, limit)).map((json) => JSON.parse(json) as ThreadMessage);
   }
 
-  spansAfter(after: number, limit: number): [number, unknown][] {
-    return this.db
-      .query<{ rid: number; json: string }, [number, number]>("SELECT rid, json FROM spans WHERE rid > ? ORDER BY rid LIMIT ?")
-      .all(after, limit)
-      .map((r) => [r.rid, JSON.parse(r.json)]);
+  /** The newest outbox row ever written (0 when none). */
+  spansHead(): Promise<number> {
+    return this.disk.read("spansHead");
+  }
+
+  spansAfter(after: number, limit: number): Promise<[number, unknown][]> {
+    return this.disk.read("spansAfter", after, limit);
   }
 
   /** Appends spans to the outbox in one transaction, then holds the outbox to its bounds. `sent` is the newest row sent
    * to the hub: a gap span past it may still take a later drop's count. */
   putSpans(spans: { sessionId: string; endMs: number }[], nowMs = Date.now(), kept = SPANS_KEPT, sent = 0): void {
-    if (!spans.length) return;
-    this.tx(() => {
-      const put = this.db.query("INSERT INTO spans (session_id, at_ms, json) VALUES (?, ?, ?)");
-      for (const span of spans) put.run(span.sessionId, span.endMs, JSON.stringify(span));
-      this.#boundSpans(nowMs, kept, sent);
-    });
-  }
-
-  /** Rows go only from the oldest end (acks and drops), so the row count is `max - min + 1`. A drop raises the count of
-   * the last gap span the drops added while it's still here and not sent (the hub ignores a span it has already), so a
-   * long outage costs one gap row, not one per span; else it adds a gap span, and leaves room for it. A gap span
-   * dropped in turn passes its count on, unless it was sent. As store.rs. */
-  #boundSpans(nowMs: number, kept: number, sent: number): void {
-    for (;;) {
-      // Each bound a lookup, as a full outbox takes this on every put: one MIN and one MAX in the same SELECT scan the
-      // table, and so does the first young row's scan unless the oldest row is young.
-      const { min, max } = this.db
-        .query<{ min: number | null; max: number | null }, []>("SELECT (SELECT MIN(rid) FROM spans) AS min, (SELECT MAX(rid) FROM spans) AS max")
-        .get()!;
-      if (min === null || max === null) return;
-      const cutoff = nowMs - SPANS_KEPT_MS;
-      const oldest = this.db.query<{ at: number }, [number]>("SELECT at_ms AS at FROM spans WHERE rid = ?").get(min)!.at;
-      const firstYoung = oldest >= cutoff ? min : this.db.query<{ r: number | null }, [number]>("SELECT MIN(rid) AS r FROM spans WHERE at_ms >= ?").get(cutoff)!.r;
-      const byAge = firstYoung === null ? max : firstYoung - 1;
-      const uptoWith = (room: number) => Math.min(Math.max(byAge, max - min + 1 > kept ? max - kept + room : min - 1), min + SPANS_DROP_BATCH - 1);
-      const rid = this.#openGap;
-      const open = rid > uptoWith(0) && rid > sent ? this.db.query<{ json: string }, [number]>("SELECT json FROM spans WHERE rid = ?").get(rid) : null;
-      const upto = open ? uptoWith(0) : uptoWith(1);
-      if (upto < min) return;
-      const dropped = this.db
-        .query<{ n: number; first: number; last: number; session: string }, [number, number]>(
-          `WITH d AS (SELECT session_id, at_ms, json, rid > ?2 AND json_extract(json, '$.key') LIKE 'node/gap/%' AS gap
-             FROM spans WHERE rid <= ?1)
-           SELECT SUM(IIF(gap, COALESCE(json_extract(json, '$.extra.count'), 1), 1)) AS n,
-             MIN(IIF(gap, json_extract(json, '$.startMs'), at_ms)) AS first,
-             MAX(IIF(gap, json_extract(json, '$.endMs'), at_ms)) AS last, MIN(session_id) AS session FROM d`,
-        )
-        .get(upto, sent)!;
-      this.db.query("DELETE FROM spans WHERE rid <= ?").run(upto);
-      if (open) {
-        const gap = JSON.parse(open.json) as { startMs?: number; endMs?: number; extra?: { count?: number } };
-        gap.startMs = Math.max(0, Math.min(gap.startMs ?? dropped.first, dropped.first));
-        gap.endMs = Math.max(0, gap.endMs ?? dropped.last, dropped.last);
-        gap.extra = { ...gap.extra, count: (gap.extra?.count ?? 0) + dropped.n };
-        this.db.query("UPDATE spans SET at_ms = ?, json = ? WHERE rid = ?").run(nowMs, JSON.stringify(gap), rid);
-        continue;
-      }
-      const gap = {
-        key: `node/gap/${upto}`,
-        kind: "gap",
-        sessionId: dropped.session,
-        startMs: Math.max(0, dropped.first),
-        endMs: Math.max(0, dropped.last, dropped.first),
-        status: "incomplete",
-        extra: { count: dropped.n, reason: "the node's span outbox was full while the workspace was away" },
-      };
-      this.#openGap = Number(this.db.query("INSERT INTO spans (session_id, at_ms, json) VALUES (?, ?, ?)").run(dropped.session, nowMs, JSON.stringify(gap)).lastInsertRowid);
-      console.warn(`${new Date().toISOString()} WARN span outbox full: dropped the oldest spans {"dropped":${dropped.n}}`);
-    }
-  }
-
-  /** One batch of the items prune: of the ITEMS_PRUNE_BATCH rows after row `after`, deletes those last updated before
-   * `before` (RFC 3339), but none of a session with an active run. How many went, and the row to go on after, or
-   * undefined once the rest is newer: rows are numbered as they are first stored, so the oldest come first. */
-  pruneItems(after: number, before: string): [number, number | undefined] {
-    return this.tx(() => {
-      const { last, oldest } = this.db
-        .query<{ last: number | null; oldest: string | null }, [number, number]>(
-          "SELECT MAX(rid) AS last, MIN(json_extract(json, '$.updatedAt')) AS oldest FROM (SELECT rid, json FROM items WHERE rid > ? ORDER BY rid LIMIT ?)",
-        )
-        .get(after, ITEMS_PRUNE_BATCH)!;
-      if (last === null) return [0, undefined];
-      const gone = this.db
-        .query(
-          `DELETE FROM items WHERE rid > ? AND rid <= ? AND json_extract(json, '$.updatedAt') < ?
-             AND session_id NOT IN (SELECT id FROM sessions WHERE json_extract(summary, '$.activeRunId') IS NOT NULL)`,
-        )
-        .run(after, last, before).changes;
-      return [gone, oldest !== null && oldest < before ? last : undefined];
-    });
+    if (spans.length) this.#keep({ op: "spans", args: [spans, nowMs, kept, sent] });
   }
 
   spansAcked(upto: number): void {
-    this.db.query("DELETE FROM spans WHERE rid <= ?").run(upto);
+    this.#keep(["DELETE FROM spans WHERE rid <= ?", [upto]]);
+  }
+
+  /** One batch of the items prune: of the ITEMS_PRUNE_BATCH steps after row `after`, deletes those last updated before
+   * `before` (RFC 3339), but none of a session with an active run. How many went, and the row to go on after, or
+   * undefined once the rest is newer. */
+  async pruneItems(after: number, before: string): Promise<[number, number | undefined]> {
+    const { old, next } = await this.disk.read("oldItems", after, before);
+    let gone = 0;
+    // A few at a time: whatever the node stores meanwhile waits for those under way.
+    for (let i = 0; i < old.length && !this.#closed; i += ITEMS_DELETED_AT_ONCE) {
+      this.tx(() => {
+        for (const [rid, sessionId, id] of old.slice(i, i + ITEMS_DELETED_AT_ONCE)) {
+          // What changed since the file was read is in memory; a session with a run under way always is.
+          const now = this.db
+            .query<{ kept: number }, [string, number, string]>(
+              `SELECT EXISTS (SELECT 1 FROM sessions WHERE id = ?1 AND json_extract(summary, '$.activeRunId') IS NOT NULL)
+                 OR EXISTS (SELECT 1 FROM items WHERE rid = ?2 AND json_extract(json, '$.updatedAt') >= ?3) AS kept`,
+            )
+            .get(sessionId, rid, before)!;
+          if (now.kept) continue;
+          this.#run("DELETE FROM items WHERE rid = ?", [rid]);
+          this.#older.get(sessionId)?.items.delete(id);
+          gone++;
+        }
+      });
+      await this.flushed();
+    }
+    return [gone, next];
   }
 
   /** The items around `itemId` and the messages between them, in time order; with the index of the item. */
-  window(sessionId: string, itemId: string, before: number, after: number): [WindowEntry[], number | undefined] {
-    const rid = this.db.query<{ rid: number }, [string, string]>("SELECT rid FROM items WHERE session_id = ? AND id = ?").get(sessionId, itemId)?.rid;
-    if (rid === undefined) {
-      const message = this.message(sessionId, itemId);
-      return message ? [[{ kind: "message", ...message }], 0] : [[], undefined];
-    }
-    const read = (sql: string, limit: number) =>
-      this.db
-        .query<{ json: string }, [string, number, number]>(sql)
-        .all(sessionId, rid, limit)
-        .map((r) => JSON.parse(r.json) as ThreadItem);
-    const older = read("SELECT json FROM items WHERE session_id = ? AND rid < ? ORDER BY rid DESC LIMIT ?", before).reverse();
-    const newer = read("SELECT json FROM items WHERE session_id = ? AND rid > ? ORDER BY rid LIMIT ?", after);
-    const focus = JSON.parse(this.db.query<{ json: string }, [number]>("SELECT json FROM items WHERE rid = ?").get(rid)!.json) as ThreadItem;
-    const first = (older[0] ?? focus).startedAt;
-    const last = (newer[newer.length - 1] ?? focus).updatedAt;
-    const messages = this.db
-      .query<{ json: string }, [string]>("SELECT json FROM messages WHERE session_id = ? ORDER BY rid DESC LIMIT 500")
-      .all(sessionId)
-      .map((r) => JSON.parse(r.json) as ThreadMessage)
-      .filter((m) => m.createdAt >= first && m.createdAt <= last)
-      .slice(0, before + after + 1);
-    const entries: [string, WindowEntry][] = [
-      ...[...older, focus, ...newer].map((i): [string, WindowEntry] => [i.startedAt, Object.assign({ kind: "item" }, i)]),
-      ...messages.map((m): [string, WindowEntry] => [m.createdAt, { kind: "message", ...m }]),
-    ];
-    entries.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
-    const at = entries.findIndex(([, e]) => e.kind !== "message" && e.id === focus.id);
-    return [entries.map(([, e]) => e), at < 0 ? undefined : at];
+  window(sessionId: string, itemId: string, before: number, after: number): Promise<[WindowEntry[], number | undefined]> {
+    return this.disk.read("window", sessionId, itemId, before, after);
   }
 
   /** The seq of the newest machine event ever appended (0 when none). */
   latestSeq(): number {
-    return this.db.query<{ seq: number }, []>("SELECT seq FROM sqlite_sequence WHERE name = 'machine_events'").get()?.seq ?? 0;
+    return this.#seq;
   }
 
   /** The steer receipts stored past `after` that are still kept, oldest first. */
-  steerEventsAfter(after: number): MachineEventFrame[] {
-    return this.db
-      .query<{ seq: number; at: string; json: string }, [number]>(
-        "SELECT seq, at, json FROM machine_events WHERE seq > ? AND json_extract(json, '$.type') = 'steer' ORDER BY seq",
-      )
-      .all(after)
-      .map((r) => ({ seq: r.seq, at: r.at, event: JSON.parse(r.json) as MachineEvent }));
+  async steerEventsAfter(after: number): Promise<MachineEventFrame[]> {
+    await this.flushed();
+    return this.disk.read("steerEventsAfter", after);
   }
 
   /** The events after `after`, or undefined when some are no longer kept (or `after` is from another database). */
-  eventsAfter(after: number): MachineEventFrame[] | undefined {
-    const latest = this.latestSeq();
-    if (after > latest) return undefined;
-    const oldest = this.db.query<{ m: number | null }, []>("SELECT MIN(seq) AS m FROM machine_events").get()?.m ?? null;
-    if (after < latest && (oldest === null || oldest > after + 1)) return undefined;
-    return this.db
-      .query<{ seq: number; at: string; json: string }, [number]>("SELECT seq, at, json FROM machine_events WHERE seq > ? ORDER BY seq")
-      .all(after)
-      .map((r) => ({ seq: r.seq, at: r.at, event: JSON.parse(r.json) as MachineEvent }));
+  async eventsAfter(after: number): Promise<MachineEventFrame[] | undefined> {
+    if (after > this.#seq) return undefined;
+    if (after === this.#seq) return [];
+    // Also while the disk is full: the subscriber goes on from the newest, and would never be told what is left out.
+    await this.flushed();
+    return await this.disk.read("eventsAfter", after);
   }
 }

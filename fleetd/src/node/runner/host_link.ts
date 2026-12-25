@@ -51,10 +51,15 @@ export class HostLink {
   applied = 0;
   /** The node let go of the host (its shutdown): the events end without an exit, and the session goes on. */
   detached = false;
+  /** Runs a write to the host once what it rests on is stored: a service that stores behind its own back (../sessions/
+   * store.ts `saved`) sets it, so neither a command nor an acknowledgement is ahead of what the next node will find. */
+  gate: (write: () => void) => void = (write) => write();
   #socket: HostSocket | undefined;
   /** What the socket hasn't taken yet: Bun's sockets don't buffer, so a write past what the kernel takes at once goes
    * when it drains (a long message, a pasted image, went cut otherwise). */
   #out: Uint8Array | undefined;
+  /** Commands `gate` holds. */
+  #waiting = 0;
   #buf = "";
   #handed: number[] = [];
   #acked = 0;
@@ -158,12 +163,11 @@ export class HostLink {
     return new Promise((resolve) => (this.#waiter = resolve));
   }
 
-  #write(line: unknown): boolean {
-    if (this.#ended || !this.#socket) return false;
+  #write(line: unknown): void {
+    if (this.#ended || !this.#socket) return;
     const bytes = new TextEncoder().encode(`${JSON.stringify(line)}\n`);
     this.#out = this.#out ? Buffer.concat([this.#out, bytes]) : bytes;
     this.#flush();
-    return true;
   }
 
   #flush(): void {
@@ -173,8 +177,18 @@ export class HostLink {
     this.#out = wrote < 0 || wrote >= out.length ? undefined : out.subarray(wrote);
   }
 
-  send(command: SessionCommand): boolean {
-    return this.#write({ command });
+  /** `now`: ahead of what waits for the disk, for a stop, which rests on nothing stored. */
+  send(command: SessionCommand, now = false): boolean {
+    if (this.#ended || !this.#socket) return false;
+    if (now) this.#write({ command });
+    else {
+      this.#waiting++;
+      this.gate(() => {
+        this.#waiting--;
+        this.#write({ command });
+      });
+    }
+    return true;
   }
 
   #ack(): void {
@@ -183,17 +197,21 @@ export class HostLink {
       upto = this.#handed.shift();
       this.#acked++;
     }
-    if (upto !== undefined) this.#write({ ack: upto });
+    if (upto !== undefined) this.gate(() => this.#write({ ack: upto }));
   }
 
-  /** Lets go of the host without ending its session, once the service applied what it was handed. */
-  async detach(): Promise<void> {
+  /** Lets go of the host without ending its session, once the service applied what it was handed. `stored` waits until
+   * `gate` has let through all it was given; false: it never will. */
+  async detach(stored: () => Promise<boolean> = async () => true): Promise<void> {
     if (this.#ended) return;
     this.detached = true;
     const total = this.#acked + this.#handed.length;
-    const deadline = Date.now() + DRAIN_MS;
+    let deadline = Date.now() + DRAIN_MS;
     while (this.applied < total && Date.now() < deadline) await Bun.sleep(10);
     this.#ack();
+    // A run stored as sent whose message never went out would wait for its answer for ever.
+    while ((await stored()) && this.#waiting) {}
+    deadline = Date.now() + DRAIN_MS;
     while (this.#out && Date.now() < deadline) await Bun.sleep(10);
     this.#socket?.end();
     await Promise.race([this.#closed, Bun.sleep(CLOSE_MS)]);

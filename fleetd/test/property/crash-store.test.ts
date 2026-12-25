@@ -1,27 +1,25 @@
 // Crash at any step of the node's store: a session's changes (a message sent, a step of its turn, the turn ending)
-// made through SessionService.update, the node dying at its k-th write, for every k of the run. Then it starts again
-// and what was cut is done again, as the hub sends a message again and the turn's events come again. What the store
-// holds after the crash is the state before the change it cut or after it, never part of it. The end is what the run
-// without a crash leaves.
-import { afterAll, beforeAll, expect, jest, test } from "bun:test";
+// made through SessionService.update, the node dying with any number of its transactions stored. What the file holds
+// then is the node's state before one of those changes or after it, never part of it, row numbers included; stored
+// whole, it is just what the node had in memory.
+import { afterAll, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { join } from "node:path";
-import type { Database } from "bun:sqlite";
+import { Database } from "bun:sqlite";
 import fc from "fast-check";
+import { SCHEMA, type Write, writes } from "../../src/node/sessions/disk-ops.ts";
 import { type SessionConfig, SessionService } from "../../src/node/sessions/index.ts";
 import { tempHome } from "../helpers.ts";
-import { crashable } from "./crash-db.ts";
 import { checkAsync } from "./fc.ts";
 
 const SID = "lead-1";
 const START = Date.parse("2026-11-08T10:00:00Z");
 
 let service: SessionService;
-let raw: Database;
+/** The transactions handed to the file since `begin`. */
+let handed: Write[][] = [];
 const home = tempHome();
 
-// One node for the whole file, its store's connection wrapped so it can die (crash-db.ts). Opening a store costs more
-// than a run: a restart wraps the same connection again, which holds just what the file does, the transaction a
-// crash cut rolled back.
+// One node for the whole file: a crash is what a file with only the first of its transactions holds.
 beforeAll(async () => {
   const config: SessionConfig = {
     home: join(home.dir, "node"),
@@ -33,16 +31,14 @@ beforeAll(async () => {
     idleReapMs: 60_000,
   };
   service = await SessionService.start(config);
-  raw = service.store.db;
-  raw.run("PRAGMA synchronous = OFF");
+  spyOn(service.store.disk, "write").mockImplementation((batch) => void handed.push(batch));
 });
 afterAll(async () => {
-  (service.store as { db: Database }).db = raw;
   await service.stopAll();
   home.done();
 });
 
-/** A change to the session, named so that doing it again after it was made changes nothing. */
+/** A change to the session. */
 type Op = { k: "send"; runId: string; text: string } | { k: "step"; runId: string; itemId: string } | { k: "end"; runId: string };
 
 const active = (status: string) => status === "queued" || status === "starting" || status === "running";
@@ -74,20 +70,21 @@ function apply(op: Op): void {
   });
 }
 
-/** The session's rows, as the store holds them. */
-function state(): string {
-  const rows = (sql: string) => raw.query(sql).all();
+/** The session's rows in a database, row numbers included. */
+function state(db: Database): string {
+  const rows = (sql: string) => db.query(sql).all();
   return JSON.stringify({
     session: rows("SELECT summary, local FROM sessions"),
     runs: rows("SELECT id, ordinal, json FROM runs ORDER BY ordinal"),
-    messages: rows("SELECT * FROM messages ORDER BY rowid"),
-    items: rows("SELECT * FROM items ORDER BY rowid"),
+    messages: rows("SELECT * FROM messages ORDER BY rid"),
+    items: rows("SELECT * FROM items ORDER BY rid"),
   });
 }
 
 /** A fresh session on an empty store, on the fixed clock. */
 function begin(): void {
-  for (const table of ["sessions", "runs", "messages", "items", "machine_events", "sqlite_sequence"]) raw.run(`DELETE FROM ${table}`);
+  for (const table of ["sessions", "runs", "messages", "items", "sqlite_sequence"]) service.store.db.run(`DELETE FROM ${table}`);
+  handed = [];
   jest.setSystemTime(START);
   const at = new Date(START).toISOString();
   service.store.commit(
@@ -98,37 +95,6 @@ function begin(): void {
     [],
     false,
   );
-}
-
-/** The run, the node dying at write `at` (undefined: never): the states the store passed through, its end. */
-function storeRun(ops: Op[], at: number | undefined): { states: string[]; cut?: { op: number; held: string }; end: string; writes: number } {
-  begin();
-  const wrapped = crashable(raw);
-  (service.store as { db: Database }).db = wrapped.conn;
-  wrapped.crash.arm(at);
-  const states = [state()];
-  let cut: { op: number; held: string } | undefined;
-  try {
-    for (let i = 0; i < ops.length; i++) {
-      jest.advanceTimersByTime(1000);
-      try {
-        apply(ops[i]!);
-      } catch (error) {
-        // What a dead node's call does after the crash is nothing anyone sees.
-        if (!wrapped.crash.dead) throw error;
-      }
-      if (wrapped.crash.dead && !cut) {
-        // It died in this change: what the file holds, then the node again, the change made again.
-        cut = { op: i, held: state() };
-        (service.store as { db: Database }).db = raw;
-        apply(ops[i]!);
-      }
-      states.push(state());
-    }
-    return { states, ...(cut ? { cut } : {}), end: state(), writes: wrapped.crash.writes };
-  } finally {
-    (service.store as { db: Database }).db = raw;
-  }
 }
 
 /** Sends, steps and ends, each naming the run it is for as the node would see it then. */
@@ -149,24 +115,39 @@ const ops = fc.array(fc.constantFrom("send", "send", "step", "end"), { minLength
   return out;
 });
 
-/** Runs `ops` once whole, then once dying at each of its writes: each must pass through whole states and end alike. */
-export function crashEveryWrite(list: Op[]): void {
-  const whole = storeRun(list, undefined);
-  for (let k = 1; k <= whole.writes; k++) {
-    const run = storeRun(list, k);
-    if (!run.cut) throw new Error(`write ${k} of ${whole.writes} never came`);
-    const { op, held } = run.cut;
-    if (held !== whole.states[op] && held !== whole.states[op + 1])
-      throw new Error(`dying at write ${k} (in ${JSON.stringify(list[op])}) left part of it: ${held}\n  before it: ${whole.states[op]}\n  after it: ${whole.states[op + 1]}`);
-    if (run.end !== whole.end) throw new Error(`dying at write ${k} (in ${JSON.stringify(list[op])}) ended ${run.end}\n  not ${whole.end}`);
+/** Runs `ops`, then stores what they handed over one transaction at a time: the file is after each as the node was
+ * between two of them. */
+export function crashAfterEach(list: Op[]): void {
+  begin();
+  const states = [state(service.store.db)];
+  for (const op of list) {
+    jest.advanceTimersByTime(1000);
+    apply(op);
+    states.push(state(service.store.db));
   }
+  const file = new Database(":memory:", { strict: true });
+  file.run(SCHEMA);
+  let at = 0;
+  for (const [n, batch] of handed.entries()) {
+    file.transaction(() => {
+      for (const write of batch)
+        if (Array.isArray(write)) file.query(write[0]).run(...write[1]);
+        else (writes[write.op] as (db: Database, ...args: unknown[]) => void)(file, ...write.args);
+    })();
+    const held = state(file);
+    const next = states.indexOf(held, at);
+    if (next < 0) throw new Error(`dying after ${n + 1} of ${handed.length} transactions left part of a change: ${held}\n  after ${states[at]}`);
+    at = next;
+  }
+  expect(state(file)).toBe(states.at(-1)!);
+  file.close();
 }
 
-test("the node's store, dying at any write of a session's change, holds all of it or none, and ends alike", async () => {
+test("the node's store, dying at any moment, holds all of a session's change or none, in order", async () => {
   jest.useFakeTimers({ now: START });
   try {
     await checkAsync(
-      fc.asyncProperty(ops, async (list) => crashEveryWrite(list)),
+      fc.asyncProperty(ops, async (list) => crashAfterEach(list)),
       { runs: 1, includeErrorInReport: true },
     );
   } finally {
@@ -180,7 +161,7 @@ test("a message sent to a session lands with its run, or not at all", () => {
   // node dying between them kept a message no run had.
   jest.useFakeTimers({ now: START });
   try {
-    crashEveryWrite([{ k: "send", runId: "r1", text: "hello 1" }]);
+    crashAfterEach([{ k: "send", runId: "r1", text: "hello 1" }]);
   } finally {
     jest.useRealTimers();
   }
