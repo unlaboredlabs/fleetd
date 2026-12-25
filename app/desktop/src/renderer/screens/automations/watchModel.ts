@@ -24,7 +24,7 @@ export const isWatcher = (a: Automation): boolean => a.watch !== undefined && !i
 export const CHECKIN_TITLE = "Daily check-in";
 
 export const CHECKIN_ABOUT =
-  "Once a day at 09:00 your time, the lead offers to pick up stalled work, approvals waiting on you and follow-ups it promised. It starts nothing until you say yes, and on a quiet day it says nothing.";
+  "Once a day at 09:00, the lead offers to pick up stalled work, approvals waiting on you and follow-ups it promised. It starts nothing until you say yes, and on a quiet day it says nothing.";
 
 /** The check-in as the hub makes it when it is switched on: daily, in the zone of whoever switched it on. */
 export function checkInInput(projectRef: ProjectRef, tz: string, clientRequestId: string): AutomationCreateInput {
@@ -60,11 +60,15 @@ export function usageWord(a: Automation): string {
   return `${dollars(day.costUsd)}${day.noPrice === true ? "+" : ""} in 24 h`;
 }
 
-/** The row's line: how often, what its last day cost. Its model is the bot's Agents pick (Settings › AI). */
-export function watchLine(a: Automation): string {
+const deviceZone = (): string => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+
+/** The row's line: how often (with its zone for daily watchers when it differs from `here`), what its last day cost. */
+export function watchLine(a: Automation, here: string = deviceZone()): string {
   const w = a.watch;
   if (!w) return "";
-  return [everyWord(w.every), usageWord(a)].join(" · ");
+  const tz = a.schedule?.tz.trim() ?? "";
+  const every = w.every === "day" && tz !== "" && tz !== here ? `${everyWord(w.every)} (${tz})` : everyWord(w.every);
+  return [every, usageWord(a)].join(" · ");
 }
 
 /**

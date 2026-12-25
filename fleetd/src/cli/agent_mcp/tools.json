@@ -897,7 +897,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Create a bot automation: name, prompt (each run opens an order), optional schedule (cron 0 9 * * 1-5 or once at 2026-11-03T18:00; tz defaults to last writer). Only people add webhooks. Call automation_confirm if runs act. watch makes a watcher. mail starts it on new Gmail (drafts, never sends), name and prompt optional: tell the person in one line which mail.",
+   "description": "Create an automation: name, prompt (each run opens an order), optional schedule (cron 0 9 * * 1-5 or once 2026-11-03T18:00; tz defaults to the person's and stays). Only people add webhooks. Call automation_confirm if runs act. watch makes a watcher. mail starts on new Gmail (drafts only), name/prompt optional: tell the person which mail.",
    "inputSchema": {
     "properties": {
      "mail": {
@@ -968,7 +968,7 @@
          },
          {
           "const": "day",
-          "description": "At 09:00 in the person's zone.",
+          "description": "At 09:00 in its zone.",
           "type": "string"
          }
         ],
@@ -1026,7 +1026,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Change an automation's name, prompt, mail or schedule (removeSchedule: true drops it), or pause (paused: true) or resume (false) it; fields left out stay.",
+   "description": "Change an automation's name, prompt, mail or schedule (removeSchedule: true drops it; schedule: { tz } moves its zone), or pause/resume it; omitted fields stay.",
    "inputSchema": {
     "properties": {
      "automationId": {
@@ -1069,7 +1069,7 @@
       "type": "boolean"
      },
      "schedule": {
-      "description": "A cron or an at, one of the two.",
+      "description": "cron, at, or tz alone to move zone.",
       "properties": {
        "at": {
         "description": "Once, for a reminder or follow-up: 2026-11-03T18:00 in tz.",
@@ -1086,7 +1086,7 @@
         "type": "string"
        },
        "tz": {
-        "description": "An IANA zone; absent, the person's own.",
+        "description": "IANA zone; omitted keeps current (or person's).",
         "type": "string"
        }
       },

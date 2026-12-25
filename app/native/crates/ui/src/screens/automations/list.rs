@@ -99,7 +99,7 @@ fn watching(s: &App, cx: &mut Cx<App>) -> El {
         if rows.peek().is_none() {
             return vec![note(cx, "Nothing watched yet.")];
         }
-        vec![list("Watchers", rows.map(|a| watcher(s, cx, a)).collect::<Vec<_>>())]
+        vec![list("Watchers", rows.map(|a| watcher(s, cx, l, a)).collect::<Vec<_>>())]
     });
     let mut out = card(cx, "Watching").hint(words::watching(can));
     if admin(s) {
@@ -158,10 +158,10 @@ fn does(label: &str, id: &str, off: bool, run: fn(&mut App, &str)) -> Item {
     item(label, move |s: &mut App, _| run(s, &id)).disabled(off).into()
 }
 
-fn watcher(s: &App, cx: &Cx<App>, a: &Automation) -> El {
+fn watcher(s: &App, cx: &Cx<App>, l: &List, a: &Automation) -> El {
     let it = &s.screens.automations;
     let row = key(&a.id);
-    let mut out = entry(cx, &row, &a.name).line(words::watcher(a));
+    let mut out = entry(cx, &row, &a.name).line(words::watcher(a, &l.zone));
     if working(a) {
         out = out.state("Looking", Tone::Accent);
     }
@@ -206,7 +206,7 @@ fn automations(s: &App, cx: &mut Cx<App>) -> El {
         let own = || l.automations.iter().filter(|a| a.watch.is_none());
         let there = l.automations.iter().find(|a| checks_in(a));
         let mut out: Vec<El> = match there {
-            Some(a) => vec![check_in(s, cx, a)],
+            Some(a) => vec![check_in(s, cx, l, a)],
             None if admin(s) => vec![no_check_in(s, cx)],
             None => Vec::new(),
         };
@@ -263,7 +263,7 @@ fn no_check_in(s: &App, cx: &Cx<App>) -> El {
     echoed(s, cx, CHECK_IN, row).into()
 }
 
-fn check_in(s: &App, cx: &Cx<App>, a: &Automation) -> El {
+fn check_in(s: &App, cx: &Cx<App>, l: &List, a: &Automation) -> El {
     let it = &s.screens.automations;
     // Its name in the search's words, whichever it has.
     let row = "automations.checkin";
@@ -273,7 +273,7 @@ fn check_in(s: &App, cx: &Cx<App>, a: &Automation) -> El {
         ..a.clone()
     };
     let mut out = entry(cx, row, words::CHECK_IN).hint(words::CHECK_IN_ABOUT);
-    let line = words::check_in(&said, now(s), cx.uses_24_hour_time());
+    let line = words::check_in(&said, &l.zone, now(s), cx.uses_24_hour_time());
     if !line.is_empty() {
         out = out.line(line);
     }
@@ -317,7 +317,7 @@ fn automation(s: &App, cx: &Cx<App>, l: &List, a: &Automation) -> El {
         ..a.clone()
     };
     out = out
-        .line(words::triggers(a))
+        .line(words::triggers(a, &l.zone))
         .line(words::runs(&said, &l.zone, now(s), cx.uses_24_hour_time()));
     out = echoed(s, cx, &a.id, out);
     let (id, of) = (a.id.clone(), a.id.clone());
