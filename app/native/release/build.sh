@@ -26,3 +26,6 @@ cp "$built" "$out/fleetd-native"
 if [ "$(uname -s)" = Darwin ]; then strip "$out/fleetd-native"; else strip --strip-all "$out/fleetd-native"; fi
 echo "$machine" > "$out/machine"
 [ "$("$out/fleetd-native" --fleetd-update try)" = "$version" ]
+# Rune leaves out the windows that pick and save files without a word when its feature isn't named.
+if [ "$(uname -s)" = Darwin ]; then window=NSOpenPanel; else window=org.freedesktop.portal.FileChooser; fi
+grep -qa "$window" "$out/fleetd-native" || { echo "this build has no file windows: $window isn't in it" >&2; exit 1; }

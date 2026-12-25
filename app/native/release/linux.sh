@@ -26,13 +26,16 @@ install -Dm644 "$here/icon.png" "$root/usr/share/icons/hicolor/256x256/apps/sh.f
 install -Dm644 "$out/licences.txt" "$root/usr/share/doc/fleetd-native/copyright"
 
 mkdir -p "$root/DEBIAN"
+# After glibc's: what the program opens by itself as it runs, which no look at the file finds. A desktop with Wayland
+# has the last X11 one only by chance, and without it nothing shows.
 cat > "$root/DEBIAN/control" <<CONTROL
 Package: fleetd-native
 Version: $version
 Architecture: $arch
 Maintainer: fleetd contributors <https://github.com/unlaboredlabs/fleetd>
 Installed-Size: $(du -sk "$root/usr" | cut -f1)
-Depends: libgcc-s1, libc6 (>= $("$here/glibc.sh" "$out/fleetd-native"))
+Depends: libgcc-s1, libc6 (>= $("$here/glibc.sh" "$out/fleetd-native")), libfontconfig1, libx11-6, libxcb1, libxkbcommon0, libxkbcommon-x11-0, xdg-utils
+Recommends: libvulkan1, libwayland-client0, xdg-desktop-portal
 Section: devel
 Priority: optional
 Homepage: https://fleetd.sh

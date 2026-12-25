@@ -8,7 +8,7 @@ use rune::{ClipboardContent, Cx, El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, co
 use super::{Look, PAD, With, blocks, latest, names, slash, waiting};
 use crate::State;
 use crate::icons::{self, icon};
-use crate::kit::icon_button;
+use crate::kit::{chosen, icon_button};
 use crate::screens::panel;
 use crate::theme::{self, QUICK, radius};
 
@@ -60,9 +60,17 @@ fn post(s: &mut State, now: bool, tx: &mut Tx) {
         chip.at = chip.at.start - before..chip.at.end - before;
     }
     let skills = names::skills(&s.screens.chat.names, &words);
-    s.screens.chat.edit = TextEdit::new("");
+    put(s, TextEdit::new(""));
     typed(s);
     go(s, Say { text: words, reply_to: reply, files, mentions, chips, skills, now }, tx);
+}
+
+/// Other words in the box. A text that says it isn't being written in takes the focus from its field.
+pub(super) fn put(s: &mut State, words: TextEdit) {
+    let edit = &mut s.screens.chat.edit;
+    let focused = edit.focused;
+    *edit = words;
+    edit.focused = focused;
 }
 
 /// Sends, and shows it at once in the conversation, as on its way.
@@ -183,7 +191,7 @@ fn paste(s: &mut State, held: &ClipboardContent, _: &mut Tx) -> bool {
 
 pub(crate) fn pick(_: &mut State, tx: &mut Tx) {
     tx.open_files(rune::FileDialogOptions::default(), |s: &mut State, got, tx| {
-        if let Ok(Some(paths)) = got {
+        if let Some(paths) = chosen(s, got) {
             read(s, &paths);
             tx.focus(FIELD, false);
         }
@@ -250,7 +258,10 @@ fn field(s: &State, cx: &mut Cx<State>, bot: &Bot, l: &Look) -> El {
         .dir_by_paragraph()
         .spellcheck(true)
         .w_full()
-        .min_h(20.0)
+        .min_h(32.0)
+        // Its own, so that a press beside the words is in the field.
+        .px(4.0)
+        .py(6.0)
         .on_edit(|s: &mut State| &mut s.screens.chat.edit)
         .on_input_change(|s: &mut State, tx: &mut Tx| {
             crate::face::hold(tx.clock());
@@ -288,7 +299,8 @@ fn field(s: &State, cx: &mut Cx<State>, bot: &Bot, l: &Look) -> El {
             if e.key == Key::Up && plain && s.screens.chat.edit.text.is_empty() {
                 let mut mine = s.messages.iter().rev().filter(|m| m.mine);
                 if let Some(m) = mine.find(|m| !m.text.trim().is_empty()) {
-                    s.screens.chat.edit = names::edit(&m.text, &m.mentions, &m.chips);
+                    let words = names::edit(&m.text, &m.mentions, &m.chips);
+                    put(s, words);
                     typed(s);
                     return true;
                 }
@@ -300,7 +312,7 @@ fn field(s: &State, cx: &mut Cx<State>, bot: &Bot, l: &Look) -> El {
         .key("composer.lines")
         .w_full()
         .shrink()
-        .max_h(240.0)
+        .max_h(252.0)
         .scroll(ScrollSpec::default())
         .child(slash::tell(s, names::tell(s, line)));
     let attach = icon_button(cx, "attach", &icons::PAPERCLIP, "Attach a file", 32.0, pick)
@@ -382,7 +394,7 @@ fn field(s: &State, cx: &mut Cx<State>, bot: &Bot, l: &Look) -> El {
                 .items_end()
                 .gap(4.0)
                 .child(attach)
-                .child(row().grow(1.0).min_w(0.0).px(4.0).py(6.0).child(line))
+                .child(row().grow(1.0).min_w(0.0).child(line))
                 .children(stop)
                 .child(key(l, ready, bot.working)),
         ),

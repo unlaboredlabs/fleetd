@@ -35,4 +35,4 @@ pub use segmented::segmented;
 pub use select::Selects;
 pub use sheet::{Sheet, sheet, sheet_room};
 pub use switch::switch;
-pub use toast::Toast;
+pub use toast::{Toast, chosen};
