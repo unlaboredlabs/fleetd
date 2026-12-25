@@ -6,7 +6,7 @@ use link::calls::files::{Artifact, Ask, Doc, Looked, Sent, Show, To, Trouble};
 use link::model::BotId;
 use rune::{Cx, El, Image, SurfaceFit, Tx, col, el, row, text};
 
-use super::{Body, Open, What, again, grid, lines, list, open_report, save_as, say, take, tree};
+use super::{Body, Open, What, again, grid, lines, list, open_report, pdf, save_as, say, take, tree};
 use crate::State as App;
 use crate::icons::{self, icon};
 use crate::kit::{Item, Kind, Menu, Selects, button, icon_button, item};
@@ -246,7 +246,8 @@ fn file(s: &App, cx: &mut Cx<App>, open: &Open) -> El {
     let t = theme::of(cx);
     let bot = &open.bot;
     let glyph: &'static rune::Icon = say::glyph(&file.mime);
-    let elsewhere = got.good.as_ref().is_some_and(|l| l.show == Show::App);
+    let shut = matches!(&**body, Body::Pdf(pdf) if pdf.shut().is_some());
+    let elsewhere = shut || got.good.as_ref().is_some_and(|l| l.show == Show::App);
     let top = row()
         .w_full()
         .gap(8.0)
@@ -299,9 +300,13 @@ fn inside(s: &App, cx: &mut Cx<App>, bot: &BotId, file: &Sent, looked: &Looked, 
             grid::view(s, cx, g, id, tabs, note)
         }
         Body::Picture(image) => picture(cx, file, image),
-        Body::None => {
-            let what = say::noun(&file.name, &file.mime);
-            let words = text(format!("This {what} opens in its own app.")).font(theme::md()).color(t.quiet);
+        Body::Pdf(pdf) if pdf.shut().is_none() => pdf::view(cx, pdf, id),
+        Body::Pdf(_) | Body::None => {
+            let words = match body {
+                Body::Pdf(pdf) => pdf.shut().unwrap_or_default().to_string(),
+                _ => format!("This {} opens in its own app.", say::noun(&file.name, &file.mime)),
+            };
+            let words = text(words).font(theme::md()).color(t.quiet);
             let does = row().gap(8.0).items_center();
             let does = does.child(in_app(s, cx, bot, file, Kind::Secondary)).child(save(cx, bot, file));
             col().w_full().padding(16.0).gap(12.0).items_start().child(words.wrap()).child(does)
