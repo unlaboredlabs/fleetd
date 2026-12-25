@@ -346,7 +346,8 @@ export class MailWatch {
     // Once kept as read, a stop of the hub loses nothing: the order opens as it comes back (`Automations.recover`).
     this.hub.db.transaction((c) => {
       for (const m of mails) c.query("INSERT OR IGNORE INTO mail_handled (automation_id, message_id, at_ms) VALUES (?, ?, ?)").run(id, m.messageId, at);
-      this.set(id, looked);
+      // Older mail left keeps `last_look_ms` where it is: past the day's limit, the next look is still an hour from this one.
+      this.set(id, more && this.crowded((all.get(id) as Automation).projectRef) ? { ...looked, look_after_ms: at + MISSED_LOOK_MS } : looked);
       all.lastMail(id, { at: isoMs(newest.atMs || at), from: runMail(newest).from, subject: runMail(newest).subject });
       run = all.keepRun({ ...(run as AutomationRun), mails: kept, ...spent }, "read");
     });

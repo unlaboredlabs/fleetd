@@ -491,6 +491,28 @@ test("every new mail is handled once, however many came: over 20 pages, and more
   expect(service.pages - before).toBeLessThan(3);
 });
 
+test("a backlog of any size reports once an hour past 200 mails, though each order closes at once", async () => {
+  await on();
+  for (let i = 0; i < 1500; i++) comes(`b${i}`);
+  const at: number[] = [];
+  const began = k.clock.now();
+  // Three hours of the hub's own passes.
+  while (k.clock.now() - began < 3 * 60 * MIN) {
+    k.clock.advance(15_000);
+    await mailWatch(k.hub).tick();
+    await mailWatch(k.hub).looked();
+    await automations(k.hub).settled();
+    for (const o of orders()) {
+      if (o.state !== "open") continue;
+      at.push((k.clock.now() - began) / MIN);
+      await close(o.workstreamId);
+    }
+  }
+  // The second makes it over 200 in a day; from there the next is an hour later.
+  expect(at.length).toBeGreaterThanOrEqual(4);
+  for (let i = 2; i < at.length; i++) expect(at[i]! - at[i - 1]!).toBeGreaterThanOrEqual(60);
+}, 30_000);
+
 test("pages that never end don't hold a look up", async () => {
   const a = await on();
   comes("m1");
