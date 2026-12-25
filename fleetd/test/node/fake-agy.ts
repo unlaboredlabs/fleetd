@@ -76,12 +76,13 @@ async function prompt(id: unknown, sessionId: string, text: string): Promise<voi
     return void reply(id, { stopReason: "end_turn" });
   }
   if (text === "serves-own" || text === "tests-app") {
-    // The same server run by agy itself, past the turn's end; `tests-app` starts it for a test run beside it.
-    writeFileSync("server.cjs", `require("node:net").createServer().listen(${readFileSync("port", "utf8")}, "127.0.0.1", () => require("node:fs").writeFileSync("ready", "up\\n"))`);
-    writeFileSync("tests.cjs", `for (const [bin, arg] of [[process.execPath, "server.cjs"], ["sleep", "600"]]) require("node:child_process").spawn(bin, [arg])`);
-    const command = `NODE_ENV=test "${process.execPath}" ${text === "serves-own" ? "server.cjs" : "tests.cjs"}`;
+    // The same server run by agy itself, past the turn's end, as a script its shell becomes, so no process is named as
+    // the command is; `tests-app` starts it for a test run beside it.
+    writeFileSync("server.cjs", `#!${process.execPath}\nrequire("node:net").createServer().listen(${readFileSync("port", "utf8")}, "127.0.0.1", () => require("node:fs").writeFileSync("ready", "up\\n"))`, { mode: 0o755 });
+    writeFileSync("tests.cjs", `#!${process.execPath}\nfor (const [bin, arg] of [["./server.cjs"], ["sleep", "600"]]) require("node:child_process").spawn(bin, arg ? [arg] : [])`, { mode: 0o755 });
+    const command = `cd . && NODE_ENV=test ./${text === "serves-own" ? "server.cjs" : "tests.cjs"}`;
     update(sessionId, { sessionUpdate: "tool_call", status: "in_progress", toolCallId: "serve", name: "run_command", kind: "execute", title: "Start the app", rawInput: { CommandLine: command, IsDaemon: true } });
-    Bun.spawn(["sh", "-c", command], { stdio: ["ignore", "ignore", "ignore"] });
+    Bun.spawn(["bash", "-c", command], { stdio: ["ignore", "ignore", "ignore"] });
     readFileSync("ready");
     update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "It is up." } });
     return void reply(id, { stopReason: "end_turn" });

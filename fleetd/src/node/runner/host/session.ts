@@ -24,7 +24,7 @@ import { dispatchMonitor } from "../../monitor_wake.ts";
 import { CODE_CHECKOUT, writerBase } from "../../../shared/lean_writer.ts";
 import { nowIso } from "../../util.ts";
 import { serves } from "../kept.ts";
-import { argsAndEnv, dedupe, descendants, signal, statOf, table, type Proc } from "../procs.ts";
+import { dedupe, descendants, signal, statOf, table, type Proc } from "../procs.ts";
 import { sessionCgroups } from "../scope.ts";
 import { graceMs, type DecidedBy, type ExitInfo, type RunnerEvent, type SessionCommand } from "./events.ts";
 import type { PermissionDecision, RunUsage, SendMode, ThreadItem } from "../../../shared/sessions.ts";
@@ -707,17 +707,20 @@ class Live {
 
   /** A server the agent started with its harness's own background command (Claude's `run_in_background`, agy's
    * `IsDaemon`) is no wait either, once it is up: its call is told again as one still running that nothing waits on.
-   * Its process is found by the command it was started with; a shell may have become the command's last part. */
+   * Only when all the harness has started since the first such call are servers: which process is which call's can't be
+   * told, a shell having become its last command and `bun` or a script its full path, and beside a test run it waits. */
   #releaseServers(): void {
-    if (this.#waits.size === 0) return;
-    const bare = (text: string) => text.replace(/[\s"'\\]/g, "");
-    const running = descendants(table(), this.pid).filter((p) => !p.zombie)
-      .map(({ pid }) => ({ pid, args: bare(argsAndEnv(pid)[0].join("")) })).filter(({ args }) => args !== "");
-    for (const item of [...this.#waits.values()]) {
+    const waits = [...this.#waits.values()];
+    if (waits.length === 0 || process.platform !== "linux") return;
+    // In seconds since boot, as a process's start (in hundredths), and a little before: the call is heard of late.
+    const first = Math.min(...waits.map((item) => Date.parse(item.startedAt)));
+    const since = Number.parseFloat(readFileSync("/proc/uptime", "utf8")) - (Date.now() - first) / 1000 - 2;
+    const started = descendants(table(), this.pid).filter((p) => !p.zombie && (p.start ?? 0) / 100 >= since);
+    const pids = new Set(started.map((p) => p.pid));
+    const roots = started.filter((p) => !pids.has(p.ppid));
+    if (roots.length < waits.length || !roots.every((p) => serves(p.pid))) return;
+    for (const item of waits) {
       if (item.kind.type !== "command") continue;
-      const command = bare(item.kind.command);
-      const own = command ? running.filter(({ args }) => args.includes(command) || command.includes(args)) : [];
-      if (own.length === 0 || !own.every(({ pid }) => serves(pid))) continue;
       const { waitForExit: _, ...kind } = item.kind;
       this.#push([{ Item: { ...item, kind, updatedAt: nowIso() } }]);
     }
