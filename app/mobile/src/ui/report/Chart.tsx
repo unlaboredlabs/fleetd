@@ -1,13 +1,14 @@
 // A report's ```chart on the phone: line, area and bar (grouped, stacked, sideways), drawn as the desktop draws it
-// (app/desktop/src/renderer/ui/report), in the shared palette, fitted to the width. A tap reads out every series at
+// (app/desktop/src/renderer/ui/report), in the shared palette, fitted to the width: bars whose names don't fit side by
+// side lie on their side, and a line's names turn, so every bar and point has its own. A tap reads out every series at
 // that point, a sideways drag runs the readout along the chart, and a tap on the same point puts it away; VoiceOver
 // steps through the points by swiping up and down. Range chips (4W · 8W · 12W) show the last so many points of dated
 // data, and Chart | Table swaps the picture for its numbers, the one view that scrolls sideways.
 import { useMemo, useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
-import Svg, { Circle, Line, Path } from "react-native-svg";
-import { along, axisFromZero, axisUnit, barPath, dateAxis, endLabels, formatFull, formatTick, formatValue, LABEL_PAD, lastPoints, nearestIndex, niceTicks, pointIn, rangeChips, seriesColor, shownLabels, sideways, stackGap, textWidth, tipLeft, valueExtent, type ReportChart } from "../../report";
+import Svg, { Circle, Line, Path, Text as SvgText } from "react-native-svg";
+import { along, axisUnit, barPath, BARS_RIGHT, dateAxis, endLabels, formatFull, formatTick, formatValue, LABEL_PAD, lastPoints, liesDown, nearestIndex, pointIn, rangeChips, risingScale, seriesColor, shownLabels, sideways, SLANT_MAX, slantNames, stackGap, textWidth, tipLeft, valueAxis, wrapName, type ReportChart } from "../../report";
 import { shape, space, type } from "../../theme";
 import type { Inline } from "../../markdown";
 import { haptics } from "../haptics";
@@ -46,6 +47,7 @@ export function Chart({ block }: { block: ReportChart }) {
     return { short: axis.short.slice(from), long: axis.long.slice(from) };
   }, [axis, c.x]);
   const colors = block.series.map((_, i) => seriesColor(i, theme));
+  const scale = useMemo(() => axis !== undefined || risingScale(c.x), [axis, c.x]);
   const shape = block.chart === "line" ? "line" : "box";
   const many = block.series.length > 1;
 
@@ -90,7 +92,7 @@ export function Chart({ block }: { block: ReportChart }) {
       ) : (
         <View onLayout={(e) => setWidth(Math.floor(e.nativeEvent.layout.width))}>
           {many ? <Legend items={block.series.map((s, i) => ({ name: s.name, color: colors[i] ?? "" }))} shape={shape} t={t} /> : null}
-          {width > 0 ? block.horizontal ? <Bars c={c} labels={labels} colors={colors} width={width} /> : <Plot c={c} labels={labels} colors={colors} width={width} /> : <View style={{ height: PLOT_H + X_ROOM }} />}
+          {width > 0 ? <Drawn c={c} labels={labels} colors={colors} width={width} scale={scale} /> : <View style={{ height: PLOT_H + X_ROOM }} />}
         </View>
       )}
     </BlockCard>
@@ -103,6 +105,10 @@ interface PlotProps {
   colors: readonly string[];
   width: number;
 }
+
+/** The chart, bars on their side when asked or when their names (not a `scale`'s dates and numbers) don't fit. */
+const Drawn = ({ scale, ...p }: PlotProps & { scale: boolean }) =>
+  p.c.horizontal || (!scale && liesDown(p.c, p.labels.short, p.width, TICK)) ? <Bars {...p} /> : <Plot {...p} scale={scale} />;
 
 /**
  * Each series' value at `i`, top to bottom as the stack draws, and the stack's total. One series under a title that
@@ -130,20 +136,15 @@ function usePoint(n: number) {
 }
 
 /** Line, area and upright bars. */
-function Plot({ c, labels, colors, width }: PlotProps) {
+function Plot({ c, labels, colors, width, scale }: PlotProps & { scale: boolean }) {
   const { t, look } = useLook();
   const n = c.x.length;
   const [at, setAt] = usePoint(n);
   const bar = c.chart === "bar";
-  const ext = valueExtent(c);
-  const ticks = niceTicks(ext.min, ext.max, 4, axisFromZero(c, ext));
+  const { ticks, tickText, left: axisW } = valueAxis(c, TICK);
   const lo = ticks[0] ?? 0;
   const hi = ticks[ticks.length - 1] ?? 1;
-  // Every tick in one suffix (0, 5K, 10K; never 5,000 beside 10K), as the desktop's.
-  const scale = Math.max(...ticks.map(Math.abs));
-  const tickText = ticks.map((v) => formatTick(v, c.unit, scale));
   const unit = axisUnit(c.unit);
-  const left = Math.max(...tickText.map((s) => textWidth(s, TICK))) + 12;
 
   // End labels on lines and areas, ≤ 4 series, where they don't collide: the right gutter is theirs.
   const last = n - 1;
@@ -153,10 +154,14 @@ function Plot({ c, labels, colors, width }: PlotProps) {
   const wantsEnds = !bar && c.series.length <= 4 && endRoom < width * 0.4;
   const y = (v: number) => PLOT_H - ((v - lo) / (hi - lo || 1)) * PLOT_H;
   const endYs = wantsEnds ? endLabels(ends.map((e) => y(e.top)), END_GAP, 4, PLOT_H - 4) : undefined;
-  const right = endYs === undefined ? 8 : endRoom;
+  const right = endYs === undefined ? BARS_RIGHT : endRoom;
+  // Names under a line that don't all fit side by side turn, each ending at its point.
+  const fit = shownLabels(labels.short, Math.max(40, width - axisW - right), TICK, bar);
+  const slant = bar || scale || fit.length === n ? undefined : slantNames(labels.short.map((s) => textWidth(s, TICK)), axisW, width - right);
+  const left = slant?.left ?? axisW;
+  const xRoom = slant?.drop ?? X_ROOM;
   const plotW = Math.max(40, width - left - right);
   const x = (i: number) => left + along(i, n, plotW, bar);
-  const xShown = shownLabels(labels.short, plotW, TICK, bar);
 
   // Stacked tops: each series' cumulative value at each point.
   const tops = useMemo(() => {
@@ -222,7 +227,7 @@ function Plot({ c, labels, colors, width }: PlotProps) {
     <Scrub
       onPoint={(px) => pick(px, false)}
       onTap={(px) => pick(px, true)}
-      style={{ height: PLOT_H + X_ROOM, marginTop: unit === undefined ? space.md : space.md + UNIT_ROOM }}
+      style={{ height: PLOT_H + xRoom, marginTop: unit === undefined ? space.md : space.md + UNIT_ROOM }}
     >
       <View
         accessible
@@ -233,7 +238,7 @@ function Plot({ c, labels, colors, width }: PlotProps) {
         onAccessibilityAction={(e) => step(e.nativeEvent.actionName === "increment" ? 1 : -1)}
         style={StyleSheet.absoluteFill}
       >
-        <Svg width={width} height={PLOT_H + X_ROOM}>
+        <Svg width={width} height={PLOT_H + xRoom}>
           {ticks.map((v) => (
             <Line key={v} x1={left} x2={left + plotW} y1={y(v)} y2={y(v)} stroke={v === 0 ? look.rule : look.grid} strokeWidth={1} />
           ))}
@@ -242,6 +247,15 @@ function Plot({ c, labels, colors, width }: PlotProps) {
           {at !== undefined && !bar
             ? c.series.map((_, j) => <Circle key={`h${String(j)}`} cx={x(at)} cy={y(tops[j]?.[at] ?? 0)} r={4} fill={colors[j] ?? ""} stroke={look.card} strokeWidth={2} />)
             : null}
+          {slant === undefined
+            ? null
+            : labels.short.map((name, i) =>
+                (last - i) % slant.every === 0 ? (
+                  <SvgText key={`n${String(i)}`} x={x(i)} y={PLOT_H + 14} fontSize={TICK} fill={t.quiet} textAnchor="end" rotation={-45} originX={x(i)} originY={PLOT_H + 14}>
+                    {cutName(name)}
+                  </SvgText>
+                ) : null,
+              )}
         </Svg>
         {unit === undefined ? null : (
           <Text maxFontSizeMultiplier={1} numberOfLines={1} style={[styles.unit, { color: t.quiet }]}>
@@ -249,11 +263,11 @@ function Plot({ c, labels, colors, width }: PlotProps) {
           </Text>
         )}
         {ticks.map((v, i) => (
-          <Text key={v} numberOfLines={1} maxFontSizeMultiplier={1} style={[styles.tick, styles.yTick, { color: t.quiet, top: y(v) - 7, width: left - 6 }]}>
+          <Text key={v} numberOfLines={1} maxFontSizeMultiplier={1} style={[styles.tick, styles.yTick, { color: t.quiet, top: y(v) - 7, left: left - axisW, width: axisW - 6 }]}>
             {tickText[i]}
           </Text>
         ))}
-        {xShown.map((i) => {
+        {(slant === undefined ? fit : []).map((i) => {
           const w = textWidth(labels.short[i] ?? "", TICK) + LABEL_PAD;
           const l = Math.min(Math.max(x(i) - w / 2, left - 4), left + plotW + 4 - w);
           return (
@@ -276,15 +290,32 @@ function Plot({ c, labels, colors, width }: PlotProps) {
   );
 }
 
-/** Sideways bars: the categories down the left, each bar's value at its tip. */
+/** A name on a slant, cut where it would run past the room for it; the readout has it whole. */
+function cutName(name: string): string {
+  if (textWidth(name, TICK) <= SLANT_MAX) return name;
+  let end = name.length;
+  while (end > 1 && textWidth(`${name.slice(0, end)}…`, TICK) > SLANT_MAX) end--;
+  return `${name.slice(0, end).trimEnd()}…`;
+}
+
+/** How far apart a name's lines are, in a sideways bar's row. */
+const NAME_LINE = 18;
+
+/** Sideways bars: the names down the left, a long one on more lines, each bar's value at its tip. */
 function Bars({ c, labels, colors, width }: PlotProps) {
   const { t, look } = useLook();
   const n = c.x.length;
   const [at, setAt] = usePoint(n);
   const k = c.stacked ? 1 : c.series.length;
   const thick = k === 1 ? 20 : Math.max(8, Math.min(14, 28 / k));
-  const rowH = k * thick + (k - 1) * GAP + 12;
-  const nameW = Math.min(Math.max(...labels.short.map((s) => textWidth(s, 13))) + 4, width * 0.38);
+  const groupH = k * thick + (k - 1) * GAP;
+  const names = labels.short.map((s) => wrapName(s, width * 0.38 - 4, (w) => textWidth(w, 13)));
+  const nameW = Math.max(...names.flat().map((s) => textWidth(s, 13))) + 4;
+  // Each row's top, and under the last the rows' whole height.
+  const tops = [0];
+  for (const lines of names) tops.push((tops[tops.length - 1] ?? 0) + Math.max(groupH, lines.length * NAME_LINE) + 12);
+  const rowsH = tops[n] ?? 0;
+  const mid = (i: number) => ((tops[i] ?? 0) + (tops[i + 1] ?? 0)) / 2;
   const tip = (v: number) => formatValue(v, c.unit);
   const totals = c.x.map((_, i) => (c.stacked ? c.series.reduce((s, x) => s + (x.values[i] ?? 0), 0) : Math.max(...c.series.map((s) => s.values[i] ?? 0))));
   const tipW = Math.max(...totals.map((v) => textWidth(tip(v), TICK))) + 8;
@@ -293,12 +324,12 @@ function Bars({ c, labels, colors, width }: PlotProps) {
   const reach = c.stacked ? c.x.flatMap((_, i) => c.series.map((_, j) => c.series.slice(0, j + 1).reduce((s, x) => s + (x.values[i] ?? 0), 0))) : c.series.flatMap((s) => s.values.slice());
   const { ticks, sx } = sideways(reach, { nameW, gap: space.sm, tipW, tips: showTips, width });
   const scale = Math.max(...ticks.map(Math.abs));
-  const height = n * rowH + X_ROOM;
+  const height = rowsH + X_ROOM;
 
   const marks: React.ReactNode[] = [];
   for (let i = 0; i < n; i++) {
     const dim = at !== undefined && at !== i;
-    const top = i * rowH + 6;
+    const top = mid(i) - groupH / 2;
     let acc = 0;
     c.series.forEach((s, j) => {
       const v = s.values[i] ?? 0;
@@ -320,7 +351,7 @@ function Bars({ c, labels, colors, width }: PlotProps) {
   }
 
   const pick = (py: number, tap: boolean) => {
-    const i = py < 0 || py > n * rowH ? undefined : Math.min(n - 1, Math.floor(py / rowH));
+    const i = py < 0 || py > rowsH ? undefined : Math.max(0, tops.findLastIndex((y, k) => k < n && py >= y));
     if (tap && (i === undefined || i === at)) return setAt(undefined);
     if (i !== at) {
       if (i !== undefined) haptics.select();
@@ -344,18 +375,18 @@ function Bars({ c, labels, colors, width }: PlotProps) {
       >
         <Svg width={width} height={height}>
           {ticks.map((v) => (
-            <Line key={v} x1={sx(v)} x2={sx(v)} y1={0} y2={n * rowH} stroke={v === 0 ? look.rule : look.grid} strokeWidth={1} />
+            <Line key={v} x1={sx(v)} x2={sx(v)} y1={0} y2={rowsH} stroke={v === 0 ? look.rule : look.grid} strokeWidth={1} />
           ))}
           {marks}
         </Svg>
-        {labels.short.map((name, i) => (
-          <Text key={i} numberOfLines={1} maxFontSizeMultiplier={1} style={[type.footnote, styles.barName, { color: at === i ? t.label : t.secondary, width: nameW, top: i * rowH + rowH / 2 - 9 }]}>
-            {name}
+        {names.map((lines, i) => (
+          <Text key={i} maxFontSizeMultiplier={1} style={[type.footnote, styles.barName, { color: at === i ? t.label : t.secondary, width: nameW, top: mid(i) - (lines.length * NAME_LINE) / 2 }]}>
+            {lines.join("\n")}
           </Text>
         ))}
         {showTips
           ? totals.map((v, i) => (
-              <Text key={i} maxFontSizeMultiplier={1} style={[styles.tick, { color: t.secondary, left: tipLeft(v, sx(v), textWidth(tip(v), TICK)), top: i * rowH + rowH / 2 - 7, opacity: at !== undefined && at !== i ? 0.4 : 1 }]}>
+              <Text key={i} maxFontSizeMultiplier={1} style={[styles.tick, { color: t.secondary, left: tipLeft(v, sx(v), textWidth(tip(v), TICK)), top: mid(i) - 7, opacity: at !== undefined && at !== i ? 0.4 : 1 }]}>
                 {tip(v)}
               </Text>
             ))
@@ -364,13 +395,13 @@ function Bars({ c, labels, colors, width }: PlotProps) {
           const s = formatTick(v, c.unit, scale);
           const w = textWidth(s, TICK) + 8;
           return (
-            <Text key={v} maxFontSizeMultiplier={1} style={[styles.tick, styles.xTick, { color: t.quiet, left: Math.max(0, Math.min(sx(v) - w / 2, width - w)), width: w, top: n * rowH + 6 }]}>
+            <Text key={v} maxFontSizeMultiplier={1} style={[styles.tick, styles.xTick, { color: t.quiet, left: Math.max(0, Math.min(sx(v) - w / 2, width - w)), width: w, top: rowsH + 6 }]}>
               {s}
             </Text>
           );
         })}
         {at === undefined || (k === 1 && !c.stacked) ? null : (
-          <Readout title={labels.long[at] ?? ""} rows={rows} unit={c.unit} total={c.stacked} shape="box" anchor={sx(totals[at] ?? 0)} width={width} top={Math.min(at * rowH + rowH, Math.max(0, n * rowH - 120))} />
+          <Readout title={labels.long[at] ?? ""} rows={rows} unit={c.unit} total={c.stacked} shape="box" anchor={sx(totals[at] ?? 0)} width={width} top={Math.min(tops[at + 1] ?? 0, Math.max(0, rowsH - 120))} />
         )}
       </View>
     </Scrub>
@@ -421,11 +452,11 @@ const styles = StyleSheet.create({
   controls: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: space.sm, flexWrap: "wrap" },
   tick: { position: "absolute", fontSize: TICK, lineHeight: 14, fontVariant: ["tabular-nums"] },
   unit: { position: "absolute", left: 0, top: -UNIT_ROOM - 4, fontSize: 12, lineHeight: 14 },
-  yTick: { left: 0, textAlign: "right" },
+  yTick: { textAlign: "right" },
   xTick: { textAlign: "center" },
   end: { width: 200 },
   endName: { fontWeight: "600" },
-  barName: { position: "absolute", left: 0, textAlign: "right", lineHeight: 18 },
+  barName: { position: "absolute", left: 0, textAlign: "right", lineHeight: NAME_LINE },
   readout: {
     position: "absolute",
     borderRadius: shape.quote,

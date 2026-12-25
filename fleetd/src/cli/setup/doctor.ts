@@ -13,6 +13,7 @@ import { Checklist, type State } from "./checklist.ts";
 import * as steps from "./steps.ts";
 import { isFailure } from "./steps.ts";
 import { noSetupFix, runningListen, say, SETUP_USAGE } from "./shared.ts";
+import { damagedDatabase, whyDown } from "./why_down.ts";
 
 const KEY_FILE = "cli.key";
 const KEY_SHAPE = /^fld_[a-z2-7]{52}$/;
@@ -57,7 +58,7 @@ function resolveListen(home: string, hub: string | undefined): string {
   // A workspace started by hand (fleetd workspace start) has no setup.json: the one with this home's database open is
   // it, as fleetd pair finds it. Without this, fleetd status said "has no workspace set up" beside a running one.
   const running = state ? undefined : runningListen(home);
-  if (!state && running === undefined) throw { message: `${home} has no workspace set up`, fix: noSetupFix(home) } satisfies Failure;
+  if (!state && running === undefined) throw whyDown(home) ?? ({ message: `${home} has no workspace set up`, fix: noSetupFix(home) } satisfies Failure);
   return `http://${state ? state.listen : running}`;
 }
 
@@ -76,7 +77,7 @@ export async function connectTo(home: string, hub: string | undefined, client: s
       return await McpClient.connect(listen, cached, client, 15_000);
     } catch (error) {
       if (!(error instanceof McpError) || !error.unauthorized || error instanceof LiveHubCallRefused) {
-        throw unreachable(listen, (error as Error).message);
+        throw unreachable(listen, (error as Error).message, home);
       }
     }
   }
@@ -89,7 +90,7 @@ export async function connectTo(home: string, hub: string | undefined, client: s
   try {
     return await McpClient.connect(listen, key, client, 15_000);
   } catch (error) {
-    throw unreachable(listen, (error as Error).message);
+    throw unreachable(listen, (error as Error).message, home);
   }
 }
 
@@ -99,7 +100,7 @@ export async function connectWith(home: string, hub: string | undefined, client:
   try {
     return await McpClient.connect(listen, key, client, 15_000);
   } catch (error) {
-    throw unreachable(listen, (error as Error).message);
+    throw unreachable(listen, (error as Error).message, home);
   }
 }
 
@@ -107,12 +108,14 @@ export async function connectWith(home: string, hub: string | undefined, client:
  * Why the hub at `listen` didn't answer, in plain words rather than the HTTP client's (Bun's "socket connection was
  * closed unexpectedly … pass `verbose: true`"): nothing there, something that isn't the hub holding its port, or slow.
  */
-export function unreachable(listen: string, said: string): Failure {
+export function unreachable(listen: string, said: string, home?: string): Failure {
   let port = "4790";
   try {
     port = new URL(listen).port || port;
   } catch {}
   if (/ConnectionRefused|ECONNREFUSED|Unable to connect/i.test(said)) {
+    const why = home === undefined ? undefined : whyDown(home);
+    if (why !== undefined) return { message: `the workspace isn't running: ${why.message}`, fix: why.fix };
     return again(`nothing answers at ${listen}: the workspace isn't running`);
   }
   if (/closed unexpectedly|ECONNRESET|Malformed_HTTP_Response|Parse Error|Expected HTTP|HTTP \d{3}|invalid JSON|no answer to|without text content/i.test(said)) {
@@ -273,8 +276,10 @@ export async function doctorCommand(argv: string[]): Promise<number> {
   let checks;
   try {
     checks = await listChecks(client);
-  } catch (f) {
-    if (!isFailure(f)) throw f;
+  } catch (e) {
+    if (!isFailure(e)) throw e;
+    // A damaged database can fail the check itself.
+    const f = damagedDatabase(home) ?? e;
     list.failed("doctor", f.message, f.fix);
     return 4;
   }

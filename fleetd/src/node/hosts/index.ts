@@ -11,6 +11,8 @@ import type { HostCheck, HostOff, SessionHost } from "../../shared/contracts.ts"
 import { CAP_SESSION_ANDROID } from "../../shared/node_link.ts";
 import type { Node } from "../api.ts";
 import { findChrome, installDir } from "../browser/chrome.ts";
+import type { BrowserHealth } from "../browser/health.ts";
+import { broker } from "../browser/index.ts";
 import type { NodeConfig } from "../config.ts";
 import { health as androidHealth } from "../device/index.ts";
 import { kvm as kvmNow, type KvmCheck, supported as androidSupported } from "../device/sdk.ts";
@@ -156,6 +158,15 @@ export function listed(checks: HostCheck[], caps: string[], installed = true): H
   );
 }
 
+/** The browser's line as the node last saw its Chrome (browser/health.ts), read afresh: one that doesn't start is said at
+ * once, with its fix. One still installing or starting stays ready: a session sent here waits for it. */
+export function withBrowser(checks: HostCheck[], health: BrowserHealth | undefined): HostCheck[] {
+  if (!health) return checks;
+  return checks.map((c) =>
+    c.host === "browser" && c.ready ? withIdle(fixed(check("browser", health.state === "failed" ? "failed" : undefined, health.detail), health.fix)) : c,
+  );
+}
+
 /**
  * Adds the machine's lines to each heartbeat's `load.hosts`, around what the other areas put there (node/desktop's
  * line), in Rust's order (browser, android, desktop, mac), Android gated by its sessions being listed. After every
@@ -176,6 +187,8 @@ export function start(node: Node, kvm: KvmCheck = kvmNow): void {
       }
     }
     const installed = androidHealth(node.home, kvm)?.state === "ready";
-    hb.load.hosts = listed([...mine.before, ...(hb.load.hosts ?? []), ...after], node.area("caps").list(), installed);
+    // The hub's runner starts no Chrome of its own: its agents' browsers run in their boxes.
+    const browserHealth = node.config.runner === true ? undefined : broker(node).health();
+    hb.load.hosts = listed([...withBrowser(mine.before, browserHealth), ...(hb.load.hosts ?? []), ...after], node.area("caps").list(), installed);
   });
 }

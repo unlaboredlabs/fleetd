@@ -47,6 +47,8 @@ export function BotCard({
   settled,
   forbidden,
   percent,
+  by,
+  other,
   onAnswer,
   onDetails,
   onOpen,
@@ -61,6 +63,10 @@ export function BotCard({
   forbidden: boolean;
   /** How far its repo's clone is, when known. */
   percent: number | undefined;
+  /** Who said yes or no, on a workspace of several. */
+  by?: string | undefined;
+  /** Whom it waits on, when that is someone else. */
+  other?: string | undefined;
   /** Whether the hub took it, and what to say if not. */
   onAnswer: (decision: "approve" | "deny") => Promise<{ readonly ok: boolean; readonly problem: { readonly title: string; readonly text: string } | undefined }>;
   onDetails: () => void;
@@ -84,9 +90,9 @@ export function BotCard({
   }, [answering]);
   const held = answering || settled;
   const now: BotStage = answering && pressed === "approve" && stage === "waiting" ? "creating" : stage;
-  const words = now === "waiting" ? (forbidden ? botCardWords.forbidden : "") : botStageWords(now, made.repo, percent);
+  const words = now === "waiting" ? (forbidden ? botCardWords.forbidden : "") : botStageWords(now, made.repo, percent, by);
   // Its stage alone, never each percent.
-  const said = now === "waiting" ? words : botStageWords(now, made.repo);
+  const said = now === "waiting" ? words : botStageWords(now, made.repo, undefined, by);
   useAnnounceChange(said === "" ? undefined : said);
   const asks = now === "waiting" && !forbidden;
   const answer = (decision: "approve" | "deny") => {
@@ -115,6 +121,7 @@ export function BotCard({
             <Text style={[type.subhead, { color: t.secondary }]}>{made.repo === undefined ? "New bot" : "New bot on"}</Text>
             {made.repo === undefined ? null : <Repo repo={made.repo} />}
           </View>
+          {asks && other !== undefined ? <Text style={[type.subhead, styles.waits, { color: t.secondary }]}>{`Waiting on ${other}`}</Text> : null}
         </View>
         <View style={[styles.acts, stacked && styles.actsStacked, stacked && !asks && { minHeight: kept }]} onLayout={stacked && asks ? (e) => setKept(e.nativeEvent.layout.height) : undefined}>
           {asks ? (
@@ -226,6 +233,7 @@ const styles = StyleSheet.create({
   side: { flex: 1, minWidth: 0, paddingTop: PAD, paddingHorizontal: PAD, paddingBottom: space.xs, gap: space.sm, justifyContent: "space-between" },
   sideOver: { flex: 0 },
   kind: { flexDirection: "row", flexWrap: "wrap", alignItems: "flex-start", columnGap: 5, marginTop: 1 },
+  waits: { marginTop: space.xs },
   repo: { flexDirection: "row", alignItems: "flex-start", gap: 5, maxWidth: "100%" },
   repoName: { flexShrink: 1, fontWeight: "500" },
   acts: { flexDirection: "row", alignItems: "center", minHeight: TOUCH, columnGap: space.xs },

@@ -2,10 +2,11 @@
 // answers: the thing itself on a sheet as the Google cards' (GoogleAskDetail.tsx), and under it the answers. What the
 // bot wrote stands in quotation marks; what fleetd says is never in them.
 import { ChevronRight, CreditCard, Globe, KeyRound, MousePointerClick, PenLine, Send, ShieldAlert, Terminal, UserPlus, Vault, type LucideIcon } from "lucide-react";
-import type { ReactNode, Ref } from "react";
+import { useContext, type ReactNode, type Ref } from "react";
 import { cx } from "../../ui";
 import { unquoted } from "../../../shared/hidden";
 import { Exact, marks } from "./Exact";
+import { WaitsOn } from "./waitsOn";
 import s from "./Ask.module.css";
 import g from "./GoogleAsk.module.css";
 
@@ -83,14 +84,16 @@ export function Toggle({ open, show, hide = show, onClick }: { open: boolean; sh
   );
 }
 
-/** The answers, with what is said beside them; once answered, how it went in their place. */
+/** The answers, with what is said beside them, or whom they wait on; once answered, how it went in their place. */
 export function Decide({ ref, group, said, tone, children }: { ref?: Ref<HTMLDivElement>; group?: string | undefined; said?: ReactNode; tone?: "danger" | "warning" | "quiet" | undefined; children?: ReactNode }) {
+  const other = useContext(WaitsOn);
+  const beside = said ?? (children === undefined || other === undefined ? undefined : `Waiting on ${other}`);
   return (
     <div ref={ref} className={s.decide} {...(group === undefined ? {} : { role: "group", tabIndex: -1, "aria-labelledby": group })}>
       {children === undefined ? null : <div className={s.answers}>{children}</div>}
-      {said === undefined ? null : (
-        <p className={s.word} data-tone={tone ?? "quiet"} data-short={(typeof said === "string" && said.length < 12) || undefined} id={group} title={children === undefined && typeof said === "string" ? said : undefined} role={group === undefined ? (tone === "danger" ? "alert" : "status") : undefined}>
-          {said}
+      {beside === undefined ? null : (
+        <p className={s.word} data-tone={tone ?? "quiet"} data-short={(typeof beside === "string" && beside.length < 12) || undefined} id={group} title={children === undefined && typeof said === "string" ? said : undefined} role={group === undefined ? (tone === "danger" ? "alert" : "status") : undefined}>
+          {beside}
         </p>
       )}
     </div>

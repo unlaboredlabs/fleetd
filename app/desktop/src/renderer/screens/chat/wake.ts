@@ -5,7 +5,7 @@
 // landed yet is held here, one record for every chat and bot, so the row in the reply's place, the typing bubble, the
 // island and the bot in every list agree.
 import { useEffect, useMemo, useState } from "react";
-import { activeTransientStatus, latestLeadAt, pickTransientStatus, transientStatusExpiryMs, type TransientStatus } from "../../../shared/chatActivity";
+import { activeTransientStatus, keptStop, latestLeadAt, pickTransientStatus, transientStatusExpiryMs, type TransientStatus } from "../../../shared/chatActivity";
 import { leadLaneId } from "../../../shared/turnWords";
 import { askedAt, chatWake, checkModelHold, ColdTurns, endedAt, followUpUntil, heldWords, idleWait, leadWaitingFor, replied, START_STALE_MS, waitEndedAtOf, waitingFor, wakeOf, type Wake, type WakeIn } from "../../../shared/wake";
 import { useOwnTurn } from "../../../shared/wakeHold";
@@ -133,6 +133,7 @@ export function useTransientStatus(key: ProjectKey): TransientStatus | undefined
   const sending = useData((s) => sendingTo(s, key));
   const askedMs = useData((s) => askedAt(s.chats[key]?.messages));
   const latestLeadMs = useData((s) => latestLeadAt(s.chats[key]?.messages));
+  const kept = useData((s) => keptStop(s.chats[key]?.messages));
   const [expiredSeq, setExpiredSeq] = useState<number>();
   const expiry = transientStatusExpiryMs(status);
   useEffect(() => {
@@ -141,7 +142,7 @@ export function useTransientStatus(key: ProjectKey): TransientStatus | undefined
     return () => clearTimeout(timer);
   }, [status, expiry]);
   if (status === undefined || (expiry !== undefined && expiredSeq === status.seq)) return undefined;
-  return activeTransientStatus(status, { nowMs: status.receivedAtMs, working, sending, askedMs, latestLeadMs });
+  return activeTransientStatus(status, { nowMs: status.receivedAtMs, working, sending, askedMs, latestLeadMs, kept });
 }
 
 /** The hub's clock, ticking each second while `on`: a slow start's count and Try again's countdown. */

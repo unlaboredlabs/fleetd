@@ -54,7 +54,7 @@ export async function remove(hub: Hub, caller: Caller, input: ProjectRemoveInput
   if (where === undefined) {
     // Read now: forgetting it takes it out of the list, and its chat with it.
     const tell = teller(hub, r, ask.by);
-    const gone = forgetGone(hub, r);
+    const gone = forgetGone(hub, r, ask.by);
     tell();
     return gone;
   }
@@ -70,14 +70,14 @@ export async function remove(hub: Hub, caller: Caller, input: ProjectRemoveInput
   // Marked first, with what was asked: from here on it is in no list, and should the node remove it but its answer never
   // come, or the hub restart before it does, the delete is finished later (`resume`, project_lead/erase.ts `run`).
   asked(hub, r, ask);
-  // Every app reads its list again now and finds the bot gone; its machine stops its agents and takes it out after.
+  // Every app reads its list again now and finds the bot gone, and its open chat says who deleted it; its machine stops its agents and takes it out after.
   events(hub).append({
     at: isoMs(hub.clock.now()),
     type: "project.removed",
     machineId: r.machineId,
     projectId: r.projectId,
     summary: `Bot "${project.title}" was deleted`,
-    data: { title: project.title },
+    data: { title: project.title, by: ask.by },
   });
   start(hub, r, ask);
   return { ok: true, next };
@@ -159,7 +159,7 @@ function start(hub: Hub, r: ProjectRef, ask: EraseAsk): void {
         machineId: r.machineId,
         projectId: r.projectId,
         summary: `Bot "${title}" was removed`,
-        data: { title },
+        data: { title, by: ask.by },
       });
     }
     tell();
@@ -183,7 +183,7 @@ export function resume(hub: Hub): number {
     // so the hub finishes it alone, as a delete of a bot on a removed machine does.
     if (where === undefined) {
       const tell = teller(hub, r, ask.by);
-      forgetGone(hub, r);
+      forgetGone(hub, r, ask.by);
       tell();
       n++;
       continue;
@@ -296,7 +296,7 @@ function teller(hub: Hub, r: ProjectRef, by: EraseAsk["by"]): () => void {
  * files to stop or remove, so the hub erases what it holds of it (as for every project) and forgets its rows
  * (`machineProjectForget`), and says so with project.removed. Another machine's project under the same id stays.
  */
-function forgetGone(hub: Hub, r: ProjectRef): { ok: true; next: string } {
+function forgetGone(hub: Hub, r: ProjectRef, by: EraseAsk["by"]): { ok: true; next: string } {
   const project = store(hub).projectGet(r);
   if (!project) throw unknownProject(r);
   erase(hub, r);
@@ -307,7 +307,7 @@ function forgetGone(hub: Hub, r: ProjectRef): { ok: true; next: string } {
     machineId: r.machineId,
     projectId: r.projectId,
     summary: `Bot "${project.title}" on ${r.machineId} was forgotten: its machine was removed`,
-    data: { title: project.title },
+    data: { title: project.title, by },
   });
   return {
     ok: true,

@@ -2,13 +2,15 @@
 // package the app ships, with its licence files whole, and the native libraries React Native builds in. Shipped means
 // in the JavaScript bundle (the source map of `expo export` lists each file it holds) or linked into the native build
 // (expo-modules-autolinking), never a build tool the app only depends on. It writes src/notices.json, each licence
-// text once. Run it again after changing dependencies:
+// text once and all of them compressed: they are 46 KB no first screen reads, in a bundle every launch loads. Run it
+// again after changing dependencies:
 //
 //   npm run notices
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { deflateRawSync } from "node:zlib";
 
 const ROOT = resolve(import.meta.dirname, "..");
 /** A package's licence files, as npm packages name them. */
@@ -32,6 +34,9 @@ export type Notices = {
   native: typeof NATIVE_LIBRARIES;
   texts: string[];
 };
+
+/** The licence texts as src/notices.json keeps them, which the app reads with src/licences.ts's licenceTexts. */
+export const packTexts = (texts: readonly string[]): string => deflateRawSync(JSON.stringify(texts), { level: 9 }).toString("base64");
 
 /** The package names a source map's sources come from, by their nearest node_modules. */
 export function packagesOf(sources: string[]): Set<string> {
@@ -76,7 +81,7 @@ if (import.meta.main) {
     // The app's own modules (modules/), which aren't in node_modules, are fleetd's: noticesOf passes over them.
     const native = linked.modules.filter((m) => m.debugOnly !== true).map((m) => m.packageName);
     const notices = noticesOf([...bundled, ...native], ROOT);
-    writeFileSync(join(ROOT, "src/notices.json"), `${JSON.stringify(notices)}\n`);
+    writeFileSync(join(ROOT, "src/notices.json"), `${JSON.stringify({ ...notices, texts: packTexts(notices.texts) })}\n`);
     console.log(`src/notices.json: ${notices.packages.length} packages, ${notices.texts.length} licence texts`);
   } finally {
     rmSync(out, { recursive: true, force: true });

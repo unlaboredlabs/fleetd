@@ -37,12 +37,13 @@ export const PAGE_LABEL = {
   "hub.setup": "Setup guide",
 } as const satisfies Record<SettingsTab, string>;
 
-export function settingsSections(administers: boolean, vault: boolean, billing: boolean) {
+/** `member`: on a workspace, whatever their role; People is every member's to read. */
+export function settingsSections(administers: boolean, vault: boolean, billing: boolean, member = false) {
   const sections: { title: string; pages: SettingsTab[] }[] = [
     { title: "Personal", pages: ["general", "accounts", "your-memory"] },
     { title: "Bots & AI", pages: ["projects", "ai"] },
   ];
-  const workspace: SettingsTab[] = administers ? ["hub.people", "hub.github", "hub.machines"] : [];
+  const workspace: SettingsTab[] = administers ? ["hub.people", "hub.github", "hub.machines"] : member ? ["hub.people"] : [];
   if (vault) workspace.push("vault");
   if (workspace.length > 0) sections.push({ title: "Workspace", pages: workspace });
   if (administers) {

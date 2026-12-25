@@ -110,3 +110,19 @@ describe("agent-mcp", () => {
     expect(refusal(() => callOf("lead", "change_enqueue", { prUrl: "https://example.com/acme/shop/pull/7" }))).toContain("expected a PR URL");
   });
 });
+
+test("a call with its fields on the wrong level is told which level", () => {
+  const brief = { goal: "A page", why: "They asked", pointers: ["index.html"], constraints: ["None"], doneWhen: ["It shows"] };
+  const why = (args: unknown) => {
+    try {
+      callOf("lead", "brief", args);
+    } catch (e) {
+      return e;
+    }
+  };
+  expect(why({ text: "A page", brief })).toBeUndefined();
+  expect(why({ brief: { brief } })).toBe("Invalid arguments for brief: missing field `goal` in `brief`: it is one level too deep, inside `brief.brief`. Put the fields of `brief.brief` directly in `brief`.");
+  expect(why({ input: { brief } })).toBe("Invalid arguments for brief: missing field `brief`: it is one level too deep, inside `input`. Put the fields of `input` directly in the arguments.");
+  expect(why(brief)).toBe("Invalid arguments for brief: missing field `brief`: `constraints`, `doneWhen`, `goal`, `pointers`, `why` go inside it, one level deeper.");
+  expect(why({ brief: { why: "They asked" } })).toBe("Invalid arguments for brief: missing field `goal` in `brief`.");
+});

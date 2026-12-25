@@ -1,7 +1,10 @@
 // Endpoints in words and numbers (Settings › AI & models): what is wrong with one, a model's context and price, and
 // which of its models a search finds. Pure; what the hub answers is data.ts's.
 import type { AiConnection, AiConnectionModel, AiConnectionProblem, Effort } from "../../../../shared/contracts";
+import { wholeAddress } from "../../../../shared/endpointForm";
 import { when } from "../../live/when";
+
+export { contextOf, nameFor, wholeAddress } from "../../../../shared/endpointForm";
 
 /** The levels an endpoint's model can be given, lowest first. */
 export const LEVELS: readonly Effort[] = ["low", "medium", "high", "xhigh", "max"];
@@ -25,12 +28,6 @@ export function problemText(endpoint: Pick<AiConnection, "name">, p: AiConnectio
   return p.kind === "unreachable" ? `No answer since ${when(p.since, now)}` : p.text;
 }
 
-/** What a person types as an address: with its scheme, and no slash at its end. */
-export const wholeAddress = (typed: string): string => {
-  const bare = typed.trim().replace(/\/+$/u, "");
-  return bare === "" || /^https?:\/\//iu.test(bare) ? bare : `https://${bare}`;
-};
-
 /** The host an endpoint moves to when the typed address is another one's: its saved key goes only where it was typed for. */
 export const movedTo = (saved: string, typed: string): string | undefined => {
   try {
@@ -39,24 +36,6 @@ export const movedTo = (saved: string, typed: string): string | undefined => {
   } catch {
     return undefined;
   }
-};
-
-/** A name for an address until a person types one: its host, without the part that only says it is an API. */
-export const nameFor = (typed: string): string => {
-  try {
-    return new URL(wholeAddress(typed)).hostname.replace(/^(?:api|www)\.(?=.+\..)/u, "");
-  } catch {
-    return "";
-  }
-};
-
-/** The least context a model may have: under it a tool shortens a chat over and over, and each time costs. */
-const LEAST = 32_000;
-/** A context size as typed: a number, or why it can't be one. */
-export const contextOf = (typed: string): { ok: true; tokens: number } | { ok: false; text: string } => {
-  const n = Number(typed.replaceAll(/[\s,.]/gu, ""));
-  if (!Number.isSafeInteger(n) || n <= 0) return { ok: false, text: "Type a number" };
-  return n < LEAST ? { ok: false, text: "At least 32,000" } : { ok: true, tokens: n };
 };
 
 /** "128K", "1M": as providers say it, in thousands of 1,000 or of 1,024. */

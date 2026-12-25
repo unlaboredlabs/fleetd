@@ -16,6 +16,7 @@ export function Button({
   busy = false,
   disabled = false,
   grow = false,
+  wrap = false,
 }: {
   label: string;
   onPress: () => void;
@@ -27,6 +28,8 @@ export function Button({
   disabled?: boolean;
   /** Share a row's width with its neighbours. */
   grow?: boolean;
+  /** The label is a sentence to read whole (a question's choice): it wraps, and the button grows with it. */
+  wrap?: boolean;
 }) {
   const t = useTheme();
   const hue = destructive ? t.danger : t.accent;
@@ -51,6 +54,7 @@ export function Button({
         { minHeight: height, borderRadius: radius, backgroundColor: fill },
         kind === "plain" ? styles.plain : { paddingHorizontal: size === "small" ? 14 : space.lg },
         grow && styles.grow,
+        wrap && styles.wrap,
         size === "large" && styles.wide,
         pressed && styles.pressed,
       ]}
@@ -60,7 +64,7 @@ export function Button({
       ) : (
         <View style={styles.row}>
           {icon === undefined ? null : <Icon name={icon} size={size === "small" ? 15 : 18} color={ink} weight="semibold" />}
-          <Text style={[size === "small" ? type.subhead : type.headline, { color: ink }, size === "small" && styles.smallText]} numberOfLines={1}>
+          <Text style={[size === "small" ? type.subhead : type.headline, { color: ink }, size === "small" && styles.smallText]} numberOfLines={wrap ? undefined : 1}>
             {label}
           </Text>
         </View>
@@ -74,6 +78,7 @@ const styles = StyleSheet.create({
   plain: { paddingHorizontal: space.sm },
   row: { flexDirection: "row", alignItems: "center", gap: 6 },
   grow: { flex: 1 },
+  wrap: { maxWidth: "100%", paddingVertical: 6 },
   wide: { alignSelf: "stretch" },
   pressed: { opacity: 0.6 },
   smallText: { fontWeight: "600" },

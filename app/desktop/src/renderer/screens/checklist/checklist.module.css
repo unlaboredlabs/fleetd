@@ -37,7 +37,7 @@
   gap: var(--space-3);
   padding: var(--space-3) var(--space-2) 0;
 }
-/* Done in the success tone, doing a quieter step after it, the rest the track. */
+/* Done in the success tone, the rest the track. */
 .meter {
   flex: 1;
   min-width: 0;
@@ -47,16 +47,10 @@
   border-radius: var(--radius-bar);
   background: var(--hover);
 }
-.meterDone,
-.meterDoing {
-  height: 100%;
-  transition: width var(--dur-base) var(--ease-out);
-}
 .meterDone {
+  height: 100%;
   background: var(--success);
-}
-.meterDoing {
-  background: color-mix(in srgb, var(--success) 35%, transparent);
+  transition: width var(--dur-base) var(--ease-out);
 }
 
 /* One scroll, its rows inset so a group's label starts on their left edge (panel/folds). */

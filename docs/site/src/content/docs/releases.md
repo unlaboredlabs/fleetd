@@ -122,7 +122,8 @@ also keep the `serial` of the newest rollout they have read: an older rollout, o
 nothing, and a workspace reads again at its next check.
 
 The installer (`curl -fsSL https://fleetd.sh | sh`) reads the release the same way: the build and every checksum come
-out of `release.signed`, checked with `openssl` against the certificates listed in the script. A release of fleetd's
+out of `release.signed`, and on edge the CLI's build is the newest one `rollout.signed` has with everyone, each
+checked with `openssl` against the certificates listed in the script. A release of fleetd's
 without the file, with one another key signed, or of a build older than the script's `min_build` installs nothing,
 and `release.json` and `SHA256SUMS` are not read in its place. Only a directory of your own, named with
 `FLEETD_BASE_URL`, may hold no `release.signed`: its plain files are read then, and a `release.signed` it does hold

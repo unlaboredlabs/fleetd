@@ -32,6 +32,7 @@ import { WAKE_QUIET_MS, type HubFrame, type HubState, type BrowserFrame } from "
 import { isChatVisible, type TransientStatus } from "../../../shared/chatActivity";
 import { compareVersions } from "../../../shared/pairing";
 import { applyDelta, emptyChat, heldChat, heldWindow, mergeChatUpdate, settleSends, type Chat, type ChatSend, type ChatWindow } from "./chat";
+import { deleterOf, type Deleter } from "../../screens/projects/model";
 import type { AgentRow, ScreenThumb } from "../../../shared/contracts";
 import { CHAT_EVENTS, type ChatDelta, type ChatMessage, type ProjectChatState } from "./chat-contract";
 import { ordersNamed } from "../../../shared/bots";
@@ -128,6 +129,8 @@ export interface DataState {
   readonly lastEventGap?: number | undefined;
   readonly machines: Readonly<Record<string, Machine>>;
   readonly projects: Readonly<Record<ProjectKey, ProjectSummary>>;
+  /** Who deleted each bot deleted since this window opened, for its chat if it is still open. */
+  readonly deletedBy?: Readonly<Record<ProjectKey, Deleter>>;
   readonly slots?: SlotState | undefined;
   /**
    * Set by a reconnect that couldn't resume: every read numbered up to `reads` (DataLayer.readsStarted) answered before
@@ -546,6 +549,13 @@ export const applyEvent = (s: DataState, event: HubEvent, nowMs: number = Date.n
         // Offline since its last heartbeat, which the event says (S5 of the Nov 26 sweep), not when this app read it.
         const lastSeenAt = (event.type === "machine.offline" ? dataField(event, "lastSeenAt") : undefined) ?? machine.lastSeenAt;
         next = { ...next, machines: { ...next.machines, [id]: { ...rest, status, nodeVersion, lastSeenAt, ...why } } };
+      }
+      break;
+    }
+    case "project.removed": {
+      const by = deleterOf(event);
+      if (by !== undefined && event.machineId !== undefined && event.projectId !== undefined) {
+        next = { ...next, deletedBy: { ...next.deletedBy, [projectKey({ machineId: event.machineId, projectId: event.projectId })]: by } };
       }
       break;
     }

@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from "electron";
 import type { LinkHandlerStatus, OpenTarget } from "../shared/app";
 import { IPC } from "../shared/channels";
-import type { CallOutcome, ConnectOutcome, DownloadOutcome, DropInfo, HubError, HubFrame, OpenOutcome, SecretOutcome } from "../shared/hub";
+import type { CallOutcome, ConnectOutcome, DownloadOutcome, DropInfo, HubError, HubFrame, OpenOutcome, SaveOutcome, SecretOutcome } from "../shared/hub";
 import type { VaultRevealOutcome } from "../shared/ipc";
 import type { HubEntry, HubId } from "../shared/hubs";
 import type { BillingCapOutcome, BillingLimitOutcome, BillingOpenOutcome, BillingOutcome, BillingWarningsOutcome, SigninDomainOutcome, SigninOutcome, CloudState, ConnectComputerOutcome, DeleteTeamOutcome, NewWorkspaceOutcome, ConnectGithubOutcome, FinishOutcome, GithubReposOutcome, InstallGithubOutcome, InstallHostOutcome, InviteOutcome, PhoneLinkOutcome, InvitesOutcome, MoveOutcome, MoveTarget, WorkspaceChoice, RevokeInviteOutcome, SignInOutcome, SignOutOutcome, AccountPreviewOutcome, DeleteAccountOutcome, ConnectorOutcome } from "../shared/cloud";
@@ -9,7 +9,7 @@ import type { JoinHere, ThisComputer } from "../shared/joinHere";
 import type { MacMenuBarRead } from "../shared/macMenuBar";
 import type { MacHealthRead, MacHubUpdateOutcome, MacJoin, MacLeaveOutcome, MacRedeemOutcome, MacRestartOutcome, MacSetupStatus } from "../shared/macSetup";
 import type { MacPersonalPermissionsStatus } from "../shared/macPersonalScreen";
-import type { KeyStore, PairOutcome, PairStart, Probe, SetupOutcome } from "../shared/pairing";
+import type { KeyStore, PairLook, PairOutcome, PairStart, Probe, SetupOutcome } from "../shared/pairing";
 import type { PersonalComputerActionResult, PersonalComputerActive, PersonalComputerSnapshot } from "../shared/personalComputer";
 import type { UpdatesState } from "../shared/updates";
 import type { FleetdApi } from "./api";
@@ -137,10 +137,11 @@ const api: FleetdApi = {
   openExternal: (url) => ipcRenderer.invoke(IPC.openExternal, url) as Promise<OpenOutcome>,
   files: {
     open: (hub, request) => ipcRenderer.invoke(IPC.fileOpen, hub, request) as Promise<OpenOutcome>,
-    save: (hub, request) => ipcRenderer.invoke(IPC.fileSave, hub, request) as Promise<OpenOutcome>,
+    save: (hub, request) => ipcRenderer.invoke(IPC.fileSave, hub, request) as Promise<SaveOutcome>,
     download: (hub, request) => ipcRenderer.invoke(IPC.fileDownload, hub, request) as Promise<DownloadOutcome>,
     show: (path) => ipcRenderer.invoke(IPC.fileShow, path) as Promise<OpenOutcome>,
     copyImage: (hub, request) => ipcRenderer.invoke(IPC.fileCopyImage, hub, request) as Promise<OpenOutcome>,
+    saveReport: (request) => ipcRenderer.invoke(IPC.reportSave, request) as Promise<SaveOutcome>,
     progress: (transfer, listener) => {
       const set = progressListeners.get(transfer) ?? new Set();
       set.add(listener);
@@ -202,6 +203,7 @@ const api: FleetdApi = {
     start: () => ipcRenderer.invoke(IPC.pairStart) as Promise<PairStart>,
     probe: (hub) => ipcRenderer.invoke(IPC.pairProbe, hub) as Promise<Probe>,
     redeem: (request) => ipcRenderer.invoke(IPC.pairRedeem, request) as Promise<PairOutcome>,
+    look: (request) => ipcRenderer.invoke(IPC.pairLook, request) as Promise<PairLook>,
     auto: () => ipcRenderer.invoke(IPC.pairAuto) as Promise<PairOutcome>,
     store: () => ipcRenderer.invoke(IPC.pairStore) as Promise<KeyStore>,
     setup: () => ipcRenderer.invoke(IPC.pairSetup) as Promise<SetupOutcome>,

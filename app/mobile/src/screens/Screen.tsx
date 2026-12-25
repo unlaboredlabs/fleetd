@@ -21,7 +21,7 @@ import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import Animated, { useAnimatedStyle, useSharedValue, withSpring } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { scheduleOnRN } from "react-native-worklets";
-import { bodyOf, flatOf, moveOf, poseOf, turnBetween, zoomAbout, type BrowserFrame, type BrowserInput } from "../desktop";
+import { bodyOf, flatOf, moveOf, noPageYet, poseOf, turnBetween, zoomAbout, type BrowserFrame, type BrowserInput } from "../desktop";
 import { shallowEqual, useHubSelect, useSession, type RootParams } from "../hubContext";
 import { addressable, addressOf, ASKED_AGAIN, cardOf, clampView, controlLine, controlOf, ENDED_ASKING, ENTER, FramePacer, hostOf, KeyField, KIND_WORD, MAX_ZOOM, NAVIGATE, PageTouches, pixelsPerPoint, toFrame, type Navigation, type Size } from "../screen";
 import { shape, space, type, useTheme } from "../theme";
@@ -182,10 +182,13 @@ const ScreenFrames = memo(function ScreenFrames({
   channel,
   ended,
   connectingText,
+  noPage,
 }: {
   channel: FrameChannel;
   ended: boolean;
   connectingText: string;
+  /** Words in place of a browser no page was opened in, which is one white rectangle. */
+  noPage: string | undefined;
 }) {
   const t = useTheme();
   const slots = useSyncExternalStore(channel.subscribe, channel.getSlots);
@@ -214,6 +217,11 @@ const ScreenFrames = memo(function ScreenFrames({
         <View style={styles.center}>
           <ActivityIndicator color={t.secondary} />
           <Text style={[type.footnote, { color: t.secondary }]}>{connectingText}</Text>
+        </View>
+      ) : null}
+      {shownFrame !== undefined && noPage !== undefined && !ended ? (
+        <View style={[styles.center, styles.noPage, { backgroundColor: t.dark ? "#1C1C1E" : "#FFFFFF" }]}>
+          <Text style={[type.footnote, styles.centerText, { color: t.secondary }]}>{noPage}</Text>
         </View>
       ) : null}
     </>
@@ -720,9 +728,10 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
   const laptopBar = simulator && !pane && insets.top === 0 && box.width >= 500 && (insets.left > 0 || insets.right > 0);
 
   const connectingText = `Connecting to ${who}'s ${kind}…`;
+  const noPage = simulator || yours || !frameMeta.hasFrame ? undefined : noPageYet(frameMeta.url, own);
   const pageContent = useMemo(
-    () => <ScreenFrames channel={channel} ended={ended} connectingText={connectingText} />,
-    [channel, ended, connectingText],
+    () => <ScreenFrames channel={channel} ended={ended} connectingText={connectingText} noPage={noPage} />,
+    [channel, ended, connectingText, noPage],
   );
   const deviceScreen = useMemo(() => <View style={styles.fill}>{pageContent}</View>, [pageContent]);
   const onScreensChanged = useCallback(() => void session.readScreens(key), [session, key]);
@@ -1034,6 +1043,7 @@ const styles = StyleSheet.create({
   box: { flex: 1, alignItems: "center", justifyContent: "center", overflow: "hidden" },
   page: { flex: 1, overflow: "hidden", borderCurve: "continuous" },
   center: { flex: 1, alignItems: "center", justifyContent: "center", gap: space.sm },
+  noPage: { ...StyleSheet.absoluteFill, zIndex: 2, paddingHorizontal: space.xl },
   centerText: { textAlign: "center" },
   endedGlass: { borderRadius: shape.float, borderCurve: "continuous", paddingHorizontal: space.xl, paddingVertical: space.lg, alignItems: "center", gap: space.xs, maxWidth: 300 },
   bar: { position: "absolute", left: space.lg, right: space.lg, height: BAR, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space.sm },

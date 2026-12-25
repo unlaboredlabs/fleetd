@@ -7,7 +7,7 @@ import { chmodSync, mkdirSync, renameSync, rmSync, statfsSync, statSync } from "
 import { dirname, join } from "node:path";
 import type { Hub } from "../api/hub.ts";
 import { every } from "../sweep/index.ts";
-import { backupDir, copies, type Copy, databaseTrouble, day } from "./trouble.ts";
+import { backupDir, checkSays, copies, type Copy, databaseTrouble, day } from "./trouble.ts";
 export { backupDir, copies, type Copy, databaseTrouble };
 
 /** Copies kept, newest first: a few days to go back to, at a copy's size each. */
@@ -73,6 +73,23 @@ export class Backups {
     return this.running;
   }
 
+  /** Checks the database now, and keeps what it found; whether it is sound. */
+  async check(): Promise<boolean> {
+    if (this.hub.db.path === undefined) return true;
+    let said: string | undefined;
+    try {
+      // On a connection of its own: on the read worker's long-lived one, FTS5's part of the check said "fts5: checksum
+      // mismatch for table chat_find" of a sound database once the chat had written a message since that connection
+      // first read the search index, so no copy was made until the workspace restarted.
+      said = checkSays(await this.hub.db.read<{ quick_check?: unknown }>("PRAGMA quick_check(5)", [], { fresh: true }));
+    } catch (error) {
+      // SQLite refuses a file it can't read as a database at all.
+      said = (error as Error).message;
+    }
+    this.state.checked = { at: this.hub.clock.now(), ok: said === undefined, detail: said ?? "ok" };
+    return said === undefined;
+  }
+
   private async once(): Promise<void> {
     const path = this.hub.db.path;
     // An in-memory database (tests) has no file to copy.
@@ -82,24 +99,7 @@ export class Backups {
       this.state.problem = { at: now, why };
       console.warn(`backup: no copy of ${path}: ${why}`);
     };
-    let rows: { quick_check?: unknown }[];
-    try {
-      // On a connection of its own: on the read worker's long-lived one, FTS5's part of the check said "fts5: checksum
-      // mismatch for table chat_find" of a sound database once the chat had written a message since that connection
-      // first read the search index, so no copy was made until the workspace restarted.
-      rows = await this.hub.db.read<{ quick_check?: unknown }>("PRAGMA quick_check(5)", [], { fresh: true });
-    } catch (error) {
-      // SQLite refuses a file it can't read as a database at all.
-      const why = (error as Error).message;
-      this.state.checked = { at: now, ok: false, detail: why };
-      return failed(`the database check failed: ${why}`);
-    }
-    const said = rows.map((r) => String(r.quick_check ?? "")).filter((s) => s !== "");
-    const ok = said.length === 1 && said[0] === "ok";
-    // SQLite's report comes as lines, under a "*** in database main ***" heading.
-    const detail = said.join("\n").replace(/^\*\*\*.*\*\*\*$/gm, "").split("\n").filter((l) => l.trim() !== "").join("; ");
-    this.state.checked = { at: now, ok, detail: ok ? "ok" : detail.slice(0, 400) };
-    if (!ok) return failed("the database is damaged, so the copies from before stay as they are");
+    if (!(await this.check())) return failed("the database is damaged, so the copies from before stay as they are");
     // A check at start makes no second copy the same day.
     const newest = this.state.newest;
     if (newest !== undefined && now - newest.at < BACKUP_EVERY_MS) return;

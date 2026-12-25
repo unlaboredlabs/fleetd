@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { previewOf } from "./chatView";
 import { proposal, type ChatMessage, type CommandApprovalItem, type HubEvent, type HumanRequest, type ProjectSummary, type ToolPreview } from "./desktop";
-import { answerProblem, approvalOutcome, approvals, approvalView, botCard, botItemNow, chatList, moreWords } from "./lists";
+import { answerProblem, approvalOutcome, approvals, approvalView, botCard, botItemNow, chatList, lists, moreWords, waitsOnOther } from "./lists";
 import { noPrefs } from "./prefs";
 import { initial, reduce } from "./store";
 import { exactRuns } from "./exact";
@@ -257,6 +257,17 @@ describe("a proposed bot's card", () => {
   });
 });
 
+it("the chats list says whom an open request waits on to everyone else", () => {
+  const ask = (state: string) =>
+    ({ messageId: "m1", projectRef: { machineId: "m1", projectId: "shop" }, seq: 1, author: "lead", state: "final", text: "", createdAt: AT, for: { personId: "p_max", name: "Max" }, item: { kind: "command_approval", requestId: "r1", machineId: "m1", state } }) as unknown as ChatMessage;
+  const line = (me: string, latest: readonly ChatMessage[]) =>
+    lists({ projects: { "m1/shop": { machineId: "m1", projectId: "shop", title: "Shop" } as unknown as ProjectSummary }, chatStates: {}, requests: [], billingHeld: {}, latest: { "m1/shop": latest }, me })?.chats[0]?.preview;
+  const open = [ask("open")];
+  expect(line("p_ada", open)).toBe("Waiting on Max");
+  expect(line("p_max", open)).toBe("Asks for your approval");
+  expect(line("p_ada", [ask("denied")])).toBe("");
+});
+
 describe("an approval whose fields hide or reorder text", () => {
   it("says so, and keeps each command word whole and quoted for the card to isolate", () => {
     const r: HumanRequest = {
@@ -324,6 +335,26 @@ describe("chatList indexing and preview cache", () => {
     expect(second?.find((r) => r.key === bKey)?.preview).toBe("Initial beta reply");
   });
 
+  it("moves a bot when you or the lead wrote, not when it gets to work or fleetd notes something", () => {
+    const base = {
+      ...initial({ phase: "live", hub: "http://devbox:4790", protocol: 1 }),
+      projects: { "m1/alpha": proj("alpha", "Alpha"), "m1/beta": proj("beta", "Beta") },
+      latest: { "m1/alpha": [chatMsg("alpha", 1, "Tests pass", "2026-12-01T10:00:00Z")], "m1/beta": [chatMsg("beta", 1, "Merged", "2026-12-01T09:00:00Z")] },
+    };
+    const order = (s: typeof base) => chatList(s, noPrefs, "all", [])?.map((r) => r.project.title);
+    expect(order(base)).toEqual(["Alpha", "Beta"]);
+    const noted = { ...chatMsg("beta", 2, "The lead took a break", "2026-12-01T11:00:00Z"), author: "system" as const };
+    const working = {
+      ...base,
+      projects: { ...base.projects, "m1/beta": { ...proj("beta", "Beta"), lastActivityAt: "2026-12-01T11:00:00Z" } },
+      chatStates: { "m1/beta": { projectRef: noted.projectRef, needsYou: false, leadWorking: true, lastSeq: 2, lastMessageAt: noted.createdAt } },
+      latest: { ...base.latest, "m1/beta": [...base.latest["m1/beta"], noted] },
+    };
+    expect(order(working)).toEqual(["Alpha", "Beta"]);
+    const asked = { ...chatMsg("beta", 3, "Ship it", "2026-12-01T11:05:00Z"), author: "human" as const };
+    expect(order({ ...working, latest: { ...working.latest, "m1/beta": [...working.latest["m1/beta"], asked] } })).toEqual(["Beta", "Alpha"]);
+  });
+
   it("says a secret is entered on the desktop only where the hub gives no key to seal it with here", () => {
     const row = (sealTo?: string) =>
       chatList({
@@ -347,5 +378,17 @@ describe("an approval the workspace closed", () => {
   it("says it expired, never that somebody said no", () => {
     expect(approvalOutcome({ state: "denied", by: "hub", note: "expired: the run ended" }, undefined).text).toBe("Expired");
     expect(approvalOutcome({ state: "denied", by: "human:Ada" }, undefined).text).toBe("Denied by Ada");
+  });
+  it("names the person who answered, not their device, on a workspace of several", () => {
+    const byPerson = { personId: "P2", name: "Ada" };
+    expect(approvalOutcome({ state: "ran", by: "human:Ada's iPhone", byPerson }, undefined).text).toBe("Approved by Ada");
+    expect(approvalOutcome({ state: "denied", by: "human:Ada's iPhone", byPerson }, undefined).text).toBe("Denied by Ada");
+  });
+  it("says whom an open one waits on to the others alone", () => {
+    const requests = [{ requestId: "Q1", for: { personId: "P3", name: "Max" } } as HumanRequest];
+    expect(waitsOnOther({ requests, me: "P2" }, "Q1")).toBe("Max");
+    expect(waitsOnOther({ requests, me: "P3" }, "Q1")).toBeUndefined();
+    expect(waitsOnOther({ requests, me: undefined }, "Q1")).toBeUndefined();
+    expect(waitsOnOther({ requests, me: "P2" }, "Q2")).toBeUndefined();
   });
 });

@@ -6,7 +6,8 @@
 // so the app's workspaces and updater stood still while the question was open.
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { app, dialog, type BaseWindow } from "electron";
+import { app, type BaseWindow } from "electron";
+import { showMessageBox } from "./dialogs";
 
 /** Whether to ask: a Mac release build outside /Applications that wasn't told not to, and isn't on sample data. */
 export const shouldOfferMove = (s: { readonly mac: boolean; readonly release: boolean; readonly inApplications: boolean; readonly declined: boolean; readonly fixture: boolean }): boolean =>
@@ -30,7 +31,7 @@ const declined = (): boolean => {
 export const offerMoveToApplications = async (parent: BaseWindow, opts: { readonly release: boolean; readonly fixture: boolean }): Promise<boolean> => {
   const mac = process.platform === "darwin";
   if (!shouldOfferMove({ mac, release: opts.release, inApplications: mac && app.isInApplicationsFolder(), declined: mac && declined(), fixture: opts.fixture })) return false;
-  const answer = await dialog.showMessageBox(parent, {
+  const answer = await showMessageBox(parent, {
     type: "question",
     message: "Move fleetd to Applications?",
     detail: "fleetd can only update itself from the Applications folder. It opens again from there.",
@@ -59,7 +60,7 @@ export const offerMoveToApplications = async (parent: BaseWindow, opts: { readon
       },
     });
     if (!moving && seen.running)
-      await dialog.showMessageBox(parent, {
+      await showMessageBox(parent, {
         type: "info",
         message: "fleetd is open from Applications already",
         detail: "Quit that one first, then open this one again to move it. Or use the one in Applications.",
@@ -67,7 +68,7 @@ export const offerMoveToApplications = async (parent: BaseWindow, opts: { readon
       });
     return moving;
   } catch (error) {
-    await dialog.showMessageBox(parent, {
+    await showMessageBox(parent, {
       type: "warning",
       message: "fleetd couldn't move itself",
       detail: `Drag fleetd to the Applications folder in Finder, then open it from there. (${error instanceof Error ? error.message : String(error)})`,

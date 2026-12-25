@@ -1,12 +1,13 @@
-// What site/install.sh takes a release from: its release.signed, signed by a key the script lists, and nothing else of
-// the release's. Run by `sh` as `curl … | sh -s -- --no-init --no-app` runs it, from a copy of the script that lists a
+// What site/install.sh takes a release from: its release.signed, and on edge its rollout.signed for the CLI's build
+// (installer_build.test.ts says which one), each signed by a key the script lists, and nothing else of the release's.
+// Run by `sh` as `curl … | sh -s -- --no-init --no-app` runs it, from a copy of the script that lists a
 // test key's certificate where the script lists fleetd's. The release is a directory on disk that a stand-in `curl`
 // answers GitHub's release addresses from, writing down each address asked for; its "fleetd" is a stand-in that
 // prints its version. No network, nothing installed outside a throwaway HOME.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { cleanEnv, run, script } from "./blackbox/kit.ts";
 import { tempHome } from "./helpers.ts";
 import { signFile, testKey } from "./release_signing.ts";
@@ -17,7 +18,8 @@ const INSTALLER = readFileSync(join(import.meta.dir, "../../site/install.sh"), "
 const KEY = testKey();
 const OTHER = testKey();
 const ASSETS = ["linux", "darwin"].flatMap((os) => ["x64", "arm64"].map((arch) => `fleetd-bun-${os}-${arch}`));
-const EDGE = "https://github.com/unlaboredlabs/fleetd/releases/download/edge";
+const RELEASES = "https://github.com/unlaboredlabs/fleetd/releases";
+const EDGE = `${RELEASES}/download/edge`;
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -31,9 +33,13 @@ const sha256 = (text: string) => createHash("sha256").update(text).digest("hex")
 const shas = (build: string) => Object.fromEntries(ASSETS.map((asset) => [asset, sha256(cli(build, asset))]));
 const releaseJson = (build: string, sums: Record<string, string> = shas(build)) => `${JSON.stringify({ channel: "edge", build, cliVersion: version(build), sha256: sums }, null, 2)}\n`;
 const sumsFile = (build: string) => ASSETS.map((asset) => `${sha256(cli(build, asset))}  ${asset}\n`).join("");
+/** A rollout whose one build, `build`, has been with everyone for hours. */
+const rolloutJson = (build: string) =>
+  `${JSON.stringify({ serial: 7, builds: [{ build, version: version(build), sha256: shas(build), passedAt: new Date(Date.now() - 9 * 3_600_000).toISOString().replace(/\.\d+Z$/, "Z") }] }, null, 2)}\n`;
 
-/** curl, as the installer calls it: GitHub's release addresses are files under $FEED, anything else isn't there (22,
- * curl's own status for a 404); $CURL_EXIT is the status of a curl that reached nothing. */
+/** curl, as the installer calls it: GitHub's release addresses are files under $FEED (a tag's under its name, the
+ * latest release's under `latest`), anything else isn't there (22, curl's own status for a 404); $CURL_EXIT is the
+ * status of a curl that reached nothing. */
 const CURL = `out="" url="" head=0
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -51,6 +57,7 @@ printf '%s\\n' "$url" >>"$FEED/asked"
 [ -z "\${CURL_EXIT:-}" ] || exit "$CURL_EXIT"
 case "$url" in
   https://github.com/unlaboredlabs/fleetd/releases/download/*) file="$FEED/\${url#https://github.com/unlaboredlabs/fleetd/releases/download/}" ;;
+  https://github.com/unlaboredlabs/fleetd/releases/latest/download/*) file="$FEED/latest/\${url#https://github.com/unlaboredlabs/fleetd/releases/latest/download/}" ;;
   *) exit 22 ;;
 esac
 [ -f "$file" ] || exit 22
@@ -59,17 +66,26 @@ if [ -n "$out" ]; then cp "$file" "$out"; else cat "$file"; fi
 
 type Files = Record<string, Uint8Array | string>;
 
-/** The pinned copies of `build`'s CLIs, as a release keeps them. */
-const builds = (build: string): Files => Object.fromEntries(ASSETS.map((asset) => [`${asset}-${sha256(cli(build, asset)).slice(0, 16)}`, cli(build, asset)]));
+/** The pinned copies of `build`'s CLIs, as a release keeps them: in `dir`, beside the edge release's own files. */
+const builds = (build: string, dir = ""): Files => Object.fromEntries(ASSETS.map((asset) => [`${dir}${asset}-${sha256(cli(build, asset)).slice(0, 16)}`, cli(build, asset)]));
+/** `build`'s copies where a rollout's pick is downloaded from: its own release, and build-<number> in a directory of
+ * someone's own. */
+const kept = (build: string): Files => ({ ...builds(build, `../build-${build}/`), ...builds(build, `build-${build}/`) });
+const put = (dir: string, files: Files) => {
+  for (const [name, bytes] of Object.entries(files)) {
+    mkdirSync(dirname(join(dir, name)), { recursive: true });
+    writeFileSync(join(dir, name), bytes);
+  }
+};
 
-/** fleetd's edge release holding `files`, and a copy of the installer that lists `certs` and holds builds from `floor` up. */
+/** fleetd's edge release holding `files` (a name that starts with `../` is another release's), and a copy of the installer that lists `certs` and holds builds from `floor` up. */
 function release(files: Files, opts: { certs?: string[]; floor?: string } = {}) {
   const home = tempHome();
   cleanups.push(home.done);
   const feed = join(home.dir, "feed");
   const edge = join(feed, "edge");
   mkdirSync(edge, { recursive: true });
-  for (const [name, bytes] of Object.entries(files)) writeFileSync(join(edge, name), bytes);
+  put(edge, files);
   const user = join(home.dir, "home");
   mkdirSync(user);
   const bin = join(home.dir, "bin");
@@ -102,37 +118,42 @@ function release(files: Files, opts: { certs?: string[]; floor?: string } = {}) 
   /** The version of the CLI in place. */
   const has = () => (existsSync(at) ? /echo "(.*)"/.exec(readFileSync(at, "utf8"))?.[1] : undefined);
   /** What was asked of the release, in order: its files' names, and each wait. */
-  const asked = () => (existsSync(join(feed, "asked")) ? readFileSync(join(feed, "asked"), "utf8").split("\n").slice(0, -1) : []).map((line) => line.replace(`${EDGE}/`, ""));
+  const asked = () => (existsSync(join(feed, "asked")) ? readFileSync(join(feed, "asked"), "utf8").split("\n").slice(0, -1) : []).map((line) => line.replace(`${EDGE}/`, "").replace(`${RELEASES}/download/`, "../"));
   /** What the release holds once the installer has waited. */
   const next = (later: Files) => {
     mkdirSync(join(feed, "next"), { recursive: true });
-    for (const [name, bytes] of Object.entries(later)) writeFileSync(join(feed, "next", name), bytes);
+    put(join(feed, "next"), later);
   };
   return { dir: home.dir, edge, bin, install, has, asked, next };
 }
 
-/** A release fleetd signed, of `build`, with plain files beside it that name another build. */
+/** A release fleetd signed, of `build`, which its signed rollout has with everyone; the plain files beside them name
+ * other builds: release.json and SHA256SUMS 0.9.999, rollout.json 0.9.998. */
 const signedRelease = (build: string, key = KEY.key): Files => ({
   "release.signed": signFile("release", releaseJson(build), key),
+  "rollout.signed": signFile("rollout", rolloutJson(build), key),
   "release.json": releaseJson("0.9.999"),
+  "rollout.json": rolloutJson("0.9.998"),
   SHA256SUMS: sumsFile("0.9.999"),
   ...Object.fromEntries(ASSETS.map((asset) => [asset, cli("0.9.999", asset)])),
   ...builds("0.9.999"),
+  ...kept("0.9.998"),
   ...builds(build),
+  ...kept(build),
 });
 
-const plain = (names: string[]) => names.filter((name) => name === "release.json" || name === "SHA256SUMS" || ASSETS.includes(name));
+const plain = (names: string[]) => names.filter((name) => name === "release.json" || name === "rollout.json" || name === "SHA256SUMS" || ASSETS.includes(name));
 
-test("the install line installs the build its release's release.signed names, by the checksum there, and asks for no plain file", async () => {
+test("the install line installs the build its release's signed files name, by the checksum there, and asks for no plain file", async () => {
   const r = release(signedRelease("0.9.905"));
   const out = await r.install();
   expect(out.code, out.stderr).toBe(0);
   expect(r.has()).toBe(version("0.9.905"));
   expect(out.stdout + out.stderr).toContain(`edge · ${version("0.9.905")}`);
-  const mine = r.asked().filter((name) => name.startsWith("fleetd-bun-"));
+  const mine = r.asked().filter((name) => name.includes("fleetd-bun-"));
   expect(mine).toHaveLength(1);
-  expect(r.asked()).toEqual(["release.signed", mine[0]!]);
-  expect(mine[0]).toMatch(/^fleetd-bun-(linux|darwin)-(x64|arm64)-[0-9a-f]{16}$/);
+  expect(r.asked()).toEqual(["release.signed", "rollout.signed", mine[0]!]);
+  expect(mine[0]).toMatch(/^\.\.\/build-0\.9\.905\/fleetd-bun-(linux|darwin)-(x64|arm64)-[0-9a-f]{16}$/);
 });
 
 test("a release.signed that a listed key didn't sign as it is installs nothing, and no plain file is asked for in its place", async () => {
@@ -181,10 +202,28 @@ test("a release of fleetd's with no release.signed installs nothing, whatever it
   expect(plain(up.asked())).toEqual([]);
 });
 
+test("a release of fleetd's with no rollout.signed installs nothing, whatever its rollout.json says", async () => {
+  const { "rollout.signed": signed, ...unsigned } = signedRelease("0.9.905");
+  const r = release(unsigned);
+  const out = await r.install();
+  expect(out.code).toBe(1);
+  expect(out.stderr).toContain(`fleetd: download failed: ${EDGE}/rollout.signed\n`);
+  expect(r.has()).toBeUndefined();
+  // A rollout's step replaces the file: the installer looks once more, 10 s on.
+  expect(r.asked()).toEqual(["release.signed", "rollout.signed", "sleep 10", "rollout.signed"]);
+
+  const up = release(unsigned);
+  up.next({ "rollout.signed": signed! });
+  const then = await up.install();
+  expect(then.code, then.stderr).toBe(0);
+  expect(up.has()).toBe(version("0.9.905"));
+  expect(plain(up.asked())).toEqual([]);
+});
+
 test("a download that isn't the build the signed release names is refused, and nothing is installed", async () => {
   const files = signedRelease("0.9.905");
-  // One changed byte in each build, under the name the signed release gives it.
-  for (const name of Object.keys(builds("0.9.905"))) files[name] = `${files[name]}#`;
+  // One changed byte in each build, under the name the signed files give it.
+  for (const name of Object.keys({ ...builds("0.9.905"), ...kept("0.9.905") })) files[name] = `${files[name]}#`;
   const r = release(files);
   const out = await r.install();
   expect(out.code).toBe(1);
@@ -194,14 +233,15 @@ test("a download that isn't the build the signed release names is refused, and n
 });
 
 test("a signed release has no file its release.signed doesn't list: SHA256SUMS doesn't stand in", async () => {
-  const files = signedRelease("0.9.905");
+  // A release with no rollout of its own, where the CLI is the release's: the latest stable one.
+  const { "rollout.signed": _rollout, "rollout.json": _plain, ...files } = signedRelease("0.9.905");
   files["release.signed"] = signFile("release", releaseJson("0.9.905", { "fleetd-desktop-macos-universal.zip": "a".repeat(64) }), KEY.key);
-  const r = release(files);
-  const out = await r.install();
+  const r = release(Object.fromEntries(Object.entries(files).map(([name, bytes]) => [`../latest/${name}`, bytes])));
+  const out = await r.install({ FLEETD_CHANNEL: "stable" });
   expect(out.code).toBe(1);
   expect(out.stderr).toContain("fleetd: nothing to install from");
   expect(r.has()).toBeUndefined();
-  expect(r.asked()).toEqual(["release.signed"]);
+  expect(r.asked()).toEqual([`${RELEASES}/latest/download/release.signed`]);
 });
 
 test("a signed release of a build older than the installer holds installs nothing", async () => {
@@ -274,7 +314,7 @@ test("a release directory of someone's own (FLEETD_BASE_URL): its release.signed
     const install = () => r.install({ FLEETD_BASE_URL: `file://${r.edge}`, PATH: process.env.PATH });
     return { ...r, install };
   };
-  const { "release.signed": _signed, ...unsigned } = signedRelease("0.9.905");
+  const { "release.signed": _signed, "rollout.signed": _rollout, ...unsigned } = signedRelease("0.9.905");
   const own = dir(unsigned);
   const out = await own.install();
   expect(out.code, out.stderr).toBe(0);
@@ -292,9 +332,16 @@ test("a release directory of someone's own (FLEETD_BASE_URL): its release.signed
 });
 
 test("a script that lists no certificate (a fork that signs nothing) reads the plain files, as before", async () => {
-  const r = release(signedRelease("0.9.905", OTHER.key), { certs: ["\n"] });
-  const out = await r.install();
-  expect(out.code, out.stderr).toBe(0);
-  expect(r.has()).toBe(version("0.9.999"));
-  expect(r.asked()).not.toContain("release.signed");
+  // The plain rollout has 0.9.998 with everyone; a release with no rollout gives its newest build.
+  for (const [rollout, gets] of [
+    [true, "0.9.998"],
+    [false, "0.9.999"],
+  ] as const) {
+    const { "rollout.json": plainRollout, ...files } = signedRelease("0.9.905", OTHER.key);
+    const r = release(rollout ? { ...files, "rollout.json": plainRollout! } : files, { certs: ["\n"] });
+    const out = await r.install();
+    expect(out.code, out.stderr).toBe(0);
+    expect([rollout, r.has()]).toEqual([rollout, version(gets)]);
+    expect(r.asked().filter((name) => name.endsWith(".signed"))).toEqual([]);
+  }
 });

@@ -44,22 +44,26 @@ export const roundWords = (c: PrCouncil): string => `Round ${String(c.round)} of
 
 export type Fact = { readonly text: string; readonly tone?: "warning" | "danger" };
 
+/** Whether it waits only for the person holding the phone to merge it, and so has Merge. */
+export const canMerge = (pr: PrRow | undefined): boolean => pr?.state === "open" && pr.queue?.canMerge === true && councilOf(pr)?.verdict !== "needs-you";
+
 /**
  * A chat card's line: where it is, its checks, its review, a dot between each. A review stopped for a person says
  * so in amber in place of where it is, with the recommended choice for the card's button (never Merge as is); one
  * with a must-fix open, or a failed check, is red.
  */
-export const cardFacts = (pr: PrRow): { readonly parts: readonly Fact[]; readonly choice?: PrCouncilChoice } => {
+export const cardFacts = (pr: PrRow): { readonly parts: readonly Fact[]; readonly choice?: PrCouncilChoice; readonly merge?: true } => {
   const council = councilOf(pr);
   const summary = reviewsShort(pr);
   const tone = summary?.tone;
   const where = tone === "needs-you" ? undefined : stateLine(pr).word;
-  const checks = pr.checks === undefined ? undefined : checksWord(pr.checks);
+  const checks = pr.checks === undefined ? undefined : checksWord(pr.checks, pr);
   const review = summary?.text;
   const parts: Fact[] = [];
   if (where !== undefined) parts.push({ text: where });
   if (checks !== undefined) parts.push(checks.tone === "failed" ? { text: checks.text, tone: "danger" } : { text: checks.text });
   if (review !== undefined && review !== "") parts.push(tone === "needs-you" ? { text: review, tone: "warning" } : tone === "failed" ? { text: review, tone: "danger" } : { text: review });
   const choice = council !== undefined && tone === "needs-you" ? primaryChoice(council) : undefined;
-  return choice === undefined ? { parts } : { parts, choice };
+  if (choice !== undefined) return { parts, choice };
+  return canMerge(pr) ? { parts, merge: true } : { parts };
 };

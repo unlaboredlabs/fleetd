@@ -163,7 +163,7 @@ export function register(tools: Registry): void {
     const before = summaryOf(hub, r);
     const archive = input.archived !== false;
     if (archive === (before.archivedAt !== undefined)) return { project: before };
-    kept.setArchived(hub.db.conn, r, archive ? hub.clock.now() : undefined);
+    kept.setArchived(hub.db.conn, r, archive ? hub.clock.now() : undefined, caller.person);
     if (archive) await stopLead(hub, r);
     const project = summaryOf(hub, r);
     changed(hub, project, `${project.title} ${archive ? "archived" : "back"}`);

@@ -56,6 +56,8 @@ export const WAIT_UNSTARTED = "unstarted";
 export const WAIT_BLOCKED = "blocked";
 export const WAIT_REGEN = "regen";
 export const WAIT_PERSON = "person";
+/** A `WAIT_PERSON` wait's state once its person was told the change is theirs to merge; others name what else it waits for. */
+export const READY_TO_MERGE = "told";
 export const WAIT_BACK = "back";
 export const WAIT_OWN_RED = "own_red";
 export const WAIT_CI = "ci";
@@ -109,6 +111,7 @@ export function encode(c: Change): string {
   if (c.lastError !== undefined) out.lastError = c.lastError;
   if (c.mergedSha !== undefined) out.mergedSha = c.mergedSha;
   if (c.mergeRule !== undefined) out.mergeRule = c.mergeRule;
+  if (c.mergeAsked !== undefined) out.mergeAsked = c.mergeAsked;
   if (c.byHand === true) out.byHand = true;
   if (c.urgent === true) out.urgent = true;
   if (c.after !== undefined && c.after.length > 0) out.after = c.after;

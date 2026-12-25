@@ -1,10 +1,10 @@
 // The `pair_codes` table (mac.rs): one-time `XXXX-XXXX` codes a
 // device trades at POST /pair for a human key, invites (a code bound to a person, valid 7 days), and the agents'
 // Mac's six-digit setup codes (a row with `machine_id` set).
-import type { Invite, InviteState, MacCodeState, Person, PersonId, Role } from "../../shared/contracts.ts";
+import type { HubRole, Invite, InviteState, MacCodeState, Person, PersonId, Role } from "../../shared/contracts.ts";
 import { ENROLL_CODE_ID_LEN, SPENT_CODE_KEPT_MS, base32 } from "../auth/nodes.ts";
 import { sha256 } from "../auth/index.ts";
-import { cleanName } from "../people/roles.ts";
+import { cleanName, roleOf } from "../people/roles.ts";
 import type { HubDb } from "../store/db.ts";
 import { isoMs } from "../store/time.ts";
 import type { Database } from "bun:sqlite";
@@ -59,6 +59,19 @@ export type MintedCode = { code: string; expiresAt: string };
 
 /** What a burned code was minted with. */
 export type Redeemed = { name?: string; role: Role; personId?: PersonId; inviteId?: string; createdBy?: PersonId };
+
+/**
+ * What an invite says before anyone joins by it (POST /pair/look): who sent it, into which workspace, as what, and
+ * whether it still works. `own`: one more device for the person who made it.
+ */
+export type InviteLook = {
+  state: InviteState;
+  person: string;
+  role: HubRole;
+  own: boolean;
+  invitedBy?: string;
+  workspace?: string;
+};
 
 export class RedeemError extends Error {
   constructor(readonly kind: "invalid" | "expired") {
@@ -154,19 +167,20 @@ export class PairCodes {
 
   /**
    * An invite for `person`, valid for 7 days: the device that redeems it gets a key of theirs with admin on every
-   * machine, which their role caps each time the key is verified.
+   * machine, which their role caps each time the key is verified. `workspace` is what the inviter's app calls this
+   * workspace, for the person joining to read: a workspace has no name of its own.
    */
-  createInvite(person: Person, createdBy: PersonId | undefined): { minted: MintedCode; invite: Invite } {
+  createInvite(person: Person, createdBy: PersonId | undefined, workspace?: string): { minted: MintedCode; invite: Invite } {
     const now = this.now();
     const expires = now + INVITE_TTL_MS;
     const code = newCode();
     const inviteId = `inv_${base32(crypto.getRandomValues(new Uint8Array(5)))}`;
     this.db.conn
       .query(
-        `INSERT INTO pair_codes (hash, name, expires_ms, role, created_ms, person_id, invite_id, created_by)
-         VALUES (?, NULL, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO pair_codes (hash, name, expires_ms, role, created_ms, person_id, invite_id, created_by, workspace)
+         VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(hash(normalize(code) as string), expires, "admin", now, person.personId, inviteId, createdBy ?? null);
+      .run(hash(normalize(code) as string), expires, "admin", now, person.personId, inviteId, createdBy ?? null, workspace ?? null);
     return { minted: { code, expiresAt: isoMs(expires) }, invite: inviteOn(this.db.conn, inviteId, now) as Invite };
   }
 
@@ -202,6 +216,29 @@ export class PairCodes {
     return this.db.conn
       .query("DELETE FROM pair_codes WHERE coalesce(used_ms, revoked_ms, expires_ms) < ?")
       .run(this.now() - SPENT_CODE_KEPT_MS).changes;
+  }
+
+  /** The invite `code` is, spent or not, "code" for one from `fleetd pair`; undefined when this workspace has none. */
+  look(code: string): InviteLook | "code" | undefined {
+    const canon = normalize(code);
+    if (canon === undefined) return undefined;
+    const row = this.db.conn
+      .query<InviteRow & { workspace: string | null; person_role: string | null; removed_ms: number | null }, [string]>(
+        `SELECT ${INVITE_COLUMNS}, c.workspace, p.role AS person_role, p.removed_ms FROM ${INVITE_FROM}
+         WHERE c.hash = ? AND c.machine_id IS NULL`,
+      )
+      .get(hash(canon));
+    if (!row) return undefined;
+    if (row.invite_id === null) return "code";
+    const { state, person, createdBy } = inviteRow(row, this.now());
+    return {
+      state: state === "open" && row.removed_ms !== null ? "revoked" : state,
+      person: person.name,
+      role: roleOf(row.person_role ?? ""),
+      own: createdBy?.personId === person.personId,
+      ...(createdBy === undefined ? {} : { invitedBy: createdBy.name }),
+      ...(row.workspace === null ? {} : { workspace: row.workspace }),
+    };
   }
 
   /** Burns the code; returns what it was minted with. Throws a RedeemError. */

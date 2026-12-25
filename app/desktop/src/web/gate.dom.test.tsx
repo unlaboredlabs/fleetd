@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { UiProvider } from "../renderer/ui";
 import { Gate, type GateActions, type GateView } from "./Gate";
 import type { AccountPreviewOutcome, DeleteAccountOutcome } from "../shared/cloud";
-import type { WebFailure } from "./session";
+import { removedLine, type WebFailure } from "./session";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -51,6 +51,12 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+});
+
+it("a removed person reads which workspace they are no longer in, and whom to ask", async () => {
+  await show({ at: "no-team", email: "lee@example.com", removed: removedLine(["Lantern Workshop"]) });
+  expect(document.body.querySelector("h1")?.textContent).toBe("You’re no longer in Lantern Workshop");
+  expect(document.body.textContent).toContain("Ask its owner if that’s a mistake.");
 });
 
 it("no workspace: Delete account reads what goes, asks for the email typed back, and starts the page over", async () => {

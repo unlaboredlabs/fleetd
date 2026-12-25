@@ -4,7 +4,7 @@ import { shortRef } from "../../../shared/gitHost.ts";
 import type { PrRow } from "../../../shared/contracts";
 import type { Moving } from "../train/model";
 import { councilOf, isMerged } from "./councilWords";
-import { checksShort, isOpen, reviewsShort, stateLine, type StateLine, type Tone, waitsOn } from "./words";
+import { checksShort, isOpen, reviewsShort, saysItsWait, stateLine, type StateLine, type Tone, withFleetd } from "./words";
 
 export type Item =
   | { readonly kind: "group"; readonly label: string; readonly count: number }
@@ -19,20 +19,21 @@ export type Item =
 /** The train's tag on a hold, which an older hub sent with a held PR's reason. */
 const HELD = "held: ";
 
-/** Why the train holds a PR or sent it back, as a person reads it: without the "held: " tag or markdown code marks. */
+/** What a PR waits for, as a person reads it: the train's reason without its "held: " tag or markdown code marks, else where it stands. */
 const whyOf = (row: PrRow): string | undefined => {
+  if (saysItsWait(row.queue)) return stateLine(row).sentence;
   const said = row.queue?.reason?.trim().replaceAll(/`([^`]*)`/gu, "$1");
-  if (said === undefined || said === "") return undefined;
+  if (said === undefined || said === "") return withFleetd(row) ? stateLine(row).sentence : undefined;
   return said.startsWith(HELD) ? said.slice(HELD.length) : said;
 };
 
-/** Where an open PR stands, for its group: it needs a look (failed, held, or changes asked for), the train has it, or neither. */
+/** Where an open PR stands, for its group: it needs a person's look, fleetd has it on its way, or neither. */
 export const openGroup = (row: PrRow): "look" | "train" | "open" => {
   const meta = rowMeta(row);
   // A review stopped at a limit waits for a person's choice while the train holds it in review.
-  if (waitsOn(row.queue) !== undefined || meta.state.tone === "needs-you" || meta.review?.tone === "needs-you") return "look";
+  if (meta.state.tone === "needs-you" || meta.review?.tone === "needs-you") return "look";
   if (meta.state.tone === "failed" || meta.checks?.tone === "failed" || meta.review?.tone === "failed") return "look";
-  return row.queue !== undefined ? "train" : "open";
+  return withFleetd(row) ? "train" : "open";
 };
 
 const keyOf = (pr: { readonly repo: string; readonly number: number }): string => `${pr.repo.toLowerCase()}#${pr.number}`;
@@ -99,7 +100,7 @@ export const rowMeta = (row: PrRow): RowMeta => {
     // A stopped review's hold repeats its why; the review word says it.
     why: open && councilOf(row)?.verdict !== "needs-you" ? whyOf(row) : undefined,
     state: stateLine(row),
-    checks: row.checks === undefined || checksSaid || !open ? undefined : checksShort(row.checks),
+    checks: row.checks === undefined || checksSaid || !open ? undefined : checksShort(row.checks, row),
     // On the train, its state word already says it passed review; one verdict says more ("1 follow-up"), so it stays.
     review: !open || (row.queue !== undefined && review?.tone === "done" && councilOf(row) === undefined) ? undefined : review,
   };

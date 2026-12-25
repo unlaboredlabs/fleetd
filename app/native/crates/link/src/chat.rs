@@ -32,7 +32,7 @@ impl MessageIn {
         )
     }
 
-    /// Whether it belongs in the chat: messages, what waits on the person now, and new bots' cards.
+    /// Whether it belongs in the chat: messages, what waits on the person now, new bots' cards, and who stopped the bot.
     pub fn visible(&self) -> bool {
         if let Some(item) = &self.item {
             let item = item.json();
@@ -42,6 +42,7 @@ impl MessageIn {
             return import.state == "open";
         }
         self.author != Who::System
+            || self.stop
             || self
                 .remembered
                 .as_ref()
@@ -722,6 +723,7 @@ pub mod tests {
         assert!(secret("open").visible() && !secret("fulfilled").visible());
         assert!(!read(r#""author":"system","text":"merged""#).visible());
         assert!(read(r#""author":"system","text":"?","remembered":{"hold":"waiting"}"#).visible());
+        assert!(read(r#""author":"system","text":"Max stopped it","stop":true"#).visible());
     }
 
     #[test]

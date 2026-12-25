@@ -1,9 +1,13 @@
 // Search, as chat apps': the chats whose name matches, then the messages that say it, newest first, each with the
-// words around the match. The hub has no search of its own, so it runs over what the phone holds: each chat's newest
-// page (read when search opens, session.ts) and whatever was opened. Pure, so it is unit-tested.
+// words around the match. It runs over what the phone holds, so it answers at once: each chat's newest page (read when
+// search opens, session.ts) and whatever was opened. The hub's own search adds the rest (found.ts). Pure, so it is
+// unit-tested.
 import type { ChatMessage } from "./desktop";
 import { previewText } from "./markdown";
 import type { Key } from "./store";
+
+/** Places in a text, each [start, end). */
+export type Marks = readonly (readonly [number, number])[];
 
 export interface MessageHit {
   readonly key: Key;
@@ -13,13 +17,15 @@ export interface MessageHit {
   readonly author: ChatMessage["author"];
   /** The message's words around the match, on one line. */
   readonly snippet: string;
-  /** Where the match is in the snippet: [start, end). */
-  readonly match: readonly [number, number];
+  /** Where the matches are in the snippet. */
+  readonly marks: Marks;
+  /** Who wrote it, when that isn't the bot; "You" for a person's when left out. */
+  readonly who?: string | undefined;
 }
 
 /** Words before the match a snippet keeps, so the match shows near the start of a one-line preview. */
 const LEAD = 24;
-const MAX_HITS = 60;
+export const MAX_HITS = 60;
 
 const fold = (s: string): string => s.toLowerCase();
 
@@ -72,21 +78,21 @@ const plainOf = (m: ChatMessage, blocks: boolean): CachedPlain => {
   return entry;
 };
 
-const cutSnippet = (plain: string, folded: string, needle: string, queryLen: number): { snippet: string; match: readonly [number, number] } | undefined => {
+const cutSnippet = (plain: string, folded: string, needle: string, queryLen: number): { snippet: string; marks: Marks } | undefined => {
   const at = folded.indexOf(needle);
   if (at < 0) return undefined;
   const cut = at > LEAD ? plain.lastIndexOf(" ", at - LEAD) + 1 || at - LEAD : 0;
   const lead = cut > 0 ? "…" : "";
   const snippet = lead + plain.slice(cut);
   const start = at - cut + lead.length;
-  return { snippet, match: [start, start + queryLen] };
+  return { snippet, marks: [[start, start + queryLen]] };
 };
 
 /**
  * A message's words around `query`, or undefined when it doesn't say it. `blocks`: a lead's or agent's words, whose
  * fleetd-block fences never show as their JSON; a person's are the code they wrote.
  */
-export const snippetOf = (text: string, query: string, blocks: boolean): { snippet: string; match: readonly [number, number] } | undefined => {
+export const snippetOf = (text: string, query: string, blocks: boolean): { snippet: string; marks: Marks } | undefined => {
   if (query === "") return undefined;
   const needle = fold(query);
   if (!blocks || !text.includes("fleetd-block")) {

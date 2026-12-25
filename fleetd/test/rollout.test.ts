@@ -18,6 +18,11 @@ const b = (n: number, more: Partial<RolloutBuild> = {}): RolloutBuild => ({
 });
 const fast = (bucket: number): Picker => ({ ring: "everyone", bucket, speed: "fast" });
 
+test("a build newer than the one going out stays, and the reason says which is which", () => {
+  const r: Rollout = { builds: [b(2), b(1, { passedAt: ago(5) })] };
+  expect(pick(r, fast(70), b(2).version, NOW)).toEqual({ kind: "stay", why: "it runs a newer build than the one going out to workspaces now" });
+});
+
 test("halted builds go to nobody new; a pulled one sends its hubs back to the build before", () => {
   const halted: Rollout = { builds: [b(2, { passedAt: ago(4), haltedAt: ago(1) }), b(1, { passedAt: ago(5) })] };
   expect(pick(halted, fast(0), b(1).version, NOW)).toMatchObject({ kind: "stay" });

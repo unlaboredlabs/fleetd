@@ -107,3 +107,7 @@ export const aboutVersions = (version: string, mac: boolean): { applicationVersi
   if (mac) return { applicationVersion: label, version: raw };
   return { applicationVersion: label === raw ? raw : `${label} (${raw})` };
 };
+
+/** Seconds without a use before the app restarts itself into a downloaded update (main/quiet.ts): a coffee, not a glance
+ * at another window. The docs name it (updating-and-uninstall.md). */
+export const RESTART_AFTER_S = 10 * 60;

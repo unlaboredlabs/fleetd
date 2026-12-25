@@ -940,7 +940,7 @@ const customServer = (name: string): McpServer =>
   }) as McpServer;
 const SEND = { to: "ada@example.com", body: "hi" };
 
-test("on Always and When unsure a send through a custom connection waits for the person, goes out once after a yes and never after a no", async () => {
+test("on Every send and When unsure a send through a custom connection waits for the person, goes out once after a yes and never after a no", async () => {
   for (const mode of ["ask", "checker"] as const) {
     const lead = leadIn(mode);
     mcpServers(lead.hub).put(customServer("crm"));
@@ -1022,7 +1022,7 @@ for (const model of GATEWAY_LEADS) {
   });
 }
 
-test("on Always and When unsure a custom connection's reads, plain writes and unknown names run unasked, and so does the shell", async () => {
+test("on Every send and When unsure a custom connection's reads, plain writes and unknown names run unasked, and so does the shell", async () => {
   for (const mode of ["ask", "checker"] as const) {
     const lead = leadIn(mode);
     mcpServers(lead.hub).put(customServer("crm"));

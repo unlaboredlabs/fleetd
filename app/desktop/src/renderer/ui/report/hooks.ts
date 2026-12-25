@@ -1,6 +1,5 @@
-// What every report block reads from the page: its own width, the resolved theme and text widths.
+// What every report block reads from the page: its own width and text widths.
 import { useEffect, useRef, useState, type RefObject } from "react";
-import type { ReportTheme } from "../../../shared/reportBlocks";
 import { observeSize } from "../text/observeSize";
 
 /** The element's content width, kept as it resizes; 0 before the first measure. */
@@ -18,19 +17,6 @@ export function useWidth<T extends HTMLElement>(): [RefObject<T | null>, number]
     return observeSize(el, read);
   }, []);
   return [ref, width];
-}
-
-const themeNow = (): ReportTheme => (document.documentElement.dataset["theme"] === "dark" ? "dark" : "light");
-
-/** The theme <html> shows (applyTheme's data-theme), following it as it changes. */
-export function useReportTheme(): ReportTheme {
-  const [theme, setTheme] = useState(themeNow);
-  useEffect(() => {
-    const watch = new MutationObserver(() => setTheme(themeNow()));
-    watch.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
-    return () => watch.disconnect();
-  }, []);
-  return theme;
 }
 
 let canvas: CanvasRenderingContext2D | null | undefined;

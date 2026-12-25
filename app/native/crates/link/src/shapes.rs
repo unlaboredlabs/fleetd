@@ -118,6 +118,7 @@ wire! {
         item "item": Option<Raw>,
         import "vaultImport": Option<ImportCard>,
         remembered "remembered": Option<Remembered>,
+        stop "stop": bool,
         request "clientRequestId": Option<String>,
         stopped "turnStopped": bool,
         failed "turnFailed": Option<String>,

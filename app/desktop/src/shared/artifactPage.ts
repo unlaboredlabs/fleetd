@@ -2,7 +2,7 @@
 // it, and the page with that script put first. Shared by the desktop's fleetd-artifact:// pages (main/artifactFrames.ts),
 // the web app's (src/web/shell.ts, served by fleetd cloud on the team's own address, never the web app's) and the
 // cloud's frames route (the fleetd package's `apps/artifact_page`), so every one runs the same fence. No Node or DOM here.
-import { ARTIFACT_LINK } from "./artifactLink";
+import { ARTIFACT_LINK, ARTIFACT_USED } from "./artifactLink";
 
 /** What an artifact's page may do: run its own scripts and styles; load nothing. */
 export const ARTIFACT_CSP = [
@@ -26,7 +26,7 @@ export const ARTIFACT_CSP = [
 /**
  * The page's first script, holding its key. It takes itself out of the document, so the page's code never reads the
  * key (and fetching its own source is refused). A person's click on a link (a trusted event; a script's click isn't)
- * goes to the app's page instead of navigating the frame.
+ * goes to the app's page instead of navigating the frame, and so does word that the person reads it or entered something here.
  *
  * WebRTC's constructors go from every window the page can reach, and the page gets no frame, whose fresh window would
  * bring them back (the sandbox gives a frame's child its own origin today, but the fence doesn't count on it): making
@@ -107,6 +107,15 @@ export const first = (key: string): string => `<script>(() => {
     e.preventDefault();
     if (e.isTrusted) post({ ${ARTIFACT_LINK}: a.href, key: "${key}" }, "*");
   }, true);
+  let told = -Infinity;
+  const used = (e) => {
+    if (!e.isTrusted) return;
+    if (e.type === "input") window.removeEventListener("input", used, true);
+    else if (e.timeStamp - told < 30000) return;
+    told = e.timeStamp;
+    post({ ${ARTIFACT_USED}: e.type === "input" ? "entered" : "read", key: "${key}" }, "*");
+  };
+  for (const type of ["input", "keydown", "pointerdown", "pointermove", "wheel"]) window.addEventListener(type, used, { capture: true, passive: true });
 })();</script>`;
 
 const DOCTYPE = /^\s*<!doctype[^>]*>/iu;
