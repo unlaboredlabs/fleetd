@@ -1815,9 +1815,11 @@ static NSDictionary *cmdTree(NSDictionary *req) {
   };
   NSDictionary *tree = walkAxNode(rootEl, 0, snap, &st);
   // WebKit/Chromium lazily hydrates its remote AXWebArea after the first AXChildren query following
-  // AXEnhancedUserInterface; re-walk once after a brief beat so the very first tree call includes web content.
-  if (firstEnable && isBrowserBundleId(resolvedBundleId) && !treeHasWebArea(tree)) {
-    usleep(220 * 1000);
+  // AXEnhancedUserInterface; look again until it is there, so the very first tree call includes web content. Chrome
+  // takes a good two seconds; a window without a page only waits this once.
+  const BOOL awaitPage = firstEnable && isBrowserBundleId(resolvedBundleId);
+  for (int i = 0; i < 20 && awaitPage && !treeHasWebArea(tree) && !atomic_load(&gStopRequested); i++) {
+    usleep(200 * 1000);
     [snap.elements removeAllObjects];
     st.nodeCount = 0;
     st.truncated = NO;
@@ -1839,23 +1841,86 @@ static NSDictionary *cmdTree(NSDictionary *req) {
   return res;
 }
 
-static AXUIElementRef findDescendantMatchingTitle(AXUIElementRef root, NSString *needle, int maxDepth) {
-  if (!root || maxDepth < 0) return NULL;
-  if (axIsSecureElement(root)) return NULL;
-  NSString *title = axCopyString(root, kAXTitleAttribute);
-  NSString *desc = axCopyString(root, kAXDescriptionAttribute);
-  NSString *val = axCopySafeValue(root);
-  if ((title && [title caseInsensitiveCompare:needle] == NSOrderedSame) ||
-      (desc && [desc caseInsensitiveCompare:needle] == NSOrderedSame) ||
-      (val && [val caseInsensitiveCompare:needle] == NSOrderedSame)) {
-    return root;
+static BOOL axIsNamed(AXUIElementRef el, NSString *name) {
+  NSString *title = axCopyString(el, kAXTitleAttribute);
+  NSString *desc = axCopyString(el, kAXDescriptionAttribute);
+  NSString *val = axCopySafeValue(el);
+  return (title && [title caseInsensitiveCompare:name] == NSOrderedSame) ||
+         (desc && [desc caseInsensitiveCompare:name] == NSOrderedSame) ||
+         (val && [val caseInsensitiveCompare:name] == NSOrderedSame);
+}
+
+// The caller releases what it returns: the list it was found in, which holds it, is gone by then. `root` itself is
+// no match: a popup's own value is the option chosen now.
+static AXUIElementRef copyDescendantNamed(AXUIElementRef root, NSString *name, int maxDepth) {
+  if (!root || maxDepth < 1) return NULL;
+  CFArrayRef children = (CFArrayRef)CFBridgingRetain(axCopyChildren(root));
+  AXUIElementRef found = NULL;
+  for (CFIndex i = 0; !found && i < CFArrayGetCount(children); i++) {
+    AXUIElementRef child = (AXUIElementRef)CFArrayGetValueAtIndex(children, i);
+    if (axIsSecureElement(child)) continue;
+    found = axIsNamed(child, name) ? (AXUIElementRef)CFRetain(child) : copyDescendantNamed(child, name, maxDepth - 1);
   }
-  NSArray *children = axCopyChildren(root);
-  for (id obj in children) {
-    AXUIElementRef found = findDescendantMatchingTitle((__bridge AXUIElementRef)obj, needle, maxDepth - 1);
-    if (found) return found;
+  CFRelease(children);
+  return found;
+}
+
+static AXUIElementRef copyParent(AXUIElementRef el) {
+  CFTypeRef parent = NULL;
+  if (AXUIElementCopyAttributeValue(el, kAXParentAttribute, &parent) != kAXErrorSuccess || !parent) return NULL;
+  if (CFGetTypeID(parent) == AXUIElementGetTypeID()) return (AXUIElementRef)parent;
+  CFRelease(parent);
+  return NULL;
+}
+
+static AXUIElementRef copyMenuIn(AXUIElementRef el) {
+  for (id child in axCopyChildren(el)) {
+    AXUIElementRef menu = (__bridge AXUIElementRef)child;
+    if ([axCopyString(menu, kAXRoleAttribute) isEqualToString:@"AXMenu"]) return (AXUIElementRef)CFRetain(menu);
   }
   return NULL;
+}
+
+// What holds the page `el` is on, the outermost one for a list in a frame; NULL when it is on none.
+static AXUIElementRef copyPageHolder(AXUIElementRef el) {
+  AXUIElementRef holder = NULL;
+  AXUIElementRef cur = (AXUIElementRef)CFRetain(el);
+  for (int i = 0; cur && i < 100; i++) {
+    AXUIElementRef parent = copyParent(cur);
+    if (parent && [axCopyString(cur, kAXRoleAttribute) isEqualToString:@"AXWebArea"]) {
+      if (holder) CFRelease(holder);
+      holder = (AXUIElementRef)CFRetain(parent);
+    }
+    CFRelease(cur);
+    cur = parent;
+  }
+  if (cur) CFRelease(cur);
+  return holder;
+}
+
+// The menu that stands in `el` or in what `el` is in: Chrome shows a page's list right beside the page, Safari further up.
+static AXUIElementRef copyMenuFrom(AXUIElementRef el) {
+  AXUIElementRef cur = (AXUIElementRef)CFRetain(el);
+  for (int i = 0; cur && i < 100; i++) {
+    AXUIElementRef menu = copyMenuIn(cur);
+    AXUIElementRef parent = menu ? NULL : copyParent(cur);
+    CFRelease(cur);
+    if (menu) return menu;
+    cur = parent;
+  }
+  if (cur) CFRelease(cur);
+  return NULL;
+}
+
+// Waits up to a second for such a menu to show (then returned), or for the one there to be gone.
+static AXUIElementRef awaitMenuFrom(AXUIElementRef el, BOOL shown) {
+  AXUIElementRef menu = copyMenuFrom(el);
+  for (int i = 0; i < 20 && (menu != NULL) != shown && !atomic_load(&gStopRequested); i++) {
+    if (menu) CFRelease(menu);
+    usleep(50 * 1000);
+    menu = copyMenuFrom(el);
+  }
+  return menu;
 }
 
 static AXUIElementRef findScrollAreaAncestor(AXUIElementRef el) {
@@ -1968,26 +2033,49 @@ static NSDictionary *cmdAct(NSDictionary *req) {
   if ([op isEqualToString:@"choose"]) {
     NSString *option = [req[@"option"] isKindOfClass:[NSString class]] ? req[@"option"] : nil;
     if (option.length > 0) {
-      // First look among existing children (e.g. AXTabGroup, AXRadioGroup, AXList, AXMenu).
-      AXUIElementRef match = findDescendantMatchingTitle(el, option, 4);
-      if (!match && ([role isEqualToString:@"AXPopUpButton"] || [role isEqualToString:@"AXMenuButton"] || [role isEqualToString:@"AXComboBox"])) {
+      const BOOL popup = [role isEqualToString:@"AXPopUpButton"] || [role isEqualToString:@"AXMenuButton"] || [role isEqualToString:@"AXComboBox"];
+      // For a list on a page, a browser shows a menu of the Mac's own outside it, a moment later. Only a choice made
+      // there is whole: one made on the page leaves that menu standing, and picking the option chosen already clears it.
+      AXUIElementRef holder = popup ? copyPageHolder(el) : NULL;
+      AXUIElementRef menu = holder ? copyMenuFrom(holder) : NULL;
+      if (holder && !menu) {
+        AXUIElementPerformAction(el, kAXPressAction);
+        menu = awaitMenuFrom(holder, YES);
+      }
+      // Else first look among existing children (e.g. AXTabGroup, AXRadioGroup, AXList, AXMenu).
+      AXUIElementRef match = copyDescendantNamed(menu ?: el, option, 4);
+      if (!match && popup && !holder) {
         // Open menu/popup, locate matching menu item, press it.
         AXUIElementPerformAction(el, kAXPressAction);
         usleep(120 * 1000);
-        match = findDescendantMatchingTitle(el, option, 4);
+        match = copyDescendantNamed(el, option, 4);
       }
       if (!match) {
-        // Cancel open popup if we opened one.
-        AXUIElementPerformAction(el, kAXCancelAction);
+        // Cancel open popup if we opened one: most take it on their menu, not themselves.
+        if (!menu) menu = copyMenuIn(el);
+        AXUIElementPerformAction(menu ?: el, kAXCancelAction);
+        if (menu) CFRelease(menu);
+        if (holder) CFRelease(holder);
         return @{ @"ok": @NO, @"code": @"not_found", @"error": [NSString stringWithFormat:@"No matching option was found under %@.", role] };
       }
       if (axIsSecureOrInsideSecure(match)) {
+        CFRelease(match);
+        if (menu) CFRelease(menu);
+        if (holder) CFRelease(holder);
         return @{ @"ok": @NO, @"code": @"forbidden", @"error": @"Password and secure fields are left alone." };
       }
       AXError err = AXUIElementPerformAction(match, kAXPressAction);
       if (err != kAXErrorSuccess) {
         err = AXUIElementSetAttributeValue(match, kAXSelectedAttribute, kCFBooleanTrue);
       }
+      CFRelease(match);
+      if (menu) {
+        // The page takes nothing else until its menu is gone.
+        CFRelease(menu);
+        menu = awaitMenuFrom(holder, NO);
+        if (menu) CFRelease(menu);
+      }
+      if (holder) CFRelease(holder);
       if (err != kAXErrorSuccess) {
         return @{ @"ok": @NO, @"code": @"ax_action_failed", @"error": [NSString stringWithFormat:@"Could not choose that option (AXError %d).", (int)err] };
       }

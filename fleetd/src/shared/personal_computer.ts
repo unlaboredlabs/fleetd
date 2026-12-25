@@ -139,18 +139,18 @@ export function pcMissingPermissionMessage(computerName: string, missing: readon
   if (hasAx && hasSr) {
     return (
       `Accessibility and Screen Recording permissions aren't turned on for fleetd on ${computerName}. ` +
-      "Ask the person to allow them in fleetd's permissions prompt (or System Settings › Privacy & Security) and try again."
+      "Ask the person to allow them in fleetd's permissions prompt (or System Settings › Privacy & Security, where macOS 27 names them Device Control and Data Access and Screen & System Audio Recording) and try again."
     );
   }
   if (hasSr) {
     return (
       `Screen Recording permission isn't turned on for fleetd on ${computerName}. ` +
-      "Ask the person to allow Screen Recording in fleetd's permissions prompt (or System Settings › Privacy & Security › Screen Recording) and try again."
+      "Ask the person to allow Screen Recording in fleetd's permissions prompt (or System Settings › Privacy & Security › Screen Recording, named Screen & System Audio Recording since macOS 15) and try again."
     );
   }
   return (
     `Accessibility permission isn't turned on for fleetd on ${computerName}. ` +
-    "Ask the person to allow Accessibility in fleetd's permissions prompt (or System Settings › Privacy & Security › Accessibility) and try again."
+    "Ask the person to allow Accessibility in fleetd's permissions prompt (or System Settings › Privacy & Security › Accessibility, named Device Control and Data Access since macOS 27) and try again."
   );
 }
 /** What the person's computer is actively running right now, shown in the app's indicator and Stop control. */

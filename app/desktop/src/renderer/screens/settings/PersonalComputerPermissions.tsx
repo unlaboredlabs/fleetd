@@ -3,6 +3,7 @@
 import { Check } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  macPermissionNames,
   permissionActionPhrase,
   type MacPersonalPermissionKind,
   type MacPersonalPermissionPrompt,
@@ -36,6 +37,7 @@ export function PersonalComputerPermissionsDialog({
   const setPrimaryAction = useCallback((node: HTMLButtonElement | null) => {
     primaryActionRef.current = node;
   }, []);
+  const names = macPermissionNames(status.macOS);
   const bothAllowed = status.screenRecording && status.accessibility;
   const firstMissing: MacPersonalPermissionKind | null = !status.screenRecording
     ? "screen_recording"
@@ -72,7 +74,7 @@ export function PersonalComputerPermissionsDialog({
         <div className={s.list} role="list" aria-label="macOS permissions">
           <PermissionRow
             kind="screen_recording"
-            title="Screen Recording"
+            title={names.screen_recording}
             hint="Lets bots see your screen and the windows on it."
             allowed={status.screenRecording}
             primary={firstMissing === "screen_recording"}
@@ -82,7 +84,7 @@ export function PersonalComputerPermissionsDialog({
           />
           <PermissionRow
             kind="accessibility"
-            title="Accessibility"
+            title={names.accessibility}
             hint="Lets bots read app controls and act without moving your pointer."
             allowed={status.accessibility}
             primary={firstMissing === "accessibility"}
@@ -100,13 +102,13 @@ export function PersonalComputerPermissionsDialog({
         ) : (
           <p className={s.footnote}>
             {!status.screenRecording
-              ? "In System Settings, turn on fleetd. macOS may ask to quit and reopen fleetd after Screen Recording is enabled."
-              : "In System Settings › Privacy & Security › Accessibility, turn on fleetd. This window updates as soon as it is on."}
+              ? `In System Settings, turn on fleetd. macOS may ask to quit and reopen fleetd after ${names.screen_recording} is enabled.`
+              : `In System Settings › Privacy & Security › ${names.accessibility}, turn on fleetd. This window updates as soon as it is on.`}
           </p>
         )}
 
         <p className={s.footnote} data-mac-permissions-disclosure="">
-          Commands run by bots on this Mac share the Screen Recording and Accessibility permissions you grant to fleetd.
+          Commands run by bots on this Mac share the {names.screen_recording} and {names.accessibility} permissions you grant to fleetd.
         </p>
 
         {error ? (
