@@ -18,6 +18,7 @@ mod plan;
 mod pulls;
 mod screens;
 mod settings;
+mod skills;
 mod time;
 
 use rune::{App, AppSpec, Cx, El};
@@ -94,6 +95,7 @@ fn main() {
             find::ALL,
             newbot::ALL,
             automations::ALL,
+            skills::ALL,
             settings::ALL,
             models::ALL,
             factory::ALL,
