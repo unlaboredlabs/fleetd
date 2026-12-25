@@ -12,6 +12,8 @@ pub const TOAST: WakeKey = WakeKey::new(4);
 /// The bot in its answer's place: when its words may change.
 pub const TURN: WakeKey = WakeKey::new(5);
 pub const LIGHT: WakeKey = WakeKey::new(6);
+/// A message to look at, in view for a moment: it is seen then.
+pub const LOOK: WakeKey = WakeKey::new(22);
 
 /// How long after the last move a list still counts as scrolling, in seconds.
 const ROLLS: f64 = 0.12;

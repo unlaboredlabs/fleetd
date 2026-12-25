@@ -1,8 +1,9 @@
 // A file in a message as a card: its kind's glyph, name, kind and size, with Open and Save. Open shows a table, a
 // sheet, a note, JSON, a PDF, text or code in the wide panel (screens/files), reading only what it shows; Word,
 // PowerPoint and zips open in this computer's app for their type, where main reads the file from the workspace
-// (main/files.ts), or save on the web. A lead's `file` block, and any file a message carries that isn't an image. While
-// one comes, the card says how much ("4.1 of 20.3 MB") over a thin bar along its foot, and Cancel stops it.
+// (main/files.ts), or save on the web. A lead's `file` block, and any file a message carries that isn't an image. A
+// file sent again corrected says which version each card is ("Version 2"). While one comes, the card says how much
+// ("4.1 of 20.3 MB") over a thin bar along its foot, and Cancel stops it.
 import { Download, File, FileArchive, FileImage, FileSpreadsheet, FileText, Presentation, type LucideIcon } from "lucide-react";
 import { glyphOf, type FileGlyph } from "../../../../shared/files";
 import { useDataLayer } from "../../../src/data/react";
@@ -10,6 +11,7 @@ import { kindWord } from "../../files/cardKind";
 import { openChatFile } from "../../files/open";
 import { saySaved } from "../../files/saved";
 import { cancelTransfer, runTransfer, transferShare, transferWords, useTransfer } from "../../files/transfers";
+import { useFileVersion } from "../../files/versions";
 import { Button, Text, toast, Truncate } from "../../../ui";
 import { fmtBytes } from "../attachments";
 import type { ProjectRef } from "../slots";
@@ -41,7 +43,8 @@ export function FileCard({ project, file, caption }: { project: ProjectRef | und
   const Glyph = GLYPHS[glyph];
   const kind = kindWord(file.name, file.mime);
   const said = ownCaption(caption, file.name);
-  const meta = file.bytes === undefined ? kind : `${kind} · ${fmtBytes(file.bytes)}`;
+  const version = useFileVersion(project, file.attachmentId);
+  const meta = [kind, file.bytes === undefined ? undefined : fmtBytes(file.bytes), version === undefined ? undefined : `Version ${String(version)}`].filter((w) => w !== undefined).join(" · ");
   // Before the first byte: Open says so, and Save keeps the card as it is while its dialog asks where.
   const words = transfer === undefined ? meta : (transferWords(transfer, file.bytes) ?? (transfer.what === "open" ? "Opening…" : meta));
   const act = async (what: "open" | "save") => {

@@ -31,7 +31,7 @@ import { chatList, chatsState, rowLine, rowNeedsMe, sameChatRow, type ChatRow, t
 import { pinnedSplit } from "../pinnedGrid";
 import { foldedOn, MAX_PINNED, pinsOf, sectionsOf, togglePin } from "../prefs";
 import { dispatchPrefs, usePrefs } from "../prefsStore";
-import { allHits, findShown, type FoundItem } from "../found";
+import { allHits, exactKindsFirst, findShown, type FoundItem } from "../found";
 import { matchesName, queryOf, searchMessages, type MessageHit } from "../search";
 import { ownSection, sectionLines, type SectionLine } from "../sections";
 import { splitOf, type Strip } from "../split";
@@ -324,16 +324,22 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
     if (!searching) return split.rows.map((row) => ({ t: "chat", key: row.key, row }));
     const chats = all.filter((r) => matchesName(r.project.title, shownQuery));
     const held = searchSources === undefined ? [] : searchMessages(searchSources, shownQuery).filter((h) => state.projects?.[h.key] !== undefined);
-    const hits = allHits(found?.messages ?? [], held);
+    const hits = allHits(found?.messages ?? [], held, shownQuery);
+    const textsOf = (item: FoundItem | undefined) => [item?.title, item?.line?.text];
     const group = (title: string, items: readonly FoundItem[]): Line[] =>
       items.length === 0
         ? []
         : [{ t: "head", key: `h:${title}`, title }, ...items.map((item): Line => ({ t: "found", key: `${item.t}:${item.key}/${item.t === "report" ? item.name : item.file.attachmentId}`, item }))];
     return [
       ...(chats.length === 0 ? [] : [{ t: "head" as const, key: "h:chats", title: "Chats" }, ...chats.map((row) => ({ t: "chat" as const, key: `c:${row.key}`, row }))]),
-      ...group("Reports", found?.reports ?? []),
-      ...group("Files", found?.files ?? []),
-      ...(hits.length === 0 ? [] : [{ t: "head" as const, key: "h:messages", title: "Messages" }, ...hits.map((hit) => ({ t: "hit" as const, key: `m:${hit.messageId}`, hit }))]),
+      ...exactKindsFirst<Line>(shownQuery, [
+        { texts: textsOf(found?.reports[0]), rows: group("Reports", found?.reports ?? []) },
+        { texts: textsOf(found?.files[0]), rows: group("Files", found?.files ?? []) },
+        {
+          texts: [hits[0]?.snippet],
+          rows: hits.length === 0 ? [] : [{ t: "head", key: "h:messages", title: "Messages" }, ...hits.map((hit): Line => ({ t: "hit", key: `m:${hit.messageId}`, hit }))],
+        },
+      ]),
     ];
   }, [shown, all, split, searching, shownQuery, filter, sections, folded, searchSources, state.projects, found]);
   // Only animate newly-arrived rows on the normal "all" list: filter switches and search replace the whole dataset and

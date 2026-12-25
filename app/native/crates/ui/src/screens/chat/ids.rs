@@ -1,4 +1,5 @@
-//! The agents and orders a chat's messages speak of by id ("T5 finished"): a person reads their titles instead.
+//! What a chat's messages speak of by id ("T5 finished"): a person reads the titles of agents and orders instead, and
+//! the names of the bot's files. A decision's id leads to it.
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -22,7 +23,8 @@ impl Ids {
     /// A message was put in place or changed.
     pub fn read(&mut self, m: &Message) {
         let words = m.parts.iter().map(|p| &p.text).chain([&m.text]);
-        let mut all: Vec<String> = words.flat_map(|w| refs::asks(w)).map(String::from).collect();
+        let each = |w| refs::asks(w).chain(refs::owns(w));
+        let mut all: Vec<String> = words.flat_map(|w| each(w)).map(String::from).collect();
         all.sort_unstable();
         all.dedup();
         if all.is_empty() {
@@ -45,7 +47,13 @@ pub(super) fn wanted(s: &mut State) {
         return;
     }
     let new = std::mem::take(&mut s.screens.chat.ids.new);
+    let (own, new) = new.into_iter().partition(|id| id.starts_with(['D', 'F']));
+    plan::own(s, own);
     plan::names(s, new);
+}
+
+fn called(s: &State, id: &str) -> Option<String> {
+    panel::name(s, id).or_else(|| plan::owned(s, id).map(String::from))
 }
 
 /// What a message's ids are called now, as a number for its row's memo.
@@ -54,11 +62,11 @@ pub(super) fn said(s: &State, key: &str) -> u64 {
         return 0;
     };
     let mut hash = DefaultHasher::new();
-    all.iter().for_each(|id| panel::name(s, id).hash(&mut hash));
+    all.iter().for_each(|id| called(s, id).hash(&mut hash));
     hash.finish()
 }
 
 /// The words with those names in them.
 pub(super) fn name(s: &State, blocks: &mut [Block]) {
-    super::markdown::name(blocks, &|id| panel::name(s, id));
+    super::markdown::name(blocks, &|id| called(s, id));
 }

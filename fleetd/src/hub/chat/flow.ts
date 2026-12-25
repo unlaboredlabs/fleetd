@@ -1571,6 +1571,8 @@ const FOLLOWED: HubEventType[] = [
   "request.opened",
   "request.updated",
   "mcp.oauth",
+  "change.held",
+  "change.state",
 ];
 
 /** The events that end a lead's run. */
@@ -1586,6 +1588,11 @@ async function onEvent(hub: Hub, event: HubEvent): Promise<void> {
       if (typeof id === "string") await showRequest(hub, id);
       return;
     }
+    case "change.held":
+    case "change.state":
+      // A change became a person's to merge, or no longer is.
+      if (event.machineId !== undefined && event.projectId !== undefined) state(hub, { machineId: event.machineId, projectId: event.projectId });
+      return;
     case "mcp.oauth": {
       if ((event.data as { status?: unknown } | undefined)?.status !== "connected") return;
       settleEveryBot(hub);

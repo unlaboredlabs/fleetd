@@ -302,6 +302,8 @@ export interface ChatSend {
    * not sent (keptRows), its words and the files that were up, as the uploads end with the app.
    */
   readonly uploading?: true;
+  /** One sent with no words: the names of its files that still upload, shown until they are up. */
+  readonly names?: readonly string[];
 }
 
 export type CallResult = { readonly ok: true; readonly message: ChatMessage } | { readonly ok: false; readonly error: HubError };
@@ -449,6 +451,8 @@ export interface ChatItem {
   readonly chips?: readonly ChatChip[] | undefined;
   /** A send's reply, while the hub doesn't have it yet: the bubble it answers (the hub's is `message.replyTo`). */
   readonly replyTo?: ChatReplyTo | undefined;
+  /** A send with no words: the files of it that aren't up yet, by name. */
+  readonly names?: readonly string[] | undefined;
   /** The hub's message: inline items, migrated history and the rest of its fields. */
   readonly message?: ChatMessage | undefined;
 }
@@ -494,6 +498,7 @@ const sendItem = (r: ChatSend): ChatItem => ({
   ...(r.mentions !== undefined && r.mentions.length > 0 ? { mentions: r.mentions } : {}),
   ...(r.chips?.length ? { chips: r.chips } : {}),
   ...(r.replyTo !== undefined ? { replyTo: r.replyTo } : {}),
+  ...(r.names !== undefined ? { names: r.names } : {}),
 });
 
 /**

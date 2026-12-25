@@ -257,7 +257,7 @@ pub fn run(s: &mut State, command: Command, tx: &mut Tx) -> bool {
     match command {
         Command::PreviousBot => step(s, false, |_| true),
         Command::NextBot => step(s, true, |_| true),
-        Command::NextNeedsYou => step(s, true, |bot| bot.needs_you),
+        Command::NextNeedsYou => step(s, true, |bot| bot.waits()),
         Command::OpenBot(n) => {
             let bot = sidebar(s).nth(usize::from(n) - 1).map(|b| b.id.clone());
             if let Some(bot) = bot {
@@ -297,7 +297,7 @@ pub fn on(s: &State, command: Command) -> On {
     match command {
         Command::PreviousBot | Command::NextBot => when(sidebar(s).nth(1).is_some()),
         Command::NextNeedsYou => {
-            when(sidebar(s).any(|b| b.needs_you && s.open.as_ref() != Some(&b.id)))
+            when(sidebar(s).any(|b| b.waits() && s.open.as_ref() != Some(&b.id)))
         }
         Command::ToggleSidebar | Command::Palette | Command::Shortcuts => On::Yes,
         Command::FocusComposer | Command::Attach => {
@@ -465,7 +465,7 @@ mod tests {
             bots: vec![s.bots[1].id.clone()],
         }];
         let at = |s: &mut State, forward, needs: bool| {
-            step(s, forward, |b| !needs || b.needs_you);
+            step(s, forward, |b| !needs || b.waits());
             s.open.as_ref().unwrap().project.clone()
         };
         assert_eq!(at(&mut s, true, false), "a");

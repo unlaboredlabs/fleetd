@@ -6,7 +6,6 @@
 import { Slider } from "radix-ui";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { ProjectRef, SlotState } from "../../../shared/contracts";
-import { CallError } from "../../src/data/queries";
 import { useData, useHub, useSectionShown, useToolQuery } from "../../src/data/react";
 import { known } from "../../src/data/store";
 import { useBotSettings } from "./botSettings";
@@ -18,7 +17,6 @@ import {
   extrasLine,
   extrasOver,
   holdOf,
-  providedHold,
   holdsLink,
   machineAgents,
   machineHolds,
@@ -224,10 +222,8 @@ export function AgentsPanel(props: { projectRef: ProjectRef; slots: SlotState; t
   const settings = useBotSettings(props.projectRef, { enabled: live });
   const sandboxes = useToolQuery("sandbox_get", NO_INPUT, { enabled: live });
   useSectionShown("settings.bot.agents_at_once", (settings.data !== undefined || settings.failed) && !sandboxes.isPending, HOLD_READS);
-  // A cloud team on fleetd's computers has no sandbox_get (the hub answers not found): its plan holds its agents.
   const cloud = useHub().cloud === true;
-  const provided = cloud && sandboxes.error instanceof CallError && sandboxes.error.error.code === "not_found";
-  const hold = settings.data?.settings.ownMachinesOnly ? undefined : provided ? providedHold(props.slots) : holdOf(sandboxes.data);
+  const hold = settings.data?.settings.ownMachinesOnly ? undefined : holdOf(sandboxes.data, props.slots, props.projectRef.machineId);
   const a = projectAgents(props.slots, props.projectRef, hold);
   const state = useApplySlider(a.max, !a.own, (maxAgents, pauseExtras, follow) =>
     call("cap_set", {

@@ -36,6 +36,10 @@ pub(super) fn open(s: &mut App, bot: &BotId, file: &Sent, tx: &mut Tx) {
     open_file(s, bot, file);
 }
 
+pub(crate) fn open_sent(s: &mut App, bot: &BotId, file: &File, tx: &mut Tx) {
+    open(s, bot, &sent(file), tx);
+}
+
 /// How far the files of a message are, for the chat's memo of its row; 0 while none is on its way.
 pub(crate) fn moves(s: &App, m: &Message) -> u64 {
     let ways = &s.screens.files.ways;

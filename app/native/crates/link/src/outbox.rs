@@ -7,7 +7,7 @@ use crate::conn::CallError;
 use crate::json::{Json, Obj};
 use crate::model::{Author, BotId, File, Image, Mention, Message, Named, Quote, Say, Upload};
 use crate::row::id_json;
-use crate::shapes::{MentionIn, Piece, ReplyTo, Stored};
+use crate::shapes::{ChipIn, MentionIn, Piece, ReplyTo, Stored};
 use crate::store::Store;
 use crate::wire::{Time, Wire};
 use crate::{b64, wire, words};
@@ -34,6 +34,8 @@ wire! {
         by "by": Option<String>,
         mentions "mentions": Vec<MentionIn>,
         skills "skills": Vec<String>,
+        /// Their places are in `text`.
+        chips "chips": Vec<ChipIn>,
         now "now": bool,
         files "files": Vec<Enclosed>,
         failed "failed": Option<String>,
@@ -111,6 +113,7 @@ impl Out {
             .maybe(l.by.as_deref(), |o, q| o.str("by", q))
             .raw("mentions", &names(&l.mentions, true))
             .strs("skills", l.skills.iter().map(String::as_str))
+            .raw("chips", &picks(&l.chips, 0))
             .bool("now", l.now)
             .raw("files", &format!("[{}]", files.join(",")))
             .maybe(l.failed.as_deref(), |o, f| o.str("failed", f))
@@ -139,6 +142,7 @@ impl Out {
                 .cloned()
                 .filter_map(MentionIn::read)
                 .collect(),
+            chips: crate::chat::chips(l.chips.clone(), &l.text),
             ..Message::default()
         };
         for f in &l.files {
@@ -185,6 +189,10 @@ impl Out {
                 .maybe((!l.skills.is_empty()).then_some(&l.skills), |o, all| {
                     o.strs("skills", all.iter().map(String::as_str))
                 })
+                .maybe((!l.chips.is_empty()).then_some(&l.chips), |o, all| {
+                    let before = text.strip_suffix(l.text.as_str()).unwrap_or_default();
+                    o.raw("chips", &picks(all, words::units(before)))
+                })
                 .maybe(l.now.then_some(()), |o, _| o.bool("now", true))
                 .maybe(time_zone().as_deref(), |o, tz| o.str("tz", tz));
             return Step::Send(id, input.end());
@@ -229,6 +237,19 @@ fn names(all: &[MentionIn], whole: bool) -> String {
             true => id(id(out, "title", &m.title), "name", &m.name).end(),
             false => out.end(),
         }
+    };
+    format!("[{}]", all.iter().map(one).collect::<Vec<_>>().join(","))
+}
+
+/// The chips, `after` so many units of a quote.
+fn picks(all: &[ChipIn], after: u32) -> String {
+    let one = |c: &ChipIn| {
+        let place =
+            |o: Obj, key: &str, v: Option<u32>| o.maybe(v, |o, v| o.num(key, (v + after).into()));
+        let out = Obj::new().str("model", &c.model);
+        let out = out.maybe(c.level.as_deref(), |o, v| o.str("effort", v));
+        let out = out.maybe(c.speed.as_deref(), |o, v| o.str("speed", v));
+        place(place(out, "start", c.start), "end", c.end).end()
     };
     format!("[{}]", all.iter().map(one).collect::<Vec<_>>().join(","))
 }
@@ -317,6 +338,15 @@ impl Outbox {
             ),
             None => (None, None, None),
         };
+        let place = |at: usize| Some(words::units(&text[..at]));
+        let chips = say.chips.into_iter().map(|c| ChipIn {
+            start: place(c.at.start),
+            end: place(c.at.end),
+            model: c.model,
+            level: c.level,
+            speed: c.speed,
+        });
+        let chips = chips.collect();
         let out = Out::new(Letter {
             id,
             bot: bot.clone(),
@@ -327,6 +357,7 @@ impl Outbox {
             by,
             mentions: say.mentions.into_iter().map(kept).collect(),
             skills: say.skills,
+            chips,
             now: say.now,
             files,
             failed,
@@ -463,6 +494,7 @@ pub fn time_zone() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Chip;
     use crate::store::tests::Temp;
 
     /// Whom a message names, and that it can't wait, outlive a restart; the hub is told who by id alone.
@@ -498,6 +530,7 @@ mod tests {
         let [Step::Send(_, input)] = &steps[..] else {
             panic!("one call");
         };
+        assert!(!input.contains("chips"), "{input}");
         let ids = r#""mentions":[{"kind":"bot","machineId":"devbox","projectId":"docs"},{"kind":"person","personId":"p1"}],"skills":["tone"],"now":true"#;
         assert!(input.contains(ids), "{input}");
     }
@@ -530,5 +563,43 @@ mod tests {
             };
             assert!(input.contains(r#""skills":["tone"]"#), "{input}");
         }
+    }
+
+    #[test]
+    fn a_picked_model_keeps_its_place_behind_a_quote_and_an_emoji() {
+        let dir = Temp::new("outbox-chips");
+        let store = Store::open(dir.0.clone());
+        let bot = BotId {
+            machine: "devbox".into(),
+            project: "website".into(),
+        };
+        let say = Say {
+            text: "🚀 Opus high, go".into(),
+            reply_to: Some(Quote {
+                id: "m1".into(),
+                part: 0,
+                text: "Ship é?".into(),
+                by: None,
+            }),
+            chips: vec![Chip {
+                at: 5..14,
+                model: "claude-opus-5-6".into(),
+                level: Some("high".into()),
+                speed: None,
+            }],
+            ..Say::default()
+        };
+        let told = say.chips.clone();
+        assert_eq!(&say.text[5..14], "Opus high");
+        Outbox::default().put(&store, &bot, "c1".into(), say);
+        let mut kept = Outbox::load(&store);
+        assert_eq!(kept.waiting(&bot)[0].chips, told);
+        let steps = kept.steps(&store);
+        let [Step::Send(_, input)] = &steps[..] else {
+            panic!("one call");
+        };
+        // "> Ship é?" and two line ends are 11 units, the rocket and its space 3.
+        let chips = r#""chips":[{"model":"claude-opus-5-6","effort":"high","start":14,"end":23}]"#;
+        assert!(input.contains(chips), "{input}");
     }
 }
