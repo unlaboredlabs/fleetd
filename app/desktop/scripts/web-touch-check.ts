@@ -53,6 +53,15 @@ const phone = async () => {
   await page.locator(BOT).first().tap();
   await page.locator(CHAT).waitFor();
   await expect(page, `${at}, a chat`, false, true);
+  // A keyboard comes up (touch.ts marks the page so) after a touch in the chat: its last message stays over the box.
+  const log = page.getByLabel("Conversation with the bot");
+  await log.tap({ position: { x: 200, y: 300 } });
+  await page.evaluate("document.documentElement.toggleAttribute('data-covered', true); document.documentElement.style.setProperty('--window-h', '384px')");
+  const under = () => log.evaluate((el: { scrollHeight: number; clientHeight: number; scrollTop: number }) => [el.clientHeight, el.scrollHeight - el.clientHeight - el.scrollTop] as const);
+  await page.waitForTimeout(300);
+  const [height, below] = await under();
+  if (height !== 384 || below > 1) found.push(`${at}, a chat over the keyboard: ${String(height)} px tall, its end ${String(below)} px below the view`);
+  await page.evaluate("document.documentElement.toggleAttribute('data-covered', false); document.documentElement.style.removeProperty('--window-h')");
   await page.locator('[data-opens="panel"]').first().tap();
   await page.locator(CHAT).waitFor({ state: "hidden" });
   await expect(page, `${at}, the chat's panel`, false, false);
