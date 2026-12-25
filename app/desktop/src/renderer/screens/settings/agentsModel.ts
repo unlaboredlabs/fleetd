@@ -4,6 +4,7 @@
 import type { ProjectRef, SandboxState, SlotState, SlotStatePerMachine } from "../../../shared/contracts";
 import { hostedProvider, RUNNER_ID, specOf } from "../../../shared/providers";
 import { adminGroup } from "../../../shared/settingsPages";
+import { NO_DISK_ROOM } from "./placesModel";
 
 export interface ProjectAgents {
   /** Agents of the project running now (its lead's own turns aside). Above `max` right after a lower. */
@@ -163,7 +164,7 @@ export const machineAgents = (slots: SlotState): MachineAgents[] =>
     set: m.maxAgents !== undefined,
     auto: m.auto,
     running: m.running,
-    source: machineSource(m),
+    source: m.diskRoom === 0 ? `${NO_DISK_ROOM}: free some space on it. ${machineSource(m)}` : machineSource(m),
   }));
 
 /** How many running agents a new max leaves over it: they finish their work, and no new one starts until under. */

@@ -12,6 +12,7 @@ import type { HubFrame } from "../../../shared/hub";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
+import { MachineList } from "./MachineList";
 import { MachinePage } from "./MachinePage";
 import { MacChecklist } from "./MacChecklist";
 import { resetServes } from "./role";
@@ -231,4 +232,31 @@ it("says plainly what removing a machine that runs leads stops, and removes it o
   await click(button("Remove anyway"));
   expect(calls.filter((c) => c.tool === "machine_remove").map((c) => c.input)).toEqual([{ machineId: "devbox" }, { machineId: "devbox", force: true }]);
   expect(host.textContent).toContain("Removed devbox.");
+});
+
+it("says in the list and on its page that a machine's disk has no room for new agents, and nothing once it has", async () => {
+  const share = (diskRoom: number) => ({
+    t: "snapshot" as const,
+    snapshot: {
+      cursor: 2,
+      attention: [],
+      machines,
+      projects: [],
+      slots: { cap: 8, used: 2, queued: 1, perProject: [], perMachine: [{ machineId: "builder-1", cap: 8, auto: 8, why: "8 of 10 CPUs", running: 2, diskRoom }] },
+    },
+  });
+  await render(
+    <>
+      <MachineList />
+      <MachinePage machineId="builder-1" />
+    </>,
+  );
+  act(() => frame(share(0)));
+  await settle();
+  expect(host.textContent).toContain("2 agents · No disk room for new agents");
+  expect(host.textContent).toContain("No disk room for new agents: free some space on it. Auto: 8 of 10 CPUs.");
+  act(() => frame(share(3)));
+  await settle();
+  expect(host.textContent).toContain("2 agents");
+  expect(host.textContent).not.toContain("No disk room");
 });

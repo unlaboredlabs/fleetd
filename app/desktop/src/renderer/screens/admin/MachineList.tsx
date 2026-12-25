@@ -84,7 +84,7 @@ export function MachineList({ onAdd }: { onAdd?: () => void }) {
               {machines.map((m) => {
                 const needs = needsOf(m, checks, nowMs);
                 const role = roles?.find((r) => r.machineId === m.machineId);
-                const agents = role === undefined || role.roles.includes("agents") ? slots?.perMachine?.find((x) => x.machineId === m.machineId)?.running : undefined;
+                const share = role === undefined || role.roles.includes("agents") ? slots?.perMachine?.find((x) => x.machineId === m.machineId) : undefined;
                 const screens = role !== undefined && (role.roles.includes("sessions") || role.mac !== undefined) ? role.sessionsLive : undefined;
                 const mark = machineMark(m.status, needs);
                 return (
@@ -98,7 +98,7 @@ export function MachineList({ onAdd }: { onAdd?: () => void }) {
                     controls={
                       <span className={g.state}>
                         <Truncate size="sm" expand="none" tone={mark === "ready" ? "quiet" : "warning"}>
-                          {needs ?? loadWords({ agents, screens })}
+                          {needs ?? loadWords({ agents: share?.running, screens, diskRoom: share?.diskRoom })}
                         </Truncate>
                       </span>
                     }
