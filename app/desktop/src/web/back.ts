@@ -35,3 +35,18 @@ export const backCloses = (): void => {
   });
   look();
 };
+
+/** A touch beside an open menu closes it and does nothing else: it closes as the finger lands, and the browser would
+ * then press what was under it (a Stop, an Approve). */
+export const tapCloses = (): void => {
+  let open: readonly Element[] = [];
+  let on: EventTarget | null = null;
+  document.addEventListener("pointerdown", (e) => ((open = [...document.querySelectorAll(OPEN)]), (on = e.target)), true);
+  document.addEventListener(
+    "touchend",
+    (e) => {
+      if (open.some((el) => !(el.isConnected && el.matches(OPEN)) && !(on instanceof Node && el.contains(on)))) e.preventDefault();
+    },
+    { capture: true, passive: false },
+  );
+};

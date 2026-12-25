@@ -62,6 +62,13 @@ const phone = async () => {
   const [height, below] = await under();
   if (height !== 384 || below > 1) found.push(`${at}, a chat over the keyboard: ${String(height)} px tall, its end ${String(below)} px below the view`);
   await page.evaluate("document.documentElement.toggleAttribute('data-covered', false); document.documentElement.style.removeProperty('--window-h')");
+  // A message's menu: a tap beside it closes that and presses nothing under it.
+  await page.locator("main [data-context-menu]", { hasText: "Two calls" }).dispatchEvent("contextmenu", { clientX: 150, clientY: 250 });
+  await page.locator('[role="menu"]').waitFor();
+  const kept = page.evaluate<boolean>("new Promise((done) => window.addEventListener('touchend', (e) => done(e.defaultPrevented), { once: true }))");
+  await page.touchscreen.tap(327, 577);
+  if (!(await kept)) found.push(`${at}, a tap beside a menu presses what is under it`);
+  await page.locator('[role="menu"]').waitFor({ state: "detached" });
   await page.locator('[data-opens="panel"]').first().tap();
   await page.locator(CHAT).waitFor({ state: "hidden" });
   await expect(page, `${at}, the chat's panel`, false, false);
