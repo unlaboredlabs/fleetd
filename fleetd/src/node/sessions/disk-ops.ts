@@ -14,7 +14,8 @@ const SPANS_DROP_BATCH = 5_000;
 export const ITEMS_PRUNE_BATCH = 500;
 /** Of a session's messages and of its steps, the newest this many are in the node's memory while it's loaded. */
 export const IN_MEMORY = 200;
-/** Of a session's messages, the newest this many are shown or read again; past them, only what each run was asked. */
+/** Of a session's messages, the newest this many are shown or read again; past them, only what each run was asked, and
+ * one opened by its id from Agent time, whose spans are kept as long as steps are. */
 export const SHOWN_MESSAGES = 500;
 /** Sessions the daily prune looks at per read. */
 export const SESSIONS_PRUNE_BATCH = 100;
@@ -203,17 +204,18 @@ export const reads = {
     const old = rows.filter((r) => r.at !== null && r.at < before);
     return { old: old.map((r) => [r.rid, r.session, r.id]), next: old.length ? rows.at(-1)!.rid : undefined };
   },
-  /** The messages nothing shows or reads any more, of the SESSIONS_PRUNE_BATCH sessions after row `after`; and the row to
-   * go on after, or undefined at the end. */
-  unseen(db: Database, after: number): { messages: [rid: number, session: string, id: string][]; next: number | undefined } {
+  /** The messages from before `before` that nothing shows or reads any more, of the SESSIONS_PRUNE_BATCH sessions after
+   * row `after`; and the row to go on after, or undefined at the end. */
+  unseen(db: Database, after: number, before: string): { messages: [rid: number, session: string, id: string][]; next: number | undefined } {
     const rows = db.query<{ rowid: number; id: string }, [number, number]>("SELECT rowid, id FROM sessions WHERE rowid > ? ORDER BY rowid LIMIT ?").all(after, SESSIONS_PRUNE_BATCH);
-    const unseen = db.query<{ rid: number; id: string }, [string]>(
+    const unseen = db.query<{ rid: number; id: string }, [string, string]>(
       `SELECT rid, id FROM messages WHERE session_id = ?1
          AND rid < (SELECT rid FROM messages WHERE session_id = ?1 ORDER BY rid DESC LIMIT 1 OFFSET ${SHOWN_MESSAGES - 1})
+         AND json_extract(json, '$.createdAt') < ?2
          AND NOT EXISTS (SELECT 1 FROM runs WHERE runs.session_id = ?1 AND runs.id = messages.id)`,
     );
     return {
-      messages: rows.flatMap((r) => unseen.all(r.id).map((m): [number, string, string] => [m.rid, r.id, m.id])),
+      messages: rows.flatMap((r) => unseen.all(r.id, before).map((m): [number, string, string] => [m.rid, r.id, m.id])),
       next: rows.length < SESSIONS_PRUNE_BATCH ? undefined : rows.at(-1)!.rowid,
     };
   },

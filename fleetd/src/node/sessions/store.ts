@@ -26,8 +26,8 @@ export const EVENTS_KEPT = 10_000;
 const SEQ_GAP = 1_000_000;
 export { SPANS_KEPT, SPANS_KEPT_MS } from "./disk-ops.ts";
 
-/** A session's steps (`items`: tool calls and their outputs) are kept this long after they last changed; its
- * messages, the chat itself, and the steps of a session at work now are kept whatever their age. */
+/** A session's steps (`items`: tool calls and their outputs) are kept this long after they last changed; the
+ * steps of a session at work now are kept whatever their age, and so is the chat it shows (`pruneMessages`). */
 export const ITEMS_KEPT_MS = 30 * 24 * 3600 * 1000;
 /** Sessions read at once by `sessions` and `summaries`, so no other call waits long on it. */
 const SESSIONS_BATCH = 32;
@@ -664,12 +664,12 @@ export class NodeStore {
     return [gone, next];
   }
 
-  /** Takes out of the file the messages no reader reaches (`SHOWN_MESSAGES`), some sessions at a time with `pause`
-   * between. How many went. */
-  async pruneMessages(pause: () => Promise<unknown>): Promise<number> {
+  /** Takes out of the file the messages from before `before` (RFC 3339) that no reader reaches (`SHOWN_MESSAGES`), some
+   * sessions at a time with `pause` between. How many went. */
+  async pruneMessages(before: string, pause: () => Promise<unknown>): Promise<number> {
     let gone = 0;
     for (let after: number | undefined = 0; after !== undefined; await pause()) {
-      const { messages, next }: ReturnType<typeof reads.unseen> = await this.disk.read("unseen", after);
+      const { messages, next }: ReturnType<typeof reads.unseen> = await this.disk.read("unseen", after, before);
       for (let i = 0; i < messages.length && !this.#closed; i += PRUNED_AT_ONCE) {
         this.tx(() => {
           for (const [rid, sessionId, id] of messages.slice(i, i + PRUNED_AT_ONCE)) {

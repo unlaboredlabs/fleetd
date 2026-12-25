@@ -167,7 +167,7 @@ test("a long session comes into memory with its newest part, keeps its order whe
   }
 });
 
-test("a chat's messages past what anything shows go from the file, and what each run was asked stays", async () => {
+test("a chat's messages past what anything shows go from the file after 30 days, and what each run was asked stays", async () => {
   const n = await node();
   try {
     const { store } = n;
@@ -175,17 +175,20 @@ test("a chat's messages past what anything shows go from the file, and what each
     store.tx(() => {
       store.commit(row("long", { updatedAt: at }), asked.map((id, i) => run(id, i + 1)), false);
       store.commit(row("short", { updatedAt: at }), [], false);
-      for (const id of numbered(560, "m")) store.putMessage("long", message(id));
+      // m1 to m50 are from before the day the prune is given, m51 to m60 only past the newest 500.
+      for (const [i, id] of numbered(560, "m").entries()) store.putMessage("long", { ...message(id), createdAt: i < 50 ? "2026-11-20T06:30:00.000Z" : at });
       for (const id of numbered(500, "m")) store.putMessage("short", message(id));
     });
     const shown = await store.lastMessages("long");
-    expect(await store.pruneMessages(turns)).toBe(58);
+    expect(await store.pruneMessages("2026-11-25T06:30:00.000Z", turns)).toBe(48);
     await store.flushed();
     const left = (id: string) => n.outside((db) => db.query("SELECT id FROM messages WHERE session_id = ? ORDER BY rid").values(id).flat());
-    expect([left("long"), left("short")]).toEqual([[...asked, ...numbered(560, "m").slice(60)], numbered(500, "m")]);
+    expect([left("long"), left("short")]).toEqual([[...asked, ...numbered(560, "m").slice(50)], numbered(500, "m")]);
     expect(await store.lastMessages("long")).toEqual(shown);
     expect([store.message("long", "m40")?.text, store.message("long", "m41")]).toEqual(["said m40", undefined]);
-    expect(await store.pruneMessages(turns)).toBe(0);
+    // Agent time opens a message by its id, as long as its span is kept.
+    expect((await store.window("long", "m51", 10, 10))[0].map((e) => e.id)).toEqual(["m51"]);
+    expect(await store.pruneMessages("2026-11-25T06:30:00.000Z", turns)).toBe(0);
   } finally {
     await n.done();
   }
@@ -201,7 +204,7 @@ test("an older build a machine is put back on finds every session's prompt after
     });
     await n.store.flushed();
     expect(await n.store.pruneItems(0, at)).toEqual([0, undefined]);
-    expect(await n.store.pruneMessages(turns)).toBe(60);
+    expect(await n.store.pruneMessages("2026-12-26T00:00:00.000Z", turns)).toBe(60);
     let store = await n.restart();
     // As the builds before this one read a session: its row, and nothing beside it.
     const older = (id: string) => n.outside((db) => JSON.parse(db.query<{ local: string }, [string]>("SELECT project_id, summary, local FROM sessions WHERE id = ?").get(id)!.local));

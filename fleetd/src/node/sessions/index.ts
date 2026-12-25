@@ -5402,7 +5402,7 @@ exec /bin/sh "$@"
     }, wait);
   }
 
-  /** Prunes the steps older than ITEMS_KEPT_MS and the messages past what a chat shows, a batch at a time with a pause
+  /** Prunes the steps and, past what a chat shows, the messages older than ITEMS_KEPT_MS, a batch at a time with a pause
    * between, so sends never queue behind it. How many steps went. */
   async pruneItems(pauseMs = ITEMS_PRUNE_PAUSE_MS): Promise<number> {
     const before = new Date(Date.now() - ITEMS_KEPT_MS).toISOString();
@@ -5416,7 +5416,7 @@ exec /bin/sh "$@"
     }
     if (gone) console.log(`${nowIso()} INFO pruned steps older than 30 days {"gone":${gone}}`);
     if (this.#stopping) return gone;
-    const messages = await this.store.pruneMessages(() => Bun.sleep(pauseMs));
+    const messages = await this.store.pruneMessages(before, () => Bun.sleep(pauseMs));
     if (messages) console.log(`${nowIso()} INFO pruned messages past what a chat shows {"gone":${messages}}`);
     return gone;
   }
