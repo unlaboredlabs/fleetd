@@ -12,7 +12,7 @@ use link::calls::{Ask as Asked, Heard as Any};
 use link::json::Json;
 use link::model::{Command, Conn, Event, Machine, Person, Trouble, Workspace};
 use link::shapes::MachineIn;
-use link::wire::Wire;
+use link::wire::{Time, Wire};
 use ui::State;
 use ui::screens::settings::{self, Page};
 
@@ -41,6 +41,7 @@ const MACHINES: &[(machines::What, &str)] = &[
     (machines::What::Update, "hub_update_status"),
     (machines::What::Hosts, "machine_hosts"),
     (machines::What::Runs, "machine_add_status"),
+    (machines::What::Move, "hub_move_status"),
 ];
 const CLOUD: &[(What, &str)] = &[(What::Billing, "billing"), (What::SignIn, "signin")];
 
@@ -269,6 +270,7 @@ pub fn poll(s: &mut State) -> bool {
                     all.extend(said(&act, file));
                     all.push(machines::Heard::Done(act, Ok(None)));
                 }
+                machines::Ask::Targets => all.push(machines::Heard::Targets(targets(file))),
                 machines::Ask::Show(what) if what.contains(&machines::What::Here) => {
                     all.push(machines::Heard::Here(this_computer()));
                 }
@@ -307,4 +309,31 @@ fn said(act: &Act, file: &[u8]) -> Option<machines::Heard> {
         Act::Code { .. } => machines::Heard::Code(Wire::wire(answer("mac_code_create")?)?),
         _ => return None,
     })
+}
+
+/// The account's workspaces that Move to the cloud could go into.
+fn targets(file: &[u8]) -> Vec<machines::Target> {
+    let json = Json::parse(file);
+    let all = json.and_then(|j| j.get("cloud")?.get("moveTargets")?.items());
+    let one = |t: Json| {
+        let word = |key| t.get(key).and_then(Json::str).unwrap_or_default();
+        let at = |key| Some(Time(t.get(key)?.f64()? as i64));
+        machines::Target {
+            id: word("hub").into(),
+            hub: word("hub").into(),
+            name: word("name").into(),
+            address: word("address").into(),
+            bots: t.get("bots").and_then(Json::u64),
+            people: t.get("people").and_then(Json::u64),
+            used: at("usedMs"),
+            joined: at("joinedMs"),
+            made: t.get("made").and_then(Json::bool) == Some(true),
+            takes: match &*word("takes") {
+                "yes" => machines::Takes::Yes,
+                "has_data" => machines::Takes::HasData,
+                _ => machines::Takes::Offline,
+            },
+        }
+    };
+    all.into_iter().flatten().map(one).collect()
 }

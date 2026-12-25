@@ -22,6 +22,8 @@ impl std::fmt::Display for BotId {
 pub struct Workspace {
     pub id: String,
     pub name: String,
+    /// The address it is asked at.
+    pub hub: String,
     /// Another one's bot waits on the person.
     pub needs_you: bool,
     /// What is off with it, in words to show.
@@ -629,6 +631,15 @@ pub enum Command {
     },
     /// Not me: end the sign-in that has arrived.
     SignInDrop,
+    /// Sign in to fleetd cloud for a page of the workspace on show, which stays: the account's workspaces are only added.
+    /// Its end comes as `calls::machines::Heard::Signed`.
+    CloudHere,
+    CloudHereCancel,
+    /// Make a workspace of the account, asked of the one of its at `from`, once; its end comes as `calls::machines::Heard::Made`.
+    CloudMake {
+        from: String,
+        name: String,
+    },
     /// Out of the workspace on show: its key given back, its store wiped. For one of the cloud account's, out of the
     /// account, and so out of all of its workspaces.
     SignOut,
