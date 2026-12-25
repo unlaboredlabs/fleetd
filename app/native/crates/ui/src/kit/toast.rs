@@ -13,7 +13,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use rune::{Cx, El, Spring, Tx, col, row, text};
+use rune::{Cx, El, FileDialogError, Spring, Tx, col, row, text};
 
 use super::avatar::dot;
 use crate::State;
@@ -138,6 +138,14 @@ impl Toast {
         self.gone = Some(Rc::new(run));
         self
     }
+}
+
+/// What the computer's file window gave, if anything: one that couldn't open says so, not nothing at all.
+pub fn chosen<T>(s: &mut State, got: Result<Option<T>, FileDialogError>) -> Option<T> {
+    got.unwrap_or_else(|why| {
+        s.toast = Some(Toast::new("Couldn’t open the file window", why.to_string()).bad());
+        None
+    })
 }
 
 fn unused(s: &mut State, tx: &mut Tx) -> bool {
