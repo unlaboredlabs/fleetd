@@ -9,7 +9,8 @@
 // merged-into branch is another open PR's head, the watch opens no order and sends that PR's writer one message naming
 // the red check and its run instead; any other non-default branch opens nothing. Runs a person or a schedule started on
 // the commit aren't the merge's: the watch leaves them. Nor does it open one for a failure a fix is already under way
-// for: an open PR or a write task under way that names the failing test or the run. What it did is kept per commit, so
+// for: an open PR or a write task under way that names the failing test or the run. A job cut off at its time limit reads
+// cancelled: it is re-run once too, before anything red beside it, which may only report it (`cutOff`). What it did is kept per commit, so
 // a restart re-runs nothing twice. A watch ends once every check on the commit has finished, no re-run is still to
 // show, and after `WATCH_MAX_MS` at most.
 import { prUrl as buildPrUrl } from "../../shared/git_host.ts";
@@ -26,7 +27,7 @@ import type { Watch } from "./records.ts";
 import { askAgain } from "./rerun.ts";
 import { type Fast, isRed, short } from "./rules.ts";
 import { TRAIN_BY, type Train, writersBranch } from "./service.ts";
-import { blame, repoVerifying } from "./verify.ts";
+import { blame, CUT, repoVerifying } from "./verify.ts";
 
 /** A merged commit is watched at least this long, so checks that start late are seen. */
 const WATCH_SETTLE_MS = 5 * 60_000;
@@ -55,13 +56,13 @@ const NAME_MIN = 8;
  * The checks on a merged commit that failed, in its fast set or not, or that a batch skips: the ones a fix order is
  * for. Outside the checks a batch skips, none for an empty fast set: the train then waited for every check before the
  * merge, except in "Merge, then verify" (`verify`), where the merged tree is one no CI ran on yet. Each with whether it
- * passed on the batch: a fast check the batch doesn't skip.
+ * passed on the batch: a fast check the batch doesn't skip. A cancelled one didn't fail, but for those in `cut`.
  */
-export function failedAfter(runs: CheckRun[], fast: Fast, batch: string[], verify = false): [CheckRun, boolean][] {
+export function failedAfter(runs: CheckRun[], fast: Fast, batch: string[], verify = false, cut: CheckRun[] = []): [CheckRun, boolean][] {
   const skippedByBatch = (r: CheckRun) => batch.some((n) => gatedName(n, r.name));
   return runs
     .filter((r) => skippedByBatch(r) || ((verify || fast.set.length > 0) && r.name !== TRAIN_CONTEXT))
-    .filter((r) => isRed(r) && r.conclusion !== "cancelled")
+    .filter((r) => isRed(r) && (r.conclusion !== "cancelled" || cut.includes(r)))
     .map((r) => [r, fast.holds(r.name) && !skippedByBatch(r)]);
 }
 
@@ -72,6 +73,7 @@ export function failedAfter(runs: CheckRun[], fast: Fast, batch: string[], verif
 export function fixOrderText(w: Watch, check: CheckRun, reran: boolean, onBatch: boolean): string {
   const link = check.html_url ? ` Its run: ${check.html_url}` : "";
   const again = reran ? ", and again when the train re-ran it once" : "";
+  const failed = check.conclusion === "cancelled" ? "was cut off at its time limit" : "failed";
   const why = w.untested
     ? `It merged onto ${w.base} after a merge outside the train landed there, once its CI had passed: no CI ran on the tree it made before the merge.`
     : onBatch
@@ -79,7 +81,7 @@ export function fixOrderText(w: Watch, check: CheckRun, reran: boolean, onBatch:
       "(a check scoped to some paths runs there on changes the batch's run skipped it for)."
     : "The train doesn't wait for this check on what it merges, or its batches skip it, so it ran there only after the merge.";
   return (
-    `Fix the check \`${check.name}\` on ${w.base}: it failed after the merge train merged ${w.prUrl} as ${short(w.sha)}${again}.${link} ` +
+    `Fix the check \`${check.name}\` on ${w.base}: it ${failed} after the merge train merged ${w.prUrl} as ${short(w.sha)}${again}.${link} ` +
     `${why} Find why it fails on ${w.base} and make it pass again there.`
   );
 }
@@ -281,11 +283,18 @@ export async function watchPass(t: Train, repo: string): Promise<void> {
     let waiting = false;
     // A merge that landed on a base other than the one the train checked is no tested tree: watched as one in "Merge,
     // then verify" is.
-    const failed = failedAfter(runs, fast, batch, w.untested || repoVerifying(t, repo, w.projectRef));
+    const cut = isDefault ? await cutOff(t, w, runs, events, reranNow, rerunningChecks) : undefined;
+    if (cut?.waiting) waiting = true;
+    const failed = failedAfter(runs, fast, batch, w.untested || repoVerifying(t, repo, w.projectRef), cut?.failed);
     if (isDefault) {
       const thisRed = new Set<string>();
       const thisOrdered = new Set<string>();
       for (const [check, onBatch] of failed) {
+        // Red beside a job that runs again: maybe only for it, as a check that reports CI's result. It is looked at after.
+        if (cut?.waiting && check.conclusion !== "cancelled") {
+          thisRed.add(check.name);
+          continue;
+        }
         if (await failedCheck(t, w, check, onBatch, runs, events, reranNow, true, undefined, newerPending, newerRed, rerunningChecks, newerOrdered, thisRed, thisOrdered)) waiting = true;
       }
       for (const name of thisRed) newerRed.add(name);
@@ -420,13 +429,76 @@ function recovered(t: Train, w: Watch, runs: CheckRun[]): void {
   const seen = t.records.watchChecks(w.repo, w.sha);
   for (const { name, runId, did } of seen) {
     const settled = seen.some((s) => s.name === name && s.did === RECOVERED);
-    if (did !== RERAN || settled) continue;
+    if ((did !== RERAN && did !== CUT) || settled) continue;
     const passed = runs.find((r) => r.name === name && r.id !== runId && r.status === "completed" && !isRed(r));
     if (passed) {
       console.info(`train: ${name} re-run after the merge of ${w.repo}@${w.sha} passed; no fix order`);
       t.records.putWatchCheck(w.repo, w.sha, name, passed.id, RECOVERED, t.nowMs());
     }
   }
+}
+
+/**
+ * Re-runs each job of `w`'s commit that was cut off at its time limit, once, when its workflow run is done; `runs`, the
+ * commit's checks. GitHub reports it cancelled, as it does a job someone or a newer push stopped: that one is left.
+ * `waiting` while a cut-off job is still to run again or finish; `failed`, those cut off again, or whose re-run hasn't shown.
+ */
+async function cutOff(t: Train, w: Watch, runs: CheckRun[], events: Events, reranNow: Set<number>, rerunningChecks: Set<string>): Promise<{ failed: CheckRun[]; waiting: boolean }> {
+  const { repo, sha } = w;
+  const now = t.nowMs();
+  const out = { failed: [] as CheckRun[], waiting: false };
+  if (!rerunsJobs(repo)) return out;
+  for (const r of runs) {
+    const seen = t.records.watchChecks(repo, sha).filter((s) => s.name === r.name);
+    const before = seen.some((s) => s.did === CUT && s.runId !== r.id);
+    if (r.status !== "completed" && before) out.waiting = true;
+    if (r.status !== "completed" || r.conclusion !== "cancelled") continue;
+    const mine = seen.find((s) => s.runId === r.id);
+    if (mine) {
+      if (mine.did !== CUT) continue;
+      if (!before && now - mine.atMs < RERUN_SHOW_MS) out.waiting = true;
+      out.failed.push(r);
+      continue;
+    }
+    const run = workflowRun(r);
+    const job = jobOf(r);
+    if (run === undefined || job === undefined) continue;
+    if (reranNow.has(run) || runs.some((x) => x.status !== "completed" && workflowRun(x) === run)) {
+      out.waiting = true;
+      continue;
+    }
+    // What GitHub doesn't answer is asked again next pass, for as long as a re-run may take to show.
+    const recent = now - Date.parse(r.completed_at ?? "") < RERUN_SHOW_MS;
+    try {
+      const read = (events.read ??= await hostApi(t, repo).shaRunEvents(repo, sha));
+      const merges = !read.some(([id, event]) => id === run && NOT_THE_MERGES.includes(event));
+      if (!merges || !(await hostApi(t, repo).hitTimeLimit?.(repo, job))) {
+        t.records.putWatchCheck(repo, sha, r.name, r.id, MANUAL, now);
+        continue;
+      }
+    } catch (error) {
+      console.warn(`train: why ${r.name} was cancelled on ${repo}@${sha} not read: ${(error as Error).message}`);
+      if (recent) out.waiting = true;
+      continue;
+    }
+    if (before) {
+      t.records.putWatchCheck(repo, sha, r.name, r.id, CUT, now);
+      out.failed.push(r);
+      continue;
+    }
+    out.waiting = true;
+    try {
+      supported(await hostApi(t, repo).rerunJob(repo, job), "run one check again");
+      console.info(`train: ${r.name} was cut off at its time limit after the merge of ${repo}@${sha}; re-ran it once`);
+    } catch (error) {
+      console.warn(`train: ${r.name} was cut off at its time limit after the merge of ${repo}@${sha} and GitHub refused its re-run: ${(error as Error).message}`);
+      if (recent) continue;
+    }
+    t.records.putWatchCheck(repo, sha, r.name, r.id, CUT, now);
+    reranNow.add(run);
+    rerunningChecks.add(r.name);
+  }
+  return out;
 }
 
 /**
@@ -461,7 +533,7 @@ async function failedCheck(
   if (seen.some((s) => s.did === FIXING || s.did === FLAKY || s.did === TOLD || s.did === SKIPPED)) return false;
   const due = isDefault && seen.some((s) => s.did === ORDER_DUE);
   const mine = seen.find((s) => s.runId === check.id);
-  if (mine && !due && mine.did !== RERAN) return false;
+  if (mine && !due && mine.did !== RERAN && mine.did !== CUT) return false;
   if (isDefault) {
     const newer = t.sync.newerCheckStatus(repo, name, sha, w.sinceMs);
     if (newer === "passed") {
@@ -481,13 +553,14 @@ async function failedCheck(
     }
     return fixOrder(t, w, check, reran, onBatch, false, thisOrdered);
   };
-  if (mine && !due) {
+  const cutAgain = mine?.did === CUT && seen.some((s) => s.did === CUT && s !== mine);
+  if (mine && !due && !cutAgain) {
     if (now - mine.atMs < RERUN_SHOW_MS) return true;
     console.warn(`train: ${name} re-run after the merge of ${repo}@${sha} never showed; ${isDefault ? "opening its fix order" : "telling the base PR's writer"}`);
     thisRed?.add(name);
     return report(true);
   }
-  const reran = seen.some((s) => s.did === RERAN);
+  const reran = cutAgain || seen.some((s) => s.did === RERAN);
   const run = workflowRun(check);
   const busy = (id: number) => runs.some((r) => r.status !== "completed" && workflowRun(r) === id);
   if (!reran && run !== undefined && reranNow.has(run)) return true;
@@ -531,7 +604,8 @@ async function failedCheck(
     thisRed?.add(name);
     return report(true);
   }
-  if (isDefault && rerunningChecks?.has(name)) {
+  // One re-run at a time per check; its own as a cut-off job is over by now, and this failure is a new one.
+  if (isDefault && rerunningChecks?.has(name) && !seen.some((s) => s.did === CUT)) {
     thisRed?.add(name);
     return true;
   }
@@ -596,7 +670,7 @@ export function rerunning(t: Train, repo: string, rawSha: string): string[] {
   const names: string[] = [];
   for (const { name, did } of seen) {
     const settled = seen.some((s) => s.name === name && [RECOVERED, FIXING, FLAKY, TOLD, SKIPPED].includes(s.did)) || t.records.fixOrderAt(repo, name, sha) !== undefined;
-    if (did === RERAN && !settled && !names.includes(name)) names.push(name);
+    if ((did === RERAN || did === CUT) && !settled && !names.includes(name)) names.push(name);
   }
   return names;
 }
@@ -648,7 +722,7 @@ export async function fixUnderWay(t: Train, w: Watch, check: CheckRun): Promise<
 /**
  * Opens the fix order for `check` failing on `w`'s commit (`reran`: again, after its re-run; `onBatch`: it passed on the
  * batch), and records it; in "Merge, then verify", reverts the merge that broke it instead where it can, and leaves a
- * failure that didn't repeat on the re-run as flaky (verify.ts).
+ * failure that didn't repeat on the re-run as flaky (verify.ts). One cut off at its time limit is no merge's to blame.
  * True while the watch must stay for it: a bisect still waits on a run.
  */
 async function fixOrder(t: Train, w: Watch, check: CheckRun, reran: boolean, onBatch: boolean, retry = false, newerOrdered?: Set<string>): Promise<boolean> {
@@ -661,7 +735,7 @@ async function fixOrder(t: Train, w: Watch, check: CheckRun, reran: boolean, onB
   }
   // "Merge, then verify", or a merge that landed a tree no CI ran on: the merge that broke it is found and reverted
   // instead, where it can be.
-  if (!retry && (w.untested || repoVerifying(t, repo, w.projectRef))) {
+  if (!retry && check.conclusion !== "cancelled" && (w.untested || repoVerifying(t, repo, w.projectRef))) {
     const reran = t.records.watchChecks(repo, w.sha).filter((s) => s.did === RERAN);
     const blamed = await blame(t, w, check, reran);
     if (blamed === "waiting") return true;

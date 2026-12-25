@@ -8,7 +8,8 @@
 // failure must repeat: a test its first red run named (or, for a gate job, the test jobs it reports) fails again on
 // the train's re-run (`confirm`). One that doesn't, or a different test failing each time, is flaky: a line in the
 // log, and nothing opens. What it can't pin down or confirm (no green run within `WALK` commits, no re-run to compare,
-// a commit with no PR, a revert GitHub refuses) opens the usual fix order.
+// a commit with no PR, a revert GitHub refuses, a failure that may only repeat a job cut off at its time limit) opens
+// the usual fix order.
 import { prUrl } from "../../shared/git_host.ts";
 import type { Change, ProjectRef } from "../../shared/contracts.ts";
 import { prNote } from "./events.ts";
@@ -26,6 +27,9 @@ const PROBE_SHOW_MS = 15 * 60_000;
 
 /** What the watch records on the red commit: a cancelled run there it re-ran to bisect (`probe:<sha>`), as its run id. */
 const PROBE = "probe:";
+
+/** What the watch records about a job cut off at its time limit, which it re-ran once (watch.ts `cutOff`). */
+export const CUT = "cut_off";
 
 /** The check on one commit, as the bisect reads it. */
 export type Seen = "green" | "red" | "pending" | "cancelled" | "none";
@@ -184,7 +188,8 @@ export type Reran = { name: string; runId: number };
  * re-run, or that re-run names no test. One whose first run named none (a build, lint, or a gate job reporting other jobs) repeats by failing again,
  * as before, unless it waited on test jobs of its own workflow run (they finished before it started) that are red
  * again too: then it is theirs, and repeats when one of their tests does. `flaky`, logged, when it doesn't; `order`
- * when `check` has no newer run to compare; `waiting` while a re-run is still going. A log not read counts as
+ * when `check` has no newer run to compare, or names no test and ran while a job of the commit stood cut off at its
+ * time limit, which it may only report; `waiting` while a re-run is still going. A log not read counts as
  * repeated: it never makes a real failure look flaky.
  */
 async function confirm(t: Train, w: Watch, check: CheckRun, reran: Reran[]): Promise<Blame | undefined> {
@@ -195,8 +200,8 @@ async function confirm(t: Train, w: Watch, check: CheckRun, reran: Reran[]): Pro
     return "order";
   }
   const mine = await compare(t, repo, own.runId, check);
-  if (mine.repeats !== undefined) {
-    if (mine.repeats) return undefined;
+  if (mine.repeats && mine.before.length > 0) return undefined;
+  if (mine.repeats === false) {
     console.info(flakyLine(check.name, repo, sha, mine.before, mine.after));
     return "flaky";
   }
@@ -231,9 +236,20 @@ async function confirm(t: Train, w: Watch, check: CheckRun, reran: Reran[]): Pro
     before.push(...theirs.before.filter((n) => !before.includes(n)));
     after.push(...theirs.after.filter((n) => !after.includes(n)));
   }
-  if (before.length === 0) return undefined;
+  if (mine.repeats || before.length === 0) {
+    const cut = cutOffBefore(t, w, check, runs);
+    if (cut === undefined) return undefined;
+    console.info(`train: ${check.name} red on ${repo}@${short(sha)} may only report ${cut.name}, cut off at its time limit; a fix order instead`);
+    return "order";
+  }
   console.info(flakyLine(check.name, repo, sha, before, after));
   return "flaky";
+}
+
+/** A job of `w`'s commit cut off at its time limit that hadn't finished its re-run when `check` last ran. */
+function cutOffBefore(t: Train, w: Watch, check: CheckRun, runs: CheckRun[]): CheckRun | undefined {
+  const cut = t.records.watchChecks(w.repo, w.sha).filter((s) => s.did === CUT);
+  return runs.find((r) => cut.some((s) => s.name === r.name) && (r.conclusion === "cancelled" || Date.parse(r.completed_at ?? "") > Date.parse(check.completed_at ?? "")));
 }
 
 /** The first red run of re-ran check `r` on `w`'s commit, among its every attempt. */
