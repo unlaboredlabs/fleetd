@@ -3,7 +3,7 @@
 // before it, `gh release upload --clobber`, which on Dec 25 broke two downloads of the Mac app in the middle and had
 // its address answer 404 for two minutes.
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
-import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { tempHome } from "./helpers.ts";
 import { RELEASE_ASSETS } from "./release_stand_in.ts";
@@ -17,7 +17,7 @@ const REPLACE = join(import.meta.dir, "../../.github/release/replace.sh");
  * fails for the file named `$FAILS`. `$LOG` holds what it did, each line when it was done. */
 const GH = `#!/usr/bin/env bash
 ${RELEASE_ASSETS}
-did() { echo "$(date +%s%3N) $*" >> "$LOG"; }
+did() { echo "$(jq -n 'now * 1000 | floor') $*" >> "$LOG"; }
 case "$1 $2" in
   "release view") release_assets "$RELEASE" ;;
   "release upload")
@@ -76,8 +76,7 @@ function release(files: Record<string, string>) {
 function serve(dir: string) {
   let go = () => {};
   const held = new Promise<void>((r) => (go = r));
-  const there = (inode: number) => readdirSync(dir).some((n) => statSync(join(dir, n), { throwIfNoEntry: false })?.ino === inode);
-  // Kept open to the end: while it is, no other file gets the inode it is known by.
+  // Kept open to the end: a file with no name left was deleted, and one renamed meanwhile still has one.
   const open: number[] = [];
   const server = Bun.serve({
     port: 0,
@@ -85,11 +84,11 @@ function serve(dir: string) {
     fetch(req) {
       const url = new URL(req.url);
       const path = join(dir, basename(url.pathname));
-      let bytes: Buffer, inode: number;
+      let bytes: Buffer, file: number;
       try {
-        const file = openSync(path, "r");
+        file = openSync(path, "r");
         open.push(file);
-        [bytes, inode] = [readFileSync(file), fstatSync(file).ino];
+        bytes = readFileSync(file);
       } catch {
         return new Response("Not Found", { status: 404 });
       }
@@ -98,7 +97,7 @@ function serve(dir: string) {
         async pull(out) {
           if (at > 0 && url.search === "?held") await held;
           // GitHub's storage stops in the middle of a file that was deleted.
-          if (!there(inode)) return out.error(new Error("deleted"));
+          if (fstatSync(file).nlink === 0) return out.error(new Error("deleted"));
           out.enqueue(bytes.subarray(at, at + 65_536));
           at += 65_536;
           if (at >= bytes.length) out.close();
