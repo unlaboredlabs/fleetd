@@ -3,6 +3,7 @@
 // so the watcher works whatever the new build does. It restarts the service, waits for it to come up healthy on the
 // new build, and if it doesn't, puts the previous binary back and restarts that. Its Verdict goes to `plan.verdict`.
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdir, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { UpdateStage, UpdateState } from "../shared/contracts.ts";
 import { errText, replaceFile, restore } from "./index.ts";
@@ -137,12 +138,15 @@ async function up(plan: Plan, ports: Ports, version: string, sinceMs: number, ol
 /** `<node home>/update/up`: the node's version once its hub welcomed it, for the watcher of its restart. */
 export const upPath = (nodeHome: string) => join(nodeHome, "update", "up");
 
-/** Called by the node on every welcome; a failure only costs a needless rollback, so it is logged. */
-export function markUp(nodeHome: string, version: string): void {
+/** Called by the node on every welcome; a failure only costs a needless rollback, so it is logged. The watcher reads it
+ * within the minute, so nothing waits for the disk to hold it. */
+export async function markUp(nodeHome: string, version: string): Promise<void> {
   const path = upPath(nodeHome);
   try {
-    mkdirSync(dirname(path), { recursive: true });
-    replaceFile(path, version);
+    await mkdir(dirname(path), { recursive: true });
+    const next = `${path}.${process.pid}`;
+    await writeFile(next, version);
+    await rename(next, path);
   } catch (e) {
     console.warn(`couldn't write ${path}: ${errText(e)}`);
   }

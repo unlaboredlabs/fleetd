@@ -16,12 +16,13 @@ import type { RunnerEvent } from "../../src/node/runner/host/events.ts";
 import { ACP_ENV, startSession } from "../../src/node/runner/host/session.ts";
 import * as opencodeSpec from "../../src/node/runner/opencode_spec.ts";
 import { descendants, table } from "../../src/node/runner/procs.ts";
+import { stagedPath } from "../../src/node/sessions/copy.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
 import type { SessionConnection } from "../../src/shared/connections.ts";
 import { runActive } from "../../src/shared/sessions.ts";
 import { tempHome } from "../helpers.ts";
 import { type Asked, type EndpointKind, fakeEndpoint, type Reply } from "./fake-endpoint.ts";
-import { gitRepo, hubCalls, sealer, sessionConfig, until } from "./session-kit.ts";
+import { gitRepo, hubCalls, sealer, sessionConfig, syncedFirst, until } from "./session-kit.ts";
 
 setDefaultTimeout(60_000);
 const KEY = "sk-marked-key-3f9a1c77";
@@ -201,7 +202,14 @@ test("a lead's conversation goes on on another computer, in its folder there, wi
   expect(existsSync(join(devbox.dir, "node/sessions/moving/opencode-copy.db"))).toBe(false);
 
   await laptop.ok("session_restore", { sessionId: "moved", offset: 0, dataB64: copy.toString("base64") });
+  const state = join(laptop.dir, "node/sessions/moved/opencode-session");
+  const staged = stagedPath(join(laptop.dir, "node"), "moved");
+  let still = false;
+  const synced = syncedFirst((target) => (target === state && (still = existsSync(staged))));
   expect((await laptop.launch("moved", laptop.connection("chat", end.url), "Which code?", { restore: true })).result).toMatchObject({ ok: { kind: "launched" } });
+  // The staged copy goes only once the disk holds which conversation it became.
+  expect(synced.done()).toContain(state);
+  expect([still, existsSync(staged)]).toEqual([true, false]);
   expect(await laptop.ended("moved", 1)).toMatchObject({ status: "completed" });
   const asked = end.asked.at(-1)!;
   for (const kept of ["The code is heron.", "Noted.", "Which code?", "***DEPLOY_TOKEN***"]) expect(asked.text).toContain(kept);

@@ -19,6 +19,7 @@
 // own pipe as before, and its sessions end as the node stops, the agent told why.
 import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { discard, storageAt } from "../storage.ts";
 import { connect } from "node:net";
 import { basename, dirname, join } from "node:path";
@@ -50,10 +51,10 @@ export const localBox: KeptBox = {
     return { exitCode: code, outputTail: `${out}${err}`.slice(-4000), timedOut: child.signalCode === "SIGKILL" };
   },
   write: async (path, bytes, mode = 0o600) => {
-    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-    writeFileSync(path, bytes, { mode });
+    await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+    await writeFile(path, bytes, { mode });
   },
-  read: async (path, max) => new Uint8Array(readFileSync(path).subarray(0, max)),
+  read: async (path, max) => new Uint8Array((await readFile(path)).subarray(0, max)),
   dial: (host, port) =>
     new Promise<Duplex>((resolve, reject) => {
       const s = connect(port, host);
@@ -95,18 +96,12 @@ async function launchOnce(home: string, chrome: string, sandboxed: boolean, extr
   // A Chrome that exits at once (its sandbox refused here) takes its launcher with it: said now, not after the dial's
   // wait, so the pool goes on without the sandbox. So does a port something else holds, which is no word on the
   // sandbox: the launch tries again on another port.
-  let exited = () => {};
+  let exited = async () => {};
   const gone = new Promise<never>((_, reject) => {
-    exited = () => {
-      const read = (name: string) => {
-        try {
-          return readFileSync(join(dir, name), "utf8").trim();
-        } catch {
-          return "";
-        }
-      };
-      if (portTaken(read("accepts.log"))) return reject(new PortTaken());
-      const said = read("chrome.log").slice(-600);
+    exited = async () => {
+      const read = (name: string) => readFile(join(dir, name), "utf8").then((said) => said.trim(), () => "");
+      if (portTaken(await read("accepts.log"))) return reject(new PortTaken());
+      const said = (await read("chrome.log")).slice(-600);
       reject(new Error(`Chrome exited as it started${said ? `: ${said}` : ""}`));
     };
   });
@@ -117,7 +112,7 @@ async function launchOnce(home: string, chrome: string, sandboxed: boolean, extr
   const over = new Promise<void>((resolve) => (launcherExited = resolve));
   const start = async (script: string, pidFile: string) =>
     void (await startOutside(script, pidFile)).once("exit", () => {
-      exited();
+      void exited();
       launcherExited();
     });
   const launched = boxChrome(localBox, extra, { dir, chrome, sandboxed, graceMs: GRACE_MS, start });

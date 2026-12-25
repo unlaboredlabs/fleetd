@@ -13,7 +13,7 @@ import { codingToolName, type CodingToolId, flagName, flagsProblem, isCodingTool
 import { mkdirPrivate } from "../config.ts";
 import type { NodeBoxKey } from "../identity.ts";
 import { launchOf, programOf, type Start, startOnce, type Variables } from "../runner/tool_start.ts";
-import { fingerprintOf, writeAtomic } from "../secrets/files.ts";
+import { fingerprintOf, writeAtomic, writeNow } from "../secrets/files.ts";
 import { type Env, nowIso } from "../util.ts";
 import { applySecret, opened, readSecret } from "./accounts.ts";
 
@@ -250,6 +250,6 @@ export function keepSessionVariables(dir: string, variables: Variables): void {
   const file = join(dir, SESSION_FILE);
   const masked = variables.filter(([name, value]) => secretValue(name, value));
   if (masked.length === 0) rmSync(file, { force: true });
-  else writeAtomic(file, JSON.stringify(masked));
+  else writeNow(file, JSON.stringify(masked));
 }
 export const sessionVariables = (dir: string): Variables => parsed<Variables>(join(dir, SESSION_FILE)) ?? [];
