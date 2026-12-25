@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { DataLayer } from "../../src/data/queries";
+import { checkMessage, MAX_CHARS } from "./composerModel";
 import { createDrafts, emptyDraft, followDrafts, persistDrafts, readSaved } from "./drafts";
 
 describe("a bot's draft", () => {
@@ -13,6 +14,15 @@ describe("a bot's draft", () => {
     const draft = d.store.getState()["devbox/api"];
     expect(draft?.text).toBe("and also\n\nsee this");
     expect(draft?.attached.map((a) => [a.name, a.bytes, a.upload])).toEqual([["shot.png", 68, { ok: true, ref }]]);
+  });
+
+  it("takes back files sent alone without touching the words already in the box", () => {
+    const d = createDrafts(layer(() => Promise.resolve({ ok: true, output: {} })));
+    d.set("devbox/api", (x) => ({ ...x, text: "and also" }));
+    d.restore("devbox/api", "", [{ attachmentId: "F1", name: "shot.png", mime: "image/png", bytes: 68 }]);
+    const draft = d.store.getState()["devbox/api"];
+    expect(draft?.text).toBe("and also");
+    expect(draft?.attached.map((a) => a.name)).toEqual(["shot.png"]);
   });
 
   it("puts a message back in the box when a file sent mid-upload fails, saying which, with Try again", async () => {
@@ -29,6 +39,15 @@ describe("a bot's draft", () => {
     expect(back?.text).toBe("read this");
     expect(back?.error).toBe("notes.txt didn’t upload: The workspace's file store didn't answer. Remove it to send.");
     expect(back?.attached.map((a) => [a.name, a.upload?.ok, a.file?.name])).toEqual([["notes.txt", false, "notes.txt"]]);
+  });
+});
+
+describe("what can be sent", () => {
+  it("is words, files alone, or both; never nothing, and never more than the limit", () => {
+    expect(checkMessage(" go ", 0)).toEqual({ ok: true, text: "go" });
+    expect(checkMessage("  \n", 1)).toEqual({ ok: true, text: "" });
+    expect(checkMessage("  \n", 0)).toEqual({ ok: false, reason: "" });
+    expect(checkMessage("x".repeat(MAX_CHARS + 1), 1).ok).toBe(false);
   });
 });
 

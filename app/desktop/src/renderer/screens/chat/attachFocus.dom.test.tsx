@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 // After the paperclip's file window, chosen from or cancelled, the keyboard is in the message box: the next words are
-// the message's, and a space doesn't open the file window again.
+// the message's, and a space doesn't open the file window again. The file can go with no words at all.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -34,16 +34,20 @@ afterEach(() => {
   host.remove();
 });
 
+const calls: { tool: string; input: Record<string, unknown> }[] = [];
+
 const open = async () => {
+  calls.length = 0;
   let send: Parameters<HubApi["subscribe"]>[0] = () => undefined;
   const page = { messages: [], moreBefore: false, moreAfter: false, state: { projectRef: project, needsYou: false, leadWorking: false, lastSeq: 0 } };
   const hub = {
-    call: (tool: string) => Promise.resolve({ ok: true, output: tool === "chat_history" ? page : tool === "hub_info" ? { busy: [] } : tool === "requests_list" ? { requests: [] } : tool === "skills_list" ? { skills: [] } : {} } as never),
+    call: (tool: string, input: Record<string, unknown>) => (calls.push({ tool, input }), Promise.resolve({ ok: true, output: tool === "attachment_put" ? { attachmentId: "F1" } : tool === "chat_history" ? page : tool === "hub_info" ? { busy: [] } : tool === "requests_list" ? { requests: [] } : tool === "skills_list" ? { skills: [] } : {} } as never)),
     subscribe: (l: typeof send) => ((send = l), () => undefined),
     resync: () => Promise.resolve(),
     focus: () => Promise.resolve(),
   } as unknown as HubApi;
   const layer = createDataLayer(hub);
+  layer.start();
   await act(async () => {
     send(live());
     send(snapshot(5));
@@ -73,4 +77,18 @@ it.each(["cancel", "change"])("puts the keyboard back in the message box after %
   expect(document.activeElement).toBe(clip);
   act(() => void input?.dispatchEvent(new Event(event, { bubbles: event === "change" })));
   expect(document.activeElement).toBe(box);
+});
+
+it("sends a file with no words", async () => {
+  await open();
+  const input = host.querySelector<HTMLInputElement>('input[type="file"]');
+  const send = () => host.querySelector<HTMLButtonElement>('button[aria-label="Send"]');
+  expect(send()?.disabled).toBe(true);
+  Object.defineProperty(input, "files", { value: [new File(["notes"], "notes.txt", { type: "text/plain" })] });
+  act(() => void input?.dispatchEvent(new Event("change", { bubbles: true })));
+  await vi.waitFor(() => expect(calls.some((c) => c.tool === "attachment_put")).toBe(true));
+  await act(() => new Promise((done) => setTimeout(done, 20)));
+  expect(send()?.disabled).toBe(false);
+  act(() => send()?.click());
+  await vi.waitFor(() => expect(calls.find((c) => c.tool === "chat_send")?.input).toMatchObject({ text: "", attachments: ["F1"] }));
 });

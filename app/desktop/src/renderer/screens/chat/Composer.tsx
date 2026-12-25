@@ -360,7 +360,7 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
     setDraft(() => ({ text: "", attached: [] }));
     onSent?.(replyTo !== undefined);
     // The quote stays in the text for every client; the hub gives the lead the whole bubble `replyTo` names.
-    const text = replyTo === undefined || replyTo.quote === "" ? checked.text : replyText(replyTo.quote, checked.text);
+    const text = replyTo === undefined || replyTo.quote === "" ? checked.text : replyText(replyTo.quote, checked.text).trimEnd();
     const reply = replyTo === undefined ? {} : { replyTo: { messageId: replyTo.id, part: replyTo.part } };
     const named = skills.named(checked.text);
     const input = {
