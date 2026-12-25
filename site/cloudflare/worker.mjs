@@ -3,6 +3,8 @@ import { DMG, RELEASES, dmgThere } from "./download-mac.mjs";
 const MEDIA = "https://media.unlabored.net";
 const POSTHOG = "https://eu.i.posthog.com";
 const POSTHOG_ASSETS = "https://eu-assets.i.posthog.com";
+/** Which links the iPhone app opens itself: a file Apple names with no extension, read as JSON. */
+const APPLE_LINKS = "/.well-known/apple-app-site-association";
 const REVALIDATE = "public, max-age=0, must-revalidate";
 const IMMUTABLE = "public, max-age=31536000, immutable";
 const FONT_CACHE = "public, max-age=86400, stale-while-revalidate=604800";
@@ -236,7 +238,7 @@ async function visit(request, { pathname, search }, context, fetcher) {
 async function asset(request, assets, pathname) {
   const target = new URL(request.url);
   const clean = pathname.replace(/\/$/u, "");
-  target.pathname = clean === "/docs" ? "/docs/index.html" : /\.[^/]+$/u.test(clean) ? clean : `${clean}.html`;
+  target.pathname = clean === "/docs" ? "/docs/index.html" : clean === APPLE_LINKS || /\.[^/]+$/u.test(clean) ? clean : `${clean}.html`;
   const rangeHeader = request.headers.get("range");
   const range = rangeHeader?.match(/^bytes=(\d*)-(\d*)$/iu);
   const singleRange = Boolean(range && (range[1] || range[2]));
@@ -255,7 +257,7 @@ async function asset(request, assets, pathname) {
   else if (target.pathname.endsWith(".css")) headers.set("content-type", "text/css; charset=utf-8");
   else if (target.pathname.endsWith(".txt")) headers.set("content-type", "text/plain; charset=utf-8");
   else if (target.pathname.endsWith(".js")) headers.set("content-type", "application/javascript; charset=utf-8");
-  else if (target.pathname.endsWith(".json")) headers.set("content-type", "application/json; charset=utf-8");
+  else if (target.pathname.endsWith(".json") || target.pathname === APPLE_LINKS) headers.set("content-type", "application/json; charset=utf-8");
   else if (target.pathname.endsWith(".xml")) headers.set("content-type", "application/xml");
   else if (target.pathname.endsWith(".ico")) headers.set("content-type", "image/vnd.microsoft.icon");
   else if (!headers.has("content-type")) headers.set("content-type", "application/octet-stream");

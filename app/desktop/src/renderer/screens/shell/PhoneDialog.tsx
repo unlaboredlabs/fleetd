@@ -1,7 +1,7 @@
 // Open on your phone, from your menu (You.tsx) and Settings › Account (Devices.tsx): a QR code the phone app, or the phone's Camera, scans to be signed in
 // as you here, with no email and no code to type. On a fleetd cloud workspace the code carries a one-time grant
-// (main/cloud/phone.ts, fleetd cloud's handoff): good once, for two minutes, then a fresh one takes its place a few
-// times while the dialog stays open, and after that New code. On a self-hosted one, or a cloud team paired with a code,
+// (main/cloud/phone.ts, fleetd cloud's handoff): good once, for two minutes; each minute a fresh one takes its place, for ten minutes
+// while the dialog stays open, and after that New code. On a self-hosted one, or a cloud team paired with a code,
 // it is the hub's pairing code (pair_code_create), with its address and code as text for typing. Either way the phone ends up a
 // device of its own, listed in Devices and signed out there; once it shows up in people_list (its key.paired event
 // refetches it), the code gives way to its name. The link is never put in the page's attributes or logged.
@@ -15,10 +15,13 @@ import { codeLife, pairedSince, qrPath, yourDevices } from "../settings/devicesM
 import { errorText, useHubCall } from "../settings/hub";
 import p from "./phone.module.css";
 
-/** How many fresh codes the dialog fetches by itself as each runs out: ten minutes of a cloud's two-minute codes. */
-export const RENEWALS = 4;
-/** A fresh code comes this long before the shown one runs out, so the one on screen always works. */
-const EARLY_MS = 5_000;
+/**
+ * A fresh code comes this long before the shown one runs out, which still works until then (fleetd cloud's handoff
+ * keeps the last one): a phone that scans just as it changes has a minute to open the app and sign in.
+ */
+const EARLY_MS = 60_000;
+/** How many fresh codes the dialog fetches by itself: ten minutes of a cloud's two-minute codes. */
+export const RENEWALS = 8;
 /** A cloud code's life, as fleetd cloud mints it (GRANT_TTL_MS there). */
 const CLOUD_LIFE_MS = 2 * 60_000;
 /** Longer than any code lives (a hub's are 15 minutes): an end further off is a clock that's wrong. */

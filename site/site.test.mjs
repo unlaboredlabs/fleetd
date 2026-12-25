@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import vm from "node:vm";
 import { assemble, copyPosthog, POSTHOG_FILES } from "./build.mjs";
 import { changedPages } from "./cloudflare/indexnow.mjs";
 import { MANIFEST_TYPE, planUpload } from "./mobile-updates.mjs";
@@ -218,6 +219,68 @@ test("the phone page leads to the App Store, as the apps' Open on your phone doe
     assert.ok(way.includes(`href="${iphone}"`), way);
     assert.ok(way.includes(android), way);
   }
+});
+
+/** The phone page's own script, run at `hash` with a clock of the test's; `scan` is Safari coming back to the open tab. */
+function phonePage(hash) {
+  const page = fs.readFileSync(path.join(HERE, "phone.html"), "utf8");
+  const script = page.slice(page.lastIndexOf("<script>") + "<script>".length, page.lastIndexOf("</script>"));
+  const ids = new Map([...page.matchAll(/<(?:section|a|button)[^>]* id="([^"]+)"[^>]*>/gu)].map(([tag, id]) => [id, { hidden: / hidden\b/u.test(tag), setAttribute() {}, addEventListener() {} }]));
+  const heard = new Map();
+  let now = 0;
+  const timers = new Map();
+  const location = { hash, pathname: "/phone" };
+  const on = (type, run) => heard.set(type, [...(heard.get(type) ?? []), run]);
+  const say = (type) => { for (const run of heard.get(type) ?? []) run({}); };
+  vm.runInNewContext(script, {
+    location,
+    history: { replaceState: () => { location.hash = ""; } },
+    document: { getElementById: (id) => ids.get(id), addEventListener: on, visibilityState: "visible" },
+    addEventListener: on,
+    fleetdTheme: { get: () => "dark" },
+    Date: { now: () => now },
+    setTimeout: (run, ms, ...args) => { timers.set(timers.size + 1, { run: () => run(...args), at: now + ms }); return timers.size; },
+    clearTimeout: (id) => { if (timers.has(id)) timers.get(id).at = Infinity; },
+  });
+  return {
+    location,
+    ids,
+    shown: () => [...ids].filter(([id, el]) => ["ready", "again"].includes(id) && !el.hidden).map(([id]) => id).join(),
+    scan: (next) => { location.hash = next; say("hashchange"); },
+    /** Time passes; `asleep`, in another app, where a page's timers don't run until it's back. */
+    pass: (ms, asleep = false) => {
+      now += ms;
+      if (!asleep) for (const timer of timers.values()) if (timer.at <= now) { timer.at = Infinity; timer.run(); }
+      say("visibilitychange");
+    },
+  };
+}
+const GRANTS = ["A", "B"].map((c) => `fp_${c.repeat(43)}`);
+
+test("a second scan in the tab still open from the first one opens fleetd with the code just scanned", () => {
+  const page = phonePage(`#${GRANTS[0]}`);
+  assert.equal(page.ids.get("open").href, `fleetd://phone?grant=${GRANTS[0]}`);
+  assert.equal(page.location.hash, "");
+  page.scan(`#${GRANTS[1]}`);
+  assert.equal(page.ids.get("open").href, `fleetd://phone?grant=${GRANTS[1]}`);
+  assert.equal(page.location.hash, "", "the second one leaves the address too");
+  assert.equal(page.shown(), "ready");
+});
+
+test("the phone page offers no code that ran out: it asks for a new scan, and takes it", () => {
+  const page = phonePage(`#${GRANTS[0]}`);
+  page.pass(100_000);
+  assert.equal(page.shown(), "ready");
+  // Two minutes, the code's whole life, gone in the App Store.
+  page.pass(30_000, true);
+  assert.equal(page.shown(), "again");
+  page.scan(`#${GRANTS[1]}`);
+  assert.equal(page.shown(), "ready");
+  page.pass(119_000);
+  assert.equal(page.shown(), "ready", "the first code's end isn't the second's");
+  page.pass(1_000);
+  assert.equal(page.shown(), "again");
+  for (const damaged of ["", "#fp_short", "#x"]) assert.equal(phonePage(damaged).shown(), "again");
 });
 
 test("IndexNow sends only changed public pages once the new HTML and sitemaps are live", async () => {
