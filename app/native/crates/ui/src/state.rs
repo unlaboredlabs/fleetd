@@ -163,9 +163,6 @@ impl State {
                 }
             }
             Event::Failed(why) => self.toast = Some(crate::kit::Toast::new(why, "")),
-            Event::Saved { attachment, result } => {
-                crate::screens::chat::saved(self, &attachment, result);
-            }
             Event::Image { attachment, bytes } => {
                 self.cards.image(&attachment, &bytes);
                 self.screens.chat.pictures.came(attachment, bytes);

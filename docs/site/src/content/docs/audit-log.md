@@ -16,7 +16,7 @@ The audit log records who did what in the workspace, when, and on which bot or i
 | Vault | Items added, changed, deleted or shown, and fills by agents, including refused ones |
 | Approvals | Approvals answered and secrets entered (never the secret itself) |
 | Merges | PRs merged by the merge train, or on GitHub |
-| Workspace settings | Changes in **Settings › Workspace › Machines**: updates, machines, recordings and the workspace's caps; and the Leads and Agents picks in **Settings › AI & models** |
+| Workspace settings | Changes in **Settings › Workspace › Machines**: updates, machines, recordings and the workspace's caps; and in **Settings › AI & models**, the Leads and Agents picks and changes to a coding tool's flags and variables (the tool, never what was typed) |
 | Connections | Tool servers, GitHub, Claude, Gemini, 1Password and Tailscale connected or removed |
 | Share links | [Share links](/docs/share-links) made, opened, renewed and stopped, and the feature turned on or off |
 

@@ -1,5 +1,5 @@
 // The filter bar's state and what it asks the hub. On an order the range is the order's own, so range and compare
-// step aside; elsewhere the scope narrows from the fleet to a machine to a project.
+// step aside; elsewhere the scope is a project, else a machine, else the fleet, and a role narrows any of them.
 import type { AgentRole, Period, TimeBreakdownInput, TimeInsightsInput, TimeScope, TimeSpansInput } from "./types";
 
 export const RANGES = ["hour", "today", "week", "month", "custom"] as const;
@@ -103,11 +103,8 @@ export const queryOf = (f: Filters, order: string | undefined, nowMs: number): T
   // The compare period is the one just before, of the same length.
   const compare: Period | undefined =
     f.compare && order === undefined ? { since: isoOf(since - (end - since)), until: isoOf(since) } : undefined;
-  // The scope already carries its project or machine; a machine narrows a project, and the role narrows any scope.
-  const filters = {
-    ...(f.machine !== undefined && scope.kind === "project" ? { machineId: f.machine } : {}),
-    ...(f.role !== undefined ? { role: f.role } : {}),
-  };
+  // The scope already carries its project or machine; the role narrows any scope.
+  const filters = f.role === undefined ? {} : { role: f.role };
   const window = { since: isoOf(since), ...(until === undefined ? {} : { until: isoOf(until) }) };
   const rangeKey = order !== undefined ? "order" : f.range === "custom" ? `custom:${since}:${until ?? ""}` : f.range;
   const filterKey = JSON.stringify({ scope, filters, range: rangeKey });
@@ -118,11 +115,12 @@ export const queryOf = (f: Filters, order: string | undefined, nowMs: number): T
     filterKey,
     breakdown: { scope, ...window, filters },
     ...(compare === undefined ? {} : { compareBreakdown: { scope, since: compare.since, until: compare.until, filters } }),
-    insights: { scope, ...window, ...(compare ? { compare } : {}) },
+    insights: { scope, ...window, ...(compare ? { compare } : {}), ...(f.role === undefined ? {} : { filters }) },
     spans: order !== undefined,
   };
 };
 
+/** An order's own steps, a page at a time: every role's, as its timeline draws every lane. */
 export const spansInput = (q: TimeQuery, afterId: number | undefined): TimeSpansInput => ({
   scope: q.scope,
   since: q.breakdown.since,
