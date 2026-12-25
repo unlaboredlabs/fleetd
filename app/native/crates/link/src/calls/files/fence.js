@@ -68,4 +68,13 @@
     e.preventDefault();
     if (e.isTrusted) post({ fleetdArtifactLink: a.href, key: "{key}" }, "*");
   }, true);
+  let told = -Infinity;
+  const used = (e) => {
+    if (!e.isTrusted) return;
+    if (e.type === "input") window.removeEventListener("input", used, true);
+    else if (e.timeStamp - told < 30000) return;
+    told = e.timeStamp;
+    post({ fleetdArtifactUsed: e.type === "input" ? "entered" : "read", key: "{key}" }, "*");
+  };
+  for (const type of ["input", "keydown", "pointerdown", "pointermove", "wheel"]) window.addEventListener(type, used, { capture: true, passive: true });
 })();

@@ -732,6 +732,7 @@ fn the_fence_is_the_one_of_todays_app() {
     let theirs = std::fs::read_to_string(file).unwrap();
     let fence = between(&theirs, "=> `<script>", "</script>`;")
         .replace("${ARTIFACT_LINK}", "fleetdArtifactLink")
+        .replace("${ARTIFACT_USED}", "fleetdArtifactUsed")
         .replace("${key}", "{key}");
     assert!(fence == include_str!("fence.js"), "artifactPage.ts has another fence than fence.js");
     let csp = between(&theirs, "ARTIFACT_CSP = [", "].join").lines().map(str::trim);
