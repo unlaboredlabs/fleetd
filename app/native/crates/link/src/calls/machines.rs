@@ -92,7 +92,7 @@ impl What {
             What::Boxes | What::Code => false,
             What::Update => kind == "hub.update",
             What::Runs => kind == "machine_add.step",
-            What::Hosts => kind == "machine.removed",
+            What::Hosts => matches!(kind, "machine.online" | "machine.removed"),
         }
     }
 }
@@ -313,7 +313,8 @@ pub enum Heard {
 }
 
 pub enum Tag {
-    Got(What),
+    /// With the code it was asked of, for [`What::Code`].
+    Got(What, Option<Once>),
     /// What agents changed meanwhile is read now.
     Settled(What),
     /// The update that goes on is read again.
@@ -346,11 +347,9 @@ impl Area {
     }
 
     fn fetch(&self, desk: &mut dyn Desk<Self>, what: What) {
-        let input = match (&self.code, what) {
-            (Some(code), What::Code) => Obj::new().str("code", &code.0).end(),
-            _ => "{}".into(),
-        };
-        desk.call(what.from(), &input, CALL_TIMEOUT, Tag::Got(what));
+        let code = self.code.clone().filter(|_| what == What::Code);
+        let input = code.as_ref().map_or("{}".into(), |code| Obj::new().str("code", &code.0).end());
+        desk.call(what.from(), &input, CALL_TIMEOUT, Tag::Got(what, code));
     }
 
     /// An update that goes on is followed.
@@ -455,7 +454,9 @@ impl super::Area for Area {
 
     fn answer(&mut self, desk: &mut dyn Desk<Self>, tag: Tag, got: Result<Json<'_>, CallError>) {
         match tag {
-            Tag::Got(what) => {
+            // Of a code that was replaced meanwhile: it says nothing of the one on show.
+            Tag::Got(What::Code, code) if code != self.code => {}
+            Tag::Got(what, _) => {
                 let heard = told(what, got.map_err(trouble));
                 if let Some(Heard::Update(it)) = &heard {
                     // No answer is the workspace starting on its new build: it goes on when that is back.
@@ -494,8 +495,11 @@ impl super::Area for Area {
         {
             desk.say(Heard::Back(machine.into_owned()));
         }
+        // A run that ended may have recorded a machine that was online all along.
+        let state = event.get("data").and_then(|d| d.get("state")).and_then(Json::str);
+        let ended = kind == "machine_add.step" && state.is_some_and(|it| it != "running");
         for what in self.shown.clone() {
-            if !what.changed(kind) {
+            if !(what.changed(kind) || ended && what == What::Hosts) {
                 continue;
             }
             if !matches!(what, What::Status | What::Roles) {
@@ -554,7 +558,7 @@ impl super::Area for Area {
                 self.waits[What::Code as usize] = false;
                 self.read(desk, What::Code);
             }
-            Tag::Got(_) | Tag::Did(_) => {}
+            Tag::Got(..) | Tag::Did(_) => {}
         }
     }
 }

@@ -120,6 +120,25 @@ fn a_machine_is_added_and_its_steps_come() {
     assert_eq!(t.table.calls.len(), 1);
 }
 
+#[test]
+fn a_machine_that_joined_is_no_longer_one_to_add() {
+    let hosts = |joined: bool, source: &str| {
+        format!(r#"{{"hosts":[{{"machineId":"builder","host":"builder.example","joined":{joined},"source":"{source}"}}]}}"#)
+    };
+    let step = |state: &str| format!(r#"{{"type":"machine_add.step","data":{{"runId":"r1","machineId":"builder","state":"{state}"}}}}"#);
+    let mut t = Desk::<Area>::default();
+    t.ask(Ask::Show(vec![What::Hosts]));
+    t.answer("machine_hosts", &hosts(false, "ssh_config"));
+    t.event(&step("running"));
+    assert!(t.table.calls.is_empty(), "not at each step");
+    t.event(r#"{"type":"machine.online","machineId":"builder"}"#);
+    t.answer("machine_hosts", &hosts(true, "set_up"));
+    assert!(matches!(t.table.said.pop(), Some(Heard::Hosts(Ok(all))) if all[0].joined && all[0].from == From::SetUp));
+    // One that was online all along: only the run's end says so.
+    t.event(&step("done"));
+    t.answer("machine_hosts", &hosts(true, "set_up"));
+}
+
 const KEY: &str = "sk-made-up-0123456789";
 
 #[test]
@@ -208,6 +227,24 @@ fn a_macs_code_is_asked_after_while_it_shows() {
     assert_eq!(t.answer("machine_join", line), r#"{"machineId":"mac","rejoin":true,"mac":true}"#);
     assert!(matches!(&t.table.said[..], [.., Heard::Line(it), _] if it.line.0.starts_with("curl")));
     assert!(!format!("{:?}", t.table.said).contains("curl"));
+}
+
+#[test]
+fn a_replaced_codes_answer_says_nothing_of_the_new_one() {
+    let mut t = Desk::<Area>::default();
+    let code = |digits: &str| format!(r#"{{"code":"{digits}","machineId":"mac","expiresAt":"2026-01-01T00:10:00Z"}}"#);
+    t.ask(Ask::Show(vec![What::Code]));
+    for digits in ["123456", "654321"] {
+        t.ask(Ask::Do(Act::Code { at: None }));
+        t.answer("mac_code_create", &code(digits));
+    }
+    t.table.said.clear();
+    assert_eq!(t.answer("mac_code_status", r#"{"state":"revoked"}"#), r#"{"code":"123456"}"#);
+    assert!(t.table.said.is_empty() && t.table.later.is_empty(), "{:?}", t.table.said);
+    assert_eq!(t.answer("mac_code_status", r#"{"state":"open"}"#), r#"{"code":"654321"}"#);
+    assert_eq!(t.table.said, [Heard::CodeIs(Some(CodeState::Open))]);
+    t.back();
+    assert_eq!(t.table.calls.len(), 1, "and it is asked after again");
 }
 
 #[test]
