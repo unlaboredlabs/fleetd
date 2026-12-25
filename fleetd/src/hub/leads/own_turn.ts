@@ -65,7 +65,9 @@ export function ownWaiting(hub: Hub, r: ProjectRef, thread: ThreadRef): Set<stri
  * reached it in between. Returns the runs whose request waits again, from an earlier try of the replacement too.
  */
 export function ownAgain(hub: Hub, r: ProjectRef, thread: ThreadRef, before: RunInfo[], after: RunInfo[]): Set<string> {
-  const again = new Set<string>();
+  // Each run's message, and the messages whose request waits again: every try of one, not the last alone, is covered by it.
+  const asked = new Map<string, string>();
+  const waits = new Set<string>();
   const sent = new Map(ownWrites(hub, thread).filter((write) => write.sent_ms !== null).map((write) => [sendRunId(thread, write.client_request_id), write]));
   const ended = new Set([...before.filter((run) => !runActive(run.status)), ...after.filter((run) => run.status === "completed" || run.status === "failed")].map((run) => run.id));
   // One only `after` has was cut off by this stop when no turn completed since.
@@ -80,18 +82,19 @@ export function ownAgain(hub: Hub, r: ProjectRef, thread: ThreadRef, before: Run
       let tries = 1;
       while (tries <= MAX_TRIES && runId !== sendRunId(thread, ownRequest(last.messageId, tries))) tries += 1;
       if (tries > MAX_TRIES) continue;
+      asked.set(runId, last.messageId);
       const write = sent.get(runId);
       if (write) drop(hub, write);
       const next = ownRequest(last.messageId, tries + 1);
-      if (waiting.has(next)) again.add(runId);
+      if (waiting.has(next)) waits.add(last.messageId);
       // Its next try ran already: that one is the request now.
       if (ended.has(runId) || waiting.has(next) || runInput(hub, r, thread, sendRunId(thread, next)) || messages.every(turnDismissed)) continue;
       bindInput(hub, r, thread, sendRunId(thread, next), chatInput(...messages));
       writeQueue(hub).firstTurn(thread, ownLine(messages), next);
-      again.add(runId);
+      waits.add(last.messageId);
     }
   });
-  return again;
+  return new Set([...asked].filter(([, messageId]) => waits.has(messageId)).map(([runId]) => runId));
 }
 
 /** The own turns still in the replaced session's queue go to the new one, still their person's, after whatever else it

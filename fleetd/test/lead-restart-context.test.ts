@@ -209,3 +209,49 @@ test("a request that reached the old session as it was stopped goes to the new o
   expect([...ownAgain(t.hub, PROJECT, old, [cut], [cut])]).toEqual([run.id]);
   expect(queued()).toEqual([{ thread: old.threadId, id: `${request}:2` }]);
 });
+
+test("a request on its second turn on the old session is asked of the next one in its person's turn alone", async () => {
+  const { t, old, message, request, run, queued } = await ownRequest("running");
+  chat(t.hub).add(PROJECT, { author: "lead", text: "On it." });
+  // A restart cut the first turn off and was called off: the request ran again here, and a model change stops that too.
+  const second = { ...run, id: sendRunId(old, `${request}:2`), ordinal: 3 };
+  run.status = "interrupted";
+  bindInput(t.hub, PROJECT, old, second.id, chatInput(message));
+  executors(t.hub).views.runs = async () => [{ ...run, id: "earlier", status: "completed", ordinal: 1 }, { ...run }, { ...second }];
+  leadWiring(t.hub).ports.halt = async () => {
+    second.status = "interrupted";
+    threadIs(t, "interrupted");
+  };
+  leads(t.hub).records.leadSwitchSet(PROJECT, "model");
+  Object.assign(link(t.hub), { lacks: () => false });
+  await leads(t.hub).switchIfDue(PROJECT);
+  const { threadId } = leads(t.hub).records.leadGet(PROJECT)!;
+  expect(threadId).not.toBe(old.threadId);
+  expect(queued()).toEqual([{ thread: threadId, id: `${request}:3` }]);
+});
+
+test("a request that waited for the new session goes out when the restart is called off, whatever else its machine waits for", async () => {
+  const { t, old, request } = await ownRequest("idle");
+  const sent: string[] = [];
+  const queue = writeQueue(t.hub);
+  let parked = 0;
+  Object.assign(queue.writer, {
+    isConnected: (_machine: string, threadId?: string) => threadId === old.threadId,
+    awaitLive: (_machine: string, signal: AbortSignal) => new Promise<void>((resolve) => {
+      parked += 1;
+      signal.addEventListener("abort", () => resolve(), { once: true });
+    }),
+    sendWith: async (_thread: ThreadRef, _text: string, id: string) => (sent.push(id), { queued: false }),
+  });
+  leads(t.hub).records.leadSwitchSet(PROJECT, "asked");
+  queue.firstTurn(old, "Ada's own turn", request);
+  // Another thread's program is logged out there: the queue waits for it.
+  queue.firstTurn({ ...old, threadId: "logged-out" }, "Hello", "fleetd-other");
+  await until(() => parked > 0);
+  await Bun.sleep(20);
+  expect(sent).toEqual([]);
+  leadWiring(t.hub).hooks.usageGate = () => "paused";
+  await leads(t.hub).switchIfDue(PROJECT).catch(() => {});
+  await until(() => sent.length > 0);
+  expect(sent).toEqual([request]);
+});

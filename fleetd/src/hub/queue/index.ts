@@ -675,8 +675,10 @@ export class WriteQueue {
     });
   }
 
+  /** One already running reads its queue again: it may wait for another thread's connection. */
   startFlusher(machineId: string): void {
-    if (this.flushers.has(machineId) || this.stopped.signal.aborted) return;
+    if (this.stopped.signal.aborted) return;
+    if (this.flushers.has(machineId)) return this.changed(machineId);
     this.flushers.add(machineId);
     this.flush(machineId).catch((error) => console.error(`write queue: the flusher for ${machineId} stopped:`, error));
   }
