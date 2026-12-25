@@ -369,7 +369,7 @@ export class Train {
   readonly pullFiles = new Map<string, [string, MergeFile[] | undefined]>();
   readonly patchBases = new Map<string, { base: string; headSha: string; patchId: string }>();
   readonly nextLabels = new next.NextLabels();
-  readonly sync = new GithubSync();
+  readonly sync: GithubSync;
   readonly mainRed = new MainRed(this);
   readonly scheduledReads = new Map<string, number>();
   readonly scheduledSeen = new Set<string>();
@@ -399,6 +399,7 @@ export class Train {
   ) {
     this.options = { ...defaultOptions(this.stopped.signal), ...options };
     this.records = new ChangeRecords(db);
+    this.sync = new GithubSync(this.records);
     // A regeneration running when the hub stopped stopped with it: it is tried again.
     this.records.endWaitsIn(WAIT_REGEN, REGEN_RUNNING);
     this.github = hostReaders(options.bench?.reader ?? gh, this.options.fresh, () => this.clock.now(), this.options.sleep).github;
@@ -3231,6 +3232,7 @@ export class Train {
       }
     }
     let runs: CheckRun[];
+    const readAt = this.nowMs();
     try {
       const host = hostApi(this, repo);
       // GitHub takes the branch's name for its last commit; the other hosts only a commit's id.
@@ -3251,7 +3253,9 @@ export class Train {
       }
     }
     const [state, failing] = ciState(runs);
-    if (this.sync.record(repo, sha, state, failing, this.nowMs(), runs)) {
+    const watched = sha !== "" ? this.records.watches(repo).find((w) => w.sha === sha && w.base === base) : undefined;
+    const observedMs = watched ? Math.min(readAt, watched.sinceMs) : readAt;
+    if (this.sync.record(repo, sha, state, failing, this.nowMs(), runs, observedMs)) {
       const failingText = failing.length === 0 ? "" : `: ${failing.join(", ")}`;
       this.emit(projectRef, "ci.main", `main CI ${state} on ${repo}${failingText}`, {
         repo,
