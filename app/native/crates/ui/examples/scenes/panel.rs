@@ -289,84 +289,6 @@ fn simple(s: &mut State) {
     );
 }
 
-/// The hub's answers by what is asked for, as it sends them.
-struct Hub {
-    asked: Receiver<Command>,
-    says: HashMap<String, String>,
-}
-
-thread_local! {
-    static HUB: RefCell<Option<Hub>> = const { RefCell::new(None) };
-}
-
-/// The panel with a hub behind it: a click opens an agent or an order, and scrolling reads its older steps.
-/// `bench/agents.ts` makes months of them.
-fn live(s: &mut State) {
-    load(s, "dms-relays");
-    let bytes = fixture::read(&std::env::var("FLEETD_FIXTURE").unwrap_or("dms-relays".into()));
-    let json = Json::parse(&bytes).expect("JSON");
-    let mut says = HashMap::new();
-    for call in json.get("calls").and_then(Json::items).expect("calls") {
-        let of = |key: &str| call.get("input")?.get(key)?.str().map(|v| v.into_owned());
-        let key = match call.get("tool").and_then(Json::str).as_deref() {
-            Some("order_get") => of("workstreamId"),
-            Some("agent_work") => of("threadId").map(|t| t + &of("before").unwrap_or_default()),
-            _ => None,
-        };
-        let got = call.get("outcome").and_then(|o| o.get("output"));
-        if let Some((key, got)) = key.zip(got) {
-            says.entry(key).or_insert(got.raw().to_owned());
-        }
-    }
-    let (tx, asked) = channel();
-    s.link = Some(tx);
-    HUB.set(Some(Hub { asked, says }));
-}
-
-/// Answers what the panel asked for.
-pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
-    let mut heard = Vec::new();
-    HUB.with_borrow(|hub| {
-        let Some(Hub { asked, says }) = hub else {
-            return;
-        };
-        let work = |thread: String, before: Option<String>| {
-            let said = says.get(&(thread.clone() + before.as_deref().unwrap_or_default()))?;
-            let work = Ok(agents::Work::wire(Json::parse(said.as_bytes())?)?);
-            Some(Heard::Work {
-                thread,
-                before,
-                work,
-            })
-        };
-        let order = |id: String| {
-            let page = agents::OrderPage::wire(Json::parse(says.get(&id)?.as_bytes())?)?;
-            Some(Heard::Order(id, Ok(Box::new(page))))
-        };
-        for command in asked.try_iter() {
-            let Command::Ask(link::calls::Ask::Agents(ask)) = command else {
-                continue;
-            };
-            match ask {
-                Ask::Open(Some(Page::Order(id))) => heard.extend(order(id)),
-                Ask::Open(Some(Page::Agent {
-                    order: of, thread, ..
-                })) => {
-                    heard.extend(of.and_then(order));
-                    heard.extend(thread.and_then(|t| work(t.id, None)));
-                }
-                Ask::Older { thread, before } => heard.extend(work(thread.id, Some(before))),
-                _ => {}
-            }
-        }
-    });
-    let any = !heard.is_empty();
-    for heard in heard {
-        s.hear(Event::Heard(Any::Agents(heard)), tx);
-    }
-    any
-}
-
 /// A chat with a bot at its turn, or between two. `qa/chat.ts` makes it.
 fn chat(s: &mut State) {
     let name = std::env::var("FLEETD_FIXTURE").unwrap_or("native-chat".into());
@@ -446,19 +368,112 @@ fn chat(s: &mut State) {
         };
         s.turns.entry(bot.clone()).or_default().looks = vec![look];
     }
-    // Who works comes at once; the turn's steps once the line is pressed: `--script` presses it before then.
-    let answers = answers(s, &name).into_iter().filter_map(|h| match h {
-        Heard::Agents { .. } => Some((100.0, h)),
-        Heard::Work { work: Ok(work), .. } => {
-            Some((900.0, Heard::Turn(bot.clone(), Ok(work.steps))))
+    // Who works comes at once; the turn's steps when its line asks for them.
+    let who = answers(s, &name)
+        .into_iter()
+        .filter(|h| matches!(h, Heard::Agents { .. }));
+    fixture::answers(who.map(|h| (100.0, Event::Heard(Any::Agents(h)))).collect());
+    let calls = json.get("calls").and_then(Json::items).expect("calls");
+    let says = calls
+        .filter(|c| c.get("tool").and_then(Json::str).as_deref() == Some("agent_work"))
+        .filter_map(|c| {
+            Some((
+                TURN.into(),
+                c.get("outcome")?.get("output")?.raw().to_owned(),
+            ))
+        });
+    let (tx, asked) = channel();
+    let says = says.collect();
+    s.link = Some(tx);
+    HUB.set(Some(Hub { asked, says }));
+}
+
+/// The hub's answers by what is asked for, as it sends them.
+struct Hub {
+    asked: Receiver<Command>,
+    says: HashMap<String, String>,
+}
+
+/// What the open bot's own turn did, among the hub's answers.
+const TURN: &str = "turn";
+
+thread_local! {
+    static HUB: RefCell<Option<Hub>> = const { RefCell::new(None) };
+}
+
+/// The panel with a hub behind it: a click opens an agent or an order, and scrolling reads its older steps.
+/// `bench/agents.ts` makes months of them.
+fn live(s: &mut State) {
+    load(s, "dms-relays");
+    let bytes = fixture::read(&std::env::var("FLEETD_FIXTURE").unwrap_or("dms-relays".into()));
+    let json = Json::parse(&bytes).expect("JSON");
+    let mut says = HashMap::new();
+    for call in json.get("calls").and_then(Json::items).expect("calls") {
+        let of = |key: &str| call.get("input")?.get(key)?.str().map(|v| v.into_owned());
+        let key = match call.get("tool").and_then(Json::str).as_deref() {
+            Some("order_get") => of("workstreamId"),
+            Some("agent_work") => of("threadId").map(|t| t + &of("before").unwrap_or_default()),
+            _ => None,
+        };
+        let got = call.get("outcome").and_then(|o| o.get("output"));
+        if let Some((key, got)) = key.zip(got) {
+            says.entry(key).or_insert(got.raw().to_owned());
         }
-        _ => None,
+    }
+    let (tx, asked) = channel();
+    s.link = Some(tx);
+    HUB.set(Some(Hub { asked, says }));
+}
+
+/// Answers what the panel asked for.
+pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
+    let mut heard = Vec::new();
+    HUB.with_borrow(|hub| {
+        let Some(Hub { asked, says }) = hub else {
+            return;
+        };
+        let work = |thread: String, before: Option<String>| {
+            let said = says.get(&(thread.clone() + before.as_deref().unwrap_or_default()))?;
+            let work = Ok(agents::Work::wire(Json::parse(said.as_bytes())?)?);
+            Some(Heard::Work {
+                thread,
+                before,
+                work,
+            })
+        };
+        let order = |id: String| {
+            let page = agents::OrderPage::wire(Json::parse(says.get(&id)?.as_bytes())?)?;
+            Some(Heard::Order(id, Ok(Box::new(page))))
+        };
+        for command in asked.try_iter() {
+            let Command::Ask(link::calls::Ask::Agents(ask)) = command else {
+                continue;
+            };
+            match ask {
+                Ask::Open(Some(Page::Order(id))) => heard.extend(order(id)),
+                Ask::Open(Some(Page::Agent {
+                    order: of, thread, ..
+                })) => {
+                    heard.extend(of.and_then(order));
+                    heard.extend(thread.and_then(|t| work(t.id, None)));
+                }
+                Ask::Turn(true) => {
+                    let steps = work(TURN.into(), None).and_then(|h| match h {
+                        Heard::Work { work, .. } => Some(work.map(|w| w.steps)),
+                        _ => None,
+                    });
+                    heard.extend(s.open.clone().zip(steps).map(|(b, s)| Heard::Turn(b, s)));
+                }
+                Ask::Older { thread, before } => heard.extend(work(thread.id, Some(before))),
+                _ => {}
+            }
+        }
     });
-    fixture::answers(
-        answers
-            .map(|(t, h)| (t, Event::Heard(Any::Agents(h))))
-            .collect(),
-    );
+    let any = !heard.is_empty();
+    for heard in heard {
+        s.hear(Event::Heard(Any::Agents(heard)), tx);
+    }
+    any
 }
 
 fn offline(s: &mut State) {

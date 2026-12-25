@@ -252,7 +252,10 @@ pub(super) fn tick(s: &mut App, now: f64, tx: &mut Tx) -> bool {
 /// After anything that may have changed the wait: the next look, and motion for the words that change.
 pub(super) fn arm(s: &mut App, tx: &mut Tx) -> bool {
     let b = &mut s.screens.chat.beside;
-    if let Some(at) = b.due {
+    let clock = b.clock;
+    let (late, wait) = b.steps.as_mut().map_or((false, None), |steps| steps.tick(clock));
+    b.changed |= late;
+    if let Some(at) = b.due.into_iter().chain(wait).reduce(f64::min) {
         tx.wake_at_key(TURN, at.max(b.clock + 0.01));
     }
     let changed = std::mem::take(&mut b.changed);

@@ -15,12 +15,30 @@ const LINE: &str = "beside.line";
 const PANEL: &str = "beside.steps";
 /// How many are shown.
 const LAST: usize = 6;
+/// How long they may take to be read before a word says so in their place. Most come sooner, and then what opens is
+/// already as large as it stays.
+const SOON: f64 = 0.25;
 
 #[derive(Default)]
 pub(super) struct Steps {
     /// What it did, in words, oldest first; none until it is read.
     all: Option<Vec<Label>>,
     failed: Option<String>,
+    /// Since when they are waited for, and whether that took long.
+    asked: Option<f64>,
+    late: bool,
+}
+
+impl Steps {
+    /// Says whether a word is due in their place, and until when to wait for that.
+    pub(super) fn tick(&mut self, now: f64) -> (bool, Option<f64>) {
+        if self.late || self.all.is_some() || self.failed.is_some() {
+            return (false, None);
+        }
+        let at = *self.asked.get_or_insert(now) + SOON;
+        self.late = now >= at;
+        (self.late, (!self.late).then_some(at))
+    }
 }
 
 pub(super) fn close(s: &mut App) {
@@ -43,7 +61,7 @@ pub(crate) fn took(s: &mut App, bot: &BotId, got: Result<Vec<Step>, CallError>) 
             let all = steps.into_iter().filter_map(words).filter(|l| !l.prose);
             *mine = Steps {
                 all: Some(all.collect()),
-                failed: None,
+                ..Steps::default()
             };
         }
         // Those that are known stay, paler.
@@ -93,6 +111,8 @@ pub(super) fn opener(words: El, open: bool, t: &Theme) -> El {
             } else {
                 s.screens.chat.beside.steps = Some(Steps::default());
                 read(s);
+                // The clock may be old by now: the wait is timed from the next look.
+                tx.wake_after_key(crate::wake::TURN, std::time::Duration::ZERO);
             }
             tx.animated();
         })
@@ -103,13 +123,16 @@ pub(super) fn opener(words: El, open: bool, t: &Theme) -> El {
 pub(super) fn panel(s: &App, cx: &Cx<App>, l: &Look) -> Option<[El; 2]> {
     let b = &s.screens.chat.beside;
     let mine = b.steps.as_ref()?;
+    let live = matches!(s.conn, link::model::Conn::Live { .. });
+    if live && !mine.late && mine.all.is_none() && mine.failed.is_none() {
+        return None;
+    }
     let t = l.t;
     let note = |words: &str| text(words.to_string()).font(theme::md()).color(t.quiet).wrap().wrap_anywhere();
     let quiet = |words: &str| col().w_full().px(8.0).py(4.0).role("status").child(note(b.doing().unwrap_or(words)));
     let since = beside::since(s);
     let rows = mine.all.as_deref().zip(since).map(|(all, since)| last(all, since)).unwrap_or_default();
     let count = rows.len();
-    let live = matches!(s.conn, link::model::Conn::Live { .. });
     let list = (count > 0).then(|| {
         let since = since.unwrap_or(l.now);
         let each = rows.iter().enumerate().map(|(i, step)| {
@@ -153,7 +176,8 @@ pub(super) fn panel(s: &App, cx: &Cx<App>, l: &Look) -> Option<[El; 2]> {
             .radius(radius::XS)
             .focus_ring(2.0, 2.0, t.focus)
             .on_press(|s: &mut App, _: &mut Tx| {
-                s.screens.chat.beside.steps = Some(Steps::default());
+                // What failed stays until there is something in its place.
+                s.screens.chat.beside.steps = Some(Steps { late: true, ..Steps::default() });
                 s.send(Ask::Turn(false).into());
                 read(s);
             });
@@ -175,6 +199,17 @@ pub(super) fn panel(s: &App, cx: &Cx<App>, l: &Look) -> Option<[El; 2]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn steps_that_come_soon_open_at_their_size_and_a_word_stands_in_for_late_ones() {
+        let mut steps = Steps::default();
+        assert_eq!(steps.tick(9.0), (false, Some(9.0 + SOON)));
+        assert_eq!(steps.tick(9.1), (false, Some(9.0 + SOON)));
+        assert_eq!(steps.tick(9.3), (true, None));
+        assert_eq!(steps.tick(9.4), (false, None));
+        let mut read = Steps { all: Some(Vec::new()), ..Steps::default() };
+        assert_eq!(read.tick(9.0), (false, None));
+    }
 
     #[test]
     fn the_last_six_of_this_turn_show_and_what_still_runs_is_the_last() {

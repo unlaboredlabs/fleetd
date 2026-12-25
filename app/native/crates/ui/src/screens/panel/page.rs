@@ -478,7 +478,7 @@ fn work(s: &App, cx: &mut Cx<App>, look: Look, page: &Page, agent: &Agent) -> El
                     feed::older(s);
                 }
             })
-            .child(col().w_full().min_h_frac(1.0).px(16.0).pt(8.0).pb(under).child(feed::rows(s, look))),
+            .child(col().w_full().px(16.0).pt(8.0).pb(under).child(feed::rows(s, look))),
     };
     let stage = col().w_full().grow(1.0).min_h(0.0).child(steps).children(dock);
     col().w_full().h_full().child(head).child(stage)
