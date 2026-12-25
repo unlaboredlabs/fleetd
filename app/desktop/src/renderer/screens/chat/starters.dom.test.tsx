@@ -2,8 +2,9 @@
 // A new bot's first minutes: what to say first stays in front until someone writes, and no model connected is said once.
 import { act } from "react";
 import { expect, it, vi } from "vitest";
-import type { ProjectSummary } from "../../../shared/contracts";
-import { AT, live, project, snapshot } from "../../src/data/fixtures.test-util";
+import type { Activity, ProjectSummary } from "../../../shared/contracts";
+import { leadLaneId } from "../../../shared/turnWords";
+import { AT, live, liveLane, project, snapshot } from "../../src/data/fixtures.test-util";
 import { createDataLayer } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
@@ -28,10 +29,10 @@ const line = (seq: number, author: "human" | "lead", text: string) => ({ message
 const HELLO = line(1, "lead", "Hi, I'm Storefront. What shall we start with?");
 const shop = { repoId: "R1", name: "shop", checkout: project, repoKey: "github.com/acme/shop" };
 
-const open = async (messages: ReturnType<typeof line>[], more: Partial<ProjectSummary> = {}, status: Record<string, unknown> = {}) => {
+const open = async (messages: ReturnType<typeof line>[], more: Partial<ProjectSummary> = {}, status: Record<string, unknown> = {}, starting?: Extract<Activity, { kind: "starting" }>) => {
   const ok = (output: unknown) => Promise.resolve({ ok: true as const, output });
   const { hub, push } = fakeHub((tool) => {
-    if (tool === "chat_history") return ok({ messages, moreBefore: false, moreAfter: false, state: { projectRef: project, lastSeq: messages.length, needsYou: false, leadWorking: false } });
+    if (tool === "chat_history") return ok({ messages, moreBefore: false, moreAfter: false, state: { projectRef: project, lastSeq: messages.length, needsYou: false, leadWorking: starting !== undefined } });
     if (tool === "orders_board") return ok({ orders: [] });
     if (tool === "status_get") return ok({ rows: [{ projectRef: project, title: "storefront", asOf: AT, agentsRunning: 0, state: "idle", ...status }] });
     return Promise.resolve({ ok: false as const, error: { code: "not_found", message: `${tool} isn't faked` } });
@@ -51,6 +52,10 @@ const open = async (messages: ReturnType<typeof line>[], more: Partial<ProjectSu
   act(() => {
     push(live());
     push({ ...snap, snapshot: { ...snap.snapshot, projects: snap.snapshot.projects.map((p) => ({ ...p, ...more })) } });
+    if (starting !== undefined) {
+      push({ ...snap, snapshot: { ...snap.snapshot, projects: snap.snapshot.projects.map((p) => ({ ...p, ...more })), chats: [{ projectRef: project, lastSeq: 0, needsYou: false, leadWorking: true }] } });
+      push({ t: "live", frame: { at: AT, full: true, lanes: [liveLane(leadLaneId(project), "working", { activity: { activity: starting, since: AT } })] } });
+    }
     layer.chat.open(projectKey(project));
   });
   for (let i = 0; i < 8; i++) await settle();
@@ -85,4 +90,16 @@ it("says once, and calmly, that a model is to be connected", async () => {
   expect(dom.host.textContent).toContain("Connect a model");
   expect(dom.host.textContent).not.toContain("Blocked");
   expect(dom.host.textContent).not.toContain("No model is connected");
+});
+
+it("says why its lead couldn't start and what to ask it, never that it still reads the repo", async () => {
+  await open([], { repos: [shop] }, {}, { kind: "starting", startedAt: AT });
+  expect(dom.host.textContent).toMatch(/Reading [^.]*…/u);
+  dom.remount();
+  const later = (min: number) => new Date(Date.parse(AT) + min * 60_000).toISOString();
+  await open([], { repos: [shop] }, {}, { kind: "starting", startedAt: AT, failed: { reason: "fleetd's computers are at capacity", retryAt: later(50), freeAt: later(50) } });
+  expect(dom.host.textContent).not.toContain("Reading ");
+  expect(dom.host.textContent).toContain("Couldn’t start. fleetd's computers are at capacity; they start again at ");
+  expect([...dom.host.querySelectorAll("button")].map((b) => b.textContent)).toContain("Try again");
+  expect(offered()).toEqual([...STARTERS]);
 });

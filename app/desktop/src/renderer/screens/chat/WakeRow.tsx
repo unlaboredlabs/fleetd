@@ -197,6 +197,17 @@ function TurnSteps({ project, since, doing, children }: { project: ProjectRef; s
   );
 }
 
+/** In a chat nothing is said in yet: why its lead couldn't start, and when it will (EmptyChat). */
+export function StartFailedLine({ project, wake }: { project: ProjectRef; wake: Wake }) {
+  const now = useHubNow(true);
+  return (
+    <p className={s.reason} role="status">
+      {wakeWords(wake, now)?.words}
+      <TryAgain project={project} />
+    </p>
+  );
+}
+
 /** Try again: the start's waiting try goes now. A press that started nothing says why beside it (shared/wake.ts tryAgainNote). */
 function TryAgain({ project }: { project: ProjectRef }) {
   const layer = useDataLayer();
