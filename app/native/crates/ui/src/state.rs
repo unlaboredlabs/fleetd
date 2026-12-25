@@ -72,6 +72,7 @@ impl State {
         self.more = false;
         self.screens.chat.opened(&bot, self.drafts.get(&bot));
         self.open = Some(bot);
+        crate::screens::chat::drafted(self);
         crate::screens::chat::beside::fed(self);
         crate::screens::bot(self);
     }

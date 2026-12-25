@@ -613,6 +613,46 @@ fn a_name_is_picked_from_the_list_and_sent() {
     );
 }
 
+/// Not only a `$` that is typed: one pasted after a name was looked for, before another, or left in a draft.
+#[test]
+fn a_pasted_skill_is_read_whatever_else_was_written() {
+    let asks = |sent: &Receiver<Command>| {
+        let skills = |c: &Command| {
+            matches!(
+                c,
+                Command::Ask(calls::Ask::Names(calls::names::Ask::Skills(_)))
+            )
+        };
+        sent.try_iter().filter(skills).count()
+    };
+    let write = |rt: &mut Runtime<State>, words: &str| {
+        rt.ime(rune::Ime::Commit(words.into()));
+        rt.frame(0.1);
+    };
+    for (first, pasted) in [("@ ", "use $tone please"), ("", "$tone for @Ada")] {
+        let (mut rt, sent) = window(Message::default());
+        rt.state.features = vec!["chat_mentions".into()];
+        rt.update(|_, tx| tx.focus("composer", false));
+        rt.frame(0.1);
+        if !first.is_empty() {
+            write(&mut rt, "@");
+            write(&mut rt, " ");
+        }
+        write(&mut rt, pasted);
+        write(&mut rt, "!");
+        assert_eq!(asks(&sent), 1, "{pasted}");
+    }
+    let (mut rt, sent) = window(Message::default());
+    let other = BotId {
+        project: "docs".into(),
+        ..bot()
+    };
+    rt.state.drafts.insert(other.clone(), "$tone please".into());
+    rt.update(|s, _| s.apply(Event::Opened(other)));
+    rt.frame(0.1);
+    assert_eq!(asks(&sent), 1, "a draft");
+}
+
 /// Return waits for the bot's next step, Ctrl or ⌘ with it doesn't; a bot at rest has nothing to stop.
 #[test]
 fn a_message_can_stop_the_step_the_bot_is_at() {

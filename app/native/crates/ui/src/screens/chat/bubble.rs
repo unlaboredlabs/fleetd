@@ -593,17 +593,18 @@ pub fn relays(s: &State, all: &[Message], first: bool, l: &Look) -> El {
             ids::name(s, &mut read);
             let head = if m.relay == Some(Relay::To) { "Sent" } else { "Received" };
             let head = format!("{head} {}", words::clock(m.at, l.h24));
-            list = list.child(
-                col()
-                    .w_full()
-                    .px(14.0)
-                    .py(10.0)
-                    .gap(4.0)
-                    .radius(radius::MD)
-                    .fill(t.hover)
-                    .child(text(head).font(theme::xs()).color(t.faint))
-                    .child(prose::blocks(Ink::page(t, &s.screens.chat.flips), &m.id, &read, theme::md())),
-            );
+            let key = super::rows::key(m);
+            let one = col()
+                .key(super::keys::name(key, 0))
+                .w_full()
+                .px(14.0)
+                .py(10.0)
+                .gap(4.0)
+                .radius(radius::MD)
+                .fill(t.hover)
+                .child(text(head).font(theme::xs()).color(t.faint))
+                .child(prose::blocks(Ink::page(t, &s.screens.chat.flips), &m.id, &read, theme::md()));
+            list = list.child(super::ringed(s, t, key, one));
         }
         list
     });

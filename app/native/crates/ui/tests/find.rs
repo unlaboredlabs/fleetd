@@ -207,6 +207,32 @@ fn a_hit_stands_with_the_key_press_and_the_chat_goes_to_it_and_back() {
 }
 
 #[test]
+fn a_hit_among_the_texts_of_another_bot_opens_them_and_stands_in_sight() {
+    let mut w = Window::new();
+    let text = |seq: u64| Message {
+        id: format!("m{seq}"),
+        seq,
+        at: seq as i64 * 60_000,
+        text: format!("Deploy {seq} is out"),
+        by: Some("Docs".into()),
+        relay: Some(link::model::Relay::From),
+        ..Message::default()
+    };
+    w.apply([Event::Page {
+        bot: bot(),
+        messages: (20..=22).map(text).collect(),
+        more: false,
+    }]);
+    w.typed("deploy");
+    let (run, ..) = w.asked().expect("asked");
+    w.hear(run, Ok(page(&[21], false)));
+    assert!(w.rt.presented("say.m21.0").is_none());
+    w.key(Key::Enter, false);
+    w.later(1.0);
+    assert!(w.sees(21));
+}
+
+#[test]
 fn find_opened_again_has_its_words_typed_over() {
     let mut w = Window::new();
     w.typed("deploy");

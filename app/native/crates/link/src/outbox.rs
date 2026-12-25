@@ -501,4 +501,34 @@ mod tests {
         let ids = r#""mentions":[{"kind":"bot","machineId":"devbox","projectId":"docs"},{"kind":"person","personId":"p1"}],"skills":["tone"],"now":true"#;
         assert!(input.contains(ids), "{input}");
     }
+
+    /// Sent again after a restart, a message is the one on disk: the window no longer knows which skills it named.
+    #[test]
+    fn a_message_sent_again_keeps_its_skills() {
+        let dir = Temp::new("outbox-again");
+        let store = Store::open(dir.0.clone());
+        let bot = BotId {
+            machine: "devbox".into(),
+            project: "website".into(),
+        };
+        let say = |skills: &[&str]| Say {
+            text: "$tone please".into(),
+            skills: skills.iter().map(ToString::to_string).collect(),
+            ..Say::default()
+        };
+        let mut first = Outbox::default();
+        first.put(&store, &bot, "c1".into(), say(&["tone"]));
+        let no = CallError::new("refused", "No.".into());
+        assert!(first.refused(&store, "c1", no).is_some());
+        let mut kept = Outbox::load(&store);
+        assert!(kept.steps(&store).is_empty(), "it waits for the person");
+        kept.put(&store, &bot, "c1".into(), say(&[]));
+        for mut out in [kept, Outbox::load(&store)] {
+            let steps = out.steps(&store);
+            let [Step::Send(_, input)] = &steps[..] else {
+                panic!("one call")
+            };
+            assert!(input.contains(r#""skills":["tone"]"#), "{input}");
+        }
+    }
 }

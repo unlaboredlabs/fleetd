@@ -384,11 +384,17 @@ fn show(s: &mut App, id: &str, tx: &mut Tx) {
     let key = rows::key(&s.messages[at]).to_string();
     // What waits is the card, a row of its own even under words.
     let card = s.screens.chat.rows.contains(&Row::Card(at));
-    let chat = &s.screens.chat;
-    let row = if card { chat.place(format!("card.{key}")) } else { chat.row_of(&key) };
     // One near by glides into view. Far off the way there says nothing, and would read all it passes.
-    let of = |r: &Row| matches!(*r, Row::Message { at: i, .. } | Row::Card(i) if i == at);
-    let to = chat.rows.iter().position(of);
+    let of = |r: &Row| if card { *r == Row::Card(at) } else { r.says(at) };
+    let to = s.screens.chat.rows.iter().position(of);
+    let mut row = to.map_or_else(|| s.screens.chat.row_of(&key), |i| row_key(s, i));
+    // What bots wrote each other opens to be read.
+    if let Some(Row::Relays { from, .. }) = to.map(|i| s.screens.chat.rows[i]) {
+        let first = rows::key(&s.messages[from]).to_string();
+        s.screens.chat.flips.insert(first);
+        row = format!("{row}/{}", keys::name(&key, 0));
+    }
+    let chat = &s.screens.chat;
     let near = to.is_none_or(|i| i + MARGIN >= chat.sight.start && i < chat.sight.end + MARGIN);
     match &s.open {
         Some(bot) if !near => tx.scroll_center_in_instant(format!("{LIST}.{bot}"), row),
@@ -434,7 +440,7 @@ fn ringed(s: &App, t: &Theme, key: &str, body: El) -> El {
     })
 }
 
-/// The same message once more, under the name it went out with: the outbox then has one of it, and its files.
+/// The same message once more, under the name it went out with: the outbox then has one of it, its files and its skills.
 fn again(s: &mut App, key: &str, tx: &mut Tx) {
     let failed = s.messages.iter().find(|m| rows::key(m) == key).cloned();
     let (Some(m), Some(bot)) = (failed, s.open.clone()) else {
@@ -576,25 +582,26 @@ pub(crate) fn named(s: &mut App, heard: link::calls::names::Heard) {
 pub(crate) fn served(s: &mut App) {
     s.screens.chat.ids.again();
     ids::wanted(s);
+    names::again(s);
 }
 
-/// A message in sight, and the place of its row.
+/// A chat is on show, with its draft.
+pub(crate) fn drafted(s: &mut App) {
+    names::wanted(s);
+}
+
+/// The rows in sight that hold their place when others come in, by place and key.
 pub(crate) fn held(s: &App) -> Vec<(usize, String)> {
     let chat = &s.screens.chat;
-    let rows = chat.sight.clone().filter_map(|i| Some((i, chat.rows.get(i)?)));
-    rows.filter(|(_, row)| matches!(row, Row::Message { .. }))
-        .map(|(i, row)| (i, name_of(row, &s.messages)))
-        .collect()
+    let holds = |i: &usize| chat.rows.get(*i).is_some_and(anchors);
+    chat.sight.clone().filter(holds).map(|i| (i, row_key(s, i))).collect()
 }
 
 /// A page has come in: what is in sight stays there, so its rows moved with it. The window says so itself only once it
 /// has drawn. Then reads on, where that is still near.
 pub(crate) fn paged(s: &mut App, held: &[(usize, String)]) {
     let chat = &s.screens.chat;
-    let now = |name: &str| {
-        let is = |row: &Row| matches!(row, Row::Message { .. }) && name_of(row, &s.messages) == name;
-        chat.rows.iter().position(is)
-    };
+    let now = |name: &str| (0..chat.rows.len()).find(|i| row_key(s, *i) == name);
     if let Some((was, now)) = held.iter().find_map(|(was, name)| Some((*was, now(name)?))) {
         let at = |i: usize| (i + now).saturating_sub(was);
         s.screens.chat.sight = at(chat.sight.start)..at(chat.sight.end);
@@ -707,7 +714,8 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, head: f32, dock: f32) -> 
                 let key = rows::key(&all[0]);
                 let open = chat.flips.contains(key);
                 let names: Vec<_> = all.iter().map(|m| ids::said(s, rows::key(m))).collect();
-                let state = (all.iter().map(version).sum::<u32>(), to - from, first, open, names);
+                let marked = all.iter().position(|m| chat.marked.as_deref() == Some(rows::key(m)));
+                let state = (all.iter().map(version).sum::<u32>(), to - from, first, (open, marked), names);
                 memo(format!("r.{key}"), (state, env), || {
                     bubble::relays(s, all, first, &look)
                 })
@@ -731,10 +739,7 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, head: f32, dock: f32) -> 
             Row::Wake => beside::view(s, &look),
         };
         let one = one.w(look.wide).self_center();
-        match at {
-            Row::Top | Row::Gap(_) => one.no_scroll_anchor(),
-            _ => one,
-        }
+        if anchors(&at) { one } else { one.no_scroll_anchor() }
     };
     let list = col()
         .key(ROWS)
@@ -798,6 +803,11 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, head: f32, dock: f32) -> 
                 .pb(dock + PAD)
                 .child(list),
         )
+}
+
+/// Whether the row holds its place in the window when others come in over it.
+fn anchors(row: &Row) -> bool {
+    !matches!(row, Row::Top | Row::Gap(_))
 }
 
 fn row_key(s: &App, i: usize) -> String {

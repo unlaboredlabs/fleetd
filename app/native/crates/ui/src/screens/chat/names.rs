@@ -31,6 +31,8 @@ pub(super) struct Names {
     /// The word the list was read for, by where it starts; and the one it was closed over.
     read: Option<(char, usize)>,
     shut: Option<(char, usize)>,
+    /// The skills were asked for.
+    asked: bool,
 }
 
 /// The word at the caret: its sign, where it stands and what was typed of the name.
@@ -120,17 +122,33 @@ pub(super) fn moved(s: &mut State) {
     if names.shut != now {
         names.shut = None;
     }
-    // A pasted `$name` counts too, wherever it stands.
-    let unread = now.is_none() && names.skills.is_empty() && names.read.is_none() && chat.edit.text.contains('$');
-    let want = if unread { Some(('$', usize::MAX)) } else { now };
-    if want.is_some() && names.read != want {
-        names.read = want;
-        match want {
-            Some(('@', _)) if served => s.send(Ask::Names(bot).into()),
-            Some(('$', _)) => s.send(Ask::Skills(bot).into()),
-            _ => {}
-        }
+    let begun = now.filter(|_| names.read != now).map(|(sign, _)| sign);
+    if begun.is_some() {
+        names.read = now;
     }
+    names.asked &= begun != Some('$');
+    if begun == Some('@') && served {
+        s.send(Ask::Names(bot).into());
+    }
+    wanted(s);
+}
+
+/// The skills, for a `$name` in the words: a pasted one counts too, wherever it stands, and a draft's.
+pub(super) fn wanted(s: &mut State) {
+    let chat = &mut s.screens.chat;
+    if !chat.names.asked
+        && chat.edit.text.contains('$')
+        && let Some(bot) = s.open.clone()
+    {
+        chat.names.asked = true;
+        s.send(Ask::Skills(bot).into());
+    }
+}
+
+/// There is a connection: what was asked without one had no answer.
+pub(super) fn again(s: &mut State) {
+    s.screens.chat.names.asked = false;
+    wanted(s);
 }
 
 pub(super) fn heard(s: &mut State, heard: Heard) {
