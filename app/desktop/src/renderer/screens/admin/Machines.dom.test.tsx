@@ -253,10 +253,11 @@ it("says in the list and on its page that a machine's disk has no room for new a
   );
   act(() => frame(share(0)));
   await settle();
-  expect(host.textContent).toContain("2 agents · No disk room for new agents");
-  expect(host.textContent).toContain("No disk room for new agents: free some space on it. Auto: 8 of 10 CPUs.");
+  expect(host.textContent).toContain("2 agents · No disk room");
+  expect(host.textContent).toContain("Its disk has no room for new agents. They start on builder-1 again once it has more free space.");
   act(() => frame(share(3)));
   await settle();
   expect(host.textContent).toContain("2 agents");
   expect(host.textContent).not.toContain("No disk room");
+  expect(host.textContent).not.toContain("no room for new agents");
 });

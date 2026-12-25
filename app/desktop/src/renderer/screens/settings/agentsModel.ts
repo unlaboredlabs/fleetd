@@ -144,12 +144,11 @@ export interface MachineAgents {
   readonly running: number;
   /** Where the number comes from, in plain words. */
   readonly source: string;
+  /** Its disk has no room for a new agent, so it takes none, whatever its max. */
+  readonly diskFull: boolean;
 }
 
 const sentence = (text: string): string => (text.endsWith(".") ? text : `${text}.`);
-
-/** Why an online machine with agents to spare takes no new ones (`diskRoom` 0): its row's end and its page say it. */
-export const NO_DISK_ROOM = "No disk room for new agents";
 
 /** Where a machine's number comes from: "Auto: memory 60 GB, about 2 GB an agent.", or a person's setting. */
 export function machineSource(m: SlotStatePerMachine): string {
@@ -166,7 +165,8 @@ export const machineAgents = (slots: SlotState): MachineAgents[] =>
     set: m.maxAgents !== undefined,
     auto: m.auto,
     running: m.running,
-    source: m.diskRoom === 0 ? `${NO_DISK_ROOM}: free some space on it. ${machineSource(m)}` : machineSource(m),
+    source: machineSource(m),
+    diskFull: m.diskRoom === 0,
   }));
 
 /** How many running agents a new max leaves over it: they finish their work, and no new one starts until under. */

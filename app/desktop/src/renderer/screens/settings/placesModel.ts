@@ -1,7 +1,6 @@
 // Hub › Machines' one model, apart from React: every place agents and screens run (a machine, a hosted sandbox
 // provider) is a row with its state as one dot and, at its end, what it is doing or what is wrong in a few words.
 // Pure so it is tested on its own.
-import { NO_DISK_ROOM } from "./agentsModel";
 import type { Mark } from "./parts";
 
 /** A machine's dot: ready while online with nothing failing, needs someone otherwise. */
@@ -17,7 +16,7 @@ export const loadWords = (load: { agents?: number | undefined; screens?: number 
   const parts = [
     load.agents === undefined || load.agents === 0 ? null : count(load.agents, "agent", "agents"),
     load.screens === undefined || load.screens === 0 ? null : count(load.screens, "screen", "screens"),
-    load.diskRoom === 0 ? NO_DISK_ROOM : null,
+    load.diskRoom === 0 ? "No disk room" : null,
   ].filter((p): p is string => p !== null);
   return parts.length === 0 ? "Idle" : parts.join(" · ");
 };
