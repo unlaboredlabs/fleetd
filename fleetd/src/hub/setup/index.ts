@@ -169,19 +169,19 @@ export function guides(hub: string, version = VERSION): HubSetupStep[] {
     }),
     // Any one model is enough (D200): Claude by the hub's API key, the owner's subscription or every machine's own
     // login; or Google's or OpenAI's, by the workspace's key or the owner's sign-in.
-    step("claude", "accounts", "Connect a model", "Agents think with the model you connect: Claude, Google, OpenAI or Grok Build. One is enough.", { kind: "required" }, {
+    step("claude", "accounts", "Connect a model", "Agents think with the model you connect: Claude, Google, OpenAI, Grok Build or your own endpoint. One is enough.", { kind: "required" }, {
       parts: [
         part(
           "Sign in with your subscription",
-          "In Settings › AI & models, sign in with Claude, Google Antigravity, OpenAI or Grok Build. Leads and work nobody started run " +
-            "on the owner's sign-in; each person's work runs on their own.",
+          "In Settings › AI & models, sign in with Claude, Google Antigravity, OpenAI or Grok Build. Each person's work runs on " +
+            "their own sign-in; work nobody asked for runs on the owner's.",
           [],
           [],
         ),
         part(
           "Or use an API key",
-          "Press Use an API key beside the company in Settings › AI & models: the app encrypts it on your device. Leads and work " +
-            "nobody started run on it, and machines need no sign-in of their own.",
+          "Press Use an API key beside the company in Settings › AI & models: the app encrypts it on your device. The work of " +
+            "everyone without a sign-in of their own runs on it, and so does work nobody asked for.",
           [
             link("Claude Console › API keys", "https://console.anthropic.com/settings/keys"),
             link("Google AI Studio › API keys", "https://aistudio.google.com/apikey"),

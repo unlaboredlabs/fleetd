@@ -41,8 +41,9 @@ export const useSidebarProjects = (open: ProjectKey | null): ReadonlyArray<Sideb
   const lastAt = useMemo(() => Object.fromEntries(Object.entries(chats).map(([k, c]) => [k, c.lastMessageAt])), [chats]);
   const openKey = open === null ? null : projectId(open);
   const seen = useChatReads(rows, openKey);
+  // A bot with no model connected isn't blocked: its chat asks for one, and its row stays quiet.
   const blocked = useMemo(
-    () => (status === undefined ? undefined : new Map(status.filter((r) => r.state === "blocked").map((r) => [projectId(r.projectRef), r.blockedReason]))),
+    () => (status === undefined ? undefined : new Map(status.filter((r) => r.state === "blocked" && r.blockedFix !== "connect_model").map((r) => [projectId(r.projectRef), r.blockedReason]))),
     [status],
   );
   // Your pinned ones on top, in your order (pins.ts).

@@ -128,7 +128,7 @@ test("a slow start's time comes on the line of its words, and nothing in the cha
     await expect(row).toContainText("Getting its files");
     const before = await row.boundingBox();
     await page.clock.setFixedTime(new Date(await page.evaluate(() => Date.now() + 25_000)));
-    await expect(row).toContainText("Still starting up");
+    await expect(row).toContainText("Still starting");
     const time = row.getByText("45s", { exact: true });
     await expect(time).toBeVisible();
     // Once the words before have left.

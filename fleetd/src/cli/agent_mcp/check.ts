@@ -203,6 +203,20 @@ class Checker {
     return RULES[this.tool]?.[path]?.(call);
   }
 
+  /** That `key` is missing, on which level, and where it was put instead: a model told only the field's name sent the
+   * same misplaced call again and again. */
+  private missing(key: string, schema: Schema | undefined, value: Record<string, unknown>, path: string): string {
+    const level = path.slice(1).replaceAll("/*", "[]").replaceAll("/", ".");
+    const said = `missing field \`${key}\`${level ? ` in \`${level}\`` : ""}`;
+    const deeper = Object.keys(value).find((k) => isObject(value[k]) && key in (value[k] as object));
+    if (deeper !== undefined) {
+      const inner = level ? `${level}.${deeper}` : deeper;
+      return `${said}: it is one level too deep, inside \`${inner}\`. Put the fields of \`${inner}\` directly in ${level ? `\`${level}\`` : "the arguments"}`;
+    }
+    const own = isObject(schema?.properties) ? Object.keys(schema.properties).filter((k) => k in value) : [];
+    return own.length ? `${said}: ${own.map((k) => `\`${k}\``).join(", ")} ${own.length === 1 ? "goes" : "go"} inside it, one level deeper` : said;
+  }
+
   object(schema: Schema, value: Record<string, unknown>, path: string): string | undefined {
     const properties = (isObject(schema.properties) ? schema.properties : {}) as Record<string, Schema>;
     const required = (Array.isArray(schema.required) ? schema.required : []) as string[];
@@ -217,7 +231,7 @@ class Checker {
       if (why) return why;
     }
     const missing = required.find((key) => !(key in value));
-    if (missing) return `missing field \`${missing}\``;
+    if (missing) return this.missing(missing, properties[missing], value, path);
     return RULES[this.tool]?.[path]?.(value);
   }
 }

@@ -1,7 +1,8 @@
 // Each project's unsent words and attachments, for the window's life rather than the chat view's: leave a project
 // mid-sentence (or mid-upload) and it is all still in the box when you come back. Uploads go through the data
-// layer's call and land here even if the view has gone. The words also outlive the app (persistDrafts); files
-// don't, since an upload the hub never saw sent isn't worth keeping.
+// layer's call and land here even if the view has gone. The words and the uploaded files also outlive the app
+// (persistDrafts): a file by its reference, as the hub has it. The hub deletes one no message carried after a day, so
+// an older one is dropped, as is one that never got there, and the box says so.
 
 import { useCallback, useRef } from "react";
 import { useStore } from "zustand";
@@ -25,10 +26,12 @@ export interface Attached {
   readonly bytes: number;
   /** Undefined while it uploads. */
   readonly upload?: Upload;
+  /** When the hub had it, in ms: it keeps a file no message carried for a day. */
+  readonly at?: number;
   /** The file itself, kept while its upload failed, for Try again. */
   readonly file?: File;
-  /** A picture's small square, as a data: URL, and the picture itself for its large preview, once drawn. */
-  readonly thumb?: { readonly src: string; readonly picture: File };
+  /** A picture's small square, as a data: URL, once drawn, and the picture itself for its large preview, until the app quits. */
+  readonly thumb?: { readonly src: string; readonly picture?: File };
 }
 
 export interface Draft {
@@ -75,6 +78,8 @@ export interface Drafts {
    * saying which didn't upload.
    */
   whenUploaded(key: string, text: string, attached: readonly Attached[], mentions?: readonly DraftMention[], chips?: readonly DraftChip[]): Promise<readonly AttachmentRef[] | undefined>;
+  /** `attached` with `files` as its uploaded ones: those it has stay as they are, and one still going up or failed stays. */
+  merged(attached: readonly Attached[], files: readonly SavedFile[]): readonly Attached[];
   /** Whether a file is still uploading, in a box or for a message sent. */
   busy(): boolean;
 }
@@ -128,20 +133,47 @@ const isSendableText = (text: string): boolean => {
   return n > 0 && n <= CHAT_TEXT_MAX;
 };
 
-type Saved = string | { text: string; chips: DraftChip[] };
-const unpack = (saved: Saved) => typeof saved === "string" ? { text: saved, chips: undefined } : saved;
+/** An uploaded file of an unsent message: the hub's reference, when it had it, and a picture's small square. */
+interface SavedFile {
+  readonly ref: AttachmentRef;
+  readonly at: number;
+  readonly src?: string | undefined;
+}
+/** `missing` names the files still on their way up, or refused: they can't be kept, so the box says so. */
+type Saved = string | { text: string; chips: DraftChip[]; files?: readonly SavedFile[]; missing?: readonly string[] };
+const unpack = (saved: Saved) => typeof saved === "string" ? { text: saved, chips: undefined, files: [], missing: [] } : { text: saved.text, chips: saved.chips.length > 0 ? saved.chips : undefined, files: saved.files ?? [], missing: saved.missing ?? [] };
+
+/** How long an uploaded file is kept in the box: an hour less than the hub keeps one no message carried. */
+const FILE_KEPT_MS = 23 * 3600 * 1000;
+
+const savedFiles = (attached: readonly Attached[]): SavedFile[] =>
+  attached.flatMap((a) => (a.upload?.ok === true && a.at !== undefined ? [{ ref: a.upload.ref, at: a.at, ...(a.thumb === undefined ? {} : { src: a.thumb.src }) }] : []));
+
+const isUploaded = (a: Attached): boolean => a.upload?.ok === true;
 
 const appended = (draft: Draft, text: string, chips: readonly DraftChip[] = []) => {
   const prefix = draft.text.trim() === "" ? "" : `${draft.text}\n\n`;
   return { text: prefix + text, chips: [...(draft.chips ?? []), ...shiftChips(chips, prefix.length)] };
 };
 
+const attachedOf = ({ ref, at, src }: SavedFile, local: number): Attached => ({ local, name: ref.name, bytes: ref.bytes, upload: { ok: true, ref }, at, ...(src === undefined ? {} : { thumb: { src } }) });
+
 export function createDrafts(layer: Pick<DataLayer, "call">, saved: Readonly<Record<string, Saved>> = {}): Drafts {
-  const store = createStore<State>(() => Object.fromEntries(Object.entries(saved).map(([key, value]) => [key, { ...unpack(value), attached: [] }])));
+  let nextLocal = 0;
+  const store = createStore<State>(() =>
+    Object.fromEntries(
+      Object.entries(saved).map(([key, value]) => {
+        const { files, missing, ...words } = unpack(value);
+        const kept = files.filter((f) => Date.now() - f.at < FILE_KEPT_MS);
+        const gone = [...files.filter((f) => !kept.includes(f)).map((f) => f.ref.name), ...missing];
+        const error = gone.length === 0 ? {} : { error: `${gone.join(", ")} ${gone.length === 1 ? "wasn’t kept. Attach it" : "weren’t kept. Attach them"} again.` };
+        return [key, { ...words, attached: kept.map((f) => attachedOf(f, nextLocal++)), ...error }];
+      }),
+    ),
+  );
   const extRevs = new Map<string, number>();
   const liveTexts = new Map<string, string>();
   const textListeners = new Set<() => void>();
-  let nextLocal = 0;
   // Each file's upload under way, by its local id, with the file, for a message sent before it finished.
   const uploading = new Map<number, { readonly done: Promise<Upload | undefined>; readonly file: File }>();
   const track = (local: number, file: File, done: Promise<Upload | undefined>) => {
@@ -233,7 +265,7 @@ export function createDrafts(layer: Pick<DataLayer, "call">, saved: Readonly<Rec
   const settle = (key: string, local: number, upload: Upload | undefined, error?: string, file?: File) =>
     set(key, (d) => ({
       ...d,
-      attached: upload ? d.attached.map((a) => (a.local === local ? { ...a, upload, ...(upload.ok || file === undefined ? {} : { file }) } : a)) : d.attached.filter((a) => a.local !== local),
+      attached: upload ? d.attached.map((a) => (a.local === local ? { ...a, upload, ...(upload.ok ? { at: Date.now() } : file === undefined ? {} : { file }) } : a)) : d.attached.filter((a) => a.local !== local),
       ...(error === undefined ? {} : { error }),
     }));
   // A failed upload says why at once, not only when Send is pressed, and keeps its file for Try again.
@@ -258,7 +290,7 @@ export function createDrafts(layer: Pick<DataLayer, "call">, saved: Readonly<Rec
         return {
           ...d,
           ...appended(d, text, inlineChips(text, chips)),
-          attached: [...d.attached, ...files.slice(0, room).map((ref): Attached => ({ local: nextLocal++, name: ref.name, bytes: ref.bytes, upload: { ok: true, ref } }))],
+          attached: [...d.attached, ...files.slice(0, room).map((ref): Attached => ({ local: nextLocal++, name: ref.name, bytes: ref.bytes, upload: { ok: true, ref }, at: Date.now() }))],
           ...(pending !== undefined && pending.length > 0 ? { pendingMentions: pending } : {}),
           ...(left > 0 ? { error: `A message carries at most ${MAX_ATTACHMENTS} files; ${left} of its files didn’t fit.` } : {}),
         };
@@ -316,6 +348,10 @@ export function createDrafts(layer: Pick<DataLayer, "call">, saved: Readonly<Rec
         }),
       );
     },
+    merged: (attached, files) => [
+      ...files.map((f) => attached.find((a) => a.upload?.ok === true && a.upload.ref.attachmentId === f.ref.attachmentId) ?? attachedOf(f, nextLocal++)),
+      ...attached.filter((a) => !isUploaded(a)),
+    ],
     busy: () => uploading.size > 0,
     whenUploaded: async (key, text, attached, mentions, chips) => {
       const files = new Map(attached.map((a) => [a.local, uploading.get(a.local)?.file ?? a.file] as const));
@@ -336,7 +372,7 @@ export function createDrafts(layer: Pick<DataLayer, "call">, saved: Readonly<Rec
               const up = ups[i];
               if (up === undefined) return [];
               const file = files.get(a.local);
-              return [{ ...a, upload: up, ...(!up.ok && file !== undefined ? { file } : {}) }];
+              return [{ ...a, upload: up, ...(up.ok ? { at: a.at ?? Date.now() } : file !== undefined ? { file } : {}) }];
             }),
           ].slice(0, MAX_ATTACHMENTS),
           error: done.error,
@@ -351,6 +387,12 @@ const STORAGE_KEY = "fleetd.drafts.v1";
 /** Writes wait for typing to pause; quitting writes at once. */
 const SAVE_AFTER_MS = 300;
 
+const isSavedFile = (f: unknown): f is SavedFile => {
+  if (typeof f !== "object" || f === null || !("ref" in f) || !("at" in f) || typeof f.at !== "number") return false;
+  const { ref } = f;
+  return typeof ref === "object" && ref !== null && "attachmentId" in ref && typeof ref.attachmentId === "string" && "name" in ref && typeof ref.name === "string" && "bytes" in ref && typeof ref.bytes === "number";
+};
+
 export const readSaved = (storage: Pick<Storage, "getItem">): Record<string, Saved> => {
   try {
     const parsed: unknown = JSON.parse(storage.getItem(STORAGE_KEY) ?? "{}");
@@ -360,7 +402,9 @@ export const readSaved = (storage: Pick<Storage, "getItem">): Record<string, Sav
       if (typeof value === "string" && value !== "") saved[key] = value;
       else if (value && typeof value === "object" && "text" in value && typeof value.text === "string" && "chips" in value && Array.isArray(value.chips)) {
         const chips = inlineChips(value.text, value.chips.filter((chip: unknown): chip is ChatChip => chip !== null && typeof chip === "object" && "model" in chip && typeof chip.model === "string"));
-        saved[key] = { text: value.text, chips };
+        const files = "files" in value && Array.isArray(value.files) ? value.files.filter(isSavedFile) : [];
+        const missing = "missing" in value && Array.isArray(value.missing) ? value.missing.filter((n) => typeof n === "string") : [];
+        saved[key] = { text: value.text, chips, ...(files.length > 0 ? { files } : {}), ...(missing.length > 0 ? { missing } : {}) };
       }
     }
     return saved;
@@ -369,7 +413,7 @@ export const readSaved = (storage: Pick<Storage, "getItem">): Record<string, Sav
   }
 };
 
-/** Keeps each project's words in `storage` as they change. Returns the flush, which writes a pending change now. */
+/** Keeps each project's words and uploaded files in `storage` as they change. Returns the flush, which writes a pending change now. */
 export function persistDrafts(drafts: Drafts, storage: Pick<Storage, "setItem" | "removeItem">): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let lastChangeAt = 0;
@@ -379,7 +423,10 @@ export function persistDrafts(drafts: Drafts, storage: Pick<Storage, "setItem" |
     timer = undefined;
     const texts: Record<string, Saved> = drafts.allTexts();
     for (const [key, draft] of Object.entries(drafts.store.getState())) {
-      if (draft.chips?.length) texts[key] = { text: draft.text, chips: [...draft.chips] };
+      const files = savedFiles(draft.attached);
+      const missing = draft.attached.filter((a) => !isUploaded(a)).map((a) => a.name);
+      if (draft.chips?.length || draft.attached.length > 0)
+        texts[key] = { text: drafts.get(key).text, chips: [...(draft.chips ?? [])], ...(files.length > 0 ? { files } : {}), ...(missing.length > 0 ? { missing } : {}) };
     }
     const json = JSON.stringify(texts);
     if (json === last) return;
@@ -407,7 +454,7 @@ export function persistDrafts(drafts: Drafts, storage: Pick<Storage, "setItem" |
   };
   drafts.onTextChange(schedule);
   drafts.store.subscribe((next, prev) => {
-    if (Object.keys(next).length === Object.keys(prev).length && Object.entries(next).every(([k, d]) => prev[k]?.text === d.text && prev[k].chips === d.chips)) return;
+    if (Object.keys(next).length === Object.keys(prev).length && Object.entries(next).every(([k, d]) => prev[k]?.text === d.text && prev[k].chips === d.chips && prev[k].attached === d.attached)) return;
     schedule();
   });
   return () => {
@@ -418,7 +465,8 @@ export function persistDrafts(drafts: Drafts, storage: Pick<Storage, "setItem" |
 /**
  * Another tab's or window's words, as its storage writes say (the `storage` event, never fired in the window that
  * wrote): a project's words it changed (sent, cleared, typed) replace this one's, so a draft sent there doesn't wait
- * here to be sent twice. Projects it didn't change keep this one's words, and files stay. Returns the unsubscribe.
+ * here to be sent twice, and so do its uploaded files. Projects it didn't change keep this one's, and so does a file
+ * still on its way up from here. Returns the unsubscribe.
  */
 export function followDrafts(drafts: Drafts, target: Pick<Window, "addEventListener" | "removeEventListener">): () => void {
   const on = (e: StorageEvent) => {
@@ -427,8 +475,12 @@ export function followDrafts(drafts: Drafts, target: Pick<Window, "addEventListe
     const after = readSaved({ getItem: () => e.newValue });
     for (const k of new Set([...Object.keys(before), ...Object.keys(after)])) {
       if (JSON.stringify(before[k]) === JSON.stringify(after[k])) continue;
-      const { text, chips } = unpack(after[k] ?? "");
-      drafts.set(k, (d) => (d.text === text && JSON.stringify(d.chips) === JSON.stringify(chips) ? d : { ...d, text, chips, mentions: undefined }));
+      const { text, chips, files } = unpack(after[k] ?? "");
+      drafts.set(k, (d) => {
+        const words = d.text === text && JSON.stringify(d.chips) === JSON.stringify(chips) ? {} : { text, chips, mentions: undefined };
+        const attached = JSON.stringify(savedFiles(d.attached)) === JSON.stringify(files) ? d.attached : drafts.merged(d.attached, files);
+        return attached === d.attached && !("text" in words) ? d : { ...d, ...words, attached };
+      });
     }
   };
   target.addEventListener("storage", on);
@@ -457,8 +509,8 @@ export function useDrafts(): Drafts {
     followDrafts(d, window);
     all.set(layer, d);
     const made = d;
-    // Files outlive no reload: the web page waits for them, and a message waiting on one, before it switches builds.
-    holdOnReload(() => made.busy() || Object.values(made.store.getState()).some((x) => x.attached.length > 0));
+    // A file the workspace doesn't have yet outlives no restart: the app and the web page wait for it before an update.
+    holdOnReload(() => made.busy() || Object.values(made.store.getState()).some((x) => !x.attached.every(isUploaded)));
   }
   return d;
 }

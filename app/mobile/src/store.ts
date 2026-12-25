@@ -50,6 +50,8 @@ import {
   type TurnSpan,
   type CloneProgressData,
   clonePercent,
+  deleterOf,
+  type Deleter,
 } from "./desktop";
 
 
@@ -97,6 +99,8 @@ export interface State {
   readonly meAvatar: string | undefined;
   /** Their role on the hub, which Settings says under their name; undefined as `me` is. */
   readonly meRole: HubRole | undefined;
+  /** How many people the workspace has (hub_info); undefined as `me` is. */
+  readonly people?: number | undefined;
   /**
    * The tools the hub doesn't serve (hub_info's `leftOut`): on fleetd cloud, its self-update and restart, whose rows
    * Settings leaves out. Empty until read (or kept from the last launch), and on a self-run hub: one with any is a
@@ -104,6 +108,8 @@ export interface State {
    */
   readonly leftOut: readonly string[];
   readonly chats: Readonly<Record<Key, Chat>>;
+  /** Who deleted each bot deleted while the app is open, for its chat if it is still open. */
+  readonly deletedBy?: Readonly<Record<Key, Deleter>>;
   /** Why a chat's older page didn't come, which the top of its thread says, until a page of it does. */
   readonly olderErrors: Readonly<Record<Key, HubError>>;
   readonly sends: Readonly<Record<Key, readonly ChatSend[]>>;
@@ -240,7 +246,7 @@ export type Action =
   | { readonly t: "window_failed"; readonly key: Key; readonly anchor: string; readonly end: "around" | "older" | "newer"; readonly error: HubError }
   | { readonly t: "window_close"; readonly key: Key }
   | { readonly t: "message_pins"; readonly key: Key; readonly pins: readonly ChatMessagePin[] }
-  | { readonly t: "admin"; readonly admin: boolean; readonly me?: string | undefined; readonly meName?: string | undefined; readonly meAvatar?: string | undefined; readonly meRole?: HubRole | undefined; readonly leftOut?: readonly string[] | undefined }
+  | { readonly t: "admin"; readonly admin: boolean; readonly me?: string | undefined; readonly meName?: string | undefined; readonly meAvatar?: string | undefined; readonly meRole?: HubRole | undefined; readonly people?: number | undefined; readonly leftOut?: readonly string[] | undefined }
   | { readonly t: "send"; readonly key: Key; readonly row: ChatSend }
   | { readonly t: "sent"; readonly key: Key; readonly clientRequestId: string; readonly result: CallResult; readonly leadWaiting?: string | undefined }
   /** A failed send deleted: it never goes. */
@@ -515,9 +521,9 @@ export const reduce = (s: State, a: Action): State => {
       return { ...s, messagePins: { ...s.messagePins, [a.key]: a.pins } };
     case "admin": {
       const leftOut = a.leftOut ?? [];
-      return s.admin === a.admin && s.me === a.me && s.meName === a.meName && s.meAvatar === a.meAvatar && s.meRole === a.meRole && s.leftOut.join() === leftOut.join()
+      return s.admin === a.admin && s.me === a.me && s.meName === a.meName && s.meAvatar === a.meAvatar && s.meRole === a.meRole && s.people === a.people && s.leftOut.join() === leftOut.join()
         ? s
-        : { ...s, admin: a.admin, me: a.me, meName: a.meName, meAvatar: a.meAvatar, meRole: a.meRole, leftOut: s.leftOut.join() === leftOut.join() ? s.leftOut : leftOut };
+        : { ...s, admin: a.admin, me: a.me, meName: a.meName, meAvatar: a.meAvatar, meRole: a.meRole, people: a.people, leftOut: s.leftOut.join() === leftOut.join() ? s.leftOut : leftOut };
     }
     case "send": {
       const sends = upsertSend(s.sends[a.key] ?? [], a.row);
@@ -786,6 +792,11 @@ const applyEvent = (s: State, event: HubEvent, replayed: boolean, nowMs: number)
       receivedAtMs: nowMs,
     };
     return { ...s, chatActivity: { ...s.chatActivity, [key]: status }, ...(waitEnded === s.waitEnded ? {} : { waitEnded }) };
+  }
+  if (event.type === "project.removed") {
+    const by = deleterOf(event);
+    if (by === undefined || event.machineId === undefined || event.projectId === undefined) return s;
+    return { ...s, deletedBy: { ...s.deletedBy, [keyOf({ machineId: event.machineId, projectId: event.projectId })]: by } };
   }
   if (event.type === "project.clone_progress") {
     const at = event.data as CloneProgressData | undefined;

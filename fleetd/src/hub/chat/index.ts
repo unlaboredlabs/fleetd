@@ -10,6 +10,7 @@ import type {
   ChatItem,
   ChatMessage,
   ChatNudge,
+  ChatPart,
   ChatNudgeCleared,
   ChatOpenItem,
   ChatOpenNudge,
@@ -33,14 +34,14 @@ import { show } from "../intake/attachments.ts";
 import { find, type FindQuery, keepIndex, showIndexed } from "./find.ts";
 import { tokensOf } from "./find_rules.ts";
 import { parts as partsOf } from "./parts.ts";
-import { addressedIds, markAnswers, openIds, replyAnswers } from "./answers.ts";
+import { addressedIds, closedIds, markAnswers, openIds, replyAnswers } from "./answers.ts";
 import { askWaits } from "./asks.ts";
-import { OFFER_SOURCE } from "../watchers/checkin.ts";
 import { answerFinder, readStored } from "./stored_answers.ts";
 import { messageFor } from "./whom.ts";
 import { statusShown } from "./status_line.ts";
 import {
   AGENT_PER_MINUTE,
+  asksOver,
   ATTACHMENTS_MAX,
   CHAT_NUDGES_MAX,
   CHAT_OPEN_ITEMS_MAX,
@@ -61,12 +62,16 @@ import {
   visibleChatSql,
   waiters,
   waitingIn,
+  MERGE_READY_SOURCE,
+  mergeAskOver,
+  postedByHub,
   waitingQuestions,
   waitsFor,
 } from "./rules.ts";
-import { dismissedAskWake, personRemovedWake } from "./lead_text.ts";
+import { connectedWake, dismissedAskWake, personRemovedWake } from "./lead_text.ts";
 import { ownerOn } from "../people/store.ts";
 import { putRead } from "../chat_reads/store.ts";
+import { type Connect, CONNECTS } from "../../../../app/desktop/src/shared/contracts/connect.ts";
 import { type UnseenChat, wroteHere } from "../../../../app/desktop/src/shared/chatUnseen.ts";
 
 /** Compact hidden-card stub emitted in `chat.message` when a settled card exceeds `EVENT_MESSAGE_MAX`, so live clients hide it without refetching an empty `chat_history` page. */
@@ -329,6 +334,7 @@ export class Chat {
       this.stampFor(message);
       if (n.remembered !== undefined) message.remembered = n.remembered;
       if (n.endsWait === true) message.endsWait = true;
+      if (n.stop) message.stop = true;
       if (n.memoryRefreshed !== undefined) message.memoryRefreshed = n.memoryRefreshed;
       if (n.worktreesKept !== undefined) message.worktreesKept = n.worktreesKept;
       if (n.skillSaved !== undefined) message.skillSaved = n.skillSaved;
@@ -351,16 +357,16 @@ export class Chat {
   }
 
   /**
-   * A final lead message's `[m12]` markers stripped, and the person's messages its bubbles answer set (answers.ts). A
-   * check-in offer the hub posts in the lead's name answers nobody.
+   * A final lead message's `[m12]` markers stripped, and the person's messages its bubbles answer set (answers.ts). One
+   * the hub posts in the lead's name (`postedByHub`) answers nobody.
    */
   private answers(c: Database, m: ChatMessage, source?: string, reach?: (person: ChatMessage, bound?: string[]) => Reach): void {
     if (m.author !== "lead" || m.state !== "final") return;
     if (m.history !== undefined) {
-      if (m.history === "lead_message" && m.text.includes("[reply:")) markAnswers(m, () => undefined);
+      if (m.history === "lead_message" && /\[(?:reply:|closes m)/.test(m.text)) markAnswers(m, () => undefined);
       return;
     }
-    const addressed = source?.startsWith(OFFER_SOURCE) ? [] : (addressedIds(m) ?? this.reached(c, m, reach));
+    const addressed = postedByHub(source) ? [] : (addressedIds(m) ?? this.reached(c, m, reach));
     markAnswers(m, answerFinder(c, m));
     if (addressed !== undefined) m.addressed = addressed;
   }
@@ -461,6 +467,7 @@ export class Chat {
   add(r: ProjectRef, n: NewMessage): { message: ChatMessage; created: boolean } {
     const { message, created } = this.insertQuiet(r, n);
     if (created) {
+      this.takenBack(message, n.text ?? "");
       if (
         message.history === undefined &&
         (message.author === "human" ||
@@ -918,6 +925,7 @@ export class Chat {
       this.put(message);
       out = message;
     }
+    this.takenBack(out, final);
     this.announce(out);
     this.mirrorMentionReply(out);
     return out;
@@ -1031,7 +1039,7 @@ export class Chat {
         seq: message.seq,
         author: message.author,
         state: message.state,
-        ...(embedded !== undefined ? { message: embedded } : {}),
+        ...(embedded !== undefined ? { message: embedded } : message.person !== undefined ? { personId: message.person.personId } : {}),
       },
     });
   }
@@ -1044,7 +1052,7 @@ export class Chat {
       r.machineId,
       r.projectId,
     ).filter(isWaitingChatItem);
-    const questions = waitingQuestions(this.asked(r));
+    const questions = this.questions(r);
     const all = [...cards, ...questions].sort((first, second) => first.seq - second.seq);
     const range = all.filter(({ seq }) => (before === undefined || seq < before) && (after === undefined || seq > after));
     const messages = after === undefined ? range.slice(-limit) : range.slice(0, limit);
@@ -1348,12 +1356,19 @@ export class Chat {
     this.waitEndedNotice.set(k, notice);
   }
 
+  /** Whether the project's lead has written anything in its chat. */
+  leadWrote(r: ProjectRef): boolean {
+    return this.db.conn
+      .query("SELECT 1 FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND json_extract(data, '$.author') = 'lead' LIMIT 1")
+      .get(r.machineId, r.projectId) !== null;
+  }
+
   /** Hub epoch ms of the newest visible final lead reply (ignoring open cards/history), or undefined. */
   private lastLeadReplyMs(r: ProjectRef): number | undefined {
     const row = this.db.conn
       .query<{ ms: number | null }, [string, string]>(
         `SELECT MAX(created_ms) AS ms FROM chat_messages
-          WHERE machine_id = ?1 AND project_id = ?2
+          WHERE machine_id = ?1 AND project_id = ?2 AND (source IS NULL OR source NOT LIKE '${MERGE_READY_SOURCE}%')
             AND json_extract(data, '$.author') = 'lead'
             AND json_extract(data, '$.state') = 'final'
             AND json_extract(data, '$.item') IS NULL
@@ -1614,6 +1629,32 @@ export class Chat {
     return { reason, at: this.nowTs() };
   }
 
+  /** The lead's questions still waiting for an answer in the chat, oldest first. */
+  questions(r: ProjectRef): ChatMessage[] {
+    return waitingQuestions(this.asked(r));
+  }
+
+  /**
+   * The lead's own questions its message `said`, as it wrote it (`text`), takes back or answers itself (`[closes m12]`):
+   * they wait for no answer, nor for a look. One that no longer waits, or isn't the lead's, stays as it is.
+   */
+  private takenBack(said: ChatMessage, text: string): void {
+    if (said.author !== "lead" || said.state !== "final" || said.history !== undefined || !text.includes("[closes m")) return;
+    const ids = closedIds({ text, parts: partsOf(text) });
+    for (const { messageId, seq } of ids.length === 0 ? [] : this.questions(said.projectRef)) {
+      if (!ids.includes(messageId) || seq >= said.seq) continue;
+      const changed = this.update(messageId, (m) => {
+        const parts = asksOver(m);
+        if (parts === undefined) return false;
+        m.parts = parts;
+        if (m.nudge && m.nudge.cleared === undefined) m.nudge.cleared = "expired";
+        m.updatedAt = isoMs(Math.max(this.now(), (parseMs(m.updatedAt ?? m.createdAt) ?? 0) + 1));
+        return true;
+      });
+      if (changed) this.announce(changed);
+    }
+  }
+
   dismissAsk(message: ChatMessage, part: number): boolean {
     const { projectRef, messageId } = message;
     const waiting = waitingQuestions(this.asked(projectRef)).find((candidate) => candidate.messageId === messageId);
@@ -1630,6 +1671,45 @@ export class Chat {
     this.announce(changed);
     leadWakes(this.hub).trigger(projectRef, { kind: "line", line: "event", text: dismissedAskWake(card.block.question) });
     return true;
+  }
+
+  /** PR `number` merged or closed: what the lead still asked the person about merging it waits for no answer, nor for a look. */
+  mergeOver(r: ProjectRef, number: number, prUrl: string): void {
+    for (const { messageId } of waitingQuestions(this.asked(r))) {
+      const changed = this.update(messageId, (m) => {
+        const parts = mergeAskOver(m, number, prUrl);
+        if (parts === undefined) return false;
+        m.parts = parts;
+        if (m.nudge && m.nudge.cleared === undefined) m.nudge.cleared = "expired";
+        m.updatedAt = isoMs(Math.max(this.now(), (parseMs(m.updatedAt ?? m.createdAt) ?? 0) + 1));
+        return true;
+      });
+      if (changed) this.announce(changed);
+    }
+  }
+
+  /**
+   * The chat's asks for the Connect button of a service this bot now `has` are settled, answered in words or not, and
+   * the lead carries on. Whether there was one.
+   */
+  settleConnects(r: ProjectRef, has: (service: Connect) => boolean): boolean {
+    const got: Connect[] = [];
+    for (const message of this.asked(r)) {
+      if (message.author !== "lead" || message.state !== "final") continue;
+      const waits = (part: ChatPart) => (part.block?.kind === "ask" && part.dismissed !== true && part.block.connect !== undefined && has(part.block.connect) ? part.block.connect : undefined);
+      const services = (message.parts ?? []).map(waits).filter((s) => s !== undefined);
+      if (services.length === 0) continue;
+      const changed = this.update(message.messageId, (current) => {
+        for (const part of current.parts ?? []) if (waits(part) !== undefined) part.connected = part.dismissed = true;
+        current.updatedAt = isoMs(Math.max(this.now(), (parseMs(current.updatedAt ?? current.createdAt) ?? 0) + 1));
+        return true;
+      });
+      if (!changed) continue;
+      this.announce(changed);
+      got.push(...services);
+    }
+    for (const service of new Set(got)) leadWakes(this.hub).trigger(r, { kind: "line", line: "event", text: connectedWake(CONNECTS[service].label) });
+    return got.length > 0;
   }
 
   /** The nudge no longer waits: seen, dismissed or replaced. False when it wasn't waiting. */

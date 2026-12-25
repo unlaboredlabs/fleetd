@@ -18,11 +18,29 @@ export const letters = (col: number): string => {
 
 export const columnsOf = (rows: readonly (readonly string[])[]): number => rows.reduce((n, r) => Math.max(n, r.length), 0);
 
-/** Each column's width in px, from the longest of its first rows' cells (at most 48 characters' worth). */
-export const widthsOf = (rows: readonly (readonly string[])[], columns: number, sample = 300): number[] => {
-  const chars = new Array<number>(columns).fill(0);
-  for (const r of rows.slice(0, sample)) r.forEach((v, c) => (chars[c] = Math.max(chars[c] ?? 0, Math.min(48, v.length))));
-  return chars.map((n) => Math.round(Math.min(360, Math.max(64, n * 7.2 + 20))));
+/** The room a cell's text takes, in px. */
+const roomFor = (v: string) => v.length * 7.2 + 20;
+
+/**
+ * Each column's width in px: the one the file `set`, or from the longest of its first rows' cells (at most 48
+ * characters' worth). A line with one cell is a title: it runs on over the empty cells beside it and widens nothing.
+ */
+export const widthsOf = (rows: readonly (readonly string[])[], columns: number, set: readonly (number | undefined)[] = [], sample = 300): number[] => {
+  const room = new Array<number>(columns).fill(0);
+  for (const r of rows.slice(0, sample)) {
+    if (columns > 1 && r.filter((v) => v !== "").length === 1) continue;
+    r.forEach((v, c) => (room[c] = Math.max(room[c] ?? 0, roomFor(v))));
+  }
+  return room.map((px, c) => set[c] ?? Math.round(Math.min(360, Math.max(64, px))));
+};
+
+/** The column a text cell runs on to when it is longer than its own: over the empty cells after it, as a spreadsheet does. */
+export const runsTo = (row: readonly string[], c: number, widths: readonly number[]): number => {
+  const v = row[c] ?? "";
+  if (v === "" || numeric(v)) return c;
+  let end = c;
+  for (let left = roomFor(v) - (widths[c] ?? 0); left > 0 && end + 1 < widths.length && (row[end + 1] ?? "") === ""; left -= widths[end] ?? 0) end++;
+  return end;
 };
 
 export function visibleColumns(widths: readonly number[], left: number, width: number) {
@@ -33,7 +51,8 @@ export function visibleColumns(widths: readonly number[], left: number, width: n
   for (const [index, size] of widths.entries()) {
     end += size;
     if (end <= left - overscan) offset = end;
-    else columns.push({ index, size });
+    // A column the file hides has no width.
+    else if (size > 0) columns.push({ index, size });
     if (end >= left + width + overscan) break;
   }
   return { offset, columns };

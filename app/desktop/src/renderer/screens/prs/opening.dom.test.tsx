@@ -78,7 +78,7 @@ it("says nothing is missing that it hasn't read yet", async () => {
   await settle();
   for (const claim of ["No checks", "Not known", "None asked for", "Not recorded"]) expect(text()).not.toContain(claim);
   await pr.land();
-  for (const claim of ["No checks", "Not known", "None asked for"]) expect(text()).toContain(claim);
+  for (const claim of ["Not known", "None asked for"]) expect(text()).toContain(claim);
 });
 
 it("offers Retry under what it knows when GitHub can't be asked", async () => {

@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { cardFacts, githubOf } from "./model";
+import { canMerge, cardFacts, githubOf } from "./model";
 
 for (const [host, repo, url] of [
   ["GitHub", "acme/shop", "https://github.com/acme/shop/pull/42"],
@@ -16,3 +16,17 @@ for (const [host, repo, url] of [
     expect(facts.parts).toContainEqual({ text: `Approved on ${host}` });
   });
 }
+
+test("Merge is offered only on a PR that waits for the person reading it", () => {
+  const pr = {
+    repo: "acme/shop", url: "", number: 42, title: "Pricing", author: {}, state: "open", createdAt: "", updatedAt: "",
+    review: { state: "approved", done: 1, needed: 1 },
+    queue: { changeId: "X42", state: "ready", length: 1, heldFor: "person", canMerge: true },
+  } as const;
+  expect(cardFacts(pr)).toMatchObject({ merge: true });
+  expect(cardFacts(pr).parts[0]).toEqual({ text: "yours to merge" });
+  const { canMerge: _, ...queue } = pr.queue;
+  expect(cardFacts({ ...pr, queue }).merge).toBeUndefined();
+  expect(canMerge({ ...pr, state: "merged" })).toBe(false);
+  expect(canMerge(undefined)).toBe(false);
+});

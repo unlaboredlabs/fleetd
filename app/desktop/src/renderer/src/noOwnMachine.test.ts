@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import type { MachineRolesEntry } from "../../shared/contracts";
 import { machineLabel, noneOwn, ownMachineHint } from "../../shared/providers";
-import { carriesOnWords, tryAgainLabel, wakeOf, type WakeIn } from "../../shared/wake";
+import { carriesOnWords, wakeOf, type WakeIn } from "../../shared/wake";
 import { heldLabel } from "../screens/chat/model";
 import { withNext } from "../screens/gitHosts/model";
 import { approvalOffline } from "../screens/inline/request";
@@ -63,11 +63,6 @@ describe("a bot that can't start", () => {
     expect(wakeOf({ ...waiting, ours: true })).toMatchObject({ phase: "held", reason: "fleetd's computers aren't answering." });
     expect(carriesOnWords("Devbox is offline.")).toBe("Devbox is offline. The bot carries on when a machine is back.");
     expect(carriesOnWords(undefined, true)).toBe("fleetd's computers aren't answering. The bot carries on when they're back.");
-  });
-
-  it("counts a long wait in minutes", () => {
-    const at = (seconds: number) => tryAgainLabel({ phase: "failed", retryAt: seconds * 1000 } as Parameters<typeof tryAgainLabel>[0], 0);
-    expect([at(0), at(45), at(119), at(1187)]).toEqual(["Try again", "Try again · 45s", "Try again · 119s", "Try again · 20 min"]);
   });
 });
 

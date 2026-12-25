@@ -4,6 +4,7 @@
 // The list in the panel opens the chat at a pin through `goToMessage`, which the chat on screen listens to.
 import { Pin } from "lucide-react";
 import { useEffect, useMemo } from "react";
+import { clock } from "../../../../shared/clock";
 import type { ChatMessagePin } from "../../../../shared/contracts";
 import { toast, useShownYet } from "../../../ui";
 import { useData, useDataLayer, useToolQuery } from "../../../src/data/react";
@@ -82,7 +83,7 @@ export function whoOf(h: Pick<ChatMessagePin, "author" | "by" | "person">, bot: 
 export function whenOf(iso: string, nowMs: number): string {
   const at = new Date(iso);
   const now = new Date(nowMs);
-  if (at.toDateString() === now.toDateString()) return at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  if (at.toDateString() === now.toDateString()) return clock(at);
   if (at.getFullYear() === now.getFullYear()) return at.toLocaleDateString(undefined, { day: "numeric", month: "short" });
   return at.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
 }

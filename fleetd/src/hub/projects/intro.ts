@@ -5,6 +5,7 @@ import { chat } from "../chat/index.ts";
 import { leads } from "../leads/index.ts";
 import { prompts } from "../prompts/store.ts";
 import { store } from "../store/hub_store.ts";
+import { saysHello } from "./hello.ts";
 
 type Hello = NonNullable<ProjectAddedData["hello"]>;
 
@@ -47,8 +48,9 @@ export async function startIntro(hub: Hub, r: ProjectRef, hello: Hello, waitForR
       which: hello === "first" ? "the first bot in this workspace" : "a later bot in this workspace",
     });
     const out = await leads(hub).autoStart(r, text);
+    if (out.kind === "started") saysHello(hub, r, out.lead.threadId);
     if (out.kind === "held" && !again) {
-      const detail = leads(hub).blocker() === "model" ? "Connect a model and I’ll start." : "The lead will say hello as soon as it can start.";
+      const detail = leads(hub).noModel(r) ? "Switch on a model and I’ll start." : leads(hub).blocker() === "model" ? "Connect a model and I’ll start." : "The lead will say hello as soon as it can start.";
       chat(hub).activity(r, { kind: "lead", label: "Waiting to start intro", detail });
     }
   } catch (error) {

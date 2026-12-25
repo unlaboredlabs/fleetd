@@ -1,5 +1,5 @@
-// The sidebar's order (W530): your pinned chats on top, in your order, then every other chat by its newest line
-// (latest.ts), newest first, as Messages and the phone order theirs. The pins are the hub's (chat_pins_get / _set,
+// The sidebar's order (W530): your pinned chats on top, in your order, then every other chat by when you or its
+// lead last wrote there (latest.ts), newest first, as Messages and the phone order theirs. The pins are the hub's (chat_pins_get / _set,
 // W232): the same as on your phone and each of your desktops, at most CHAT_PINS_MAX. You pin or unpin from a row's
 // menu, and drag a pinned row (or move it with ⌥↑ / ⌥↓) among the pinned ones. Another device's change (chat.pins,
 // which only your devices see) moves them live. The last pins read are kept on this computer too, only so a launch
@@ -31,9 +31,9 @@ export interface HeldRow {
  * key) among their own, so none moves under it; a row it doesn't know goes after them. A row held in another section
  * than it is in now was moved there by the person (Unhide, Move to section, a drag) and takes its own place among them
  * at once, as it will once the pointer leaves: before the first one held there that comes after it in the list's
- * order (the ones that want you first, then newest first).
+ * order.
  */
-export const arranged = <R extends { readonly key: string; readonly at: string; readonly project: { readonly title: string }; readonly section?: string | undefined; readonly want?: unknown }>(
+export const arranged = <R extends { readonly key: string; readonly at: string; readonly project: { readonly title: string }; readonly section?: string | undefined }>(
   rows: ReadonlyArray<R>,
   pins: readonly string[] | undefined,
   held?: readonly HeldRow[],
@@ -55,8 +55,8 @@ export const arranged = <R extends { readonly key: string; readonly at: string; 
   const rank = (r: R) => heldAt.get(r.key)?.at ?? held.length;
   const stay = byActivity.filter((r) => !moved(r)).sort((a, b) => group(a) - group(b) || rank(a) - rank(b));
   if (!byActivity.some(moved)) return [...pinned, ...stay];
-  // The list's order once nothing holds it (sidebarLayout.ts sortRows), group by group, in each the ones that want you first.
-  const natural = new Map(byActivity.toSorted((a, b) => group(a) - group(b) || Number(b.want !== undefined) - Number(a.want !== undefined)).map((r, i) => [r, i]));
+  // The list's order once nothing holds it.
+  const natural = new Map(byActivity.map((r, i) => [r, i]));
   const order = (r: R) => natural.get(r) ?? 0;
   const come = byActivity.filter(moved).sort((a, b) => order(a) - order(b));
   const merged: R[] = [];

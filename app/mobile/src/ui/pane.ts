@@ -52,6 +52,8 @@ export interface Beside {
   /** One of Settings' screens over it: the first run's Billing and providers. */
   readonly settingsAt: (screen: SettingsAt) => void;
   readonly newChat: () => void;
+  /** A report the list's search found, over the chat's pane. */
+  readonly report: (key: Key, name: string) => void;
   /** The chat open in the other pane, whose row the list marks. */
   readonly openKey: Key | undefined;
   /** A link's filter for the list (Open Approvals: Needs You), as Chats' route params carry it where it's one screen. */

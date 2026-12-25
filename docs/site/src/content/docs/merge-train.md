@@ -15,8 +15,8 @@ closes when it merges or closes.
 
 Each bot picks who merges its PRs, in its settings under **Safety › Who merges**:
 
-- **You** (the default for new bots): fleetd reviews each PR and keeps it up to date. You merge it on GitHub. Only PRs
-  your [risk rules](#risk-rules) allow merge by themselves.
+- **You** (the default for new bots): fleetd reviews each PR and keeps it up to date. The chat says when one is ready,
+  with a button that merges it. Only PRs your [risk rules](#risk-rules) allow merge by themselves.
 - **fleetd**: the merge train merges each PR once it's reviewed and CI is green.
 
 You can also set it from a terminal after `fleetd login`: `fleetd project set <machine>/<bot> --merges you|fleetd`. Only a person can change it, never an agent.
@@ -24,11 +24,14 @@ You can also set it from a terminal after `fleetd login`: `fleetd project set <m
 ### When you merge {#people-merge}
 
 - fleetd's reviewer still reviews each PR, and problems go back to the agent that wrote it.
-- The lead tells you once when a PR is reviewed and green, with its link.
-- The PR shows **Waiting for you to merge on GitHub**, and appears under **Needs a look**.
+- Once a PR is reviewed and green, the chat says so, once, with a **Merge** button. The PR has the same button under
+  **Shipping**, in **Needs a look**.
+- Press **Merge** and the merge train merges it for you, with its usual checks. New work on the PR waits for you again.
+- Anyone who can give the bot work can merge. A viewer gets a link to the PR on GitHub instead.
 - While it waits, fleetd brings it up to date with the base branch at most once an hour.
 
-When you merge it on GitHub, fleetd records the merge, and the PRs behind it carry on.
+You can also merge it on GitHub. fleetd records the merge, and the PRs behind it carry on. A PR on `hold`, or one whose
+branch needs an approval, has no **Merge** button until that is settled on GitHub.
 
 ### Risk rules {#risk-rules}
 

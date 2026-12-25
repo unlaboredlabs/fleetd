@@ -79,7 +79,7 @@ afterEach(() => {
 });
 
 const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
-const render = async (view: "signin" | "connections" | "settings" = "signin") => {
+const render = async (view: "signin" | "connections" | "settings" = "signin", connect?: "notion") => {
   server = view === "signin" ? docs : undefined;
   const hub: HubApi = {
     call: (tool, input) => {
@@ -100,7 +100,7 @@ const render = async (view: "signin" | "connections" | "settings" = "signin") =>
     root.render(
       <UiProvider>
         <DataProvider layer={createDataLayer(hub)}>
-          {view !== "signin" ? <ConnectionsSheet inline={view === "settings"} onClose={() => (closed += 1)} /> : <SignInDialog server={docs} onClose={() => (closed += 1)} onSignedIn={() => undefined} />}
+          {view !== "signin" ? <ConnectionsSheet connect={connect} inline={view === "settings"} onClose={() => (closed += 1)} /> : <SignInDialog server={docs} onClose={() => (closed += 1)} onSignedIn={() => undefined} />}
         </DataProvider>
       </UiProvider>,
     );
@@ -262,4 +262,14 @@ it.each(["settings", "connections"] as const)("follows a completed sign-in after
   expect(document.body.textContent).not.toContain("asks you to sign in");
   expect(document.body.textContent).toContain("Works on devbox: 1 tool.");
   expect([...document.querySelectorAll("button")].some((b) => b.textContent.trim() === "Sign in")).toBe(false);
+});
+
+it("adds the service a bot asked for and opens its sign-in at once, and leaving it closes the window", async () => {
+  asked = { redirectUri: ADDRESS, authorizeUrl: AUTHORIZE };
+  await render("connections", "notion");
+  for (let i = 0; i < 3; i++) await settle();
+  expect(starts).toHaveLength(1);
+  expect(opened).toEqual([AUTHORIZE]);
+  await click(button("Stop waiting"));
+  expect(closed).toBe(1);
 });

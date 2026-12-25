@@ -1,17 +1,17 @@
 // The bot in the reply's place (W792, W852, W949): from the moment you send, and for as long as its lead works, the bot
 // itself stands at the chat's end with one quiet line beside it: what the lead does now in plain words
-// ("Editing index.html", workingLine), never anonymous dots and no clock. It goes when the lead's turn ends,
+// ("Editing index.html", workingLine), never anonymous dots, and a clock only past a minute of nothing but thinking. It goes when the lead's turn ends,
 // or when the lead is idle after a turn that ended since your message (a quiet turn; the hub's chat state says when,
 // leadIdleAt), and comes back as soon as the lead works again. While
 // the lead can't take your message it says why in one plain line instead (its machine offline, its usage paused, not
 // sent yet); past START_STALE_MS with no reported start, what to do if it's stuck.
 // A cloud bot whose computer is asleep wakes there: asleep before you write (ProjectChatState.leadAsleep), it stirs
 // and keeps heavy lids while its computer starts, opens its eyes for its files, then takes the lead's looks. One quiet
-// word beside it while it wakes; past SLOW_MS the time so far, never an estimate; a failed try slumps, with one plain
-// reason and a Try again that counts down to the start's own retry.
+// word beside it while it wakes; past SLOW_MS the time so far, never an estimate; once its quick tries failed
+// (startFailed) it slumps, with the whole reason, the clock time of the start's own retry and a Try again.
 // Pure, so both apps draw the same states (app/mobile through its src/desktop.ts).
 import type { BotState } from "./bot";
-import type { Activity, ChatMessage, StartStep } from "./contracts";
+import type { Activity, ChatMessage, StartFailed, StartStep } from "./contracts";
 import { clockAt, startsAgain } from "./startsAgain";
 
 export type Wake =
@@ -19,11 +19,11 @@ export type Wake =
   | { readonly phase: "asleep" }
   /** Its computer starts: the step, and when the start began (hub epoch ms; absent from a hub that doesn't say). */
   | { readonly phase: "waking"; readonly step: StartStep | undefined; readonly since: number | undefined }
-  /** A try failed: why, and when it is tried again by itself; `freeAt`, when fleetd's computers start again after
+  /** Its tries failed: why, and when it is tried again by itself; `freeAt`, when fleetd's computers start again after
    * their account's limit refused it. */
   | { readonly phase: "failed"; readonly reason: string; readonly retryAt: number | undefined; readonly freeAt?: number }
-  /** Started, its lead thinks, or works before it writes. */
-  | { readonly phase: "thinking" }
+  /** Started, its lead thinks, or works before it writes; since when it does nothing else, hub epoch ms. */
+  | { readonly phase: "thinking"; readonly since?: number }
   /** At work; `retry`: Claude isn't serving its calls, and its claude has retried since then (hub epoch ms), why in
    * the tracker's words ("overloaded", a status, an error), and when the node tries again (`at`, hub epoch ms) while it
    * waits to. */
@@ -107,6 +107,9 @@ const OURS_OFFLINE_LINE = "fleetd's computers aren't answering.";
  */
 export const CONNECT_MODEL_LINE = "Connect a model to start";
 
+/** The hub's words when an endpoint is added but none of its models is on (placement.ts NO_MODEL_ON). */
+const NO_MODEL_ON_LINE = "No model is switched on";
+
 /** Whether a held reason is the hub's no-model one, which Connect answers. */
 export const needsModel = (reason: string | undefined): boolean => reason?.trim().startsWith(CONNECT_MODEL_LINE) === true;
 
@@ -119,6 +122,8 @@ export const SLOW_MS = 30_000;
 export const STIR_MS = 900;
 /** Past this of Claude's retries, the bot says in a plain line that Claude isn't answering and the lead retries. */
 export const RETRY_SAID_MS = 20_000;
+/** Past this of nothing but thinking, the line says for how long: a slow model at work doesn't read as a stuck one. */
+export const THINKING_SAID_MS = 60_000;
 /** Past this, a lead idle since before your message never started on it: the bot says so, and what to do. */
 export const START_STALE_MS = 10 * 60_000;
 
@@ -132,11 +137,38 @@ export const messagePlaceholder = (title: string | undefined, working = false, a
   return away !== undefined ? `${to} · sends when ${away} is back` : working ? `${to}. It reads this at its next step.` : to;
 };
 
+/**
+ * How long a start's quick tries go on (fleetd-cloud's start.ts: 10, 30 and 60 seconds apart). A try that fails
+ * meanwhile, a computer that couldn't be reached, mostly passes with the next one: the bot still starts, and says so.
+ */
+export const START_TRIES_MS = 3 * 60_000;
+
+/** Why a start couldn't, once its quick tries are used up; undefined while one goes again soon. One that says when
+ * fleetd's computers start again (`freeAt`), or that no try of its own fixes (no `retryAt`), says so at once. */
+export const startFailed = (activity: Activity | undefined): StartFailed | undefined => {
+  if (activity?.kind !== "starting" || activity.failed === undefined) return undefined;
+  const { retryAt, freeAt } = activity.failed;
+  const began = ms(activity.startedAt);
+  const next = ms(retryAt);
+  return freeAt === undefined && began !== undefined && next !== undefined && next - began <= START_TRIES_MS ? undefined : activity.failed;
+};
+
 const heldStartReason = (activity: Activity | undefined): string | undefined =>
   activity?.kind === "starting" && activity.failed?.retryAt === undefined ? activity.failed?.reason : undefined;
 
+/** The list's and the title's word for a lead whose start is held; none while a model is what's missing: the chat says that. */
+export const blockedStatus = (activity: Activity | undefined): string | undefined => {
+  const reason = heldStartReason(activity);
+  return reason === undefined || needsModel(reason) ? undefined : "Blocked";
+};
+
 export const leadRun = (working: boolean, activity: Activity | undefined): "idle" | "working" | "blocked" =>
   !working ? "idle" : heldStartReason(activity) === undefined ? "working" : "blocked";
+
+/** Where the start of a lead at work (`working`) stands, for its line in the list and under its chat's name; undefined
+ * when it runs, or something holds it (leadRun's "blocked"). */
+export const leadStart = (working: boolean, activity: Activity | undefined): "starting" | "failed" | undefined =>
+  activity?.kind !== "starting" || leadRun(working, activity) !== "working" ? undefined : startFailed(activity) === undefined ? "starting" : "failed";
 
 /** The wait now, or undefined: a lead that is neither asleep nor at work, with nothing of yours to answer. */
 export const wakeOf = (i: WakeIn): Wake | undefined => {
@@ -144,11 +176,12 @@ export const wakeOf = (i: WakeIn): Wake | undefined => {
   if (i.working && a?.kind === "starting") {
     // A start that waits on something no try fixes (no retry of its own: the team's billing) is held, not failed: it
     // goes on by itself once that is settled, so nothing offers Try again.
-    if (a.failed !== undefined) {
+    const failed = startFailed(a);
+    if (failed !== undefined) {
       const blocked = heldStartReason(a);
       if (blocked !== undefined) return { phase: "held", reason: heldWords({ blocked }) ?? "The bot can’t start now.", start: true };
-      const freeAt = ms(a.failed.freeAt);
-      return { phase: "failed", reason: a.failed.reason, retryAt: ms(a.failed.retryAt), ...(freeAt === undefined ? {} : { freeAt }) };
+      const freeAt = ms(failed.freeAt);
+      return { phase: "failed", reason: failed.reason, retryAt: ms(failed.retryAt), ...(freeAt === undefined ? {} : { freeAt }) };
     }
     // A start older than the person's message (one it joined, or a hub that kept an old start's time) counts from
     // the message: the wait they see is this one.
@@ -170,7 +203,7 @@ export const wakeOf = (i: WakeIn): Wake | undefined => {
       const at = ms(a.retryAt);
       return { phase: "working", ...(i.activitySince === undefined ? {} : { retry: { reason: a.reason, since: i.activitySince, ...(at === undefined ? {} : { at }) } }) };
     }
-    return a === undefined || a.kind === "thinking" || a.kind === "planning" ? { phase: "thinking" } : { phase: "working" };
+    return a === undefined || a.kind === "thinking" || a.kind === "planning" ? { phase: "thinking", ...(a === undefined || i.activitySince === undefined ? {} : { since: i.activitySince }) } : { phase: "working" };
   }
   if (waiting) {
     if (i.blocked !== undefined) return { phase: "held", reason: i.blocked };
@@ -239,10 +272,14 @@ export const turnClock = (ms: number): string => {
 
 /**
  * The working row's words while the lead is at its turn: its step in plain words (`doing`, shared/steps.ts
- * activityLabel), else "Thinking", "Writing" or "Working". Undefined in any other phase: wakeWords says those.
+ * activityLabel), else "Thinking" (with `count`, the time so far, past THINKING_SAID_MS), "Writing" or "Working".
+ * Undefined in any other phase: wakeWords says those.
  */
-export const workingLine = (w: Wake, doing: string | undefined): { readonly words: string; readonly count?: string } | undefined => {
+export const workingLine = (w: Wake, doing: string | undefined, nowMs: number): { readonly words: string; readonly count?: string } | undefined => {
   if (!atWork(w)) return undefined;
+  if (w.phase === "thinking" && (doing === undefined || doing === "Thinking") && w.since !== undefined && nowMs - w.since >= THINKING_SAID_MS) {
+    return { words: "Thinking", count: waited(nowMs - w.since) };
+  }
   return { words: w.phase === "writing" ? writingWords(w.words) : (doing ?? (w.phase === "thinking" ? "Thinking" : "Working")) };
 };
 
@@ -288,21 +325,23 @@ export const retryWords = (reason: string, at?: number, timeZone?: string): stri
   return at === undefined ? `${why}, retrying…` : `${why}, retrying at ${clockAt(at, timeZone)}`;
 };
 
-/** The word beside the bot (`nowMs` on the hub's clock): the step while its computer starts, "Still starting up" past
- * SLOW_MS (with `count`, the time so far), the reason after a failed try or while something holds the lead,
+/** The word beside the bot (`nowMs` on the hub's clock): the step while its computer starts, "Still starting" past
+ * SLOW_MS (with `count`, the time so far), the reason after a failed try (with when it tries again) or while something holds the lead,
  * that there's still no word past START_STALE_MS, that Claude isn't serving
  * it past RETRY_SAID_MS of retries; nothing once it thinks. */
 export const wakeWords = (w: Wake, nowMs: number, timeZone?: string): { readonly words: string; readonly count?: string } | undefined => {
   switch (w.phase) {
     case "waking": {
-      if (w.since !== undefined && nowMs - w.since >= SLOW_MS) return { words: "Still starting up", count: waited(nowMs - w.since) };
-      return { words: w.step === "files" ? "Getting its files" : w.step === "session" || w.step === "message" ? "Getting ready" : "Starting up" };
+      if (w.since !== undefined && nowMs - w.since >= SLOW_MS) return { words: "Still starting", count: waited(nowMs - w.since) };
+      return { words: w.step === "files" ? "Getting its files" : w.step === "session" || w.step === "message" ? "Getting ready" : "Starting…" };
     }
     case "failed": {
       const reason = w.reason.trim().replace(/[.\s]+$/u, "");
       // fleetd's own name keeps its lower case at a sentence's start, as everywhere.
       const said = reason.startsWith("fleetd") ? reason : `${reason.charAt(0).toUpperCase()}${reason.slice(1)}`;
-      return { words: reason === "" ? "Couldn’t start." : `Couldn’t start. ${said}${startsAgain(w.freeAt, timeZone)}.` };
+      // One time, on the clock: when the computers are free again, else when the start tries again by itself.
+      const again = w.freeAt !== undefined || w.retryAt === undefined ? "" : w.retryAt - nowMs > 60_000 ? ` It tries again by itself at ${clockAt(w.retryAt, timeZone)}.` : " It tries again by itself in a moment.";
+      return { words: `Couldn’t start.${reason === "" ? "" : ` ${said}${startsAgain(w.freeAt, timeZone)}.`}${again}` };
     }
     case "held":
       return { words: w.reason === `${CONNECT_MODEL_LINE}.` ? `${w.reason} Your message will send automatically.` : w.reason };
@@ -316,13 +355,6 @@ export const wakeWords = (w: Wake, nowMs: number, timeZone?: string): { readonly
     default:
       return undefined;
   }
-};
-
-/** Try again's label: with how long until the start tries again by itself, while it waits for that: minutes from two up. */
-export const tryAgainLabel = (w: Extract<Wake, { phase: "failed" }>, nowMs: number): string => {
-  const left = w.retryAt === undefined ? 0 : Math.ceil((w.retryAt - nowMs) / 1000);
-  if (left <= 0) return "Try again";
-  return `Try again · ${left < 120 ? `${String(left)}s` : `${String(Math.ceil(left / 60))} min`}`;
 };
 
 /**
@@ -469,6 +501,9 @@ export const heldWords = (why: {
   readonly companies?: readonly { connected: boolean }[] | undefined;
 }): string | undefined => {
   if (needsModel(why.leadWaiting ?? why.blocked)) return `${CONNECT_MODEL_LINE}.`;
+  // Whole, with where to switch one on: the phone has nothing else that says it.
+  const off = why.leadWaiting ?? why.blocked;
+  if (off?.startsWith(NO_MODEL_ON_LINE) === true) return off.match(/^.+?\. .+?[.](?=\s|$)/u)?.[0] ?? off;
   if (why.leadWaiting !== undefined) {
     const said = why.leadWaiting.trim();
     return said === "" ? undefined : (said.match(/^.+?[.!?](?=\s|$)/u)?.[0] ?? said);

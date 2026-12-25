@@ -9,9 +9,10 @@ export type MergeFile = { path: string; previousPath?: string; status: string; p
 
 /**
  * What the train does with a PR: `fleetd` merges every PR of its bot; `rule`, a bot whose people merge, merges this
- * one by its "merges itself" rules, which `rule` names; `person` holds it for a person, `why` in words.
+ * one by its "merges itself" rules, which `rule` names; `person` holds it for a person, `why` in words; `asked`, a person
+ * pressed Merge on it in the app (`Change.mergeAsked`), so the train merges it for them.
  */
-export type MergeDecision = { by: "fleetd" } | { by: "rule"; rule: string } | { by: "person"; why: string };
+export type MergeDecision = { by: "fleetd" } | { by: "asked" } | { by: "rule"; rule: string } | { by: "person"; why: string };
 
 /** The named kinds a "merges itself" rule may be: each a few globs, or a check of the file's diff. */
 export const ITSELF_KINDS = ["docs", "tests", "lockfile-bumps", "formatting"] as const;
@@ -78,7 +79,7 @@ const INSTRUCTIONS = [
 ];
 
 /** What a rule is called in words: a kind by its name, a glob as written. */
-const KIND_WORDS: Record<string, string> = { "lockfile-bumps": "lockfile-only patch or minor bumps", formatting: "formatting only", ci: "CI" };
+const KIND_WORDS: Record<string, string> = { "lockfile-bumps": "patch or minor version bumps", formatting: "formatting", ci: "CI" };
 export const ruleWords = (rule: string) => KIND_WORDS[rule] ?? rule;
 
 const escape = (c: string) => c.replace(/[.+^$()|\\]/g, "\\$&");
@@ -283,21 +284,22 @@ function touches(rule: string, file: MergeFile): boolean {
 /**
  * Who merges a PR of a bot whose Who merges is `merges`, by its `rules` and its `files` (undefined: they couldn't be
  * read). fleetd merges every PR of a fleetd bot. Where people merge, one file under an "always a person" rule holds it;
- * else it merges itself only when every file matches a "merges itself" rule, and it waits for a person otherwise.
+ * else it merges itself only when every file matches a "merges itself" rule, and it waits for a person otherwise. Its
+ * words are shown to people, on the PR.
  */
 export function decide(merges: Merger, rules: RiskRules, files: MergeFile[] | undefined): MergeDecision {
   if (merges === "fleetd") return { by: "fleetd" };
-  if (files === undefined) return { by: "person", why: "people merge this bot's PRs, and this one's files couldn't be read" };
+  if (files === undefined) return { by: "person", why: "fleetd couldn't read which files it changes" };
   for (const f of files) {
     const rule = rules.person.find((r) => touches(r, f));
-    if (rule !== undefined) return { by: "person", why: `${f.path} matches the always-a-person rule ${ruleWords(rule)}` };
+    if (rule !== undefined) return { by: "person", why: `${f.path} always waits for a person` };
   }
   if (files.length === 0 || rules.itself.length === 0) return { by: "person", why: "people merge this bot's PRs" };
   const used: string[] = [];
   for (const f of files) {
     const rule = rules.itself.find((r) => matches(r, f));
-    if (rule === undefined) return { by: "person", why: `people merge this bot's PRs, and ${f.path} matches no merges-itself rule` };
+    if (rule === undefined) return { by: "person", why: "people merge this bot's PRs" };
     if (!used.includes(rule)) used.push(rule);
   }
-  return { by: "rule", rule: `every file matches the merges-itself rule${used.length === 1 ? "" : "s"} ${used.map(ruleWords).join(", ")}` };
+  return { by: "rule", rule: `all it changes is ${used.map(ruleWords).join(", ")}` };
 }

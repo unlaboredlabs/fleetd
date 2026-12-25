@@ -10,6 +10,7 @@ import { clientRequestId, homeDir, isTty, ioMessage, println, readSetup, resolve
 import type { McpClient } from "./mcp_client.ts";
 import { call, Out, Stop } from "./out.ts";
 import { connectTo, connectWith } from "./setup/doctor.ts";
+import { workerOf } from "./setup/shared.ts";
 import { isFailure } from "./setup/steps.ts";
 import { localWorkspace, NoSignIn, NOT_SIGNED_IN, signInAt } from "./login.ts";
 import * as tty from "./tty.ts";
@@ -108,14 +109,16 @@ export function machineIdFromHost(host: string): string {
   return [...id.replace(/^-+|-+$/g, "")].slice(0, 32).join("");
 }
 
-/** This machine's id: the one `fleetd init` set up here, else the one its host name gives. */
-function localMachine(home: string): string {
+/** This machine's id, for a folder on it: the one `fleetd init` set up here, else the one it joined its workspace as.
+ * Undefined when neither says: the workspace then picks. Never a guess from the host name, which named a machine the
+ * workspace doesn't have. */
+export function localMachine(home: string): string | undefined {
   try {
     const setup = readSetup(home);
     const local = setup && Object.entries(setup.machines).find(([, m]) => m.local);
     if (local) return local[0];
   } catch {}
-  return machineIdFromHost(localHostName());
+  return workerOf()?.machineId;
 }
 
 /** The inspect, as a few lines for a person. */
@@ -658,7 +661,7 @@ export async function machineSetCommand(argv: string[]): Promise<number> {
 
 // ---- add ----
 
-type Pick = { path: string; machine: string } | { url: string };
+type Pick = { path: string; machine: string | undefined } | { url: string };
 
 async function pick(client: McpClient, out: Out, machine: string | undefined): Promise<Pick> {
   const spinner = tty.spinner();
@@ -725,7 +728,7 @@ async function add(client: McpClient, out: Out, v: Parsed, home: string) {
   }
   const input: Record<string, unknown> = { title: v.str("title") ?? null };
   if ("path" in picked) {
-    input.machineId = picked.machine;
+    if (picked.machine !== undefined) input.machineId = picked.machine;
     input.path = picked.path;
   } else {
     input.url = picked.url;

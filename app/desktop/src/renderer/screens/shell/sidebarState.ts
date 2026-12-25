@@ -1,8 +1,9 @@
 // Whether the sidebar (and the panel beside the chat) shows. Below NARROW_PX each hides itself so the chat keeps its
 // width in a small window; its toggle still shows it there, until the window is narrowed again. Above it, each shows
-// as you last left it. On a tablet held upright, which is that narrow, the list starts shown beside the chat, one side
-// at a time: the panel takes its place while it shows (Shell.tsx).
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+// as you last left it, but for a sidebar the panel leaves no room (panelWidth.ts crowds): it folds before the chat
+// gets narrow, and is back as the panel closes or narrows. On a tablet held upright, which is that narrow, the list
+// starts shown beside the chat, one side at a time: the panel takes its place while it shows (Shell.tsx).
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { onTouch } from "../../ui/lib/touch";
 import { isPanelTab, type PanelTab } from "../panel/tabIds";
 import type { HeldRow } from "./pins";
@@ -44,12 +45,43 @@ function useSideState(hiddenWide: boolean, shownNarrow = false) {
   return [state, setState] as const;
 }
 
-/** The sidebar's visibility and its toggle; `alone` where it and the panel take turns beside the chat. */
-export function useSidebar(): { hidden: boolean; alone: boolean; toggle: () => void } {
+/** The sidebar beside a panel that leaves it no room: folded, as in a narrow window, until its toggle shows it. */
+const beside = (s: SidebarState, crowded: boolean): SidebarState => ({ ...s, narrow: s.narrow || crowded });
+
+/** What the toggle showed holds until the panel next crowds the sidebar out, or until it no longer does. */
+export const crowding = (s: SidebarState, crowded: boolean): SidebarState => (s.shownNarrow && (crowded || !s.narrow) ? { ...s, shownNarrow: false } : s);
+
+export const besideHidden = (s: SidebarState, crowded: boolean): boolean => sidebarHidden(beside(s, crowded));
+
+export const besideToggled = (s: SidebarState, crowded: boolean): SidebarState => ({ ...toggled(beside(s, crowded)), narrow: s.narrow });
+
+export interface Sidebar {
+  readonly state: SidebarState;
+  readonly set: (change: (s: SidebarState) => SidebarState) => void;
+  /** The list and the panel take turns beside the chat, on a tablet held upright. */
+  readonly alone: boolean;
+}
+
+/** The sidebar's state, the window's own: useSidebarBeside says whether it shows. */
+export function useSidebar(): Sidebar {
   const [touch] = useState(onTouch);
   const [state, setState] = useSideState(false, touch);
-  const toggle = useCallback(() => setState((s) => toggled(now(s, touch))), [setState, touch]);
-  return { hidden: sidebarHidden(state), alone: touch && state.narrow, toggle };
+  const set = useCallback((change: (s: SidebarState) => SidebarState) => setState((s) => change(now(s, touch))), [setState, touch]);
+  return useMemo(() => ({ state, set, alone: touch && state.narrow }), [state, set, touch]);
+}
+
+/** The sidebar's visibility and its toggle, beside a panel that crowds it out or not. */
+export function useSidebarBeside({ state, set, alone }: Sidebar, leavesNoRoom: boolean): { hidden: boolean; alone: boolean; toggle: () => void } {
+  // Where they take turns the panel only covers the list's place: the list is back as it closes.
+  const crowded = leavesNoRoom && !alone;
+  const was = useRef(crowded);
+  useLayoutEffect(() => {
+    if (was.current === crowded) return;
+    was.current = crowded;
+    set((s) => crowding(s, crowded));
+  }, [crowded, set]);
+  const toggle = useCallback(() => set((s) => besideToggled(s, crowded)), [set, crowded]);
+  return { hidden: besideHidden(state, crowded), alone, toggle };
 }
 
 export interface PanelState {

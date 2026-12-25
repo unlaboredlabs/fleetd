@@ -15,6 +15,7 @@ import { readChangesAhead } from "./ahead";
 import { CheckIcon, ChecksMark, WithCode } from "./Bits";
 import { DiffPane } from "./DiffPane";
 import { Council } from "./Council";
+import { MergeButton } from "./MergeButton";
 import { Reviewers } from "./Reviewers";
 import { councilOf } from "./councilWords";
 import { errorText, useHubCall, useLive, useRefetch } from "../settings/hub";
@@ -31,9 +32,11 @@ import {
   findingsWord,
   githubLine,
   isOpen,
+  mergeRuleWords,
   movedWords,
   reviewerWords,
   reviewsWord,
+  saysItsWait,
   sortChecks,
   stateLine,
   stat,
@@ -248,13 +251,14 @@ function Priority({ repo, number, urgent }: { repo: string; number: number; urge
  */
 function Overview({ pr, data, now, githubSaid, project, rest }: { pr: PrRow; data: PrGetOutput | undefined; now: number; githubSaid: boolean; project: ProjectRef | undefined; rest: ReactNode }) {
   const state = stateLine(pr);
-  const checks = pr.checks === undefined ? undefined : checksWord(pr.checks);
+  const checks = pr.checks === undefined ? undefined : checksWord(pr.checks, pr);
   // What closed one keeps of its reviews is only in its own read.
   const reviews = data === undefined && !isOpen(pr) ? undefined : reviewsWord(pr, data?.reviews);
   const author = authorWords(pr.author, pr.repo);
   const host = hostOf(pr.repo).name;
   // The workspace's one verdict; an older workspace sends only its reviews' texts, shown as they were.
   const council = councilOf(pr);
+  const rule = mergeRuleWords(pr.queue?.mergeRule);
   return (
     <div className={s.measure}>
       {data?.githubError !== undefined && !githubSaid ? (
@@ -272,25 +276,36 @@ function Overview({ pr, data, now, githubSaid, project, rest }: { pr: PrRow; dat
           <Text size="md" tone={SUMMARY_TONE[state.tone]} strong={state.tone === "failed" || state.tone === "needs-you"}>
             {state.sentence}
           </Text>
-          {/* Waiting for you, its Who merges line below says why; a stopped review's why is in its Review section. */}
-          {isOpen(pr) && pr.queue?.reason !== undefined && pr.queue.reason !== "" && waitsOn(pr.queue) !== "you" && council?.verdict !== "needs-you" ? (
+          {/* A wait for a person is said whole above; a stopped review's why is in its Review section. */}
+          {isOpen(pr) && pr.queue?.reason !== undefined && pr.queue.reason !== "" && !saysItsWait(pr.queue) && council?.verdict !== "needs-you" ? (
             <Text size="sm" tone="quiet" preserveLines className={s.reason}>
               <WithCode text={pr.queue.reason} />
             </Text>
           ) : null}
         </div>
+        {isOpen(pr) && council?.verdict !== "needs-you" && waitsOn(pr.queue) !== undefined ? (
+          <div className={s.summaryActions}>
+            <MergeButton pr={pr} />
+            <Button variant="secondary" icon={<ExternalLink aria-hidden />} onClick={() => openExternal(pr.url, pr.repo)}>
+              {pr.queue?.heldFor === "approval" ? `Approve on ${host}` : `Open on ${host}`}
+            </Button>
+          </div>
+        ) : null}
         <dl className={s.facts}>
-          <Fact label="Checks">
-            {checks === undefined && data === undefined ? (
-              <Unread />
-            ) : checks === undefined ? (
-              <Text size="sm" tone="quiet">
-                {pr.checks === undefined ? `Not known: ${host} wasn’t reached.` : "No checks."}
-              </Text>
-            ) : (
-              <ChecksMark hint={checks} size="sm" />
-            )}
-          </Fact>
+          {/* A repo without automatic checks has none to say anything of. */}
+          {checks === undefined && pr.checks !== undefined ? null : (
+            <Fact label="Checks">
+              {checks !== undefined ? (
+                <ChecksMark hint={checks} size="sm" />
+              ) : data === undefined ? (
+                <Unread />
+              ) : (
+                <Text size="sm" tone="quiet">
+                  Not known: {host} wasn’t reached.
+                </Text>
+              )}
+            </Fact>
+          )}
           <Fact label={council === undefined ? "Reviews" : "Review"}>
             {reviews === undefined && data === undefined ? (
               <Unread />
@@ -303,11 +318,13 @@ function Overview({ pr, data, now, githubSaid, project, rest }: { pr: PrRow; dat
               <Reviewers repo={pr.repo} number={pr.number} assignment={data.reviewAssignment} />
             ) : null}
           </Fact>
-          {pr.queue?.mergeRule !== undefined && pr.queue.mergeRule !== "" ? (
+          {rule === undefined || !isOpen(pr) ? null : (
             <Fact label="Who merges">
-              <Text size="sm">{sentence(pr.queue.mergeRule)}</Text>
+              <Text size="sm">
+                <WithCode text={rule} />
+              </Text>
             </Fact>
-          ) : null}
+          )}
           <Fact label="Written by">
             {author === undefined && data === undefined ? (
               <Unread />
@@ -333,7 +350,7 @@ function Overview({ pr, data, now, githubSaid, project, rest }: { pr: PrRow; dat
         </dl>
       </div>
 
-      {isOpen(pr) ? <AtWork repo={pr.repo} number={pr.number} /> : null}
+      {isOpen(pr) ? <AtWork repo={pr.repo} number={pr.number} reviewed={council?.verdict === "approved"} /> : null}
 
       {data === undefined ? rest : <Rest pr={pr} data={data} now={now} project={project} />}
     </div>
@@ -363,15 +380,11 @@ function Rest({ pr, data, now, project }: { pr: PrRow; data: PrGetOutput; now: n
         )}
       </Section>
 
-      <Section title="Checks" aside={pr.checks === undefined ? undefined : checksDetail(pr.checks)}>
-        {data.checks.length === 0 && pr.checks === undefined ? (
-          <Text size="sm" tone="quiet">
-            Not known: {host} wasn’t reached.
-          </Text>
-        ) : (
+      {data.checks.length === 0 ? null : (
+        <Section title="Checks" aside={pr.checks === undefined ? undefined : checksDetail(pr.checks)}>
           <Checks repo={pr.repo} checks={data.checks} />
-        )}
-      </Section>
+        </Section>
+      )}
 
       {council !== undefined ? (
         <Section title="Review" aside={`Round ${String(council.round)} of ${String(council.rounds)}`}>
@@ -408,11 +421,14 @@ const SUMMARY_TONE: Partial<Record<Tone, TextTone>> = { failed: "danger", "needs
 
 const ALL_AGENTS = {} as const;
 
-/** The agents working on this PR now (its reviewers, a fixer), as the panel's agents list them; each opens its work. */
-function AtWork({ repo, number }: { repo: string; number: number }) {
+/**
+ * The agents working on this PR now (its reviewers, a fixer), as the panel's agents list them; each opens its work. One
+ * that ended its turn isn't at work, nor is a reviewer once the review approved it.
+ */
+function AtWork({ repo, number, reviewed }: { repo: string; number: number; reviewed: boolean }) {
   useToolQuery("agents_list", ALL_AGENTS);
   const agents = useData(selectLiveAgents);
-  const on = useMemo(() => agents?.filter((a) => a.row.pr?.repo === repo && a.row.pr.number === number) ?? [], [agents, repo, number]);
+  const on = useMemo(() => agents?.filter((a) => a.row.pr?.repo === repo && a.row.pr.number === number && a.row.status !== "idle" && !(reviewed && a.row.role === "reviewer")) ?? [], [agents, repo, number, reviewed]);
   if (on.length === 0) return null;
   return (
     <Section title="At work on it now">
@@ -424,9 +440,6 @@ function AtWork({ repo, number }: { repo: string; number: number }) {
     </Section>
   );
 }
-
-/** The hub's words as a sentence: capitalized, with a full stop. */
-const sentence = (words: string) => `${words.charAt(0).toUpperCase()}${words.slice(1)}${/[.!?]$/.test(words) ? "" : "."}`;
 
 function Fact({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -461,13 +474,6 @@ function Section({ title, aside, children }: { title: string; aside?: string | u
 
 function Checks({ checks, repo }: { repo: string; checks: readonly PrCheck[] }) {
   const [all, setAll] = useState(false);
-  if (checks.length === 0) {
-    return (
-      <Text size="sm" tone="quiet">
-        No checks on this version.
-      </Text>
-    );
-  }
   const sorted = sortChecks(checks);
   const firstPassed = sorted.findIndex((c) => c.state !== "failing" && c.state !== "pending");
   const cut = firstPassed === -1 ? sorted.length : firstPassed + PASSED_SHOWN;

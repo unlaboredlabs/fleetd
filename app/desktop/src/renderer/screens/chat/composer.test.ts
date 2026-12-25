@@ -73,6 +73,58 @@ describe("a draft after quitting", () => {
     expect(readSaved(storage)).toEqual({});
   });
 
+  const bot = "devbox/api";
+  const ref = { attachmentId: "F1", name: "booking.png", mime: "image/png" as const, bytes: 1200 };
+  const uploaded = { local: 0, name: ref.name, bytes: ref.bytes, upload: { ok: true as const, ref }, at: Date.now(), thumb: { src: "data:image/png;base64,AA==" } };
+
+  it("keeps an attached picture with its words, or alone, and drops it once it is sent", () => {
+    const storage = memory();
+    const d = createDrafts(layer);
+    const flush = persistDrafts(d, storage);
+    d.set(bot, () => ({ text: "This is my old booking page", attached: [uploaded] }));
+    d.set("devbox/web", () => ({ text: "", attached: [uploaded] }));
+    flush();
+    const back = createDrafts(layer, readSaved(storage));
+    expect(back.get(bot)).toMatchObject({ text: "This is my old booking page", attached: [{ name: "booking.png", upload: { ok: true, ref }, thumb: uploaded.thumb }] });
+    expect(back.get(bot).error).toBeUndefined();
+    expect(back.get("devbox/web").attached).toHaveLength(1);
+    const locals = [bot, "devbox/web"].map((k) => back.get(k).attached[0]?.local);
+    expect(new Set(locals).size).toBe(2);
+    d.set(bot, () => emptyDraft);
+    d.set("devbox/web", () => emptyDraft);
+    flush();
+    expect(readSaved(storage)).toEqual({});
+  });
+
+  it("says which file wasn't kept: one that never reached the workspace, or that it has since deleted", () => {
+    const storage = memory();
+    const d = createDrafts(layer);
+    const flush = persistDrafts(d, storage);
+    d.set(bot, () => ({ text: "look", attached: [{ local: 0, name: "half.png", bytes: 9 }] }));
+    d.set("devbox/web", () => ({ text: "look", attached: [{ ...uploaded, at: Date.now() - 25 * 3600 * 1000 }] }));
+    flush();
+    const back = createDrafts(layer, readSaved(storage));
+    expect(back.get(bot)).toMatchObject({ text: "look", attached: [], error: "half.png wasn’t kept. Attach it again." });
+    expect(back.get("devbox/web")).toMatchObject({ text: "look", attached: [], error: "booking.png wasn’t kept. Attach it again." });
+  });
+
+  it("follows another tab's files: sent there they are gone here, and one still going up here stays", () => {
+    const storage = memory();
+    const there = createDrafts(layer);
+    const flush = persistDrafts(there, storage);
+    there.set(bot, () => ({ text: "look", attached: [uploaded] }));
+    flush();
+    const json = storage.kept.get("fleetd.drafts.v1") ?? "";
+    const here = createDrafts(layer);
+    const target = new EventTarget();
+    followDrafts(here, target);
+    target.dispatchEvent(Object.assign(new Event("storage"), { key: "fleetd.drafts.v1", oldValue: null, newValue: json }));
+    expect(here.get(bot).attached.map((a) => a.name)).toEqual(["booking.png"]);
+    here.set(bot, (x) => ({ ...x, attached: [...x.attached, { local: 99, name: "mine.png", bytes: 9 }] }));
+    target.dispatchEvent(Object.assign(new Event("storage"), { key: "fleetd.drafts.v1", oldValue: json, newValue: null }));
+    expect(here.get(bot)).toMatchObject({ text: "", attached: [{ name: "mine.png" }] });
+  });
+
   it("keeps picked spans through reload and edit, never inferring them from identical typed or pasted words", () => {
     const storage = memory();
     const drafts = createDrafts(layer);

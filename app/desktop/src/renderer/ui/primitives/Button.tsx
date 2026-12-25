@@ -16,22 +16,24 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   icon?: ReactNode;
   /** A shortcut shown after the label, as quiet text ("⌘↵"). */
   shortcut?: string;
+  /** The label is a sentence to read whole (a question's choice): it wraps, and the button grows with it. */
+  wrap?: boolean;
 }
 
 /**
  * The one button. Disabled is real: the native attribute (no clicks, no focus), the faint colour, and no hover.
- * Labels never wrap;
+ * Labels never wrap, but for a choice's (`wrap`);
  * pass `title` when a label can be too long for its slot (it ends in an ellipsis).
  */
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button(
-  { variant = "secondary", size = "sm", iconOnly, round, icon, shortcut, className, children, type = "button", ...rest },
+  { variant = "secondary", size = "sm", iconOnly, round, icon, shortcut, wrap, className, children, type = "button", ...rest },
   ref,
 ) {
   return (
     <button
       ref={ref}
       type={type}
-      className={cx(s.button, s[variant], s[size], iconOnly && s.icon, iconOnly && round && s.round, className)}
+      className={cx(s.button, s[variant], s[size], iconOnly && s.icon, iconOnly && round && s.round, wrap && s.wrap, className)}
       {...rest}
     >
       {icon}

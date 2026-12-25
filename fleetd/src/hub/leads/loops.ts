@@ -244,6 +244,8 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
     // A new bot's intro held until a machine could run Claude (projects/intro.ts).
     await resumeIntros(hub, e.machineId).catch((error) => console.warn("intros: not started:", error));
   });
+  // The intro of a bot added before a model was switched on.
+  follow(hub, ["ai_connections.changed"], () => resumeAllIntros(hub).catch((error) => console.warn("intros: not started:", error)));
   // A machine goes offline: if already removed, move immediately; else wait `moveAfterMs` (2 min), then move any leads still on it.
   follow(hub, ["machine.offline"], (e) => {
     if (e.machineId === undefined) return;
@@ -440,6 +442,11 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
       if (e.type === "thread.failed" && failure?.reason === "stalled") {
         const run = typeof failure.runId === "string" ? failure.runId : String(e.seq);
         const r = found.project;
+        // Kept in the chat, too: the activity alone is gone in seconds, and this turn's work just ends.
+        const say = (text: string, more: { tone: "warning" | "danger"; endsWait?: true; source: string }): void => {
+          chat(hub).add(r, { author: "system", stop: true, text, source: more.source });
+          chat(hub).activity(r, { kind: "lead", label: text, ...more });
+        };
         // Started again STALL_RESTARTS_MAX times in a row for the same message of the person's, and stalled each time:
         // its machine is the trouble. Nothing more starts by itself, and status + Activity say so.
         const ask = area.waitingAsk(r) ?? "";
@@ -447,11 +454,11 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
         if (before?.ask === ask && before.n >= STALL_RESTARTS_MAX) {
           const runM = area.runMachineOf(r) ?? r.machineId;
           const machine = store(hub).machineGet(runM)?.name ?? runM;
-          chat(hub).activity(r, { kind: "lead", tone: "danger", label: stuckLine(machine), endsWait: true, source: `lead_stuck:${run}` });
+          say(stuckLine(machine), { tone: "danger", endsWait: true, source: `lead_stuck:${run}` });
           chatStateUpdate(hub, r);
           return;
         }
-        if (!noAnswer || n === 1) chat(hub).activity(r, { kind: "lead", tone: "warning", label: stalledLine(carries), source: `lead_stalled:${run}` });
+        if (!noAnswer || n === 1) say(stalledLine(carries), { tone: "warning", source: `lead_stalled:${run}` });
         // Its machine may never end the run (a claude frozen, a host that lost it): then the lead starts again, as a
         // person's Restart lead does, so it carries on, takes the next message, and Stop and its orders read it right.
         void sleep(STALL_GRACE_MS).then(() => restartFrozen(r, run, carries, ask));

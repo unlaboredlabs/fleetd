@@ -31,7 +31,7 @@ import { leads } from "../leads/index.ts";
 import { startIntro } from "./intro.ts";
 import { link } from "../link/index.ts";
 import { startNew as startApprovals } from "../project_lead/checker.ts";
-import { startLook } from "../project_lead/store.ts";
+import { setSimpleMode, startLook } from "../project_lead/store.ts";
 import * as repos from "../repos/store.ts";
 import { type EventLog, events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
@@ -146,6 +146,7 @@ async function registerAt(
   // A git checkout is the project's own repo, with a remote or without; a plain folder holds none.
   if (facts.isGit) ensureOwn(hub, project, path, "the bot's own repo", repos.addressIn(facts));
   if (created) startApprovals(hub.db.conn, project);
+  if (created && start.simple === true) setSimpleMode(hub.db.conn, project, "untilRepo");
   // Its own lead profile, set before its lead starts so its first turn already runs on it (Get started's pick).
   if (created && start.leadProfile !== undefined) ownProfile(hub, project, start.leadProfile);
   // A new bot on a repo other bots share takes its train's merge mode (W845).
@@ -174,9 +175,10 @@ async function registerAt(
 
 /**
  * How a new bot starts: `intro`, its lead's first turn reading the repo; `leadProfile`, the profile its lead runs on;
- * `projectId`, the id its proposal's card reserved for it (propose.ts), else a new one.
+ * `projectId`, the id its proposal's card reserved for it (propose.ts), else a new one. `simple`: it starts without
+ * a repo, so in the Simple view until it has one.
  */
-type NewBot = { intro?: boolean; leadProfile?: string; projectId?: ProjectId };
+type NewBot = { intro?: boolean; leadProfile?: string; projectId?: ProjectId; simple?: boolean };
 
 /** `project_add`'s new bot: the input's intro and lead profile, and the id a proposal reserved. */
 const newBot = (input: ProjectAddInput, reserved?: ProjectId): NewBot => ({
@@ -332,7 +334,7 @@ async function create(hub: Hub, m: MachineId, input: ProjectAddInput, dryRun: bo
   path = await folderMake(hub, m, path, gitInit, false).catch(folderRefused(m, path));
   const facts = await checkout(hub, m, path);
   const inspect = await inspectCheckout(hub, facts);
-  const added = await registerAt(hub, m, path, title, facts, inspect, undefined, newBot(input, reserved));
+  const added = await registerAt(hub, m, path, title, facts, inspect, undefined, { ...newBot(input, reserved), simple: gitInit });
   return {
     next: `${added.inspect.leadNeeds}. Write to its lead with chat_send; project_repo_add adds a repo later.`,
     machineId: m,

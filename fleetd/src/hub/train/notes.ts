@@ -16,6 +16,9 @@ export const BLOCKED_WAKE_MS = 30 * 60_000;
 export const BACK_IDLE_MS = 30 * 60_000;
 export const NEVER_RAN_WAIT_MS = 5 * 60_000;
 
+/** Where a bot says people merge its PRs, as the lead names it to the human. */
+export const WHO_MERGES_SETTING = "its setting Who merges, under Settings › Bots › the bot › Rules & access";
+
 /** The `lastError` of a Change whose PR was closed on GitHub without merging. */
 export const CLOSED = "was closed";
 /** The start of `lastError` on a Change whose CI timed out rather than went red. */
@@ -69,7 +72,7 @@ export function changeNext(change: Change, peopleMerge?: boolean): string {
       return "fix what it says and enqueue the PR again, or drop it.";
     default:
       if (peopleMerge ?? change.lastError === peopleNote(change.repo))
-        return "nothing: people merge this bot's PRs, and the train merges this one only if every file matches its merges-itself rules. It reviews it and keeps it up to date either way, and says when one waiting for a person is reviewed and green: tell the human then, once. Never merge it yourself.";
+        return `nothing: people merge this bot's PRs (${WHO_MERGES_SETTING}), and the train merges this one only if every file matches its merges-itself rules. It reviews it and keeps it up to date either way, and once it is ready fleetd tells the human in the chat, with a button that merges it. Never merge it yourself.`;
       if (change.lastError === peopleNote(change.repo)) return `nothing: ${FLEETD_MERGES_NOW}`;
       return "don't merge it yourself or post the fleetd/train status; the train merges it and the outcome arrives in a wake.";
   }
@@ -81,7 +84,7 @@ export const FLEETD_MERGES_NOW =
 
 /** What the lead hears of a bot whose Who merges is people now. */
 export const PEOPLE_MERGE_NOW =
-  "people merge this bot's PRs now: the train reviews each and keeps it up to date, and merges one itself only when every file matches the bot's merges-itself rules. Tell the human once when one waiting for a person is reviewed and green, with its link. Never merge them yourself.";
+  "people merge this bot's PRs now: the train reviews each and keeps it up to date, and merges one itself only when every file matches the bot's merges-itself rules. Once one is the human's to merge, fleetd tells them in the chat, with a button that merges it: don't repeat it. Never merge them yourself.";
 
 /** A ready Change's `lastError` while people merge its bot's PRs (its Who merges). */
 export const PEOPLE = "held: it waits for a person to merge it on GitHub, by its bot's Who merges and risk rules; a merge there is recorded";
@@ -126,6 +129,9 @@ export function heldFor(c: Change): PrHeldFor | undefined {
   if (c.lastError === approvalNote(c.repo)) return "approval";
   return undefined;
 }
+
+/** Whether a person pressed Merge on the Change as it stands: a rebase keeps its patch, new work changes it. */
+export const askedToMerge = (c: Change): boolean => c.mergeAsked !== undefined && c.mergeAsked.patchId === c.patchId;
 
 export const waitsForPerson = (c: Change): boolean => heldFor(c) !== undefined;
 

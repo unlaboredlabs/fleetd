@@ -14,7 +14,7 @@ export function register(tools: Registry): void {
       throw new ToolError(
         "forbidden",
         "Only the workspace's owners and admins see its audit log.",
-        `Ask an owner or admin of the workspace: it is in Settings › Administration › Audit log on desktop or web, and \`fleetd audit\` on the workspace's machine.`,
+        `Ask an owner or admin of the workspace: it is in Settings › Administration › Audit log on a computer, and \`fleetd audit\` on the workspace's machine.`,
       );
     }
     for (const [name, at] of [

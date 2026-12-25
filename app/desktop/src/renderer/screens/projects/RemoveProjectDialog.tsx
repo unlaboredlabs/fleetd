@@ -17,6 +17,7 @@ import { useEffect, useState } from "react";
 import { Button, Checkbox, Dialog, Text, toast } from "../../ui";
 import { useData, useDataLayer } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
+import { useEveryone } from "../admin/role";
 import { unsavedWorktrees } from "../settings/projectModel";
 import { isOwn } from "../settings/repoModel";
 import { RUNNER_ID } from "../../../shared/providers";
@@ -90,6 +91,7 @@ export function RemoveProjectDialog({ project, onClose, onRemoved }: { project: 
   const [folderToo, setFolderToo] = useState(false);
   const [error, setError] = useState<{ message: string; fix?: string } | null>(null);
   const check = useWorktreeCheck(project);
+  const everyone = useEveryone();
   const summary = useData((d) => (project === null ? undefined : d.projects[projectKey(project)]));
   // A folder rather than a git repo: the hub knows no repo of its own.
   const plain = project?.deleting?.plain ?? (project === null ? true : !(summary?.repos ?? []).some((r) => isOwn(r, project)));
@@ -133,7 +135,7 @@ export function RemoveProjectDialog({ project, onClose, onRemoved }: { project: 
     });
   };
 
-  const words = project === null ? null : deleteWords(project.title, project.machineId === RUNNER_ID, tilde(project.path));
+  const words = project === null ? null : deleteWords(project.title, project.machineId === RUNNER_ID, tilde(project.path), everyone);
   const unsaved = check.t === "read" ? check.unsaved : [];
   return (
     <Dialog

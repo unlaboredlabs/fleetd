@@ -183,17 +183,26 @@ test("Usage reconciles a stopped order, its corrected timestamp and a reopen", a
   expect((await call(kit, 7)).previous.failed).toBe(before.previous.failed);
 });
 
-test("only the workspace's owners and admins may read it", async () => {
+test("owners and admins read everyone's; a member's own device reads their own counts and nobody else's", async () => {
   const kit = seeded(5);
+  const read = (key: Parameters<typeof kit.call>[0]) => kit.call<WorkspaceUsageOutput>(key, "workspace_usage", { days: 7, tz: "UTC" });
   const admin = kit.device([{ role: "admin", machines: "*" }], "p_tom", "tom");
-  expect((await kit.call<WorkspaceUsageOutput>(admin, "workspace_usage", { days: 7, tz: "UTC" })).members.length).toBeGreaterThan(0);
-  // A member's device, even one holding admin grants, and an agent's key are refused.
+  const all = await read(admin);
+  expect(all.members.length).toBeGreaterThan(1);
+  // Whatever its grants, a member's device gets their own.
   const member = kit.device([{ role: "admin", machines: "*" }], "p_priya", "priya");
-  expect((await refusal(kit.call(member, "workspace_usage", { days: 7, tz: "UTC" }))).code).toBe("forbidden");
+  const own = await read(member);
+  const mine = all.members.find((m) => m.person.personId === "p_priya");
+  expect(mine).toBeDefined();
+  expect(own.members).toEqual(mine === undefined ? [] : [mine]);
+  expect(own.total).toEqual(own.members[0]!.counts);
+  expect(own).toMatchObject({ bots: [], days: [], now: { queued: 0, running: 0, waiting: 0 } });
+  for (const everyones of ["models", "work", "review", "keyFallbacks", "missingTokenRuns", "billedSince"]) expect(own).not.toHaveProperty(everyones);
+  for (const other of all.members.filter((m) => m.person.personId !== "p_priya")) expect(JSON.stringify(own)).not.toContain(other.person.name);
   expect((await refusal(kit.call(kit.agent(), "workspace_usage", { days: 7, tz: "UTC" }))).code).toBe("forbidden");
-  // An admin made a member loses it at once.
+  // An admin made a member loses the rest at once.
   kit.hub.db.conn.run("UPDATE people SET role = 'member' WHERE person_id = 'p_tom'");
-  expect((await refusal(kit.call(admin, "workspace_usage", { days: 7, tz: "UTC" }))).code).toBe("forbidden");
+  expect((await read(admin)).members.map((m) => m.person.personId)).toEqual(["p_tom"]);
 });
 
 test("workspace_usage reports per-lane Review cost across Claude, Google Antigravity and OpenAI, excluding non-review runs", async () => {

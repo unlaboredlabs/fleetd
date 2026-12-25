@@ -63,6 +63,8 @@ test("the lead can't loosen: YOLO from checker is refused, in any call, with not
   // Asking for what it already is changes nothing and posts nothing.
   expect((await call({ approvals: "checker" })).changed).toEqual([]);
   expect(lines()).toHaveLength(1);
+  await call({ approvals: "ask" });
+  await expect(call({ approvals: "checker" })).rejects.toThrow("Ask me before it acts: When unsure is looser than Every send");
 });
 
 test("a member's ask is refused as their own change would be; a task's call is refused", async () => {

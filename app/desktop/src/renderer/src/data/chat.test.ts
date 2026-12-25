@@ -46,6 +46,11 @@ describe("chat messages", () => {
     ]);
   });
 
+  it("keeps the line saying who stopped the bot, beside the other system lines it hides", () => {
+    const chat = applyHistory(emptyChat, page([msg(1, { author: "human" }), msg(2, { author: "system", text: "Max stopped it", stop: true }), msg(3, { author: "system" })]), "latest");
+    expect(chatItems(chat, []).map((i) => [i.kind, i.text])).toEqual([["message", "message 1"], ["event", "Max stopped it"]]);
+  });
+
   it("keeps a request answered in the open chat in its place, and leaves one that had ended out", () => {
     const ask = (seq: number, state: string, patch: Partial<ChatMessage> = {}) =>
       msg(seq, { text: "", item: { kind: "command_approval", requestId: `Q${seq}`, machineId: "devbox", state } as unknown as NonNullable<ChatMessage["item"]>, ...patch });

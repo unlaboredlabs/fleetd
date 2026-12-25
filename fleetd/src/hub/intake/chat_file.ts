@@ -4,7 +4,7 @@
 // fit the type its name says. It is stored as an attachment
 // `by` the project's lead (`lead:<project>`), so no person's key reads it and no other project shows it: a lead
 // message's `image` or `file` block of it marks it the project's (attachments.ts `show`), and one never shown goes with
-// the other unused uploads after 24 h. The node's pieces go to a file under the uploads directory, never all in memory.
+// the other unused uploads after 24 h. A corrected file replaces the one before it (attachments.ts `asVersion`). The node's pieces go to a file under the uploads directory, never all in memory.
 import { mkdirSync, rmSync } from "node:fs";
 import { appendFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -14,7 +14,7 @@ import type { Hub } from "../api/hub.ts";
 import { ExecutorError, executors } from "../executor/index.ts";
 import { fromExecutor } from "../executor/tools.ts";
 import { type LeadCall, type LeadCaller, leadCalls } from "../lead_calls/index.ts";
-import { dir, readPiece, safeName, store } from "./attachments.ts";
+import { asVersion, dir, readPiece, replaceable, safeName, store } from "./attachments.ts";
 import { fits, isImage, ofImage } from "./mime.ts";
 
 export function registerLeadCalls(hub: Hub): void {
@@ -104,6 +104,8 @@ export async function readInto(hub: Hub, thread: ThreadRef, path: string, file: 
 
 async function chatFile(hub: Hub, caller: LeadCaller, call: LeadCall): Promise<Record<string, unknown>> {
   const path = String(call.path ?? "");
+  const replaces = typeof call.replaces === "string" ? call.replaces : undefined;
+  if (replaces !== undefined) replaceable(hub, caller.projectRef, replaces);
   const thread = sessionOf(hub, caller);
   const root = join(dir(hub), "uploads");
   const tmp = join(root, `read-${crypto.randomUUID()}`);
@@ -111,14 +113,24 @@ async function chatFile(hub: Hub, caller: LeadCaller, call: LeadCall): Promise<R
     mkdirSync(root, { recursive: true });
     const { name, mime } = await readInto(hub, thread, path, true, tmp);
     const stored = await store(hub, { path: tmp }, safeName(name), mime, caller.by);
+    const as = asVersion(hub, caller.projectRef, stored.attachmentId, replaces);
+    const id = as && "same" in as ? as.same : stored.attachmentId;
     // An image shows inline in an image block, anything else as a file card.
     const image = isImage(mime);
     const kind = image ? "image" : "file";
+    const version = as && "version" in as ? as.version : undefined;
+    // The person's list shows the new one in the old one's place, so nobody is told to delete anything.
+    const placed =
+      as === undefined
+        ? ""
+        : "same" in as
+          ? `The chat already has this very file, as ${id}. `
+          : `Once shown, it replaces ${as.name} as version ${as.version}; the earlier one stays under it, so there is nothing to delete. `;
     const next =
       caller.agent.kind === "task"
-        ? `Put ${stored.attachmentId} in your result for your lead to show in ${image ? "an" : "a"} ${kind} block. Unshown, it is deleted after 24 h.`
-        : `Show it in your chat message with a fleetd-block {"v":1,"kind":"${kind}","attachmentId":"${stored.attachmentId}","caption":"…"}. Unshown, it is deleted after 24 h.`;
-    return { attachmentId: stored.attachmentId, mime, bytes: stored.bytes, next };
+        ? `${placed}Put ${id} in your result for your lead to show in ${image ? "an" : "a"} ${kind} block. Unshown, it is deleted after 24 h.`
+        : `${placed}Show it in your chat message with a fleetd-block {"v":1,"kind":"${kind}","attachmentId":"${id}","caption":"…"}. Unshown, it is deleted after 24 h.`;
+    return { attachmentId: id, mime, bytes: stored.bytes, ...(version !== undefined ? { version } : {}), next };
   } finally {
     rmSync(tmp, { force: true });
   }

@@ -135,3 +135,43 @@ it("asks about each invitation before anything connects: Join and Not now, then 
   expect(cloud.finish).toHaveBeenCalledTimes(1);
   expect(cloud.finish).toHaveBeenCalledWith([1]);
 });
+
+/** `#/onboarding?add`, opened from the chat, with only a workspace of the person's own paired. */
+const adding = async () => {
+  window.location.hash = "#/";
+  window.location.hash = "#/onboarding?add";
+  await mount(<OnboardingScreen />, { t: "state", state: { phase: "live", hub: "http://127.0.0.1:4790", since: "2026-12-24T10:00:00.000Z", protocol: 1 } as never });
+};
+const escape = () => act(() => void window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+
+it("adds a workspace from the first screen's two ways in, Sign in among them", async () => {
+  await adding();
+  expect(screen()).toBe("onboarding.ways");
+  expect(host.querySelector("h1")?.textContent).toBe("Add a workspace");
+  click("Sign in");
+  expect(cloud.signIn).toHaveBeenCalledTimes(1);
+  escape();
+  expect(cloud.cancel).toHaveBeenCalledTimes(1);
+});
+
+it("goes back from adding a workspace by Escape, from the form to the two ways, then to the page before", async () => {
+  const back = vi.spyOn(window.history, "back").mockImplementation(() => undefined);
+  await adding();
+  click(/^Use your own workspace/);
+  expect(screen()).toBe("onboarding");
+  escape();
+  expect(screen()).toBe("onboarding.ways");
+  expect(back).not.toHaveBeenCalled();
+  escape();
+  // happy-dom keeps no history: the app then goes home rather than back.
+  expect(back.mock.calls.length === 1 || window.location.hash === "#/").toBe(true);
+  back.mockRestore();
+});
+
+it("offers two ways in on a Mac too, none of them for its agents", async () => {
+  (window.fleetd as { platform: string }).platform = "darwin";
+  await mount(<OnboardingScreen />, unpaired);
+  expect(screen()).toBe("onboarding.ways");
+  expect(host.textContent).not.toContain("for agents");
+  (window.fleetd as { platform: string }).platform = "linux";
+});

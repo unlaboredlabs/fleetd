@@ -1,16 +1,18 @@
 // A picture in the composer before it goes: a small square of it, its name and size in its tooltip, dimmed while it
 // uploads and edged in red if it didn't, with remove (and Try again) at its corner. A click shows it large, as the
-// viewer shows a sent one, from the file on this computer (nothing is read back from the workspace).
+// viewer shows a sent one, from the file on this computer; after the app quit, from the workspace, which has it.
 import { Dialog as D } from "radix-ui";
 import { RotateCw, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button, cx, Text, Tooltip } from "../../ui";
 import { fmtBytes } from "./attachments";
+import { useToolQuery } from "../../src/data/react";
 import type { Attached } from "./drafts";
+import type { ProjectRef } from "./slots";
 import c from "./pictureChip.module.css";
 import v from "./viewer.module.css";
 
-export function PictureChip({ a, onRemove, onRetry }: { a: Attached & { thumb: NonNullable<Attached["thumb"]> }; onRemove: () => void; onRetry: (() => void) | undefined }) {
+export function PictureChip({ project, a, onRemove, onRetry }: { project: ProjectRef; a: Attached & { thumb: NonNullable<Attached["thumb"]> }; onRemove: () => void; onRetry: (() => void) | undefined }) {
   const [open, setOpen] = useState(false);
   const failed = a.upload !== undefined && !a.upload.ok;
   const state = a.upload === undefined ? "uploading…" : a.upload.ok ? fmtBytes(a.bytes) : "didn’t upload";
@@ -31,12 +33,16 @@ export function PictureChip({ a, onRemove, onRetry }: { a: Attached & { thumb: N
           <X aria-hidden />
         </button>
       </span>
-      {open ? <Large file={a.thumb.picture} name={a.name} onClose={() => setOpen(false)} /> : null}
+      {!open ? null : a.thumb.picture !== undefined ? (
+        <FromFile file={a.thumb.picture} name={a.name} onClose={() => setOpen(false)} />
+      ) : a.upload?.ok === true ? (
+        <FromWorkspace project={project} attachmentId={a.upload.ref.attachmentId} name={a.name} onClose={() => setOpen(false)} />
+      ) : null}
     </span>
   );
 }
 
-function Large({ file, name, onClose }: { file: File; name: string; onClose: () => void }) {
+function FromFile({ file, name, onClose }: { file: File; name: string; onClose: () => void }) {
   const [src, setSrc] = useState<string | undefined>(undefined);
   useEffect(() => {
     const reader = new FileReader();
@@ -44,6 +50,16 @@ function Large({ file, name, onClose }: { file: File; name: string; onClose: () 
     reader.readAsDataURL(file);
     return () => reader.abort();
   }, [file]);
+  return <Large src={src} name={name} onClose={onClose} />;
+}
+
+function FromWorkspace({ project, attachmentId, name, onClose }: { project: ProjectRef; attachmentId: string; name: string; onClose: () => void }) {
+  const got = useToolQuery("attachment_get", { projectRef: project, attachmentId });
+  const src = got.data === undefined ? undefined : `data:${got.data.mime};base64,${got.data.dataB64}`;
+  return <Large src={src} failed={got.error?.message} name={name} onClose={onClose} />;
+}
+
+function Large({ src, failed, name, onClose }: { src: string | undefined; failed?: string | undefined; name: string; onClose: () => void }) {
   return (
     <D.Root open onOpenChange={(o) => !o && onClose()}>
       <D.Portal>
@@ -52,7 +68,7 @@ function Large({ file, name, onClose }: { file: File; name: string; onClose: () 
           <figure className={v.figure} onClick={(e) => e.target === e.currentTarget && onClose()}>
             {src === undefined ? (
               <Text size="sm" tone="quiet">
-                Loading…
+                {failed ?? "Loading…"}
               </Text>
             ) : (
               <img className={v.image} src={src} alt={name} />

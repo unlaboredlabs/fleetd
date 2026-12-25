@@ -10,6 +10,7 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { TOKEN_ENV } from "../browser/logins.ts";
+import { npmEnv } from "../browser/npm.ts";
 import { mkdirPrivate } from "../config.ts";
 import type { NodeBoxKey } from "../identity.ts";
 import type { Vars } from "../secrets/env.ts";
@@ -117,6 +118,7 @@ async function installNow(home: string): Promise<string> {
     let failed: string | undefined;
     try {
       const npm = Bun.spawn(["npm", "install", "--ignore-scripts", "--no-audit", "--no-fund", "--prefix", dir, `${SDK_PACKAGE}@${SDK_VERSION}`], {
+        env: npmEnv(home),
         stdin: "ignore",
         stdout: "ignore",
         stderr: "ignore",

@@ -3,13 +3,21 @@
 // sandboxed here too, allow-scripts alone: an opaque origin, so it can't reach this page, its storage or the bridge.
 // Its page draws on white unless it sets its own background, as a page in a browser would. A link a person clicks in it
 // comes here as a message (ARTIFACT_LINK) with the page's key, which only main's first script in the page holds, and
-// opens in the browser as a Markdown link does: the page's own scripts can't open anything.
+// opens in the browser as a Markdown link does: the page's own scripts can't open anything. The app's window sees
+// none of a frame's input, so the page tells here when it is used: an update's restart waits for someone reading it, and,
+// once they entered something in it, for as long as it stays open (src/held.ts).
 import { useEffect, useRef, useState } from "react";
 import type { ArtifactSource } from "../../../preload/api";
-import { linkOf } from "../../../shared/artifactLink";
+import { linkOf, usedIn } from "../../../shared/artifactLink";
+import { RESTART_AFTER_S } from "../../../shared/updates";
 import { useDataLayer } from "../../src/data/react";
+import { holdOnReload } from "../../src/held";
 import { Button, Text } from "../../ui";
 import s from "./artifacts.module.css";
+
+/** The pages shown that the person used, by their key: until when each holds (always, once something was entered). */
+const used = new Map<string, number>();
+holdOnReload(() => [...used.values()].some((until) => until > Date.now()));
 
 export function HtmlFrame({ html, title, source }: { html: string; title: string; source?: ArtifactSource }) {
   // The address main gave for the page it was handed; none while it answers for a new one.
@@ -38,12 +46,17 @@ export function HtmlFrame({ html, title, source }: { html: string; title: string
   useEffect(() => {
     if (key === null) return;
     const onMessage = (e: MessageEvent) => {
+      if (frame.current === null || e.source !== frame.current.contentWindow) return;
+      const use = usedIn(e.data, key);
+      if (use !== undefined) used.set(key, Math.max(used.get(key) ?? 0, use === "entered" ? Infinity : Date.now() + RESTART_AFTER_S * 1000));
       const href = linkOf(e.data, key);
-      if (href === undefined || frame.current === null || e.source !== frame.current.contentWindow) return;
-      void window.fleetd.openExternal(href);
+      if (href !== undefined) void window.fleetd.openExternal(href);
     };
     window.addEventListener("message", onMessage);
-    return () => window.removeEventListener("message", onMessage);
+    return () => {
+      window.removeEventListener("message", onMessage);
+      used.delete(key);
+    };
   }, [key]);
   return (
     <div className={s.frameWrap}>

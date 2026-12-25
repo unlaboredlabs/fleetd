@@ -4,7 +4,8 @@ import rust from "./secret.rust-seal.json";
 import { SECRET_MAX_BYTES } from "../shared/contracts";
 import { IPC } from "../shared/channels";
 import { parseRequest } from "../shared/ipc";
-import { CONNECTION_TEST_TIMEOUT_MS, GOOGLE_KEY_TIMEOUT_MS, HOST_APP_KEY_TIMEOUT_MS, seal, submitClaudeAccount, submitConnection, submitGoogleKey, submitHostAppKey, submitMcpOauthClient, submitMcpServer, submitOnePassword, SANDBOX_CONNECT_TIMEOUT_MS, submitBrowserProxy, submitProjectEnv, submitSandboxKey, submitSecret, submitToolOptions, TOOL_OPTIONS_TIMEOUT_MS } from "./secret";
+import { CONNECTION_TEST_TIMEOUT_MS } from "../shared/accountKeys";
+import { GOOGLE_KEY_TIMEOUT_MS, HOST_APP_KEY_TIMEOUT_MS, seal, submitClaudeAccount, submitConnection, submitGoogleKey, submitHostAppKey, submitMcpOauthClient, submitMcpServer, submitOnePassword, SANDBOX_CONNECT_TIMEOUT_MS, submitBrowserProxy, submitProjectEnv, submitSandboxKey, submitSecret, submitToolOptions, TOOL_OPTIONS_TIMEOUT_MS } from "./secret";
 
 const bytes = (b64: string) => new Uint8Array(Buffer.from(b64, "base64"));
 

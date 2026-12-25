@@ -45,7 +45,7 @@ import { fromLibrary } from "./manage/pick";
 import { UpdateFleetd } from "./UpdateFleetd";
 import { vaultShown } from "./vault/model";
 
-/** Local copy of Licences.appVersion so Settings doesn't eagerly import Licences.tsx + notices.json (53 KB). */
+/** Local copy of Licences.appVersion so Settings doesn't eagerly import Licences.tsx + notices.json. */
 const appVersion = (): string | undefined => {
   const version = Application.nativeApplicationVersion ?? Constants.expoConfig?.version;
   const build = Application.nativeBuildVersion;

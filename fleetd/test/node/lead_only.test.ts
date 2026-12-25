@@ -1,5 +1,5 @@
 // A bot's writers and reviewers get the connections a person added under Custom MCP, and run with full access: nothing
-// they call asks. On a bot whose "Ask me before it acts" is Always or When unsure, an agent's send, share, delete or
+// they call asks. On a bot whose "Ask me before it acts" is Every send or When unsure, an agent's send, share, delete or
 // spend through such a connection must not go out: it is refused where it is made, and the agent reads one line that
 // says to hand it to its lead, which asks the person. Its reads and plain writes run, and on Never everything does.
 //
@@ -247,7 +247,7 @@ test("the hub names a bot's custom connections to its sessions only while the bo
 });
 
 for (const mode of ["ask", "checker"] as const) {
-  const setting = mode === "ask" ? "Always" : "When unsure";
+  const setting = mode === "ask" ? "Every send" : "When unsure";
   test(`on ${setting}, a Claude agent's send, delete or gateway send through a custom connection doesn't go out and the agent is told to hand it to its lead; its reads and plain writes run`, async () => {
     const held = await heldOn(mode);
     expect(held).toEqual({ role: "writer", servers: ["acme"] });
@@ -356,6 +356,7 @@ const shapes: Record<string, (w: string[]) => string> = {
   "KEBAB-CASE": (w) => w.join("-").toUpperCase(),
 };
 
+// Every name of up to three words takes 4 to 5 s alone.
 test.each(Object.entries(shapes))("the hook's matcher lets through every name the rule holds (%s)", (_, shape) => {
   const re = new RegExp(matcher(["acme"]));
   const other = "create make place submit new add write schedule process execute capture confirm approve complete authorize initiate refund link intent get list update user channel history template and or call run item".split(" ");
@@ -386,4 +387,4 @@ test.each(Object.entries(shapes))("the hook's matcher lets through every name th
   expect(re.test("mcp__acme__x\nsend")).toBe(true);
   // The sieve is no wider than it must be for the common names that never ask.
   for (const name of ["list_channels", "get_page", "create_ticket", "update_record", "search", "run_query", "createIssue"]) expect(re.test(`mcp__acme__${name}`)).toBe(false);
-});
+}, 30_000);

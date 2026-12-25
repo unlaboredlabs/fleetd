@@ -109,6 +109,8 @@ const render = async (me: Person, cloud: boolean, list: () => PeopleListOutput =
             ? { version: "0.0.0", protocol: 1, busy: [], ...info }
             : tool === "people_list"
               ? list()
+              : tool === "workspace_usage"
+                ? { members: [] }
               : tool === "setup_list"
                 ? { steps: [], requiredLeft: 0 }
                 : {},
@@ -140,7 +142,7 @@ const row = (name: string) => host.querySelector<HTMLElement>(`[role='listitem']
 
 it("shows a member of a cloud team neither the field nor the invites, and never asks the team", async () => {
   await render(bob, true);
-  expect(host.querySelector("[data-screen='settings.hub.denied']")).not.toBeNull();
+  expect(host.querySelector("[data-screen='settings.hub.members']")).not.toBeNull();
   expect(has("Invite by email")).toBe(false);
   expect(row("dana@example.com")).toBeNull();
   expect(asked).toEqual([]);

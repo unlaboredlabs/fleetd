@@ -2,7 +2,7 @@
 // made it, when it was archived, its bot's color and shape, who merges its PRs, by which risk rules and how (its merge
 // mode), and the card it pays with. Every project is everyone's on its hub (D491): `only_me` and `owner_person` are no longer read.
 import type { Database } from "bun:sqlite";
-import { botLookOf, type BotColor, type BotShape, type Merger, type MergeMode, type ProjectCreator, type Effort, type ReviewLevel, type RiskRules, type SecondOpinionPick, type ProjectRef, type ProjectSite, type Timestamp } from "../../shared/contracts.ts";
+import { botLookOf, type BotColor, type BotShape, type Merger, type MergeMode, type PersonRef, type ProjectCreator, type Effort, type ReviewLevel, type RiskRules, type SecondOpinionPick, type ProjectRef, type ProjectRepo, type ProjectSite, type Timestamp } from "../../shared/contracts.ts";
 import { columnSpeed, speedColumn, speedFlags, speedOf } from "../../shared/ai_models.ts";
 import { isoMs } from "../store/time.ts";
 import { DEFAULT_RISK_RULES } from "../train/merge_rules.ts";
@@ -11,6 +11,8 @@ import { DEFAULT_RISK_RULES } from "../train/merge_rules.ts";
 export type Kept = {
   createdBy?: ProjectCreator;
   archivedAt?: Timestamp;
+  /** The person who archived it; absent when its lead did, or before the hub kept it. */
+  archivedBy?: PersonRef;
   /** Absent: grey, the default. */
   avatarColor?: BotColor;
   /** Absent: pebble, the default. */
@@ -19,7 +21,8 @@ export type Kept = {
   issueOrdersOff?: true;
   /** A person turned its check-changes-on-screens switch on; absent: off. */
   proofByUse?: true;
-  simpleMode?: true;
+  /** A person's own pick of its view, or `untilRepo` for a bot made without a repo; absent: the developer view. */
+  simpleMode?: true | "untilRepo";
   /** fleetd's merge train merges its PRs; absent: people do, the default. */
   merges?: "fleetd";
   /** Its PRs merge, then verify; absent: test, then merge, the default. */
@@ -32,6 +35,7 @@ type KeptRow = {
   created_by_key: string | null;
   created_by_name: string | null;
   archived_ms: number | null;
+  archived_by: string | null;
   avatar_color: string | null;
   avatar_shape: string | null;
   issue_orders: number | null;
@@ -42,25 +46,33 @@ type KeptRow = {
   review_level: string | null;
 };
 
+/** `simple_mode` of a bot made without a repo: Simple until it has one, unless a person picks its view. */
+const SIMPLE_UNTIL_REPO = 2;
+
 function keptFromRow(row: KeptRow): Kept {
   const out: Kept = {};
   if (row.created_by_key !== null) out.createdBy = { keyId: row.created_by_key, name: row.created_by_name ?? "" };
   if (row.archived_ms !== null) out.archivedAt = isoMs(row.archived_ms);
+  if (row.archived_ms !== null && row.archived_by !== null) out.archivedBy = JSON.parse(row.archived_by) as PersonRef;
   if (row.avatar_color !== null) out.avatarColor = row.avatar_color;
   if (row.avatar_shape !== null) out.avatarShape = row.avatar_shape;
   if (row.issue_orders === 0) out.issueOrdersOff = true;
   if (row.proof_by_use === 1) out.proofByUse = true;
   if (row.simple_mode === 1) out.simpleMode = true;
+  else if (row.simple_mode === SIMPLE_UNTIL_REPO) out.simpleMode = "untilRepo";
   if (mergerOf(row.merges) === "fleetd") out.merges = "fleetd";
   if (modeOf(row.merge_mode) === "verify_after") out.mergeMode = "verify_after";
   return out;
 }
 
+/** Who archived it, by the name they go by now. */
+const ARCHIVED_BY = `(SELECT json_object('personId', w.person_id, 'name', w.name) FROM people w WHERE w.person_id = archived_by) AS archived_by`;
+
 /** Undefined for a project with no row of its own. */
 export function kept(db: Database, r: ProjectRef): Kept | undefined {
   const row = db
     .query<KeptRow, [string, string]>(
-      `SELECT created_by_key, created_by_name, archived_ms, avatar_color, avatar_shape, issue_orders, proof_by_use, simple_mode, merges, merge_mode, review_level FROM project_settings
+      `SELECT created_by_key, created_by_name, archived_ms, ${ARCHIVED_BY}, avatar_color, avatar_shape, issue_orders, proof_by_use, simple_mode, merges, merge_mode, review_level FROM project_settings
          WHERE machine_id = ? AND project_id = ?`,
     )
     .get(r.machineId, r.projectId);
@@ -71,7 +83,7 @@ export function kept(db: Database, r: ProjectRef): Kept | undefined {
 export function keptAll(db: Database): Map<string, Kept> {
   const rows = db
     .query<KeptRow & { machine_id: string; project_id: string }, []>(
-      `SELECT machine_id, project_id, created_by_key, created_by_name, archived_ms, avatar_color, avatar_shape, issue_orders, proof_by_use, simple_mode, merges, merge_mode, review_level FROM project_settings`,
+      `SELECT machine_id, project_id, created_by_key, created_by_name, archived_ms, ${ARCHIVED_BY}, avatar_color, avatar_shape, issue_orders, proof_by_use, simple_mode, merges, merge_mode, review_level FROM project_settings`,
     )
     .all();
   const out = new Map<string, Kept>();
@@ -122,11 +134,18 @@ export function setProofByUse(db: Database, r: ProjectRef, on: boolean): void {
   ).run(r.machineId, r.projectId, on ? 1 : null);
 }
 
-export function setSimpleMode(db: Database, ref: ProjectRef, on: boolean): void {
+/** Whether the bot shows its Simple view. The empty repo of its own folder is not yet a repo: nobody added it. */
+export function simpleOn(kept: Kept | undefined, ref: ProjectRef, held: ProjectRepo[]): boolean {
+  if (kept?.simpleMode !== "untilRepo") return kept?.simpleMode === true;
+  return held.every((repo) => repo.repoKey === undefined && repo.checkout.machineId === ref.machineId && repo.checkout.projectId === ref.projectId);
+}
+
+/** A person's pick of the bot's view, or `untilRepo` as it is made without a repo. */
+export function setSimpleMode(db: Database, ref: ProjectRef, on: boolean | "untilRepo"): void {
   db.query(
     `INSERT INTO project_settings (machine_id, project_id, simple_mode) VALUES (?1, ?2, ?3)
        ON CONFLICT (machine_id, project_id) DO UPDATE SET simple_mode = excluded.simple_mode`,
-  ).run(ref.machineId, ref.projectId, on ? 1 : null);
+  ).run(ref.machineId, ref.projectId, on === "untilRepo" ? SIMPLE_UNTIL_REPO : on ? 1 : null);
 }
 
 /** Turns the bot's cheap-helpers switch on or off; off, the default, is kept as none. */
@@ -272,12 +291,12 @@ export function put(db: Database, r: ProjectRef, by: ProjectCreator, atMs: numbe
   ).run(r.machineId, r.projectId, atMs, by.keyId, by.name);
 }
 
-/** Archives any project; undefined brings it back. */
-export function setArchived(db: Database, r: ProjectRef, atMs: number | undefined): void {
+/** Archives any project, `by` a person when one did it; undefined brings it back. */
+export function setArchived(db: Database, r: ProjectRef, atMs: number | undefined, by?: PersonRef): void {
   db.query(
-    `INSERT INTO project_settings (machine_id, project_id, archived_ms) VALUES (?2, ?3, ?1)
-         ON CONFLICT (machine_id, project_id) DO UPDATE SET archived_ms = excluded.archived_ms`,
-  ).run(atMs ?? null, r.machineId, r.projectId);
+    `INSERT INTO project_settings (machine_id, project_id, archived_ms, archived_by) VALUES (?2, ?3, ?1, ?4)
+         ON CONFLICT (machine_id, project_id) DO UPDATE SET archived_ms = excluded.archived_ms, archived_by = excluded.archived_by`,
+  ).run(atMs ?? null, r.machineId, r.projectId, atMs === undefined ? null : (by?.personId ?? null));
 }
 
 /** Whether `r` is archived. */

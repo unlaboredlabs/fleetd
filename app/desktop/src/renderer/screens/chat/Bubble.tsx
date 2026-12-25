@@ -216,7 +216,7 @@ const BubbleLine = memo(function BubbleLine(props: {
   const shown = useShown(box, mark);
   const reply = () => actions?.reply({ id: item.id, part: Number(bubble.key), quote: quoteOf(bubble.text), mine });
   const words = bubble.text.trim() !== "";
-  const answers = replies && actions !== undefined;
+  const answers = replies && actions !== undefined && actions.closed !== true;
   // Any message the hub has, yours or the lead's, once its words are final.
   const pins = actions?.pins;
   const pinnable = pins !== undefined && item.message !== undefined && item.state === "sent";

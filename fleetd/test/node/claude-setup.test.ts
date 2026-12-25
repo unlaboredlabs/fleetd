@@ -3,7 +3,7 @@
 import { expect, test } from "bun:test";
 import { chmodSync, lstatSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { autoupdaterOff, turnAutoupdaterOff } from "../../src/node/runner/install.ts";
+import { autoupdaterOff, turnAutoupdaterOff, turnAutoupdaterOn } from "../../src/node/runner/install.ts";
 import { tempHome } from "../helpers.ts";
 
 test("Claude Code's own updater goes off in its user settings, every other setting kept, a linked file kept a link", () => {
@@ -20,6 +20,10 @@ test("Claude Code's own updater goes off in its user settings, every other setti
     expect(JSON.parse(readFileSync(real, "utf8"))).toEqual({ model: "x", env: { FOO: "1", DISABLE_AUTOUPDATER: "1" } });
     expect(lstatSync(settings).isSymbolicLink()).toBe(true);
     expect(lstatSync(real).mode & 0o777).toBe(0o600);
+    // An uninstall takes the line out again, once, and leaves another value of the person's.
+    expect(turnAutoupdaterOn(settings)).toBe(true);
+    expect(JSON.parse(readFileSync(real, "utf8"))).toEqual({ model: "x", env: { FOO: "1" } });
+    expect(turnAutoupdaterOn(settings)).toBe(false);
     writeFileSync(join(home.dir, "bad.json"), "{nope");
     expect(() => turnAutoupdaterOff(join(home.dir, "bad.json"))).toThrow("isn't valid JSON");
   } finally {

@@ -8,6 +8,7 @@ import { hubKey } from "../../src/data/react";
 import type { DataState } from "../../src/data/store";
 import { projectKey } from "../../src/data/store";
 import { onHub, panelRoute, toHash } from "../shell/routes";
+import { followHubs } from "./projects";
 import type { Command, Source } from "./registry";
 
 /** One row per agent; `on`, given only when there are several hubs, names the hub too, and the row opens on it. */
@@ -37,16 +38,5 @@ export const agentSource = (hubs: HubSetStore): Source => ({
     };
     return all.flatMap((h) => agentItems(h.layer.store.getState(), go, all.length > 1 ? h : undefined));
   },
-  subscribe: (onChange) => {
-    let stops = hubs.getState().hubs.map((h) => h.layer.store.subscribe(onChange));
-    const offSet = hubs.subscribe((s) => {
-      for (const stop of stops) stop();
-      stops = s.hubs.map((h) => h.layer.store.subscribe(onChange));
-      onChange();
-    });
-    return () => {
-      offSet();
-      for (const stop of stops) stop();
-    };
-  },
+  subscribe: (onChange) => followHubs(hubs, onChange),
 });

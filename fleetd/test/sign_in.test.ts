@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { approvals } from "../src/hub/approvals/index.ts";
 import { requestOutcome } from "../src/hub/approvals/outcome.ts";
 import { leadCalls, type LeadCaller } from "../src/hub/lead_calls/index.ts";
+import { mcpServers } from "../src/hub/mcp_servers/index.ts";
 import { putToken } from "../src/hub/onepassword/index.ts";
 import { start as startVault } from "../src/hub/vault/loops.ts";
 import { totpCode } from "../src/hub/vault/fields.ts";
@@ -78,6 +79,21 @@ test("no vault login: the form opens as a request sealed to the hub's key, once 
   expect((await open({ username: "#email", password: "#pw" })).requestId).toBe(opened.requestId!);
   // No field: refused before anything opens.
   expect((await refused(open({}))).message).toContain("at least one field");
+});
+
+test("a page of a service fleetd connects opens no form: the lead hears of its Connect button, a task tells its lead", async () => {
+  const google = { site: { domain: "accounts.google.com", name: "Google" }, username: "#identifierId" };
+  const forLead = (await refused(open(google))) as ToolError;
+  expect(forLead.message).toContain("no password");
+  expect(forLead.fix).toContain('"kind":"ask","connect":"google"');
+  const forTask = (await refused(open({ ...google, site: { domain: "www.notion.so", name: "Notion" } }, S, { ...lead, agent: { kind: "task" } as never }))) as ToolError;
+  expect(forTask.fix).toContain("ask_lead");
+  expect(forTask.fix).toContain("Connect Notion");
+  mcpServers(k.hub).put({ scope: { kind: "global" }, name: "google", enabled: true, roles: { lead: true, writers: true, reviewers: true }, transport: { type: "http", url: "https://workspace.google.com/" }, provider: "composio", oauth: { status: "connected", issuer: "https://accounts.google.com" }, updatedAt: new Date(0).toISOString() } as never);
+  expect(((await refused(open(google))) as ToolError).fix).toContain("mcp__google__*");
+  expect(approvals(k.hub).list({ projectRef: PROJECT, limit: 100 })).toEqual([]);
+  // Another site of a connected company's has no connection, and keeps its form.
+  expect((await open({ site: { domain: "ads.google.com", name: "Google Ads" }, username: "#u" })).state).toBe("open");
 });
 
 async function importLogin(domain = SITE.domain, secret?: string) {

@@ -2,7 +2,7 @@
 // first and in their order, then the endpoints a person added. A connected one opens its own page with everything of
 // it: how it is connected and its models. One that isn't connected keeps its sign-in and key, in place. Owners and
 // admins add an endpoint at the list's plus; everyone else reads the same pages.
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { AiConnection, AiConnectionModel, AiModelsGetOutput } from "../../../../shared/contracts";
 import { connectionModelName } from "../../../../shared/connections";
 import { modelName } from "../../../../shared/modelLabel";
@@ -12,6 +12,7 @@ import { errorText } from "../hub";
 import { ListDetail, type Detail } from "../ListDetail";
 import { companyName } from "../modelsModel";
 import { AddButton, GroupNote, SettingsList, SettingsListRow, SettingsSection } from "../parts";
+import { ADD_ENDPOINT, revealNext, useWanted } from "../reveal";
 import { EndpointForm } from "./EndpointForm";
 import { EndpointMenu, EndpointPage, forgetTyped } from "./EndpointPage";
 import { useNow } from "../../live";
@@ -55,6 +56,16 @@ export function Providers({ row, models }: { row: (company: BuiltIn) => ReactNod
   const [stack, setStack] = useState<readonly View[]>([]);
   const mark = useStackScroll(stack.length);
   const push = (v: View) => setStack((s) => [...s, v]);
+  // Use your own endpoint, under the providers elsewhere (Ai.tsx, CompanyList), leads to the form itself.
+  const asked = useWanted() === ADD_ENDPOINT && canEdit;
+  const [taken, setTaken] = useState(false);
+  if (asked !== taken) {
+    setTaken(asked);
+    if (asked) setStack([{ at: "add" }]);
+  }
+  useEffect(() => {
+    if (asked) revealNext(null);
+  }, [asked]);
   const back = () => setStack((s) => s.slice(0, -1));
   /** Where an answer waited for on `from` leads, in that page's place or over it; none once the page was left. */
   const after = (from: View, ...to: View[]) => setStack((s) => (s.at(-1) === from ? [...s.slice(0, -1), ...to] : s));

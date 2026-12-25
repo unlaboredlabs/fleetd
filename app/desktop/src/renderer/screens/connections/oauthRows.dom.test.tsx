@@ -80,9 +80,10 @@ it.each([
     server = { ...server, oauth: { ...oauth, signingIn: false, signedInAt: "2026-12-20T10:01:00.000Z" } };
     await act(async () => {
       listener({ t: "event", event: { seq: 2, at, type: "mcp.oauth", summary: "", data: {} } });
-      // The app batches reads for 100 ms.
-      await new Promise((resolve) => setTimeout(resolve, 150));
+      await Promise.resolve();
     });
+    // The app batches reads for 100 ms, and a busy machine takes longer to draw what they bring.
+    for (let i = 0; i < 100 && row().textContent.includes("Can't renew"); i++) await act(() => new Promise((resolve) => setTimeout(resolve, 30)));
     expect(row().textContent).not.toContain("Sign in");
     expect(row().textContent).not.toContain("Can't renew");
     expect(row().querySelector('[role="switch"]')?.getAttribute("aria-checked")).toBe("true");

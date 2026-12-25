@@ -1,16 +1,20 @@
 // A ```heatmap block: rows × columns, each cell's value as a step of one blue from light to dark (its own steps in
 // dark mode), a legend of the scale's two ends, and a readout of the cell under the pointer or the arrow keys.
-import { memo, useMemo, useState, type KeyboardEvent, type PointerEvent } from "react";
-import { formatFull, formatValue, inkOn, SEQUENTIAL, sequentialColor, type ReportHeatmap } from "../../../shared/reportBlocks";
-import { fitText, textWidth, useReportTheme, useWidth } from "./hooks";
+import { memo, useMemo, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
+import { formatFull, formatValue, inkOn, SEQUENTIAL, sequentialColor, type ReportHeatmap, type ReportTheme } from "../../../shared/reportBlocks";
+import { fitText, textWidth, useWidth } from "./hooks";
 import { Heading, Readout, readoutAt } from "./parts";
 import r from "./report.module.css";
 
 const GAP = 2;
 const HEAD = 22;
 
+const ramp = (theme: ReportTheme) => `linear-gradient(to right, ${SEQUENTIAL[theme].join(", ")})`;
+
+/** A colour for each theme, picked in CSS (.byTheme), so the drawn page can be shown in either. */
+const byTheme = (light: string, dark: string) => ({ "--on-light": light, "--on-dark": dark }) as CSSProperties;
+
 export const HeatmapView = memo(function HeatmapView({ heat }: { heat: ReportHeatmap }) {
-  const theme = useReportTheme();
   const [box, width] = useWidth<HTMLDivElement>();
   const [at, setAt] = useState<{ row: number; col: number }>();
   const nr = heat.rows.length;
@@ -96,19 +100,20 @@ export const HeatmapView = memo(function HeatmapView({ heat }: { heat: ReportHea
                   const v = heat.values[ri]?.[ci] ?? null;
                   const x = g.left + ci * g.cellW;
                   const y = HEAD + ri * g.cellH;
-                  const fill = v === null ? undefined : sequentialColor(t(v), theme);
+                  const light = v === null ? undefined : sequentialColor(t(v), "light");
+                  const dark = v === null ? undefined : sequentialColor(t(v), "dark");
                   return (
                     <g key={ci} className={r.heatCell}>
-                      <rect x={x} y={y} width={g.cellW - GAP} height={g.cellH - GAP} rx={3} className={v === null ? r.heatEmpty : undefined} fill={fill} />
-                      {g.inCells && v !== null && fill !== undefined ? (
+                      <rect x={x} y={y} width={g.cellW - GAP} height={g.cellH - GAP} rx={3} className={v === null ? r.heatEmpty : r.byTheme} style={light === undefined || dark === undefined ? undefined : byTheme(light, dark)} />
+                      {g.inCells && v !== null && light !== undefined && dark !== undefined ? (
                         <text
                           x={x + (g.cellW - GAP) / 2}
                           y={y + (g.cellH - GAP) / 2}
                           dy="0.34em"
                           textAnchor="middle"
                           fontSize={12}
-                          fill={inkOn(fill)}
-                          style={{ fontVariantNumeric: "tabular-nums" }}
+                          className={r.byTheme}
+                          style={{ ...byTheme(inkOn(light), inkOn(dark)), fontVariantNumeric: "tabular-nums" }}
                         >
                           {formatValue(v, heat.unit)}
                         </text>
@@ -140,7 +145,7 @@ export const HeatmapView = memo(function HeatmapView({ heat }: { heat: ReportHea
       </div>
       <div className={r.scale} aria-label={`Scale from ${lowText} to ${highText}`}>
         <span>{lowText}</span>
-        <span className={r.scaleBar} style={{ background: `linear-gradient(to right, ${SEQUENTIAL[theme].join(", ")})` }} />
+        <span className={`${r.scaleBar} ${r.byTheme}`} style={byTheme(ramp("light"), ramp("dark"))} />
         <span>{highText}</span>
       </div>
     </div>
