@@ -19,7 +19,9 @@ mod plan;
 mod pulls;
 mod screens;
 mod settings;
+mod setup;
 mod skills;
+mod start;
 mod time;
 mod vault;
 
@@ -100,6 +102,7 @@ fn main() {
             automations::ALL,
             skills::ALL,
             settings::ALL,
+            start::ALL,
             models::ALL,
             connections::ALL,
             factory::ALL,
@@ -107,6 +110,7 @@ fn main() {
             vault::ALL,
             pages::ALL,
             screens::ALL,
+            setup::ALL,
         ]
         .concat()
         .leak(),

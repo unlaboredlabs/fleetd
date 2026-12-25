@@ -219,7 +219,7 @@ pub fn bars(series: &[&[Option<f64>]], slots: Slots, axis: &Axis, look: &Bars) -
     let count = if look.stacked { 1 } else { series.len().max(1) };
     let each = ((wide - look.gap * (count - 1) as f32) / count as f32).max(1.0);
     let mut out = Vec::new();
-    // How far the parts of a stack were pushed out by those under them that needed their 1 px.
+    // Where the next part of a stack begins: what those under it add up to, not the pixels their slivers needed.
     let mut ends = vec![(axis.at(0.0), axis.at(0.0)); slots.n];
     let away = if axis.end < axis.zero { -1.0 } else { 1.0 };
     for (k, values) in series.iter().enumerate() {
@@ -228,15 +228,15 @@ pub fn bars(series: &[&[Option<f64>]], slots: Slots, axis: &Axis, look: &Bars) -
             let side = if v < 0.0 { -away } else { away };
             let long = (axis.at(v) - axis.at(0.0)).abs();
             let edge = if v < 0.0 { &mut end.0 } else { &mut end.1 };
-            let (from, long) = if !look.stacked {
-                (axis.at(0.0), long.max(1.0))
-            } else if *edge == axis.at(0.0) {
-                (*edge, long.max(1.0))
+            let (from, long) = if look.stacked {
+                let foot = if *edge == axis.at(0.0) { 0.0 } else { look.gap };
+                let from = *edge + side * foot;
+                *edge += side * long;
+                (from, (long - foot).max(1.0))
             } else {
-                (*edge + side * look.gap, (long - look.gap).max(1.0))
+                (axis.at(0.0), long.max(1.0))
             };
             let to = from + side * long;
-            *edge = to;
             let across = slots.at(i) - wide / 2.0 + if look.stacked { 0.0 } else { (each + look.gap) * k as f32 };
             let r = look.round.min(each / 2.0).min(long);
             let (at, end) = (from.min(to), from.max(to));
@@ -355,6 +355,17 @@ mod tests {
         // The air between two parts is taken out of the upper one, so the stack ends at 50.
         assert_eq!((all[2].rect[1], all[2].rect[3], all[2].corners[0]), (60.0, 28.0, 4.0));
         assert_eq!(spans(&[&a, &b], 2, true)[1], [Some((20.0, 50.0)), None]);
+    }
+
+    #[test]
+    fn slivers_dont_lift_what_stands_on_them() {
+        let axis = Axis::up(PLOT, vec![0.0, 50.0, 100.0]);
+        let slots = Slots::columns(PLOT.x, PLOT.w, 1);
+        let (big, sliver) = ([Some(50.0)], [Some(0.01)]);
+        let all = bars(&[&big, &sliver, &sliver, &sliver, &big], slots, &axis, &look(true));
+        let top = all[4].rect[1];
+        assert!((top - 10.0).abs() < 0.1, "a stack of 100.03 ends at 100, not at {top}");
+        assert!(all.iter().all(|b| b.rect[3] >= 1.0), "each is still seen");
     }
 
     #[test]

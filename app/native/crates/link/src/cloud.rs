@@ -159,9 +159,13 @@ fn team_at(
         let message = format!("{name} answered {status}.");
         trouble("", message, "Try again in a minute.")
     });
-    // The page tells some refusals apart, so one with no code of its own goes by its status. "failed" is all the cloud
-    // says beside a 409, which asks for the person's own sign-in first.
-    if why.code.is_empty() || (status == 409 && why.code == "failed") {
+    // The page tells some refusals apart, so one with no code of its own goes by its status. So do "no App yet" and
+    // "your own GitHub first", whatever code comes with them.
+    let known = matches!(
+        (path, status),
+        ("/github/v1/repos", 404) | ("/github/v1/install", 409)
+    );
+    if known || why.code.is_empty() {
         why.code = status.to_string();
     }
     Err(why)
@@ -760,9 +764,7 @@ mod tests {
         let refusal = r#"{"code":"forbidden","message":"Owners only.","fix":"Ask one."}"#;
         let no = format!("HTTP/1.1 403 No\r\nconnection: close\r\n\r\n{refusal}").into_bytes();
         let odd = b"HTTP/1.1 502 Bad\r\nconnection: close\r\n\r\n".to_vec();
-        let first = r#"{"code":"failed","message":"Connect your GitHub first.","fix":""}"#;
-        let first = format!("HTTP/1.1 409 No\r\nconnection: close\r\n\r\n{first}").into_bytes();
-        let (at, asked) = served(vec![ok, no, odd, first]);
+        let (at, asked) = served(vec![ok, no, odd]);
         let origin = address::service(&at, true).unwrap();
         let key = Secret::new("made-up");
         let ask = |path| team_at(&origin, &key, "Storefront", path, None);
@@ -774,14 +776,31 @@ mod tests {
             (&*why.code, &*why.message),
             ("502", "Storefront answered 502.")
         );
-        let why = ask("/github/v1/install").unwrap_err();
-        assert_eq!(
-            (&*why.code, &*why.message),
-            ("409", "Connect your GitHub first.")
-        );
         let asked = asked.join().unwrap();
         assert!(asked[0].starts_with("GET /billing/v1 HTTP/1.1\r\n"));
         assert!(asked[0].contains("\r\nauthorization: Bearer made-up\r\n"));
+    }
+
+    #[test]
+    fn what_github_waits_for_is_told_by_the_status() {
+        let no = |status: &str, code: &str| {
+            let body = format!(r#"{{"code":"{code}","message":"No."}}"#);
+            format!("HTTP/1.1 {status} No\r\nconnection: close\r\n\r\n{body}").into_bytes()
+        };
+        let (at, _) = served(vec![
+            no("404", "not_found"),
+            no("409", "failed"),
+            no("404", "not_found"),
+        ]);
+        let origin = address::service(&at, true).unwrap();
+        let key = Secret::new("made-up");
+        let code = |path, body| {
+            let got = team_at(&origin, &key, "Storefront", path, body);
+            got.unwrap_err().code
+        };
+        assert_eq!(code("/github/v1/repos", None), "404");
+        assert_eq!(code("/github/v1/install", Some("{}")), "409");
+        assert_eq!(code("/billing/v1", None), "not_found");
     }
 
     #[test]

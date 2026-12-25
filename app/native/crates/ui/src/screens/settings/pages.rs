@@ -1,5 +1,5 @@
 //! The one list of pages: the sidebar, the search, the palette and every link read it. A page's writer changes its
-//! line here (`.unwritten()` goes once it is there) and nothing else outside their folder.
+//! line here and nothing else outside their folder.
 
 use rune::Cx;
 
@@ -24,6 +24,8 @@ pub enum Page {
     Hosts,
     /// What bots reach: a sheet of its own, not a page.
     Connections,
+    /// Get started, the first run's guide: a screen of its own.
+    Setup,
     Machines,
     Browser,
     Share,
@@ -94,7 +96,6 @@ pub struct Entry {
     /// Other words that find it.
     pub also: &'static [&'static str],
     pub finds: &'static [Find],
-    pub to_come: bool,
 }
 
 /// One setting of a page, found by its own name.
@@ -124,7 +125,6 @@ const fn page(
         about: "",
         also: &[],
         finds: &[],
-        to_come: false,
     }
 }
 
@@ -137,13 +137,6 @@ impl Entry {
     }
     const fn finds(self, finds: &'static [Find]) -> Self {
         Self { finds, ..self }
-    }
-    #[allow(dead_code, reason = "every page is written now; the next new one starts with it")]
-    const fn unwritten(self) -> Self {
-        Self {
-            to_come: true,
-            ..self
-        }
     }
     /// Where a find on it is, in words.
     fn place(&self) -> String {
@@ -190,6 +183,16 @@ pub fn cloud(s: &App) -> bool {
 fn cloud_admin(s: &App) -> bool {
     admin(s) && cloud(s)
 }
+/// An admin's page, asked for by someone who isn't one, or before the workspace has said who they are.
+pub(super) fn refused(s: &App, page: Page) -> bool {
+    let theirs = match page {
+        Page::BotDefaults | Page::People | Page::Hosts | Page::Machines | Page::Share | Page::Usage | Page::Audit => true,
+        // One's own workspace has none, for anybody.
+        Page::SignIn | Page::Browser | Page::Billing => cloud(s) || s.screens.settings.about.is_none(),
+        _ => false,
+    };
+    theirs && !admin(s)
+}
 fn own(s: &App) -> bool {
     !cloud(s)
 }
@@ -207,7 +210,7 @@ fn with_vault(s: &App) -> bool {
 
 /// In the sidebar's order, a page's own before those opened from it.
 #[rustfmt::skip]
-pub static PAGES: [Entry; 24] = [
+pub static PAGES: [Entry; 25] = [
     page(Page::Connections, "Connections", At::Elsewhere, all, connections::page)
         .also(&["integrations", "apps", "connect", "sign in", "oauth", "mcp", "mcp servers", "custom mcp", "tools", "servers", "global", "headers"])
         .finds(&[
@@ -216,6 +219,8 @@ pub static PAGES: [Entry; 24] = [
             find("connections.notion", "Notion", &["docs", "wiki", "connect"]),
             find("connections.tailscale", "Tailscale", &["tailnet", "network", "vpn", "magicdns", "private", "gateway", "connect"]),
         ]),
+    page(Page::Setup, "Setup guide", At::Elsewhere, admin, connections::page)
+        .also(&["setup", "guided setup", "get started", "first run", "fleetd init", "steps"]),
     page(Page::General, "General", At::Index(Section::Personal), all, general::page)
         .also(&["preferences"])
         .finds(&[
@@ -443,7 +448,7 @@ impl Hit {
     }
 }
 
-/// All this person may open, in the pages' order. A page to come is there; its settings aren't yet.
+/// All this person may open, in the pages' order.
 pub fn hits(s: &App) -> impl Iterator<Item = Hit> {
     let pages = PAGES.iter().filter(move |e| (e.shows)(s));
     let has = crate::screens::has(&crate::screens::Place::Connections);
@@ -452,7 +457,7 @@ pub fn hits(s: &App) -> impl Iterator<Item = Hit> {
         let finds = entry
             .finds
             .iter()
-            .filter(move |f| !entry.to_come && (f.shows)(s));
+            .filter(move |f| (f.shows)(s));
         let page = Hit { entry, find: None };
         let of = move |find| Hit {
             entry,

@@ -139,12 +139,6 @@ impl From<El> for Leaf {
     }
 }
 
-/// The empty place of a page nobody has written yet.
-pub fn to_come<S>(cx: &Cx<S>) -> Leaf {
-    let says = "This page isn’t in this app yet. Open it in fleetd.";
-    leaf().child(plain_card(cx).child(note(cx, says)))
-}
-
 pub struct Card {
     t: &'static Theme,
     title: Option<String>,
