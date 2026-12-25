@@ -240,6 +240,24 @@ test("a job cut off again on its re-run opens fix orders and blames no merge, an
   expect(k.host.orders.map((o) => JSON.stringify(o)).filter((o) => o.includes("`desktop-packaged` on main: it was cut off at its time limit"))).toHaveLength(1);
 });
 
+test("a job cut off twice that somebody re-runs green before the check that repeated it is judged blames no merge", async () => {
+  const k = cutKit(["cut", "cut", "success"]);
+  const run = k.gh.run.bind(k.gh);
+  let failed = 0;
+  k.gh.run = async (args) => {
+    // The bisect of `edge`, red twice by now, can't read main's commits for a pass (three tries); the job passes meanwhile.
+    const cut = k.gh.reruns.find((j) => k.gh.cutOff.has(j + 1));
+    if (failed < 3 && cut !== undefined && k.gh.failedReruns.length > 0 && args.some((a) => a.includes("/commits?sha="))) {
+      if (failed++ === 0) k.gh.reruns.push(cut + 1);
+      return { exitCode: 1, stdout: "", stderr: "gh: Bad Gateway (HTTP 502)" };
+    }
+    return run(args);
+  };
+  expect(await rerunsAfter(k)).toEqual({ packaged: 2, edge: 1 });
+  expect(failed).toBe(3);
+  expect(k.gh.reverted).toEqual([]);
+});
+
 test("a job someone or a newer push stopped is not run again", async () => {
   expect((await rerunsAfter(cutKit(["stopped", "success"]))).packaged).toBe(0);
 });
