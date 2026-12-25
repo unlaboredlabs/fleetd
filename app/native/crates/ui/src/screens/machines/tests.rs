@@ -406,6 +406,21 @@ fn a_sign_in_that_fails_on_another_machine_leaves_this_ones_alone() {
 }
 
 #[test]
+fn a_change_on_another_machine_neither_disables_nor_errors_this_ones_idle_row() {
+    let mut w = at("mini");
+    let sign = Act::SignIn { machine: "mini".into(), by: By::Google, ends: false };
+    let agents = Act::Agents { machine: "mini".into(), most: Some(2) };
+    w.rt.state.screens.machines.busy = vec![sign.clone(), agents.clone()];
+    w.click("settings.back");
+    w.click("machine.lab");
+    assert!(!w.off("sign.google") && !w.off("agents.auto"), "mini's are on their way, not lab's");
+    w.done(sign, Some("Mini didn't sign in."));
+    w.done(agents, Some("Mini keeps its number."));
+    let shown = w.shown();
+    assert!(!shown.contains("Mini didn't sign in.") && !shown.contains("Mini keeps its number."), "{shown}");
+}
+
+#[test]
 fn a_providers_key_is_dots_and_goes_sealed() {
     let mut w = window(true, false);
     w.asked();

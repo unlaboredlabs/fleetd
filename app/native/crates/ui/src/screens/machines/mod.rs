@@ -213,6 +213,21 @@ impl State {
     fn on(&self) -> Option<&str> {
         self.open.as_ref().map(|(id, _)| &**id)
     }
+    /// Whether it changes another machine than the one on show: this page shows nothing of it.
+    fn elsewhere(&self, act: &Act) -> bool {
+        let of = match act {
+            Act::Agents { machine, .. }
+            | Act::Screens { machine, .. }
+            | Act::Sims { machine, .. }
+            | Act::Uses { machine, .. }
+            | Act::Mac { machine, .. }
+            | Act::Phone { machine, .. }
+            | Act::Remove { machine, .. }
+            | Act::SignIn { machine, .. } => machine,
+            _ => return false,
+        };
+        self.on().is_some_and(|on| on != of)
+    }
 }
 
 /// Opens a machine's page.
@@ -299,6 +314,7 @@ fn done(s: &mut App, act: Act, how: Result<Option<String>, Trouble>) {
             };
             match toast {
                 Some(title) => s.toast = Some(Toast::new(title, said(&why)).bad()),
+                None if mine.elsewhere(&act) => {}
                 None => mine.failed.push((act, why)),
             }
             return;
@@ -310,7 +326,7 @@ fn done(s: &mut App, act: Act, how: Result<Option<String>, Trouble>) {
         _ => {}
     }
     list::cap_is(mine);
-    if let Some(adds) = adds {
+    if let Some(adds) = adds.filter(|_| !mine.elsewhere(&act)) {
         mine.says.push((act, adds));
     }
 }
@@ -340,7 +356,8 @@ fn again(s: &mut App) {
 }
 
 fn busy(s: &App, of: impl Fn(&Act) -> bool) -> bool {
-    s.screens.machines.busy.iter().any(of)
+    let mine = &s.screens.machines;
+    mine.busy.iter().any(|a| !mine.elsewhere(a) && of(a))
 }
 
 /// Why the last such change isn't made, as one line.
