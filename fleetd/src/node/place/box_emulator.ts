@@ -35,6 +35,7 @@ import {
   CLIENT_PACKAGES,
   EMULATOR_PACKAGES,
   type Package,
+  REACHED,
   type Sdk,
   wrapperScript,
 } from "../device/pins.ts";
@@ -370,10 +371,9 @@ export async function bootIn(box: AndroidBox): Promise<{ reattached: boolean }> 
   return { reattached: out.includes("FLEETD_REATTACHED") };
 }
 
-/** What the phone reaches to show it has internet, by name and over TLS's port: the host Android's own check asks. */
-const REACHED = "www.google.com";
-/** How long the phone may take to get on the network once booted (a test's own). It joins its Wi-Fi 10 to 12 s after it
- * resumes from the baked snapshot, which was saved before it had joined. */
+/** How long the phone may take to get on the network once booted (a test's own). Resumed from a snapshot baked once it
+ * was online (../sandbox/providers/recipe.ts) it is online within a second; booted cold, or from one saved while it
+ * was joining its Wi-Fi, it takes 5 to 12 s, and past 30 s when that first try fails. */
 export const NETWORK_WAIT_MS = 30_000;
 
 /** Waits until the booted phone reaches the internet by name, at most `ms`: undefined once it does, else why not, in

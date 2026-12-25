@@ -55,8 +55,6 @@ import { type RtcPartLink, startAndDialRtc } from "./box_rtc_link.ts";
 const IDLE_MINUTES = 30;
 /** How long a `session_start` waits for its box's emulator before it says to come back, within the call's own wait. */
 const BOOT_WAIT_MS = 50_000;
-/** What the phone's network gets at least, when the boot took nearly all of that. */
-const NETWORK_LEAST_MS = 5_000;
 /** The start of a result's text the action log keeps. */
 const RESULT_CHARS = 500;
 
@@ -224,7 +222,9 @@ export class AndroidSessions {
   /**
    * `session_start`: the box's emulator boots, the first time there after fetching the pinned pieces (about two
    * minutes in all). That is longer than a call may wait, so the boot goes on by itself and a start that comes back
-   * before it is done says so; the next one, once it booted, opens the session on it.
+   * before it is done says so; the next one, once it booted, opens the session on it. The phone then joins its network,
+   * which takes up to some 12 s more: a start whose boot left less than NETWORK_WAIT_MS for that comes back the same
+   * way, so a session opens on a phone that is online, or on one that had all that time and still isn't.
    */
   async start(thread: string, cwd: string, purpose: string): Promise<Record<string, unknown>> {
     const box = this.host.inBox(thread);
@@ -243,26 +243,28 @@ export class AndroidSessions {
         pending.catch(() => {});
         this.booting.set(thread, pending);
       }
+      const again = (doing: string) =>
+        new ToolError("failed", `The Android emulator is starting in your sandbox: ${doing}.`, "call session_start kind android again in a minute; it carries on meanwhile");
+      const waitMs = this.host.bootWaitMs ?? BOOT_WAIT_MS;
       const done = await Promise.race([
         pending.then(
           () => ({ ok: true as const }),
           (e: unknown) => ({ e: e as Error }),
         ),
-        Bun.sleep(this.host.bootWaitMs ?? BOOT_WAIT_MS).then(() => undefined),
+        Bun.sleep(waitMs).then(() => undefined),
       ]);
-      if (!done) {
-        throw new ToolError(
-          "failed",
-          "The Android emulator is starting in your sandbox: the first time there it fetches the emulator and boots it, about two minutes.",
-          "call session_start kind android again in a minute; it carries on meanwhile",
-        );
+      if (!done) throw again("the first time there it fetches the emulator and boots it, about two minutes");
+      if ("e" in done) {
+        this.booting.delete(thread);
+        throw new ToolError("failed", `The Android emulator did not start in your sandbox: ${done.e.message}.`, "do without it and say so in your result");
       }
-      this.booting.delete(thread);
-      if ("e" in done) throw new ToolError("failed", `The Android emulator did not start in your sandbox: ${done.e.message}.`, "do without it and say so in your result");
       // The phone gets on the network some seconds after it booted: before its screen is streamed, as encoding it on
       // the phone's few cores makes that two to three times as long.
-      const left = (this.host.bootWaitMs ?? BOOT_WAIT_MS) - (performance.now() - started);
-      const offline = await networkIn(box, Math.min(NETWORK_WAIT_MS, Math.max(left, NETWORK_LEAST_MS)));
+      const left = waitMs - (performance.now() - started);
+      const offline = await networkIn(box, Math.min(NETWORK_WAIT_MS, left));
+      // The boot stays in `booting`, done, so the next start waits for the network alone, with all of its time.
+      if (offline !== undefined && left < NETWORK_WAIT_MS) throw again("it booted and is joining its network, some seconds more");
+      this.booting.delete(thread);
       const session = await this.openOn(thread, cwd, purpose, box);
       // `host`: where an app in the phone finds a server on the agent's computer. An emulator in a box of its own has
       // that box there, so nothing is promised.
