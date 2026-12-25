@@ -257,3 +257,46 @@ fn json_folds_by_its_lines() {
     press(&mut rt, "files.unfold");
     assert!(rt.presented(&most).is_some());
 }
+
+#[test]
+fn a_report_that_is_a_web_page_opens_in_the_browser() {
+    let (mut rt, from) = window();
+    press(&mut rt, "a.sweep");
+    let of = Arc::new(Artifact {
+        name: "sweep".into(),
+        this: Version {
+            format: "html".into(),
+            ..version(1)
+        },
+        content: "<p>Done</p>".into(),
+        versions: vec![version(1)],
+    });
+    let (bot, name) = (bot(), "sweep".to_string());
+    let heard = Heard::Artifact {
+        bot,
+        name: name.clone(),
+        version: None,
+        got: Ok(of.clone()),
+    };
+    files::heard(&mut rt.state, heard);
+    rt.invalidate();
+    frames(&mut rt);
+    asked(&from);
+    press(&mut rt, "files.browser");
+    assert!(matches!(&asked(&from)[..], [Ask::Page(asked)] if *asked == of));
+
+    let page = |rt: &mut Runtime<State>, at: Result<String, String>| {
+        files::heard(
+            &mut rt.state,
+            Heard::Page {
+                name: name.clone(),
+                at,
+            },
+        );
+        rt.update_if(|s, tx| ui::poll(s, 1.0, tx));
+    };
+    page(&mut rt, Ok("http://127.0.0.1:4790/a/".into()));
+    assert!(rt.state.toast.is_none());
+    page(&mut rt, Err("No port.".into()));
+    assert!(rt.state.toast.is_some());
+}

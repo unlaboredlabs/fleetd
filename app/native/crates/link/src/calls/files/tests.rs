@@ -121,6 +121,45 @@ fn the_artifact_asked_for_last_is_the_one_shown() {
 }
 
 #[test]
+fn what_was_read_last_shows_while_the_link_is_down() {
+    let ask = |version| Ask::Artifact {
+        bot: bot(),
+        name: "pebble".into(),
+        version,
+    };
+    let v = version(2);
+    let one = format!(r##"{{"name":"pebble","artifact":{v},"content":"# Pebble","versions":[{v}]}}"##);
+    let list = format!(r#"{{"artifacts":[{{"name":"pebble","newest":{v}}}],"files":[]}}"#);
+    let mut t = Trial::<Area>::default();
+    t.ask(Ask::List(bot()));
+    t.answer("artifacts_list", &list);
+    t.ask(ask(None));
+    t.answer("artifact_get", &one);
+
+    // The next start, without the link.
+    let mut next = Trial::<Area>::default();
+    next.table.kept = t.table.kept;
+    next.ask(Ask::List(bot()));
+    next.ask(ask(None));
+    assert!(matches!(&next.table.said[..], [Heard::Listed { all: Ok(all), .. }, Heard::Artifact { got: Ok(a), .. }]
+        if all.artifacts.len() == 1 && a.content == "# Pebble"));
+    next.ask(ask(Some(1)));
+    assert_eq!(next.table.said.len(), 2, "another version isn't what was read");
+    next.refuse("artifacts_list", CallError::offline());
+    assert_eq!(next.table.kept.len(), 2);
+    let gone = |code: &str| CallError {
+        code: code.into(),
+        ..CallError::offline()
+    };
+    next.ask(ask(None));
+    next.refuse("artifact_get", gone("offline"));
+    next.refuse("artifact_get", gone("not_found"));
+    next.connected(false);
+    next.refuse("artifacts_list", gone("forbidden"));
+    assert!(next.table.kept.is_empty(), "nothing stays of what is gone");
+}
+
+#[test]
 fn a_long_table_is_read_no_further_than_it_shows() {
     let mut file = b"place,tide\n".to_vec();
     while file.len() < 9 << 20 {
@@ -592,41 +631,111 @@ fn a_kept_file_never_runs() {
     assert_eq!(Show::of("a.RS", "text/plain"), Show::Code("rust"));
 }
 
-#[test]
-fn what_was_read_last_shows_while_the_link_is_down() {
-    let ask = |version| Ask::Artifact {
-        bot: bot(),
-        name: "pebble".into(),
-        version,
-    };
-    let v = version(2);
-    let one = format!(r##"{{"name":"pebble","artifact":{v},"content":"# Pebble","versions":[{v}]}}"##);
-    let list = format!(r#"{{"artifacts":[{{"name":"pebble","newest":{v}}}],"files":[]}}"#);
-    let mut t = Trial::<Area>::default();
-    t.ask(Ask::List(bot()));
-    t.answer("artifacts_list", &list);
-    t.ask(ask(None));
-    t.answer("artifact_get", &one);
+// ---- Reports in the browser ----
 
-    // The next start, without the link.
-    let mut next = Trial::<Area>::default();
-    next.table.kept = t.table.kept;
-    next.ask(Ask::List(bot()));
-    next.ask(ask(None));
-    assert!(matches!(&next.table.said[..], [Heard::Listed { all: Ok(all), .. }, Heard::Artifact { got: Ok(a), .. }]
-        if all.artifacts.len() == 1 && a.content == "# Pebble"));
-    next.ask(ask(Some(1)));
-    assert_eq!(next.table.said.len(), 2, "another version isn't what was read");
-    next.refuse("artifacts_list", CallError::offline());
-    assert_eq!(next.table.kept.len(), 2);
-    let gone = |code: &str| CallError {
-        code: code.into(),
-        ..CallError::offline()
+const HOST: &str = "\r\nhost: ";
+
+/// What the port answers to a request for `at`, with these further fields.
+fn get(at: &str, fields: &str) -> String {
+    let (host, path) = at.strip_prefix("http://").unwrap().split_once('/').unwrap();
+    let host = if fields.contains(HOST) { "" } else { &format!("{HOST}{host}") };
+    let to = at.strip_prefix("http://").unwrap().split('/').next().unwrap();
+    let mut door = std::net::TcpStream::connect(to).unwrap();
+    write!(door, "GET /{path} HTTP/1.1{host}{fields}\r\n\r\n").unwrap();
+    let mut got = String::new();
+    door.read_to_string(&mut got).unwrap();
+    got
+}
+
+fn between<'a>(text: &'a str, from: &str, to: &str) -> &'a str {
+    text.split_once(from).unwrap().1.split_once(to).unwrap().0
+}
+
+fn page(t: &mut Trial<Area>, html: &str) -> String {
+    let of = Artifact {
+        name: "harbour".into(),
+        this: Version {
+            version: 1,
+            title: "Boats & <b>tides</b>".into(),
+            format: "html".into(),
+            by: "Lead".into(),
+            at: Time(0),
+            bytes: html.len() as u64,
+        },
+        content: html.into(),
+        versions: Vec::new(),
     };
-    next.ask(ask(None));
-    next.refuse("artifact_get", gone("offline"));
-    next.refuse("artifact_get", gone("not_found"));
-    next.connected(false);
-    next.refuse("artifacts_list", gone("forbidden"));
-    assert!(next.table.kept.is_empty(), "nothing stays of what is gone");
+    t.ask(Ask::Page(Arc::new(of)));
+    match t.table.said.pop() {
+        Some(Heard::Page { at: Ok(at), .. }) => at,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_web_report_answers_its_first_browser_alone() {
+    let mut t = Trial::<Area>::default();
+    let at = page(&mut t, "<!DOCTYPE html><p>Low water</p>");
+    let elsewhere = get(&at, "\r\nhost: harbour.example");
+    assert!(elsewhere.starts_with("HTTP/1.1 400"), "a page playing a name of its own");
+    let outer = get(&at, "");
+    assert!(outer.starts_with("HTTP/1.1 200") && !outer.contains("Low water"));
+    assert!(outer.contains("<title>Boats &#38; &#60;b&#62;tides"));
+    let cookie = between(&outer, "set-cookie: ", ";");
+    assert!(get(&at, "").starts_with("HTTP/1.1 404"), "someone else read the address");
+    assert!(get(&at, &format!("\r\ncookie: a=b; {cookie}")).starts_with("HTTP/1.1 200"), "a reload");
+
+    let inner = format!("{at}{}", between(&outer, "<iframe src=\"", "\""));
+    let framed = get(&inner, "\r\nsec-fetch-dest: iframe");
+    assert!(framed.contains("sandbox allow-scripts") && framed.contains("connect-src 'none'"));
+    assert!(framed.contains("\r\n\r\n<!DOCTYPE html><script>(() => {"));
+    assert!(framed.ends_with("</script><p>Low water</p>"));
+    let key = between(&framed, "key: \"", "\"");
+    assert!(outer.contains(&format!("key !== \"{key}\"")));
+    let alone = get(&inner, "\r\nsec-fetch-dest: document");
+    assert!(alone.starts_with("HTTP/1.1 404"), "by itself it could leave");
+}
+
+#[test]
+fn the_newest_web_reports_answer_until_the_app_is_done_with_them() {
+    let mut t = Trial::<Area>::default();
+    let all: Vec<_> = (0..9).map(|n| page(&mut t, &format!("<p>{n}</p>"))).collect();
+    assert!(get(&all[0], "").starts_with("HTTP/1.1 404"));
+    assert!(get(&all[1], "").starts_with("HTTP/1.1 200"));
+    let host = between(&all[0], "http://", "/").to_string();
+    drop(t);
+    let end = Instant::now() + Duration::from_secs(10);
+    while std::net::TcpStream::connect(&host).is_ok() {
+        assert!(Instant::now() < end, "it still listens");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_web_report_gets_no_frames_of_its_own() {
+    let mut t = Trial::<Area>::default();
+    let html = "<IFRAME src=a></iframe><frames><embed/><p>5 < 6 é</p><object\ndata=b>";
+    let at = page(&mut t, html);
+    let outer = get(&at, "");
+    let framed = get(&format!("{at}{}", between(&outer, "<iframe src=\"", "\"")), "");
+    let end = framed.rsplit("</script>").next().unwrap();
+    assert_eq!(
+        end,
+        "<fleetd-removed-IFRAME src=a></iframe><frames><fleetd-removed-embed/><p>5 < 6 é</p><fleetd-removed-object\ndata=b>"
+    );
+}
+
+/// The fence is today's app's, word for word: when that one is mended, this one is.
+#[test]
+fn the_fence_is_the_one_of_todays_app() {
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../desktop/src/shared/artifactPage.ts");
+    let theirs = std::fs::read_to_string(file).unwrap();
+    let fence = between(&theirs, "=> `<script>", "</script>`;")
+        .replace("${ARTIFACT_LINK}", "fleetdArtifactLink")
+        .replace("${ARTIFACT_USED}", "fleetdArtifactUsed")
+        .replace("${key}", "{key}");
+    assert!(fence == include_str!("fence.js"), "artifactPage.ts has another fence than fence.js");
+    let csp = between(&theirs, "ARTIFACT_CSP = [", "].join").lines().map(str::trim);
+    let csp: Vec<_> = csp.filter(|l| l.starts_with('"')).map(|l| l.trim_matches([',', '"'])).collect();
+    assert_eq!(csp.join("; "), web::CSP);
 }
