@@ -329,7 +329,8 @@ export function withVariables(env: Record<string, string>, variables: readonly (
 const PLAIN = new Set("true false yes no on off none null auto always never default enabled disabled debug info warn warning error trace verbose silent quiet localhost".split(" "));
 export const plainValue = (value: string): boolean => PLAIN.has(value.trim().toLowerCase()) || /^\d{1,9}(?:\.\d{1,4})?$/u.test(value.trim());
 
-const SECRET_NAME = /(?:_|^)(?:API_?KEYS?|KEYS?|TOKENS?|SECRETS?|PASS|PASSWD|PASSWORD|PASSPHRASE|PWD|CREDENTIALS?|CREDS?|AUTH|COOKIE|HEADERS?|DSN|PAT|JWT)(?:_|$)/u;
+/** The words that say secret also end a part of a name (`PGPASSWORD`, `SSHPASS`, `ACCESSKEY2`); the short ones are a part. */
+const SECRET_NAME = /(?:KEYS?|TOKENS?|SECRETS?|PASS|PASSWD|PASSWORDS?|PASSPHRASE|PWD|CREDENTIALS?|(?:_|^)(?:CREDS?|AUTH|COOKIE|HEADERS?|DSN|PAT|JWT))\d*(?:_|$)/u;
 /** What only points at a secret, or says how one is used: `ACME_TOKEN_FILE`, `AUTH_MODE`. */
 const ABOUT_ONE = /_(?:FILE|PATH|DIR|NAME|ID|MODE|TYPE|METHOD|URL|HOST|REGION|TTL|TIMEOUT|LIMIT)$/u;
 /** An address with a password or a key in it, an id nobody could guess, letters and digits run together. */

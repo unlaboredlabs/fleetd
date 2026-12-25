@@ -120,10 +120,10 @@ describe("what a tool starts with", () => {
   });
 
   it("takes a secret out of what a session reads, by its name or its look, and leaves the ordinary words of code", () => {
-    const hidden: [string, string][] = [["ACME_API_KEY", "hunter"], ["DB_PASSWORD", "correct horse"], ["OTEL_EXPORTER_OTLP_HEADERS", "x=hunter2"], ["HTTPS_PROXY", "http://u:p@proxy.example"], ["HOOK", "https://hooks.example/a?sig=abc"], ["NOTE", "0f9d8c7b6a5e4d3c2b1a0f9d"], ["NOTE", "word-Hq4Zt8Lw1Vr6"], ["NOTE", "Ab-cdEfghIjklmn_opqrStuvwxyz-1234"], ["NOTE", "3f2b8c1e-9a4d-4c7e-8f00-1234567890ab"]];
-    for (const [name, value] of hidden) expect(secretValue(name, value), value).toBe(true);
-    const read: [string, string][] = [["AWS_REGION", "us-east-1"], ["NODE_ENV", "production"], ["OTEL_EXPORTER_OTLP_PROTOCOL", "grpc"], ["HTTPS_PROXY", "http://proxy.example:3128"], ["ACME_TOKEN_FILE", "/run/acme/token"], ["AUTH_MODE", "oauth"], ["ACME_KEY", "true"], ["MAX_TOKENS", "32000"], ["RUST_LOG", "codex_core=debug,hyper=warn"], ["OTEL_RESOURCE_ATTRIBUTES", "service.name=checkout,team=payments"], ["SSL_CERT_FILE", "/opt/homebrew/etc/openssl@3/cert.pem"]];
-    for (const [name, value] of read) expect(secretValue(name, value), value).toBe(false);
+    const hidden: [string, string][] = [["ACME_API_KEY", "hunter"], ["DB_PASSWORD", "correct horse"], ["PGPASSWORD", "correct-horse-battery"], ["SSHPASS", "tiger!"], ["DBPASSWORD2", "tiger"], ["MYAPIKEY", "abcdefgh"], ["appsecret", "tiger"], ["OTEL_EXPORTER_OTLP_HEADERS", "x=hunter2"], ["HTTPS_PROXY", "http://u:p@proxy.example"], ["HOOK", "https://hooks.example/a?sig=abc"], ["NOTE", "0f9d8c7b6a5e4d3c2b1a0f9d"], ["NOTE", "word-Hq4Zt8Lw1Vr6"], ["NOTE", "Ab-cdEfghIjklmn_opqrStuvwxyz-1234"], ["NOTE", "3f2b8c1e-9a4d-4c7e-8f00-1234567890ab"]];
+    for (const [name, value] of hidden) expect(secretValue(name, value), `${name}=${value}`).toBe(true);
+    const read: [string, string][] = [["AWS_REGION", "us-east-1"], ["NODE_ENV", "production"], ["OTEL_EXPORTER_OTLP_PROTOCOL", "grpc"], ["HTTPS_PROXY", "http://proxy.example:3128"], ["ACME_TOKEN_FILE", "/run/acme/token"], ["PGPASSFILE", "/run/acme/pgpass"], ["TOKENIZER", "fast"], ["AUTH_MODE", "oauth"], ["ACME_KEY", "true"], ["MAX_TOKENS", "32000"], ["RUST_LOG", "codex_core=debug,hyper=warn"], ["OTEL_RESOURCE_ATTRIBUTES", "service.name=checkout,team=payments"], ["SSL_CERT_FILE", "/opt/homebrew/etc/openssl@3/cert.pem"]];
+    for (const [name, value] of read) expect(secretValue(name, value), `${name}=${value}`).toBe(false);
   });
 
   it("hides a value in an error unless it is an ordinary word or a small number", () => {
