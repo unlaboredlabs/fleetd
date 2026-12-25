@@ -2,7 +2,7 @@
 // closes it; ← and → (or the buttons at the edges) step through every picture in the chat. A click on the picture
 // zooms in there and another fits it again; a pinch or ⌘-scroll zooms about the pointer, + and − and 0 by the keys
 // or the buttons; zoomed in, a drag or a scroll moves it. Copy and the download button beside the X, and the image's
-// right-click menu, copy or save it, as in the message (picture.tsx).
+// right-click menu, copy or save it, as in the message (picture.tsx). Under a finger: a pinch zooms, a swipe steps.
 import { Dialog as D } from "radix-ui";
 import { ChevronLeft, ChevronRight, Copy, Download, Minus, Plus, X } from "lucide-react";
 import { useCallback, useContext, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
@@ -22,6 +22,8 @@ import v from "./viewer.module.css";
 const MAX_ZOOM = 8;
 const CLICK_ZOOM = 2.5;
 const STEP_ZOOM = 1.5;
+/** How far a finger goes sideways to step to the next picture. */
+const SWIPE = 48;
 
 type View = { readonly z: number; readonly x: number; readonly y: number };
 const FIT: View = { z: 1, x: 0, y: 0 };
@@ -46,6 +48,13 @@ const boxOf = (img: HTMLImageElement | null, stage: HTMLElement | null) => ({ w:
 const pointIn = (img: HTMLImageElement | null, e: Pointed, v: View) => {
   const r = img?.getBoundingClientRect();
   return r === undefined ? { x: 0, y: 0 } : { x: e.clientX - (r.left + r.width / 2 - v.x), y: e.clientY - (r.top + r.height / 2 - v.y) };
+};
+
+/** How far apart the first two fingers are, in px (0 with fewer), and the point between them. */
+const between = (fingers: ReadonlyMap<number, Pointed>) => {
+  const [a, b] = [...fingers.values()];
+  if (a === undefined || b === undefined) return { apart: 0, middle: a };
+  return { apart: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), middle: { clientX: (a.clientX + b.clientX) / 2, clientY: (a.clientY + b.clientY) / 2 } };
 };
 
 export const held = (v: View, box: { w: number; h: number; sw: number; sh: number }): View => {
@@ -82,6 +91,8 @@ export function ImageViewer({ project, item, bubbles, strips, at, onAt }: { proj
   const stage = useRef<HTMLDivElement>(null);
   const img = useRef<HTMLImageElement>(null);
   const drag = useRef<{ x: number; y: number; vx: number; vy: number; moved: boolean } | undefined>(undefined);
+  const fingers = useRef(new Map<number, Pointed>());
+  const pinch = useRef<{ readonly apart: number; readonly z: number } | undefined>(undefined);
   const box = () => boxOf(img.current, stage.current);
   const pointOf = (e: Pointed, v: View) => pointIn(img.current, e, v);
   const zoomTo = (z: number, from?: Pointed) => setView((v) => zoomAbout(v, z, from === undefined ? { x: v.x, y: v.y } : pointOf(from, v), box()));
@@ -140,11 +151,23 @@ export function ImageViewer({ project, item, bubbles, strips, at, onAt }: { proj
     if (e.target.closest("img, button, figcaption") === null) onAt(undefined);
   };
   const onPointerDown = (e: PointerEvent) => {
-    if (view.z <= 1 || e.button !== 0 || e.target !== img.current) return;
+    const touch = e.pointerType === "touch";
+    if (touch) {
+      if (e.isPrimary) fingers.current.clear();
+      const { apart } = between(fingers.current.set(e.pointerId, { clientX: e.clientX, clientY: e.clientY }));
+      pinch.current = apart > 0 ? { apart, z: view.z } : undefined;
+      if (pinch.current !== undefined) return void (drag.current = undefined);
+    } else if (view.z <= 1 || e.button !== 0 || e.target !== img.current) return;
     drag.current = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y, moved: false };
-    e.currentTarget.setPointerCapture(e.pointerId);
+    // A finger's moves come to what it landed on anyway.
+    if (!touch) e.currentTarget.setPointerCapture(e.pointerId);
   };
   const onPointerMove = (e: PointerEvent) => {
+    if (fingers.current.has(e.pointerId)) fingers.current.set(e.pointerId, { clientX: e.clientX, clientY: e.clientY });
+    if (pinch.current !== undefined) {
+      const { apart, middle } = between(fingers.current);
+      return zoomTo((pinch.current.z * apart) / pinch.current.apart, middle);
+    }
     const d = drag.current;
     if (d === undefined) return;
     const dx = e.clientX - d.x;
@@ -152,7 +175,14 @@ export function ImageViewer({ project, item, bubbles, strips, at, onAt }: { proj
     if (Math.abs(dx) + Math.abs(dy) > 3) d.moved = true;
     setView((v) => held({ ...v, x: d.vx + dx, y: d.vy + dy }, box()));
   };
-  const onPointerUp = () => {
+  const onPointerUp = (e: PointerEvent) => {
+    const d = drag.current;
+    if (fingers.current.delete(e.pointerId)) pinch.current = undefined;
+    if (e.type === "pointerup" && e.pointerType === "touch" && d !== undefined && view.z <= 1) {
+      const dx = e.clientX - d.x;
+      const to = dx > 0 ? before : after;
+      if (to !== undefined && Math.abs(dx) > SWIPE && Math.abs(dx) > 2 * Math.abs(e.clientY - d.y)) onAt(to);
+    }
     // The click after a drag doesn't zoom: it hears `moved` first, then the drag ends.
     setTimeout(() => (drag.current = undefined), 0);
   };

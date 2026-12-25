@@ -118,3 +118,24 @@
 .zoom:focus-visible {
   outline: 2px solid var(--focus);
 }
+
+/* Under a finger: the pinch is the picture's, not the page's. */
+:root[data-touch] .stage {
+  touch-action: none;
+}
+/* A phone upright: the picture gets the whole width, and the ways to the others stand beside "2 of 3" under it. */
+@media (max-width: 500px) {
+  :root[data-touch] .viewer {
+    padding: calc(var(--space-3) + 44px) var(--space-2) var(--space-3);
+  }
+  :root[data-touch] .caption {
+    align-items: center;
+    min-height: 44px;
+    padding: 0 56px;
+  }
+  :root[data-touch] :is(.before, .after) {
+    top: auto;
+    bottom: calc(var(--space-3) + 4px);
+    transform: none;
+  }
+}
