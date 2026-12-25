@@ -520,7 +520,7 @@ function periodBreakdown(j: Reading, scope: TimeScope, since: number, until: num
   const { agent, cats } = totals(c, scope, whole, (add) =>
     l.rows.forEach((r, i) => {
       if (r.startMs < since || r.startMs >= until || isDetail(r.kind)) return;
-      if (whole && r.startMs >= whole[0] && r.startMs < whole[1]) return;
+      if (whole && !l.metas[i]?.open && r.startMs >= whole[0] && r.startMs < whole[1]) return;
       add(categoryOf(r.kind), r.kind, r.exclMs * (l.weights[i] as number), 1);
     }),
   );
@@ -596,6 +596,35 @@ function labelRows(c: Database, sel: Selection, ids: number[], since: number, un
   return readCommandLabels(c, sel.filter, sel.mayRead, ids, since, until, sel.cacheKey, preferStartIndex, skipCache);
 }
 
+/** Open spans starting inside whole UTC days are absent from `time_rollups`; read them through `time_spans_open`. */
+function openWholeTotals(c: Database, sel: Selection, from: number, to: number, until: number, add: Add): void {
+  const f = sel.filter;
+  const rows = c
+    .query<
+      { kind: number; start_ms: number; excl_ms: number | null; machine_id: string | null; project_id: string | null; role: string | null },
+      [number, number]
+    >(
+      `SELECT kind, start_ms, excl_ms, machine_id, project_id, role
+       FROM time_spans INDEXED BY time_spans_open
+       WHERE end_ms IS NULL AND start_ms >= ?1 AND start_ms < ?2`,
+    )
+    .all(from, to);
+  for (const r of rows) {
+    const kind = kindOf(r.kind);
+    if (kind === undefined || isDetail(kind)) continue;
+    const m = r.machine_id ?? undefined;
+    const p = r.project_id ?? undefined;
+    const role = r.role ?? undefined;
+    if (!sel.mayRead(m, p)) continue;
+    if (f.machineId !== undefined && m !== f.machineId) continue;
+    if (f.project && (m !== f.project[0] || p !== f.project[1])) continue;
+    if (f.lead && (m !== f.lead[0] || p !== f.lead[1] || role !== "lead")) continue;
+    if (f.role !== undefined && role !== f.role) continue;
+    const ms = r.excl_ms ?? Math.max(Math.max(until, r.start_ms) - r.start_ms, 0);
+    add(categoryOf(kind), kind, ms, 1);
+  }
+}
+
 /** A period's wall and agent time per category, from the digests. */
 function digestTotals(j: Reading, scope: TimeScope, sel: Selection, role: string | undefined, since: number, until: number, totalsOnly = false) {
   const whole = wholeDays(scope, role, since, until);
@@ -617,6 +646,7 @@ function digestTotals(j: Reading, scope: TimeScope, sel: Selection, role: string
       restKinds = (add) => {
         if (left) addKinds(left, add);
         if (right) addKinds(right, add);
+        openWholeTotals(j.c, sel, whole[0], whole[1], until, add);
       };
     } else {
       m = digestRead(j.c, sel, since, until, undefined, "totals");
@@ -624,7 +654,10 @@ function digestTotals(j: Reading, scope: TimeScope, sel: Selection, role: string
     }
   } else {
     m = digestRead(j.c, sel, since, until, whole);
-    restKinds = (add) => addKinds(m, add);
+    restKinds = (add) => {
+      addKinds(m, add);
+      if (whole) openWholeTotals(j.c, sel, whole[0], whole[1], until, add);
+    };
   }
   const { agent, cats } = totals(j.c, scope, whole, restKinds);
   const orders = ordersIn(j.c, scope, since, until);
