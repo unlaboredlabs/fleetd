@@ -21,15 +21,38 @@ const ROOT = resolve(import.meta.dir, "../..");
 const releases = join(home.dir, "releases");
 const bin = join(home.dir, "bin");
 
-/** `gh release …` over `releases/<tag>/<file>`: what rollout.ts asks of it. */
+/** `gh release …` over `releases/<tag>/<file>`, and `gh api` on a file's own address (`<dir>/#<inode>`, whatever its
+ * name): what rollout.ts and replace.sh ask of it. */
 const GH = `#!/usr/bin/env bun
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 const root = process.env.GH_ROOT ?? ${JSON.stringify(releases)};
 const [, , group, cmd, tag, ...rest] = process.argv;
 const dir = join(root, tag ?? "");
 const fail = (why) => { process.stderr.write(why + "\\n"); process.exit(1); };
-if (group !== "release") fail("only release");
+// GH_CROSS=<file>: another run's rollout.signed lands right after this one's rollout.json, once.
+const crossed = (at) => {
+  const cross = process.env.GH_CROSS;
+  if (!cross || !existsSync(cross)) return;
+  copyFileSync(cross, join(at, "rollout.signed"));
+  rmSync(cross);
+};
+if (group === "api") {
+  const [, , , , method, address, , name] = process.argv;
+  const [at, id] = address.split("/#");
+  const file = readdirSync(at).find((n) => String(statSync(join(at, n)).ino) === id);
+  if (!file) fail("HTTP 404: Not Found");
+  if (method === "DELETE") rmSync(join(at, file));
+  else {
+    const to = name.slice("name=".length);
+    if (existsSync(join(at, to))) fail("HTTP 422: Validation Failed, already_exists");
+    renameSync(join(at, file), join(at, to));
+    if (to === "rollout.json") crossed(at);
+  }
+  process.exit(0);
+}
+if (group !== "release") fail("only release and api");
 const flag = (f) => { const i = rest.indexOf(f); return i < 0 ? undefined : rest[i + 1]; };
 // GH_FAIL="<cmd> <status> <times>": that many of <cmd>'s calls answer HTTP <status> first; each call is counted.
 const [failCmd, failStatus, failTimes] = (process.env.GH_FAIL ?? "").split(" ");
@@ -43,7 +66,14 @@ if (cmd === "view") {
   if (!existsSync(dir)) fail("release not found");
   const names = readdirSync(dir).filter((n) => !n.startsWith("."));
   if (flag("-q") === ".assets[].name") console.log(names.join("\\n"));
-  else console.log(JSON.stringify(names.map((name) => ({ name, createdAt: statSync(join(dir, name)).mtime.toISOString() }))));
+  else {
+    const assets = names.map((name) => {
+      const { ino, size, mtime } = statSync(join(dir, name));
+      const digest = "sha256:" + createHash("sha256").update(readFileSync(join(dir, name))).digest("hex");
+      return { name, state: "uploaded", size, digest, createdAt: mtime.toISOString(), apiUrl: dir + "/#" + ino };
+    });
+    console.log(JSON.stringify(flag("-q") ? assets : { assets }));
+  }
 } else if (cmd === "download") {
   const name = flag("-p");
   // GH_BACK=<file>: a rollout.signed that isn't there is back (from <file>) right after this ask found none, once: the
@@ -71,12 +101,7 @@ if (cmd === "view") {
 } else if (cmd === "upload") {
   if (!existsSync(dir)) fail("release not found");
   for (const f of rest.filter((a) => !a.startsWith("--"))) copyFileSync(f, join(dir, basename(f)));
-  // GH_CROSS=<file>: another run's rollout.signed lands right after this one's rollout.json, once.
-  const cross = process.env.GH_CROSS;
-  if (cross && rest.some((f) => basename(f) === "rollout.json") && existsSync(cross)) {
-    copyFileSync(cross, join(dir, "rollout.signed"));
-    rmSync(cross);
-  }
+  if (rest.some((f) => basename(f) === "rollout.json")) crossed(dir);
 } else if (cmd === "edit") {
   writeFileSync(join(dir, ".notes"), flag("--notes") ?? "");
 } else if (cmd === "create") {

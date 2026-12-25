@@ -12,9 +12,8 @@
 #
 # The list is never pruned, and nothing else writes it. A held list that doesn't verify, or that edge doesn't answer
 # for, stops here: replacing it would bring back every archive on it. So does a list at the app's limit
-# (renderer-withdraw.mts MAX_WITHDRAWN). Before replacing the list it puts the held one up as renderer-withdrawn-kept.json: an upload that
-# fails deletes the list it replaces (gh's --clobber deletes first), and the run after starts from that copy when edge
-# holds no list. After the upload it reads the list back from edge and fails unless it holds the archive (another
+# (renderer-withdraw.mts MAX_WITHDRAWN). Before replacing the list (replace.sh: it stays until the new one is up) it puts
+# the held one up as renderer-withdrawn-kept.json, and the run after starts from that copy when edge holds no list. After the upload it reads the list back from edge and fails unless it holds the archive (another
 # withdrawal at the same moment): run it again.
 #
 # Prints hashes, generations and counts only: these logs are public. Env: GITHUB_REPOSITORY, GH_TOKEN (contents:
@@ -84,13 +83,12 @@ mkdir -p "$work/out"
 node "$root/app/desktop/scripts/renderer-bundle.ts" sign-withdrawn "$work/list.json" "$work/out/renderer-withdrawn.json"
 "${tool[@]}" check "$work/out/renderer-withdrawn.json" "$work/list.json"
 if [ "$held" = "$work/renderer-withdrawn.json" ]; then
-  # The held list (verified by merge above), kept before the upload deletes it. One read from the copy is on edge
-  # already, and the only one there: never put up again over itself, which deletes it first.
+  # The held list (verified by merge above). One read from the copy is on edge already.
   mkdir -p "$work/keep"
   cp "$held" "$work/keep/$kept"
-  gh release upload edge -R "$GITHUB_REPOSITORY" "$work/keep/$kept" --clobber
+  "$here/replace.sh" edge "$work/keep/$kept"
 fi
-gh release upload edge -R "$GITHUB_REPOSITORY" "$work/out/renderer-withdrawn.json" --clobber
+"$here/replace.sh" edge "$work/out/renderer-withdrawn.json"
 code="$(fetch renderer-withdrawn.json)"
 if [ "$code" != 200 ] || ! "${tool[@]}" check "$work/renderer-withdrawn.json" "$work/list.json" "$archive"; then
   echo "::error::edge's renderer-withdrawn.json doesn't list ${archive::16} after the upload (another withdrawal at the same moment?): run it again"

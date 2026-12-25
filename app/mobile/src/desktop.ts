@@ -11,8 +11,8 @@ export { BOTS_EACH, botsOf, withBotOrders } from "../../desktop/src/shared/bots"
 export { inARow } from "../../desktop/src/shared/inARow";
 export { cardOpen, wroteHere } from "../../desktop/src/shared/chatUnseen";
 export { hostNames, hostOf, projectHosts, prUrl, repoText } from "../../desktop/src/shared/gitHost";
-export { agentsLine, nothingPending, openTodos, readWaiting, requestsForMe, upcoming, waitingKey, SIMPLE_DESCRIPTION } from "../../desktop/src/shared/simpleBot";
-export { onlyHello, showBlock } from "../../desktop/src/shared/simpleChat";
+export { onlyHello, showBlock, SIMPLE_DESCRIPTION } from "../../desktop/src/shared/simpleBot";
+export { agentsLine, nothingPending, openTodos, readWaiting, requestsForMe, upcoming, waitingKey } from "../../desktop/src/shared/simplePanel";
 export type {
   AgentKeyInfo,
   AiChipModel,

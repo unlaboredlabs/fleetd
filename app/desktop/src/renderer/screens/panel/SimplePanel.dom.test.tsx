@@ -76,3 +76,18 @@ it("says what an order's agent does from the moment it starts, with a usual time
     vi.useRealTimers();
   }
 });
+
+it("shows the schedule's time zone beside the time only when it differs from this device's zone", async () => {
+  const local = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  const other = local === "America/New_York" ? "Europe/Amsterdam" : "America/New_York";
+  const next = new Date(Date.now() + 3_600_000).toISOString();
+  await show([], [
+    { automationId: "same", projectRef: project, name: "Local reminder", paused: false, nextRunAt: next, schedule: { cron: "0 9 * * *", tz: local } },
+    { automationId: "diff", projectRef: project, name: "Remote reminder", paused: false, nextRunAt: next, schedule: { cron: "0 9 * * *", tz: other } },
+  ]);
+  const summaries = [...dom.host.querySelectorAll("summary")];
+  const localSummary = summaries.find((el) => el.textContent.includes("Local reminder"));
+  const remoteSummary = summaries.find((el) => el.textContent.includes("Remote reminder"));
+  expect(localSummary?.textContent).not.toContain(local);
+  expect(remoteSummary?.textContent).toContain(other);
+});

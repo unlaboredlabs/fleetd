@@ -350,7 +350,8 @@ function Editor(props: { projectRef: ProjectRef; automation?: Automation; onClos
   const refetch = useRefetch();
   const issues = problems(draft);
   const shown = tried ? issues : {};
-  const preview = draft.scheduled && draft.at === undefined ? describeCron(draft.cron, draft.tz) : null;
+  const here = localZone();
+  const preview = draft.scheduled && draft.at === undefined ? describeCron(draft.cron, draft.tz, here) : null;
   const set = (patch: Partial<Draft>) => setDraft({ ...draft, ...patch });
 
   const save = () => {
@@ -422,7 +423,7 @@ function Editor(props: { projectRef: ProjectRef; automation?: Automation; onClos
             )}
           </div>
           <Text size="sm" tone={preview === null || preview.ok ? "default" : "danger"} aria-label="Schedule preview">
-            {preview ? (preview.ok ? preview.text : shown.cron === undefined ? preview.error : null) : draft.at !== undefined ? onceLine(draft.at, draft.tz) : null}
+            {preview ? (preview.ok ? preview.text : shown.cron === undefined ? preview.error : null) : draft.at !== undefined ? onceLine(draft.at, draft.tz, here) : null}
           </Text>
 
         </>

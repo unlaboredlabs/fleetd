@@ -63,7 +63,13 @@ export function CheckInRow(props: { checkIn: Automation; locked: boolean }) {
         ? { ok: true, text: "Checking in. An offer comes in the chat only if something waits." }
         : { ok: false, text: `Not now: ${out.run.why ?? "skipped"}.` };
     });
-  const line = on ? [a.nextRunAt ? `Next ${when(a.nextRunAt)}` : null, checkInLast(a)].filter(Boolean).join(" · ") : "Paused";
+  const tz = a.schedule?.tz.trim() ?? "";
+  const otherZone = tz !== "" && tz !== localZone();
+  const line = on
+    ? [otherZone ? `Daily at 09:00 (${tz})` : null, a.nextRunAt ? `Next ${when(a.nextRunAt)}${otherZone ? " your time" : ""}` : null, checkInLast(a)]
+        .filter(Boolean)
+        .join(" · ")
+    : "Paused";
   return (
     <SettingsRow
       reveal="automations.checkin"

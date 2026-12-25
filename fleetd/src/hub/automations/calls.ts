@@ -113,15 +113,23 @@ export async function answer(hub: Hub, caller: LeadCaller, call: LeadCall): Prom
       return { automations: list, ...(mailbox.length === 0 ? {} : { mailAccounts: mailbox }), ...(list.length === 0 ? { next: "No automations yet; automation_create makes one." } : {}) };
     }
     case "automation_update": {
-      // A lead may switch the check-in off for the person, never on or to something else.
-      if (isCheckIn(a.own(r, id).watch) && (call.paused !== true || Object.entries(call).some(([k, v]) => v !== undefined && !["op", "automationId", "paused"].includes(k)))) {
-        throw new ToolError("forbidden", "Only the person changes the daily check-in.", "Pausing it is all a lead may do; the person switches it in the bot's settings.");
+      const existing = a.own(r, id);
+      // A lead may pause the check-in or move its time zone, never switch it on or change what it does.
+      if (isCheckIn(existing.watch)) {
+        const s = call.schedule as AutomationScheduleCall | undefined;
+        const zoneOnly = s !== undefined && typeof s.tz === "string" && s.cron === undefined && s.at === undefined;
+        const badKey = Object.entries(call).some(([k, v]) => v !== undefined && !["op", "automationId", "paused", "schedule"].includes(k));
+        const okPause = call.paused === undefined || call.paused === true;
+        const okSchedule = call.schedule === undefined || zoneOnly;
+        if (badKey || !okPause || !okSchedule || (call.paused !== true && call.schedule === undefined)) {
+          throw new ToolError("forbidden", "Only the person changes the daily check-in.", "Pausing it or changing its time zone is all a lead may do; the person switches it in the bot's settings.");
+        }
       }
       const schedule: Edit["schedule"] =
         call.removeSchedule === true
           ? null
           : call.schedule !== undefined
-            ? fromCall(call.schedule as AutomationScheduleCall, personZone)
+            ? fromCall(call.schedule as AutomationScheduleCall, () => existing.schedule?.tz ?? personZone())
             : undefined;
       // What it runs, or when, changed: the person's go-ahead covers only what they saw.
       const changesRun = call.prompt !== undefined || schedule !== undefined || call.mail !== undefined;

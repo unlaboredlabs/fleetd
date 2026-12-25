@@ -1,0 +1,229 @@
+// .github/release/replace.sh against a release kept as a directory, with a server that hands its files out as GitHub
+// does: a name that isn't there is a 404, and a download ends where the file it is of is deleted. Beside it the way
+// before it, `gh release upload --clobber`, which on Dec 25 broke two downloads of the Mac app in the middle and had
+// its address answer 404 for two minutes.
+import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
+import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
+import { tempHome } from "./helpers.ts";
+import { RELEASE_ASSETS } from "./release_stand_in.ts";
+
+setDefaultTimeout(60_000);
+const home = tempHome();
+afterAll(home.done);
+const REPLACE = join(import.meta.dir, "../../.github/release/replace.sh");
+
+/** `gh` over `$RELEASE`: each upload takes as long as `$SLOW` says, with the name it replaces gone from the start, or
+ * fails for the file named `$FAILS`. `$LOG` holds what it did, each line when it was done. */
+const GH = `#!/usr/bin/env bash
+${RELEASE_ASSETS}
+did() { echo "$(jq -n 'now * 1000 | floor') $*" >> "$LOG"; }
+case "$1 $2" in
+  "release view") release_assets "$RELEASE" ;;
+  "release upload")
+    shift 3
+    for f in "$@"; do
+      [ "$f" != --clobber ] || continue
+      name="$(basename "$f")"
+      rm -f "$RELEASE/$name"
+      sleep "$SLOW"
+      case "$name" in *"\${FAILS:-/}") echo "HTTP 502: upload failed" >&2; exit 1 ;; esac
+      cp "$f" "$RELEASE/.$name" && mv "$RELEASE/.$name" "$RELEASE/$name"
+      did "up $name"
+    done ;;
+  "api -X") did "ask $3 $6"; shift; release_asset_api "$@" || exit 1; did "$2 $5" ;;
+  *) echo "unknown $*" >&2; exit 1 ;;
+esac
+`;
+
+let releases = 0;
+/** A release holding `files`, and what a test does with it. */
+function release(files: Record<string, string>) {
+  const root = join(home.dir, `release-${releases++}`);
+  const dir = join(root, "edge");
+  for (const d of ["bin", "edge", "new"]) mkdirSync(join(root, d), { recursive: true });
+  writeFileSync(join(root, "bin/gh"), GH, { mode: 0o755 });
+  writeFileSync(join(root, "log"), "");
+  for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);
+  const run = (cmd: string[], env: Record<string, string> = {}) => {
+    const proc = Bun.spawn(cmd, {
+      cwd: root,
+      env: { PATH: `${root}/bin:${process.env.PATH ?? "/usr/bin:/bin"}`, TMPDIR: process.env.TMPDIR ?? "/tmp", RELEASE: dir, LOG: join(root, "log"), SLOW: "0", ...env },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    return Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]).then(([status, out, err]) => ({ status, said: out + err }));
+  };
+  /** The new files, each in a directory of its own, so two of one name can be sent. */
+  const made = (text: Record<string, string>, by = "a") =>
+    Object.entries(text).map(([name, bytes]) => {
+      mkdirSync(join(root, "new", by), { recursive: true });
+      writeFileSync(join(root, "new", by, name), bytes);
+      return join(root, "new", by, name);
+    });
+  return {
+    dir,
+    made,
+    run,
+    replace: (paths: string[], env?: Record<string, string>) => run(["bash", REPLACE, "edge", ...paths], env),
+    names: () => readdirSync(dir).sort(),
+    read: (name: string) => readFileSync(join(dir, name), "utf8"),
+    log: () => readFileSync(join(root, "log"), "utf8").trim().split("\n").filter(Boolean),
+  };
+}
+
+/** Hands out `dir`'s files. A download asked for with `?held` stops after its first 64 KB until `go` is called. */
+function serve(dir: string) {
+  let go = () => {};
+  const held = new Promise<void>((r) => (go = r));
+  // Kept open to the end: a file with no name left was deleted, and one renamed meanwhile still has one.
+  const open: number[] = [];
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch(req) {
+      const url = new URL(req.url);
+      const path = join(dir, basename(url.pathname));
+      let bytes: Buffer, file: number;
+      try {
+        file = openSync(path, "r");
+        open.push(file);
+        bytes = readFileSync(file);
+      } catch {
+        return new Response("Not Found", { status: 404 });
+      }
+      let at = 0;
+      const body = new ReadableStream({
+        async pull(out) {
+          if (at > 0 && url.search === "?held") await held;
+          // GitHub's storage stops in the middle of a file that was deleted.
+          if (fstatSync(file).nlink === 0) return out.error(new Error("deleted"));
+          out.enqueue(bytes.subarray(at, at + 65_536));
+          at += 65_536;
+          if (at >= bytes.length) out.close();
+        },
+      });
+      return new Response(body);
+    },
+  });
+  return { url: `http://127.0.0.1:${server.port}`, go: () => go(), stop: () => (server.stop(true), open.forEach((f) => closeSync(f))) };
+}
+
+const DMG = "fleetd-desktop-macos-universal.dmg";
+const [OLD, NEW] = ["the old app".repeat(200_000), "the new app!".repeat(200_000)];
+
+/** What a visitor meets while `change` puts NEW under DMG's name: every answer the address gave meanwhile, and how the
+ * download begun just before it ended. */
+async function visited(change: (r: ReturnType<typeof release>, path: string) => Promise<{ status: number }>) {
+  const r = release({ [DMG]: OLD });
+  const site = serve(r.dir);
+  try {
+    const begun = await fetch(`${site.url}/${DMG}?held`);
+    const reader = begun.body!.getReader();
+    let got = Buffer.from((await reader.read()).value!);
+    const answers: { at: number; end: number; got: "old" | "new" | "missing" | "broken" }[] = [];
+    let done = false;
+    const watch = (async () => {
+      while (!done) {
+        const at = Date.now();
+        const text = await fetch(`${site.url}/${DMG}`).then(async (a) => (a.ok ? await a.text() : "missing"), () => "broken").catch(() => "broken");
+        answers.push({ at, end: Date.now(), got: text === OLD ? "old" : text === NEW ? "new" : text === "missing" ? "missing" : "broken" });
+        await Bun.sleep(5);
+      }
+    })();
+    const { status } = await change(r, r.made({ [DMG]: NEW })[0]!);
+    done = true;
+    await watch;
+    site.go();
+    let ended = true;
+    try {
+      for (let next = await reader.read(); !next.done; next = await reader.read()) got = Buffer.concat([got, next.value]);
+    } catch {
+      ended = false;
+    }
+    return { r, status, answers, begun: ended && got.toString() === OLD ? "whole" : "broken off" };
+  } finally {
+    site.stop();
+  }
+}
+
+test("the old way: the address answers 404 for as long as the new file takes to go up, and a download under way breaks off", async () => {
+  const { status, answers, begun } = await visited((r, path) => r.run(["gh", "release", "upload", "edge", path, "--clobber"], { SLOW: "1" }));
+  expect([status, begun]).toEqual([0, "broken off"]);
+  const missing = answers.filter((a) => a.got === "missing");
+  expect(missing.at(-1)!.at - missing[0]!.at).toBeGreaterThan(800);
+});
+
+test("replace.sh: the address gives the old file until the new one is whole there, and a download under way ends", async () => {
+  const { r, status, answers, begun } = await visited((r, path) => r.replace([path], { SLOW: "1" }));
+  expect([status, begun]).toEqual([0, "whole"]);
+  const log = r.log().map((l) => ({ at: Number(l.split(" ")[0]), did: l.slice(l.indexOf(" ") + 1) }));
+  // The new file is up before the old one's name is touched.
+  expect(log.map((l) => l.did.replace(/\d{8}T\d{6}Z-\d+/, "<time>-<id>"))).toEqual([
+    `up next-<time>-<id>-${DMG}`,
+    ...["ask PATCH", "PATCH"].map((c) => `${c} name=old-<time>-<id>-${DMG}`),
+    ...["ask PATCH", "PATCH"].map((c) => `${c} name=${DMG}`),
+  ]);
+  // Asked while the new file goes up: the old one, every time. Nobody ever gets half a file, and only an ask between
+  // the two names finds none.
+  const [taken, given] = [log[1]!.at, log[4]!.at];
+  const during = answers.filter((a) => a.end < taken);
+  expect([during.length > 10, new Set(during.map((a) => a.got))]).toEqual([true, new Set(["old"])]);
+  expect(answers.filter((a) => a.got === "broken" || (a.got === "missing" && (a.end < taken || a.at > given)))).toEqual([]);
+  expect(r.read(DMG)).toBe(NEW);
+  // What was replaced is still there, for the downloads begun on it.
+  expect(r.names()).toEqual([DMG, expect.stringMatching(new RegExp(`^old-\\d{8}T\\d{6}Z-\\d+-${DMG}$`))]);
+});
+
+test("a new file goes up under its own name at once, and one the release holds already is left alone", async () => {
+  const r = release({ "latest-mac.yml": "one\n" });
+  expect((await r.replace(r.made({ "latest-mac.yml": "one\n", "latest-linux.yml": "two\n" }))).status).toBe(0);
+  expect(r.log().map((l) => l.replace(/^\d+ /, ""))).toEqual(["up latest-linux.yml"]);
+  expect(r.names()).toEqual(["latest-linux.yml", "latest-mac.yml"]);
+});
+
+test("when one file fails to go up, none of them is replaced", async () => {
+  const r = release({ [DMG]: OLD, "release.json": "old\n" });
+  const ran = await r.replace(r.made({ [DMG]: NEW, "release.json": "new\n" }), { FAILS: DMG });
+  expect([ran.status, ran.said]).toEqual([1, expect.stringContaining("nothing there was replaced")]);
+  expect([r.read(DMG) === OLD, r.read("release.json")]).toEqual([true, "old\n"]);
+});
+
+test("a replaced file stays 90 minutes, a small one 20, and then goes: a release holds only so many", async () => {
+  const ago = (minutes: number) => `${new Date(Date.now() - minutes * 60_000).toISOString().replace(/[-:]|\.\d+/g, "")}-17`;
+  const kept = [`old-${ago(85)}-${DMG}`, `next-${ago(85)}-${DMG}`, `old-${ago(15)}-release.json`];
+  const due = [`old-${ago(95)}-${DMG}`, `next-${ago(95)}-${DMG}`, `old-${ago(25)}-release.json`];
+  const others = ["old-glory.txt", "next-steps.md"];
+  const r = release(Object.fromEntries([...kept, ...due, ...others, "release.json"].map((n) => [n, n.endsWith(".dmg") ? OLD : "old\n"])));
+  expect((await r.replace(r.made({ "release.json": "new\n" }))).status).toBe(0);
+  expect(r.names().filter((n) => n !== "release.json" && !(n.endsWith("-release.json") && !kept.includes(n) && !due.includes(n)))).toEqual([...kept, ...others].sort());
+  expect(r.read("release.json")).toBe("new\n");
+});
+
+test("a pinned file goes 2 hours after the next of its kind came, however old it is, and never before", () => {
+  const at = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString().replace(/\.\d+/, "");
+  const [a, b, c] = ["a", "b", "c"].map((x) => x.repeat(16));
+  const assets = Object.entries({
+    // Current for days, and replaced an hour ago: someone is still downloading it.
+    [`fleetd-bun-linux-x64-${a}`]: 90, [`fleetd-bun-linux-x64-${b}`]: 1,
+    // Replaced 3 hours ago, and the one it was replaced by an hour ago.
+    [`fleetd-desktop-macos-universal-${a}.zip`]: 9, [`fleetd-desktop-macos-universal-${b}.zip`]: 3, [`fleetd-desktop-macos-universal-${c}.zip`]: 1,
+    // Nothing came after it.
+    [`fleetd-desktop-linux-x86_64-${a}.AppImage`]: 500,
+    [`renderer-0.9.1-${a}.bin`]: 9, [`renderer-0.9.2-${b}.bin`]: 3, [`web-2c87852-${a}.bin`]: 60, [`web-a6cba04-${b}.bin`]: 3, "release.json": 90,
+  }).map(([name, hours]) => ({ name, createdAt: at(hours) }));
+  const superseded = (...args: string[]) =>
+    Bun.spawnSync(["bash", "-c", '. "$0"; superseded "$@"', join(REPLACE, "../pinned.sh"), ...args], { stdin: Buffer.from(JSON.stringify({ assets })) }).stdout.toString().split("\n").filter(Boolean).sort();
+  expect(superseded("^fleetd-")).toEqual([`fleetd-desktop-macos-universal-${a}.zip`]);
+  expect(superseded("^renderer-")).toEqual([`renderer-0.9.1-${a}.bin`]);
+  expect([superseded("^web-"), superseded("^web-", "48")]).toEqual([[`web-2c87852-${a}.bin`], []]);
+});
+
+test("two that cross end with one of their files under the name, whole", async () => {
+  const r = release({ "rollout.json": "old\n" });
+  const ran = await Promise.all(["a", "b", "c"].map((by) => r.replace(r.made({ "rollout.json": `${by}\n` }, by))));
+  expect(ran.map((x) => x.status)).toEqual([0, 0, 0]);
+  expect(["a\n", "b\n", "c\n"]).toContain(r.read("rollout.json"));
+  // Nothing was lost on the way: the others wait under the name they were replaced as.
+  expect(r.names().filter((n) => n.startsWith("old-")).map(r.read).sort().join("")).toBe(["a\n", "b\n", "c\n", "old\n"].filter((x) => x !== r.read("rollout.json")).join(""));
+});

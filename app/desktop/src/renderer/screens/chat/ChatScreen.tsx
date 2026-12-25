@@ -44,7 +44,7 @@ import { navigate } from "../shell/navigation";
 import { projectPanel, usePanelHandle } from "../shell/panel";
 import { useCommands } from "../palette";
 import { display } from "../../../shared/shortcuts";
-import { onlyHello } from "../../../shared/simpleChat";
+import { onlyHello } from "../../../shared/simpleBot";
 import { usePersonNames } from "../admin/names";
 import { useHubRole, useSettledAdministers } from "../admin/role";
 import { useBlockedFixes } from "./blockedFixes";

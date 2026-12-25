@@ -93,7 +93,7 @@ libsodium-wrappers live lock machineText mail main map-pin markdown marked messa
 navigation onboarding.module oneAtATime overlays page palette panes parts pdf phone phoneLink picture pin plug preload-helper
 profiles projectModel projects projects.module prose provided providers python queries reach react Replays recorder removal reopen
 reportPage reveal role rolldown-runtime route routes rust scene screens search secret sessions.module settings.module settingsPages
-setupsRead shell shellscript shortcuts sidebarLayout signInPicker signin simpleBot skillsModel sliders-horizontal source
+setupsRead shell shellscript shortcuts sidebarLayout signInPicker signin skillsModel sliders-horizontal source
 spec sql start start.module startLeft state stepWords steps store strip timing toml toolOptions transfer trash triangle-alert
 tsx typescript ui under undo-2 updates useHostApps usePeople vault vaultModel vaultParts view.module viewer.module waits
 wake web when whoMergesModel windows words workspaces yaml yourWork YouRows

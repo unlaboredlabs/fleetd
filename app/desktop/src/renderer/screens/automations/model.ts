@@ -117,23 +117,26 @@ export function updateInput(a: Automation, d: Draft): AutomationUpdateInput | nu
 const DAY = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTH = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-/** A one-time schedule in words, on its own zone's clock: "Once, Tue 3 Nov 2026 at 18:00 (Europe/Berlin)". */
-export function onceLine(at: string, tz: string): string {
+/** A one-time schedule in words, on its own zone's clock, showing the zone only when it differs from `here`. */
+export function onceLine(at: string, tz: string, here: string = localZone()): string {
+  const trimmed = tz.trim();
+  const zone = trimmed === "" || trimmed === here ? "" : ` (${trimmed})`;
   const m = AT.exec(at);
-  if (!m) return `Once, ${at} (${tz})`;
+  if (!m) return `Once, ${at}${zone}`;
   const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
   const day = DAY[new Date(Date.UTC(y, mo - 1, d)).getUTCDay()] ?? "";
-  return `Once, ${day} ${String(d)} ${MONTH[mo - 1] ?? ""} ${String(y)} at ${m[4] ?? ""}:${m[5] ?? ""} (${tz})`;
+  return `Once, ${day} ${String(d)} ${MONTH[mo - 1] ?? ""} ${String(y)} at ${m[4] ?? ""}:${m[5] ?? ""}${zone}`;
 }
 
-/** Its triggers in a line: the schedule in words, the webhook, else Run now only. */
-export function triggersLine(a: Automation): string {
+/** Its triggers in a line: the schedule in words (with its zone when it differs from `here`), the webhook, else Run now only. */
+export function triggersLine(a: Automation, here: string = localZone()): string {
   const parts: string[] = [];
-  if (a.schedule?.at !== undefined) parts.push(onceLine(a.schedule.at, a.schedule.tz));
+  if (a.schedule?.at !== undefined) parts.push(onceLine(a.schedule.at, a.schedule.tz, here));
   else if (a.schedule) {
     const cron = a.schedule.cron ?? "";
-    const r = describeCron(cron, a.schedule.tz);
-    parts.push(r.ok ? r.text : `${cron} (${a.schedule.tz})`);
+    const tz = a.schedule.tz.trim();
+    const r = describeCron(cron, tz, here);
+    parts.push(r.ok ? r.text : tz !== "" && tz !== here ? `${cron} (${tz})` : cron);
   }
   if (a.webhook) parts.push("Webhook");
   return parts.length > 0 ? parts.join(" · ") : "Run now only";

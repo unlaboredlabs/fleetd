@@ -4,6 +4,7 @@
 import { turnFor as chatTurn } from "./lead-input.ts";
 import { afterEach, expect, test } from "bun:test";
 import type { Hub } from "../src/hub/api/hub.ts";
+import { Registry } from "../src/hub/api/registry.ts";
 import { approvals } from "../src/hub/approvals/index.ts";
 import { answer } from "../src/hub/automations/calls.ts";
 import { automations, type NewAutomation } from "../src/hub/automations/index.ts";
@@ -11,11 +12,14 @@ import { start } from "../src/hub/automations/loops.ts";
 import { hook } from "../src/hub/automations/webhook.ts";
 import type { RouteContext } from "../src/hub/http/route.ts";
 import type { LeadCall, LeadCaller } from "../src/hub/leads/seams.ts";
+import { ofPerson } from "../src/hub/leads/zone.ts";
 import { workstreamGet } from "../src/hub/orders/workstreams.ts";
+import { registerAll } from "../src/hub/serve/areas.ts";
 import { events } from "../src/hub/store/events.ts";
 import { isoMs } from "../src/hub/store/time.ts";
+import { CHECKIN_WATCH } from "../src/hub/watchers/index.ts";
 import type { AutomationSchedule, HubEventType, ProjectRef } from "../src/shared/contracts.ts";
-import { PROJECT, testHub } from "./hub-helpers.ts";
+import { caller, PROJECT, testHub } from "./hub-helpers.ts";
 
 const MIN = 60_000;
 const START = Date.parse("2026-10-17T10:00:00Z");
@@ -182,5 +186,142 @@ test("a removed bot's automations go, and their webhook URL is refused", async (
   expect(automations(hub).get(a.automationId)).toBeUndefined();
   expect(automations(hub).webhookTarget(a.automationId, secret!)).toBeUndefined();
   expect(eventsOf(hub, "automation.changed").at(-1)?.summary).toContain("deleted with its bot");
+});
+
+test("a schedule keeps the time zone it was made in when the person writes from another zone, and the bot can move it", async () => {
+  // Saturday 17 Oct 2026, 10:00 UTC (Amsterdam is CEST, UTC+2; New York is EDT, UTC-4).
+  const { hub } = setup(START);
+  const tools = new Registry();
+  registerAll(tools);
+  const person = { personId: "pe_ada", name: "Ada" };
+  hub.db.conn.query("INSERT INTO people (person_id, name, role, created_ms, tz) VALUES ('pe_ada', 'Ada', 'owner', 0, 'Europe/Amsterdam')").run();
+  const human = { ...caller("admin", true), personId: person.personId, personName: person.name };
+  const send = async (text: string, tz: string, crid: string) => {
+    const out = await tools.call(hub, human, "chat_send", { projectRef: PROJECT, text, clientRequestId: crid, tz });
+    if ("error" in out) throw new Error(String(out.error));
+  };
+
+  // Person asks from Europe/Amsterdam.
+  await send("Remind me every Monday at 9", "Europe/Amsterdam", "m1");
+  chatTurn(hub, PROJECT, person);
+
+  const recurring = (await call(hub, "automation_create", {
+    name: "Monday standup",
+    prompt: "Post reminder",
+    schedule: { cron: "0 9 * * 1" },
+  })).automation as { automationId: string; schedule: AutomationSchedule; nextRunAt: string };
+  const once = (await call(hub, "automation_create", {
+    name: "Call dentist",
+    prompt: "Remind to call dentist",
+    schedule: { at: "2026-10-19T09:00" },
+  })).automation as { automationId: string; schedule: AutomationSchedule; nextRunAt: string };
+  const watcher = (await call(hub, "automation_create", {
+    name: "Check site",
+    prompt: "Check https://example.test",
+    watch: { kind: "other", every: "day" },
+  })).automation as { automationId: string; schedule: AutomationSchedule; nextRunAt: string };
+  // Watcher created directly without schedule.tz also stores the person's zone, not the hub's.
+  const [directWatcher] = automations(hub).create({
+    projectRef: PROJECT,
+    name: "Direct watch",
+    prompt: "Check status",
+    watch: { kind: "other", every: "day" },
+    webhook: false,
+    by: "human",
+    person,
+    confirmed: true,
+  });
+  const [checkin] = automations(hub).create({
+    projectRef: PROJECT,
+    name: "",
+    prompt: "",
+    schedule: { tz: "Europe/Amsterdam" },
+    watch: CHECKIN_WATCH,
+    webhook: false,
+    by: "human",
+    person,
+    confirmed: true,
+  });
+
+  // All store Europe/Amsterdam: Monday 19 Oct 2026 09:00 CEST = 07:00 UTC; Sunday 18 Oct 2026 09:00 CEST = 07:00 UTC.
+  expect(recurring.schedule).toEqual({ cron: "0 9 * * 1", tz: "Europe/Amsterdam" });
+  expect(recurring.nextRunAt).toBe("2026-10-19T07:00:00.000Z");
+  expect(once.schedule).toEqual({ at: "2026-10-19T09:00", tz: "Europe/Amsterdam" });
+  expect(once.nextRunAt).toBe("2026-10-19T07:00:00.000Z");
+  expect(watcher.schedule).toEqual({ cron: "0 9 * * *", tz: "Europe/Amsterdam" });
+  expect(watcher.nextRunAt).toBe("2026-10-18T07:00:00.000Z");
+  expect(directWatcher.schedule).toEqual({ cron: "0 9 * * *", tz: "Europe/Amsterdam" });
+  expect(checkin.schedule).toEqual({ cron: "0 9 * * *", tz: "Europe/Amsterdam" });
+
+  // Same person now writes from a browser in UTC: their person zone updates, but NO schedule moves.
+  await send("just checking in from browser", "UTC", "m2");
+  expect(ofPerson(hub.db, person.personId).tz).toBe("UTC");
+  expect(automations(hub).get(recurring.automationId)).toMatchObject({ schedule: { cron: "0 9 * * 1", tz: "Europe/Amsterdam" }, nextRunAt: "2026-10-19T07:00:00.000Z" });
+  expect(automations(hub).get(once.automationId)).toMatchObject({ schedule: { at: "2026-10-19T09:00", tz: "Europe/Amsterdam" }, nextRunAt: "2026-10-19T07:00:00.000Z" });
+  expect(automations(hub).get(watcher.automationId)).toMatchObject({ schedule: { cron: "0 9 * * *", tz: "Europe/Amsterdam" }, nextRunAt: "2026-10-18T07:00:00.000Z" });
+  expect(automations(hub).get(directWatcher.automationId)).toMatchObject({ schedule: { cron: "0 9 * * *", tz: "Europe/Amsterdam" }, nextRunAt: "2026-10-18T07:00:00.000Z" });
+  expect(automations(hub).get(checkin.automationId)).toMatchObject({ schedule: { cron: "0 9 * * *", tz: "Europe/Amsterdam" }, nextRunAt: "2026-10-18T07:00:00.000Z" });
+
+  // Editing the time without naming a zone keeps the schedule's own zone even while the person's device is in UTC.
+  const retimed = (await call(hub, "automation_update", { automationId: recurring.automationId, schedule: { cron: "0 10 * * 1" } })).automation as { schedule: AutomationSchedule; nextRunAt: string };
+  expect(retimed.schedule).toEqual({ cron: "0 10 * * 1", tz: "Europe/Amsterdam" });
+  expect(retimed.nextRunAt).toBe("2026-10-19T08:00:00.000Z");
+  await call(hub, "automation_update", { automationId: recurring.automationId, schedule: { cron: "0 9 * * 1" } });
+
+  // Asked in chat ("I'm in New York now, move my reminders"), the bot moves them with automation_update({ schedule: { tz } }).
+  const movedRecurring = (await call(hub, "automation_update", { automationId: recurring.automationId, schedule: { tz: "America/New_York" } })).automation as { schedule: AutomationSchedule; nextRunAt: string };
+  expect(movedRecurring.schedule).toEqual({ cron: "0 9 * * 1", tz: "America/New_York" });
+  expect(movedRecurring.nextRunAt).toBe("2026-10-19T13:00:00.000Z");
+
+  const movedOnce = (await call(hub, "automation_update", { automationId: once.automationId, schedule: { tz: "America/New_York" } })).automation as { schedule: AutomationSchedule; nextRunAt: string };
+  expect(movedOnce.schedule).toEqual({ at: "2026-10-19T09:00", tz: "America/New_York" });
+  expect(movedOnce.nextRunAt).toBe("2026-10-19T13:00:00.000Z");
+
+  const movedWatcher = (await call(hub, "automation_update", { automationId: watcher.automationId, schedule: { tz: "America/New_York" } })).automation as { schedule: AutomationSchedule; nextRunAt: string };
+  expect(movedWatcher.schedule).toEqual({ cron: "0 9 * * *", tz: "America/New_York" });
+  expect(movedWatcher.nextRunAt).toBe("2026-10-17T13:00:00.000Z");
+
+  const movedCheckin = (await call(hub, "automation_update", { automationId: checkin.automationId, schedule: { tz: "America/New_York" } })).automation as { schedule: AutomationSchedule; nextRunAt: string };
+  expect(movedCheckin.schedule).toEqual({ cron: "0 9 * * *", tz: "America/New_York" });
+  expect(movedCheckin.nextRunAt).toBe("2026-10-17T13:00:00.000Z");
+  await expect(call(hub, "automation_update", { automationId: checkin.automationId, schedule: { cron: "0 10 * * *", tz: "America/New_York" } })).rejects.toThrow("Only the person changes the daily check-in.");
+});
+
+test("daylight saving keeps 09:00 in the schedule's own zone across spring forward and fall back", async () => {
+  // Europe/Amsterdam springs forward 2026-03-29 (CET UTC+1 -> CEST UTC+2) and falls back 2026-10-25 (CEST -> CET).
+  {
+    const { hub, clock } = setup(Date.parse("2026-03-28T06:00:00Z"));
+    const [a] = automations(hub).create(fresh(PROJECT, schedule("0 9 * * *", "Europe/Amsterdam"), false));
+    // Saturday 28 Mar 09:00 CET = 08:00Z.
+    expect(a.nextRunAt).toBe("2026-03-28T08:00:00.000Z");
+    // After 08:00Z on 28 Mar, next run is Sunday 29 Mar 09:00 CEST = 07:00Z (clocks sprang forward).
+    clock.ms = Date.parse("2026-03-28T08:01:00Z");
+    const [afterSpring] = automations(hub).update(a.automationId, { schedule: { tz: "Europe/Amsterdam" } }, "human");
+    expect(afterSpring.nextRunAt).toBe("2026-03-29T07:00:00.000Z");
+    // Before fall-back: Saturday 24 Oct 09:00 CEST = 07:00Z; after it, Sunday 25 Oct 09:00 CET = 08:00Z.
+    clock.ms = Date.parse("2026-10-24T06:00:00Z");
+    const [beforeFall] = automations(hub).update(a.automationId, { schedule: { tz: "Europe/Amsterdam" } }, "human");
+    expect(beforeFall.nextRunAt).toBe("2026-10-24T07:00:00.000Z");
+    clock.ms = Date.parse("2026-10-24T07:01:00Z");
+    const [afterFall] = automations(hub).update(a.automationId, { schedule: { tz: "Europe/Amsterdam" } }, "human");
+    expect(afterFall.nextRunAt).toBe("2026-10-25T08:00:00.000Z");
+    cleanup?.();
+    cleanup = undefined;
+  }
+  // America/New_York springs forward 2026-03-08 (EST UTC-5 -> EDT UTC-4) and falls back 2026-11-01 (EDT -> EST).
+  {
+    const { hub, clock } = setup(Date.parse("2026-03-07T12:00:00Z"));
+    const [a] = automations(hub).create(fresh(PROJECT, schedule("0 9 * * *", "America/New_York"), false));
+    expect(a.nextRunAt).toBe("2026-03-07T14:00:00.000Z");
+    clock.ms = Date.parse("2026-03-07T14:01:00Z");
+    const [afterSpring] = automations(hub).update(a.automationId, { schedule: { tz: "America/New_York" } }, "human");
+    expect(afterSpring.nextRunAt).toBe("2026-03-08T13:00:00.000Z");
+    clock.ms = Date.parse("2026-10-31T12:00:00Z");
+    const [beforeFall] = automations(hub).update(a.automationId, { schedule: { tz: "America/New_York" } }, "human");
+    expect(beforeFall.nextRunAt).toBe("2026-10-31T13:00:00.000Z");
+    clock.ms = Date.parse("2026-10-31T13:01:00Z");
+    const [afterFall] = automations(hub).update(a.automationId, { schedule: { tz: "America/New_York" } }, "human");
+    expect(afterFall.nextRunAt).toBe("2026-11-01T14:00:00.000Z");
+  }
 });
 

@@ -5,6 +5,7 @@ use std::collections::HashSet;
 
 use link::blocks::Block;
 use link::calls::agents::{Ask, Order, Waits, What};
+use link::calls::approvals::zone::{Zone, civil};
 use link::calls::approvals::{About, Item};
 use link::calls::automations::{Automation, Kind as Watches};
 use link::calls::plan::refs;
@@ -292,6 +293,44 @@ fn day(at: i64, now: i64) -> String {
     }
 }
 
+/// Time, day, and (only when `tz` differs from `here`) the schedule's zone, formatted on that zone's clock.
+fn when_in_zone(at: i64, now: i64, tz: Option<&str>, here: &str, h24: bool) -> (String, String, Option<String>) {
+    let tz = tz.map(str::trim).filter(|z| !z.is_empty() && *z != here);
+    if let Some(name) = tz
+        && let Some(z) = Zone::named(name)
+        && let (Some(off_at), Some(off_now)) = (z.offset(at.div_euclid(1000)), z.offset(now.div_euclid(1000)))
+    {
+        let wall_at = at.div_euclid(1000) + off_at;
+        let wall_now = now.div_euclid(1000) + off_now;
+        let day_at = wall_at.div_euclid(86_400);
+        let day_now = wall_now.div_euclid(86_400);
+        let sec = wall_at.rem_euclid(86_400);
+        let (hour, minute) = ((sec / 3600) as u32, ((sec % 3600) / 60) as u32);
+        let clock = if h24 {
+            format!("{hour:02}:{minute:02}")
+        } else {
+            let half = if hour < 12 { "AM" } else { "PM" };
+            format!("{}:{minute:02} {half}", (hour + 11) % 12 + 1)
+        };
+        let day = match day_at - day_now {
+            0 => "Today".into(),
+            1 => "Tomorrow".into(),
+            _ => {
+                let (y, m, d) = civil(day_at);
+                let (ny, _, _) = civil(day_now);
+                let month = words::MONTHS[(m - 1) as usize % 12];
+                if y == ny {
+                    format!("{d} {month}")
+                } else {
+                    format!("{d} {month} {:02}", y.rem_euclid(100))
+                }
+            }
+        };
+        return (clock, day, Some(name.into()));
+    }
+    (words::clock(at, h24), day(at, now), None)
+}
+
 /// The line height of the page's reading text.
 const LINE: f32 = 22.2;
 
@@ -430,13 +469,14 @@ fn body(look: &Look, words: &str, style: TextStyle) -> El {
 }
 
 /// `wide`: the page's measure.
-fn task(s: &App, look: &Look, a: &Automation, at: i64, wide: f32) -> El {
+fn task(s: &App, look: &Look, a: &Automation, at: i64, wide: f32, here: &str) -> El {
     let t = look.t;
     let open = s.screens.panel.simple.open.contains(&a.id);
     let first = (wide * 0.34).round();
     let (id, repeats) = (a.id.clone(), a.schedule.as_ref().is_some_and(|w| w.cron.is_some()));
-    let (clock, day) = (words::clock(at, look.h24), day(at, look.now));
-    let label = format!("{}, {day}, {clock}{}", a.name, if repeats { ", repeats" } else { "" });
+    let (clock, day, zone) = when_in_zone(at, look.now, a.schedule.as_ref().map(|w| w.tz.as_str()), here, look.h24);
+    let zoned = zone.as_deref().map_or_else(String::new, |z| format!(" ({z})"));
+    let label = format!("{}, {day}, {clock}{zoned}{}", a.name, if repeats { ", repeats" } else { "" });
     let head = row()
         .key(format!("simple.{}", a.id))
         .role("button")
@@ -464,6 +504,7 @@ fn task(s: &App, look: &Look, a: &Automation, at: i64, wide: f32) -> El {
             col()
                 .w(first)
                 .child(text(clock).font(look.figures(theme::md().lh(20.7))).color(t.text).nowrap())
+                .children(zone.map(|z| text(z).font(theme::md().lh(20.7)).color(t.quiet).wrap()))
                 .child(text(day).font(look.figures(theme::md().lh(20.7))).color(t.quiet).nowrap()),
         )
         .child(
@@ -545,7 +586,8 @@ pub fn view(s: &App, cx: &mut Cx<App>, look: Look, width: f32) -> El {
     }
     let next = upcoming(coming.unwrap_or_default());
     if !next.is_empty() {
-        let rows = next.iter().map(|(a, at)| task(s, &look, a, *at, wide));
+        let here = link::outbox::time_zone().unwrap_or_else(|| "UTC".into());
+        let rows = next.iter().map(|(a, at)| task(s, &look, a, *at, wide, &here));
         all.push(section("coming").child(heading(&look, first, "Coming up")).children(rows));
         first = false;
     }
@@ -610,4 +652,32 @@ pub fn back(cx: &Cx<App>) -> El {
         .px(8.0)
         .pt(4.0)
         .child(back.icon(&icons::CHEVRON_LEFT).build())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::when_in_zone;
+
+    #[test]
+    fn shows_zone_only_when_it_differs_from_here_including_dst() {
+        // Winter CET (UTC+1): 2026-12-21T08:00:00Z is 09:00 Europe/Amsterdam.
+        let now_winter = 1_797_760_800_000; // 2026-12-20T10:00:00Z
+        let at_winter = 1_797_840_000_000; // 2026-12-21T08:00:00Z
+        assert_eq!(when_in_zone(at_winter, now_winter, Some("Europe/Amsterdam"), "Europe/Amsterdam", true).2, None);
+        assert_eq!(
+            when_in_zone(at_winter, now_winter, Some("Europe/Amsterdam"), "UTC", true),
+            ("09:00".into(), "Tomorrow".into(), Some("Europe/Amsterdam".into()))
+        );
+        assert_eq!(
+            when_in_zone(at_winter, now_winter, Some("UTC"), "Europe/Amsterdam", true),
+            ("08:00".into(), "Tomorrow".into(), Some("UTC".into()))
+        );
+        // Summer CEST (UTC+2): 2026-07-06T07:00:00Z is 09:00 Europe/Amsterdam.
+        let now_summer = 1_783_245_600_000; // 2026-07-05T10:00:00Z
+        let at_summer = 1_783_321_200_000; // 2026-07-06T07:00:00Z
+        assert_eq!(
+            when_in_zone(at_summer, now_summer, Some("Europe/Amsterdam"), "UTC", false),
+            ("9:00 AM".into(), "Tomorrow".into(), Some("Europe/Amsterdam".into()))
+        );
+    }
 }

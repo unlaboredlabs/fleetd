@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import type { Automation, ProjectRepo, TodoItem } from "./contracts";
-import { openTodos, upcoming, withoutCode } from "./simpleBot";
-import { onlyHello } from "./simpleChat";
+import { onlyHello, withoutCode } from "./simpleBot";
+import { openTodos, upcoming } from "./simplePanel";
 
 const AT = "2026-12-20T10:00:00.000Z";
 const ref = { machineId: "devbox", projectId: "p1" };
@@ -38,4 +38,32 @@ it("shows a daily check it promised under Coming up, and not the watchers of a r
   const watch = (kind: string) => ({ watch: { kind, every: "day" } }) as Partial<Automation>;
   const shown = upcoming([entry("prices", watch("other")), entry("checkin", watch("checkin")), entry("ci", watch("main_ci")), entry("deploys", watch("deploys")), entry("off", { ...watch("other"), paused: true })], Date.parse(AT));
   expect(shown.map((x) => [x.entry.automationId, x.repeats])).toEqual([["prices", true], ["checkin", true]]);
+});
+
+it("shows the schedule's time zone beside its own wall-clock time only when it differs from the device's zone, including DST", () => {
+  const mk = (automationId: string, tz: string, nextRunAt: string): Automation =>
+    ({ automationId, projectRef: ref, name: automationId, paused: false, schedule: { cron: "0 9 * * *", tz }, nextRunAt }) as Automation;
+  // Winter CET (UTC+1): 09:00 Europe/Amsterdam = 08:00Z.
+  const winter = mk("winter", "Europe/Amsterdam", "2026-12-21T08:00:00.000Z");
+  const sameZone = upcoming([winter], Date.parse("2026-12-20T10:00:00.000Z"), "Europe/Amsterdam")[0];
+  expect(sameZone?.zone).toBeUndefined();
+  const otherZone = upcoming([winter], Date.parse("2026-12-20T10:00:00.000Z"), "UTC")[0];
+  expect(otherZone?.zone).toBe("Europe/Amsterdam");
+  expect(otherZone?.time).toMatch(/9:00/);
+  expect(otherZone?.day).toBe("Tomorrow");
+
+  // Summer CEST (UTC+2): 09:00 Europe/Amsterdam = 07:00Z. Still shows 9:00 with Europe/Amsterdam from UTC.
+  const summer = mk("summer", "Europe/Amsterdam", "2026-07-06T07:00:00.000Z");
+  const summerOther = upcoming([summer], Date.parse("2026-07-05T10:00:00.000Z"), "UTC")[0];
+  expect(summerOther?.zone).toBe("Europe/Amsterdam");
+  expect(summerOther?.time).toMatch(/9:00/);
+  expect(summerOther?.day).toBe("Tomorrow");
+
+  // Year rollover across zones: 2026-12-31 23:30Z is already 2027-01-01 00:30 in Europe/Amsterdam, so a 09:00 Jan 1 reminder is Today there.
+  const newYear = mk("newyear", "Europe/Amsterdam", "2027-01-01T08:00:00.000Z");
+  const nyInUtc = upcoming([newYear], Date.parse("2026-12-31T23:30:00.000Z"), "UTC")[0];
+  expect(nyInUtc?.zone).toBe("Europe/Amsterdam");
+  expect(nyInUtc?.day).toBe("Today");
+  const nyTomorrow = upcoming([newYear], Date.parse("2026-12-31T22:30:00.000Z"), "UTC")[0];
+  expect(nyTomorrow?.day).toBe("Tomorrow");
 });
