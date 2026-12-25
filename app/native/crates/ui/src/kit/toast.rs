@@ -176,6 +176,14 @@ pub(crate) fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     ran
 }
 
+/// It waits for whoever is at another window.
+pub(crate) fn front(s: &mut State, on: bool, tx: &mut Tx) {
+    if let Some(toast) = &s.toast {
+        toast.away.set(!on);
+        soon(tx);
+    }
+}
+
 pub(crate) fn layer(s: &State, cx: &mut Cx<State>) -> Option<El> {
     let toast = s.toast.as_ref()?;
     toast.away.set(!cx.window_focused());
@@ -236,12 +244,6 @@ pub(crate) fn layer(s: &State, cx: &mut Cx<State>) -> Option<El> {
         .on_focus_within_change(|s: &mut State, on, tx: &mut Tx| {
             if let Some(toast) = &mut s.toast {
                 toast.focused = on;
-            }
-            soon(tx);
-        })
-        .on_window_focus(|s: &mut State, on, tx: &mut Tx| {
-            if let Some(toast) = &s.toast {
-                toast.away.set(!on);
             }
             soon(tx);
         })
