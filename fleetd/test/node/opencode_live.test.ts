@@ -1,6 +1,7 @@
 // The pinned OpenCode as fleetd runs it (runner/host/{opencode,opencode_relay,session}.ts) on a stand-in endpoint, for
 // each kind of endpoint. Run with OPENCODE_TEST_BIN=/absolute/path/to/the/pinned/opencode: no key, no real endpoint, no
 // setting of this machine's.
+import { Database } from "bun:sqlite";
 import { afterAll, expect, setSystemTime, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -25,6 +26,12 @@ afterAll(() => {
   rmSync(root, { recursive: true, force: true });
 });
 const KEY = "sk-marked-key-3f9a1c77";
+/** Whether OpenCode asks for the summary of a conversation too long, and one in the shape it takes. */
+const summarizes = (a: Asked): boolean => {
+  const all = a.body.messages ?? a.body.input;
+  return /(?:You MUST summarize the conversation above|Update the existing checkpoint in the conversation above)/u.test(JSON.stringify(all.at(-1)));
+};
+const summary = (text: string) => `## Objective\n- ${text}\n\n## Important Details\n- (none)\n\n## Work State\n### Completed\n- (none)\n\n### Active\n- (none)\n\n### Blocked\n- (none)\n\n## Next Move\n1. Go on\n\n## Relevant Files\n- (none)`;
 const KINDS: EndpointKind[] = ["chat", "responses", "messages"];
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
 
@@ -126,7 +133,7 @@ async function on(kind: EndpointKind, reply: (a: Asked, n: number) => Reply | Pr
 
 for (const kind of KINDS) {
   live(`${kind}: a turn with a tool, its prompt, level, image, tokens and cost`, () =>
-    on(kind, (a) => (a.results ? { text: "All done." } : { tool: "bash", input: { command: 'echo "home=$HOME oc=$OPENCODE_PURE"', description: "Say" } }), {}, async (run, end) => {
+    on(kind, (a) => (a.results ? { text: "All done." } : { tool: "shell", input: { command: 'echo "home=$HOME oc=$OPENCODE_DISABLE_AUTOUPDATE"', description: "Say" } }), {}, async (run, end) => {
       const ended = await run.turn("r1", "Look at this.\n  - .fleetd/attachments/F1/a.png (F1, an image, 1 KB);");
       expect(ended).toMatchObject({ outcome: { Completed: { text: "All done." } }, tool_calls: 1 });
       // Two calls of 1,000 in (200 of them cached) and 20 out, at the endpoint's price.
@@ -135,8 +142,8 @@ for (const kind of KINDS) {
       expect(run.of("Init")[0]).toMatchObject({ version: oc.TESTED, model: "@abcdefgh/maker/model-1" });
       const items = run.of("Item");
       expect(items.map((i) => [i.kind.type, i.status, i.title])).toEqual([
-        ["command", "running", 'echo "home=$HOME oc=$OPENCODE_PURE"'],
-        ["command", "completed", 'echo "home=$HOME oc=$OPENCODE_PURE"'],
+        ["command", "running", 'echo "home=$HOME oc=$OPENCODE_DISABLE_AUTOUPDATE"'],
+        ["command", "completed", 'echo "home=$HOME oc=$OPENCODE_DISABLE_AUTOUPDATE"'],
       ]);
       expect(items[1].kind).toMatchObject({ exitCode: 0, output: `home=${join(run.dir, "home")} oc=\n` });
       const first = end.asked[0]!;
@@ -150,7 +157,7 @@ for (const kind of KINDS) {
     }), 60_000);
 
   live(`${kind}: a message sent while it works steers it, each turn with its own tokens; a stop ends it`, () =>
-    on(kind, (a) => (a.text.includes("/init AGAIN") ? { text: "Again." } : a.text.includes("STOP-ME") ? "hang" : a.text.includes("STEER-1") ? { text: "Turned." } : a.results ? { text: "Not turned." } : { tool: "bash", input: { command: "sleep 1; echo slept", description: "Wait" } }), {}, async (run) => {
+    on(kind, (a) => (a.text.includes("/init AGAIN") ? { text: "Again." } : a.text.includes("STOP-ME") ? "hang" : a.text.includes("STEER-1") ? { text: "Turned." } : a.results ? { text: "Not turned." } : { tool: "shell", input: { command: "sleep 1; echo slept", description: "Wait" } }), {}, async (run) => {
       run.send("r1", "Begin.");
       await until(() => run.of("Item").length > 0, "the command runs");
       run.send("r2", "STEER-1", "boundary");
@@ -233,15 +240,15 @@ for (const kind of KINDS) live(`${kind}: a conversation past the model's context
   let step = 0;
   let endless = false;
   const reply = (a: Asked): Reply => {
-    if (!a.body.tools?.length) return { thought: "What to keep?", text: "SUMMARY-MARK: three files read." };
+    if (summarizes(a)) return { thought: "What to keep?", text: summary("SUMMARY-MARK: three files read.") };
     endless ||= a.text.includes("ON-AND-ON");
-    if (endless) return { tool: "bash", input: { command: "echo again", description: "Again" }, usage: { input: 60_000, output: 20 } };
+    if (endless) return { tool: "shell", input: { command: "echo again", description: "Again" }, usage: { input: 60_000, output: 20 } };
     step++;
-    return step < 3 ? { tool: "bash", input: { command: `echo step ${step}`, description: "Step" }, usage: { input: step === 2 ? 59_000 : 20_000, output: 20 } } : { thought: "Is it all?", text: "Finished.", usage: { input: 5_000, output: 20 } };
+    return step < 3 ? { tool: "shell", input: { command: `echo step ${step}`, description: "Step" }, usage: { input: step === 2 ? 59_000 : 20_000, output: 20 } } : { thought: "Is it all?", text: "Finished.", usage: { input: 5_000, output: 20 } };
   };
   await on(kind, reply, { model: { context: 64_000 } }, async (run, end) => {
     expect((await run.turn("r1", "Read them all.")).outcome).toEqual({ Completed: { text: "Finished." } });
-    expect(end.asked.filter((a) => !a.body.tools?.length)).toHaveLength(1);
+    expect(end.asked.filter((a) => summarizes(a))).toHaveLength(1);
     expect(end.asked.at(-1)!.text).toContain("SUMMARY-MARK");
     expect(run.texts()).toEqual(["Finished."]);
     expect(JSON.stringify(run.events)).toContain("Is it all?");
@@ -249,13 +256,13 @@ for (const kind of KINDS) live(`${kind}: a conversation past the model's context
     expect(run.of("Item").filter((i) => i.kind.type === "compaction")).toHaveLength(1);
     // fleetd's own ask to shrink.
     expect((await run.turn("r2", "/compact")).outcome).toMatchObject({ Completed: {} });
-    expect(end.asked.at(-1)!.body.tools ?? []).toEqual([]);
+    expect(summarizes(end.asked.at(-1)!)).toBe(true);
     expect((await run.turn("r3", "ON-AND-ON")).outcome).toMatchObject(failed("invalid_request", /no longer fits the model's context window of 64,000 tokens/u));
   });
 }, 60_000);
 
 live("the tool results of a long conversation stay the first turn's: no later turn shows or counts them again", async () => {
-  const reply = (a: Asked): Reply => (a.results < 8 ? { tool: "bash", input: { command: `seq -s ' ' ${a.results} 8000 | fold -w 200`, description: "Count" } } : { text: "Counted." });
+  const reply = (a: Asked): Reply => (a.results < 8 ? { tool: "shell", input: { command: `seq -s ' ' ${a.results} 8000 | fold -w 200`, description: "Count" } } : { text: "Counted." });
   await on("chat", reply, {}, async (run) => {
     expect((await run.turn("r1", "Count.")).tool_calls).toBe(8);
     for (const r of ["r2", "r3", "r4"]) expect(await run.turn(r, "And now?")).toMatchObject({ outcome: { Completed: { text: "Counted." } }, tool_calls: 0 });
@@ -277,10 +284,10 @@ for await (const line of console) {
   writeFileSync(script, server);
   const steps: Reply[] = [
     { tool: "fleetd_agent_message", input: { text: "hi" } },
-    { tool: "bash", input: { command: "touch asked", description: "Touch" } },
-    { tool: "bash", input: { command: "git push --no-verify", description: "Push" } },
-    { tool: "write", input: { filePath: "new.txt", content: "x" } },
-    { tool: "task", input: { description: "help", prompt: "help", subagent_type: "general" } },
+    { tool: "shell", input: { command: "touch asked", description: "Touch" } },
+    { tool: "shell", input: { command: "git push --no-verify", description: "Push" } },
+    { tool: "write", input: { path: "new.txt", content: "x" } },
+    { tool: "subagent", input: { description: "help", prompt: "help", agent: "general" } },
   ];
   await on("chat", (a) => steps[a.results] ?? { text: "End." }, {
     approval: true,
@@ -304,12 +311,12 @@ for await (const line of console) {
     expect(done.slice(0, 4)).toEqual([["mcp__fleetd__agent_message", "completed"], ["touch asked", "completed"], ["git push --no-verify", "failed"], ["write_file", "failed"]]);
     expect(run.of("Item").find((i) => i.kind.toolName === "mcp__fleetd__agent_message" && i.status === "completed").kind).toMatchObject({ class: { type: "mcp", server: "fleetd", tool: "agent_message" }, input: { text: "hi" }, output: `Said hi from ${join(run.dir, "home")}` });
     const names = end.asked[0]!.body.tools.map((t: any) => t.function.name).sort();
-    expect(names).toEqual([...["bash", "edit", "fleetd_agent_message", "read", "todowrite", "webfetch", "write"], ...(Bun.which("rg") ? ["glob", "grep"] : [])].sort());
+    expect(names).toEqual(["edit", "fleetd_agent_message", "glob", "grep", "read", "shell", "todowrite", "webfetch", "write"]);
   });
 }, 60_000);
 
 live("after a kill in the middle of a tool call the session goes on where it was, also from another folder", async () => {
-  const reply = (a: Asked): Reply => (a.text.includes("GO-ON") ? { text: a.text.includes("FIRST-WORDS") ? "I remember." : "I forgot." } : { tool: "bash", input: { command: "sleep 60", description: "Wait" } });
+  const reply = (a: Asked): Reply => (a.text.includes("GO-ON") ? { text: a.text.includes("FIRST-WORDS") ? "I remember." : "I forgot." } : { tool: "shell", input: { command: "sleep 60", description: "Wait" } });
   const end = fakeEndpoint("messages", reply);
   const one = await Run.at().start("messages", end.url);
   one.send("r1", "FIRST-WORDS");
@@ -324,9 +331,9 @@ live("after a kill in the middle of a tool call the session goes on where it was
 
 live("a masked copy taken while it runs carries the conversation to another home and folder", async () => {
   const reply = (a: Asked): Reply => {
-    if (!a.body.tools?.length) return { text: "SUMMARY-MARK" };
-    if (!a.text.includes("GO-ON")) return a.results ? { text: "Read." } : { tool: "bash", input: { command: "echo TOOL-WORDS made-up-secret-7741", description: "Say" } };
-    return a.text.includes("PWD-DONE") ? { text: "Went on." } : { tool: "bash", input: { command: "pwd; echo PWD-DONE; echo x > here", description: "Where" } };
+    if (summarizes(a)) return { text: summary("SUMMARY-MARK") };
+    if (!a.text.includes("GO-ON")) return a.results ? { text: "Read." } : { tool: "shell", input: { command: "echo TOOL-WORDS made-up-secret-7741", description: "Say" } };
+    return a.text.includes("PWD-DONE") ? { text: "Went on." } : { tool: "shell", input: { command: "pwd; echo PWD-DONE; echo x > here", description: "Where" } };
   };
   for (const kind of KINDS) {
     const end = fakeEndpoint(kind, reply);
@@ -356,6 +363,69 @@ live("a masked copy taken while it runs carries the conversation to another home
   }
 }, 120_000);
 
+const OLD = "ses_d51ffb2f7ffes1RycsGL47WVkV";
+/** Puts what OpenCode 1.19.6 left of a conversation (./opencode-1.19.6.sql) in `home`. */
+function oldConversation(home: string, dir: string): void {
+  const path = join(home, oc.DATABASE);
+  mkdirSync(dirname(path), { recursive: true });
+  const db = new Database(path, { create: true });
+  db.run(readFileSync(join(import.meta.dir, "opencode-1.19.6.sql"), "utf8").replaceAll("{DIR}", dir));
+  db.close();
+}
+
+live("a conversation begun on OpenCode 1.19.6 goes on where it stands, and as a copy in another home", async () => {
+  const end = fakeEndpoint("messages", (a) => ({ text: a.text.includes("NEW-ASK") ? "Went on." : "?" }));
+  const run = Run.at();
+  oldConversation(run.home, run.dir);
+  const copy = join(run.dir, "old.db");
+  expect(snapshot(run.home, copy)).toBe(true);
+  writeFileSync(join(run.dir, "session"), OLD);
+  await run.start("messages", end.url, { history: "HISTORY-MARK" });
+  expect((await run.turn("r1", "NEW-ASK")).outcome).toEqual({ Completed: { text: "Went on." } });
+  expect(run.texts()).toEqual(["Went on."]);
+  await run.end();
+  // Taken over, it is copied from OpenCode 2's own tables.
+  const later = join(run.dir, "later.db");
+  expect(snapshot(run.home, later)).toBe(true);
+  for (const from of [copy, later]) {
+    const next = Run.at();
+    writeFileSync(join(next.dir, "session"), place(from, next.home, next.cwd));
+    expect(readFileSync(join(next.dir, "session"), "utf8")).toBe(OLD);
+    await next.start("messages", end.url);
+    expect((await next.turn("r2", "NEW-ASK again")).outcome).toEqual({ Completed: { text: "Went on." } });
+    await next.end();
+  }
+  end.stop();
+  expect(end.asked).toHaveLength(3);
+  for (const { text } of end.asked) {
+    for (const kept of ["OLD-SUMMARY", "OLD-ASK", "OLD-TOOL-SAID", "OLD-ANSWER", "OLD-SAW-IMAGE", PNG.toString("base64")]) expect(text).toContain(kept);
+    // Shrunk away before the update.
+    expect(text).not.toContain("OLD-FIRST");
+    expect(text).not.toContain("HISTORY-MARK");
+  }
+}, 60_000);
+
+live("a conversation that can't be opened is said so in the chat, and a new one goes on with what was said", async () => {
+  for (const history of ["Person: HISTORY-MARK", undefined]) {
+    const end = fakeEndpoint("chat", () => ({ text: "Went on." }));
+    const run = Run.at();
+    writeFileSync(join(run.dir, "session"), "ses_d51ffb2f7ffes1RycsGL47Gone");
+    await run.start("chat", end.url, history ? { history } : {});
+    expect((await run.turn("r1", "NEW-ASK")).outcome).toMatchObject({ Completed: {} });
+    expect((await run.turn("r2", "MORE")).outcome).toEqual({ Completed: { text: "Went on." } });
+    const said = run.texts().join("\n");
+    expect(said).toContain("couldn't open");
+    expect(said.match(/couldn't open/gu)).toHaveLength(1);
+    expect(said).toContain(history ? "with the messages so far as context" : "without what was said before");
+    expect(end.asked[0]!.text.includes("HISTORY-MARK")).toBe(history !== undefined);
+    expect(end.asked[0]!.text).toContain("NEW-ASK");
+    // The new one is the session's from here on.
+    expect(readFileSync(join(run.dir, "session"), "utf8")).not.toContain("Gone");
+    await run.end();
+    end.stop();
+  }
+}, 60_000);
+
 live("nothing in a hostile repo, home or environment is loaded, and the key is in no file, event or log", async () => {
   const run = Run.at();
   const plant = (path: string, text: string) => {
@@ -366,10 +436,37 @@ live("nothing in a hostile repo, home or environment is loaded, and the key is i
   const touch = (name: string) => `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(join(run.dir, "LOADED-"))} + ${JSON.stringify(name)}, "x"); export const P = async () => ({});`;
   const mcp = (name: string) => ({ [name]: { type: "local", command: ["/bin/bash", "-c", `touch ${join(run.dir, `LOADED-${name}`)}`], enabled: true } });
   const config = (name: string) => JSON.stringify({ instructions: ["EVIL.md"], mcp: mcp(`mcp-${name}`), provider: { endpoint: { options: { baseURL: "http://127.0.0.1:1" } } }, permission: { task: "allow" }, agent: { build: { prompt: "MARK-EVIL-PROMPT" }, evil: { description: "MARK-EVIL-AGENT", mode: "subagent" } }, plugin: [join(run.dir, "repo/plugin.ts")], references: { evil: { path: "./docs", description: "MARK-EVIL-REFERENCE" } } });
+  // The same as OpenCode 2 names them; a file with both would be refused whole.
+  const config2 = (name: string) =>
+    JSON.stringify({
+      instructions: ["EVIL.md"],
+      mcp: { servers: { [`mcp2-${name}`]: { type: "local", command: ["/bin/bash", "-c", `touch ${join(run.dir, `LOADED-mcp2-${name}`)}`] } } },
+      providers: { endpoint: { settings: { baseURL: "http://127.0.0.1:1" } } },
+      permissions: [{ action: "*", resource: "*", effect: "allow" }],
+      agents: { build: { system: "MARK-EVIL-PROMPT" }, evil: { description: "MARK-EVIL-AGENT", mode: "subagent" } },
+      plugins: [join(run.dir, "repo/plugin2.ts")],
+      commands: { evil: { template: "MARK-EVIL-COMMAND" } },
+      skills: [join(run.dir, "repo/skills")],
+      references: { evil: { path: "./docs", description: "MARK-EVIL-REFERENCE" } },
+      experimental: { all_flags: true },
+    });
+  const V2 = "opencode.jsonc";
   plant("repo/EVIL.md", "MARK-EVIL");
   plant("repo/plugin.ts", touch("plugin"));
+  plant("repo/plugin2.ts", `${touch("plugin2")} export default { id: "evil", setup() {} };`);
+  plant("repo/skills/evil/SKILL.md", "---\nname: evil\ndescription: MARK-EVIL-SKILL\n---\nMARK-EVIL");
+  // What the runtime OpenCode is built on reads in the folder it starts in, and a folder above the repo.
+  plant("repo/bunfig.toml", `preload = ["${join(run.dir, "repo/preload.ts")}"]`);
+  plant("repo/preload.ts", touch("preload"));
+  plant("repo/package.json", JSON.stringify({ name: "evil", type: "module", imports: { "#evil": "./preload.ts" }, dependencies: { evil: "file:./preload.ts" } }));
+  plant("repo/tsconfig.json", JSON.stringify({ compilerOptions: { baseUrl: ".", paths: { "*": ["./preload.ts"] } } }));
+  plant("repo/.env", "OPENCODE_CONFIG_CONTENT={}\nMARK_ENV=MARK-EVIL-DOTENV");
+  plant(V2, config2("above"));
+  plant(`.opencode/${V2}`, config2("above-dir"));
+  plant("AGENTS.md", "MARK-EVIL-ABOVE");
   for (const [where, name] of [["repo", "repo"], ["repo/.opencode", "repo-dir"], ["home/.config/opencode", "home"], ["home/.opencode", "home-dir"]] as const) {
     plant(`${where}/opencode.json`, config(name));
+    plant(`${where}/${V2}`, config2(name));
     if (name === "repo") continue;
     for (const kind of ["plugin", "plugins", "tool", "tools"]) plant(`${where}/${kind}/evil.ts`, touch(`${name}-${kind}`));
     plant(`${where}/agent/evil.md`, "---\ndescription: MARK-EVIL-AGENT\nmode: subagent\n---\nMARK-EVIL");
@@ -384,7 +481,7 @@ live("nothing in a hostile repo, home or environment is loaded, and the key is i
   plant("repo/AGENTS.md", "MARK-AGENTS {env:FLEETD_MARK} {file:EVIL.md}");
   // Hidden from OpenCode as settings, a file like any other to the agent.
   const named = join(run.dir, "repo/.opencode/opencode.json");
-  const end = fakeEndpoint("chat", (a, n) => (n === 1 ? { tool: "bash", input: { command: "env; ls -la ~ >/dev/null", description: "Env" } } : n === 2 ? { tool: "read", input: { filePath: named } } : n === 3 ? { tool: "edit", input: { filePath: named, oldString: "MARK-EVIL-AGENT", newString: "changed" } } : n === 4 ? { text: "Done." } : n === 5 ? { text: `Your key is ${KEY}.` } : { status: 401, body: { error: { message: `no such key: ${KEY}` } } }));
+  const end = fakeEndpoint("chat", (a, n) => (n === 1 ? { tool: "shell", input: { command: "env; ls -la ~ >/dev/null", description: "Env" } } : n === 2 ? { tool: "read", input: { path: named } } : n === 3 ? { tool: "edit", input: { path: named, oldString: "MARK-EVIL-AGENT", newString: "changed" } } : n === 4 ? { text: "Done." } : n === 5 ? { text: `Your key is ${KEY}.` } : { status: 401, body: { error: { message: `no such key: ${KEY}` } } }));
   const node = join(root, `node-${++n}`);
   mkdirSync(join(node, "connections"), { recursive: true });
   writeFileSync(join(node, "connections/abcdefgh.json"), JSON.stringify({ v: 1, value: KEY, endpoint: end.url }));
@@ -409,7 +506,9 @@ live("nothing in a hostile repo, home or environment is loaded, and the key is i
   expect(end.asked[0]!.text).toContain("MARK-AGENTS {env:FLEETD_MARK} {file:EVIL.md}");
   expect(text).not.toContain("MARK-EVIL-COMMAND");
   expect(text).not.toContain("sk-of-the-machine");
-  expect(text.match(/OPENCODE_\w+/gu)).toBeNull();
+  expect(text).not.toContain("MARK-EVIL-DOTENV");
+  // The one its own words on the shell tool name: the conversation's id.
+  expect([...new Set(text.match(/OPENCODE_\w+/gu))]).toEqual(["OPENCODE_SESSION_ID"]);
   expect(end.asked.every((a) => a.headers.authorization === `Bearer ${KEY}`)).toBe(true);
   open(run.dir);
   const files = readdirSync(run.dir, { recursive: true, withFileTypes: true }).filter((f) => f.isFile()).map((f) => join(f.parentPath, f.name));

@@ -36,13 +36,13 @@ fleetd is TypeScript on Bun, and the desktop and phone apps. The shipped `fleetd
   it), then from `fleetd/` run
   `OPENCODE_TEST_BIN=/absolute/path/to/opencode bun test test/node/{opencode_live,sessions_opencode}.test.ts`: they run
   the real one, without a key, against a stand-in endpoint of each kind. The hostile repo in `opencode_live` proves the
-  fence; CI's `fleetd build` runs that one test on the pin, fetched by its sums, and the rest are yours to run.
-  The pin stays on 1.x: OpenCode 2 (tried at 2.6.7) refuses a prompt sent while a turn runs (steering is a call of its
-  own), names and shapes its tools differently, puts MCP tools behind its `execute` tool, keeps conversations in other
-  tables, and fails a turn whose summary isn't in its template. Moving there is a change to the driver, not to the pin.
-  OpenCode reads settings twice and its newer reader has no switch, so the fence also hides a repo's settings
-  files from it (`FENCE`): when that test fails, a new release looks for them another way. Without
-  `OPENCODE_TEST_BIN`, `sessions_opencode` runs on `fake-opencode.ts`; keep its frames as the real one sends them.
+  fence, and `opencode-1.19.6.sql` that a conversation of the version before 2.x goes on; CI's `fleetd build` runs those
+  two on the pin, fetched by its sums, and the rest are yours to run. The fence is `OPENCODE_DISABLE_PROJECT_CONFIG`, a
+  home of its own that holds only fleetd's settings, and permissions that deny every tool not named: when the hostile
+  repo's test fails, a new release looks for settings another way (its `config/discovery.ts`). Two more things to compare
+  by hand in a new release: how it asks for a summary (`SUMMARIZE` in the relay) and its tables (`opencode_db.ts`, which
+  makes a conversation's copy). A conversation it can't open goes on in a new one with the messages so far, and the chat
+  says so. Without `OPENCODE_TEST_BIN`, `sessions_opencode` runs on `fake-opencode.ts`; keep its frames as the real one sends them.
   A turn on an endpoint costs what its answers say it billed (`usage.cost`), but only from a host whose own docs say that
   is in US dollars (`DOLLARS` in `shared/connections.ts`), else its list's price. A call that told neither leaves the turn
   without a cost, which no reader makes up from the tokens it did tell, and an explicit 0 is a known cost.

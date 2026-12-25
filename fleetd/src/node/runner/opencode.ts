@@ -28,10 +28,10 @@ function target(): string {
   return `${os}-${cpu}`;
 }
 
-/** `opencode --version`, with a home of the install's own and nothing of the machine's in its environment. */
+/** What `opencode --version` says ("opencode v2.6.7"), the number alone, with a home of the install's own and nothing of the machine's in its environment. */
 async function version(binary: string, home: string): Promise<string | undefined> {
   const proc = Bun.spawn([binary, "--version"], {
-    env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: home, OPENCODE_PURE: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_MODELS_FETCH: "1" },
+    env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: home, OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_MODELS_FETCH: "1" },
     cwd: home,
     stdin: "ignore",
     stdout: "pipe",
@@ -40,7 +40,7 @@ async function version(binary: string, home: string): Promise<string | undefined
     killSignal: "SIGKILL",
   });
   const [out, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
-  return code === 0 ? out.trim() : undefined;
+  return code === 0 ? out.trim().replace(/^opencode v/u, "") : undefined;
 }
 
 async function install(root: string, release: Release, get: Fetch): Promise<string> {

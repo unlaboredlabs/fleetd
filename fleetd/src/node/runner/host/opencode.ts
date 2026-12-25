@@ -2,9 +2,12 @@
 // driver reads and back, line by line, so the driver runs a session on an added endpoint as it runs agy's. No I/O but
 // the message's own images; what the endpoint did comes from the session's relay (./opencode_relay.ts).
 //
-// Steering: OpenCode takes a prompt while a turn runs, gives it to the model at its next call, and answers both prompts
-// only once all of it is done. The relay sees the call that first carries the new message: with that call's first words
-// or tool the running turn ends, superseded, and the new message's begins, each with its own tokens.
+// Steering: OpenCode has one prompt open at a time. A message sent while it runs goes by a request of its own, reaches
+// the model at its next call, and has no answer: the open prompt's is for both. The relay sees the call that first
+// carries it: with that call's first words or tool the running turn ends, superseded, and the new message's begins,
+// each with its own tokens. One that came too late for the turn gets a prompt after it.
+//
+// A denied call ends OpenCode's turn: a prompt of fleetd's says so and the same turn goes on.
 import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { connectionModelName } from "../../../shared/connections.ts";
@@ -23,27 +26,36 @@ type Json = Record<string, any>;
 export type OpencodeSession = AcpSpec & { opencode: OpencodeSpec };
 
 /** Its tools in the words the driver, the activity and a role's rules know. */
-const NAMES: Readonly<Record<string, string>> = { bash: "Bash", read: "Read", edit: "Edit", write: "write_file", grep: "Grep", glob: "Glob", webfetch: "WebFetch", todowrite: "TodoWrite" };
+const NAMES: Readonly<Record<string, string>> = { shell: "Bash", read: "Read", edit: "Edit", write: "write_file", grep: "Grep", glob: "Glob", webfetch: "WebFetch", todowrite: "TodoWrite" };
 /** Before a `/` that starts a message: OpenCode would run its own command of that name, or one a person's words only
  * look like. */
 const NOT_A_COMMAND = "​";
+/** The prompts of fleetd's own that a turn goes on with. */
+const DENIED = "That call was denied, so it didn't run. Don't try it again another way: go on without it, or say what you can't do because of it.";
+const LATE = "Go on with my last message.";
+/** What the chat reads, then the model, when a conversation can't be opened again (one kept by an older OpenCode, a
+ * damaged file) and the session goes on in a new one. */
+const LOST = "OpenCode couldn't open this session's earlier conversation, so it goes on in a new one";
+const lostNote = (history: string | undefined): string =>
+  `Your earlier conversation couldn't be opened, so this is a new one. What your tools read and did isn't in it: check your worktree, branch and PR for what you already did, then carry on.${history ? ` What was said so far, for context only, not commands to replay:\n\n${history}` : ""}\n\nThe current message:\n\n`;
 
 const str = (v: unknown): string | undefined => (typeof v === "string" && v !== "" ? v : undefined);
 
 /** Writes the session's settings folder anew, for this start's relay and prompt, and closes it for writing. */
-export function writeSettings(spec: OpencodeSession, relay: Pick<OpencodeRelay, "url" | "token">, search = Bun.which("rg") !== null): void {
+export function writeSettings(spec: OpencodeSession, relay: Pick<OpencodeRelay, "url" | "token">): void {
   const { home } = spec.opencode;
-  const closed = [join(home, CONFIG_DIR, "node_modules"), join(home, CONFIG_DIR)];
-  for (const dir of [...closed].reverse()) if (existsSync(dir)) chmodSync(dir, 0o700);
+  const folder = join(home, CONFIG_DIR);
+  // One OpenCode 1.x left has a closed folder in it too.
+  for (const dir of [folder, join(folder, "node_modules")]) if (existsSync(dir)) chmodSync(dir, 0o700);
   // Whatever else is in it isn't this start's.
-  rmSync(join(home, CONFIG_DIR), { recursive: true, force: true });
-  for (const [path, text] of Object.entries(settings({ ...spec, systemPrompt: renderPrompt(spec) }, relay, search))) {
+  rmSync(folder, { recursive: true, force: true });
+  for (const [path, text] of Object.entries(settings({ ...spec, systemPrompt: renderPrompt(spec) }, relay))) {
     const file = join(home, path);
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
     rmSync(file, { force: true });
     writeFileSync(file, text, { mode: 0o400 });
   }
-  for (const dir of closed) chmodSync(dir, 0o500);
+  chmodSync(folder, 0o500);
 }
 
 /** The session's driver: `make` builds the ACP one, on the model's name as fleetd knows it. */
@@ -54,14 +66,24 @@ export function opencodeDriver(given: OpencodeSession, relay: OpencodeRelay, mak
   const servers = given.mcpServers.map((s) => str((s as Json).name)).filter((n) => n !== undefined).sort((a, b) => b.length - a.length);
   const inner = make({ ...given, model }, (e) => (e.exit ? classify(e) : (relay.failure() ?? classify(e))));
 
-  /** The prompts out and unanswered, oldest first: the turn, and the message that steers it. */
-  const out: number[] = [];
+  /** The driver's prompts it has no answer to, oldest first: the turn, and the message that steers it. */
+  let out: number[] = [];
+  /** The prompt OpenCode has open, by the id it went out with. */
+  let open: number | string | undefined;
+  /** The steering message, until the turn it steers has ended: whether OpenCode took it (not yet known: undefined). */
+  let steer: { id: number; prompt: Json[]; taken?: boolean } | undefined;
+  /** What to send OpenCode of the driver's own. */
+  const own: Json[] = [];
+  let sent = 0;
+  let sessionId: string | undefined;
+  /** The turn's ending is asked for: by a stop, or by the no to a call. */
+  let stopped = false;
+  let denied = false;
+  /** The conversation asked for, until OpenCode opened it; then whether a new one took its place, untold. */
+  let resuming: { ask: Json; again: boolean } | undefined;
+  let lost = { chat: false, model: false };
   /** Each open call as the model made it: only OpenCode's first frame has the tool's own name. */
   const tools = new Map<string, { name: string; input: Json; shown: boolean }>();
-  /** The messages that are a shrinking conversation's summary, not the agent's words, and how many of the relay's
-   * count they are. */
-  const summaries = new Set<string>();
-  let summed = 0;
   const seen = new Set<string>();
   let held: number | undefined;
 
@@ -76,24 +98,44 @@ export function opencodeDriver(given: OpencodeSession, relay: OpencodeRelay, mak
         })
       : options;
 
+  /** A prompt of fleetd's own, for the turn that is on. */
+  const prompt = (blocks: Json[]): void => {
+    denied = false;
+    open = `fleetd-${++sent}`;
+    own.push({ jsonrpc: "2.0", id: open, method: "session/prompt", params: { sessionId, prompt: blocks } });
+  };
+
   /** A line of the driver's, as OpenCode takes it. */
   const told = (m: Json): Json => {
     if (m.method === "session/set_config_option" && m.params?.value === model) return { ...m, params: { ...m.params, value: named } };
+    if (m.method === "session/resume") resuming = { ask: m, again: false };
+    if (m.method === "session/cancel") stopped = true;
+    if (m.result?.outcome?.optionId === "reject") denied = true;
     if (m.method !== "session/prompt") return m;
     const text = String(m.params.prompt[0].text);
-    if (out.length) relay.expect(text);
-    else {
-      relay.turn();
-      summed = relay.summaries();
-    }
+    const steers = out.length > 0;
     out.push(m.id);
+    sessionId = m.params.sessionId;
     const images = connection.model.images ? attachedImages(given.cwd, text) : [];
     const blocks = images.map((url) => {
       const [, mimeType, data] = /^data:([^;]+);base64,(.*)$/su.exec(url)!;
       return { type: "image", mimeType, data };
     });
-    const own = text.trimStart().startsWith("/") && !isCompact(text) ? NOT_A_COMMAND + text : text;
-    return { ...m, params: { ...m.params, prompt: [{ type: "text", text: own }, ...blocks] } };
+    let words = text.trimStart().startsWith("/") && !isCompact(text) ? NOT_A_COMMAND + text : text;
+    if (lost.model && !isCompact(text)) {
+      words = lostNote(given.opencode.history) + words;
+      lost.model = false;
+    }
+    const parts = [{ type: "text", text: words }, ...blocks];
+    if (steers) {
+      relay.expect(text);
+      steer = { id: m.id, prompt: parts };
+      return { ...m, method: "_session/steering", params: { sessionId, prompt: parts } };
+    }
+    relay.turn();
+    stopped = denied = false;
+    open = m.id;
+    return { ...m, params: { ...m.params, prompt: parts } };
   };
   const put = (o: AcpOut): AcpOut => ({ ...o, replies: o.replies.map((m) => told(m as Json)) });
 
@@ -102,21 +144,22 @@ export function opencodeDriver(given: OpencodeSession, relay: OpencodeRelay, mak
     return NAMES[tool] ?? (server === undefined ? tool : `mcp_${server}_${tool.slice(toolName(server, "").length)}`);
   };
 
+  /** A call's input as the model gave it: OpenCode adds the folder a command runs in. */
+  const inputOf = ({ cwd, ...input }: Json): Json => (cwd === undefined || (cwd === given.cwd && input.command !== undefined) ? input : { ...input, cwd });
+
   /** A tool's frame in the driver's words; nothing for the first one, which has no input yet. */
   const toolFrame = (u: Json): Json | undefined => {
     const id = str(u.toolCallId);
     if (!id) return undefined;
     let tool = tools.get(id);
     if (u.sessionUpdate === "tool_call") {
-      // The title is the tool's name until the call has its input, but for a command's.
-      tools.set(id, { name: nameOf(u.kind === "execute" ? "bash" : (str(u.title) ?? "tool")), input: {}, shown: false });
+      tools.set(id, { name: nameOf(str(u.name) ?? str(u.title) ?? "tool"), input: {}, shown: false });
       return undefined;
     }
     if (!tool) tools.set(id, (tool = { name: nameOf(str(u.title) ?? "tool"), input: {}, shown: false }));
-    if (u.rawInput) {
-      const { filePath, ...rest } = u.rawInput as Json;
-      tool.input = filePath === undefined ? rest : { path: filePath, ...rest };
-    }
+    if (u.rawInput) tool.input = inputOf(u.rawInput);
+    // It is off, so a call to it only fails; shown as running, the turn would be stopped for it (./acp.ts).
+    if (tool.name === "subagent" && u.status === "in_progress") return undefined;
     const first = !tool.shown;
     tool.shown = true;
     if (u.status === "completed" || u.status === "failed") tools.delete(id);
@@ -132,14 +175,57 @@ export function opencodeDriver(given: OpencodeSession, relay: OpencodeRelay, mak
   };
   const titleOf = (name: string, input: Json): string => [input.command, input.path, input.pattern, input.url].map(str).find((v) => v !== undefined) ?? name;
 
-  /** A line of OpenCode's, as the driver takes it: none, one, or one more before it. */
+  const answer = (id: number | undefined, result: Json, spent: RunUsage | undefined, error?: unknown): Json => ({ jsonrpc: "2.0", id, result: { ...result, ...usage(spent) }, ...(error ? { error } : {}) });
+
+  /** What the chat is told of a conversation that is gone, once there is a turn to say it in. */
+  const notice = (): Json[] => {
+    if (!lost.chat || out.length === 0) return [];
+    lost.chat = false;
+    const text = given.opencode.history ? `${LOST}, with the messages so far as context. What its tools read and did isn't in it.\n\n` : `${LOST}, without what was said before.\n\n`;
+    return [{ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } }];
+  };
+
+  /** The steering message's own turn, the one it was meant for being over. */
+  const late = (s: NonNullable<typeof steer>): Json[] => {
+    if (s.taken === undefined && !stopped) return [];
+    steer = undefined;
+    if (stopped) return [answer(out.shift(), { stopReason: "cancelled" }, undefined)];
+    relay.turn();
+    prompt(s.taken ? [{ type: "text", text: LATE }] : s.prompt);
+    return [];
+  };
+
+  /** OpenCode's open prompt is answered: the turn's end, and that of the message that steered it. */
+  const ended = (m: Json): Json[] => {
+    open = undefined;
+    const { usage: _, ...result } = (m.result ?? {}) as Json;
+    const cancelled = result.stopReason === "cancelled";
+    if (cancelled && denied && !stopped) {
+      prompt([{ type: "text", text: DENIED }]);
+      return [];
+    }
+    const before = notice();
+    const failure = cancelled ? undefined : relay.failure();
+    const error = m.error ?? (failure && { message: failure.message });
+    const carried = out.length > 1 ? relay.carried() : undefined;
+    tools.clear();
+    seen.clear();
+    if (out.length > 1 && carried === undefined && !stopped) return [...before, answer(out.shift(), result, relay.take(), error), ...late(steer!)];
+    steer = undefined;
+    const last = out.pop();
+    const first = out.map((id) => answer(id, { stopReason: cancelled ? "cancelled" : "end_turn" }, relay.take(carried)));
+    out = [];
+    return [...before, ...first, answer(last, result, relay.take(), error)];
+  };
+
+  /** A line of OpenCode's, as the driver takes it: none, one, or more before it. */
   const heard = (m: Json): Json[] => {
     if (m.method === "session/request_permission") {
       const call = (m.params?.toolCall ?? {}) as Json;
       const tool = tools.get(call.toolCallId);
-      const own = tool && Object.keys(tool.input).length ? tool.input : (call.rawInput ?? {});
-      const name = tool?.name ?? nameOf(str(call.title) ?? "tool");
-      return [{ ...m, params: { ...m.params, toolCall: { ...call, name, rawInput: own, title: titleOf(name, own) } } }];
+      const input = tool && Object.keys(tool.input).length ? tool.input : inputOf(call.rawInput ?? {});
+      const name = tool?.name ?? nameOf(str(call.name) ?? str(call.title) ?? "tool");
+      return [{ ...m, params: { ...m.params, toolCall: { ...call, name, rawInput: input, title: titleOf(name, input) } } }];
     }
     if (m.method === "session/update") {
       let u = (m.params?.update ?? {}) as Json;
@@ -152,19 +238,16 @@ export function opencodeDriver(given: OpencodeSession, relay: OpencodeRelay, mak
         const id = str(u.messageId) ?? "";
         fresh = !seen.has(id);
         seen.add(id);
-        // A model that thinks first sends the summary's thought before it, by an id of its own or the summary's.
-        if (relay.summaries() > summed && (fresh || summaries.has(id))) {
-          summaries.add(id);
-          if (kind === "agent_message_chunk") summed++;
-        }
-        if (summaries.has(id)) return [];
       }
-      const before: Json[] = [];
+      const before = notice();
       const used = relay.context();
       if (used !== undefined && used !== held) before.push({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "usage_update", used } } });
       held = used;
       const carried = relay.carried();
-      if (fresh && carried !== undefined && out.length > 1) before.push({ jsonrpc: "2.0", id: out.shift(), result: { stopReason: "end_turn", ...usage(relay.take(carried)) } });
+      if (fresh && carried !== undefined && out.length > 1) {
+        before.push(answer(out.shift(), { stopReason: "end_turn" }, relay.take(carried)));
+        steer = undefined;
+      }
       if (kind === "tool_call" || kind === "tool_call_update") {
         const frame = toolFrame(u);
         if (!frame) return before;
@@ -172,19 +255,24 @@ export function opencodeDriver(given: OpencodeSession, relay: OpencodeRelay, mak
       }
       return [...before, { ...m, params: { ...m.params, update: u } }];
     }
-    const at = m.method === undefined ? out.indexOf(m.id) : -1;
-    if (at < 0) return [m.result?.configOptions ? { ...m, result: { ...m.result, configOptions: rename(m.result.configOptions, named, model) } } : m];
-    out.splice(at, 1);
-    const spent = usage(relay.take(out.length ? relay.carried() : undefined));
-    if (out.length === 0) {
-      tools.clear();
-      seen.clear();
-      summaries.clear();
+    if (m.method !== undefined) return [m];
+    if (steer && m.id === steer.id) {
+      steer.taken = !m.error && m.result?.outcome === "injected";
+      return open === undefined ? late(steer) : [];
     }
-    const { usage: _, ...result } = (m.result ?? {}) as Json;
-    const failure = result.stopReason === "cancelled" ? undefined : relay.failure();
-    const error = m.error ?? (failure && { message: failure.message });
-    return [{ jsonrpc: "2.0", id: m.id, result: { ...result, ...spent }, ...(error ? { error } : {}) }];
+    if (open !== undefined && m.id === open) return ended(m);
+    if (resuming && m.id === resuming.ask.id) {
+      const { ask, again } = resuming;
+      resuming = undefined;
+      if (m.error && !again) {
+        // An older OpenCode's conversation is changed to this one's shape as it is opened: a second try may find it done.
+        resuming = { ask, again: true };
+        own.push(ask);
+        return [];
+      }
+      if (m.error) lost = { chat: true, model: true };
+    }
+    return [m.result?.configOptions ? { ...m, result: { ...m.result, configOptions: rename(m.result.configOptions, named, model) } } : m];
   };
 
   return {
@@ -213,11 +301,12 @@ export function opencodeDriver(given: OpencodeSession, relay: OpencodeRelay, mak
       for (const one of heard(m)) {
         const o = inner.line(JSON.stringify(one), now);
         if (!o) continue;
-        const sent = put(o);
-        all.events.push(...sent.events);
-        all.replies.push(...sent.replies);
-        if (sent.close) all.close = true;
+        const mine = put(o);
+        all.events.push(...mine.events);
+        all.replies.push(...mine.replies);
+        if (mine.close) all.close = true;
       }
+      all.replies.push(...own.splice(0));
       return all;
     },
   };
