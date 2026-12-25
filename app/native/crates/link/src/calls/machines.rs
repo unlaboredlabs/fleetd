@@ -4,6 +4,7 @@
 //! changed. An update that goes on is read twice a second while it is on show, as each of its parts takes about one.
 
 mod add;
+mod here;
 mod keys;
 mod now;
 #[cfg(test)]
@@ -15,6 +16,7 @@ use std::time::Duration;
 
 pub use add::{Found, From, How, Plan, Run, Standing as StepState, Step};
 use add::Runs;
+pub use here::{HERE, Here, Holds, Went};
 pub use keys::{Code, CodeState, Line, SignIn};
 pub use now::{
     Boxes, Check, Computer, Done as SetupDone, Fix, Host, Hosted, Hosting, Level, Link, Mac, Off, On, Phone,
@@ -50,8 +52,10 @@ pub enum What {
     Hosts,
     /// How the code of [`Act::Code`] stands.
     Code,
+    /// What this computer is to the workspace.
+    Here,
 }
-const WHATS: usize = What::Code as usize + 1;
+const WHATS: usize = What::Here as usize + 1;
 
 /// Agents start and end all the time: what they change is read once for all of a moment's.
 const SETTLE: Duration = Duration::from_secs(1);
@@ -78,6 +82,7 @@ impl What {
             What::Runs => "machine_add_status",
             What::Hosts => "machine_hosts",
             What::Code => "mac_code_status",
+            What::Here => "hub_info",
         }
     }
 
@@ -89,7 +94,7 @@ impl What {
             What::Roles => machine || kind == "browser.session",
             What::Checks => machine || kind == "doctor.changed",
             What::Setup => matches!(kind, "people.changed" | "doctor.changed"),
-            What::Boxes | What::Code => false,
+            What::Boxes | What::Code | What::Here => false,
             What::Update => kind == "hub.update",
             What::Runs => kind == "machine_add.step",
             What::Hosts => matches!(kind, "machine.online" | "machine.removed"),
@@ -111,6 +116,8 @@ pub enum Ask {
     /// Just this, once more.
     Read(What),
     Do(Act),
+    /// Makes this computer the machine of this name. How it goes is a [`Heard::Run`] called [`HERE`].
+    Join(String),
     /// Signs in on a machine; with the code its page showed, ends that. How it went is of [`Act::SignIn`].
     SignIn {
         machine: String,
@@ -297,8 +304,9 @@ pub enum Heard {
     Boxes(Result<Boxes, Trouble>),
     Update(Box<Result<Update, Trouble>>),
     Runs(Vec<Run>),
-    /// The one just started.
+    /// The one just started, or this computer's at each step.
     Run(Run),
+    Here(Here),
     Hosts(Result<Vec<Found>, Trouble>),
     Plan(Plan),
     Line(Line),
@@ -322,6 +330,10 @@ pub enum Tag {
     /// Whether the Mac took its code meanwhile.
     Taken,
     Did(Act),
+    /// What this computer is was looked up.
+    Here(Here),
+    /// Of this computer's own join.
+    Join(Went),
 }
 
 #[derive(Default)]
@@ -333,6 +345,7 @@ pub struct Area {
     follows: bool,
     /// The Mac's code that is on show, to ask how it stands.
     code: Option<Once>,
+    here: here::Mine,
     /// When each machine's link came up, as last said: a quick restart moves only this, its status stays online.
     since: BTreeMap<String, String>,
     macs: Vec<(String, Vec<Check>)>,
@@ -432,6 +445,7 @@ impl super::Area for Area {
                     desk.call(tool, &input, act.timeout(), Tag::Did(act));
                 }
             }
+            Ask::Join(id) => self.here.join(desk, id),
             Ask::SignIn { machine, by, code } => {
                 let tool = match by {
                     By::Claude => "machine_claude_login",
@@ -454,6 +468,13 @@ impl super::Area for Area {
 
     fn answer(&mut self, desk: &mut dyn Desk<Self>, tag: Tag, got: Result<Json<'_>, CallError>) {
         match tag {
+            Tag::Got(What::Here, _) => {
+                self.here.look(desk, got.ok());
+                if self.reads[What::Here as usize].came() {
+                    self.fetch(desk, What::Here);
+                }
+            }
+            Tag::Join(went) => self.here.answer(desk, &went, got),
             // Of a code that was replaced meanwhile: it says nothing of the one on show.
             Tag::Got(What::Code, code) if code != self.code => {}
             Tag::Got(what, _) => {
@@ -484,7 +505,7 @@ impl super::Area for Area {
                 }
                 desk.say(Heard::Done(act, how));
             }
-            Tag::Settled(_) | Tag::Follow | Tag::Taken => {}
+            Tag::Settled(_) | Tag::Follow | Tag::Taken | Tag::Here(_) => {}
         }
     }
 
@@ -558,6 +579,8 @@ impl super::Area for Area {
                 self.waits[What::Code as usize] = false;
                 self.read(desk, What::Code);
             }
+            Tag::Here(it) => desk.say(Heard::Here(it)),
+            Tag::Join(went) => self.here.back(desk, went),
             Tag::Got(..) | Tag::Did(_) => {}
         }
     }
@@ -575,6 +598,8 @@ pub fn told(what: What, got: Result<Json<'_>, Trouble>) -> Option<Heard> {
         What::Runs => Heard::Runs(got.ok().and_then(Runs::wire)?.runs),
         What::Hosts => Heard::Hosts(read(got, add::hosts)),
         What::Code => Heard::CodeIs(got.ok().and_then(keys::CodeIs::wire)?.state),
+        // It takes a look at this computer too.
+        What::Here => return None,
     })
 }
 
@@ -633,6 +658,7 @@ pub const CALLS: &[&str] = &[
     "machine_antigravity_login",
     "mac_code_create",
     "mac_code_status",
+    "hub_info",
     "sandbox_connect",
 ];
 
@@ -642,5 +668,6 @@ pub fn shapes() -> Vec<Shape> {
     out.extend(update::shapes());
     out.extend(add::shapes());
     out.extend(keys::shapes());
+    out.extend(here::shapes());
     out
 }
