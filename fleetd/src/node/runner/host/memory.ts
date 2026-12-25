@@ -6,7 +6,8 @@
 //
 // At a memory cap the kernel kills the process that holds the most there, and fleetd nothing: the scope stays
 // (`OOMPolicy=continue`), so the agent and the rest of its session run on. Which command filled the cap can't be told
-// from sizes: a dev server or a browser goes up and down as well, and what forked processes share counts for each.
+// from sizes: a dev server or a browser goes up and down as well, and what forked processes share counts for each. Where
+// all a command's processes are smaller than the host or the agent's program, those are the largest, and the session ends.
 //
 // At the most tasks the host ends the command that holds more than half of them, with everything it started, and nothing
 // else (a `git clone` that started itself over and over); where no command does, it ends none. The command's own output

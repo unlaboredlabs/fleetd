@@ -198,8 +198,8 @@ Agents on one machine share its CPUs, memory and disk:
 - **Runaway commands** (Linux): one agent may use at most half of the machine's memory (at least 12 GB, where the
   machine has it) and 4,096 processes and threads, or 128 for each core if that is more. All agents together leave the
   machine a quarter of its memory. A command that keeps starting processes until it reaches that limit is ended with
-  everything it started; at a memory limit, the largest process is. The agent is told why and carries on, and so does
-  everything else. This needs systemd. macOS has no such limit for a group of processes, so there a runaway command is
+  everything it started; at a memory limit, the largest process is. The agent is told why and carries on, unless that
+  process was its own, and so does everything else. This needs systemd. macOS has no such limit for a group of processes, so there a runaway command is
   held back only by the turns builds and heavy runs take.
 - **Scratch space**: each agent's `TMPDIR` is on disk, never in `/tmp`.
 
