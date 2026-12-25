@@ -91,7 +91,6 @@
   "test/cli_only.test.ts": 338,
   "test/clone_token.test.ts": 344,
   "test/cloud-removed.test.ts": 772,
-  "test/cloud_pin.test.ts": 245,
   "test/code_question.test.ts": 671,
   "test/compare/areas.test.ts": 705,
   "test/compare/areas_hub.test.ts": 1970,

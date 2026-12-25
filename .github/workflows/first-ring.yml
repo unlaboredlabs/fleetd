@@ -1,11 +1,13 @@
-# The first ring's self-check (D701, .github/release/first-ring.ts): after each edge build, a throwaway workspace and
-# node on this runner, set up from the build everyone may run (.github/release/first-ring.sh), update themselves to the
-# newest build the way every workspace does. When the workspace came up healthy on it, passed its self-check and its
-# node took it too, the build passes (rollout.yml action=pass), and the rollout's ticker carries it through the cloud's
-# check and the 10/50/100% stages. A build that fails stays held, and nobody takes it; the next build gets its own run.
-# No machine of ours takes part, so none that is off holds every build back (until Dec 3 2026 fleetd's own
-# self-hosted workspace on the devbox ran this check, and builds waited on it once it was gone). Check a build again,
-# or another one, by hand:
+# The first ring's self-check (D701, .github/release/first-ring.ts): after each Edge run, however it ended, every listed
+# build of the last day that nothing has checked yet gets a throwaway workspace and node on a runner of its own, set up
+# from the build everyone may run (.github/release/first-ring.sh), which update themselves to it the way every workspace
+# does. When the workspace came up healthy on it, passed its self-check and its node took it too, the build passes
+# (rollout.yml action=pass), and the rollout's ticker carries it through the cloud's check and the 10/50/100% stages. A
+# build that fails stays held, and nobody takes it. Until Dec 25 only the newest build was checked, and only after an
+# Edge run that succeeded: one whose run was cut off after it was listed was never checked, and what waited for its
+# check waited for nothing. No machine of ours takes part, so none that is off holds every build back (until Dec 3 2026
+# fleetd's own self-hosted workspace on the devbox ran this check, and builds waited on it once it was gone). Check one
+# build, also one that failed, by hand:
 #
 #   gh workflow run first-ring.yml -R unlaboredlabs/fleetd -f build=0.9.4
 #
@@ -22,10 +24,11 @@ on:
       - .github/workflows/first-ring.yml
       - .github/release/first-ring.sh
       - .github/release/first-ring.ts
+      - .github/release/net.sh
   workflow_dispatch:
     inputs:
       build:
-        description: The build to check, as 0.9.4 (default the newest that may be taken)
+        description: The build to check, as 0.9.4 (default each of the last day that nothing has checked)
         type: string
         default: ""
       dry_run:
@@ -33,25 +36,29 @@ on:
         type: boolean
         default: false
 
-# One at a time: a run that waits is replaced by a newer one, which checks the newest build anyway.
+# After Edge runs, one at a time: a run that waits is replaced by a newer one, which checks what it would have. One by
+# hand waits for nobody and is replaced by none.
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('first-ring-{0}', github.ref) || 'first-ring' }}
+  group: ${{ github.event_name == 'workflow_run' && 'first-ring' || format('first-ring-{0}', github.event_name == 'pull_request' && github.ref || github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
-  # rollout.yml action=pass.
-  actions: write
 
 jobs:
-  check:
+  plan:
+    # An Edge run that was skipped (a CI completion that builds nothing) published nothing.
     if: >-
       github.repository == 'unlaboredlabs/fleetd' &&
-      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
+      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'skipped')
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    env:
-      DRY: ${{ (github.event_name == 'pull_request' || inputs.dry_run == true) && '1' || '' }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # Its own earlier runs: which builds failed.
+      actions: read
+    outputs:
+      checks: ${{ steps.plan.outputs.checks }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -69,33 +76,78 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BUILD: ${{ inputs.build }}
-          FIRST_RING_DRY_RUN: ${{ env.DRY }}
+          FIRST_RING_DRY_RUN: ${{ (github.event_name == 'pull_request' || inputs.dry_run == true) && '1' || '' }}
         run: |
-          gh release download edge -R "$GITHUB_REPOSITORY" -p rollout.json -O "$RUNNER_TEMP/rollout.json"
-          bun .github/release/first-ring.ts plan "$RUNNER_TEMP/rollout.json" "$BUILD" | tee -a "$GITHUB_OUTPUT"
-      - name: Set up the workspace and its node on ${{ steps.plan.outputs.from }}
-        if: steps.plan.outputs.check == 'true'
+          set -o pipefail
+          . .github/release/net.sh
+          cd "$RUNNER_TEMP"
+          gh release download edge -R "$GITHUB_REPOSITORY" -p rollout.json -O rollout.json --clobber
+          # The failed steps of the last day's failed runs; without an answer nothing is checked, and the next Edge run
+          # looks again: a build that failed is never tried until it passes.
+          since="$(date -u -d '25 hours ago' +%Y-%m-%dT%H:%M:%SZ)"
+          runs="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/first-ring.yml/runs?status=failure&created=%3E%3D$since&per_page=100" \
+            --jq '.workflow_runs[] | select(.event != "pull_request") | .id')"
+          : >failed
+          for run in $runs; do
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?filter=all&per_page=100" \
+              --jq '.jobs[].steps[]? | select(.conclusion == "failure") | .name' >>failed
+          done
+          bun "$GITHUB_WORKSPACE/.github/release/first-ring.ts" plan rollout.json failed "$BUILD" | tee -a "$GITHUB_OUTPUT"
+
+  check:
+    name: check ${{ matrix.build }}
+    needs: plan
+    if: needs.plan.outputs.checks != '[]'
+    strategy:
+      # One build's failure says nothing about another's.
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.checks) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      # rollout.yml action=pass.
+      actions: write
+    env:
+      DRY: ${{ (github.event_name == 'pull_request' || inputs.dry_run == true) && '1' || '' }}
+      BUILD: ${{ matrix.build }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/release
+            fleetd/src
+            fleetd/package.json
+          sparse-checkout-cone-mode: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.3
+      - name: Set up the workspace and its node on ${{ matrix.from }}
         env:
-          FROM_BUILD: ${{ steps.plan.outputs.from }}
-          FROM_ASSET: ${{ steps.plan.outputs.from_asset }}
-          FROM_SHA256: ${{ steps.plan.outputs.from_sha256 }}
+          FROM_BUILD: ${{ matrix.from }}
+          FROM_ASSET: ${{ matrix.from_asset }}
+          FROM_SHA256: ${{ matrix.from_sha256 }}
           PORT: "4790"
           KEY_OUT: ${{ runner.temp }}/admin.key
         run: .github/release/first-ring.sh
-      - name: Update them to ${{ steps.plan.outputs.build }} and check
-        if: steps.plan.outputs.check == 'true'
+      # The plan reads this step's name back (first-ring.ts failedIn): a build that failed here isn't tried again by
+      # itself. A dry run's says so, and counts for nothing.
+      - name: Update them to ${{ matrix.build }} and check${{ env.DRY == '1' && ' (dry run)' || '' }}
         env:
           # From the release's rollout.json: through the environment, never written into the script.
-          VERSION: ${{ steps.plan.outputs.version }}
+          VERSION: ${{ matrix.version }}
         run: bun .github/release/first-ring.ts check http://127.0.0.1:4790 "$RUNNER_TEMP/admin.key" "$VERSION"
-      - name: Pass ${{ steps.plan.outputs.build }}
-        if: steps.plan.outputs.check == 'true' && env.DRY != '1'
+      - name: Pass ${{ matrix.build }}
+        if: env.DRY != '1'
         env:
           GH_TOKEN: ${{ github.token }}
-          BUILD: ${{ steps.plan.outputs.build }}
-        run: gh workflow run rollout.yml -R "$GITHUB_REPOSITORY" -f action=pass -f build="$BUILD"
+        run: |
+          . .github/release/net.sh
+          gh workflow run rollout.yml -R "$GITHUB_REPOSITORY" -f action=pass -f build="$BUILD"
       - name: What the workspace and its node said
-        if: always() && steps.plan.outputs.check == 'true'
+        if: always()
         run: |
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
           journalctl --user --no-pager -n 300 -u 'fleetd-*' || true

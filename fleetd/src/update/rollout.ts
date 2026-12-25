@@ -94,13 +94,13 @@ export function percentAt(b: RolloutBuild, now: number): number {
 /** The bucket, 0-99, a hub's rollout id falls in. */
 export const bucketOf = (id: string): number => createHash("sha256").update(id).digest().readUInt32BE(0) % 100;
 
-/** Who picks: its ring, its bucket and its speed. */
-export type Picker = { ring: Ring; bucket: number; speed: Speed; /** Where it keeps the serial of the newest rollout it read (readRollout). */ serialAt?: string };
+/** Who picks: its ring, its bucket and its speed. `build`: the one build the first ring's workspace is there to check. */
+export type Picker = { ring: Ring; build?: string; bucket: number; speed: Speed; /** Where it keeps the serial of the newest rollout it read (readRollout). */ serialAt?: string };
 
 /** `b` may reach `who` at `now`. */
 export function reaches(b: RolloutBuild, who: Picker, now: number): boolean {
   if (b.haltedAt !== undefined || b.pulledAt !== undefined) return false;
-  if (who.ring === "first") return true;
+  if (who.ring === "first") return who.build === undefined || b.build === who.build;
   if (who.bucket >= percentAt(b, now)) return false;
   return who.speed !== "steady" || (now - ms(b.publishedAt) >= STEADY_MS && b.wasHalted !== true);
 }
