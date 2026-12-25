@@ -20,15 +20,37 @@ describe("a release build from a branch", () => {
   });
 });
 
+/** An empty folder with these commands standing in for the real ones, and a job's environment file in it. */
+const stand = (commands: Readonly<Record<string, string>>) => {
+  const dir = mkdtempSync(join(tmpdir(), "release-"));
+  mkdirSync(join(dir, "bin"));
+  for (const [name, body] of Object.entries(commands)) writeFileSync(join(dir, "bin", name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  return { dir, env: { ...process.env, PATH: `${join(dir, "bin")}:${process.env["PATH"] ?? ""}`, GITHUB_ENV: join(dir, "env"), GITHUB_STEP_SUMMARY: "" } };
+};
+
 describe("what a release sends fleetd's makers", () => {
-  it("is nothing until the stores' privacy answers say it: no release sets the flag", () => {
-    // Changing this test is the step that says App Store Connect's and Play's answers were changed first (mobile-env.sh).
+  it("is switched on in one place, for every build and update, before the runtime version that keeps updates to such builds", () => {
+    // What leaves the phone is what App Store Connect's and Google Play's privacy answers say: they change first.
     const setting = /^(?!\s*#).*EXPO_PUBLIC_FLEETD_SHARE_USAGE["']?\s*[:=](?![=+-])/mu;
     expect("  EXPO_PUBLIC_FLEETD_SHARE_USAGE: 1").toMatch(setting);
-    expect('  echo "EXPO_PUBLIC_FLEETD_SHARE_USAGE=1" >> "$GITHUB_ENV"').toMatch(setting);
     const files = [...["workflows", "release"].flatMap((d) => readdirSync(new URL(`../../../.github/${d}`, import.meta.url)).map((f) => `${d}/${f}`))].filter((f) => /\.(?:ya?ml|sh|mjs|ts)$/u.test(f));
-    expect(files).toContain("release/mobile-env.sh");
-    for (const file of files) expect(read(file).replaceAll(/\$\{EXPO_PUBLIC_FLEETD_SHARE_USAGE:[^}]*\}/gu, ""), file).not.toMatch(setting);
+    expect(files.filter((f) => setting.test(read(f).replaceAll(/\$\{EXPO_PUBLIC_FLEETD_SHARE_USAGE:[^}]*\}/gu, "")))).toEqual(["release/mobile-env.sh"]);
+
+    // The runtime version is resolved with it, and the job's later steps have it.
+    const { dir, env } = stand({ npx: 'echo "shares=$EXPO_PUBLIC_FLEETD_SHARE_USAGE"', jq: "cat" });
+    execFileSync("bash", [fileURLToPath(new URL("../../../.github/release/mobile-env.sh", import.meta.url)), "ios", "android"], { cwd: dir, env });
+    expect(readFileSync(join(dir, "env"), "utf8").split("\n").filter((l) => !l.startsWith("FLEETD_"))).toEqual(["EXPO_PUBLIC_FLEETD_SHARE_USAGE=1", "RUNTIME_IOS=shares=1", "RUNTIME_ANDROID=shares=1", ""]);
+  });
+
+  it.each(["mobile-release", "build-release"])("goes without readable places, and says so, where %s has no key to upload the maps with", (name) => {
+    const script = /HOG_PERSONAL_API_KEY: .*\n {8}run: \|\n((?: {10}.*\n)+)/u.exec(read(`workflows/${name}.yml`))?.[1];
+    const run = (key: string) => {
+      const { dir, env } = stand({ npx: 'echo "uploads: $*"' });
+      mkdirSync(join(dir, "maps"));
+      return execFileSync("bash", ["-e", "-c", script ?? "exit 1"], { cwd: dir, env: { ...env, HOG_PERSONAL_API_KEY: key }, encoding: "utf8" });
+    };
+    expect(run("")).toMatch(/^::warning::No POSTHOG_API_KEY secret: .*\n$/u);
+    expect(run("a-key")).toMatch(/^uploads: --yes hog@\d+\.\d+\.\d+ error-tracking upload --kind hermes maps\n$/u);
   });
 
   it("is read with a map under the id the app gives, without our source's text, and never published with the update", () => {
