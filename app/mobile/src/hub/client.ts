@@ -14,7 +14,7 @@
 // `browser_frame`s, and a person's touches on a screen they took over go as `browser_input`. While the live screens'
 // sheet shows, the hub sends each live screen's small picture a few times a minute (`screen_thumbs`, sent again on
 // each ready, as the desktop's main does), as `screen_thumb`s.
-import { leadLaneId, refusedWords, type BrowserFrame, type BrowserInput, type CallOutcome, type ChatDelta, type FleetStatus, type HubError, type HubEvent, type HubState, type LiveFrame, type ProjectRef, type ScreenThumb, type ToolInput, type ToolName, type ToolOutput } from "../desktop";
+import { leadLaneId, refusedWords, type AppAnalytics, type BrowserFrame, type BrowserInput, type CallOutcome, type ChatDelta, type FleetStatus, type HubError, type HubEvent, type HubState, type LiveFrame, type ProjectRef, type ScreenThumb, type ToolInput, type ToolName, type ToolOutput } from "../desktop";
 import { perfMark, perfOn } from "../openPerf";
 import { MAX_FPS, type Navigation } from "../screen";
 import { DEFLATE_FEATURE, FrameInflater } from "./inflate";
@@ -149,7 +149,7 @@ interface Spare {
 }
 
 type ServerFrame =
-  | { t: "ready"; protocol: number; version?: string; features?: string[] }
+  | { t: "ready"; protocol: number; version?: string; features?: string[]; analytics?: AppAnalytics }
   | ({ t: "snapshot" } & FleetStatus)
   | ({ t: "event" } & HubEvent)
   | { t: "result"; id: string; output: unknown }
@@ -573,6 +573,7 @@ export class HubClient {
           protocol: frame.protocol,
           ...(frame.version === undefined ? {} : { version: frame.version }),
           ...(frame.features === undefined ? {} : { features: frame.features }),
+          ...(frame.analytics === undefined ? {} : { analytics: frame.analytics }),
         });
         this.#screens = frame.features?.includes(SCREENS_FEATURE) === true;
         this.#frameAcks = frame.features?.includes(FRAME_ACKS_FEATURE) === true;

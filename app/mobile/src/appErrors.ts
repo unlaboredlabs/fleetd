@@ -5,10 +5,13 @@
 // happens, before it is sent, so one the app ends on (a fatal) goes when it next starts. Pure, so tested
 // (appErrors.test.ts); appErrorsDevice.ts gives it the phone's file, build and handler.
 import type { AppErrorReport, HubError } from "./desktop";
+import type { Mark } from "./metrics";
 import { splitOf } from "./split";
 
 /** How many reports wait on the phone at most: the newest. */
 export const PENDING_MAX = 20;
+/** A report as the phone keeps it, with where it may go besides the workspace (metrics.ts), which the workspace isn't sent. */
+export type KeptReport = AppErrorReport & { readonly metrics?: Mark | undefined };
 export const MESSAGE_MAX = 300;
 /** The schema's; the JavaScript's own stack comes first. */
 export const STACK_MAX = 8000;
@@ -67,11 +70,11 @@ export const reportOf = (error: unknown, where: Where, build: Build, nowMs: numb
 };
 
 /** `pending` with `report` after it, the oldest gone past PENDING_MAX. */
-export const queued = (pending: readonly AppErrorReport[], report: AppErrorReport): AppErrorReport[] => [...pending, report].slice(-PENDING_MAX);
+export const queued = (pending: readonly KeptReport[], report: KeptReport): KeptReport[] => [...pending, report].slice(-PENDING_MAX);
 
 /** What the phone kept, as read back: anything that isn't a list of reports is none. */
-export const parsePending = (raw: unknown): AppErrorReport[] =>
-  Array.isArray(raw) ? raw.filter((r): r is AppErrorReport => typeof r === "object" && r !== null && typeof (r as AppErrorReport).message === "string").slice(-PENDING_MAX) : [];
+export const parsePending = (raw: unknown): KeptReport[] =>
+  Array.isArray(raw) ? raw.filter((r): r is KeptReport => typeof r === "object" && r !== null && typeof (r as AppErrorReport).message === "string").slice(-PENDING_MAX) : [];
 
 /** A fatal error this long after the app started restarts its JavaScript rather than end the app. */
 export const RECOVER_AFTER_MS = 10_000;
@@ -91,10 +94,14 @@ export const sendAgain = (error: Pick<HubError, "code">): boolean => error.code 
 export interface KeeperDeps {
   readonly load: () => unknown;
   /** Written before it returns: a fatal's report must be on disk before the app ends. */
-  readonly save: (pending: readonly AppErrorReport[]) => void;
+  readonly save: (pending: readonly KeptReport[]) => void;
   readonly build: () => Build;
   readonly window: () => { readonly width: number; readonly height: number };
   readonly now: () => number;
+  /** Where an error now may go besides the workspace, or undefined for nowhere. */
+  readonly mark?: () => Mark | undefined;
+  /** Reports the workspace is done with, for there. */
+  readonly also?: (reports: readonly KeptReport[]) => void;
 }
 
 /** Sends reports to the workspace: true once it took them (or can't ever), false to keep them for the next link. */
@@ -117,14 +124,14 @@ export const keeper = (deps: KeeperDeps): Keeper => {
   let send: Send | null = null;
   let screen: string | undefined;
   let sending = false;
-  const pending = (): AppErrorReport[] => {
+  const pending = (): KeptReport[] => {
     try {
       return parsePending(deps.load());
     } catch {
       return [];
     }
   };
-  const save = (list: readonly AppErrorReport[]) => {
+  const save = (list: readonly KeptReport[]) => {
     try {
       deps.save(list);
     } catch {
@@ -139,11 +146,12 @@ export const keeper = (deps: KeeperDeps): Keeper => {
     sending = true;
     let left = 0;
     try {
-      if (!(await to(out))) return;
+      if (!(await to(out.map(({ metrics: _, ...report }) => report)))) return;
       // What came in while these were on their way goes next.
       const ids = new Set(out.map((r) => `${r.at} ${r.message}`));
       const rest = pending().filter((r) => !ids.has(`${r.at} ${r.message}`));
       save(rest);
+      deps.also?.(out);
       left = rest.length;
     } catch {
       // Kept for the next link.
@@ -155,7 +163,8 @@ export const keeper = (deps: KeeperDeps): Keeper => {
   return {
     note: (error, where) => {
       const report = reportOf(error, { ...where, screen: where.screen ?? screen, window: deps.window() }, deps.build(), deps.now());
-      save(queued(pending(), report));
+      const mark = deps.mark?.();
+      save(queued(pending(), mark === undefined ? report : { ...report, metrics: mark }));
       if (!where.fatal) void flush();
     },
     at: (s) => {
