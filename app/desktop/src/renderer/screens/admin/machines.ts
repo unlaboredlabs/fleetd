@@ -27,7 +27,7 @@ export const repairOf = (machineId: string, hosts: ReadonlyArray<MachineHost> | 
  * running on it carry on elsewhere with their chats, memory, files and orders. */
 export const removeLine = (machineId: string, hosts: ReadonlyArray<MachineHost> | undefined, cloud = false): string =>
   cloud
-    ? `fleetd cuts off ${machineId}'s access and forgets it. Leads running there carry on on another machine or fleetd's computers with their chats, memory and orders; their folders, and work agents there haven't pushed, stay on ${machineId}. It joined on its own, so stop fleetd on it by hand.`
+    ? `fleetd cuts off ${machineId}'s access and forgets it. Leads running there carry on on another machine or fleetd's computers with their chats, memory and orders; their folders stay on ${machineId}. It joined on its own, so stop fleetd on it by hand.`
     : hosts?.some((h) => h.machineId === machineId && (h.source === "set_up" || h.source === "hub"))
     ? `The workspace stops and uninstalls fleetd on ${machineId}, then cuts off its access. Its agents stop, and leads running there carry on on another machine with their chats, memory, skills, files and orders; its repos and working copies stay on it.`
     : `The workspace cuts off ${machineId}'s access and forgets it. Leads running there carry on on another machine with their chats, memory, skills, files and orders. It joined on its own, so stop fleetd on it by hand.`;

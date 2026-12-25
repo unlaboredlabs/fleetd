@@ -1237,8 +1237,7 @@ const SHEET_GONE_MS = 350;
 
 const stopId = (): string => `stop-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
 
-/** A chat with nothing in it yet: who it is, and a few things to say to start. Turned upright: the list is
- * upside down, and on Android left for right too. */
+/** A chat with nothing in it yet: who it is, and a few things to say to start. Turned upright: the list is upside down. */
 function EmptyThread({ picture, title, starters, onPick }: { picture: Pictured | undefined; title: string; starters: readonly string[]; onPick: (text: string) => void }) {
   const t = useTheme();
   return (
@@ -2546,7 +2545,7 @@ const styles = StyleSheet.create({
   fill: { flex: 1 },
   hidden: { opacity: 0 },
   list: { paddingHorizontal: metrics.margin, flexGrow: 1 },
-  emptyThread: { flex: 1, alignItems: "center", justifyContent: "center", gap: space.sm, paddingHorizontal: space.xl, transform: [Platform.OS === "android" ? { scale: -1 } : { scaleY: -1 }] },
+  emptyThread: { flex: 1, alignItems: "center", justifyContent: "center", gap: space.sm, paddingHorizontal: space.xl, transform: [{ scaleY: -1 }] },
   center: { textAlign: "center" },
   starters: { alignSelf: "stretch", gap: space.sm, marginTop: space.lg },
   startersUnder: { paddingHorizontal: space.lg },

@@ -14,7 +14,7 @@ import type { HubError } from "../../../shared/hub";
 import { chatItems, emptyChat, notSent, retrying, type ChatItem, type ChatSend } from "./chat";
 import { known, projectKey, settled, type DataState, type ProjectKey } from "./store";
 import { leadLaneId } from "../../../shared/turnWords";
-import { blockedStatus, leadRun, leadStart, startFailed, type LeadStart } from "../../../shared/wake";
+import { blockedStatus, leadRun, leadStart, startFailed } from "../../../shared/wake";
 
 export { leadLaneId };
 
@@ -241,7 +241,7 @@ export interface ProjectRow {
   /** The lead itself is mid-turn: its row says "Working…". */
   readonly leadWorking: boolean;
   /** Where the lead's start stands, as its chat says it (shared/wake.ts). */
-  readonly start?: LeadStart | undefined;
+  readonly start?: "starting" | "failed" | undefined;
   /** A message of yours in it didn't go. */
   readonly notSent?: boolean | undefined;
   /** The lead's own line on where things stand (the chat state's `status`), while no one wrote since. */

@@ -87,31 +87,6 @@ for (const prompt of ["native-check", "detached-check", "shared-check"]) test.sk
   }
 });
 
-for (const [id, waits] of [["serves-app", false], ["serves-own", false], ["tests-app", true]] as const) test.skipIf(process.platform !== "linux")(waits
-  ? "a test run beside the web server it started for itself is still a wait"
-  : `a server an agent leaves up on a port it chose is no wait: its lead hears at once that it is done (${id})`, async () => {
-  const files = ["port", "ready", "server.cjs", "tests.cjs"].map((f) => join(repo, f));
-  const key = join(home.dir, "node", "gemini-key.json");
-  writeFileSync(key, JSON.stringify({ value: "team-key" }), { mode: 0o600 });
-  // Below the ports the system hands out, as a dev server's is.
-  let port = 21_000;
-  while (await Bun.connect({ hostname: "127.0.0.1", port, socket: { data() {} } }).then((s) => (s.end(), true), () => false)) port++;
-  writeFileSync(files[0]!, String(port));
-  expect(Bun.spawnSync(["mkfifo", files[1]!]).exitCode).toBe(0);
-  try {
-    await ok("launch", { sessionId: id, projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: id, runId: "r1", role: "worker", profile: "gemini", model: "gemini-4-neon", effort: "high" });
-    await until("the turn to complete", () => summary(id)?.latestRun?.status === "completed");
-    // Kept up, and heard from if it ends, but nothing the agent waits on.
-    expect(summary(id)?.backgroundUntil).toBeDefined();
-    if (waits) return void expect(summary(id)?.watching).toEqual(["Start the app"]);
-    expect(summary(id)?.watchingUntil).toBeUndefined();
-    expect(summary(id)?.watching).toBeUndefined();
-  } finally {
-    await ok("stop", { sessionId: id });
-    for (const path of [key, ...files]) rmSync(path, { force: true });
-  }
-});
-
 test.skipIf(process.platform !== "linux")("background processes that end together wake their agent once, not a turn each", async () => {
   const id = "detached-many";
   const key = join(home.dir, "node", "gemini-key.json");

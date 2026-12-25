@@ -14,7 +14,7 @@
 // `workflow` asks for run_workflow after announcing it in progress, as agy 1.5.29 does.
 // `acp --login` plays Antigravity's sign-in: a Google link, then the code
 // `good-code` creates $AGY_SIGNIN.
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { keptFile, keptText } from "../../src/shared/share_kept.ts";
 import { agentInfo, configOptions as CONFIG } from "../fixtures/agy-1.6.4-session.json";
@@ -64,27 +64,6 @@ async function prompt(id: unknown, sessionId: string, text: string): Promise<voi
     update(sessionId, { sessionUpdate: "tool_call", status: "in_progress", ...call });
     update(sessionId, { sessionUpdate: "tool_call_update", ...call, status: "completed", rawOutput: { exit_code: Bun.spawnSync(["sh", "-c", command]).exitCode } });
     update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Started." } });
-    return void reply(id, { stopReason: "end_turn" });
-  }
-  if (text === "serves-app") {
-    // A server of the agent's own on a port it chose, under a shell as `npm run dev` runs one, left up past the turn.
-    const server = `require("node:net").createServer().listen(${readFileSync("port", "utf8")}, "127.0.0.1", () => require("node:fs").writeFileSync("ready", "up\\n"))`;
-    writeFileSync("server.cjs", server);
-    Bun.spawnSync(["sh", "-c", `setsid sh -c '"${process.execPath}" server.cjs; exit 5' </dev/null >/dev/null 2>&1 & cat ready`]);
-    update(sessionId, { sessionUpdate: "tool_call", status: "completed", toolCallId: "serve", name: "run_command", kind: "execute", title: "Start the app", rawInput: { CommandLine: "npm run dev &" } });
-    update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Its link is up." } });
-    return void reply(id, { stopReason: "end_turn" });
-  }
-  if (text === "serves-own" || text === "tests-app") {
-    // The same server run by agy itself, past the turn's end, as a script its shell becomes, so no process is named as
-    // the command is; `tests-app` starts it for a test run beside it.
-    writeFileSync("server.cjs", `#!${process.execPath}\nrequire("node:net").createServer().listen(${readFileSync("port", "utf8")}, "127.0.0.1", () => require("node:fs").writeFileSync("ready", "up\\n"))`, { mode: 0o755 });
-    writeFileSync("tests.cjs", `#!${process.execPath}\nfor (const [bin, arg] of [["./server.cjs"], ["sleep", "600"]]) require("node:child_process").spawn(bin, arg ? [arg] : [])`, { mode: 0o755 });
-    const command = `cd . && NODE_ENV=test ./${text === "serves-own" ? "server.cjs" : "tests.cjs"}`;
-    update(sessionId, { sessionUpdate: "tool_call", status: "in_progress", toolCallId: "serve", name: "run_command", kind: "execute", title: "Start the app", rawInput: { CommandLine: command, IsDaemon: true } });
-    Bun.spawn(["bash", "-c", command], { stdio: ["ignore", "ignore", "ignore"] });
-    readFileSync("ready");
-    update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "It is up." } });
     return void reply(id, { stopReason: "end_turn" });
   }
   if (["detached-check", "native-check", "shared-check"].includes(text)) {

@@ -2,8 +2,6 @@
 // what the lead does, then whether it waits on you, then whether its machine is offline, else where the bot runs.
 // Pure, so each case is unit-tested.
 
-import { WAITS_FOR_COMPUTER, type LeadStart } from "./desktop";
-
 export interface ChatStatusIn {
   /** The link's state in the header's words (link.ts linkStatus): busy while it dials. */
   readonly link: { readonly busy: boolean } | undefined;
@@ -12,7 +10,7 @@ export interface ChatStatusIn {
   /** The chat state's leadWorking. */
   readonly working: boolean;
   /** Where the lead's start stands (leadStart): the header says what the thread does. */
-  readonly start?: LeadStart | undefined;
+  readonly start?: "starting" | "failed" | undefined;
   /** The bot's machine is offline: the lead's "working" is stale until it is back, and a message can't start it. */
   readonly machineOffline: boolean;
   /** The team has no machine of its own (machines.ts oursOnly): what is offline is fleetd's computers. */
@@ -29,7 +27,6 @@ export const chatStatus = (i: ChatStatusIn): { readonly text: string | undefined
   // No eligible machine is online: never "Working…" beside a bot waiting for a machine.
   const offline = i.ours === true ? "Computers offline" : "No machine online";
   if (i.working && i.machineOffline) return { text: offline, busy: false };
-  if (i.start === "waiting") return { text: WAITS_FOR_COMPUTER, busy: false };
   if (i.start === "failed") return { text: "Couldn’t start", busy: false };
   if (i.working) return { text: i.start === "starting" ? "Starting…" : "Working…", busy: true };
   return { text: i.waitsOnMe ? "Waiting for you" : i.machineOffline ? offline : i.quiet, busy: false };
