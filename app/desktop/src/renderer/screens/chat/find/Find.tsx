@@ -122,10 +122,11 @@ export function Find(props: FindProps) {
 
   const failed = found?.failed === true;
   const again = useCallback(() => {
-    // The next page is read by its row (MoreRow), which comes back in the failure's place; the first by asking again.
+    // What failed is read again: the next page, or the first.
     setAnswer(answer?.more === true ? { ...answer, failed: false } : undefined);
-    if (answer?.more !== true) setTries((n) => n + 1);
-  }, [answer]);
+    if (answer?.more === true) void more();
+    else setTries((n) => n + 1);
+  }, [answer, more]);
   // The link is back.
   useEffect(() => (failed ? layer.store.subscribe((s, was) => s.fresh && !was.fresh && again()) : undefined), [failed, layer, again]);
 

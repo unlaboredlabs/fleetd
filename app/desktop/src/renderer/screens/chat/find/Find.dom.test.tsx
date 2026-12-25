@@ -159,4 +159,27 @@ it("says so when the next page can't be read, and reads it on Try again", async 
   await asked[3]?.answer(FAILED);
   expect(host.textContent).toContain("Couldn’t search the whole chat.");
   expect(jumps).toEqual(["m9", "m8"]);
+  // The list's end, whose sight reads the next page, is out of view (nothing is laid out here): the button asks itself.
+  act(() => [...host.querySelectorAll("button")].find((b) => b.textContent === "Try again")?.click());
+  expect(asked).toHaveLength(5);
+  expect(asked[4]?.input.before).toBe("m8");
+  await asked[4]?.answer({ ok: true, output: { hits: [hit(1, "ship one")], more: false } });
+  expect(rows()).toHaveLength(3);
+  expect(host.textContent).not.toContain("Couldn’t search");
+});
+
+it("asks for the next page again once the link is back, with the list closed", async () => {
+  open();
+  type("ship");
+  await asked[0]?.answer({ ok: true, output: { hits: [hit(9, "ship nine")], more: true, count: 2 } });
+  await press("Enter");
+  await asked[1]?.answer(FAILED);
+  expect(rows()).toEqual([]);
+  act(() => send({ t: "state", state: { phase: "connecting", hub: "devbox:4710" } } as never));
+  act(() => {
+    send(live());
+    send(snapshot(2));
+  });
+  expect(asked).toHaveLength(3);
+  expect(asked[2]?.input.before).toBe("m9");
 });
