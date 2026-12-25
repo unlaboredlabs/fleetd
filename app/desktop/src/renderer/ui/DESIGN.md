@@ -127,7 +127,8 @@ breaks a rule changes this page in the same PR and says why.
   and its live mark (`live/PixelStrip.tsx`): the same two 3×3 marks as in the band, a sweep of light for work and
   two calm bars for a wait, replaced by the agent's recent activity or checks progress when there's data to show.
 - **One clock:** a time of day is said as the person's own locale says it (`shared/clock.ts`), "9:02 AM" on a US Mac
-  and "09:02" on a British one, the same in the sidebar, the chat and every panel.
+  and "09:02" on a British one, the same in the sidebar, the chat and every panel. A Mac's own 24-hour or 12-hour
+  switch wins over its locale. Nothing else formats a time.
 - **Keys:** a list as long as a conversation is one Tab stop: ↑/↓ move through it, → reaches a row's own actions (a
   bubble's reply and receipt), so Tab never walks every message on its way to the panel (`chat/keys.ts`).
 

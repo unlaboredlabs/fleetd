@@ -19,7 +19,7 @@ test("which mail: the primary inbox, some senders or a Gmail search, never two o
 test("each filter's Gmail search, which never finds the bot's own drafts, and its words", () => {
   expect(mailQuery({})).toBe("in:inbox category:primary");
   expect(mailQuery({ from: ["a@example.com", "example.org"] })).toBe("in:inbox from:(a@example.com OR example.org)");
-  expect(mailQuery({ search: "label:x OR label:y" })).toBe("(label:x OR label:y) -in:drafts -in:sent");
+  expect(mailQuery({ search: "label:x OR label:y" })).toBe("(label:x OR label:y) -in:drafts (in:inbox OR -in:sent)");
   expect([mailWords({}), mailWords({ from: ["a@example.com"] }), mailWords({ from: ["a@example.com", "b@example.com", "example.org"] }), mailWords({ search: "label:x" })]).toEqual([
     "new mail in the primary inbox", "new mail from a@example.com", "new mail from a@example.com, b@example.com or example.org", "new mail that matches label:x",
   ]);

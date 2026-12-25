@@ -213,6 +213,9 @@ export type LeadMcpSet = {
    * are. Another account signed in there since is a change, and the lead starts afresh to be told. Absent with none,
    * and from a lead of a release before it, which isn't restarted for it (`sameSet`). */
   accounts?: Record<string, string>;
+  /** The Agents pick a person made for its bot (its own, else the workspace's), as JSON: its system prompt names that
+   * model, so another pick is a change and the lead starts afresh to be told. Absent on Auto. */
+  agents?: string;
 };
 
 /** Whether a lead that started with `before` still has what `now` gives. */

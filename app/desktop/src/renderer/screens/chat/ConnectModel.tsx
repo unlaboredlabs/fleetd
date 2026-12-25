@@ -2,6 +2,7 @@ import { lazy, Suspense, useState } from "react";
 import type { BlockedFix } from "../../../shared/contracts";
 import { Button, Dialog } from "../../ui";
 import { useSettledAdministers } from "../admin/role";
+import { navigate } from "../shell/navigation";
 
 const CompanyList = lazy(() => import("../settings/Ai").then(({ CompanyList }) => ({ default: CompanyList })));
 
@@ -29,3 +30,10 @@ export function ConnectModel({ primary, className }: { primary?: boolean; classN
     </Dialog>
   );
 }
+
+/** The one way out of a stopped bot, wherever it says it stopped. */
+export const OpenModels = () => (
+  <Button variant="secondary" size="sm" onClick={() => navigate({ id: "settings", tab: "ai" })}>
+    Open AI &amp; models
+  </Button>
+);

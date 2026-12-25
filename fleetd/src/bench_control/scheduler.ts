@@ -22,6 +22,7 @@ import type { Change, HubEvent, HubEventType, Task, TaskRecovery } from "../shar
 import { CAP_EXACT_REVIEW } from "../shared/node_link.ts";
 import type { FailureClass, SessionCall, SessionLaunch, SessionOutput } from "../shared/sessions.ts";
 import type { Approval, Authority } from "./authority.ts";
+import { stopIn } from "../hub/usage/classify.ts";
 import { endAttempt, Gate, snapshot } from "./gate.ts";
 
 const root = "/var/lib/fleetd-bench-trial/repo";
@@ -268,7 +269,8 @@ export class Scheduler {
       if (event.type === "thread.completed") await this.end(writer ? "turn_private_unsupported" : "review_no_verdict");
       const { class: cls = "other" } = failureOf(event);
       const apiStatus = executors(hub).tracked(thread)?.apiStatus;
-      const limited = event.type === "thread.usage_limited";
+      // A login refused until a person acts never comes back within an attempt.
+      const limited = event.type === "thread.usage_limited" && stopIn(dataOf(event)) === undefined;
       let text: string;
       cursor = event.seq;
       if (limited) {

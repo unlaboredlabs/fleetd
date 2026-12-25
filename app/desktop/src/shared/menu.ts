@@ -6,6 +6,8 @@ export const MENU_COMMANDS = [
   "go:projects.add",
   "composer.focus",
   "chat.find",
+  "chat.findNext",
+  "chat.findPrevious",
   "factory.open",
   "go:time",
   "palette.toggle",

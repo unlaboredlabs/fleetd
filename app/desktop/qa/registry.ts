@@ -97,6 +97,10 @@ export const fixtures = [
   // Every other card that asks for something (fixtures/inline/asks.json), and the same with no answer getting through.
   "inline-asks",
   "inline-asks-failed",
+  // A bot asked for a repo GitHub isn't connected for: an owner's button, one with GitHub connected elsewhere, a member's line.
+  "inline-github",
+  "inline-github-elsewhere",
+  "inline-github-member",
   // Three hubs, nineteen bots, each with pins and sections: what each of the sidebar's layouts has to carry.
   "sidebar-many-hubs",
   // Several hubs: Personal and Acme in one sidebar, and Acme unreachable beside Personal.
@@ -436,6 +440,9 @@ export const screens: readonly Screen[] = [
       await drop.getByRole("button", { name: "Yes, run it" }).waitFor();
     },
   },
+  // Connect GitHub on a bot's own answer, and in the Connections window.
+  { id: "chat", route: CHAT, fixtures: ["inline-github", "inline-github-elsewhere", "inline-github-member"], variant: "github", open: async (page) => page.getByText(/for acme\/web/u).first().waitFor() },
+  { id: "connections", route: "#/connections", fixtures: ["inline-github", "inline-github-elsewhere", "inline-github-member"], variant: "github", open: async (page) => page.locator("[data-github], [aria-label='Connect GitHub']").first().waitFor() },
   // A sign-in's own form, over its card.
   {
     id: "chat",

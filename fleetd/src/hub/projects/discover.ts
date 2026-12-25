@@ -26,6 +26,7 @@ import type { Hub } from "../api/hub.ts";
 import { unknownMachine } from "../api/refusals.ts";
 import type { Caller } from "../api/registry.ts";
 import { allows } from "../auth/index.ts";
+import { AppGh } from "../github_app/gh.ts";
 import { githubApps } from "../github_app/index.ts";
 import { sealedTo } from "../github_app/sessions.ts";
 import { appHosts } from "../host_apps/clients.ts";
@@ -39,7 +40,6 @@ import { link } from "../link/index.ts";
 import { rolesOn } from "../machine_roles/places.ts";
 import { beingDeleted } from "../project_lead/erase.ts";
 import { store } from "../store/hub_store.ts";
-import { systemGh } from "../train/gh.ts";
 import { type HostApi, hostApi, hostReaders } from "../train/host_api.ts";
 import {
   bestWorker as best,
@@ -53,6 +53,7 @@ import {
   shortRemote,
   type Worker,
 } from "./inspect.ts";
+import { githubAskFix } from "../github_app/app_rules.ts";
 import { problem, problemError } from "./adding.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
 
@@ -66,16 +67,17 @@ export const GH_TIMEOUT_MS = 120_000;
 export const CLONE_TIMEOUT_MS = 60 * 60_000;
 
 /**
- * Where gh runs for adding a project: on the hub machine. An inspection is not a train read, so it feeds no status
- * source. Tests set their own before the first call.
+ * Where gh runs for adding a project: on the hub machine, as the workspace's GitHub App for a repo it reaches (so one
+ * connected a moment ago can be added), else on the machine's own login. An inspection is not a train read, so it feeds
+ * no status source. Tests set their own before the first call.
  */
 export type AddingGh = { github: () => HostApi };
 
 const noFresh = { expect() {}, forget() {}, touch() {}, fail() {} };
 
 export const addingGh = (hub: Hub) =>
-  hub.area<AddingGh>("project_adding_gh", () => ({
-    github: () => hostReaders(systemGh, noFresh, Date.now, Bun.sleep).github,
+  hub.area<AddingGh>("project_adding_gh", (h) => ({
+    github: () => hostReaders(new AppGh(githubApps(h)), noFresh, Date.now, Bun.sleep).github,
   }));
 
 
@@ -298,6 +300,15 @@ export async function readGithub(hub: Hub, repo: GitHubRepo, local: RepoFacts | 
       `Check the name; or run \`gh auth login\` on the workspace's machine with an account that can read ${repo}`,
     ),
   );
+}
+
+/**
+ * What a lead does about `repo`, which its host doesn't show: for GitHub, its chat gets the Connect GitHub button,
+ * unless the App has the whole account already, when it is the name that is wrong. `fix`: any other host's.
+ */
+export function unreadFix(hub: Hub, repo: GitHubRepo, fix: string | undefined): string | undefined {
+  if (tokenHostOf(repo) !== undefined) return fix;
+  return githubApps(hub).reaches(repo) ? `GitHub is connected and has no ${repo} to show: ask the person for the right name` : githubAskFix(repo);
 }
 
 /**

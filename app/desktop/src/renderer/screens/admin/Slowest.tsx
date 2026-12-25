@@ -3,6 +3,7 @@
 // slowest first, folded to five. What the hub or fleetd cloud kept since it last started; a workspace without timings
 // (an older hub) shows no section.
 import { useEffect, type ReactNode } from "react";
+import { clockFormat } from "../../../shared/clock";
 import type { SlowTiming, TimingStepKind, TimingWaits } from "../../../shared/contracts";
 import { useDataLayer, useToolQuery } from "../../src/data/react";
 import { Text } from "../../ui";
@@ -63,7 +64,7 @@ export const waitedOn = (t: SlowTiming): string | null => {
     .join(", ");
 };
 
-const since = (iso: string): string => new Date(iso).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const since = (iso: string): string => clockFormat(undefined, { month: "short", day: "numeric" }).format(new Date(iso));
 
 const NONE: readonly SlowTiming[] = [];
 

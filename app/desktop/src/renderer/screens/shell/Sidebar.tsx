@@ -67,7 +67,7 @@ import { HIDDEN_SECTION, isFolded, openHub, shownRows, sortRows, toggleFold, use
 import { HubLines, useHubUpdate } from "./sidebarPlatform";
 import { onWeb } from "../../src/web";
 import { askedOn } from "./workspaceAsk";
-import { ConnectionsButton, useHubsMark, You } from "./You";
+import { ConnectionsButton, useHubsMark, useOwnMark, You } from "./You";
 import { clockFormat } from "../../../shared/clock";
 import s from "./sidebar.module.css";
 
@@ -129,13 +129,14 @@ const SearchButton = () => {
  * which picks another, and at its end search and New bot, two round buttons, a plain plus for the second (W1105).
  */
 export function SidebarTop({ go, hub }: { go: (screen: Screen) => void; hub: string }) {
+  const newBot = onWeb() ? undefined : display("go:projects.add", window.fleetd.platform);
   return (
     <div className={s.sideHead}>
       <div className={s.hubRow}>
         <HubSwitcher hub={hub} />
         <SearchButton />
-        <Tooltip content="New bot">
-          <button type="button" className={s.circle} aria-label="New bot" data-opens="projects.add" {...preloadOnReach(AddProjectScreen)} onClick={() => go({ id: "projects.add", at: hub })}>
+        <Tooltip content={newBot === undefined ? "New bot" : <>New bot <Kbd>{newBot}</Kbd></>}>
+          <button type="button" className={s.circle} aria-label="New bot" aria-keyshortcuts={newBot} data-opens="projects.add" {...preloadOnReach(AddProjectScreen)} onClick={() => go({ id: "projects.add", at: hub })}>
             <Plus aria-hidden />
           </button>
         </Tooltip>
@@ -156,12 +157,27 @@ export function HubMark({ hub, size = 20 }: { hub: Pick<HubView, "label" | "colo
   );
 }
 
+/** A workspace's row in the switcher's menu, the hub in scope's: its one mark at the end, whose words are its tooltip. */
+function HubItem({ hub, here, wants }: { hub: HubView; here: boolean; wants: boolean }) {
+  const off = useOwnMark();
+  const why = [wants ? "A bot needs you" : null, off?.why].filter((w) => w != null).join(", ");
+  return (
+    <MenuItem
+      icon={<HubMark hub={hub} size={18} />}
+      hint={here ? <Check className={s.hubItemCheck} aria-hidden /> : why === "" ? undefined : <span className={s.dot} data-want="you" data-tone={wants ? undefined : off?.tone} role="img" aria-label={why} title={why} />}
+      onSelect={() => openHub(hub.id)}
+    >
+      {hub.label}
+    </MenuItem>
+  );
+}
+
 /**
  * The hub row's switcher: the workspace on show, its name strong; a click lists every workspace this app knows (all of
- * the account's cloud ones, and on the desktop each self-hosted one paired) as a menu, the one on show ticked and a dot
- * by each where a bot wants you, and under each what is off with it (can't reach it, a machine to look at, setup left)
- * with the one thing to do (HubStatus.tsx HubLines). A pick switches at once: each keeps its own data layer, so its
- * chats and screens are as it left them. Workspaces live here, not in the menu under your name. At its foot New
+ * the account's cloud ones, and on the desktop each self-hosted one paired) as a menu, one row each: the one on show
+ * ticked, a dot by each other where a bot wants you or something is off. What is off with the one on show (can't reach
+ * it, a machine to look at, setup left) comes under them all, each with the one thing to do (HubStatus.tsx HubLines). A
+ * pick switches at once: each keeps its own data layer, so its chats and screens are as it left them. Workspaces live here, not in the menu under your name. At its foot New
  * workspace (NewWorkspace.tsx), an empty cloud one of your own, and on the desktop Connect a self-hosted workspace; with
  * no cloud workspace yet, the desktop's one line for both, Add a workspace, opens the first screen's two ways in.
  */
@@ -197,12 +213,12 @@ function HubSwitcher({ hub: id }: { hub: string }) {
           <MenuLabel>Workspaces</MenuLabel>
           {hubs.map((h) => (
             <HubScope key={h.id} hub={h}>
-              <MenuItem icon={<HubMark hub={h} size={18} />} hint={h.id === hub.id ? <Check className={s.hubItemCheck} aria-hidden /> : wantingOn(rows, h.id) > 0 ? <span className={s.dot} data-want="you" aria-label="A bot needs you" /> : undefined} onSelect={() => openHub(h.id)}>
-                {h.label}
-              </MenuItem>
-              <HubLines />
+              <HubItem hub={h} here={h.id === hub.id} wants={wantingOn(rows, h.id) > 0} />
             </HubScope>
           ))}
+          <HubScope hub={hub}>
+            <HubLines of={hubs.length > 1 ? hub.label : undefined} />
+          </HubScope>
           <MenuSeparator />
           {from === null ? (
             <MenuItem icon={<Plus aria-hidden />} data-opens="workspace.new" onSelect={connect}>
@@ -273,7 +289,7 @@ const mark = (p: SidebarProject): { readonly node: ReactNode; readonly tip: stri
 };
 
 /** What the row knows of its bot beyond the project's row: why it wants you, and a reply you haven't seen. */
-const botOwn = (p: SidebarProject): Partial<BotIn> => ({ needs: p.want !== undefined && p.want.word !== "blocked", blocked: p.want?.word === "blocked", done: p.unread });
+const botOwn = (p: SidebarProject): Partial<BotIn> => ({ needs: p.want !== undefined && p.want.word !== "blocked" && p.want.word !== "stopped", blocked: p.want?.word === "blocked" || p.stopped !== undefined, done: p.unread });
 
 /** The row's line, as words: what waits on you, "Working…", its lead's status line, or its newest (shared/rowLine.ts). */
 const lineOf = (p: SidebarProject): string => lineWords(p.say);

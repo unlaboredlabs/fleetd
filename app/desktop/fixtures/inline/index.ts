@@ -5,6 +5,8 @@ import { Fixture } from "../kit/fixture.ts";
 import { defineGroup } from "../kit/group.ts";
 import { asText, type JsonObject, type JsonValue } from "../kit/json.ts";
 import { arr } from "../kit/stress.ts";
+import { writeChat } from "../kit/chat.ts";
+import { answerHub, bob, sam } from "../admin/index.ts";
 import { botLookOf } from "../../src/shared/contracts/contracts.ts";
 import asks from "./asks.json" with { type: "json" };
 import data from "./items.json" with { type: "json" };
@@ -227,6 +229,31 @@ const inlineBots = (base: Fixture): Fixture => {
   return f;
 };
 
+/** A bot asked for a repo on GitHub with GitHub not connected: its answer carries Connect GitHub, for a member who can. */
+const github = (base: Fixture, name: string, who: typeof sam, app: JsonObject | undefined): Fixture => {
+  const f = Fixture.from(base, name, "A bot asked to work on a repo on GitHub that the workspace can't read yet.");
+  answerHub(f, who, who === sam);
+  f.drop("github_app_get");
+  f.answer("mcp_servers_get", undefined, { global: [{ scope: { kind: "global" }, name: "notion", enabled: true, roles: { lead: true, writers: true, reviewers: true }, transport: { type: "http", url: "https://mcp.notion.com/mcp" }, headers: [], updatedAt: f.now, oauth: { status: "connected", issuer: "https://api.notion.com", signedInAt: f.now } }], project: [], projects: [] });
+  f.answer("github_app_get", undefined, { ...(app === undefined ? {} : { app }), permissions: [], people: [], authorizeUrl: "https://github.com/login/oauth/authorize", ...(app === undefined || who !== sam ? {} : { me: { login: "sam-rivera", userId: 10, connectedAt: f.now } }) });
+  const intro = "I can't read acme/web on GitHub yet. Once it's connected I'll add it and start on the checkout test.";
+  const block = { v: 1, kind: "ask", connect: "github", repo: "acme/web", question: "Can you connect GitHub for acme/web?" };
+  const text = `${intro}\n\n\`\`\`fleetd-block\n${JSON.stringify(block)}\n\`\`\``;
+  writeChat(f, { machineId: "devbox", projectId: "dcffccea-c5a7-40a6-940d-7f70239ffa22" }, [
+    { author: "human", text: "The checkout test fails every other run. Can you fix it?" },
+    { author: "lead", text: "Happy to. Which repository is it in?" },
+    { author: "human", text: "acme/web" },
+    { author: "lead", text, parts: [{ start: 0, end: intro.length }, { start: intro.length + 2, end: text.length, block }] },
+  ], { needsYou: true });
+  return f;
+};
+
+/** A GitHub App installed on acme, without acme/web. */
+const ELSEWHERE: JsonObject = {
+  appId: 1048576, slug: "fleetd-on-acme", name: "fleetd on acme", clientId: "Iv23liQ4fXk8w2ZsT0aB", settingsUrl: "https://github.com/organizations/acme/settings/apps/fleetd-on-acme", owner: "acme", htmlUrl: "https://github.com/apps/fleetd-on-acme", createdAt: "2026-10-18T09:00:00.000Z",
+  installations: [{ installationId: 7, account: "acme", allRepositories: false, repositoryCount: 1, repositories: ["acme/api"] }],
+};
+
 export default defineGroup({
   fixtures: (base) => {
     const items = inlineItems(base("typical"));
@@ -247,6 +274,7 @@ export default defineGroup({
       everyFails.drop(tool);
       everyFails.fail(tool, undefined, { code: "failed", message: tool === "vault_import" ? "1Password didn't answer." : `${tool} failed` });
     }
-    return [items, every, everyFails, inlineFailures(base("typical")), marked, sends, blocked, inlineBots(base("typical"))];
+    return [items, every, everyFails, inlineFailures(base("typical")), marked, sends, blocked, inlineBots(base("typical")),
+      github(base("typical"), "inline-github", sam, undefined), github(base("typical"), "inline-github-elsewhere", sam, ELSEWHERE), github(base("typical"), "inline-github-member", bob, undefined)];
   },
 });

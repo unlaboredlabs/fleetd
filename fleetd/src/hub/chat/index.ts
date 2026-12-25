@@ -5,6 +5,8 @@
 import type { Database } from "bun:sqlite";
 import type {
   ChatActivityEventData,
+  ChatWaitNotice,
+  ModelStop,
   ChatDelivery,
   ChatDelta,
   ChatItem,
@@ -25,6 +27,8 @@ import type {
   VaultImportCard,
 } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
+import { stopIn } from "../usage/classify.ts";
+import { stoppedNow } from "../usage/stopped.ts";
 import { closedCommand } from "../approvals/outcome.ts";
 import { leadWakes } from "../api/leads.ts";
 import type { HubDb } from "../store/db.ts";
@@ -69,10 +73,10 @@ import {
   waitingQuestions,
   waitsFor,
 } from "./rules.ts";
-import { connectedWake, dismissedAskWake, personRemovedWake } from "./lead_text.ts";
+import { dismissedAskWake, personRemovedWake } from "./lead_text.ts";
 import { ownerOn } from "../people/store.ts";
 import { putRead } from "../chat_reads/store.ts";
-import { type Connect, CONNECTS } from "../../../../app/desktop/src/shared/contracts/connect.ts";
+import { type ConnectAsk, connectAsk } from "../../../../app/desktop/src/shared/contracts/connect.ts";
 import { type UnseenChat, wroteHere } from "../../../../app/desktop/src/shared/chatUnseen.ts";
 
 /** Compact hidden-card stub emitted in `chat.message` when a settled card exceeds `EVENT_MESSAGE_MAX`, so live clients hide it without refetching an empty `chat_history` page. */
@@ -216,7 +220,7 @@ export class Chat {
   /** Per project, when the hub last ended a wait on the person's message without a lead reply (`endsWait`); null if hydrated and none. */
   private readonly waitEnded = new Map<string, number | null>();
   /** Per project, latest actionable warning/danger notice that ended a wait (survives reconnects/reloads/other devices). */
-  private readonly waitEndedNotice = new Map<string, { label: string; tone: "warning" | "danger"; atMs: number } | null>();
+  private readonly waitEndedNotice = new Map<string, { label: string; tone: "warning" | "danger"; atMs: number; stop?: ModelStop } | null>();
   /** Recent activity `source` dedupe keys (`<project>\0<source>`), bounded. */
   private readonly seenActivity = new Set<string>();
 
@@ -523,6 +527,7 @@ export class Chat {
       ...(input.kind !== undefined ? { kind: input.kind } : {}),
       ...(input.tone !== undefined ? { tone: input.tone } : {}),
       ...(input.endsWait === true ? { endsWait: true as const } : {}),
+      ...(input.stop ? { stop: input.stop } : {}),
       ...(input.sharedMemory ? { sharedMemory: true } : {}),
       ...(input.memoryId !== undefined ? { memoryId: input.memoryId } : {}),
       ...(input.setupId !== undefined ? { setupId: input.setupId } : {}),
@@ -535,7 +540,7 @@ export class Chat {
       const k = key(r);
       this.waitEnded.set(k, now);
       if (input.tone === "warning" || input.tone === "danger") {
-        this.waitEndedNotice.set(k, { label, tone: input.tone, atMs: now });
+        this.waitEndedNotice.set(k, { label, tone: input.tone, atMs: now, ...(input.stop ? { stop: input.stop } : {}) });
       } else {
         this.waitEndedNotice.set(k, null);
       }
@@ -1316,16 +1321,22 @@ export class Chat {
     const isOnHub = batch ? (p: string) => batch.onHub.has(p) : (p: string) => this.onHub(p);
     const parts = this.stateParts(r, version, isOnHub);
     const { last, openItems } = parts;
-    const waits = waitsFor(parts.waiting, isOnHub);
     const nudges = this.nudgesListed(r, batch ? (batch.nudges.get(k) ?? []) : undefined);
     const toMerge = (batch?.toMerge ?? new ChangeRecords(this.db).toMerge()).get(k);
     const status = statusShown(this.statusOf(r), parts.humanMs);
     this.loadWaitEnded(r);
     const waitEnded = this.waitEnded.get(k) ?? undefined;
     const rawNotice = this.waitEndedNotice.get(k) ?? undefined;
-    const waitEndedNotice =
-      !leadWorking &&
+    // Stopped until a person acts: it needs them, whoever wrote since, until the provider takes the login again.
+    const kept = rawNotice?.stop && !leadWorking ? { stop: rawNotice.stop, label: rawNotice.label, at: isoMs(rawNotice.atMs) } : undefined;
+    const stopped = stoppedNow(this.hub, r, kept);
+    const fixers = stopped === undefined ? [] : stopped.person !== undefined ? [stopped.person] : this.admins();
+    const waits = waitsFor(stopped && fixers.length === 0 ? [undefined] : [...parts.waiting, ...fixers], isOnHub);
+    const waitEndedNotice: ChatWaitNotice | undefined = stopped
+      ? { label: stopped.label, tone: "danger", at: stopped.since, stop: { ...stopped.stop, ...(stopped.person !== undefined ? { person: stopped.person } : {}) } }
+      : !leadWorking &&
       rawNotice !== undefined &&
+      rawNotice.stop === undefined &&
       (parts.humanMs === undefined || rawNotice.atMs >= parts.humanMs) &&
       (parts.leadMs === undefined || rawNotice.atMs >= parts.leadMs)
         ? { label: rawNotice.label, tone: rawNotice.tone, at: isoMs(rawNotice.atMs) }
@@ -1367,12 +1378,13 @@ export class Chat {
       return;
     }
     this.waitEnded.set(k, row.created_ms);
-    let notice: { label: string; tone: "warning" | "danger"; atMs: number } | null = null;
+    let notice: { label: string; tone: "warning" | "danger"; atMs: number; stop?: ModelStop } | null = null;
     try {
-      const parsed = JSON.parse(row.data) as { data?: { label?: unknown; tone?: unknown } };
+      const parsed = JSON.parse(row.data) as { data?: { label?: unknown; tone?: unknown; stop?: unknown } };
       const d = parsed.data;
       if (typeof d?.label === "string" && d.label.length > 0 && (d.tone === "warning" || d.tone === "danger")) {
-        notice = { label: d.label, tone: d.tone, atMs: row.created_ms };
+        const stop = stopIn(d);
+        notice = { label: d.label, tone: d.tone, atMs: row.created_ms, ...(stop ? { stop } : {}) };
       }
     } catch {}
     this.waitEndedNotice.set(k, notice);
@@ -1589,6 +1601,7 @@ export class Chat {
       state.waitEndedAt ?? null,
       state.waitEndedNotice?.at ?? null,
       state.waitEndedNotice?.label ?? null,
+      state.waitEndedNotice?.stop?.why ?? null,
     ]);
     const k = key(state.projectRef);
     const before = this.said.get(k);
@@ -1724,16 +1737,19 @@ export class Chat {
   }
 
   /**
-   * The chat's asks for the Connect button of a service this bot now `has` are settled, answered in words or not, and
-   * the lead carries on. Whether there was one.
+   * The chat's asks for the Connect button of what this bot now `has` are settled, answered in words or not: what each
+   * waited for, once.
    */
-  settleConnects(r: ProjectRef, has: (service: Connect) => boolean): boolean {
-    const got: Connect[] = [];
+  settleConnects(r: ProjectRef, has: (ask: ConnectAsk) => boolean): ConnectAsk[] {
+    const got = new Map<string, ConnectAsk>();
     for (const message of this.asked(r)) {
       if (message.author !== "lead" || message.state !== "final") continue;
-      const waits = (part: ChatPart) => (part.block?.kind === "ask" && part.dismissed !== true && part.block.connect !== undefined && has(part.block.connect) ? part.block.connect : undefined);
-      const services = (message.parts ?? []).map(waits).filter((s) => s !== undefined);
-      if (services.length === 0) continue;
+      const waits = (part: ChatPart): ConnectAsk | undefined => {
+        const ask = part.block?.kind === "ask" && part.dismissed !== true ? connectAsk(part.block) : undefined;
+        return ask !== undefined && has(ask) ? ask : undefined;
+      };
+      const asks = (message.parts ?? []).map(waits).filter((s) => s !== undefined);
+      if (asks.length === 0) continue;
       const changed = this.update(message.messageId, (current) => {
         for (const part of current.parts ?? []) if (waits(part) !== undefined) part.connected = part.dismissed = true;
         current.updatedAt = isoMs(Math.max(this.now(), (parseMs(current.updatedAt ?? current.createdAt) ?? 0) + 1));
@@ -1741,10 +1757,9 @@ export class Chat {
       });
       if (!changed) continue;
       this.announce(changed);
-      got.push(...services);
+      for (const ask of asks) got.set(`${ask.connect} ${ask.repo?.toLowerCase() ?? ""}`, ask);
     }
-    for (const service of new Set(got)) leadWakes(this.hub).trigger(r, { kind: "line", line: "event", text: connectedWake(CONNECTS[service].label) });
-    return got.length > 0;
+    return [...got.values()];
   }
 
   /** The nudge no longer waits: seen, dismissed or replaced. False when it wasn't waiting. */

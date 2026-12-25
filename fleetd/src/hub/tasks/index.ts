@@ -12,6 +12,7 @@ import type {
   KnownAiSpeed,
   KnownHubEventType,
   MachineId,
+  ModelStop,
   ModelChip,
   ProjectRef,
   ProjectRepo,
@@ -864,6 +865,14 @@ export class Tasks {
   queuedForUsage(task: Task): boolean {
     return task.state === "queued" && this.hub.peek<{ hold(): string | undefined }>("hub_move")?.hold() === undefined &&
       this.usageFor(task, this.runsOn(task)).usagePaused !== undefined;
+  }
+
+  /** The refusal only a person can end that holds the task (usage/stop.ts), and the login it is of, by key. */
+  stoppedOn(task: Task): { found: { stop: ModelStop; since: string }; account?: string } | undefined {
+    const { account, usagePaused, probe } = this.usageFor(task, this.runsOn(task));
+    if (!probe && task.parked?.stop === undefined && (task.state !== "queued" || usagePaused === undefined)) return undefined;
+    const found = usage(this.hub).stopOn(this.runsOn(task), account);
+    return found && { found, ...(account !== undefined ? { account } : {}) };
   }
 
   private capacityStart(stored: StoredTask, machine: string): StoredTask {

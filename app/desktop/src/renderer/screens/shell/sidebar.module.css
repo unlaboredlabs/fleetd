@@ -256,6 +256,9 @@
 .dot[data-want] {
   background: var(--warning);
 }
+.dot[data-tone="danger"] {
+  background: var(--danger);
+}
 
 /* Loading: the rows' own shapes, still (no shimmer, so nothing repaints). */
 .loading {

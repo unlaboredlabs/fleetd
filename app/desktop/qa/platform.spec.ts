@@ -1,5 +1,5 @@
 import { createSocket } from "node:dgram";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -107,6 +107,62 @@ test("an HTML artifact runs its scripts with no network and no reach into the ap
   }
 });
 
+// A page's Save button in the real app: the fence hands the file's bytes over and the app saves them where the person
+// picks, however the page's script makes its link; nothing without a press, and a download link to a web address sends nothing.
+test("an HTML artifact's button saves its file, and still sends nothing", async () => {
+  const hits: string[] = [];
+  const server = createServer((req, res) => {
+    hits.push(req.url ?? "");
+    res.end("ok");
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const out = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
+  const dir = mkdtempSync(path.join(tmpdir(), "fleetd-page-file-"));
+  const html = `<!doctype html><button id="now">Export</button><button id="later">Export later</button><button id="loose">Export loose</button><button id="sent">Export sent</button><button id="web">Web</button>
+    <a id="plain" download="plain.txt" href="data:,from%20a%20link">Plain</a>
+    <script>
+      const link = (name, href) => Object.assign(document.createElement("a"), { download: name, href });
+      const blob = (text) => URL.createObjectURL(new Blob([text], { type: "text/csv" }));
+      const kept = (a) => { document.body.append(a); a.click(); a.remove(); URL.revokeObjectURL(a.href); };
+      kept(link("unasked.csv", blob("unasked")));
+      now.onclick = () => kept(link("now.csv", blob("a,b\\n1,2")));
+      later.onclick = () => setTimeout(() => kept(link("later.csv", blob("later"))), 300);
+      loose.onclick = () => link("loose.csv", blob("loose")).click();
+      sent.onclick = () => link("sent.csv", blob("sent")).dispatchEvent(new MouseEvent("click"));
+      web.onclick = () => { kept(link("x", "${out}/kept?secret")); link("x", "${out}/loose?secret").click(); };
+    </script>`;
+  const { app, page, settled, close } = await launch("artifacts-published");
+  try {
+    await settled();
+    await app.evaluate(
+      ({ dialog, ipcMain }, given) => {
+        dialog.showSaveDialog = ((...args: unknown[]) => Promise.resolve({ canceled: false, filePath: `${given.dir}/${(args.at(-1) as { defaultPath: string }).defaultPath}` }));
+        // The report the app shows is this page.
+        const handlers = (ipcMain as unknown as { _invokeHandlers: Map<string, (...args: unknown[]) => unknown> })._invokeHandlers;
+        const frame = handlers.get("app:artifact-frame");
+        if (frame === undefined) throw new Error("no artifact frame handler");
+        handlers.set("app:artifact-frame", (event, _html, ...rest) => frame(event, given.html, ...rest));
+      },
+      { dir, html },
+    );
+    await show(page, "shell", "#/project/devbox/dcffccea-c5a7-40a6-940d-7f70239ffa22/artifacts/build-times");
+    const report = page.frameLocator('iframe[sandbox="allow-scripts"]');
+    for (const [id, name, holds] of [["now", "now.csv", "a,b\n1,2"], ["later", "later.csv", "later"], ["loose", "loose.csv", "loose"], ["sent", "sent.csv", "sent"], ["plain", "plain.txt", "from a link"]] as const) {
+      await report.locator(`#${id}`).click();
+      await expect(page.getByText(`Saved ${name}`, { exact: true })).toBeVisible();
+      expect(readFileSync(path.join(dir, name), "utf8")).toBe(holds);
+    }
+    await report.locator("#web").click();
+    await page.waitForTimeout(500);
+    expect(hits, "requests that reached the network from a download link").toEqual([]);
+    expect(readdirSync(dir).sort()).toEqual(["later.csv", "loose.csv", "now.csv", "plain.txt", "sent.csv"]);
+  } finally {
+    await close();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // Chromium says "no GPU" on every machine until its GPU process has started, moments after the first window is made
 // (src/main/compositing.ts). Under this harness it composites on SwiftShader, which it counts as a GPU.
 test("the first window's glass is solid only where Chromium composites without a GPU", async () => {
@@ -179,6 +235,59 @@ test("a chat draft's words come back after a reload and after a restart, and hol
     }
   } finally {
     rmSync(userData, { recursive: true, force: true });
+  }
+});
+
+// The window made small enough for a phone's layout has its sidebar and panel for one more frame, which left the chat no
+// width: Chromium took it back to its first message, where it stayed, and every later opening went there again.
+test("a chat at its newest message is still there in a window made small, and opened again", async () => {
+  const LIST = '[aria-label="Conversation with the bot"]';
+  const { page, settled, close } = await launch("found-club");
+  const fromEnd = () => page.locator(LIST).evaluate((el) => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight));
+  try {
+    await settled();
+    await page.setViewportSize({ width: 1440, height: 600 });
+    await show(page, "shell", "#/project/devbox/dcffccea-c5a7-40a6-940d-7f70239ffa22");
+    await expect.poll(() => page.locator(LIST).evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+    await expect.poll(fromEnd).toBe(0);
+    // A press in the chat, as anyone reading it makes: it no longer holds its end by itself.
+    await page.locator(LIST).click({ position: { x: 4, y: 300 } });
+    await page.setViewportSize({ width: 393, height: 852 });
+    await expect.poll(fromEnd).toBe(0);
+    await page.reload();
+    await settled();
+    await expect.poll(fromEnd).toBe(0);
+  } finally {
+    await close();
+  }
+});
+
+// At a phone's width the panel fills the screen beside its tools: its tabs keep their whole words there, as in the panel
+// at its narrowest, and none runs out of the row.
+test("every tab of a bot's panel can be read on a phone", async () => {
+  const { page, settled, close } = await launch("found-club");
+  try {
+    await settled();
+    // As the web app is laid out for a finger (src/web/touch.ts): the tools beside the tabs are as wide as one.
+    await page.evaluate(() => Object.assign(document.documentElement.dataset, { phone: "", touch: "" }));
+    await page.addStyleTag({ path: path.join(import.meta.dirname, "..", "src", "web", "touch.css") });
+    for (const width of [393, 375, 360]) {
+      await page.setViewportSize({ width, height: 852 });
+      await show(page, "shell", "#/project/devbox/dcffccea-c5a7-40a6-940d-7f70239ffa22/artifacts");
+      const row = page.getByRole("tablist", { name: "Panel" });
+      await expect(row.getByRole("tab")).toHaveText([/^Agents/, /^Shipping/, /^Plan/, /^Artifacts/, /^History/]);
+      const cut = await row.evaluate((el) => {
+        const { left, right } = el.getBoundingClientRect();
+        return [...el.querySelectorAll<HTMLElement>("[role=tab]")].flatMap((tab) => {
+          const at = tab.getBoundingClientRect();
+          const short = [...tab.querySelectorAll("*")].some((x) => x.scrollWidth > x.clientWidth && getComputedStyle(x).overflowX !== "visible");
+          return short || at.left < left - 0.5 || at.right > right + 0.5 ? [tab.innerText] : [];
+        });
+      });
+      expect(cut, `tab names cut off at ${String(width)} px`).toEqual([]);
+    }
+  } finally {
+    await close();
   }
 });
 

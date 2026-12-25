@@ -12,7 +12,8 @@ Repos on another host: see [GitCafe](/docs/gitcafe) and [Origin](/docs/origin).
 
 ## Connect GitHub {#create}
 
-An owner or admin does this once, in **Settings › Workspace › Connections**. It is one trip to GitHub:
+An owner or admin does this once. A bot that needs a repository on GitHub asks for it in its chat, with a **Connect
+GitHub** button. It is also in **Connections**, at the bottom of the sidebar. It is one trip to GitHub:
 
 1. Press **Connect GitHub**. GitHub's form opens, filled in. Press **Create GitHub App** there.
 2. Pick all repositories, or the ones fleetd works on, and press **Install**.

@@ -12,6 +12,7 @@ import { setRoomReader, windowsRoom } from "../claude_accounts/room.ts";
 import type { Room } from "../claude_accounts/setup.ts";
 import { link } from "../link/server.ts";
 import { executors, READ_TIMEOUT_MS } from "../executor/index.ts";
+import { SIGNED_IN_LINE } from "../leads/cut_off.ts";
 import { leads } from "../leads/index.ts";
 import { threadMachineOf } from "../leads/stored.ts";
 import { queuePorts } from "../leads/seams.ts";
@@ -477,6 +478,13 @@ export const usage = (hub: Hub): Usage =>
         },
         sendContinue: async (thread, id, queueTask) => {
           if (queueTask) return "queued";
+          // A lead whose next turn starts a fresh session (its account moved, on a node that keeps a session on one)
+          // goes on as any wake of its does; a check's own turn is sent straight, as wakes wait until it is through.
+          const lead = leads(h).records.leadByThread(thread.machineId, thread.threadId);
+          if (lead && meter.hold(thread) === undefined && leads(h).freshDue(lead.projectRef)) {
+            leads(h).wakes.trigger(lead.projectRef, { kind: "line", line: "cut_off", text: SIGNED_IN_LINE });
+            return;
+          }
           const message = prompts(h.db).forThread(thread.machineId, thread.threadId).render("usage.continue", {});
           bindUnlistedUsageInputs(h, thread, id);
           await queuePorts(h).send(thread, message, id);

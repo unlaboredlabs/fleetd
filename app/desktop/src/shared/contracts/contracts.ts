@@ -1676,9 +1676,11 @@ export type AskBlock = {
    * A service fleetd connects: the card has its Connect button instead of choices. Once a person connects it
    * the card says so and the lead is woken; no answer is sent.
    */
-  connect?: "google" | "notion" | "paper";
+  connect?: "github" | "google" | "notion" | "paper";
   options?: string[];
   question: string;
+  /** With `connect: "github"`, the repository the bot waits for: the card is done once GitHub reaches it. */
+  repo?: GitHubRepo;
 };
 
 export type AskHandle = string;
@@ -2996,9 +2998,9 @@ export type ChartSeries = {
 export type ChartType = "line" | "bar" | "area";
 
 /**
- * The order a lead reply's run closed, as the hub stamped the reply when the run ended: the order's whole time (its start
- * to its close) and the agents its lead started, and the run itself (from the run before's end to its own), which the
- * stamp opens.
+ * The order a lead reply's run closed, as the hub stamped the reply when the run ended: the order's time (its start
+ * to its close, without time its agents only waited to start) and the agents its lead started, and the run itself (from
+ * the run before's end to its own), which the stamp opens.
  */
 export type ChatClosed = {
   agents: number;
@@ -3086,6 +3088,8 @@ export type ChatActivityEventData = {
   setupKind?: SetupChangeKind;
   /** Skill saved or installed, for linking in Activity. */
   skillName?: string;
+  /** Set when the bot stopped for something only a person can end. */
+  stop?: ModelStop;
   tone?: "quiet" | "warning" | "danger";
   /** Set when an earlier memory or setup change was undone, so Activity updates in place. */
   undone?: true;
@@ -3575,12 +3579,28 @@ export type ChatStatusLine = {
 };
 
 /**
+ * What only a person can end: the model provider refused the login a bot or an agent runs on. `line` is one short
+ * sentence with no final period ("Claude key is out of credit"), shown as "Stopped: <line>" wherever the bot is.
+ */
+export type ModelStop = {
+  line: string;
+  /** In a chat's state, whose own sign-in it is: only they end it. Absent: an owner or admin does. */
+  person?: PersonId;
+  /** Whose settings end it: "claude", "openai", "google", "xai", or an added endpoint's "@<id>". */
+  provider: string;
+  /** `credit`: no money left on the key; `key`: the key is refused; `signed_out`: a person's sign-in ended. */
+  why: "credit" | "key" | "signed_out";
+};
+
+/**
  * An actionable notice that ended the person's wait without a lead reply (out of credit, expired sign-in,
  * lead stalled/stuck, declined); stays visible across reloads and devices until the person sends again or the lead works or replies.
  */
 export type ChatWaitNotice = {
   at: Timestamp;
   label: string;
+  /** The bot is stopped until a person ends this: it needs them, and goes on by itself after. */
+  stop?: ModelStop;
   tone: "warning" | "danger";
 };
 
@@ -13339,6 +13359,8 @@ export type UsageBreaker = {
   proxy?: boolean;
   since?: Timestamp;
   state: BreakerState;
+  /** Not a limit that resets: the login was refused for something only a person can end. */
+  stop?: ModelStop;
   /** The reset the limits named. Absent while open: `check_at`, else until usage_resume (pool_exhausted). */
   until?: Timestamp;
 };
@@ -13386,6 +13408,8 @@ export type UsageEventData = {
   parked?: ParkedCounts;
   /** usage.breaker: a proxy in front of the login decided the limit. */
   proxy?: boolean;
+  /** usage.breaker: not a limit that resets: the login was refused for something only a person can end. */
+  stop?: ModelStop;
   /** usage.resumed: the threads sent "continue", in the order they were sent. */
   threads?: UsageEventThread[];
   until?: Timestamp;
@@ -13413,6 +13437,8 @@ export type UsageParked = {
    */
   resumeAt?: Timestamp;
   since: Timestamp;
+  /** Not a limit that resets: the login was refused for something only a person can end. */
+  stop?: ModelStop;
 };
 
 export type UsageResumeInput = {

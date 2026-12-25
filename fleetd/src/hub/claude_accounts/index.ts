@@ -44,6 +44,8 @@ const OPENAI = "openai";
 const XAI = "xai";
 /** What each account keeps of the machines: where it is held, and its last Test. */
 type Held = { sealedOn: ClaudeSealedOn[]; lastTest?: ClaudeTest | null };
+const WORKSPACE_KEYS: Record<string, string> = { "google:hub": GEMINI, "openai:hub": OPENAI, "xai:hub": XAI };
+const rowOf = (key: string): string => WORKSPACE_KEYS[key] ?? key;
 const MEMBERS_USE_HUB_API = "members_use_hub_api";
 const parse = <T>(data: string | undefined | null): T | undefined => {
   if (data == null) return undefined;
@@ -83,6 +85,13 @@ export class ClaudeAccountStore {
 
   private remove(account: string): boolean {
     return this.db.conn.query("DELETE FROM claude_accounts WHERE account = ?").run(account).changes > 0;
+  }
+
+  /** The last Test of an account, by the key `thread_accounts` keeps (`hub`, `openai:hub`, a person's). */
+  lastTest = (key: string): ClaudeTest | undefined => this.get<Held>(rowOf(key))?.lastTest ?? undefined;
+  /** What a run said of an account, kept as its last Test (hub/usage/last_test.ts). */
+  noteTest(key: string, said: ClaudeTest): void {
+    this.db.conn.query("UPDATE claude_accounts SET data = json_set(data, '$.lastTest', json(?)) WHERE account = ?").run(JSON.stringify(said), rowOf(key));
   }
 
   hubApi = () => this.get<ClaudeHubApi>(HUB);

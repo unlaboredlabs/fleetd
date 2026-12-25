@@ -22,7 +22,7 @@ import { lookingAt, sameLooks, waitingOn, type LookAt } from "./attentionModel";
 import { hideWait, useHiddenWait } from "./hiddenWait";
 import { leadLastTurnSince, leadLastTurnUntil, leadLastTurnWorkedMs, leadTurnUntil } from "./activity";
 import { ChatList } from "./ChatList";
-import { Island } from "./Island";
+import { Island, SimpleIsland } from "./Island";
 import { useScreenTimes, withScreens } from "./screenRows";
 import { useChatData } from "./data";
 import { CONNECT_MODEL_FIX } from "./ConnectModel";
@@ -673,9 +673,9 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
           // conversation by design (data-floats, for the QA checks).
           <div ref={island} className={s.island} data-floats="" data-glide="stretch">
             <div className={s.band} data-band="">
-              {active && !simple ? (
+              {active ? (
                 <Boundary part="the status bar">
-                  <Island project={project} warning={warning} />
+                  {simple ? <SimpleIsland project={project} /> : <Island project={project} warning={warning} />}
                 </Boundary>
               ) : null}
               {active && screensLive > 0 ? (

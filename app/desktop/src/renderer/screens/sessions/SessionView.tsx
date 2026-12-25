@@ -13,7 +13,7 @@
 import { Activity, AppWindow, ArrowLeft, ArrowRight, ChevronLeft, CornerUpLeft, Hand, KeyRound, ListOrdered, ListTree, Pause, Play, RotateCcw, RotateCw, Square } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { Button, EmptyState, StateGlyph, Text, Tooltip, Truncate, cx, toast } from "../../ui";
-import { clockFormat } from "../../../shared/clock";
+import { clock } from "../../../shared/clock";
 import { machineLabel, RUNNER_ID } from "../../../shared/providers";
 import { useData, useDataLayer } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
@@ -83,8 +83,6 @@ function useAfter(on: boolean, ms: number): boolean {
   }, [on, ms]);
   return after;
 }
-
-const clock = clockFormat();
 
 /** Screens taken over in this window: a reload or the app's quiet restart would cut the person off mid-way (held.ts). */
 const taking = new Set<string>();
@@ -189,7 +187,7 @@ function Head({ session: x, windowed, back, controls }: { session: BrowserSessio
           </a>
         </Tooltip>
       )}
-      <Tooltip content={`started ${clock.format(new Date(x.startedAt))}${filled}`}>
+      <Tooltip content={`started ${clock(x.startedAt)}${filled}`}>
         <span className={s.headTime}>
           {x.credentialsFilled === undefined ? null : <KeyRound aria-hidden className={s.key} />}
           <Text size="xs" tone="quiet" tabular>

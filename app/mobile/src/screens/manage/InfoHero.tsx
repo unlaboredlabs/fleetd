@@ -25,7 +25,7 @@ export const liveWords = (state: BotState | undefined, working: number): string 
     case "needs":
       return "Needs you";
     case "error":
-      return "Stuck";
+      return "Stopped";
     case "asleep":
       return "Asleep";
     case "waking":
@@ -57,14 +57,14 @@ const Count = memo(function Count({ value, style }: { value: number; style: obje
 });
 
 /** The line under the bot's name: its glyph and its state in words, swapped in place as it changes. */
-function LiveLine({ state, working }: { state: BotState | undefined; working: number }) {
+function LiveLine({ state, working, stopped }: { state: BotState | undefined; working: number; stopped: string | undefined }) {
   const t = useTheme();
   const reduce = useReduceMotion();
-  const words = liveWords(state, working);
+  const words = stopped === undefined ? liveWords(state, working) : `Stopped: ${stopped}`;
   return (
     <View style={styles.live}>
       <StateGlyph state={glyphOf(state, working)} />
-      <Animated.Text key={words} entering={swapIn(reduce)} exiting={swapOut(reduce)} style={[type.subhead, { color: t.secondary }]} numberOfLines={1}>
+      <Animated.Text key={words} entering={swapIn(reduce)} exiting={swapOut(reduce)} style={[type.subhead, styles.liveWords, { color: t.secondary }]} numberOfLines={stopped === undefined ? 1 : 3}>
         {words}
       </Animated.Text>
     </View>
@@ -85,9 +85,11 @@ const Tap = ({ onPress, children, label }: { onPress: (() => void) | undefined; 
 
 /** Its name large on the left with the bot beside it, then what there is to count: its numbers, and its merges a day over
  * two weeks, as bars. A bot that merged nothing shows neither. */
-export const Hero = memo(function Hero({ project: p, state, glance, days, onBot }: {
+export const Hero = memo(function Hero({ project: p, state, stopped, glance, days, onBot }: {
   project: ProjectSummary;
   state: BotState | undefined;
+  /** Why it is stopped until a person acts on its model's account. */
+  stopped: string | undefined;
   glance: Glance;
   /** Merges a day, the last two weeks, today last. */
   days: readonly number[];
@@ -102,7 +104,7 @@ export const Hero = memo(function Hero({ project: p, state, glance, days, onBot 
           <Text style={[styles.name, { color: t.label }]} numberOfLines={2} maxFontSizeMultiplier={1.6} selectable>
             {p.title}
           </Text>
-          <LiveLine state={state} working={glance.working} />
+          <LiveLine state={state} working={glance.working} stopped={stopped} />
         </View>
         <Tap onPress={onBot} label={p.title}>
           <Avatar name={p.title} size={84} picture={p} />
@@ -218,6 +220,7 @@ export const Landed = memo(function Landed({ pr, when, onPress }: { pr: PrRow; w
 const styles = StyleSheet.create({
   grow: { flex: 1 },
   count: { overflow: "visible" },
+  liveWords: { flexShrink: 1 },
   live: { flexDirection: "row", alignItems: "center", gap: 7, minHeight: 20 },
 
   hero: { paddingTop: space.xl, paddingHorizontal: space.lg },

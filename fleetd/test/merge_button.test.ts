@@ -247,6 +247,7 @@ test("once a PR is merged, what the lead asked about merging it waits no more, a
     clock.ms += 1000;
     chat(hub).add(BOT, { author: "lead", text });
   };
+  chat(hub).add(BOT, { author: "human", text: "Add the button." });
   say(`${url} is ready. Do you want to merge it now?`);
   say("Which colour should the button be?");
   say("Shall I hold #8 until you merge it?");

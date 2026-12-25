@@ -16,10 +16,10 @@ const Lines = preloadable(() =>
 );
 preloadWhenIdle(Lines);
 
-export function HubLines() {
+export function HubLines(props: { of?: string | undefined }) {
   return (
     <Suspense fallback={null}>
-      <Lines />
+      <Lines {...props} />
     </Suspense>
   );
 }

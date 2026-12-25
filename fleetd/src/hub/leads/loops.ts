@@ -6,6 +6,7 @@ import { resumeAllIntros, resumeIntros } from "../projects/intro.ts";
 import { leadProfileOf, picks } from "../projects/picks.ts";
 import { shortName } from "../../shared/ai_models.ts";
 import type { HubEventType, ProjectRef } from "../../shared/contracts.ts";
+import type { Trigger } from "../api/lead_lines.ts";
 import { leadWakes } from "../api/leads.ts";
 import type { Hub } from "../api/hub.ts";
 import { registerLeadCalls as artifactCalls } from "../artifacts/calls.ts";
@@ -32,14 +33,18 @@ import { ran } from "../skills/versions.ts";
 import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs, nowMs } from "../store/time.ts";
+import { TaskRecords } from "../tasks/records.ts";
+import { taskResultLines } from "../tasks/render.ts";
 import { providerOf as unansweredBy, unansweredWaitMs } from "../tasks/recovery.ts";
 import { trainDigest } from "../train/index.ts";
-import { capacityLost } from "../usage/classify.ts";
+import { capacityLost, stopIn } from "../usage/classify.ts";
+import { stoppedNow } from "../usage/stopped.ts";
+import { usage } from "../usage/wire.ts";
 import { wakes } from "../wakes/index.ts";
 import { registerLeadCalls as leadCallsOfLeads } from "./calls.ts";
 import { backLine, skippedLine } from "../../node/mcp_reach.ts";
 import type { McpStartChange } from "../../shared/sessions.ts";
-import { DECLINED_LINE, end, failedLine, failedTurn, type LeadModel, machineSignedOutLine, modelSignedOutLine, notStartedLine, signedOutLine, unansweredLine } from "./cut_off.ts";
+import { accountStop, DECLINED_LINE, end, failedLine, failedTurn, type LeadModel, machineSignedOutLine, modelSignedOutLine, notStartedLine, signedOutLine, unansweredLine } from "./cut_off.ts";
 import { leads } from "./index.ts";
 import { runInput } from "./inputs.ts";
 import { beginRecovery, finishRecovery, pendingRecoveries, saveRecovery } from "./recovery.ts";
@@ -51,6 +56,14 @@ import { wire as wirePorts } from "./wiring.ts";
 import { intake } from "./workstreams.ts";
 import { INCIDENT_CHECK_MS, wakeStalledIncidents } from "./incident.ts";
 import { every } from "../sweep/index.ts";
+
+/** The results of the bot's agents that ended since `since`, as each would wake its lead: not a review's, nor a helper's. */
+function untold(hub: Hub, r: ProjectRef, since: string): Trigger[] {
+  return TaskRecords.forDigest(hub.db.conn, r, since, 50, isoMs(nowMs(hub.clock)))
+    .filter((t) => t.result !== undefined && (t.endedAt ?? "") > since && t.kind !== "review" && t.helperOf === undefined)
+    .reverse()
+    .map((t) => ({ kind: "line", line: "task_result", text: taskResultLines(t.taskId, t.title, t.result!, false), fold: `task:${t.taskId}`, workstreamId: t.workstreamId }));
+}
 
 export const STOPPED_REASON = "its bot was removed";
 export const REPO_REASON = "its repo was removed from the bot";
@@ -324,6 +337,30 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
     // An order no turn of its payer's took up before the restart wakes it now, or waits for their account.
     area.wakes.wakeOwed(lead.projectRef);
   }
+  // The lead's login was refused for something only a person can end (usage/stop.ts): its chat says so, once per stop,
+  // and the wait on the person's message is over: the usage layer goes on with it by itself.
+  const tellStopped = async (r: ProjectRef) => {
+    await usage(hub).drain();
+    const now = stoppedNow(hub, r);
+    if (now) chat(hub).activity(r, { kind: "lead", tone: "danger", label: now.label, endsWait: true, stop: now.stop, source: `lead_stop:${now.since}` });
+  };
+  // The results a lead's stopped login held back died with the hub that held them: they wait for it again.
+  void usage(hub).drain().then(() => {
+    for (const lead of area.records.leadsList()) {
+      if (lead.removed || leadWiring(hub).hooks.usageHold?.(threadOf(lead)) === undefined) continue;
+      for (const trigger of untold(hub, lead.projectRef, lead.lastWakeAt ?? lead.startedAt)) area.wakes.trigger(lead.projectRef, trigger);
+    }
+  }).catch((error) => console.warn("leads: results held by a stopped login not read:", error));
+  // A login stopped, or taken again: every bot with work on it reads so at once, in its chat, its row and its dot.
+  follow(hub, ["usage.breaker", "usage.resumed"], (e) => {
+    if (e.type === "usage.breaker" && !stopIn(e.data as Record<string, unknown> | undefined)) return;
+    for (const lead of area.records.leadsList()) if (!lead.removed) chatStateUpdate(hub, lead.projectRef);
+  });
+  follow(hub, ["task.queued", "thread.usage_limited"], async (e) => {
+    if (e.machineId === undefined || e.projectId === undefined || !usage(hub).anyStop()) return;
+    await usage(hub).drain();
+    chatStateUpdate(hub, { machineId: e.machineId, projectId: e.projectId });
+  });
   follow(hub, ["thread.failed", "thread.interrupted", "thread.completed", "thread.usage_limited"], async (e) => {
     // Sync masked conversation copy and (for no-repo bots) folder files at the end of every lead turn.
     const matched =
@@ -333,7 +370,10 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
     if (e.machineId !== undefined && e.threadId !== undefined) {
       if (matched && (matched.removed || area.records.handingOff(matched.projectRef))) return;
       if (matched && capacityLost(e) && await area.switchOnLimit(matched, e)) return;
-      if (e.type === "thread.usage_limited") return;
+      if (e.type === "thread.usage_limited") {
+        if (matched && stopIn(e.data as Record<string, unknown> | undefined)) await tellStopped(matched.projectRef);
+        return;
+      }
       if (matched && e.type === "thread.failed") area.modelFailure(matched.projectRef);
       if (matched) void syncAfterTurn(hub, matched.projectRef, { machineId: e.machineId, threadId: e.threadId });
     }
@@ -387,34 +427,26 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
       const storedLead = area.records.leadGet(found.project);
       const thread = storedLead?.threadId;
       const runM = storedLead ? threadMachineOf(storedLead) : found.project.machineId;
+      const accountKey = thread ? accounts(hub).threadAccountKey(runM, thread) : undefined;
+      const model = thread ? store(hub).threadGet({ machineId: runM, threadId: thread })?.thread.model : undefined;
+      const stop = accountStop("signed_out", found.end.why, model, accountKey);
+      const refused = (label: string) => {
+        chat(hub).activity(found.project, { kind: "lead", tone: "danger", label, endsWait: true, ...(stop ? { stop } : {}), source: `lead_auth:${runId}` });
+        chatStateUpdate(hub, found.project);
+      };
       // Another provider's account (`openai:hub`): its node's words and where that one is set up again, never Claude's.
-      const other = /^([a-z]+):(.+)$/.exec((thread ? accounts(hub).threadAccountKey(runM, thread) : undefined) ?? "");
+      const other = /^([a-z]+):(.+)$/.exec(accountKey ?? "");
       const provider = other ? providerFor(other[1]) : undefined;
       const theirs = other ? accountFromKey(other[2] ?? "") : undefined;
-      if (provider && theirs) {
-        chat(hub).activity(found.project, { kind: "lead", tone: "danger", label: modelSignedOutLine(provider.words, theirs, found.end.why), endsWait: true, source: `lead_auth:${runId}` });
-        chatStateUpdate(hub, found.project);
-        return;
-      }
-      // Another provider on the machine's own sign-in: its words too.
-      const model = thread ? store(hub).threadGet({ machineId: runM, threadId: thread })?.thread.model : undefined;
+      if (provider && theirs) return refused(modelSignedOutLine(provider.words, theirs, found.end.why));
       // An added endpoint refused its key.
-      if (isConnectionModel(model)) {
-        chat(hub).activity(found.project, { kind: "lead", tone: "danger", label: `${servedBy(hub, model ?? "")} refuses the key. Change it in Settings > AI & models.`, endsWait: true, source: `lead_auth:${runId}` });
-        chatStateUpdate(hub, found.project);
-        return;
-      }
+      if (isConnectionModel(model)) return refused(`${servedBy(hub, model ?? "")} refuses the key. Change it in Settings > AI & models.`);
+      // Another provider on the machine's own sign-in: its words too.
       const off = providerOf(model);
-      if (off) {
-        chat(hub).activity(found.project, { kind: "lead", tone: "danger", label: machineSignedOutLine(off.title, found.end.why), endsWait: true, source: `lead_auth:${runId}` });
-        chatStateUpdate(hub, found.project);
-        return;
-      }
+      if (off) return refused(machineSignedOutLine(off.title, found.end.why));
       const account = thread ? accounts(hub).threadAccount(runM, thread) : undefined;
       const loginFile = account ? undefined : executors(hub).cachedRunner(runM)?.loginFile;
-      chat(hub).activity(found.project, { kind: "lead", tone: "danger", label: signedOutLine(account, runM, loginFile), endsWait: true, source: `lead_auth:${runId}` });
-      chatStateUpdate(hub, found.project);
-      return;
+      return refused(signedOutLine(account, runM, loginFile));
     }
     // The model declined the turn: its node dropped it from the lead's conversation (runner/host/refused.ts), and the
     // person's next message is answered. No wake, which would be declined the same way.

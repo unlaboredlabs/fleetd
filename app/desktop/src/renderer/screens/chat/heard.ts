@@ -2,7 +2,7 @@
 // never the history the chat opens with or reads back, nor the Thinking row's clock. Pure, so it is unit-tested; the
 // chat speaks it through a polite live region of its own (ChatScreen.tsx).
 import type { ChatItem } from "../../src/data/chat";
-import { plainText } from "./plain";
+import { plainText } from "../../../shared/plain";
 
 /** How much of a reply is read out: its start, enough to tell what it says; the rest is in the chat to go to. */
 const HEARD_CHARS = 280;

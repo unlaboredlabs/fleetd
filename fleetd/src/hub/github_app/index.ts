@@ -164,6 +164,8 @@ export class GithubApps {
   private readonly minted = new Map<string, number>();
   /** How many times the App was removed: a mint started before one and done after it is revoked, not kept. */
   private removals = 0;
+  /** Told each time where the App reaches was read: what waited for a repo may have it now (chat/loops.ts). */
+  onRead: () => void = () => {};
   /**
    * People's tokens narrowed to a bot's repositories (people.ts `scopedUserToken`), by person and then token: what
    * their disconnect revokes at GitHub with their own token.
@@ -502,6 +504,7 @@ export class GithubApps {
     } catch (error) {
       console.warn("github app: installations not kept:", error);
     }
+    this.onRead();
   }
 
   /**

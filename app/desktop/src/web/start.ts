@@ -3,7 +3,7 @@
 // signed-in <template> alongside the renderer so everything arrives in one wave.
 import { followTabTitle } from "../renderer/ui/lib/tabTitle";
 import { toast } from "../renderer/ui/primitives/Toast";
-import { startScreen, takeGithubReturn } from "../renderer/screens/start/kept";
+import { readReturn, startScreen, takeGithubReturn } from "../renderer/screens/start/kept";
 import { toHash } from "../renderer/screens/shell/routes";
 import { onTouch } from "../renderer/ui/lib/touch";
 import { browserDeps } from "./browser";
@@ -56,6 +56,7 @@ export const startSignedIn = async (session: WebSession, options: StartOptions):
   // Removed from a team since the last sign-in, and no gate said so: one plain line, once.
   const line = options.removedToast();
   if (line !== undefined) toast({ title: line, key: "removed" });
+  if (readReturn() !== null) void import("../renderer/screens/github/stray").then((m) => m.tellGithubReturn());
   if (onTouch()) void import("./back").then((m) => (m.backCloses(), m.tapCloses()));
   keepShell();
 };

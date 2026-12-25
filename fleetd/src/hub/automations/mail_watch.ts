@@ -111,14 +111,16 @@ export class MailWatch {
       }
       kept.add(a.automationId);
       const query = mailQuery(a.mail);
-      if (row === undefined || row.account !== account || row.query !== query) {
+      // The same search as fleetd wrote it before mail to oneself counted: what this watch heard and read still holds.
+      const older = row?.query === `(${a.mail.search}) -in:drafts -in:sent`;
+      if (row === undefined || row.account !== account || (row.query !== query && !older)) {
         this.drop(row);
         this.hub.db.conn
           .query("INSERT INTO mail_watches (automation_id, account, account_id, address, query, started_ms, last_look_ms) VALUES (?, ?, ?, ?, ?, ?, ?)")
           .run(a.automationId, account, at.account.accountId, at.address, query, now, now);
-      } else if (row.account_id !== at.account.accountId) {
+      } else if (row.account_id !== at.account.accountId || older) {
         this.leaving(row.trigger_id);
-        this.set(row.automation_id, { account_id: at.account.accountId, trigger_id: null, watch_after_ms: 0, look_after_ms: 0 });
+        this.set(row.automation_id, { account_id: at.account.accountId, query, trigger_id: null, watch_after_ms: 0, look_after_ms: 0 });
       }
     }
     for (const row of this.rows()) if (!kept.has(row.automation_id)) this.drop(row);

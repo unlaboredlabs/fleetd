@@ -191,6 +191,13 @@ export function connectedWake(label: string): string {
   return `- ${label} is connected, and you have its tools. Carry on with what waited for it, unless the person has said otherwise since.`;
 }
 
+/** The same once GitHub is connected: `repo` is the one the card was about, which fleetd reaches now. */
+export function githubConnectedWake(repo: string | undefined): string {
+  return repo === undefined
+    ? "- GitHub is connected. Carry on with what waited for it, unless the person has said otherwise since."
+    : `- GitHub is connected and reaches ${repo}. Add it with repo_add now and carry on with what waited for it, without asking the person again, unless they have said otherwise since.`;
+}
+
 /** Wake line when repeated agent vault fills were refused on a site. */
 export function vaultRefusalWake(label: string | undefined, site: string): string {
   return `- An agent tried repeatedly to fill ${oneLine(label ?? "a vault item")} on ${oneLine(site)}, and fleetd refused it. Let the person know briefly in your own words if they should check it.`;

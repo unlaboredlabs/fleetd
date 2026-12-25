@@ -54,6 +54,7 @@ function createMockPersonalComputer(
     fixture: null,
     version: "0.1.0",
     vibrancy: false,
+    hours24: null,
     openExternal: vi.fn(),
     updates: { subscribe: () => () => undefined, state: () => new Promise(() => undefined) },
     app: { presence: () => Promise.resolve(true) },

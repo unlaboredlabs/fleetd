@@ -1,6 +1,6 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
-import { openTodos, readWaiting, requestsForMe, upcoming, waitingKey, type ProjectSummary } from "../../desktop";
+import { nothingPending, readWaiting, requestsForMe, stoppedOf, upcoming, waitingKey, workList, type AgentRow, type ProjectSummary } from "../../desktop";
 import { shallowEqual, useHubSelect, useSession, type ChatInfoProps } from "../../hubContext";
 import { keyOf, refOf } from "../../projectKey";
 import { chatScreens } from "../../screen";
@@ -9,11 +9,15 @@ import { Button } from "../../ui/Button";
 import { ConnectButton } from "../../ui/ConnectButton";
 import { DismissAsk } from "../../ui/DismissAsk";
 import { Icon } from "../../ui/Icon";
+import { orderNow } from "../agent/model";
+import { OpenModels, useEndsStop } from "../../ui/OpenModels";
 import { artifactsShown } from "../artifacts/model";
 import { useNow } from "../time";
 import { invalidateAutomations, peekAutomations, readAutomations } from "./api";
 import { useRead } from "./parts";
 import { returnToChat } from "./returnToChat";
+
+const NO_AGENTS: readonly AgentRow[] = [];
 
 export function SimpleInfo({ project, navigation }: { project: ProjectSummary; navigation: ChatInfoProps<"Info">["navigation"] }) {
   const theme = useTheme();
@@ -75,8 +79,32 @@ export function SimpleInfo({ project, navigation }: { project: ProjectSummary; n
   );
   // Reuse store.orders (live-synced via workstream.* events) instead of issuing a redundant orders_board RPC.
   const orders = useMemo(() => allOrders.filter((order) => keyOf(order.projectRef) === key && order.state === "open"), [allOrders, key]);
+  // What each order's agents do now: read again, a beat apart at most, as one of them starts, moves on or ends.
+  const agents = useRead(() => session.call("agents_list", { projectRef }), [session, key, live]);
+  const { reload: refreshAgents } = agents;
+  const rows = agents.value?.ok ? agents.value.output.agents : NO_AGENTS;
+  const threads = useRef<ReadonlySet<string>>(new Set());
+  useEffect(() => {
+    threads.current = new Set(rows.flatMap((row) => (row.threadRef === undefined ? [] : [row.threadRef.threadId])));
+  }, [rows]);
+  useEffect(() => {
+    let due: ReturnType<typeof setTimeout> | undefined;
+    const off = session.onEvent((event) => {
+      if (due !== undefined || !(event.type.startsWith("task.") || (event.threadId !== undefined && threads.current.has(event.threadId)))) return;
+      due = setTimeout(() => {
+        due = undefined;
+        refreshAgents();
+      }, 1000);
+    });
+    return () => {
+      off();
+      clearTimeout(due);
+    };
+  }, [session, refreshAgents]);
   const scheduled = useMemo(() => upcoming(schedules.value?.ok ? schedules.value.output.automations : [], now.nowMs), [schedules.value, now.nowMs]);
-  const todos = useMemo(() => openTodos(checklist.value?.ok ? checklist.value.output.items : []), [checklist.value]);
+  const work = useMemo(() => workList(orders, checklist.value?.ok ? checklist.value.output.items : []), [orders, checklist.value]);
+  const stopped = stoppedOf(chat);
+  const canEnd = useEndsStop(stopped);
   const current = waiting.value?.version === version ? waiting.value.messages : undefined;
   const requests = useMemo(() => requestsForMe(chat, messages, me, meRole === "owner" || meRole === "admin", current), [chat, messages, me, meRole, current]);
   const takeovers = useMemo(() => chatScreens(screens), [screens]);
@@ -87,8 +115,20 @@ export function SimpleInfo({ project, navigation }: { project: ProjectSummary; n
   const count = requests.length + takeovers.length;
   return (
     <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: theme.bg }} contentContainerStyle={styles.page}
-      refreshControl={<RefreshControl refreshing={schedules.reading && schedules.value === undefined} onRefresh={() => { waiting.reload(); invalidateAutomations(session, projectRef); schedules.reload(); checklist.reload(); void session.readScreens(key); }} />}>
+      refreshControl={<RefreshControl refreshing={schedules.reading && schedules.value === undefined} onRefresh={() => { waiting.reload(); invalidateAutomations(session, projectRef); schedules.reload(); checklist.reload(); agents.reload(); void session.readScreens(key); }} />}>
       {!current && !waiting.reading ? <Text style={quiet}>Some requests couldn’t load. Check the chat.</Text> : null}
+      {stopped ? (
+        <View style={styles.group}>
+          <View style={styles.status}>
+            <View style={[styles.dot, { backgroundColor: theme.warning }]} />
+            <Text accessibilityRole="header" style={heading}>Stopped</Text>
+          </View>
+          <View style={styles.request}>
+            <Text style={[type.title3, { color: theme.label }]}>{stopped.line}</Text>
+            {canEnd ? <View style={styles.options}><OpenModels stop={stopped} /></View> : null}
+          </View>
+        </View>
+      ) : null}
       {count > 0 ? (
         <View style={styles.group}>
           <View style={styles.status}>
@@ -111,7 +151,7 @@ export function SimpleInfo({ project, navigation }: { project: ProjectSummary; n
               <Text style={[type.title3, { color: theme.label }]}>{request.title}</Text>
               {request.context ? <Text style={quiet}>{request.context}</Text> : null}
               <View style={styles.options}>
-                {request.connect ? <ConnectButton service={request.connect} disabled={!ready} /> : request.options?.length ? request.options.map((option, index) => (
+                {request.connect ? <ConnectButton ask={request.connect} disabled={!ready} /> : request.options?.length ? request.options.map((option, index) => (
                   <Pressable key={index} accessibilityRole="button" accessibilityState={{ disabled: !ready }} disabled={!ready}
                     style={({ pressed }) => [styles.choice, { backgroundColor: theme.accentSoft, opacity: pressed || !ready ? 0.55 : 1 }]}
                     onPress={() => {
@@ -127,29 +167,23 @@ export function SimpleInfo({ project, navigation }: { project: ProjectSummary; n
           ))}
         </View>
       ) : null}
-      {orders.length ? (
-        <View style={styles.group}>
-          <Text accessibilityRole="header" style={heading}>In progress</Text>
-          {orders.map((order) => (
-            <View style={styles.status} key={order.workstreamId}>
-              <Icon name="unchecked" size={15} color={theme.success} />
-              <Text style={[text, styles.wrap]}>{order.title}</Text>
-            </View>
-          ))}
+      {([[stopped ? "Paused" : "In progress", work.working, stopped ? theme.tertiary : theme.success], ["To do", work.todo, theme.tertiary]] as const).map(([label, items, color]) => items.length ? (
+        <View style={styles.group} key={label}>
+          <Text accessibilityRole="header" style={heading}>{label}</Text>
+          {items.map((item) => {
+            const doing = stopped ? undefined : orderNow(item, rows, now.nowMs);
+            return (
+              <View style={styles.status} key={item.id}>
+                <Icon name="unchecked" size={15} color={color} />
+                <View style={styles.wrap}>
+                  <Text style={text}>{item.text}</Text>
+                  {doing === undefined ? null : <Text style={quiet}>{doing}</Text>}
+                </View>
+              </View>
+            );
+          })}
         </View>
-      ) : null}
-      {todos.length ? (
-        <View style={styles.group}>
-          <Text accessibilityRole="header" style={heading}>To do</Text>
-          {todos.map((item) => (
-            <View style={styles.status} key={item.id}>
-              <Icon name="unchecked" size={15} color={item.state === "doing" ? theme.success : theme.tertiary} />
-              <Text style={[text, styles.wrap]}>{item.text}</Text>
-              {item.state === "doing" ? <Text style={quiet}>In progress</Text> : null}
-            </View>
-          ))}
-        </View>
-      ) : null}
+      ) : null)}
       {scheduled.length ? (
         <View style={styles.group}>
           <Text accessibilityRole="header" style={heading}>Coming up</Text>
@@ -162,7 +196,7 @@ export function SimpleInfo({ project, navigation }: { project: ProjectSummary; n
         </View>
       ) : null}
       {schedules.value?.ok === false || checklist.value?.ok === false ? <Text style={quiet}>Some tasks couldn’t load.</Text> : null}
-      {current && schedules.value?.ok && checklist.value?.ok && !count && !orders.length && !todos.length && !scheduled.length ? <Text style={quiet}>Nothing pending. Ask {project.title} to set a reminder in chat.</Text> : null}
+      {!stopped && current && schedules.value?.ok && checklist.value?.ok && !count && !work.working.length && !work.todo.length && !scheduled.length ? <Text style={quiet}>Nothing pending. {nothingPending(project.title)}</Text> : null}
       <View style={styles.options}>
         <Button kind="plain" label="Memory" onPress={() => navigation.navigate("Memory", { key })} />
         {artifactsShown(hub) ? <Button kind="plain" label="Files and reports" onPress={() => navigation.navigate("Artifacts", { key })} /> : null}

@@ -19,7 +19,7 @@ import type { FleetdApi } from "../preload/api";
 import type { LinkHandlerStatus, OpenTarget } from "../shared/app";
 import { fromBase64 } from "../shared/base64";
 import type { CloudState, InstallGithubOutcome, InvitesOutcome } from "../shared/cloud";
-import { reportFileName, safeFileName } from "../shared/files";
+import { pageFileName, reportFileName, safeFileName } from "../shared/files";
 import { missingTool, type CallOutcome, type HubError, type HubState } from "../shared/hub";
 import { cleanLabel, HUB_COLORS, type HubColor, type HubEntry, type HubId } from "../shared/hubs";
 import type { CallRequest, FileRequest } from "../shared/ipc";
@@ -316,6 +316,7 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
     platform: deps.platform,
     fixture: null,
     vibrancy: false,
+    hours24: null,
     softwareCompositing: () => Promise.resolve(false),
     version: deps.version,
     copy: (text) => deps.copy(text),
@@ -390,6 +391,11 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
       // A browser prints a PDF only through its own dialog, so the page itself is the file: it opens in any browser.
       saveReport: ({ title, html }) => {
         deps.save(reportFileName(title, "html"), new Blob([html], { type: "text/html" }));
+        return Promise.resolve({ ok: true });
+      },
+      // As bytes of no type, whatever the page says they are: the browser keeps them, and never opens them as a page here.
+      savePageFile: ({ name, bytes }) => {
+        deps.save(pageFileName(name), new Blob([bytes], { type: "application/octet-stream" }));
         return Promise.resolve({ ok: true });
       },
       progress: (transfer, listener) => {

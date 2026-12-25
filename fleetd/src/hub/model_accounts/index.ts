@@ -7,7 +7,7 @@
 //
 // At a launch on the provider's models the hub works out whose work it is (an order's starter, else the workspace's),
 // sends the account in the launch (`modelAccount`) and records it per thread under the provider's name.
-import type { ClaudeAccount, ModelSubscription } from "../../shared/contracts.ts";
+import type { ClaudeTest, ClaudeAccount, ModelSubscription } from "../../shared/contracts.ts";
 import { connectionCompany, connectionModel } from "../../shared/connections.ts";
 import type { ModelAccount } from "../../shared/sessions.ts";
 import { ClaudeAccountStore, launchAccount, type NodeAccounts, type Refusal, Setup, type Whose, whoseForTask } from "../claude_accounts/index.ts";
@@ -71,6 +71,13 @@ export class ModelAccountStore {
     this.db.conn
       .query("INSERT INTO model_accounts (provider, account, data) VALUES (?, ?, ?) ON CONFLICT (provider, account) DO UPDATE SET data = excluded.data")
       .run(this.provider.name, person, JSON.stringify(s));
+  }
+
+  /** What a run said of the sign-in, kept as its last Test beside what else is stored (a renewal under way). */
+  noteTest(person: string, said: ClaudeTest): void {
+    this.db.conn
+      .query("UPDATE model_accounts SET data = json_set(data, '$.lastTest', json(?)) WHERE provider = ? AND account = ?")
+      .run(JSON.stringify(said), this.provider.name, person);
   }
 
   removeSubscription(person: string): boolean {

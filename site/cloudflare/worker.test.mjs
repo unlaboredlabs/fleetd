@@ -672,3 +672,17 @@ test("after a yes: an event goes without the visitor's address, a replay with Po
   assert.equal((await ask("/visit/s/", { fetcher: down })).status, 502);
   assert.equal((await ask("/visit/array/phc_abc123/config", { method: "GET", fetcher: down })).status, 502);
 });
+
+test("the addresses people type for the apps lead to them", async () => {
+  const store = "https://apps.apple.com/us/app/fleetd/id6828359033";
+  for (const [typed, to] of [["/ios", store], ["/iphone", store], ["/iPhone/", store], ["/android", "/docs/mobile"], ["/download", "/docs/install"], ["/download/?ref=x", "/docs/install?ref=x"]]) {
+    const response = await get(typed);
+    assert.equal(response.status, 302, typed);
+    assert.equal(response.headers.get("location"), to);
+  }
+  // The Mac app's own address still downloads it.
+  assert.equal((await get("/download/mac", {}, async () => new Response(null, { status: 200 }))).headers.get("location"), DMG);
+  // Where /android leads says it isn't in a store, in its first lines.
+  const phone = fs.readFileSync(path.join(HERE, "../../docs/site/src/content/docs/mobile.md"), "utf8");
+  assert.match(phone.slice(0, 700), /Android isn't in a store yet/u);
+});

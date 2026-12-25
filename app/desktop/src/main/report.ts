@@ -1,13 +1,13 @@
 // A report saved as a file someone without fleetd can open. A Markdown report comes as one page of HTML, drawn by the
 // app and holding all it needs (renderer/screens/artifacts/reportPage.ts), and is printed to a PDF here: in a page nobody
 // sees, with no JavaScript and no preload, in a session of its own that reaches only that page. An HTML report is saved
-// as the page it is.
+// as the page it is, and so is a file a bot's page made (shared/artifactPage.ts hands it over).
 import { randomBytes } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { app, BrowserWindow, session, WebContentsView, type Session, type WebContents } from "electron";
-import { reportFileName } from "../shared/files";
+import { pageFileName, reportFileName } from "../shared/files";
 import type { SaveOutcome } from "../shared/hub";
-import type { ReportRequest } from "../shared/ipc";
+import type { PageFileRequest, ReportRequest } from "../shared/ipc";
 import { ARTIFACT_SCHEME } from "./artifactFrames";
 import { showSaveDialog } from "./dialogs";
 import { savedAt } from "./files";
@@ -56,16 +56,21 @@ export const printReport = async (html: string): Promise<Buffer> => {
   }
 };
 
-/** Asks where to save the report, under its title; cancelled is a bare `{ ok: true }`: nothing to say. */
-export const saveReport = async ({ title, html, kind }: ReportRequest, sender: WebContents, print = printReport): Promise<SaveOutcome> => {
-  const win = BrowserWindow.fromWebContents(sender);
-  const options = { title: "Save report", defaultPath: reportFileName(title, kind === "document" ? "pdf" : "html") };
-  const picked = await showSaveDialog(win, options);
+/** Asks where to save a `what`, as `name`; cancelled is a bare `{ ok: true }`: nothing to say. */
+const saveAs = async (what: "file" | "report", name: string, sender: WebContents, bytes: () => Promise<string | Uint8Array> | string | Uint8Array): Promise<SaveOutcome> => {
+  const picked = await showSaveDialog(BrowserWindow.fromWebContents(sender), { title: `Save ${what}`, defaultPath: name });
   if (picked.canceled || picked.filePath === "") return { ok: true };
   try {
-    await writeFile(picked.filePath, kind === "document" ? await print(html) : html);
+    await writeFile(picked.filePath, await bytes());
     return savedAt(picked.filePath);
   } catch (error) {
-    return { ok: false, message: `The report couldn't be saved: ${error instanceof Error ? error.message : String(error)}` };
+    return { ok: false, message: `The ${what} couldn't be saved: ${error instanceof Error ? error.message : String(error)}` };
   }
 };
+
+/** Saves the report under its title. */
+export const saveReport = ({ title, html, kind }: ReportRequest, sender: WebContents, print = printReport): Promise<SaveOutcome> =>
+  saveAs("report", reportFileName(title, kind === "document" ? "pdf" : "html"), sender, () => (kind === "document" ? print(html) : html));
+
+/** Saves a file a bot's page made, under the page's name for it. */
+export const savePageFile = ({ name, bytes }: PageFileRequest, sender: WebContents): Promise<SaveOutcome> => saveAs("file", pageFileName(name), sender, () => bytes);

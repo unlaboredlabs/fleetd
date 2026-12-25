@@ -44,7 +44,7 @@ import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { scopeOf } from "../work/store.ts";
 import { appendAdded, bindScope, type CloneInto, cloneAndRegister, clones, destTaken, ensureOwn, now } from "./add.ts";
-import { checkout, cloneTarget, inspectCheckout, problem, problemError, projectAt, readRepo, remoteRepo, repoOf, requireRepoNode, targetMachine } from "./discover.ts";
+import { checkout, cloneTarget, inspectCheckout, problem, problemError, projectAt, readRepo, remoteRepo, repoOf, requireRepoNode, targetMachine, unreadFix } from "./discover.ts";
 import { fitAdded } from "./inspect.ts";
 import { adoptSharedMode, repoNamed } from "./settings.ts";
 import { archivedNote } from "./adding.ts";
@@ -136,7 +136,7 @@ async function add(hub: Hub, caller: Caller, input: ProjectRepoAddInput): Promis
   const out = await trackRepoAdd(hub, r, addTo(hub, input, {
     cloned: (repo) => settleKept(hub, r, repo.repoKey),
     cloneFailed: (p, repo) => keepFailed(hub, r, asked, repo, p, "its clone failed"),
-    unreached: (e, repo) => keepFailed(hub, r, asked, repo, { message: e.message, fix: e.personFix ?? e.fix }, "it was refused before its clone began"),
+    unreached: (e, repo) => keepFailed(hub, r, asked, repo, { code: "gh_no_access", message: e.message, fix: e.personFix ?? e.fix }, "it was refused before its clone began"),
   }));
   if (out.repo) settleKept(hub, r, out.repo.repoKey);
   return out;
@@ -176,7 +176,7 @@ function settleKept(hub: Hub, r: ProjectRef, repoKey: string | undefined): void 
  * A repo a person asked for whose clone failed, or was refused before its clone began: record in Activity and wake the
  * lead so it can explain the fix in its own words and add it again when asked. Retries within `KEPT_FOR_MS` deduplicate.
  */
-function keepFailed(hub: Hub, r: ProjectRef, asked: string, repo: GitHubRepo, p: { message: string; fix?: string | undefined }, what: string): void {
+function keepFailed(hub: Hub, r: ProjectRef, asked: string, repo: GitHubRepo, p: { code: ProjectProblem["code"]; message: string; fix?: string | undefined }, what: string): void {
   const fix = p.fix ? ` Fix: ${p.fix.replace(/\.$/, "")}.` : "";
   const ask = fix.includes("again") ? " The lead adds it again when you ask." : " Then ask the lead to add it again.";
   const text = `Couldn't add the repo ${asked} yet: ${p.message.replace(/\.$/, "")}.${fix}${ask}`;
@@ -186,11 +186,9 @@ function keepFailed(hub: Hub, r: ProjectRef, asked: string, repo: GitHubRepo, p:
     if (prev !== undefined && hub.clock.now() - prev < KEPT_FOR_MS) return;
     failedAdds(hub).set(key, hub.clock.now());
     chat(hub).activity(r, { kind: "repo", tone: "warning", label: `Couldn't add ${asked}`, detail: text });
-    leadWakes(hub).trigger(r, {
-      kind: "line",
-      line: "event",
-      text: `- A person tried to add the repo ${asked} to this bot, and ${what}: ${p.message}.${fix} Tell them briefly in your own words what went wrong and how to fix it; when they ask, add it again with repo_add.`,
-    });
+    const forLead = p.code === "gh_no_access" ? unreadFix(hub, repo, undefined) : undefined;
+    const next = forLead === undefined ? `${fix} Tell them briefly in your own words what went wrong and how to fix it; when they ask, add it again with repo_add.` : ` Tell them briefly in your own words what went wrong. ${forLead}.`;
+    leadWakes(hub).trigger(r, { kind: "line", line: "event", text: `- A person tried to add the repo ${asked} to this bot, and ${what}: ${p.message}.${next}` });
   } catch (error) {
     console.warn("a failed repo add was not recorded:", error);
   }

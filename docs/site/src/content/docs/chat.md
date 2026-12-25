@@ -45,6 +45,7 @@ The sidebar marks a bot that waits on you:
 - **reply**: the lead asked you something.
 - **approve**: a command or action waits for your OK.
 - **secret**: the lead needs a key or password.
+- **Stopped**: the model's provider refuses until someone acts: no credit, a refused key, an ended sign-in. **Open AI & models** leads to it, and the bot goes on by itself once the model answers again.
 - **blocked**: something outside the work holds it up, such as an offline machine.
 - **CI red**: a check fails on the main branch. Work goes on.
 
@@ -103,7 +104,7 @@ A block that can't be drawn shows its data as a plain table under a line saying 
 
 ## Search {#search}
 
-Press ⌘F (Ctrl+F) in a chat. Search covers the whole chat, back to its first message.
+Press ⌘F (Ctrl+F) in a chat. Search covers the whole chat, back to its first message. Enter goes to the next match, Shift+Enter to the one before, and Escape closes it.
 
 - Words match the start of a word, in any order: `deplo friday` finds "Deployed on Friday".
 - Quotes find an exact phrase: `"staging password"`.

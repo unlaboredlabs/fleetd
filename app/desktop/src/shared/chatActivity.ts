@@ -4,7 +4,7 @@
 // new bot was proposed on, which stays and becomes the bot, and, where several people share a workspace, an approval
 // one of them answered ("Approved by Ada"). And the line saying who stopped the bot.
 // Every other system line passes as a transient status under the lead's bubble and lives in Activity.
-import type { ChatActivityKind, ChatMessage, ChatWaitNotice } from "./contracts";
+import type { ChatActivityKind, ChatMessage, ChatWaitNotice, ModelStop, ProjectChatState } from "./contracts";
 import { isBotCard } from "./proposal";
 
 /** How long a quiet transient status (e.g. "Remembered: …", "Stopped the lead.") stays visible before clearing. */
@@ -18,6 +18,8 @@ export interface TransientStatus {
   readonly kind?: ChatActivityKind | undefined;
   readonly tone?: "quiet" | "warning" | "danger" | undefined;
   readonly endsWait?: true | undefined;
+  /** The bot is stopped until a person acts on its model's account: the line holds, with the way to Settings beside it. */
+  readonly stop?: ModelStop | undefined;
   /** Event timestamp on the hub's clock (epoch ms). */
   readonly eventMs: number;
   /** Local wall-clock timestamp when the event arrived live in this client (epoch ms). */
@@ -68,6 +70,13 @@ export const isStickyStatus = (s: Pick<TransientStatus, "endsWait" | "tone">): b
 export const transientStatusExpiryMs = (s: TransientStatus | undefined): number | undefined =>
   s === undefined || isStickyStatus(s) ? undefined : s.receivedAtMs + TRANSIENT_STATUS_MS;
 
+/** Whether `me` can end a stop: whose own sign-in it is, else an owner or admin. A question open beside it changes nothing. */
+export const endsStop = (stop: ModelStop | undefined, me: string | undefined, admin: boolean): boolean =>
+  stop !== undefined && (stop.person === undefined ? admin : stop.person === me);
+
+/** Why the bot is stopped until a person acts (its model key has no credit, or its sign-in ended), as its hub says now. */
+export const stoppedOf = (state: Pick<ProjectChatState, "waitEndedNotice"> | undefined): ModelStop | undefined => state?.waitEndedNotice?.stop;
+
 /** Projects a hub-persisted `ProjectChatState.waitEndedNotice` into a sticky `TransientStatus`. */
 export function noticeStatusOf(notice: ChatWaitNotice | undefined): TransientStatus | undefined {
   if (notice === undefined) return undefined;
@@ -79,15 +88,17 @@ export function noticeStatusOf(notice: ChatWaitNotice | undefined): TransientSta
     kind: "lead",
     tone: notice.tone,
     endsWait: true,
+    ...(notice.stop === undefined ? {} : { stop: notice.stop }),
     eventMs,
     receivedAtMs: eventMs,
   };
 }
 
-/** Chooses the newest transient status between a live `chat.activity` event and a persisted `waitEndedNotice`. */
+/** Chooses the newest transient status between a live `chat.activity` event and a persisted `waitEndedNotice`. A stop is
+ * the hub's to say as long as it stands, and over the moment its state no longer does. */
 export function pickTransientStatus(live: TransientStatus | undefined, persisted: ChatWaitNotice | undefined): TransientStatus | undefined {
   const fallback = noticeStatusOf(persisted);
-  if (live === undefined) return fallback;
+  if (live === undefined || live.stop !== undefined || fallback?.stop !== undefined) return fallback;
   if (fallback === undefined) return live;
   return live.eventMs >= fallback.eventMs ? live : fallback;
 }
@@ -107,6 +118,7 @@ export function activeTransientStatus(
   },
 ): TransientStatus | undefined {
   if (status === undefined || status.label === opts.kept) return undefined;
+  if (status.stop !== undefined) return opts.working === true ? undefined : status;
   // An in-flight send or newer message from the person supersedes any earlier status.
   if (opts.sending === true) return undefined;
   if (opts.askedMs !== undefined && opts.askedMs > status.eventMs) return undefined;

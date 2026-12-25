@@ -395,6 +395,26 @@ test("a changed filter watches that mail from now on", async () => {
   expect(() => automations(k.hub).update(plain.automationId, { mail: {} }, "human")).toThrow("doesn't start");
 });
 
+test("an update that writes a Gmail search anew keeps its watch and what came before it", async () => {
+  const a = await on({ search: "label:x" });
+  const [old] = service.watches.keys();
+  k.hub.db.conn.query("UPDATE mail_watches SET query = '(label:x) -in:drafts -in:sent'").run();
+  k.clock.advance(5 * MIN);
+  comes("m1");
+  await deliver("m1");
+  await pass(30_000, new MailWatch(k.hub));
+  expect(service.ended).toEqual([old!]);
+  expect([...service.watches.values()].map((w) => w.trigger_config)).toEqual([{ query: "(label:x) -in:drafts (in:inbox OR -in:sent)" }]);
+  await pass(30_000);
+  expect(runs(a)[0]).toMatchObject({ trigger: "mail", mails: [{ messageId: "m1" }] });
+  // Another search is another watch: it hears of mail from then on.
+  k.clock.advance(5 * MIN);
+  comes("m2");
+  automations(k.hub).update(a.automationId, { mail: { search: "label:y" } }, "human");
+  await pass(2 * MISSED_LOOK_MS);
+  expect(runs(a)).toHaveLength(1);
+});
+
 test("Run now looks at once, and a look that can't is said on the row and tried again", async () => {
   const a = await on();
   await automations(k.hub).run(a.automationId, { kind: "manual", by: "human" });

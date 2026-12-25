@@ -99,10 +99,12 @@ export const safeFileName = (name: string, mime: string): string => {
  * The name a report is saved under: its title with no folders, dots in front or characters Windows refuses in it, and
  * the extension of what it is saved as.
  */
-export const reportFileName = (title: string, extension: "pdf" | "html"): string => {
-  const base = title.replace(/[/\\:*?"<>|]/gu, " ").replace(/\p{Cc}/gu, " ").replace(/\s+/gu, " ").replace(/^[. ]+|[. ]+$/gu, "");
-  return `${base === "" ? "Report" : base}.${extension}`;
-};
+export const reportFileName = (title: string, extension: "pdf" | "html"): string => `${plainName(title) || "Report"}.${extension}`;
+
+const plainName = (name: string): string => name.replace(/[/\\:*?"<>|\p{Cc}\u202A-\u202E\u2066-\u2069]/gu, " ").replace(/\s+/gu, " ").replace(/^[. ]+|[. ]+$/gu, "");
+
+/** The name a file a bot's page made is saved under: the page's own, cleaned as a report's is, its end kept if long. */
+export const pageFileName = (name: string): string => Array.from(plainName(name)).slice(-120).join("").replace(/^[. ]+/u, "") || "file";
 
 /** Text a computer runs, rather than shows, when asked to open it: macOS's Python Launcher takes a .py. */
 const RUNS_WHEN_OPENED: ReadonlySet<string> = new Set(["py", "js"]);

@@ -1,10 +1,61 @@
 import { questionParts } from "./chatQuestions";
-import type { Connect } from "./contracts/connect";
-import type { Automation, ChatHistoryInput, ChatHistoryOutput, ChatMessage, ProjectChatState, ProjectRef, TodoItem } from "./contracts";
+import { clock } from "./clock";
+import { type ConnectAsk, connectAsk } from "./contracts/connectAsk";
+import type { Automation, ChatHistoryInput, ChatHistoryOutput, ChatMessage, OrderCard, ProjectChatState, ProjectRef, TodoItem } from "./contracts";
+import { plainText } from "./plain";
 
-/** What is still open on its to-do list, what it is on first. */
-export const openTodos = (items: readonly TodoItem[] | undefined): readonly TodoItem[] =>
-  ["doing", "todo"].flatMap((state) => (items ?? []).filter((item) => item.state === state));
+/** What its page says with nothing on it: things any new bot can do, a repo or none. */
+export const nothingPending = (name: string): string => `Ask ${name} to build a small tool, research something, or check a page every morning. You’ll see it here.`;
+
+/** A job in the work list, and its order's agents (none for a to-do on its own). */
+export type Work = { id: string; text: string; lanes: OrderCard["lanes"] };
+
+/**
+ * What the bot works on, and what is still to do, each job once: a to-do it is on counts as in progress, and a to-do
+ * linked to an open order (or to its agent or pull request) speaks for that order, in the words the person was given.
+ */
+export function workList(orders: readonly OrderCard[], items: readonly TodoItem[] | undefined): { working: Work[]; todo: Work[] } {
+  const same = (words: string) => words.toLowerCase().replace(/[\s.…]+$/u, "");
+  const doing = new Set((items ?? []).filter((item) => item.state === "doing"));
+  const rest: Work[] = [];
+  const agents = new Map<TodoItem, OrderCard["lanes"]>();
+  for (const order of orders) {
+    const ours = (items ?? []).filter(({ state, text, link }) => state !== "done" && (
+      link?.workstreamId === order.workstreamId || same(text) === same(order.title) ||
+      (link?.taskId !== undefined && order.lanes.some((lane) => lane.taskId === link.taskId)) ||
+      (link?.pr !== undefined && order.prs.some((pr) => pr.url === link.pr))
+    ));
+    const speaks = ours.find((item) => doing.has(item)) ?? ours[0];
+    if (speaks === undefined) {
+      rest.push({ id: order.workstreamId, text: order.title, lanes: order.lanes });
+      continue;
+    }
+    doing.add(speaks);
+    agents.set(speaks, [...(agents.get(speaks) ?? []), ...order.lanes]);
+  }
+  const line = (item: TodoItem) => ({ id: String(item.id), text: item.text, lanes: agents.get(item) ?? [] });
+  return {
+    working: [...(items ?? []).filter((item) => doing.has(item)).map(line), ...rest],
+    todo: (items ?? []).filter((item) => item.state === "todo" && !doing.has(item)).map(line),
+  };
+}
+
+/** The longest bubble that is its own question; a longer one gives only what it asks. */
+const QUESTION_MAX = 140;
+
+/** What a bubble asks, in plain words and without what it says around it: its sentences that end in a question mark, or
+ * its last sentence for one that asks without ("Tell me which shop."). */
+export function questionWords(bubble: string): string {
+  const text = plainText(bubble).trim();
+  const sentences = text.split("\n").flatMap((line) => line.match(/.+?(?:[.!?…][)"”’]*(?=\s)|$)/gu) ?? []).map((words) => words.trim()).filter((words) => words !== "");
+  const asked = sentences.filter((words) => /\?[)"”’*_]*$/u.test(words)).map((words) => words.replace(/^(?:\d{1,2}[.)]|[-*+])\s+/u, ""));
+  if (asked.length > 0) return asked.join(" ");
+  return text.length <= QUESTION_MAX ? text.replace(/\s+/gu, " ") : (sentences.at(-1) ?? text);
+}
+
+/** An order's agents in one line: what the first does ("Starting its computer"), and how many more are on it. */
+export const agentsLine = (now: readonly string[]): string | undefined =>
+  now.length < 2 ? now[0] : `${now[0] ?? ""}, and ${String(now.length - 1)} more ${now.length === 2 ? "agent" : "agents"}`;
 
 /** Watchers of a repo's CI and deployments, which look every few minutes: no reminder to wait for. */
 const CODE_WATCHES: readonly string[] = ["main_ci", "deploys"];
@@ -33,7 +84,7 @@ export function waitingKey(state: ProjectChatState | undefined, messages: readon
   return JSON.stringify([state?.lastSeq, state?.needsYou, state?.openItems, state?.needsYouFor, last?.seq, last?.state, cards]);
 }
 
-export type RequestLine = { id: string; title: string; action: string; part?: number; options?: string[] | undefined; context?: string | undefined; connect?: Connect | undefined };
+export type RequestLine = { id: string; title: string; action: string; part?: number; /** The words its answer quotes. */ quote?: string; options?: string[] | undefined; context?: string | undefined; connect?: ConnectAsk | undefined };
 
 export function requestsForMe(state: ProjectChatState | undefined, messages: readonly ChatMessage[], me: string | undefined, admin = false, waiting?: readonly ChatMessage[]): RequestLine[] {
   const mine = (person?: string) => person === undefined || me === undefined || person === me;
@@ -72,10 +123,10 @@ export function requestsForMe(state: ProjectChatState | undefined, messages: rea
     for (const { part } of questionParts(text, parts)) {
       const current = parts?.[part];
       const ask = current?.block?.kind === "ask" ? current.block : undefined;
-      const title = ask?.question ?? text.slice(current?.start, current?.end).trim();
+      const quote = ask?.question ?? text.slice(current?.start, current?.end).trim();
       const previous = parts?.[part - 1];
       const context = ask && previous && !previous.block ? text.slice(previous.start, previous.end).trim() : undefined;
-      questions.push({ id, part, title, action: "Reply in chat", options: ask && !ask.connect ? ask.options ?? ["Approve", "Deny"] : undefined, context, connect: ask?.connect });
+      questions.push({ id, part, title: ask?.question ?? questionWords(quote), quote, action: "Reply in chat", options: ask && !ask.connect ? ask.options ?? ["Approve", "Deny"] : undefined, context, connect: connectAsk(ask) });
     }
   }
   return [...lines.values(), ...questions];
@@ -108,7 +159,7 @@ export function upcoming(automations: readonly Automation[], now: number, here =
     const todayDay = dayOf(nowDate, zone);
     const tzOpt = zone ? { timeZone: zone } : undefined;
     const day = dateDay === todayDay ? "Today" : dateDay === todayDay + 86_400_000 ? "Tomorrow" : date.toLocaleDateString(undefined, { month: "short", day: "numeric", ...tzOpt });
-    const time = date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit", ...tzOpt });
+    const time = clock(date, zone);
     return [{ entry, at: date.getTime(), day, time, ...(zone ? { zone } : {}), repeats: !!entry.schedule?.cron || entry.watch !== undefined }];
   }).sort((first, second) => first.at - second.at);
 }

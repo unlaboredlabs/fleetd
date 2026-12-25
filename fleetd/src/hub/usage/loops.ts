@@ -8,6 +8,7 @@ import { threadOf } from "../leads/records.ts";
 import { leadLogin, runningLogin } from "../leads/usage.ts";
 import { statusInputs } from "../status/rows.ts";
 import { registerLeadCalls } from "./calls.ts";
+import { start as noteRuns } from "./last_test.ts";
 import { usage } from "./wire.ts";
 
 /**
@@ -18,6 +19,7 @@ import { usage } from "./wire.ts";
  */
 export function start(hub: Hub): void {
   void usage(hub).serve(hub.shutdown.signal);
+  noteRuns(hub);
   registerLeadCalls(hub);
   wireUsage(hub);
   startApprovals(hub);
@@ -27,10 +29,16 @@ export function start(hub: Hub): void {
 export function wireUsage(hub: Hub): void {
   const u = usage(hub);
   const ports = queuePorts(hub);
-  ports.usageHold = (thread) => u.hold(thread);
-  ports.whenClear = (thread) => u.whenClear(thread, hub.shutdown.signal);
+  const hold = (thread: { machineId: string; threadId: string }) => u.hold(thread);
+  const whenClear = (thread: { machineId: string; threadId: string }) => u.whenClear(thread, hub.shutdown.signal);
+  ports.usageHold = hold;
+  ports.whenClear = whenClear;
+  // A lead's wake (an agent's result) waits with it: sent into a refusal, what it says would never be told.
+  const hooks = leadWiring(hub).hooks;
+  hooks.usageHold = hold;
+  hooks.whenClear = whenClear;
   leads(hub).parkedOf = (thread) => u.parkedOf(thread);
-  leadWiring(hub).hooks.usageGate = (r, runMachine, model, payer) => {
+  hooks.usageGate = (r, runMachine, model, payer) => {
     const m = runMachine ?? leads(hub).runMachineOf(r) ?? r.machineId;
     // A turn with its own payer goes on their login (leads/payer.ts), whatever the running thread is on.
     const lead = model === undefined && payer === undefined && !leads(hub).records.handingOff(r) && leads(hub).records.leadGet(r);

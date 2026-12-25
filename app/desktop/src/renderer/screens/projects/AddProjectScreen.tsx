@@ -19,7 +19,7 @@ import { CallError, callKey } from "../../src/data/queries";
 import { HubScope, useCloudTeam, useData, useDataLayer, useHub, useHubs, useNoOwnMachine, useToolQuery } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
 import { useEveryone, useHubRole } from "../admin/role";
-import { listWords } from "../github/words";
+import { goToGithub, listWords } from "../github/words";
 import { useHostRepos } from "../gitHosts/useHostApps";
 import { useBotLocked } from "../settings/botAdmin";
 import { useRefetch } from "../settings/hub";
@@ -215,7 +215,7 @@ function Form({ ui, d, field }: { ui: AddUi; d: Discovery | null; field: RefObje
       navigate({ id: "settings", tab: "accounts" });
       return;
     }
-    void window.fleetd.cloud.connectGithub(hub.id, { back: `${window.location.pathname}${window.location.hash}`, install: true }).then((out) => {
+    void goToGithub(hub.id).then((out) => {
       if (!out.ok) setNote({ text: out.failure.fix === undefined ? out.failure.message : `${out.failure.message} ${out.failure.fix}`, problem: true });
     });
   };

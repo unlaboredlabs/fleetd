@@ -1,11 +1,12 @@
 // The usage layer's state as a pure fold over the event log: parked threads,
 // recent limit hits per login and the breaker. The service (service.ts) feeds it events and acts on what it returns.
-import type { ClaudeAccount, HubEvent } from "../../shared/contracts.ts";
+import type { ClaudeAccount, HubEvent, ModelStop } from "../../shared/contracts.ts";
 import type { LoginLimit } from "../../shared/node_link.ts";
 import { accountFromKey, accountKey } from "../../shared/account_key.ts";
 import { MAX_DATA_BYTES, type KnownEvent } from "../store/new_event.ts";
 import { isoMs, parseMs } from "../store/time.ts";
-import { capacityLost, creditsGone, limitOfEvent, parkedOf, type UsageClass, type UsageParked } from "./classify.ts";
+import { capacityLost, creditsGone, limitOfEvent, parkedOf, stopIn, type UsageClass, type UsageParked } from "./classify.ts";
+import { stopWait } from "./stop.ts";
 
 export const BREAKER_WINDOW_MS = 10 * 60_000;
 /** After a limit that named no reset, fleetd tries the login again: 1, 2, 5, 10, then every 15 minutes. */
@@ -20,6 +21,9 @@ const LAST_EVENTS = 10;
 const RESUMED_LISTED = 30;
 /** How long a check waits for the thread it tried to complete or fail before it tries another. */
 export const PROBE_WAIT_MS = 15 * 60_000;
+/** A login refused for no credit or its key is refused at a turn's first call: one still running after this long was
+ * taken, so what waits goes on now, not once that whole turn ends. */
+export const STOP_OVER_MS = 60_000;
 
 export type ParkedKind = "lead" | "review" | "write" | "read";
 /** Resume order: leads first, then reviews, then writers. */
@@ -40,7 +44,7 @@ export type ParkedThread = {
   parked: UsageParked;
 };
 
-type Hit = { login: string; threadId: string; class: UsageClass; atMs: number; resumeAt?: string; model?: string; proxy: boolean; capacity: boolean };
+type Hit = { login: string; threadId: string; class: UsageClass; atMs: number; resumeAt?: string; model?: string; proxy: boolean; capacity: boolean; stop?: ModelStop };
 
 function withHit(recent: Hit[], hit: Hit): Hit[] {
   const hits = recent.filter((prior) => prior.threadId !== hit.threadId && prior.atMs > hit.atMs - BREAKER_WINDOW_MS);
@@ -78,6 +82,8 @@ export type Breaker = {
   model?: string;
   proxy: boolean;
   message: string;
+  /** Not a limit that resets: what only a person can end (./stop.ts). */
+  stop?: ModelStop;
 };
 
 export type MachineUsage = {
@@ -164,7 +170,7 @@ function loginText(login: string, names?: EndpointNames): string {
 }
 
 /** The account an event's data names, by its key. */
-function accountOfData(data: Record<string, unknown>): string | undefined {
+export function accountOfData(data: Record<string, unknown>): string | undefined {
   if (typeof data.modelAccountKey === "string" && data.modelAccountKey.includes(":")) return data.modelAccountKey;
   const a = data.account as ClaudeAccount | undefined;
   if (!a || typeof a !== "object") return undefined;
@@ -228,7 +234,9 @@ export function breakerMessage(
   proxy: boolean,
   counts: ParkedCounts,
   names?: EndpointNames,
+  stop?: ModelStop,
 ): string {
+  if (stop) return `${stopWait(stop)} (${loginText(machineId, names)})`;
   if (cls === "pool_exhausted") {
     const reset = until !== undefined ? `; it says it resets ${resetText(until)}` : "";
     return `your proxy has no account available for ${model ?? "the model"}; fleetd paused work on ${place(machineId, names)}${reset}; checking again shortly; ${parkedText(counts)}`;
@@ -249,6 +257,7 @@ function unknownResetText(machineId: string, cls: UsageClass, proxy: boolean, na
 }
 
 function gateText(machineId: string, b: Breaker, names?: EndpointNames): string {
+  if (b.stop) return stopWait(b.stop);
   const [where, login] = [place(machineId, names), loginText(machineId, names)];
   if (b.class === "pool_exhausted") {
     const what = `your proxy has no account for ${b.model ?? "the model"}`;
@@ -363,7 +372,7 @@ export class UsageState {
     const capacity = capacityLost(event);
     if (capacity) {
       const limit = limitOfEvent(event);
-      const model = creditsGone(event) ? "" : limit?.model ?? str(data.model) ?? "";
+      const model = limit?.stop || creditsGone(event) ? "" : limit?.model ?? str(data.model) ?? "";
       const recheck = !limit || rechecked(limit.class, limit.resumeAt, limit.proxy);
       const until = limit?.resumeAt ? parseMs(limit.resumeAt) : undefined;
       const state = this.machine(login);
@@ -399,6 +408,7 @@ export class UsageState {
         }
         const hit: Hit = { login, threadId, class: limit.class, atMs, proxy: limit.proxy, capacity };
         if (limit.resumeAt !== undefined) hit.resumeAt = limit.resumeAt;
+        if (limit.stop) hit.stop = limit.stop;
         if (limit.model !== undefined) hit.model = limit.model;
         m.recent = withHit(m.recent, hit);
         if (account === undefined || account === "google:local" || account === "openai:local") {
@@ -469,6 +479,8 @@ export class UsageState {
         if (str(data.until) !== undefined) breaker.until = str(data.until);
         if (str(data.checkAt) !== undefined) breaker.checkAt = str(data.checkAt);
         if (str(data.model) !== undefined) breaker.model = str(data.model);
+        const stop = stopIn(data);
+        if (stop) breaker.stop = stop;
         m.breaker = breaker;
         return;
       }
@@ -537,7 +549,7 @@ export class UsageState {
 
   /**
    * The usage.breaker event to emit when the login's recent hits call for it: two of one class within 10 minutes, or
-   * one pool_exhausted. Returns the event and when to look again: the sooner of the first check (when the login is
+   * one pool_exhausted or refusal only a person can end. Returns the event and when to look again: the sooner of the first check (when the login is
    * checked) and the reset the limits named. It is checked for pool_exhausted, when no limit named a reset, or when
    * only a proxy did.
    */
@@ -545,8 +557,8 @@ export class UsageState {
     const m = this.machines.get(login);
     const last = m?.recent.at(-1);
     if (!m || !last || m.breaker) return undefined;
-    const same = m.recent.filter((h) => h.class === last.class);
-    if (last.class !== "pool_exhausted" && same.length < 2) return undefined;
+    const same = m.recent.filter((h) => h.class === last.class && (h.stop === undefined) === (last.stop === undefined));
+    if (last.class !== "pool_exhausted" && !last.stop && same.length < 2) return undefined;
     const resets = same
       .map((h) => h.resumeAt)
       .filter((r): r is string => r !== undefined)
@@ -561,11 +573,12 @@ export class UsageState {
     if (checkAt !== undefined) data.checkAt = checkAt;
     if (last.model !== undefined) data.model = last.model;
     if (last.proxy) data.proxy = true;
+    if (last.stop) data.stop = last.stop;
     const event: KnownEvent = {
       at,
       type: "usage.breaker",
       machineId: splitLogin(login)[0],
-      summary: breakerMessage(login, last.class, until, last.model, checked && last.proxy, counts, this.names),
+      summary: breakerMessage(login, last.class, until, last.model, checked && last.proxy, counts, this.names, last.stop),
       data: withAccount(data, login),
       attention: "loud",
     };
@@ -606,7 +619,10 @@ export class UsageState {
     for (const machineId of this.logins()) {
       const m = this.machines.get(machineId) as MachineUsage;
       const b = m.breaker;
-      if (b && at(b.until)) {
+      const over = this.stopOverAt(machineId);
+      if (b && over !== undefined && over <= nowMs) {
+        out.push({ machineId, threads: this.parkedOn(machineId), breakerCleared: true, check: true });
+      } else if (b && at(b.until)) {
         out.push({ machineId, threads: this.parkedOn(machineId), breakerCleared: true, check: false });
       } else if (b && at(b.checkAt)) {
         const p = b.probe;
@@ -625,6 +641,15 @@ export class UsageState {
       }
     }
     return out;
+  }
+
+  /** When the thread a check of a stopped login tried proves it over by still running (STOP_OVER_MS), in ms. */
+  stopOverAt(login: string): number | undefined {
+    const m = this.machines.get(login);
+    const probe = m?.breaker?.stop && m.breaker.probe;
+    if (!m || !probe || probe.limited) return undefined;
+    const started = m.started.get(probe.threadId);
+    return started === undefined ? undefined : started + STOP_OVER_MS;
   }
 
   /** `list` in resume order: leads, then reviews, then writers, oldest park first. */
@@ -659,6 +684,7 @@ export class UsageState {
     if (paused !== undefined) return paused;
     const p = this.parked(thread);
     if (!p) return undefined;
+    if (p.stop) return stopWait(p.stop);
     if (p.resumeAt !== undefined) return `usage: parked until ${resetText(p.resumeAt)}`;
     if (p.checkAt !== undefined) {
       return p.proxy && p.class !== "pool_exhausted"

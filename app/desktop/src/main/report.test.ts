@@ -18,7 +18,7 @@ vi.mock("electron", () => ({
   },
   shell: { showItemInFolder: (path: string) => void shown.push(path) },
 }));
-const { saveReport } = await import("./report");
+const { savePageFile, saveReport } = await import("./report");
 const { showSaved } = await import("./files");
 
 const dir = mkdtempSync(join(tmpdir(), "fleetd-report-test-"));
@@ -46,6 +46,14 @@ it("saves an HTML report as the page it is", async () => {
   expect(await saveReport({ title: "Build times", html: "<!doctype html>x", kind: "page" }, sender, print)).toMatchObject({ ok: true, name: "Build times.html" });
   expect(readFileSync(join(dir, "Build times.html"), "utf8")).toBe("<!doctype html>x");
   expect(print).not.toHaveBeenCalled();
+});
+
+it("saves a file a bot's page made, byte for byte, under a name that stays where the person picks", async () => {
+  const bytes = Uint8Array.from([0, 255, 128, 10]);
+  expect(await savePageFile({ name: "../../reading\u202Egnp.list.bin", bytes }, sender)).toMatchObject({ ok: true, name: "reading gnp.list.bin" });
+  expect([...readFileSync(join(dir, asked[0] ?? ""))]).toEqual([...bytes]);
+  pick = () => "";
+  expect(await savePageFile({ name: "a.bin", bytes }, sender)).toEqual({ ok: true });
 });
 
 it("prints nothing when the person cancels, and says why when it can't be saved", async () => {

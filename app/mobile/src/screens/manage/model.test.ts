@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { OrderCard, ProjectSettings, ProjectSummary, PrRow } from "../../desktop";
 import { agentStatus, failedReason } from "../agent/model";
-import { agentsListed, createRefusal, deleteConfirmed, deleteWords, figuresOf, glanceOf, mergesByDay, modelWords, runningFor, type AgentLine } from "./model";
+import { agentsListed, createRefusal, deleteConfirmed, deleteWords, figuresOf, glanceOf, mergesByDay, modelWords, runningFor, settingsBots, type AgentLine } from "./model";
 
 const AT = "2026-10-28T10:00:00Z";
 
@@ -24,6 +24,25 @@ const settings = (extra: Partial<ProjectSettings> = {}): ProjectSettings => ({
   setup: { commands: [] } as unknown as ProjectSettings["setup"],
   worktrees: { dir: "/home/ada/.fleetd/worktrees/shop", worktrees: [] },
   ...extra,
+});
+
+it("tells two bots of one name apart in Settings, and says nothing more of the others", () => {
+  const now = Date.parse(AT) + 3 * 3_600_000;
+  const bot = (projectId: string, title: string, extra: Partial<ProjectSummary> = {}) => project({ projectId, title, simpleMode: false, ...extra });
+  const checkout = { machineId: "devbox", projectId: "b1" };
+  const list = settingsBots(
+    {
+      "devbox/b1": bot("b1", "Backend", { repos: [{ repoId: "r1", name: "acme/api", checkout }] }),
+      "devbox/b2": bot("b2", "Backend", { lastActivityAt: "2026-10-26T10:00:00Z" }),
+      "devbox/a": bot("a", "Accounts"),
+    },
+    now,
+  );
+  expect(list.map((b) => [b.project.title, b.twin])).toEqual([
+    ["Accounts", undefined],
+    ["Backend", "acme/api · active 3 hours ago"],
+    ["Backend", "No repo · active 2 days ago"],
+  ]);
 });
 
 it("makes no bot for a repo that can't be added from its host", () => {

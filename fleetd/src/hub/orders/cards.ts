@@ -29,8 +29,8 @@ export const CARD_LANES = 12;
 export const CARD_PRS = 6;
 export const DONE_LANES = 30;
 export const BOARD_TRAINS = 10;
-/** Longest order title on a card, in characters. */
-export const TITLE_CHARS = 60;
+/** Longest order title, in characters: a whole first sentence, which the apps wrap or clip to their own width. */
+export const TITLE_CHARS = 200;
 
 /** What the join asks of the rest of the hub. */
 export type Lookups = {
@@ -129,7 +129,7 @@ export function modelShown(reported: string | undefined, profile: string | undef
 
 /**
  * A card's title: the frozen brief's goal once there is one, else the order's first line, without a leading
- * `@project` or a kind prefix such as `fix:`, cut to its first sentence and to TITLE_CHARS on a word boundary.
+ * `@project` or a kind prefix such as `fix:`, cut to its first sentence, whole unless it runs past TITLE_CHARS.
  */
 export function shortTitle(w: Workstream): string {
   let rest = (w.brief?.goal ?? w.title).trim();

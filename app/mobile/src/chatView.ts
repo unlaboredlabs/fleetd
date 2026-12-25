@@ -2,7 +2,7 @@
 // are cards (a pull request, a checklist, a table, a chart, an ask with its buttons, a file, a share link's preview; a diff or clip is for the desktop,
 // said in words). Messages from one side in a burst group, tight; a time line goes over a group once time passed;
 // and the desktop's turn line shows while the lead works. Pure, so it is unit-tested.
-import { botLine, CONNECTS, isArchived, type Connect, emptyChat, holds, openWindow, pageWindow, proposal, windowJoins, workedFor, type Chat, type ChatHistoryOutput, type ChatItem, type ChatMessage, type ChatWindow, type HubError, type ProjectSummary } from "./desktop";
+import { botLine, connectAsk, type ConnectAsk, CONNECTS, isArchived, emptyChat, holds, openWindow, pageWindow, proposal, windowJoins, workedFor, type Chat, type ChatHistoryOutput, type ChatItem, type ChatMessage, type ChatWindow, type HubError, type ProjectSummary } from "./desktop";
 import { fenceView, parseMarkdown, previewText, UNSHOWN } from "./markdown";
 import { keyOf } from "./projectKey";
 
@@ -10,7 +10,7 @@ import { keyOf } from "./projectKey";
 export const chatStarters = (bot: Pick<ProjectSummary, "repos" | "simpleMode"> | undefined): readonly string[] =>
   bot?.simpleMode !== true && bot?.repos?.some((repo) => repo.repoKey !== undefined) === true
     ? ["What are you working on?", "Show me the open pull requests", "What failed in CI?"]
-    : ["Draft a launch checklist", "Remind me every Friday to plan my week", "Help me plan a project"];
+    : ["Build me a small tool I can open in the browser", "Research something and write it up for me", "Draft a launch checklist"];
 
 /** A bot nobody can write to: archived, or deleted by someone else while its chat was open. */
 export const isPutAway = (bot: ProjectSummary | undefined, deletedByOther: boolean): boolean => (bot === undefined ? deletedByOther : isArchived(bot));
@@ -24,7 +24,7 @@ export const agentName = (m: ChatMessage | undefined): string =>
 
 export type Bubble =
   | { readonly kind: "text"; readonly text: string }
-  | { readonly kind: "ask"; readonly question: string; readonly options: readonly string[]; readonly dismissed?: boolean; readonly connect?: Connect; readonly connected?: boolean }
+  | { readonly kind: "ask"; readonly question: string; readonly options: readonly string[]; readonly dismissed?: boolean; readonly connect?: ConnectAsk; readonly connected?: boolean }
   | { readonly kind: "pr"; readonly repo: string; readonly number: number; readonly title: string | undefined }
   | { readonly kind: "checklist"; readonly title: string | undefined; readonly items: ReadonlyArray<{ readonly done: boolean; readonly text: string }> }
   | { readonly kind: "table"; readonly title: string | undefined; readonly columns: readonly string[]; readonly rows: ReadonlyArray<readonly string[]> }
@@ -93,8 +93,10 @@ const partBubble = (text: string, p: NonNullable<NonNullable<ChatItem["message"]
     return words === "" ? [] : [{ kind: "text", text: words }];
   }
   switch (block.kind) {
-    case "ask":
-      return [{ kind: "ask", question: block.question, options: block.options ?? ["Approve", "Deny"], ...(p.dismissed ? { dismissed: true } : {}), ...(block.connect !== undefined && block.connect in CONNECTS ? { connect: block.connect } : {}), ...(p.connected ? { connected: true } : {}) }];
+    case "ask": {
+      const connect = block.connect !== undefined && block.connect in CONNECTS ? connectAsk(block) : undefined;
+      return [{ kind: "ask", question: block.question, options: block.options ?? ["Approve", "Deny"], ...(p.dismissed ? { dismissed: true } : {}), ...(connect !== undefined ? { connect } : {}), ...(p.connected ? { connected: true } : {}) }];
+    }
     case "pr":
       return [{ kind: "pr", repo: block.repo, number: block.number, title: block.title }];
     case "checklist":

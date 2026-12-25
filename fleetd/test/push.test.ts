@@ -192,6 +192,7 @@ test("badge() tracks open chat questions and invalidates when answered, and run(
     { machineId: "devbox", projectId: "bot-q", title: "Bot Q", workspaceRoot: "/srv/bot-q", lastActivityAt: "2026-11-08T10:00:00.000Z" } as never,
   ]);
   expect(badge(hub, ownerId)).toBe(0);
+  chat(hub).add(project, { author: "lead", text: "Hi." });
   chat(hub).add(project, { author: "lead", text: "Should we proceed?", for: { personId: ownerId, name: "Owner" } });
   expect(badge(hub, ownerId)).toBe(1);
   chat(hub).add(project, { author: "human", text: "Yes", person: { personId: ownerId, name: "Owner" } });

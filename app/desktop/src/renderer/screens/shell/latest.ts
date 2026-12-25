@@ -16,7 +16,7 @@ import { CHAT_EVENTS } from "../../src/data/chat-contract";
 import type { ProjectRow } from "../../src/data/selectors";
 import { useShownYet } from "../../ui";
 import { replyOf } from "../chat/bubbles";
-import { plainText } from "../chat/plain";
+import { plainText } from "../../../shared/plain";
 import { secretTitle } from "../inline/request";
 import type { NotifyKind } from "./notifier";
 

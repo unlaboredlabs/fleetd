@@ -85,6 +85,13 @@ button.press:hover::before {
 .words {
   flex: none;
 }
+/* What a Simple bot's one agent does: it alone gives way to a narrow band. */
+.doing {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--quiet);
+}
 .name {
   display: inline-grid;
   flex: 0 1 auto;

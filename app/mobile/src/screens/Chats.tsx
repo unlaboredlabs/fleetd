@@ -1,7 +1,7 @@
 // Chats, as Messages and other chat apps list them: your pinned chats as Messages' grid of large avatars over the list
-// (Pinned.tsx), then the chats that wait on you on top, then whatever spoke last, each a full-bleed row with its avatar, its
-// line (what waits on you in orange, "Working…", its lead's status line, or its newest message: shared/rowLine.ts) and when,
-// and a count for what you haven't read (grey when muted); its bot hops while it needs you and moves while it works. Its bars are Messages' on iOS 26: a compact top
+// (Pinned.tsx), then whatever spoke last, each a full-bleed row with its avatar, its
+// line (what waits on you, "Working…", its lead's status line, or its newest message: shared/rowLine.ts) and when,
+// and a dot: orange while it needs you, else for what you haven't read (grey when muted); its bot hops while it needs you and moves while it works. Its bars are Messages' on iOS 26: a compact top
 // with the person's avatar on the left, which opens Settings, and + on the
 // right; at the bottom, a round button whose menu narrows the list to the unread, the chats that need you, the pinned,
 // or the archived, beside the search field (ui/Toolbar.tsx). A build without that bar keeps search on top
@@ -27,7 +27,7 @@ import { listTime } from "../chatView";
 import { needsComputer } from "../cloud/account";
 import { firstRunShown } from "../firstRun";
 import { shallowEqual, useHubMeta, useHubSelect, type ChatsParams, type RootParams } from "../hubContext";
-import { chatList, chatsState, rowLine, rowNeedsMe, sameChatRow, type ChatRow, type Filter } from "../lists";
+import { chatList, chatsState, rowDot, rowLine, rowNeedsMe, sameChatRow, type ChatRow, type Filter } from "../lists";
 import { pinnedSplit } from "../pinnedGrid";
 import { foldedOn, MAX_PINNED, pinsOf, sectionsOf, togglePin } from "../prefs";
 import { dispatchPrefs, usePrefs } from "../prefsStore";
@@ -1020,9 +1020,9 @@ function ChatRowFace({ row, open = false }: { row: ChatRow; open?: boolean }) {
   // empty, its place held by `bottom`'s height, only until its newest messages are read.
   const said = rowLine(row);
   const text = said.text.replace(/ · /gu, ", ");
-  const unread = row.unread > 0;
+  const dot = rowDot(row);
   // A reply you haven't read: its bot is done.
-  const bot = useBot(row.key, unread || row.markedUnread);
+  const bot = useBot(row.key, row.unread > 0 || row.markedUnread);
   const big = useFontScale() >= STACKED_SCALE;
   return (
     <View style={styles.row}>
@@ -1047,10 +1047,10 @@ function ChatRowFace({ row, open = false }: { row: ChatRow; open?: boolean }) {
             <Names text={text} plain />
           </Text>
           <View style={styles.marks}>
-            {unread ? (
-              <Badge muted={row.muted} label={`${String(row.unread)} unread`} />
-            ) : row.markedUnread ? (
-              <Badge muted={row.muted} label="Unread" />
+            {dot === "needsYou" ? (
+              <Badge tone="warning" />
+            ) : dot !== undefined ? (
+              <Badge muted={dot === "muted"} label={row.unread > 0 ? `${String(row.unread)} unread` : "Unread"} />
             ) : row.pinned ? (
               <Icon name="pinned" size={14} color={t.tertiary} />
             ) : null}

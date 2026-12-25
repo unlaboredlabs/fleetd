@@ -1,19 +1,16 @@
-// Mounted once by the shell: the keymap, the default commands, the theme switches, the project and agent lists, whichever
-// overlay is up, and the New screen picker with its "New screen…" (sessions/NewScreen). The palette, the shortcuts
-// sheet and the picker (it brings the Screens page's model) are chunks of their own: the first chat draws none of them
-// (web-check.ts's budget). The palette and the sheet load once the chat has shown; the picker at once on the desktop,
-// once the first chat has shown on the web.
+// Mounted once by the shell: the keymap, the default commands, the theme switches, whichever overlay is up, the bots and
+// agents the palette lists, and the New screen picker with its "New screen…" (sessions/NewScreen). The palette (with
+// those lists), the shortcuts sheet and the picker (it brings the Screens page's model) are chunks of their own: the
+// first chat draws none of them (web-check.ts's budget). The palette and the sheet load once the chat has shown; the
+// picker at once on the desktop, once the first chat has shown on the web.
 
-import { Suspense, useEffect, useMemo } from "react";
+import { Suspense, useEffect } from "react";
 import { Boundary } from "../../src/Boundary";
-import { useHubSet } from "../../src/data/react";
 import { onWeb } from "../../src/web";
 import { preloadable, preloadWhenIdle, useShownYet, useTheme } from "../../ui";
 import { defaultCommands, themeCommands } from "./defaults";
 import { installKeymap } from "./keymap";
-import { projectSource } from "./projects";
-import { agentSource } from "./agents";
-import { registerCommands, useCommands, useSource } from "./registry";
+import { registerCommands, useCommands } from "./registry";
 import { closeOverlay, paletteOpen, useOverlay } from "./state";
 
 const NewScreenHost = preloadable(() => import("../sessions/NewScreen").then((m) => m.NewScreenHost));
@@ -22,14 +19,13 @@ preloadWhenIdle(NewScreenHost);
 const PICKER_AFTER_CHAT_MAX_MS = 30_000;
 
 const Palette = preloadable(() => import("./Palette").then((m) => m.Palette));
+/** The bots and agents it lists, in its chunk: there before it opens, so it opens with them. */
+const PaletteLists = preloadable(() => import("./Palette").then((m) => m.PaletteLists));
 const ShortcutsSheet = preloadable(() => import("./ShortcutsSheet").then((m) => m.ShortcutsSheet));
 
 export function PaletteHost() {
   const overlay = useOverlay();
-  const picker = useShownYet(onWeb() ? PICKER_AFTER_CHAT_MAX_MS : 5_000);
-  const hubs = useHubSet();
-  useSource(useMemo(() => (hubs === undefined ? null : projectSource(hubs)), [hubs]));
-  useSource(useMemo(() => (hubs === undefined ? null : agentSource(hubs)), [hubs]));
+  const chatShown = useShownYet(onWeb() ? PICKER_AFTER_CHAT_MAX_MS : 5_000);
   const { mode, setMode } = useTheme();
   useCommands(themeCommands(mode, setMode), []);
 
@@ -52,12 +48,19 @@ export function PaletteHost() {
   return (
     <>
       <Boundary part="the New screen picker">
-        {picker ? (
+        {chatShown ? (
           <Suspense fallback={null}>
             <NewScreenHost />
           </Suspense>
         ) : null}
       </Boundary>
+      {chatShown || overlay.kind === "palette" ? (
+        <Boundary part="the command palette">
+          <Suspense fallback={null}>
+            <PaletteLists />
+          </Suspense>
+        </Boundary>
+      ) : null}
       {body === null ? null : (
         <Boundary part={overlay.kind === "palette" ? "the command palette" : "the shortcuts sheet"} overlay={{ onError: closeOverlay }}>
           <Suspense fallback={null}>{body}</Suspense>

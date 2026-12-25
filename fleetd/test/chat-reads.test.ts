@@ -110,8 +110,8 @@ afterEach(() => {
 test("with every chat read and no card open the number is gone, however many old questions were never answered", async () => {
   const { bots, says, read, number, phone, call } = setup();
   const mine = bots("shop", "site", "docs");
-  for (const r of mine) says(r, "Shall I ship it?");
-  await read(phone, ...mine.map((r): [ProjectRef, number] => [r, 1]));
+  for (const r of mine) for (const text of ["Hi.", "Shall I ship it?"]) says(r, text);
+  await read(phone, ...mine.map((r): [ProjectRef, number] => [r, 2]));
   expect(await number()).toBe(0);
   // An app from before the read marks keeps the number it had.
   expect(await call(phone, "push_badge")).toEqual({ badge: 3 });
@@ -422,8 +422,8 @@ test("a notification carries each phone's own number: what it muted, and an olde
   const { hub, call, phone, bots, says, read, register, opened } = setup();
   await call(phone, "push_relay_set", { url: RELAY });
   const [shop, site] = bots("shop", "site") as [ProjectRef, ProjectRef];
-  says(shop, "Shall I ship it?");
-  await read(phone, [shop, 1], [site, 0]);
+  for (const text of ["Hi.", "Shall I ship it?"]) says(shop, text);
+  await read(phone, [shop, 2], [site, 0]);
   await register({ muted: [site], unread: [] });
   await register(undefined, { token: "older" });
   const from = events(hub).head();

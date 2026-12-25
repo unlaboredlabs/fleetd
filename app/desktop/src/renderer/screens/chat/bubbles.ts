@@ -5,7 +5,7 @@
 // so every client (the CLI too) shows it as it is, and names the bubble (`replyTo`), which the lead reads whole.
 import { blockText } from "../../../shared/blockText";
 import type { ChatAnswers, ChatBlock } from "../../../shared/contracts";
-import { connectedLine, CONNECTS } from "../../../shared/contracts/connect";
+import { CONNECT_LABELS, connectedLine } from "../../../shared/contracts/connectAsk";
 import type { ChatItem } from "../../src/data/chat";
 
 /** The block schema this build reads (the hub's BLOCK_VERSION). A newer one shows as its text. */
@@ -49,7 +49,7 @@ export function readable(block: ChatBlock): boolean {
     case "file":
       return typeof block.attachmentId === "string";
     case "ask":
-      return typeof block.question === "string" && (block.options === undefined || (isStrings(block.options) && block.options.length > 0)) && (block.connect === undefined || block.connect in CONNECTS);
+      return typeof block.question === "string" && (block.options === undefined || (isStrings(block.options) && block.options.length > 0)) && (block.connect === undefined || block.connect in CONNECT_LABELS) && (block.repo === undefined || typeof block.repo === "string");
     case "preview":
       return typeof block.name === "string" && /^[a-z0-9]{12}$/.test(block.name);
   }

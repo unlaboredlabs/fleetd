@@ -1,17 +1,21 @@
-import { ArrowUpRight, Circle, CircleDashed, CircleDot, FileText, Pin, Repeat2, Settings } from "lucide-react";
+import { ArrowUpRight, Circle, CircleDashed, CirclePause, FileText, Pin, Repeat2, Settings } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
-import { openTodos, readWaiting, requestsForMe, upcoming, waitingKey } from "../../../shared/simplePanel";
+import { agentsLine, nothingPending, readWaiting, requestsForMe, upcoming, waitingKey, workList, type Work } from "../../../shared/simplePanel";
+import { stoppedOf } from "../../../shared/chatActivity";
 import type { BrowserSession } from "../../../shared/contracts";
 import { useData, useDataLayer, useToolQuery } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
 import { Button, onPhone } from "../../ui";
-import { useHubRole } from "../admin/role";
+import { useEndsStop, useHubRole } from "../admin/role";
 import { quoteOf } from "../chat/bubbles";
-import { ConnectButton, DismissAsk } from "../chat/blocks/Ask";
+import { DismissAsk } from "../chat/blocks/Ask";
+import { ConnectAction } from "../chat/blocks/ConnectAction";
 import { goToMessage, usePins } from "../chat/pins/pins";
+import { OpenModels } from "../chat/ConnectModel";
 import { useTakeOver } from "../chat/ScreenCard";
 import { chatScreens } from "../chat/screenRows";
 import { useNow } from "../live/clock";
+import { agentNow, selectStrip } from "../live/strip";
 import { useSessions } from "../sessions/hub";
 import { navigate } from "../shell/navigation";
 import { usePanelHandle } from "../shell/panel";
@@ -30,6 +34,21 @@ function Takeover({ project, sessionId, screens }: { project: ProjectKey; sessio
       ) : (
         <Button variant="link" onClick={() => navigate(panelRoute(project, { tab: "sessions", session: sessionId }))}>Open screen <ArrowUpRight /></Button>
       )}
+    </div>
+  );
+}
+
+/** A job at work, and what its agents do now, from the moment one is started. */
+function Working({ project, item }: { project: ProjectKey; item: Work }) {
+  const strip = useData(selectStrip(project));
+  const skew = useData((store) => store.live.skewMs ?? 0);
+  const on = strip?.lanes.filter((agent) => item.lanes.some((lane) => lane.laneId === agent.laneId)) ?? [];
+  const now = useNow(on.length > 0, 5_000) + skew;
+  const line = agentsLine(on.map((agent) => agentNow(agent, now)));
+  return (
+    <div className={styles.row} data-work="working">
+      <CircleDashed />
+      <span>{item.text}{line === undefined ? null : <small>{line}</small>}</span>
     </div>
   );
 }
@@ -58,8 +77,9 @@ export function SimplePanel({ project, files }: { project: ProjectKey; files: bo
   const sessions = useToolQuery("browser_sessions", { projectRef }, { enabled: screensOn });
   const screens = sessions.data?.sessions ?? [];
   const pins = usePins(project);
-  const orders = board.data?.orders.filter((order) => order.state === "open") ?? [];
-  const todos = openTodos(checklist.data?.items);
+  const work = workList(board.data?.orders.filter((order) => order.state === "open") ?? [], checklist.data?.items);
+  const stopped = stoppedOf(state);
+  const canEnd = useEndsStop(stopped);
   const upcomingTasks = upcoming(scheduled.data?.automations ?? [], useNow(true, 60_000));
   const requests = requestsForMe(state, messages ?? [], me?.personId, administers, waiting.data ?? undefined);
   const takeovers = chatScreens(screens);
@@ -70,46 +90,58 @@ export function SimplePanel({ project, files }: { project: ProjectKey; files: bo
     <div className={styles.page} data-simple="">
       <Button className={styles.settings} variant="quiet" iconOnly aria-label="Bot settings" onClick={() => navigate({ id: "settings", tab: "projects", for: key })}><Settings /></Button>
       {failed ? <p role="alert">Some requests couldn’t load. Check the chat.</p> : null}
+      {stopped ? (
+        <section aria-live="polite" className={styles.needs}>
+          <h2><span className={styles.dot} />Stopped</h2>
+          <div className={styles.request}>
+            <span>{stopped.line}</span>
+            {canEnd ? <OpenModels /> : null}
+          </div>
+        </section>
+      ) : null}
       {count ? (
         <section aria-live="polite" className={styles.needs}>
           <h2><span className={styles.dot} />Needs you{count > 1 ? ` (${String(count)})` : ""}</h2>
           {takeovers.map(({ id }) => <Takeover key={id} project={project} sessionId={id} screens={screens} />)}
-          {requests.map((request) => (
-            <div className={styles.request} key={`${request.id}:${String(request.part)}`}>
-              <span>{request.title}</span>
-              {request.context ? <small>{request.context}</small> : null}
-              {request.connect || request.options?.length ? (
-                <div className={styles.choices}>
-                  {request.connect ? <ConnectButton service={request.connect} disabled={!live || !ready || pending} /> : request.options?.map((text, index) => (
-                    <Button key={index} wrap variant="secondary" disabled={!live || !ready || pending} onClick={() => {
-                      void chat.send(key, { text, replyTo: { messageId: request.id, part: request.part ?? 0 } });
-                      if (onPhone()) panel?.toggle();
-                    }}>{text}</Button>
-                  ))}
-                  <DismissAsk input={{ projectRef, messageId: request.id, part: request.part ?? 0 }} disabled={!live || !ready || pending} onDismiss={() => void waiting.refetch()} />
-                </div>
-              ) : <Button variant="link" onClick={() => goToMessage(key, request.id, request.part === undefined ? undefined : {
-                id: request.id, part: request.part, quote: quoteOf(request.title),
-              })}>{request.action} <ArrowUpRight /></Button>}
-            </div>
-          ))}
+          {requests.map((request) => {
+            const off = !live || !ready || pending;
+            const dismiss = <DismissAsk input={{ projectRef, messageId: request.id, part: request.part ?? 0 }} disabled={off} onDismiss={() => void waiting.refetch()} />;
+            return (
+              <div className={styles.request} key={`${request.id}:${String(request.part)}`}>
+                <span>{request.title}</span>
+                {request.context ? <small>{request.context}</small> : null}
+                {request.connect ? (
+                  <ConnectAction ask={request.connect} disabled={off} className={styles.choices}>{dismiss}</ConnectAction>
+                ) : request.options?.length ? (
+                  <div className={styles.choices}>
+                    {request.options.map((text, index) => (
+                      <Button key={index} wrap variant="secondary" disabled={off} onClick={() => {
+                        void chat.send(key, { text, replyTo: { messageId: request.id, part: request.part ?? 0 } });
+                        if (onPhone()) panel?.toggle();
+                      }}>{text}</Button>
+                    ))}
+                    {dismiss}
+                  </div>
+                ) : <Button variant="link" onClick={() => goToMessage(key, request.id, request.part === undefined ? undefined : {
+                  id: request.id, part: request.part, quote: quoteOf(request.quote ?? request.title),
+                })}>{request.action} <ArrowUpRight /></Button>}
+              </div>
+            );
+          })}
         </section>
       ) : null}
-      {orders.length > 0 ? (
+      {work.working.length > 0 ? (
         <section>
-          <h2>In progress</h2>
-          {orders.map((order) => <div key={order.workstreamId} className={styles.row}><CircleDashed /><span>{order.title}</span></div>)}
+          <h2>{stopped ? "Paused" : "In progress"}</h2>
+          {work.working.map((item) => stopped
+            ? <div key={item.id} className={styles.row} data-work="paused"><CirclePause /><span>{item.text}</span></div>
+            : <Working key={item.id} project={project} item={item} />)}
         </section>
       ) : null}
-      {todos.length > 0 ? (
+      {work.todo.length > 0 ? (
         <section>
           <h2>To do</h2>
-          {todos.map((item) => (
-            <div key={item.id} className={styles.row} data-todo={item.state}>
-              {item.state === "doing" ? <CircleDot aria-label="Doing" /> : <Circle aria-label="To do" />}
-              <span>{item.text}</span>
-            </div>
-          ))}
+          {work.todo.map((item) => <div key={item.id} className={styles.row} data-work="todo"><Circle /><span>{item.text}</span></div>)}
         </section>
       ) : null}
       {upcomingTasks.length > 0 ? (
@@ -122,7 +154,8 @@ export function SimplePanel({ project, files }: { project: ProjectKey; files: bo
                 <span>{entry.name}{repeats ? <Repeat2 aria-label="Repeats" /> : null}</span>
               </summary>
               <div className={styles.detail}>
-                {entry.prompt !== entry.name ? <p>{entry.prompt}</p> : null}
+                {/* The bot's own prompt is its note to itself, not the reminder's words: only a person's is shown. */}
+                {entry.prompt !== entry.name && !entry.createdBy.startsWith("lead:") ? <p>{entry.prompt}</p> : null}
                 <Button variant="link" onClick={() => navigate({ id: "settings", tab: "automations", for: key })}>Manage schedule</Button>
               </div>
             </details>
@@ -130,8 +163,8 @@ export function SimplePanel({ project, files }: { project: ProjectKey; files: bo
         </section>
       ) : null}
       {board.isError || scheduled.isError || checklist.isError ? <p role="alert">Some tasks couldn’t load.</p> : null}
-      {loaded && !count && !orders.length && !todos.length && !upcomingTasks.length && board.data && scheduled.data && checklist.data ? (
-        <section><h2>Nothing pending</h2><p>Ask {name} to set a reminder or help plan a trip. You’ll see it here.</p></section>
+      {loaded && !stopped && !count && !work.working.length && !work.todo.length && !upcomingTasks.length && board.data && scheduled.data && checklist.data ? (
+        <section><h2>Nothing pending</h2><p>{nothingPending(name ?? "the bot")}</p></section>
       ) : null}
       {files || pins.length ? (
         <section>

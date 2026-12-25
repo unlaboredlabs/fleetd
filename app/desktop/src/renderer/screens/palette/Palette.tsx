@@ -5,15 +5,18 @@
 import { Dialog as D } from "radix-ui";
 import { Fragment, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { inARow } from "../../../shared/inARow";
-import { display, isShortcutId, shortcutFor } from "../../../shared/shortcuts";
+import { BROWSER_KEEPS, display, isShortcutId, shortcutFor } from "../../../shared/shortcuts";
 import { Button, Kbd, Text, Truncate } from "../../ui";
 import { marked } from "../chat/find/marked";
-import { useHubSet } from "../../src/data/react";
+import { ProjectAvatar } from "../projects/ProjectAvatar";
+import { HubScope, useHubSet } from "../../src/data/react";
+import { onWeb } from "../../src/web";
 import { useCanFind, useFound, type FoundRow } from "./found";
 import { match, rank, type Frecency } from "./rank";
 import { GROUP_LABELS, snapshotItems, snapshotMissing, subscribeRegistry, subscribeSources, useSource, type Action, type Command } from "./registry";
 import { useReturnFocus } from "./focus";
-import { currentProjectItem } from "./projects";
+import { agentSource } from "./agents";
+import { currentProjectItem, projectSource } from "./projects";
 import { pullSource } from "./pulls";
 import { closeOverlay, noteRun, openShortcuts, readFrecency } from "./state";
 import s from "./Palette.module.css";
@@ -49,7 +52,8 @@ const useItems = () => {
 
 export const buildRows = (query: string, items: readonly Command[], frecency: Frecency, found: readonly FoundRow[] = []): Row[] => {
   const ranked = rank(query, items, frecency);
-  const rows: Row[] = ranked.suggested.map((item, i) => ({ item, label: i === 0 ? "Suggestions" : undefined }));
+  const headed = (list: readonly Command[], title: string): Row[] => list.map((item, i) => ({ item, label: i === 0 ? title : undefined }));
+  const rows = [...headed(ranked.bots, GROUP_LABELS.projects), ...headed(ranked.suggested, "Suggestions")];
   let group: string | undefined;
   const add = (item: Command, row?: FoundRow) => {
     const label = GROUP_LABELS[item.group];
@@ -103,12 +107,20 @@ const FoundText = ({ row }: { row: FoundRow }) => (
   </div>
 );
 
+/** Every bot and agent for the palette to list, mounted by PaletteHost whether or not it is open. */
+export function PaletteLists() {
+  const hubs = useHubSet();
+  useSource(useMemo(() => (hubs === undefined ? null : projectSource(hubs)), [hubs]));
+  useSource(useMemo(() => (hubs === undefined ? null : agentSource(hubs)), [hubs]));
+  return null;
+}
+
 export function Palette({ initialQuery }: { initialQuery: string }) {
   const platform = window.fleetd.platform;
   const listId = useId();
   const [query, setQuery] = useState(initialQuery);
   const [frecency] = useState(() => readFrecency());
-  // Its own source, before the items are followed: only here are pull requests listed (PaletteHost has the rest).
+  // Its own source, before the items are followed: only here are pull requests listed (PaletteLists has the rest).
   const hubs = useHubSet();
   useSource(useMemo(() => (hubs === undefined ? null : pullSource(hubs)), [hubs]));
   const { items, missing } = useItems();
@@ -296,7 +308,7 @@ export function Palette({ initialQuery }: { initialQuery: string }) {
               ) : null
             ) : (
               rows.map((row, i) => {
-                const keys = isShortcutId(row.item.id) ? display(row.item.id, platform) : undefined;
+                const keys = isShortcutId(row.item.id) && !(onWeb() && BROWSER_KEEPS.has(row.item.id)) ? display(row.item.id, platform) : undefined;
                 return (
                   <div key={row.item.id} className={s.section}>
                     {row.label !== undefined ? (
@@ -316,20 +328,27 @@ export function Palette({ initialQuery }: { initialQuery: string }) {
                       {row.found !== undefined ? (
                         <FoundText row={row.found} />
                       ) : (
-                        <div className={s.rowText}>
-                          <span className={s.title}>
-                            <Text>
-                              <Highlighted text={row.item.title} query={query} />
-                            </Text>
-                          </span>
-                          {row.item.detail ? (
-                            <span className={s.detail}>
-                              <Truncate expand="none" size="sm" tone="quiet">
-                                {row.item.detail}
-                              </Truncate>
+                        <>
+                          {row.item.bot === undefined ? null : (
+                            <HubScope hub={row.item.bot.hub}>
+                              <ProjectAvatar project={row.item.bot.project} size={24} />
+                            </HubScope>
+                          )}
+                          <div className={s.rowText}>
+                            <span className={s.title}>
+                              <Text>
+                                <Highlighted text={row.item.title} query={query} />
+                              </Text>
                             </span>
-                          ) : null}
-                        </div>
+                            {row.item.detail ? (
+                              <span className={s.detail}>
+                                <Truncate expand="none" size="sm" tone="quiet">
+                                  {row.item.detail}
+                                </Truncate>
+                              </span>
+                            ) : null}
+                          </div>
+                        </>
                       )}
                       {keys !== undefined ? <Kbd>{keys}</Kbd> : null}
                     </div>
