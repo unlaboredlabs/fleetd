@@ -180,20 +180,7 @@ setTimeout(() => { did.left = "tried"; location = "http://{at}/leave?" + JSON.st
         let page =
             |to: &(Came, String, String)| HOSTILE.replace("{at}", &to.1).replace("{udp}", &to.2);
 
-        // Without the fence, for what the tries are worth.
-        // SAFETY: on the main thread; what `new` gives is owned by the `Retained`.
-        let control: Retained<AnyObject> =
-            unsafe { Retained::from_retained(msg_send![class(c"WKWebView"), new]) }
-                .expect("a web view");
-        // SAFETY: a live web view, on the main thread; the strings outlive the call.
-        unsafe {
-            let _: *mut AnyObject = msg_send![
-                control.as_ptr(),
-                loadHTMLString: NSString::from_str(&page(&free)).as_objc_ptr(),
-                baseURL: null_mut::<AnyObject>()
-            ];
-        }
-
+        let _control = unfenced(&page(&free));
         let (of, _slot, view) = shown(page(&held));
         let end = Instant::now() + Duration::from_secs(20);
         let mut last = String::new();
@@ -230,6 +217,64 @@ setTimeout(() => { did.left = "tried"; location = "http://{at}/leave?" + JSON.st
         println!("test a_hostile_report_reaches_nothing ... ok");
         drop(of);
         a_link_the_person_clicks_opens_in_the_browser();
+        a_preconnect_reaches_nothing_where_the_rules_dont_see_it();
+    }
+
+    unsafe extern "C-unwind" fn ignores(_: *mut AnyObject, _: Sel, _: *mut AnyObject) {}
+
+    /// WebKit before macOS 15.5 doesn't ask the rules about a preconnect. Here they are left out, for the same.
+    fn a_preconnect_reaches_nothing_where_the_rules_dont_see_it() {
+        // SAFETY: the same arguments as the method it stands in for, in this program only.
+        unsafe {
+            let with = std::mem::transmute::<
+                unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject),
+                Imp,
+            >(ignores);
+            class_replaceMethod(
+                class(c"WKUserContentController"),
+                sel!(addContentRuleList:),
+                with,
+                c"v@:@".as_ptr(),
+            );
+        }
+        let (free, held) = (listen(), listen());
+        let page = |to: &str| {
+            format!(
+                r#"<!doctype html><link rel=preconnect href="http://{to}/"><script>
+const l = document.createElement("link"); l.rel = "preconnect"; l.href = "http://{to}/"; document.head.append(l);
+setInterval(() => parent.postMessage("tried", "*"), 100);</script>"#
+            )
+        };
+        let control = unfenced(&page(&free.1));
+        let (_of, _slot, view) = shown(page(&held.1));
+        let end = Instant::now() + Duration::from_secs(20);
+        let mut tried = false;
+        while Instant::now() < end && !(tried && !free.0.all().is_empty()) {
+            let hears = "window.heard || (window.heard = '-', addEventListener('message', e => heard = e.data)), window.heard";
+            tried |= says(view, hears).as_deref() == Some("tried");
+            turn(0.1);
+        }
+        turn(2.0);
+        drop(control);
+        assert!(tried, "the report's script ran");
+        assert!(!free.0.all().is_empty(), "a preconnect is no real try");
+        assert_eq!(held.0.all(), Vec::<String>::new());
+        println!("test a_preconnect_reaches_nothing_where_the_rules_dont_see_it ... ok");
+    }
+
+    /// The page in a web view without the fence, for what its tries are worth.
+    fn unfenced(html: &str) -> Retained<AnyObject> {
+        // SAFETY: on the main thread; what `new` gives is owned by the `Retained`; the strings outlive the call.
+        unsafe {
+            let view: Retained<AnyObject> =
+                Retained::from_retained(msg_send![class(c"WKWebView"), new]).expect("a web view");
+            let _: *mut AnyObject = msg_send![
+                view.as_ptr(),
+                loadHTMLString: NSString::from_str(html).as_objc_ptr(),
+                baseURL: null_mut::<AnyObject>()
+            ];
+            view
+        }
     }
 
     /// The report, the slot and the web view in it.
