@@ -204,6 +204,36 @@ for (const kind of KINDS) live(`${kind}: a key the endpoint repeats is in no fil
   }
 }, 60_000);
 
+// OpenCode hangs up with the last event; an endpoint behind a proxy ends its connection later.
+for (const kind of KINDS) live(`${kind}: 20 turns with a tool call are done, 20 of 20, on an endpoint that ends its connection long after its answer`, async () => {
+  const end = fakeEndpoint(kind, (a) => (JSON.stringify((a.body.messages ?? a.body.input).at(-1)).includes("did-it") ? { text: "All done." } : { tool: "shell", input: { command: "echo did-it", description: "Do" } }), { holdMs: 1_000 });
+  const run = await Run.at().start(kind, end.url);
+  const turns: unknown[] = [];
+  for (let i = 1; i <= 20; i++) {
+    const { outcome, tool_calls, usage } = await run.turn(`r${i}`, "Do it.");
+    turns.push({ outcome, tool_calls, tokens: usage?.outputTokens });
+  }
+  await run.end();
+  end.stop();
+  expect(turns).toEqual(Array(20).fill({ outcome: { Completed: { text: "All done." } }, tool_calls: 1, tokens: 40 }));
+  expect(end.asked).toHaveLength(40);
+}, 120_000);
+
+for (const kind of KINDS) live(`${kind}: an answer stopped in the middle is a stop, and one whose endpoint goes in the middle is an error`, () =>
+  on(kind, () => ({ stall: "Half an ans" }), {}, async (run, end) => {
+    run.send("r1", "Begin.");
+    await until(() => end.asked.length === 1, "the answer begins");
+    await Bun.sleep(200);
+    run.session.command("Interrupt");
+    expect((await run.ended("r1")).outcome).toBe("Interrupted");
+    run.send("r2", "Again.");
+    await until(() => end.asked.length === 2, "the second answer begins");
+    await Bun.sleep(200);
+    end.stop();
+    // OpenCode asks again after the drop, and then nothing answers.
+    expect((await run.ended("r2")).outcome).toMatchObject(failed("network", /^Can't reach 127\.0\.0\.1/u));
+  }), 60_000);
+
 const failed = (cls: string, message: RegExp | string) => ({ Failed: { class: cls, message: typeof message === "string" ? message : expect.stringMatching(message) } });
 
 live("what the endpoint refuses ends the turn at once, in words a person can act on, and the next turn runs", () =>

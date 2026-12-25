@@ -39,12 +39,13 @@ needs to be stopped and started again on its machine. The phone app has the same
 
 ## Make a new workspace {#new}
 
-Signed in to fleetd cloud, you can make another workspace of your own from the desktop app, the web app or the phone
-app:
+Signed in to fleetd cloud, you can make another workspace of your own from the desktop app or the web app:
 
-1. Click the workspace's name at the top of the sidebar. On the phone, open Settings › Workspaces.
+1. Click the workspace's name at the top of the sidebar.
 2. Pick **New workspace…** and give it a name, or leave the name empty to have it named after you.
 3. Click **Create**. The new workspace opens on its Get started.
+
+The phone shows it once you sign in there again: **Sign Out** in its Settings, then [scan a new QR code](/docs/mobile#qr).
 
 A new workspace starts empty, with its own address, members, bots, plan and credits, and is billed on its own like
 your first. One person can make up to 10. Past that, or when too many new workspaces were made from your network
@@ -63,13 +64,14 @@ The sidebar shows one workspace at a time, with its name at the top. To switch:
 - press ⇧⌘] or ⇧⌘[ (Ctrl+Shift+] or Ctrl+Shift+[ on Linux).
 
 Each workspace opens on the chat you last had open there. In the web app, the name at the top lists all your cloud
-workspaces; on the phone, Settings › Workspaces lists every one it keeps.
+workspaces. On the phone, tap one under **Workspaces** in Settings; the list is there once the phone has more than one.
+The phone shows one workspace at a time, and only that one sends it notifications.
 
 ## What needs you, on every workspace {#attention}
 
 - **Sidebar:** a dot by the workspace's name means a bot on another workspace needs you.
 - **Dock badge:** counts the chats, on every workspace, with a message you haven't seen or an open card for you. See [what counts](/docs/phone-notifications#badge).
-- **Notifications:** come from every workspace, titled with its name.
+- **Notifications:** on a computer, come from every workspace, titled with its name.
 - **Status** and **⌘K:** list every workspace's bots, under their workspace's name.
 
 ## Manage a workspace {#admin}

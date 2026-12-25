@@ -357,6 +357,59 @@ for (const kind of KINDS) {
   });
 }
 
+/** Reads a call's answer until it has `last`, then hangs up, as OpenCode does with the answer's last event. */
+async function hangUpAt(relay: ReturnType<typeof opencodeRelay>, kind: EndpointKind, last: string): Promise<void> {
+  const r = await fetch(relay.url + KIND_PATH[kind], { method: "POST", headers: { authorization: `Bearer ${relay.token}` }, body: JSON.stringify({ model: "maker/model:free", tools: [{}] }) });
+  const reader = r.body!.pipeThrough(new TextDecoderStream()).getReader();
+  for (let text = ""; !text.includes(last); ) text += (await reader.read()).value ?? "";
+  await reader.cancel();
+}
+const LAST: Record<EndpointKind, string> = { chat: "[DONE]\n\n", responses: '"status":"completed","output":', messages: '"type":"message_stop"' };
+const WHOLE: Record<string, Reply> = { "an answer": { text: "All of it." }, "a tool call": { tool: "shell", input: { command: "ls" } } };
+
+for (const kind of KINDS) for (const [what, reply] of Object.entries(WHOLE)) {
+  test(`${kind}: ${what} that came whole is done, whether OpenCode hangs up on a connection still open or the endpoint breaks it`, async () => {
+    const tokens = { inputTokens: 800, outputTokens: 20, cacheReadInputTokens: 200 };
+    const held = fakeEndpoint(kind, (_, n) => (n === 1 ? { status: 503, body: { error: { message: "busy" } } } : reply), { holdMs: 60_000 });
+    const relay = opencodeRelay({ connection: at(held.url, kind) }, undefined, () => ({ value: KEY, endpoint: held.url }));
+    done.push(held.stop, relay.stop);
+    // The try before it failed: that is over with the last event, not with the connection.
+    await hangUpAt(relay, kind, "busy");
+    expect(relay.failure()).toMatchObject({ class: "overloaded" });
+    await hangUpAt(relay, kind, LAST[kind]);
+    expect(relay.failure()).toBeUndefined();
+    await Bun.sleep(50);
+    expect(relay.failure()).toBeUndefined();
+    expect(relay.take()).toMatchObject(tokens);
+
+    const broken = fakeEndpoint(kind, () => reply, { holdMs: 50, reset: true });
+    const other = opencodeRelay({ connection: at(broken.url, kind) }, undefined, () => ({ value: KEY, endpoint: broken.url }));
+    done.push(broken.stop, other.stop);
+    const r = await fetch(other.url + KIND_PATH[kind], { method: "POST", headers: { authorization: `Bearer ${other.token}` }, body: JSON.stringify({ model: "maker/model:free", tools: [{}] }) });
+    expect(await r.text()).toContain(LAST[kind]);
+    expect(other.failure()).toBeUndefined();
+    expect(other.take()).toMatchObject(tokens);
+  });
+}
+
+for (const kind of KINDS) test(`${kind}: an answer that breaks off before its end was dropped, and one that names an error keeps that reason when OpenCode hangs up`, async () => {
+  const ep = fakeEndpoint(kind, () => ({ stall: "half an answer" }));
+  const relay = opencodeRelay({ connection: at(ep.url, kind) }, undefined, () => ({ value: KEY, endpoint: ep.url }));
+  done.push(ep.stop, relay.stop);
+  setTimeout(ep.stop, 50);
+  await hangUpAt(relay, kind, "never said").catch(() => {});
+  expect(relay.failure()).toMatchObject({ class: "network", message: "Stand-in dropped its answer halfway" });
+
+  const line = `data: ${JSON.stringify({ error: { type: "authentication_error", message: "Key revoked" } })}\n\n`;
+  const named = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(new ReadableStream({ start: (c) => c.enqueue(new TextEncoder().encode(line)) }), { headers: { "content-type": "text/event-stream" } }) });
+  const address = `http://127.0.0.1:${named.port}/v1`;
+  const told = opencodeRelay({ connection: at(address, kind) }, undefined, () => ({ value: KEY, endpoint: address }));
+  done.push(told.stop, () => void named.stop(true));
+  await hangUpAt(told, kind, "Key revoked");
+  await Bun.sleep(50);
+  expect(told.failure()).toMatchObject({ class: "auth" });
+});
+
 test("a header carries no key, and a key that is a word of the protocol breaks nothing", async () => {
   for (const key of ["event", "assistant", "data", "content", "DONE"]) {
     const { status, text } = await setup("chat", () => ({ text: "Hi" }), { spec: { auth: { kind: "key", key } } }).post();

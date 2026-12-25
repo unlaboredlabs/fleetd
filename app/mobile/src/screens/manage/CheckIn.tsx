@@ -50,13 +50,15 @@ export function CheckIn({ chatKey, live }: { chatKey: string; live: boolean }) {
   };
 
   const last = a === undefined ? undefined : checkInLast(a);
+  const tz = a?.schedule?.tz.trim() ?? "";
+  const daily = tz !== "" && tz !== zone() ? `Daily at 09:00 (${tz})` : "Daily at 09:00";
   return (
     <>
       <ListSection footer={CHECKIN_ABOUT}>
         <ListRow
           title={CHECKIN_TITLE}
           icon="calendar"
-          {...(on ? { detail: ["Daily at 09:00", last].filter(Boolean).join(", ") } : {})}
+          {...(on ? { detail: [daily, last].filter(Boolean).join(", ") } : {})}
           accessory={<Switch value={on} disabled={!live || locked || busy} onValueChange={(v) => void toggle(v)} accessibilityLabel={CHECKIN_TITLE} />}
         />
       </ListSection>

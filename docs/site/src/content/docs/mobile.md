@@ -18,6 +18,11 @@ On fleetd cloud, sign the phone in from the web or desktop app, with no email an
 2. In the phone app, tap **Scan QR Code** and point the camera at it. Or point the phone's own Camera at it and tap
    **Open in fleetd**.
 
+No app yet? The Camera opens a page that leads to the App Store. Once it's installed, scan the code on your computer again.
+
+The phone gets every fleetd cloud workspace you have in that app; tap one under **Workspaces** in its
+[Settings](#settings) to switch.
+
 The code works once, for two minutes; a new one takes its place while the dialog stays open. The phone becomes a device of
 its own: sign it out in **Settings › Account › Your devices** on the web or desktop.
 
@@ -124,8 +129,10 @@ See [Phone notifications](/docs/phone-notifications).
 
 Tap your picture at the top of Chats:
 
-- Your photo and name, and on fleetd cloud your workspaces and your account (**Sign Out**, **Delete Account**).
-- The workspace's status and version, the **Vault**, **Notifications** and **About**.
+- Your photo and name, with the workspace shown and whether it's connected.
+- **Workspaces**, once the phone has more than one: tap one to switch to it.
+- On fleetd cloud, your account (**Sign Out**, **Delete Account**).
+- The workspace's version, the **Vault**, **Notifications** and **About**.
 - The [flags and variables](/docs/flags-and-variables) your coding tools start with, once there are any. Change them on
   the desktop or the web.
 

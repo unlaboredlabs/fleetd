@@ -144,7 +144,7 @@ export const ACCOUNTS_TEAM_DELETE_PATH = "/accounts/v1/team/delete";
 /** A new empty workspace owned by the person, asked on any team's own address with their device key (and as `/t/<team>/accounts/v1/workspaces` with the web app's session): POST `{ name? }`, answered `{ team }` as POST /v1/app/team answers (the web app's with no pairing code: its session is paired in already). Refused `workspace_cap`, `rate_limited`, `forbidden`, `invalid`. */
 export const ACCOUNTS_WORKSPACES_PATH = "/accounts/v1/workspaces";
 
-/** Open on your phone's grant, on a team's own address with a person's device key (and as `/t/<team>/accounts/v1/phone` with the web app's session): POST, no body, answered AccountsPhoneOutput. */
+/** Open on your phone's grant, on a team's own address with a person's device key (and as `/t/<team>/accounts/v1/phone` with the web app's session): POST AccountsPhoneInput, answered AccountsPhoneOutput. */
 export const ACCOUNTS_PHONE_PATH = "/accounts/v1/phone";
 
 /** The phone's trade of Open on your phone's grant, on the accounts service: POST AccountsHandoffInput, answered AccountsHandoffOutput. No auth header. */
@@ -253,7 +253,12 @@ export type AccountsInviteRevokeOutput = {
   revoked: string;
 };
 
-/** POST /accounts/v1/phone on a team's own address with a person's device key (and as `/t/<team>/accounts/v1/phone` with the web app's session), no body: a grant for Open on your phone's QR code, good once until `expiresAt` (two minutes). Each new one replaces the device's last one still unused. Refused `forbidden` (403) for a key that isn't a cloud account's. */
+/** POST /accounts/v1/phone's body: nothing for a new grant, or one of the same account's, still unused, for this team to join: the phone then gets this team too. Each team is asked with the device's own key there. */
+export type AccountsPhoneInput = {
+  grant?: string;
+};
+
+/** POST /accounts/v1/phone on a team's own address with a person's device key (and as `/t/<team>/accounts/v1/phone` with the web app's session): a grant for Open on your phone's QR code, good once until `expiresAt` (two minutes). The device's last one still unused stays good until its own end; any older stops. Given a grant, that grant again, once this team is in it. Refused `forbidden` (403) for a key that isn't a cloud account's, `handoff_refused` (410) for a given grant that can't be joined. */
 export type AccountsPhoneOutput = {
   expiresAt: Timestamp;
   /** `fp_` and 43 base64url characters: 32 random bytes. */

@@ -95,34 +95,45 @@ pub(super) fn clock(typed: &str) -> Option<(u32, u32)> {
     (h < 24 && m < 60).then_some((h, m))
 }
 
-/// "Once, Tue 3 Nov 2026 at 18:00 (Europe/Berlin)", on its own zone's clock.
-fn once(at: &str, zone: &str) -> String {
-    match moment(at) {
-        Some((day, (h, m))) => {
-            let name = &cron::DAYS[day.weekday()][..3];
-            format!("Once, {name} {} at {h:02}:{m:02} ({zone})", day.words())
-        }
-        None => format!("Once, {at} ({zone})"),
+/// Appends ` ({zone})` only when `zone` is non-empty and differs from `here`.
+fn zoned(words: String, zone: &str, here: &str) -> String {
+    let zone = zone.trim();
+    if zone.is_empty() || zone == here {
+        words
+    } else {
+        format!("{words} ({zone})")
     }
 }
 
-/// A schedule in words with its zone, or why it doesn't read.
-pub(super) fn schedule(s: &Schedule) -> Result<String, String> {
+/// "Once, Tue 3 Nov 2026 at 18:00" (plus ` (Europe/Berlin)` when it differs from `here`), on its own zone's clock.
+fn once(at: &str, zone: &str, here: &str) -> String {
+    let base = match moment(at) {
+        Some((day, (h, m))) => {
+            let name = &cron::DAYS[day.weekday()][..3];
+            format!("Once, {name} {} at {h:02}:{m:02}", day.words())
+        }
+        None => format!("Once, {at}"),
+    };
+    zoned(base, zone, here)
+}
+
+/// A schedule in words, with its zone when it differs from `here`, or why it doesn't read.
+pub(super) fn schedule(s: &Schedule, here: &str) -> Result<String, String> {
     match (&s.at, &s.cron) {
-        (Some(at), _) => Ok(once(at, &s.tz)),
+        (Some(at), _) => Ok(once(at, &s.tz, here)),
         (None, cron) => {
             let words = cron::words(cron.as_deref().unwrap_or_default())?;
-            Ok(format!("{words} ({})", s.tz))
+            Ok(zoned(words, &s.tz, here))
         }
     }
 }
 
 /// What starts it, in a line.
-pub(super) fn triggers(a: &Automation) -> String {
+pub(super) fn triggers(a: &Automation, here: &str) -> String {
     let mut out = Vec::new();
     if let Some(s) = &a.schedule {
-        let raw = || format!("{} ({})", s.cron.as_deref().unwrap_or_default(), s.tz);
-        out.push(schedule(s).unwrap_or_else(|_| raw()));
+        let raw = || zoned(s.cron.as_deref().unwrap_or_default().into(), &s.tz, here);
+        out.push(schedule(s, here).unwrap_or_else(|_| raw()));
     }
     if a.webhook {
         out.push("Webhook".into());
@@ -227,13 +238,16 @@ pub(super) fn kind(k: &Kind) -> &str {
     }
 }
 
-/// How often a watcher looks, and what its last day cost. Looks without a price are no part of the cost.
-pub(super) fn watcher(a: &Automation) -> String {
+/// How often a watcher looks (with its zone for daily watchers when it differs from `here`), and what its last day cost.
+pub(super) fn watcher(a: &Automation, here: &str) -> String {
     let every = match a.watch.as_ref().map(|w| &w.every) {
-        Some(Every::Quarter) => "Every 15 min",
-        Some(Every::Hour) => "Hourly",
-        Some(Every::Day) => "Daily at 09:00",
-        Some(other) => other.as_str(),
+        Some(Every::Quarter) => String::from("Every 15 min"),
+        Some(Every::Hour) => String::from("Hourly"),
+        Some(Every::Day) => {
+            let tz = a.schedule.as_ref().map_or("", |s| s.tz.as_str());
+            zoned("Daily at 09:00".into(), tz, here)
+        }
+        Some(other) => other.as_str().into(),
         None => return String::new(),
     };
     let usage = match &a.day {
@@ -266,15 +280,18 @@ pub(super) fn offered(can: Option<&[Kind]>, have: &[Automation]) -> Vec<Kind> {
 }
 
 pub(super) const CHECK_IN: &str = "Daily check-in";
-pub(super) const CHECK_IN_ABOUT: &str = "Once a day at 09:00 your time, the lead offers to pick up stalled work, approvals \
+pub(super) const CHECK_IN_ABOUT: &str = "Once a day at 09:00, the lead offers to pick up stalled work, approvals \
      waiting on you and follow-ups it promised. It starts nothing until you say yes, and on a quiet day it says nothing.";
 
 /// When it checks in next, and how the last time went.
-pub(super) fn check_in(a: &Automation, now: i64, h24: bool) -> String {
+pub(super) fn check_in(a: &Automation, here: &str, now: i64, h24: bool) -> String {
     if a.paused {
         return "Paused".into();
     }
-    let next = a.next.map(|at| format!("Next {}", when(at.0, now, h24)));
+    let tz = a.schedule.as_ref().map_or("", |s| s.tz.trim());
+    let other = !tz.is_empty() && tz != here;
+    let at = other.then(|| format!("Daily at 09:00 ({tz})"));
+    let next = a.next.map(|at| format!("Next {}{}", when(at.0, now, h24), if other { " your time" } else { "" }));
     let last = a.last.as_ref().map(|run| {
         String::from(match (&run.state, &run.said) {
             (State::Running, _) => "Checking in now",
@@ -284,7 +301,7 @@ pub(super) fn check_in(a: &Automation, now: i64, h24: bool) -> String {
             _ => "Last check-in: nothing to offer",
         })
     });
-    let all: Vec<String> = [next, last].into_iter().flatten().collect();
+    let all: Vec<String> = [at, next, last].into_iter().flatten().collect();
     all.join(" · ")
 }
 
@@ -366,21 +383,24 @@ mod tests {
     #[test]
     fn what_starts_it_is_one_line() {
         let mut a = automation();
-        assert_eq!(triggers(&a), "Run now only");
+        assert_eq!(triggers(&a, "UTC"), "Run now only");
         a.webhook = true;
         let on = |cron: Option<&str>, at: Option<&str>| {
             Some(Schedule { cron: cron.map(Into::into), at: at.map(Into::into), tz: "Europe/Berlin".into() })
         };
         a.schedule = on(Some("0 9 * * 1-5"), None);
-        assert_eq!(triggers(&a), "At 09:00, Monday to Friday (Europe/Berlin) · Webhook");
+        assert_eq!(triggers(&a, "UTC"), "At 09:00, Monday to Friday (Europe/Berlin) · Webhook");
+        assert_eq!(triggers(&a, "Europe/Berlin"), "At 09:00, Monday to Friday · Webhook");
         a.webhook = false;
         a.schedule = on(None, Some("2026-11-03T18:00"));
-        assert_eq!(triggers(&a), "Once, Tue 3 Nov 2026 at 18:00 (Europe/Berlin)");
+        assert_eq!(triggers(&a, "UTC"), "Once, Tue 3 Nov 2026 at 18:00 (Europe/Berlin)");
+        assert_eq!(triggers(&a, "Europe/Berlin"), "Once, Tue 3 Nov 2026 at 18:00");
         a.schedule = on(None, Some("2024-02-29T07:05:00"));
-        assert_eq!(triggers(&a), "Once, Thu 29 Feb 2024 at 07:05 (Europe/Berlin)");
+        assert_eq!(triggers(&a, "UTC"), "Once, Thu 29 Feb 2024 at 07:05 (Europe/Berlin)");
         // A newer hub's cron is said as it stands.
         a.schedule = on(Some("0 9 L * *"), None);
-        assert_eq!(triggers(&a), "0 9 L * * (Europe/Berlin)");
+        assert_eq!(triggers(&a, "UTC"), "0 9 L * * (Europe/Berlin)");
+        assert_eq!(triggers(&a, "Europe/Berlin"), "0 9 L * *");
     }
 
     #[test]
@@ -402,9 +422,9 @@ mod tests {
     fn a_cost_is_never_made_up() {
         let mut a = automation();
         a.watch = Some(Watch { kind: Kind::Something, every: Every::Hour });
-        assert_eq!(watcher(&a), "Hourly · Not looked yet");
+        assert_eq!(watcher(&a, "UTC"), "Hourly · Not looked yet");
         a.last = Some(run(State::Done));
-        assert_eq!(watcher(&a), "Hourly · $0 in 24 h");
+        assert_eq!(watcher(&a, "UTC"), "Hourly · $0 in 24 h");
         for (cost, no_price, says) in [
             (0.42, false, "Hourly · $0.42 in 24 h"),
             (0.0, true, "Hourly · No price"),
@@ -412,8 +432,14 @@ mod tests {
             (0.0042, false, "Hourly · $0.0042 in 24 h"),
         ] {
             a.day = Some(Usage { runs: 3, cost, no_price });
-            assert_eq!(watcher(&a), says);
+            assert_eq!(watcher(&a, "UTC"), says);
         }
+        a.watch = Some(Watch { kind: Kind::Something, every: Every::Day });
+        a.schedule = Some(Schedule { cron: Some("0 9 * * *".into()), at: None, tz: "Europe/Amsterdam".into() });
+        a.day = None;
+        a.last = None;
+        assert_eq!(watcher(&a, "Europe/Amsterdam"), "Daily at 09:00 · Not looked yet");
+        assert_eq!(watcher(&a, "UTC"), "Daily at 09:00 (Europe/Amsterdam) · Not looked yet");
     }
 
     #[test]
@@ -443,12 +469,15 @@ mod tests {
     #[test]
     fn a_check_in_says_how_it_went() {
         let mut a = automation();
-        assert_eq!(check_in(&a, 0, true), "");
+        assert_eq!(check_in(&a, "UTC", 0, true), "");
         a.last = Some(run(State::Done));
-        assert_eq!(check_in(&a, 0, true), "Last check-in: nothing to offer");
+        assert_eq!(check_in(&a, "UTC", 0, true), "Last check-in: nothing to offer");
         a.last = Some(Run { said: Some("Pick up?".into()), ..run(State::Done) });
-        assert_eq!(check_in(&a, 0, true), "Last check-in offered help");
+        assert_eq!(check_in(&a, "UTC", 0, true), "Last check-in offered help");
+        a.schedule = Some(Schedule { cron: Some("0 9 * * *".into()), at: None, tz: "Europe/Amsterdam".into() });
+        assert_eq!(check_in(&a, "Europe/Amsterdam", 0, true), "Last check-in offered help");
+        assert_eq!(check_in(&a, "UTC", 0, true), "Daily at 09:00 (Europe/Amsterdam) · Last check-in offered help");
         a.paused = true;
-        assert_eq!(check_in(&a, 0, true), "Paused");
+        assert_eq!(check_in(&a, "UTC", 0, true), "Paused");
     }
 }

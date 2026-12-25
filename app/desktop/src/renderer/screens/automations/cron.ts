@@ -119,8 +119,8 @@ function weekdays(days: number[]): string {
 
 const monthDays = (days: number[]) => (days.length === 1 ? `on day ${days[0] ?? ""} of the month` : `on days ${list(days.map(String))} of the month`);
 
-/** The cron in words with its time zone, or why it doesn't read. */
-export function describeCron(cron: string, tz: string): CronReading {
+/** The cron in words, with its time zone when `tz` differs from `here` (or when `here` is omitted). */
+export function describeCron(cron: string, tz: string, here?: string): CronReading {
   const text = cron.trim();
   const expanded = MACROS[text.toLowerCase()] ?? text;
   const parts = expanded.split(/\s+/u).filter(Boolean);
@@ -142,7 +142,8 @@ export function describeCron(cron: string, tz: string): CronReading {
     const months = mon.length === 12 ? null : `in ${list(mon.map((n) => MONTH_NAMES[n - 1] ?? ""))}`;
     const daily = days === null && months === null && when.startsWith("at ");
     const sentence = [daily ? `every day ${when}` : when, days, months].filter(Boolean).join(", ");
-    const zone = tz.trim() === "" ? "" : ` (${tz.trim()})`;
+    const trimmed = tz.trim();
+    const zone = trimmed === "" || trimmed === here ? "" : ` (${trimmed})`;
     return { ok: true, text: `${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}${zone}` };
   } catch (e) {
     return { ok: false, error: `${e instanceof Error ? e.message : String(e)}.` };

@@ -1,6 +1,6 @@
 import { ArrowUpRight, Circle, CircleDashed, CircleDot, FileText, Pin, Repeat2, Settings } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
-import { openTodos, readWaiting, requestsForMe, upcoming, waitingKey } from "../../../shared/simpleBot";
+import { openTodos, readWaiting, requestsForMe, upcoming, waitingKey } from "../../../shared/simplePanel";
 import type { BrowserSession } from "../../../shared/contracts";
 import { useData, useDataLayer, useToolQuery } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
@@ -115,10 +115,10 @@ export function SimplePanel({ project, files }: { project: ProjectKey; files: bo
       {upcomingTasks.length > 0 ? (
         <section>
           <h2>Coming up</h2>
-          {upcomingTasks.map(({ entry, day, time, repeats }) => (
+          {upcomingTasks.map(({ entry, day, time, zone, repeats }) => (
             <details key={entry.automationId}>
               <summary className={styles.scheduled}>
-                <span>{time}<small>{day}</small></span>
+                <span>{time}{zone ? <small>{zone}</small> : null}<small>{day}</small></span>
                 <span>{entry.name}{repeats ? <Repeat2 aria-label="Repeats" /> : null}</span>
               </summary>
               <div className={styles.detail}>

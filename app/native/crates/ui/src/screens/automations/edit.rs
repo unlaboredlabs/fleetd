@@ -125,9 +125,9 @@ fn schedule(s: &App, cx: &mut Cx<App>) -> El {
             out.child(cron.build())
         }
     };
-    // What it comes to, always with whose time it is.
+    let here = s.screens.automations.list.last.as_ref().map_or("", |l| &*l.zone);
     if let Ok(Some(it)) = &picked
-        && let Ok(says) = words::schedule(it)
+        && let Ok(says) = words::schedule(it, here)
     {
         let mut says = cron::capital(&says);
         if it.at.is_some() {
@@ -136,7 +136,6 @@ fn schedule(s: &App, cx: &mut Cx<App>) -> El {
         let line = said(t, &says, theme::sm(), t.quiet).wrap().role("status");
         out = out.child(line.key("automations.says"));
     }
-    let here = s.screens.automations.list.last.as_ref().map_or("", |l| &*l.zone);
     if !here.is_empty() && here != form.zone {
         let to = String::from(here);
         let mine_now = move |s: &mut App| mine(s).form.zone = to.clone();

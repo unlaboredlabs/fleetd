@@ -287,7 +287,8 @@ export const realCloud = (config: CloudConfig | null, hubs: Hubs, dir: string, l
     },
     phoneLink: async (id) => {
       const t = team(id);
-      return t === null ? NOT_CLOUD : phoneLink(fetch, t);
+      const others = hubs.cloudHubs().flatMap((h) => (h.id === id ? [] : (team(h.id) ?? [])));
+      return t === null ? NOT_CLOUD : phoneLink(fetch, t, others);
     },
     githubRepos: async (id) => {
       const t = team(id);

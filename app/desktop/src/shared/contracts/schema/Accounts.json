@@ -259,8 +259,19 @@
       ],
       "type": "object"
     },
+    "AccountsPhoneInput": {
+      "additionalProperties": false,
+      "description": "POST /accounts/v1/phone's body: nothing for a new grant, or one of the same account's, still unused, for this team to join: the phone then gets this team too. Each team is asked with the device's own key there.",
+      "properties": {
+        "grant": {
+          "pattern": "^fp_[A-Za-z0-9_-]{43}$",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
     "AccountsPhoneOutput": {
-      "description": "POST /accounts/v1/phone on a team's own address with a person's device key (and as `/t/<team>/accounts/v1/phone` with the web app's session), no body: a grant for Open on your phone's QR code, good once until `expiresAt` (two minutes). Each new one replaces the device's last one still unused. Refused `forbidden` (403) for a key that isn't a cloud account's.",
+      "description": "POST /accounts/v1/phone on a team's own address with a person's device key (and as `/t/<team>/accounts/v1/phone` with the web app's session): a grant for Open on your phone's QR code, good once until `expiresAt` (two minutes). The device's last one still unused stays good until its own end; any older stops. Given a grant, that grant again, once this team is in it. Refused `forbidden` (403) for a key that isn't a cloud account's, `handoff_refused` (410) for a given grant that can't be joined.",
       "properties": {
         "expiresAt": {
           "$ref": "defs.json#/$defs/Timestamp"

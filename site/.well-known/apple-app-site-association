@@ -1,0 +1,10 @@
+{
+  "applinks": {
+    "details": [
+      {
+        "appIDs": ["G6U9X94K54.sh.fleetd.app"],
+        "components": [{ "/": "/phone", "#": "fp_*", "comment": "Open on your phone's QR code (phone.html)" }]
+      }
+    ]
+  }
+}

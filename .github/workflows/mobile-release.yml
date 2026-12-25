@@ -14,7 +14,9 @@ name: Mobile release
 # docs/site/src/content/docs/mobile.md (fleetd.sh/docs/mobile).
 #
 # Repository variables (not secrets): FLEETD_APP_ID, the bundle id and Android package (default sh.fleetd.app; a
-# signed iOS build needs the one its profile names); UPDATES_CERT_PEM, the code signing certificate for over-the-air
+# signed iOS build needs the one its profile names); FLEETD_APP_LINKS, "1" for the Camera to open fleetd.sh's phone
+# links in the app (app/mobile/app.config.ts: Apple's profile must allow it first, or the iOS build fails);
+# UPDATES_CERT_PEM, the code signing certificate for over-the-air
 # updates (D219; without it the app takes none); FLEETD_UPDATES_URL, where the app asks for them (default
 # https://fleetd.sh/updates, which serves this repository's releases' updates); GOOGLE_SERVICES_JSON, the Firebase
 # project's google-services.json for FCM (without it the Android app gets no notifications). Edge's updates are
@@ -63,6 +65,7 @@ env:
   # build 27 of #1871 ran main's, not its own). It keeps its branch's until a newer build is installed.
   UPDATES_CERT_PEM: ${{ github.ref == 'refs/heads/main' && vars.UPDATES_CERT_PEM || '' }}
   FLEETD_APP_ID: ${{ vars.FLEETD_APP_ID }}
+  FLEETD_APP_LINKS: ${{ vars.FLEETD_APP_LINKS }}
   FLEETD_UPDATES_CHANNEL: ${{ inputs.channel || 'edge' }}
   FLEETD_UPDATES_URL: ${{ vars.FLEETD_UPDATES_URL }}
   FLEETD_BUILD_NUMBER: ${{ github.run_number }}

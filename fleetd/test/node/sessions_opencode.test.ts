@@ -37,14 +37,18 @@ async function machine(name: string) {
   gitRepo(repo);
   mkdirSync(join(dir, "user"), { recursive: true });
   const boxKey = loadOrCreateBoxKey(join(dir, "node"));
-  const service = await SessionService.start(
-    sessionConfig(dir, {
-      baseEnv: { HOME: join(dir, "user"), PATH: process.env.PATH ?? "/usr/bin:/bin", OPENAI_API_KEY: "sk-of-the-machine-1234567" },
-      fleetd: [process.execPath, join(import.meta.dir, "../../src/main.ts")],
-      boxKey,
-    }),
-  );
-  service.attach(() => {});
+  const start = async () => {
+    const service = await SessionService.start(
+      sessionConfig(dir, {
+        baseEnv: { HOME: join(dir, "user"), PATH: process.env.PATH ?? "/usr/bin:/bin", OPENAI_API_KEY: "sk-of-the-machine-1234567" },
+        fleetd: [process.execPath, join(import.meta.dir, "../../src/main.ts")],
+        boxKey,
+      }),
+    );
+    service.attach(() => {});
+    return service;
+  };
+  let service = await start();
   const { call, ok } = hubCalls(() => service);
   await ok("project_upsert", { projectId: "p1", title: "demo", workspaceRoot: repo });
   await ok("project_env", { projectId: "p1", set: [{ name: "DEPLOY_TOKEN", sealed: sealer(boxKey)(TOKEN) }], remove: [] });
@@ -53,6 +57,12 @@ async function machine(name: string) {
     dir,
     repo,
     service,
+    /** The node goes and comes again, as for an update, with `between` done while it is away. */
+    restart: async (between: () => void) => {
+      await service.shutdown();
+      between();
+      return (service = await start());
+    },
     call,
     ok,
     summary,
@@ -179,6 +189,35 @@ test("killed with its host in the middle of a tool call, an agent goes on in the
   expect(await devbox.ended("killed", 2)).toMatchObject({ status: "completed" });
   const last = end.asked.at(-1)!;
   for (const kept of ["Begin.", "echo begun > begun", "Go on."]) expect(last.text).toContain(kept);
+});
+
+test("a node's update ends the hosts whose relay took a finished answer for a dropped one, and their work goes on in the same conversation", async () => {
+  const updated = await machine("updated");
+  const end = endpoint("chat", (a) => ({ text: a.text.includes("Go on.") ? "Went on." : "Noted." }));
+  updated.key(end.url);
+  const registration = (id: string) => join(updated.dir, "node/hosts", id, "host.json");
+  for (const id of ["before", "since"]) {
+    await updated.launch(id, updated.connection("chat", end.url), "The code is heron.");
+    expect(await updated.ended(id, 1)).toMatchObject({ status: "completed" });
+  }
+  const hosts = ["before", "since"].map((id) => readRegistration(dirname(registration(id)))!.hostPid);
+  const service = await updated.restart(() => {
+    const { doneAtLastEvent, ...older } = JSON.parse(readFileSync(registration("before"), "utf8"));
+    expect(doneAtLastEvent).toBe(true);
+    writeFileSync(registration("before"), JSON.stringify(older));
+  });
+  try {
+    for (const id of ["before", "since"]) {
+      await updated.send(id, 2, "Go on.");
+      expect(await updated.ended(id, 2)).toMatchObject({ status: "completed" });
+      expect(end.asked.at(-1)!.text).toContain("The code is heron.");
+    }
+    const now = ["before", "since"].map((id) => readRegistration(dirname(registration(id)))!.hostPid);
+    expect(now[0]).not.toBe(hosts[0]);
+    expect(now[1]).toBe(hosts[1]);
+  } finally {
+    await service.stopAll();
+  }
 });
 
 test("a conversation OpenCode no longer has goes on in a new one with what was said, and the chat says so", async () => {
