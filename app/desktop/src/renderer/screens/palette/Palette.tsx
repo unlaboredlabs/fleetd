@@ -15,7 +15,8 @@ import { useCanFind, useFound, type FoundRow } from "./found";
 import { match, rank, type Frecency } from "./rank";
 import { GROUP_LABELS, snapshotItems, snapshotMissing, subscribeRegistry, subscribeSources, useSource, type Action, type Command } from "./registry";
 import { useReturnFocus } from "./focus";
-import { currentProjectItem } from "./projects";
+import { agentSource } from "./agents";
+import { currentProjectItem, projectSource } from "./projects";
 import { pullSource } from "./pulls";
 import { closeOverlay, noteRun, openShortcuts, readFrecency } from "./state";
 import s from "./Palette.module.css";
@@ -106,12 +107,20 @@ const FoundText = ({ row }: { row: FoundRow }) => (
   </div>
 );
 
+/** Every bot and agent for the palette to list, mounted by PaletteHost whether or not it is open. */
+export function PaletteLists() {
+  const hubs = useHubSet();
+  useSource(useMemo(() => (hubs === undefined ? null : projectSource(hubs)), [hubs]));
+  useSource(useMemo(() => (hubs === undefined ? null : agentSource(hubs)), [hubs]));
+  return null;
+}
+
 export function Palette({ initialQuery }: { initialQuery: string }) {
   const platform = window.fleetd.platform;
   const listId = useId();
   const [query, setQuery] = useState(initialQuery);
   const [frecency] = useState(() => readFrecency());
-  // Its own source, before the items are followed: only here are pull requests listed (PaletteHost has the rest).
+  // Its own source, before the items are followed: only here are pull requests listed (PaletteLists has the rest).
   const hubs = useHubSet();
   useSource(useMemo(() => (hubs === undefined ? null : pullSource(hubs)), [hubs]));
   const { items, missing } = useItems();

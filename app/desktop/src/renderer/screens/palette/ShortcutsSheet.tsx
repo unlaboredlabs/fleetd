@@ -2,7 +2,7 @@
 
 import { Dialog as D } from "radix-ui";
 import { X } from "lucide-react";
-import { BROWSER_KEEPS, LOCAL_KEYS, SHORTCUTS, displayKeys, type Platform, type Shortcut } from "../../../shared/shortcuts";
+import { BROWSER_KEEPS, SHORTCUTS, displayKeys, type Platform, type Shortcut } from "../../../shared/shortcuts";
 import { Button, Kbd, Text } from "../../ui";
 import { onWeb } from "../../src/web";
 import { useReturnFocus } from "./focus";
@@ -28,6 +28,25 @@ const rowsFor = (list: readonly Shortcut[], platform: Platform): Row[] => {
   }
   return out;
 };
+
+/**
+ * Keys a focused component handles itself. They are listed so the sheet shows them, a `where` that is also a section
+ * of SHORTCUTS among that section's rows; nothing dispatches them globally. A chord ("Mod+K") is shown in the
+ * platform's form. Titles in the menus' Title Case, as SHORTCUTS'.
+ */
+const LOCAL_KEYS: readonly { readonly where: string; readonly keys: readonly string[]; readonly title: string }[] = [
+  // The menu's own (main/textSize.ts); a browser has the same for its page.
+  { where: "General", keys: ["Mod++"], title: "Zoom In" },
+  { where: "General", keys: ["Mod+-"], title: "Zoom Out" },
+  { where: "General", keys: ["Mod+0"], title: "Actual Size" },
+  { where: "Command Palette", keys: ["↑", "↓"], title: "Move the Selection" },
+  { where: "Command Palette", keys: ["Enter"], title: "Run It" },
+  { where: "Command Palette", keys: ["Mod+K"], title: "Show Its Other Actions" },
+  { where: "Command Palette", keys: ["Esc", "Backspace"], title: "Back From the Actions" },
+  { where: "Composer", keys: ["Mod+Enter"], title: "Stop the Agent’s Step and Send Now" },
+  { where: "Sidebar", keys: ["Alt+↑", "Alt+↓"], title: "Move the Bot Up or Down" },
+  { where: "Anywhere", keys: ["Esc"], title: "Close the Menu, Panel or Sheet" },
+];
 
 /** One list of sections: the menus' own, each with the keys its part handles itself (LOCAL_KEYS), then those parts'
  * own sections, so no name shows twice. */

@@ -8,8 +8,7 @@ import { live, snapshot } from "../../src/data/fixtures.test-util";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
-import { Palette } from "./Palette";
-import { PaletteHost } from "./PaletteHost";
+import { Palette, PaletteLists } from "./Palette";
 import { registerCommands } from "./registry";
 import { noteRun } from "./state";
 
@@ -35,7 +34,7 @@ it("lists the bots by last use with their pictures, and tells two of one name ap
       root.render(
         <UiProvider>
           <DataProvider layer={layer}>
-            <PaletteHost />
+            <PaletteLists />
             {palette ? <Palette initialQuery="" /> : null}
           </DataProvider>
         </UiProvider>,
