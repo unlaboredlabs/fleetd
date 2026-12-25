@@ -13,6 +13,7 @@ export const TIME_PARTS = {
   // Reads, edits, the web and the rest, and the time several tools ran at once: the wire doesn't say which ones those were.
   files: { heading: "Working", label: "Other and parallel tools" },
   overhead: { heading: "Working", label: "Retries and overhead" },
+  unsplit: { heading: "Working", label: "Not broken down", note: "older runs, recorded only from start to end" },
   reviewing: { heading: "Checking", label: "Being reviewed" },
   fixing: { heading: "Checking", label: "Fixing what it found" },
   // A review as recorded before its two halves were: which of its time was the writer's can't be told.
@@ -40,9 +41,9 @@ export const partNote = (part: TimePart, parts: Parameters<typeof bothReviews>[0
   const p: { label: string; note?: string } = TIME_PARTS[part];
   return part === "review" && bothReviews(parts) ? `older time, ${p.note ?? ""}` : p.note;
 };
-/** The parts a legend names: a review is one part or two, whichever `has` time. */
+/** The parts a legend names: a review is one part or two, whichever `has` time; runs not broken down only where there are any. */
 export const legendParts = (has: (part: TimePart) => boolean): TimePart[] =>
-  TIME_PART_IDS.filter((p) => (p === "review" ? has(p) : p === "reviewing" || p === "fixing" ? has(p) || !has("review") : true));
+  TIME_PART_IDS.filter((p) => (p === "review" || p === "unsplit" ? has(p) : p === "reviewing" || p === "fixing" ? has(p) || !has("review") : true));
 
 /** Each kind's part. `null`: nothing ran, which no part counts. */
 export const KIND_PART = {
@@ -63,6 +64,7 @@ export const KIND_PART = {
   "wait.retry.node": "overhead",
   compaction: "overhead",
   "runner.other": "overhead",
+  "run.unsplit": "unsplit",
   "change.review": "review",
   "change.reviewing": "reviewing",
   "change.fixing": "fixing",
