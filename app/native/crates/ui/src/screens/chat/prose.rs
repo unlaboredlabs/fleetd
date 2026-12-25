@@ -250,7 +250,11 @@ pub fn words(ink: Ink, w: &Words, style: TextStyle) -> El {
                 .href(to.clone());
             out = out.link(link);
         }
-        out = out.on_link(|_: &mut State, to: &str, tx: &mut Tx| open(to, tx));
+        out = out.on_link(|s: &mut State, to: &str, tx: &mut Tx| {
+            if !crate::screens::files::follow(s, to, tx) {
+                open(to, tx);
+            }
+        });
     }
     out
 }
