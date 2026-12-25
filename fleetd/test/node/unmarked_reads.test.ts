@@ -6,8 +6,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { unmarkedReads } from "../../src/node/unmarked_reads.ts";
 
-const home = mkdtempSync(join(realpathSync(tmpdir()), "fleetd-unmarked-"));
-afterAll(() => rmSync(home, { recursive: true, force: true }));
+const root = mkdtempSync(join(realpathSync(tmpdir()), "fleetd-unmarked-"));
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+// Without the flag to begin with, also where the machine's scratch folder has it.
+if (process.platform === "linux" && Bun.which("chattr")) Bun.spawnSync(["chattr", "-A", root], { stderr: "ignore" });
+const home = join(root, "home");
+mkdirSync(home);
 
 /** Whether looking at `path` for the first time since it changed marked it as read. */
 function marked(path: string): boolean {
@@ -44,8 +48,8 @@ test.skipIf(!flags)("what a node writes in its home is read without a mark, in a
 });
 
 test.skipIf(!flags)("a folder the node makes while its home is gone through is not missed", async () => {
-  const fresh = join(home, "tmp/fresh");
-  const bin = join(home, "tmp/bin");
+  const fresh = join(root, "fresh");
+  const bin = join(root, "bin");
   mkdirSync(join(fresh, "sessions"), { recursive: true });
   mkdirSync(bin);
   // Each time the flag is about to be set, the node makes two more folders.
