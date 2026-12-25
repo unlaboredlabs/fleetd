@@ -85,7 +85,7 @@ counts createLucideIcon credit-card css data devicesModel diff dist editor effor
 feed files filters finished first focusProject folds format github globe go hand held hidden hooks html hub hubFeed icons
 icons-later idle index invites javascript json jsx kept key-round key-square keys laptop legal lib
 libsodium-wrappers live lock machineText mail main map-pin markdown marked message-square-text model modelChips
-navigation onboarding.module overlays page palette panes parts pdf phone phoneLink picture pin plug preload-helper
+navigation onboarding.module oneAtATime overlays page palette panes parts pdf phone phoneLink picture pin plug preload-helper
 profiles projectModel projects projects.module prose provided providers python queries reach react Replays recorder removal reopen
 reportPage reveal role rolldown-runtime route routes rust scene screens search secret sessions.module settings.module settingsPages
 setupsRead shell shellscript shortcuts sidebarLayout signInPicker signin skillsModel sliders-horizontal source
