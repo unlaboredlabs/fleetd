@@ -4,10 +4,11 @@
 // written again masked (../mask.ts), so the file keeps none either. Every other line stays byte for byte, and a session
 // resumes from it as before. The model itself saw what a command printed: that can't be taken back.
 import { Database } from "bun:sqlite";
-import { readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { open, readFile, rename, rm, stat } from "node:fs/promises";
-import { setImmediate as yieldTurn } from "node:timers/promises";
+import { existsSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { Masker } from "../mask.ts";
+import { sessionFile } from "../runner/claude.ts";
+import * as opencodeDb from "../runner/opencode_db.ts";
 
 /** Scrubs secrets in-place from every text and BLOB column of a SQLite database (e.g. Antigravity's `conversations/<conv>.db`),
  * preserving exact byte length in BLOBs so protobuf wire framing stays valid. */
@@ -80,58 +81,62 @@ export function scrubTranscript(file: string, secrets: [name: string, value: str
   return true;
 }
 
-const PIECE_BYTES = 1024 * 1024;
-
-/** `scrubTranscript` for a session nothing resumes: whole lines about 1 MB at a time, the node's other work in between,
- * as a long conversation's file (hundreds of MB) otherwise holds up every session of the node for a second or more. */
-export async function scrubTranscriptInPieces(file: string, secrets: [name: string, value: string][], filled: [name: string, value: string][] = []): Promise<boolean> {
-  const whole = await readFile(file).catch(() => undefined);
-  if (!whole) return false;
-  const mask = transcriptMasker(secrets, filled);
-  const pieces: Buffer[] = [];
-  let changed = false;
-  for (let from = 0; from < whole.length; ) {
-    const newline = whole.indexOf(10, from + PIECE_BYTES);
-    const to = newline < 0 ? whole.length : newline + 1;
-    const piece = whole.subarray(from, to);
-    const text = piece.toString("utf8");
-    const next = mask(text);
-    if (next !== text) changed = true;
-    pieces.push(next === text ? piece : Buffer.from(next));
-    from = to;
-    await yieldTurn();
-  }
-  if (!changed) return false;
-  const tmp = `${file}.scrub`;
-  try {
-    const out = await open(tmp, "w", (await stat(file)).mode & 0o777);
-    try {
-      for (const piece of pieces) await out.appendFile(piece);
-    } finally {
-      await out.close();
-    }
-    await rename(tmp, file);
-  } catch (error) {
-    await rm(tmp, { force: true });
-    throw error;
-  }
-  return true;
-}
-
 /** `text` (a transcript's lines) with each line that holds one of `secrets` or `filled` (in any form claude's JSON may
  * write it) or a private key masked: its JSON's strings, or its text when it isn't JSON. Every other line stays byte
  * for byte; `text` itself when none changed. */
 export function maskTranscript(text: string, secrets: [name: string, value: string][], filled: [name: string, value: string][] = []): string {
-  return transcriptMasker(secrets, filled)(text);
-}
-
-/** `maskTranscript` for these secrets, for a transcript taken in pieces of whole lines. */
-function transcriptMasker(secrets: [name: string, value: string][], filled: [name: string, value: string][]): (text: string) => string {
   // The thorough masker's forms include each value JSON-escaped: they find a line, the plain masker masks its strings.
   const finder = Masker.thorough([...secrets, ...filled]);
   const hit = (s: string) => finder.finds(s);
-  const masker = filled.length ? new Masker(secrets).and(Masker.thorough(filled)) : new Masker(secrets);
-  return (text) => (hit(text) ? maskLines(text, hit, masker) : text);
+  return hit(text) ? maskLines(text, hit, maskerOf(secrets, filled)) : text;
+}
+
+const maskerOf = (secrets: [string, string][], filled: [string, string][]) => (filled.length ? new Masker(secrets).and(Masker.thorough(filled)) : new Masker(secrets));
+
+/** Where a session's harness keeps its conversation. */
+export type Conversation =
+  | { claude: { configDir: string; cwd: string; id: string } }
+  | { opencode: string; shapes?: boolean }
+  | { grok: string }
+  /** Antigravity's folders it may be in, and the file that names it there, without which the first folder's are all the
+   * session's; and its Codex's. */
+  | { agy: string[]; named: string; codex: string };
+
+const under = (at: string, match: (name: string) => boolean): string[] =>
+  !existsSync(at) ? [] : readdirSync(at, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? under(join(at, e.name), match) : match(e.name) ? [join(at, e.name)] : []));
+
+const foldersIn = (at: string) => (existsSync(at) ? readdirSync(at, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? [e.name] : [])) : []);
+
+/** Masks the session's secrets (and the values filled into its browsers) in the harness's own files of its conversation.
+ * Seconds of work for a long one, so on a thread of its own (./masking.ts). */
+export function scrubConversation(at: Conversation, secrets: [string, string][], filled: [string, string][]): void {
+  const files: string[] = [];
+  const dbs: string[] = [];
+  if ("claude" in at) {
+    const file = sessionFile(at.claude.configDir, at.claude.cwd, at.claude.id);
+    if (file) files.push(file);
+  } else if ("opencode" in at) {
+    if (existsSync(at.opencode)) opencodeDb.mask(at.opencode, secrets, filled, at.shapes);
+  } else if ("grok" in at) {
+    const sessions = join(at.grok, "sessions");
+    dbs.push(...foldersIn(sessions).map((name) => join(sessions, name, "session.sqlite")), join(at.grok, "data.sqlite"));
+    files.push(...under(sessions, (name) => name.endsWith(".json") || name === "grok-last-turn-summary"));
+  } else {
+    files.push(...under(at.codex, (name) => name.endsWith(".jsonl")));
+    let conversation = "";
+    try {
+      conversation = readFileSync(at.named, "utf8").trim();
+    } catch {}
+    for (const [i, root] of at.agy.entries()) {
+      const brain = join(root, "antigravity-cli", "brain");
+      for (const id of conversation ? [conversation] : i === 0 ? foldersIn(brain) : []) {
+        files.push(...under(join(brain, id, ".system_generated"), (name) => name.endsWith(".jsonl") || name.endsWith(".txt")));
+        dbs.push(join(root, "antigravity-cli", "conversations", `${id}.db`));
+      }
+    }
+  }
+  for (const file of files) scrubTranscript(file, secrets, filled);
+  for (const db of dbs) if (existsSync(db)) scrubSqliteDb(db, maskerOf(secrets, filled));
 }
 
 function maskLines(text: string, hit: (s: string) => boolean, masker: Masker): string {

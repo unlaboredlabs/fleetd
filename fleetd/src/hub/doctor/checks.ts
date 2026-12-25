@@ -23,6 +23,7 @@ import { guide } from "./guide.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
 import { macLoginSummary } from "../outage/rules.ts";
 import { restoreCommand } from "../backup/trouble.ts";
+import { shq } from "../../sandbox/providers/shell.ts";
 
 export { claudeAccountOverride, clip } from "./entry.ts";
 
@@ -821,6 +822,16 @@ export function diskSpace(machineId: string, offline: boolean, disk: NodeDisk | 
   const min = disk.minFreeBytes;
   const where = disk.volume === "home" ? `in ${machineId}'s node home` : `where ${machineId} keeps agents' working copies`;
   const space = `${gb(free)} free of ${gb(disk.totalBytes)} ${where}`;
+  if (paused === undefined && disk.undeletable?.length) {
+    const folders = disk.undeletable;
+    return machineEntry(
+      machineId,
+      "disk",
+      "warn",
+      `${space}. fleetd is done with ${folders.join(" and ")} but can't delete ${folders.length > 1 ? "them: they hold" : "it: it holds"} another user's files.`,
+      manual(`As root on ${machineId}, delete what fleetd can't`, `rm -rf ${folders.map(shq).join(" ")}`),
+    );
+  }
   if (paused === undefined) {
     const floor = min > 0 ? `new agents pause below ${gb(min)}` : "minFreeGb 0 turns the disk pause off";
     return machineEntry(machineId, "disk", "ok", `${space}; ${floor}.`);

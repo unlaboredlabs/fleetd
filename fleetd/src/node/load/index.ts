@@ -9,6 +9,7 @@ import { DISK_PER_AGENT, resumeBytes, type NodeDisk } from "../../shared/node_li
 import { mounted } from "../worktree/clone.ts";
 import { readConfig } from "../config.ts";
 import { memTotal } from "../build_slots.ts";
+import { storageAt } from "../storage.ts";
 import { read as network } from "./network.ts";
 
 export type Memory = { total: number; available: number };
@@ -122,7 +123,8 @@ export function read(limits: LoginLimit[], home: string, extra?: (load: NodeLoad
   if (pct !== undefined) load.memUsedPct = pct;
   if (mem) load.memTotalBytes = mem.total;
   const d = limitingDisk(home, config?.minFreeGb);
-  if (d) load.disk = d;
+  const undeletable = storageAt(home)?.undeletable().slice(0, 8) ?? [];
+  if (d) load.disk = undeletable.length ? { ...d, undeletable } : d;
   const net = network();
   if (net) load.network = net;
   extra?.(load);
