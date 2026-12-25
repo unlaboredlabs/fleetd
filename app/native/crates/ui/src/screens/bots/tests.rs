@@ -4,10 +4,11 @@ use std::sync::mpsc::{Receiver, channel};
 
 use link::calls::Ask as Any;
 use link::calls::projects::Ask as Projects;
-use link::calls::bots::{Asks, MergeMode, Merger, NewRepo, Risks, There, answer};
+use link::calls::bots::{Asks, Image, MergeMode, Merger, NewRepo, RepoAdded, Risks, There, answer};
 use link::calls::settings::About;
 use link::json::Json;
 use link::model::{Bot as Listed, Command, Conn, Event};
+use link::wire::Wire;
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
 use super::*;
@@ -487,4 +488,58 @@ fn every_page_fits_the_smallest_window() {
             .collect();
         assert!(out.is_empty(), "{page:?}: {out:?}");
     }
+}
+
+// Asked on the page of `docs`, answered while that of `shop` is open.
+
+fn docs() -> BotId {
+    id("docs")
+}
+
+#[test]
+fn a_late_answer_about_another_bot_moves_neither_the_slider_nor_the_computer() {
+    let shows = |w: &Window, words: &str| w.rt.elements().iter().any(|e| e.text.as_deref() == Some(words));
+    let mut w = window(Page::Bot);
+    w.click("agents.slider");
+    let chosen = w.acts();
+    let Some(Act::Agents(_, Some(most), false)) = chosen.first() else { panic!("{chosen:?}") };
+    let most = most.to_string();
+    assert!(shows(&w, &most));
+    w.did(Act::Agents(docs(), Some(2), false), Ok(Done::Paused(1)));
+    w.did(Act::Agents(docs(), Some(2), false), Err(trouble("no")));
+    assert!(shows(&w, &most), "the slider stays where it was put");
+    let image = Json::parse_str(r#"{"state":"building"}"#).and_then(Image::wire).expect("an image");
+    w.did(Act::Rebuild(docs(), None), Ok(Done::Building(image)));
+    assert!(!shows(&w, "Building…"));
+}
+
+#[test]
+fn a_late_answer_about_another_bots_repository_closes_nothing() {
+    let mut w = window(Page::Bot);
+    w.click("repo.add");
+    let new = || Act::AddRepo(docs(), NewRepo { from: "acme/api".into(), name: None, there: None });
+    w.did(new(), Ok(Done::There("/home/dev/src/api".into())));
+    assert!(w.there("repo.adding") && !w.there("repo.there"));
+    let added = Json::parse_str(r#"{"path":"/home/dev/src/api"}"#).and_then(RepoAdded::wire).expect("added");
+    w.did(new(), Ok(Done::Added(added.into())));
+    assert!(w.there("repo.adding") && w.rt.state.toast.take().is_some(), "said, and the dialog stays");
+    w.click("repo.cancel");
+    w.click("repo.web");
+    w.did(Act::RemoveRepo(docs(), "api".into()), Ok(Done::Removed(None)));
+    assert!(w.there("repo.remove") && w.rt.state.toast.take().is_some());
+}
+
+#[test]
+fn a_late_answer_about_another_bots_rules_closes_nothing() {
+    let mut w = window(Page::Rules);
+    w.click("merges.rules");
+    w.did(Act::Set(docs(), Set::Rules(Risks { itself: Vec::new(), person: Vec::new() })), Ok(Done::Done));
+    assert!(!w.there("rules.save"), "nothing here was changed");
+    w.click("pay.pick");
+    w.answer();
+    w.did(Act::Card(docs(), Some("vault:c1".into())), Ok(Done::Done));
+    assert!(w.there("card.vault:c1"));
+    w.click("signins.forget");
+    w.did(Act::ForgetSignins(docs()), Ok(Done::Done));
+    assert!(w.there("signins.go") && w.rt.state.toast.is_some());
 }

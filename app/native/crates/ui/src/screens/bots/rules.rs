@@ -27,12 +27,14 @@ pub(super) fn reads(s: &App, bot: &BotId, out: &mut Vec<Read>) {
     pay::reads(s, bot, out);
 }
 
-pub(super) fn did(s: &mut App, act: Act) {
+pub(super) fn did(s: &mut App, act: Act, here: bool) {
     match act {
-        Act::Card(..) => pay::did(s),
-        Act::Set(_, Set::Rules(saved)) => merging::did(s, saved),
+        Act::Card(..) if here => pay::did(s),
+        Act::Set(_, Set::Rules(saved)) if here => merging::did(s, saved),
         Act::ForgetSignins(_) => {
-            s.screens.bots.rules.forgetting = false;
+            if here {
+                s.screens.bots.rules.forgetting = false;
+            }
             let more = "Its next browser session starts signed out.";
             s.toast = Some(Toast::new("Browser sign-ins forgotten", more).good());
         }

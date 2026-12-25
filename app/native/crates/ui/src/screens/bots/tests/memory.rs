@@ -183,6 +183,22 @@ fn a_deleted_topic_closes_and_comes_back_whole() {
 }
 
 #[test]
+fn what_is_done_elsewhere_leaves_an_open_topic_open() {
+    let mut w = window(Page::BotMemory);
+    w.click("topic.deploys");
+    let deleted = |bot: &str, topic: &str| {
+        let file = File { bot: Some(id(bot)), topic: Some(topic.into()) };
+        Act::Memory(file, Change::Whole { from: "- Old\n".into(), text: String::new() })
+    };
+    let open = |w: &Window| w.there("line.deploys.md.0.- One at a time.edit");
+    w.did(deleted("docs", "deploys"), Ok(Done::Done));
+    w.did(deleted("shop", "tests"), Ok(Done::Done));
+    assert!(open(&w) && w.rt.state.toast.is_some(), "its Undo is there all the same");
+    w.did(Act::CleanUp(id("docs")), Ok(Done::Cleaning(Some("A refresh is already running.".into()))));
+    assert_eq!(w.rt.state.screens.bots.memory.refused(), None);
+}
+
+#[test]
 fn an_admin_keeps_what_waits_and_a_member_only_sees_it() {
     let w = of(Page::BotMemory, false);
     assert!(w.there("memory-held") && !w.there("held.h1.keep") && !w.there("held.all"));

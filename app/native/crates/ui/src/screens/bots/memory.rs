@@ -70,18 +70,22 @@ pub(super) fn leave(s: &mut App) {
     mine.import = before.import.unsaved();
 }
 
-pub(super) fn did(s: &mut App, act: Act, done: Done) {
+pub(super) fn did(s: &mut App, act: Act, done: Done, here: bool) {
     match (act, done) {
-        (Act::Memory(file, change), _) => entries::did(s, file, change),
-        (Act::CleanUp(_), Done::Cleaning(why)) => mine(s).refused = why,
+        (Act::Memory(file, change), _) => entries::did(s, file, change, here),
+        (Act::CleanUp(_), Done::Cleaning(why)) if here => mine(s).refused = why,
         (Act::Import(_), done) => import::did(s, done),
         _ => {}
     }
 }
 
-/// Its topic is gone, and so is its page.
-pub(super) fn closed(s: &mut App) {
+fn closed(s: &mut App) {
     mine(s).topic = None;
+}
+
+/// This topic is gone, and so is its page.
+pub(super) fn gone(s: &mut App, topic: Option<&String>) {
+    mine(s).topic.take_if(|open| Some(&*open) == topic);
 }
 
 /// Whether what has this key is unfolded.

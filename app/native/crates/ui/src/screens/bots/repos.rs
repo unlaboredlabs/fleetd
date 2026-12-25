@@ -164,8 +164,10 @@ fn close(s: &mut App) {
     }
 }
 
-pub(super) fn added(s: &mut App, it: &RepoAdded) {
-    close(s);
+pub(super) fn added(s: &mut App, it: &RepoAdded, here: bool) {
+    if here {
+        close(s);
+    }
     let into = if it.apart.is_some() { "Cloning a separate copy into" } else { "Cloning into" };
     let (title, more) = match &it.add {
         Some(_) => (format!("{into} {}", tilde(&it.path)), "It shows here once the clone ends.".into()),
@@ -180,9 +182,11 @@ pub(super) fn there(s: &mut App, folder: String) {
     }
 }
 
-pub(super) fn removed(s: &mut App, name: &str, next: Option<String>) {
-    close(s);
-    mine(s).open = None;
+pub(super) fn removed(s: &mut App, name: &str, next: Option<String>, here: bool) {
+    if here {
+        close(s);
+        mine(s).open = None;
+    }
     s.toast = Some(Toast::new(format!("{name} removed"), next.unwrap_or_default()).good());
 }
 

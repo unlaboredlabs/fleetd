@@ -153,7 +153,7 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
                 Err(why) => {
                     match &*act {
                         Act::Prompt(words) => prompts::undone(s, words),
-                        Act::Agents(..) => agents::undone(s),
+                        Act::Agents(..) if on_show(s, &act) => agents::undone(s),
                         _ => {}
                     }
                     if on_show(s, &act) {
@@ -173,11 +173,13 @@ fn did(s: &mut App, act: Act, done: Done) {
         (Act::Prompt(words), Done::Prompt(saved)) => return prompts::did(s, words, saved),
         other => other,
     };
+    // Of another bot than the one on show it changes nothing that is open.
+    let here = on_show(s, &act);
     match &act {
-        Act::Card(..) | Act::ForgetSignins(_) => rules::did(s, act),
-        Act::Set(_, Set::Merges(_) | Set::Rules(_)) => rules::did(s, act),
-        Act::Memory(..) | Act::CleanUp(_) | Act::Import(_) => memory::did(s, act, done),
-        _ => general::did(s, act, done),
+        Act::Card(..) | Act::ForgetSignins(_) => rules::did(s, act, here),
+        Act::Set(_, Set::Merges(_) | Set::Rules(_)) => rules::did(s, act, here),
+        Act::Memory(..) | Act::CleanUp(_) | Act::Import(_) => memory::did(s, act, done, here),
+        _ => general::did(s, act, done, here),
     }
 }
 

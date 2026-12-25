@@ -10,7 +10,7 @@ use super::super::panel::Tab;
 use super::super::settings::parts::{Tone, card, list, live, note, notice, words_button};
 use super::super::{Place, go, settings};
 use super::bits::{glyph, grow, labeled, rest, told, written};
-use super::memory::{closed, flip, mine, out, put_back, read_of, state, typed};
+use super::memory::{flip, gone, mine, out, put_back, read_of, state, typed};
 use super::{act, failed, words};
 use crate::State as App;
 use crate::icons;
@@ -83,12 +83,14 @@ pub(super) fn came(s: &mut App) {
     }
 }
 
-pub(super) fn did(s: &mut App, file: File, change: Change) {
+pub(super) fn did(s: &mut App, file: File, change: Change, here: bool) {
     let name = file.name();
     match change {
         Change::Line { at, raw, text: Some(text) } => {
             let new = memory::with(&raw, 0, &raw, Some(&text)).unwrap_or_default();
-            mine(s).next = Some(key_of(&name, at, &new) + ".edit");
+            if here {
+                mine(s).next = Some(key_of(&name, at, &new) + ".edit");
+            }
             mine(s).entries.lines.remove(&(file, raw));
         }
         Change::Line { at, raw, text: None } => {
@@ -98,7 +100,9 @@ pub(super) fn did(s: &mut App, file: File, change: Change) {
         }
         Change::Whole { from, text } if text.is_empty() && file.topic.is_some() => {
             mine(s).entries.texts.remove(&file);
-            closed(s);
+            if here {
+                gone(s, file.topic.as_ref());
+            }
             let back = put_back(file, Change::Whole { from: String::new(), text: from });
             s.toast = Some(Toast::new(format!("Deleted {name}"), "").action("Undo", back));
         }

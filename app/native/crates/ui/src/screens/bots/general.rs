@@ -57,15 +57,15 @@ pub(super) fn layer(s: &App, cx: &mut Cx<App>) -> Option<El> {
     picture::layer(s, cx, bot).or_else(|| repos::layer(s, cx, bot))
 }
 
-pub(super) fn did(s: &mut App, act: Act, done: Done) {
+pub(super) fn did(s: &mut App, act: Act, done: Done, here: bool) {
     match (act, done) {
-        (Act::Picture(_, photo), _) => picture::did(s, photo.as_ref()),
-        (Act::Rebuild(bot, repo), Done::Building(image)) => computer::did(s, &bot, repo, image),
-        (Act::AddRepo(..), Done::Added(it)) => repos::added(s, &it),
-        (Act::AddRepo(..), Done::There(folder)) => repos::there(s, folder),
-        (Act::RemoveRepo(_, name), Done::Removed(next)) => repos::removed(s, &name, next),
-        (Act::Agents(..), Done::Paused(stopped)) => agents::did(s, stopped),
-        (Act::Agents(..), _) => agents::did(s, 0),
+        (Act::Picture(_, photo), _) => picture::did(s, photo.as_ref(), here),
+        (Act::Rebuild(bot, repo), Done::Building(image)) if here => computer::did(s, &bot, repo, image),
+        (Act::AddRepo(..), Done::Added(it)) => repos::added(s, &it, here),
+        (Act::AddRepo(..), Done::There(folder)) if here => repos::there(s, folder),
+        (Act::RemoveRepo(_, name), Done::Removed(next)) => repos::removed(s, &name, next, here),
+        (Act::Agents(..), Done::Paused(stopped)) if here => agents::did(s, stopped),
+        (Act::Agents(..), _) if here => agents::did(s, 0),
         _ => {}
     }
 }

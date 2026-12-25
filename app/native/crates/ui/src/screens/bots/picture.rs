@@ -198,9 +198,11 @@ pub(super) fn row_of(s: &App, cx: &mut Cx<App>, bot: &Bot) -> El {
     out.into()
 }
 
-pub(super) fn did(s: &mut App, photo: Option<&Photo>) {
+pub(super) fn did(s: &mut App, photo: Option<&Photo>, here: bool) {
     if photo.is_some() {
-        mine(s).picked = None;
+        if here {
+            mine(s).picked = None;
+        }
         s.toast = Some(kit::Toast::new("Image saved", "Its chat shows it now, here and on your phone.").good());
     }
 }
