@@ -34,6 +34,7 @@ pub use table::Table;
 pub use take::To;
 pub(super) use take::downloads;
 use take::{End, Part, Shared};
+pub use web::Framed;
 use xlsx::Workbook;
 
 wire! {
