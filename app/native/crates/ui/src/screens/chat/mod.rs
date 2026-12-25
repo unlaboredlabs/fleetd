@@ -34,6 +34,7 @@ use crate::screens::{self, Screen};
 use crate::theme::{self, QUICK, Theme, Weight, radius};
 use crate::words;
 use super::files;
+use super::panel::pins;
 use rows::Row;
 
 /// What this screen keeps while it is open.
@@ -649,10 +650,13 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     };
     let dock = cx.layout_size(DOCK).map_or(110.0, |[_, h]| h);
     let empty = blank(s);
+    // Under the bot's name, where the messages leave it room.
+    let pins = pins::capsule(s, cx, pane - 24.0).map(|el| el.absolute(12.0, TOP));
+    let head = if pins.is_some() { TOP + 28.0 } else { TOP };
     let body = if empty {
         nothing_yet(s, bot, &look, cx)
     } else {
-        conversation(s, cx, look, TOP, dock)
+        conversation(s, cx, look, head, dock)
     };
     let over = s.screens.chat.over.then(|| dropping(t));
     col()
@@ -664,6 +668,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .child(body)
         .child(top_shade(t))
         .child(top(s, cx, bot, &look))
+        .children(pins)
         .children(super::palette::find::field(s, cx))
         .child(composer::dock(s, cx, bot, &look))
         .children(over)

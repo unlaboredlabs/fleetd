@@ -29,7 +29,7 @@ import { BadFrames, FrameError, undecodable } from "./frames.ts";
 import { problem as networkProblemOf } from "./network.ts";
 import { joinUses, usesClaude } from "./join_uses.ts";
 import { brake, brakeText } from "../usage/state.ts";
-import { countEnabled as countEnabledPersonalComputers } from "../personal_computers/store.ts";
+import { hasPersonalComputers } from "../personal_computers/store.ts";
 import { pausedText, why as guardWhy } from "./guard.ts";
 import {
   CAP_AGENTS_MAC,
@@ -656,7 +656,7 @@ export class Link {
       capabilities: [HUB_CAP_SESSION_ROUTE, HUB_CAP_LINK_DEFLATE, LEAD_CALL_ONCE, HUB_CAP_LINK_BULK, HUB_CAP_MACHINE_LEAVE, HUB_CAP_BROWSER_GONE, HUB_CAP_TASK_PLACEMENT, HUB_CAP_TASK_SIZE],
       // A joining machine sets up only what the workspace uses (fleetd init --join, cli/setup/wizard.ts).
       ...(hello.enrollToken ? { uses: joinUses(this.hub.db) } : {}),
-      ...(countEnabledPersonalComputers(this.hub.db.conn) > 0 ? { personalComputers: true } : {}),
+      ...(hasPersonalComputers(this.hub.db.conn) ? { personalComputers: true } : {}),
     });
     // Compressed both ways from here on, for a node that asked.
     if (caps.includes(CAP_LINK_DEFLATE)) {

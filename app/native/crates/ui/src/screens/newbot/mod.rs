@@ -14,3 +14,8 @@ impl Part for State {}
 pub(crate) fn heard(_: &mut App, heard: Heard) {
     match heard {}
 }
+
+/// One is being made.
+pub(crate) fn at_work(_: &App) -> bool {
+    false
+}

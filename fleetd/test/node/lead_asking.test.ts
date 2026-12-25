@@ -56,7 +56,8 @@ async function calls(id: string, tool: string, input: unknown, first = false, mo
   const pending = summary(id)?.pendingPermission;
   if (!pending) return { ran: summary(id)?.latestAssistantTail, hub: told(id) - before, by: service.store.item(id, `perm-req-${runId}`)?.kind };
   const asked = { toolName: pending.toolName, input: pending.input };
-  expect(told(id)).toBeGreaterThan(before);
+  // It is told once the prompt is stored.
+  await until("the hub to be told of the prompt", () => told(id) > before);
   // The hub's answer, as a person's no reaches the node.
   await ok("answer", { sessionId: id, requestId: pending.requestId, decision: { behavior: "deny", message: "no" } });
   await until("the refused call to end", () => summary(id)?.latestRun?.id === runId && summary(id)?.latestRun?.status === "completed");

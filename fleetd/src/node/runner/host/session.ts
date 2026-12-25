@@ -23,10 +23,11 @@ import { followJob } from "../../../cli/mac_tool.ts";
 import { dispatchMonitor } from "../../monitor_wake.ts";
 import { CODE_CHECKOUT, writerBase } from "../../../shared/lean_writer.ts";
 import { nowIso } from "../../util.ts";
-import { dedupe, signal, statOf, type Proc } from "../procs.ts";
+import { serves } from "../kept.ts";
+import { dedupe, descendants, signal, statOf, table, type Proc } from "../procs.ts";
 import { sessionCgroups } from "../scope.ts";
 import { graceMs, type DecidedBy, type ExitInfo, type RunnerEvent, type SessionCommand } from "./events.ts";
-import type { PermissionDecision, RunUsage, SendMode } from "../../../shared/sessions.ts";
+import type { PermissionDecision, RunUsage, SendMode, ThreadItem } from "../../../shared/sessions.ts";
 import { readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { classify } from "./failure.ts";
 import { StreamMapper, systemNow, type Now } from "./mapper.ts";
@@ -408,6 +409,8 @@ class Live {
   readonly #writer: boolean;
   readonly #sessionStartHead: string | undefined;
   #claudeWatches = new Map<string, number>();
+  /** The harness's own background commands the agent waits on, by call (`#releaseServers`). */
+  #waits = new Map<string, ThreadItem>();
   #askedLeadInRun = false;
   #ranShell = false;
   #runId: string | undefined;
@@ -666,7 +669,7 @@ class Live {
       return;
     }
     if ("WatchEnded" in event) {
-      if (event.WatchEnded.tool_use_id !== "*") this.#claudeWatches.delete(event.WatchEnded.tool_use_id);
+      if (event.WatchEnded.tool_use_id !== "*") this.#unwatch(event.WatchEnded.tool_use_id);
       return;
     }
     if ("Item" in event) {
@@ -688,10 +691,40 @@ class Live {
           this.#claudeWatches.set(item.id, Date.now() + ms + 60_000);
         }
       } else if (item.kind.type === "command") {
-        if (item.kind.background) {
+        // One nothing waits on, a server left up, wakes nobody: a writer's commits are still looked at.
+        if (!item.kind.background) this.#ranShell = true;
+        else if (!item.kind.waitForExit) this.#unwatch(item.id);
+        else {
           this.#claudeWatches.set(item.id, Date.now() + MONITOR_MAX_MS + 60_000);
-        } else this.#ranShell = true;
+          this.#waits.set(item.id, item);
+        }
       }
+    }
+  }
+
+  #unwatch(id: string): void {
+    this.#claudeWatches.delete(id);
+    this.#waits.delete(id);
+  }
+
+  /** A server the agent started with its harness's own background command (Claude's `run_in_background`, agy's
+   * `IsDaemon`) is no wait either, once it is up: its call is told again as one still running that nothing waits on.
+   * Only when all the harness has started since the first such call are servers: which process is which call's can't be
+   * told, a shell having become its last command and `bun` or a script its full path, and beside a test run it waits. */
+  #releaseServers(): void {
+    const waits = [...this.#waits.values()];
+    if (waits.length === 0 || process.platform !== "linux") return;
+    // In seconds since boot, as a process's start (in hundredths), and a little before: the call is heard of late.
+    const first = Math.min(...waits.map((item) => Date.parse(item.startedAt)));
+    const since = Number.parseFloat(readFileSync("/proc/uptime", "utf8")) - (Date.now() - first) / 1000 - 2;
+    const started = descendants(table(), this.pid).filter((p) => !p.zombie && (p.start ?? 0) / 100 >= since);
+    const pids = new Set(started.map((p) => p.pid));
+    const roots = started.filter((p) => !pids.has(p.ppid));
+    if (roots.length < waits.length || !roots.every((p) => serves(p.pid))) return;
+    for (const item of waits) {
+      if (item.kind.type !== "command") continue;
+      const { waitForExit: _, ...kind } = item.kind;
+      this.#push([{ Item: { ...item, kind, updatedAt: nowIso() } }]);
     }
   }
 
@@ -733,7 +766,8 @@ class Live {
     for (const child of jobs) {
       this.#push([{ Item: {
         id: id(child), runId, status: "completed", title: title(child), startedAt: at, completedAt: at, updatedAt: at,
-        kind: { type: "command", command: title(child), background: true, waitForExit: true },
+        // A server it leaves up is no wait: it never ends by itself, and its lead is told the agent is done.
+        kind: { type: "command", command: title(child), background: true, ...(serves(child.pid) ? {} : { waitForExit: true }) },
       } }]);
     }
   }
@@ -761,6 +795,7 @@ class Live {
       return;
     }
 
+    this.#releaseServers();
     const found = this.#inspectUnpushed();
     if (this.#ranShell && !this.#bench && !this.monitors.hasActive() && found?.kind !== "running_check") this.#watchDetached(body.run_id);
     if (!found || this.#hasActiveWatch(Date.now())) {

@@ -1150,6 +1150,11 @@ a.sentToBot:focus-visible {
 .emptyAct {
   margin-top: var(--space-6);
 }
+/* Why its lead couldn't start, between the question and the starters. */
+.emptyWhy {
+  text-wrap: balance;
+  margin-top: var(--space-2);
+}
 /* A starter: a quiet box on the sheet, its words left, filling the composer when pressed. */
 .starter {
   display: flex;

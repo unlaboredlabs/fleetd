@@ -128,9 +128,20 @@ section + section > .heading {
   gap: 6px;
   min-width: 0;
   flex: 0 1 auto;
+  overflow: hidden;
 }
 .where {
   flex: none;
+}
+/* Where it runs gives way at the row's end; on a phone who drove it does first. */
+.where + .where {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+:root[data-phone] .recentText .who {
+  display: none;
 }
 .where::before,
 .time::before {

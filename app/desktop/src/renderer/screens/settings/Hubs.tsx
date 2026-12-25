@@ -6,7 +6,7 @@
 import { useState } from "react";
 import { ASK_OWNER, notInWorkspace, overHere, type HubState } from "../../../shared/hub";
 import { LABEL_MAX, type HubColor } from "../../../shared/hubs";
-import { keyStoreLine } from "../../../shared/pairing";
+import { keyStoreLine } from "../../../shared/keyStoreLine";
 import type { ToolName } from "../../../shared/contracts";
 import { Button, Dialog, Field, Input, Text, toast, type TextTone } from "../../ui";
 import { HubScope, useData, useHub, useHubs } from "../../src/data/react";

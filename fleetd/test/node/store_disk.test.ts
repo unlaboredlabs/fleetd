@@ -252,7 +252,7 @@ async function fill(n: Awaited<ReturnType<typeof node>>) {
   return () => n.outside((db) => db.run("DELETE FROM projects WHERE id = 'large'"));
 }
 
-test("what is read for the workspace while the disk is full has the changes still to be stored", async () => {
+test("what is read for the workspace or a next model while the disk is full has the changes still to be stored", async () => {
   const n = await node();
   try {
     const { store } = n;
@@ -260,14 +260,17 @@ test("what is read for the workspace while the disk is full has the changes stil
     const free = await fill(n);
     const after = store.latestSeq();
     store.putItem("s1", item("big", "x".repeat(1_000_000)));
+    store.putMessage("s1", message("m1"));
     store.commit(row("s1", { title: "after" }), [], true);
     while (!store.disk.refused) await turns(1);
     const events = store.eventsAfter(after);
     const snapshot = store.snapshot(() => true);
+    const last = store.lastMessages("s1", 1);
     await turns();
     free();
     expect((await events)?.map(({ event }) => (event as { title?: string }).title)).toEqual(["after"]);
     expect((await snapshot)?.sessions.map((s) => s.title)).toEqual(["after"]);
+    expect((await last).map((m) => m.id)).toEqual(["m1"]);
   } finally {
     await n.done();
   }

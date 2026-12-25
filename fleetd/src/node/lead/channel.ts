@@ -235,7 +235,7 @@ export type LeadSocketHooks = {
   /** The masker for a session's calls; throws why there is none. */
   maskFor: (session: string) => Masker;
   gitTools?: (session: string) => GitTools | undefined;
-  /** Whether the workspace currently has at least one enabled personal computer (gates the `personal_computer` tool). */
+  /** Whether anyone in the workspace has a personal computer, switched on or off again (gates the `personal_computer` tool). */
   personalComputer?: (session: string | undefined) => boolean | Promise<boolean>;
   /** The tools a session's launch keeps it to, from its own record (`SessionLaunch.allowedOnly` and `allowedTools`):
    * undefined for a session kept to nothing. Without it no session here is kept. A service whose record is a query
