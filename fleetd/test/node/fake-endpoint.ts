@@ -107,7 +107,8 @@ function frames(kind: EndpointKind, model: string, reply: Extract<Reply, { text:
   };
 }
 
-export function fakeEndpoint(kind: EndpointKind, reply: (asked: Asked, n: number) => Reply | Promise<Reply>) {
+/** `holdMs`: how long each answer's connection stays open after its last event, as behind a proxy; `reset`: it breaks then. */
+export function fakeEndpoint(kind: EndpointKind, reply: (asked: Asked, n: number) => Reply | Promise<Reply>, { holdMs = 0, reset = false } = {}) {
   const asked: Asked[] = [];
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -137,7 +138,9 @@ export function fakeEndpoint(kind: EndpointKind, reply: (asked: Asked, n: number
               if ("stall" in how) return;
               if ("afterMs" in how && how.afterMs) await Bun.sleep(how.afterMs);
               for (const f of end) controller.enqueue(encoder.encode(f));
-              controller.close();
+              if (holdMs) await Bun.sleep(holdMs);
+              if (reset) void server.stop(true);
+              else controller.close();
             } catch {} // the caller hung up
           },
         }),
