@@ -11,7 +11,8 @@ import { act, type ReactNode } from "react";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { VaultAuditEntry, VaultImportCandidate, VaultItemSummary } from "../../../shared/contracts";
 import type { CallOutcome, HubFrame } from "../../../shared/hub";
-import type { VaultCopyRequest, VaultRevealRequest, VaultSaveRequest } from "../../../shared/ipc";
+import { IPC } from "../../../shared/channels";
+import { parseRequest, type VaultCopyRequest, type VaultRevealRequest, type VaultSaveRequest } from "../../../shared/ipc";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
@@ -56,6 +57,8 @@ let trashed: VaultItemSummary[];
 let activity: VaultAuditEntry[];
 /** The variables main refuses to save, by name. */
 let unsavable: Set<string>;
+/** Optional per-call override for vault.save (deferred saves, rejected IPC calls). */
+let onSave: ((r: VaultSaveRequest, finish: () => Promise<CallOutcome>) => Promise<CallOutcome>) | undefined;
 /** The person's 1Password: whether their token is saved, what a search finds, and the refs an import can't store. */
 let onePassword: { token: boolean; found: VaultImportCandidate[]; fails: Set<string> };
 
@@ -72,6 +75,7 @@ beforeEach(() => {
   trashed = [];
   activity = [{ n: 4, atMs: Date.parse(AT), action: "fill", outcome: "ok", data: { site: "amazon.com", fields: ["password"] } }];
   unsavable = new Set();
+  onSave = undefined;
   onePassword = { token: false, found: [], fails: new Set() };
   vi.stubGlobal("fleetd", {
     platform: "linux",
@@ -79,22 +83,27 @@ beforeEach(() => {
     updates: { subscribe: () => () => undefined, state: () => new Promise(() => undefined) },
     copy: () => Promise.resolve(),
     vault: {
-      save: (_hub: string, r: VaultSaveRequest): Promise<CallOutcome> => {
-        const name = r.envName ?? r.label;
-        if (name !== undefined && unsavable.has(name)) return Promise.resolve({ ok: false, error: { code: "unavailable", message: "The workspace didn't answer" } });
-        if (
-          r.itemId === undefined &&
-          r.kind === "env" &&
-          r.envName !== undefined &&
-          bot.some((x) => x.kind === "env" && x.scope === "project" && x.machineId === r.machineId && x.projectId === r.projectId && x.meta.sink === undefined && x.envName === r.envName)
-        ) {
-          return Promise.resolve({ ok: false, error: { code: "invalid", message: `There is a variable ${r.envName} here already.`, fix: "Edit that one, or pick another name." } });
-        }
-        saves.push(r);
-        const itemId = r.itemId ?? `V${String(nextItem++).padStart(32, "0")}`;
-        const item = { ...amazon, itemId, label: r.label ?? "" };
-        if (r.kind !== "env") team = [...team, item];
-        return Promise.resolve({ ok: true, output: { item } });
+      save: (hubId: string, r: VaultSaveRequest): Promise<CallOutcome> => {
+        const parsed = parseRequest(IPC.vaultSave, [hubId, r]);
+        if (!parsed.ok) return Promise.reject(new Error(`${IPC.vaultSave}: invalid request. ${parsed.reason}`));
+        const finish = (): Promise<CallOutcome> => {
+          const name = r.envName ?? r.label ?? bot.find((x) => x.itemId === r.itemId)?.envName;
+          if (name !== undefined && unsavable.has(name)) return Promise.resolve({ ok: false, error: { code: "unavailable", message: "The workspace didn't answer" } });
+          if (
+            r.itemId === undefined &&
+            r.kind === "env" &&
+            r.envName !== undefined &&
+            bot.some((x) => x.kind === "env" && x.scope === "project" && x.machineId === r.machineId && x.projectId === r.projectId && x.meta.sink === undefined && x.envName === r.envName)
+          ) {
+            return Promise.resolve({ ok: false, error: { code: "invalid", message: `There is a variable ${r.envName} here already.`, fix: "Edit that one, or pick another name." } });
+          }
+          saves.push(r);
+          const itemId = r.itemId ?? `V${String(nextItem++).padStart(32, "0")}`;
+          const item = { ...amazon, itemId, label: r.label ?? r.envName ?? "" };
+          if (r.kind !== "env") team = [...team, item];
+          return Promise.resolve({ ok: true, output: { item } });
+        };
+        return onSave === undefined ? finish() : onSave(r, finish);
       },
       reveal: (_hub: string, r: VaultRevealRequest) => {
         reveals.push(r);
@@ -339,8 +348,8 @@ it("starts every pasted variable as a secret, keeps Plain for the value it was c
   await click(button("Plain", group));
   await click(button("Save 2"));
   expect(saves).toEqual([
-    { kind: "env", scope: "project", machineId: "devbox", projectId: "shop", envName: "DATABASE_URL", label: "DATABASE_URL", secret: true, fields: { value: "demo" } },
-    { kind: "env", scope: "project", machineId: "devbox", projectId: "shop", envName: "COLOR", label: "COLOR", secret: false, fields: { value: "blue" } },
+    { kind: "env", scope: "project", machineId: "devbox", projectId: "shop", envName: "DATABASE_URL", secret: true, fields: { value: "demo" } },
+    { kind: "env", scope: "project", machineId: "devbox", projectId: "shop", envName: "COLOR", secret: false, fields: { value: "blue" } },
   ]);
 });
 
@@ -495,18 +504,109 @@ it("updates a bot's existing variable when pasted, keeping its other settings, w
   await type(text, "DEPLOY_KEY=rotated\nTAX_API_KEY=mine\nORDER_KEY=bot-level\nDATABASE_URL=db\nNEW=4");
   await click(button("Save 5"));
   expect(saves).toEqual([
-    { itemId: deploy.itemId, label: "DEPLOY_KEY", secret: true, fields: { value: "rotated" } },
-    { kind: "env", scope: "project", machineId: "devbox", projectId: "shop", envName: "TAX_API_KEY", label: "TAX_API_KEY", secret: true, fields: { value: "mine" } },
-    { kind: "env", scope: "project", machineId: "devbox", projectId: "shop", envName: "ORDER_KEY", label: "ORDER_KEY", secret: true, fields: { value: "bot-level" } },
-    { kind: "env", scope: "project", machineId: "devbox", projectId: "shop", envName: "DATABASE_URL", label: "DATABASE_URL", secret: true, fields: { value: "db" } },
+    { itemId: deploy.itemId, secret: true, fields: { value: "rotated" } },
+    { kind: "env", scope: "project", machineId: "devbox", projectId: "shop", envName: "TAX_API_KEY", secret: true, fields: { value: "mine" } },
+    { kind: "env", scope: "project", machineId: "devbox", projectId: "shop", envName: "ORDER_KEY", secret: true, fields: { value: "bot-level" } },
+    { kind: "env", scope: "project", machineId: "devbox", projectId: "shop", envName: "DATABASE_URL", secret: true, fields: { value: "db" } },
   ]);
   // Editing a variable this paste just created, before the list updates, still updates that item by id.
   unsavable = new Set();
   await type(text, "DEPLOY_KEY=rotated\nTAX_API_KEY=mine-2\nORDER_KEY=bot-level\nDATABASE_URL=db\nNEW=4");
   await click(button("Save 2"));
   expect(saves.slice(4)).toEqual([
-    { itemId: "V00000000000000000000000000000009", label: "TAX_API_KEY", secret: true, fields: { value: "mine-2" } },
-    { kind: "env", scope: "project", machineId: "devbox", projectId: "shop", envName: "NEW", label: "NEW", secret: true, fields: { value: "4" } },
+    { itemId: "V00000000000000000000000000000009", secret: true, fields: { value: "mine-2" } },
+    { kind: "env", scope: "project", machineId: "devbox", projectId: "shop", envName: "NEW", secret: true, fields: { value: "4" } },
   ]);
+  expect(document.querySelector("textarea[aria-label='.env contents']")).toBeNull();
+});
+
+it("stops saving remaining pasted variables when the dialog is cancelled mid-batch", async () => {
+  let release: (() => void) | undefined;
+  onSave = (r, finish) =>
+    r.envName === "ONE"
+      ? new Promise<CallOutcome>((resolve) => {
+          release = () => void finish().then(resolve);
+        })
+      : finish();
+  await render("#/settings/project-vault?for=devbox/shop");
+  await menuItem("Paste .env…");
+  const text = document.querySelector<HTMLTextAreaElement>("textarea[aria-label='.env contents']");
+  if (text === null) throw new Error("no .env field");
+  await type(text, "ONE=1\nSTRIPE_KEY=replaced");
+  await click(button("Save 2"));
+  expect(release).toBeDefined();
+  await click(button("Cancel"));
+  expect(document.querySelector("textarea[aria-label='.env contents']")).toBeNull();
+  await act(async () => {
+    release?.();
+    await Promise.resolve();
+  });
+  await settle();
+  expect(saves).toHaveLength(1);
+  expect(saves[0]?.envName).toBe("ONE");
+});
+
+it("locks each pasted variable's Secret/Plain choice while saving so it matches what is sent", async () => {
+  let release: (() => void) | undefined;
+  onSave = (r, finish) =>
+    r.envName === "ONE"
+      ? new Promise<CallOutcome>((resolve) => {
+          release = () => void finish().then(resolve);
+        })
+      : finish();
+  await render("#/settings/project-vault?for=devbox/shop");
+  await menuItem("Paste .env…");
+  const text = document.querySelector<HTMLTextAreaElement>("textarea[aria-label='.env contents']");
+  if (text === null) throw new Error("no .env field");
+  await type(text, "ONE=1\nSTRIPE_KEY=replaced");
+  const group = document.querySelector("[role='group'][aria-label='STRIPE_KEY is']");
+  if (group === null) throw new Error("no STRIPE_KEY choice");
+  await click(button("Plain", group));
+  await click(button("Save 2"));
+  const secretBtn = button("Secret", group);
+  expect(secretBtn.disabled).toBe(true);
+  await click(secretBtn);
+  expect(secretBtn.getAttribute("aria-pressed")).toBe("false");
+  await act(async () => {
+    release?.();
+    await Promise.resolve();
+  });
+  await settle();
+  expect(saves[1]).toEqual({ itemId: stripe.itemId, secret: false, fields: { value: "replaced" } });
+});
+
+it("saves valid 121-to-128-character pasted variable names through desktop IPC, and handles a rejected save without stopping the rest", async () => {
+  const long121 = "A".repeat(121);
+  const long128 = "B".repeat(128);
+  const existingLong: VaultItemSummary = { ...stripe, itemId: "V00000000000000000000000000000013", label: long121, envName: long121 };
+  bot = [existingLong];
+  await render("#/settings/project-vault?for=devbox/shop");
+  await menuItem("Paste .env…");
+  const text = document.querySelector<HTMLTextAreaElement>("textarea[aria-label='.env contents']");
+  if (text === null) throw new Error("no .env field");
+  await type(text, `ONE=1\n${long121}=updated\n${long128}=created`);
+  await click(button("Save 3"));
+  expect(document.querySelector("textarea[aria-label='.env contents']")).toBeNull();
+  expect(saves).toEqual([
+    { kind: "env", scope: "project", machineId: "devbox", projectId: "shop", envName: "ONE", secret: true, fields: { value: "1" } },
+    { itemId: existingLong.itemId, secret: true, fields: { value: "updated" } },
+    { kind: "env", scope: "project", machineId: "devbox", projectId: "shop", envName: long128, secret: true, fields: { value: "created" } },
+  ]);
+
+  // A rejected save promise on one row still saves the rest, clears Saving…, and lets Save retry only the failed row.
+  let failTwo = true;
+  onSave = (r, finish) => (failTwo && r.envName === "TWO" ? Promise.reject(new Error("IPC channel closed")) : finish());
+  saves = [];
+  await menuItem("Paste .env…");
+  const text2 = document.querySelector<HTMLTextAreaElement>("textarea[aria-label='.env contents']");
+  if (text2 === null) throw new Error("no .env field");
+  await type(text2, "ONE=1\nTWO=2\nTHREE=3");
+  await click(button("Save 3"));
+  expect(saves.map((r) => r.envName)).toEqual(["ONE", "THREE"]);
+  expect(document.querySelector("[role='alert']")?.textContent).toBe("TWO: IPC channel closed\nSaved 2 variables.");
+  expect(button("Save 1").disabled).toBe(false);
+  failTwo = false;
+  await click(button("Save 1"));
+  expect(saves.map((r) => r.envName)).toEqual(["ONE", "THREE", "TWO"]);
   expect(document.querySelector("textarea[aria-label='.env contents']")).toBeNull();
 });

@@ -257,6 +257,18 @@ export function PasteEnvDialog({ whose, items, onClose }: { whose: Whose; items:
   const [kinds, setKinds] = useState<KindChoices>(() => new Map());
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  // Closing mid-batch stops unsent variables from being written after the dialog is gone.
+  const cancelled = useRef(false);
+  useEffect(
+    () => () => {
+      cancelled.current = true;
+    },
+    [],
+  );
+  const dismiss = () => {
+    cancelled.current = true;
+    onClose();
+  };
   // Each variable is saved on its own. One that fails holds up no other: those that succeeded stay marked Saved,
   // keeping their id so editing one before the list reads again still updates it, and Save tries only the rest.
   const [saved, setSaved] = useState<ReadonlyMap<string, { readonly as: string; readonly itemId: string | undefined }>>(() => new Map());
@@ -271,23 +283,30 @@ export function PasteEnvDialog({ whose, items, onClose }: { whose: Whose; items:
     const done = new Map(saved);
     const failed: Array<{ name: string; why: string }> = [];
     for (const p of left) {
+      if (cancelled.current) break;
       const existingId = done.get(p.name)?.itemId ?? ownEnvItem(whose, items, p.name)?.itemId;
+      // The hub derives an env item's label from envName (up to 128 chars), whereas IPC's label field caps at 120.
       const request: VaultSaveRequest =
         existingId === undefined
-          ? { kind: "env", ...placeOf(whose), envName: p.name, label: p.name, secret: p.kind === "secret", fields: { value: p.value } }
-          : { itemId: existingId, label: p.name, secret: p.kind === "secret", fields: { value: p.value } };
-      const out = await window.fleetd.vault.save(hub, request);
-      if (!out.ok) {
-        const why = vaultErrorWords(out.error) ?? (out.error.fix ? `${out.error.message} ${out.error.fix}` : out.error.message);
-        failed.push({ name: p.name, why });
-        continue;
+          ? { kind: "env", ...placeOf(whose), envName: p.name, secret: p.kind === "secret", fields: { value: p.value } }
+          : { itemId: existingId, secret: p.kind === "secret", fields: { value: p.value } };
+      try {
+        const out = await window.fleetd.vault.save(hub, request);
+        if (!out.ok) {
+          const why = vaultErrorWords(out.error) ?? (out.error.fix ? `${out.error.message} ${out.error.fix}` : out.error.message);
+          failed.push({ name: p.name, why });
+          continue;
+        }
+        const returnedId = (out.output as { item?: { itemId?: string } } | undefined)?.item?.itemId;
+        done.set(p.name, { as: asSaved(p), itemId: returnedId ?? existingId });
+      } catch (e: unknown) {
+        failed.push({ name: p.name, why: vaultError(e) });
       }
-      const returnedId = (out.output as { item?: { itemId?: string } } | undefined)?.item?.itemId;
-      done.set(p.name, { as: asSaved(p), itemId: returnedId ?? existingId });
     }
+    refetch([...VAULT_READS]);
+    if (cancelled.current) return;
     setSaved(done);
     setBusy(false);
-    refetch([...VAULT_READS]);
     if (failed.length > 0) {
       setProblem(pasteFailed(failed, done.size));
       return;
@@ -299,12 +318,12 @@ export function PasteEnvDialog({ whose, items, onClose }: { whose: Whose; items:
     <Dialog
       open
       wide
-      onOpenChange={(o) => (o ? undefined : onClose())}
+      onOpenChange={(o) => (o ? undefined : dismiss())}
       title="Paste a .env"
       description="Each line becomes a variable. A name that's already in the vault here gets the new value."
       footer={
         <>
-          <Button variant="secondary" onClick={onClose}>
+          <Button variant="secondary" onClick={dismiss}>
             Cancel
           </Button>
           <Button variant="primary" disabled={busy || left.length === 0} onClick={() => void save()}>
@@ -342,6 +361,7 @@ export function PasteEnvDialog({ whose, items, onClose }: { whose: Whose; items:
                     { value: "plain", label: "Plain" },
                   ]}
                   value={p.kind}
+                  disabled={busy}
                   onChange={(k: EnvKind) => setKinds((was) => chooseKind(was, p, k))}
                 />
                 {p.problem !== null ? (
