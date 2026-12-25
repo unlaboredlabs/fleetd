@@ -180,4 +180,16 @@ describe("app.config.ts", () => {
   it("takes no updates without a certificate", async () => {
     expect((await config({ FLEETD_UPDATES_CERT: "" })).updates).toEqual({ enabled: false });
   });
+
+  it("declares usage and analytics to Apple only in a build that shares them", async () => {
+    const declared = async (flag: string) => {
+      const types = (await config({ EXPO_PUBLIC_FLEETD_SHARE_USAGE: flag })).ios?.privacyManifests?.NSPrivacyCollectedDataTypes ?? [];
+      return Object.fromEntries(types.map((t) => [t.NSPrivacyCollectedDataType.replace("NSPrivacyCollectedDataType", ""), t.NSPrivacyCollectedDataTypePurposes.map((p) => p.replace("NSPrivacyCollectedDataTypePurpose", ""))]));
+    };
+    const without = await declared("");
+    expect(without).not.toHaveProperty("ProductInteraction");
+    expect(Object.values(without).flat()).not.toContain("Analytics");
+    const both = ["AppFunctionality", "Analytics"];
+    expect(await declared("1")).toEqual({ ...without, CrashData: both, UserID: both, ProductInteraction: ["Analytics"] });
+  });
 });

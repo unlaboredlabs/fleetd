@@ -5,6 +5,7 @@
 // and fleetd's privacy policy, terms and support, each opened in the browser (shared/legal.ts).
 import { useEffect, useState } from "react";
 import { LEGAL_PAGES } from "../../../shared/legal";
+import { SHARE_USAGE } from "../../../shared/shareUsage";
 import { knownVersion, versionLabel } from "../../../shared/updates";
 import { useAnalytics } from "../../src/analytics";
 import { useReplays } from "../../src/replay/Replays";
@@ -133,8 +134,8 @@ function AnalyticsSetting() {
   return available ? (
     <SwitchRow
       reveal="general.analytics"
-      title="Share usage and errors"
-      line="Send PostHog the screens you open, actions you take and where errors happen in this workspace on this device. Messages and files stay private."
+      title={SHARE_USAGE.title}
+      line={SHARE_USAGE.line}
       checked={on}
       onCheckedChange={choose}
     />

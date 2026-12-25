@@ -48,7 +48,8 @@ export type Manifest = {
   runtimeVersion: string;
   launchAsset: Asset;
   assets: Asset[];
-  metadata: Record<string, never>;
+  /** The commit, where the update has one: what its errors name as their release (src/metricsDevice.ts). */
+  metadata: { commit?: string };
   extra: { expoClient?: unknown };
 };
 /** `expo export`'s dist/metadata.json. */
@@ -117,7 +118,7 @@ function manifest(opts: {
       runtimeVersion: opts.runtimeVersion,
       launchAsset: launch.asset,
       assets: rest.map((r) => r.asset),
-      metadata: {},
+      metadata: opts.commit === undefined ? {} : { commit: opts.commit },
       extra: opts.expoClient === undefined ? {} : { expoClient: opts.expoClient },
     },
     files: [[meta.bundle, launch.file], ...meta.assets.map((a, i): [string, string] => [a.path, rest[i]!.file])],
