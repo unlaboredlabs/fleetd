@@ -5,11 +5,11 @@
 // unit-tested.
 import { previewOf } from "./chatView";
 import { sealKey } from "./claude";
-import { botStage, cardOpen, chatItems, emptyChat, googleAsk, hasHidden, blockedStatus, isArchived, isChatVisible, leadLaneId, leadStart, notSent, requestWhat, rowSay, shellWord, tilde, type BotStage, type Chat, type ChatItem, type ChatMessage, type CommandApprovalItem, type GoogleAsk, type HubError, type HumanRequest, type PersonRef, type ProjectChatState, type ProjectSummary, type Proposal, type RowLine, type Waiting } from "./desktop";
+import { botStage, cardOpen, chatItems, emptyChat, googleAsk, hasHidden, blockedStatus, isArchived, isChatVisible, leadLaneId, leadStart, notSent, requestWhat, rowSay, shellWord, tilde, type BotStage, type Chat, type ChatItem, type ChatMessage, type CommandApprovalItem, type GoogleAsk, type HubError, type HumanRequest, type LeadStart, type PersonRef, type ProjectChatState, type ProjectSummary, type Proposal, type RowLine, type Waiting } from "./desktop";
 import { unreadCount, type Prefs } from "./prefs";
 import { keyOf, newerCopy, sameJson, sayable, type Key, type State } from "./store";
 
-let lastStarts: Readonly<Record<string, "starting" | "failed">> = {};
+let lastStarts: Readonly<Record<string, LeadStart>> = {};
 /** Where each lead's start stands, by lane: the same object until one changes, as the lanes say more many times a second. */
 const startsOf = (live: State["leadActivity"]): typeof lastStarts => {
   const next = Object.fromEntries(
@@ -57,7 +57,7 @@ export interface Row {
   readonly status: string | undefined;
   readonly working: boolean;
   /** Where its lead's start stands, as its chat says it, while that is on screen. */
-  readonly start?: "starting" | "failed" | undefined;
+  readonly start?: LeadStart | undefined;
   /** A message of yours in it didn't go. */
   readonly notSent?: boolean | undefined;
   /** The open approvals it asks: the row's badge. */

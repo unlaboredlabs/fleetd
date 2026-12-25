@@ -5167,15 +5167,16 @@ exec /bin/sh "$@"
     return { kind: "done" };
   }
 
-  /** Accepts the hub's subscription. What it gets goes behind the answer, as reading it takes a while: the events after
-   * `after`, or the snapshot it gets without one, or when they are no longer all kept. */
-  #subscribe(after: number | undefined, spansAfter: number | undefined, caughtUp: boolean, receiptsAfter?: number): SessionOutput {
+  /** Accepts the hub's subscription. The events after `after` go before the answer, up to `caught_up`: the hub judges by
+   * them, once it has the answer, whether it can go on from there. The snapshot it gets without a cursor, or when they are
+   * no longer all kept, goes behind it: reading that takes a while. */
+  async #subscribe(after: number | undefined, spansAfter: number | undefined, caughtUp: boolean, receiptsAfter?: number): Promise<SessionOutput> {
     this.#subscribed = true;
     const mine = (this.#reading = { held: [] as MachineEventFrame[] });
     const outlet = this.#outlet;
     const wanted = () => this.#reading === mine && this.#outlet === outlet && !this.#stopping;
+    const replayed = after !== undefined && after !== null && (await this.#sendEvents(after, mine.held, wanted));
     void (async () => {
-      const replayed = after !== undefined && after !== null && (await this.#sendEvents(after, mine.held, wanted));
       if (!replayed) await this.#sendSnapshot(receiptsAfter ?? undefined, mine.held, wanted);
       // Undone meanwhile: the link went, or the hub subscribed again.
       if (this.#reading || this.#outlet !== outlet || this.#stopping) return;
@@ -5192,7 +5193,8 @@ exec /bin/sh "$@"
     return { kind: "done" };
   }
 
-  /** The events after `after`, then those `held` since; false when they are no longer all kept. */
+  /** The events after `after`, then those `held` since; false when they are no longer all kept, or `after` is one that was
+   * lost with the computer's power. */
   async #sendEvents(after: number, held: MachineEventFrame[], wanted: () => boolean): Promise<boolean> {
     const replay = await this.store.eventsAfter(after).catch((error) => {
       console.warn(`${nowIso()} WARN the events weren't read for the workspace, which gets every session anew: ${(error as Error).message}`);
