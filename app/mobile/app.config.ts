@@ -24,6 +24,9 @@
 //   client id, both public, which Metro inlines into the bundle (src/cloud/config.ts). With both, the first screen
 //   offers Sign In beside Use Your Own Hub. Releases set both (mobile-release.yml, and build-release.yml for their
 //   over-the-air updates); a build without them is the self-hosted app.
+// - EXPO_PUBLIC_FLEETD_SHARE_USAGE: "1" builds in what a fleetd cloud team's phone tells PostHog, and its switch in
+//   Settings (src/metricsDevice.ts); without it none of that is kept or sent. No release sets it yet: the App Store's
+//   and Google Play's privacy answers come first (.github/release/mobile-env.sh).
 //
 // The runtime version is the native fingerprint, which takes in this config (not the build number): the release's
 // update job (build-release.yml) resolves it with the same settings, so a build gets only bundles made for it, and a
@@ -83,6 +86,22 @@ const COLLECTED = [
   "NSPrivacyCollectedDataTypeDeviceID",
 ] as const;
 
+/**
+ * What a build that shares usage and errors (src/metricsDevice.ts) sends PostHog, which is analytics too: the screens
+ * opened and steps taken, the errors, and the random ids they go under. In the manifest, so in the runtime version: a
+ * bundle that sends reaches no build whose manifest doesn't say so.
+ */
+const ANALYSED = process.env.EXPO_PUBLIC_FLEETD_SHARE_USAGE === "1" ? ["NSPrivacyCollectedDataTypeProductInteraction", "NSPrivacyCollectedDataTypeCrashData", "NSPrivacyCollectedDataTypeUserID"] : [];
+const collected = (type: string) => ({
+  NSPrivacyCollectedDataType: type,
+  NSPrivacyCollectedDataTypeLinked: true,
+  NSPrivacyCollectedDataTypeTracking: false,
+  NSPrivacyCollectedDataTypePurposes: [
+    ...((COLLECTED as readonly string[]).includes(type) ? ["NSPrivacyCollectedDataTypePurposeAppFunctionality"] : []),
+    ...(ANALYSED.includes(type) ? ["NSPrivacyCollectedDataTypePurposeAnalytics"] : []),
+  ],
+});
+
 export default ({ projectRoot }: ConfigContext): ExpoConfig => ({
   name: "fleetd",
   slug: "fleetd",
@@ -124,18 +143,13 @@ export default ({ projectRoot }: ConfigContext): ExpoConfig => ({
       ITSAppUsesNonExemptEncryption: false,
     },
     // What the app sends that fleetd cloud keeps, for the App Store's privacy report; App Store Connect's App Privacy
-    // answers say the same (artifact app-store-listing). Each is linked to the person's account, only for the app to
-    // work, and never for tracking.
+    // answers say the same (artifact app-store-listing). Each is linked to the person's account, for the app to
+    // work (and see ANALYSED), and never for tracking.
     // Expo merges it into the PrivacyInfo.xcprivacy that already lists the API reasons React Native's pods declare.
     privacyManifests: {
       NSPrivacyTracking: false,
       NSPrivacyTrackingDomains: [],
-      NSPrivacyCollectedDataTypes: COLLECTED.map((type) => ({
-        NSPrivacyCollectedDataType: type,
-        NSPrivacyCollectedDataTypeLinked: true,
-        NSPrivacyCollectedDataTypeTracking: false,
-        NSPrivacyCollectedDataTypePurposes: ["NSPrivacyCollectedDataTypePurposeAppFunctionality"],
-      })),
+      NSPrivacyCollectedDataTypes: [...new Set<string>([...COLLECTED, ...ANALYSED])].map(collected),
     },
   },
   android: {
