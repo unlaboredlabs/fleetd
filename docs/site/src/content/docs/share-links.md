@@ -35,7 +35,7 @@ The dev server never sees the link's cookie. It sees requests as if they came fr
 
 ## How long they last {#expiry}
 
-A link lasts 2 hours unless the agent asks for less or more, up to 24. **Renew** gives it another 2 hours from now. **Stop** ends it at once, and its hot-reload connections close. A workspace can have 20 links open at a time.
+A link lasts 2 hours unless the agent asks for less or more, up to 24. An agent's link ends sooner if its order closes, and its card says so. **Renew** gives it another 2 hours from now. **Stop** ends it at once, and its hot-reload connections close. A workspace can have 20 links open at a time.
 
 ## Settings {#settings}
 
