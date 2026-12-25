@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
-import type { Automation, ProjectRepo, TodoItem } from "./contracts";
+import type { Automation, ChatMessage, OrderCard, ProjectChatState, ProjectRepo, TodoItem } from "./contracts";
 import { onlyHello, withoutCode } from "./simpleBot";
-import { openTodos, requestsForMe, upcoming } from "./simplePanel";
+import { questionWords, requestsForMe, upcoming, workList } from "./simplePanel";
 
 const AT = "2026-12-20T10:00:00.000Z";
 const ref = { machineId: "devbox", projectId: "p1" };
@@ -26,10 +26,37 @@ it("keeps the starter questions under a hello until a person writes or it asks f
   expect(onlyHello([hello, { author: "human", text: "Hi" }] as never)).toBe(false);
 });
 
-it("lists what is open on the to-do list, what it is on first", () => {
-  const item = (id: number, state: TodoItem["state"]): TodoItem => ({ id, state, text: `Item ${String(id)}`, updatedAt: AT });
-  expect(openTodos([item(1, "todo"), item(2, "done"), item(3, "doing"), item(4, "todo")]).map((i) => i.id)).toEqual([3, 1, 4]);
-  expect(openTodos(undefined)).toEqual([]);
+it("lists each job once: a to-do that is an open order's speaks for it, one it is on is in progress", () => {
+  const item = (id: number, state: TodoItem["state"], text: string, link?: TodoItem["link"]): TodoItem => ({ id, state, text, updatedAt: AT, ...(link ? { link } : {}) });
+  const order = (workstreamId: string, title: string, more: Partial<OrderCard> = {}) => ({ workstreamId, title, lanes: [], prs: [], state: "open", ...more }) as unknown as OrderCard;
+  const texts = (list: ReturnType<typeof workList>) => ({ working: list.working.map((x) => x.text), todo: list.todo.map((x) => x.text) });
+  const orders = [order("W1", "Pressing Download on the page never says when it is blocked"), order("W2", "Compare caterers"), order("W3", "Fix sign-in", { lanes: [{ taskId: "T7" }] as never })];
+  expect(texts(workList(orders, [
+    item(1, "doing", "Clear message when Download is blocked", { workstreamId: "W1" }),
+    item(2, "todo", "Connect a repo and pick one small fix"),
+    item(3, "todo", "Sign-in works again", { taskId: "T7" }),
+    item(4, "doing", "Answer the caterer"),
+    item(5, "done", "Compare caterers"),
+  ]))).toEqual({
+    working: ["Clear message when Download is blocked", "Sign-in works again", "Answer the caterer", "Compare caterers"],
+    todo: ["Connect a repo and pick one small fix"],
+  });
+  expect(texts(workList([order("W2", "Compare caterers")], [item(1, "todo", "Compare caterers.")]))).toEqual({ working: ["Compare caterers."], todo: [] });
+  expect(texts(workList([], undefined))).toEqual({ working: [], todo: [] });
+  // The to-do that speaks for an order has that order's agents too, so it says what they do.
+  const lanes = [{ taskId: "T7" }];
+  expect(workList([order("W3", "Fix sign-in", { lanes } as never)], [item(3, "todo", "Sign-in works again", { taskId: "T7" })]).working).toEqual([{ id: "3", text: "Sign-in works again", lanes }]);
+});
+
+it("asks in the panel only what the bubble asks, in plain words", () => {
+  expect(questionWords("I can't look at it yet: either the App has no access to `acme/shop`, or the name is slightly off. Is that the exact name?")).toBe("Is that the exact name?");
+  expect(questionWords("Before I start:\n1. Which **shop** is it?\n2. Which day suits you?\n\nThen I'll book it.")).toBe("Which shop is it? Which day suits you?");
+  expect(questionWords("Tell me which shop to use.")).toBe("Tell me which shop to use.");
+  expect(questionWords(`${"The page saves a file on every browser I tried. ".repeat(4)}Send me the key for v1.2 of the shop.`)).toBe("Send me the key for v1.2 of the shop.");
+  const text = "Two shops have it. Which one should I use?";
+  const message = { messageId: "M1", seq: 2, author: "lead", state: "final", text, parts: [{ start: 0, end: text.length, reply: "ask" }] } as unknown as ChatMessage;
+  const [line] = requestsForMe({ needsYou: true } as ProjectChatState, [message], "me", false, [message]);
+  expect(line).toMatchObject({ title: "Which one should I use?", quote: text });
 });
 
 it("shows a daily check it promised under Coming up, and not the watchers of a repo's CI and deployments", () => {

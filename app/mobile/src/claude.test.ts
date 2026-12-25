@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import nacl from "tweetnacl";
-import { boxesOf, sealEach, sealKey } from "./claude";
+import { boxesOf, keyFailed, sealEach, sealKey } from "./claude";
 import { fromBase64, toBase64, utf8 } from "./bytes";
 import { keyPairOf, openSealed } from "./seal";
 
@@ -20,6 +20,13 @@ describe("the phone's Claude key", () => {
     expect(sealed.map((s) => s.machineId)).toEqual(["devbox", "hosted"]);
     expect(utf8(openSealed(fromBase64(sealed[0]!.sealed)!, mine)!)).toBe("sk-ant-api03-standin");
     expect(JSON.stringify(sealed)).not.toContain("sk-ant");
+  });
+
+  it("says on its page why the provider refuses it, until it answers again", () => {
+    const at = "2026-12-24T10:00:00Z";
+    expect(keyFailed({ lastTest: { at, machineId: "devbox", ok: false, error: "Claude key is out of credit" } })).toBe("Not working: Claude key is out of credit");
+    expect(keyFailed({ lastTest: { at, machineId: "devbox", ok: true } })).toBeUndefined();
+    expect(keyFailed(undefined)).toBeUndefined();
   });
 });
 

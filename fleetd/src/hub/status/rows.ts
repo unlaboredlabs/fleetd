@@ -1,7 +1,7 @@
 // Status: one row per project, a state word, its work in groups, agents running and the last merge.
 // Observed only, never an estimate.
 import type { Database } from "bun:sqlite";
-import type { Machine, ProjectRef, ProjectStatusRow, StaleMark } from "../../shared/contracts.ts";
+import type { Machine, ProjectChatState, ProjectRef, ProjectStatusRow, StaleMark } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { hubZone } from "../attention/index.ts";
 import { chatState } from "../chat/flow.ts";
@@ -10,6 +10,7 @@ import { eligibleLeadMachines, leadBlocker } from "../leads/placement.ts";
 import { threadMachineOf, threadOf } from "../leads/stored.ts";
 import { leadLogin, runningLogin } from "../leads/usage.ts";
 import { link } from "../link/index.ts";
+import type { Usage } from "../usage/service.ts";
 import { lookups } from "../orders/index.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs, parseMs } from "../store/time.ts";
@@ -164,7 +165,9 @@ export function read(hub: Hub, fresh: Fresh, now: number, only?: ProjectRef): Pr
       ? runningLogin(hub, threadOf(storedLead))
       : leadLogin(hub, r, runMachineId);
     const gate = inputs.usageGate(runMachineId, account);
-    const usagePaused = gate?.startsWith("usage: ") ? gate.slice(7) : gate;
+    // Refused until a person acts (usage/stop.ts): said below of a bot with work waiting on it, never of an idle one.
+    const halted = gate !== undefined && hub.peek<Usage>("usage")?.stopOn(runMachineId, account) !== undefined;
+    const usagePaused = halted ? undefined : gate?.startsWith("usage: ") ? gate.slice(7) : gate;
     // A window claude rejected, until it resets: an older node keeps reporting it after.
     let usageHit: number | null | undefined;
     for (const l of claude ? link(hub).load(runMachineId)?.limits ?? [] : []) {
@@ -202,15 +205,16 @@ export function read(hub: Hub, fresh: Fresh, now: number, only?: ProjectRef): Pr
     if (!moved && leads(hub).noModel(r)) said.noModelOn = true;
     // Another machine is online, but it can't take this bot: why it waits for its own.
     const stuck = leads(hub).stuck(r, leadMachines);
-    const blocked = stuck ? [stuck.why, stuck.detail].filter(Boolean).join(": ") : machineBlock(said);
-    const fix = stuck ? "open_machine" : machineFix(said);
     // The lead chat's own rule, so the row and the chat's needs-you dot never disagree; a read that announces nothing.
-    let state: { needsYou: boolean; leadWorking: boolean } | undefined;
+    let state: Pick<ProjectChatState, "needsYou" | "leadWorking" | "waitEndedNotice"> | undefined;
     try {
       state = chatState(hub, r);
     } catch {
       state = undefined;
     }
+    const stop = state?.waitEndedNotice?.stop?.line;
+    const blocked = stuck ? [stuck.why, stuck.detail].filter(Boolean).join(": ") : (stop ?? machineBlock(said));
+    const fix = stuck ? "open_machine" : stop !== undefined ? undefined : machineFix(said);
     const facts: Facts = {
       needsYou: state?.needsYou === true,
       ...(blocked === undefined ? {} : { blocked }),

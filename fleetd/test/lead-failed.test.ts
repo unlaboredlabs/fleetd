@@ -53,7 +53,7 @@ test("a lead's turn refused for a key out of credit says so in its chat, once pe
     await failed({ endCause: "failed", runId: "run-2", error: { class: "invalid_request", message: "model: gpt-x is not a model" } });
     await failed({ endCause: "failed", runId: "run-3", error: { class: "usage_limit", message: "usage limit reached" } });
     const [, other] = activities().map((a) => a.label);
-    expect(other).toStartWith("The lead couldn’t answer: ");
+    expect(other).toStartWith("This bot couldn’t answer: ");
     expect(other).toContain("(Auto's pick) failed before it replied (“model: gpt-x is not a model”)");
     expect(activities()).toHaveLength(2);
     expect(wakes).toEqual([]);

@@ -87,12 +87,14 @@ function ordered(s: Summary): Summary {
 export const fromThread = (t: ThreadSummary): Summary => ordered(t as unknown as Summary);
 export const toThread = (s: Summary): ThreadSummary => ordered(s) as unknown as ThreadSummary;
 
-/** A failed thread's limit, read off its summary. */
-export function limitOfSummary(s: Summary): Limit | undefined {
+/** A failed thread's limit, read off its summary; `account` is the login it ran on, by key. */
+export function limitOfSummary(s: Summary, account?: string): Limit | undefined {
   if (s.status !== "failed" || !s.lastError) return undefined;
   return classifyLimit({
     errorClass: s.lastError.class,
     at: s.lastProgressAt,
+    message: s.lastError.message,
+    ...(account !== undefined ? { account } : {}),
     ...(s.usageLimitResetAt !== undefined ? { resetAt: s.usageLimitResetAt } : {}),
     ...(s.model !== undefined ? { model: s.model } : {}),
     ...(s.lastError.model !== undefined ? { failureModel: s.lastError.model } : {}),
@@ -571,9 +573,10 @@ function putPermission(data: Record<string, unknown>, pending: PendingPermission
 /** The hub event for a transition, in plain language. The event log trims summary and data to their limits. */
 export function transitionEvent(t: Transition, thread: TrackedThread, machineId: string): KnownEvent {
   const s = thread.summary;
-  const limit = t.kind === "usage_limited" ? limitOfSummary(s) : undefined;
+  const limit = t.kind === "usage_limited" ? limitOfSummary(s, thread.usageAccount) : undefined;
   let detail = "";
-  if (limit) {
+  if (limit?.stop) detail = `: ${limit.stop.line}`;
+  else if (limit) {
     if (limit.class === "pool_exhausted") {
       detail = `: your proxy has no account available for ${limit.model ?? s.model ?? "the model"}`;
     } else if (limit.resumeAt !== undefined) detail = ` (resets ${limit.resumeAt})`;

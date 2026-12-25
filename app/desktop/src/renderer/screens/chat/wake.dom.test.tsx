@@ -155,3 +155,21 @@ it("says a warning whole, on as many lines as it takes: it ends with what to do"
   // The box that lets a passing word give way to the next keeps it to one line, cut at the chat's width.
   expect(line?.children).toHaveLength(0);
 });
+
+it("says a stop whole, over the wait for a reply, with the way to its settings for who can end it", async () => {
+  const { layer, state } = await openSteps(() => agents());
+  const label = "Stopped: Claude key is out of credit. Add credit to it, or pick another model. It goes on by itself then.";
+  const stop = { why: "credit" as const, provider: "Claude", line: "Claude key is out of credit" };
+  for (const [me, buttons] of [["p_owner", ["Open AI & models"]], ["p_member", []]] as const) {
+    await update(() => layer.store.setState({
+      me,
+      chatStates: { [projectKey(project)]: { ...state, leadWorking: false, needsYou: true, needsYouFor: ["p_owner"], waitEndedNotice: { at: at(-60), label, tone: "danger", stop } } },
+    }));
+    await vi.waitFor(async () => {
+      await settle();
+      const shown = row.host.querySelector('[data-wake="activity"]');
+      expect(shown?.textContent).toContain(label);
+      expect([...(shown?.querySelectorAll("button") ?? [])].map((x) => x.textContent)).toEqual(buttons);
+    }, { timeout: 4000 });
+  }
+});

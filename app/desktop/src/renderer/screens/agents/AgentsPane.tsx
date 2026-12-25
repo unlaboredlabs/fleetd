@@ -9,10 +9,12 @@
 import { LayoutGrid } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, type ComponentProps } from "react";
 import type { Virtualizer } from "@tanstack/react-virtual";
+import { stoppedOf } from "../../../shared/chatActivity";
 import { useData, useNotLive, useToolQuery } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
-import { selectLiveAgents, selectProjects, type LiveAgent } from "../../src/data/selectors";
+import { selectLiveAgents, selectProjects, waitsOnMe, type LiveAgent } from "../../src/data/selectors";
 import { Button, ContextMenu, Dot, IdChip, ROLE_WORD, Text, Tooltip, Truncate, VirtualList, cx, useArrivals, useArrived, useLeavers } from "../../ui";
+import { OpenModels } from "../chat/ConnectModel";
 import { ActivityLine, useSteadyLine } from "../live/parts";
 import { describe, onOfflineMachine } from "../live/words";
 import { useNow } from "../live/clock";
@@ -113,6 +115,8 @@ export function AgentsPane({ project, agent, at = null }: { project: ProjectKey;
 function AgentList({ project: ref, at }: { project: ProjectKey; at: "screens" | null }) {
   const project = projectKey(ref);
   const fresh = useData((st) => st.fresh);
+  const stopped = useData((st) => stoppedOf(st.chatStates[project])?.line);
+  const canEnd = useData((st) => waitsOnMe(st.chatStates[project], st.me));
   const notLive = useNotLive("agents_list", ALL);
   const query = useToolQuery("agents_list", ALL);
   const all = useData(selectLiveAgents);
@@ -186,6 +190,13 @@ function AgentList({ project: ref, at }: { project: ProjectKey; at: "screens" | 
           </Button>
         </span>
       ) : null}
+      {stopped === undefined ? null : (
+        <span className={s.liveness} role="status">
+          <Dot color="var(--warning)" />
+          <Text size="xs">{`Stopped: ${stopped}`}</Text>
+          {canEnd ? <OpenModels /> : null}
+        </span>
+      )}
       {items === undefined && !fresh ? (
         // Nothing held and no hub to ask: bars would read as loading that never ends.
         <div className={s.note}>

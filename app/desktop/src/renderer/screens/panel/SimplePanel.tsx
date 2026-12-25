@@ -1,8 +1,10 @@
-import { ArrowUpRight, Circle, CircleDashed, CircleDot, FileText, Pin, Repeat2, Settings } from "lucide-react";
+import { ArrowUpRight, Circle, CircleDashed, CirclePause, FileText, Pin, Repeat2, Settings } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
-import { agentsLine, nothingPending, openTodos, readWaiting, requestsForMe, upcoming, waitingKey } from "../../../shared/simplePanel";
-import type { BrowserSession, OrderCard } from "../../../shared/contracts";
+import { agentsLine, nothingPending, readWaiting, requestsForMe, upcoming, waitingKey, workList, type Work } from "../../../shared/simplePanel";
+import { stoppedOf } from "../../../shared/chatActivity";
+import type { BrowserSession } from "../../../shared/contracts";
 import { useData, useDataLayer, useToolQuery } from "../../src/data/react";
+import { waitsOnMe } from "../../src/data/selectors";
 import { projectKey } from "../../src/data/store";
 import { Button, onPhone } from "../../ui";
 import { useHubRole } from "../admin/role";
@@ -10,6 +12,7 @@ import { quoteOf } from "../chat/bubbles";
 import { DismissAsk } from "../chat/blocks/Ask";
 import { ConnectAction } from "../chat/blocks/ConnectAction";
 import { goToMessage, usePins } from "../chat/pins/pins";
+import { OpenModels } from "../chat/ConnectModel";
 import { useTakeOver } from "../chat/ScreenCard";
 import { chatScreens } from "../chat/screenRows";
 import { useNow } from "../live/clock";
@@ -36,17 +39,17 @@ function Takeover({ project, sessionId, screens }: { project: ProjectKey; sessio
   );
 }
 
-/** An order at work, and what its agents do now, from the moment one is started. */
-function Working({ project, order }: { project: ProjectKey; order: OrderCard }) {
+/** A job at work, and what its agents do now, from the moment one is started. */
+function Working({ project, item }: { project: ProjectKey; item: Work }) {
   const strip = useData(selectStrip(project));
   const skew = useData((store) => store.live.skewMs ?? 0);
-  const on = strip?.lanes.filter((agent) => order.lanes.some((lane) => lane.laneId === agent.laneId)) ?? [];
+  const on = strip?.lanes.filter((agent) => item.lanes.some((lane) => lane.laneId === agent.laneId)) ?? [];
   const now = useNow(on.length > 0, 5_000) + skew;
   const line = agentsLine(on.map((agent) => agentNow(agent, now)));
   return (
-    <div className={styles.row}>
+    <div className={styles.row} data-work="working">
       <CircleDashed />
-      <span>{order.title}{line === undefined ? null : <small>{line}</small>}</span>
+      <span>{item.text}{line === undefined ? null : <small>{line}</small>}</span>
     </div>
   );
 }
@@ -75,8 +78,9 @@ export function SimplePanel({ project, files }: { project: ProjectKey; files: bo
   const sessions = useToolQuery("browser_sessions", { projectRef }, { enabled: screensOn });
   const screens = sessions.data?.sessions ?? [];
   const pins = usePins(project);
-  const orders = board.data?.orders.filter((order) => order.state === "open") ?? [];
-  const todos = openTodos(checklist.data?.items);
+  const work = workList(board.data?.orders.filter((order) => order.state === "open") ?? [], checklist.data?.items);
+  const stopped = stoppedOf(state);
+  const canEnd = useData((store) => waitsOnMe(store.chatStates[key], store.me));
   const upcomingTasks = upcoming(scheduled.data?.automations ?? [], useNow(true, 60_000));
   const requests = requestsForMe(state, messages ?? [], me?.personId, administers, waiting.data ?? undefined);
   const takeovers = chatScreens(screens);
@@ -87,6 +91,15 @@ export function SimplePanel({ project, files }: { project: ProjectKey; files: bo
     <div className={styles.page} data-simple="">
       <Button className={styles.settings} variant="quiet" iconOnly aria-label="Bot settings" onClick={() => navigate({ id: "settings", tab: "projects", for: key })}><Settings /></Button>
       {failed ? <p role="alert">Some requests couldn’t load. Check the chat.</p> : null}
+      {stopped ? (
+        <section aria-live="polite" className={styles.needs}>
+          <h2><span className={styles.dot} />Stopped</h2>
+          <div className={styles.request}>
+            <span>{stopped.line}</span>
+            {canEnd ? <OpenModels /> : null}
+          </div>
+        </section>
+      ) : null}
       {count ? (
         <section aria-live="polite" className={styles.needs}>
           <h2><span className={styles.dot} />Needs you{count > 1 ? ` (${String(count)})` : ""}</h2>
@@ -111,28 +124,25 @@ export function SimplePanel({ project, files }: { project: ProjectKey; files: bo
                     {dismiss}
                   </div>
                 ) : <Button variant="link" onClick={() => goToMessage(key, request.id, request.part === undefined ? undefined : {
-                  id: request.id, part: request.part, quote: quoteOf(request.title),
+                  id: request.id, part: request.part, quote: quoteOf(request.quote ?? request.title),
                 })}>{request.action} <ArrowUpRight /></Button>}
               </div>
             );
           })}
         </section>
       ) : null}
-      {orders.length > 0 ? (
+      {work.working.length > 0 ? (
         <section>
-          <h2>In progress</h2>
-          {orders.map((order) => <Working key={order.workstreamId} project={project} order={order} />)}
+          <h2>{stopped ? "Paused" : "In progress"}</h2>
+          {work.working.map((item) => stopped
+            ? <div key={item.id} className={styles.row} data-work="paused"><CirclePause /><span>{item.text}</span></div>
+            : <Working key={item.id} project={project} item={item} />)}
         </section>
       ) : null}
-      {todos.length > 0 ? (
+      {work.todo.length > 0 ? (
         <section>
           <h2>To do</h2>
-          {todos.map((item) => (
-            <div key={item.id} className={styles.row} data-todo={item.state}>
-              {item.state === "doing" ? <CircleDot aria-label="Doing" /> : <Circle aria-label="To do" />}
-              <span>{item.text}</span>
-            </div>
-          ))}
+          {work.todo.map((item) => <div key={item.id} className={styles.row} data-work="todo"><Circle /><span>{item.text}</span></div>)}
         </section>
       ) : null}
       {upcomingTasks.length > 0 ? (
@@ -154,7 +164,7 @@ export function SimplePanel({ project, files }: { project: ProjectKey; files: bo
         </section>
       ) : null}
       {board.isError || scheduled.isError || checklist.isError ? <p role="alert">Some tasks couldn’t load.</p> : null}
-      {loaded && !count && !orders.length && !todos.length && !upcomingTasks.length && board.data && scheduled.data && checklist.data ? (
+      {loaded && !stopped && !count && !work.working.length && !work.todo.length && !upcomingTasks.length && board.data && scheduled.data && checklist.data ? (
         <section><h2>Nothing pending</h2><p>{nothingPending(name ?? "the bot")}</p></section>
       ) : null}
       {files || pins.length ? (

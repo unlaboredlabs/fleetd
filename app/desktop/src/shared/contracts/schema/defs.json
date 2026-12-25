@@ -1945,6 +1945,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "stop": {
+          "$ref": "#/$defs/ModelStop",
+          "description": "The bot is stopped until a person ends this: it needs them, and goes on by itself after."
+        },
         "tone": {
           "enum": [
             "warning",
@@ -3990,6 +3994,35 @@
     "ModelName": {
       "pattern": "^(?:[A-Za-z0-9][A-Za-z0-9._:/@\\[\\]-]{0,79}|@[a-z0-9]{8}/[A-Za-z0-9._:/@~+=#\\[\\]-]{1,200})$",
       "type": "string"
+    },
+    "ModelStop": {
+      "additionalProperties": false,
+      "description": "What only a person can end: the model provider refused the login a bot or an agent runs on. `line` is one short sentence with no final period (\"Claude key is out of credit\"), shown as \"Stopped: <line>\" wherever the bot is.",
+      "properties": {
+        "line": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "provider": {
+          "description": "Whose settings end it: \"claude\", \"openai\", \"google\", \"xai\", or an added endpoint's \"@<id>\".",
+          "type": "string"
+        },
+        "why": {
+          "description": "`credit`: no money left on the key; `key`: the key is refused; `signed_out`: a person's sign-in ended.",
+          "enum": [
+            "credit",
+            "key",
+            "signed_out"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "why",
+        "provider",
+        "line"
+      ],
+      "type": "object"
     },
     "NotifyPolicy": {
       "description": "When a client may interrupt the human with an event marked `attention`. Quiet windows are absolute times the\nhub computes from `policy.quiet_hours` in `policy.tz`: the one under way (if any) and the next.",
@@ -6882,6 +6915,10 @@
         },
         "since": {
           "$ref": "#/$defs/Timestamp"
+        },
+        "stop": {
+          "$ref": "#/$defs/ModelStop",
+          "description": "Not a limit that resets: the login was refused for something only a person can end."
         }
       },
       "required": [

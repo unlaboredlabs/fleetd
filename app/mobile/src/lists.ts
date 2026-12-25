@@ -1,11 +1,11 @@
-// The home list, as plain view data: what needs you on top, then every other chat, newest first, each with its line
+// The home list, as plain view data: every chat, newest first as on the desktop, each with its line
 // (shared/rowLine.ts: what waits on you, "Working…", its lead's status line or its newest message). A project wants you
 // as the desktop's sidebar says (screens/shell/model.ts): a secret or an approval open for it, or its lead waiting for
 // your reply. An archived project is in neither, unless a card of its waits: it is under Archived. Pure, so it is
 // unit-tested.
 import { previewOf } from "./chatView";
 import { sealKey } from "./claude";
-import { botStage, cardOpen, chatItems, emptyChat, googleAsk, hasHidden, blockedStatus, isArchived, isChatVisible, leadLaneId, leadStart, notSent, requestWhat, rowSay, shellWord, tilde, type BotStage, type Chat, type ChatItem, type ChatMessage, type CommandApprovalItem, type GoogleAsk, type HubError, type HumanRequest, type LeadStart, type PersonRef, type ProjectChatState, type ProjectSummary, type Proposal, type RowLine, type Waiting } from "./desktop";
+import { botStage, cardOpen, chatItems, emptyChat, googleAsk, hasHidden, blockedStatus, isArchived, isChatVisible, leadLaneId, leadStart, notSent, requestWhat, rowSay, shellWord, stoppedOf, tilde, type BotStage, type Chat, type ChatItem, type ChatMessage, type CommandApprovalItem, type GoogleAsk, type HubError, type HumanRequest, type LeadStart, type PersonRef, type ProjectChatState, type ProjectSummary, type Proposal, type RowLine, type Waiting } from "./desktop";
 import { unreadCount, type Prefs } from "./prefs";
 import { keyOf, newerCopy, sameJson, sayable, type Key, type State } from "./store";
 
@@ -58,6 +58,8 @@ export interface Row {
   readonly working: boolean;
   /** Where its lead's start stands, as its chat says it, while that is on screen. */
   readonly start?: LeadStart | undefined;
+  /** Why it is stopped until a person acts on its model's account, for everyone who sees it. */
+  readonly stopped?: string | undefined;
   /** A message of yours in it didn't go. */
   readonly notSent?: boolean | undefined;
   /** The open approvals it asks: the row's badge. */
@@ -109,6 +111,10 @@ export const needsMe = (s: Pick<State, "chatStates"> & Partial<Pick<State, "requ
 /** The same for a row, whose `want` was made by that rule. */
 export const rowNeedsMe = (r: Pick<Row, "want">): boolean => r.want !== undefined;
 
+/** A row's one dot, by the desktop's rule: amber while it needs you, over the quiet one for what you haven't read. */
+export const rowDot = (r: Pick<ChatRow, "want" | "unread" | "markedUnread" | "muted">): "needsYou" | "unread" | "muted" | undefined =>
+  rowNeedsMe(r) ? "needsYou" : r.unread > 0 || r.markedUnread ? (r.muted ? "muted" : "unread") : undefined;
+
 interface OpenBucket {
   readonly approvals: HumanRequest[];
   readonly signIns: HumanRequest[];
@@ -138,7 +144,8 @@ const indexOpenRequests = (requests: readonly HumanRequest[] | undefined, me: st
 /** Whether some secret has no field on the phone: neither the workspace nor its machine gives a key to seal it with. */
 const onDesktop = (secrets: readonly HumanRequest[], machines: State["machines"] = []): boolean => secrets.some((r) => r.secret === undefined || sealKey(r.secret, machines) === undefined);
 
-const wantFromBucket = (bucket: OpenBucket | undefined, needsYou: boolean, machines: State["machines"] | undefined): string | undefined => {
+const wantFromBucket = (bucket: OpenBucket | undefined, needsYou: boolean, stopped: string | undefined, machines: State["machines"] | undefined): string | undefined => {
+  if (needsYou && stopped !== undefined) return `Stopped: ${stopped}`;
   const approvals = bucket?.approvals.length ?? 0;
   if (approvals > 0) return `${plural(approvals, "approval", "approvals")} waiting`;
   const signIns = bucket?.signIns.length ?? 0;
@@ -162,9 +169,10 @@ const waitingAs = (w: Waiting): Waiting => {
 };
 
 /** What waits on you in a chat, as its row's line says it: the same order as wantFromBucket. */
-const waitingFromBucket = (bucket: OpenBucket | undefined, needsYou: boolean, machines: State["machines"] | undefined): Waiting | undefined => {
+const waitingFromBucket = (bucket: OpenBucket | undefined, needsYou: boolean, stopped: string | undefined, machines: State["machines"] | undefined): Waiting | undefined => {
   const first = (rs: readonly HumanRequest[], kind: Waiting["kind"], elsewhere = false): Waiting =>
     waitingAs({ kind, count: rs.length, what: rs[0] === undefined ? undefined : requestWhat(rs[0]), ...(elsewhere ? { elsewhere } : {}) });
+  if (needsYou && stopped !== undefined) return waitingAs({ kind: "stopped", count: 1, what: stopped });
   if (bucket !== undefined) {
     if (bucket.approvals.length > 0) return first(bucket.approvals, "approve");
     if (bucket.signIns.length > 0) return first(bucket.signIns, "signIn");
@@ -292,12 +300,14 @@ export const lists = (s: Pick<State, "projects" | "chatStates" | "requests" | "b
       const blocked = chat?.leadWorking === true && held !== undefined;
       const bucket = openByKey.get(key);
       const needsMe = waitsOnMe(chat, s.me);
+      const stopped = stoppedOf(chat)?.line;
       return {
         key,
         project,
         archived: isArchived(project),
-        want: wantFromBucket(bucket, needsMe, s.machines),
-        waiting: waitingFromBucket(bucket, needsMe, s.machines),
+        want: wantFromBucket(bucket, needsMe, stopped, s.machines),
+        waiting: waitingFromBucket(bucket, needsMe, stopped, s.machines),
+        stopped,
         status: (blocked ? blockedStatus(held) : undefined) ?? chat?.status?.line,
         working: !blocked && chat?.leadWorking === true,
         start: !blocked && chat?.leadWorking === true ? s.starts?.[leadLaneId(project)] : undefined,
@@ -325,8 +335,9 @@ export const lists = (s: Pick<State, "projects" | "chatStates" | "requests" | "b
  * wasn't sent, else where its lead's start stands, else "Working…" while its lead works, else its lead's status line, else its newest message, else how many of its agents work, else Idle. Empty, its
  * place held, only while its newest messages aren't read yet.
  */
-export const rowLine = (row: Pick<Row, "preview" | "working" | "waiting" | "status" | "empty"> & Partial<Pick<Row, "running" | "start" | "notSent">>): RowLine =>
+export const rowLine = (row: Pick<Row, "preview" | "working" | "waiting" | "status" | "empty"> & Partial<Pick<Row, "running" | "start" | "notSent" | "stopped">>): RowLine =>
   rowSay({
+    stopped: row.stopped,
     waiting: row.waiting,
     notSent: row.notSent,
     start: row.start,
@@ -364,6 +375,7 @@ export const sameChatRow = (a: ChatRow, b: ChatRow): boolean =>
     a.archived === b.archived &&
     a.want === b.want &&
     a.waiting === b.waiting &&
+    a.stopped === b.stopped &&
     a.status === b.status &&
     a.working === b.working &&
     a.start === b.start &&
@@ -379,12 +391,9 @@ export const sameChatRow = (a: ChatRow, b: ChatRow): boolean =>
     a.markedUnread === b.markedUnread &&
     a.lastSeq === b.lastSeq);
 
-/** A chat that waits on you floats above the rest, pinned ones too: answering it is what the phone is for. */
-const waitingFirst = (a: Row, b: Row): number => Number(rowNeedsMe(b)) - Number(rowNeedsMe(a));
-
 /**
- * The chats list, as chat apps keep it: one list, the chats that wait on you on top, then the pinned ones in the
- * order pinned, then every other chat with what spoke last first. Each says how many messages came since you read it,
+ * The chats list, in the desktop's order: the pinned ones in the order pinned, then every other chat with what spoke
+ * last first. One that waits on you keeps its place, and its line and dot say so. Each says how many messages came since you read it,
  * and whether it's muted (its count goes grey). Archived projects are only under Archived, except while a card of
  * theirs waits. `pinned`: this hub's pins, in the person's order (prefs.ts pinsOf).
  */
@@ -407,7 +416,7 @@ export const chatList = (s: Parameters<typeof lists>[0], prefs: Prefs, filter: F
         lastSeq: s.chatStates[r.key]?.lastSeq ?? 0,
       };
     })
-    .sort((a, b) => waitingFirst(a, b) || (a.pinned && b.pinned ? (pinnedRank.get(a.key) ?? 0) - (pinnedRank.get(b.key) ?? 0) : a.pinned ? -1 : b.pinned ? 1 : byRecent(a, b)));
+    .sort((a, b) => a.pinned && b.pinned ? (pinnedRank.get(a.key) ?? 0) - (pinnedRank.get(b.key) ?? 0) : a.pinned ? -1 : b.pinned ? 1 : byRecent(a, b));
   switch (filter) {
     case "all":
       return rows;

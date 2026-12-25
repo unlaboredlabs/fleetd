@@ -4,12 +4,14 @@
 // usage.breaker event, until the reset or usage_resume. A limit that names no reset, whose reset a proxy named (its
 // credentials' earliest cooldown, which its pool can end sooner), or pool_exhausted is tried on one parked thread
 // after 1, 2, 5, 10 and then every 15 minutes, and the pause lifts once that thread's turn completes. Any turn that
-// completes on the login after such a limit lifts it at once. The state is rebuilt from the event log at start.
+// completes on the login after such a limit lifts it at once. A refusal only a person can end (./stop.ts: no credit, a
+// key refused, a sign-in ended) holds the login the same way from the first one. The state is rebuilt from the event log at start.
 import type { Clock } from "../../shared/clock.ts";
 import type {
   HubEvent,
   HubEventType,
   LoginKind,
+  ModelStop,
   UsageAccount,
   UsageBreaker,
   UsageStatus,
@@ -94,6 +96,7 @@ function breakerView(m: MachineUsage | undefined): UsageBreaker {
   if (b.until !== undefined) view.until = b.until;
   if (b.checkAt !== undefined) view.checkAt = b.checkAt;
   if (b.proxy) view.proxy = true;
+  if (b.stop) view.stop = b.stop;
   view.message = b.message;
   return view as UsageBreaker;
 }
@@ -161,6 +164,8 @@ export class Usage {
         const b = state.breaker;
         if (b?.until !== undefined) resets.push(b.until);
         if (b?.checkAt !== undefined) resets.push(b.checkAt);
+        const over = this.state.stopOverAt(login);
+        if (over !== undefined) resets.push(isoMs(over));
         // A limit's reset may let an order waiting on its account run (`lifted`), parked thread or not.
         if (checkPool || this.deps.lifted) for (const limit of state.exhausted.values()) {
           const next = limit.checkAt ?? limit.until;
@@ -266,6 +271,9 @@ export class Usage {
       if (event) this.emit(event);
       const next = this.state.machines.get(login)?.breaker?.checkAt;
       if (next !== undefined) this.schedule(next);
+      // Its turn may have started before this event named it the one tried.
+      const over = this.state.stopOverAt(login);
+      if (over !== undefined) this.schedule(isoMs(over));
       return;
     }
     const event = resumedEvent(login, isoMs(this.nowMs()), [], true, "unchecked", this.deps.endpointName);
@@ -304,6 +312,10 @@ export class Usage {
     const lifted = this.state.liftedBy(event, account);
     this.apply(event, replayAccounts);
     if (lifted) return this.resumeThreads(lifted.machineId, lifted.threads, lifted.breakerCleared, "turn").then(() => {});
+    if (event.type === "thread.started" && event.machineId !== undefined) {
+      const over = this.state.stopOverAt(loginKey(event.machineId, account));
+      if (over !== undefined) this.schedule(isoMs(over));
+    }
     if (event.type !== "thread.usage_limited" || event.machineId === undefined) return;
     const machineId = event.machineId;
     const login = loginKey(machineId, account);
@@ -350,10 +362,24 @@ export class Usage {
   }
 
   reconnected(account: string): Promise<void> {
+    return this.tryAgain((login) => splitLogin(login)[1] === account);
+  }
+
+  /** A person changed an account or its Test passed: every login stopped until a person acts is tried now, whichever
+   * they changed, since a lead stopped on one may run on another from here. */
+  stopsAgain(): Promise<void> {
+    return this.tryAgain((login) => this.stoppedLogin(login));
+  }
+
+  private stoppedLogin(login: string): boolean {
+    return this.state.machines.get(login)?.breaker?.stop !== undefined || this.state.parkedOn(login).some((p) => p.parked.stop !== undefined);
+  }
+
+  private tryAgain(which: (login: string) => boolean): Promise<void> {
     return this.op(async () => {
       await this.pump();
       for (const [login, state] of this.state.machines) {
-        if (splitLogin(login)[1] !== account) continue;
+        if (!which(login)) continue;
         const parked = this.state.parkedOn(login);
         if (!state.breaker && !state.exhausted.size && !state.recent.length && !parked.length) continue;
         this.emit(resumedEvent(login, isoMs(this.nowMs()), [], true, "signin", this.deps.endpointName)!);
@@ -370,6 +396,17 @@ export class Usage {
   /** `gate` for one Claude account on the machine (by key), or its own login with none. */
   gateFor(machineId: string, account: string | undefined): string | undefined {
     return this.state.gate(loginKey(machineId, account), this.nowMs());
+  }
+
+  /** The stop on the thread's login (by `account`), and since when, while only a person can end it. */
+  stopOn(machineId: string, account: string | undefined): { stop: ModelStop; since: string } | undefined {
+    const b = this.state.machines.get(loginKey(machineId, account))?.breaker;
+    return b?.stop && { stop: b.stop, since: b.since };
+  }
+
+  /** Whether any login is stopped now. */
+  anyStop(): boolean {
+    return [...this.state.machines.values()].some((m) => m.breaker?.stop !== undefined);
   }
 
   isProbe(thread: ThreadKey, account: string | undefined): boolean {

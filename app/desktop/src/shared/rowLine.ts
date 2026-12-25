@@ -1,5 +1,5 @@
 // A chat's second line in the list (W950), the desktop's sidebar and the phone's chat list alike: what waits on you,
-// in words ("Approve: Run the stock migration on staging"), else a message of yours that wasn't sent ("Not sent"), else its start
+// in words ("Approve: Run the stock migration on staging"), first of all a stop only a person can end ("Stopped: Claude key is out of credit"), else a message of yours that wasn't sent ("Not sent"), else its start
 // ("Starting…", "Waiting for a computer", "Couldn’t start"), else that its lead works ("Working…"), else the line its lead last wrote on where things stand (`checklist`'s `status`), else its newest message, else how many of its agents
 // work ("2 agents working"), else "Idle": every row has a line once its newest messages are read, and holds the line's
 // place, empty, until then. The line is the list's one quiet grey whatever its tone: the words say it waits on you, never a colour. Pure, so
@@ -12,9 +12,9 @@ import { WAITS_FOR_COMPUTER, type LeadStart } from "./wake";
 export interface Waiting {
   /** Something to approve (a command, a new bot), a secret to enter, a sign-in to fill, a reply, a change a person merges, a block outside
    * the work, or something the open requests haven't said yet. */
-  readonly kind: "approve" | "secret" | "signIn" | "reply" | "merge" | "blocked" | "unknown";
+  readonly kind: "approve" | "secret" | "signIn" | "reply" | "merge" | "blocked" | "stopped" | "unknown";
   readonly count: number;
-  /** The first one's words: what the request is about (requestWhat), or why it is blocked. */
+  /** The first one's words: what the request is about (requestWhat), or why it is blocked or stopped. */
   readonly what?: string | undefined;
   /** It can't be done here, only on the desktop (a secret on the phone). */
   readonly elsewhere?: boolean | undefined;
@@ -65,6 +65,8 @@ export const waitingLine = (w: Waiting, status: string | undefined): RowLine => 
   const many = w.count > 1;
   const n = String(w.count);
   switch (w.kind) {
+    case "stopped":
+      return { lead: "Stopped:", text: what ?? "its model needs you", tone: "want" };
     case "approve":
       if (what === undefined) return { text: `${n} to approve`, tone: "want" };
       return { lead: many ? `${n} to approve:` : "Approve:", text: what, tone: "want" };
@@ -94,13 +96,14 @@ export const IDLE = "Idle";
 export const agentsWorking = (n: number): string => (n === 1 ? "1 agent working" : `${String(n)} agents working`);
 
 /**
- * A chat's second line: what waits on you, else a message of yours that wasn't sent, else where its lead's start stands
+ * A chat's second line: that it is stopped (`stopped`, why, also for one who can't end it), else what waits on you, else a message of yours that wasn't sent, else where its lead's start stands
  * (wake.ts leadStart, as its chat says it), else "Working…" while its lead works, else its lead's status line, else its
  * newest message (`newest`: "" when none of those read is one to show), else how many of its agents work (`running`),
  * else IDLE. While its newest messages aren't read yet (`newest` undefined) the line is empty, a place held for it: a
  * stand-in would flash and change as they come.
  */
 export const rowLine = (o: {
+  readonly stopped?: string | undefined;
   readonly waiting?: Waiting | undefined;
   readonly notSent?: boolean | undefined;
   readonly start?: LeadStart | undefined;
@@ -109,6 +112,7 @@ export const rowLine = (o: {
   readonly newest: string | undefined;
   readonly running?: number | undefined;
 }): RowLine => {
+  if (o.stopped !== undefined) return { ...waitingLine({ kind: "stopped", count: 1, what: o.stopped }, undefined), tone: o.waiting === undefined ? undefined : "want" };
   if (o.waiting !== undefined) return waitingLine(o.waiting, o.status);
   if (o.notSent === true) return { text: "Not sent" };
   if (o.start !== undefined) return o.start === "starting" ? { text: "Starting…", tone: "working" } : { text: o.start === "waiting" ? WAITS_FOR_COMPUTER : "Couldn’t start" };

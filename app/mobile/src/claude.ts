@@ -47,6 +47,10 @@ export const keyWords = (api: ClaudeHubApi | undefined, ours = false): { value: 
   return { value: api.lastTest?.ok === false ? "Failed" : "Set", footer: api.endpoint === undefined ? sealed : `${sealed} Sent through ${api.endpoint}.` };
 };
 
+/** Why the saved key doesn't work, as its last try or Test found: the provider refused it, or it has no credit left. */
+export const keyFailed = (key: { readonly lastTest?: ClaudeHubApi["lastTest"] } | undefined): string | undefined =>
+  key?.lastTest?.ok === false ? `Not working: ${key.lastTest.error ?? "the provider gave no reason"}` : undefined;
+
 /** The team's Gemini key's value and footer on Google's page, as keyWords: where it is sealed, through what. */
 export const geminiKeyWords = (key: GeminiKey | undefined, ours = false): { value: string; footer?: string } => {
   if (key === undefined) return { value: "Not Set" };

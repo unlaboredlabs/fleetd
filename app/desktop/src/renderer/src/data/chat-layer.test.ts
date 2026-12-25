@@ -225,6 +225,24 @@ describe("sending", () => {
     expect(row(layer)?.want).toBeUndefined();
   });
 
+  it("a bot stopped until a person acts says why in its row, over all else; its dot is lit only for those who can end it", async () => {
+    const { fake, layer } = await connected();
+    const stop = { why: "credit", provider: "claude", line: "Claude key is out of credit" };
+    const state = (seq: number, patch: object) => fake.send(chatEvent(seq, "chat.waiting", { projectRef: ref, needsYou: false, leadWorking: false, lastSeq: 2, ...patch }));
+    const waitEndedNotice = { label: "The Claude key is out of credit.", tone: "danger", at: "2026-10-19T10:00:00.000Z", stop };
+    state(9, { needsYou: true, toMerge: 1, waitEndedNotice });
+    expect(row(layer)?.want?.word).toBe("stopped");
+    expect(row(layer)?.say).toMatchObject({ lead: "Stopped:", text: stop.line });
+    // A member can't fix the workspace's key: they read it, with no dot.
+    state(10, { waitEndedNotice });
+    expect(row(layer)?.want).toBeUndefined();
+    expect(row(layer)?.say).toMatchObject({ lead: "Stopped:", text: stop.line });
+    // Over: the row clears by itself. Another notice (the model declined a turn) stops nothing.
+    state(11, { waitEndedNotice: { ...waitEndedNotice, stop: undefined } });
+    expect(row(layer)?.want).toBeUndefined();
+    expect(row(layer)?.say.lead).toBeUndefined();
+  });
+
   const notNow: Answer = { ok: false, error: { code: "failed", message: "This workspace made 1200 requests this minute, its limit.", reason: "not_now" } };
   const sentIds = (fake: ReturnType<typeof fakeHub>) => fake.of("chat_send").map((c) => c.input["clientRequestId"]);
 

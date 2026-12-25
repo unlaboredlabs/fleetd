@@ -2,10 +2,23 @@ import type { ChatMessage, ChatPart } from "./contracts/contracts";
 
 type Question = { part: number; count: number };
 
-export function overtakenIntro(messages: readonly ChatMessage[]): string | undefined {
+const isCard = (part: ChatPart) => part.block?.kind === "ask";
+
+/**
+ * The bot's hello, which waits for nobody however it ends ("What should this bot do?"): its first words in a chat where
+ * nobody had written, or the ones that crossed the first request on their way. A card it asked with still waits,
+ * and so does what it asked one person by name. `messages` are oldest first.
+ */
+export function greeting(messages: readonly ChatMessage[]): string | undefined {
+  const first = messages[0];
+  if (first?.seq === 1 && first.author === "lead" && !first.for && !first.item && !first.parts?.some(isCard)) return first.messageId;
+  return overtakenIntro(messages);
+}
+
+function overtakenIntro(messages: readonly ChatMessage[]): string | undefined {
   const [request, hello] = messages;
   if (request?.seq !== 1 || request.author !== "human" || request.replyTo || hello?.seq !== 2 || hello.author !== "lead") return undefined;
-  if (hello.addressed?.length !== 0 || hello.parts?.some((part) => part.block?.kind === "ask")) return undefined;
+  if (hello.addressed?.length !== 0 || hello.parts?.some(isCard)) return undefined;
   const person = request.person?.personId;
   if (hello.for && hello.for.personId !== person) return undefined;
   for (const reply of messages.slice(2)) {

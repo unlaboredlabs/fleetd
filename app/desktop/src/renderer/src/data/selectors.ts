@@ -13,6 +13,7 @@ import type { AgentRow } from "../../../shared/contracts";
 import type { HubError } from "../../../shared/hub";
 import { chatItems, emptyChat, notSent, retrying, type ChatItem, type ChatSend } from "./chat";
 import { known, projectKey, settled, type DataState, type ProjectKey } from "./store";
+import { stoppedOf } from "../../../shared/chatActivity";
 import { leadLaneId } from "../../../shared/turnWords";
 import { blockedStatus, leadRun, leadStart, startFailed, type LeadStart } from "../../../shared/wake";
 
@@ -248,6 +249,8 @@ export interface ProjectRow {
   readonly notSent?: boolean | undefined;
   /** The lead's own line on where things stand (the chat state's `status`), while no one wrote since. */
   readonly status?: string | undefined;
+  /** Why it is stopped until a person acts on its model's account, for everyone who sees it. */
+  readonly stopped?: string | undefined;
   /** The chat's newest message seq, when the hub has its chat state: the sidebar's unread mark. */
   readonly lastSeq?: number | undefined;
 }
@@ -267,6 +270,7 @@ const leadState = (lanes: DataState["live"]["lanes"], key: ProjectKey, chat: Pro
 const sameRow = (a: ProjectRow, b: ProjectRow): boolean =>
   a.project === b.project &&
   a.needsYou === b.needsYou &&
+  a.stopped === b.stopped &&
   a.toMerge === b.toMerge &&
   a.running === b.running &&
   a.working === b.working &&
@@ -298,7 +302,7 @@ export const selectProjectList = memo(
         const working = running > 0 || leadWorking;
         const status = (run === "blocked" ? blockedStatus(leadLane(liveLanes, key)?.activity?.activity) : undefined) ?? chat?.status?.line;
         const start = leadStart(chat?.leadWorking ?? leadWorking, leadLane(liveLanes, key)?.activity?.activity);
-        const row = { key, project, needsYou, toMerge: chat?.toMerge, running, working, leadWorking, start, notSent: notSent(sends[key]), status, state: projectStateWord(needsYou, working, run === "blocked" ? run : undefined), lastSeq: chat?.lastSeq };
+        const row = { key, project, needsYou, toMerge: chat?.toMerge, running, working, leadWorking, start, notSent: notSent(sends[key]), status, stopped: stoppedOf(chat)?.line, state: projectStateWord(needsYou, working, run === "blocked" ? run : undefined), lastSeq: chat?.lastSeq };
         const prior = before.get(key);
         return prior !== undefined && sameRow(prior, row) ? prior : row;
       })
@@ -332,7 +336,7 @@ export const selectShownProjects = memo(
         const running = before?.running ?? 0;
         const working = before?.working ?? false;
         const leadWorking = before?.leadWorking ?? false;
-        return { key, project, needsYou, toMerge: chats[key]?.toMerge, running, working, leadWorking, start: before?.start, notSent: notSent(sends[key]), status: chats[key]?.status?.line, state: projectStateWord(needsYou, working), lastSeq: chats[key]?.lastSeq };
+        return { key, project, needsYou, toMerge: chats[key]?.toMerge, running, working, leadWorking, start: before?.start, notSent: notSent(sends[key]), status: chats[key]?.status?.line, stopped: stoppedOf(chats[key])?.line, state: projectStateWord(needsYou, working), lastSeq: chats[key]?.lastSeq };
       })
       .sort((a, b) => a.project.title.localeCompare(b.project.title) || a.key.localeCompare(b.key));
   },

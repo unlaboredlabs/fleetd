@@ -5,6 +5,7 @@ import type { Activity } from "../../../shared/contracts";
 import { AT, card, lane, live, liveLane, project, snapshot } from "../../src/data/fixtures.test-util";
 import { createDataLayer } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
+import { projectKey } from "../../src/data/store";
 import { UiProvider } from "../../ui";
 import { domRoot, fakeHub, settle } from "../dom.test-util";
 import { SimplePanel } from "./SimplePanel";
@@ -13,18 +14,19 @@ import { SimplePanel } from "./SimplePanel";
 vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "linux", fixture: null }));
 const dom = domRoot();
 
-const show = async (items: unknown[], automations: unknown[], orders: unknown[] = []) => {
-  const state = { projectRef: project, lastSeq: 0, needsYou: false, leadWorking: false };
+const show = async (items: unknown[], automations: unknown[], more: { state?: object; orders?: unknown[]; waiting?: unknown[]; me?: string } = {}) => {
+  const state = { projectRef: project, lastSeq: 0, needsYou: false, leadWorking: false, ...more.state };
   const answers: Record<string, unknown> = {
-    orders_board: { orders },
-    chat_history: { messages: [], moreBefore: false, moreAfter: false, state },
+    orders_board: { orders: more.orders ?? [] },
+    chat_history: { messages: more.waiting ?? [], moreBefore: false, moreAfter: false, state },
     checklist_get: { projectRef: project, items, updatedAt: AT },
     automation_list: { automations },
   };
   const { hub, push } = fakeHub((tool) => Promise.resolve(tool in answers ? { ok: true as const, output: answers[tool] } : { ok: false as const, error: { code: "not_found", message: tool } }));
+  const layer = createDataLayer(hub);
   await dom.render(
     <UiProvider>
-      <DataProvider layer={createDataLayer(hub)}>
+      <DataProvider layer={layer}>
         <SimplePanel project={project} files={false} />
       </DataProvider>
     </UiProvider>,
@@ -32,6 +34,7 @@ const show = async (items: unknown[], automations: unknown[], orders: unknown[] 
   act(() => {
     push(live());
     push(snapshot(1));
+    layer.store.setState({ chatStates: { [projectKey(project)]: state }, me: more.me });
   });
   for (let i = 0; i < 6; i++) await settle();
   return push;
@@ -43,7 +46,7 @@ it("shows what the bot promised: its open to-dos, and the daily check it makes",
     [todo(1, "todo", "Book the hall"), todo(2, "doing", "Compare caterers"), todo(3, "done", "Pick a date")],
     [{ automationId: "a1", projectRef: project, name: "Check the ticket prices", prompt: "Look at the ticket prices", createdBy: "lead:devbox/storefront", paused: false, nextRunAt: new Date(Date.now() + 3_600_000).toISOString(), watch: { kind: "other", every: "day" } }],
   );
-  expect([...dom.host.querySelectorAll("[data-todo]")].map((x) => x.textContent)).toEqual(["Compare caterers", "Book the hall"]);
+  expect([...dom.host.querySelectorAll("[data-work]")].map((x) => [x.getAttribute("data-work"), x.textContent])).toEqual([["working", "Compare caterers"], ["todo", "Book the hall"]]);
   expect(dom.host.textContent).not.toContain("Pick a date");
   expect(dom.host.textContent).toContain("Coming up");
   expect(dom.host.textContent).toContain("Check the ticket prices");
@@ -61,7 +64,7 @@ it("says what an order's agent does from the moment it starts, with a usual time
   const order = card("W1", { title: "A page that turns CSV into a table", lanes: [lane("T1", "starting")] });
   vi.useFakeTimers({ now: Date.parse(AT), toFake: ["Date"] });
   try {
-    const push = await show([], [], [order]);
+    const push = await show([], [], { orders: [order] });
     const line = () => [...dom.host.querySelectorAll("section small")].map((x) => x.textContent);
     const says = (activity: Activity) =>
       act(() => push({ t: "live", frame: { at: AT, full: true, lanes: [liveLane("T1", "working", { activity: { activity, since: AT } })] } }));
@@ -103,4 +106,25 @@ it("keeps the bot's notes to itself out of a reminder it set, and shows what a p
   expect(dom.host.textContent).not.toContain("Start no agents");
   expect(dom.host.textContent).toContain("Add up last week's sales");
   expect(dom.host.querySelectorAll("details button").length).toBe(2);
+});
+
+it("says a stopped bot stopped, with one way out for who can end it, and calls none of its work in progress", async () => {
+  const stop = { why: "credit", provider: "Claude", line: "Claude key is out of credit" };
+  const state = { needsYou: true, needsYouFor: ["p_owner"], waitEndedNotice: { at: AT, label: `Stopped: ${stop.line}.`, tone: "danger", stop } };
+  const orders = [{ workstreamId: "W1", projectRef: project, title: "Build the seating chart", state: "open", lanes: [], prs: [] }];
+  for (const [me, buttons] of [["p_owner", ["Open AI & models"]], ["p_member", []]] as const) {
+    await show([], [], { state, orders, me });
+    const [first] = dom.host.querySelectorAll("section");
+    expect(first?.querySelector("h2")?.textContent).toBe("Stopped");
+    expect(first?.textContent).toContain(stop.line);
+    expect([...(first?.querySelectorAll("button") ?? [])].map((x) => x.textContent)).toEqual(buttons);
+    expect(dom.host.textContent).not.toContain("In progress");
+    expect(dom.host.querySelector("[data-work]")?.textContent).toBe("Build the seating chart");
+  }
+});
+
+it("repeats only the question of a long bubble", async () => {
+  const text = "I can't look at it yet: the App has no access to `acme/shop`. Is that the exact name?";
+  await show([], [], { state: { needsYou: true, lastSeq: 1 }, waiting: [{ messageId: "M1", projectRef: project, seq: 1, author: "lead", state: "final", text, createdAt: AT }] });
+  expect(dom.host.querySelector("section")?.textContent).toBe("Needs youIs that the exact name?Reply in chat ");
 });

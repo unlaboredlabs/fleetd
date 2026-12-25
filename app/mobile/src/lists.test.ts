@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { previewOf } from "./chatView";
 import { proposal, type ChatMessage, type ProjectChatState, type CommandApprovalItem, type HubEvent, type HumanRequest, type ProjectSummary, type ToolPreview } from "./desktop";
-import { answerProblem, approvalOutcome, approvals, approvalView, botCard, botItemNow, chatList, lists, moreWords, needsMe, waitsOnOther, type Filter } from "./lists";
+import { chatStatus } from "./chatStatus";
+import { answerProblem, approvalOutcome, approvals, approvalView, botCard, botItemNow, chatList, lists, moreWords, needsMe, rowDot, rowLine, waitsOnOther, type Filter } from "./lists";
 import { botOf } from "./botState";
+import { pinFace } from "./pinnedGrid";
 import { noPrefs } from "./prefs";
 import { initial, reduce } from "./store";
 import { exactRuns } from "./exact";
@@ -321,7 +323,7 @@ describe("chatList indexing and preview cache", () => {
       ],
     };
     const first = chatList(base, noPrefs, "all", []);
-    expect(first?.map((r) => [r.key, r.approvals])).toEqual([[bKey, 2], [aKey, 0]]);
+    expect(first?.map((r) => [r.key, r.approvals])).toEqual([[aKey, 0], [bKey, 2]]);
     expect(first?.find((r) => r.key === aKey)?.preview).toBe("Initial alpha reply");
 
     const updated = {
@@ -372,9 +374,39 @@ describe("chatList indexing and preview cache", () => {
     };
     const names = (filter: Filter) => chatList(state, noPrefs, filter, [])?.map((r) => r.project.title);
     expect(names("needsYou")).toEqual(["Shop"]);
-    expect(names("all")?.[0]).toBe("Shop");
     expect([needsMe(state, "m1/shop"), needsMe(state, "m1/quiet")]).toEqual([true, false]);
     expect(botOf(state, "m1/shop")).toBe("needs");
+  });
+
+  it("keeps the desktop's order: a bot that waits on you stays where it spoke, under the pins", () => {
+    const state = {
+      ...initial({ phase: "live", hub: "http://devbox:4790", protocol: 1 }),
+      projects: { "m1/alpha": proj("alpha", "Alpha"), "m1/beta": proj("beta", "Beta"), "m1/pinned": proj("pinned", "Pinned") },
+      chatStates: { "m1/beta": { projectRef: { machineId: "m1", projectId: "beta" }, lastSeq: 1, leadWorking: false, needsYou: true } as unknown as ProjectChatState },
+      latest: { "m1/alpha": [chatMsg("alpha", 1, "Done", "2026-12-01T10:00:00Z")], "m1/beta": [chatMsg("beta", 1, "Which one?", "2026-12-01T09:00:00Z")], "m1/pinned": [chatMsg("pinned", 1, "Hi", "2026-12-01T08:00:00Z")] },
+    };
+    expect(chatList(state, noPrefs, "all", ["m1/pinned"])?.map((r) => r.project.title)).toEqual(["Pinned", "Alpha", "Beta"]);
+  });
+
+  it("a stopped bot says so in its row, header and face, over what it last said; only who can end it is asked to", () => {
+    const line = "Claude key is out of credit";
+    const state = (me: string) => ({
+      ...initial({ phase: "live", hub: "http://devbox:4790", protocol: 1 }),
+      me,
+      projects: { "m1/shop": proj("shop", "Shop") },
+      latest: { "m1/shop": [chatMsg("shop", 1, "An agent is building it now.", AT)] },
+      chatStates: { "m1/shop": { projectRef: { machineId: "m1", projectId: "shop" }, lastSeq: 1, leadWorking: false, needsYou: true, needsYouFor: ["p-owner"], waitEndedNotice: { at: AT, label: `Stopped: ${line}.`, tone: "danger", stop: { why: "credit", provider: "Claude", line } } } as unknown as ProjectChatState },
+    });
+    for (const [me, mine] of [["p-owner", true], ["p-member", false]] as const) {
+      const [row] = chatList(state(me), noPrefs, "all", []) ?? [];
+      expect(row && rowLine(row)).toEqual({ lead: "Stopped:", text: line, tone: mine ? "want" : undefined });
+      expect(row && [rowDot(row), pinFace(row).needsYou]).toEqual(mine ? ["needsYou", true] : [undefined, false]);
+      expect(chatList(state(me), noPrefs, "needsYou", [])).toHaveLength(mine ? 1 : 0);
+      expect(botOf(state(me), "m1/shop")).toBe("error");
+    }
+    const header = { link: undefined, linkWord: undefined, working: false, machineOffline: false, waitsOnMe: true, quiet: undefined };
+    expect(chatStatus({ ...header, stopped: true }).text).toBe("Stopped");
+    expect(chatStatus(header).text).toBe("Waiting for you");
   });
 
   it("a teammate's question marks only their phone", () => {

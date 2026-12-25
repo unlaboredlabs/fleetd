@@ -9,7 +9,7 @@ import { useBubbleActions } from "./actions";
 import { fromOf } from "./FromLabel";
 import { isBotRelay, type Row } from "./model";
 export { isBotRelay };
-import { plainText } from "./plain";
+import { plainText } from "../../../shared/plain";
 import { BotRelayLabel, opened, relayWords, useRelayBot } from "./RelayLabel";
 import { markOf, useShown } from "./shown";
 import type { ProjectRef } from "./slots";

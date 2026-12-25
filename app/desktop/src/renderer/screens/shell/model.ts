@@ -6,8 +6,8 @@ import type { ProjectRow } from "../../src/data/selectors";
 import type { ProjectKey } from "./routes";
 import { requestWhat, rowLine, type RowLine, type Waiting } from "../../../shared/rowLine";
 
-/** Why a project wants you: a secret to enter, a command to approve, a reply, a change to merge, or something outside the work. */
-export type WantWord = "secret" | "approve" | "reply" | "merge" | "blocked";
+/** Why a project wants you: its model's account to put right, a secret to enter, a command to approve, a reply, a change to merge, or something outside the work. */
+export type WantWord = "secret" | "approve" | "reply" | "merge" | "blocked" | "stopped";
 
 export interface Want {
   /** Undefined while the lead waits on you but the open requests haven't loaded yet: the dot alone, no guess. */
@@ -76,8 +76,9 @@ export interface MarksIn {
   readonly sections?: ReadonlyArray<{ readonly id: string; readonly chats: ReadonlyArray<ProjectKey> }> | undefined;
 }
 
-/** The most pressing reason first: a secret or an approval blocks a run now; a reply, then a change to merge, then a block outside the work. */
-const wantOf = ({ key, needsYou, toMerge }: ProjectRow, marks: MarksIn): Want | undefined => {
+/** The most pressing reason first: a stop holds everything; a secret or an approval blocks a run now; a reply, then a change to merge, then a block outside the work. */
+const wantOf = ({ key, needsYou, stopped, toMerge }: ProjectRow, marks: MarksIn): Want | undefined => {
+  if (stopped !== undefined && needsYou) return { word: "stopped", count: 1, waiting: { kind: "stopped", count: 1, what: stopped } };
   // A teammate's card shows in the chat, but marks only their sidebar.
   const mine = (r: RequestIn) => r.for === undefined || marks.me === undefined || r.for.personId === marks.me;
   const open = marks.requests?.filter((r) => r.state === "open" && projectId(r.projectRef) === key && mine(r));
@@ -126,7 +127,7 @@ export const toSidebar = (rows: ReadonlyArray<ProjectRow> | undefined, marks: Ma
     // "No messages yet" only for a chat known to hold none; one not read yet (offline, the first moment) holds its line's
     // place, empty, rather than say Idle and change as it is read.
     const newest = line !== "" ? line : r.lastSeq === 0 ? "No messages yet" : latest === undefined ? undefined : "";
-    const say = rowLine({ waiting: want?.waiting, notSent: r.notSent, start: r.start, leadWorking: r.leadWorking, status: r.status, newest, running: r.running });
+    const say = rowLine({ stopped: r.stopped, waiting: want?.waiting, notSent: r.notSent, start: r.start, leadWorking: r.leadWorking, status: r.status, newest, running: r.running });
     return { ...r, want, unread, line, say, at, pinned: marks.pins?.includes(r.key) === true, section: section.get(r.key) };
   });
 };

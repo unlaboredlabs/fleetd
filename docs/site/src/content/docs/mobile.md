@@ -6,7 +6,7 @@ description: Use the fleetd phone app to monitor coding agents, chat with a lead
 [Get fleetd on the App Store](https://apps.apple.com/us/app/fleetd/id6828359033). Android isn't in a store yet: you can
 [build it yourself](#build), for a workspace you run yourself.
 
-The phone app shows your bots with what needs you on top, their chats as the lead writes, and approvals you answer
+The phone app shows your bots, newest first as on the desktop, with an orange dot on each that needs you, their chats as the lead writes, and approvals you answer
 from their card. Secrets, people and most workspace settings stay in the desktop app.
 
 ## Open it on your phone {#qr}

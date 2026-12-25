@@ -13,7 +13,7 @@ export { inARow } from "../../desktop/src/shared/inARow";
 export { cardOpen, wroteHere } from "../../desktop/src/shared/chatUnseen";
 export { hostNames, hostOf, projectHosts, prUrl, repoText } from "../../desktop/src/shared/gitHost";
 export { onlyHello, showBlock, SIMPLE_DESCRIPTION } from "../../desktop/src/shared/simpleBot";
-export { agentsLine, nothingPending, openTodos, readWaiting, requestsForMe, upcoming, waitingKey } from "../../desktop/src/shared/simplePanel";
+export { agentsLine, nothingPending, readWaiting, requestsForMe, upcoming, waitingKey, workList } from "../../desktop/src/shared/simplePanel";
 export type {
   AgentKeyInfo,
   AiChipModel,
@@ -298,6 +298,7 @@ export {
   latestLeadAt,
   noticeStatusOf,
   pickTransientStatus,
+  stoppedOf,
   TRANSIENT_STATUS_MS,
   transientStatusExpiryMs,
   type TransientStatus,

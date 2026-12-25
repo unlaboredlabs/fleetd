@@ -54,7 +54,7 @@
   margin-top: 3px;
   color: var(--success);
 }
-.row[data-todo="todo"] > svg { color: var(--quiet); }
+.row:is([data-work="todo"], [data-work="paused"]) > svg { color: var(--quiet); }
 .page small, .page p {
   display: block;
   color: var(--quiet);
