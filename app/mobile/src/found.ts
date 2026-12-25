@@ -2,7 +2,7 @@
 // person may read that hold the words, back to the start. The phone's own search (search.ts) answers first, from what it
 // holds; this adds to it a moment later. Pure, so it is unit-tested.
 import { whoOf } from "./chatFind";
-import type { ArtifactFormat, ChatFile, HubState, ProjectSummary, WorkspaceFindOutput } from "./desktop";
+import { inARow, type ArtifactFormat, type ChatFile, type HubState, type ProjectSummary, type WorkspaceFindOutput } from "./desktop";
 import { MAX_HITS, type Marks, type MessageHit } from "./search";
 import { keyOf, type Key } from "./store";
 
@@ -54,9 +54,19 @@ export const foundOf = (out: WorkspaceFindOutput, projects: Readonly<Record<Key,
   };
 };
 
-/** The hub's hits and the phone's own together, each message once (as the hub found it), newest first. */
-export const allHits = (hub: readonly MessageHit[], held: readonly MessageHit[]): readonly MessageHit[] => {
-  if (hub.length === 0) return held;
+/** The hub's hits and the phone's own together, each message once (as the hub found it): those with `query`'s words in a row first, then the newest. */
+export const allHits = (hub: readonly MessageHit[], held: readonly MessageHit[], query: string): readonly MessageHit[] => {
   const has = new Set(hub.map((h) => h.messageId));
-  return [...hub, ...held.filter((h) => !has.has(h.messageId))].sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0)).slice(0, MAX_HITS);
+  return [...hub, ...held.filter((h) => !has.has(h.messageId))]
+    .map((hit) => ({ hit, apart: inARow(query, [hit.snippet]) ? 0 : 1 }))
+    .sort((a, b) => a.apart - b.apart || (a.hit.at < b.hit.at ? 1 : a.hit.at > b.hit.at ? -1 : 0))
+    .slice(0, MAX_HITS)
+    .map(({ hit }) => hit);
 };
+
+/** Each kind's rows after one another: a kind whose first row says `query`'s words in a row (in its `texts`) before one whose first doesn't. */
+export const exactKindsFirst = <T>(query: string, kinds: readonly { readonly texts: readonly (string | undefined)[]; readonly rows: readonly T[] }[]): T[] =>
+  kinds
+    .map(({ texts, rows }) => ({ rows, apart: inARow(query, texts) ? 0 : 1 }))
+    .sort((a, b) => a.apart - b.apart)
+    .flatMap(({ rows }) => rows);

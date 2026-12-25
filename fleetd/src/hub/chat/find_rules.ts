@@ -94,6 +94,11 @@ export function parseWords(words: string): Term[] {
   return out;
 }
 
+/** `terms`' words in a row, as they were typed: what an exact match holds. Undefined where that is the search itself. */
+export function phraseOf(terms: Term[]): Term | undefined {
+  return terms.length < 2 ? undefined : { tokens: terms.flatMap((t) => t.tokens), prefix: terms.at(-1)!.prefix };
+}
+
 /** What `m` holds, of what `has` asks for; `pinned` is the chat's to say. */
 export function holds(m: { text: string; attachments?: AttachmentRef[] }): ChatFindHas[] {
   const out: ChatFindHas[] = [];
