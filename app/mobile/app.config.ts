@@ -25,8 +25,8 @@
 //   offers Sign In beside Use Your Own Hub. Releases set both (mobile-release.yml, and build-release.yml for their
 //   over-the-air updates); a build without them is the self-hosted app.
 // - EXPO_PUBLIC_FLEETD_SHARE_USAGE: "1" builds in what a fleetd cloud team's phone tells PostHog, and its switch in
-//   Settings (src/metricsDevice.ts); without it none of that is kept or sent. No release sets it yet: the App Store's
-//   and Google Play's privacy answers come first (.github/release/mobile-env.sh).
+//   Settings (src/metricsDevice.ts); without it none of that is kept or sent. Releases set it
+//   (.github/release/mobile-env.sh); a build someone makes themselves doesn't.
 //
 // The runtime version is the native fingerprint, which takes in this config (not the build number): the release's
 // update job (build-release.yml) resolves it with the same settings, so a build gets only bundles made for it, and a

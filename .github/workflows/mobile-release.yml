@@ -495,6 +495,10 @@ jobs:
           HOG_PERSONAL_API_KEY: ${{ secrets.POSTHOG_API_KEY }}
         run: |
           if [ ! -d maps ]; then echo "No bundle was made."; exit 0; fi
+          if [ -z "$HOG_PERSONAL_API_KEY" ]; then
+            echo "::warning::No POSTHOG_API_KEY secret: this release's errors reach PostHog without a readable place in our source."
+            exit 0
+          fi
           npx --yes hog@1.3.4 error-tracking upload --kind hermes maps
 
   testflight:

@@ -7,9 +7,9 @@ import { Platform } from "react-native";
 import { phoneMetrics, type Running } from "./metrics";
 
 /**
- * Off unless the build is made with it: with it off nothing is kept or sent, and there is no switch. No release sets it
- * until the App Store's and Google Play's privacy answers say what it sends (.github/release/mobile-env.sh), and as it
- * also changes iOS's privacy manifest (app.config.ts), an over-the-air update with it on never reaches a build without.
+ * Off unless the build is made with it, as releases are (.github/release/mobile-env.sh): with it off nothing is kept or
+ * sent, and there is no switch. As it also changes iOS's privacy manifest (app.config.ts), an over-the-air update with
+ * it on never reaches a build without.
  * Read whole by name, the only way Metro inlines it.
  */
 const BUILT = process.env.EXPO_PUBLIC_FLEETD_SHARE_USAGE === "1";
