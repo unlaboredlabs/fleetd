@@ -18,6 +18,8 @@ const started = join(home.dir, "agy-start.json");
 const agyLog = join(home.dir, "agy.log");
 const signin = join(home.dir, "agy-signed-in");
 let service: SessionService;
+/** How far the node's clock is ahead. */
+let ahead = 0;
 setDefaultTimeout(60_000);
 
 const config = (): SessionConfig => ({
@@ -29,6 +31,7 @@ const config = (): SessionConfig => ({
   fleetd: [process.execPath, join(import.meta.dir, "../../src/main.ts")],
   retryScheduleMs: [50, 50, 50],
   idleReapMs: 60_000,
+  now: () => Date.now() + ahead,
 });
 const { call, ok } = hubCalls(() => service);
 const until = <T>(what: string, fn: () => T | undefined, ms = 30_000) => waitFor(what, fn, ms);
@@ -109,6 +112,37 @@ test.skipIf(process.platform !== "linux")("background processes that end togethe
   } finally {
     await ok("stop", { sessionId: id });
     for (const path of [key, go, join(repo, "up")]) rmSync(path, { force: true });
+  }
+});
+
+test.skipIf(process.platform !== "linux")("a finished writer's worktree goes with a program it left that only waits, but not within its first hour", async () => {
+  const id = "left-server";
+  const key = join(home.dir, "node", "gemini-key.json");
+  writeFileSync(key, JSON.stringify({ value: "team-key" }), { mode: 0o600 });
+  const remove = () => call("stop", { sessionId: id, removeWorktree: true });
+  try {
+    const agent = { projectId: "p1", runtimeMode: "full-access", role: "worker", profile: "gemini", model: "gemini-4-neon", effort: "high" };
+    await ok("launch", { ...agent, sessionId: id, workspace: { type: "worktree", baseRef: "main", branch: "fleetd/left-server" }, prompt: "hi", runId: "r1" });
+    await until("the first turn", () => service.store.runs(id)[0]?.status === "completed");
+    const path = summary(id)!.worktreePath!;
+    expect(Bun.spawnSync(["mkfifo", join(path, "ready"), join(path, "release")]).exitCode).toBe(0);
+    await ok("send", { sessionId: id, runId: "r2", text: "detached-check" });
+    await until("the turn that leaves it", () => service.store.runs(id)[1]?.status === "completed");
+    const record = join(home.dir, "node", "hosts", `${id}.left`);
+    const left = await until("the program left", () => (existsSync(record) ? Number(readFileSync(record, "utf8").split(" ")[0]) || undefined : undefined));
+    // The agent isn't to be woken by it any more, but it was at work within the hour.
+    ahead = 45 * 60_000;
+    expect((await remove()).result).toMatchObject({ err: { message: expect.stringContaining("a command is still using its home") } });
+    expect(process.kill(left, 0)).toBe(true);
+    expect(existsSync(path)).toBe(true);
+    ahead = 2 * 3600_000;
+    expect((await remove()).result).toEqual({ ok: { kind: "done" } });
+    expect(existsSync(path)).toBe(false);
+    expect(() => process.kill(left, 0)).toThrow();
+  } finally {
+    ahead = 0;
+    await ok("stop", { sessionId: id });
+    rmSync(key, { force: true });
   }
 });
 
