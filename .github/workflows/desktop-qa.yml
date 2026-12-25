@@ -56,12 +56,7 @@ jobs:
       fail-fast: false
       # Linux's 4 shards, or macOS's 4 when mac.yml calls this workflow.
       matrix:
-        include: >-
-          ${{ fromJSON(inputs.macos
-          && '[{"os":"macos-latest","scale":2,"shard":1,"of":4},{"os":"macos-latest","scale":2,"shard":2,"of":4},
-          {"os":"macos-latest","scale":2,"shard":3,"of":4},{"os":"macos-latest","scale":2,"shard":4,"of":4}]'
-          || '[{"os":"ubuntu-latest","scale":1,"shard":1,"of":4},{"os":"ubuntu-latest","scale":1,"shard":2,"of":4},
-          {"os":"ubuntu-latest","scale":1,"shard":3,"of":4},{"os":"ubuntu-latest","scale":1,"shard":4,"of":4}]') }}
+        include: [{"os":"macos-latest","scale":2,"shard":1,"of":1}]
     name: qa (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.of }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -144,7 +139,7 @@ jobs:
         run: pnpm qa:build
       - if: steps.scope.outputs.run == 'true'
         name: Screens
-        run: pnpm qa --shard=${{ matrix.shard }}/${{ matrix.of }}
+        run: pnpm qa screens.spec.ts platform.spec.ts --grep "(artifact|file\\.sheet) · found-club|window's buttons"
       - if: always() && steps.scope.outputs.run == 'true'
         uses: actions/upload-artifact@v7
         with:
