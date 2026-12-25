@@ -143,6 +143,10 @@ impl State {
         self.open.as_ref().and_then(|o| self.find(&o.bot, &o.session))
     }
 
+    fn opened(&self, session: &str) -> bool {
+        self.open.as_ref().is_some_and(|o| o.session == session)
+    }
+
     fn put(&mut self, session: Session) {
         let Some(list) = self.lists.get_mut(&session.bot) else {
             return;
@@ -474,6 +478,8 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
                 list.waits.push(*wait);
             }
         }
+        // Of one that was open before, it says nothing of this one.
+        Heard::Live(Live { session, .. }) | Heard::Away { session, .. } if !me.opened(&session) => {}
         Heard::Live(live) => {
             me.away = None;
             live::addressed(&mut me.here, live.url.as_deref());

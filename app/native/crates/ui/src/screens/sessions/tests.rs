@@ -330,6 +330,28 @@ fn an_address_goes_with_enter_and_escape_brings_the_pages_own_back() {
 }
 
 #[test]
+fn what_comes_late_of_the_screen_before_says_nothing_of_this_one() {
+    let mut w = window(mine(session("S1")));
+    let live = |session: &str, url: &str| {
+        Heard::Live(Live {
+            session: session.into(),
+            control: Control::Human,
+            width: 960,
+            height: 600,
+            url: Some(url.into()),
+        })
+    };
+    heard(&mut w.rt.state, live("S1", "https://shop.example.com/"));
+    heard(&mut w.rt.state, live("S0", "https://before.example.com/"));
+    heard(&mut w.rt.state, Heard::Away { session: "S0".into(), machine: "lab".into() });
+    let me = &w.rt.state.screens.sessions;
+    assert_eq!(me.here.address.text, "https://shop.example.com/");
+    assert!(me.live.as_ref().is_some_and(|l| l.session == "S1") && me.away.is_none());
+    heard(&mut w.rt.state, Heard::Away { session: "S1".into(), machine: "lab".into() });
+    assert_eq!(w.rt.state.screens.sessions.away.as_deref(), Some("lab"));
+}
+
+#[test]
 fn a_phone_is_pressed_looked_closer_at_and_then_takes_hands_again() {
     let mut w = window(iphone());
     w.press("phone.home");
