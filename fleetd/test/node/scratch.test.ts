@@ -102,6 +102,7 @@ test("startup claims a pre-upgrade Bun cache even after the last worktree is gon
     mkdirSync(unknown, { recursive: true });
     writeFileSync(join(cache, "package"), Buffer.alloc(8192));
     await kit.reopen();
+    await kit.service.housekeep();
     expect(kit.service.storage.entry(cache)?.kind).toBe("bun-cache");
     expect(kit.service.storage.entry(unknown)).toBeNull();
     await kit.service.storage.pruneBunCaches(() => false, 1);

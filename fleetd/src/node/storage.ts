@@ -301,10 +301,23 @@ export class Storage {
     }
   }
 
-  async reconcile(start = false): Promise<void> {
+  /** At a start, moves what only the node before this one used out of the way; `reconcile` deletes it. */
+  setAside(): void {
+    for (const entry of this.entries()) {
+      if (entry.trash || !["profile", "transfer", "node-temp"].includes(entry.kind) || entry.path === process.env.TMPDIR) continue;
+      try {
+        this.detach(entry, []);
+      } catch (error) {
+        console.warn(`Storage kept ${entry.path}: ${error}`);
+      }
+    }
+  }
+
+  async reconcile(stopping: () => boolean = () => false): Promise<void> {
     this.pruneReceipts();
     this.db.exec("PRAGMA incremental_vacuum(128)");
     for (const entry of this.entries()) {
+      if (stopping()) return;
       try {
         if (entry.kind === "bun-cache" && entry.trash && entry.path !== entry.trash && identity(entry.path) === entry.identity) {
           this.db.transaction(() => {
@@ -313,7 +326,7 @@ export class Storage {
           })();
           continue;
         }
-        if (entry.trash || (start && ["profile", "transfer", "node-temp"].includes(entry.kind) && entry.path !== process.env.TMPDIR)) {
+        if (entry.trash) {
           await this.erase(entry.path);
         } else {
           const info = await lstat(entry.path).catch((error: NodeJS.ErrnoException) => {

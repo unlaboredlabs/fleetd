@@ -1,7 +1,7 @@
 // Adding a project, the machine's half (cli/setup/detect.rs): find checkouts, look
 // at one. Clones and `gh repo list` are ../actions/clone.ts's.
-import { type Dirent, existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
-import { readFile, readdir, stat } from "node:fs/promises";
+import { type Dirent, existsSync, readFileSync, readdirSync } from "node:fs";
+import { readFile, readdir, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { defaultBranch, git as runGit, hasHead } from "../worktree/index.ts";
 
@@ -11,9 +11,10 @@ export const PARTIAL = ".fleetd-partial-";
 export const REPO_ROOTS = ["src", "code", "projects", "dev", "Developer", "repos", "git"];
 
 /** Removes clones a previous node process left half done (`<dest>.fleetd-partial-<addId>`), under the usual source
- * dirs, two levels down. Run at start, before any clone. How many it removed. */
-export function removePartials(home: string): number {
-  let removed = 0;
+ * dirs, two levels down. Lists them before it returns, as it runs at start, before any clone, and deletes them behind
+ * the node's other work. How many it removed. */
+export async function removePartials(home: string): Promise<number> {
+  const partials: string[] = [];
   let dirs = REPO_ROOTS.map((r) => join(home, r));
   for (let depth = 0; depth < 2 && dirs.length; depth++) {
     const next: string[] = [];
@@ -25,16 +26,14 @@ export function removePartials(home: string): number {
       for (const e of entries) {
         if (!e.isDirectory()) continue;
         const path = join(dir, e.name);
-        if (e.name.includes(PARTIAL)) {
-          try {
-            rmSync(path, { recursive: true, force: true });
-            removed++;
-          } catch {}
-        } else if (!existsSync(join(path, ".git"))) next.push(path);
+        if (e.name.includes(PARTIAL)) partials.push(path);
+        else if (!existsSync(join(path, ".git"))) next.push(path);
       }
     }
     dirs = next;
   }
+  let removed = 0;
+  for (const path of partials) await rm(path, { recursive: true, force: true }).then(() => removed++, () => {});
   return removed;
 }
 

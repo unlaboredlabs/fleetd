@@ -4,7 +4,7 @@
 import { ioMessage } from "../cli/common.ts";
 import { refreshOwnUnit } from "../cli/setup/units.ts";
 import { createHash } from "node:crypto";
-import { chmodSync, type Dirent, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CAP } from "./wire.ts";
 import { hostToken } from "./actions/calls.ts";
@@ -104,19 +104,11 @@ export function clearHold(home: string): void {
   emptyHeld(home);
 }
 
-/** What a stopped node left that nothing uses now: its remote-screen work folders and the Telegram state of an
- * older node (D339). Mac forwarders belong to the surviving sessions. Kept browser profiles still where they
+/** What a stopped node left that nothing uses now, as far as it is quick: the Telegram state of an older node (D339).
+ * The rest goes behind the link (sessions' `housekeep`). Mac forwarders belong to the surviving sessions. Kept browser profiles still where they
  * were before D310 move to where every project's are (own_homes.ts). Stale pins are self_exe.ts's. */
 export function startupCleanups(home: string): void {
   if (findAgentDevice(home)) writeWrapper(home);
-  let sessions: Dirent[] = [];
-  try {
-    sessions = readdirSync(join(home, "sessions"), { withFileTypes: true });
-  } catch {}
-  for (const entry of sessions) {
-    if (!entry.isDirectory()) continue;
-    rmSync(join(home, "sessions", entry.name, "device-work"), { recursive: true, force: true });
-  }
   rmSync(join(home, "telegram"), { recursive: true, force: true });
   moveKeptProfiles(home);
 }
