@@ -100,6 +100,28 @@ test("a wrapper never runs another fleetd wrapper as the tool, and says so when 
   expect(none.stderr.toString()).toContain("no git on PATH");
 });
 
+test("a stand-in earlier on PATH that runs the wrapper for the rest ends at the real tool", () => {
+  const m = machine();
+  m.hold("ghs_first");
+  const wrapper = join(binDir(m.home), "git");
+  // As a test's stand-in is made: it does one thing itself, and hands the rest to the `git` it found on PATH.
+  const standin = join(m.home, "..", "standin");
+  mkdirSync(standin);
+  writeFileSync(join(standin, "git"), `#!/bin/sh\ncase "$1" in bundle) echo stand-in; exit 3 ;; esac\nexec ${wrapper} "$@"\n`, { mode: 0o755 });
+  const run = (args: string[]) => {
+    const r = Bun.spawnSync(["git", ...args], { env: { ...m.env, PATH: `${standin}:${m.env.PATH}` }, stdout: "pipe", stderr: "pipe", timeout: 10_000 });
+    return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
+  };
+  expect(run(["bundle", "create"])).toEqual({ code: 3, out: "stand-in\n", err: "" });
+  expect(run(["push"])).toEqual({ code: 0, out: "git ghs_first", err: "" });
+  // Run by its path where nothing follows its folder on PATH, or its folder isn't on it: the first one there is.
+  const tools = m.env.PATH!.split(":")[1]!;
+  for (const PATH of [`${tools}:${binDir(m.home)}`, tools]) {
+    const r = Bun.spawnSync([wrapper, "push"], { env: { ...m.env, PATH }, stdout: "pipe", stderr: "pipe" });
+    expect(r.stdout.toString()).toBe("git ghs_first");
+  }
+});
+
 test("a session in a hosted box has the renewed token in its box before its ask is answered, and none sent for a refusal", async () => {
   const events: string[] = [];
   const toBox = async (session: string) => {

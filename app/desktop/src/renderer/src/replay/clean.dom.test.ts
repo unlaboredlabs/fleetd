@@ -18,6 +18,12 @@ const clean = (event: object) => {
   return out as { data: Record<string, unknown> } | undefined;
 };
 
+it("keeps the one id the app's page is laid out by, and no other", () => {
+  const page = clean({ type: 2, data: { node: element(1, "div", { id: "root" }, [element(2, "div", { id: "root-of-zanzibar" })]) } });
+  expect(page?.data["node"]).toMatchObject({ attributes: { id: "root" }, childNodes: [{ attributes: {} }] });
+  expect(JSON.stringify(page)).not.toContain("zanzibar");
+});
+
 it("keeps a page's shape and the app's own styles, and no word, address, name or id of it", () => {
   const attributes = {
     class: `row ${NAME}`, id: NAME, title: NAME, alt: NAME, "aria-label": NAME, href: `https://${NAME}`, src: NAME, name: NAME, value: NAME,
