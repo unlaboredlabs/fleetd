@@ -95,7 +95,7 @@ const LEAD_KEEP = `fleetd: how to compact this lead's conversation. A person may
 Write these sections under these headings, each point in a line or two:
 - Open questions: yours to the person and theirs to you, and agents' questions to you (ask_lead), not yet answered. Quote what was asked, with who and its id.
 - Promises: what you told the person you'd do, report or ask, and when or after what.
-- Corrections and rules: what the person gave in this conversation that still holds and isn't in your memory: in their words, however old, each once. What they stopped or put on hold belongs here.
+- Corrections and rules: what the person gave in this conversation that still holds and isn't in your memory: in their words, however old, each once. Everything they cancelled, stopped or put on hold belongs here too, each by name and id, also when a rule covers it.
 - Open orders: id, title, the next step, and what it waits for (agent, PR, person, time) with its id. Add only what fleetd doesn't know: a limit in its brief that the next step must respect, why you chose something, or what you told an agent that changes its task.
 - Follow-ups: what you set up yourself, with ids.
 - Next: what you were doing, and the person's last message quoted if you haven't finished with it.

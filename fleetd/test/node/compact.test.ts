@@ -207,6 +207,7 @@ test("a lead's summary keeps what fleetd can't hand out again, and shortens that
   expect(sections.map((l) => l.slice(2).split(":")[0])).toEqual(["Open questions", "Promises", "Corrections and rules", "Open orders", "Follow-ups", "Next"]);
   expect(sections[0]).toContain("yours to the person and theirs to you, and agents' questions to you");
   expect(sections[2]).toContain("in their words, however old");
+  expect(sections[2]).toContain("Everything they cancelled, stopped or put on hold belongs here too, each by name and id");
   expect(sections[3]).toContain("the next step, and what it waits for");
   expect(keep).toContain('shorten "Open orders" first, never the three before it');
 });
