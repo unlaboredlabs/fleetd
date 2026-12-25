@@ -5443,6 +5443,15 @@ exec /bin/sh "$@"
     return out;
   }
 
+  /** The workspace removed this machine: every session ends for good, with whatever its turns left running. Their
+   * folders stay as they are, unpushed work included. How many agents were stopped. */
+  async leave(): Promise<number> {
+    const stopped = this.#live.size;
+    await this.stopAll();
+    await killOrphans(this.config.home, { hosts: [], sessions: new Set(), known: new Set(this.store.sessions().map((row) => row.summary.sessionId)) });
+    return stopped;
+  }
+
   /** Ends every session for good (tests, `machine remove`): each host is stopped with its claude. */
   async stopAll(): Promise<void> {
     for (const turn of this.#verifying.values()) turn.abort.abort();
