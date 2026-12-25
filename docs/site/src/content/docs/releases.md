@@ -109,7 +109,8 @@ fleetd release v1
 
 Each `rollout.json` written also gets a higher `serial` than the one before it. A release job that carries anything
 on from what was published before (a build that left the app alone, a rollout step, a stapled app) reads it from the
-signed file, checked, and stops when that file doesn't check.
+signed file, checked, and stops when that file doesn't check. In fleetd's own repo it also stops when the signed file
+isn't there: a `release.json` or a `rollout.json` with no signed file beside it is not read in its place.
 
 `fleetd update`, a workspace, its machines and `fleetd machine add` take a release only from these files: the build
 and its checksums out of `release.signed`, the rollout out of `rollout.signed`, each signed by a certificate listed

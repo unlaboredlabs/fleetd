@@ -46,6 +46,18 @@ if (cmd === "view") {
   else console.log(JSON.stringify(names.map((name) => ({ name, createdAt: statSync(join(dir, name)).mtime.toISOString() }))));
 } else if (cmd === "download") {
   const name = flag("-p");
+  // GH_BACK=<file>: a rollout.signed that isn't there is back (from <file>) right after this ask found none, once: the
+  // moment another run's upload has it off the release.
+  const back = process.env.GH_BACK;
+  if (back && name === "rollout.signed" && !existsSync(join(dir, name)) && existsSync(back)) {
+    copyFileSync(back, join(root, ".back"));
+    rmSync(back);
+    fail("no assets match the file pattern");
+  }
+  if (name === "rollout.signed" && existsSync(join(root, ".back"))) {
+    copyFileSync(join(root, ".back"), join(dir, name));
+    rmSync(join(root, ".back"));
+  }
   if (!existsSync(join(dir, name))) fail("no assets match the file pattern");
   mkdirSync(flag("-D"), { recursive: true });
   copyFileSync(join(dir, name), join(flag("-D"), name));
@@ -251,18 +263,39 @@ test("a signed file that doesn't check stops every run, with both files left as 
   }
 });
 
-test("a release with no signed file yet gets one from its rollout.json: the first signed write, and one cut short", async () => {
-  const f = fresh("first");
+test("fleetd's own repo never reads a rollout.json that has no signed file beside it: the run waits for it, then stops", async () => {
+  const f = fresh("unsigned");
   await rollout(["add"], f.dist, f.add);
   await rollout(["urgent", "0.9.20"], ROOT, { GH_ROOT: f.root });
+  const good = readFileSync(f.edge("rollout.signed"));
   const settled = readFileSync(f.edge("rollout.json"), "utf8");
-  // The release as it was before signed files, or an upload cut short after GitHub removed the old file.
-  rmSync(f.edge("rollout.signed"));
-  await rollout(["tick"], ROOT, { GH_ROOT: f.root });
+  // The signed file is gone, and the rollout.json left holds a build's other checksum: nothing of it is signed.
+  const other = settled.replace("e".repeat(64), "f".repeat(64));
+  const stopped = "edge has a rollout.json and no rollout.signed: an unsigned rollout is not read, and nothing is written from it";
+  mkdirSync(join(f.root, "build-0.9.21"), { recursive: true });
+  const next = { ...f.add, BUILD: "0.9.21", VERSION: "0.9.21+20261224.2222222", RELEASE_SHA: "2".repeat(40) };
+  for (const args of [["tick"], ["halt", "0.9.20"], ["add"]]) {
+    rmSync(f.edge("rollout.signed"), { force: true });
+    writeFileSync(f.edge("rollout.json"), other);
+    await expect(rollout(args, args[0] === "add" ? f.dist : ROOT, args[0] === "add" ? next : { GH_ROOT: f.root })).rejects.toThrow(stopped);
+    expect([args[0], existsSync(f.edge("rollout.signed")), readFileSync(f.edge("rollout.json"), "utf8")]).toEqual([args[0], false, other]);
+  }
+  // Another run's upload has the signed file off the release for a moment: it is read once it is back.
+  const back = join(f.root, "back.signed");
+  writeFileSync(back, good);
+  await rollout(["halt", "0.9.20"], ROOT, { GH_ROOT: f.root, GH_BACK: back });
+  expect(existsSync(back)).toBe(false);
   expect(f.signed()).toBe(readFileSync(f.edge("rollout.json"), "utf8"));
-  expect(parseRollout(f.signed()).serial!).toBeGreaterThan(parseRollout(settled).serial!);
-  expect({ ...parseRollout(f.signed()), serial: 0 }).toEqual({ ...parseRollout(settled), serial: 0 });
-});
+  expect([parseRollout(f.signed()).builds[0]!.sha256, parseRollout(f.signed()).builds[0]!.haltedAt !== undefined]).toEqual([{ "fleetd-bun-linux-x64": "e".repeat(64) }, true]);
+  // A fork that signs reads its rollout.json until it has a signed file: its first signed write.
+  rmSync(f.edge("rollout.signed"));
+  const before = readFileSync(f.edge("rollout.json"), "utf8");
+  await rollout(["tick"], ROOT, { GH_ROOT: f.root, GITHUB_REPOSITORY: "someone/fleetd" });
+  expect(f.signed()).toBe(readFileSync(f.edge("rollout.json"), "utf8"));
+  expect(parseRollout(f.signed()).serial!).toBeGreaterThan(parseRollout(before).serial!);
+  expect({ ...parseRollout(f.signed()), serial: 0 }).toEqual({ ...parseRollout(before), serial: 0 });
+  // In real time each stop waits three settles first.
+}, 120_000);
 
 test("a write another run's signed file crossed is made again: the build is in both files when add ends", async () => {
   const f = fresh("crossed");
