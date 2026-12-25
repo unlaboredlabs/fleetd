@@ -162,6 +162,7 @@ export { signInWait, WHY_COMPUTER, type SignInWait } from "../../desktop/src/sha
 export { CONNECT_NOTE, PICK_NOTE, SERVICE_ACCOUNTS, loginPicker, type PickedSignIn, type SignInPicker } from "../../desktop/src/shared/signInPicker";
 export { artifactTarget, botNamed } from "../../desktop/src/shared/artifactTarget";
 export { settingsPath } from "../../desktop/src/shared/settingsPages";
+export { countOf as toolOptionsCount, listed } from "../../desktop/src/renderer/screens/settings/tool-options/model";
 export { CODE_SHAPE, hubOrigin, normalizeCode, type PairFailure } from "../../desktop/src/shared/pairing";
 export { initials, tintIndex } from "../../desktop/src/shared/avatar";
 export { glyphOf, kindOf, mimeOfFile, TAKES, type FileGlyph } from "../../desktop/src/shared/files";
