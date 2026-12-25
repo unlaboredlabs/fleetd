@@ -81,13 +81,13 @@ export interface AgentLine {
   readonly reason?: string | undefined;
 }
 
-const agentLine = (row: AgentRow): AgentLine => ({
+const agentLine = (row: AgentRow, nowMs: number): AgentLine => ({
   id: row.laneId,
   taskId: row.taskId,
   title: row.role === "lead" ? "Lead" : row.title.replace(/^review #/u, "Review #"),
   model: agentModel(row),
   state: row.status,
-  status: agentStatus(row),
+  status: agentStatus(row, nowMs),
   endedAt: row.endedAt,
   lead: row.role === "lead",
   startedAt: row.startedAt,
@@ -95,22 +95,22 @@ const agentLine = (row: AgentRow): AgentLine => ({
 });
 
 /** What runs now, the lead first, then the rest as the hub lists them; ended ones are left out (recentlyEnded lists them). */
-export const agentLines = (agents: readonly AgentRow[]): AgentLine[] =>
+export const agentLines = (agents: readonly AgentRow[], nowMs: number): AgentLine[] =>
   agents
     .filter((a) => !hasEnded(a))
     .sort((a, b) => Number(b.role === "lead") - Number(a.role === "lead"))
-    .map(agentLine);
+    .map((row) => agentLine(row, nowMs));
 
 export const agentGroups = (agents: readonly AgentRow[], nowMs: number) => {
   const attention: AgentLine[] = [];
   const active: AgentLine[] = [];
   const idle: AgentLine[] = [];
-  for (const agent of agentLines(agents)) {
+  for (const agent of agentLines(agents, nowMs)) {
     if (agent.state === "idle") idle.push(agent);
     else if (agent.state === "waiting" || agent.state === "stalled" || agent.state === "parked") attention.push(agent);
     else active.push(agent);
   }
-  return { attention, active, idle, finished: recentlyEnded(agents, nowMs).map(agentLine) };
+  return { attention, active, idle, finished: recentlyEnded(agents, nowMs).map((row) => agentLine(row, nowMs)) };
 };
 
 const PHASE: Record<OrderCard["phase"], string> = {
@@ -204,12 +204,12 @@ export interface DeleteWords {
 /**
  * The delete's confirm, the same for every project and in the desktop's own words (`deleteWords`): everything fleetd
  * keeps for it is erased, its folder too when ticked. Uncommitted changes it would lose are named apart (`unsaved`); the
- * confirm always asks for its name.
+ * confirm always asks for its name. `everyone`: who loses it, in a workspace of more than one person.
  */
-export const deleteWords = (p: ProjectSummary, settings: ProjectSettings): DeleteWords => {
+export const deleteWords = (p: ProjectSummary, settings: ProjectSettings, everyone?: string): DeleteWords => {
   const unsaved = (settings.worktrees?.worktrees ?? []).filter((w) => w.uncommitted).map((w) => w.branch ?? tilde(w.path));
   const path = tilde(settings.workspaceRoot);
-  const { message, folder } = eraseWords(p.title, p.machineId === RUNNER_ID, path);
+  const { message, folder } = eraseWords(p.title, p.machineId === RUNNER_ID, path, everyone);
   const label = folder?.label.endsWith(`, ${path}`) ? folder.label.slice(0, -(path.length + 2)) : folder?.label;
   return { title: `Delete ${p.title}?`, message, button: "Delete Bot", unsaved, ...(folder === undefined || label === undefined ? {} : { folder: { label, path, note: folder.note } }) };
 };

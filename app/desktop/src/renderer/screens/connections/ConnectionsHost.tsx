@@ -36,7 +36,7 @@ export function ConnectionsHost() {
   useCommands(commands, []);
   return open ? (
     <Arriving fallback={null}>
-      <ConnectionsSheet onClose={closeConnections} />
+      <ConnectionsSheet onClose={closeConnections} connect={open === true ? undefined : open} />
     </Arriving>
   ) : null;
 }

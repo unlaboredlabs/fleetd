@@ -20,7 +20,7 @@ const appPair = (hub: string, expiresAt = "2026-10-19T08:10:00Z") => JSON.string
 
 const setup = (
   answer: (url: string) => Response | Error,
-  opts: { file?: FileRead; connect?: ConnectOutcome; firstRun?: boolean } = {},
+  opts: { file?: FileRead; connect?: ConnectOutcome; firstRun?: boolean; listed?: ReturnType<PairingDeps["listed"]> } = {},
 ): { service: PairingService; seen: Seen } => {
   const seen: Seen = { requests: [], connected: [], removed: [] };
   const fetch: Fetch = (url, init) => {
@@ -34,6 +34,7 @@ const setup = (
       seen.connected.push([url, key]);
       return opts.connect ?? { ok: true };
     },
+    listed: () => opts.listed ?? null,
     firstRun: () => opts.firstRun ?? true,
     appPairFile: FILE,
     readFile: () => Promise.resolve(opts.file ?? { ok: false, missing: true }),
@@ -64,6 +65,32 @@ describe("a typed code", () => {
     expect(JSON.stringify(request?.init.headers).toLowerCase()).not.toContain("authorization");
     expect(JSON.parse(request?.init.body as string)).toEqual({ code: "ABCD-2345", deviceName: "devbox" });
     expect(seen.connected).toEqual([["http://100.64.0.1:4790", "fld_test"]]);
+  });
+});
+
+describe("an opened link", () => {
+  const at = { hub: "http://100.64.0.1:4790", code: "ABCD-2345" };
+  const said = { state: "open", person: "Max", role: "member", own: false, invitedBy: "Ada", workspace: "Lantern Workshop" };
+
+  it("asks the workspace what it leads to, and burns nothing", async () => {
+    const { service, seen } = setup(byPath({ "/pair/look": json(200, { kind: "invite", ...said }) }));
+    expect(await service.look(at)).toEqual({ kind: "invite", invite: said });
+    expect(seen.requests.map((r) => r.url)).toEqual(["http://100.64.0.1:4790/pair/look"]);
+    expect(seen.connected).toEqual([]);
+  });
+
+  it("knows the workspace this app is already in, unless its key was refused", async () => {
+    const answer = byPath({ "/pair/look": json(200, { kind: "invite", ...said }) });
+    const listed = { id: "hub", label: "Lantern Workshop", refused: false };
+    expect(await setup(answer, { listed }).service.look(at)).toMatchObject({ here: { id: "hub", label: "Lantern Workshop" } });
+    expect(await setup(answer, { listed: { ...listed, refused: true } }).service.look(at)).not.toHaveProperty("here");
+  });
+
+  it("goes on to the form for a workspace too old to say, and says when the code is unknown or nothing answers", async () => {
+    expect(await setup(byPath({ "/pair/look": json(404, {}) })).service.look(at)).toEqual({ kind: "code" });
+    const unknown = { code: "pair_code_invalid", message: "This code isn't valid.", fix: "Ask for a new one." };
+    expect(await setup(byPath({ "/pair/look": json(404, unknown) })).service.look(at)).toEqual({ kind: "failed", reached: true, failure: unknown });
+    expect(await setup(() => new TypeError("fetch failed")).service.look(at)).toMatchObject({ kind: "failed", reached: false });
   });
 });
 

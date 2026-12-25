@@ -279,10 +279,18 @@ test("a publish that didn't build the app carries its checksums on from the sign
     expect(stopped.said).toContain("edge's release.signed doesn't check against fleetd's release certificates");
     expect(existsSync(stopped.releases)).toBe(false);
   }
-  // Before the first signed release there is only release.json: it carries on once, into the first signed file.
-  const first = publish(env, { "release.json": otherJson, SHA256SUMS: "" });
+  // A release.json with no signed file beside it: fleetd's own repo stops with nothing uploaded, never signing what
+  // it holds.
+  const unsigned = publish(env, { "release.json": otherJson, SHA256SUMS: "" });
+  expect([unsigned.status, unsigned.said]).toEqual([1, expect.stringContaining("has a release.json and no release.signed: nothing is carried on from an unsigned file")]);
+  expect(existsSync(unsigned.releases)).toBe(false);
+  // A fork's carries on, into its first signed file once it has a key, and unsigned without one.
+  const first = publish({ ...env, GITHUB_REPOSITORY: "someone/fleetd" }, { "release.json": otherJson, SHA256SUMS: "" });
   expect(first.status).toBe(0);
   expect([read(first.releases).sha256[app], read(first.releases).appVersion]).toEqual(["b".repeat(64), "0.9.17+20261221.4444444"]);
+  const plain = publish({ GITHUB_REPOSITORY: "someone/fleetd" }, { "release.json": otherJson, SHA256SUMS: "" });
+  expect([plain.status, existsSync(join(plain.releases, "edge/release.signed"))]).toEqual([0, false]);
+  expect((JSON.parse(readFileSync(join(plain.releases, "edge/release.json"), "utf8")) as Release).sha256[app]).toBe("b".repeat(64));
 });
 
 /** staple-sign.sh for the app zip on a release set of its own (releases/edge/ under `dir`, a stand-in gh over it). */
@@ -336,10 +344,11 @@ test("after stapling, the signed release file gets the stapled zip's checksum an
     expect([stopped.status, stopped.said]).toEqual([1, expect.stringContaining("edge's release.signed doesn't check against fleetd's release certificates")]);
     expect([Buffer.from(readFileSync(edge("release.signed"))).equals(Buffer.from(unchecked)), readFileSync(edge("release.json"), "utf8")]).toEqual([true, json(was, other)]);
   }
-  // No signed file yet: none is made from release.json here; the next publish signs the first.
-  put(undefined, json(now));
-  expect(stapleSign(dir, [zip, was, now], env)).toEqual({ status: 0, said: expect.stringContaining("has no release.signed yet") });
-  expect(existsSync(edge("release.signed"))).toBe(false);
+  // No signed file: fleetd's own repo stops, and none is made from release.json; a fork's next publish signs its first.
+  put(undefined, json(now, other));
+  expect(stapleSign(dir, [zip, was, now], env)).toEqual({ status: 1, said: expect.stringContaining("edge has no release.signed: the stapled") });
+  expect(stapleSign(dir, [zip, was, now], { ...env, GITHUB_REPOSITORY: "someone/fleetd" })).toEqual({ status: 0, said: expect.stringContaining("has no release.signed yet") });
+  expect([existsSync(edge("release.signed")), readFileSync(edge("release.json"), "utf8")]).toEqual([false, json(now, other)]);
   // Without the key fleetd's own repo stops, and a fork's files stay unsigned.
   put(signFile("release", json(was), KEY.key), json(was));
   expect(stapleSign(dir, [zip, was, now], { RELEASE_CERTS: env.RELEASE_CERTS, GITHUB_REPOSITORY: "unlaboredlabs/fleetd" }).status).toBe(1);

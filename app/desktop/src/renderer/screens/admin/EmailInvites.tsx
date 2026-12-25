@@ -12,8 +12,9 @@ import type { PairFailure } from "../../../shared/pairing";
 import { Button, Input, Select, Text } from "../../ui";
 import { useHub, useSeveralHubs } from "../../src/data/react";
 import { useLive } from "../settings/hub";
-import { HintLines, SettingsList, SettingsListRow, SettingsRow, SettingsSection } from "../settings/parts";
+import { SettingsList, SettingsListRow, SettingsRow, SettingsSection } from "../settings/parts";
 import { useReveal } from "../settings/search";
+import { useInvitePays } from "../settings/yourWork";
 import { expiresLine, ROLE_HELP, roleWord } from "./model";
 import s from "../settings/settings.module.css";
 import a from "./admin.module.css";
@@ -74,6 +75,7 @@ function EmailInviteForm({ onCancel }: { onCancel: () => void }) {
   const [busy, setBusy] = useState(false);
   const [line, setLine] = useState<{ text: string; refused: boolean } | null>(null);
   const emailId = useId();
+  const pays = useInvitePays(role);
   const send = () => {
     const typed = email.trim();
     if (typed === "") {
@@ -139,7 +141,7 @@ function EmailInviteForm({ onCancel }: { onCancel: () => void }) {
       {/* The same choice as each person's row, so a role is picked one way on the page. */}
       <SettingsRow
         title="Role"
-        hint={<HintLines lines={ROLES.map((r) => [roleWord(r), ROLE_HELP[r]] as const)} />}
+        line={pays === undefined ? ROLE_HELP[role] : `${ROLE_HELP[role] ?? ""} ${pays}`}
         control={<Select aria-label="Role" className={a.role} value={role} options={ROLES.map((r) => ({ value: r, label: roleWord(r) }))} onValueChange={(v) => setRole(v === "admin" ? "admin" : "member")} />}
       />
     </form>

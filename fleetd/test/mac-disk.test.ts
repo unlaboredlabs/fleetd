@@ -33,7 +33,7 @@ import { Desktops } from "../src/node/desktop/index.ts";
 import type { Screen } from "../src/node/desktop/screen.ts";
 import { host as macHost } from "../src/node/mac_tool/index.ts";
 import { answerAsk, BUILD_ROOM, holdersPath, reserveBuild, reservedBytes, reserveMacBoot, reserveMacDisk } from "../src/node/mac_tool/disk.ts";
-import { workRoot } from "../src/node/mac_tool/spotlight.ts";
+import { PURGE_SCRIPT, workRoot } from "../src/node/mac_tool/spotlight.ts";
 import { tempHome } from "./helpers.ts";
 import { testNode } from "./node_helpers.ts";
 
@@ -1247,6 +1247,25 @@ test("macOS is asked for its search index's space well before a build waits, and
   expect(asked.length).toBe(2);
   await sweepAt(now + PURGE_AGAIN + 1);
   expect(asked.length).toBe(3);
+});
+
+// Dec 25: the first sweep on the Mac freed 5 GB, read it as nothing and left the index alone for 6 hours.
+test("space macOS goes on freeing after its call gave up waiting counts as freed", () => {
+  const index = "com.apple.metadata.mds.cachedelete";
+  const ask = (doneAfter: number) => {
+    let waited = 0;
+    const ObjC = { import() {}, bindFunction() {}, deepUnwrap: (value: unknown) => value };
+    const $ = Object.assign((value: unknown) => value, {
+      NSBundle: { bundleWithPath: () => ({ load: true }) },
+      CacheDeleteCopyItemizedPurgeableSpaceWithInfo: () => ({ [index]: waited < doneAfter ? 12.4e9 : 7.4e9 }),
+      CacheDeletePurgeSpaceWithInfoSync() {},
+    });
+    const run = new Function("ObjC", "$", "delay", `${PURGE_SCRIPT}; return run;`)(ObjC, $, (s: number) => (waited += s));
+    return { freed: Number(run([String(PURGE)])), waited };
+  };
+  expect(ask(73)).toEqual({ freed: 5e9, waited: 80 });
+  // Nothing to give: it stops looking.
+  expect(ask(Infinity)).toEqual({ freed: 0, waited: 300 });
 });
 
 test("agents' folders move out of the Mac's search index while a job runs in them, their old paths still working", async () => {

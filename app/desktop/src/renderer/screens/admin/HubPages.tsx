@@ -35,6 +35,7 @@ import s from "../settings/settings.module.css";
 import a from "./admin.module.css";
 
 const People = preloadable(() => import("./People").then((m) => m.People));
+const Members = preloadable(() => import("./Members").then((m) => m.Members));
 const Signin = preloadable(() => import("./Signin").then((m) => m.Signin));
 const Usage = preloadable(() => import("./Usage").then((m) => m.Usage));
 const Billing = preloadable(() => import("./Billing").then((m) => m.Billing));
@@ -61,7 +62,7 @@ export const preloadHubTab = (tab: string): Promise<void> => {
   switch (tab) {
     case "hub.people":
     case "hub.signin":
-      return Promise.all([People.preload(), Signin.preload()]).then(ignore, ignore);
+      return Promise.all([People.preload(), Members.preload(), Signin.preload()]).then(ignore, ignore);
     case "hub.usage":
     case "hub.billing":
       return Promise.all([Usage.preload(), Billing.preload(), DeleteWorkspace.preload()]).then(ignore, ignore);
@@ -109,13 +110,13 @@ export const HubMark = ({ hub }: { hub: HubView }) =>
   hub.color === undefined ? null : <span className={a.hubMark} style={{ background: HUB_COLOR[hub.color] }} aria-hidden />;
 
 /**
- * A hub to manage: listed when this person administers it there (and the one managed now, whatever its answer); on
- * Billing, only a hub that has it, so no choice leads to a page that isn't there.
+ * A hub to manage: listed when this person administers it there (and the one managed now, whatever its answer), or on
+ * People, which each member reads; on Billing, only a hub that has it, so no choice leads to a page that isn't there.
  */
 function HubChoice({ hub, tab, current, onPick }: { hub: HubView; tab: HubTab; current: boolean; onPick: () => void }) {
   const administers = useAdministers();
   const billing = useBillingShown(tab === "hub.billing" && !current);
-  if (!current && (!administers || (tab === "hub.billing" && !billing))) return null;
+  if (!current && ((!administers && tab !== "hub.people") || (tab === "hub.billing" && !billing))) return null;
   return (
     <button type="button" className={a.hubChoice} aria-current={current ? "page" : undefined} data-admin-hub={hub.id} onClick={onPick}>
       <HubMark hub={hub} />
@@ -126,7 +127,7 @@ function HubChoice({ hub, tab, current, onPick }: { hub: HubView; tab: HubTab; c
   );
 }
 
-/** The Hub page the route names, for an owner or admin; anyone else who follows a link here is told why not. */
+/** The Hub page the route names, for an owner or admin; anyone else gets People to read, and is told why not of the rest. */
 export function HubPage({ tab, route }: { tab: HubTab; route: SettingsRoute }) {
   const role = useHubRole();
   // While hub_info is asked with nothing held (the last ask failed), the page stays as the last answer had it, so what
@@ -150,12 +151,13 @@ function Managing({ tab }: { tab: HubTab }) {
   const several = useSeveralHubs();
   const hub = useHub();
   const hubs = useHubs();
+  const word = useAdministers() ? "Managing" : "Workspace";
   if (!several) return null;
   return (
     <div className={a.managing}>
-      <div className={a.managingLine} role="note" aria-label={`Managing ${hub.label}`} data-managing={hub.id}>
+      <div className={a.managingLine} role="note" aria-label={`${word} ${hub.label}`} data-managing={hub.id}>
         <Text size="sm" tone="quiet" className={a.managingLabel}>
-          Managing
+          {word}
         </Text>
         <div className={a.hubChoices} role="group" aria-label="Workspace to manage">
           {hubs.map((h) => (
@@ -204,6 +206,8 @@ function ToGuide() {
 }
 
 function page(tab: HubTab, route: SettingsRoute, { administers, me, pending, offline }: HubRoleView): ReactNode {
+  // People, to a member: who is here and their own spending, read only.
+  if (!administers && !offline && !pending && (tab === "hub.people" || tab === "hub.signin")) return <Members me={me} />;
   if (!administers) {
     // A member who follows a link here sees why, and nothing else; with no hub, there is no one to ask yet.
     const [screen, text] = offline

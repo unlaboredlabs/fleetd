@@ -1,14 +1,15 @@
-//! Find in a chat, in every state it can be in.
+//! Find in a chat and the palette, in every state they can be in.
 
 use std::cell::Cell;
 use std::sync::mpsc::channel;
 
-use link::calls::find::{self, Hit, Page};
+use link::calls::find::{self, Hit, Other, Page};
 use link::calls::{self, Heard};
-use link::model::{Cause, Command, Conn, Event, Trouble};
+use link::model::{BotId, Cause, Command, Conn, Event, Trouble};
 use rune::Tx;
 use ui::State;
 use ui::screens::palette::find::look_for;
+use ui::screens::palette::{toggle, toggle_with};
 
 use crate::fixture::load;
 
@@ -86,8 +87,37 @@ fn hub(s: &mut State, indexing: bool) {
     );
 }
 
+/// The palette over a chat, with this typed.
+fn palette(s: &mut State, words: &str) {
+    *s = load("typical", "storefront");
+    toggle_with(s, words, &mut Tx::default());
+    let other = |project: &str, title: &str| Other {
+        workspace: "studio".into(),
+        name: "Corner Studio".into(),
+        bot: BotId {
+            machine: "devbox".into(),
+            project: project.into(),
+        },
+        title: title.into(),
+    };
+    s.apply(Event::Heard(Heard::Find(find::Heard::Others(vec![
+        other("invoices", "Invoices"),
+        other(
+            "long",
+            "Internal tools for the people who answer customers, refunds, returns and everything that comes after them",
+        ),
+    ]))));
+}
+
 /// A scene's name begins with its part's: "find-…".
 pub const ALL: &[crate::Scene] = &[
+    ("find-palette", |s| palette(s, "in")),
+    ("find-palette-long", |s| palette(s, "internal")),
+    ("find-palette-none", |s| palette(s, "zebra")),
+    ("find-palette-actions", |s| {
+        palette(s, "");
+        toggle(s, &mut Tx::default());
+    }),
     ("find-filters", |s| looking(s, "")),
     ("find-hits", |s| {
         looking(s, "checkout");

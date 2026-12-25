@@ -1,6 +1,6 @@
 // The panel's History: what happened in the project while the person was away, newest first. Above the feed one line:
-// the way to the decisions (which open in the feed's place) and, at its end, the one filter (everything, or one kind
-// of event). One calm line per event (an icon, what happened, the quieter detail, its time) under its day's name, a
+// the way to the decisions (which open in the feed's place) and, at its end, what it shows: at first what was asked,
+// decided, merged or failed; everything, or one kind of event, when chosen. One calm line per event (an icon, what happened, the quieter detail, its time) under its day's name, a
 // divider under what came in since they last looked, and runs of one thing (a PR reviewed again and again) folded
 // into one row that opens. A line
 // that names an agent or a PR opens it in the panel. Older events load as the list nears its end; new ones stream in
@@ -50,7 +50,7 @@ import { DmLog } from "../dms/DmLog";
 import { useDmsServed } from "../dms/hooks";
 import { PanelEmpty } from "../panel/folds";
 import { useActivityFeed } from "./hooks";
-import { DMS, KINDS, KIND_WORD, layout, type ActivityKind, type Icon, type KindFilter, type Line, type Row, type Tone } from "./model";
+import { DMS, KINDS, KIND_WORD, layout, type Icon, type Line, type Row, type Shown, type Tone } from "./model";
 import { activitySeenOf, markActivitySeen } from "./seen";
 import s from "./activity.module.css";
 
@@ -90,16 +90,14 @@ const TONE: Readonly<Record<Tone, string>> = {
   quiet: "var(--faint)",
 };
 
-const ALL: KindFilter = new Set();
-/** The filter menu's value for no filter. */
-const EVERYTHING = "everything";
+/** What History opens on. */
+const OPENS: Shown = "highlights";
+const shownWord = (shown: Shown): string => (shown === "highlights" ? "Highlights" : shown === "everything" ? "Everything" : KIND_WORD[shown]);
 
 type Item = Row | { readonly t: "end"; readonly key: string };
 
-const ONLY_DMS: KindFilter = new Set([DMS]);
-
 export function ActivityPane({ project, view }: { project: ProjectKey; view?: PanelView }) {
-  // A fresh feed per project (and per way in: the lead chat's DM count opens it on DMs): its filter, its open runs
+  // A fresh feed per project (and per way in: the lead chat's DM count opens it on DMs): what it shows, its open runs
   // and the mark it read on opening.
   const dms = view?.tab === "activity" && view.dms === true;
   return <Feed key={`${projectKey(project)}${dms ? "#dms" : ""}`} project={project} dms={dms} />;
@@ -110,16 +108,16 @@ function Feed({ project, dms }: { project: ProjectKey; dms: boolean }) {
   const fresh = useData((st) => st.fresh);
   // A hub from before DMs has none to show, and no filter for them.
   const dmsServed = useDmsServed();
-  const [chosen, setFilter] = useState<KindFilter>(dms ? ONLY_DMS : ALL);
-  const filter = dmsServed || !chosen.has(DMS) ? chosen : ALL;
-  const onDms = filter.has(DMS);
+  const [chosen, setShown] = useState<Shown>(dms ? DMS : OPENS);
+  const shown = dmsServed || chosen !== DMS ? chosen : OPENS;
+  const onDms = shown === DMS;
   const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
   const [expandedMemory, setExpandedMemory] = useState<ReadonlySet<string>>(() => new Set());
   const [undoneLocal, setUndoneLocal] = useState<ReadonlySet<string>>(() => new Set());
   // What the person had seen before this opened: the divider stays there while they read.
   const [seenAtOpen] = useState(() => activitySeenOf(key));
   // DMs reads its own log: the feed rests meanwhile.
-  const feed = useActivityFeed(project, filter, !onDms);
+  const feed = useActivityFeed(project, shown, !onDms);
   const notLive = useNotLive("events_list", feed.input);
   const hasMemoryUndo = useMemo(() => feed.lines?.some((l) => l.undo?.kind === "memory") === true, [feed.lines]);
   const memoryRead = useToolQuery(
@@ -179,9 +177,7 @@ function Feed({ project, dms }: { project: ProjectKey; dms: boolean }) {
     return feed.lines.length === 0 ? rows : [...rows, { t: "end", key: "end" }];
   }, [feed.lines, nowMs, seenAtOpen, open]);
 
-  // One kind at a time, or everything.
-  const only = KINDS.find((k) => filter.has(k));
-  const shownWord = only === undefined ? "Everything" : KIND_WORD[only];
+  const everything = useCallback(() => setShown("everything"), []);
   const decided = useDecisionCount(project);
   const toggleRun = (runKey: string) =>
     setOpen((o) => {
@@ -200,25 +196,26 @@ function Feed({ project, dms }: { project: ProjectKey; dms: boolean }) {
           <ChevronRight aria-hidden size={12} />
         </a>
         <Menu>
-          <Tooltip content="Show one kind of event">
+          <Tooltip content="Choose what shows">
             <MenuTrigger asChild>
               {/* The icon is the button's own (`icon`): among its children it would lie in the label, at its full size. */}
               <Button
-                variant={filter.size === 0 ? "quiet" : "secondary"}
+                variant={shown === OPENS ? "quiet" : "secondary"}
                 size="sm"
-                iconOnly={filter.size === 0}
+                iconOnly={shown === OPENS}
                 icon={<ListFilter aria-hidden />}
-                className={cx(filter.size > 0 && s.named)}
-                aria-label={`Show: ${shownWord}`}
+                className={cx(shown !== OPENS && s.named)}
+                aria-label={`Show: ${shownWord(shown)}`}
                 data-filter=""
               >
-                {filter.size === 0 ? null : shownWord}
+                {shown === OPENS ? null : shownWord(shown)}
               </Button>
             </MenuTrigger>
           </Tooltip>
           <MenuContent align="end">
-            <MenuRadioGroup value={only ?? EVERYTHING} onValueChange={(v) => setFilter(v === EVERYTHING ? ALL : new Set([v as ActivityKind]))}>
-              <MenuRadioItem value={EVERYTHING}>Everything</MenuRadioItem>
+            <MenuRadioGroup value={shown} onValueChange={(v) => setShown(v as Shown)}>
+              <MenuRadioItem value={OPENS}>{shownWord(OPENS)}</MenuRadioItem>
+              <MenuRadioItem value="everything">{shownWord("everything")}</MenuRadioItem>
               <MenuSeparator />
               {KINDS.filter((k) => k !== DMS || dmsServed).map((k) => (
                 <MenuRadioItem key={k} value={k}>
@@ -246,13 +243,13 @@ function Feed({ project, dms }: { project: ProjectKey; dms: boolean }) {
       ) : items === undefined ? (
         <Skeleton />
       ) : items.length === 0 ? (
-        filter.size === 0 ? (
+        shown === "everything" ? (
           <PanelEmpty title="Nothing has happened yet" line="What happens in this bot shows here as it happens." />
         ) : (
           <PanelEmpty
-            title="Nothing of this kind"
+            title={shown === OPENS ? "Nothing asked, decided or merged yet" : "Nothing of this kind"}
             actions={
-              <Button variant="secondary" size="sm" onClick={() => setFilter(ALL)}>
+              <Button variant="secondary" size="sm" onClick={everything}>
                 Show everything
               </Button>
             }
@@ -268,6 +265,7 @@ function Feed({ project, dms }: { project: ProjectKey; dms: boolean }) {
                 item={item}
                 project={project}
                 feed={feed}
+                onEverything={shown === "everything" ? undefined : everything}
                 onToggle={toggleRun}
                 undoneIds={undoneIds}
                 memoryById={memoryById}
@@ -292,6 +290,7 @@ const ItemView = memo(function ItemView({
   item,
   project,
   feed,
+  onEverything,
   onToggle,
   undoneIds,
   memoryById,
@@ -303,6 +302,7 @@ const ItemView = memo(function ItemView({
   item: Item;
   project: ProjectKey;
   feed: ReturnType<typeof useActivityFeed>;
+  onEverything: (() => void) | undefined;
   onToggle: (key: string) => void;
   undoneIds: ReadonlySet<string>;
   memoryById: ReadonlyMap<string, MemoryChange>;
@@ -348,7 +348,7 @@ const ItemView = memo(function ItemView({
     case "run":
       return <RunRow item={item} onToggle={onToggle} />;
     case "end":
-      return <End feed={feed} />;
+      return <End feed={feed} onEverything={onEverything} />;
   }
 });
 
@@ -522,8 +522,8 @@ function RunRow({ item, onToggle }: { item: Extract<Row, { t: "run" }>; onToggle
   );
 }
 
-/** The list's foot: loads the next page as it scrolls into view, or says the log ends here. */
-function End({ feed }: { feed: ReturnType<typeof useActivityFeed> }) {
+/** The list's foot: loads the next page as it scrolls into view, or says the log ends here, with the way to all of it. */
+function End({ feed, onEverything }: { feed: ReturnType<typeof useActivityFeed>; onEverything: (() => void) | undefined }) {
   const { hasOlder, loadOlder, loadingOlder, olderFailed, retryOlder } = feed;
   // A page that failed waits for Retry: asking again by itself would ask forever.
   useEffect(() => {
@@ -541,6 +541,10 @@ function End({ feed }: { feed: ReturnType<typeof useActivityFeed> }) {
             Loading older activity…
           </Text>
         </span>
+      ) : onEverything !== undefined ? (
+        <Button variant="quiet" size="sm" onClick={onEverything}>
+          Show everything
+        </Button>
       ) : (
         <Text size="xs" tone="faint">
           That’s everything from the last 30 days.

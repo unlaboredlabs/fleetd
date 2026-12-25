@@ -81,7 +81,7 @@ export function MacCode(props: { onLine: () => void; onBack: () => void; onDone:
       <Head title="A Mac for agents" line="It runs no agents and holds none of your keys. Your own account on it is fine." />
       <ol className={s.macSteps}>
         <li>
-          <Text size="sm">No display? Enable Apple Screen Sharing once, in person or through device management. Connect and choose Set up this Mac for agents in fleetd.</Text>
+          <Text size="sm">No display? Enable Apple Screen Sharing once, in person or through device management. Connect and choose Set up this Mac for agents in the fleetd app’s menu.</Text>
         </li>
         <li>
           <Text size="sm">Type this code there:</Text>

@@ -15,8 +15,8 @@ pay only for agents on fleetd's computers, with a plan (from $20 a month, with c
 
 ### Do I pay for Claude on top? {#claude-cost}
 
-Yes, to Anthropic, not to fleetd. Agents run on your workspace's Anthropic API key or a person's own Claude
-subscription, and Anthropic bills that key or subscription. fleetd adds nothing to it.
+Yes, to Anthropic, not to fleetd. Work runs on a person's own Claude subscription or your workspace's Anthropic
+API key, and Anthropic bills that key or subscription. fleetd adds nothing to it.
 
 ### How do I cancel? {#cancel}
 

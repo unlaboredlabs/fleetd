@@ -45,6 +45,8 @@ export const IPC = {
   pairProbe: "pair:probe",
   /** invoke(PairRequest) → PairOutcome. POST <hub>/pair with a typed code, then saves the key and connects. */
   pairRedeem: "pair:redeem",
+  /** invoke(PairRequest) → PairLook. POST <hub>/pair/look: what an opened link leads to. It joins nothing. */
+  pairLook: "pair:look",
   /** invoke() → PairOutcome. Main pairs from app-pair.json itself (its code never reaches the page), then deletes it. */
   pairAuto: "pair:auto",
   /** invoke() → KeyStore. Where the hub key is kept (the OS store, or a 0600 file and why). */
@@ -251,12 +253,14 @@ export const IPC = {
   vaultUnlock: "vault:unlock",
   /** invoke(HubId, FileRequest) → OpenOutcome. Main reads a chat's file from the hub and opens it in this computer's app for its type. */
   fileOpen: "file:open",
-  /** invoke(HubId, FileRequest) → OpenOutcome. Main reads a chat's file from the hub and saves it where the person picks. */
+  /** invoke(HubId, FileRequest) → SaveOutcome. Main reads a chat's file from the hub and saves it where the person picks. */
   fileSave: "file:save",
   /** invoke(HubId, FileRequest) → DownloadOutcome. Main reads a chat's file from the hub and saves it to the Downloads folder, without asking. */
   fileDownload: "file:download",
-  /** invoke(path) → OpenOutcome. Shows a file fileDownload saved in its folder; main refuses any other path. */
+  /** invoke(path) → OpenOutcome. Shows a file fileSave or fileDownload saved in its folder; main refuses any other path. */
   fileShow: "file:show",
+  /** invoke(ReportRequest) → OpenOutcome. Main makes the report's page a PDF, or takes it as it is, and saves it where the person picks. */
+  reportSave: "report:save",
   /** invoke(HubId, FileRequest) → OpenOutcome. Main reads a chat's picture from the hub and puts it on the clipboard. */
   fileCopyImage: "file:copy-image",
   /** main → renderer: (transfer, done, total), a few times a second while a file named by FileRequest.transfer comes. */

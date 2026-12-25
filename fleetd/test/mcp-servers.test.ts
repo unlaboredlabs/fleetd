@@ -600,12 +600,23 @@ test("two sign-ins at once each finish for their own device", async () => {
   expect(mcpServers(l.hub).get(team, "two")!.oauth?.status).toBe("connected");
 });
 
+test("a sign-in from the phone comes back to its app, and only the phone that started it finishes it", async () => {
+  const l = lab();
+  await docs(l);
+  const st = stateOf(await l.call("mcp_oauth_start", { scope: team, name: "docs", hubUrl: HUB, returnTo: "fleetd://oauth/callback" }));
+  const { res } = await sentBack(l, st);
+  expect(res.status).toBe(302);
+  const to = res.headers.get("location")!;
+  expect(to).toStartWith("fleetd://oauth/callback?");
+  expect(await l.call("oauth_finish", { returned: to.slice(to.indexOf("?")) })).toMatchObject({ ok: true, title: "Signed in to docs" });
+});
+
 test("an app that names no address of its own is told to update, and an older sign-in starts again", async () => {
   const l = lab();
   await docs(l);
   const traded = svc.seen.tokens.length;
   await expect(l.call("mcp_oauth_start", { scope: team, name: "docs", hubUrl: HUB })).rejects.toMatchObject({ code: "invalid", fix: "Update fleetd, then sign in again." });
-  for (const returnTo of ["http://example.com:53111/r/one", "https://127.0.0.1:53111/r/one", "http://127.0.0.1/r/one", "http://localhost:53111/r/one", "http://127.0.0.1:53111/r/one?x=1", "http://a@127.0.0.1:53111/r"]) {
+  for (const returnTo of ["http://example.com:53111/r/one", "https://127.0.0.1:53111/r/one", "http://127.0.0.1/r/one", "http://localhost:53111/r/one", "http://127.0.0.1:53111/r/one?x=1", "http://a@127.0.0.1:53111/r", "fleetd://oauth/callback?x=1", "other://oauth/callback"]) {
     await expect(l.call("mcp_oauth_start", { scope: team, name: "docs", hubUrl: HUB, returnTo })).rejects.toMatchObject({ code: "invalid" });
   }
   expect(getRow(l.hub, team, "docs")?.record.pending).toBeUndefined();

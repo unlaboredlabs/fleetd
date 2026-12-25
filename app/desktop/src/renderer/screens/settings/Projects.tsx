@@ -15,7 +15,7 @@ import { Button, copyText, Dialog, Field, Input, Radio, RadioGroup, Switch, Text
 import type { MemoryRefreshJob, ProjectEnvVar, ProjectSettings as Settings, ToolInput } from "../../../shared/contracts";
 import { refreshRuns, refreshSchedule } from "../automations/model";
 import type { ProjectEnvRequest } from "../../../shared/ipc";
-import { SIMPLE_DESCRIPTION } from "../../../shared/simpleBot";
+import { SIMPLE_DESCRIPTION, withoutCode } from "../../../shared/simpleBot";
 import { machineLabel, ownMachineHint, RUNNER_ID } from "../../../shared/providers";
 import { CallError } from "../../src/data/queries";
 import { useData, useDataLayer, useNoOwnMachine, useSectionShown } from "../../src/data/react";
@@ -174,12 +174,14 @@ function BotRules({ projectRef: ref, settings }: { projectRef: Ref; settings: Se
   return (
     <>
       <SettingsSection title="Rules" intro={locked ? BOT_ADMIN_ONLY : undefined}>
-        <WhoMergesSetting host={hostNames(hosts)} projectRef={ref} merges={mergesOf(summary)} rules={settings?.mergeRules} locked={locked} />
+        {withoutCode(summary) ? null : (
+          <WhoMergesSetting host={hostNames(hosts)} projectRef={ref} merges={mergesOf(summary)} rules={settings?.mergeRules} locked={locked} />
+        )}
         {/* How it merges is fleetd's choice to make only while fleetd merges. */}
-        {mergesOf(summary) === "fleetd" ? (
+        {mergesOf(summary) === "fleetd" && !withoutCode(summary) ? (
           <MergeModeSetting hosts={hosts} projectRef={ref} mode={mergeModeOf(summary)} upToDate={settings ? (settings.upToDate ?? []) : undefined} shared={settings?.mergeShared} locked={locked} />
         ) : null}
-        {summary?.proofByUse !== undefined ? <ProofSetting projectRef={ref} on={summary.proofByUse} /> : null}
+        {summary?.proofByUse !== undefined && !withoutCode(summary) ? <ProofSetting projectRef={ref} on={summary.proofByUse} /> : null}
         <ApprovalsSetting projectRef={ref} locked={locked} />
         <PaymentsSetting projectRef={ref} locked={locked} />
         <BotLimitSetting projectId={ref.projectId} administers={!locked} />
@@ -217,6 +219,7 @@ function ProjectPage(props: {
   const locked = useBotLocked();
   // A folder rather than a git repo: the hub knows no repo of its own.
   const hosts = projectHosts(summary?.repos);
+  const noCode = withoutCode(summary);
   const limitedIssues = hosts.some((host) => !host.can.issues);
   const plain = !(summary?.repos ?? []).some((r) => isOwn(r, ref));
   const [deleting, setDeleting] = useState<RemoveTarget | null>(null);
@@ -267,7 +270,7 @@ function ProjectPage(props: {
         {summary?.simpleMode !== undefined ? <SimpleSetting key={projectKey(ref)} projectRef={ref} on={summary.simpleMode} /> : null}
       </SettingsSection>
       <RepoSection project={project} settings={settings}>
-        {vault ? (
+        {noCode && !settings?.env.length ? null : vault ? (
           <EnvInVault count={settings?.env.length} projectRef={ref} />
         ) : settings ? (
           <EnvSetting env={settings.env} projectRef={ref} />
@@ -279,7 +282,7 @@ function ProjectPage(props: {
             control={<AddMenu label="Add variable" disabled items={[]} />}
           />
         )}
-        {limitedIssues && !hosts.some((host) => host.can.issues) ? (
+        {noCode ? null : limitedIssues && !hosts.some((host) => host.can.issues) ? (
           <SettingsRow title="Start orders from issues" line="GitHub only for now." />
         ) : summary?.issueOrders !== undefined ? (
           <IssueOrdersSetting projectRef={ref} on={summary.issueOrders} limited={limitedIssues} />
@@ -287,10 +290,10 @@ function ProjectPage(props: {
       </RepoSection>
       {/* Its Agents tab once: a link to it lands here (route.ts). */}
       <Part reveal="agents" screen="settings.agents">
-        <BotModels projectRef={ref} title="Models & limits">
-          <AgentsAtOnce projectRef={ref} />
+        <BotModels projectRef={ref} title={noCode ? "Models" : "Models & limits"}>
+          {noCode ? null : <AgentsAtOnce projectRef={ref} />}
           {/* A bot on fleetd's computers has no machine to keep to, but one left on by a removed machine needs its way off. */}
-          {settings?.ownMachinesOnly === true || (settings?.ownMachinesOnly === false && ref.machineId !== RUNNER_ID) ? (
+          {settings?.ownMachinesOnly === true || (!noCode && settings?.ownMachinesOnly === false && ref.machineId !== RUNNER_ID) ? (
             <OwnMachineSetting projectRef={ref} on={settings.ownMachinesOnly} locked={locked || props.readOnly} />
           ) : null}
         </BotModels>

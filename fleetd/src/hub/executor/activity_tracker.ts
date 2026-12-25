@@ -362,12 +362,13 @@ export function activityOf(kind: ItemKind, root: string | undefined): Activity |
     case "compaction":
       return { kind: "compacting" };
     case "starting":
-      // What the apps draw the start from rides along: its step, when it began, a failed try's reason and retry.
+      // What the apps draw the start from rides along: its step, when it began, its usual time, a failed try's reason and retry.
       return {
         kind: "starting",
         text: clip(kind.text),
         ...(kind.step !== undefined ? { step: kind.step } : {}),
         ...(kind.startedAt !== undefined ? { startedAt: kind.startedAt } : {}),
+        ...(kind.usualMs !== undefined ? { usualMs: kind.usualMs } : {}),
         ...(kind.failed !== undefined
           ? {
               failed: {

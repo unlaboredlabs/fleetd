@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { choose, peekPr, readPr } from "./api";
+import { choose, merge, movesPr, peekPr, readPr } from "./api";
 
 describe("pr api cache & deduplication", () => {
   it("deduplicates concurrent reads, serves peekPr immediately, and invalidates on choose", async () => {
@@ -59,5 +59,32 @@ describe("pr api cache & deduplication", () => {
     const peeked = peekPr(hub as never, "acme/shop", 7);
     expect(peeked?.ok).toBe(true);
     if (peeked?.ok) expect((peeked.value.reviews[0] as { verdict: string }).verdict).toBe("approved");
+  });
+});
+
+describe("merging from the phone", () => {
+  it("asks for this PR and reads it again, refused or not", async () => {
+    for (const ok of [true, false]) {
+      const asked: unknown[] = [];
+      const hub = {
+        call: async (tool: string, input: unknown) => {
+          if (tool === "pr_get") return { ok: true, output: { pr: { repo: "acme/shop", number: 9, title: "Fix", state: "open" }, reviews: [] } };
+          asked.push([tool, input]);
+          return ok ? { ok: true, output: { asked: true } } : { ok: false, error: { code: "failed", message: "acme/shop#9 is on hold." } };
+        },
+      };
+      await readPr(hub as never, "acme/shop", 9);
+      expect((await merge(hub as never, "acme/shop", 9)).ok).toBe(ok);
+      expect(asked).toEqual([["pr_merge", { repo: "acme/shop", number: 9 }]]);
+      expect(peekPr(hub as never, "acme/shop", 9)).toBeUndefined();
+    }
+  });
+
+  it("follows only its own PR's moves", () => {
+    const data = { repo: "Acme/shop", prNumber: 9 };
+    expect(movesPr({ type: "change.held", data }, "acme/shop", 9)).toBe(true);
+    expect(movesPr({ type: "pr.merged", data }, "acme/shop", 9)).toBe(true);
+    expect(movesPr({ type: "pr.merged", data }, "acme/shop", 8)).toBe(false);
+    expect(movesPr({ type: "chat.message", data }, "acme/shop", 9)).toBe(false);
   });
 });

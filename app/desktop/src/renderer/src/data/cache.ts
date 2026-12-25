@@ -140,7 +140,7 @@ export const restoreCache = (s: DataState, cache: HubCache): DataState => {
   for (const c of cache.chats) chats[c.key] = { ...emptyChat, messages: c.messages, hasOlder: c.hasOlder, cached: true };
   const chatSends: Record<ProjectKey, readonly ChatSend[]> = {};
   for (const [key, rows] of Object.entries(cache.sends)) {
-    chatSends[key] = rows.map((r) => (r.state.t === "failed" ? r : { ...r, state: { t: "queued" } }));
+    chatSends[key] = rows.map(({ tries: _, ...r }) => (r.state.t === "failed" ? r : { ...r, state: { t: "queued" } }));
   }
   return {
     ...s,

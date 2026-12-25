@@ -247,6 +247,12 @@ describe("the web shell", () => {
     expect(heard.at(-1)).toBe(1);
   });
 
+  it("saves a report as a page any browser opens", async () => {
+    const t = connected();
+    expect(await t.api.files.saveReport({ title: "Autumn payments", html: "<!doctype html>£40", kind: "document" })).toEqual({ ok: true });
+    expect(t.saved.map((s) => [s.name, s.blob.type])).toEqual([["Autumn payments.html", "text/html"]]);
+  });
+
   it("pauses sleep polling while the tab is hidden and notifies hubs on visibility changes", () => {
     const shownCalls: boolean[] = [];
     const hubs = [{ woke: () => undefined, shown: (v: boolean) => void shownCalls.push(v), check: () => undefined, probe: () => undefined }] as unknown as Parameters<typeof followBrowser>[0];

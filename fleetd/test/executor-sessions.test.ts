@@ -163,7 +163,7 @@ test("a lead's launch allows a custom connection whole only while its bot's Ask 
   setApprovals(hub.db.conn, projectRef, "yolo");
   expect(await allowed()).toEqual(["mcp__crm", "mcp__wiki__list_pages"]);
   expect(await allowed("assistant")).toEqual(["mcp__crm", "mcp__wiki__list_pages"]);
-  // Always and When unsure: no rule for it, so each of its calls reaches the approval step, which answers by its name.
+  // Every send and When unsure: no rule for it, so each of its calls reaches the approval step, which answers by its name.
   for (const mode of ["ask", "checker"] as const) {
     setApprovals(hub.db.conn, projectRef, mode);
     expect([mode, await allowed()]).toEqual([mode, ["mcp__wiki__list_pages"]]);
@@ -182,7 +182,7 @@ test("a lead's launch allows a custom connection whole only while its bot's Ask 
   expect(await allowed("worker")).toEqual([]);
 });
 
-test("a lead of a bot on Always or When unsure is launched naming every connection it has, Google's and those with marked reads included; on Never its launch is as before", async () => {
+test("a lead of a bot on Every send or When unsure is launched naming every connection it has, Google's and those with marked reads included; on Never its launch is as before", async () => {
   const { hub, reply, next } = await node();
   const projectRef = { machineId: "devbox", projectId: "p1" };
   const scope = { kind: "project", ...projectRef } as const;
@@ -280,7 +280,7 @@ test("an agent in a repo added to its bot is told to leave a custom connection's
   setApprovals(hub.db.conn, bot, "yolo");
   expect(Object.keys((await told(never.sessionId)) ?? {})).toEqual(["userServers", "servers"]);
 
-  // The bot on Always and When unsure, the added folder an archived bot's that kept its own Never: the bot's holds.
+  // The bot on Every send and When unsure, the added folder an archived bot's that kept its own Never: the bot's holds.
   setApprovals(hub.db.conn, checkout, "yolo");
   for (const mode of ["ask", "checker"] as const) {
     setApprovals(hub.db.conn, bot, mode);

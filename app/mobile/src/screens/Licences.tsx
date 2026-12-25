@@ -8,7 +8,7 @@ import * as Updates from "expo-updates";
 import { useCallback, useMemo } from "react";
 import { Linking, ScrollView, SectionList, StyleSheet, Text, View, type SectionListData, type SectionListRenderItemInfo } from "react-native";
 import { inAppPage, LEGAL_PAGES } from "../accountDelete";
-import { flowed } from "../licences";
+import { flowed, licenceTexts } from "../licences";
 import type { SettingsProps } from "../hubContext";
 import notices from "../notices.json";
 import { shape, space, type, useTheme } from "../theme";
@@ -149,7 +149,8 @@ const aboutKey = (item: AboutItem): string => item.key;
 export function Licence({ route }: SettingsProps<"Licence">) {
   const t = useTheme();
   const p = notices.packages.find((x) => x.name === route.params.name);
-  const text = p === undefined ? undefined : notices.texts[p.text];
+  const texts = useMemo(() => licenceTexts(notices.texts), []);
+  const text = p === undefined ? undefined : texts[p.text];
   const shown = text === undefined ? undefined : flowed(text);
   return (
     <ScrollView style={{ backgroundColor: t.grouped }} contentInsetAdjustmentBehavior="automatic" contentContainerStyle={styles.page}>

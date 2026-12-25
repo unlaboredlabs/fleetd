@@ -23,7 +23,7 @@ import { LinearGradient } from "expo-linear-gradient";
 import { useIsFocused, useNavigation, type NavigationProp } from "@react-navigation/native";
 import type { NativeStackNavigationOptions, NativeStackScreenProps } from "@react-navigation/native-stack";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { ActionSheetIOS, ActivityIndicator, Alert, AppState, FlatList, Linking, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View, type HostInstance, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent, type ListViewToken } from "react-native";
+import { ActionSheetIOS, ActivityIndicator, Alert, AppState, FlatList, Linking, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View, type HostInstance, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent, type ListViewToken, type ViewStyle } from "react-native";
 import { KeyboardChatScrollView, useReanimatedKeyboardAnimation } from "react-native-keyboard-controller";
 import { KeyboardDock } from "../ui/KeyboardDock";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
@@ -31,7 +31,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { capsuleOf, findPinsShown } from "../messagePins";
 import { arrivalsOf, ENTER_MS, rowKeyOf, type Arrival, type Arrivals } from "../arrivals";
 import { agentName, answersOf, directReplyOf, farFailure, farOpening, farStep, isBotRelay, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, foldPictures, sentStrip, type Picture, cardOf, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, sameRow, seenSeq, selectThread, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, unmarked, viaNote, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
-import { messagePlaceholder, chatItems, emptyChat, holds, leadRun, PERSONAL_STARTERS, pickTransientStatus, replied, showBlock, transientStatusExpiryMs, useOwnTurn, useWakeHold, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem, type HumanRequest, type SecretRequestItem, proposal, type Proposal } from "../desktop";
+import { archivedWords, deletedWords, isArchived, messagePlaceholder, chatItems, emptyChat, blockedStatus, holds, leadRun, onlyHello, leadStart, pickTransientStatus, replied, showBlock, transientStatusExpiryMs, useOwnTurn, useWakeHold, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem, type HumanRequest, type ProjectSummary, type SecretRequestItem, proposal, connectedLine, type Proposal } from "../desktop";
 import { shallowEqual, useHubMeta, useHubSelect, useSession, type RootParams } from "../hubContext";
 import { keptRunning } from "../machines";
 import { openPreview, type Stopped } from "../preview";
@@ -40,7 +40,7 @@ import { useBeside, useStrip } from "../ui/pane";
 import { SheetRoom } from "../ui/StripRoom";
 import { linkStatus } from "../link";
 import { chatStatus } from "../chatStatus";
-import { chatStarters } from "../chatView";
+import { chatStarters, isPutAway } from "../chatView";
 import { useHubWord } from "./linkHeader";
 import { useCanStop } from "../stopProbe";
 import { dispatchPrefs, getPrefs } from "../prefsStore";
@@ -50,7 +50,7 @@ import { askOf, chatScreens, inChat } from "../screen";
 import { openingChat, keyOf, refOf, type Key, type TurnWorked } from "../store";
 import { bubbleMentionsOf, mentionedBotsOf, mentionOptionsOf, mentionsMe, mentionsSupported, toMentionInputs, toOptimisticMentions, type BubbleMention, type DraftMention, type MentionOption } from "../mentions";
 import { chipRanges, shiftSpans, type DraftChip } from "../modelChips";
-import { answerProblem, approvalOutcome, botCard, botItemNow, waitsOnMe } from "../lists";
+import { answerProblem, approvalOutcome, botCard, botItemNow, waitsOnMe, waitsOnOther } from "../lists";
 import { parseInline } from "../markdown";
 import { type Palette, shape, space, type, useTheme } from "../theme";
 import { upload } from "../upload";
@@ -59,6 +59,7 @@ import { useBot, useJustDone } from "../ui/botState";
 import { bubble as metrics, jumbo } from "../bubble";
 import { Bubble, Jumbo } from "../ui/Bubble";
 import { Button } from "../ui/Button";
+import { ConnectButton } from "../ui/ConnectButton";
 import { DismissAsk } from "../ui/DismissAsk";
 import { Card } from "../ui/Card";
 import { Composer, type PendingFiles } from "../ui/Composer";
@@ -72,6 +73,8 @@ import { HoldMenu } from "../ui/HoldMenu";
 import { ArtifactLinks, Grid, Markdown } from "../ui/Markdown";
 import { FileBubble, ImageBubble, ImageStrip, ImageViewer, type OpenedImage } from "../ui/Media";
 import { shareFile } from "../shareFile";
+import { setArchived } from "./manage/api";
+import { errorWords } from "./manage/parts";
 import { RevealArea, Revealed } from "../ui/Reveal";
 import type { MenuItem } from "../ui/Menu";
 import { bubbleIn, dur, ease, glide, PRESSED_OPACITY, useReduceMotion } from "../ui/motion";
@@ -105,6 +108,7 @@ import { leadActivityOf, leadActivitySinceOf } from "../turn";
 import { markFirstScreenPainted } from "../firstScreen";
 import { perfMark, perfOn } from "../openPerf";
 import { PrCard } from "./pr/PrCard";
+import { ReportBlock } from "../ui/report/ReportBlock";
 
 /**
  * On iOS the chat draws its own bar (ChatBar), its glass back button, title and Info floating over the thread, which
@@ -139,6 +143,8 @@ const INITIAL_ROWS = 8;
  * same object for as long as the chat is open, so rows that didn't change don't draw again.
  */
 interface ThreadActions {
+  /** Nobody can write to it (archived or deleted): its questions take no answer. */
+  readonly closed: boolean;
   readonly reply: (target: { readonly id: string; readonly part: number; readonly who: string; readonly quote: string }) => void;
   readonly selectText: (text: string) => void;
   readonly openImage: (image: OpenedImage) => void;
@@ -188,6 +194,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
         me: state.me,
         projectsLoaded: state.projects !== undefined,
         project: proj,
+        deletedBy: proj === undefined ? state.deletedBy?.[chatKey] : undefined,
         chatState: state.chatStates[chatKey],
         chatRaw,
         latest: chatRaw === undefined ? state.latest[chatKey] : undefined,
@@ -314,7 +321,13 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   const screenTimes = useMemo(() => (win !== undefined ? [] : chatScreens(screens, asked)), [screens, asked, win]);
   const thread = useMemo(() => selectThread(worked, unreadFrom, me, screenTimes, chat.hasOlder), [worked, unreadFrom, me, screenTimes, chat.hasOlder]);
   const { newestFirst, openAsks, arrivalItems, linksReports } = useMemo(() => thread(items), [items, thread]);
-  const title = project?.title ?? "Chat";
+  // A bot someone else deleted keeps its chat open, under its name, until you go back: the composer's place says who.
+  const deletedBy = slice?.deletedBy;
+  const lastTitle = useRef("Chat");
+  useEffect(() => {
+    if (project !== undefined) lastTitle.current = project.title;
+  }, [project]);
+  const title = project?.title ?? lastTitle.current;
   // The iPhone Duo unfolded has no top inset (its status is a column at the right, `insets.right`), yet iOS lays its
   // own bars, the list's beside the chat among them, a status bar's height down: the chat's bar lines up with them.
   const barTop = insets.top > 0 ? insets.top : BAR_TOP_BARE;
@@ -362,9 +375,11 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
     [session, chatKey],
   );
 
-  // Removed elsewhere (the desktop app, another phone) while open: back to the list, as nothing is left to show. A tick
-  // later, never in the commit that removed it.
-  const gone = slice?.projectsLoaded === true && project === undefined;
+  // Removed by you elsewhere (the desktop app, another phone), or with no one to name, while open: back to the list, as
+  // nothing is left to show. A tick later, never in the commit that removed it.
+  const byOther = deletedBy !== undefined && (me === undefined || deletedBy.personId !== me);
+  const gone = slice?.projectsLoaded === true && project === undefined && !byOther;
+  const putAway = isPutAway(project, byOther);
   useEffect(() => {
     if (!gone) return;
     const timer = setTimeout(() => {
@@ -377,13 +392,15 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   // "Connecting…", "Updating…" while the hub restarts for an update, or nothing for a restart's first seconds (hubWord.ts).
   const linkWord = useHubWord().word;
   // Bots aren't tied to a machine, so no "on <machine>" subtitle at rest.
-  const quiet = run === "blocked" ? "Blocked" : undefined;
+  const quiet = run === "blocked" ? blockedStatus(slice?.leadActivity) : undefined;
   // Not while its lead moved to fleetd's computers: it answers from there.
   const machineOffline = slice?.machineOffline === true;
-  const { text: status, busy } = chatStatus({ link, linkWord: linkWord?.text, working, machineOffline, ours: slice?.ours === true, waitsOnMe: waitsOnMe(chatState, me), quiet });
+  const { text: status, busy } = chatStatus({ link, linkWord: linkWord?.text, working, start: leadStart(working, slice?.leadActivity), machineOffline, ours: slice?.ours === true, waitsOnMe: waitsOnMe(chatState, me), quiet });
   // Its bot: done a moment after the lead's turn ends, as the desktop's chat title.
   const bot = useBot(chatKey, useJustDone(working));
-  const openInfo = useCallback(() => navigation.navigate("ChatInfo", { screen: "Info", params: { key: chatKey } }), [navigation, chatKey]);
+  const openInfo = useCallback(() => {
+    if (!byOther) navigation.navigate("ChatInfo", { screen: "Info", params: { key: chatKey } });
+  }, [navigation, chatKey, byOther]);
   // iOS's bar, in the Duo's side-strip poses only: its Back and Info in the strip, the title in it as on Android. Beside
   // the list (the Duo unfolded) no Info stands apart in the strip, a pane away from the chat: the title capsule opens it,
   // with Messages' chevron, as Messages' does there.
@@ -751,6 +768,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
 
   const actions = useMemo(
     (): ThreadActions => ({
+      closed: putAway,
       reply: (r) => {
         haptics.tap();
         changeDraft(now.current.chatKey, (d) => ({ ...d, reply: { id: r.id, part: r.part, who: r.who, quote: r.quote } }));
@@ -837,7 +855,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
         }
       },
     }),
-    [navigation, session, canPin],
+    [navigation, session, canPin, putAway],
   );
   const simpleMode = project?.simpleMode === true;
   // The reply streaming in is measured, to know when its first line reaches the bar.
@@ -934,6 +952,10 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
       upload((tool, input, timeoutMs) => session.call(tool, input, timeoutMs), bytes, name, mime, progress),
     [session],
   );
+  // What to say first: in the empty chat, and under its hello until someone writes.
+  const starters = useMemo(() => (putAway ? [] : chatStarters(project)), [putAway, project]);
+  const sayStarter = useCallback((text: string) => now.current.send(text), []);
+  const hello = !putAway && chat.loaded && !chat.hasOlder && win === undefined && !working && items.length > 0 && onlyHello(items);
   const listHeader = useMemo(
     () => (
       <View>
@@ -943,12 +965,14 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
           <WakeRow chatKey={chatKey} wake={wake} status={activityStatus} title={title} picture={project} />
         ) : slot.slot ? (
           <WakeSlot />
+        ) : hello ? (
+          <Starters starters={starters} onPick={sayStarter} style={styles.startersUnder} />
         ) : null}
         {/* The composer's room and the turn line's over it, always: the thread never moves for the line. */}
         <View style={{ height: composerHeight + TURN_BAND }} />
       </View>
     ),
-    [win?.hasNewer, t.secondary, wake, activityStatus, chatKey, title, project, slot.slot, composerHeight],
+    [win?.hasNewer, t.secondary, wake, activityStatus, chatKey, title, project, slot.slot, composerHeight, hello, starters, sayStarter],
   );
   const listFooter = useMemo(
     () => (
@@ -1026,7 +1050,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
               // A window far back reads on towards the newest as it is scrolled down.
               {...(win === undefined ? {} : { onStartReached: () => void session.pageWindow(chatKey, "newer"), onStartReachedThreshold: 1 })}
               ListHeaderComponent={listHeader}
-              {...(loading ? {} : { ListEmptyComponent: <EmptyThread picture={project} title={title} starters={project?.simpleMode ? PERSONAL_STARTERS : chatStarters(project?.repos)} onPick={(s) => now.current.send(s)} /> })}
+              {...(loading ? {} : { ListEmptyComponent: <EmptyThread picture={project} title={title} starters={starters} onPick={sayStarter} /> })}
               // The list is upside down: its footer is the top, under the clear header.
               ListFooterComponent={listFooter}
               renderItem={renderRow}
@@ -1103,16 +1127,22 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
               ) : null
             }
           >
-            <Composer
-              chatKey={chatKey}
-              placeholder={messagePlaceholder(project?.title, working && own && waking?.phase !== "held")}
-              onSend={onComposerSend}
-              upload={onComposerUpload}
-              bottomInset={insets.bottom}
-              onStop={own && stoppable ? stop : undefined}
-              onHeight={setComposerHeight}
-              mentionables={mentionables}
-            />
+            {project === undefined && byOther ? (
+              <PutAway words={deletedWords(deletedBy, me)} bottomInset={insets.bottom} onHeight={setComposerHeight} />
+            ) : project !== undefined && isArchived(project) ? (
+              <PutAway words={archivedWords(project, me)} project={project} bottomInset={insets.bottom} onHeight={setComposerHeight} />
+            ) : (
+              <Composer
+                chatKey={chatKey}
+                placeholder={messagePlaceholder(project?.title, working && own && waking?.phase !== "held")}
+                onSend={onComposerSend}
+                upload={onComposerUpload}
+                bottomInset={insets.bottom}
+                onStop={own && stoppable ? stop : undefined}
+                onHeight={setComposerHeight}
+                mentionables={mentionables}
+              />
+            )}
           </EdgeEffect>
         </KeyboardDock>
       </View>
@@ -1158,22 +1188,33 @@ function EmptyThread({ picture, title, starters, onPick }: { picture: Pictured |
   return (
     <View style={styles.emptyThread}>
       <Avatar name={title} size={88} picture={picture} />
-      <Text style={[type.title3, styles.center, { color: t.label }]}>What would you like to do?</Text>
-      <View style={styles.starters}>
-        {starters.map((s) => (
-          <Pressable
-            key={s}
-            accessibilityRole="button"
-            onPress={() => {
-              haptics.tap();
-              onPick(s);
-            }}
-            style={({ pressed }) => [styles.starter, { backgroundColor: t.fillQuiet }, pressed && styles.pressed]}
-          >
-            <Text style={[type.subhead, { color: t.label }]}>{s}</Text>
-          </Pressable>
-        ))}
-      </View>
+      {starters.length === 0 ? null : (
+        <>
+          <Text style={[type.title3, styles.center, { color: t.label }]}>What would you like to do?</Text>
+          <Starters starters={starters} onPick={onPick} />
+        </>
+      )}
+    </View>
+  );
+}
+
+function Starters({ starters, onPick, style }: { starters: readonly string[]; onPick: (text: string) => void; style?: ViewStyle }) {
+  const t = useTheme();
+  return (
+    <View style={[styles.starters, style]}>
+      {starters.map((s) => (
+        <Pressable
+          key={s}
+          accessibilityRole="button"
+          onPress={() => {
+            haptics.tap();
+            onPick(s);
+          }}
+          style={({ pressed }) => [styles.starter, { backgroundColor: t.fillQuiet }, pressed && styles.pressed]}
+        >
+          <Text style={[type.subhead, { color: t.label }]}>{s}</Text>
+        </Pressable>
+      ))}
     </View>
   );
 }
@@ -1433,8 +1474,9 @@ function InlineBot({ chatKey, item, made, onOpen }: { chatKey: Key; item: Comman
   const session = useSession();
   const navigation = useNavigation<NavigationProp<RootParams>>();
   const now = useHubSelect((s) => botCard(item, made, s), shallowEqual);
+  const other = useHubSelect((s) => waitsOnOther(s, item.requestId));
   if (now === undefined) return null;
-  const { stage, answering, settled, forbidden, percent, key } = now;
+  const { stage, answering, settled, forbidden, percent, key, by } = now;
   return (
     <View style={[styles.card, styles.groupGap]}>
       <BotCard
@@ -1444,6 +1486,8 @@ function InlineBot({ chatKey, item, made, onOpen }: { chatKey: Key; item: Comman
         settled={settled}
         forbidden={forbidden}
         percent={percent}
+        by={by}
+        other={other}
         onAnswer={async (d) => {
           const ok = await session.answer(item.requestId, d);
           // Answered after all, as its card already shows: nothing to say.
@@ -1993,7 +2037,7 @@ function HeldBubble({
 }) {
   const menu = useMemo<MenuItem[]>(
     () => [
-      ...(target === undefined ? [] : [{ label: "Reply", icon: "reply" as const, instant: true, onPress: () => actions.reply({ ...target, quote: quoteOf(text) }) }]),
+      ...(target === undefined || actions.closed ? [] : [{ label: "Reply", icon: "reply" as const, instant: true, onPress: () => actions.reply({ ...target, quote: quoteOf(text) }) }]),
       {
         label: "Copy",
         icon: "copy",
@@ -2066,7 +2110,7 @@ function MediaView({
   const session = useSession();
   if (bubble.kind !== "image" && bubble.kind !== "file") return null;
   const menu: MenuItem[] = [
-    ...(target === undefined ? [] : [{ label: "Reply", icon: "reply" as const, instant: true, onPress: () => actions.reply({ ...target, quote: bubble.kind === "image" ? `Photo: ${bubble.name}` : bubble.name }) }]),
+    ...(target === undefined || actions.closed ? [] : [{ label: "Reply", icon: "reply" as const, instant: true, onPress: () => actions.reply({ ...target, quote: bubble.kind === "image" ? `Photo: ${bubble.name}` : bubble.name }) }]),
     {
       label: "Share",
       icon: "share",
@@ -2119,7 +2163,7 @@ function StripView({
   said: Said;
 }) {
   const what = `${String(pictures.length)} photos`;
-  const menu: MenuItem[] = [...(target === undefined ? [] : [{ label: "Reply", icon: "reply" as const, instant: true, onPress: () => actions.reply({ ...target, quote: `Photos: ${what}` }) }]), ...(more ?? [])];
+  const menu: MenuItem[] = [...(target === undefined || actions.closed ? [] : [{ label: "Reply", icon: "reply" as const, instant: true, onPress: () => actions.reply({ ...target, quote: `Photos: ${what}` }) }]), ...(more ?? [])];
   const view = (held: boolean) => <ImageStrip chatKey={chatKey} images={pictures} onOpen={held ? () => undefined : actions.openImage} />;
   return (
     <HoldMenu items={menu} title={when} radius={BUBBLE_RADIUS} align={mine ? "right" : "left"} preview={() => view(true)} accessibilityLabel={bubbleLabel(said.who, what, said.at)}>
@@ -2276,12 +2320,13 @@ function BubbleView({
           <Bubble side="them">
             <Markdown text={bubble.question} ink={t.label} fit />
           </Bubble>
-          {bubble.dismissed ? <Text style={[type.footnote, { color: t.secondary }]}>Dismissed</Text> : canAnswer && target ? (
+          {bubble.dismissed ? <Text style={[type.footnote, { color: t.secondary }]}>{bubble.connected && bubble.connect ? connectedLine(bubble.connect) : "Closed"}</Text> : !actions.closed && (canAnswer || bubble.connect) && target ? (
             <View style={styles.options}>
-              {bubble.options.map((o) => (
+              {bubble.connect ? <ConnectButton service={bubble.connect} /> : bubble.options.map((o) => (
                 <Button
                   key={o}
                   label={o}
+                  wrap
                   kind="tinted"
                   size="small"
                   onPress={() => {
@@ -2329,6 +2374,12 @@ function BubbleView({
           {bubble.title === undefined ? null : <Text style={[type.subhead, styles.strong, { color: t.label }]}>{bubble.title}</Text>}
           <Grid header={bubble.columns.map(parseInline)} rows={bubble.rows.map((r) => r.map(parseInline))} ink={t.label} rule={t.separator} ground={t.surface} bleed={space.lg} />
         </Card>
+      );
+    case "chart":
+      return (
+        <View style={styles.blockCard}>
+          <ReportBlock kind="chart" source={bubble.source} ground={t.surface} code={null} />
+        </View>
       );
     case "block":
       return (
@@ -2409,13 +2460,40 @@ function SelectText({ text, onClose }: { text: string | null; onClose: () => voi
   );
 }
 
+/** In the composer's place on a bot nobody can write to: who archived it, with Unarchive, or who deleted it. */
+function PutAway({ words, project, bottomInset, onHeight }: { words: string; project?: ProjectSummary; bottomInset: number; onHeight: (height: number) => void }) {
+  const t = useTheme();
+  const session = useSession();
+  const [busy, setBusy] = useState(false);
+  const bringBack = (p: ProjectSummary) => {
+    setBusy(true);
+    void setArchived(session, p, false).then((r) => {
+      setBusy(false);
+      if (!r.ok) return Alert.alert(`Couldn't bring back ${p.title}`, errorWords(r.error));
+      haptics.success();
+    });
+  };
+  return (
+    <View style={[styles.putAwayBar, { paddingBottom: Math.max(bottomInset, space.sm) }]} onLayout={(e: LayoutChangeEvent) => onHeight(e.nativeEvent.layout.height)}>
+      <Glass style={styles.putAway}>
+        <Text style={[type.subhead, styles.putAwayWords, { color: t.secondary }]}>{words}</Text>
+        {project === undefined ? null : <Button label="Unarchive" kind="plain" size="small" busy={busy} onPress={() => bringBack(project)} />}
+      </Glass>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
+  putAwayBar: { paddingHorizontal: space.md, paddingTop: space.sm },
+  putAway: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: space.sm, minHeight: 44, borderRadius: 44 / 2, borderCurve: "continuous", paddingHorizontal: space.md },
+  putAwayWords: { flexShrink: 1, paddingVertical: space.sm },
   fill: { flex: 1 },
   hidden: { opacity: 0 },
   list: { paddingHorizontal: metrics.margin, flexGrow: 1 },
   emptyThread: { flex: 1, alignItems: "center", justifyContent: "center", gap: space.sm, paddingHorizontal: space.xl, transform: [{ scaleY: -1 }] },
   center: { textAlign: "center" },
   starters: { alignSelf: "stretch", gap: space.sm, marginTop: space.lg },
+  startersUnder: { paddingHorizontal: space.lg },
   starter: { borderRadius: shape.highlight, borderCurve: "continuous", paddingHorizontal: space.lg, paddingVertical: 12 },
   older: { paddingVertical: space.md },
   olderError: { paddingHorizontal: space.lg, textAlign: "center" },

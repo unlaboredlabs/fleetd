@@ -13,10 +13,14 @@ import { join } from "node:path";
 import { discard, storageAt } from "../storage.ts";
 import type { Subprocess } from "bun";
 import { Cdp, type Transport } from "./cdp.ts";
+import { npmEnv } from "./npm.ts";
 import { args, type KeptLease, KEPT_PREFS, type Launched, merge, NOT_KEPT } from "./launch_args.ts";
 import { buildUserAgent, hasUserAgentFlag, type HostPlatform, hostPlatformFrom, parseChromeVersion } from "./user_agent.ts";
 import { agentScoreLine } from "../oom.ts";
 import { keptDir } from "../actions/signins.ts";
+import { tmpdir } from "node:os";
+import { missingLibrary, retryMs } from "./health.ts";
+import { chromeTmp } from "./short_tmp.ts";
 
 export { args, type ChromeHandle, type KeptLease, KEPT_PREFS, type Launched, NOT_KEPT } from "./launch_args.ts";
 
@@ -87,7 +91,7 @@ export async function install(home: string): Promise<void> {
   try {
     let child: Subprocess<"ignore", "ignore", "pipe">;
     try {
-      child = Bun.spawn(cmd, { env: { ...process.env, ...env }, stdin: "ignore", stdout: "ignore", stderr: "pipe" });
+      child = Bun.spawn(cmd, { env: { ...npmEnv(home), ...env }, stdin: "ignore", stdout: "ignore", stderr: "pipe" });
     } catch (e) {
       throw new Error(`cannot run npx (Node.js) to install the browser: ${(e as Error).message}`);
     }
@@ -120,6 +124,7 @@ export function findChrome(root: string): string | undefined {
   return [
     join(dir, "chrome-linux64", "chrome"),
     join(dir, "chrome-linux", "chrome"),
+    join(dir, "chrome-linux-arm64", "chrome"),
     join(dir, "chrome-mac-arm64", "Google Chrome for Testing.app", "Contents", "MacOS", "Google Chrome for Testing"),
     join(dir, "chrome-mac-x64", "Google Chrome for Testing.app", "Contents", "MacOS", "Google Chrome for Testing"),
   ].find((bin) => existsSync(bin));
@@ -147,9 +152,14 @@ function childTransport(child: Subprocess<"pipe", "pipe", "pipe">): Transport {
   return {
     send(text) {
       if (!open) return false;
-      child.stdin.write(`${text}\0`);
-      child.stdin.flush();
-      return true;
+      // A Chrome that is gone already (a library it lacks) breaks the pipe: its own words say why, not the write's error.
+      try {
+        child.stdin.write(`${text}\0`);
+        void Promise.resolve(child.stdin.flush()).catch(() => {});
+        return true;
+      } catch {
+        return false;
+      }
     },
     onMessage: (fn) => (onMessage = fn),
     onClose: (fn) => closes.push(fn),
@@ -234,6 +244,7 @@ export async function launch(chrome: string, profiles: string, sandboxed: boolea
       stdout: "pipe",
       stderr: "pipe",
       detached: true,
+      env: { ...process.env, ...chromeTmp(tmpdir()) },
     });
   } catch (e) {
     if (!kept) discard(profile);
@@ -272,8 +283,13 @@ export class Pool<B extends Launched = Launched> {
   private readonly ready: B[] = [];
   private filling = false;
   private noSandbox = false;
-  /** Why the last refill gave up, until a launch works again. */
-  refillFailed: string | undefined;
+  /** Why the launches since the last one that worked failed, and how many did. */
+  failing: { why: string; times: number } | undefined;
+  /** Whether a browser started here at all. */
+  started = false;
+  /** Told as `failing` or `started` changes. */
+  onChange: () => void = () => {};
+  private again: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
     /** Launches one browser, sandboxed or not, on a fresh profile or on `kept`, with `extra` flags. */
@@ -289,6 +305,34 @@ export class Pool<B extends Launched = Launched> {
   }
 
   private async launch(kept?: string, extra?: string[]): Promise<B> {
+    try {
+      const browser = await this.launchAny(kept, extra);
+      const news = !this.started || this.failing !== undefined;
+      this.started = true;
+      this.failing = undefined;
+      if (news) this.onChange();
+      return browser;
+    } catch (e) {
+      const why = (e as Error).message;
+      if (why !== this.failing?.why) console.warn(`${new Date().toISOString()} WARN the browser didn't start {"error":${JSON.stringify(why)}}`);
+      // Tries while the libraries were on their way don't put off the first ones after.
+      const before = this.failing && !missingLibrary(this.failing.why) ? this.failing.times : 0;
+      this.failing = { why, times: before + 1 };
+      this.onChange();
+      this.retry();
+      throw e;
+    }
+  }
+
+  /** Fills the pool again a while after a launch failed: what stood in the way may be gone (its libraries installed). */
+  private retry(): void {
+    if (this.drained || this.size === 0 || !this.failing) return;
+    clearTimeout(this.again);
+    this.again = setTimeout(() => this.refill(), retryMs(this.failing.why, this.failing.times));
+    this.again.unref?.();
+  }
+
+  private async launchAny(kept?: string, extra?: string[]): Promise<B> {
     if (this.unsandboxed()) return this.launchOne(false, kept, extra);
     try {
       return await this.launchOne(true, kept, extra);
@@ -337,10 +381,8 @@ export class Pool<B extends Launched = Launched> {
         while (this.ready.length < this.size) {
           try {
             this.ready.push(await this.launch());
-            this.refillFailed = undefined;
-          } catch (e) {
-            this.refillFailed = (e as Error).message;
-            console.warn(`${new Date().toISOString()} WARN browser pool not refilled {"error":${JSON.stringify(this.refillFailed)}}`);
+          } catch {
+            // Said by `launch`, which tries again later.
             return;
           }
           if (this.drained) break;
@@ -361,6 +403,7 @@ export class Pool<B extends Launched = Launched> {
   /** Closes every waiting browser, and any the refill is launching. */
   async drain(): Promise<void> {
     this.drained = true;
+    clearTimeout(this.again);
     for (const browser of this.ready.splice(0)) await browser.close?.().catch(() => {});
   }
 }

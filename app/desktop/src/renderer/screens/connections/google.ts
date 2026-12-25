@@ -1,20 +1,11 @@
 // The Google connections (Gmail, Calendar, Drive, Docs and Sheets) as pure functions and their words: each account is a
-// team server with a `provider`, which the hub reaches itself, so its row shows whose account it is, not a URL. The
-// connect step's words are the person's own: change them only when they say so.
+// team server with a `provider`, which the hub reaches itself, so its row shows whose account it is, not a URL.
 import type { McpServer, ProjectRef } from "../../../shared/contracts";
 import { accountState } from "../settings/namedServers";
 import { onlyText, type Tested } from "./model";
 import { signInOutcome, type SignInMark } from "./signInModel";
 
 export const GOOGLE_APPS = "Gmail, Calendar, Drive, Docs, Sheets";
-
-/** The step before Google's own page, which never opens without it. */
-export const CONNECT_STEP = {
-  title: "Connect Google",
-  text: "Your bots will be able to use your Gmail, Calendar, Drive, Docs and Sheets.",
-  composioUrl: "https://composio.dev",
-  termsUrl: "https://composio.dev/terms",
-} as const;
 
 /** Where a self-hosted workspace gets its own key. */
 export const KEYS_URL = "https://dashboard.composio.dev/~/project/settings/api-keys";

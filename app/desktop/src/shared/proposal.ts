@@ -51,10 +51,11 @@ export const botStage = (at: { readonly state: string; readonly by?: string | un
   return at.by === undefined || at.by.startsWith("human:") ? "declined" : "withdrawn";
 };
 
-/** The card's word for its stage, where its buttons were; empty while it waits. `percent`: how far a clone is. */
-export const botStageWords = (stage: BotStage, repo: string | undefined, percent?: number): string => {
+/** The card's word for its stage, where its buttons were; empty while it waits. `percent`: how far a clone is; `who`: the person who answered, on a workspace of several. */
+export const botStageWords = (stage: BotStage, repo: string | undefined, percent?: number, who?: string): string => {
   if (stage === "creating") return repo === undefined ? "Creating" : percent === undefined ? "Cloning" : `Cloning ${String(Math.floor(percent))}%`;
-  return { waiting: "", created: "Created", declined: "Declined", withdrawn: "Withdrawn", expired: "Expired", failed: "Not created", approved: "Approved" }[stage];
+  const by = who === undefined ? "" : ` by ${who}`;
+  return { waiting: "", created: `Created${by}`, declined: `Declined${by}`, withdrawn: "Withdrawn", expired: "Expired", failed: "Not created", approved: `Approved${by}` }[stage];
 };
 
 /** Git counts each part of a clone from 0 again; these are each part's share of the whole. */

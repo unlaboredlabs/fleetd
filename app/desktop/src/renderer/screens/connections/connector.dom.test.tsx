@@ -211,10 +211,11 @@ it("lets a member press Details on a failing webhook to read the app's page with
 
 it("goes back from an MCP not saved to the list as it was, on the tile that opened it", async () => {
   await render(true);
+  await click(button("Add"));
   const before = document.querySelector("[role='dialog']")?.textContent;
   await click(button("Add a custom MCP"));
   await type(document.querySelector<HTMLInputElement>("input[aria-label='Name']") as HTMLInputElement, "docs");
-  await click(button("Back to Connections"));
+  await click(button("Back to what you can add"));
   expect(document.querySelector("[role='dialog']")?.textContent).toBe(before);
   expect(document.activeElement).toBe(button("Add a custom MCP"));
 });

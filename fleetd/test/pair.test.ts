@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { pairCodes, RedeemError, CODE_TTL_MS, MAC_CODE_TTL_MS } from "../src/hub/pair/codes.ts";
-import { Limiter, bucket, macPair, pair } from "../src/hub/pair/http.ts";
+import { pairCodes, RedeemError, CODE_TTL_MS, INVITE_TTL_MS, MAC_CODE_TTL_MS } from "../src/hub/pair/codes.ts";
+import { Limiter, bucket, macPair, pair, pairLook } from "../src/hub/pair/http.ts";
 import { phoneHubUrl } from "../src/hub/pair/urls.ts";
 import { clientOf } from "../src/hub/http/client.ts";
 import type { RouteContext } from "../src/hub/http/route.ts";
@@ -162,4 +162,32 @@ test("phoneHubUrl returns configured or app URL directly without probing tailnet
   expect(await phoneHubUrl(withUrl, undefined)).toBe("https://fleet.example.com");
   const { hub: anyHost } = testHub({ host: "0.0.0.0" });
   expect(await phoneHubUrl(anyHost, "http://100.64.0.9:4790/")).toBe("http://100.64.0.9:4790");
+});
+
+test("an invite says who sent it, where to and as what before anyone joins, and burns nothing", async () => {
+  const { hub, clock, device, call } = testHub();
+  const owner = device();
+  const look = async (code: string, ip?: string) => {
+    const res = (await pairLook(post("/pair/look", { code }), ctx(hub, ip))) as Response;
+    return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+  };
+  const by = (await call<{ people: { name: string }[] }>(owner, "people_list", {})).people[0]?.name as string;
+  const max = await call<{ code: string; invite: { inviteId: string } }>(owner, "invite_create", { name: "Max", workspace: " Lantern Workshop " });
+  const invite = { kind: "invite", person: "Max", role: "member", own: false, invitedBy: by, workspace: "Lantern Workshop" };
+  expect(await look(max.code)).toEqual({ status: 200, body: { ...invite, state: "open" } });
+  expect(await look(max.code.toLowerCase())).toEqual({ status: 200, body: { ...invite, state: "open" } });
+  expect(((await pair(post("/pair", { code: max.code }), ctx(hub))) as Response).status).toBe(200);
+  expect((await look(max.code)).body).toEqual({ ...invite, state: "used" });
+  // An older app's invite carries no name for the workspace; one taken back, or past its week, says so.
+  const nia = await call<{ code: string; invite: { inviteId: string } }>(owner, "invite_create", { name: "Nia", role: "admin" });
+  expect((await look(nia.code)).body).toEqual({ kind: "invite", state: "open", person: "Nia", role: "admin", own: false, invitedBy: by });
+  await call(owner, "invite_revoke", { inviteId: nia.invite.inviteId });
+  expect((await look(nia.code)).body.state).toBe("revoked");
+  const late = await call<{ code: string }>(owner, "invite_create", { name: "Ola" });
+  clock.advance(INVITE_TTL_MS);
+  expect((await look(late.code)).body.state).toBe("expired");
+  // A code from `fleetd pair` is only a code, and one this workspace never made is a wrong one, five a minute.
+  expect((await look(pairCodes(hub).create(undefined, "admin").code)).body).toEqual({ kind: "code" });
+  for (let i = 0; i < 5; i++) expect((await look("AAAA-AAAA", "100.64.0.7")).status).toBe(401);
+  expect((await look(late.code, "100.64.0.7")).status).toBe(429);
 });

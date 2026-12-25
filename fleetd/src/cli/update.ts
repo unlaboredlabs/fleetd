@@ -84,6 +84,7 @@ export async function run(args: { check: boolean; speed?: string; channel?: stri
   if (cliLatest !== undefined) console.log(`fleetd ${versionShown(current)} -> ${versionShown(cliLatest)} (${said})`);
   else if (c.kind === "stay" && c.newest === undefined) console.log(c.why);
   else if (c.kind === "stay" && c.why.startsWith("it runs the newest")) console.log(`fleetd ${versionShown(current)} is up to date (${who.speed})`);
+  else if (c.kind === "stay" && c.why.startsWith("it runs a newer")) console.log(`fleetd ${versionShown(current)} is up to date: newer than the build going out to workspaces now (${who.speed})`);
   else if (c.kind === "stay") console.log(`fleetd ${versionShown(current)} stays: ${c.why} (${who.speed})`);
   if (pending !== undefined) console.log(`the workspace still runs ${versionShown(pending)}; a restart moves it to ${versionShown(current)}`);
   // A newer build installs whether or not a hub or node runs here (a laptop of a cloud workspace runs neither).

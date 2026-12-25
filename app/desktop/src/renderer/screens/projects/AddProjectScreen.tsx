@@ -1,8 +1,9 @@
 // New bot: a dialog over whatever is on screen (ProjectsHost mounts it; the chat, its scroll and the panel behind stay
 // as they were). A name, then its repos: none, one or several, each a GitHub repo cloned into the bot or a
 // folder already on a machine, added with + (typed, pasted, picked from what the hub found, or Browse…) and taken out
-// with × before creating. Create makes the bot and opens its chat behind the dialog, which then shows each repo coming
-// in: its clone's progress, ✓, or why it failed with Retry. Esc closes it; a clone carries on. With several
+// with × before creating. Create makes the bot and gives way to its chat, its repos coming in out of sight: one that
+// fails says so in a toast, whose Show brings the dialog back with why and Retry. New bot, pressed while a clone still
+// runs, shows its progress. Esc closes it; a clone carries on. With several
 // hubs a line beside the title says which hub it adds to, and picks another: the dialog stays as it is, in place, and
 // what it lists is that hub's (NewBot, ProjectsHost.tsx, puts it in that hub's scope).
 
@@ -17,7 +18,7 @@ import { botAtFolder, botHolding, botName, busy, failedWords, needsUpdate, ownRe
 import { CallError, callKey } from "../../src/data/queries";
 import { HubScope, useCloudTeam, useData, useDataLayer, useHub, useHubs, useNoOwnMachine, useToolQuery } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
-import { useHubRole } from "../admin/role";
+import { useEveryone, useHubRole } from "../admin/role";
 import { listWords } from "../github/words";
 import { useHostRepos } from "../gitHosts/useHostApps";
 import { useBotLocked } from "../settings/botAdmin";
@@ -58,7 +59,6 @@ export function AddProjectScreen() {
   const [found, setFound] = useState<Readonly<Record<string, Discovery | null>>>({});
   const onFound = useCallback((at: string, d: Discovery | null) => setFound((f) => (f[at] === d ? f : { ...f, [at]: d })), []);
   const phase = ui.add.phase;
-  const failures = ui.add.jobs.some((j) => j.state.t === "failed");
   const title =
     phase.kind === "form"
       ? "New bot"
@@ -68,9 +68,7 @@ export function AddProjectScreen() {
           ? `Creating ${phase.title}`
           : busy(ui.add)
             ? `Adding ${phase.bot.title}'s repos`
-            : failures
-              ? phase.bot.title
-              : `${phase.bot.title} is ready`;
+            : phase.bot.title;
 
   return (
     <D.Root
@@ -202,7 +200,11 @@ function Form({ ui, d, field }: { ui: AddUi; d: Discovery | null; field: RefObje
   const cloud = useCloudTeam();
   const ours = useNoOwnMachine();
   const role = useHubRole();
+  const everyone = useEveryone();
   const hub = useHub();
+  // Who merges is asked once there is a repo to merge in, listed or typed.
+  const added = ui.adding === null ? null : typedRepo(ui.adding, ours);
+  const merging = ui.repos.length > 0 || (added !== null && "repo" in added);
   /** A folder that is a bot already: adding it would take that bot's place, so it isn't added. */
   const botAt = (path: string, machineId?: string): string | undefined => botAtFolder(projects, machineId ?? to?.machineId, path)?.title;
   // An owner or admin of a cloud team with no GitHub was told to ask an owner or admin (S7): Connect is right here. The
@@ -220,7 +222,7 @@ function Form({ ui, d, field }: { ui: AddUi; d: Discovery | null; field: RefObje
   const go = () => {
     if (problem !== undefined) return;
     // A repo typed but not yet added goes in with the rest, or Create says why it can't.
-    const typed = ui.adding === null ? null : typedRepo(ui.adding, ours);
+    const typed = added;
     if (typed !== null && "why" in typed) return refuseCreate(typed.why);
     const bot = typed?.repo.kind === "folder" ? botAt(typed.repo.path) : undefined;
     if (typed?.repo.kind === "folder" && bot !== undefined) return refuseCreate(`${tilde(typed.repo.path)} is already the bot ${bot}: open it from the sidebar.`);
@@ -232,6 +234,8 @@ function Form({ ui, d, field }: { ui: AddUi; d: Discovery | null; field: RefObje
     }
     const mirror = refusedRepo(typed === null ? ui.repos : [...ui.repos, typed.repo], d);
     if (mirror !== undefined) return refuseCreate(mirror);
+    // Picked for a repo since taken out: its switch is off screen, so it doesn't count.
+    if (!merging) setMerges("people");
     create(to?.machineId, block ?? undefined, typed?.repo, cloud);
   };
   const [looking, setLooking] = useState(false);
@@ -295,7 +299,7 @@ function Form({ ui, d, field }: { ui: AddUi; d: Discovery | null; field: RefObje
         ) : null}
       </div>
       <div className={s.foot}>
-        <WhoMergesLine host={newBotHost(ui.repos)} merges={ui.merges ?? "people"} />
+        {merging ? <WhoMergesLine host={newBotHost(ui.repos)} merges={ui.merges ?? "people"} /> : null}
         {nothing ? (
           <div role="alert" className={s.refused} data-nothing-runs="">
             <Text size="sm" tone="warning">
@@ -329,7 +333,9 @@ function Form({ ui, d, field }: { ui: AddUi; d: Discovery | null; field: RefObje
           </div>
         ) : null}
         <div className={s.actions}>
-          <span className={s.spacer} />
+          <Text size="sm" tone="quiet" className={cx(s.spacer)}>
+            {everyone === undefined ? null : `${everyone} can use this bot.`}
+          </Text>
           <Button onClick={closeAddProject}>Cancel</Button>
           <Button variant="primary" disabled={nothing || looking} onClick={go}>
             Create
@@ -582,7 +588,7 @@ function Failed({ message, fix, goOn }: { message: string; fix: string | undefin
   );
 }
 
-/** Made (or being made): each repo as it comes in. */
+/** Being made, or made with a repo still coming in or failed: each repo as it stands. */
 function Progress({ ui }: { ui: AddUi }) {
   const running = busy(ui.add);
   return (

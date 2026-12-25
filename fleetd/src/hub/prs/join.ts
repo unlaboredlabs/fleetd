@@ -24,7 +24,7 @@ import type {
 import { redact } from "../../shared/redact.ts";
 import type { Run } from "../reviews/plan.ts";
 import { isoMs, parseMs } from "../store/time.ts";
-import { heldFor } from "../train/notes.ts";
+import { askedToMerge, BLOCKED_PREFIX, heldFor } from "../train/notes.ts";
 import { TERMINAL_STATES } from "../train/states.ts";
 import { clip, TRAIN_CONTEXT } from "../train/text.ts";
 import type { GhCheck, GhFile, GhPull } from "./shapes.ts";
@@ -44,6 +44,8 @@ export type RowCtx = {
   recovery: Map<string, string>;
   /** Per Change id: one unified review council verdict (`PrRow.council`). Absent before fleetd reviews it. */
   councils: Map<string, PrCouncil>;
+  /** The Changes a person may merge now (`PrQueue.canMerge`): ready, and they were told. */
+  mergeReady?: Set<string>;
 };
 
 /** What holds a Change's current change in review: an agent review's blocking findings, people's reviews on GitHub. */
@@ -224,18 +226,25 @@ export function author(task: Task | undefined, login: string | undefined): PrAut
 
 /** How a ready Change's `lastError` starts while the train holds it back (train/batch.ts). */
 const HELD = "held: ";
+/** The start of a reviewing Change's `lastError` while its check on screens found something to fix (reviews/screens.ts). */
+const SCREENS = `${BLOCKED_PREFIX}checked on screens: `;
 
-export function queue(change: Change, length: number): PrQueue {
+export function queue(change: Change, length: number, canMerge = false): PrQueue {
   const held = change.state === "needs_rebase" || change.state === "ci_failed" || change.state === "refused";
   const out: PrQueue = { changeId: change.changeId, state: change.state, length };
   if (change.position !== undefined) out.position = change.position;
   if (change.mergeRule !== undefined) out.mergeRule = clip(change.mergeRule, 500);
   const waits = heldFor(change);
   if (waits !== undefined) out.heldFor = waits;
+  if (canMerge) out.canMerge = true;
+  if (askedToMerge(change) && !TERMINAL_STATES.includes(change.state)) out.askedBy = change.mergeAsked!.by;
   if (held && change.lastError !== undefined) out.reason = clip(redact(change.lastError), 2000);
   // A PR the train holds back says why: its label, a person's approval, or a review limit choice.
   else if ((change.state === "ready" || waits === "review") && change.lastError?.startsWith(HELD)) {
     out.reason = clip(redact(change.lastError.slice(HELD.length)), 2000);
+  } else if (change.state === "reviewing" && change.lastError?.startsWith(SCREENS)) {
+    // Its reviews can all have approved: what its screens showed is the only word on why it goes no further.
+    out.reason = clip(redact(change.lastError.slice(BLOCKED_PREFIX.length)), 2000);
   }
   return out;
 }
@@ -293,7 +302,7 @@ export function row(repo: string, pull: GhPull | undefined, change: Change | und
   if (pull) out.checks = checksSummary(pull.statusCheckRollup);
   if (pull?.reviewFallback) out.review.github = pull.reviewFallback;
   if (council !== undefined) out.council = council;
-  if (change) out.queue = queue(change, length);
+  if (change) out.queue = queue(change, length, sameHead && ctx.mergeReady?.has(change.changeId));
   const recovery = change && sameHead && out.state === "open" ? ctx.recovery.get(change.changeId) : undefined;
   if (out.queue && recovery) out.queue.reason = clip(recovery, 2000);
   if (change?.urgent === true && !TERMINAL_STATES.includes(change.state)) out.urgent = true;

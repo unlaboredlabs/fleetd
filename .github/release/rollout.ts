@@ -10,6 +10,7 @@
 // `serial`, so a machine can tell a rollout older than one it has read. Once edge has a rollout.signed, every run
 // reads the rollout from it, checked (sign.sh verify), and stops when it doesn't check: what a run signs is what an
 // earlier run signed, changed by this script's rules. A rollout.json that holds anything else is written again from it.
+// In fleetd's own repo a rollout.json with no rollout.signed beside it is not read either: the run stops.
 //
 //   rollout.ts add              publish.sh, in dist/, once the build's release is up: lists the build (BUILD, VERSION,
 //                               RELEASE_SHA; release.json and changes.json beside it) with its plain-words what's new
@@ -483,24 +484,43 @@ function readSigned(): Rollout | undefined {
   const dir = mkdtempSync(join(process.env.RUNNER_TEMP ?? tmpdir(), "rollout-"));
   return signedRollout(dir, runGh(["release", "download", TAG, "-p", ROLLOUT_SIGNED, "-D", dir]));
 }
+/** fleetd's own repo, as sign.sh tells it: every rollout it holds is signed. */
+const OWN = process.env.GITHUB_REPOSITORY === "unlaboredlabs/fleetd";
+/** How often a run of fleetd's own repo looks again for a rollout.signed that isn't there, SETTLE_MS apart: another
+ * run's write has it off the release for a moment (gh replaces a file by removing it first). */
+const SIGNED_TRIES = 3;
+/** Edge's rollout while it has no rollout.signed: a fork's rollout.json, or nothing listed where there is none. In
+ * fleetd's own repo a rollout.json is never read in its place, so nothing but what an earlier run signed is signed
+ * again: the run waits for the signed file, and stops when it doesn't come. */
+function unsigned(): Rollout {
+  const plain = readJson<Rollout | undefined>("rollout.json", parseRollout, undefined);
+  if (plain === undefined || !OWN || dryWritten.has("rollout.json")) return plain ?? { builds: [] };
+  for (let n = 0; n < SIGNED_TRIES; n++) {
+    Bun.sleepSync(SETTLE_MS);
+    const signed = readSigned();
+    if (signed !== undefined) return signed;
+  }
+  throw new Error(`edge has a rollout.json and no ${ROLLOUT_SIGNED}: an unsigned rollout is not read, and nothing is written from it`);
+}
 /** Edge's rollout: what its rollout.signed holds, checked, so a run signs only what an earlier one signed, changed by
- * its own rules. rollout.json is read only while the release has no signed file: before the first, and on a fork. */
-const readRollout = (): Rollout => (dryWritten.has("rollout.json") ? undefined : readSigned()) ?? readJson("rollout.json", parseRollout, { builds: [] });
+ * its own rules. Without one, `unsigned` says what is read. */
+const readRollout = (): Rollout => (dryWritten.has("rollout.json") ? undefined : readSigned()) ?? unsigned();
 async function readRolloutAsync(): Promise<Rollout> {
   if (!dryWritten.has("rollout.json")) {
     const dir = mkdtempSync(join(process.env.RUNNER_TEMP ?? tmpdir(), "rollout-"));
     const signed = signedRollout(dir, await runGhAsync(["release", "download", TAG, "-p", ROLLOUT_SIGNED, "-D", dir]));
     if (signed !== undefined) return signed;
   }
-  return readJsonAsync("rollout.json", parseRollout, { builds: [] });
+  return unsigned();
 }
-/** Edge's rollout as it is now, when its two files don't both hold it: what rollout.signed holds, checked, or
- * rollout.json's builds while there is no signed file yet. Undefined when both hold the same, or nothing is listed. */
+/** Edge's rollout as it is now, when its two files don't both hold it: what rollout.signed holds, checked, or a
+ * fork's rollout.json's builds while it has no signed file yet. Undefined when both hold the same, or nothing is
+ * listed. */
 function apart(): Rollout | undefined {
   if (!SIGNS) return undefined;
   const signed = readSigned();
   if (signed === undefined) {
-    const plain = readJson("rollout.json", parseRollout, { builds: [] });
+    const plain = unsigned();
     return plain.builds.length > 0 ? plain : undefined;
   }
   try {
@@ -512,7 +532,7 @@ function apart(): Rollout | undefined {
 }
 /** A changed rollout goes up under a higher serial than any before it: the time, so one made anew never goes lower.
  * With nothing to change, edge's two files are still written again when they don't both hold its rollout (a write cut
- * short or crossed, a rollout.json that isn't the signed one, no signed file yet): from what edge holds at that moment
+ * short or crossed, a rollout.json that isn't the signed one, a fork's first signed file): from what edge holds at that moment
  * (apart), never from what this run read earlier, so a build or a flag another run wrote meanwhile stays. */
 const update = (change: (r: Rollout) => boolean, holds: (r: Rollout) => boolean, initial?: Rollout): Rollout =>
   updateJson(

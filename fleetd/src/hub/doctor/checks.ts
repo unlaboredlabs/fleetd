@@ -14,7 +14,7 @@ import type {
 } from "../../shared/contracts.ts";
 import { dirname } from "node:path";
 import { keepManagerCommand } from "../../update/service.ts";
-import type { MacHealth, NodeDisk, NodeLoad, NodeManager, NodeProbe, NodeRoot, ScreenHealth } from "../../shared/node_link.ts";
+import type { HostCheck, MacHealth, NodeDisk, NodeLoad, NodeManager, NodeProbe, NodeRoot, ScreenHealth } from "../../shared/node_link.ts";
 import type { RunnerInfo, WorktreeBase } from "../../shared/sessions.ts";
 import { doctorAlert, fetchFailedText, fixLabel, start } from "./base.ts";
 import { addCommand, type HubSetup, type MachineSetup, restartCommand } from "./config.ts";
@@ -22,6 +22,7 @@ import { clip, machineEntry, manual, placed, settingsFile } from "./entry.ts";
 import { guide } from "./guide.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
 import { macLoginSummary } from "../outage/rules.ts";
+import { restoreCommand } from "../backup/trouble.ts";
 
 export { claudeAccountOverride, clip } from "./entry.ts";
 
@@ -148,14 +149,9 @@ export function hubDatabase(f: DatabaseFacts, now: number): DoctorCheck {
       "database",
       "fail",
       `The workspace's database is damaged (${f.checked.detail}); requests that touch it fail. ${copy[0]!.toUpperCase()}${copy.slice(1)}.`,
-      manual(
-        f.newest === undefined
-          ? "Stop the workspace and export what can still be read, then import it into a fresh workspace (docs: Moving a workspace)"
-          : "Stop the workspace, then put the newest copy in place of hub.sqlite (docs: Moving a workspace › Restore from a daily copy)",
-        f.newest === undefined
-          ? "fleetd export"
-          : `cd ${dirname(f.dir)} && mv hub.sqlite hub.sqlite.damaged && rm -f hub.sqlite-wal hub.sqlite-shm && cp ${f.newest.file} hub.sqlite`,
-      ),
+      f.newest === undefined
+        ? manual("Take out what can still be read, then import it into a fresh workspace (docs: Moving a workspace)", "fleetd export")
+        : manual("Put the newest copy in place (docs: Moving a workspace › Restore from a daily copy); fleetd export first takes out what is newer", restoreCommand(dirname(f.dir), f.newest.file)),
     );
   }
   const checked = f.checked === undefined ? "" : `checked fine at ${when(f.checked.at)} UTC; `;
@@ -890,6 +886,15 @@ function screen(machineId: string, name: string, offline: boolean, health: Scree
   const status: DoctorStatus = health.state === "unavailable" ? (optional ? "warn" : "fail") : "ok";
   const fix = health.fix === undefined ? undefined : manual(`On ${machineId}; fleetd there checks again by itself within minutes`, health.fix);
   return machineEntry(machineId, name, status, health.message, fix);
+}
+
+/** Whether agents on the machine can use a browser, from the heartbeat's own check; undefined from one that says
+ * nothing of it (offline, or an older node). Agents run without one, so a missing browser warns. */
+export function browserSessions(machineId: string, offline: boolean, hosts: HostCheck[] | undefined): DoctorCheck | undefined {
+  const line = hosts?.find((h) => h.host === "browser");
+  if (!line) return undefined;
+  const message = line.ready ? `${line.detail}.` : `Agents on ${machineId} can't use a browser. ${line.detail}.`;
+  return screen(machineId, "browser", offline, { state: line.ready ? "ready" : "unavailable", message, ...(typeof line.fix === "string" ? { fix: line.fix } : {}) }, true);
 }
 
 /** Whether the machine can host android sessions; undefined where they are off (or offline, or an older node). */

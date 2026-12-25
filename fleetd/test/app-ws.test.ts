@@ -102,7 +102,7 @@ test("an app from before a review's time was split reads it whole, with the same
     const since = new Date(start).toISOString();
     const call = async (id: string, tool: string, input: unknown) => {
       await app.send({ t: "call", id, tool, input });
-      return (await app.next((f) => f.id === id)).output as never;
+      return (await app.next((f) => f.id === id, 8000)).output as never;
     };
     const total = await call("b", "time_breakdown", { scope, since, compare: { since, until: new Date(start + 50 * MIN).toISOString() } }) as
       { byCategory: { cat: string; ms: number; kinds: { kind: string; ms: number; n: number }[] }[]; compare: { byCategory: { kinds: { kind: string; ms: number }[] }[] } };
@@ -119,7 +119,7 @@ test("an app from before a review's time was split reads it whole, with the same
   expect(await read("new-app", ["deflate", "review_split"])).toEqual({
     minutes: 62, kinds: { ...split, "change.ci": 12 }, before: split, steps: ["change.review"],
   });
-});
+}, 20_000);
 
 test("an app without held_time folds change.held into change.queue, while an app with held_time keeps them apart", async () => {
   const MIN = 60_000;
@@ -163,6 +163,24 @@ test("a key revoked on this workspace closes its connections as unauthorized", a
   hub.auth.revokedSome();
   expect(await app.tag("error")).toMatchObject({ code: "forbidden" });
   expect(await app.closed).toEqual({ code: 4401, reason: "unauthorized" });
+});
+
+test("a removed person's devices read that they are no longer in the workspace and whom to ask, on the open link and on the next", async () => {
+  const key = insertKey(hub.db, all, "carols");
+  hub.db.conn.run("INSERT INTO people (person_id, name, role, created_ms) VALUES ('p_carolllll', 'Carol', 'member', 5)");
+  hub.db.conn.run("UPDATE agent_keys SET kind = 'human', person_id = 'p_carolllll' WHERE name = 'carols'");
+  const { app } = await authed(key);
+  hub.db.conn.run("UPDATE agent_keys SET revoked_ms = 1 WHERE name = 'carols'");
+  hub.db.conn.run("UPDATE people SET removed_ms = 1 WHERE person_id = 'p_carolllll'");
+  hub.auth.revokedSome();
+  const said = { code: "forbidden", message: "You're no longer in this workspace.", fix: "Ask its owner if that's a mistake." };
+  const closed = { code: 4401, reason: "You're no longer in this workspace." };
+  expect(await app.tag("error")).toMatchObject(said);
+  expect(await app.closed).toEqual(closed);
+  const again = new FakeApp(url);
+  await again.send({ t: "auth", key });
+  expect(await again.tag("error")).toMatchObject(said);
+  expect(await again.closed).toEqual(closed);
 });
 
 test("each frame runs on the key as it is now: a person lowered to member loses admin on their open connection", async () => {

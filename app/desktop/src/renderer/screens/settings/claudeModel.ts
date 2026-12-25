@@ -9,8 +9,6 @@ import { when } from "../live/when";
 /** The steps for a subscription's token, and the token's look, said the same on both pages. */
 export const SETUP_TOKEN = "claude setup-token";
 export const TOKEN_PLACEHOLDER = "sk-ant-oat01-…";
-export const KEY_PLACEHOLDER = "sk-ant-api03-…";
-export const CONSOLE_KEYS = "https://console.anthropic.com/settings/keys";
 
 /** An account by whose it is: "the workspace's API key", "your subscription", "Sam Rivera's subscription". */
 export function accountWords(account: ClaudeAccount, people: ReadonlyArray<PersonRef>, me?: string): string {

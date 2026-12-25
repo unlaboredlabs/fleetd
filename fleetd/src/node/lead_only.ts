@@ -1,4 +1,4 @@
-// What a bot's agents leave to its lead. A bot whose "Ask me before it acts" is Always or When unsure asks its person
+// What a bot's agents leave to its lead. A bot whose "Ask me before it acts" is Every send or When unsure asks its person
 // before anything is sent, shared, deleted or spent through a connection added under Custom MCP, and only its lead can
 // ask: an approval card is a lead's. Its writers and reviewers get those connections too, and run with full access, so
 // nothing they call ever asks. For them such a call is refused at once, where it is made, with one line that says to

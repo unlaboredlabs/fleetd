@@ -1,7 +1,7 @@
 // One agent's page on the phone (Agent.tsx), from the workspace's answers: its head line while it works and once it
 // ends, its steps as rows, and which of a bot's agents its Info lists. Pure, so the tests pin them; the finished
 // words are the desktop's (shared/finished.ts).
-import { activityLabel, changeStat, endedWord, fileParts, plainStep, ranFor, sentenceCase, stepLabel, type AgentRow, type Task, type WorkStep } from "../../desktop";
+import { activityLabel, changeStat, endedWord, fileParts, plainStep, ranFor, sentenceCase, startWait, stepLabel, type AgentRow, type Task, type WorkStep } from "../../desktop";
 
 /** Its report as its page lays it out: its words, and each file or picture it put in the chat (chat_file) as a card. */
 export type ReportPiece =
@@ -57,7 +57,7 @@ const STATUS = {
   done: "Finished", failed: "Failed", cancelled: "Stopped", waiting: "Waiting for you", parked: "Paused at the usage limit",
 };
 
-export const agentStatus = (row: Pick<AgentRow, "status" | "statusReason" | "live">): string => {
+export const agentStatus = (row: Pick<AgentRow, "status" | "statusReason" | "live">, nowMs: number): string => {
   const reason = row.statusReason ?? "";
   if (row.status === "idle") return idleWords(reason);
   if (row.status === "queued") {
@@ -80,7 +80,13 @@ export const agentStatus = (row: Pick<AgentRow, "status" | "statusReason" | "liv
     return next === undefined ? `${why}, retrying shortly` : `${why}, ${next} UTC`;
   }
   const activity = row.live?.activity?.activity;
-  if (row.status === "working" && activity !== undefined && activity.kind !== "starting") return plainStep(activityLabel(activity) ?? "Working");
+  if ((row.status === "starting" || row.status === "working") && activity?.kind === "starting") {
+    // What its computer's start is at, and how long that usually takes; a failed try says its own reason and retry.
+    const since = activity.failed === undefined && activity.startedAt !== undefined ? Date.parse(activity.startedAt) : NaN;
+    const wait = Number.isNaN(since) ? undefined : startWait(nowMs - since, activity.usualMs);
+    return wait === undefined ? activity.text : `${activity.text}, ${wait.words}`;
+  }
+  if (row.status === "working" && activity !== undefined) return plainStep(activityLabel(activity) ?? "Working");
   return STATUS[row.status];
 };
 
@@ -91,10 +97,10 @@ export const failedReason = (row: Pick<AgentRow, "status" | "statusReason">): st
   return words === "" ? undefined : sentenceCase(words);
 };
 
-export const agentHeadline = (row: AgentRow | undefined, ended: Task | undefined): string | undefined => {
-  if (row?.status === "idle") return agentStatus(row);
+export const agentHeadline = (row: AgentRow | undefined, ended: Task | undefined, nowMs: number): string | undefined => {
+  if (row?.status === "idle") return agentStatus(row, nowMs);
   if (ended !== undefined) return endedLine(ended);
-  return row === undefined ? undefined : agentStatus(row);
+  return row === undefined ? undefined : agentStatus(row, nowMs);
 };
 
 export interface StepRowWords {

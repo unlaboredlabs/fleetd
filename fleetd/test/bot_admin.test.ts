@@ -124,9 +124,26 @@ test("only an admin deletes a bot, and its other people are told who did", async
     "loud",
     { projectId: PROJECT.projectId, title: "Shop", people: ["p-bea", "p-ola"], by: ADA },
   ]);
+  // An app with the chat open reads who from the event that takes the bot off its list.
+  expect(events(hub).page(0, ["project.removed"]).events[0]!.data).toMatchObject({ title: "Shop", by: ADA });
   // Their phones are told; Ada's isn't.
   expect(notice(hub, erased!)?.people.sort()).toEqual(["p-bea", "p-ola"]);
   expect(notice(hub, erased!)?.payload.body).toBe("Ada deleted the bot Shop");
+});
+
+test("an archived bot says who archived it, by the name they go by now, until it is brought back", async () => {
+  const { hub, ok } = setup();
+  const read = async () => ((await ok(member, "project_get", {})).projects as Record<string, unknown>[])[0]!;
+  expect(((await ok(admin, "project_archive", PROJECT)).project as Record<string, unknown>).archivedBy).toEqual(ADA);
+  expect((await read()).archivedBy).toEqual(ADA);
+  hub.db.conn.run("UPDATE people SET name = 'Ada L' WHERE person_id = 'p-ada'");
+  expect((await read()).archivedBy).toEqual({ personId: "p-ada", name: "Ada L" });
+  await ok(member, "project_archive", { ...PROJECT, archived: false });
+  expect(await read()).not.toHaveProperty("archivedBy");
+  // A script's key archives it with no person to name.
+  await ok(caller("admin", false), "project_archive", PROJECT);
+  expect(await read()).toMatchObject({ archivedAt: expect.any(String) });
+  expect(await read()).not.toHaveProperty("archivedBy");
 });
 
 const lead: LeadCaller = { projectRef: PROJECT, by: `lead:${PROJECT.machineId}/${PROJECT.projectId}`, agent: { kind: "lead" } };

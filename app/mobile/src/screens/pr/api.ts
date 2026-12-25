@@ -1,6 +1,6 @@
-// The PR page's and card's hub calls: pr_get, the desktop PR view's own read, and review_choose, a person's answer
-// when the review stopped for them.
-import type { HubError, PrGetOutput, ReviewChoice, ReviewChooseOutput } from "../../desktop";
+// The PR page's and card's hub calls: pr_get, the desktop PR view's own read, pr_merge, a person's Merge
+// on one that waits for them, and review_choose, their answer when the review stopped for them.
+import type { HubError, HubEvent, PrGetOutput, PrMergeOutput, ReviewChoice, ReviewChooseOutput } from "../../desktop";
 import type { Hub } from "../manage/api";
 
 export type Got<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: HubError };
@@ -51,6 +51,21 @@ export const readPr = async (hub: Hub, repo: string, number: number, force = fal
   });
   inflight.set(k, req);
   return req;
+};
+
+/** Merge, for a PR that waits only for the person: the merge train merges it for them, with every check it makes. */
+export const merge = async (hub: Hub, repo: string, number: number): Promise<Got<PrMergeOutput>> => {
+  const r = await hub.call("pr_merge", { repo, number });
+  // Read again either way: a refusal means it changed since it was drawn.
+  invalidatePr(hub, repo, number);
+  return r.ok ? { ok: true, value: r.output } : r;
+};
+
+/** Whether `event` moved this PR on its way to main, so a card or page showing it reads it again. */
+export const movesPr = (event: Pick<HubEvent, "type" | "data">, repo: string, number: number): boolean => {
+  if (!event.type.startsWith("change.") && !event.type.startsWith("pr.") && event.type !== "review.verdict") return false;
+  const data = event.data as { readonly repo?: unknown; readonly prNumber?: unknown } | undefined;
+  return data?.prNumber === number && typeof data.repo === "string" && data.repo.toLowerCase() === repo.toLowerCase();
 };
 
 /** A person's choice when the review stopped at a limit: the workspace starts it and the PR's record says so. */

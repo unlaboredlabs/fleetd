@@ -59,6 +59,8 @@ export type Row =
   | { readonly kind: "screen"; readonly key: string; readonly sessionId: string }
   /** Above the first message you hadn't seen when the chat opened. */
   | { readonly kind: "new"; readonly key: "new" }
+  /** Under the bot's hello until you write: the starters (EmptyChat.tsx). */
+  | { readonly kind: "starters"; readonly key: "starters" }
   /** A window opened far back (a search hit, a pin) with more after it: reaching it reads the next page. */
   | { readonly kind: "bottom"; readonly key: "bottom"; readonly loading: boolean }
   /** A run of lines that aren't messages, folded into one line of labels (systemLines.ts foldRuns). */

@@ -36,7 +36,7 @@ mock.module(${JSON.stringify(join(setup, "doctor.ts"))}, () => ({
   connect: async () => ({ callTool: async () => ({ body: { steps: [{ id: "claude", status: "todo" }] } }) }),
 }));
 process.exitCode = await openStep({ home: process.cwd() }, "claude", true);`,
-    new Blob(["3\n"]),
+    new Blob(["6\n"]),
   );
   expect(ran.stderr).toContain("Connect a model later: fleetd init --step claude");
   expect(ran.exit).toBe(0);

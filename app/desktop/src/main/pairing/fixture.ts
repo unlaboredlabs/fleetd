@@ -12,6 +12,8 @@ const PairSection = z.object({
   healthz: z.json().optional(),
   /** /pair's answer; absent: the hub can't be reached. */
   redeem: z.object({ status: z.int().min(100).max(599), body: z.json() }).optional(),
+  /** /pair/look's answer; absent: a workspace too old to have it. */
+  look: z.object({ status: z.int().min(100).max(599), body: z.json() }).optional(),
   /** The terminal "Set up fleetd" opens; absent: none could be opened. Nothing is ever run. */
   terminal: z.string().optional(),
   /** Where the key would be kept; absent: the OS store. */
@@ -26,7 +28,7 @@ const PairSection = z.object({
 
 const APP_PAIR = "fixture:app-pair.json";
 
-export const fixturePairingDeps = (file: string, connect: PairingDeps["connect"], firstRun: () => boolean): PairingDeps => {
+export const fixturePairingDeps = (file: string, connect: PairingDeps["connect"], listed: PairingDeps["listed"], firstRun: () => boolean): PairingDeps => {
   const raw = z.object({ pair: PairSection.optional() }).parse(JSON.parse(readFileSync(file, "utf8")));
   const pair = raw.pair ?? {};
   const appPair = pair.appPair === undefined ? null : JSON.stringify(pair.appPair);
@@ -37,9 +39,11 @@ export const fixturePairingDeps = (file: string, connect: PairingDeps["connect"]
       const path = new URL(url).pathname;
       if (path === "/healthz" && pair.healthz !== undefined) return answer(200, pair.healthz);
       if (path === "/pair" && pair.redeem !== undefined) return answer(pair.redeem.status, pair.redeem.body);
+      if (path === "/pair/look") return pair.look === undefined ? answer(404, {}) : answer(pair.look.status, pair.look.body);
       return Promise.reject(new TypeError("fetch failed"));
     },
     connect,
+    listed,
     firstRun,
     appPairFile: APP_PAIR,
     readFile: () => Promise.resolve(appPair === null ? { ok: false, missing: true } : { ok: true, text: appPair }),

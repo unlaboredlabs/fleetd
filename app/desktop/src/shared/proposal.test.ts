@@ -53,6 +53,12 @@ describe("a proposed bot's card", () => {
     expect(botStageWords("waiting", undefined)).toBe("");
   });
 
+  it("names who answered on a workspace of several", () => {
+    expect(botStageWords("created", undefined, undefined, "Ada")).toBe("Created by Ada");
+    expect(botStageWords("declined", undefined, undefined, "Ada")).toBe("Declined by Ada");
+    expect(botStageWords("declined", undefined)).toBe("Declined");
+  });
+
   it("counts a clone as one, never backwards, and not before git does", () => {
     expect(clonePercent({ phase: "starting", percent: 100 })).toBeUndefined();
     const seen: (number | undefined)[] = [];

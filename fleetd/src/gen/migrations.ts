@@ -291,6 +291,10 @@ import m287 from "../hub/store/migrations/202612241210_usage_tokens.sql" with { 
 import m288 from "../hub/store/migrations/202612241430_personal_computers.sql" with { type: "text" };
 import m289 from "../hub/store/migrations/202612242100_order_read_tokens.sql" with { type: "text" };
 import m290 from "../hub/store/migrations/202612242313_tool_options.sql" with { type: "text" };
+import m291 from "../hub/store/migrations/202612250100_project_archived_by.sql" with { type: "text" };
+import m292 from "../hub/store/migrations/202612250110_chat_answered_cards.sql" with { type: "text" };
+import m293 from "../hub/store/migrations/202612250120_files_found_and_corrected.sql" with { type: "text" };
+import m294 from "../hub/store/migrations/202612250130_invite_workspace.sql" with { type: "text" };
 
 export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "0001_initial", sql: m0 },
@@ -584,4 +588,8 @@ export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "202612241430_personal_computers", sql: m288 },
   { name: "202612242100_order_read_tokens", sql: m289 },
   { name: "202612242313_tool_options", sql: m290 },
+  { name: "202612250100_project_archived_by", sql: m291 },
+  { name: "202612250110_chat_answered_cards", sql: m292 },
+  { name: "202612250120_files_found_and_corrected", sql: m293 },
+  { name: "202612250130_invite_workspace", sql: m294 },
 ];

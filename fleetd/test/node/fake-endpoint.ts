@@ -15,8 +15,8 @@ export type Asked = {
 /** `cost`: what it says it billed, as some routers do. */
 export type Usage = { input: number; output: number; cached?: number; cost?: number };
 export type Reply =
-  /** `thought`: what a model that reasons sends first. `pieces`: `text` as it is cut when streamed. */
-  | { text: string; pieces?: string[]; thought?: string; usage?: Usage; afterMs?: number }
+  /** `thought`: what a model that reasons sends first. `pieces`: `text` as it is cut when streamed. `each`: awaited before each frame of it. */
+  | { text: string; pieces?: string[]; thought?: string; usage?: Usage; afterMs?: number; each?: () => unknown }
   | { tool: string; input: Record<string, unknown>; usage?: Usage }
   | { status: number; body: unknown; headers?: Record<string, string> }
   /** A stream of exactly these data lines. */
@@ -130,7 +130,10 @@ export function fakeEndpoint(kind: EndpointKind, reply: (asked: Asked, n: number
         new ReadableStream({
           async start(controller) {
             try {
-              for (const f of head) controller.enqueue(encoder.encode(f));
+              for (const f of head) {
+                if ("each" in how) await how.each?.();
+                controller.enqueue(encoder.encode(f));
+              }
               if ("stall" in how) return;
               if ("afterMs" in how && how.afterMs) await Bun.sleep(how.afterMs);
               for (const f of end) controller.enqueue(encoder.encode(f));

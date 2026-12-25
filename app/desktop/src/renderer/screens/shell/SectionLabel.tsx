@@ -1,13 +1,13 @@
 // What the sidebar draws of your sections (sections.ts): a section's quiet label over its chats, Bots over the chats in
 // none the same, which a click folds to the label alone (W798): its name and a quiet chevron beside it, pointing down
 // while open and to the side folded, then how many chats it holds a step quieter, and a dot while one of them waits on
-// you or has a new message, the rows' own dot; and a row's Move to section, with a tick on its own. The small dialog that names a new section or renames one is SectionName.tsx, loaded on use.
-import { ChevronDown, Plus } from "lucide-react";
+// you or has a new message, the rows' own dot. A row's Move to section is in its menu (BotMenu.tsx); the small dialog that
+// names a new section or renames one is SectionName.tsx. Both are loaded on use.
+import { ChevronDown } from "lucide-react";
 import type { ComponentProps } from "react";
 import type { ChatSection, ProjectRef } from "../../../shared/contracts";
-import { ContextMenuItem, ContextMenuRadioGroup, ContextMenuRadioItem, ContextMenuSeparator, ContextMenuSub, toast, Truncate } from "../../ui";
-import { foldedWords, ownSection, roomForSection, sectionOf, SECTIONS_MAX, type SectionLine } from "./sections";
-import { projectId } from "./model";
+import { Truncate } from "../../ui";
+import { foldedWords, type SectionLine } from "./sections";
 import s from "./sidebar.module.css";
 
 interface LabelProps extends Omit<ComponentProps<"button">, "children"> {
@@ -45,39 +45,3 @@ export function SectionLabel({ line, taking, ...rest }: LabelProps) {
 
 /** What the name dialog is for: a new section with `chat` as its first, or another name for `section`. */
 export type Naming = { readonly t: "new"; readonly chat: ProjectRef; readonly title: string } | { readonly t: "rename"; readonly section: ChatSection };
-
-/**
- * A row's Move to section: your sections, the chat's own ticked, then No section, then New section… (which asks for
- * its name, `onNew`). `onMove` takes the chat to a section by its id, or out of them all (null). Hidden isn't one of
- * them (the menu's Hide and Unhide are): a hidden chat has none ticked.
- */
-export function MoveToSection(props: { sections: readonly ChatSection[]; chat: ProjectRef; title: string; onMove: (to: string | null) => void; onNew: (naming: Naming) => void }) {
-  const { sections, chat, title } = props;
-  const own = sections.filter(ownSection);
-  return (
-    <ContextMenuSub label="Move to section">
-      {own.length === 0 ? null : (
-        <>
-          <ContextMenuRadioGroup value={sectionOf(sections, projectId(chat))?.id ?? ""} onValueChange={(id) => props.onMove(id === "" ? null : id)}>
-            {own.map((section) => (
-              <ContextMenuRadioItem key={section.id} value={section.id}>
-                {section.name}
-              </ContextMenuRadioItem>
-            ))}
-            <ContextMenuRadioItem value="">No section</ContextMenuRadioItem>
-          </ContextMenuRadioGroup>
-          <ContextMenuSeparator />
-        </>
-      )}
-      <ContextMenuItem
-        icon={<Plus aria-hidden />}
-        onSelect={() => {
-          if (roomForSection(sections, chat)) return props.onNew({ t: "new", chat, title });
-          toast({ title: `Up to ${String(SECTIONS_MAX)} sections`, description: "Remove one to make another." });
-        }}
-      >
-        New section…
-      </ContextMenuItem>
-    </ContextMenuSub>
-  );
-}

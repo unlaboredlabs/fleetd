@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { Fixture } from "./fixture.ts";
 import { assertClean, findLeaks } from "./leaks.ts";
 import { makeSanitizer } from "./sanitize.ts";
+import { workbookOf } from "./xlsx.ts";
 import { LOG, SCREENSHOT, writeChat } from "./chat.ts";
 
 describe("sanitize", () => {
@@ -64,6 +65,15 @@ describe("attachments", () => {
     const token = `ghp_${"a1B2".repeat(9)}`;
     expect(withFile("text/plain", Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(token, "utf16le")]))).not.toEqual([]);
     expect(withFile("text/plain", Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from(token, "utf16le").swap16()]))).not.toEqual([]);
+  });
+
+  it("reads a workbook made here to its last cell, and refuses one with anything compressed in it", () => {
+    const mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+    expect(withFile(mime, workbookOf("Fees", [["Asha", 42]]))).toEqual([]);
+    expect(withFile(mime, workbookOf("Fees", [["/home/someone/src/x"]]))).not.toEqual([]);
+    const packed = workbookOf("Fees", [["Asha", 42]]);
+    packed.writeUInt16LE(8, 8);
+    expect(withFile(mime, packed).join()).toMatch(/isn't plain text/u);
   });
 
   it("decodes data: URLs inside message text", () => {

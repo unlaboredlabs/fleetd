@@ -10,14 +10,14 @@
 // the pointer is over the list nothing moves (sidebarState.ts holdRows): what changed takes its place once it leaves,
 // so a row never moves under a click. A row's second line, always plain and quiet, says what its chat wants of you
 // ("Approve: Run the stock migration", a secret, a reply, a block), else "Working…" while its lead works, else the line
-// its lead last wrote on where things stand, else its newest message (shared/rowLine.ts, W950); the chats that want you
-// come first. Its bot says the same at any size: it hops while it needs you, scans while it works, and jumps once when
+// its lead last wrote on where things stand, else its newest message (shared/rowLine.ts, W950). A chat
+// that wants you keeps its place among them. Its bot says the same at any size: it hops while it needs you, scans while it works, and jumps once when
 // a turn lands (shared/bot.ts). A row ends with its time and at most one dot, the warning's while it wants you and
 // the accent's for a new message (W1105: no colour in the line itself). Holding ⌘ (Ctrl) shows jump numbers in place of
 // the times on the first nine rows, which ⌘1..9 open. A row's right-click menu opens it or its settings, pins or unpins
 // it, renames it, copies its path, archives it (Undo in the toast), and for an admin (D760) ends in a red Delete…, set
 // apart, whose confirm is the bot settings' own (projects/RemoveProjectDialog). An archived project is in none (the ⋯'s
-// Archived bots, Settings › Projects, brings it back) but while a card in it waits on you. Your menu's Sidebar orders the list (the ones that want you first, then newest first; or by name) and
+// Archived bots, Settings › Projects, brings it back) but while a card in it waits on you. Your menu's Sidebar orders the list (newest first, or by name) and
 // makes its rows compact (sidebarLayout.ts), kept on this computer (You.tsx SidebarSub).
 //
 // The chats in none of your sections come first (under a quiet Bots label once you have sections), then your sections
@@ -33,7 +33,6 @@
 // drawn last and folded until you open it, whose dot is only for a bot that waits on you; Unhide, Move to section, or
 // a drag out of it brings it back. Dragging a chat onto Hidden's label hides it too. Hidden has no menu of its own.
 import { ArrowRight, Check, ChevronDown, Ellipsis, Pin, Plus, Search, Server } from "lucide-react";
-import { RUNNER_ID } from "../../../shared/providers";
 import { display } from "../../../shared/shortcuts";
 import { openPalette } from "../palette";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
@@ -44,9 +43,8 @@ import type { HubView } from "../../src/data/hubs";
 import { AddProjectScreen } from "../projects/addScreen";
 import type { ProjectTarget } from "../projects/actions";
 import type { RemoveTarget } from "../projects/RemoveProjectDialog";
-import { isArchived } from "../projects/model";
 import { useBotLocked } from "../settings/botAdmin";
-import { Arriving, ContextMenu, ContextMenuCopy, ContextMenuItem, ContextMenuSeparator, cx, isCut, Kbd, Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger, observeSize, preloadable, preloadOnReach, preloadWhenIdle, StateGlyph, toast, Tooltip, useReorder } from "../../ui";
+import { Arriving, ContextMenu, ContextMenuItem, ContextMenuSeparator, cx, isCut, Kbd, Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger, observeSize, preloadable, preloadOnReach, preloadWhenIdle, StateGlyph, toast, Tooltip, useReorder } from "../../ui";
 import { ProjectAvatar } from "../projects/ProjectAvatar";
 import { useChatPrefetch, useWarmChats } from "../chat/prefetch";
 import type { BotIn } from "../../../shared/bot";
@@ -61,27 +59,27 @@ import type { Routed } from "./navigation";
 import { useOfflineAsOf } from "./offline";
 import { changePins, inOrder, pinnedAt, PINS_MAX, unpinned } from "./pins";
 import { sameProject, type ProjectKey, type Screen } from "./routes";
-import { MoveToSection, SectionLabel, type Naming } from "./SectionLabel";
-import { addSection, changeSections, hideChat, isHidden, moveChat, moveSection, moveSectionOnto, newSectionId, ownSection, removeSection, renameSection, sectionLines, useSections } from "./sections";
+import { SectionLabel, type Naming } from "./SectionLabel";
+import { addSection, changeSections, moveChat, moveSection, moveSectionOnto, newSectionId, ownSection, removeSection, renameSection, sectionLines, useSections } from "./sections";
 import type { Placed } from "./Shell";
-import { holdRows, useHeldRows } from "./sidebarState";
+import { holdRows } from "./sidebarState";
 import { HIDDEN_SECTION, isFolded, openHub, shownRows, sortRows, toggleFold, useFolded, useSidebarView, viewedHub, type SidebarView } from "./sidebarLayout";
 import { HubLines, useHubUpdate } from "./sidebarPlatform";
 import { onWeb } from "../../src/web";
-import { useCloud } from "../onboarding/cloud";
 import { askedOn } from "./workspaceAsk";
 import { ConnectionsButton, useHubsMark, You } from "./You";
 import { clockFormat } from "../../../shared/clock";
 import s from "./sidebar.module.css";
 
-/** The dialogs a menu opens (New workspace, Rename, Delete, a section's name), loaded on use, never in the first chat's load:
+/** A bot's menu and the dialogs a menu opens (New workspace, Rename, Delete, a section's name), loaded on use, never in the first chat's load:
  * on the web once the app is idle, on the desktop at once. */
+const BotMenu = preloadable(() => import("./BotMenu").then((m) => m.BotMenu));
 const NewWorkspaceDialog = preloadable(() => import("./NewWorkspace").then((m) => m.NewWorkspaceDialog));
 const RenameProjectDialog = preloadable(() => import("../projects/actions").then((m) => m.RenameProjectDialog));
 const RemoveProjectDialog = preloadable(() => import("../projects/RemoveProjectDialog").then((m) => m.RemoveProjectDialog));
 const SectionNameDialog = preloadable(() => import("./SectionName").then((m) => m.SectionNameDialog));
-if (onWeb()) preloadWhenIdle(NewWorkspaceDialog, RenameProjectDialog, RemoveProjectDialog, SectionNameDialog);
-else for (const d of [NewWorkspaceDialog, RenameProjectDialog, RemoveProjectDialog, SectionNameDialog]) d.preload().catch(() => undefined);
+if (onWeb()) preloadWhenIdle(BotMenu, NewWorkspaceDialog, RenameProjectDialog, RemoveProjectDialog, SectionNameDialog);
+else for (const d of [BotMenu, NewWorkspaceDialog, RenameProjectDialog, RemoveProjectDialog, SectionNameDialog]) d.preload().catch(() => undefined);
 
 /** A chat's picture in its row: big enough to read its face, the row a 50 px rounded box around it. */
 const AVATAR = 34;
@@ -164,13 +162,12 @@ export function HubMark({ hub, size = 20 }: { hub: Pick<HubView, "label" | "colo
  * by each where a bot wants you, and under each what is off with it (can't reach it, a machine to look at, setup left)
  * with the one thing to do (HubStatus.tsx HubLines). A pick switches at once: each keeps its own data layer, so its
  * chats and screens are as it left them. Workspaces live here, not in the menu under your name. At its foot New
- * workspace (NewWorkspace.tsx), an empty cloud one of your own; with no cloud workspace yet, the desktop's sign-in, which
- * makes a first; and on the desktop, Connect a self-hosted workspace.
+ * workspace (NewWorkspace.tsx), an empty cloud one of your own, and on the desktop Connect a self-hosted workspace; with
+ * no cloud workspace yet, the desktop's one line for both, Add a workspace, opens the first screen's two ways in.
  */
 function HubSwitcher({ hub: id }: { hub: string }) {
   const hubs = useHubs();
   const rows = useHubRows();
-  const cloud = useCloud().state.available || onWeb();
   const [making, setMaking] = useState(false);
   // The dialog mounts once first asked for, and stays, so it closes as it opened.
   const [asked, setAsked] = useState(false);
@@ -207,15 +204,21 @@ function HubSwitcher({ hub: id }: { hub: string }) {
             </HubScope>
           ))}
           <MenuSeparator />
-          {cloud ? (
-            <MenuItem icon={<Plus aria-hidden />} data-opens="workspace.new" onSelect={() => (from === null ? connect() : (setAsked(true), setMaking(true)))}>
-              New workspace…
+          {from === null ? (
+            <MenuItem icon={<Plus aria-hidden />} data-opens="workspace.new" onSelect={connect}>
+              Add a workspace…
             </MenuItem>
-          ) : null}
-          {onWeb() ? null : (
-            <MenuItem icon={<Server aria-hidden />} onSelect={connect}>
-              Connect a self-hosted workspace…
-            </MenuItem>
+          ) : (
+            <>
+              <MenuItem icon={<Plus aria-hidden />} data-opens="workspace.new" onSelect={() => (setAsked(true), setMaking(true))}>
+                New workspace…
+              </MenuItem>
+              {onWeb() ? null : (
+                <MenuItem icon={<Server aria-hidden />} onSelect={connect}>
+                  Connect a self-hosted workspace…
+                </MenuItem>
+              )}
+            </>
           )}
         </MenuContent>
       </Menu>
@@ -450,8 +453,7 @@ export const Sidebar = memo(function Sidebar({ projects, screen, jumpHints, fact
   const view = given.view ?? windowView;
   const hub = given.hub ?? viewedHub(view, hubs, screen.at);
   const folded = useFolded();
-  const held = useHeldRows() !== null;
-  const shown = given.shown ?? (projects === undefined ? undefined : shownRows(projects, view, hub, folded, held));
+  const shown = given.shown ?? (projects === undefined ? undefined : shownRows(projects, view, hub, folded));
   const loaded = useHubRows();
   const jumpOf = (p: Placed): number | null => {
     const at = shown?.indexOf(p) ?? -1;
@@ -459,13 +461,13 @@ export const Sidebar = memo(function Sidebar({ projects, screen, jumpHints, fact
   };
   // Nothing outlives the sidebar holding its rows.
   useEffect(() => () => holdRows(null), []);
-  // Held as drawn: each hub's rows on show in the list's order (the ones that want you first), then the rest.
+  // Held as drawn: each hub's rows on show in the list's order, then the rest.
   const keys = useMemo(() => {
     if (projects === undefined) return undefined;
-    const drawn = hubs.flatMap((h) => shownRows(projects, view, h.id, folded, held));
+    const drawn = hubs.flatMap((h) => shownRows(projects, view, h.id, folded));
     const at = new Set(drawn);
     return [...drawn, ...projects.filter((p) => !at.has(p))].map((p) => ({ key: p.key, section: p.section }));
-  }, [projects, hubs, view, folded, held]);
+  }, [projects, hubs, view, folded]);
   const shownHub = hubs.find((h) => h.id === hub) ?? hubs[0];
   const openOn = (id: string): ProjectKey | null => (screen.id === "project" && screen.at === id ? screen.project : null);
   const hold = { onPointerEnter: () => holdRows(keys ?? null), onPointerLeave: () => holdRows(null) };
@@ -654,7 +656,6 @@ function useBotMenu(rows: ReadonlyArray<Placed>, at: { at?: string }, go: (scree
     if (t !== null) setAsked(true);
     setDeletingNow(t);
   };
-  // Only an admin deletes a bot (D760): a member's menu has no Delete.
   const locked = useBotLocked();
   const setNaming = (n: Naming | null) => {
     if (n !== null) setAsked(true);
@@ -677,54 +678,23 @@ function useBotMenu(rows: ReadonlyArray<Placed>, at: { at?: string }, go: (scree
   const openRow = (p: SidebarProject) => go({ id: "project", project: routeOf(p), message: null, ...at });
   // A row pointed at or pressed reads its chat's latest page, so the chat has its messages as it opens.
   const prefetch = useChatPrefetch();
-  const menu = (p: Placed) => () => {
-    const { machineId, projectId, title, workspaceRoot } = p.project;
-    return (
-      <>
-        <ContextMenuItem onSelect={() => openRow(p)}>Open</ContextMenuItem>
-        <ContextMenuItem
-          onSelect={() => {
-            if (p.pinned) return pin(layer, rows, (keys) => unpinned(keys, p.key));
-            pinOn(p.key, pinned.length);
-          }}
-        >
-          {p.pinned ? "Unpin" : "Pin to top"}
-        </ContextMenuItem>
-        <MoveToSection sections={sections} chat={routeOf(p)} title={title} onMove={(to) => change((now) => moveChat(now, routeOf(p), to))} onNew={setNaming} />
-        {isHidden(sections, routeOf(p)) ? (
-          <ContextMenuItem onSelect={() => change((now) => moveChat(now, routeOf(p), null))}>Unhide</ContextMenuItem>
-        ) : (
-          <ContextMenuItem
-            onSelect={() => {
-              // Out of sight: a pin would keep it on top.
-              if (p.pinned) pin(layer, rows, (keys) => unpinned(keys, p.key));
-              change((now) => hideChat(now, routeOf(p)));
-            }}
-          >
-            Hide
-          </ContextMenuItem>
-        )}
-        <ContextMenuItem onSelect={() => setRenaming({ machineId, projectId, title })}>Rename…</ContextMenuItem>
-        {/* Its connections, sign-ins, approvals and the rest are in its settings. */}
-        <ContextMenuItem onSelect={() => go({ id: "settings", tab: "projects", for: `${machineId}/${projectId}`, ...at })}>Open settings</ContextMenuItem>
-        {/* A folder on fleetd's computers is no path a person can open. */}
-        {machineId === RUNNER_ID ? null : <ContextMenuCopy text={workspaceRoot}>Copy path</ContextMenuCopy>}
-        <ContextMenuSeparator />
-        {/* Archive keeps everything and shows an Undo; Delete, last and set apart, can't be undone. */}
-        <ContextMenuItem onSelect={() => void import("../projects/actions").then((m) => m.archiveProject(layer, { machineId, projectId, title }, !isArchived(p.project)))}>
-          {isArchived(p.project) ? "Bring back" : "Archive"}
-        </ContextMenuItem>
-        {locked ? null : (
-          <>
-            <ContextMenuSeparator />
-            <ContextMenuItem danger onSelect={() => setDeleting({ machineId, projectId, title, path: workspaceRoot })}>
-              Delete…
-            </ContextMenuItem>
-          </>
-        )}
-      </>
-    );
-  };
+  const menu = (p: Placed) => () => (
+    <Arriving fallback={null}>
+      <BotMenu
+        p={p}
+        sections={sections}
+        locked={locked}
+        change={change}
+        onOpen={() => openRow(p)}
+        onPin={() => pinOn(p.key, pinned.length)}
+        onUnpin={() => pin(layer, rows, (keys) => unpinned(keys, p.key))}
+        onNaming={setNaming}
+        onRename={setRenaming}
+        onSettings={() => go({ id: "settings", tab: "projects", for: `${p.project.machineId}/${p.project.projectId}`, ...at })}
+        onDelete={setDeleting}
+      />
+    </Arriving>
+  );
   const dialogs = !asked ? null : (
     <Arriving fallback={null}>
       <RenameProjectDialog project={renaming} onClose={() => setRenaming(null)} />
@@ -786,18 +756,16 @@ function ProjectGroup(props: {
   // Under the pins: the chats in none of your sections under Bots, then each section's label and its chats.
   const { sort, compact } = props.view;
   const folded = useFolded();
-  const held = useHeldRows() !== null;
   const lines = useMemo(() => {
     return sectionLines(
       sortRows(
         (rows ?? []).filter((p) => !p.pinned),
         sort,
-        held,
       ),
       sections,
       (id) => isFolded(folded, hub.id, id),
     );
-  }, [rows, sections, sort, folded, hub.id, held]);
+  }, [rows, sections, sort, folded, hub.id]);
   // Your sections on show, in order: what a label's Move up and Move down pass (Bots and Hidden are none of them).
   const labelled = lines.flatMap((l) => (l.t === "section" && ownSection(l.section) ? [l.section.id] : []));
   const rowsByKey = useMemo(() => new Map((rows ?? []).map((p) => [p.key, p])), [rows]);

@@ -8,6 +8,7 @@ import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } f
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { notingFile } from "../../shared/installed.ts";
 import { homeDir, type Env } from "../util.ts";
 import { AUTOUPDATE_OFF, loginEnv, planOf, SIGNED_IN_ASK } from "./antigravity_spec.ts";
 
@@ -104,7 +105,10 @@ export async function ensure(get?: Fetch): Promise<string> {
   }
   if (process.env.FLEETD_AGY_BIN) throw new Error(`${process.env.FLEETD_AGY_BIN} doesn't run as agy ${OLDEST.join(".")} or newer`);
   try {
-    return (checked = await install(get));
+    const installed = notingFile(localBinary());
+    checked = await install(get);
+    installed();
+    return checked;
   } catch (error) {
     throw new Error(`Antigravity isn't installed here and fleetd couldn't install it: ${(error as Error).message}`);
   }

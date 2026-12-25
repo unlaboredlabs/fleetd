@@ -27,6 +27,7 @@ export const AUDIT_KINDS: readonly KnownAuditKind[] = [
   "device.revoked",
   "bot.settings",
   "bot.erased",
+  "bot.stopped",
   "bot.read",
   "vault.created",
   "vault.changed",

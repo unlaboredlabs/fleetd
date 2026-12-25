@@ -4,7 +4,7 @@
 // as browser_input, in the frame's own pixels (on the window's peer while one is open: rtc.ts). ⌘⇧↩ never does: the
 // app's keymap catches it before the page's handlers.
 // A browser that is theirs takes their address bar too: an address to go to, back, forward and reload.
-import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent, type PointerEvent, type RefObject, type WheelEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent, type PointerEvent, type RefObject, type WheelEvent } from "react";
 import type { BrowserFrame, BrowserInput, BrowserSession, BrowserSessionsOutput } from "../../../shared/contracts";
 import type { DataLayer } from "../../src/data/queries";
 import { useData, useDataLayer } from "../../src/data/react";
@@ -16,6 +16,30 @@ import { RTC_FEATURE, sendInput, watchPeer } from "./rtc";
  * H.264 frame is no picture alone). */
 const shown = new Map<string, BrowserFrame>();
 const KEEP = 8;
+
+/** The picture a live view left on: what its screen goes on showing once it has ended, until its recording is played. */
+export interface LastPicture {
+  readonly src: string;
+  readonly width: number;
+  readonly height: number;
+  readonly url?: string | undefined;
+}
+const lasts = new Map<string, LastPicture>();
+
+export const keepLast = (sessionId: string, picture: LastPicture): void => {
+  lasts.delete(sessionId);
+  lasts.set(sessionId, picture);
+  for (const old of lasts.keys()) if (lasts.size > KEEP) lasts.delete(old);
+};
+
+/** The session's last picture here, read once the live view before this one has gone (its cleanup keeps it). */
+export function useLastPicture(sessionId: string): LastPicture | undefined {
+  const [last, setLast] = useState<LastPicture>();
+  // Before the paint, so the picture never blinks away.
+  // eslint-disable-next-line react-hooks/set-state-in-effect
+  useLayoutEffect(() => setLast(lasts.get(sessionId)), [sessionId]);
+  return last;
+}
 
 /**
  * The session's newest frame while this view shows it: the window watches it from mount to unmount. Until the first

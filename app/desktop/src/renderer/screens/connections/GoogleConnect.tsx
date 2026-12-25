@@ -4,11 +4,12 @@
 // first, in a sealed field; the hub tries it before keeping it.
 import { useEffect, useEffectEvent, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import type { McpServer } from "../../../shared/contracts";
+import { CONNECT_STEP } from "../../../shared/contracts/connect";
 import { CallError } from "../../src/data/queries";
 import { useData, useDataLayer } from "../../src/data/react";
 import { Button, Field, Input, SecretInput, Text } from "../../ui";
 import { errorText, useHubCall, useRefetch } from "../settings/hub";
-import { CONNECT_STEP, googleOutcome, KEYS_URL, signedInOf, type GoogleMark } from "./google";
+import { googleOutcome, KEYS_URL, signedInOf, type GoogleMark } from "./google";
 import { Problem } from "./SignIn";
 import { markOf } from "./signInModel";
 import c from "./connections.module.css";

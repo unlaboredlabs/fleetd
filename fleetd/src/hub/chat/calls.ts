@@ -7,13 +7,13 @@ import type { Hub } from "../api/hub.ts";
 import { leadCalls, type LeadCaller } from "../leads/seams.ts";
 import { mayUse } from "../project_lead/bridge.ts";
 import { parseMs } from "../store/time.ts";
-import { leadThread } from "./flow.ts";
+import { leadThread, settleConnects } from "./flow.ts";
 import { unanswered } from "../leads/recap.ts";
 import { turnMessages } from "../leads/inputs.ts";
 import { addressedIds, answerMarker } from "./answers.ts";
 import { leadSource, leadText, replyHash, replySource, replyWords } from "./history.ts";
 import { chat } from "./index.ts";
-import { parts as partsOf } from "./parts.ts";
+import { parts as partsOf, unshown } from "./parts.ts";
 
 /** Hits `chat_search` returns per page, newest first. */
 export const CHAT_SEARCH_PAGE = 20;
@@ -125,7 +125,10 @@ export function reply(hub: Hub, caller: LeadCaller, call: Record<string, unknown
   }
   // Keyed on the messages it answers, so the same words for a newer message are a reply of their own.
   const { message } = c.add(r, { author: "lead", text: words, source: replySource(thread.threadId, turn.turn, text, ids), addressed: ids });
-  return { messageId: message.messageId, next: REPLY_NEXT };
+  if (message.parts?.some((p) => p.block?.kind === "ask" && p.block.connect !== undefined)) settleConnects(hub, r);
+  // A block that didn't show is this turn's to fix, before the person looks.
+  const told = unshown(words);
+  return { messageId: message.messageId, next: told?.failed ? `Posted in the chat, but${told.line.slice(1)}, in your final text.` : REPLY_NEXT };
 }
 
 const REPLY_NEXT =

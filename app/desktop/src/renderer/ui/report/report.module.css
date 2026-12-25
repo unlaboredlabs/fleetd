@@ -68,6 +68,9 @@
   border-radius: var(--radius-bar);
 }
 
+.fill {
+  min-width: 0;
+}
 /* The plot: an SVG at the card's width; the readout floats over it. */
 .plot {
   position: relative;
@@ -387,6 +390,15 @@
   stroke: var(--text);
   stroke-width: 1.5;
   pointer-events: none;
+}
+/* A colour of the heatmap's own scale, which has its steps for each theme (HeatmapView's byTheme). */
+.byTheme {
+  fill: var(--on-light);
+  background: var(--on-light);
+}
+[data-theme="dark"] .byTheme {
+  fill: var(--on-dark);
+  background: var(--on-dark);
 }
 .heatEmpty {
   fill: color-mix(in srgb, var(--text) 5%, transparent);

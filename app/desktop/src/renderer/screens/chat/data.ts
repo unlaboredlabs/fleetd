@@ -2,6 +2,7 @@
 // and why, a warning, a usage pause to resume), and the actions that page through its history. The shell opens the chat on screen.
 import { useCallback } from "react";
 import type { BlockedFix } from "../../../shared/contracts";
+import { SWITCH_ON_MODEL_FIX } from "./blockedFixes";
 import type { HubError } from "../../../shared/hub";
 import { useData, useDataLayer, useToolQuery } from "../../src/data/react";
 import {
@@ -40,6 +41,9 @@ export interface ChatData {
   readonly loadOlder: () => void;
 }
 
+/** Blocked for want of a model: one to connect, or to switch on. */
+const modelFix = (fix: BlockedFix | undefined): boolean => fix === "connect_model" || fix === SWITCH_ON_MODEL_FIX;
+
 export function useChatData(project: ProjectRef): ChatData {
   const key = projectKey(project);
   const layer = useDataLayer();
@@ -51,16 +55,16 @@ export function useChatData(project: ProjectRef): ChatData {
   const loadError = useData((s) => (s.chats[key]?.loaded === true ? undefined : s.chats[key]?.error));
   const status = useToolQuery("status_get", ALL);
   const row = status.data?.rows?.find((r) => r.projectRef.machineId === project.machineId && r.projectRef.projectId === project.projectId);
-  const statusState = leadWorking === true && row?.blockedFix === "connect_model" ? undefined : row?.state;
+  const statusState = leadWorking === true && modelFix(row?.blockedFix) ? undefined : row?.state;
   const state = projectRow === undefined ? undefined : projectStateWord(projectRow.needsYou, projectRow.working, statusState);
   const blocked = state === "blocked" ? (row?.blockedReason ?? "") : undefined;
   const usagePausedOn = state === "blocked" ? row?.usagePausedOn : undefined;
   const machines = useData((s) => s.machines);
   // Blocked because no eligible machine is online: Open machine opens one that is offline or degraded.
   const fix = state === "blocked" ? row?.blockedFix : undefined;
-  // Not while what's missing is a model: the machine is fine, and Connect is the way out.
+  // Not while what's missing is a model: the machine is fine, and a model is the way out.
   const downMachine =
-    state === "blocked" && row?.leadMoved !== true && fix !== "connect_model"
+    state === "blocked" && row?.leadMoved !== true && !modelFix(fix)
       ? Object.values(machines).find((m) => m.agentsMac !== true && m.runner !== true && m.status !== "online")?.machineId
       : undefined;
   const machineDown = downMachine;

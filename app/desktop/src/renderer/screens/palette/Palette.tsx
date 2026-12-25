@@ -6,6 +6,8 @@ import { Dialog as D } from "radix-ui";
 import { Fragment, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { display, isShortcutId, shortcutFor } from "../../../shared/shortcuts";
 import { Button, Kbd, Text, Truncate } from "../../ui";
+import { marked } from "../chat/find/marked";
+import { useCanFind, useFound, type FoundRow } from "./found";
 import { match, rank, type Frecency } from "./rank";
 import { GROUP_LABELS, snapshotItems, subscribeRegistry, subscribeSources, type Action, type Command } from "./registry";
 import { useReturnFocus } from "./focus";
@@ -17,6 +19,8 @@ import s from "./Palette.module.css";
 interface Row {
   readonly item: Command;
   readonly label: string | undefined;
+  /** One found by its words (found.ts), drawn with them marked and the line they are in. */
+  readonly found?: FoundRow;
 }
 
 const useItems = (): Command[] => {
@@ -38,13 +42,18 @@ const useItems = (): Command[] => {
   return items;
 };
 
-export const buildRows = (query: string, items: readonly Command[], frecency: Frecency): Row[] => {
+export const buildRows = (query: string, items: readonly Command[], frecency: Frecency, found: readonly FoundRow[] = []): Row[] => {
   const ranked = rank(query, items, frecency);
   const rows: Row[] = ranked.suggested.map((item, i) => ({ item, label: i === 0 ? "Suggestions" : undefined }));
   let group: string | undefined;
   for (const item of ranked.matches) {
     const label = GROUP_LABELS[item.group];
     rows.push({ item, label: label === group ? undefined : label });
+    group = label;
+  }
+  for (const item of found) {
+    const label = GROUP_LABELS[item.group];
+    rows.push({ item, label: label === group ? undefined : label, found: item });
     group = label;
   }
   return rows;
@@ -76,13 +85,26 @@ const rankActions = (query: string, actions: readonly Action[]): Action[] => {
     .map((a) => a.action);
 };
 
+/** A found report, file or message: its title (a message's line) with the words marked, where and when, and the line of its text the words are in. */
+const FoundText = ({ row }: { row: FoundRow }) => (
+  <div className={s.found}>
+    <span className={s.foundHead}>
+      <span className={s.foundTitle}>{marked(row.title, row.marks)}</span>
+      <span className={s.foundMeta}>{row.meta}</span>
+    </span>
+    {row.line !== undefined ? <span className={s.foundLine}>{marked(row.line.text, row.line.marks)}</span> : null}
+  </div>
+);
+
 export function Palette({ initialQuery }: { initialQuery: string }) {
   const platform = window.fleetd.platform;
   const listId = useId();
   const [query, setQuery] = useState(initialQuery);
   const [frecency] = useState(() => readFrecency());
   const items = useItems();
-  const rows = useMemo(() => buildRows(query, items, frecency), [query, items, frecency]);
+  const found = useFound(query);
+  const canFind = useCanFind();
+  const rows = useMemo(() => buildRows(query, items, frecency, found.rows), [query, items, frecency, found.rows]);
   // Opens on the project you're in, so Enter stays put and ⌘K acts on it; until the user moves, the selection
   // follows that project as rows arrive.
   const [selected, setSelected] = useState<number | string>(() => (initialQuery === "" ? (currentProjectItem(window.location.hash) ?? 0) : 0));
@@ -111,7 +133,8 @@ export function Palette({ initialQuery }: { initialQuery: string }) {
   const finish = (id: string, run: () => void) => {
     ranRef.current = true;
     closeOverlay();
-    noteRun(id);
+    // What a search found is no command to suggest again.
+    if (!id.startsWith("found:")) noteRun(id);
     run();
   };
 
@@ -207,7 +230,7 @@ export function Palette({ initialQuery }: { initialQuery: string }) {
                   setActionAt(0);
                 }
               }}
-              placeholder={actionsOf === null ? "Go to a bot, a setting, Status or Time" : "Search actions"}
+              placeholder={actionsOf === null ? canFind ? "Search messages, files and reports, or go to a bot or a setting" : "Go to a bot, a setting, Status or Time" : "Search actions"}
               aria-label="Search"
               role="combobox"
               aria-expanded
@@ -253,9 +276,11 @@ export function Palette({ initialQuery }: { initialQuery: string }) {
                 )}
               </>
             ) : rows.length === 0 ? (
-              <div className={s.empty}>
-                <Text tone="quiet">Nothing matches.</Text>
-              </div>
+              found.note === undefined ? (
+                <div className={s.empty}>
+                  <Text tone="quiet">{found.asking ? "Searching…" : "Nothing matches."}</Text>
+                </div>
+              ) : null
             ) : (
               rows.map((row, i) => {
                 const keys = isShortcutId(row.item.id) ? display(row.item.id, platform) : undefined;
@@ -275,26 +300,35 @@ export function Palette({ initialQuery }: { initialQuery: string }) {
                       onMouseMove={() => i !== current && setSelected(i)}
                       onClick={() => finish(row.item.id, row.item.run)}
                     >
-                      <div className={s.rowText}>
-                        <span className={s.title}>
-                          <Text>
-                            <Highlighted text={row.item.title} query={query} />
-                          </Text>
-                        </span>
-                        {row.item.detail ? (
-                          <span className={s.detail}>
-                            <Truncate expand="none" size="sm" tone="quiet">
-                              {row.item.detail}
-                            </Truncate>
+                      {row.found !== undefined ? (
+                        <FoundText row={row.found} />
+                      ) : (
+                        <div className={s.rowText}>
+                          <span className={s.title}>
+                            <Text>
+                              <Highlighted text={row.item.title} query={query} />
+                            </Text>
                           </span>
-                        ) : null}
-                      </div>
+                          {row.item.detail ? (
+                            <span className={s.detail}>
+                              <Truncate expand="none" size="sm" tone="quiet">
+                                {row.item.detail}
+                              </Truncate>
+                            </span>
+                          ) : null}
+                        </div>
+                      )}
                       {keys !== undefined ? <Kbd>{keys}</Kbd> : null}
                     </div>
                   </div>
                 );
               })
             )}
+            {actionsOf === null && found.note !== undefined ? (
+              <div className={s.empty} role="status">
+                <Text tone="quiet">{found.note}</Text>
+              </div>
+            ) : null}
           </div>
 
           <div className={s.footer}>

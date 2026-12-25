@@ -41,3 +41,13 @@ it("holds while a field typed into still has text, and lets go once it's empty, 
   form.dispatchEvent(new Event("submit", { bubbles: true }));
   expect(heldOnReload(), "submitted").toBe(false);
 });
+
+it("holds while the page's file window is up, until a file is picked or it is cancelled", () => {
+  const input = add("<input type='file' hidden>") as HTMLInputElement;
+  for (const answer of ["change", "cancel"]) {
+    input.click();
+    expect(heldOnReload(), "up").toBe(true);
+    input.dispatchEvent(new Event(answer, { bubbles: true }));
+    expect(heldOnReload(), answer).toBe(false);
+  }
+});

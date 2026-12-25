@@ -18,6 +18,7 @@ import { DaySheet, FindView, useChatFind } from "./ChatFind";
 import { returnToChat } from "./returnToChat";
 import { listTime } from "../../chatView";
 import { BOT_ADMIN_ONLY, isArchived, mergesOf, repoText, type ProjectSummary, type TodoItem } from "../../desktop";
+import { everyoneIn } from "../../../../desktop/src/shared/pairing";
 import { heldForMe, heldValue } from "../../botMemory";
 import { approvals, mine } from "../../lists";
 import { keyOf } from "../../projectKey";
@@ -178,6 +179,7 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
       requests: s.requests,
       orders: s.orders,
       me: s.me,
+      people: s.people,
     }),
     shallowEqual,
   );
@@ -331,7 +333,7 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
     const blocked = deleteBlocked(read.value);
     if (blocked !== undefined) return Alert.alert(`Can't delete ${p.title} now`, blocked);
     // Erased, with the tickbox for its folder: the sheet with its name typed, as on the desktop.
-    setTyping(deleteWords(p, read.value));
+    setTyping(deleteWords(p, read.value, everyoneIn(paired.hubName, slice?.people)));
   };
 
   // Back to Chats first, then the delete: its row then goes from a list on screen, never in the same commit as these
