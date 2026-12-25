@@ -1,7 +1,8 @@
 // The steps panel and its live reader. The line that opens it stays in WakeRow, and what a start that
 // failed or never came offers, Try again and Restart bot, is here too: the first chat rarely shows it.
 import { useEffect, useRef, useState } from "react";
-import { restartNote, tryAgainNow, turnClock, wakeWords, type Wake } from "../../../shared/wake";
+import { restartNote, tryAgainNow } from "../../../shared/tryAgain";
+import { turnClock, wakeWords, type Wake } from "../../../shared/wake";
 import { useData, useDataLayer } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
 import { plainWords, StepText } from "../agents/StepText";
@@ -75,7 +76,7 @@ export function StartFailedLine({ project, wake }: { project: ProjectRef; wake: 
   );
 }
 
-/** Try again: the start's waiting try goes now. A press that started nothing says why beside it (shared/wake.ts tryAgainNote). */
+/** Try again: the start's waiting try goes now. A press that started nothing says why beside it (shared/tryAgain.ts tryAgainNote). */
 export function TryAgain({ project }: { project: ProjectRef }) {
   const layer = useDataLayer();
   const [busy, setBusy] = useState(false);

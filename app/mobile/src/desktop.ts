@@ -261,7 +261,6 @@ export {
   type LeadStart,
   leadWaitingFor,
   replied,
-  restartNote,
   SLOW_MS,
   START_STALE_MS,
   endedAt,
@@ -270,8 +269,6 @@ export {
   FOLLOW_UP_MS,
   startOf,
   STIR_MS,
-  tryAgainNote,
-  tryAgainNow,
   waitingFor,
   atWork,
   turnClock,
@@ -288,6 +285,7 @@ export {
   type Wake,
   type WakeIn,
 } from "../../desktop/src/shared/wake";
+export { restartNote, tryAgainNote, tryAgainNow } from "../../desktop/src/shared/tryAgain";
 export {
   activeTransientStatus,
   isChatVisible,
