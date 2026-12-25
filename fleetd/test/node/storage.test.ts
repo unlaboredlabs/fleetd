@@ -1,12 +1,14 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmdirSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { read as readLoad } from "../../src/node/load/index.ts";
 import { Storage } from "../../src/node/storage.ts";
 import { addToPath } from "../../src/node/bun_copies.ts";
 import { mountedUnder, protectStorage } from "../../src/node/storage_guard.ts";
 import { beforeSetup, checkOutputs, recordSetup } from "../../src/node/worktree/outputs.ts";
 import { upload, waitingIn, writeMeta } from "../../src/node/browser/record.ts";
+import type { NodeDisk } from "../../src/shared/node_link.ts";
 import { tempHome } from "../helpers.ts";
 import { ledgerOn } from "./ledger.ts";
 
@@ -788,6 +790,38 @@ test("the node retries an interrupted removal, not a new occupant or an unregist
     symlinkSync(other, dir);
     await expect(storage.erase(dir)).rejects.toThrow("owned directory");
     expect(existsSync(other)).toBe(true);
+  } finally {
+    await storage.close();
+    db.close();
+    home.done();
+  }
+});
+
+test("a folder of another user's files is tried once, named for a person, and forgotten once they deleted it", async () => {
+  const home = tempHome();
+  const db = new Database(":memory:");
+  let tries = 0;
+  const storage = new Storage(home.dir, ledgerOn(db), async (path) => {
+    tries++;
+    throw Object.assign(new Error(`EACCES: permission denied, rmdir '${path}'`), { code: "EACCES" });
+  });
+  const told = () => (readLoad([], home.dir)?.disk as NodeDisk).undeletable;
+  try {
+    const dir = join(home.dir, "scratch");
+    mkdirSync(dir);
+    storage.claim(dir, "scratch", "session:ended");
+    await storage.erase(dir);
+    const [trash] = storage.undeletable();
+    expect([existsSync(dir), existsSync(trash!)]).toEqual([false, true]);
+    expect(told()).toEqual([trash!]);
+    await storage.reconcile();
+    await storage.reconcile();
+    expect(tries).toBe(1);
+    rmdirSync(trash!);
+    await storage.reconcile();
+    expect(storage.undeletable()).toEqual([]);
+    expect(storage.entries()).toEqual([]);
+    expect(told()).toBeUndefined();
   } finally {
     await storage.close();
     db.close();

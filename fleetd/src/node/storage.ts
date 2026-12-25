@@ -56,10 +56,12 @@ export class Storage {
   readonly removing = new Set<string>();
   private readonly draining = new Map<string, Promise<void>>();
   private readonly canonical: string;
+  /** Moved out of the way, but holding what only another user can delete: left alone until the node next starts. */
+  private readonly stuck = new Set<string>();
   private cursor = "";
   private volumeCursor = "";
 
-  constructor(readonly home: string, readonly db: Ledger) {
+  constructor(readonly home: string, readonly db: Ledger, private readonly remove = removeTrash) {
     nodes.set(resolve(home), this);
     this.canonical = realpathSync(home);
     nodes.set(this.canonical, this);
@@ -256,12 +258,20 @@ export class Storage {
     const entry = this.entry(path);
     if (!entry) return;
     const trash = this.detach(entry, nested);
-    if (!trash) return;
-    const done = removeTrash(trash, entry.identity).then(() => {
-      this.complete(entry, trash);
+    if (!trash || this.stuck.has(trash)) return;
+    const done = this.remove(trash, entry.identity).then(() => this.complete(entry, trash), (error: NodeJS.ErrnoException) => {
+      if (error.code !== "EACCES" && error.code !== "EPERM") throw error;
+      this.stuck.add(trash);
+      console.warn(`${trash} holds another user's files, which fleetd can't delete: ${error.message}`);
     }).finally(() => this.draining.delete(trash));
     this.draining.set(trash, done);
     return done;
+  }
+
+  /** The folders only a person can delete, for the workspace's Doctor. */
+  undeletable(): string[] {
+    for (const trash of this.stuck) if (!lstatSync(trash, { throwIfNoEntry: false })) this.stuck.delete(trash);
+    return [...this.stuck];
   }
 
   private complete(entry: Entry, trash: string): void {

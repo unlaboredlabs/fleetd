@@ -34,8 +34,10 @@ import { type LeadRelay, leadSocketPath } from "../lead/index.ts";
 import { dispatchMonitor } from "../monitor_wake.ts";
 import { isSessionToolServer, parentOf, peerSession, type PeerSession } from "../lead/peer.ts";
 import { Masker } from "../mask.ts";
-import { scrubSqliteDb, scrubTranscript, scrubTranscriptInPieces } from "./scrub.ts";
-import { COPIED_ROLES, copyOf, dropStaged, placeRestored, readTranscript, stagedPath, stagePiece, staged } from "./copy.ts";
+import type { MaskJob } from "./mask-worker.ts";
+import { Masking } from "./masking.ts";
+import type { Conversation } from "./scrub.ts";
+import { COPIED_ROLES, dropStaged, placeRestored, stagedPath, stagePiece, staged } from "./copy.ts";
 import { folderCopyOf, restoreFolderPiece } from "./folder_copy.ts";
 import { savedRequestMissing, takeSavedRequest } from "./saved_request.ts";
 import { advanceCheckout, benchConfig, BenchTurn, PendingCheckouts, PRIVATE_GIT, sessionTurn, type BenchConfig } from "./bench.ts";
@@ -61,7 +63,7 @@ import { keepsOpen } from "../runner/kept.ts";
 import { reapLeaked, sweepVm } from "../place/left_vm.ts";
 import type { RunnerEvent } from "../runner/host_link.ts";
 import { hostDir, isRunner, pick, placeAt, runnerProvider, sweep } from "../place/index.ts";
-import { boxEnd, boxPlaces, BoxNotReady, boxPushedHead, boxReadyToPush, checkpoint, hasBox, hostedBox, HostedDown, readRecord, setOnTranscript } from "../place/hosted.ts";
+import { boxEnd, boxPlaces, BoxNotReady, boxPushedHead, boxReadyToPush, checkpoint, hasBox, hostedBox, HostedDown, readRecord, setTranscriptKeeper } from "../place/hosted.ts";
 import { type HostedStep, startStep, stepNow, stepped, stepWords, watchSteps } from "../place/hosted_steps.ts";
 import { NAMES } from "../../shared/sandbox.ts";
 import { PROVIDERS, type ProviderId } from "../../sandbox/providers/index.ts";
@@ -176,6 +178,8 @@ const INTERRUPT_GRACE_MS = 5_000;
 const INTERRUPT_KILL_MS = 8_000;
 const STOP_GRACE_MS = 5_000;
 const EXIT_WAIT_MS = 20_000;
+/** What a stopping node gives the masking under way. */
+const SCRUB_STOP_MS = 3_000;
 /** How long a launch waits for its session's process to start (`SessionLaunch.confirmStart`), a first install of its
  * program included: within the 120 s the hub waits for a launch's answer (executor/rules.ts PATIENCE_MS). */
 const START_CONFIRM_MS = 110_000;
@@ -674,8 +678,9 @@ export class SessionService {
   #mcpSkipped = new Map<string, string>();
   /** Sessions launched ahead (`SessionLaunch.ahead`) whose claude is still starting: a send meanwhile joins that start. */
   #ahead = new Set<string>();
-  /** Replaced sessions' transcripts being masked (`#scrubBeside`). */
-  readonly #scrubs = new Set<Promise<unknown>>();
+  readonly #masking = new Masking();
+  /** The sessions whose conversations are being masked (`#scrubTranscript`). */
+  readonly #scrubs = new Map<string, Promise<unknown>>();
   /** Launches under way, by session: a retry that comes while one fetches or makes its worktree shares its outcome. */
   #launching = new Map<string, { result: Promise<SessionOutput>; assignment?: string; from?: string }>();
   #files = new Map<string, { at: number; paths: string[] }>();
@@ -779,7 +784,7 @@ export class SessionService {
   static async start(config: SessionConfig): Promise<SessionService> {
     mkdirPrivate(config.home);
     const service = new SessionService(await NodeStore.open(join(config.home, "sessions.sqlite")), config);
-    setOnTranscript((id) => service.#scrubTranscript(id, service.screens?.filledSince(id, 0) ?? []));
+    setTranscriptKeeper((id, bring) => service.#scrubTranscript(id, bring));
     const hosts = join(config.home, "hosts");
     const adopted = new Set<string>();
     // The hosts of re-adopted sessions: the orphan sweep spares them, everything under them and every process carrying
@@ -858,7 +863,7 @@ export class SessionService {
     service.#warmPruner = setInterval(() => void warm.prune(config.home, warm.keep(config.home)), warm.PRUNE_EVERY_MS);
     // Periodically push active writers' own task branches so a machine dropping loses no committed work.
     service.#autoPusher = setInterval(() => void service.#autoPush(), AUTOPUSH_EVERY_MS);
-    // Once a day the steps older than 30 days go, the first a while after the node starts.
+    // Once a day what the database needn't keep goes, the first a while after the node starts.
     const pruneItems = (after: number) => {
       service.#itemsPruner = setTimeout(() => {
         void service
@@ -2873,6 +2878,7 @@ export class SessionService {
       await Promise.race([current.exited, Bun.sleep(EXIT_WAIT_MS)]);
       stages.done("exit wait");
     }
+    await this.#scrubs.get(id);
     if (this.#stopping) throw new Refusal("runner_unavailable", "the node is stopping");
     if (this.#bench?.offlineSocket) {
       if (!turn || this.#live.has(id) || ahead) throw invalid("Offline Bench needs a fresh verified dispatch");
@@ -3208,7 +3214,7 @@ export class SessionService {
     const runs = this.store.runs(id);
     const done = new Set(runs.filter((r) => !isActive(r.status) && r.startedAt).map((r) => r.id));
     if (!done.size) return undefined;
-    const messages = await this.store.lastMessages(id, 500);
+    const messages = await this.store.lastMessages(id);
     const brief = runs[0] && done.has(runs[0].id) ? this.store.message(id, runs[0].id) : undefined;
     const parts: string[] = [];
     let left = 120_000;
@@ -3929,10 +3935,8 @@ exec /bin/sh "$@"
     if (this.#live.get(id) !== live) return;
     this.#live.delete(id);
     // Claude has let go of its conversation's file: what its commands printed of a secret goes from it too, before
-    // a next start resumes it. Nothing resumes a replaced lead's: its file is masked beside the node's other work, so a
-    // long one holds up neither the stop's answer nor the lead that took over.
-    const filled = this.screens?.filledSince(id, 0) ?? [];
-    if (!this.#scrubBeside(id, filled)) this.#scrubTranscript(id, filled);
+    // a next start resumes it (`#spawn` waits for that).
+    void this.#scrubTranscript(id);
     // Its agent-browser and its tools went with the process: so do its screens, here or elsewhere.
     this.launch?.ended(id);
     const cause: state.EndCause = live.ending ?? (this.#stopping ? { kind: "node_stopping" } : { kind: "exited", exit });
@@ -3988,18 +3992,13 @@ exec /bin/sh "$@"
     const held = typeof offset === "number" && typeof sha256 === "string" ? { offset, sha256 } : undefined;
     if (row.local.connection) return { kind: "session_copy", sessionId: id, projectId: row.summary.projectId, cwd: row.local.cwd, ...(await this.#opencodeCopy(row, held)) };
     if (offClaudeModel(row.summary.model)) throw notFound(`session ${id} runs on ${codex.codexModel(row.summary.model) !== undefined ? "OpenAI" : grok.grokModel(row.summary.model) ? "Grok Build" : "Antigravity"}, which keeps no Claude transcript`);
-    const copy = copyOf(
-      {
-        sessionId: id,
-        projectId: row.summary.projectId,
-        cwd: row.local.cwd,
-        raw: await readTranscript(row.local.configDir, row.local.cwd, id),
-        secrets: this.#secrets(row),
-        filled: this.screens?.filledSince(id, 0) ?? [],
-      },
+    const copy = await this.#masking.run({
+      copy: { sessionId: id, projectId: row.summary.projectId, cwd: row.local.cwd, configDir: row.local.configDir },
       held,
-    );
-    return { kind: "session_copy", ...copy };
+      secrets: this.#secrets(row),
+      filled: this.screens?.filledSince(id, 0) ?? [],
+    });
+    return { kind: "session_copy", ...copy! };
   }
 
   /** The same for one on OpenCode, whose conversation is a database: copied whole anew by a process of its own, masked
@@ -4017,7 +4016,7 @@ exec /bin/sh "$@"
         const made = Bun.spawn([...this.config.fleetd, "opencode-snapshot", "--home", home, "--out", file], { stdin: "ignore", stdout: "ignore", stderr: "pipe", env: process.env });
         const [said, code] = await Promise.all([new Response(made.stderr).text(), made.exited]);
         if (code !== 0) throw new Refusal("internal", said.trim() || "the OpenCode conversation couldn't be copied");
-        opencodeDb.mask(file, this.#secrets(row), this.screens?.filledSince(id, 0) ?? [], true);
+        await this.#masking.run({ scrub: { opencode: file, shapes: true }, secrets: this.#secrets(row), filled: this.screens?.filledSince(id, 0) ?? [] });
       }
       copy = read();
       piece = copyPiece(copy, held);
@@ -4026,96 +4025,47 @@ exec /bin/sh "$@"
     return { offset: piece.offset, size: copy.length, sha256: piece.sha256, dataB64: Buffer.from(copy.subarray(piece.offset, piece.end)).toString("base64"), more: piece.more };
   }
 
-  /** `#scrubTranscript` beside the node's other work, for a replaced Claude session; false when it isn't one. A node
-   * that stops waits for it (`stopAll`). */
-  #scrubBeside(id: string, filled: [string, string][]): boolean {
-    const row = this.store.session(id);
-    if (!row?.local.superseded || this.#stopping || offClaudeModel(row.summary.model)) return false;
-    const file = claude.sessionFile(row.local.configDir, row.local.cwd, id);
-    if (!file) return true;
-    const scrub: Promise<unknown> = scrubTranscriptInPieces(file, this.#secrets(row), filled)
-      .catch((error) => console.warn(`a transcript was not masked: ${id}:`, error))
-      .finally(() => this.#scrubs.delete(scrub));
-    this.#scrubs.add(scrub);
-    return true;
+  /** Masks what the session's harness keeps of its conversation (./scrub.ts), off this thread and after whatever is
+   * under way on it; `first`, done before, is let have it alone as well. Nothing starts the session meanwhile. */
+  #scrubTranscript(id: string, first?: () => Promise<unknown>): Promise<void> {
+    const failed = (error: unknown) => console.warn(`${nowIso()} WARN couldn't scrub a session's transcript {"sessionId":"${id}","error":${JSON.stringify(String(error))}}`);
+    const job = (): MaskJob | undefined => {
+      try {
+        const row = this.store.session(id);
+        return row && { scrub: this.#conversationAt(row), secrets: this.#secrets(row), filled: this.screens?.filledSince(id, 0) ?? [] };
+      } catch (error) {
+        failed(error);
+      }
+    };
+    // As the session is now: once its claude has exited, its screens go and forget what was filled in.
+    const now = first ? undefined : job();
+    const run = (this.#scrubs.get(id) ?? Promise.resolve()).then(async () => {
+      await first?.();
+      const todo = first ? job() : now;
+      if (todo) await this.#masking.run(todo).catch(failed);
+    });
+    const settled = run.catch(() => {}).finally(() => this.#scrubs.get(id) === settled && this.#scrubs.delete(id));
+    this.#scrubs.set(id, settled);
+    return run;
   }
 
-  /** Masks the session's secrets (and the values filled into its browsers) in the harness's own transcript file(s),
-   * here (including hosted sessions' transcripts copied back to disk, and ACP sessions' per-session/sign-in/machine dirs). */
-  #scrubTranscript(id: string, filled: [string, string][]): void {
-    try {
-      const row = this.store.session(id);
-      if (!row) return;
-      const secrets = this.#secrets(row);
-      if (!offClaudeModel(row.summary.model)) {
-        const file = claude.sessionFile(row.local.configDir, row.local.cwd, id);
-        if (file) scrubTranscript(file, secrets, filled);
-        return;
-      }
-      const dir = join(this.home, "sessions", id);
-      if (row.local.connection) {
-        const db = join(opencodeHome(dir), opencodeSpec.DATABASE);
-        if (existsSync(db)) opencodeDb.mask(db, secrets, filled);
-        return;
-      }
-      const chosen = row.local.modelAccount as ModelAccount | undefined;
-      const walk = (at: string, match: (name: string) => boolean) => {
-        if (!existsSync(at)) return;
-        for (const e of readdirSync(at, { withFileTypes: true })) {
-          const p = join(at, e.name);
-          if (e.isDirectory()) walk(p, match);
-          else if (match(e.name)) scrubTranscript(p, secrets, filled);
-        }
-      };
-      const readConv = (file: string): string | undefined => {
-        try {
-          const s = readFileSync(file, "utf8").trim();
-          return s || undefined;
-        } catch {
-          return undefined;
-        }
-      };
-      if (grok.grokModel(row.summary.model)) {
-        const root = join(dir, "grok", "agent-host");
-        const masker = filled.length ? new Masker(secrets).and(Masker.thorough(filled)) : new Masker(secrets);
-        const sessions = join(root, "sessions");
-        if (existsSync(sessions)) {
-          for (const entry of readdirSync(sessions, { withFileTypes: true })) {
-            if (!entry.isDirectory()) continue;
-            const db = join(sessions, entry.name, "session.sqlite");
-            if (existsSync(db)) scrubSqliteDb(db, masker);
-          }
-          walk(sessions, (name) => name.endsWith(".json") || name === "grok-last-turn-summary");
-        }
-        if (existsSync(join(root, "data.sqlite"))) scrubSqliteDb(join(root, "data.sqlite"), masker);
-        return;
-      }
-      // Antigravity: per-session dir, person sign-in dir, or machine `~/.gemini`.
-      const agyConv = readConv(join(dir, "agy-session"));
-      const agyRoots = [join(dir, "agy")];
-      if (chosen?.account.kind === "person" && chosen.provider === "gemini") {
-        try {
-          agyRoots.push(signinDirFor(this.home, chosen.provider, accountKey(chosen.account)));
-        } catch {}
-      }
-      if (agyConv) agyRoots.push(join(homeDir(), ".gemini"));
-      for (const root of agyRoots) {
-        const brain = join(root, "antigravity-cli", "brain");
-        const convs = agyConv ? [agyConv] : root === join(dir, "agy") && existsSync(brain) ? readdirSync(brain) : [];
-        for (const conv of convs) {
-          walk(join(brain, conv, ".system_generated"), (name) => name.endsWith(".jsonl") || name.endsWith(".txt"));
-          const dbPath = join(root, "antigravity-cli", "conversations", `${conv}.db`);
-          if (existsSync(dbPath)) {
-            const masker = filled.length ? new Masker(secrets).and(Masker.thorough(filled)) : new Masker(secrets);
-            scrubSqliteDb(dbPath, masker);
-          }
-        }
-      }
-      // A Codex session has a home of its own regardless of account. Never walk a user's Codex home.
-      walk(join(dir, "codex", "sessions"), (name) => name.endsWith(".jsonl"));
-    } catch (error) {
-      console.warn(`${nowIso()} WARN couldn't scrub a session's transcript {"sessionId":"${id}","error":${JSON.stringify(String(error))}}`);
+  #conversationAt({ summary, local }: SessionRow): Conversation {
+    const id = summary.sessionId;
+    if (!offClaudeModel(summary.model)) return { claude: { configDir: local.configDir, cwd: local.cwd, id } };
+    const dir = join(this.home, "sessions", id);
+    if (local.connection) return { opencode: join(opencodeHome(dir), opencodeSpec.DATABASE) };
+    if (grok.grokModel(summary.model)) return { grok: join(dir, "grok", "agent-host") };
+    // Antigravity: per-session dir, person sign-in dir, or machine `~/.gemini`.
+    const agy = [join(dir, "agy")];
+    const chosen = local.modelAccount as ModelAccount | undefined;
+    if (chosen?.account.kind === "person" && chosen.provider === "gemini") {
+      try {
+        agy.push(signinDirFor(this.home, chosen.provider, accountKey(chosen.account)));
+      } catch {}
     }
+    agy.push(join(homeDir(), ".gemini"));
+    // A Codex session has a home of its own regardless of account. Never walk a user's Codex home.
+    return { agy, named: join(dir, "agy-session"), codex: join(dir, "codex", "sessions") };
   }
 
   /** Keeps Live.tools as the session's tool calls start and end. */
@@ -5452,8 +5402,8 @@ exec /bin/sh "$@"
     }, wait);
   }
 
-  /** Prunes the steps older than ITEMS_KEPT_MS, a batch at a time with a pause between, so sends never queue behind
-   * it. How many went. */
+  /** Prunes the steps and, past what a chat shows, the messages older than ITEMS_KEPT_MS, a batch at a time with a pause
+   * between, so sends never queue behind it. How many steps went. */
   async pruneItems(pauseMs = ITEMS_PRUNE_PAUSE_MS): Promise<number> {
     const before = new Date(Date.now() - ITEMS_KEPT_MS).toISOString();
     let gone = 0;
@@ -5465,6 +5415,9 @@ exec /bin/sh "$@"
       await Bun.sleep(pauseMs);
     }
     if (gone) console.log(`${nowIso()} INFO pruned steps older than 30 days {"gone":${gone}}`);
+    if (this.#stopping) return gone;
+    const messages = await this.store.pruneMessages(before, () => Bun.sleep(pauseMs));
+    if (messages) console.log(`${nowIso()} INFO pruned messages past what a chat shows {"gone":${messages}}`);
     return gone;
   }
 
@@ -5594,6 +5547,9 @@ exec /bin/sh "$@"
     for (const turn of this.#offlinePending.values()) await this.#teardown(turn);
     clearInterval(this.#storageTimer);
     await this.#storageScan;
+    // Not for long: the next node links once this one is gone. What isn't masked by then stays as it is until the session
+    // next runs and exits.
+    await Promise.race([Promise.all(this.#scrubs.values()), Bun.sleep(SCRUB_STOP_MS)]);
     await this.#close();
   }
 
@@ -5625,6 +5581,7 @@ exec /bin/sh "$@"
   }
 
   async #close(): Promise<void> {
+    this.#masking.stop();
     await this.storage.close();
     await this.store.close();
   }
@@ -5646,6 +5603,6 @@ exec /bin/sh "$@"
       const dir = hostDir(this.home, id);
       await placeAt(dir).stop(dir);
     }
-    await Promise.all(this.#scrubs);
+    await Promise.all(this.#scrubs.values());
   }
 }

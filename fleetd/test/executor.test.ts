@@ -2,6 +2,7 @@
 // tools on its caches (executor/tools.rs), and fleetd_status's quiet hours (hub/attention).
 import { expect, jest, spyOn, test } from "bun:test";
 import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
+import { Hub } from "../src/hub/api/hub.ts";
 import { executorHooks } from "../src/hub/executor/hooks.ts";
 import { executors, type HubToNodeSession } from "../src/hub/executor/index.ts";
 import { ensureOwnerOn, refOf } from "../src/hub/people/store.ts";
@@ -111,6 +112,38 @@ test("a run that ends while the disk is full is heard of once there is room, bef
     jest.useRealTimers();
     quiet.mockRestore();
   }
+});
+
+test("a session left running by a power loss, its end lost under a number the hub had seen, is told as interrupted once an update restarts the hub", async () => {
+  const k = kit();
+  store(k.hub).machineUpsert(machine());
+  const node = fakeNode(k);
+  await node.ex.awaitLive("devbox");
+  const projects = [{ projectId: "app", title: "App", workspaceRoot: "/w/app", updatedAt: AT }];
+  const run = (id: string, extra: Partial<SessionSummary>) => session(id, { latestRun: { id: `run-${id}`, status: "running", ordinal: 1 }, ...extra });
+  const running = (id: string) => run(id, { status: "running", activeRunId: `run-${id}` });
+  const interrupted = run("s1", { status: "interrupted", latestRun: { id: "run-s1", status: "interrupted", ordinal: 1, end: "node_restarted" } });
+  node.event({ type: "snapshot", projects, sessions: [running("s1"), running("s2")] });
+  for (const title of ["one", "two", "three"]) node.event({ type: "session_updated", ...running("s2"), title });
+  await settle();
+  const status = () => store(k.hub).threadGet({ machineId: "devbox", threadId: "s1" })?.thread.status;
+  const heard = () => events(k.hub).page(0, ["thread.interrupted"]).events.map((e) => [e.threadId, (e.data as { late?: boolean }).late]);
+  // The computer lost its power and the last two events with it, and gave their numbers out again: s1's end was one.
+  // The link that comes back goes on from the hub's cursor, so nothing tells of it.
+  const back = fakeNode(k, 2);
+  await settle();
+  expect(back.sent.find((f) => f.call.op === "subscribe")?.call).toMatchObject({ after: 4 });
+  expect([status(), heard()]).toEqual(["running", []]);
+  // The update: a new process on the same database. It asks for every session, whatever its cursor says.
+  const hub = new Hub({ home: "", listen: { host: "127.0.0.1", port: 0 } }, k.hub.db, k.clock);
+  const updated = fakeNode({ ...k, hub });
+  await updated.ex.awaitLive("devbox");
+  const asked = updated.sent.find((f) => f.call.op === "subscribe")?.call;
+  expect(asked).toMatchObject({ receiptsAfter: 4 });
+  expect(asked).not.toHaveProperty("after");
+  updated.event({ type: "snapshot", projects, sessions: [interrupted, running("s2")] });
+  await settle();
+  expect([status(), heard()]).toEqual(["interrupted", [["s1", true]]]);
 });
 
 test("an older link never takes over, and a dropped one leaves the machine stale", async () => {

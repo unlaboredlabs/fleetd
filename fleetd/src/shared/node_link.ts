@@ -305,7 +305,8 @@ export const UPLOAD_BUSY_SECS = 30 * 60;
 
 /** Space on the volume holding a node's worktrees and build cache. */
 type DiskSpace = { freeBytes: number; totalBytes: number; minFreeBytes: number; volume?: "worktrees" | "home" };
-export type NodeDisk = DiskSpace & { other?: DiskSpace };
+/** `undeletable`: folders the node is done with, holding another user's files, so only a person can delete them. */
+export type NodeDisk = DiskSpace & { other?: DiskSpace; undeletable?: string[] };
 
 /** What the hub leaves a new agent on disk, above the machine's floor. */
 export const DISK_PER_AGENT = 5_000_000_000;
