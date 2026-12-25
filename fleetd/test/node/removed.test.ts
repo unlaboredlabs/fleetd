@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { marker } from "../../src/node/runner/host.ts";
 import { statOf } from "../../src/node/runner/procs.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
+import { keptFile, keptText } from "../../src/shared/share_kept.ts";
 import { notEnrolledReason, removedReason } from "../../src/shared/node_link.ts";
 import { tempHome } from "../helpers.ts";
 import { gitRepo, hubCalls, sessionConfig, until } from "./session-kit.ts";
@@ -45,7 +46,8 @@ function workspace(answers: (string | "welcome")[]) {
   return { url: `http://127.0.0.1:${server.port}`, hellos: () => hellos };
 }
 
-/** A joined computer with one agent running, its unpushed file, and something the agent left in the background. */
+/** A joined computer with one agent running, its unpushed file, something the agent left in the background, and two dev
+ * servers that open share links keep: one the agent started, one fleetd started for it. */
 async function computer(hub: string) {
   const home = tempHome();
   const repo = join(home.dir, "repo");
@@ -59,6 +61,12 @@ async function computer(hub: string) {
   await until("the agent's turn", () => service.store.session(id)?.summary.latestRun?.status === "completed");
   const host = JSON.parse(readFileSync(join(node, "hosts", id, "host.json"), "utf8"));
   const left = Bun.spawn(["sleep", "300"], { env: { PATH: process.env.PATH!, TMPDIR: join(node, "tmp", "x"), FLEETD_RUNNER_SESSION: marker(id) } });
+  const shared = [marker(id), undefined].map((m) =>
+    Bun.spawn(["setsid", "sleep", "300"], { env: { PATH: process.env.PATH!, ...(m ? { FLEETD_RUNNER_SESSION: m } : {}) } }).pid);
+  await until("the dev servers' own groups", () => shared.every((p) => statOf(p)?.pgid === p));
+  const untilMs = Date.now() + 3_600_000;
+  const kept = keptFile(join(node, "hosts", id));
+  writeFileSync(kept, keptText(shared.map((p, i) => ({ port: 4173 + i, untilMs, group: { pid: p, pgid: p, start: statOf(p)!.start }, ...(i ? { owned: true } : {}) }))));
   await service.shutdown();
   writeFileSync(join(repo, "unpushed.txt"), "work\n");
   writeFileSync(join(node, "node.json"), JSON.stringify({ hub, machineId: "devbox", name: "devbox", enrolled: true }));
@@ -74,13 +82,13 @@ async function computer(hub: string) {
   `], { env: { HOME: home.dir, TMPDIR: home.dir, PATH: process.env.PATH! }, stdout: "ignore", stderr: "pipe" });
   const pid = Number(host.hostPid);
   cleanups.push(async () => {
-    for (const p of [child.pid, left.pid, pid]) if (alive(p)) process.kill(p, "SIGKILL");
+    for (const p of [child.pid, left.pid, ...shared, pid]) if (alive(p)) process.kill(p, "SIGKILL");
     await child.exited;
     home.done();
   });
   return {
     child,
-    running: () => ({ agent: alive(pid), background: alive(left.pid) }),
+    running: () => ({ agent: alive(pid), background: alive(left.pid), shared: shared.map(alive) }),
     config: () => JSON.parse(readFileSync(join(node, "node.json"), "utf8")),
     work: () => readFileSync(join(repo, "unpushed.txt"), "utf8"),
   };
@@ -91,10 +99,10 @@ const REMOVED = removedReason("devbox");
 onLinux("a removed computer asks once more, then stops its agents, keeps their files, and says how to join again", async () => {
   const hub = workspace(["welcome", REMOVED, REMOVED]);
   const at = await computer(hub.url);
-  expect(at.running()).toEqual({ agent: true, background: true });
+  expect(at.running()).toEqual({ agent: true, background: true, shared: [true, true] });
   expect(await at.child.exited).toBe(0);
   expect(hub.hellos()).toBe(3);
-  expect(at.running()).toEqual({ agent: false, background: false });
+  expect(at.running()).toEqual({ agent: false, background: false, shared: [false, false] });
   expect(at.work()).toBe("work\n");
   expect(at.config()).toMatchObject({ enrolled: false, removed: true });
   const said = await new Response(at.child.stderr).text();
@@ -109,7 +117,7 @@ onLinux("one wrong word that it was removed stops nothing", async () => {
   await until("the node to ask again", () => hub.hellos() === 2);
   await Bun.sleep(1_000);
   expect(at.child.exitCode).toBeNull();
-  expect(at.running()).toEqual({ agent: true, background: true });
+  expect(at.running()).toEqual({ agent: true, background: true, shared: [true, true] });
   expect(at.config()).toMatchObject({ enrolled: true });
 }, 60_000);
 
@@ -118,6 +126,6 @@ onLinux("a computer refused for another reason leaves its agents running", async
   const at = await computer(hub.url);
   expect(await at.child.exited).toBe(1);
   expect(hub.hellos()).toBe(1);
-  expect(at.running()).toEqual({ agent: true, background: true });
+  expect(at.running()).toEqual({ agent: true, background: true, shared: [true, true] });
   expect(at.config()).toMatchObject({ enrolled: true });
 }, 60_000);
