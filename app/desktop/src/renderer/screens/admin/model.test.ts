@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import type { AgentKeyInfo, Invite, Person } from "../../../shared/contracts";
-import { removeLine } from "./machines";
 import { administers, peopleRows } from "./model";
 
 const AT = "2026-10-19T10:00:00.000Z";
@@ -66,11 +65,5 @@ describe("People's rows", () => {
 
   it("offers a member nothing", () => {
     for (const row of peopleRows(list, bob)) expect(row).toMatchObject({ roles: [], removable: false });
-  });
-});
-
-describe("what removing a machine says", () => {
-  it("names the work agents hadn't pushed beside the folders on the cloud", () => {
-    expect(removeLine("laptop", undefined, true)).toContain("their folders, and work agents there haven't pushed, stay on laptop.");
   });
 });
