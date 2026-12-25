@@ -2,6 +2,8 @@
 :root[data-touch] {
   /* What shows on hover shows at rest. */
   --at-rest: 1;
+  /* What shows now, less the browser's own bars, which 100vh counts in. */
+  --window-h: 100dvh;
   /* Big enough to hit, and to read at arm's length. */
   --control: 36px;
   --row: 40px;

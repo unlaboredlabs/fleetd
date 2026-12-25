@@ -35,23 +35,28 @@ export interface NotificationApi {
 }
 
 /**
- * The browser's notifications. Permission is asked only while a person's click is still active (Settings' test):
- * Safari and Firefox ignore or deny an ask made without one, and a later click could no longer bring it back. Asked
- * at once, before any wait, so the click still counts.
+ * The browser's notifications. Permission is asked only while a person's click is still active: Safari and Firefox
+ * ignore or deny an ask made without one, and a later click could no longer bring it back. Asked at once, before any
+ * wait, so the click still counts. A person who puts it off is not asked again at the next answer: once a page, and on
+ * Settings' test.
  */
 export const browserNotify =
-  (api: NotificationApi | undefined, clicked: () => boolean, focus: () => void = () => undefined): WebDeps["notify"] =>
-  async (title, options, onClick) => {
-    if (api === undefined) return false;
-    const permission = api.permission === "default" && clicked() ? await api.requestPermission().catch(() => "denied" as const) : api.permission;
-    if (permission !== "granted") return false;
-    const shown = new api(title, options);
-    shown.onclick = () => {
-      focus();
-      onClick();
-      shown.close();
+  (api: NotificationApi | undefined, clicked: () => boolean, focus: () => void = () => undefined): WebDeps["notify"] => {
+    let asked = false;
+    return async (title, options, onClick) => {
+      if (api === undefined) return false;
+      const ask = api.permission === "default" && (!asked || options.tag === "test") && clicked();
+      asked ||= ask;
+      const permission = ask ? await api.requestPermission().catch(() => "denied" as const) : api.permission;
+      if (permission !== "granted") return false;
+      const shown = new api(title, options);
+      shown.onclick = () => {
+        focus();
+        onClick();
+        shown.close();
+      };
+      return true;
     };
-    return true;
   };
 
 export const browserDeps = (version: string): WebDeps => ({

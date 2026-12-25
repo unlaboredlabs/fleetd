@@ -55,7 +55,7 @@ function doctorHub() {
   d.runCmd = async () => ({ ran: true, exitCode: 0, stdout: "", stderr: "Logged in to github.com account ada (keyring)" });
   Object.assign(d.sources, {
     machines: () => machines,
-    runnerInfo: async () => runner("2.1.355 (Claude Code)", "logged_in"),
+    runnerInfo: async () => runner("2.1.358 (Claude Code)", "logged_in"),
     probe: async () => {
       probes++;
       return { ok: true, probe: { gitEmail: "ada@devbox.example" } };

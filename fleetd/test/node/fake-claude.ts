@@ -1,6 +1,6 @@
 // A stand-in for Claude Code's stream-json (`claude -p --input-format stream-json …`), for `claude_steer.test.ts`: how it
 // takes a message in while a turn runs, what a call it drops answers, and its ask, stop and withdraw frames. They are
-// 2.1.355's: with CLAUDE_TEST_BIN the same tests run on the real one, so keep the two alike.
+// 2.1.358's: with CLAUDE_TEST_BIN the same tests run on the real one, so keep the two alike.
 import { existsSync } from "node:fs";
 import { createInterface } from "node:readline";
 
