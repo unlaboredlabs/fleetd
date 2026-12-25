@@ -26,7 +26,6 @@ use std::rc::Rc;
 use link::model::{Bot, BotId, Command, Mention, Message, Quote, Say, Upload};
 use rune::{Cx, El, GrowthSpec, ScrollSpec, Spring, TextEdit, Tx, col, el, memo, row, text};
 
-
 use crate::State as App;
 use crate::face::Mood;
 use crate::icons::{self, icon};

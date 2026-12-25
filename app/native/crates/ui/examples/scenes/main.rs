@@ -119,7 +119,10 @@ fn main() {
         .leak(),
         ..AppSpec::new("scenes", (1400.0, 900.0), State::default, view)
     })
-    .settle_ready(std::time::Duration::from_secs(20), ui::screens::files::settled);
+    .settle_ready(
+        std::time::Duration::from_secs(20),
+        ui::screens::files::settled,
+    );
     pages::WINDOW.set(app.handle()).ok();
     app.run();
 }
