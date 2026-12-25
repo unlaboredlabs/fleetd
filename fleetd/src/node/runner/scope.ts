@@ -18,8 +18,8 @@
 // any agent, eight times over, never one of the small gits. What an ordinary session needs, on the devbox: of 9,996
 // scopes in the week before, half peaked under 0.6 GB, 99% under 7.2 GB and 99.9% under 24 GB, page cache included,
 // which the cap takes back first; the most tasks of 30 live sessions were 753. The clone took all agents together from
-// some 2,000 tasks to 10,506. At either limit the command that ran into it ends, whole, and its agent is told why
-// (./host/memory.ts).
+// some 2,000 tasks to 10,506, so it now ends, whole, at some 18 GB. At its memory cap the kernel kills the session's
+// largest process. Either way the agent is told why (./host/memory.ts).
 //
 // Per-session caps alone still let many agents together exhaust the machine: on 2026-12-11 concurrent mobile builds
 // (several sessions peaking at 8-20 GB each, Gradle/Ninja spawning 120+ clang++ processes) plus 4-6 unscoped Android
@@ -27,8 +27,7 @@
 // the node, cloudflared and tailscaled for ~5 minutes with no single scope crossing 44.6 GB. Every agent scope, heavy
 // run (../heavy_slots.ts), held browser and local Android emulator now runs in one shared user slice (`AGENTS_SLICE`)
 // configured with the same aggregate memory and swap caps plus a CPU quota (`sliceCpuQuota`) that leaves 1/8 of the
-// cores for the system, the hub and the node. When that shared cap is what fills up, the kernel takes from the
-// growing command that holds the most: its processes' scores follow what it holds in all (./host/memory.ts).
+// cores for the system, the hub and the node.
 //
 // `systemd-run --scope` moves itself into the new scope and then execs the command, so the host keeps the pid and the
 // session the node gave it. A scope never fails a session: when systemd-run doesn't start the host, the session starts
@@ -150,9 +149,14 @@ export function sessionCap(memory: number, swap: number): Cap {
   return { max: Math.min(all.max, Math.max(MIN_SESSION, Math.floor(memory / 2))), swapMax: all.swapMax };
 }
 
-/** The processes and threads a session, or a heavy run beside it, may have at once (`TasksMax=`) on `cores` CPUs: 128
+/** The processes and threads a session, or a heavy run beside it, may have at once on `cores` CPUs: 128
  * for each, as programs start threads by the CPU, and at least 4,096. */
 export const tasksMax = (cores: number) => Math.max(4096, cores * 128);
+
+/** The kernel's own limit (`TasksMax=`) is this many times `tasksMax`: room in which the command that went past that is
+ * ended (./host/memory.ts) before the kernel refuses anything. A Bun program (the session's host, claude) that is refused
+ * a thread aborts, and with it the session: in 4 of 6 trials where the two limits were one. */
+export const TASKS_ROOM = 2;
 
 /** The CPUs every agent workload in `AGENTS_SLICE` may use together, of `cores`: leaves `Math.ceil(cores / 8)` for the
  * system, the hub and the node (as `heavy_slots.ts` `reservedCpus` and `load/index.ts` `agentsFit` leave them).
@@ -238,7 +242,7 @@ function scopeArgs(scope: Scope, sessionId: string): string[] {
   if (scope.slice !== undefined) args.push(`--slice=${scope.slice}`);
   if (scope.oomContinue) args.push("--property=OOMPolicy=continue");
   if (scope.memory) args.push(`--property=MemoryMax=${scope.memory.max}`, `--property=MemorySwapMax=${scope.memory.swapMax}`);
-  if (scope.tasks !== undefined) args.push(`--property=TasksMax=${scope.tasks}`);
+  if (scope.tasks !== undefined) args.push(`--property=TasksMax=${scope.tasks * TASKS_ROOM}`);
   if (scope.nodeUnit !== undefined) args.push(`--property=PartOf=${scope.nodeUnit}`, `--property=Before=${scope.nodeUnit}`);
   args.push("--");
   return args;

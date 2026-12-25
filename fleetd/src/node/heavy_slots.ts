@@ -21,7 +21,7 @@
 // had, and four pinned desktop checks ran CPUs 0-3 at 100% with the load at 158 and most cores idle.
 // The run's scope sits beside its session's, so it takes only what the session's memory cap has left (memoryLeft),
 // and as many processes and threads as a session may have. The wrapper watches it for either limit, ends a run that
-// meets one and tells the agent, as the session's host does for its own scope (runner/host/memory.ts).
+// starts more than that and tells the agent, as the session's host does for its own scope (runner/host/memory.ts).
 import { closeSync, existsSync, readFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -31,7 +31,7 @@ import { readConfig } from "./config.ts";
 import { buildJobsHere } from "./load/index.ts";
 import { KEEPS_ON, noteWaiting, reserveBuild, reserveMacBoot } from "./mac_tool/disk.ts";
 import { noteFile, watchMemory } from "./runner/host/memory.ts";
-import { agentsSlice, sliceCgroupPath, tasksMax } from "./runner/scope.ts";
+import { agentsSlice, sliceCgroupPath, TASKS_ROOM, tasksMax } from "./runner/scope.ts";
 import { testWorkers } from "./sessions/share.ts";
 
 export const COMMAND = "heavy-slot";
@@ -263,7 +263,7 @@ export function quotaArgs(r: RunScope): string[] {
     args.push(`--property=MemoryMax=${r.memory.max}`);
     if (r.memory.swapMax !== undefined) args.push(`--property=MemorySwapMax=${r.memory.swapMax}`);
   }
-  args.push(`--property=TasksMax=${r.tasks}`);
+  args.push(`--property=TasksMax=${r.tasks * TASKS_ROOM}`);
   if (r.unit !== undefined) args.push(`--property=BindsTo=${r.unit}`, `--property=After=${r.unit}`);
   args.push("--");
   return args;
@@ -312,8 +312,8 @@ function capped(home: string, slots: number): string[] | undefined {
 }
 
 /** Once the run `pid` is in its own scope (systemd-run moves itself there, then execs the run), watches that scope for
- * its limits as the session's host watches the session's (runner/host/memory.ts). A run that meets one ends, and its
- * output and the session's note say why: the run's scope is outside the session's, which the host's watch can't see.
+ * its limits as the session's host watches the session's (runner/host/memory.ts). The run's output and the session's
+ * note say what ended and why: the run's scope is outside the session's, which the host's watch can't see.
  * Nothing outside a session (no FLEETD_RUNNER_SESSION). */
 async function watchRun(home: string, pid: number): Promise<(() => void) | undefined> {
   const session = process.env.FLEETD_RUNNER_SESSION?.split(".")[0];

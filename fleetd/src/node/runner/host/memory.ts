@@ -1,38 +1,39 @@
 // What happens when a session meets a limit of its scope (../scope.ts): its memory cap (`sessionCap`), all agents'
-// shared one (`memoryCap`), or its most processes and threads (`tasksMax`). The kernel holds the limit: at a memory cap
-// it kills one process, and at the most tasks it refuses new ones. That alone doesn't end a command that keeps starting
-// processes (a `git clone` that started itself over and over lost eight neighbours their processes and ran on), so the
-// host (`watchMemory`), which reads its scope's `memory.events` and `pids.events` every second, then ends the command
-// that met the limit with everything it started, and nothing else: the agent's program, its tool servers and its other
-// commands run on. Where the kernel's kill already made room (one large process, a spike), it ends nothing. The agent
-// hears it in the command's own output; claude also with its next tool result, once, from the note the host leaves
-// beside its dir (`noteFile`, `memoryHook`), and another tool's agent by a message where the output couldn't be written
-// or is a file (`tell`).
+// shared one (`memoryCap`), or its most processes and threads (`tasksMax`). The host (`watchMemory`) reads its scope's
+// `memory.events` every second and counts its tasks five times a second, and the agent hears what ended and why: claude
+// with its next tool result, once, from the note the host leaves beside its dir (`noteFile`, `memoryHook`), another
+// tool's agent by a message (`tell`).
 //
+// At a memory cap the kernel kills the process that holds the most there, and fleetd nothing: the scope stays
+// (`OOMPolicy=continue`), so the agent and the rest of its session run on. Which command filled the cap can't be told
+// from sizes: a dev server or a browser goes up and down as well, and what forked processes share counts for each.
+//
+// At the most tasks the host ends the command that holds more than half of them, with everything it started, and nothing
+// else (a `git clone` that started itself over and over); where no command does, it ends none. The command's own output
+// says why too. The kernel's own limit is `TASKS_ROOM` times that, as it only refuses new tasks, which ends no runaway but
+// can end the session: a Bun program (the host, claude) that is refused a thread aborts.
 // A command is what the agent's program, or the host (a Monitor), started in a process session or group of its own
 // (`commandsOf`): every tool starts its shell commands so.
 //
-// The kernel picks by memory held plus the OOM score, and in a cgroup shared by all agents that was the largest process
-// of anyone. While the memory in use is a quarter of a cap or more, the host sets the scores of its session's commands so
-// that a process of one that is growing counts about as much as that whole command (`scoreFor`): the kernel then takes
-// from the growing command that holds the most, however small its processes. An idle command's processes count only for
-// themselves. Most users can't read which process the kernel killed in its log, so the host names it itself: it notes
-// each process as it sets the scores, and the one killed is the one gone since that the kernel would pick first (most
-// memory, plus its OOM score's share of the cap).
+// The kernel logs which process it killed, but most users can't read that log, so the host names it itself: while
+// the scope holds a quarter of its cap or more it notes each of its processes each second, and the one killed is the one gone
+// since that the kernel would pick first (most memory, plus its OOM score's share of the cap).
 //
 // macOS has no cgroups: nothing there caps a session's memory or processes, and this does nothing.
 import { closeSync, constants, type FSWatcher, fstatSync, openSync, readFileSync, readlinkSync, renameSync, watch, writeFileSync, writeSync } from "node:fs";
 import { totalmem } from "node:os";
 import { basename, dirname } from "node:path";
-import { AGENT } from "../../oom.ts";
 import { nowIso } from "../../util.ts";
 import { type Proc, same, signal, statOf, unkept } from "../procs.ts";
-import { swapTotal } from "../scope.ts";
+import { TASKS_ROOM } from "../scope.ts";
 
 /** Where the host in `dir` leaves the note: beside the dir, which the session's next host starts afresh. */
 export const noteFile = (dir: string) => `${dir}.memory`;
 
 const TICK_MS = 1_000;
+/** How often the tasks are counted in each tick: some 2,400 processes started in a second in a trial, and a look a second
+ * was too late for the room above the most. */
+const COUNTS = 5;
 
 /** This process's cgroup v2 dir, undefined outside one (macOS, cgroup v1). */
 export function ownCgroup(text = read("/proc/self/cgroup")): string | undefined {
@@ -68,21 +69,21 @@ export function parentSlice(cgroup: string): { dir: string; max: number } | unde
 /** How often a limit on processes and threads refused a new one, from a cgroup's `pids.events`. */
 export const refusals = (events: string | undefined) => Number(/^max (\d+)$/m.exec(events ?? "")?.[1] ?? 0);
 
-/** One of the scope's processes as last seen. `bytes`: what the kernel counts for it; `own`: without the files (a
- * program's code) it shares with others, which a sum over a command would count again for each. */
-export type Seen = { pid: number; command: string; bytes: number; own: number; adj: number; tasks: number };
-
-const kbOf = (status: string, field: string) => Number(new RegExp(`^${field}:\\s+(\\d+) kB$`, "m").exec(status)?.[1] ?? 0) * 1024;
+/** One of the scope's processes as last seen. */
+export type Seen = { pid: number; command: string; bytes: number; adj: number };
 
 function seen(pid: number): Seen | undefined {
   const status = read(`/proc/${pid}/status`);
   if (!status) return undefined;
+  const kb = (field: string) => Number(new RegExp(`^${field}:\\s+(\\d+) kB$`, "m").exec(status)?.[1] ?? 0);
   const argv = (read(`/proc/${pid}/cmdline`) ?? "").split("\0").filter((a) => a !== "");
   const name = /^Name:\s+(.*)$/m.exec(status)?.[1] ?? "?";
   const command = argv.length ? argv.join(" ") : name;
-  const tasks = Number(/^Threads:\s+(\d+)$/m.exec(status)?.[1] ?? 1);
-  return { pid, command, bytes: kbOf(status, "VmRSS") + kbOf(status, "VmSwap"), own: kbOf(status, "RssAnon") + kbOf(status, "VmSwap"), adj: Number(read(`/proc/${pid}/oom_score_adj`)?.trim() ?? 0), tasks };
+  return { pid, command, bytes: (kb("VmRSS") + kb("VmSwap")) * 1024, adj: Number(read(`/proc/${pid}/oom_score_adj`)?.trim() ?? 0) };
 }
+
+/** The threads of `procs`, which a limit on tasks counts: one for a process that starts none. */
+const tasksOf = (procs: Proc[]) => procs.reduce((n, p) => n + Number(/^Threads:\s+(\d+)$/m.exec(read(`/proc/${p.pid}/status`) ?? "")?.[1] ?? 0), 0);
 
 /** The processes of `procs` by the command they belong to, without the agent's own: those in a group of `own` (the
  * host's and its agent program's). A command is what one of those started in a session or group of its own, with all
@@ -101,17 +102,10 @@ export function commandsOf(procs: Proc[], own: ReadonlySet<number>): Map<number,
   return commands;
 }
 
-/** The OOM score of a process that holds `bytes`, of a command that holds `whole` in all, at a cap of `room`: `AGENT`,
- * and points (each a thousandth of `room`) for nine tenths of what the command's other processes hold. The kernel adds
- * the process's own size, so each counts about as much as the whole command, and the largest most: never the shell
- * before the one process that grew. */
-export const scoreFor = (bytes: number, whole: number, room: number) => Math.min(1000, AGENT + Math.round((1000 * othersOf(bytes, whole)) / room));
-const othersOf = (bytes: number, whole: number) => 0.9 * Math.max(0, whole - bytes);
-
-/** Of the processes seen before a kill and gone after it, the one the kernel picks first in a cgroup with `room`. */
-export function killed(before: Seen[], alive: (pid: number) => boolean, room: number): Seen | undefined {
-  const badness = (s: Seen) => s.bytes + (s.adj * room) / 1000;
-  return before.filter((s) => !alive(s.pid)).sort((a, b) => badness(b) - badness(a))[0];
+/** Of the processes seen before `kills` kills and gone after them, those the kernel picks first in a cgroup capped at `max`. */
+export function killed(before: Seen[], alive: (pid: number) => boolean, max: number, kills: number): Seen[] {
+  const badness = (s: Seen) => s.bytes + (s.adj * max) / 1000;
+  return before.filter((s) => !alive(s.pid)).sort((a, b) => badness(b) - badness(a)).slice(0, kills);
 }
 
 /** SIGKILL's bit in /proc/<pid>/status's pending masks, and the kernel's PF_EXITING in /proc/<pid>/stat's flags. */
@@ -135,34 +129,27 @@ const MAX_COMMAND = 160;
 const cut = (command: string) => (command.length > MAX_COMMAND ? `${command.slice(0, MAX_COMMAND)}…` : command);
 const count = (n: number) => n.toLocaleString("en-US");
 
-/** The limit a session met. `shared`: all agents' memory cap, not its own. */
-export type Limit = { memory: number; shared: boolean } | { tasks: number };
+/** The words the agent reads at a memory cap: what the kernel killed (`kills` processes, often a second while the first
+ * still lets go of its memory), why, and that nothing else was. `shared`: at all agents' cap, not the session's own. */
+export function killedWords(victims: Seen[], kills: number, max: number, shared: boolean, at: string, machine = totalmem()): string {
+  const named = victims.slice(0, 5).map((v) => `\`${cut(v.command)}\` (pid ${v.pid}, ${gb(v.bytes)})`).join(", ");
+  const what = kills === 1 ? named || "a process of this session" : `${count(kills)} processes of this session${named && `, ${named}`}`;
+  const why = shared
+    ? `agents on this machine went past their shared memory cap of ${gb(max)} (this machine's ${gb(machine)} less what it keeps for the system and fleetd)`
+    : `this session went past its memory cap of ${gb(max)} (of this machine's ${gb(machine)}, which it shares with the system, fleetd and other agents)`;
+  return (
+    `fleetd: at ${at.slice(11, 19)} UTC the kernel killed ${what}: ${why}. Only ${kills === 1 ? "that process was" : "those were"} killed; the rest of the session runs on. ` +
+    `Run it again with less memory (fewer workers or a smaller input), or find what grew.`
+  );
+}
 
-/** A command as it was when it was ended: what started it, and what it had. */
-export type Ended = { command: string; processes: number; tasks: number; bytes: number };
-
-const GREW = "Something in it kept starting processes: find out what before you run it again, or do it another way.";
-
-/** The words the agent reads: what ended (the command, or only the process the kernel killed), why, and that fleetd
- * stopped nothing else. */
-export function words(limit: Limit, ended: Ended | undefined, victim: Seen | undefined, at: string, machine = totalmem()): string {
-  const why =
-    "tasks" in limit
-      ? `it went past the ${count(limit.tasks)} processes and threads one agent may run at once on this machine`
-      : limit.shared
-        ? `agents on this machine went past their shared memory cap of ${gb(limit.memory)} (this machine's ${gb(machine)} less what it keeps for the system and fleetd), and this session was among those that held the most`
-        : `this session went past its memory cap of ${gb(limit.memory)} (of this machine's ${gb(machine)}, which it shares with the system, fleetd and other agents)`;
-  if ("tasks" in limit && !ended)
-    return `fleetd: at ${at.slice(11, 19)} UTC a command of this session wanted more than the ${count(limit.tasks)} processes and threads one agent may run at once on this machine, was refused them and has gone since. fleetd ended nothing. ${GREW}`;
-  const killedOne = victim ? `the kernel killed \`${cut(victim.command)}\` (pid ${victim.pid}, ${gb(victim.bytes)})` : "the kernel killed a process of this session";
+/** The words the agent reads at the most tasks: the command that ended, or that none did. */
+export function tasksWords(ended: { command: string; processes: number; tasks: number } | undefined, max: number, at: string): string {
+  const limit = `the ${count(max)} processes and threads one agent may run at once on this machine`;
   const what = ended
-    ? `fleetd ended \`${cut(ended.command)}\` and everything it had started (${count(ended.processes)} ${ended.processes === 1 ? "process" : "processes"}, ${count(ended.tasks)} with their threads, ${gb(ended.bytes)})${victim ? `, after ${killedOne}` : ""}`
-    : killedOne;
-  const next =
-    "tasks" in limit || (ended?.processes ?? 0) >= 100
-      ? GREW
-      : "Run it again with less memory (fewer workers or a smaller input), or find what grew.";
-  return `fleetd: at ${at.slice(11, 19)} UTC ${what}: ${why}. fleetd stopped ${ended ? "nothing else" : "nothing"}; the rest of the session runs on. ${next}`;
+    ? `fleetd ended \`${cut(ended.command)}\` and everything it had started (${count(ended.processes)} ${ended.processes === 1 ? "process" : "processes"}, ${count(ended.tasks)} with their threads): it went past ${limit}. Nothing else was ended; the rest of the session runs on.`
+    : `this session went past ${limit}. No command held more than half of them, so fleetd ended nothing; at ${TASKS_ROOM} times as many no new ones start.`;
+  return `fleetd: at ${at.slice(11, 19)} UTC ${what} If a command kept starting processes, find out why before you run it again, or do it another way.`;
 }
 
 /** The process a command began with: its session's or group's first, or the first whose parent isn't of the command. */
@@ -228,14 +215,14 @@ export type Watch = {
    * tick: a run whose killed step was its last ends at once, and its scope with it. Never from inside: at the kill the
    * cgroup is still full, and a host that wakes there to read /proc and write its note was often killed as well. */
   outside?: boolean;
-  /** The agent's program, whose own processes are never ended. Unknown, no command is. */
+  /** The agent's program, whose own processes are never ended. Unknown, nothing is. */
   agent?: () => number | undefined;
   /** Hands the words to an agent that doesn't read the note, where the command's output couldn't take them or is a file. */
   tell?: (words: string) => void;
 };
 
-/** Watches a session's cgroup for its limits, ends the command that meets one, and notes it in `file`. Nothing where the
- * cgroup has no limit (no scope, macOS). Returns a stop, which reads the cgroup once more. */
+/** Watches a session's cgroup for its limits, and notes in `file` what each ended. Nothing where the cgroup has no limit
+ * (no scope, macOS). Returns a stop, which reads the cgroup once more. */
 export function watchMemory(file: string, { cgroup = ownCgroup(), tick = TICK_MS, outside = false, agent, tell }: Watch = {}): () => void {
   if (!cgroup) return () => {};
   const limitOf = (name: string) => {
@@ -245,21 +232,26 @@ export function watchMemory(file: string, { cgroup = ownCgroup(), tick = TICK_MS
   const ownMax = limitOf("memory.max");
   const parent = parentSlice(cgroup);
   const max = ownMax ?? parent?.max;
-  const tasksMax = limitOf("pids.max");
+  const wall = limitOf("pids.max");
+  const tasksMax = wall && Math.floor(wall / TASKS_ROOM);
   if (max === undefined && tasksMax === undefined) return () => {};
   const initEvents = read(`${cgroup}/memory.events`);
   let kills = oomKills(initEvents);
   let scopeOoms = ooms(initEvents);
   let refused = refusals(read(`${cgroup}/pids.events`));
   let before: Seen[] = [];
-  /** Which command each process of `before` belonged to. */
-  let commandAt = new Map<number, number>();
-  /** What each command held when it last grew, and at how many looks since it hasn't. */
-  let growth = new Map<number, { own: number; still: number }>();
-  /** The command whose processes the kernel takes first, as of the last look. */
-  let first: number | undefined;
-  let scored = false;
   let ending = false;
+  /** Whether the last look saw too many tasks too: a session that stays past the limit hears it once. */
+  let still = false;
+
+  const say = (text: string, said = false) => {
+    try {
+      note(file, text);
+    } catch (error) {
+      process.stderr.write(`${nowIso()} WARN a limit met was not noted: ${(error as Error).message}\n`);
+    }
+    if (!said) tell?.(text);
+  };
 
   /** The groups that are the agent's own; undefined while its program isn't known. */
   const own = (): Set<number> | undefined => {
@@ -268,120 +260,59 @@ export function watchMemory(file: string, { cgroup = ownCgroup(), tick = TICK_MS
     const [theirs, mine] = [program === undefined ? undefined : statOf(program), statOf(process.pid)];
     return theirs && mine ? new Set([theirs.pgid, theirs.sid ?? theirs.pgid, mine.pgid, mine.sid ?? mine.pgid]) : undefined;
   };
-  const commands = (groups: ReadonlySet<number>): Map<number, Proc[]> => {
-    const procs = unkept(procsOf(cgroup));
-    return outside ? new Map(procs.length ? [[0, procs]] : []) : commandsOf(procs, groups);
-  };
 
-  /** Ends the command `key`, or with none ends nothing, and says so. */
-  const met = (limit: Limit, now: Map<number, Proc[]>, key?: number, victim?: Seen) => {
-    const command = key === undefined ? undefined : now.get(key);
-    let text: string;
+  /** Ends the command that holds more than half of the `max` tasks, and says so, or that none does. */
+  const crowded = (max: number) => {
+    const groups = own();
+    const procs = groups ? unkept(procsOf(cgroup)) : [];
+    const commands = outside ? [procs] : [...commandsOf(procs, groups ?? new Set()).values()];
+    const command = commands.find((c) => tasksOf(c) * 2 > max);
+    if (!command && still) return;
+    let text = tasksWords(undefined, max, nowIso());
     let said = false;
     if (command) {
-      const [all, top] = [command.flatMap((p) => seen(p.pid) ?? []), topOf(command)!];
-      const held = (them: Seen[]) => them.reduce((n, s) => n + s.bytes, 0);
-      // By now the kernel may have taken some of it.
-      const bytes = Math.max(held(all), "tasks" in limit ? 0 : held(before.filter((s) => commandAt.get(s.pid) === key)));
-      const ended = { command: all.find((s) => s.pid === top.pid)?.command ?? "?", processes: command.length, tasks: all.reduce((n, s) => n + s.tasks, 0), bytes };
-      text = words(limit, ended, victim, nowIso());
+      const top = topOf(command)!;
+      text = tasksWords({ command: seen(top.pid)?.command ?? "?", processes: command.length, tasks: tasksOf(command) }, max, nowIso());
       if (!outside) said = sayTo(top, text);
       ending = true;
-      void end(cgroup, command, own()!).finally(() => {
-        // What the command met while it was being ended is told.
-        recount();
-        ending = false;
-      });
-    } else text = words(limit, undefined, victim, nowIso());
-    try {
-      note(file, text);
-    } catch (error) {
-      process.stderr.write(`${nowIso()} WARN a limit met was not noted: ${(error as Error).message}\n`);
+      void end(cgroup, command, groups!).finally(() => (ending = false));
     }
-    if (!said) tell?.(text);
-    if (!outside) process.stderr.write(`${nowIso()} WARN a session met a limit ${JSON.stringify({ ...limit, ended: command?.length ?? 0, victim: victim?.pid })}\n`);
-  };
-
-  const recount = () => {
-    const events = read(`${cgroup}/memory.events`);
-    [kills, scopeOoms, refused] = [oomKills(events), ooms(events), refusals(read(`${cgroup}/pids.events`))];
+    say(text, said);
+    if (!outside) process.stderr.write(`${nowIso()} WARN a session met its most tasks {"max":${max},"ended":${command?.length ?? 0}}\n`);
   };
 
   const check = () => {
-    // What a command loses while it is being ended is part of that.
-    if (ending) return;
-    const [hadKills, hadOoms, hadRefused] = [kills, scopeOoms, refused];
-    recount();
-    if (kills === hadKills && refused === hadRefused) return;
-    const groups = own();
-    const now = groups ? commands(groups) : new Map<number, Proc[]>();
+    const events = read(`${cgroup}/memory.events`);
+    const [hadKills, hadOoms] = [kills, scopeOoms];
+    [kills, scopeOoms] = [oomKills(events), ooms(events)];
     if (kills > hadKills && max !== undefined) {
       const shared = (scopeOoms === hadOoms || ownMax === undefined) && parent !== undefined;
       const cap = shared ? parent.max : max;
-      const dir = shared ? parent.dir : cgroup;
-      const victim = killed(before, (pid) => !exited(pid), roomOf(dir, cap));
-      // One of many small processes makes no room: the command they are of ends. It does so only where the kernel took
-      // from the command it would, as the one gone may have ended by itself; where it didn't, the next kill tells.
-      const full = victim !== undefined && isFull(heldBy(dir) - (seen(victim.pid)?.bytes ?? 0), cap);
-      met({ memory: cap, shared }, now, full && commandAt.get(victim.pid) === first ? first : undefined, victim);
-    } else if (refused > hadRefused && tasksMax !== undefined) {
-      // Many a command ends by itself once it is refused (that clone did): what still runs then isn't the one.
-      const gone = (limitOf("pids.current") ?? 0) * 2 < tasksMax;
-      const tasks = (procs: Proc[]) => procs.reduce((n, p) => n + (seen(p.pid)?.tasks ?? 0), 0);
-      const [most] = gone ? [] : [...now].map(([key, procs]) => [key, tasks(procs)] as const).sort((a, b) => b[1] - a[1]);
-      met({ tasks: tasksMax }, now, most?.[0]);
+      const victims = killed(before, (pid) => !exited(pid), cap, kills - hadKills);
+      say(killedWords(victims, kills - hadKills, cap, shared, nowIso()));
+      process.stderr.write(`${nowIso()} WARN the ${shared ? "agents' shared" : "session's"} memory cap killed ${victims.length ? `pid ${victims.map((v) => v.pid).join(", ")}` : "a process"} {"cap":${cap}}\n`);
     }
   };
 
-  /** Notes each process, and which command it is of, and sets the scores of the commands' processes. */
-  const look = (near: boolean) => {
-    if (!near && !scored) {
-      before = [];
-      return;
-    }
-    before = pids(cgroup).flatMap((pid) => seen(pid) ?? []);
-    commandAt = new Map();
-    first = undefined;
-    const groups = own();
-    if (!groups) return;
-    for (const [key, procs] of commands(groups)) for (const p of procs) commandAt.set(p.pid, key);
-    const by = Map.groupBy(before.filter((s) => commandAt.has(s.pid)), (s) => commandAt.get(s.pid)!);
-    // The cap that fills first: the kernel counts a score's points as thousandths of the one it kills for.
-    const caps = [...(ownMax === undefined ? [] : [{ dir: cgroup, max: ownMax }]), ...(parent ? [parent] : [])].map((c) => ({ ...c, held: heldBy(c.dir) }));
-    const cap = caps.sort((a, b) => b.held / b.max - a.held / a.max)[0]!;
-    const [room, full] = [roomOf(cap.dir, cap.max), isFull(cap.held, cap.max)];
-    const grown: typeof growth = new Map();
-    let most = 0;
-    for (const [key, all] of by) {
-      const whole = all.reduce((n, s) => n + s.own, 0);
-      const had = growth.get(key) ?? { own: 0, still: 0 };
-      // Nothing grows once the cap is full, so there a command stays what it was.
-      const now = whole - had.own >= GROWS_BY ? { own: whole, still: 0 } : { own: Math.min(had.own, whole), still: had.still + (full ? 0 : 1) };
-      grown.set(key, now);
-      const grows = near && now.still < IDLE_LOOKS;
-      const counts = Math.max(...all.map((s) => s.bytes + (grows ? othersOf(s.bytes, whole) : 0)));
-      if (counts > most) [most, first] = [counts, key];
-      for (const s of all) {
-        const score = grows ? scoreFor(s.bytes, whole, room) : AGENT;
-        // A process below AGENT set its own score (Chrome's, for its pages): it keeps it.
-        if (s.adj < AGENT || Math.abs(s.adj - score) < (near ? SCORE_STEP : 1)) continue;
-        try {
-          writeFileSync(`/proc/${s.pid}/oom_score_adj`, String(score));
-          s.adj = score;
-        } catch {}
-      }
-    }
-    growth = near ? grown : new Map();
-    scored = near;
+  const crowd = () => {
+    if (tasksMax === undefined) return;
+    const had = refused;
+    refused = refusals(read(`${cgroup}/pids.events`));
+    // Refused too: one that outran a look to the kernel's limit and ended there by itself.
+    const over = refused > had || Number(read(`${cgroup}/pids.current`) ?? 0) >= tasksMax;
+    if (over && !ending) crowded(tasksMax);
+    still = over;
   };
   const timer = setInterval(() => {
     check();
-    if (ending || max === undefined) return;
     const current = Number(read(`${cgroup}/memory.current`)?.trim() ?? 0);
     const parentCurrent = parent ? Number(read(`${parent.dir}/memory.current`)?.trim() ?? 0) : 0;
-    look((ownMax !== undefined && current * 4 >= ownMax) || (parent !== undefined && parentCurrent * 4 >= parent.max));
+    const near = (ownMax !== undefined && current * 4 >= ownMax) || (parent !== undefined && parentCurrent * 4 >= parent.max);
+    before = near ? pids(cgroup).flatMap((pid) => seen(pid) ?? []) : [];
   }, tick);
   timer.unref();
+  const counter = setInterval(crowd, tick / COUNTS);
+  counter.unref();
   let changed: FSWatcher | undefined;
   if (outside) {
     try {
@@ -392,31 +323,11 @@ export function watchMemory(file: string, { cgroup = ownCgroup(), tick = TICK_MS
   }
   return () => {
     clearInterval(timer);
+    clearInterval(counter);
     changed?.close();
     check();
+    crowd();
   };
-}
-
-/** A score is set again once it is this far off: a point is a thousandth of the cap. */
-const SCORE_STEP = 10;
-/** A command grows while it holds this much more than when it last did, and is idle after this many looks without. */
-const GROWS_BY = 4 * 1024 ** 2;
-const IDLE_LOOKS = 3;
-
-/** Whether a cap is full, or so near that what the kernel took made no room. */
-const isFull = (held: number, max: number) => held >= max * 0.9;
-
-/** What the kernel weighs a score against in a cgroup capped at `max`: that, and the swap it may use. */
-function roomOf(cgroup: string, max: number): number {
-  const swap = Number(read(`${cgroup}/memory.swap.max`)?.trim() || 0);
-  return max + Math.min(Number.isNaN(swap) ? Infinity : swap, swapTotal());
-}
-
-/** The bytes the cgroup holds that the kernel can't simply take back: page cache aside. */
-function heldBy(cgroup: string): number {
-  const stat = read(`${cgroup}/memory.stat`) ?? "";
-  const cache = ["inactive_file", "active_file"].reduce((n, k) => n + Number(new RegExp(`^${k} (\\d+)$`, "m").exec(stat)?.[1] ?? 0), 0);
-  return Math.max(0, Number(read(`${cgroup}/memory.current`)?.trim() ?? 0) - cache);
 }
 
 const pids = (cgroup: string) =>
