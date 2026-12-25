@@ -72,7 +72,7 @@ GitHosts Github GoogleSignIn Guide HubPages
 HubStatus Hubs ImageStrip ImageViewer ImportMemory InlineChatItem Limits ListDetail Listen MacSetup MachinePage
 Mark Markdown.module MarkdownBody Members Memory Memory.module MentionLine MentionPicker MenuBar Misc.module ModelMenu
 Models MoveToCloud Name NewScreen NewWorkspace OnboardingScreen OnePassword Overlay.module Palette Palette.module
-PauseNotice People PhoneDialog PhonePane PictureChip Places PrCard PreviewCard PrDetail ProjectList ProjectPanel Projects
+PauseNotice People PersonalComputerLine PersonalComputerPermissions PhoneDialog PhonePane PictureChip Places PrCard PreviewCard PrDetail ProjectList ProjectPanel Projects
 Prompts Providers RecentSteps Remembered RemoveProjectDialog ReportBlock RestartLine ScreenCard Screens
 ScreensPage ScreensPill SectionName Segmented Select SessionRows SessionView SessionWindow SettingsScreen
 SettingsSheet SetupScreen ShareLinks Shell ShortcutsSheet SignIn SignInForm Signin Skills SkillsPane StartScreen
@@ -85,7 +85,7 @@ counts createLucideIcon credit-card css data devicesModel diff dist editor effor
 feed files filters finished first focusProject folds format github globe go hand held hidden hooks html hub hubFeed icons
 icons-later idle index invites javascript json jsx kept key-round key-square keys laptop legal lib
 libsodium-wrappers live lock machineText mail main map-pin markdown marked message-square-text model modelChips
-navigation onboarding.module overlays page palette panes parts pdf phone phoneLink picture pin plug preload-helper
+navigation onboarding.module oneAtATime overlays page palette panes parts pdf phone phoneLink picture pin plug preload-helper
 profiles projectModel projects projects.module prose provided providers python queries reach react Replays recorder removal reopen
 reportPage reveal role rolldown-runtime route routes rust scene screens search secret sessions.module settings.module settingsPages
 setupsRead shell shellscript shortcuts sidebarLayout signInPicker signin skillsModel sliders-horizontal source

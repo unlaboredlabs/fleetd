@@ -1,10 +1,14 @@
-// The first ring's self-check on a throwaway workspace (.github/release/first-ring.ts, first-ring.yml): which build a
-// run checks and which it starts from, read from rollout.json as edge lists it; and how a finished update run is judged.
+// The first ring's self-check on a throwaway workspace (.github/release/first-ring.ts, first-ring.yml): which builds a
+// run checks and which they start from, read from rollout.json as edge lists it; and how a finished update run is judged.
 // Before it, the check ran on fleetd's own self-hosted workspace alone, and once that was off nothing passed.
 import { expect, test } from "bun:test";
-import { ASSET, judge, plan, planLines } from "../../.github/release/first-ring.ts";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { ASSET, AT_ONCE, failedIn, judge, plan } from "../../.github/release/first-ring.ts";
+import { pickerIn } from "../src/hub/update/index.ts";
 import type { UpdatePart, UpdateRun } from "../src/shared/contracts.ts";
-import type { Rollout, RolloutBuild } from "../src/update/rollout.ts";
+import { pick, type Rollout, type RolloutBuild } from "../src/update/rollout.ts";
+import { tempHome } from "./helpers.ts";
 
 const sha = (n: number) => String(n % 10).repeat(64);
 const b = (n: number, more: Partial<RolloutBuild> = {}): RolloutBuild => ({
@@ -17,23 +21,116 @@ const b = (n: number, more: Partial<RolloutBuild> = {}): RolloutBuild => ({
 });
 const passed = { hubPassedAt: "2026-12-03T07:44:25Z", passedAt: "2026-12-03T07:59:38Z" };
 
-test("edge as it stood on Dec 3: the newest build is checked, from the newest that passed, and the ones between are skipped", () => {
-  const r: Rollout = { builds: [156, 155, 154, 153, 152, 151, 150, 149, 148].map((n) => b(n)).concat([b(147, passed), b(146, passed)]) };
-  const p = plan(r, undefined, false);
-  expect(p).toMatchObject({ kind: "check", build: { build: "0.9.156" }, from: { build: "0.9.147" } });
-  expect(planLines(p)).toBe(
-    [
-      "check=true",
-      "build=0.9.156",
-      "version=0.9.156+20261203.abc156",
-      `commit=${"6".repeat(40)}`,
-      "from=0.9.147",
-      "from_version=0.9.147+20261203.abc147",
-      `from_asset=${ASSET}-${"7".repeat(16)}`,
-      `from_sha256=${"7".repeat(64)}`,
-      "",
-    ].join("\n"),
+const NOW = Date.parse("2026-12-03T14:00:00Z");
+const builds = (p: ReturnType<typeof plan>) => p.checks.map((c) => c.build);
+
+test("every listed build of the last day that no check has passed or failed is checked, newest first, from the newest that passed", () => {
+  // As on Dec 25: 151's Edge run was cut off once it was listed, and 152 came out and passed before anyone looked.
+  const r: Rollout = {
+    builds: [b(153), b(152, { hubPassedAt: "2026-12-03T13:21:12Z" }), b(151), b(150), b(149, { haltedAt: "2026-12-03T10:00:00Z" }), b(148, passed), b(147, passed), b(146, { publishedAt: "2026-12-02T13:59:00Z" })],
+  };
+  const p = plan(r, { failed: new Set(["0.9.150"]), now: NOW });
+  expect(p.checks).toEqual(
+    [153, 151].map((n) => ({ build: `0.9.${n}`, version: `0.9.${n}+20261203.abc${n}`, from: "0.9.148", from_asset: `${ASSET}-${"8".repeat(16)}`, from_sha256: "8".repeat(64) })),
   );
+  expect(p.why).toContain("0.9.150 failed the first ring's self-check, and stays held");
+  // By hand, one that failed is checked again; one that passed, was halted or isn't listed never is.
+  const named = (build: string) => builds(plan(r, { named: build, failed: new Set(["0.9.150"]), now: NOW }));
+  expect([named("0.9.150"), named("0.9.146"), named("0.9.148"), named("0.9.149"), named("0.9.1")]).toEqual([["0.9.150"], [], [], [], []]);
+  // A dry run looks at the newest, whatever is known of it.
+  expect(builds(plan({ builds: r.builds.slice(1) }, { dry: true, now: NOW }))).toEqual(["0.9.152"]);
+  expect(builds(plan({ builds: [160, 159, 158, 157, 156, 155].map((n) => b(n)).concat(b(147, passed)) }, { now: NOW }))).toHaveLength(AT_ONCE);
+});
+
+const WORKFLOW = Bun.YAML.parse(readFileSync(join(import.meta.dir, "../../.github/workflows/first-ring.yml"), "utf8")) as {
+  jobs: Record<"plan" | "check", { if: string; steps: { name?: string; run?: string }[] }>;
+};
+
+test("an Edge run leads to a look however it ended, and a check's failure is read back from its step's name, a dry run's not", () => {
+  expect(WORKFLOW.jobs.plan.if).toContain("github.event.workflow_run.conclusion != 'skipped'");
+  expect(WORKFLOW.jobs.plan.if).not.toContain("success");
+  const step = WORKFLOW.jobs.check.steps.find((s) => s.run?.includes("first-ring.ts check"))!.name!;
+  const named = (dry: string) => step.replace("${{ matrix.build }}", "0.9.151").replace("${{ env.DRY == '1' && ' (dry run)' || '' }}", dry);
+  expect([...failedIn(["Set up the workspace and its node on 0.9.148", named(""), "Pass 0.9.152", ""])]).toEqual(["0.9.151"]);
+  expect([...failedIn([named(" (dry run)")])]).toEqual([]);
+});
+
+test("the plan asks for the last day's failed runs, and without GitHub's answer checks nothing", () => {
+  const home = tempHome();
+  try {
+    const dir = home.dir;
+    mkdirSync(join(dir, "bin"));
+    writeFileSync(join(dir, "rollout.json"), JSON.stringify({ builds: [b(152), b(151), b(150)].map((x) => ({ ...x, publishedAt: new Date().toISOString() })).concat(b(148, passed)) }));
+    // GitHub: run 7 failed on 0.9.151, and its answer to --jq is the names themselves.
+    writeFileSync(
+      join(dir, "bin/gh"),
+      `#!/usr/bin/env bash
+case "$*" in
+  "release download edge"*) ;;
+  *first-ring.yml/runs*status=failure*) [ -z "\${REFUSED:-}" ] || { echo "HTTP 502" >&2; exit 1; }; echo 7 ;;
+  *actions/runs/7/jobs*) echo "Update them to 0.9.151 and check" ;;
+  *) echo "unexpected: $*" >&2; exit 1 ;;
+esac
+`,
+      { mode: 0o755 },
+    );
+    const root = join(import.meta.dir, "../..");
+    const run = (name: string, more: Record<string, string>) => {
+      const out = join(dir, name);
+      writeFileSync(out, "");
+      const env = { PATH: `${dir}/bin:${process.env.PATH ?? "/usr/bin:/bin"}`, HOME: dir, RUNNER_TEMP: dir, GITHUB_WORKSPACE: root, GITHUB_OUTPUT: out, GITHUB_REPOSITORY: "unlaboredlabs/fleetd", BUILD: "", ...more };
+      const ran = Bun.spawnSync(["bash", "-e", "-c", WORKFLOW.jobs.plan.steps.find((s) => s.name === "Plan")!.run!], { cwd: root, env });
+      return { code: ran.exitCode, said: ran.stderr.toString(), out: readFileSync(out, "utf8") };
+    };
+    const ok = run("ok", {});
+    expect([ok.code, ok.said]).toEqual([0, "0.9.151 failed the first ring's self-check, and stays held\n"]);
+    expect((JSON.parse(ok.out.replace(/^checks=/, "")) as { build: string }[]).map((c) => c.build)).toEqual(["0.9.152", "0.9.150"]);
+    expect(run("refused", { REFUSED: "1" })).toMatchObject({ code: 1, out: "" });
+  } finally {
+    home.done();
+  }
+});
+
+test("the first ring's workspace takes the build it is there to check, also once a newer one is out; every other one the newest that reaches it", () => {
+  const home = tempHome();
+  try {
+    const r: Rollout = { builds: [b(152), b(151), b(148, passed)] };
+    const from = "0.9.148+20261203.abc148";
+    const to = (settings: object) => {
+      writeFileSync(join(home.dir, "settings.json"), JSON.stringify(settings));
+      const p = pick(r, pickerIn(home.dir), from, NOW);
+      return p.kind === "move" ? p.build.build : p.kind;
+    };
+    expect(to({ ring: "first", build: "0.9.151" })).toBe("0.9.151");
+    expect(to({ ring: "first" })).toBe("0.9.152");
+    // Only the first ring's: nobody else reaches a build no check has passed.
+    expect(to({ build: "0.9.151" })).toBe("stay");
+    r.builds[1]!.haltedAt = "2026-12-03T13:00:00Z";
+    expect(to({ ring: "first", build: "0.9.151" })).toBe("stay");
+  } finally {
+    home.done();
+  }
+});
+
+test("a build that passed starts the cloud's pin bump, and a refused start leaves a warning, never a failure", () => {
+  const { jobs } = Bun.YAML.parse(readFileSync(join(import.meta.dir, "../../.github/workflows/rollout.yml"), "utf8")) as { jobs: Record<string, { needs?: string; if: string; steps: { run: string }[] }> };
+  const job = jobs["cloud-pin"]!;
+  expect(job.needs).toBe("flag");
+  for (const part of ["github.ref == 'refs/heads/main'", "inputs.action == 'pass'", "inputs.dry_run != true"]) expect(job.if.split(" && ")).toContain(part);
+  // Without always(), it runs only once the flag's own job wrote the pass.
+  expect(job.if).not.toContain("always()");
+  const home = tempHome();
+  try {
+    writeFileSync(join(home.dir, "gh"), `#!/bin/sh\necho "$*" >> "${home.dir}/calls"\nexit "$REFUSE"\n`, { mode: 0o755 });
+    const run = (env: Record<string, string>) => {
+      const ran = Bun.spawnSync(["bash", "-e", "-c", job.steps[0]!.run], { env: { PATH: `${home.dir}:${process.env.PATH ?? "/usr/bin:/bin"}`, GITHUB_STEP_SUMMARY: "/dev/null", BUILD: "0.9.152", REFUSE: "0", ...env } });
+      return [ran.exitCode, ran.stdout.toString().includes("::warning::")];
+    };
+    expect([run({ GH_TOKEN: "t" }), run({ GH_TOKEN: "t", REFUSE: "1" }), run({ GH_TOKEN: "" })]).toEqual([[0, false], [0, true], [0, true]]);
+    expect(readFileSync(join(home.dir, "calls"), "utf8").split("\n")[0]).toBe("workflow run fleet-pin-bump.yml -R unlaboredlabs/fleetd-cloud --ref main");
+  } finally {
+    home.done();
+  }
 });
 
 const part = (p: Partial<UpdatePart> & Pick<UpdatePart, "part" | "state">): UpdatePart => ({ name: p.part === "hub" ? "the hub" : "first-ring", from: "0.9.147+20261203.abc147", ...p });

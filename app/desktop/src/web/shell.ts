@@ -642,6 +642,7 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
       permissions: () => Promise.resolve({ supported: false, accessibility: false, screenRecording: false }),
       request: () => Promise.resolve({ supported: false, accessibility: false, screenRecording: false }),
       openPane: () => Promise.resolve(),
+      onPermissionNeeded: () => () => undefined,
     },
     menuBar: { read: () => Promise.resolve(null), fit: never, hide: never, menu: never },
     personalComputer: {

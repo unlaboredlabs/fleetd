@@ -5,6 +5,7 @@
 //  - one-click off (also offline), active run sign + Stop (also offline), error state
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { MacPersonalPermissionPrompt, MacPersonalPermissionsStatus } from "../../../shared/macPersonalScreen";
 import { personalComputerRuns, type PersonalComputerActive, type PersonalComputerSnapshot } from "../../../shared/personalComputer";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider, HubScope } from "../../src/data/react";
@@ -23,11 +24,17 @@ vi.hoisted(() => {
 
 const dom = domRoot();
 
-function createMockPersonalComputer(initial: PersonalComputerSnapshot, platform: "darwin" | "linux" = "darwin", shell: "desktop" | "web" = "desktop") {
+function createMockPersonalComputer(
+  initial: PersonalComputerSnapshot,
+  platform: "darwin" | "linux" = "darwin",
+  shell: "desktop" | "web" = "desktop",
+  macPermissions: MacPersonalPermissionsStatus = { supported: platform === "darwin", accessibility: true, screenRecording: true },
+) {
   let snapshot = initial;
   let active: PersonalComputerActive = { runs: personalComputerRuns(initial.status) };
   const snapListeners = new Set<(s: PersonalComputerSnapshot) => void>();
   const activeListeners = new Set<(a: PersonalComputerActive) => void>();
+  const permissionListeners = new Set<(p: MacPersonalPermissionPrompt) => void>();
   const calls = { enable: 0, disable: 0, stop: [] as string[] };
 
   const pushSnapshot = (next: PersonalComputerSnapshot) => {
@@ -35,6 +42,10 @@ function createMockPersonalComputer(initial: PersonalComputerSnapshot, platform:
     active = { runs: personalComputerRuns(next.status) };
     for (const l of snapListeners) l(snapshot);
     for (const l of activeListeners) l(active);
+  };
+
+  const emitPermissionNeeded = (prompt: MacPersonalPermissionPrompt) => {
+    for (const l of permissionListeners) l(prompt);
   };
 
   vi.stubGlobal("fleetd", {
@@ -46,6 +57,14 @@ function createMockPersonalComputer(initial: PersonalComputerSnapshot, platform:
     openExternal: vi.fn(),
     updates: { subscribe: () => () => undefined, state: () => new Promise(() => undefined) },
     app: { presence: () => Promise.resolve(true) },
+    macPersonal: {
+      permissions: () => Promise.resolve(macPermissions),
+      request: () => Promise.resolve(macPermissions),
+      onPermissionNeeded: (listener: (p: MacPersonalPermissionPrompt) => void) => {
+        permissionListeners.add(listener);
+        return () => permissionListeners.delete(listener);
+      },
+    },
     personalComputer: {
       state: () => Promise.resolve(snapshot),
       enable: () => {
@@ -81,7 +100,7 @@ function createMockPersonalComputer(initial: PersonalComputerSnapshot, platform:
     },
   });
 
-  return { calls, pushSnapshot };
+  return { calls, pushSnapshot, emitPermissionNeeded };
 }
 
 function renderGeneral() {
@@ -114,7 +133,6 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
-  document.body.innerHTML = "";
   vi.unstubAllGlobals();
 });
 
@@ -135,7 +153,7 @@ describe("PersonalComputerSection & PersonalComputerLine", () => {
     expect(toggle).not.toBeNull();
     if (toggle === null) throw new Error("missing switch");
     expect(document.body.textContent).toContain("Let bots use this computer");
-    expect(document.body.textContent).toContain("They run commands and work with your files here, for things you ask.");
+    expect(document.body.textContent).toContain("They run commands, work with your files, and can see your screen and use apps here, for things you ask.");
 
     // Flipping ON opens the sheet without immediately enabling.
     await click(toggle);
@@ -144,10 +162,9 @@ describe("PersonalComputerSection & PersonalComputerLine", () => {
 
     const dialog = document.querySelector('[role="dialog"]');
     expect(dialog).not.toBeNull();
-    expect(dialog?.textContent).toContain("Your bots can run commands as you, and read and change your files.");
-    expect(dialog?.textContent).toContain("Only for things you ask for, and only while fleetd is open.");
+    expect(dialog?.textContent).toContain("Your bots can run commands as you, read and change your files, see your screen, and use your apps.");
+    expect(dialog?.textContent).toContain("They leave fleetd, password fields, and macOS sign-in prompts alone.");
     expect(dialog?.textContent).toContain("People who share a bot with you can steer what it does here and read what it finds. A bot misled by a web page or a mail could do harm.");
-    expect(dialog?.textContent).not.toContain("apps");
     // Confirm button is the single footer button.
     const confirm = document.querySelector<HTMLButtonElement>("[data-personal-computer-confirm]");
     expect(confirm?.textContent).toBe("Turn on");
@@ -289,5 +306,114 @@ describe("PersonalComputerSection & PersonalComputerLine", () => {
     expect(document.querySelector('[role="alert"]')).toBeNull();
     const toggle = document.querySelector<HTMLButtonElement>('[data-personal-computer-status="error"] button[role="switch"]');
     expect(toggle?.getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("keeps Linux turn-on sheet to commands and files without mentioning apps", async () => {
+    createMockPersonalComputer({ hub: "h1", status: { kind: "off" }, computerName: "devbox" }, "linux");
+    await renderGeneral();
+
+    expect(document.body.textContent).toContain("They run commands and work with your files here, for things you ask.");
+    const toggle = document.querySelector<HTMLButtonElement>('button[role="switch"][aria-checked="false"]');
+    if (toggle === null) throw new Error("missing switch");
+    await click(toggle);
+    await settle();
+    const dialog = document.querySelector('[role="dialog"]');
+    expect(dialog?.textContent).toContain("Your bots can run commands as you, and read and change your files.");
+    expect(dialog?.textContent).not.toContain("apps");
+  });
+
+  it("distinguishes pointer & keyboard mode in both the in-window banner and Settings active bar", async () => {
+    createMockPersonalComputer(
+      {
+        hub: "h1",
+        status: {
+          kind: "in_use",
+          runs: [
+            {
+              runId: "r_ptr",
+              hub: "h1",
+              bot: "Studio",
+              command: "Drag in Figma",
+              startedAt: "2026-12-24T14:00:00.000Z",
+              inputMode: "pointer_keys",
+            },
+          ],
+        },
+        computerName: "devbox",
+      },
+      "darwin",
+    );
+    await renderGeneral();
+
+    const banner = document.querySelector('[data-banner="personal-computer"]');
+    expect(banner?.getAttribute("data-input-mode")).toBe("pointer_keys");
+    expect(banner?.textContent).toContain("Studio");
+    expect(banner?.textContent).toContain("is using your pointer and keyboard");
+
+    const activeBox = document.querySelector("[data-personal-computer-active]");
+    expect(activeBox?.getAttribute("data-input-mode")).toBe("pointer_keys");
+    expect(activeBox?.textContent).toContain("is using your pointer and keyboard");
+  });
+
+  it("opens the macOS permissions walkthrough on permission_needed and from Settings when a permission is missing", async () => {
+    const { emitPermissionNeeded } = createMockPersonalComputer(
+      { hub: "h1", status: { kind: "idle" }, computerName: "devbox" },
+      "darwin",
+      "desktop",
+      { supported: true, accessibility: false, screenRecording: false },
+    );
+    await renderGeneral();
+
+    // Settings shows a quiet button (no extra toggle) when macOS permissions are missing.
+    expect(document.querySelectorAll('button[role="switch"]').length).toBeGreaterThanOrEqual(1);
+    const openBtn = document.querySelector<HTMLButtonElement>("[data-personal-computer-mac-permissions-open]");
+    expect(openBtn?.textContent).toContain("Allow screen & app access");
+    if (openBtn === null) throw new Error("missing permissions button");
+    await click(openBtn);
+    await settle();
+    expect(document.body.querySelector('[data-dialog="personal-computer-mac-permissions"]')).not.toBeNull();
+    expect(document.body.textContent).toContain(
+      "Commands run by bots on this Mac share the Screen Recording and Accessibility permissions you grant to fleetd.",
+    );
+
+    // Dismiss and verify main-process permission_needed also opens the walkthrough with bot context.
+    const notNow = [...document.body.querySelectorAll("button")].find((b) => b.textContent.trim() === "Not now");
+    if (notNow === undefined) throw new Error("missing Not now button");
+    await click(notNow);
+    await settle();
+    expect(document.body.querySelector('[data-dialog="personal-computer-mac-permissions"]')).toBeNull();
+
+    await act(async () => {
+      emitPermissionNeeded({ missing: ["screen_recording"], botTitle: "Studio Bot", action: "screenshot" });
+      await settle();
+    });
+    expect(document.body.querySelector('[data-dialog="personal-computer-mac-permissions"]')).not.toBeNull();
+    expect(document.body.textContent).toContain("Studio Bot asked to see your screen");
+  });
+
+  it("drops the missing-permission line in open Settings once the walkthrough a bot's ask opened has it granted", async () => {
+    const status = { supported: true, accessibility: false, screenRecording: true };
+    const { emitPermissionNeeded } = createMockPersonalComputer({ hub: "h1", status: { kind: "idle" }, computerName: "devbox" }, "darwin");
+    window.fleetd.macPersonal.permissions = () => Promise.resolve({ ...status });
+    window.fleetd.macPersonal.request = () => {
+      status.accessibility = true;
+      return Promise.resolve({ ...status });
+    };
+    await renderGeneral();
+    const line = () => document.querySelector("[data-personal-computer-mac-permissions]");
+    expect(line()?.textContent).toContain("Accessibility is needed");
+
+    await act(async () => {
+      emitPermissionNeeded({ missing: ["accessibility"], botTitle: "Studio Bot", action: "screen_tree" });
+      await settle();
+    });
+    const allow = [...document.body.querySelectorAll<HTMLButtonElement>('[data-dialog="personal-computer-mac-permissions"] button')].find((b) =>
+      b.textContent.trim().startsWith("Allow"),
+    );
+    if (allow === undefined) throw new Error("missing Allow button");
+    await click(allow);
+    // Settings reads them again within a second.
+    for (let i = 0; i < 40 && line() !== null; i++) await act(() => new Promise((r) => setTimeout(r, 100)));
+    expect(line()).toBeNull();
   });
 });

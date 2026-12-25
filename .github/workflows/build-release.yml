@@ -810,21 +810,31 @@ jobs:
           merge-multiple: true
       # Edge runs one build at a time (edge.yml), but a re-run of an older one still comes after newer builds: an older
       # build never lands over a newer one. release.json's commit is what edge holds; one off main's history (or none)
-      # doesn't stop the publish.
+      # doesn't stop the publish. A question GitHub never answered does: it is no sign that edge isn't newer.
       - name: Is edge already newer
         id: newer
         if: inputs.channel == 'edge'
         env:
           GH_TOKEN: ${{ github.token }}
+          NET_TRY: "20"
+          NET_BUDGET: "90"
         run: |
-          held="$(gh release download edge -p release.json -O - 2>/dev/null | jq -r '.commit // empty' || true)"
+          . .github/release/net.sh
+          unanswered() { echo "::error::GitHub never answered what edge holds, so nothing was published; run it again"; exit 1; }
+          rc=0
+          gh release download edge -p release.json -O "$RUNNER_TEMP/held.json" --clobber 2>/dev/null || rc=$?
+          [ "$rc" -ne 124 ] || unanswered
+          held="$(jq -r '.commit // empty' "$RUNNER_TEMP/held.json" 2>/dev/null || true)"
           echo "edge holds: ${held:-nothing}, this run: $RELEASE_SHA"
           if [ -n "$held" ] && [ "$held" != "$RELEASE_SHA" ]; then
             newer=false
             if git cat-file -e "$held^{commit}" 2>/dev/null && git merge-base --is-ancestor "$RELEASE_SHA" "$held"; then
               newer=true
-            elif [ "$(gh api "repos/$GITHUB_REPOSITORY/compare/$RELEASE_SHA...$held" --jq .status 2>/dev/null || true)" = ahead ]; then
-              newer=true
+            else
+              rc=0
+              status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$RELEASE_SHA...$held" --jq .status 2>/dev/null)" || rc=$?
+              [ "$rc" -ne 124 ] || unanswered
+              if [ "$status" = ahead ]; then newer=true; fi
             fi
             if [ "$newer" = true ]; then
               echo "edge already holds a newer commit; not publishing"

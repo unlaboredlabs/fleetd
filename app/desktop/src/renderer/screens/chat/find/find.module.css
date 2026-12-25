@@ -134,10 +134,7 @@
 }
 
 .results {
-  max-height: min(380px, 60vh);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding: 4px;
+  overflow: hidden;
   border-radius: var(--radius-menu);
   /* Denser than the capsule's glass: lines of text read over lines of text. */
   background: color-mix(in srgb, var(--raised) 94%, transparent);
@@ -147,6 +144,12 @@
     inset 0 1px 0 var(--glass-rim),
     var(--glass-lift);
   animation: find-in var(--dur-base) var(--ease-out);
+}
+.list {
+  max-height: min(380px, 60vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
 }
 .row {
   display: flex;
@@ -211,4 +214,19 @@
 /* Where the list reads on: nothing to see, a little room at its end. */
 .more {
   height: 8px;
+}
+
+/* Why the list may not be everything: under it, so it is seen however long the list is. */
+.list + .note {
+  border-top: 1px solid var(--hairline);
+}
+.note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: 40px;
+  padding: 4px 8px 4px 14px;
+  font-size: var(--text-sm);
+  color: var(--quiet);
 }
