@@ -17,7 +17,7 @@ pub(crate) mod words;
 
 use link::calls::models::keys::{Ask as Typed, Step};
 use link::calls::models::{
-    Accounts, Act, Ask, Available, Catalog, Chip, Company, Done, Edit, Endpoint, EndpointModel,
+    Accounts, Act, Ask, Available, Catalog, Chip, Company, Done, Endpoint, EndpointModel,
     Endpoints, Entry, Heard, Members, Part as Which, Pick, Picks, Preset, Preview, Read, Setups,
     Status, Tailnet, Test, Usage, Whose,
 };
@@ -259,15 +259,7 @@ impl State {
             if at != endpoint || *id != m.id {
                 continue;
             }
-            match edit {
-                Edit::On(on) => now.on = *on,
-                Edit::Context(n) => (now.context, now.on) = (Some(*n), true),
-                Edit::Levels(Some(levels)) => (now.levels, now.set) = (levels.clone(), true),
-                Edit::Levels(None) => {
-                    now.levels = m.said.clone().unwrap_or_else(endpoints::usual);
-                    now.set = false;
-                }
-            }
+            endpoints::edited(&mut now, edit);
         }
         now
     }
@@ -589,6 +581,9 @@ fn signs_in(s: &mut App, c: Company, step: Step) {
 /// How something asked for ended.
 fn did(s: &mut App, done: Act, got: Result<Done, Trouble>) {
     let mine = &mut s.screens.models;
+    if got.is_ok() {
+        endpoints::turned(mine, &done);
+    }
     if let Some(at) = mine.doing.iter().position(|a| *a == done) {
         mine.doing.remove(at);
     }

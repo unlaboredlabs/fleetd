@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use rune::{Color, El, LiveShape, Shape, Tx, canvas, canvas_live};
+use rune::{Color, El, LiveShape, Shape, Tx, canvas, canvas_live, el};
 
 use crate::kit::cover;
 use crate::theme::Theme;
@@ -149,14 +149,26 @@ pub fn glyph_in(color: Color, glyph: Glyph, seed: &str, cell: f32) -> El {
             .or_insert_with(|| Mark {
                 shape: LiveShape::new(drawn(Shape::new(), (glyph, phase, cell), color, beat)),
                 color,
+                mounts: 0,
                 seen: 0,
             })
             .shape
             .clone()
     });
-    canvas_live(&shape)
+    let mark = canvas_live(&shape)
+        // One that becomes another is a new element: only that says anew that it is in sight.
+        .key(format!("{key:?}"))
         .size(wide, side)
         .a11y_hidden()
+        // One that goes while it is in sight never says that it is out of it.
+        .on_mount_any(move |tx| {
+            STAGE.with_borrow_mut(|s| s.count(&key, 1));
+            tx.live_only();
+        })
+        .on_unmount_any(move |tx| {
+            STAGE.with_borrow_mut(|s| s.count(&key, -1));
+            tx.live_only();
+        })
         .on_visible_any(move |seen, tx| {
             STAGE.with_borrow_mut(|s| {
                 if let Some(m) = s.marks.get_mut(&key) {
@@ -167,18 +179,22 @@ pub fn glyph_in(color: Color, glyph: Glyph, seed: &str, cell: f32) -> El {
                 tx.wake_after_key(GLYPHS, std::time::Duration::ZERO);
             }
             tx.live_only();
-        })
+        });
+    el().size(wide, side).child(mark)
 }
+
+type Key = (Glyph, usize, u32, [u32; 4], bool);
 
 struct Mark {
     shape: LiveShape,
     color: Color,
+    mounts: i32,
     seen: i32,
 }
 
 #[derive(Default)]
 struct Stage {
-    marks: BTreeMap<(Glyph, usize, u32, [u32; 4], bool), Mark>,
+    marks: BTreeMap<Key, Mark>,
     beat: u64,
     calm: bool,
 }
@@ -212,11 +228,56 @@ pub fn tick(now: f64, tx: &mut Tx) {
 }
 
 impl Stage {
+    fn count(&mut self, key: &Key, by: i32) {
+        if let Some(m) = self.marks.get_mut(key) {
+            m.mounts = (m.mounts + by).max(0);
+            m.seen = m.seen.min(m.mounts);
+        }
+    }
+
     fn draw(&mut self) {
         let beat = (!self.calm).then_some(self.beat);
         for ((glyph, phase, cell, ..), m) in &self.marks {
             let what = (*glyph, *phase, f32::from_bits(*cell));
             m.shape.update(|shape| drawn(shape, what, m.color, beat));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::{Env, Runtime, col};
+
+    use super::*;
+
+    #[test]
+    fn a_mark_moves_while_it_is_in_sight_and_asks_for_nothing_once_it_is_gone() {
+        type Shown = Vec<Glyph>;
+        let view = |s: &Shown, cx: &mut rune::Cx<Shown>| {
+            let t = crate::theme::of(cx);
+            col().children(s.iter().map(|g| glyph(t, *g, "a", 3.0)))
+        };
+        let mut rt = Runtime::new(vec![], view, (100.0, 100.0), Env::new(false, 1.0));
+        let mut at = 0.0;
+        let mut wakes = |show: &[Glyph]| {
+            rt.state = show.to_vec();
+            rt.invalidate();
+            rt.frame(at);
+            rt.frame(at + 0.5);
+            at += 1.0;
+            let mut tx = Tx::default();
+            tick(at, &mut tx);
+            tx.has_arming_wakes()
+        };
+        assert!(!wakes(&[]));
+        assert!(wakes(&[Glyph::Working]));
+        assert!(!wakes(&[]), "gone");
+        // In the place of a still one, and of one that moves otherwise.
+        assert!(!wakes(&[Glyph::Done]));
+        assert!(wakes(&[Glyph::Working]));
+        assert!(wakes(&[Glyph::OnYou]));
+        let seen = |g| STAGE.with_borrow(|s| s.marks.iter().any(|(k, m)| k.0 == g && m.seen > 0));
+        assert_eq!([Glyph::Working, Glyph::OnYou].map(seen), [false, true]);
+        assert!(!wakes(&[]));
     }
 }

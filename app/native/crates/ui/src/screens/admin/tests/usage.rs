@@ -5,7 +5,7 @@ use rune::Key;
 
 use super::*;
 
-const COUNTS: &str = r#"{"messages":3,"orders":12,"agents":30,"agentMs":7200000,"merged":10,"approvals":2,"failed":1,"medianToMergeMs":3600000,"spendCents":1250,"computerMs":5400000,"tokens":TOKENS}"#;
+const COUNTS: &str = r#"{"messages":3,"orders":12,"agents":30,"agentMs":7200000,"merged":10,"approvals":2,"failed":1,"askToMergeMs":3600000,"spendCents":1250,"computerMs":5400000,"tokens":TOKENS}"#;
 const IDLE: &str = r#"{"messages":0,"orders":0,"agents":0,"agentMs":0,"merged":0,"approvals":0,"failed":0}"#;
 
 fn tokens(runs: u32, value: f64) -> String {

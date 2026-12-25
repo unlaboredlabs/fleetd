@@ -391,7 +391,7 @@ impl Area {
             (Back::Looked, Ok((Some(page), false))) if page == going.page => {
                 return desk.later(LOOK, Tag::SignIn(run, Back::Looked));
             }
-            (Back::Looked, Err(e)) if e.code == CallError::offline().code => {
+            (Back::Looked, Err(e)) if matches!(&*e.code, "offline" | "disconnected") => {
                 return desk.later(LOOK, Tag::SignIn(run, Back::Looked));
             }
             (Back::Looked, Ok((_, false))) => Step::Replaced,
@@ -665,6 +665,15 @@ mod tests {
         t.back();
         t.answer("model_signin", r#"{"loginUrl":"https://login.example/2"}"#);
         assert_eq!(step(&mut t), Step::Replaced);
+    }
+
+    #[test]
+    fn groks_sign_in_goes_on_after_the_link_was_down() {
+        let mut t = sign_in(Company::Xai);
+        t.answer("model_signin", r#"{"loginUrl":"https://login.example/1"}"#);
+        t.back();
+        t.refuse("model_signin", CallError::new("disconnected", "The link broke.".into()));
+        assert_eq!(t.table.later.len(), 1, "it asks again");
     }
 
     #[test]

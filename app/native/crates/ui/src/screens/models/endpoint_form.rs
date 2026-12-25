@@ -155,6 +155,10 @@ fn submit(s: &mut App) {
     if !ready(mine) || s.screens.models.busy(&done) || !live(s) {
         return;
     }
+    if connect::waits(s) && !mine.key.text.trim().is_empty() {
+        form(s).failed = Some((Spot::Key, connect::NOT_READY.into()));
+        return;
+    }
     let model = match &mine.model {
         None => None,
         Some(model) => match words::context(&mine.context.text) {

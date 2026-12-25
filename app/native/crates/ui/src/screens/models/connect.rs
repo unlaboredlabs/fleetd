@@ -340,18 +340,11 @@ fn save_key(s: &mut App) {
         return;
     }
     let boxes = boxes(s);
-    let mine = &s.screens.models.connect;
-    let empty = mine.key.text.trim().is_empty();
-    if cloud(s) && boxes.is_empty() && !empty {
-        let why = Trouble {
-            message: "This workspace can't take a key yet: its computers aren't ready. Try again in a few minutes.".into(),
-            ..Trouble::default()
-        };
-        let failed = &mut s.screens.models.failed;
-        failed.retain(|(a, _)| *a != done);
-        failed.push((done, why));
+    let empty = s.screens.models.connect.key.text.trim().is_empty();
+    if !empty && !ready(s, &done) {
         return;
     }
+    let mine = &s.screens.models.connect;
     let key = Secret::new(if empty { "" } else { &mine.key.text });
     let endpoint = if mine.elsewhere {
         mine.endpoint.text.clone()
@@ -719,6 +712,28 @@ fn with_button(cx: &Cx<App>, field: El, busy: bool, empty: bool, go: fn(&mut App
         .child(button)
 }
 
+pub const NOT_READY: &str =
+    "This workspace can't take a key yet: its computers aren't ready. Try again in a few minutes.";
+
+/// No computer of the workspace can take a key yet. On the cloud nobody can connect one meanwhile.
+pub fn waits(s: &App) -> bool {
+    cloud(s) && boxes(s).is_empty()
+}
+
+fn ready(s: &mut App, done: &Act) -> bool {
+    if !waits(s) {
+        return true;
+    }
+    let why = Trouble {
+        message: NOT_READY.into(),
+        ..Trouble::default()
+    };
+    let failed = &mut s.screens.models.failed;
+    failed.retain(|(a, _)| a != done);
+    failed.push((done.clone(), why));
+    false
+}
+
 fn save_token(s: &mut App) {
     let mine = &s.screens.models.connect;
     let Some((_, Form::Token { add })) = mine.open else {
@@ -727,6 +742,10 @@ fn save_token(s: &mut App) {
     if mine.token.text.trim().is_empty() || s.screens.models.busy(&Act::Token) {
         return;
     }
+    if !ready(s, &Act::Token) {
+        return;
+    }
+    let mine = &s.screens.models.connect;
     let (token, boxes) = (Secret::new(&mine.token.text), boxes(s));
     typed(s, &Act::Token, Typed::Token { token, add, boxes });
 }
