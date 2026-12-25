@@ -96,11 +96,27 @@ fn main() {
 /// How the window is drawn. A computer without a graphics card draws on the processor either way, but would load the
 /// graphics driver to find that out and keep it: half of the program's memory (the same rule is in bench/run.ts).
 fn drawn() -> CpuFirst {
-    let any = |of: &[&str]| of.iter().any(|path| Path::new(path).exists());
-    match cfg!(target_os = "linux") && !any(&["/dev/dri", "/dev/nvidiactl", "/dev/dxg"]) {
+    match cfg!(target_os = "linux") && !card(Path::new("/dev")) {
         true => CpuFirst::Only,
         false => CpuFirst::Auto,
     }
+}
+
+/// Whether a graphics card is there that this person may use. A virtual machine's or a server's screen has only a
+/// `card0`, which draws nothing, and a `renderD128` can be closed to them; the driver would end on the processor.
+fn card(dev: &Path) -> bool {
+    let nodes = std::fs::read_dir(dev.join("dri")).into_iter().flatten();
+    let nodes = nodes.flatten().map(|node| node.path()).filter(|node| {
+        let name = node.file_name().unwrap_or_default();
+        name.to_string_lossy().starts_with("renderD")
+    });
+    let mut all = [dev.join("nvidiactl"), dev.join("dxg")]
+        .into_iter()
+        .chain(nodes);
+    all.any(|node| {
+        let mut how = std::fs::OpenOptions::new();
+        how.read(true).write(true).open(node).is_ok()
+    })
 }
 
 /// A quit's last word: one line for each part that needs one.
@@ -121,4 +137,33 @@ fn first(tell: Sender<Command>) -> State {
         .into_iter()
         .for_each(|event| s.apply(event));
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_graphics_card_counts_only_when_it_can_be_opened() {
+        let dev = std::env::temp_dir().join(format!("fleetd-native-card-{}", std::process::id()));
+        let dri = dev.join("dri");
+        let _ = std::fs::remove_dir_all(&dev);
+        assert!(!card(&dev), "nothing there");
+        std::fs::create_dir_all(&dri).unwrap();
+        assert!(!card(&dev), "an empty folder");
+        std::fs::write(dri.join("card0"), "").unwrap();
+        assert!(!card(&dev), "only a screen");
+        // A folder is there but doesn't open for writing, for root neither.
+        std::fs::create_dir(dri.join("renderD128")).unwrap();
+        assert!(!card(&dev), "a card closed to this person");
+        std::fs::write(dri.join("renderD129"), "").unwrap();
+        assert!(card(&dev), "a second card that opens");
+        std::fs::remove_dir_all(&dri).unwrap();
+        for other in ["nvidiactl", "dxg"] {
+            std::fs::write(dev.join(other), "").unwrap();
+            assert!(card(&dev), "{other}");
+            std::fs::remove_file(dev.join(other)).unwrap();
+        }
+        std::fs::remove_dir_all(&dev).unwrap();
+    }
 }
