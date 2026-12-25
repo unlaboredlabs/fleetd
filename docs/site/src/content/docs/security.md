@@ -45,7 +45,7 @@ Only a few actions wait for you, depending on the bot's [approval mode](/docs/ap
 - a first visit to a site you didn't give it (a link in your own message counts as given);
 - a final Confirm or Submit on a site (`confirm_step`), and letting an automation run on its own.
 
-New bots start at **Never**, where none of these ask. Set **Ask me before it acts** to **When unsure** or **Always** to
+New bots start at **Never**, where none of these ask. Set **Ask me before it acts** to **When unsure** or **Every send** to
 be asked. [Agent tools](/docs/reference/agent-tools#what-a-lead-does-without-asking) lists exactly what a lead may do
 unasked.
 
@@ -153,8 +153,9 @@ files on that computer as your OS user, without a card per command.
   memory, so a teammate who shares a bot can steer its lead (and on the lead's machine, everything runs as the same OS
   user). Everyone on the bot can also read what the lead brings back into chat.
 - **Stop ends what is running.** Pressing **Stop**, flipping the switch off, or quitting the app disconnects at once
-  and stops what is currently running on the computer. Commands that detach themselves or schedule work outside the app
-  (for example via `launchd`, `systemd` or `cron`) are not undone by Stop.
+  and stops what is currently running on the computer, including what a command left in the background. Two things
+  can keep running: work handed to the system (for example via `launchd`, `systemd` or `cron`), and a background
+  program that has cut every tie to the command that started it.
 - **Recorded in Activity.** Every command and file access is recorded in the bot's Activity. On a workspace you run
   yourself, Activity keeps 30 days.
 - **Pairing and accounts.** On a workspace you run yourself, an admin can pair a device in your name (and whoever runs

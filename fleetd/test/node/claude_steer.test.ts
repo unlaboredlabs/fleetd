@@ -220,6 +220,30 @@ test("a person's stop ends the running call and withdraws the message that waite
   expect(r.ended.sort()).toEqual([[FIRST, "Interrupted"], [NOTE, "Interrupted"]]);
 }, 30_000);
 
+test("a person's stop also ends a message sent before claude had started the one ahead of it", async () => {
+  const r = await turn([HELD], false, async (t) => {
+    await t.message("plain");
+    await started(t);
+    t.stop();
+  });
+  expect(r.requests).toBe(1);
+  expect(r.of("Withdrawn")).toEqual([{ run_id: NOTE, cancelled: true, by_stop: true }]);
+  expect(r.ended.sort()).toEqual([[FIRST, "Interrupted"], [NOTE, "Interrupted"]]);
+}, 30_000);
+
+test("a person's stop also ends a message the turn had already taken in", async () => {
+  const r = await turn([HELD], false, async (t) => {
+    await started(t);
+    await t.message("boundary");
+    go(t);
+    await t.writing;
+    t.stop();
+  }, 2);
+  expect(r.of("Joined")).toEqual([{ run_id: NOTE }]);
+  expect(r.requests).toBe(2);
+  expect(r.ended.sort()).toEqual([[FIRST, "Interrupted"], [NOTE, "Interrupted"]]);
+}, 30_000);
+
 test("a person's no reaches the agent as their no, with a teammate's message waiting", async () => {
   const r = await turn([TWO], true, async (t) => {
     await until("the ask", () => t.of("PermissionRequest").length === 1);
@@ -257,7 +281,7 @@ test("a person's message stops the summary a lead makes while nobody waits, and 
 
 /** A turn of two calls through the node and its session host, with a teammate's message sent while the first runs.
  * `updated`: an older fleetd started the host, and the node was updated while that call ran. */
-async function throughNode(updated: boolean, play: (t: { service: SessionService; ok: ReturnType<typeof hubCalls>["ok"]; asked: string[]; finishCall: () => void }) => Promise<void>) {
+async function throughNode(updated: boolean, play: (t: { service: SessionService; ok: ReturnType<typeof hubCalls>["ok"]; asked: string[]; finishCall: () => void; deafen: () => void }) => Promise<void>) {
   const home = tempHome();
   const repo = join(home.dir, "repo");
   gitRepo(repo);
@@ -290,7 +314,7 @@ async function throughNode(updated: boolean, play: (t: { service: SessionService
     }
     await ok("send", { sessionId: "worker", runId: "note", text: "a teammate's note", mode: "boundary", steer: { id: "S1" } });
     await Bun.sleep(100);
-    await play({ service, ok, asked, finishCall: () => writeFileSync(join(repo, "go"), "") });
+    await play({ service, ok, asked, finishCall: () => writeFileSync(join(repo, "go"), ""), deafen: () => writeFileSync(join(repo, "deaf"), "") });
   } finally {
     await service.stopAll();
     model.stop(true);
@@ -325,3 +349,14 @@ for (const [updated, name] of [[false, "through the node and its session host"],
     });
   }, 30_000);
 }
+
+test.skipIf(!!bin)("a stop an agent never answers ends its process, and is answered once the turn is over", async () => {
+  await throughNode(false, async ({ service, ok, asked, finishCall, deafen }) => {
+    deafen();
+    await ok("interrupt", { sessionId: "worker", reason: "stopped by the person" });
+    expect(service.store.runs("worker").map((r) => r.status)).toEqual(["interrupted", "interrupted"]);
+    finishCall();
+    await Bun.sleep(200);
+    expect(asked).toHaveLength(1);
+  });
+}, 30_000);

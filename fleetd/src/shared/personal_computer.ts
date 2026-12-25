@@ -790,11 +790,155 @@ export type PcCommandResultLike = {
   error?: string;
 };
 
-/** Plain-language banner summary for pointer/keyboard fallback (names the app or window, never coordinates). */
+const PC_SAFE_NAMED_KEYS = new Set([
+  "return",
+  "enter",
+  "tab",
+  "backspace",
+  "delete",
+  "forwarddelete",
+  "escape",
+  "esc",
+  "home",
+  "end",
+  "pageup",
+  "pagedown",
+  "left",
+  "arrowleft",
+  "right",
+  "arrowright",
+  "up",
+  "arrowup",
+  "down",
+  "arrowdown",
+  "f1",
+  "f2",
+  "f3",
+  "f4",
+  "f5",
+  "f6",
+  "f7",
+  "f8",
+  "f9",
+  "f10",
+  "f11",
+  "f12",
+  "cmd",
+  "command",
+  "meta",
+  "super",
+  "ctrl",
+  "control",
+  "shift",
+  "alt",
+  "option",
+  "opt",
+  "capslock",
+]);
+
+const PC_SAFE_MODIFIER_PREFIXES = new Set([
+  "cmd",
+  "command",
+  "meta",
+  "super",
+  "ctrl",
+  "control",
+  "shift",
+  "alt",
+  "option",
+  "opt",
+]);
+
+const PC_COMMAND_MODIFIERS = new Set(["cmd", "command", "meta", "super", "ctrl", "control"]);
+
+/** Formats a raw Unicode character count for Activity and scrubbed error messages. */
+export function pcCharCountLabel(count: number): string {
+  const n = Math.max(0, Math.floor(count));
+  return n === 1 ? "1 character" : `${n} characters`;
+}
+
+/**
+ * Classifies a `screen_input` key string for Activity and the desktop sign.
+ * Only known named keys (Return, Tab, Escape, arrows, F1–F12, modifiers) and cmd/ctrl shortcuts
+ * (including cmd/ctrl + space) may be shown; bare single characters, bare/shift/option/alt space,
+ * shift/option/alt + single character, and unrecognized strings count as typed text and are logged
+ * only by character count.
+ */
+export function pcSafeKeyForLog(key: string): { safe: true; display: string } | { safe: false; chars: number } {
+  const rawChars = Array.from(key).length;
+  const trimmed = key.trim();
+  if (trimmed.length === 0) {
+    return { safe: false, chars: rawChars };
+  }
+  const parts = trimmed.split("+");
+  if (parts.some((p) => p.trim().length === 0)) {
+    return { safe: false, chars: rawChars };
+  }
+  const normalized = parts.map((p) => p.trim());
+  const prefixes = normalized.slice(0, -1).map((p) => p.toLowerCase());
+  const main = normalized[normalized.length - 1]!;
+  const mainLower = main.toLowerCase();
+
+  for (const mod of prefixes) {
+    if (!PC_SAFE_MODIFIER_PREFIXES.has(mod)) {
+      return { safe: false, chars: rawChars };
+    }
+  }
+  if (PC_SAFE_NAMED_KEYS.has(mainLower)) {
+    return { safe: true, display: trimmed };
+  }
+  if (Array.from(main).length === 1 || mainLower === "space") {
+    if (prefixes.some((mod) => PC_COMMAND_MODIFIERS.has(mod))) {
+      return { safe: true, display: trimmed };
+    }
+    return { safe: false, chars: 1 };
+  }
+  return { safe: false, chars: rawChars };
+}
+
+/**
+ * Returns the sensitive written value (typed text, chosen option, or non-allowlisted key) if a
+ * parsed screen call writes user-like input, or undefined when no sensitive value is sent.
+ */
+export function pcScreenWriteSensitiveValue(parsed: ParsedPersonalComputerCall): string | undefined {
+  if (parsed.action === "screen_act") {
+    if (parsed.act === "type") return parsed.text ?? "";
+    if (parsed.act === "choose" && parsed.option !== undefined) return parsed.option;
+    return undefined;
+  }
+  if (parsed.action === "screen_input") {
+    if (parsed.inputKind === "type") return parsed.text ?? "";
+    if (
+      (parsed.inputKind === "key" || parsed.inputKind === "key_down" || parsed.inputKind === "key_up") &&
+      parsed.key !== undefined &&
+      !pcSafeKeyForLog(parsed.key).safe
+    ) {
+      return parsed.key;
+    }
+  }
+  return undefined;
+}
+
+/** Replaces any occurrence of a sensitive written value in a helper error message with its length. */
+export function pcScrubSensitiveError(error: string, secret: string): string {
+  const charCount = Array.from(secret).length;
+  if (charCount === 0) return error;
+  const replacement = `(${pcCharCountLabel(charCount)})`;
+  if (charCount >= 3) {
+    return error.replaceAll(secret, replacement);
+  }
+  return error
+    .replaceAll(`"${secret}"`, `"${replacement}"`)
+    .replaceAll(`'${secret}'`, `'${replacement}'`)
+    .replaceAll(`\`${secret}\``, `\`${replacement}\``);
+}
+
+/** Plain-language banner summary for pointer/keyboard fallback (names the app or window, never coordinates or typed text). */
 export function pcScreenInputBannerSummary(
   inputKind: PcScreenInputKind,
   opts: { app?: string; windowTitle?: string; key?: string } = {},
 ): string {
+  const safeKey = opts.key !== undefined ? pcSafeKeyForLog(opts.key) : undefined;
   const verb = (() => {
     switch (inputKind) {
       case "click":
@@ -810,7 +954,7 @@ export function pcScreenInputBannerSummary(
       case "scroll":
         return "Scroll";
       case "key":
-        return opts.key ? `Press ${opts.key}` : "Press key";
+        return safeKey?.safe ? `Press ${safeKey.display}` : "Press key";
       case "type":
         return "Type";
       case "mouse_down":
@@ -818,9 +962,9 @@ export function pcScreenInputBannerSummary(
       case "mouse_up":
         return "Release mouse button";
       case "key_down":
-        return opts.key ? `Hold ${opts.key}` : "Hold key";
+        return safeKey?.safe ? `Hold ${safeKey.display}` : "Hold key";
       case "key_up":
-        return opts.key ? `Release ${opts.key}` : "Release key";
+        return safeKey?.safe ? `Release ${safeKey.display}` : "Release key";
     }
   })();
   const rawTarget = (opts.app ?? opts.windowTitle ?? "").replace(/\s+/gu, " ").trim();

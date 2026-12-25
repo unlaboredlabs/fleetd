@@ -26,7 +26,7 @@ describe("search", () => {
   it("matches across markdown formatting and ignores fleetd-block JSON for non-human authors", () => {
     const bold = snippetOf("See **deploy pipeline** for details", "deploy pipeline", true);
     expect(bold?.snippet).toBe("See deploy pipeline for details");
-    expect(bold?.snippet.slice(bold.match[0], bold.match[1])).toBe("deploy pipeline");
+    expect(bold?.snippet.slice(...bold.marks[0]!)).toBe("deploy pipeline");
 
     const block = 'Done.\n```fleetd-block\n{"v":1,"kind":"stats","items":[{"label":"SecretToken","value":"1"}]}\n```';
     expect(snippetOf(block, "SecretToken", true)).toBeUndefined();

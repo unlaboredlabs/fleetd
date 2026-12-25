@@ -31,7 +31,8 @@ $ fleetd doctor
 [exit 4]
 ```
 
-Run `fleetd init`: it starts the workspace and repairs its setup. If it still doesn't answer, [restart the workspace](#restart)
+When the workspace gave up starting, this line says why and how to mend it. Otherwise run `fleetd init`: it starts the
+workspace and repairs its setup. If it still doesn't answer, [restart the workspace](#restart)
 and read its log, `~/.fleetd/hub/hub.log`.
 
 If it says *something else answers*, another program took the workspace's port. Its fix line names the command that shows
@@ -71,8 +72,10 @@ The merge train picks the waiting PRs up again by itself.
 A status or **Activity** line saying *The workspace's disk is full* means the workspace can't save anything. Free space on the workspace's machine;
 the workspace carries on by itself. `fleetd doctor` shows the free space where the workspace keeps its data.
 
-*The workspace's database is damaged* means its file can't be read whole. `fleetd doctor` names the newest daily copy:
-see [Restore from a daily copy](/docs/moving-a-workspace#restore). With no copy, `fleetd export` still reads what it can.
+*The workspace's database is damaged* means its file can't be read whole. `fleetd doctor` and
+`fleetd init` say so and give the command that puts the newest daily copy in place: see
+[Restore from a daily copy](/docs/moving-a-workspace#restore). With no copy, `fleetd export` still takes out what it can
+read, and says what it couldn't: see [Export a damaged database](/docs/moving-a-workspace#damaged).
 
 ### `fleetd: command not found` as root {#root}
 
@@ -197,8 +200,10 @@ It shows what each order is doing and why it's blocked.
 
 - **A pull request sits in the merge train**: CI or a review is still running, or it waits for you to merge. See
   [Merge train](/docs/merge-train).
-- **Your message waits, and the chat says why**: the lead can't start, usually because `claude` is logged out or its
-  machine is offline. See [Claude](#claude) and [Machines](#machines).
-- **The lead stopped mid-turn**: fleetd stops a turn that makes no progress for 10 minutes, and the lead tries once
-  more by itself. Otherwise it goes on with your next message.
+- **Your message waits, and the chat says why**: the lead can't start, usually because `claude` is logged out, no
+  model is switched on or its machine is offline. See [Claude](#claude), [Model endpoints](/docs/model-endpoints#models)
+  and [Machines](#machines).
+- **The lead stopped mid-turn**: fleetd stops a turn that makes no progress for 10 minutes and says so in the chat.
+  The lead tries once more by itself. Otherwise it goes on with your next message. A model that is still writing isn't
+  stopped, however slow: past a minute, the time stands beside "Thinking".
 - **"overloaded" in an agent's activity**: Claude's servers were busy. The agent tries again by itself.

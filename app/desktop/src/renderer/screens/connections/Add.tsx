@@ -20,7 +20,7 @@ import c from "./connections.module.css";
 
 export const USES = "Your bots can use";
 export const MESSAGES = "Can message your bots";
-const OTHER = "Anything else";
+export const DEVELOPERS = "For developers";
 /** From this many services on, they are grouped by what they are for. */
 const MANY = 12;
 
@@ -102,25 +102,26 @@ export function useAddables(props: AddProps): { items: ReadonlyArray<Addable>; p
   const google = { id: "google", mark: <GoogleMark />, name: "Google", what: GOOGLE_APPS, onAdd: props.onGoogle };
   if (props.google === "first") services.unshift({ ...google, data: { "data-named": "google", "data-state": "add" } });
   if (props.google === "another") services.unshift({ ...google, again: true, label: "Add another Google account" });
-  if (admin && state?.status === "off")
-    services.push({ id: "tailscale", mark: <TailscaleMark />, name: "Tailscale", what: "Reach your private network", busy: tailnet.busy, onAdd: tailscale, data: { "data-tailscale": "off" } });
-  const kindOf = (id: string): string => NAMED.find((n) => n.id === id)?.kind ?? (id === "google" ? "Documents" : OTHER);
+  const kindOf = (id: string): string => NAMED.find((n) => n.id === id)?.kind ?? "Documents";
   const many = services.length > MANY;
   const grouped = services.map((s) => ({ ...s, group: many ? kindOf(s.id) : USES }));
   const kinds = [...new Set(grouped.map((s) => s.group))];
   const items: Omit<Addable, "words">[] = [
     ...kinds.flatMap((k) => grouped.filter((s) => s.group === k)),
-    { id: "custom", mark: <Plug />, name: "Custom MCP", label: "Add a custom MCP", what: "Any other tool, by its address", group: many ? OTHER : USES, onAdd: props.onCustom },
   ];
   if (props.connector !== null) {
     items.push({ id: "apps", mark: <AppMark name="Claude" />, name: "Claude or ChatGPT", label: "Connect Claude or ChatGPT", what: "Message your bots from your AI app", group: MESSAGES, onAdd: props.onApps });
     if (props.connector.manage) items.push({ id: "agent", mark: <KeyRound />, name: "Your own agent", label: "Connect your own agent", what: "Let it message your bots", group: MESSAGES, onAdd: props.onAgent });
   }
+  // Last, after what anyone may want.
+  if (admin && state?.status === "off")
+    items.push({ id: "tailscale", mark: <TailscaleMark />, name: "Tailscale", what: "Reach your private network", group: DEVELOPERS, busy: tailnet.busy, onAdd: tailscale, data: { "data-tailscale": "off" } });
+  items.push({ id: "custom", mark: <Plug />, name: "Custom MCP", label: "Add a custom MCP", what: "Any other tool, by its address", group: DEVELOPERS, onAdd: props.onCustom });
   return { items: items.map((i) => ({ ...i, words: [i.name, i.id === "google" ? i.what : undefined] })), problem: problem ?? (state?.status === "off" && tailnet.problem !== null ? { id: "tailscale", text: tailnet.problem } : null) };
 }
 
 /** Under the tiles, so none moves. */
-function WentWrong({ problem }: { problem: AddProblem }) {
+export function WentWrong({ problem }: { problem: AddProblem }) {
   return (
     <div className={c.addProblem} role="alert">
       <Truncate size="sm" lines={2}>{problem.text}</Truncate>

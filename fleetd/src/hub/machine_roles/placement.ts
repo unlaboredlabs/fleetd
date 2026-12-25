@@ -198,11 +198,12 @@ export function hereOnly(origin: string, host: SessionHost, own: Runner | undefi
       `end a session you no longer need, or try again later; a workspace admin can raise ${name}'s session cap in ${settingsPath()} › Machines`,
     );
   }
-  const why = own?.hosts?.find((h) => h.host === host)?.detail ?? "it hasn't said what it can host";
+  const check = own?.hosts?.find((h) => h.host === host);
+  const why = check?.detail ?? "it hasn't said what it can host";
   return new ToolError(
     "failed",
     `${name} can't host ${noun} session: ${why}.`,
-    "do without it and say so in your result: a person can set it up on this machine",
+    `do without it and say so in your result: a person can ${check?.fix ? `mend it by running on ${name}: ${check.fix}` : "set it up on this machine"}`,
   );
 }
 

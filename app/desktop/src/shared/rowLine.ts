@@ -1,6 +1,6 @@
 // A chat's second line in the list (W950), the desktop's sidebar and the phone's chat list alike: what waits on you,
-// in words ("Approve: Run the stock migration on staging"), else that its lead works ("Working…"), else the line its
-// lead last wrote on where things stand (`checklist`'s `status`), else its newest message, else how many of its agents
+// in words ("Approve: Run the stock migration on staging"), else a message of yours that wasn't sent ("Not sent"), else its start
+// ("Starting…", "Couldn’t start"), else that its lead works ("Working…"), else the line its lead last wrote on where things stand (`checklist`'s `status`), else its newest message, else how many of its agents
 // work ("2 agents working"), else "Idle": every row has a line once its newest messages are read, and holds the line's
 // place, empty, until then. The line is the list's one quiet grey whatever its tone: the words say it waits on you, never a colour. Pure, so
 // both apps say it the same.
@@ -91,19 +91,24 @@ export const IDLE = "Idle";
 export const agentsWorking = (n: number): string => (n === 1 ? "1 agent working" : `${String(n)} agents working`);
 
 /**
- * A chat's second line: what waits on you, else "Working…" while its lead works, else its lead's status line, else its
+ * A chat's second line: what waits on you, else a message of yours that wasn't sent, else where its lead's start stands
+ * (wake.ts leadStart, as its chat says it), else "Working…" while its lead works, else its lead's status line, else its
  * newest message (`newest`: "" when none of those read is one to show), else how many of its agents work (`running`),
  * else IDLE. While its newest messages aren't read yet (`newest` undefined) the line is empty, a place held for it: a
  * stand-in would flash and change as they come.
  */
 export const rowLine = (o: {
   readonly waiting?: Waiting | undefined;
+  readonly notSent?: boolean | undefined;
+  readonly start?: "starting" | "failed" | undefined;
   readonly leadWorking: boolean;
   readonly status?: string | undefined;
   readonly newest: string | undefined;
   readonly running?: number | undefined;
 }): RowLine => {
   if (o.waiting !== undefined) return waitingLine(o.waiting, o.status);
+  if (o.notSent === true) return { text: "Not sent" };
+  if (o.start !== undefined) return o.start === "starting" ? { text: "Starting…", tone: "working" } : { text: "Couldn’t start" };
   if (o.leadWorking) return { text: "Working…", tone: "working" };
   if (o.status !== undefined && o.status !== "") return { text: o.status };
   if (o.newest === undefined) return { text: "" };

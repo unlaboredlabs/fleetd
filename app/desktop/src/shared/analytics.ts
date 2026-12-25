@@ -63,32 +63,35 @@ const app: Fields = {
 // build hash), plus the main process and phone. Unknown filenames never leave the app.
 const bundles = new Set(`
 AddProjectScreen AdminGithub AgentCard AgentRows Agents AgentsPane Ai Approvals Ask AuditLog Billing BotItem
-BotMemory BotRelay Boundary BrowserAddress Button Chart ChatScreen ChecklistPane Choice CloudAccount Code
+BotMemory BotMenu BotRelay Boundary BrowserAddress Button Chart ChatScreen ChecklistPane Choice CloudAccount Code
 ColorPick ConnectionsSheet ContextMenuPanel DeleteAccountDialog DeleteTeam Devices DialogPanel Diff DiffBlock
-EventBody Exact FactoryScreen FilterBar Find FirstRun FleetCap Gate GitHosts Github GoogleSignIn Guide HubPages
+EventBody Exact FactoryScreen FilterBar Find FirstRun FleetCap Gate Geist-Medium-basic Geist-Medium-latin
+Geist-Medium-more Geist-Regular-basic Geist-Regular-latin Geist-Regular-more Geist-SemiBold-basic
+Geist-SemiBold-latin Geist-SemiBold-more GeistMono-Regular-basic GeistMono-Regular-latin GeistMono-Regular-more
+GitHosts Github GoogleSignIn Guide HubPages
 HubStatus Hubs ImageStrip ImageViewer ImportMemory InlineChatItem Limits ListDetail Listen MacSetup MachinePage
-Mark Markdown.module MarkdownBody Memory Memory.module MentionLine MentionPicker MenuBar Misc.module ModelMenu
+Mark Markdown.module MarkdownBody Members Memory Memory.module MentionLine MentionPicker MenuBar Misc.module ModelMenu
 Models MoveToCloud Name NewScreen NewWorkspace OnboardingScreen OnePassword Overlay.module Palette Palette.module
-PauseNotice People PhoneDialog PhonePane PictureChip Places PrCard PrDetail ProjectList ProjectPanel Projects
+PauseNotice People PhoneDialog PhonePane PictureChip Places PrCard PreviewCard PrDetail ProjectList ProjectPanel Projects
 Prompts Providers RecentSteps Remembered RemoveProjectDialog ReportBlock RestartLine ScreenCard Screens
 ScreensPage ScreensPill SectionName Segmented Select SessionRows SessionView SessionWindow SettingsScreen
 SettingsSheet SetupScreen ShareLinks Shell ShortcutsSheet SignIn SignInForm Signin Skills SkillsPane StartScreen
-Tabs Tailscale TimeScreen Toast ToastList TurnList Updates UpdatesHost Usage Vault VaultForms VaultImportCard
+Tabs Tailscale TimeScreen Toast ToastList TurnList Updates UpdatesHost Usage UsageTokens Vault VaultForms VaultImportCard
 WorkspaceRow account accounts actions activity addMachine admin.module agentsModel app app-window appMetrics appReplay
 arrow-left artifactLink artifactPage attachments auditModel automations base64 billing blocks.module
 browserAddress bubbles catalog check checks chevron-left chevron-right circle circle-check circle-dashed circle-x
 claudeEndpoint claudeModel claudeParts claudeToken clipboard clock cloud commands connections connector core
 counts createLucideIcon credit-card css data devicesModel diff dist editor efforts engine-javascript external-link
-feed files finished first focusProject folds format github globe go hand held hidden hooks html hub hubFeed icons
+feed files filters finished first focusProject folds format github globe go hand held hidden hooks html hub hubFeed icons
 icons-later idle index invites javascript json jsx kept key-round key-square keys laptop legal lib
-libsodium-wrappers live lock machineText mail main map-pin markdown message-square-text model modelChips
+libsodium-wrappers live lock machineText mail main map-pin markdown marked message-square-text model modelChips
 navigation onboarding.module overlays page palette panes parts pdf phone phoneLink picture pin plug preload-helper
-profiles projectModel projects projects.module prose provided providers python queries reach react Replays recorder removal reopen reveal
-role rolldown-runtime route routes rust scene screens search secret sessions.module settings.module settingsPages
+profiles projectModel projects projects.module prose provided providers python queries reach react Replays recorder removal reopen
+reportPage reveal role rolldown-runtime route routes rust scene screens search secret sessions.module settings.module settingsPages
 setupsRead shell shellscript shortcuts sidebarLayout signInPicker signin skillsModel sliders-horizontal source
-spec sql start start.module startLeft state stepWords steps store strip timing toml transfer trash triangle-alert
-tsx typescript ui under undo-2 useHostApps usePeople vault vaultModel vaultParts view.module viewer.module waits
-wake web when whoMergesModel windows words workspaces yaml
+spec sql start start.module startLeft state stepWords steps store strip timing toml toolOptions transfer trash triangle-alert
+tsx typescript ui under undo-2 updates useHostApps usePeople vault vaultModel vaultParts view.module viewer.module waits
+wake web when whoMergesModel windows words workspaces yaml yourWork YouRows
 `.trim().split(/\s+/u).map((name) => `${name}.js`));
 export const bundle: Rule = (value) => typeof value === "string" && bundles.has(value);
 const appException = object({ ...app, screen: appScreen, $exception_list: exception(bundle) });

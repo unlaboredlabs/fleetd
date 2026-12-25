@@ -431,6 +431,8 @@ export type Activity = {
   /** Its last try failed: why, and when it is tried again by itself. */
   failed?: StartFailed;
   text: string;
+  /** How long a whole start like this one usually takes, measured from starts that went through; absent without enough. */
+  usualMs?: number;
 };
 
 export type ActivityNow = {
@@ -873,6 +875,67 @@ export type AiConnectionModelRemoveInput = {
 };
 
 export type AiConnectionModelRemoveOutput = AiConnectionModelSetOutput;
+
+/** What a start of a coding tool on a machine left out of its flags and variables: the tool no longer takes them. */
+export type ToolOptionsDrop = {
+  at: Timestamp;
+  machineId: MachineId;
+  /** `--search`, `HTTPS_PROXY`: never a value. */
+  names: string[];
+};
+
+/** A variable a coding tool starts with. Its value is on the machines alone and never shown. */
+export type ToolOptionsVariable = {
+  /** Machines without its value yet. */
+  missingOn?: MachineId[];
+  name: string;
+};
+
+/** The command-line flags and environment variables fleetd starts one coding tool with beside its own. */
+export type ToolOptionsEntry = {
+  /** Absent: every machine's last start took them all. */
+  dropped?: ToolOptionsDrop[];
+  /** As typed; empty for none. */
+  flags: string;
+  name: string;
+  /** `claude`, `codex`, `antigravity`, `grok`, `opencode`, or one from a newer hub. */
+  tool: string;
+  variables: ToolOptionsVariable[];
+};
+
+export type ToolOptionsGetInput = { [key: string]: unknown };
+
+export type ToolOptionsGetOutput = {
+  /** The caller may change them: an owner or admin. */
+  canEdit: boolean;
+  next?: string;
+  /** Every coding tool fleetd runs. */
+  tools: ToolOptionsEntry[];
+  truncated?: boolean;
+};
+
+/** A variable as it is to be. */
+export type ToolOptionsSetVariable = {
+  name: string;
+  /** Its value, sealed to each machine. Absent: the saved one stays. */
+  sealed?: ClaudeSeal[];
+};
+
+/** One coding tool's flags and variables as they are to be, in place of the saved ones: a variable not named here goes. */
+export type ToolOptionsSetInput = {
+  flags: string;
+  tool: string;
+  variables: ToolOptionsSetVariable[];
+};
+
+export type ToolOptionsSetOutput = {
+  /** Why nothing was saved: what the tool said as it was started with them. */
+  failure?: string;
+  next?: string;
+  /** As it is now. */
+  tool: ToolOptionsEntry;
+  truncated?: boolean;
+};
 
 /** The endpoint a model is on. */
 export type AiModelConnection = {
@@ -1604,6 +1667,11 @@ export type ArtifactsListOutput = {
  * it; an agent's message never does. A command that needs approval still goes through `gated_run`.
  */
 export type AskBlock = {
+  /**
+   * A service fleetd connects: the card has its Connect button instead of choices. Once a person connects it
+   * the card says so and the lead is woken; no answer is sent.
+   */
+  connect?: "google" | "notion" | "paper";
   options?: string[];
   question: string;
 };
@@ -1700,6 +1768,21 @@ export type AttachmentLinkOutput = {
    * storage), or one relative to the workspace's /app address (a hub's `files/<token>`).
    */
   url: string;
+};
+
+export type AttachmentRemoveInput = {
+  attachmentId: AttachmentId;
+  projectRef: ProjectRef;
+};
+
+/** `attachment_remove`: a person took a file out of a bot, with its earlier versions. */
+export type AttachmentRemoveOutput = {
+  name: string;
+  next?: string;
+  ok: true;
+  /** How many versions went: 1 for a file that had one. */
+  removed: number;
+  truncated?: boolean;
 };
 
 /**
@@ -1824,6 +1907,7 @@ export type KnownAuditKind =
   | "device.revoked"
   | "bot.settings"
   | "bot.erased"
+  | "bot.stopped"
   | "bot.read"
   | "vault.created"
   | "vault.changed"
@@ -2157,7 +2241,7 @@ export const botLookOf = (projectId: string): { shape: KnownBotShape; color: Kno
 export type BoxPublicKey = string;
 
 /** The one action that fixes why a bot is blocked, for the button beside its reason. */
-export type KnownBlockedFix = "connect_model" | "connect_github" | "open_machine" | "resume" | "billing";
+export type KnownBlockedFix = "connect_model" | "switch_on_model" | "connect_github" | "open_machine" | "resume" | "billing";
 /** KnownBlockedFix, or a value from a newer hub. */
 export type BlockedFix = KnownBlockedFix | (string & {});
 
@@ -2771,6 +2855,8 @@ export type Change = {
    * a file matches an always-a-person rule). Absent on a bot fleetd merges.
    */
   mergeRule?: string;
+  /** A person pressed Merge on it in the app: the train merges that patch for them. New work on the PR waits for a person again. */
+  mergeAsked?: { at: Timestamp; by: PersonRef; patchId: PatchId };
   patchId?: PatchId;
   /** 0-based index into its train's queue; absent when not queued. */
   position?: number;
@@ -2978,7 +3064,8 @@ export type ChatDelta = {
 
 /**
  * A file sent in the chat, as the Artifacts tab lists it beside the artifacts: one a person attached, or one its lead
- * or agents showed (`chat_file`). Its bytes come from `attachment_get`.
+ * or agents showed (`chat_file`). Its bytes come from `attachment_get`. One a bot corrected is listed once, by its
+ * newest version.
  */
 export type ChatFile = {
   /** When it was uploaded. */
@@ -2987,6 +3074,19 @@ export type ChatFile = {
   bytes: number;
   mime: AttachmentMime;
   name: string;
+  /** Every version, newest first (this one), when it has more than one. */
+  versions?: ChatFileVersion[];
+};
+
+/** One version of a file, a file of its own by its id. */
+export type ChatFileVersion = {
+  at: Timestamp;
+  attachmentId: AttachmentId;
+  bytes: number;
+  mime: AttachmentMime;
+  name: string;
+  /** 1 for the first, one more for each correction after. */
+  version: number;
 };
 
 export type ChatAskDismissInput = {
@@ -3272,6 +3372,8 @@ export type ChatMessage = {
   /** A human message: the skills it named with `$name`, which the lead's copy lists. */
   skills?: SkillName[];
   state: ChatMessageState;
+  /** A system line saying why the bot's turn was stopped and, for a person's Stop, who pressed it ("Max stopped it"), or that a Stop didn't take: it stays in the chat. */
+  stop?: true;
   /** Markdown. Empty while a streamed message has no text yet, and for an inline `item`. */
   text: string;
   /**
@@ -3308,6 +3410,8 @@ export type ChatMessageEventData = {
   author: ChatAuthor;
   message?: ChatMessage;
   messageId: ChatMessageId;
+  /** Who wrote it, when a person did and `message` is left out: their app knows its own request by it. */
+  personId?: PersonId;
   projectRef: ProjectRef;
   seq: number;
   state: ChatMessageState;
@@ -3447,6 +3551,8 @@ export type ChatPart = {
   /** The person's message this bubble answers (see `ChatAnswers`). */
   answers?: ChatAnswers;
   block?: ChatBlock;
+  /** An ask whose service was connected; `dismissed` is set with it. */
+  connected?: boolean;
   dismissed?: boolean;
   end: number;
   /** Whether the lead requests a reply to this bubble. Absent: infer from its words. */
@@ -4073,6 +4179,11 @@ export type CommandApprovalItem = {
   answeredAt?: Timestamp;
   /** The key name of the person who answered. */
   by?: string;
+  /**
+   * The person who said yes or no, once one did, on a workspace of several people: the card then stays in the chat as
+   * "Approved by Ada". Absent on a workspace of one, whose answered cards leave the chat.
+   */
+  byPerson?: PersonRef;
   exitCode?: number;
   /** Once it ran or failed: when the result came back. */
   finishedAt?: Timestamp;
@@ -4463,12 +4574,14 @@ export type EnvVarSet = {
 export type ErrorCode = "machine_offline" | "not_found" | "forbidden" | "invalid" | "failed";
 
 /** A refusal an app acts on. */
-export type KnownErrorReason = "no_project" | "same_repo_there" | "needs_https" | "claude_signin_needs_credits";
+export type KnownErrorReason = "no_project" | "same_repo_there" | "needs_https" | "claude_signin_needs_credits" | "not_now";
 /** `project_repo_add` of a url whose folder already holds that repo, used by no bot: add it as it is (`useExisting`) or as a separate copy (`copy`). */
 export const SAME_REPO_THERE = "same_repo_there" satisfies KnownErrorReason;
 /** `mcp_oauth_start` of a service that takes only an https sign-in address, from a workspace without one: the app offers `https_address_add`. */
 export const NEEDS_HTTPS = "needs_https" satisfies KnownErrorReason;
 export const CLAUDE_SIGNIN_NEEDS_CREDITS = "claude_signin_needs_credits" satisfies KnownErrorReason;
+/** A refusal that passes by itself in a moment (a busy workspace's limit for this minute, an update going on): the app keeps the message and sends it again. */
+export const NOT_NOW = "not_now" satisfies KnownErrorReason;
 /** KnownErrorReason, or a value from a newer hub. */
 export type ErrorReason = KnownErrorReason | (string & {});
 
@@ -4970,7 +5083,7 @@ export type GoogleConnectInput = {
   /** Where this app reaches the hub: Google's sign-in sends the person's browser back there. Absent: the hub's own URL. */
   hubUrl?: string;
   /**
-   * Where this app listens on its own computer, `http://127.0.0.1:<port>/<path>`: a self-hosted hub sends the browser
+   * Where this app listens on its own computer, `http://127.0.0.1:<port>/<path>`, or the phone app's `fleetd://oauth/callback`: a self-hosted hub sends the browser
    * on to it, and the app finishes with `oauth_finish`. A self-hosted hub refuses a start without one.
    */
   returnTo?: string;
@@ -5461,6 +5574,7 @@ export type KnownHubEventType =
   | "ai_picks.changed"
   | "ai_models.changed"
   | "ai_connections.changed"
+  | "tool_options.changed"
   | "artifacts.changed"
   | "browser.session"
   | "screen.wait"
@@ -5558,6 +5672,8 @@ export type HubExportManifest = {
   format: string;
   /** The header entry. */
   header: HubExportPart;
+  /** Set when the workspace's database was damaged: what couldn't be read and isn't in the file, a line each. */
+  incomplete?: string[];
   /** The machines to join again. */
   machines: HubExportMachine[];
   /** One of a move's two files: `core`, which its `history` follows into the open team. Absent: the whole workspace. */
@@ -6108,6 +6224,8 @@ export type InviteCreateInput = {
   name?: string;
   personId?: PersonId;
   role?: HubRole;
+  /** What the inviter's app calls this workspace: the opened invite says it before the person joins. */
+  workspace?: string;
 };
 
 export type InviteCreateOutput = {
@@ -6931,7 +7049,7 @@ export type McpOauthStartInput = {
   /** A saved HTTP or SSE server of a project. */
   name: McpServerName;
   /**
-   * Where this app listens on its own computer, `http://127.0.0.1:<port>/<path>`: a self-hosted hub sends the browser
+   * Where this app listens on its own computer, `http://127.0.0.1:<port>/<path>`, or the phone app's `fleetd://oauth/callback`: a self-hosted hub sends the browser
    * on to it, and the app finishes with `oauth_finish`. A self-hosted hub refuses a start without one.
    */
   returnTo?: string;
@@ -7666,6 +7784,8 @@ export type MetricsMerge = {
   touches: number;
   url?: string;
   workstreamId?: WorkstreamId;
+  /** The order's own title; `title` is the PR's. Absent with no order, and from older services. */
+  workstreamTitle?: string;
 };
 
 /** One repo's four numbers, for the cross-fleet table under "All projects". */
@@ -8662,7 +8782,7 @@ export type PrGetOutput = {
 
 export type KnownPrHeldFor = "person" | "hold" | "approval" | "review";
 /**
- * Who a PR the merge train leaves alone waits for: a person to merge it on GitHub (its bot's Who merges
+ * Who a PR the merge train leaves alone waits for: a person to merge it (its bot's Who merges
  * and risk rules), its `hold` label to come off, a person's approval its base requires, or a review limit choice
  * (`review_choose`). KnownPrHeldFor, or a value from a newer hub.
  */
@@ -8763,6 +8883,18 @@ export type PrCouncil = {
   verdict: PrCouncilVerdict;
 };
 
+/** A person merges a PR that waits for one (`PrQueue.canMerge`): the merge train does it for them, with every check it makes. */
+export type PrMergeInput = {
+  number: number;
+  repo: GitRepo;
+};
+
+export type PrMergeOutput = {
+  asked: true;
+  next?: string;
+  truncated?: boolean;
+};
+
 export type PrPriorityInput = {
   number: number;
   repo: GitRepo;
@@ -8843,6 +8975,10 @@ export type PrListOutput = {
 
 /** Where the PR stands in fleetd's merge queue. Absent from a PR fleetd doesn't land. */
 export type PrQueue = {
+  /** Who pressed Merge on it in the app, while the train merges it for them. */
+  askedBy?: PersonRef;
+  /** It is reviewed, its checks pass and it waits only for a person to merge it, who the caller is: `pr_merge` does. Absent on older hubs. */
+  canMerge?: true;
   changeId: ChangeId;
   /** Set while it is ready and the train leaves it for a person: it is then out of the line, with no position. */
   heldFor?: PrHeldFor;
@@ -10046,6 +10182,8 @@ export type ProjectSummary = {
    * it is brought back (`project_archive` with `archived: false`).
    */
   archivedAt?: Timestamp;
+  /** The person who archived it. Absent: its lead did, or it was archived before the workspace kept who. */
+  archivedBy?: PersonRef;
   /**
    * Its picture's id, from the hub, once a person gave it one (`project_avatar_set`): it changes with each new
    * picture, whose bytes come from `project_avatar_get`. Absent: its letters show.
@@ -12691,6 +12829,7 @@ export type TimeFilters = {
 
 export type TimeInsightsInput = {
   compare?: Period;
+  filters?: TimeFilters;
   scope: TimeScope;
   since: Timestamp;
   until?: Timestamp;
@@ -12699,6 +12838,8 @@ export type TimeInsightsInput = {
 export type TimeInsightsOutput = {
   insights: Insight[];
   next?: string;
+  /** The role the findings were narrowed to; absent without one, and from services that can't narrow them. */
+  role?: AgentRole;
   truncated?: boolean;
 };
 
@@ -12728,7 +12869,14 @@ export type TimeScope = {
 
 export type TimeSpansInput = {
   afterId?: number;
+  /** Only the runs of this CI check, by its exact name. */
+  check?: string;
+  filters?: TimeFilters;
+  /** Only these spans, as a finding or a path names them; `rule` is then not needed. */
+  ids?: number[];
   kinds?: SpanKind[];
+  /** Only spans with exactly this label; with `rule: "slow_commands"`, every run of that command. */
+  label?: string;
   limit?: number;
   rule?: InsightRule;
   scope: TimeScope;
@@ -12741,6 +12889,8 @@ export type TimeSpansOutput = {
   next?: string;
   /** Absent when there are no more. */
   nextAfterId?: number;
+  /** The role the spans were narrowed to; absent without one, and from services that can't narrow them. */
+  role?: AgentRole;
   spans: Span[];
   truncated?: boolean;
 };
@@ -12971,6 +13121,8 @@ export type ToolPreview = {
  * `HubEventType`'s docs.
  */
 export type TrainEventData = {
+  /** pr.merged: who pressed Merge on it in the app, for whom the train merged it. */
+  askedBy?: PersonRef;
   /** pr.merged_outside: who opened and who merged it, by the git host's account type. */
   authorKind?: ActorKind;
   /** pr.merged, pr.merged_outside: the branch it merged into. */
@@ -14189,6 +14341,63 @@ export type WorkspaceUsageDay = {
   tokens?: WorkspaceUsageTokens;
 };
 
+export type WorkspaceFindInput = {
+  limit?: number;
+  /** Words and "quoted phrases", read as `chat_find` reads them: every one must be in the title, name or text. */
+  words: string;
+};
+
+/** The words' place in a report's or a file's text: one line around the first of them, as a ChatFindHit's. */
+export type WorkspaceFindLine = {
+  /** Where the words are in `text`: `[start, end)` in UTF-16 code units, sorted, not overlapping. */
+  marks: [number, number][];
+  text: string;
+};
+
+export type WorkspaceFindMessage = {
+  hit: ChatFindHit;
+  projectRef: ProjectRef;
+};
+
+/** A report holding every word, by its newest version. */
+export type WorkspaceFindReport = {
+  at: Timestamp;
+  format: ArtifactFormat;
+  line?: WorkspaceFindLine;
+  name: ArtifactName;
+  projectRef: ProjectRef;
+  title: string;
+  /** Where the words are in `title`. */
+  titleMarks: [number, number][];
+  version: number;
+};
+
+/**
+ * A file holding every word, by its newest version. One whose text the workspace can't read (a PDF, an image) is found
+ * by its name.
+ */
+export type WorkspaceFindFile = {
+  file: ChatFile;
+  line?: WorkspaceFindLine;
+  /** Where the words are in the file's name. */
+  nameMarks: [number, number][];
+  projectRef: ProjectRef;
+};
+
+/** `workspace_find`: what holds every word in the bots the caller may read, archived ones left out. */
+export type WorkspaceFindOutput = {
+  /** The words in the name first, then newest. */
+  files: WorkspaceFindFile[];
+  /** The workspace is still indexing older ones: they may be missing. */
+  indexing?: true;
+  /** Newest first. */
+  messages: WorkspaceFindMessage[];
+  next?: string;
+  /** The words in the title first, then newest. */
+  reports: WorkspaceFindReport[];
+  truncated?: boolean;
+};
+
 export type WorkspaceUsageInput = {
   /** The last 7, 30 or 90 calendar days in `tz`, today included. */
   days: 7 | 30 | 90;
@@ -14269,7 +14478,7 @@ export type WorkspaceUsageReview = {
   runs: number;
 };
 
-/** Settings › Workspace › Usage: for the workspace's owners and admins only. */
+/** Settings › Workspace › Usage, whole for the workspace's owners and admins only; a member's own device gets their own counts alone (`members` and `total`), nobody else's. */
 export type WorkspaceUsageOutput = {
   /** From when machines say what a run ran on: the first one known. Earlier ones are in no `billedUsd`. Absent: none yet. */
   billedSince?: Timestamp;
@@ -14626,6 +14835,7 @@ export interface ToolMap {
   attachment_link: { input: AttachmentLinkInput; output: AttachmentLinkOutput };
   attachment_part: { input: AttachmentPartInput; output: AttachmentPartOutput };
   attachment_put: { input: AttachmentPutInput; output: AttachmentPutOutput };
+  attachment_remove: { input: AttachmentRemoveInput; output: AttachmentRemoveOutput };
   audit_list: { input: AuditListInput; output: AuditListOutput };
   automation_create: { input: AutomationCreateInput; output: AutomationCreateOutput };
   automation_delete: { input: AutomationDeleteInput; output: AutomationDeleteOutput };
@@ -14811,6 +15021,7 @@ export interface ToolMap {
   project_sites: { input: ProjectSitesInput; output: ProjectSitesOutput };
   project_stop: { input: ProjectStopInput; output: ProjectStopOutput };
   prompt_get: { input: PromptGetInput; output: PromptGetOutput };
+  pr_merge: { input: PrMergeInput; output: PrMergeOutput };
   pr_priority: { input: PrPriorityInput; output: PrPriorityOutput };
   prompt_set: { input: PromptSetInput; output: PromptSetOutput };
   push_badge: { input: PushBadgeInput; output: PushBadgeOutput };
@@ -14872,6 +15083,8 @@ export interface ToolMap {
   time_spans: { input: TimeSpansInput; output: TimeSpansOutput };
   timings_get: { input: TimingsGetInput; output: TimingsGetOutput };
   timings_report: { input: TimingsReportInput; output: TimingsReportOutput };
+  tool_options_get: { input: ToolOptionsGetInput; output: ToolOptionsGetOutput };
+  tool_options_set: { input: ToolOptionsSetInput; output: ToolOptionsSetOutput };
   usage_resume: { input: UsageResumeInput; output: UsageResumeOutput };
   usage_status: { input: UsageStatusInput; output: UsageStatusOutput };
   vault_audit: { input: VaultAuditInput; output: VaultAuditOutput };
@@ -14893,6 +15106,7 @@ export interface ToolMap {
   work_claim: { input: WorkClaimInput; output: WorkClaimOutput };
   work_done: { input: WorkDoneInput; output: WorkDoneOutput };
   work_list: { input: WorkListInput; output: WorkListOutput };
+  workspace_find: { input: WorkspaceFindInput; output: WorkspaceFindOutput };
   workspace_usage: { input: WorkspaceUsageInput; output: WorkspaceUsageOutput };
   workstream_list: { input: WorkstreamListInput; output: WorkstreamListOutput };
 }

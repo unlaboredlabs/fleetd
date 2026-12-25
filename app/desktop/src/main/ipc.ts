@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, shell, systemPreferences, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, clipboard, ipcMain, Menu, nativeTheme, shell, systemPreferences, type IpcMainInvokeEvent } from "electron";
 import { AppMetrics } from "../shared/appMetrics";
 import { AppReplay } from "../shared/appReplay";
 import { liveGrant } from "../shared/metricsGrant";
@@ -8,6 +8,7 @@ import { artifactFrames } from "./artifactFrames";
 import { parseRequest, type CallRequest, type FileRequest, type RequestArgs } from "../shared/ipc";
 import type { BrowserInput } from "../shared/contracts";
 import type { OpenOutcome } from "../shared/hub";
+import { showMessageBox } from "./dialogs";
 import { externalUrl } from "./external";
 import type { Hubs } from "./hub/hubs";
 import { claimLinkHandler, linkHandlerStatus } from "./linkHandlerMain";
@@ -17,13 +18,14 @@ import type { PresenceSetting } from "./presence";
 import { cancelGithubApp, createGithubApp } from "./github";
 import { cancelGithubConnect, connectGithub } from "./githubConnect";
 import { signInReturn, signInStart } from "./signInReturn";
-import { submitClaudeAccount, submitConnection, submitGoogleKey, submitHostAppKey, submitMcpOauthClient, submitMcpServer, submitOnePassword, submitProjectEnv, submitSandboxKey, submitSecret, submitBrowserProxy } from "./secret";
+import { submitClaudeAccount, submitConnection, submitGoogleKey, submitHostAppKey, submitMcpOauthClient, submitMcpServer, submitOnePassword, submitProjectEnv, submitSandboxKey, submitSecret, submitBrowserProxy, submitToolOptions } from "./secret";
 import { applyMenuState } from "./menuState";
 import { authorizer, copyVaultField, proveHere, revealVaultItem, saveVaultItem, unlockVault } from "./vault";
 import type { Notifier } from "./notify";
 import type { Opener } from "./opener";
 import { hostName, pickFolder, readDrop } from "./projects";
-import { copyImage, downloadFile, type FileIO, openFile, saveFile, showDownloaded } from "./files";
+import { copyImage, downloadFile, type FileIO, openFile, saveFile, showSaved } from "./files";
+import { saveReport } from "./report";
 import { appUrl } from "./hub/protocol";
 import { RELEASE_BUILD } from "./build";
 import { fixtureRequest } from "./hub/fixture";
@@ -152,6 +154,7 @@ export const registerIpc = (
     return result;
   });
   handle(IPC.connectionSubmit, (_event, id, request) => submitConnection(request, call(id)));
+  handle(IPC.toolOptionsSubmit, (_event, id, request) => submitToolOptions(request, call(id)));
   handle(IPC.claudeAccountSubmit, (_event, id, request) => submitClaudeAccount(request, call(id)));
   handle(IPC.onePasswordSubmit, (_event, id, request) => submitOnePassword(request, call(id)));
   // A vault value is shown or copied only once the person proves they're here (main/vault.ts proveHere): macOS's own
@@ -172,7 +175,7 @@ export const registerIpc = (
           detail: "It's shown for 30 seconds, and a copy leaves the clipboard after a minute. Every reveal is in the vault's activity.",
         };
         const win = BrowserWindow.getFocusedWindow();
-        const answer = win === null ? await dialog.showMessageBox(options) : await dialog.showMessageBox(win, options);
+        const answer = await showMessageBox(win, options);
         return answer.response === 0;
       },
     }),
@@ -293,6 +296,7 @@ export const registerIpc = (
   handle(IPC.pairStart, () => pairing.start());
   handle(IPC.pairProbe, (_event, address) => pairing.probe(address));
   handle(IPC.pairRedeem, (_event, request) => pairing.redeem(request));
+  handle(IPC.pairLook, (_event, request) => pairing.look(request));
   handle(IPC.pairAuto, () => pairing.auto());
   handle(IPC.pairStore, () => pairing.store());
   handle(IPC.pairSetup, () => pairing.setup());
@@ -308,7 +312,7 @@ export const registerIpc = (
     cloud.signOut((kept) => {
       const options = { type: "warning" as const, message: "Some workspaces weren't reached", detail: `${kept.join(", ")} couldn't be reached, so this device stays in its Devices until someone signs it out there.` };
       const win = BrowserWindow.getFocusedWindow();
-      void (win === null ? dialog.showMessageBox(options) : dialog.showMessageBox(win, options));
+      void showMessageBox(win, options);
     }),
   );
   handle(IPC.cloudConnectComputer, (_event, id) => cloud.connectComputer(id));
@@ -380,8 +384,9 @@ export const registerIpc = (
   handle(IPC.fileCancel, (_event, name) => {
     transfers.get(name)?.abort();
   });
-  handle(IPC.fileShow, (_event, path) => showDownloaded(path));
+  handle(IPC.fileShow, (_event, path) => showSaved(path));
   handle(IPC.fileCopyImage, (_event, id, request) => copyImage({ call: call(id) }, request));
+  handle(IPC.reportSave, (event, request) => saveReport(request, event.sender));
   handle(IPC.appReady, () => frame.opener.ready());
   handle(IPC.appNotify, (_event, request) => frame.notifier.show(request));
   // macOS shows it on the Dock icon; Linux only where the launcher supports badges (Unity), and ignores it elsewhere.

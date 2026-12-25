@@ -5,7 +5,7 @@
 // sections.ts, reads.ts). A project's or
 // agent's live screen is watched one at a time: its frames go to the live view's listener alone (onFrame), never
 // through the state, which would draw the whole app again with each.
-import { botsOf, isPendingRequest, loadRun, serves, PREVIEW_SIDE, readFile, readPreview, resetFlow, toResend, withBotOrders, type ApprovalDecision, type AttachmentGetOutput, type AttachmentRef, type BrowserFrame, type BrowserInput, type ChatHistoryOutput, type ChatMention, type ChatMentionInput, type ChatMessage, type ChatReplyTo, type ChatSend, type ScreenThumb, type FlowDeps, type HubError, type HubEvent, type HubState, type ProjectRef, type Read, type ToolInput, type ToolName, type TransferCall } from "./desktop";
+import { botsOf, holdSends, isPendingRequest, loadRun, serves, standsBehind, PREVIEW_SIDE, readFile, readPreview, resetFlow, toResend, withBotOrders, type ApprovalDecision, type AttachmentGetOutput, type AttachmentRef, type BrowserFrame, type BrowserInput, type ChatHistoryOutput, type ChatMention, type ChatMentionInput, type ChatMessage, type ChatReplyTo, type ChatSend, type ScreenThumb, type FlowDeps, type HubError, type HubEvent, type HubState, type ProjectRef, type Read, type ToolInput, type ToolName, type TransferCall } from "./desktop";
 import { screensOfAgents, type Navigation } from "./screen";
 import { HubClient, type HubFrame, type Transport, type Typed } from "./hub/client";
 import type { ChatChip } from "./desktop";
@@ -16,6 +16,7 @@ import { memoryReads, Reads, type ReadCall, type ReadStore } from "./reads";
 import { registerDevice, signOut, type PushDeps } from "./push";
 import { farPageFrom, unmarked } from "./chatView";
 import { FIND_PINS } from "./messagePins";
+import { FOUND_LIMIT } from "./found";
 import { cachedOf, parseCached, withCached, type Cached, type OpenAt } from "./cache";
 import { perfMark, perfOn } from "./openPerf";
 import { PartReads } from "./partReads";
@@ -280,6 +281,7 @@ export class Session {
   stop(): void {
     this.#stopped = true;
     this.#unsubscribeToken?.();
+    this.#held.stop();
     this.#reads.stop();
     // Stopped for a Disconnect, or another hub: nothing more is kept (going behind kept what there was).
     if (this.#saveTimer !== null) clearTimeout(this.#saveTimer);
@@ -522,6 +524,11 @@ export class Session {
     return r;
   }
 
+  /** What holds the words in every bot the person may read (workspace_find, found.ts). */
+  findEverywhere(words: string): Promise<Typed<"workspace_find">> {
+    return this.#client.call("workspace_find", { words, limit: FOUND_LIMIT });
+  }
+
   /** One page of a chat's search (chat_find, chatFind.ts): its hits, newest first, older than `before`'s. */
   find(key: Key, query: Omit<ToolInput<"chat_find">, "projectRef" | "before" | "limit">, before: string | undefined, limit: number): Promise<Typed<"chat_find">> {
     return this.#client.call("chat_find", { ...query, projectRef: refOf(key), limit, ...(before === undefined ? {} : { before }) });
@@ -577,7 +584,7 @@ export class Session {
       ...(extra.chips?.length ? { chips: extra.chips } : {}),
     };
     perfMark("send", { key });
-    void this.#send(key, row);
+    this.#sendNew(key, row);
   }
 
   /**
@@ -618,7 +625,7 @@ export class Session {
     const held = this.#state.sends[key]?.find((r) => r.clientRequestId === clientRequestId);
     if (held?.uploading !== true) return;
     const { uploading: _, ...row } = held;
-    void this.#send(key, { ...row, attachments });
+    this.#sendNew(key, { ...row, attachments });
   }
 
   readonly #files = new Map<string, Promise<Typed<"attachment_get">>>();
@@ -917,6 +924,16 @@ export class Session {
     return r.ok;
   }
 
+  /** Those the hub refused for the moment, sent again by themselves (the desktop's data/chat.ts). */
+  readonly #held = holdSends({ rows: (key) => this.#state.sends[key] ?? [], send: (key, row) => this.#send(key, row) });
+
+  /** A message just written goes now, or after those of its chat that wait. */
+  #sendNew(key: Key, row: ChatSend): void {
+    if (!standsBehind(this.#state.sends[key] ?? [], row.clientRequestId)) return void this.#send(key, row);
+    this.#dispatch({ t: "send", key, row: { ...row, state: { t: "waiting" } } });
+    this.#held.arm(key);
+  }
+
   async #send(key: Key, row: ChatSend): Promise<void> {
     this.#dispatch({ t: "send", key, row });
     const mentions = this.#sendMentions.get(row.clientRequestId);
@@ -940,6 +957,7 @@ export class Session {
         : { t: "sent", key, clientRequestId: row.clientRequestId, result: r },
     );
     if (r.ok) this.#status.owe();
+    else this.#held.arm(key);
   }
 
   /**
@@ -1124,7 +1142,7 @@ export class Session {
     const r = await this.#client.call("hub_info", {});
     if (!r.ok) return;
     const me = r.output.me;
-    this.#dispatch({ t: "admin", admin: r.output.admin === true, me: me?.personId, meName: me?.name, meAvatar: me?.avatar, meRole: me?.role, leftOut: r.output.leftOut });
+    this.#dispatch({ t: "admin", admin: r.output.admin === true, me: me?.personId, meName: me?.name, meAvatar: me?.avatar, meRole: me?.role, people: r.output.people, leftOut: r.output.leftOut });
     if (r.output.admin === true && serves(r.output, "hub_update_status")) void loadRun(this.updates);
   }
 

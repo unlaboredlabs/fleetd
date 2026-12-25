@@ -129,7 +129,8 @@ impl Part for State {
     }
 
     fn takes(place: &Place) -> bool {
-        matches!(place, Place::Tab(..))
+        // The list of pinned messages isn't built yet.
+        matches!(place, Place::Tab(_, tab) if *tab != Tab::Pinned)
     }
 
     fn go(s: &mut App, place: Place, _: &mut Tx) {

@@ -8,6 +8,7 @@
 // - Appearance: System, Light or Dark (appearance.ts).
 // - The Vault on a workspace that has one, the Agent connector on a fleetd cloud team (AgentConnector.tsx).
 // - GitCafe and Origin on a self-hosted workspace that has an app there: their state, changed on the desktop app only.
+// - Flags and variables: what the coding tools start with beside fleetd's own, once one has any (toolOptions.ts); read only.
 // - Update fleetd, for an admin while an update waits, runs or just ended (UpdateFleetd.tsx), the workspace's version in it.
 // - A foot line: this app's version (a newer build waiting, in blue: TestFlight, appBuild.ts) and About (fleetd.sh's
 //   Privacy Policy, Terms of Service and Support, App Store 5.1.1(i), and the Open Source Licences).
@@ -31,6 +32,7 @@ import { oursOnly } from "../machines";
 import { keptByWorkspace, switchesFor, type SwitchKey } from "../notifySwitches";
 import { setSwitch, useSwitches } from "../notifySwitchesStore";
 import { disconnectShown } from "../team";
+import { toolOptionRows } from "../toolOptions";
 import { space, type, useTheme } from "../theme";
 import { Avatar } from "../ui/Avatar";
 import { haptics } from "../ui/haptics";
@@ -43,7 +45,7 @@ import { fromLibrary } from "./manage/pick";
 import { UpdateFleetd } from "./UpdateFleetd";
 import { vaultShown } from "./vault/model";
 
-/** Local copy of Licences.appVersion so Settings doesn't eagerly import Licences.tsx + notices.json (53 KB). */
+/** Local copy of Licences.appVersion so Settings doesn't eagerly import Licences.tsx + notices.json. */
 const appVersion = (): string | undefined => {
   const version = Application.nativeApplicationVersion ?? Constants.expoConfig?.version;
   const build = Application.nativeBuildVersion;
@@ -244,6 +246,7 @@ export function Settings() {
         </ListSection>
       ) : null}
       {paired.cloud === true ? null : <GitHosts />}
+      <ToolOptions />
       <UpdateFleetd version={version} />
       <View style={styles.foot}>
         {buildLine === undefined ? null : (
@@ -281,6 +284,21 @@ function GitHosts() {
         const card = cardOf(app.host, app);
         return <ListRow key={app.host} title={hostName(app.host)} detail={card.line} issue={card.needs === undefined ? undefined : "warning"} />;
       })}
+    </ListSection>
+  );
+}
+
+/** The coding tools with flags or variables of the workspace's own, and what one started without. A workspace without such a call has none. */
+function ToolOptions() {
+  const session = useSession();
+  const read = useRead(() => session.call("tool_options_get", {}), [session]).value;
+  const rows = read?.ok === true ? toolOptionRows(read.output.tools) : [];
+  if (rows.length === 0) return null;
+  return (
+    <ListSection header="Flags and variables" plain footer="Owners and admins change them in fleetd's desktop or web app.">
+      {rows.map((r) => (
+        <ListRow key={r.tool} title={r.name} detail={r.detail} issue={r.left ? "warning" : undefined} />
+      ))}
     </ListSection>
   );
 }

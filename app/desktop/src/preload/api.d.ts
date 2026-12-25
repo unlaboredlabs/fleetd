@@ -2,18 +2,18 @@ import type { MetricsAction, ReplayAction } from "../shared/metricsGrant";
 import type { LinkHandlerClaim, LinkHandlerStatus, NotifyRequest, OpenTarget } from "../shared/app";
 import type { MenuCommand } from "../shared/menu";
 import type { BrowserInput, HostAppHost, ProjectRef } from "../shared/contracts";
-import type { CallOutcome, ConnectOutcome, DownloadOutcome, DropInfo, HubError, HubFrame, OpenOutcome, SecretOutcome } from "../shared/hub";
+import type { CallOutcome, ConnectOutcome, DownloadOutcome, DropInfo, HubError, HubFrame, OpenOutcome, SaveOutcome, SecretOutcome } from "../shared/hub";
 import type { HubColor, HubEntry, HubId, PairTarget } from "../shared/hubs";
 import type { LimitOf } from "../shared/billing";
 import type { SigninChange } from "../shared/signin";
 import type { BillingCapOutcome, BillingLimitOutcome, BillingOpen, BillingOpenOutcome, BillingOutcome, BillingWarningsOutcome, SigninDomainOutcome, SigninOutcome, CloudState, ConnectComputerOutcome, DeleteTeamOutcome, NewWorkspaceOutcome, ConnectGithubOutcome, FinishOutcome, GithubReposOutcome, InstallGithubOutcome, InstallHostOutcome, InviteOutcome, PhoneLinkOutcome, InviteRequest, InvitesOutcome, MoveOutcome, MoveTarget, WorkspaceChoice, RevokeInviteOutcome, SignInOutcome, SignOutOutcome, AccountPreviewOutcome, DeleteAccountOutcome, ConnectorOutcome } from "../shared/cloud";
 import type { ConnectorRequest } from "../shared/connector";
-import type { BrowserProxyRequest, ChatScope, ClaudeAccountRequest, ConnectionRequest, ErrorReport, FileRequest, GithubAppRequest, GoogleKeyRequest, HostAppKeyRequest, McpOauthClientRequest, McpServerRequest, OnePasswordRequest, OrderFocus, ProjectEnvRequest, SandboxKeyRequest, SecretRequest, SessionWindowRequest, VaultCopyRequest, VaultRevealOutcome, VaultRevealRequest, VaultSaveRequest, VaultUnlockRequest } from "../shared/ipc";
+import type { BrowserProxyRequest, ChatScope, ClaudeAccountRequest, ConnectionRequest, ErrorReport, FileRequest, GithubAppRequest, GoogleKeyRequest, HostAppKeyRequest, McpOauthClientRequest, McpServerRequest, OnePasswordRequest, OrderFocus, ProjectEnvRequest, ReportRequest, SandboxKeyRequest, SecretRequest, SessionWindowRequest, ToolOptionsRequest, VaultCopyRequest, VaultRevealOutcome, VaultRevealRequest, VaultSaveRequest, VaultUnlockRequest } from "../shared/ipc";
 import type { JoinHere, ThisComputer } from "../shared/joinHere";
 import type { MacHealthRead, MacHubUpdateOutcome, MacJoin, MacLeaveOutcome, MacPane, MacRedeemOutcome, MacRedeemRequest, MacRestartOutcome, MacSetupStatus } from "../shared/macSetup";
 import type { MacPersonalPermissionKind, MacPersonalPermissionsStatus } from "../shared/macPersonalScreen";
 import type { MacMenuBarRead } from "../shared/macMenuBar";
-import type { KeyStore, PairOutcome, PairRequest, PairStart, Probe, SetupOutcome } from "../shared/pairing";
+import type { KeyStore, PairLook, PairOutcome, PairRequest, PairStart, Probe, SetupOutcome } from "../shared/pairing";
 import type { PersonalComputerActionResult, PersonalComputerActive, PersonalComputerSnapshot } from "../shared/personalComputer";
 import type { UpdatesState } from "../shared/updates";
 
@@ -91,6 +91,8 @@ export interface FleetdApi {
     hostAppKey(hub: HubId, request: HostAppKeyRequest): Promise<CallOutcome>;
     /** Main seals an endpoint's key to each machine in `boxes`, then adds the endpoint or changes it. The hub tests it first and saves nothing that fails. */
     connection(hub: HubId, request: ConnectionRequest): Promise<CallOutcome>;
+    /** Main seals each typed variable's value to each machine in `boxes`, then saves a coding tool's flags and variables. The hub starts the tool with them first and saves nothing that fails; nothing returns a value. */
+    toolOptions(hub: HubId, request: ToolOptionsRequest): Promise<CallOutcome>;
     /**
      * A Claude account's key or token: main seals it to every machine in `boxes` and calls claude_hub_api_set or
      * claude_subscription_set. The output has where it is sealed, by fingerprint only; nothing returns the value.
@@ -145,7 +147,7 @@ export interface FleetdApi {
   openExternal(url: string): Promise<OpenOutcome>;
   /**
    * A chat's file on this computer: main reads it from the hub, keeps it under a name of its type, and opens it in the
-   * app for that type, or saves it where the person picks (a cancelled save is ok too). `download` saves it straight to
+   * app for that type, or saves it where the person picks (a cancelled save is ok too, with no path). `download` saves it straight to
    * the Downloads folder under its name, a number added when that is taken, and `show` shows a file so saved in its
    * folder. `copyImage` puts a picture on the clipboard. Never rejects. A request named with `transfer` reports its
    * progress to `progress`'s listeners under that name (the bytes come of the total, or a share of 1 when the workspace
@@ -153,10 +155,15 @@ export interface FleetdApi {
    */
   readonly files: {
     open(hub: HubId, request: FileRequest): Promise<OpenOutcome>;
-    save(hub: HubId, request: FileRequest): Promise<OpenOutcome>;
+    save(hub: HubId, request: FileRequest): Promise<SaveOutcome>;
     download(hub: HubId, request: FileRequest): Promise<DownloadOutcome>;
     show(path: string): Promise<OpenOutcome>;
     copyImage(hub: HubId, request: FileRequest): Promise<OpenOutcome>;
+    /**
+     * Saves a report as a file anyone can open: a `document` as a PDF here and as a page for any browser on the web, a
+     * `page` as itself. Never rejects.
+     */
+    saveReport(request: ReportRequest): Promise<SaveOutcome>;
     /** Listens to a transfer's progress; returns the way to stop. */
     progress(transfer: string, listener: (done: number, total: number) => void): () => void;
     cancel(transfer: string): Promise<void>;
@@ -221,6 +228,8 @@ export interface FleetdApi {
     probe(hub: string): Promise<Probe>;
     /** Trades a code for a key, then saves it and connects. Never rejects: failures carry the hub's fix. */
     redeem(request: PairRequest): Promise<PairOutcome>;
+    /** What an opened link leads to: an invite, or only a code. It joins nothing. Never rejects. */
+    look(request: PairRequest): Promise<PairLook>;
     /** Pairs from app-pair.json in main, only while no key is saved; the code never comes here. */
     auto(): Promise<PairOutcome>;
     /** Where the hub key is kept: encrypted by the OS, or a private file (and why, and how to change that). */

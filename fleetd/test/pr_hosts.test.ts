@@ -28,7 +28,7 @@ for (const [id, repo, url] of [
     expect(own.repoKey).toBe(repo);
     const settings = { ...projectRef, repo: own.name };
     const saved = await k.ok(person, "project_settings_set", { ...settings, merges: "people" });
-    expect(saved.next).toContain(id === "gitcafe" ? "merge on GitCafe." : "merge on Origin.");
+    expect(saved.next).toContain(id === "gitcafe" ? "be merged on GitCafe too." : "be merged on Origin too.");
     const got = await k.ok(person, "project_settings_get", { ...settings, machine: false });
     expect(got.settings.repo).toBe(own.name);
     expect(mergesOf(db, projectRef)).toBe("people");

@@ -9,6 +9,7 @@ import { MENU_COMMANDS } from "./menu";
 import { MAC_PANES } from "./macSetup";
 import { IPC, type InvokeChannel } from "./channels";
 import type { HubError } from "./hub";
+import { FLAG_LINE_MAX, VARIABLES_MAX } from "./toolOptions";
 import { REPLAY_EVENT_MAX } from "./metricsGrant";
 
 // A call's input as JSON, at most: in hub.ts, which has no zod, so the hub client reads it without these schemas
@@ -340,6 +341,19 @@ export const ConnectionRequest = z.strictObject({
 export type ConnectionRequest = z.infer<typeof ConnectionRequest>;
 
 /**
+ * A coding tool's own flags and variables (Settings › AI & models › Flags and variables): main seals each typed value to
+ * every machine in `boxes`, then calls tool_options_set. No `value`: the saved one stays. The hub gets the boxes, never
+ * a value.
+ */
+export const ToolOptionsRequest = z.strictObject({
+  tool: z.string().min(1).max(40),
+  flags: z.string().max(FLAG_LINE_MAX),
+  variables: z.array(z.strictObject({ name: z.string().min(1).max(200), value: z.string().min(1).max(SECRET_MAX_BYTES).optional() })).max(VARIABLES_MAX),
+  boxes: Boxes,
+});
+export type ToolOptionsRequest = z.infer<typeof ToolOptionsRequest>;
+
+/**
  * A person's 1Password service account token (Settings › Account › 1Password): main seals it to every machine in
  * `boxes` and calls onepassword_set. The hub gets the boxes, never the value.
  */
@@ -466,6 +480,14 @@ export const FileRequest = z.strictObject({
   transfer: z.string().regex(TRANSFER_ID).optional(),
 });
 export type FileRequest = z.infer<typeof FileRequest>;
+/** A report to save as a file: its title, and one page of HTML that needs nothing else. */
+export const ReportRequest = z.strictObject({
+  title: z.string().max(500),
+  html: z.string().min(1).max(64_000_000),
+  /** What the page is: a report drawn from its Markdown (`document`), or an HTML report as its bot wrote it (`page`). */
+  kind: z.enum(["document", "page"]),
+});
+export type ReportRequest = z.infer<typeof ReportRequest>;
 export const SessionWindowRequest = z.strictObject({ machineId: Segment, projectId: Segment, session: Segment, hub: z.string().regex(HUB_ID).optional() });
 export type SessionWindowRequest = z.infer<typeof SessionWindowRequest>;
 
@@ -496,6 +518,7 @@ export const REQUESTS = {
   [IPC.pairStart]: none,
   [IPC.pairProbe]: z.tuple([ProbeRequest]),
   [IPC.pairRedeem]: z.tuple([PairRequest]),
+  [IPC.pairLook]: z.tuple([PairRequest]),
   [IPC.pairAuto]: none,
   [IPC.pairStore]: none,
   [IPC.pairSetup]: none,
@@ -558,6 +581,7 @@ export const REQUESTS = {
   [IPC.signInOpen]: z.tuple([z.string().min(1).max(200).nullable(), z.string().max(8192)]),
   [IPC.claudeAccountSubmit]: z.tuple([HubId, ClaudeAccountRequest]),
   [IPC.connectionSubmit]: z.tuple([HubId, ConnectionRequest]),
+  [IPC.toolOptionsSubmit]: z.tuple([HubId, ToolOptionsRequest]),
   [IPC.onePasswordSubmit]: z.tuple([HubId, OnePasswordRequest]),
   [IPC.vaultSave]: z.tuple([HubId, VaultSaveRequest]),
   [IPC.vaultReveal]: z.tuple([HubId, VaultRevealRequest]),
@@ -624,6 +648,7 @@ export const REQUESTS = {
   // Which paths it shows is main's to say (main/files.ts: only what it saved); this only bounds the size.
   [IPC.fileShow]: z.tuple([z.string().min(1).max(4096)]),
   [IPC.fileCopyImage]: z.tuple([HubId, FileRequest]),
+  [IPC.reportSave]: z.tuple([ReportRequest]),
   [IPC.fileCancel]: z.tuple([z.string().regex(TRANSFER_ID)]),
 } as const satisfies Record<InvokeChannel, z.ZodType>;
 

@@ -6,6 +6,7 @@ import { getRandomBytes } from "expo-crypto";
 import { useEffect, useState } from "react";
 import { ActivityIndicator, AppState, Linking, RefreshControl, ScrollView, StyleSheet, TextInput, View } from "react-native";
 import type { ClaudeAccountsGetOutput, TailnetState } from "../../../desktop/src/shared/contracts";
+import { keyRemoved } from "../../../desktop/src/shared/team";
 import { boxesOf, endpointOk, endpointShown, endpointToSave, KEY_LATER, keyOf, keyWords, sealEach, tailnetLine } from "../claude";
 import { useHubSelect, useSession } from "../hubContext";
 import { useModelSetup } from "./useModelSetup";
@@ -26,6 +27,7 @@ export function Claude() {
   const session = useSession();
   const machines = useHubSelect((s) => s.machines) ?? EMPTY_MACHINES;
   const ours = oursOnly(machines);
+  const solo = useHubSelect((s) => s.people) === 1;
   const accounts = useRead(() => session.call("claude_accounts_get", {}), [session]);
   const tailnet = useRead(() => session.call("tailnet_get", {}), [session]);
   const api = accounts.value?.ok === true ? (accounts.value.output as ClaudeAccountsGetOutput).hubApi : undefined;
@@ -105,7 +107,7 @@ export function Claude() {
   const remove = () =>
     confirmDestructive({
       title: "Remove the workspace's API key?",
-      message: ours ? "From their next start, leads and automations use the workspace owner's Claude subscription." : "It's removed from every machine. From their next start, leads and automations use the workspace owner's Claude subscription, or else each machine's own Claude sign-in.",
+      message: keyRemoved("claude", { noMachine: ours, solo }),
       button: "Remove",
       onConfirm: () => {
         setBusy("remove");

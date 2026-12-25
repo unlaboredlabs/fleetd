@@ -205,7 +205,9 @@ Most of this installs by itself. `fleetd doctor` says what's missing. iOS and th
 
 ### Browser {#browser-setup}
 
-fleetd installs Chrome and agent-browser when the node starts. It needs Node.js.
+fleetd installs Chrome, agent-browser and the Node.js they need when it starts on a machine. On a Linux server Chrome
+also needs some system libraries: setup asks before it adds them. If you skip that, `fleetd doctor` and the machine's
+page give you the command; the browser starts by itself once you've run it.
 
 ### Linux desktop {#desktop-setup}
 

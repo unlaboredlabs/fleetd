@@ -3153,6 +3153,56 @@
       ],
       "type": "object"
     },
+    "AttachmentRemoveInput": {
+      "properties": {
+        "attachmentId": {
+          "$ref": "defs.json#/$defs/AttachmentId"
+        },
+        "projectRef": {
+          "$ref": "defs.json#/$defs/ProjectRef"
+        }
+      },
+      "required": [
+        "projectRef",
+        "attachmentId"
+      ],
+      "type": "object"
+    },
+    "AttachmentRemoveOutput": {
+      "description": "`attachment_remove`: a person took a file out of a bot, with its earlier versions.",
+      "properties": {
+        "name": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "next": {
+          "type": "string"
+        },
+        "ok": {
+          "enum": [
+            true
+          ],
+          "type": "boolean"
+        },
+        "removed": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer",
+          "description": "How many versions went: 1 for a file that had one."
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok",
+        "name",
+        "removed"
+      ],
+      "type": "object"
+    },
     "AttachmentLinkInput": {
       "properties": {
         "attachmentId": {
@@ -3426,6 +3476,7 @@
         "device.revoked",
         "bot.settings",
         "bot.erased",
+        "bot.stopped",
         "bot.read",
         "vault.created",
         "vault.changed",
@@ -4227,6 +4278,11 @@
         {
           "const": "connect_model",
           "description": "No model is connected for the machine that runs its lead: Connect opens the model step.",
+          "type": "string"
+        },
+        {
+          "const": "switch_on_model",
+          "description": "An endpoint is added but none of its models is on: AI & models switches one on.",
           "type": "string"
         },
         {
@@ -5173,6 +5229,46 @@
       ],
       "type": "object"
     },
+    "ChatFileVersion": {
+      "description": "One version of a file, a file of its own by its id.",
+      "properties": {
+        "at": {
+          "$ref": "defs.json#/$defs/Timestamp"
+        },
+        "attachmentId": {
+          "$ref": "defs.json#/$defs/AttachmentId"
+        },
+        "bytes": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mime": {
+          "$ref": "defs.json#/$defs/AttachmentMime"
+        },
+        "name": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "version": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer",
+          "description": "1 for the first, one more for each correction after."
+        }
+      },
+      "required": [
+        "attachmentId",
+        "version",
+        "name",
+        "mime",
+        "bytes",
+        "at"
+      ],
+      "type": "object"
+    },
     "ChatFile": {
       "description": "A file sent in the chat, as the Artifacts tab lists it beside the artifacts: one a person attached, or one its lead\nor agents showed (`chat_file`). Its bytes come from `attachment_get`.",
       "properties": {
@@ -5196,6 +5292,14 @@
           "minLength": 1,
           "pattern": "^[^\\r\\n]*$",
           "type": "string"
+        },
+        "versions": {
+          "description": "Every version, newest first (this one), when it has more than one.",
+          "items": {
+            "$ref": "#/$defs/ChatFileVersion"
+          },
+          "maxItems": 50,
+          "type": "array"
         }
       },
       "required": [
@@ -9350,7 +9454,7 @@
           "type": "string"
         },
         "returnTo": {
-          "description": "Where this app listens on its own computer, `http://127.0.0.1:<port>/<path>`: a self-hosted hub sends the browser\non to it, and the app finishes with `oauth_finish`. A self-hosted hub refuses a start without one.",
+          "description": "Where this app listens on its own computer, `http://127.0.0.1:<port>/<path>`, or the phone app's `fleetd://oauth/callback`: a self-hosted hub sends the browser\non to it, and the app finishes with `oauth_finish`. A self-hosted hub refuses a start without one.",
           "maxLength": 200,
           "minLength": 1,
           "pattern": "^[^\\r\\n]*$",
@@ -11099,6 +11203,13 @@
         },
         "role": {
           "$ref": "defs.json#/$defs/HubRole"
+        },
+        "workspace": {
+          "description": "What the inviter's app calls this workspace: the opened invite says it before the person joins.",
+          "maxLength": 80,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
         }
       },
       "type": "object"
@@ -12408,7 +12519,7 @@
           "description": "A saved HTTP or SSE server of a project."
         },
         "returnTo": {
-          "description": "Where this app listens on its own computer, `http://127.0.0.1:<port>/<path>`: a self-hosted hub sends the browser\non to it, and the app finishes with `oauth_finish`. A self-hosted hub refuses a start without one.",
+          "description": "Where this app listens on its own computer, `http://127.0.0.1:<port>/<path>`, or the phone app's `fleetd://oauth/callback`: a self-hosted hub sends the browser\non to it, and the app finishes with `oauth_finish`. A self-hosted hub refuses a start without one.",
           "maxLength": 200,
           "minLength": 1,
           "pattern": "^[^\\r\\n]*$",
@@ -13142,6 +13253,12 @@
         },
         "attachment_get.output": {
           "$ref": "#/$defs/AttachmentGetOutput"
+        },
+        "attachment_remove.input": {
+          "$ref": "#/$defs/AttachmentRemoveInput"
+        },
+        "attachment_remove.output": {
+          "$ref": "#/$defs/AttachmentRemoveOutput"
         },
         "attachment_link.input": {
           "$ref": "#/$defs/AttachmentLinkInput"
@@ -14325,6 +14442,12 @@
         "requests_list.output": {
           "$ref": "#/$defs/RequestsListOutput"
         },
+        "pr_merge.input": {
+          "$ref": "#/$defs/PrMergeInput"
+        },
+        "pr_merge.output": {
+          "$ref": "#/$defs/PrMergeOutput"
+        },
         "pr_priority.input": {
           "$ref": "#/$defs/PrPriorityInput"
         },
@@ -14637,6 +14760,18 @@
         "timings_report.output": {
           "$ref": "#/$defs/TimingsReportOutput"
         },
+        "tool_options_get.input": {
+          "$ref": "#/$defs/ToolOptionsGetInput"
+        },
+        "tool_options_get.output": {
+          "$ref": "#/$defs/ToolOptionsGetOutput"
+        },
+        "tool_options_set.input": {
+          "$ref": "#/$defs/ToolOptionsSetInput"
+        },
+        "tool_options_set.output": {
+          "$ref": "#/$defs/ToolOptionsSetOutput"
+        },
         "usage_resume.input": {
           "$ref": "#/$defs/UsageResumeInput"
         },
@@ -14787,6 +14922,12 @@
         "work_list.output": {
           "$ref": "#/$defs/WorkListOutput"
         },
+        "workspace_find.input": {
+          "$ref": "#/$defs/WorkspaceFindInput"
+        },
+        "workspace_find.output": {
+          "$ref": "#/$defs/WorkspaceFindOutput"
+        },
         "workspace_usage.input": {
           "$ref": "#/$defs/WorkspaceUsageInput"
         },
@@ -14869,6 +15010,8 @@
         "artifacts_list.output",
         "attachment_get.input",
         "attachment_get.output",
+        "attachment_remove.input",
+        "attachment_remove.output",
         "attachment_link.input",
         "attachment_link.output",
         "attachment_part.input",
@@ -15261,6 +15404,8 @@
         "replay_answer_set.output",
         "requests_list.input",
         "requests_list.output",
+        "pr_merge.input",
+        "pr_merge.output",
         "pr_priority.input",
         "pr_priority.output",
         "review_amend.input",
@@ -15365,6 +15510,10 @@
         "timings_get.output",
         "timings_report.input",
         "timings_report.output",
+        "tool_options_get.input",
+        "tool_options_get.output",
+        "tool_options_set.input",
+        "tool_options_set.output",
         "usage_resume.input",
         "usage_resume.output",
         "usage_status.input",
@@ -15415,6 +15564,8 @@
         "work_done.output",
         "work_list.input",
         "work_list.output",
+        "workspace_find.input",
+        "workspace_find.output",
         "workspace_usage.input",
         "workspace_usage.output",
         "workstream_list.input",
@@ -16700,6 +16851,10 @@
         },
         "workstreamId": {
           "$ref": "defs.json#/$defs/WorkstreamId"
+        },
+        "workstreamTitle": {
+          "description": "The order's own title; `title` is the PR's. Absent with no order, and from older services.",
+          "type": "string"
         }
       },
       "required": [
@@ -19334,7 +19489,7 @@
       "x-open": true
     },
     "PrHeldFor": {
-      "description": "Who a PR the merge train leaves alone waits for: a person to merge it on GitHub (its bot's Who merges\nand risk rules), its `hold` label to come off, a person's approval its base requires, or a review limit choice.",
+      "description": "Who a PR the merge train leaves alone waits for: a person to merge it (its bot's Who merges\nand risk rules), its `hold` label to come off, a person's approval its base requires, or a review limit choice.",
       "enum": [
         "person",
         "hold",
@@ -19431,6 +19586,15 @@
     "PrQueue": {
       "description": "Where the PR stands in fleetd's merge queue. Absent from a PR fleetd doesn't land.",
       "properties": {
+        "askedBy": {
+          "$ref": "defs.json#/$defs/PersonRef",
+          "description": "Who pressed Merge on it in the app, while the train merges it for them."
+        },
+        "canMerge": {
+          "const": true,
+          "description": "It is reviewed, its checks pass and it waits only for a person to merge it, who the caller is: `pr_merge` does. Absent on older hubs.",
+          "type": "boolean"
+        },
         "changeId": {
           "$ref": "defs.json#/$defs/ChangeId"
         },
@@ -22820,6 +22984,42 @@
         }
       ],
       "x-open": true
+    },
+    "PrMergeInput": {
+      "description": "A person merges a PR that waits for one (`PrQueue.canMerge`): the merge train does it for them, with every check it makes.",
+      "properties": {
+        "number": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "repo": {
+          "$ref": "defs.json#/$defs/GitRepo"
+        }
+      },
+      "required": [
+        "repo",
+        "number"
+      ],
+      "type": "object"
+    },
+    "PrMergeOutput": {
+      "properties": {
+        "asked": {
+          "const": true,
+          "type": "boolean"
+        },
+        "next": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "asked"
+      ],
+      "type": "object"
     },
     "PrPriorityInput": {
       "properties": {
@@ -26919,6 +27119,10 @@
         "compare": {
           "$ref": "#/$defs/Period"
         },
+        "filters": {
+          "$ref": "#/$defs/TimeFilters",
+          "default": {}
+        },
         "scope": {
           "$ref": "#/$defs/TimeScope"
         },
@@ -26946,6 +27150,10 @@
         },
         "next": {
           "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/AgentRole",
+          "description": "The role the findings were narrowed to; absent without one, and from services that can't narrow them."
         },
         "truncated": {
           "type": "boolean"
@@ -27082,6 +27290,26 @@
           "minimum": 0,
           "type": "integer"
         },
+        "check": {
+          "description": "Only the runs of this CI check, by its exact name.",
+          "maxLength": 200,
+          "type": "string"
+        },
+        "filters": {
+          "$ref": "#/$defs/TimeFilters",
+          "default": {}
+        },
+        "ids": {
+          "description": "Only these spans, as a finding or a path names them; `rule` is then not needed.",
+          "items": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 500,
+          "minItems": 1,
+          "type": "array"
+        },
         "kinds": {
           "items": {
             "$ref": "#/$defs/SpanKind"
@@ -27089,6 +27317,11 @@
           "maxItems": 64,
           "minItems": 1,
           "type": "array"
+        },
+        "label": {
+          "description": "Only spans with exactly this label; with `rule: \"slow_commands\"`, every run of that command.",
+          "maxLength": 500,
+          "type": "string"
         },
         "limit": {
           "default": 200,
@@ -27128,6 +27361,10 @@
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer"
+        },
+        "role": {
+          "$ref": "#/$defs/AgentRole",
+          "description": "The role the spans were narrowed to; absent without one, and from services that can't narrow them."
         },
         "spans": {
           "items": {
@@ -27788,6 +28025,189 @@
       },
       "required": [
         "state"
+      ],
+      "type": "object"
+    },
+    "ToolOptionsDrop": {
+      "description": "What a start of a coding tool on a machine left out of its flags and variables: the tool no longer takes them.",
+      "properties": {
+        "at": {
+          "$ref": "defs.json#/$defs/Timestamp"
+        },
+        "machineId": {
+          "$ref": "defs.json#/$defs/MachineId"
+        },
+        "names": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 50,
+          "description": "`--search`, `HTTPS_PROXY`: never a value."
+        }
+      },
+      "required": [
+        "at",
+        "machineId",
+        "names"
+      ],
+      "type": "object"
+    },
+    "ToolOptionsEntry": {
+      "description": "The command-line flags and environment variables fleetd starts one coding tool with beside its own.",
+      "properties": {
+        "dropped": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ToolOptionsDrop"
+          },
+          "maxItems": 500,
+          "description": "Absent: every machine's last start took them all."
+        },
+        "flags": {
+          "type": "string",
+          "maxLength": 2000,
+          "description": "As typed; empty for none."
+        },
+        "name": {
+          "type": "string"
+        },
+        "tool": {
+          "type": "string",
+          "description": "`claude`, `codex`, `antigravity`, `grok`, `opencode`, or one from a newer hub."
+        },
+        "variables": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ToolOptionsVariable"
+          },
+          "maxItems": 30
+        }
+      },
+      "required": [
+        "flags",
+        "name",
+        "tool",
+        "variables"
+      ],
+      "type": "object"
+    },
+    "ToolOptionsGetInput": {
+      "type": "object"
+    },
+    "ToolOptionsGetOutput": {
+      "properties": {
+        "canEdit": {
+          "type": "boolean",
+          "description": "The caller may change them: an owner or admin."
+        },
+        "next": {
+          "type": "string"
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ToolOptionsEntry"
+          },
+          "maxItems": 50,
+          "description": "Every coding tool fleetd runs."
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "canEdit",
+        "tools"
+      ],
+      "type": "object"
+    },
+    "ToolOptionsSetInput": {
+      "description": "One coding tool's flags and variables as they are to be, in place of the saved ones: a variable not named here goes.",
+      "properties": {
+        "flags": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "tool": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "variables": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ToolOptionsSetVariable"
+          },
+          "maxItems": 30
+        }
+      },
+      "required": [
+        "flags",
+        "tool",
+        "variables"
+      ],
+      "type": "object"
+    },
+    "ToolOptionsSetOutput": {
+      "properties": {
+        "failure": {
+          "type": "string",
+          "description": "Why nothing was saved: what the tool said as it was started with them."
+        },
+        "next": {
+          "type": "string"
+        },
+        "tool": {
+          "$ref": "#/$defs/ToolOptionsEntry",
+          "description": "As it is now."
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "tool"
+      ],
+      "type": "object"
+    },
+    "ToolOptionsSetVariable": {
+      "description": "A variable as it is to be.",
+      "properties": {
+        "name": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "sealed": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ClaudeSeal"
+          },
+          "maxItems": 500,
+          "description": "Its value, sealed to each machine. Absent: the saved one stays."
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "ToolOptionsVariable": {
+      "description": "A variable a coding tool starts with. Its value is on the machines alone and never shown.",
+      "properties": {
+        "missingOn": {
+          "type": "array",
+          "items": {
+            "$ref": "defs.json#/$defs/MachineId"
+          },
+          "maxItems": 500,
+          "description": "Machines without its value yet."
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
       ],
       "type": "object"
     },
@@ -30055,6 +30475,217 @@
       ],
       "type": "object"
     },
+    "WorkspaceFindInput": {
+      "properties": {
+        "limit": {
+          "default": 6,
+          "maximum": 20,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "words": {
+          "description": "Words and \"quoted phrases\", read as `chat_find` reads them: every one must be in the title, name or text.",
+          "maxLength": 200,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "words"
+      ],
+      "type": "object"
+    },
+    "WorkspaceFindLine": {
+      "description": "The words' place in a report's or a file's text: one line around the first of them, as a ChatFindHit's.",
+      "properties": {
+        "marks": {
+          "description": "Where the words are in `text`: `[start, end)` in UTF-16 code units, sorted, not overlapping.",
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "minimum": 0,
+                "type": "integer"
+              }
+            ],
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "marks"
+      ],
+      "type": "object"
+    },
+    "WorkspaceFindMessage": {
+      "properties": {
+        "hit": {
+          "$ref": "#/$defs/ChatFindHit"
+        },
+        "projectRef": {
+          "$ref": "defs.json#/$defs/ProjectRef"
+        }
+      },
+      "required": [
+        "projectRef",
+        "hit"
+      ],
+      "type": "object"
+    },
+    "WorkspaceFindReport": {
+      "description": "A report holding every word, by its newest version.",
+      "properties": {
+        "at": {
+          "$ref": "defs.json#/$defs/Timestamp"
+        },
+        "format": {
+          "$ref": "defs.json#/$defs/ArtifactFormat"
+        },
+        "line": {
+          "$ref": "#/$defs/WorkspaceFindLine"
+        },
+        "name": {
+          "$ref": "defs.json#/$defs/ArtifactName"
+        },
+        "projectRef": {
+          "$ref": "defs.json#/$defs/ProjectRef"
+        },
+        "title": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "titleMarks": {
+          "description": "Where the words are in `title`.",
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "minimum": 0,
+                "type": "integer"
+              }
+            ],
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "version": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "projectRef",
+        "name",
+        "version",
+        "title",
+        "titleMarks",
+        "format",
+        "at"
+      ],
+      "type": "object"
+    },
+    "WorkspaceFindFile": {
+      "description": "A file holding every word, by its newest version. One whose text the workspace can't read (a PDF, an image) is found by its name.",
+      "properties": {
+        "file": {
+          "$ref": "#/$defs/ChatFile"
+        },
+        "line": {
+          "$ref": "#/$defs/WorkspaceFindLine"
+        },
+        "nameMarks": {
+          "description": "Where the words are in the file's name.",
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "minimum": 0,
+                "type": "integer"
+              }
+            ],
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "projectRef": {
+          "$ref": "defs.json#/$defs/ProjectRef"
+        }
+      },
+      "required": [
+        "projectRef",
+        "file",
+        "nameMarks"
+      ],
+      "type": "object"
+    },
+    "WorkspaceFindOutput": {
+      "description": "`workspace_find`: what holds every word in the bots the caller may read, archived ones left out.",
+      "properties": {
+        "files": {
+          "description": "The words in the name first, then newest.",
+          "items": {
+            "$ref": "#/$defs/WorkspaceFindFile"
+          },
+          "type": "array"
+        },
+        "indexing": {
+          "enum": [
+            true
+          ],
+          "description": "The workspace is still indexing older ones: they may be missing.",
+          "type": "boolean"
+        },
+        "messages": {
+          "description": "Newest first.",
+          "items": {
+            "$ref": "#/$defs/WorkspaceFindMessage"
+          },
+          "type": "array"
+        },
+        "reports": {
+          "description": "The words in the title first, then newest.",
+          "items": {
+            "$ref": "#/$defs/WorkspaceFindReport"
+          },
+          "type": "array"
+        },
+        "next": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "messages",
+        "reports",
+        "files"
+      ],
+      "type": "object"
+    },
     "WorkspaceUsageInput": {
       "properties": {
         "days": {
@@ -30199,7 +30830,7 @@
       "type": "object"
     },
     "WorkspaceUsageOutput": {
-      "description": "Settings › Workspace › Usage: for the workspace's owners and admins only.",
+      "description": "Settings › Workspace › Usage, whole for the workspace's owners and admins only; a member's own device gets their own counts alone (`members` and `total`), nobody else's.",
       "properties": {
         "billedSince": {
           "$ref": "defs.json#/$defs/Timestamp",

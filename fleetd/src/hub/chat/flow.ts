@@ -27,6 +27,7 @@ import { endedTurnInputs } from "../../shared/turn_inputs.ts";
 import { zone } from "../attention/index.ts";
 import { chipCatalog, chipError } from "../../shared/model_chips.ts";
 import { isHuman, requireRole } from "../api/grants.ts";
+import { beforeHello } from "../projects/hello.ts";
 import { offered } from "../projects/picks.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Caller } from "../api/registry.ts";
@@ -40,16 +41,19 @@ import { interruptNow } from "../executor/projects.ts";
 import * as attachments from "../intake/attachments.ts";
 import { LEAD_FRESH_AFTER_MS, leads, RECENT_CHAT_ROWS } from "../leads/index.ts";
 import { archivedNote } from "../leads/lead_wakes.ts";
-import { CONNECT_MODEL } from "../leads/placement.ts";
+import { CONNECT_MODEL, noModelOnSaid } from "../leads/placement.ts";
 import { leadWiring } from "../leads/ports.ts";
 import { itemLine } from "../leads/recap.ts";
 import { leadEventsRef } from "../leads/start_retry.ts";
 import { type StoredLead, threadMachineOf, threadOf } from "../leads/stored.ts";
 import { requireHuman } from "../leads/seams.ts";
 import { ofPerson, setZone, stamp } from "../leads/zone.ts";
+import { mcpServers } from "../mcp_servers/index.ts";
 import { automations } from "../automations/index.ts";
 import { allowPasted } from "../project_lead/tools.ts";
-import { writer as writerName } from "../people/store.ts";
+import { actorOf, botOf } from "../audit/record.ts";
+import { auditLog } from "../audit/store.ts";
+import { people, roster, writer as writerName } from "../people/store.ts";
 import { prompts, type PromptSet } from "../prompts/store.ts";
 import { type SendResult, writeQueue } from "../queue/index.ts";
 import { descriptionOf } from "../skills/frontmatter.ts";
@@ -71,10 +75,10 @@ import { parts as partsOf, unshown as unshownBlocks } from "./parts.ts";
 import { asksQuestion, type Reach } from "./rules.ts";
 import { OFFER_SOURCE, offerOptions, tapped } from "../watchers/checkin.ts";
 import { stopOrder } from "./stop.ts";
-import { forLead, interruptedLine, stopLine } from "./lead_text.ts";
+import { forLead, interruptedLine, stopKept, stopLine } from "./lead_text.ts";
 import { announceMention, resolveMentions } from "./mentions.ts";
 import { standing, dropFact, reconcileAsks } from "./asks.ts";
-import { dueAskOf, interruptedLeft, interrupting, openFor, unanswered, unansweredLater } from "./unanswered.ts";
+import { dueAskOf, interruptedLeft, interrupting, openFor, othersGoOn, unanswered, unansweredLater } from "./unanswered.ts";
 import { addressedIds, answerIds, answerMarker, answerQuote, markAnswers } from "./answers.ts";
 import { answerFinder } from "./stored_answers.ts";
 import { askExpired, checkOwed, resumeOwed } from "../leads/owed.ts";
@@ -663,6 +667,7 @@ type Gone = { message: ChatMessage; waiting?: string };
  */
 async function go(hub: Hub, r: ProjectRef, message: ChatMessage, now: boolean, triedMove = false, again?: string): Promise<Gone> {
   const area = leads(hub);
+  if (area.noModel(r)) return { message, waiting: `${noModelOnSaid()} Your message goes in by itself then.` };
   const waiting = () => ({ message, waiting: area.switchError(r) ?? "Switching lead models. Your message will go to the new lead." });
   if (area.records.handingOff(r)) {
     // The change stays pending on a failed launch. A new message (or held-delivery retry) tries it again without
@@ -734,8 +739,10 @@ async function go(hub: Hub, r: ProjectRef, message: ChatMessage, now: boolean, t
     const storedLead = area.records.leadGet(r);
     const thread = storedLead ? threadOf(storedLead) : { machineId: r.machineId, threadId: lead.threadId };
     const stopStep = now && lead.state === "working";
+    // A new bot's hello gives way to the person's first message, which it would otherwise greet past.
+    const hello = message.author === "human" && beforeHello(hub, r, thread.threadId);
     try {
-      const { queued, chatReleased } = await deliver(hub, r, thread, message, stopStep, again);
+      const { queued, chatReleased } = await deliver(hub, r, thread, message, stopStep || hello, again);
       const delivery: ChatDelivery = queued
         ? "queued"
         : lead.state === "working"
@@ -806,7 +813,7 @@ export function machineAway(hub: Hub, m: MachineId): string | undefined {
   }
   if (!writeQueue(hub).isConnected(m)) {
     const name = machine.name.trim() === "" ? m : machine.name;
-    return `${name} isn't connected, so your message waits and goes in once it is. If ${name} is on, Repair it in ${settingsPath()} › Machines on desktop or web.`;
+    return `${name} isn't connected, so your message waits and goes in once it is. If ${name} is on, Repair it in ${settingsPath()} › Machines on a computer.`;
   }
   return undefined;
 }
@@ -987,7 +994,7 @@ export async function showRequest(hub: Hub, id: string): Promise<void> {
   const r = projectOf(request);
   try {
     await ensure(hub, r);
-    const item = chatItem(request);
+    const item = chatItem(request, people(hub).count() > 1);
     if (!chat(hub).updateItem(request.requestId, item)) chat(hub).item(r, item, requestFor(hub, request));
     state(hub, r);
   } catch (error) {
@@ -1120,30 +1127,93 @@ export function bindUnlistedUsageInputs(hub: Hub, thread: ThreadRef, request: st
   if (unanswered.length) bindInput(hub, lead.projectRef, thread, sendRunId(thread, request), { kind: "unknown", unanswered });
 }
 
-/** Stops the lead's turn, including one held on a permission prompt or parked at a usage limit. */
-export async function stopLead(hub: Hub, r: ProjectRef): Promise<boolean> {
+/** Who pressed Stop, as the chat's line says it: a name, or "You" on a one-person hub. */
+const stopperName = (hub: Hub, by: PersonRef | undefined) => (roster(hub.db).length === 0 ? "You" : by?.name ?? "Someone");
+
+/** The line a Stop keeps in the chat, which it gives back, and its row in the audit log. */
+function keepStop(hub: Hub, r: ProjectRef, by: Caller, lead: boolean | undefined, cancelled: number): string {
+  const { person } = by;
+  const text = stopKept(stopperName(hub, person), lead, cancelled);
+  chat(hub).add(r, { author: "system", stop: true, text, ...(person ? { person } : {}) });
+  const bot = botOf(hub, r);
+  const failed = lead === undefined;
+  auditLog(hub).record({
+    kind: "bot.stopped",
+    actor: actorOf(hub, by),
+    bot,
+    target: bot?.name ?? "a bot",
+    outcome: failed ? "failed" : "ok",
+    summary: failed ? `Tried to stop the bot "${bot?.name}", which went on working` : `Stopped the bot "${bot?.name}"`,
+  });
+  return text;
+}
+
+/** Stops no computer confirmed, by lead thread: what is left to do if the turn still ends stopped (`stopLanded`). */
+const unconfirmed = (hub: Hub) => hub.area("chat_unconfirmed_stops", () => new Map<string, () => void>());
+const threadKey = (t: ThreadRef) => `${t.machineId}/${t.threadId}`;
+
+/** A lead's run ended: a Stop it was late to take is done now, one it never took is over. */
+function stopLanded(hub: Hub, thread: ThreadRef, type: HubEventType): void {
+  const finish = unconfirmed(hub).get(threadKey(thread));
+  if (!finish) return;
+  unconfirmed(hub).delete(threadKey(thread));
+  if (type === "thread.interrupted") finish();
+}
+
+/**
+ * Stops the lead's turn, including one held on a permission prompt or parked at a usage limit. What the presser (`by`)
+ * asked in it is over; what others asked goes on by itself (`othersGoOn`). Throws when its computer didn't say it stopped.
+ */
+export async function stopLead(hub: Hub, r: ProjectRef, by?: Caller): Promise<boolean> {
   const lead = leads(hub).records.leadGet(r);
   if (!lead) return false;
   const thread = threadOf(lead);
   const attempts = new Map(stopping(hub, lead).map((m) => [m.messageId, resends(hub).get(m.messageId) ?? 0]));
-  if (midTurn(hub, thread)) await interruptNow(hub, thread);
-  else if (!(await usage(hub).stopParked(thread, r.projectId))) return false;
-  const c = chat(hub);
-  hub.db.transaction(() => {
-    for (const m of [...c.open(r, RECENT_CHAT_ROWS), ...c.held(r)]) {
-      if (attempts.get(m.messageId) !== (resends(hub).get(m.messageId) ?? 0)) continue;
-      writeQueue(hub).retireChat(thread, m.messageId);
-      c.release(m);
-      delete m.waitingOn;
-      delete m.payerWait;
-      c.setTurnEnd(m, { turnStopped: true });
+  const seq = events(hub).head() + 1;
+  const finish = () => {
+    // Pressed on a device that is nobody's, whose request it was meant for can't be told: all of them stop.
+    const all = roster(hub.db).length === 0 || !by?.person;
+    const own = (m: ChatMessage) => all || m.person?.personId === by?.person?.personId;
+    const cut = new Set<string>();
+    const c = chat(hub);
+    hub.db.transaction(() => {
+      for (const m of [...c.open(r, RECENT_CHAT_ROWS), ...c.held(r)]) {
+        if (attempts.get(m.messageId) !== (resends(hub).get(m.messageId) ?? 0)) continue;
+        writeQueue(hub).retireChat(thread, m.messageId, own(m));
+        c.release(m);
+        if (!own(m)) {
+          cut.add(m.messageId);
+          continue;
+        }
+        delete m.waitingOn;
+        delete m.payerWait;
+        c.setTurnEnd(m, { turnStopped: true });
+      }
+      othersGoOn(hub, r, thread, seq, cut, own);
+    });
+  };
+  if (midTurn(hub, thread)) {
+    try {
+      await interruptNow(hub, thread);
+    } catch (error) {
+      // Its answer was lost, not the stop.
+      if ((events(hub).latestOf("thread.interrupted", thread)?.seq ?? 0) < seq) {
+        unconfirmed(hub).set(threadKey(thread), () => {
+          finish();
+          const label = by ? keepStop(hub, r, by, true, 0) : stopLine(true, 0, 0, []).text;
+          chat(hub).activity(r, { kind: "stop", label, endsWait: true });
+        });
+        throw error;
+      }
     }
-  });
+  } else if (!(await usage(hub).stopParked(thread, r.projectId))) return false;
+  unconfirmed(hub).delete(threadKey(thread));
+  finish();
   return true;
 }
 
 /** What one stop did: orders stopped, agents cancelled, whether the lead's turn or an agent stopped, and its line. */
-type Stopped = { orders: number; agents: number; any: boolean; text: string };
+type Stopped = { orders: number; agents: number; any: boolean; text: string; lead: boolean | undefined };
 
 /**
  * The one stop behind the chat's Stop and `project_stop`: the lead's turn is interrupted, every open order of the
@@ -1151,10 +1221,10 @@ type Stopped = { orders: number; agents: number; any: boolean; text: string };
  * project is cancelled, and the line says what stopped and what still runs.
  */
 async function stopAll(hub: Hub, caller: Caller, r: ProjectRef, reason: string | undefined): Promise<Stopped> {
-  // The lead first, so it starts no new agents while they stop. Undefined: its machine didn't answer.
+  // The lead first, so it starts no new agents while they stop. Undefined: it may still work.
   let lead: boolean | undefined;
   try {
-    lead = await stopLead(hub, r);
+    lead = await stopLead(hub, r, caller);
   } catch (error) {
     console.warn("stop: lead not interrupted:", error instanceof Error ? error.message : error);
   }
@@ -1183,7 +1253,18 @@ async function stopAll(hub: Hub, caller: Caller, r: ProjectRef, reason: string |
     }
   }
   const left = tasks?.live?.(r)?.length ?? 0;
-  return { orders, agents: cancelled, ...stopLine(lead, cancelled, left, offTrain) };
+  return { orders, agents: cancelled, lead, ...stopLine(lead, cancelled, left, offTrain) };
+}
+
+/** The chat and Activity say what a stop did and who pressed it; one the lead went on after is the caller's error too. */
+function tellStopped(hub: Hub, r: ProjectRef, by: Caller, done: Stopped): void {
+  const kept = done.any || done.lead === undefined ? keepStop(hub, r, by, done.lead, done.agents) : undefined;
+  // With nothing to say beyond the kept line, the status has its words, and the apps show them once (`keptStop`).
+  const label = kept !== undefined && done.text === stopLine(done.lead, done.agents, 0, []).text ? kept : done.text;
+  // An interrupted turn is never asked again, so it ends the wait on the person's message. One still working doesn't.
+  chat(hub).activity(r, { kind: "stop", label, ...(done.lead === undefined ? { tone: "warning" } : { endsWait: true }) });
+  state(hub, r);
+  if (done.lead === undefined) throw new ToolError("failed", done.text, "Press Stop again. If it keeps working, check that its computer is online.");
 }
 
 /** Recent `chat_stop` results by source (`stop:<keyId>:<clientRequestId>`), so retries are idempotent without chat rows. */
@@ -1199,10 +1280,9 @@ export async function chatStop(hub: Hub, caller: Caller, input: ChatStopInput): 
   if (prior) return { stopped: prior.stopped, summary: prior.summary };
   const done = await stopAll(hub, caller, r, undefined);
   await ensure(hub, r);
+  tellStopped(hub, r, caller, done);
   if (seen.size > 500) seen.clear();
   seen.set(source, { stopped: done.any, summary: done.text });
-  chat(hub).activity(r, { kind: "stop", label: done.text, endsWait: true });
-  state(hub, r);
   return { stopped: done.any, summary: done.text };
 }
 
@@ -1212,16 +1292,25 @@ export async function projectStop(hub: Hub, caller: Caller, input: ProjectStopIn
   stopCaller(caller, "project_stop", r);
   const done = await stopAll(hub, caller, r, input.reason);
   await ensure(hub, r);
-  // Like chat_stop, it ends the wait on the person's message: an interrupted turn is never asked again.
-  chat(hub).activity(r, { kind: "stop", label: done.text, endsWait: true });
-  state(hub, r);
+  tellStopped(hub, r, caller, done);
   return { cancelled: done.agents, summary: done.text, next: "Tell the lead in the chat what to do next.", stopped: done.orders };
 }
 
-/** A lead's reply is final: the blocks in it that didn't show, in one line with its next wake. */
-function unshown(hub: Hub, r: ProjectRef, text: string): void {
-  const line = unshownBlocks(text);
-  if (line !== undefined) leads(hub).wakes.trigger(r, { kind: "line", line: "quiet", text: line });
+/** The chat's asks for a service's Connect button go once this bot has it: now, or already as the ask landed. */
+export function settleConnects(hub: Hub, { machineId, projectId }: ProjectRef): void {
+  const r = { machineId, projectId };
+  if (chat(hub).settleConnects(r, (service) => mcpServers(hub).connected(r, service).length > 0)) state(hub, r);
+}
+
+export function settleEveryBot(hub: Hub): void {
+  for (const r of store(hub).projectsList()) settleConnects(hub, r);
+}
+
+/** A lead's reply is final: a block in it that didn't show wakes the lead to fix it; one that showed otherwise than written, with its next wake. */
+function unshown(hub: Hub, r: ProjectRef, { text, parts }: ChatMessage): void {
+  if (parts?.some((p) => p.block?.kind === "ask" && p.block.connect !== undefined)) settleConnects(hub, r);
+  const told = unshownBlocks(text);
+  if (told !== undefined) leads(hub).wakes.trigger(r, { kind: "line", line: told.failed ? "event" : "quiet", text: told.line });
 }
 
 /** The thread's run ended: not running, and not paused on a request it resumes from. */
@@ -1287,7 +1376,7 @@ export async function mirror(
     try {
       const existing = c.bySource(r, m.source ?? "");
       if (existing) {
-        if (existing.state === "streaming") unshown(hub, r, c.finish(existing, m.text ?? "").text);
+        if (existing.state === "streaming") unshown(hub, r, c.finish(existing, m.text ?? ""));
         continue;
       }
       // A turn's final text that only repeats the `reply` it posted last, to the same messages, with no message of the
@@ -1328,7 +1417,7 @@ export async function mirror(
       const added = c.add(r, old ? { ...fresh, history: "lead_message" } : { ...fresh, reach });
       if (added.created && !old && added.message.author === "lead") {
         landed = true;
-        unshown(hub, r, added.message.text);
+        unshown(hub, r, added.message);
       }
     } catch (error) {
       console.warn("chat: lead message not added:", error);
@@ -1475,11 +1564,13 @@ const FOLLOWED: HubEventType[] = [
   "thread.waiting",
   "lead.started",
   "machine.online",
+  "ai_connections.changed",
   "write.expired",
   "write.waiting",
   "write.delivered",
   "request.opened",
   "request.updated",
+  "mcp.oauth",
 ];
 
 /** The events that end a lead's run. */
@@ -1493,6 +1584,11 @@ async function onEvent(hub: Hub, event: HubEvent): Promise<void> {
     case "request.updated": {
       const id = (event.data as { requestId?: unknown } | undefined)?.requestId;
       if (typeof id === "string") await showRequest(hub, id);
+      return;
+    }
+    case "mcp.oauth": {
+      if ((event.data as { status?: unknown } | undefined)?.status !== "connected") return;
+      settleEveryBot(hub);
       return;
     }
     case "write.expired": {
@@ -1510,6 +1606,10 @@ async function onEvent(hub: Hub, event: HubEvent): Promise<void> {
       return waitsForMachine(hub, event.data, event.machineId);
     case "write.delivered":
       return waitsForMachine(hub, event.data, undefined);
+    case "ai_connections.changed":
+      // A model switched on may be the one a held message waits for.
+      for (const r of chat(hub).heldProjects()) if (!leads(hub).noModel(r)) await sendHeld(hub, r);
+      return;
     case "machine.online": {
       const machine = event.machineId;
       if (machine === undefined) return;
@@ -1559,6 +1659,7 @@ function owed(hub: Hub, r: ProjectRef, thread: ThreadRef, replies: ReadonlyMap<s
 
 /** A lead run's end or other move: its message lands, an unanswered message is asked for, the reply that closed an order is stamped. */
 async function ended(hub: Hub, r: ProjectRef, thread: ThreadRef, event: HubEvent): Promise<void> {
+  if (RUN_ENDS.includes(event.type)) stopLanded(hub, thread, event.type);
   const replies = new Map<string, string>();
   // The runs ended before the read begins are the ones it has the replies of.
   const through = events(hub).head();

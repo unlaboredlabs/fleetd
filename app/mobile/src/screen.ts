@@ -72,19 +72,19 @@ export const liveNow = (s: BrowserSession): boolean =>
 
 /**
  * Whether a screen has a card in its chat: only while its agent asks the person to take over (a captcha, a sign-in)
- * and waits, or it ended while it asked, before the person took it over, until they ask its agent again from the card.
- * Once the person took it, it was handed back or it ended otherwise, the card is gone, as every other screen's, old
+ * and waits, taken over or not, until they hand it back (the hub drops `takeoverReason` once a person has it, and keeps
+ * `asked`); or it ended while it asked, before the person took it over, until they ask its agent again from the card.
+ * Once it was handed back or it ended otherwise, the card is gone, as every other screen's, old
  * ones too: the live ones are in the bar's mark and its sheet (screens/ScreenCards.tsx), the rest on its agent's page
  * and in the sheet.
  */
 export const inChat = (s: BrowserSession): boolean =>
-  s.state === "live" ? s.control === "agent" && s.takeoverReason !== undefined : s.endedAsking !== undefined && s.endedAsking.askedAgain === undefined;
-
-/** A screen as a hub that keeps its ask sends it: `asked` (contracts BrowserSession) from its first request_takeover on. */
-type MaybeAsked = BrowserSession & { readonly asked?: { readonly at: string; readonly reason: string } };
+  s.state === "live"
+    ? s.control === "human" ? s.asked !== undefined && s.openedBy === undefined : s.control === "agent" && s.takeoverReason !== undefined
+    : s.endedAsking !== undefined && s.endedAsking.askedAgain === undefined;
 
 /** Where a screen's card stands in its thread: when its ask began (a new ask after a hand back begins anew; an older hub keeps no `asked`: when it opened). */
-const chatAt = (s: BrowserSession): string => (s as MaybeAsked).asked?.at ?? s.startedAt;
+const chatAt = (s: BrowserSession): string => s.asked?.at ?? s.startedAt;
 
 /** One ask of one screen: a new ask of the same screen is another. */
 export const askOf = (s: BrowserSession): string => `${s.sessionId} ${chatAt(s)}`;

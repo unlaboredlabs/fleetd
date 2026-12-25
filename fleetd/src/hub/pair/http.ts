@@ -176,6 +176,29 @@ export const pair: Route = async (req, { hub, ip: peer }) => {
 };
 
 /**
+ * `POST /pair/look`: what an invite's code invites to, for the app to show before Join. It burns nothing; a code this
+ * workspace doesn't know counts as a wrong one, under /pair's own limit.
+ */
+export const pairLook: Route = async (req, { hub, ip: peer }) => {
+  const ip = clientOf(hub, req, peer);
+  const now = hub.clock.now();
+  const limit = limiter(hub);
+  if (limit.blocked(ip, now)) {
+    return pairError(429, "pair_rate_limited", "too many wrong pairing codes from this address", "Wait a minute, then try again.");
+  }
+  const request = await body(req, { code: "required" });
+  if (typeof request === "string") {
+    return pairError(400, "invalid", `expected {"code": "XXXX-XXXX"}: ${request}`, "Send the invite's code as JSON.");
+  }
+  const look = pairCodes(hub).look(request.code as string);
+  if (look === undefined) {
+    limit.failed(ip, now);
+    return pairError(401, "pair_code_invalid", "This link no longer works.", "It was used or has expired. Ask whoever sent it for a new one.");
+  }
+  return json(look === "code" ? { kind: "code" } : { kind: "invite", ...look });
+};
+
+/**
  * The machine a new Mac code is for: the hub's agents' Mac (the first by id, should there be two), else `mac`, else
  * `agents-mac` when a machine that isn't the Mac has that name.
  */

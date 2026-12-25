@@ -118,7 +118,7 @@ export const OPTIONS: ReadonlyArray<SettingsOption> = [
   { key: "projects.merges", label: "Who merges", tab: "rules", keywords: ["merge", "merge train", "pull request", "pr", "manual", "risk", "rules"] },
   { key: "projects.merge_mode", label: "How it merges", tab: "rules", keywords: ["merge", "merge train", "batch", "verify", "revert", "bisect", "ci", "up to date"] },
   { key: "projects.proof", label: "Check changes on screens before merge", tab: "rules", keywords: ["proof", "qa", "test", "user steps", "screens", "clip", "try"] },
-  { key: "projects.approvals", label: ASK_TITLE, tab: "rules", keywords: ["approvals", "checker", "approve", "ask me", "when unsure", "always", "never", "yolo", "auto"] },
+  { key: "projects.approvals", label: ASK_TITLE, tab: "rules", keywords: ["approvals", "checker", "approve", "ask me", "when unsure", "every send", "always", "never", "yolo", "auto"] },
   { key: "projects.mcp", label: "Bot connections", tab: "rules", keywords: ["what this bot uses", "this bot's connections"] },
   { key: "projects.payments", label: "Payments", tab: "rules", keywords: ["card", "credit card", "pay", "purchase", "buy", "book", "checkout", "1password"] },
   { key: "projects.signins", label: "Sign-ins", tab: "rules", keywords: ["browser", "sign in", "login", "logged in", "cookies", "forget", "sign out"] },
@@ -159,6 +159,7 @@ export const OPTIONS: ReadonlyArray<SettingsOption> = [
   { key: "ai.models", label: "Available models", tab: "ai", keywords: ["models to pick from", "switch on", "switch off", "enable", "disable", "model id", "custom model", "add a model", "gemini", "opus", "fable", "gpt"] },
   { key: "ai.providers", label: "Providers", tab: "ai", keywords: ["models to pick from", "available models", "switch on", "switch off", "enable", "disable", "add an endpoint", "endpoint", "address", "api key", "model id", "custom model", "add a model"] },
   { key: "ai.presets", label: "Presets", tab: "ai", keywords: ["slash", "composer", "effort", "speed"] },
+  { key: "ai.options", label: "Flags and variables", tab: "ai", keywords: ["custom flags", "command line", "cli", "arguments", "environment variables", "env", "proxy", "claude code", "codex", "antigravity", "grok build", "opencode"] },
   { key: "ai.agents", label: "Agents' model", tab: "ai", keywords: ["agents", "agent model", "default profile", "which profile for what", "model", "reasoning"] },
   page("hub.billing", ["billing", "payment", "pay", "stripe", "invoice", "card", "subscription"]),
   { key: "hub.billing.plan", label: "Plan", tab: "hub.billing", keywords: ["plan", "solo", "team", "scale", "upgrade", "subscription", "price"] },
@@ -211,7 +212,7 @@ const SELF_HOSTED: ReadonlyArray<string> = ["hub.listen", "admin.gitcafe", "admi
  * where Machines has no providers a team connects with its own key. Move to the cloud only where its row shows (`move`,
  * MoveToCloud.tsx's useMoveShown), and AI's Recommended setup only where it does (`setups`, setupsRead.ts's
  * useSetupsShown). Where a workspace takes endpoints (`endpoints`), a provider's models are on its own page, so Providers
- * stands in for Available models.
+ * stands in for Available models. Flags and variables only on one that takes them (`toolOptions`).
  */
 export const optionsFor = (
   administers: boolean,
@@ -223,12 +224,14 @@ export const optionsFor = (
   endpoints = false,
   analytics = false,
   desktop = true,
+  toolOptions = false,
 ): ReadonlyArray<SettingsOption> =>
   OPTIONS.filter(
     (o) =>
-      (administers || !isHubTab(o.tab)) &&
+      (administers || !isHubTab(o.tab) || o.key === "hub.people") &&
       (move || o.opens !== "move") &&
       (setups || o.key !== "ai.setup") &&
+      (toolOptions || o.key !== "ai.options") &&
       (analytics || (o.key !== "general.analytics" && o.key !== "general.replays")) &&
       (desktop || o.key !== "general.personal-computer") &&
       o.key !== (endpoints ? "ai.models" : "ai.providers") &&

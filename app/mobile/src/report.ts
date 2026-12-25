@@ -1,7 +1,7 @@
 // A report block's geometry on the phone, kept pure so it is unit-tested: the spec, its validator, numbers, colours and
 // the diagram's layout are the desktop's own (app/desktop/src/shared/reportBlocks); this is only how a phone's narrow
-// width fits them. A chart fits the width (no sideways scroll: that is the table view's), its x labels thinned to what
-// fits, its end labels kept only where they don't collide, and a finger's x (or y, on sideways bars) read as the point
+// width fits them. A chart fits the width (no sideways scroll: that is the table view's), dates and numbers along it
+// thinned to what fits and names never (Chart.tsx), its end labels kept only where they don't collide, and a finger's x (or y, on sideways bars) read as the point
 // nearest it.
 import { formatTick, niceTicks, SERIES, STATUS, type ReportChart, type ReportTheme } from "../../desktop/src/shared/reportBlocks";
 
@@ -130,6 +130,23 @@ export const shownLabels = (labels: readonly string[], length: number, size: num
 export const LABEL_PAD = 8;
 const LABEL_GAP = 4;
 const LABEL_SLOP = -4;
+
+/** The value axis down the left of an upright chart: its ticks, their words, and the room they take. */
+export const valueAxis = (c: ReportChart, size: number) => {
+  const ext = valueExtent(c);
+  const ticks = niceTicks(ext.min, ext.max, 4, axisFromZero(c, ext));
+  // Every tick in one suffix (0, 5K, 10K; never 5,000 beside 10K), as the desktop's.
+  const scale = Math.max(...ticks.map(Math.abs));
+  const tickText = ticks.map((v) => formatTick(v, c.unit, scale));
+  return { ticks, tickText, left: Math.max(...tickText.map((s) => textWidth(s, size))) + 12 };
+};
+
+/** The room right of upright bars. */
+export const BARS_RIGHT = 8;
+
+/** Whether bars lie on their side at `width`: when their names don't all fit side by side under them. */
+export const liesDown = (c: ReportChart, labels: readonly string[], width: number, size: number): boolean =>
+  c.chart === "bar" && shownLabels(labels, Math.max(40, width - valueAxis(c, size).left - BARS_RIGHT), size, true).length < labels.length;
 
 /**
  * End labels' y, each nudged off its neighbours to at least `pitch` apart and kept inside [lo, hi], in the order given,

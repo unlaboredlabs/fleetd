@@ -64,7 +64,7 @@ On **Rules & access**:
 
 - **Who merges:** **You** (the default) or **fleetd**. See [Merge train](/docs/merge-train#who-merges).
 - **How it merges:** while fleetd merges, **Test, then merge** or **Merge, then verify**. See [Merge train](/docs/merge-train#verify).
-- **Ask me before it acts:** **When unsure**, **Always** or **Never**. See [Approvals and secrets](/docs/approvals-and-secrets#modes).
+- **Ask me before it acts:** **When unsure**, **Every send** or **Never**. See [Approvals and secrets](/docs/approvals-and-secrets#modes).
 - **Payments:** the card it pays with. See [Payments and sign-ins](/docs/payments-and-sign-ins).
 - **It can use:** its connections and browser sign-ins. See [MCP servers](/docs/mcp-servers) and [Payments and sign-ins](/docs/payments-and-sign-ins). Its [skills](/docs/skills) are under **Memory**.
 
@@ -111,7 +111,7 @@ There's no cap on texts. If two leads trade 20 texts in a row with no message fr
 
 A lead or agent can read another bot's reports and files when everyone who sees its own bot can see that one too. A hand-off links a report as `artifact:<bot>/<name>`, where `<bot>` is the bot's name in lowercase hyphen-words (`unlabored-labs`), and names a file by its id (F12). Each such read goes in the [audit log](/docs/audit-log).
 
-Work this bot asked of others shows in the panel's **Plan** tab, under **Asked of other bots**.
+Work this bot asked of others shows in the panel's **Plan** tab, under **Asked of other bots**, until it's done.
 
 ## Who sees a bot {#who-sees}
 

@@ -29,7 +29,7 @@ export function Repos({ rows, projectTitle, projectHref }: ReposProps) {
     <section className={cx(s.section)} aria-labelledby="factory-repos">
       <div className={cx(s.sectionHead)}>
         <Text as="h2" strong id="factory-repos">
-          Bots
+          Repos
         </Text>
         <Text size="xs" tone="quiet">
           One row per repo: a repo checked out on two machines counts once.
@@ -47,11 +47,11 @@ export function Repos({ rows, projectTitle, projectHref }: ReposProps) {
           </colgroup>
           <thead>
             <tr>
-              {["Repo", "Merged per day", "Order to merge", "Your minutes per PR", "Through fleetd", "Merged, by slice"].map((h, i) => (
+              {["Repo", "Merged per day", "Order to merge", "Your minutes per PR", "Through fleetd", "Merged over time"].map((h, i) => (
                 <th key={h} className={cx(i > 0 && i < 5 && s.num)}>
-                  <Truncate size="xs" tone="quiet" expand="none">
+                  <Text size="xs" tone="quiet">
                     {h}
-                  </Truncate>
+                  </Text>
                 </th>
               ))}
             </tr>

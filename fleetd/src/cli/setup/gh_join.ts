@@ -5,6 +5,7 @@
 // and offers `gh auth login` while a person is at the terminal. Nothing here stops the join: a step that can't be done
 // is left on the list with its fix line. A machine that joined without gh (its workspace had no GitHub repo then)
 // gets it from the same installer at its first need (node/runner/gh_first.ts).
+import { notingFile } from "../../shared/installed.ts";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -158,10 +159,12 @@ export async function installGh(platform: string, arch: string): Promise<{ bin: 
     const dir = localBin();
     mkdirSync(dir, { recursive: true });
     const bin = join(dir, "gh");
+    const installed = notingFile(bin);
     // Copied beside it first, then moved in whole: the scratch folder may be on another disk.
     copyFileSync(inner, `${bin}.new`);
     chmodSync(`${bin}.new`, 0o755);
     renameSync(`${bin}.new`, bin);
+    installed();
     return { bin };
   } catch (error) {
     return { why: (error as Error).message };

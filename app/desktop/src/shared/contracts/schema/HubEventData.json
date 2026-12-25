@@ -278,6 +278,10 @@
         "messageId": {
           "$ref": "defs.json#/$defs/ChatMessageId"
         },
+        "personId": {
+          "$ref": "defs.json#/$defs/PersonId",
+          "description": "Who wrote it, when a person did and `message` is left out: their app knows its own request by it."
+        },
         "projectRef": {
           "$ref": "defs.json#/$defs/ProjectRef"
         },
@@ -1369,6 +1373,10 @@
     "TrainEventData": {
       "description": "The merge train's events: `change.queued`, `change.ready`, `change.needs_rebase`, `change.ci_failed`,\n`change.refused`, `pr.merged`, `pr.merged_outside`. Which fields each carries is in\n`HubEventType`'s docs.",
       "properties": {
+        "askedBy": {
+          "$ref": "defs.json#/$defs/PersonRef",
+          "description": "pr.merged: who pressed Merge on it in the app, for whom the train merged it."
+        },
         "authorKind": {
           "$ref": "defs.json#/$defs/ActorKind",
           "description": "pr.merged_outside: who opened and who merged it, by the git host's account type."

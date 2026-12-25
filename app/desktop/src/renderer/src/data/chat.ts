@@ -8,11 +8,13 @@
 // The person's sends keep the steer rules (screens/order/sending.ts): one clientRequestId per composed message,
 // reused on every resend, so the hub (which dedupes on it) never stores it twice. A call cut off by the link may
 // have reached the hub: it waits and goes again on reconnect, and is never called "not sent". A message written
-// with no hub to send it to is queued under its id and goes when the link is back.
+// with no hub to send it to is queued under its id and goes when the link is back. One the hub refuses for the moment
+// waits and goes again by itself, those written after it behind it (holdSends).
 //
 // A chat outlives its connection: after a drop or a reconnect it is `cached`, still shown, until this connection's
 // latest page replaces it (or, at launch, it came from the disk cache, cache.ts).
 import type { HubError } from "../../../shared/hub";
+import { NOT_NOW } from "../../../shared/contracts";
 import { isChatVisible } from "../../../shared/chatActivity";
 import type { AttachmentRef, ChatChip, ChatDelta, ChatHistoryOutput, ChatMention, ChatMessage, ChatReplyTo, KnownChatAuthor } from "./chat-contract";
 
@@ -270,6 +272,8 @@ export type SendState =
   | { readonly t: "reconnecting" }
   /** The call timed out twice: the hub may have it. Resent on the next reconnect, or by hand. */
   | { readonly t: "unanswered" }
+  /** The hub refused it for the moment (NOT_NOW), or it stands behind one it did: it goes by itself (holdSends). */
+  | { readonly t: "waiting" }
   /** The hub refused it. */
   | { readonly t: "failed"; readonly error: HubError };
 
@@ -290,6 +294,8 @@ export interface ChatSend {
   readonly chips?: readonly ChatChip[];
   /** An earlier call was cut off: the hub may hold it, so it is never called "not sent". */
   readonly reached?: boolean;
+  /** While holdSends has it: how many times it was refused for the moment. */
+  readonly tries?: number;
   /**
    * Sent while a file of it still uploaded: shown as sending with the files up so far, and called once the rest are
    * (the composer does, under this row's id). Never resent meanwhile: its files aren't the hub's yet. Kept on disk as
@@ -301,12 +307,14 @@ export interface ChatSend {
 export type CallResult = { readonly ok: true; readonly message: ChatMessage } | { readonly ok: false; readonly error: HubError };
 
 /**
- * What a chat_send answer does to its row: the hub's message removes it, a cut-off keeps it for a resend, and no
- * hub at all queues it.
+ * What a chat_send answer does to its row: the hub's message removes it, a cut-off keeps it for a resend, no hub at
+ * all queues it, and a refusal that passes by itself has it wait and go again while it has tries left.
  */
-export const afterCall = (row: ChatSend, r: CallResult): ChatSend | undefined => {
+export const afterCall = (sent: ChatSend, r: CallResult): ChatSend | undefined => {
   if (r.ok) return undefined;
+  const { tries = 0, ...row } = sent;
   const code = r.error.code;
+  if (r.error.reason === NOT_NOW && tries < HOLD_MS.length) return { ...row, state: { t: "waiting" }, tries: tries + 1 };
   if (code === "disconnected" || (code === "offline" && row.reached === true)) {
     return { ...row, state: { t: "reconnecting" }, reached: true };
   }
@@ -321,6 +329,57 @@ export const upsertSend = (rows: readonly ChatSend[], row: ChatSend): readonly C
   if (at === -1) return [...rows, row];
   const next = rows[at]?.reached === true ? { ...row, reached: true } : row;
   return rows.map((r, i) => (i === at ? next : r));
+};
+
+/**
+ * How long a message waits before each time it goes again after a refusal that passes by itself: short at first, for a
+ * blip, and long enough in all (about three minutes) for a limit that counts by the minute.
+ */
+export const HOLD_MS: readonly number[] = [2_000, 5_000, 10_000, 20_000, 30_000, 30_000, 30_000, 30_000, 30_000];
+
+/** Whether message `id` stands behind an earlier one that waits or goes again: it goes after that one, in order. */
+export const standsBehind = (rows: readonly ChatSend[], id: string): boolean => {
+  const at = rows.findIndex((r) => r.clientRequestId === id);
+  return (at === -1 ? rows : rows.slice(0, at)).some((r) => r.state.t === "waiting" || (r.state.t === "sending" && r.tries !== undefined));
+};
+
+export interface HoldSends {
+  /** Sends the chat's waiting messages when their time comes; nothing when it already does, or none waits. */
+  arm(key: string): void;
+  stop(): void;
+}
+
+/**
+ * The messages refused for the moment, sent again by themselves: each chat's one at a time and oldest first, under their
+ * own ids, so the hub has each once and in the order they were written.
+ */
+export const holdSends = (o: { readonly rows: (key: string) => readonly ChatSend[]; readonly send: (key: string, row: ChatSend) => Promise<unknown> }): HoldSends => {
+  /** Each chat's timer, kept while its messages go. */
+  const armed = new Map<string, ReturnType<typeof setTimeout>>();
+  let stopped = false;
+  const first = (key: string) => o.rows(key).find((r) => r.state.t === "waiting");
+  const go = async (key: string) => {
+    for (let row = first(key); row !== undefined && !stopped; row = first(key)) {
+      const id = row.clientRequestId;
+      await o.send(key, { ...row, state: { t: "sending" }, tries: row.tries ?? 0 });
+      if (first(key)?.clientRequestId === id) break;
+    }
+    armed.delete(key);
+    arm(key);
+  };
+  const arm = (key: string) => {
+    const row = first(key);
+    if (stopped || row === undefined || armed.has(key)) return;
+    armed.set(key, setTimeout(() => void go(key), HOLD_MS[Math.max(0, (row.tries ?? 0) - 1)]));
+  };
+  return {
+    arm,
+    stop: () => {
+      stopped = true;
+      for (const timer of armed.values()) clearTimeout(timer);
+      armed.clear();
+    },
+  };
 };
 
 /** Rows to send again, under their own ids, once the link is back after it was really lost. */
@@ -340,6 +399,9 @@ export const keptRows = (rows: readonly ChatSend[]): readonly ChatSend[] =>
         uploading === true ? { ...r, state: { t: "failed", error: { code: UPLOAD_CUT, message: "the app closed before its files finished uploading. Try again sends it with the files that finished." } } } : r,
       )
     : rows;
+
+/** Whether a message didn't go and waits for its Resend: refused, or unanswered. */
+export const notSent = (rows: readonly ChatSend[] | undefined): boolean => rows?.some((r) => r.state.t === "failed" || r.state.t === "unanswered") === true;
 
 /** Rows that go as soon as there is a connection, whether or not one was lost first. */
 export const queued = (rows: readonly ChatSend[]): readonly ChatSend[] => rows.filter((r) => r.uploading !== true && r.state.t === "queued");
@@ -426,7 +488,7 @@ const sendItem = (r: ChatSend): ChatItem => ({
   text: r.text,
   at: r.at,
   attachments: r.attachments,
-  state: r.state.t === "sending" ? "pending" : r.state.t,
+  state: r.state.t === "sending" || r.state.t === "waiting" ? "pending" : r.state.t,
   error: r.state.t === "failed" ? r.state.error : undefined,
   clientRequestId: r.clientRequestId,
   ...(r.mentions !== undefined && r.mentions.length > 0 ? { mentions: r.mentions } : {}),

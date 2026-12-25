@@ -72,6 +72,38 @@
 .gridCell[data-num] {
   text-align: right;
 }
+/* A sheet's own look. On a fill the text is its own colour or black, as on paper; elsewhere its colour leans to the
+   window's text so it reads in the dark too. */
+.gridBold {
+  font-weight: 600;
+}
+.gridCell[data-ink] {
+  color: color-mix(in srgb, var(--ink) 60%, var(--text));
+}
+.gridCell[data-fill],
+.gridHeader > .gridCell[data-fill] {
+  color: var(--ink, #000);
+  background: var(--fill);
+  border-color: color-mix(in srgb, var(--fill) 88%, #000);
+}
+/* Text longer than its cell runs on over the empty ones beside it. */
+.gridCell:has(> span) {
+  position: relative;
+  overflow: visible;
+}
+.gridCell > span {
+  position: absolute;
+  inset: 0 auto auto 0;
+  z-index: 1;
+  box-sizing: border-box;
+  padding: 0 var(--space-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+.gridCell.gridUnder {
+  border-right-color: transparent;
+}
 /* Row numbers stay at the left as the grid scrolls sideways, the letters at the top as it scrolls down. */
 .gridGutter {
   position: sticky;
@@ -119,6 +151,9 @@
 }
 .gridHeader > .gridCell.gridOn {
   background: color-mix(in srgb, var(--focus) 12%, var(--bg));
+}
+.gridCell[data-fill].gridOn {
+  background: color-mix(in srgb, var(--focus) 24%, var(--fill));
 }
 .gridCell.gridFocus {
   box-shadow: inset 0 0 0 1.5px var(--focus);

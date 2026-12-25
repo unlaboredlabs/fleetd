@@ -1,7 +1,8 @@
 // The lead digest: the code-rendered project state at the top of a lead's
 // first message and every wake (the event lines follow it, `events`). It is the lead's real memory, so it stays small
 // (DIGEST_MAX_CHARS) and says plainly what was left out. A fixed format, not a prompt.
-import type { Decision, HumanRequest, ProjectRef, Workstream, WorkstreamState } from "../../shared/contracts.ts";
+import type { ChatMessage, Decision, HumanRequest, ProjectRef, Workstream, WorkstreamState } from "../../shared/contracts.ts";
+import { askedWords } from "../chat/rules.ts";
 import { type AgentsLine, agentsFree, agentsLineText } from "./events.ts";
 import { oneLine } from "./text.ts";
 
@@ -29,6 +30,8 @@ export type DigestInput = {
   workstreams: Workstream[];
   /** The project's open secret and approval requests: what waits on the person in chat. */
   openRequests: HumanRequest[];
+  /** The lead's own questions in the chat that still wait for an answer, oldest first. */
+  questions?: ChatMessage[];
   /** Active decisions along the project's scope chain, any order. */
   decisions: Decision[];
   agents?: AgentsLine;
@@ -150,6 +153,7 @@ const REQUESTS = 4;
 const DECISIONS = 5;
 const DO_NOT_RE_ASK = 6;
 const CHECKLIST = 7;
+const QUESTIONS = 8;
 
 const chars = (s: string) => [...s].length;
 
@@ -176,13 +180,20 @@ export function renderLeadDigest(input: DigestInput): string {
     section("Decisions", ranked.map(decisionLine), DIGEST_DECISIONS, "`decisions_search`", "\n"),
     section("Decided already: never ask again", keys, 200, "check with `decisions_search`", ", "),
     section("Checklist", input.checklist ?? [], 20, "the rest of the list", "\n"),
+    section(
+      "Your questions still open in chat. One that needs no answer now: say so in a bubble opening with `[closes <its id>]`",
+      (input.questions ?? []).map((m) => `- ${m.messageId} ${oneLine(askedWords(m), 120)}`),
+      10,
+      "newer ones not shown",
+      "\n",
+    ),
   ];
   const shown = [WORKSTREAMS];
   if (input.checklist) shown.push(CHECKLIST);
   if (input.tasks) shown.push(TASKS);
   if (input.train) shown.push(TRAIN);
   if (input.elsewhere) shown.push(ELSEWHERE);
-  shown.push(REQUESTS, DECISIONS, DO_NOT_RE_ASK);
+  shown.push(REQUESTS, QUESTIONS, DECISIONS, DO_NOT_RE_ASK);
   // An empty section says nothing a wake needs, except that there is no work.
   const render = () =>
     `${head}\n\n${shown
@@ -195,6 +206,7 @@ export function renderLeadDigest(input: DigestInput): string {
     [DECISIONS, 3],
     [ELSEWHERE, 3],
     [REQUESTS, 5],
+    [QUESTIONS, 3],
     [TASKS, 5],
     [TRAIN, 4],
     [CHECKLIST, 4],

@@ -4,8 +4,9 @@ import { useState } from "react";
 import type { Person } from "../../../shared/contracts";
 import { lacksTool } from "../../src/data/errors";
 import { CallError } from "../../src/data/queries";
-import { resetLeftOut, useData, useLeftOut, useToolQuery } from "../../src/data/react";
+import { resetLeftOut, useData, useHub, useLeftOut, useToolQuery } from "../../src/data/react";
 import { administers, serves } from "../../../shared/hub";
+import { everyoneIn } from "../../../shared/pairing";
 
 const noInput = {};
 
@@ -37,6 +38,12 @@ export function useHubRole(): HubRoleView {
     offline: unanswered && !fresh,
   };
 }
+
+/** How many people the workspace has, once it said. */
+export const usePeopleCount = (): number | undefined => useToolQuery("hub_info", noInput).data?.people;
+
+/** "Everyone in Lantern Workshop", once it is known to have more than one person. */
+export const useEveryone = (): string | undefined => everyoneIn(useHub().label, usePeopleCount());
 
 export const useAdministers = (): boolean => useHubRole().administers;
 

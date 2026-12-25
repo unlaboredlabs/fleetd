@@ -36,7 +36,7 @@ REPO="unlaboredlabs/fleetd"
 # The oldest build this script installs (at_least): a release or a rollout that offers an older one is not installed.
 # Raise it only to a build everyone has had for 3 hours or more, never halted or pulled (docs: releases, Rings): while
 # the build a release offers is older than this, the script installs nothing.
-min_build=0.9.795
+min_build=0.9.819
 
 # Who signs fleetd's releases (signed): fleetd/src/update/release-certs.pem, line for line, one or more certificates
 # or public keys. A file signed by any of them is taken, so a new key is listed here before it starts to sign. Only a
@@ -63,6 +63,9 @@ uQsG
 -----END CERTIFICATE-----
 CERTS
 }
+
+# signs: the script lists a certificate. One that lists none (a fork that signs nothing) reads a release's plain files.
+signs() { release_certs | grep -q '^-----BEGIN '; }
 
 # Output. On a terminal (stdout and stderr both one, and no NO_COLOR, TERM=dumb or CI) each step shows as it runs, with
 # a spinner, or a progress bar while it downloads, and turns into a ✓ line when done, as `fleetd init`'s checklist
@@ -550,6 +553,66 @@ too_old() {
 Run the installer again; if it keeps failing, report it at https://github.com/$REPO/issues."
 }
 
+# reached_everyone: the newest build in rollout.json (the signed file's, newest first) that passed its tests at least 3
+# hours ago, when the staged rollout has it with everyone (fleetd/src/update/rollout.ts), and was neither halted nor
+# pulled, as "<build> <version> <sha256 of this machine's CLI>"; nothing when there is none. Times compare as text.
+reached_everyone() {
+  re_until=$(($(date +%s) - 3 * 60 * 60))
+  re_until="$(date -u -d "@$re_until" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$re_until" +%Y-%m-%dT%H:%M:%SZ)"
+  tr -d ' \t\r\n' <"$tmp/rollout.json" | awk -v until="$re_until" -v asset="fleetd-bun-$os-$arch" '
+    function text(entry, name) {
+      if (!match(entry, "\"" name "\":\"[^\"]*\"")) return ""
+      return substr(entry, RSTART + length(name) + 4, RLENGTH - length(name) - 5)
+    }
+    {
+      n = split($0, entries, /[{]"build":/)
+      for (i = 2; i <= n; i++) {
+        entry = "\"build\":" entries[i]
+        passed = text(entry, "passedAt")
+        sha = text(entry, asset)
+        if (passed == "" || passed > until || text(entry, "haltedAt") text(entry, "pulledAt") != "" || length(sha) != 64) continue
+        print text(entry, "build"), text(entry, "version"), sha
+        exit
+      }
+    }'
+}
+
+# pick_build: edge's newest build is still going out in stages, so the CLI is the newest one that has reached everyone:
+# cli_base, cli_sha and version name it. A machine whose fleetd is newer already keeps the release's newest, never an
+# older one than it has. A release directory of someone's own (FLEETD_BASE_URL) may have no rollout, just its build,
+# and so may the release of a script that lists no certificate (signs), which reads the plain rollout.json.
+pick_build() {
+  pb_file=rollout.signed
+  signs || pb_file=rollout.json
+  pb_rc=0
+  spin Release "looking for the newest build that has reached everyone" get -o "$tmp/$pb_file" "$base/$pb_file" 2>/dev/null || pb_rc=$?
+  ! offline "$pb_rc" || fetch_failed "$pb_rc" "$base/$pb_file" "$tmp/$pb_file"
+  if [ "$pb_rc" != 0 ]; then
+    rm -f "$tmp/$pb_file"
+    if [ -n "${FLEETD_BASE_URL:-}" ] || ! signs; then return 0; fi
+    # A rollout's step replaces edge's rollout.signed, which isn't there for that moment: the second look is 10 s on.
+    sleep 10
+    get -o "$tmp/$pb_file" "$base/$pb_file" 2>/dev/null || fetch_failed "$?" "$base/$pb_file" "$tmp/$pb_file"
+  fi
+  ! signs || signed rollout "$tmp/rollout.signed" "$tmp/rollout.json" || die "$why; nothing was changed
+Run the installer again; if it keeps failing, report it at https://github.com/$REPO/issues."
+  pb_pick="$(reached_everyone)"
+  [ -n "$pb_pick" ] || die "no build of fleetd for $os $arch has reached everyone yet; nothing was changed
+Check this machine's clock (it says $(date -u '+%Y-%m-%d %H:%M') UTC), then run the installer again in a few hours."
+  IFS=' ' read -r pb_build pb_version pb_sha <<PICK
+$pb_pick
+PICK
+  at_least "$pb_build" || too_old "$pb_build"
+  if [ -e "$bin_dir/fleetd" ]; then
+    pb_have="$("$bin_dir/fleetd" --version 2>/dev/null </dev/null | sed -n 's/^\(fleetd \)\{0,1\}\([0-9][0-9.]*\).*/\2/p' | head -n 1)" || pb_have=""
+    # shellcheck disable=SC2030 # this one comparison's own floor
+    [ -n "$pb_have" ] && (min_build="$pb_have" && at_least "$pb_build") || return 0
+  fi
+  if [ -n "${FLEETD_BASE_URL:-}" ]; then cli_base="$base/build-$pb_build"; else cli_base="${base%/*}/build-$pb_build"; fi
+  cli_sha="$pb_sha"
+  version="$pb_version"
+}
+
 # offline <curl's exit status>: curl got no answer at all (no DNS, no connection, a timeout, TLS cut off): this machine's
 # network, which asking for another file or release doesn't get past.
 offline() { case "$1" in 6 | 7 | 28 | 35 | 52 | 56) return 0 ;; *) return 1 ;; esac; }
@@ -560,7 +623,7 @@ offline() { case "$1" in 6 | 7 | 28 | 35 | 52 | 56) return 0 ;; *) return 1 ;; e
 # the first: each further try waited up to 90 s on one that never answers.
 lists() {
   rc=0
-  if release_certs | grep -q '^-----BEGIN '; then
+  if signs; then
     get -o "$tmp/release.signed" "$base/release.signed" 2>/dev/null || rc=$?
     [ "${rc}" != 0 ] || return 0
     rm -f "$tmp/release.signed"
@@ -680,11 +743,13 @@ fetch() {
     return 0
   fi
   expected="$(pin "$1")"
+  from="$base"
+  case "$1" in fleetd-bun-*) if [ -n "$cli_sha" ]; then expected="$cli_sha" from="$cli_base"; fi ;; esac
   if [ -n "$expected" ]; then
     file="$(pinned "$1" "$expected")"
     rc=0
-    download "$base/$file" "$2" "$3" || rc=$?
-    [ "${rc}" = 0 ] || fetch_failed "${rc}" "$base/$file" "$2"
+    download "$from/$file" "$2" "$3" || rc=$?
+    [ "${rc}" = 0 ] || fetch_failed "${rc}" "$from/$file" "$2"
     actual="$(sha256 "$2")"
     [ "$actual" = "$expected" ] || die "checksum mismatch for $1 (expected $expected, got $actual); not installing
 Run the installer again; if it keeps failing, report it at https://github.com/$REPO/issues."
@@ -817,6 +882,7 @@ install_app_macos() {
     done_step App "$(tilde "${apps}/fleetd.app") is there already, and updates itself"
     warn "only an admin can replace it: to reinstall, run this as an admin, or drag fleetd from the .dmg to Applications"
     installed=1
+    app_in=1
     return 0
   fi
   if ! fetch fleetd-desktop-macos-universal.zip "$tmp/app.zip" "the app"; then
@@ -834,6 +900,7 @@ install_app_macos() {
   done_step Install "$(tilde "${apps}/fleetd.app")"
   [ "$gpui" = 0 ] || replaced_gpui
   installed=1
+  app_in=1
 }
 
 # The GPUI app had the same bundle id and place; a copy of it still open keeps running until it quits.
@@ -932,6 +999,7 @@ DESKTOP
   done_step Menu "$(tilde "$apps_dir/fleetd-desktop.desktop")"
   [ "$gpui" = 0 ] || replaced_gpui
   installed=1
+  app_in=1
 }
 
 # units: fleetd's service files here, a path a line: what `fleetd init`, `machine add` and `init --join` write. One
@@ -967,6 +1035,38 @@ running() {
       $2 == exe || $2 == link { print pid " " line }'
   fi | awk -v what="${1:-}" '{ sub(/[ \t]+$/, "") } what == "" || $3 == what'
 }
+# app_running: the pids of the desktop app this installer put here, its main process only (its helpers have a --type and
+# go with it). On Linux the AppImage runs from a mount, so it is known by the program's name and the APPIMAGE it was
+# started from; a terminal the app opened has that variable too, and another name.
+app_running() {
+  if [ -d /proc/self ]; then
+    # shellcheck disable=SC2012 # as in running
+    ls -l $(grep -lF "APPIMAGE=${app_dir}/" /proc/[0-9]*/environ 2>/dev/null | sed 's/environ$/exe/') /dev/null 2>/dev/null |
+      sed -n 's|^.* /proc/\([0-9]*\)/exe -> .*/fleetd-desktop\( (deleted)\)\{0,1\}$|\1|p' |
+      while IFS= read -r pid; do
+        ! tr '\000' ' ' 2>/dev/null <"/proc/$pid/cmdline" | grep -q -- ' --type=' || continue
+        printf '%s\n' "$pid"
+      done
+  else
+    ps -axo pid=,args= 2>/dev/null | awk -v own="$HOME/Applications/fleetd.app/Contents/MacOS/" -v sys="${sys_apps}/fleetd.app/Contents/MacOS/" -v can="$([ -w "${sys_apps}" ] && echo 1)" '
+      index($2, own) == 1 || (can == 1 && index($2, sys) == 1) { print $1 }'
+  fi
+}
+
+# close_app: the app asked to quit, as from its menu, before its files go. One that doesn't is the person's to quit.
+close_app() {
+  open="$(app_running)"
+  [ -n "$open" ] || return 0
+  # shellcheck disable=SC2086 # one pid a word
+  kill $open 2>/dev/null || true
+  i=0
+  while [ -n "$(app_running)" ] && [ "$i" -lt 10 ]; do
+    sleep 1
+    i=$((i + 1))
+  done
+  if [ -z "$(app_running)" ]; then done_step Close "the fleetd app"; else warn "the fleetd app is still open: quit it yourself"; fi
+}
+
 can_look() { [ -d /proc/self ] || ps -o pid= >/dev/null 2>&1; }
 
 user_ctl() { XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" systemctl --user "$@"; }
@@ -1062,6 +1162,8 @@ Fix what it said, then run the uninstall again." ;;
 ${left}
 Stop what runs (kill -9 <pid> for one that didn't stop), then run the uninstall again."
   fi
+  sys_apps="${FLEETD_SYSTEM_APPS:-/Applications}"
+  close_app
   rm -rf "$bin_dir"
   link="$HOME/.local/bin/fleetd"
   if [ -L "$link" ] && [ "$(readlink "$link")" = "$bin_dir/fleetd" ]; then rm -f "$link"; fi
@@ -1070,7 +1172,6 @@ Stop what runs (kill -9 <pid> for one that didn't stop), then run the uninstall 
   rm -rf "$HOME/Applications/fleetd.app" "$app_dir" "$apps_dir/fleetd.desktop" "$apps_dir/fleetd-desktop.desktop"
   # The app in /Applications (the .dmg's, or this installer's since it went there): this user can remove it when they
   # can write the folder; else it's an admin's to remove.
-  sys_apps="${FLEETD_SYSTEM_APPS:-/Applications}"
   if [ -d "${sys_apps}/fleetd.app" ]; then
     if [ -w "${sys_apps}" ]; then rm -rf "${sys_apps}/fleetd.app"; else warn "$(tilde "${sys_apps}/fleetd.app") stays: only an admin can remove it, by dragging it to the Trash"; fi
   fi
@@ -1097,7 +1198,7 @@ Stop what runs (kill -9 <pid> for one that didn't stop), then run the uninstall 
   ${off}pkill -u fleetd; sleep 2; userdel -r fleetd"
   fi
   if [ -n "$kept" ]; then
-    footer "Your data in ${kept} is still there; delete it yourself if you want it gone." "$user_line"
+    footer "Your data stays in ${kept}: chats, settings, sign-ins and your agents' work. Delete it yourself if you want it gone." "$user_line"
   else
     footer "fleetd is gone from this machine." "$user_line"
   fi
@@ -1162,6 +1263,18 @@ root_packages() {
   printf '%s' "${pkgs# }"
 }
 
+# chrome_packages: the libraries agents' Chrome needs and a bare server lacks, and fonts to draw with, when any of them
+# is missing here; empty without apt-get. Ubuntu 24.04 and Debian 13 on name some …t64. fleetd's own list is
+# fleetd/src/node/browser/health.ts.
+chrome_packages() {
+  command -v apt-get >/dev/null 2>&1 && command -v dpkg >/dev/null 2>&1 || return 0
+  t=""
+  ! ls /var/lib/dpkg/info 2>/dev/null | grep -Eq 't64(:[a-z0-9]+)?\.list$' || t=t64
+  libs="libnss3 libatk-bridge2.0-0$t libcups2$t libgbm1 libasound2$t libcairo2 libpango-1.0-0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libxkbcommon0 fonts-liberation fonts-noto-color-emoji"
+  # shellcheck disable=SC2086 # one package a word
+  dpkg -s $libs >/dev/null 2>&1 || printf '%s' "$libs"
+}
+
 # apt_add <package>...: the packages, gh from cli.github.com/packages (GitHub's own repository); its output goes to
 # $tmp/apt.log, and $why holds its end when it fails.
 apt_add() {
@@ -1205,8 +1318,11 @@ Nothing was changed."
   fi
   say "Claude Code won't run agents as root, so fleetd runs as a user of its own"
   pkgs="$(root_packages)"
+  libs="$(chrome_packages)"
   question="Make the user fleetd and install fleetd as it?"
-  [ -z "$pkgs" ] || question="Make the user fleetd, add $(printf '%s' "$pkgs" | sed 's/ /, /g') with apt, and install fleetd as it?"
+  adds="$(printf '%s' "$pkgs" | sed 's/ /, /g')"
+  [ -z "$libs" ] || adds="${adds:+$adds and }the libraries agents' browser needs"
+  [ -z "$adds" ] || question="Make the user fleetd, add $adds with apt, and install fleetd as it?"
   printf '%s  %s ' "$(paint 36 "?")" "$question [Y/n]" >&2
   answer=""
   IFS= read -r answer </dev/tty || true
@@ -1234,6 +1350,16 @@ To install it as a user of its own later, as root:
       warn "could not add $pkgs with apt (its log: $tmp/apt.log goes when this ends)
 $(tail -n 3 "$tmp/apt.log" 2>/dev/null)
 fleetd init says what each is for; as root, apt-get install them, gh from https://cli.github.com/packages"
+    fi
+  fi
+  if [ -n "$libs" ]; then
+    # shellcheck disable=SC2086 # one package a word
+    if spin Browser "adding the libraries agents' browser needs with apt" apt_add $libs; then
+      done_step Browser "added the libraries agents' browser needs"
+    else
+      warn "could not add the libraries agents' browser needs with apt
+$(tail -n 3 "$tmp/apt.log" 2>/dev/null)
+fleetd init gives the command to add them later"
     fi
   fi
   # Linger runs fleetd's services when nobody is logged in; the drop-in starts fleetd's service manager again when it
@@ -1449,6 +1575,10 @@ Run the installer again; if it keeps failing, report it at https://github.com/$R
   version=""
   [ ! -f "$tmp/release.json" ] ||
     version="$(tr -d '\n' < "$tmp/release.json" | sed -n 's/.*"cliVersion"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+  cli_base=""
+  cli_sha=""
+  # A worker takes the workspace's own version (--version), and stable has no stages.
+  if [ "$channel" = edge ] && [ -z "$hub_version" ]; then pick_build; fi
   done_step Release "$channel${version:+ · $version}"
 
   # The edge release holds the workspace's build until main moves on: then this machine gets the newer one, and says so.
@@ -1474,6 +1604,7 @@ Run the installer again; if it keeps failing, report it at https://github.com/$R
     fi
   fi
   installed=0
+  app_in=0
   install_cli
   if [ "$want_app" = yes ]; then
     if [ "$os" = linux ] && [ "$arch" != x64 ]; then
@@ -1511,6 +1642,12 @@ There is no fleetd build for $os-$arch on the $channel channel yet."
     status=0
     "$bin_dir/fleetd" init </dev/tty || status=$?
     return "$status"
+  fi
+  # --no-init with the app is a computer that uses a workspace elsewhere (docs: quick start), or sets one up from the
+  # app: fleetd init here would make a second workspace.
+  if [ "$run_init" = 0 ] && [ "$app_in" = 1 ]; then
+    footer "$summary and the app" "Next, open fleetd and choose Use your own workspace"
+    return 0
   fi
   # shellcheck disable=SC2088 # the tilde is printed for the user to type
   case ":$PATH:" in

@@ -3,13 +3,13 @@
 // project flow, its watchers' words, its approvals', who merges' and payments' words, the prose
 // diff a skill's history shows, the Update button's run and its wording, the characters an approval card marks, the
 // state glyph's frames, the lead's turn line's words and how it holds steady, a chat row's second line, a finished agent's words and an order's whole time (finished.ts), the New screen picker's machines, the device a phone screen shows (deviceModel), custom MCPs and Tailscale's words and logo, a cloud bot waking and the working row (wake.ts), steps in plain words (steps.ts), an artifact link's target (artifactTarget.ts),
-// fleetd cloud's accounts call and the workspace pickers' words (workspaces.ts), whether Google is connected, and
+// the services a bot asks to connect (connect.ts), fleetd cloud's accounts call and the workspace pickers' words (workspaces.ts), whether Google is connected, and
 // GitCafe's and Origin's state in a line, and what the app's icon counts. Pure modules that import no packages, so Metro and vitest read them as they are (metro.config.js); ci.yml
 // runs this app's checks when they change.
 export { BOTS_EACH, botsOf, withBotOrders } from "../../desktop/src/shared/bots";
 export { cardOpen, wroteHere } from "../../desktop/src/shared/chatUnseen";
 export { hostNames, hostOf, projectHosts, prUrl, repoText } from "../../desktop/src/shared/gitHost";
-export { readWaiting, requestsForMe, showBlock, upcoming, waitingKey, PERSONAL_STARTERS, SIMPLE_DESCRIPTION } from "../../desktop/src/shared/simpleBot";
+export { onlyHello, openTodos, readWaiting, requestsForMe, showBlock, upcoming, waitingKey, SIMPLE_DESCRIPTION } from "../../desktop/src/shared/simpleBot";
 export type {
   AgentKeyInfo,
   AiChipModel,
@@ -37,6 +37,7 @@ export type {
   ChatDelta,
   ChatFindHas,
   ChatFindHit,
+  WorkspaceFindOutput,
   ChatFindInput,
   ChatHistoryOutput,
   HostApp,
@@ -54,6 +55,7 @@ export type {
   ChatWaitNotice,
   ChatMessage,
   ChatMessageEventData,
+  McpServer,
   MemoryChange,
   CommandApprovalItem,
   SecretRequestItem,
@@ -90,6 +92,7 @@ export type {
   OrderCard,
   PrRow,
   PrGetOutput,
+  PrMergeOutput,
   PrCouncil,
   PrCouncilChoice,
   PrCouncilFinding,
@@ -156,12 +159,13 @@ export { cloudDomain, madeTeam, invitationLine, invitationTitle, readAccepted, r
 export { appPhoneLink, isPhoneLink, MOBILE_APP_PAGE, parsePhoneLink, phoneLink } from "../../desktop/src/shared/phoneLink";
 export { ago, orderedWorkspaces, preselected, readTeamInfo, workspaceFacts, type TeamInfo } from "../../desktop/src/shared/workspaces";
 export type { CallOutcome, HubError, HubState } from "../../desktop/src/shared/hub";
-export { BOT_ADMIN_ONLY, botLocked, refusedWords, serves, WORKSPACE_DELETED } from "../../desktop/src/shared/hub";
+export { ASK_OWNER, BOT_ADMIN_ONLY, botLocked, NOT_IN_WORKSPACE, notInWords, refusedWords, serves, WORKSPACE_DELETED } from "../../desktop/src/shared/hub";
 export { FLEETD_COMPUTERS, machineLabel, noneOwn, RUNNER_ID } from "../../desktop/src/shared/providers";
 export { signInWait, WHY_COMPUTER, type SignInWait } from "../../desktop/src/shared/signInWait";
 export { CONNECT_NOTE, PICK_NOTE, SERVICE_ACCOUNTS, loginPicker, type PickedSignIn, type SignInPicker } from "../../desktop/src/shared/signInPicker";
 export { artifactTarget, botNamed } from "../../desktop/src/shared/artifactTarget";
 export { settingsPath } from "../../desktop/src/shared/settingsPages";
+export { countOf as toolOptionsCount, listed } from "../../desktop/src/renderer/screens/settings/tool-options/model";
 export { CODE_SHAPE, hubOrigin, normalizeCode, type PairFailure } from "../../desktop/src/shared/pairing";
 export { initials, tintIndex } from "../../desktop/src/shared/avatar";
 export { glyphOf, kindOf, mimeOfFile, TAKES, type FileGlyph } from "../../desktop/src/shared/files";
@@ -169,7 +173,7 @@ export { FIRST_PIECE_BYTES, PREVIEW_SIDE, UP_LAST_PIECE_BYTES, readFile, readPre
 export { advanceRig, BODY, BOT_BODIES, REACH, BOT_COLORS, BOT_PAINT, BOT_SHAPES, botColorLabel, botShapeLabel, botStateOf, colorOf, shapeOf, CROP, DIMMED, drawnAt, frameOf, LARGE, listRest, moment, newRig, paintOf, random, setRigState, type BotColorName, type BotIn, type BotShapeName, type BotState, type Frame, type Rig } from "../../desktop/src/shared/bot";
 export { baseScale, clampPan, clampZoom, cropOf, MAX_ZOOM, zoomAbout } from "../../desktop/src/shared/crop";
 export * from "../../desktop/src/renderer/src/data/chat";
-export { deleteWords, isArchived, NAME_MAX, nameProblem, PROJECT_TOOLS } from "../../desktop/src/renderer/screens/projects/model";
+export { archivedWords, deletedWords, deleterOf, deleteWords, isArchived, type Deleter, NAME_MAX, nameProblem, PROJECT_TOOLS } from "../../desktop/src/renderer/screens/projects/model";
 export { APP_HOSTS, cardOf, hostName } from "../../desktop/src/renderer/screens/gitHosts/model";
 export { addSource, baseName, NO_FOLDERS, otherHost, tilde } from "../../desktop/src/renderer/screens/projects/source";
 export { discovery, pickLabel, projectHome, refusedRepo, repoSearch, repoSuggestions, target, type Discovery, type Found, type RepoPick } from "../../desktop/src/renderer/screens/projects/discovery";
@@ -182,7 +186,7 @@ export {
   failedWords,
   initialCreate,
   needsUpdate,
-  outcomeLine,
+  failedLine,
   ownRepo,
   repoKey,
   repoLabel,
@@ -197,6 +201,8 @@ export {
 export { connectionModel } from "../../desktop/src/shared/connections";
 export { modelFrom, modelLabel, modelName, modelWords, ranName } from "../../desktop/src/shared/modelLabel";
 export { googleConnected, type AgentProviderId } from "../../desktop/src/shared/agentProviders";
+export { type Connect, CONNECT_STEP, connectedLine, connectOf, CONNECTS, reaches } from "../../desktop/src/shared/contracts/connect";
+export { NAMED, namedInput } from "../../desktop/src/renderer/screens/settings/namedServers";
 export { TAILSCALE_MARK } from "../../desktop/src/renderer/screens/connections/logos";
 export {
   isTailnetHost,
@@ -238,11 +244,13 @@ export { doingWords, leadLaneId, sentenceCase, workedFor, workedToward, type Tur
 export { lineWords, requestWhat, rowLine as rowSay, type RowLine, type Waiting } from "../../desktop/src/shared/rowLine";
 export { changeStat, changeTotals, computerWord, endedWord, fileParts, ranFor, reviewModel, runModel, withLevel } from "../../desktop/src/shared/finished";
 export {
+  blockedStatus,
   askedAt,
   ColdTurns,
   heldWords,
   idleWait,
   leadRun,
+  leadStart,
   leadWaitingFor,
   replied,
   restartNote,
@@ -254,7 +262,6 @@ export {
   FOLLOW_UP_MS,
   startOf,
   STIR_MS,
-  tryAgainLabel,
   tryAgainNote,
   tryAgainNow,
   waitingFor,
@@ -276,6 +283,7 @@ export {
   activeTransientStatus,
   isChatVisible,
   isPendingRequest,
+  keptStop,
   latestLeadAt,
   noticeStatusOf,
   pickTransientStatus,
@@ -285,6 +293,8 @@ export {
 } from "../../desktop/src/shared/chatActivity";
 export { useSteady } from "../../desktop/src/shared/steady";
 export { MIN_SHOWN_MS, ownTurn, SHOW_AFTER_MS, useOwnTurn, useWakeHold } from "../../desktop/src/shared/wakeHold";
+export { noPageYet } from "../../desktop/src/shared/noPage";
+export { startWait } from "../../desktop/src/shared/startWait";
 export { activityLabel, mergeSteps, plainStep, stepLabel, type StepLabel } from "../../desktop/src/shared/steps";
 export { resumeNote } from "../../desktop/src/shared/usageResume";
 export {

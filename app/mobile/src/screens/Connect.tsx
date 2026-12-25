@@ -71,7 +71,7 @@ export function Welcome({ navigation, route, note, onSignedIn, own = false }: Na
           <Button label="Scan QR Code" icon="scan" size="large" onPress={() => navigation.navigate("Scan")} />
           <Button label="Enter Code Manually" kind="plain" size="large" onPress={() => navigation.navigate("Pair")} />
           <Text style={[type.footnote, styles.center, styles.hint, { color: t.secondary }]}>
-            Get a code with <Text style={styles.code}>fleetd pair</Text>, or from Pair a phone in the desktop or web app.
+            Get a code with <Text style={styles.code}>fleetd pair</Text>, or from Pair a phone in fleetd on a computer.
           </Text>
         </View>
       )}

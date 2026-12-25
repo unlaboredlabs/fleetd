@@ -28,6 +28,7 @@ import { boxChrome, hex, type KeptBox, portTaken } from "../place/box_chrome.ts"
 import { current as currentScope, hostScope, spawnScoped } from "../runner/scope.ts";
 import type { Ended } from "./broker.ts";
 import type { Launched } from "./launch_args.ts";
+import { chromeTmp } from "./short_tmp.ts";
 
 /** How long a held Chrome waits for the next node once the last one let go: a restart takes some 15 s. */
 export const GRACE_MS = 120_000;
@@ -67,7 +68,7 @@ async function startOutside(script: string, pidFile: string): Promise<ChildProce
   const scope = await currentScope();
   const dir = dirname(script);
   const { child } = await spawnScoped(scope && hostScope(scope), "/bin/sh", [script], `browser ${basename(dir)}`, (program, argv, s) =>
-    spawn(...agentSpawn(program, argv), { cwd: "/", env: { ...process.env, ...s?.env, TMPDIR: join(dir, "tmp") }, stdio: "ignore", detached: true }),
+    spawn(...agentSpawn(program, argv), { cwd: "/", env: { ...process.env, ...s?.env, ...chromeTmp(join(dir, "tmp")) }, stdio: "ignore", detached: true }),
   );
   child.unref();
   if (child.pid === undefined) throw new Error("its launcher didn't start");

@@ -38,7 +38,11 @@ To add another workspace, open **Settings › Account** and click **Add a worksp
 - **Chat** (middle): your conversation with the bot's lead. See [Chat with the lead](/docs/chat).
 - **Panel** (right): the bot's agents and work, in tabs. Open it with the agents button at the top right, or ⌥⌘B.
 
-Drag a sidebar or panel edge to resize it; double-click the edge to reset it.
+Drag a sidebar or panel edge to resize it; double-click the edge to reset it. When the window is too narrow for all
+three, the sidebar folds first, so the chat stays readable; it comes back when there's room again.
+
+A notification has the bot's name and its own words: how its answer begins, its question, or what it asks you to
+approve. Choose which you get in **Settings › General › Notifications**.
 
 To make a bot, click **+** at the top of the sidebar, or drop a folder or GitHub link on the window.
 
@@ -65,8 +69,9 @@ The lead's to-do list for the bot. You can delete items or **Clear** done ones; 
 
 ### History {#activity}
 
-What happened while you were away: agents starting and finishing, reviews, merges, and what you answered.
-**Decisions**, at its top, lists what you and the lead have decided.
+What happened while you were away: what was asked, decided and merged, and what went wrong. **Show everything** adds
+each step, such as agents starting and finishing or a device paired. **Decisions**, at its top, lists what you and the
+lead have decided.
 
 ### Artifacts {#artifacts}
 
@@ -95,8 +100,9 @@ in with your own account (members connected only with a pairing code must sign i
 - **Seeing and stopping activity**: while a bot uses this computer, a quiet line appears in the app window and an item
   appears in the macOS menu bar or Linux tray showing each bot's name, what it is running, and **Stop**. Clicking
   **Stop** ends what is shown, even offline; what a command hands to the system itself (`launchd`, `systemd`,
-  `cron`, `tmux`) outlives Stop. What a bot ran is recorded in the workspace's Activity only, on a self-hosted workspace
-  for 30 days.
+  `cron`, `tmux`) outlives Stop. So can a background program that has cut every tie to the command that started it:
+  Stop can't find that one, and the line goes away while it still runs. What a bot ran is recorded in the workspace's
+  Activity only, on a self-hosted workspace for 30 days.
 - **Separate from Machines**: this computer does not run agents or host screens and does not count as a
   [machine](/docs/machines). It works alongside a computer that already runs a workspace or is joined as a machine.
 
@@ -121,8 +127,9 @@ Press ⌘, to open Settings. Type in **Search settings** to find any option. Set
   models), Memory, Vault.
 - **Bots**: All bots, the list of bots. Below it, owners and admins see what every bot gets: skills
   and built-in prompts. Each bot's settings are in three tabs: Bot, Memory, Automations.
-- **Workspace** (owners and admins only): People (with Sign-in), Connections, Machines (with Share links, Updates
-  and, on a workspace you run yourself, Move to the cloud), Usage & billing, Audit log.
+- **Workspace** (owners and admins): People (with Sign-in), Connections, Machines (with Share links, Updates
+  and, on a workspace you run yourself, Move to the cloud), Usage & billing, Audit log. Members find only People here,
+  to read: names, roles and their own spending.
 
 What changes a teammate's work outside your bot is in Workspace.
 

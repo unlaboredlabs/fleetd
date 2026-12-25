@@ -49,7 +49,7 @@ for (const [name, repo, web] of [
     }, (id) => id);
     const picks = repoSuggestions("shop", d, undefined, [], 6);
     expect(picks).toMatchObject([{ kind: "folder", path: "/work/shop", machineId: "devbox", repo }]);
-    expect(newBotMergesWhat(newBotHost(picks))).toContain(`you merge them on ${name}.`);
+    expect(newBotMergesWhat(newBotHost(picks))).toContain(`you merge it, there or on ${name}.`);
     expect(newBotMerges(newBotHost(picks)).people).toContain(`on ${name} once`);
   });
 
@@ -64,6 +64,6 @@ for (const [name, repo, web] of [
 
 test("New Bot makes no host claim for a folder without a remote", () => {
   const host = newBotHost([{ kind: "folder", path: "/work/shop" }]);
-  expect(newBotMergesWhat(host)).toContain("Off, you merge them.");
+  expect(newBotMergesWhat(host)).toContain("Off, the chat says when each is ready and you merge it.");
   expect(newBotMerges(host).people).toContain("You merge its pull requests once");
 });

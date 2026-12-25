@@ -1,0 +1,76 @@
+// @vitest-environment happy-dom
+// After the paperclip's file window, chosen from or cancelled, the keyboard is in the message box: the next words are
+// the message's, and a space doesn't open the file window again.
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createDataLayer, type HubApi } from "../../src/data/queries";
+import { DataProvider } from "../../src/data/react";
+import { live, project, snapshot } from "../../src/data/fixtures.test-util";
+import { TooltipProvider } from "../../ui/primitives/Tooltip";
+import { ChatScreen } from "./ChatScreen";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "darwin", fixture: null }));
+
+let host: HTMLDivElement;
+let root: Root | undefined;
+
+beforeEach(() => {
+  window.localStorage.clear();
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  host = document.createElement("div");
+  document.body.appendChild(host);
+});
+afterEach(() => {
+  act(() => root?.unmount());
+  root = undefined;
+  host.remove();
+});
+
+const open = async () => {
+  let send: Parameters<HubApi["subscribe"]>[0] = () => undefined;
+  const page = { messages: [], moreBefore: false, moreAfter: false, state: { projectRef: project, needsYou: false, leadWorking: false, lastSeq: 0 } };
+  const hub = {
+    call: (tool: string) => Promise.resolve({ ok: true, output: tool === "chat_history" ? page : tool === "hub_info" ? { busy: [] } : tool === "requests_list" ? { requests: [] } : tool === "skills_list" ? { skills: [] } : {} } as never),
+    subscribe: (l: typeof send) => ((send = l), () => undefined),
+    resync: () => Promise.resolve(),
+    focus: () => Promise.resolve(),
+  } as unknown as HubApi;
+  const layer = createDataLayer(hub);
+  await act(async () => {
+    send(live());
+    send(snapshot(5));
+    await Promise.resolve();
+  });
+  root = createRoot(host);
+  await act(async () => {
+    root?.render(
+      <DataProvider layer={layer}>
+        <TooltipProvider>
+          <ChatScreen project={project} />
+        </TooltipProvider>
+      </DataProvider>,
+    );
+    await Promise.resolve();
+  });
+};
+
+it.each(["cancel", "change"])("puts the keyboard back in the message box after %s", async (event) => {
+  await open();
+  const input = host.querySelector<HTMLInputElement>('input[type="file"]');
+  const clip = host.querySelector<HTMLButtonElement>('button[aria-label^="Attach"]');
+  const box = host.querySelector("textarea");
+  expect(input).not.toBeNull();
+  expect(clip).not.toBeNull();
+  clip?.focus();
+  expect(document.activeElement).toBe(clip);
+  act(() => void input?.dispatchEvent(new Event(event, { bubbles: event === "change" })));
+  expect(document.activeElement).toBe(box);
+});

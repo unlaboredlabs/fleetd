@@ -3,6 +3,7 @@
 // the desktop app to each machine's box key; the hub relays each box to its node and keeps only the fingerprint that
 // node computed, per machine. A session's launch carries its project's servers with each secret by name only.
 import { createHash } from "node:crypto";
+import { type Connect, connectedTo } from "../../../../app/desktop/src/shared/contracts/connect.ts";
 import type { McpScope, McpServer, McpTestFailed, McpTestResult, ProjectRef } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { isCustom, sortedValue } from "../integrations/policy.ts";
@@ -209,6 +210,11 @@ export class McpServerStore {
       for (const s of this.list({ kind: "project", machineId: project.machineId, projectId: project.projectId })) by.set(s.name, s);
     }
     return [...by.keys()].sort().map((k) => by.get(k)!);
+  }
+
+  /** The servers this bot's lead reaches `service` by, signed in and on. */
+  connected(r: ProjectRef, service: Connect): McpServer[] {
+    return this.serversFor(r).filter((s) => s.roles.lead && forBot(s, r) && connectedTo(s) === service);
   }
 
   /** What a session of the project gets: `serversFor`'s enabled ones with a role, whose secrets are on its machine, and

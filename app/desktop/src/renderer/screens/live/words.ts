@@ -1,5 +1,7 @@
 // The lanes' vocabulary: what an agent is doing, in words. Amber is "needs you", danger only on failure words, and
 // everything that is just working stays quiet.
+import type { Activity } from "../../../shared/contracts";
+import { startWait } from "../../../shared/startWait";
 import type { AgentLane, AgentRole, LaneStatus } from "./contracts";
 import { activityWords } from "../../src/stepWords";
 import { fmtElapsed, parseMs } from "./format";
@@ -12,6 +14,39 @@ export const isFinal = (s: LaneStatus): boolean => s === "done" || s === "failed
 export const isWorking = (s: LaneStatus): boolean => s === "starting" || s === "working";
 
 export const isChecker = (role: AgentRole): boolean => role === "reviewer" || role === "verifier" || role === "qa";
+
+type Check = Pick<AgentLane, "laneId" | "role" | "model" | "modelName" | "pr" | "status" | "startedAt">;
+
+/** Which check a checker makes: its kind, its model and its PR; undefined for any other agent. */
+const checkOf = (l: Check): string | undefined => (isChecker(l.role) && l.pr !== undefined ? [l.role, l.model ?? l.modelName, l.pr.url, l.pr.number].join(" ") : undefined);
+
+/**
+ * The lanes, without a checker whose turn ended where a newer one makes the same check: the older only waits on a job
+ * it left running, and the two read as one review listed twice.
+ */
+export const withoutOldChecks = <T>(items: readonly T[], laneOf: (item: T) => Check): readonly T[] => {
+  const newest = new Map<string, Check>();
+  for (const l of items.map(laneOf)) {
+    const key = checkOf(l);
+    const other = key === undefined ? undefined : newest.get(key);
+    if (key !== undefined && !isFinal(l.status) && (other === undefined || (l.startedAt ?? "\uffff") > (other.startedAt ?? "\uffff"))) newest.set(key, l);
+  }
+  return items.filter((item) => {
+    const l = laneOf(item);
+    const key = l.status === "idle" ? checkOf(l) : undefined;
+    return key === undefined || newest.get(key) === undefined || newest.get(key)?.laneId === l.laneId;
+  });
+};
+
+/** Whether a lane counted at work hasn't begun: its session still starts, or waits for a computer to start on. */
+export const notBegun = (l: Pick<AgentLane, "status" | "live">): boolean => l.status === "starting" || (isWorking(l.status) && l.live?.activity?.activity.kind === "starting");
+
+/** Whether what a lane that hasn't begun says is that no computer is free for it. */
+const NO_COMPUTER = /\bat capacity\b/iu;
+export const waitsForComputer = (l: Pick<AgentLane, "status" | "live">): boolean => {
+  const act = l.live?.activity?.activity;
+  return isWorking(l.status) && act?.kind === "starting" && NO_COMPUTER.test(act.text);
+};
 
 /**
  * One activity line: words in the UI voice, then machine text (a command, path or pattern) in mono. `thinking`
@@ -26,13 +61,20 @@ export interface Line {
   readonly since?: number | undefined;
   /** It waits on a job of its own (its checks, a deploy): past STUCK_AFTER_MS it stands out. */
   readonly ownJob?: boolean | undefined;
+  /** Its computer is starting: since when (epoch ms), and how long that usually takes, as the hub measured it. */
+  readonly start?: { readonly since: number; readonly usualMs?: number | undefined } | undefined;
 }
 
 /**
  * The line as it reads at `now`: a wait with how long it has lasted ("running its checks before pushing · 6 min"),
- * in the warning tone once a wait on its own job has lasted past STUCK_AFTER_MS. Any other line as it is.
+ * in the warning tone once a wait on its own job has lasted past STUCK_AFTER_MS; a computer's start with its usual
+ * time ("starting its computer · usually about 40 seconds"). Any other line as it is.
  */
 export const atTime = (line: Line, now: number): Line => {
+  if (line.start !== undefined) {
+    const wait = startWait(now - line.start.since, line.start.usualMs);
+    return wait === undefined ? line : { ...line, words: `${line.words} · ${wait.words}` };
+  }
   if (line.since === undefined) return line;
   const waited = now - line.since;
   const stuck = line.ownJob === true && waited > STUCK_AFTER_MS;
@@ -51,6 +93,13 @@ const stepLine = (text: string): Line => {
 };
 
 const say = (words: string, tone: Tone = "quiet"): Line => ({ words, tone, thinking: false });
+
+/** A computer's start: the step it is at, and when it began, for its usual time. A try that failed says why and when it
+ * goes again, which is no usual start. */
+const startLine = (act: Extract<Activity, { kind: "starting" }>): Line => {
+  const since = act.failed === undefined ? parseMs(act.startedAt) : undefined;
+  return { ...say(lowerFirst(act.text)), ...(since === undefined ? {} : { start: { since, usualMs: act.usualMs } }) };
+};
 
 /**
  * Whether a lane at work, or waiting on a job of its own, runs on a machine that is offline now (`status`: the
@@ -126,7 +175,7 @@ export const describe = (lane: AgentLane, offline = false): Line => {
         case "retrying":
           return say(`retrying (${act.attempt} of ${act.of}): ${act.reason}`, "warning");
         case "starting":
-          return say(act.text);
+          return startLine(act);
         case "thinking":
           return { ...say("thinking"), thinking: true };
       }

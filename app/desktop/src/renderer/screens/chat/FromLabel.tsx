@@ -34,7 +34,8 @@ export function SenderHeader({ row, project }: { row: Extract<Row, { kind: "mess
   const { item, direct } = row;
   const ref = direct ?? (item.author === "lead" ? project : undefined);
   const bot = useDataIf((data) => ref === undefined ? undefined : data?.projects[projectKey(ref)]);
-  const name = bot?.title ?? direct?.title ?? row.by ?? (item.author === "agent" ? fromOf(item.message).name : authorLabel(item));
+  const deleted = useDataIf((data) => (ref === undefined ? undefined : data?.deletedBy?.[projectKey(ref)]?.bot));
+  const name = bot?.title ?? direct?.title ?? deleted ?? row.by ?? (item.author === "agent" ? fromOf(item.message).name : authorLabel(item));
   const sender = (
     <>
       {bot !== undefined ? <ProjectAvatar project={bot} size={AVATAR} /> : <Avatar name={name} size={AVATAR} bot={ref === undefined ? undefined : "idle"} />}

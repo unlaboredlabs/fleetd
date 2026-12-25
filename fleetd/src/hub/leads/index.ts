@@ -20,14 +20,14 @@ import { forLead as accountForLead, leadMoved, type Whose } from "../claude_acco
 import { ExecutorError, executors, uuidFrom } from "../executor/index.ts";
 import { forLaunch, leadMoved as modelLeadMoved, providerOf } from "../model_accounts/index.ts";
 import { launchRunId } from "../executor/launch_call.ts";
-import { latestRun, missingRuntime, sendRunId, threadOffClaude } from "../executor/sessions.ts";
+import { latestRun, missingRuntime, sendRunId, threadModel, threadOffClaude } from "../executor/sessions.ts";
 import * as attachments from "../intake/attachments.ts";
 import { link } from "../link/server.ts";
 import { rolesOn } from "../machine_roles/places.ts";
 import { Memory, youForLead } from "../memory/index.ts";
 import { calledIn, connectedSplit, type LeadMcpSet, mcpServers, newSince, sameSet } from "../mcp_servers/index.ts";
 import { leadPeople, writer as writerName } from "../people/store.ts";
-import { leadModels, leadProfileOf, picks } from "../projects/picks.ts";
+import { leadModels, leadProfileOf, noModelOn, picks } from "../projects/picks.ts";
 import { giveRules } from "../projects/setups.ts";
 import { cachedServed, refreshServed } from "../projects/served.ts";
 import { profiles, runsOnLabel, type Chosen } from "../projects/profiles.ts";
@@ -49,9 +49,10 @@ import { byAsker, orderPayer, samePayer, turnPayer } from "./payer.ts";
 import { leadState } from "./lead_state.ts";
 import { claimRecovery, eligibleRecovery } from "./stalled.ts";
 import { LEAD_MOVED_ACTIVITY, leadMovedPrompt, withMoved } from "./moved.ts";
-import { CONNECT_MODEL, eligibleLeadMachines, LEAD_MOVE_AFTER_MS, type LeadMachine, leadBlocker, placeLead } from "./placement.ts";
+import { CONNECT_MODEL, eligibleLeadMachines, LEAD_MOVE_AFTER_MS, type LeadMachine, leadBlocker, NO_MODEL_ON, placeLead } from "./placement.ts";
 import { leadWiring } from "./ports.ts";
 import { renderLeadStart, reposBlock, startPrompt, whole } from "./prompt.ts";
+import { ownAgain, ownFollows, ownWaiting } from "./own_turn.ts";
 import { recap, startedAgain, unanswered } from "./recap.ts";
 import { LeadRecords, type StoredLead, threadMachineOf, threadOf } from "./records.ts";
 import { drainQueuedChatWrites, prepareBotOnMachine, restoreLeadTranscript, uncloneable } from "./sync.ts";
@@ -338,6 +339,14 @@ export class Leads {
   blocker(): "model" | "offline" | undefined {
     const list = this.machines();
     return list.length === 0 ? undefined : leadBlocker(list);
+  }
+
+  /** Whether `r`'s lead can't run as no model is switched on. One already on an endpoint's model runs on after it is
+   * switched off, as any pick does. */
+  noModel(r: ProjectRef): boolean {
+    const lead = this.records.leadGet(r);
+    if (lead && isConnectionModel(threadModel(this.hub, threadOf(lead)))) return false;
+    return noModelOn(this.hub, r, "leads");
   }
 
   withState(lead: StoredLead, preloaded?: { thread?: import("../../shared/contracts.ts").ThreadSummary | null; exists?: boolean }): Lead {
@@ -888,8 +897,14 @@ export class Leads {
     if (first === undefined) return undefined;
     if ("lead" in first) return first.lead;
     // Outside the lock so the chat can follow the end of the interrupted turn.
+    const runs = () => executors(this.hub).views.runs(first.stop).catch(() => []);
+    const before = await runs();
     await this.stopped(first.stop);
-    const then = await this.locked(r, () => this.switchStep(r, first.stop.threadId));
+    const after = await runs();
+    const then = await this.locked(r, () => {
+      if (this.records.leadGet(r)?.threadId === first.stop.threadId) ownAgain(this.hub, r, first.stop, before, after);
+      return this.switchStep(r, first.stop.threadId);
+    });
     return then !== undefined && "lead" in then ? then.lead : undefined;
   }
 
@@ -900,16 +915,21 @@ export class Leads {
   private async switchStep(r: ProjectRef, stopped?: string): Promise<{ lead: Lead } | { stop: ThreadRef } | undefined> {
     if (this.restarting || this.records.handingOff(r) || !this.records.leadSwitchDue(r)) return undefined;
     const project = store(this.hub).projectGet(r);
-    if (!project || project.archivedAt !== undefined || !this.switchWanted(r)) {
+    const lead = this.records.leadGet(r)!;
+    // What waited for the new session goes to this one after all.
+    const calledOff = () => {
       this.records.leadSwitchSet(r, false);
+      writeQueue(this.hub).startFlusher(threadOf(lead).machineId);
+    };
+    if (!project || project.archivedAt !== undefined || !this.switchWanted(r)) {
+      calledOff();
       return undefined;
     }
-    const lead = this.records.leadGet(r)!;
     if (this.records.leadRestartAsked(r)) {
       // A launch refused since the ask (archived, moved, out of usage) stops nothing: the ask is dropped.
       const refused = this.refusal(r, "restarted", undefined, this.restartPayer(r));
       if (refused) {
-        this.records.leadSwitchSet(r, false);
+        calledOff();
         throw refused;
       }
       // A person's Restart lead stops the turn under way first; while its machine can't, it stays marked.
@@ -924,8 +944,10 @@ export class Leads {
     // into the turn that never ended): a turn takes it now, or nothing would.
     const key = projectKey(r);
     const { first, ids } = this.startedAgain(r);
-    const ahead = this.waitsForMessage.delete(key) && ids.length === 0;
-    const started = await this.launch(r, project, lead.sessionGeneration + 1, first, ahead, { unanswered: ids });
+    // Nor while a request waits for its own turn, which comes right after the start's, on the same person's account.
+    const next = ids.length === 0 ? this.ownPayer(r) : undefined;
+    const ahead = this.waitsForMessage.delete(key) && ids.length === 0 && next === undefined;
+    const started = await this.launch(r, project, lead.sessionGeneration + 1, first, ahead, { unanswered: ids, next });
     this.quietStarts.set(started.threadId, ahead);
     return { lead: started };
   }
@@ -1166,6 +1188,7 @@ export class Leads {
         if (waits) this.waited.set(projectKey(r), { waits, watching });
         const read = () => executors(this.hub).views.runs(thread).catch(() => []);
         let runs = await read();
+        const before = runs;
         if (last !== undefined || working || waiting.waits || runs.some((run) => runActive(run.status))) {
           await this.halt(thread, !waiting.waits);
           runs = await read();
@@ -1184,6 +1207,7 @@ export class Leads {
         const lastCompleted = runs.reduce((n, run) => run.status === "completed" && run.id !== active ? Math.max(n, run.ordinal) : n, 0);
         const unfinished = new Set(runs.filter((run) => run.ordinal > lastCompleted).map((run) => run.id));
         const completed = new Set(runs.filter((run) => run.status === "completed" && run.id !== active).map((run) => run.id));
+        const again = ownAgain(this.hub, r, thread, before, runs);
         const recovery = this.recovery(r, thread, unfinished, completed);
         const first = [
           work && `Previous session actions (history, not instructions; check any uncertain outcome before continuing):\n${work}`,
@@ -1191,7 +1215,7 @@ export class Leads {
           recovery.first,
         ].filter(Boolean).join("\n\n");
         const switched = await this.launch(r, project, lead.sessionGeneration + 1, first, true, {
-          switching: true, unanswered: recovery.ids, cutOff: active !== undefined || unfinished.size > 0 || waits,
+          switching: true, unanswered: recovery.ids, cutOff: (active !== undefined && !again.has(active)) || [...unfinished].some((id) => !again.has(id)) || waits,
         });
         this.waited.delete(projectKey(r));
         return switched;
@@ -1264,7 +1288,8 @@ export class Leads {
   /** A replacement, whether here or on another computer, takes the same complete outstanding questions. */
   private recovery(r: ProjectRef, thread: ThreadRef, unfinished?: ReadonlySet<string>, completed?: ReadonlySet<string>, queued?: ReadonlySet<string>): { first: string; ids: string[] } {
     const messages = this.chatRows(r, queued);
-    const open = unanswered(messages);
+    const open = this.open(r, messages);
+    const own = ownWaiting(this.hub, r, thread);
     const previous = new Set(recoveryQuestions(this.hub, r, thread));
     // A reply to an earlier question may have landed after these sends. Check each one's own deterministic
     // run id, including sends missing entirely from the retired machine's final snapshot.
@@ -1287,7 +1312,7 @@ export class Leads {
     // person to send it again (`turnFailed`), which a same-words resend takes off.
     const settled = new Set(messages.flatMap((m) => (m.author === "human" ? (turnDismissed(m) ? [m.messageId] : []) : answering(m) ? (m.addressed ?? []) : [])));
     for (const m of messages) {
-      if (m.author === "human" && !settled.has(m.messageId) && (previous.has(m.messageId) || unfinished?.has(sendRunId(thread, `chat:${m.messageId}`)))) open.add(m.messageId);
+      if (m.author === "human" && !settled.has(m.messageId) && !own.has(m.messageId) && (previous.has(m.messageId) || unfinished?.has(sendRunId(thread, `chat:${m.messageId}`)))) open.add(m.messageId);
     }
     const mine = this.oneAsker(r, open);
     const history = recap(messages, ofChat(this.hub.db, r), { unanswered: mine, keepOpen: true });
@@ -1309,21 +1334,36 @@ export class Leads {
    */
   private startedAgain(r: ProjectRef): { first: string; ids: string[] } {
     const messages = this.chatRows(r);
-    const open = this.oneAsker(r, unanswered(messages));
+    const open = this.oneAsker(r, this.open(r, messages));
     return { first: startedAgain(recap(messages, ofChat(this.hub.db, r), { unanswered: open, keepOpen: true }), open), ids: [...open] };
   }
 
   /** Whose a restart's first turn is: the asker of the messages it takes (`startedAgain`), held by their usage pause. */
   private restartPayer(r: ProjectRef): { payer?: Whose } {
-    const ids = [...this.oneAsker(r, unanswered(this.chatRows(r)))];
-    const payer = ids.length ? turnPayer(this.hub, r, { kind: "unknown", unanswered: ids }) : undefined;
+    const ids = [...this.oneAsker(r, this.open(r, this.chatRows(r)))];
+    const payer = ids.length ? turnPayer(this.hub, r, { kind: "unknown", unanswered: ids }) : this.ownPayer(r);
     return payer ? { payer } : {};
+  }
+
+  /** Whose the first of the requests that wait for their own turn is (own_turn.ts); undefined when none waits. */
+  private ownPayer(r: ProjectRef): Whose | undefined {
+    const lead = this.records.leadGet(r);
+    const own = lead ? [...ownWaiting(this.hub, r, threadOf(lead))] : [];
+    return own.length ? turnPayer(this.hub, r, { kind: "chat", messageIds: own }) : undefined;
   }
 
   /** Of a restart's open messages, the first asker's (`byAsker`): the others' stay open, and the end of its turn asks
    * for them, each in a turn of their own, on their own accounts. */
   private oneAsker(r: ProjectRef, open: ReadonlySet<string>): Set<string> {
     return new Set(byAsker(this.hub, r, [...open]).now);
+  }
+
+  /** The person's messages of `messages` (newest first) a new session is to answer: not one whose own turn waits for it. */
+  private open(r: ProjectRef, messages: ChatMessage[]): Set<string> {
+    const open = unanswered(messages);
+    const lead = this.records.leadGet(r);
+    if (lead) for (const id of ownWaiting(this.hub, r, threadOf(lead))) open.delete(id);
+    return open;
   }
 
   /** The project's chat newest first, none held for the lead. */
@@ -1345,7 +1385,7 @@ export class Leads {
   /** The project's recent chat for a fresh lead session (recap.ts), the person's unanswered messages marked. */
   private recentChat(r: ProjectRef, queued?: ReadonlySet<string>): string | undefined {
     const messages = this.chatRows(r, queued);
-    return recap(messages, ofChat(this.hub.db, r), { unanswered: unanswered(messages) });
+    return recap(messages, ofChat(this.hub.db, r), { unanswered: this.open(r, messages) });
   }
 
   /** `ahead`: the node starts it with no turn and keeps the start text for its first message (`startAhead`). */
@@ -1366,6 +1406,7 @@ export class Leads {
     const wiring = leadWiring(this.hub);
     const moved = wiring.hooks.moved?.();
     if (moved !== undefined) return new ToolError("invalid", `The lead was not ${what}: ${moved}.`, "Its bots run on fleetd cloud now. To run them here again, press Undo on this workspace's banner.");
+    if (this.noModel(r)) return new ToolError("invalid", `${NO_MODEL_ON}.`, `Switch one on in ${AI_SETTINGS}.`);
     if (options.skipUsage) return undefined;
     // No lead turn goes into a login fleetd knows is exhausted.
     const paused = wiring.hooks.usageGate?.(r, runMachine, options.model ?? this.launchProfile(r, runMachine ?? this.runMachineOf(r) ?? r.machineId).model, options.payer);
@@ -1381,6 +1422,8 @@ export class Leads {
     opts: { input?: LeadInput | undefined; targetMachine?: MachineId; move?: boolean; noRepo?: boolean; switching?: boolean; unanswered?: string[];
       /** A switch that cut the old session off in something no message of the person's stands for: a turn takes it up. */
       cutOff?: boolean; follow?: FollowUp | undefined;
+      /** Whose account a start with nobody's message runs on: the person's whose own turn follows it (`ownFollows`). */
+      next?: Whose | undefined;
       transfer?: { ids: ReadonlySet<string>; replacements: ReadonlyMap<string, string> } } = {},
   ): Promise<Lead> {
     const earlyRefusal = this.refusal(r, "started", undefined, { skipUsage: true });
@@ -1391,7 +1434,7 @@ export class Leads {
     const runMachine = opts.targetMachine ?? this.pickRunMachine(r, existing);
     // Held by the usage pause of the login its first turn runs on (its asker's, `turnPayer`), before the computer is
     // prepared; checked again below on the first turn as it goes, once the pending orders it carries are known.
-    const asker = ahead ? undefined : turnPayer(this.hub, r, opts.unanswered?.length ? { kind: "unknown", unanswered: opts.unanswered } : opts.input);
+    const asker = opts.next ?? (ahead ? undefined : turnPayer(this.hub, r, opts.unanswered?.length ? { kind: "unknown", unanswered: opts.unanswered } : opts.input));
     const preflight = this.refusal(r, "started", runMachine, asker ? { payer: asker } : {}) ?? this.runtimeRefusal(r, runMachine);
     if (preflight) throw preflight;
     let nodeProjectId = store(this.hub).checkoutGet(r, runMachine, "")?.nodeProjectId ?? r.projectId;
@@ -1510,8 +1553,8 @@ export class Leads {
     // The launch's first turn runs on whoever asked for it: its login's usage pause is the one that holds it. A first
     // turn deferred to a send of its own is still its turn (the session starts on its payer's account); the pending
     // drafts a launch carries ahead of it are their starters'.
-    const payer = ahead ? undefined
-      : turnPayer(this.hub, r, separateDrafts ? { kind: "background", continuations: drafts.map((draft) => draft.workstreamId) } : input);
+    const payer = opts.next ?? (ahead ? undefined
+      : turnPayer(this.hub, r, separateDrafts ? { kind: "background", continuations: drafts.map((draft) => draft.workstreamId) } : input));
     const refused = this.refusal(r, "started", runMachine, { model: choice.model, ...(payer ? { payer } : {}) });
     if (refused) throw refused;
     const follow = opts.follow;
@@ -1609,6 +1652,7 @@ export class Leads {
         const carried = queue.activateLead(r, threadOf(existing), threadOf(lead), needsTurn, ids, opts.transfer?.replacements);
         if (opts.switching && !separateRecap && !carried) quiet = ahead;
       }
+      if (existing && !opts.transfer && ownFollows(this.hub, r, threadOf(existing), threadOf(lead))) quiet = false;
     });
     if (replaced) this.stopReplaced(replaced);
     this.wakes.wakeOwed(r);

@@ -2,12 +2,15 @@
 
 use std::sync::mpsc::{Receiver, channel};
 
+use link::calls;
 use link::calls::approvals::Item;
+use link::calls::files::{Ask, Heard, Listing, Summary, To, Version};
 use link::json::Json;
 use link::model::{Author, Bot, BotId, Command, Conn, Event, File, Message};
-use link::wire::Wire;
-use rune::{Env, Runtime};
+use link::wire::{Time, Wire};
+use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use ui::State;
+use ui::screens::files;
 
 fn bot() -> BotId {
     BotId {
@@ -114,14 +117,18 @@ fn a_file_is_saved_where_the_person_says() {
     rt.resolve_file_dialog(Some(to.clone())).unwrap();
     rt.frame(1.2);
     let asked = sent.try_iter().find_map(|c| match c {
-        Command::Save { attachment, to, .. } => Some((attachment, to)),
+        Command::Ask(calls::Ask::Files(Ask::Take {
+            file,
+            to: To::Save(to),
+            ..
+        })) => Some((file, to)),
         _ => None,
     });
     assert_eq!(asked, Some(("a1".into(), to)));
 }
 
-#[test]
-fn show_goes_to_the_card_that_waits() {
+/// A chat that starts with a card that waits, far above what is on show.
+fn waits() -> (Runtime<State>, Receiver<Command>) {
     let card = r#"{"kind":"secret_request","requestId":"Q2","machineId":"devbox","state":"open","name":"STRIPE_KEY","sink":"env:devbox:/srv/.env","envName":"STRIPE_KEY","text":"The test key"}"#;
     let mut messages = vec![Message {
         id: "ask".into(),
@@ -137,11 +144,17 @@ fn show_goes_to_the_card_that_waits() {
         text: "On it.".into(),
         ..Message::default()
     }));
-    let (mut rt, _sent) = chat(messages);
-    let in_sight = |rt: &Runtime<State>| {
-        let at = rt.presented("card.ask");
-        at.is_some_and(|r| r.0[1] >= 0.0 && r.0[1] + r.0[3] <= 700.0)
-    };
+    chat(messages)
+}
+
+fn in_sight(rt: &Runtime<State>) -> bool {
+    let at = rt.presented("card.ask");
+    at.is_some_and(|r| r.0[1] >= 0.0 && r.0[1] + r.0[3] <= 700.0)
+}
+
+#[test]
+fn show_goes_to_the_card_that_waits() {
+    let (mut rt, _sent) = waits();
     assert!(!in_sight(&rt));
     press(&mut rt, "waiting.show");
     rt.frame(1.2);
@@ -208,6 +221,40 @@ fn a_request_is_found_by_its_own_id_and_a_lost_one_not_looked_for_for_ever() {
     }
     assert_eq!(asked, 5);
     assert!(rt.state.toast.is_some());
+}
+
+#[test]
+fn the_palette_goes_to_the_card_that_waits_from_settings_and_from_another_screen() {
+    use ui::commands::{Command as Do, run};
+    use ui::screens::Screen;
+    for settings in [true, false] {
+        let (mut rt, _sent) = waits();
+        rt.update(|s, tx| match settings {
+            true => {
+                run(s, Do::Settings, tx);
+            }
+            false => s.turn(Screen::Updates),
+        });
+        rt.frame(1.5);
+        rt.frame(2.0);
+        assert_eq!(rt.presented("settings").is_some(), settings);
+        rt.update(|s, tx| {
+            run(s, Do::Palette, tx);
+        });
+        rt.frame(2.5);
+        let keys = "waiting on".chars().map(|c| Key::Text(c.to_string()));
+        for (i, key) in keys.chain([Key::Enter]).enumerate() {
+            let mods = Mods::default();
+            rt.key(KeyEvent { key, mods });
+            rt.frame(3.0 + i as f64 * 0.05);
+        }
+        for i in 0..20 {
+            rt.frame(4.0 + f64::from(i) * 0.1);
+        }
+        assert!(rt.presented("settings").is_none());
+        assert_eq!(rt.state.screen, Screen::Chat);
+        assert!(in_sight(&rt), "{settings} {:?}", rt.presented("card.ask"));
+    }
 }
 
 #[test]
@@ -386,4 +433,94 @@ fn an_answer_rises_from_where_the_bot_was_at_work() {
     let tops = rise(true);
     assert!(tops[0] - tops[39] > 50.0, "it made room: {tops:?}");
     assert_eq!(tops[1], tops[39], "at once for who wants less motion");
+}
+
+fn file(attachment: &str, name: &str, mime: &str) -> File {
+    File {
+        attachment: attachment.into(),
+        name: name.into(),
+        mime: mime.into(),
+        bytes: 9,
+    }
+}
+
+#[test]
+fn a_file_on_its_way_says_how_far_and_can_be_stopped() {
+    let (mut rt, sent) = window(Message {
+        id: "m1".into(),
+        seq: 1,
+        files: vec![file("a1", "terms.zip", "application/zip")],
+        ..Message::default()
+    });
+    press(&mut rt, "open.m1.a1");
+    rt.frame(1.2);
+    let asked: Vec<Command> = sent.try_iter().collect();
+    let opens = |c: &Command| matches!(c, Command::Ask(calls::Ask::Files(Ask::Take { file, to: To::Open, .. })) if file == "a1");
+    assert_eq!(asked.iter().filter(|c| opens(c)).count(), 1);
+    // The card's own buttons give way to Cancel while it comes.
+    assert!(rt.presented("open.m1.a1").is_none());
+    press(&mut rt, "cancel.m1.a1");
+    assert!(
+        sent.try_iter()
+            .any(|c| matches!(c, Command::Ask(calls::Ask::Files(Ask::Cancel(id))) if id == "a1"))
+    );
+    let stopped = Heard::Took {
+        file: "a1".into(),
+        to: To::Open,
+        result: Err(String::new()),
+    };
+    files::heard(&mut rt.state, stopped);
+    rt.invalidate();
+    rt.frame(2.0);
+    assert!(rt.presented("open.m1.a1").is_some());
+    assert!(rt.state.toast.is_none());
+}
+
+#[test]
+fn a_report_the_words_link_has_its_card_once_the_list_has_it() {
+    let (mut rt, sent) = window(Message {
+        id: "m1".into(),
+        seq: 1,
+        author: Author::Lead,
+        text: "Read [The sweep](artifact:sweep) and [another](artifact:gone).".into(),
+        ..Message::default()
+    });
+    let bot = rt.state.open.clone().expect("a bot");
+    let lists = |c: Command| matches!(c, Command::Ask(calls::Ask::Files(Ask::List(_))));
+    assert_eq!(
+        sent.try_iter()
+            .filter_map(|c| lists(c).then_some(()))
+            .count(),
+        1
+    );
+    let (sweep, gone) = ("report.m1.0./sweep@0", "report.m1.0./gone@0");
+    // Both stand while the list isn't here, with the link's own words.
+    assert!(rt.presented(sweep).is_some() && rt.presented(gone).is_some());
+    let newest = Version {
+        version: 2,
+        title: "Dependency sweep".into(),
+        format: "md".into(),
+        by: "Lead".into(),
+        at: Time(0),
+        bytes: 9,
+    };
+    let all = Listing {
+        artifacts: vec![Summary {
+            name: "sweep".into(),
+            newest,
+        }],
+        files: Vec::new(),
+    };
+    files::heard(
+        &mut rt.state,
+        Heard::Listed {
+            bot,
+            all: Ok(all.into()),
+        },
+    );
+    rt.invalidate();
+    rt.frame(2.0);
+    rt.frame(3.0);
+    assert!(rt.presented(sweep).is_some());
+    assert!(rt.presented(gone).is_none());
 }

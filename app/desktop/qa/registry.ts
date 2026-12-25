@@ -38,6 +38,9 @@ export const fixtures = [
   "ai-endpoints-paused",
   "ai-endpoints-member",
   "ai-endpoint-removed",
+  "ai-options",
+  "ai-options-dropped",
+  "ai-options-member",
   // GitCafe and Origin in Settings › Connections (fixtures/connections).
   "connections-hosts",
   "connections-hosts-leaving",
@@ -100,6 +103,8 @@ export const fixtures = [
   "sidebar-hubs",
   // The panel's Artifacts tab with a published artifact (fixtures/artifacts).
   "artifacts-published",
+  // A club's bot that writes no code: a report, slides and a corrected fee sheet to find and open (fixtures/found).
+  "found-club",
   // W533: agents' DMs to each other, on an agent's work, in Activity and in the lead chat's island (fixtures/dms).
   "dms-relays",
   // W46's design preview: storefront's browser sessions, one agent driving and one asking you to take over
@@ -221,6 +226,30 @@ const askCard = async (page: Page, id: string) => {
 export const label = (s: Pick<Screen, "id" | "variant">) => (s.variant === undefined ? s.id : `${s.id}~${s.variant}`);
 
 export const screens: readonly Screen[] = [
+  // What a bot made, found by a word in it, opened, and taken out.
+  {
+    id: "palette",
+    route: CHAT,
+    fixtures: ["found-club"],
+    variant: "found",
+    open: async (page) => {
+      await page.keyboard.press("ControlOrMeta+K");
+      await page.getByRole("combobox").fill("landlord");
+      await page.getByText("Landlord meeting slides.pptx").waitFor();
+    },
+  },
+  { id: "artifact", route: `${CHAT}/artifacts/booking-software`, fixtures: ["found-club"] },
+  { id: "file.sheet", route: `${CHAT}/artifacts/file/F12`, fixtures: ["found-club"] },
+  {
+    id: "artifacts",
+    route: `${CHAT}/artifacts`,
+    fixtures: ["found-club"],
+    variant: "remove",
+    open: async (page) => {
+      await page.getByRole("button", { name: "Remove Autumn fees.xlsx" }).click();
+      await page.getByRole("dialog").waitFor();
+    },
+  },
   {
     id: "chat.composer",
     route: CHAT,
@@ -469,7 +498,8 @@ export const screens: readonly Screen[] = [
       await checkConnectionRows(page);
     },
   },
-  { id: "settings.hub.denied", route: "#/settings/hub/people", fixtures: ["admin-member", "cloud-people-member"] },
+  { id: "settings.hub.denied", route: "#/settings/hub/usage", fixtures: ["admin-member", "cloud-people-member"] },
+  { id: "settings.hub.members", route: "#/settings/hub/people", fixtures: ["admin-member", "cloud-people-member"] },
   // A bot's Vault: each secret's row says who gets it, and the switch that sets it where a variable is added.
   { id: "settings.project-vault", route: BOT_VAULT, fixtures: ["vault-bot"] },
   {
@@ -512,11 +542,48 @@ export const screens: readonly Screen[] = [
       await expect(page.getByRole("alert")).toBeVisible();
     },
   },
+  // Flags and variables: the page's line, the tools, one tool, one with a flag of fleetd's own typed, and a start that failed.
+  { id: "settings.ai.options", route: "#/settings/ai", fixtures: ["ai-options", "ai-options-dropped"], open: async (page) => openProvider(page, "Flags and variables") },
+  { id: "settings.ai.options.tool", route: "#/settings/ai", fixtures: ["ai-options", "ai-options-dropped", "ai-options-member"], open: async (page) => openCodex(page) },
+  {
+    id: "settings.ai.options.tool",
+    route: "#/settings/ai",
+    fixtures: ["ai-options"],
+    variant: "refused",
+    open: async (page) => {
+      await openCodex(page);
+      await page.getByRole("textbox", { name: "Flags" }).fill("--no-alt-screen --model gpt-6");
+      await page.getByRole("button", { name: "Add a variable" }).click();
+      await page.getByRole("textbox", { name: "Name" }).last().fill("OPENAI_API_KEY");
+      await expect(page.getByRole("alert")).toHaveCount(2);
+    },
+  },
+  {
+    id: "settings.ai.options.tool",
+    route: "#/settings/ai",
+    fixtures: ["ai-options"],
+    variant: "failed",
+    open: async (page) => {
+      await openCodex(page);
+      await page.getByRole("textbox", { name: "Flags" }).fill("--no-colour");
+      await page.getByRole("button", { name: "Test and save" }).click();
+      await expect(page.getByRole("alert")).toBeVisible();
+    },
+  },
   // Factory: request time (asking to done, still open longest first) in busy and empty periods.
   { id: "factory", route: "#/factory", fixtures: ["factory-busy", "factory-empty"], sizes: ["narrow", "medium"] },
 ];
 
 const openProvider = (page: Page, name: string) => page.getByRole("listitem", { name, exact: true }).getByRole("button").first().click();
+
+/** Opens Codex's flags and variables by the words at each row's end, where it has some: they open their row too. */
+const openCodex = async (page: Page) => {
+  for (const name of ["Flags and variables", "Codex"]) {
+    const words = page.getByRole("listitem", { name, exact: true }).getByText(/^\d+ (flag|variable|left out)/);
+    if ((await words.count()) > 0) await words.click({ force: true });
+    else await openProvider(page, name);
+  }
+};
 
 /** Every connection row with a "⋯" button keeps 8 px between the button and the row's edge, matching the mark at the left. */
 async function checkConnectionRows(page: Page) {
@@ -598,8 +665,8 @@ export const siteScreens: readonly Screen[] = [
   },
   // An inline item in a longer conversation.
   { id: "chat", route: CHAT, fixtures: ["chat-secret", "chat-gated"], variant: "inline-chat" },
-  // Made: the bot's chat opens behind, and the dialog shows each repo coming in: a clone at git's 42%, and one whose
-  // folder already holds that repo, offering to use that copy or make a separate one.
+  // Made: the dialog gives way to the bot's chat. New bot pressed again shows each repo coming in: a clone at git's 42%,
+  // and one whose folder already holds that repo, offering to use that copy or make a separate one.
   {
     id: "projects.add.cloning",
     route: "#/projects/add",
@@ -609,6 +676,8 @@ export const siteScreens: readonly Screen[] = [
       await addRepo(page, "acme/checkout-v2");
       await addRepo(page, "acme/ledger-ui");
       await page.getByRole("button", { name: "Create", exact: true }).click();
+      await page.getByRole("dialog").waitFor({ state: "detached" });
+      await page.evaluate(() => (location.hash = "#/projects/add"));
       await page.getByRole("button", { name: "Use the same copy" }).waitFor();
       // The fixture's progress events are timed; shoot once the bar shows git's 42%.
       await page.locator('[role="progressbar"][aria-valuenow="42"]').waitFor();

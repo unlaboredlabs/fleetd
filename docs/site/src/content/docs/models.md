@@ -101,7 +101,8 @@ keeps running on it, and its row says so, as does one on a model no longer liste
 connected says that instead.
 
 Models from anywhere else, such as OpenRouter or a server of your own, come from an endpoint you add with its address and
-a key: see [Model endpoints](/docs/model-endpoints).
+a key: see [Model endpoints](/docs/model-endpoints). To start a coding tool with command-line flags or environment
+variables of your own, see [Flags and variables](/docs/flags-and-variables).
 
 ### One bot's own {#bot-models}
 
@@ -175,7 +176,7 @@ Workspaces from before Settings › AI & models had profiles. Nothing you set is
 
 In **Settings › AI & models**, find **Grok Build** under **Providers**. Choose one of two ways to connect:
 
-- **Sign in with your Grok subscription**. Open the link, sign in on Cursor's page for Grok Build and approve access.
+- **Sign in**. Open the link, sign in on Cursor's page for Grok Build and approve access.
   Leave Settings open. It updates automatically; there's no code to paste. Cancel discards the pending sign-in.
 - **Use an API key**. An owner or admin can paste a key from **API Keys** in the xAI Console (`console.x.ai`)
   and press **Save**. The app seals it to your machines and tests it. xAI bills the key's account separately.

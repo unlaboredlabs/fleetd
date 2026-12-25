@@ -82,10 +82,21 @@ const jpegLeaks = (data: Buffer, where: string): Array<string> => {
   return out;
 };
 
+/** An Office file made here (kit/xlsx.ts): every part stored as it is, nothing compressed, so scanning it reads it all. */
+const storedZip = (data: Buffer): boolean => {
+  let at = 0;
+  while (at + 30 <= data.length && data.readUInt32LE(at) === 0x04034b50) {
+    const stored = data.readUInt16LE(at + 6) === 0 && data.readUInt16LE(at + 8) === 0 && data.readUInt32LE(at + 18) === data.readUInt32LE(at + 22);
+    if (!stored) return false;
+    at += 30 + data.readUInt16LE(at + 26) + data.readUInt16LE(at + 28) + data.readUInt32LE(at + 18);
+  }
+  return at > 0 && at + 4 <= data.length && data.readUInt32LE(at) === 0x02014b50;
+};
+
 /**
  * Problems with one attached file's bytes: text (and NDJSON) is scanned whole; a PNG may only hold pixel chunks; a WebM
  * or an MP4 (a session's video, from its first byte) is scanned for text leaks in its header; a stand-in PDF, Office file or zip
- * must be plain text; nothing else.
+ * must be plain text, or a zip with nothing compressed in it; nothing else.
  */
 const attachmentLeaks = (mime: string, data: Buffer, name: string, first = true): Array<string> => {
   const where = ` in attachment ${name}`;
@@ -94,9 +105,10 @@ const attachmentLeaks = (mime: string, data: Buffer, name: string, first = true)
   // An MP4 (a screen's video as the node writes it) the same way: its boxes from the first byte, its text scanned.
   if (mime === "video/mp4") return first && data.subarray(4, 8).toString("latin1") !== "ftyp" ? [`an MP4 that isn't one${where}`] : scan(data.toString("latin1"), where);
   if (mime === "image/jpeg") return jpegLeaks(data, where);
-  // A PDF, Office file or zip in a fixture is a stand-in (no screen reads its insides): its bytes must be plain text,
-  // scanned whole, so a real one with something compressed in it never slips in.
+  // A PDF, Office file or zip in a fixture is a stand-in, or a workbook made here: its bytes must be plain text, or
+  // parts stored as they are, scanned whole, so a real one with something compressed in it never slips in.
   if (mime === "application/pdf" || mime === "application/zip" || mime.startsWith("application/vnd.openxmlformats-officedocument.")) {
+    if (storedZip(data)) return scan(asText(data), where);
     return /^[\t\n\r\x20-\x7e]*$/u.test(data.toString("latin1")) ? scan(asText(data), where) : [`a stand-in ${mime} that isn't plain text${where}`];
   }
   if (mime !== "image/png") return [`an attachment the check can't read${where} (${mime}): use text/* or a metadata-free PNG`];

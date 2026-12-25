@@ -3,7 +3,7 @@
 // outside a throwaway HOME. It needs no fleetd build: the join line is the CLI's own (src/cli/pair.ts).
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tempHome } from "../helpers.ts";
 import { cleanEnv, run, script } from "./kit.ts";
@@ -138,4 +138,56 @@ test("uninstall leaves another fleet's unit alone and still finishes", async () 
   expect(m.calls()).not.toContain("disable --now");
   expect(existsSync(m.unit), "another fleet's unit stays").toBe(true);
   expect(existsSync(join(r.home, ".fleetd/bin"))).toBe(false);
+});
+
+const withApp = process.platform === "linux" && process.arch === "x64";
+/** The release also carries the Linux app: an AppImage that has nothing to unpack. */
+function app(r: ReturnType<typeof release>) {
+  const name = "fleetd-desktop-linux-x86_64.AppImage";
+  writeFileSync(join(r.assets, name), "#!/bin/sh\nexit 1\n");
+  appendFileSync(join(r.assets, "SHA256SUMS"), `${sha256("#!/bin/sh\nexit 1\n")}  ${name}\n`);
+}
+
+// A second computer installs with --no-init and gets the app: `fleetd init`, named as the next step, made a second
+// workspace there. Without the app, or on a server, it is the next step.
+test.skipIf(!withApp)("after --no-init the next step is the app where it was installed, else fleetd init", async () => {
+  const r = release();
+  app(r);
+  const second = await r.sh(`sh "$INSTALLER" --no-init --app`);
+  expect(second.code, second.stderr).toBe(0);
+  expect(second.stderr + second.stdout).toContain("Next, open fleetd and choose Use your own workspace");
+  expect(second.stderr + second.stdout).not.toContain("fleetd init");
+  const server = await r.sh(`sh "$INSTALLER" --no-init --no-app`);
+  expect(server.stderr + server.stdout).toContain("fleetd init");
+});
+
+// The app was open while fleetd was uninstalled: its files went and it kept running, and the uninstaller said no
+// process was left.
+test.skipIf(!withApp)("uninstall closes the open app, and nothing else that was started from it", async () => {
+  const r = release();
+  const dir = join(r.home, "bin");
+  mkdirSync(dir);
+  const started: ReturnType<typeof Bun.spawn>[] = [];
+  /** A program called `name` running with what an AppImage gives those it starts: a shell that waits for a line, as
+   * Ubuntu's `sleep` is one program with many names and runs under no other. */
+  const running = (name: string, appimage: string, ...more: string[]) => {
+    if (!existsSync(join(dir, name))) copyFileSync(Bun.which("sh")!, join(dir, name));
+    chmodSync(join(dir, name), 0o755);
+    const proc = Bun.spawn([join(dir, name), "-c", "read line", ...more], { env: { APPIMAGE: appimage }, stdio: ["pipe", "ignore", "ignore"] });
+    started.push(proc);
+    return proc;
+  };
+  try {
+    const installed = join(r.home, ".local/share/fleetd/app/fleetd-desktop.AppImage");
+    const open = running("fleetd-desktop", installed);
+    const terminal = running("terminal", installed);
+    const other = running("fleetd-desktop", "/srv/other/fleetd-desktop.AppImage");
+    const out = await r.sh(`sh "$INSTALLER" --uninstall`);
+    expect(out.code, out.stderr).toBe(0);
+    expect(out.stderr + out.stdout).toContain("the fleetd app");
+    expect(await Promise.race([open.exited.then(() => "closed"), Bun.sleep(2000).then(() => "open")])).toBe("closed");
+    expect([terminal.exitCode, other.exitCode]).toEqual([null, null]);
+  } finally {
+    for (const proc of started) proc.kill("SIGKILL");
+  }
 });

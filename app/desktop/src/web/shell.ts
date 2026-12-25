@@ -19,7 +19,7 @@ import type { FleetdApi } from "../preload/api";
 import type { LinkHandlerStatus, OpenTarget } from "../shared/app";
 import { fromBase64 } from "../shared/base64";
 import type { CloudState, InstallGithubOutcome, InvitesOutcome } from "../shared/cloud";
-import { safeFileName } from "../shared/files";
+import { reportFileName, safeFileName } from "../shared/files";
 import { missingTool, type CallOutcome, type HubError, type HubState } from "../shared/hub";
 import { cleanLabel, HUB_COLORS, type HubColor, type HubEntry, type HubId } from "../shared/hubs";
 import type { CallRequest, FileRequest } from "../shared/ipc";
@@ -347,6 +347,7 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
       googleKey: (hub, request) => secrets().then((s) => s.submitGoogleKey(request, call(hub))),
       hostAppKey: (hub, request) => secrets().then((s) => s.submitHostAppKey(request, call(hub))),
       connection: (hub, request) => secrets().then((s) => s.submitConnection(request, call(hub))),
+      toolOptions: (hub, request) => secrets().then((s) => s.submitToolOptions(request, call(hub))),
       claudeAccount: (hub, request) => secrets().then((s) => s.submitClaudeAccount(request, call(hub))),
       onePassword: (hub, request) => secrets().then((s) => s.submitOnePassword(request, call(hub))),
     },
@@ -385,6 +386,11 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
         } catch {
           return { ok: false, message: "This browser didn't copy the picture. Save it instead." };
         }
+      },
+      // A browser prints a PDF only through its own dialog, so the page itself is the file: it opens in any browser.
+      saveReport: ({ title, html }) => {
+        deps.save(reportFileName(title, "html"), new Blob([html], { type: "text/html" }));
+        return Promise.resolve({ ok: true });
       },
       progress: (transfer, listener) => {
         const set = progressListeners.get(transfer) ?? new Set();
@@ -468,7 +474,7 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
       connect: () => Promise.resolve({ ok: false, message: NEEDS_DESKTOP }),
       forget: () => Promise.resolve(),
     },
-    pair: { start: never, probe: never, redeem: never, auto: never, store: never, setup: never },
+    pair: { start: never, probe: never, redeem: never, look: never, auto: never, store: never, setup: never },
     cloud: {
       state: () => Promise.resolve(cloud),
       signIn: () => Promise.resolve({ ok: false, cancelled: true }),

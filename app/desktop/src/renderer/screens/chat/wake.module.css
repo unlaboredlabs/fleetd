@@ -128,9 +128,10 @@
 .reason .note {
   margin-left: 10px;
 }
-/* A slow start's words and its time, on one line. */
+/* A slow start's or a long thought's words and its time, on one line. */
 .counted {
   display: flex;
+  min-width: 0;
   align-items: baseline;
 }
 .count {

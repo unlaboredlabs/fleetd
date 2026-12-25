@@ -2,7 +2,7 @@
 // under it, kept running from a deleted binary. A scratch home and fleetd dir; PATH holds only stand-ins, so no command
 // can reach this machine's own systemd.
 import { afterAll, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const MAIN = join(import.meta.dir, "../../src/main.ts");
@@ -64,7 +64,7 @@ test.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
     expect(out.said).toContain("stopped 1 agent session(s)");
     // A worker that joined by itself: the hub elsewhere still lists it.
     expect(out.said).toContain("the workspace at http://hub.example:4790 still lists vps1");
-    expect(out.said).toContain(`kept the node's files in ${join(m.fleetd, "node")}; --purge deletes them`);
+    expect(out.said).toContain(`kept the agents' folders and logs in ${join(m.fleetd, "node")}; --purge deletes them`);
     // No hub here: nothing about a hub's data.
     expect(out.said).not.toContain("workspace's data");
 
@@ -85,4 +85,84 @@ test("uninstall leaves another fleet's node alone", async () => {
   expect(out.code, out.said).toBe(0);
   expect(existsSync(unitFor(m))).toBe(true);
   expect(m.called()).not.toContain("stop-all");
+});
+
+/** A file of `size` bytes, its folders made. */
+const put = (path: string, text = "x") => {
+  mkdirSync(join(path, ".."), { recursive: true });
+  writeFileSync(path, text);
+};
+/** Claude Code as Anthropic's installer leaves it, with the person's sign-in beside it. */
+function claude(m: ReturnType<typeof machine>) {
+  const version = join(m.home, ".local/share/claude/versions/2.1.400");
+  put(version, "a".repeat(5000));
+  mkdirSync(join(m.home, ".local/bin"), { recursive: true });
+  symlinkSync(version, join(m.home, ".local/bin/claude"));
+  put(join(m.home, ".claude/projects/chat.jsonl"));
+}
+const settings = (m: ReturnType<typeof machine>) => join(m.home, ".claude/settings.json");
+
+test("uninstall deletes what fleetd downloaded and installed, puts Claude Code's updates back, and keeps the person's data", async () => {
+  const m = machine();
+  claude(m);
+  put(settings(m), JSON.stringify({ model: "x", env: { DISABLE_AUTOUPDATER: "1" } }));
+  put(join(m.home, ".local/bin/gh"));
+  put(join(m.fleetd, "installed.json"), JSON.stringify({ claude: true, files: [join(m.home, ".local/bin/gh")], updatesOff: [settings(m)] }));
+  put(join(m.fleetd, "node/browser/ms-playwright/chromium-1/chrome"), "c".repeat(3_000_000));
+  put(join(m.fleetd, "node/browser/npm-cache/_cacache/x"));
+  put(join(m.fleetd, "node/bin/fleetd-bun-1"));
+  put(join(m.fleetd, "tools/node/bin/node"));
+  mkdirSync(join(m.fleetd, "bin"), { recursive: true });
+  symlinkSync(join(m.fleetd, "tools/node/bin/node"), join(m.fleetd, "bin/node"));
+  put(join(m.fleetd, "codex/1/codex"));
+  // The person's: the workspace, the vault's key, a bot's kept sign-ins and an agent's work.
+  const kept = ["hub/hub.sqlite", "vault/key", "node/browser/kept/app/Cookies", "node/worktrees/w1/file.ts"].map((p) => join(m.fleetd, p));
+  for (const path of kept) put(path);
+
+  const out = await m.run("uninstall");
+  expect(out.code, out.said).toBe(0);
+  for (const path of kept) expect(existsSync(path), path).toBe(true);
+  expect(readdirSync(m.fleetd).sort()).toEqual(["bin", "hub", "node", "vault"]);
+  expect(readdirSync(join(m.fleetd, "bin"))).toEqual([]);
+  expect(readdirSync(join(m.fleetd, "node")).sort()).toEqual(["browser", "worktrees"]);
+  expect(readdirSync(join(m.fleetd, "node/browser"))).toEqual(["kept"]);
+  expect(readdirSync(join(m.home, ".local/bin"))).toEqual([]);
+  expect(existsSync(join(m.home, ".local/share/claude"))).toBe(false);
+  expect(existsSync(join(m.home, ".claude/projects/chat.jsonl")), "chats stay").toBe(true);
+  expect(JSON.parse(readFileSync(settings(m), "utf8"))).toEqual({ model: "x" });
+  expect(out.said).toContain("deleted what fleetd downloaded for its agents: Chrome, Node.js, Codex and copies of fleetd (3.0 MB)");
+  expect(out.said).toContain("removed Claude Code, which fleetd had installed");
+  expect(out.said).toContain("turned Claude Code's own updates on again in ~/.claude/settings.json");
+  expect(out.said).toContain(`kept the workspace's data in ${join(m.fleetd, "hub")}`);
+});
+
+test("uninstall leaves the person's own Claude Code, gh and settings alone", async () => {
+  const m = machine();
+  claude(m);
+  put(join(m.home, ".local/bin/gh"));
+  put(settings(m), JSON.stringify({ env: { DISABLE_AUTOUPDATER: "1" } }));
+  put(join(m.fleetd, "hub/hub.sqlite"));
+  const out = await m.run("uninstall");
+  expect(out.code, out.said).toBe(0);
+  expect(readdirSync(join(m.home, ".local/bin")).sort()).toEqual(["claude", "gh"]);
+  expect(JSON.parse(readFileSync(settings(m), "utf8"))).toEqual({ env: { DISABLE_AUTOUPDATER: "1" } });
+  expect(out.said).toContain("take DISABLE_AUTOUPDATER out of it");
+  expect(out.said).not.toContain("which fleetd had installed");
+
+  // Installed by fleetd, then replaced by the person: a launcher that points elsewhere is theirs.
+  rmSync(join(m.home, ".local/bin/claude"));
+  put(join(m.home, "npm/claude"));
+  symlinkSync(join(m.home, "npm/claude"), join(m.home, ".local/bin/claude"));
+  put(join(m.fleetd, "installed.json"), JSON.stringify({ claude: true }));
+  await m.run("uninstall");
+  expect(existsSync(join(m.home, ".local/bin/claude"))).toBe(true);
+
+  // Another workspace's fleetd on this machine uses the same Claude Code.
+  const shared = machine();
+  joined(shared);
+  writeFileSync(unitFor(shared), "[Service]\nExecStart=/somewhere/else/fleetd node run --home /somewhere/else/node\n");
+  claude(shared);
+  put(join(shared.fleetd, "installed.json"), JSON.stringify({ claude: true }));
+  await shared.run("uninstall");
+  expect(existsSync(join(shared.home, ".local/bin/claude"))).toBe(true);
 });

@@ -9,6 +9,7 @@ import { Check, MoreHorizontal } from "lucide-react";
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import type { ClaudeAccountRow, ClaudeAccountsGetOutput, ClaudeRunsOn, ClaudeSealedOn, ClaudeTest, KnownModelProvider, OpenaiStatusOutput, PersonModel, PersonRef, ProjectRef, UsageStatus } from "../../../shared/contracts";
 import { endpointShown, endpointToSave } from "../../../shared/claudeEndpoint";
+import { COMPANY, type Company } from "../../../shared/companies";
 import { useData, useDataLayer, useHub, useToolQuery } from "../../src/data/react";
 import { Presets } from "./Presets";
 import { CallError } from "../../src/data/queries";
@@ -16,39 +17,36 @@ import { Button, Field, Input, Menu, MenuCheckboxItem, MenuContent, MenuItem, Me
 import { useNow } from "../live";
 import { HubText } from "../projects/HubText";
 import { PauseNotice } from "../admin/PauseNotice";
-import { useAdministers } from "../admin/role";
-import { accountPauses, accountWords, CONSOLE_KEYS, KEY_PLACEHOLDER, roomWords, sealedLine, testLine } from "./claudeModel";
+import { useAdministers, usePeopleCount } from "../admin/role";
+import { brokenWay, keyRemoved } from "../../../shared/team";
+import { accountPauses, accountWords, roomWords, sealedLine, testLine } from "./claudeModel";
 import { CLOUD_NOT_READY, ConfirmRemove, Problem, TestResult, useMachines, useNoMachine, useSave, useTest, type Tried } from "./claudeParts";
 import { useGoogle, useMachineName } from "./GoogleSignIn";
 import { errorText, useHubCall, useLive, useRefetch, useShown } from "./hub";
 import { ClaudeTokenForm, PLAN_READS, PlanSignIn } from "./aiSignIn";
 import { GroupNote, Notice, PageHead, SettingsList, SettingsListRow, SettingsSection, useProjects } from "./parts";
 import { WorkspaceModels } from "./Models";
+import { ADD_ENDPOINT, revealNext } from "./reveal";
+import { navigate } from "../shell/navigation";
 import { AiModels } from "./AiModels";
-import { useServesEndpoints } from "./endpoints/data";
+import { useEndpoints, useServesEndpoints } from "./endpoints/data";
 import { ProviderPlace } from "./endpoints/place";
 import { Providers } from "./endpoints/Providers";
+import { ToolOptions } from "./tool-options/ToolOptions";
 import { Setups } from "./Setups";
 import { savedHere, worksHere } from "./ownConnect";
 import { useRowsStay, useSetupsWait } from "./setupsRead";
+import { useYourWork } from "./yourWork";
 import { TailnetHint, useTailnet } from "./Tailscale";
 import a from "./ai.module.css";
 import s from "./settings.module.css";
+
+export type { Company } from "../../../shared/companies";
 
 const noInput = {};
 
 /** openai_status: where the workspace's OpenAI key is held, and the bots with a key of their own. */
 const useOpenai = (): OpenaiStatusOutput | undefined => useToolQuery("openai_status", noInput, { enabled: useLive() }).data;
-
-export type Company = "claude" | KnownModelProvider;
-
-/** Each company as the page names it: its row, its sign-in, where its keys are made. */
-const COMPANY: Record<Company, { name: string; signIn: string; keysAt: string; keysUrl: string; keyHint: string }> = {
-  claude: { name: "Claude", signIn: "Sign in with Claude", keysAt: "the Claude Console", keysUrl: CONSOLE_KEYS, keyHint: KEY_PLACEHOLDER },
-  google: { name: "Google Antigravity", signIn: "Sign in with Google", keysAt: "Google AI Studio", keysUrl: "https://aistudio.google.com/apikey", keyHint: "AIza…" },
-  xai: { name: "Grok Build", signIn: "Sign in with your Grok subscription", keysAt: "the xAI Console", keysUrl: "https://console.x.ai/team/default/api-keys", keyHint: "xai-…" },
-  openai: { name: "OpenAI", signIn: "Sign in with ChatGPT", keysAt: "OpenAI's platform", keysUrl: "https://platform.openai.com/api-keys", keyHint: "sk-…" },
-};
 
 /** The workspace's key for a company, wherever it is kept. */
 type Key = { sealedOn: ClaudeSealedOn[]; endpoint?: string | undefined; lastTest?: ClaudeTest | undefined };
@@ -67,8 +65,8 @@ function runsOnWhat(runsOn: ClaudeRunsOn | undefined, people: ReadonlyArray<Pers
 }
 
 /**
- * Who runs on what, as the row's hint says it: "Your work runs on your subscription.", then "Leads and automations run
- * on the workspace's API key."; one line when both run on the same ("Your work, leads and automations run on …").
+ * Who runs on what, as the row's hint says it: "Your work runs on your subscription.", then "Automations run
+ * on the workspace's API key."; one line when both run on the same ("Your work and automations run on …").
  */
 function runsOnSaid(
   mine: ClaudeRunsOn | undefined,
@@ -79,9 +77,16 @@ function runsOnSaid(
 ): [mine: string | null, leads: string | null] {
   const a = runsOnWhat(mine, people, me, noMachine);
   const b = runsOnWhat(leads, people, me, noMachine);
-  if (a !== null && a === b) return [`Your work, leads and automations run on ${a}.`, null];
-  return [a === null ? null : `Your work runs on ${a}.`, b === null ? null : `Leads and automations run on ${b}.`];
+  if (a !== null && a === b) return [`Your work and automations run on ${a}.`, null];
+  return [a === null ? null : `Your work runs on ${a}.`, b === null ? null : `Automations run on ${b}.`];
 }
+
+/**
+ * Why this person's work on a company can't run now, when they have a way in there: their own sign-in at its limit, a
+ * key no machine holds. With none, nothing of theirs waits on it, unless the bots run on it: the page's top line says.
+ */
+const refusedWay = (me: PersonalAccount | undefined): { message: string; fix: string } | null =>
+  me?.runsOn.kind === "refused" && brokenWay({ runsOn: me.runsOn, mayUseKey: me.mayUseHubApi, signedIn: me.subscription !== undefined }) ? me.runsOn : null;
 
 /** Where a key is held and how its last test went, in the row's hover. */
 const keyLines = (key: Key, nowMs: number): string[] => [
@@ -126,6 +131,7 @@ export function AiPage() {
   const waiting = useSetupsWait();
   const page = useRef<HTMLDivElement>(null);
   useRowsStay(page);
+  const work = useYourWork();
   if (waiting)
     return (
       <div className={s.scroll} data-screen="settings.ai">
@@ -140,7 +146,9 @@ export function AiPage() {
   return (
     <div className={s.scroll} data-screen="settings.ai" ref={page}>
       <div className={s.column}>
-        <PageHead title="AI & models" />
+        <PageHead title="AI & models">
+          {work === undefined || !shown ? null : <span data-your-work="">{work.waits ? <Notice tone="warning">{work.text}</Notice> : work.text}</span>}
+        </PageHead>
         {shown && setups ? <Setups /> : null}
         {endpoints ? (
           <CustomEndpoints value>
@@ -156,6 +164,7 @@ export function AiPage() {
         {shown && chips ? <Presets /> : null}
         {shown ? <WorkspaceModels /> : null}
         {shown && !endpoints ? <AiModels /> : null}
+        {shown ? <ToolOptions /> : null}
       </div>
     </div>
   );
@@ -165,17 +174,37 @@ export function AiPage() {
  * The providers, as equals: Settings › AI's rows, and Get started's and the setup guide's. `planLater`: a cloud
  * workspace whose computers aren't bought yet, where a plan's sign-in has nowhere to run: each row's Sign in, its hover
  * saying it comes after you subscribe, calls this instead (Get started goes on to Start's checkout).
+ * Who may add an endpoint of their own has the way to its form under the rows, on Settings' page: that page then
+ * switches its models on. `onLeave`: that link was taken, for a dialog over the page to close.
  */
-export function CompanyList({ planLater }: { planLater?: ((company: Company) => void) | undefined } = {}) {
+export function CompanyList({ planLater, onLeave }: { planLater?: ((company: Company) => void) | undefined; onLeave?: (() => void) | undefined } = {}) {
   const shown = useShown();
+  const hub = useHub();
+  const { canEdit } = useEndpoints(useServesEndpoints());
   if (!shown) return <GroupNote>Connect to a workspace to see and change this.</GroupNote>;
   return (
-    <SettingsList label="Companies">
-      <ClaudeRow planLater={planLater} />
-      <GoogleRow planLater={planLater} />
-      <OpenaiRow planLater={planLater} />
-      <GrokRow planLater={planLater} />
-    </SettingsList>
+    <>
+      <SettingsList label="Companies">
+        <ClaudeRow planLater={planLater} />
+        <GoogleRow planLater={planLater} />
+        <OpenaiRow planLater={planLater} />
+        <GrokRow planLater={planLater} />
+      </SettingsList>
+      {canEdit && planLater === undefined ? (
+        <Button
+          size="sm"
+          variant="link"
+          className={a.ownEndpoint}
+          onClick={() => {
+            revealNext(ADD_ENDPOINT);
+            navigate({ id: "settings", tab: "ai", at: hub.id });
+            onLeave?.();
+          }}
+        >
+          Use your own endpoint
+        </Button>
+      ) : null}
+    </>
   );
 }
 
@@ -300,7 +329,7 @@ function CompanyRow(props: {
       {props.signIn === undefined ? null : (
         <Tooltip content={props.later === true ? "You sign in after you subscribe" : null}>
           <Button size="sm" onClick={props.signIn}>
-            {props.company === "xai" ? co.signIn : "Sign in"}
+            Sign in
           </Button>
         </Tooltip>
       )}
@@ -309,7 +338,7 @@ function CompanyRow(props: {
   );
   // In Providers' list, a connected one is one line that opens its page; what it needs still says so under it.
   if (place?.kind === "list" && props.ready && props.connected && !props.panelOpen)
-    return <SettingsListRow name={co.name} label={co.name} controls={place.ends(props.room)} open={{ onClick: place.open }} notices={props.notices} data={{ "data-company": props.company, "data-models": "", "data-line": "" }} />;
+    return <SettingsListRow name={co.listed ?? co.name} label={co.name} controls={place.ends(props.room)} open={{ onClick: place.open }} notices={props.notices} data={{ "data-company": props.company, "data-models": "", "data-line": "" }} />;
   const paged = place?.kind === "page";
   // Not connected as yours, but the workspace has it (a machine's own sign-in, someone else's plan): its sign-in stays
   // here, and the row opens its page for its models.
@@ -331,7 +360,7 @@ function CompanyRow(props: {
   return (
     // While a form is open under it, no hover hint: it would cover the rows below while the person types.
     <SettingsListRow
-      name={paged ? (words ?? "Not connected") : co.name}
+      name={paged ? (words ?? "Not connected") : (co.listed ?? co.name)}
       label={co.name}
       meta={paged ? undefined : words}
       hint={props.panelOpen ? undefined : props.hint}
@@ -500,7 +529,7 @@ function ClaudeRow({ planLater }: { planLater: ((company: Company) => void) | un
   const hubCall = useHubCall();
   const row = useRowState();
   const [triedTarget, setTriedTarget] = useState<"mine" | "hub_api" | undefined>(undefined);
-  const team = useHub().cloud === true;
+  const solo = usePeopleCount() === 1;
   const setClaudeTried = (target: "mine" | "hub_api" | undefined, t: Tried | undefined) => {
     setTriedTarget(t === undefined ? undefined : target);
     row.setTried(t);
@@ -553,9 +582,7 @@ function ClaudeRow({ planLater }: { planLater: ((company: Company) => void) | un
             onSelect: () =>
               row.setRemoving({
                 title: "Remove the workspace's Claude API key?",
-                description: team
-                  ? "Leads and automations run on the workspace owner's sign-in from their next start. Members who used the key sign in themselves."
-                  : "Every machine deletes it. From their next start, leads and automations run on the workspace owner's sign-in, or else each machine's own. Members who used the key sign in themselves.",
+                description: keyRemoved("claude", { noMachine, solo }),
                 action: "Remove",
                 onRemove: () =>
                   hubCall("claude_hub_api_remove", {}).then(() => {
@@ -751,7 +778,7 @@ export function claudeView(
   ]
     .filter((l) => l !== null)
     .join(" ");
-  const refused = me?.runsOn.kind === "refused" ? me.runsOn : null;
+  const refused = refusedWay(me);
   const leadsRefused = opts.admin && data.leadsRunOn.kind === "refused" ? data.leadsRunOn : null;
   const failed = (t: ClaudeTest | undefined) => (t === undefined || t.ok ? null : testLine(t, opts.nowMs).text);
   const pauses = opts.admin ? accountPauses({ kind: "hub" }, opts.usage, opts.nowMs) : [];
@@ -796,6 +823,7 @@ function usePlan(provider: KnownModelProvider) {
 
 function GoogleRow({ planLater }: { planLater: ((company: Company) => void) | undefined }) {
   const { members, setMembers, problem, botNames } = useShared();
+  const solo = usePeopleCount() === 1;
   const admin = useAdministers();
   const google = useGoogle();
   const plan = usePlan("google");
@@ -817,6 +845,7 @@ function GoogleRow({ planLater }: { planLater: ((company: Company) => void) | un
     sub === undefined ? (signed.length === 0 ? null : signed.length === 1 ? `Signed in on ${name(signed[0]?.machineId ?? "")}` : `Signed in on ${signed.length} machines`) : sub.plan === undefined ? "Signed in" : `Signed in · ${sub.plan}`,
     key !== undefined ? "API key" : keyIn.length === 0 ? null : `Key in ${keyIn.length === 1 ? "1 bot" : `${keyIn.length} bots`}`,
   ]);
+  const refused = refusedWay(plan.me);
   const [mine, leads] = runsOnSaid(plan.me?.runsOn, plan.leadsRunOn, [], plan.me?.person.personId, noMachine);
   const hint = [
     mine,
@@ -843,7 +872,7 @@ function GoogleRow({ planLater }: { planLater: ((company: Company) => void) | un
             onSelect: () =>
               row.setRemoving({
                 title: "Remove the workspace's Gemini API key?",
-                description: noMachine ? "From their next start, agents on Google run on a person's Google sign-in." : "Every machine deletes it. From their next start, agents on Google run on a person's or the machine's Google sign-in.",
+                description: keyRemoved("google", { noMachine, solo }),
                 action: "Remove",
                 onRemove: () => hubCall("gemini_key_remove", {}).then(() => (row.setTried(undefined), refetch(["antigravity_status", "model_accounts_get", "setup_list", "ai_models_get", "ai_picks_get", "ai_chip_catalog", "ai_setups_get"]))),
               }),
@@ -870,9 +899,9 @@ function GoogleRow({ planLater }: { planLater: ((company: Company) => void) | un
       onCancel={row.panel?.kind === "key" ? undefined : close}
       notices={
         <>
-          {plan.me?.runsOn.kind === "refused" ? (
+          {refused !== null ? (
             <Notice tone="warning">
-              <HubText>{`${plan.me.runsOn.message} ${plan.me.runsOn.fix}`}</HubText>
+              <HubText>{`${refused.message} ${refused.fix}`}</HubText>
             </Notice>
           ) : null}
           <TestResult tried={failedOnly(row.tried) ?? (row.tried === undefined && admin && key?.lastTest !== undefined && !key.lastTest.ok ? { test: key.lastTest } : undefined)} nowMs={nowMs} />
@@ -897,18 +926,17 @@ function OpenaiRow({ planLater }: { planLater: ((company: Company) => void) | un
 function GrokRow({ planLater }: { planLater: ((company: Company) => void) | undefined }) {
   const live = useLive();
   const status = useToolQuery("xai_status", noInput, { enabled: live }).data;
-  const models = useToolQuery("ai_models_get", noInput, { enabled: live }).data?.companies.find((item) => item.company === "xai")?.models;
-  return <ProviderRow provider="xai" status={status} plan={usePlan("xai")} planLater={planLater} models={models?.map((model) => model.name).join(", ")} />;
+  return <ProviderRow provider="xai" status={status} plan={usePlan("xai")} planLater={planLater} />;
 }
 
-function ProviderRow({ provider, status, plan, planLater, models }: {
+function ProviderRow({ provider, status, plan, planLater }: {
   provider: "openai" | "xai";
   status: OpenaiStatusOutput | undefined;
   plan: ReturnType<typeof usePlan>;
   planLater?: ((company: Company) => void) | undefined;
-  models?: string | undefined;
 }) {
   const { members, setMembers, problem, botNames } = useShared();
+  const solo = usePeopleCount() === 1;
   const admin = useAdministers();
   const noMachine = useNoMachine();
   const nowMs = useNow(true, 60_000);
@@ -925,8 +953,8 @@ function ProviderRow({ provider, status, plan, planLater, models }: {
     sub === undefined ? null : sub.plan === undefined ? "Signed in" : `Signed in · ${sub.plan}`,
     key !== undefined ? "API key" : keyIn.length === 0 ? null : `Key in ${keyIn.length === 1 ? "1 bot" : `${keyIn.length} bots`}`,
   ]);
+  const refused = refusedWay(plan.me);
   const [mine, leads] = runsOnSaid(plan.me?.runsOn, plan.leadsRunOn, [], plan.me?.person.personId, noMachine);
-  const forgets = noMachine ? "" : "Each machine forgets it. ";
   const hint = [
     mine,
     sub === undefined || sub.sealedOn.length === 0 ? null : sealedLine(sub.sealedOn),
@@ -952,7 +980,7 @@ function ProviderRow({ provider, status, plan, planLater, models }: {
             onSelect: () =>
               row.setRemoving({
                 title: `Remove the workspace's ${provider === "xai" ? "xAI" : "OpenAI"} API key?`,
-                description: provider === "xai" ? `${forgets}Grok Build agents will need a Grok subscription or a new key.` : `${forgets}Agents on OpenAI run on their person's ChatGPT sign-in from their next start.`,
+                description: keyRemoved(provider, { noMachine, solo }),
                 action: "Remove",
                 onRemove: () => hubCall(`${provider}_key_remove`, {}).then(() => (row.setTried(undefined), refetch([`${provider}_status`, "model_accounts_get", "setup_list", "ai_models_get", "ai_picks_get", "ai_chip_catalog", "ai_setups_get"]))),
               }),
@@ -966,7 +994,7 @@ function ProviderRow({ provider, status, plan, planLater, models }: {
       room={mostRoom(plan.me, nowMs)}
       company={provider}
       ready={status !== undefined || plan.answered}
-      words={row.testing ? joinWords([words ?? null, "Checking the key…"]) : words ?? models}
+      words={row.testing ? joinWords([words ?? null, "Checking the key…"]) : words}
       works={row.testing ? undefined : passed(row.tried, key?.lastTest, nowMs)}
       hint={hint || (provider === "xai" ? "An owner or admin can add an API key from the xAI Console." : "")}
       connected={connected}
@@ -979,9 +1007,9 @@ function ProviderRow({ provider, status, plan, planLater, models }: {
       onCancel={row.panel?.kind === "key" ? undefined : close}
       notices={
         <>
-          {plan.me?.runsOn.kind === "refused" && (connected || provider !== "xai") ? (
+          {refused !== null ? (
             <Notice tone="warning">
-              <HubText>{`${plan.me.runsOn.message} ${plan.me.runsOn.fix}`}</HubText>
+              <HubText>{`${refused.message} ${refused.fix}`}</HubText>
             </Notice>
           ) : null}
           <TestResult tried={failedOnly(row.tried) ?? (row.tried === undefined && admin && key?.lastTest !== undefined && !key.lastTest.ok ? { test: key.lastTest } : undefined)} nowMs={nowMs} />

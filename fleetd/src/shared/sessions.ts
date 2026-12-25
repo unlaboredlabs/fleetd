@@ -5,6 +5,7 @@
 // Those Rust types aren't rendered to the TypeScript contracts, so this file is kept by hand: change it with
 // sessions.rs, never apart from it. The hub's executor, the link and the node all import from here.
 import type { ConnectionCall, ConnectionReply, SessionConnection } from "./connections.ts";
+import type { ToolOptionsCall, ToolOptionsReply, ToolOptionsStart } from "./tool_options.ts";
 import type { GitTools } from "./git_agent.ts";
 import type {
   AiCompany,
@@ -144,7 +145,7 @@ export type McpSessionServer = {
 export type AskingServer = Pick<McpServer, "name" | "provider" | "integration">;
 
 /** mcp_servers.rs `McpSessionConfig`. `asking`: the names of `servers` that are custom connections, given only for a
- * bot whose "Ask me before it acts" is Always or When unsure: what its writers and reviewers leave to its lead
+ * bot whose "Ask me before it acts" is Every send or When unsure: what its writers and reviewers leave to its lead
  * (node/lead_only.ts). Absent on Never, and for a bot with no custom connection. */
 export type McpSessionConfig = { userServers: boolean; servers?: McpSessionServer[]; asking?: McpServerName[] };
 
@@ -234,7 +235,7 @@ export type SessionLaunch = {
   disallowedTools?: string[];
   allowedOnly?: boolean;
   /**
-   * A lead of a bot whose "Ask me before it acts" is Always or When unsure: every connection it has. Its claude is
+   * A lead of a bot whose "Ask me before it acts" is Every send or When unsure: every connection it has. Its claude is
    * told to ask for each one's tools above whatever allows them, a settings file in its folder included
    * (integrations/policy.ts `askRules`), and its own computer answers the calls that don't ask where they are asked
    * for (`runsUnasked`). Absent on Never, for a lead with no connection, and for every other session: a node from
@@ -318,6 +319,7 @@ export type SessionCall =
   | { op: "xai_key"; set?: ClaudeSecretSet }
   /** An added endpoint's key and test (shared/connections.ts). */
   | ConnectionCall
+  | ToolOptionsCall
   /** That key sealed to `to`, another machine's box key (hub/claude_accounts/spread.ts). */
   | { op: "openai_key_reseal"; to: BoxPublicKey }
   | { op: "xai_key_reseal"; to: BoxPublicKey }
@@ -651,6 +653,7 @@ export type SessionOutput =
   | { kind: "openai_key_saved"; fingerprint?: SecretFingerprint }
   | { kind: "xai_key_saved"; fingerprint?: SecretFingerprint }
   | ConnectionReply
+  | ToolOptionsReply
   | { kind: "claude_account_resealed"; sealed?: SealedSecret }
   | { kind: "secret_resealed"; sealed?: SealedSecret }
   | ({ kind: "bot_secrets_resealed" } & BotSecretsResealed)
@@ -862,6 +865,9 @@ export type SessionSummary = {
   mcpSkipped?: string[];
   mcpChange?: McpStartChange;
   mcpSkippedAt?: Timestamp;
+  /** What its latest start left out of the flags and variables an admin gave its coding tool, nothing included. Absent:
+   * that tool has none. */
+  toolOptions?: ToolOptionsStart;
   /** Until when a Monitor the agent armed may still wake the session: the latest of their deadlines; absent with none. */
   watchingUntil?: Timestamp;
   /** What those Monitors watch: each one's description (`a Monitor` for one with none); absent with none. */
@@ -927,8 +933,9 @@ export type ItemKind =
   /**
    * A hosted session's start while its computer comes up, in plain words (node/place/hosted_steps.ts), and what the apps
    * draw it from: its step, when the whole start began, and a failed try's plain reason and when it goes again.
+   * `usualMs`: how long such a start usually takes, only as measured from ones that went through.
    */
-  | { type: "starting"; text: string; step?: StartStep; startedAt?: Timestamp; failed?: StartFailed }
+  | { type: "starting"; text: string; step?: StartStep; startedAt?: Timestamp; usualMs?: number; failed?: StartFailed }
   | { type: "error"; failure: RunFailure };
 
 export type ThreadItem = {

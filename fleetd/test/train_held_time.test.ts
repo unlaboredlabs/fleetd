@@ -65,7 +65,7 @@ test("a ready PR with the hold label records change.held instead of change.queue
   expect(k.host.spans.every((s) => s.endMs !== undefined)).toBe(true);
 });
 
-test("people-merge bots do not record change.held and are never asked at 2 hours", async () => {
+test("where people merge, a held PR records its hold, and its lead is never asked about it", async () => {
   const k = new Kit();
   kits.push(k);
   k.host.who = { merges: "people", rules: { itself: [], person: [] } };
@@ -77,7 +77,7 @@ test("people-merge bots do not record change.held and are never asked at 2 hours
   await k.train.step(REPO);
 
   const lane = laneOf(k, began);
-  expect(lane).toEqual([["change.queue", 180]]);
+  expect(lane).toEqual([["change.held", 180]]);
   expect(holdAsks(k.host.wakes)).toEqual([]);
 });
 

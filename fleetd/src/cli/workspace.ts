@@ -2,9 +2,11 @@
 // (re)started through the user's service manager, so nobody needs its unit's name (fleetd-hub.service,
 // sh.fleetd.hub.plist). The unit keeps the old name: renaming it would strand every install that has one.
 import { spawnSync } from "node:child_process";
+import { readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { ArgError, parse } from "./args.ts";
-import { currentExe } from "./setup/shared.ts";
+import { resolveHome } from "./common.ts";
+import { currentExe, processesHolding } from "./setup/shared.ts";
 import { WORKSPACE_USAGE } from "./usages.ts";
 import { isHubService, restartCommand, services, unitAffixes, unitDir, userManagerEnv, type Service } from "../update/service.ts";
 
@@ -27,6 +29,16 @@ const launchdHas = (service: Service): boolean => {
   return spawnSync("launchctl", ["print", `gui/${uid()}/${prefix}${service.unit}`], { stdio: "ignore" }).status === 0;
 };
 
+/** The workspace `fleetd init` started without a service manager (a container): its pid, while it has `home`'s database open. */
+function startedInBackground(home: string): number | undefined {
+  try {
+    const pid = Number(readFileSync(join(home, "hub.pid"), "utf8"));
+    return processesHolding(realpathSync(join(home, "hub.sqlite"))).includes(pid) ? pid : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function serviceCommand(what: "stop" | "restart", argv: string[]): Promise<number> {
   const v = parse(argv, { options: {}, positionals: false });
   if (v instanceof ArgError) {
@@ -38,6 +50,13 @@ export async function serviceCommand(what: "stop" | "restart", argv: string[]): 
     exe = currentExe();
   } catch {}
   const service = exe === undefined ? undefined : services(exe).find(isHubService);
+  const background = service === undefined && what === "stop" ? startedInBackground(resolveHome()) : undefined;
+  if (background !== undefined) {
+    process.kill(background, "SIGTERM");
+    for (let i = 0; i < 100 && startedInBackground(resolveHome()) !== undefined; i++) await Bun.sleep(100);
+    process.stdout.write("stopped the workspace\n");
+    return 0;
+  }
   if (service === undefined) {
     process.stderr.write("fleetd: no workspace service of this fleetd here. Fix: fleetd init sets one up\n");
     return 1;
