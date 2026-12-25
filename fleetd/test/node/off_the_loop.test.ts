@@ -6,6 +6,7 @@ import { Database } from "bun:sqlite";
 import * as fs from "node:fs";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { keep, kept } from "../../src/node/actions/mcp.ts";
 import { clearLocalAssignments, controlPath, sessionDir } from "../../src/node/device/agent_device.ts";
 import { MacClient, worktreeOf } from "../../src/node/mac_tool/client.ts";
 import { Host } from "../../src/node/mac_tool/host.ts";
@@ -17,7 +18,7 @@ import { publicKeyOf } from "../../src/shared/sealed_box.ts";
 import { checkedTo, isBuild, sha256Hex } from "../../src/update/index.ts";
 import { tempHome } from "../helpers.ts";
 import { ledgerOn } from "./ledger.ts";
-import { gitRepo, hubCalls, sessionConfig, until } from "./session-kit.ts";
+import { gitRepo, hubCalls, sessionConfig, syncedFirst, until } from "./session-kit.ts";
 
 const cleanups: (() => void)[] = [];
 afterEach(() => cleanups.splice(0).reverse().forEach((fn) => fn()));
@@ -142,14 +143,19 @@ test("no agent's start waits on the event loop for the disk to take its files", 
     // What the node writes once, whichever agent starts first.
     await ok("launch", start("first"));
     await until("the first agent's turn", () => service.store.session("first")?.summary.latestRun?.status === "completed");
+    const synced = syncedFirst();
     const made = await onTheLoop(undefined, async () => {
       await ok("launch", start("second"));
+      // The hub sends a session's servers once, so the disk holds them before it hears of the start.
+      expect(synced.done()).toContain(join(dir, "node", "sessions", "second", "mcp-servers.json"));
       await until("the second agent's turn", () => service.store.session("second")?.summary.latestRun?.status === "completed");
     });
     expect(made.filter((m) => m.startsWith("fsyncSync"))).toEqual([]);
     const at = join(dir, "node", "sessions", "second");
     expect(readFileSync(join(at, "system-prompt.md"), "utf8")).toContain("Be brief.");
     expect(JSON.parse(readFileSync(join(at, "mcp.json"), "utf8")).mcpServers.notes.type).toBe("stdio");
+    // A hub that started again sends each session's servers once more: the same ones aren't written again.
+    expect(await onTheLoop(["node/secrets/files.ts"], async () => keep(at, kept(at)!))).toEqual([]);
     for (const name of ["env.sh", "settings.json", "mcp-servers.json"]) expect(fs.statSync(join(at, name)).mode & 0o777).toBe(0o600);
   } finally {
     await service.stopAll();

@@ -11,7 +11,7 @@ import type { McpAgentRole, McpField, McpSecretKey, McpSecretSaved, McpSecretSco
 import { mkdirPrivate } from "../config.ts";
 import type { NodeBoxKey } from "../identity.ts";
 import { HARNESS_AUTH_VARS, type Vars } from "../secrets/env.ts";
-import { ENV_VALUE_MAX_BYTES, fingerprintOf, shellQuote, writeAtomic, writeNow } from "../secrets/files.ts";
+import { ENV_VALUE_MAX_BYTES, fingerprintOf, shellQuote, writeAtomic, writeNow, writeSynced } from "../secrets/files.ts";
 import { nowIso } from "../util.ts";
 import type { Resolved } from "./mcp_probe.ts";
 import { viaHub } from "./mcp_tailnet.ts";
@@ -153,10 +153,21 @@ export function forgetSecrets(home: string, projectId: string): void {
 /** A session's servers as the node keeps them between its starts. */
 export type Kept = { role: McpAgentRole; config: McpSessionConfig };
 
-/** Keeps a session's servers in its directory for its next start. */
+/** Keeps a new session's servers in its directory for its starts: on the disk once done, as the hub sends them once. */
+export async function keepFirst(dir: string, kept: Kept): Promise<void> {
+  mkdirPrivate(dir);
+  await writeSynced(join(dir, KEPT), JSON.stringify(kept));
+}
+
+/** Keeps a session's changed servers for its next start, before this returns, so a later message can't be overtaken by
+ * an earlier one's. A hub that started again sends each session's once more: the same ones aren't written again. */
 export function keep(dir: string, kept: Kept): void {
   mkdirPrivate(dir);
-  writeNow(join(dir, KEPT), JSON.stringify(kept));
+  const text = JSON.stringify(kept);
+  try {
+    if (readFileSync(join(dir, KEPT), "utf8") === text) return;
+  } catch {}
+  writeAtomic(join(dir, KEPT), text);
 }
 
 /** The servers a session was given; none for a plain thread or a session from before MCP servers. */

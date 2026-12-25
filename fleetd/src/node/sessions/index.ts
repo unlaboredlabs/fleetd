@@ -75,7 +75,7 @@ import { buildJobsHere } from "../load/index.ts";
 import { dropOldWork } from "../device/work.ts";
 import { removePartials } from "../repos/index.ts";
 import { applyProjectEnv, clearEnvStale, copyProjectEnv, exportable, forgetOrderVars, forgetProjectEnv, markEnvStale, orderEnvFile, orderScriptPath, orderValues, orderVar, orderVarsForSpawn, projectEntries, projectSecrets, projectVars, staleEnvProjects, writeSessionEnv } from "../secrets/env.ts";
-import { shellQuote, writeAtomic, writeFresh, writeNow } from "../secrets/files.ts";
+import { shellQuote, writeAtomic, writeFresh, writeNow, writeSynced } from "../secrets/files.ts";
 import { headUtf16, homeDir, nowIso, selfArgv, tailUtf16, type Env } from "../util.ts";
 import type { NodeFrame } from "../wire.ts";
 import * as worktree from "../worktree/index.ts";
@@ -1927,8 +1927,9 @@ export class SessionService {
   }
 
   /** Keeps a session's MCP servers in its directory for its next start: for one its launch keeps to a few tools
-   * (`local`, its own record), only the ones its list names (shared/sessions.ts `keptTo`). */
-  #keepMcp(id: string, kept: mcp.Kept, local: Pick<SessionRow["local"], "allowedOnly" | "allowedTools" | "asking">): void {
+   * (`local`, its own record), only the ones its list names (shared/sessions.ts `keptTo`). With `mcp.keep` they are kept
+   * when this returns. */
+  async #keepMcp(id: string, kept: mcp.Kept, local: Pick<SessionRow["local"], "allowedOnly" | "allowedTools" | "asking">, keep: typeof mcp.keep | typeof mcp.keepFirst): Promise<void> {
     try {
       if (local.allowedOnly) {
         const config = keptTo(kept.config, local.allowedTools ?? [], local.asking);
@@ -1936,7 +1937,7 @@ export class SessionService {
         local.asking ??= (config.servers ?? []).map(({ name }) => ({ name }));
         kept = { ...kept, config };
       }
-      mcp.keep(join(this.home, "sessions", id), kept);
+      await keep(join(this.home, "sessions", id), kept);
     } catch (error) {
       console.log(`${nowIso()} WARN the session's MCP servers were not kept: ${(error as Error).message} {"session":"${id}"}`);
     }
@@ -1955,7 +1956,7 @@ export class SessionService {
     const row = this.store.session(id);
     if (!row) return;
     const role = mcp.kept(join(this.home, "sessions", id))?.role ?? mcp.roleOf(row.local.role, row.local.branch);
-    if (role) this.#keepMcp(id, { role, config }, row.local);
+    if (role) void this.#keepMcp(id, { role, config }, row.local, mcp.keep);
   }
 
   /** The hub's skills for a session changed: kept for its next start, and its skills folder written again now, so a
@@ -2288,7 +2289,7 @@ export class SessionService {
     if (launch.restore && launch.connection) {
       try {
         const conversation = opencodeDb.place(stagedPath(this.home, id), opencodeHome(dir), cwd);
-        writeNow(join(dir, OPENCODE_STATE), conversation);
+        await writeSynced(join(dir, OPENCODE_STATE), conversation);
       } catch (error) {
         throw invalid(`the copy staged for ${id} can't be put where OpenCode reads it: ${(error as Error).message}`);
       }
@@ -2298,7 +2299,7 @@ export class SessionService {
       if (!file || !placeRestored(this.home, id, file)) throw invalid(`the copy staged for ${id} can't be put where claude reads it`);
       stages.done("restore");
     }
-    if (launch.mcpRole && launch.mcp) this.#keepMcp(id, { role: launch.mcpRole, config: launch.mcp }, row.local);
+    if (launch.mcpRole && launch.mcp) await this.#keepMcp(id, { role: launch.mcpRole, config: launch.mcp }, row.local, mcp.keepFirst);
     try {
       skills.keepSkills(dir, launch.skills ?? []);
     } catch (error) {
