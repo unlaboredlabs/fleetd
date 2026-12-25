@@ -84,6 +84,16 @@ fn a_machine_is_planned_then_added_and_followed_until_it_is_online() {
 }
 
 #[test]
+fn a_run_that_starts_late_leaves_another_machines_plan_open() {
+    let mut w = among();
+    w.click("add.plan.nas");
+    w.hears(plan(PLAN));
+    let Some(Heard::Runs(mut all)) = told(What::Runs, Ok(Json::parse_str(&runs("r1", "running", "").replace("nas", "old")).unwrap())) else { panic!() };
+    w.hears(Heard::Run(all.remove(0)));
+    assert!(w.there("add.go") && !w.shown().contains("Adding old"));
+}
+
+#[test]
 fn a_run_that_goes_on_shows_by_itself_and_one_that_failed_until_it_is_left() {
     let mut w = window(true, false);
     hear(&mut w.rt.state, What::Runs, &runs("r1", "running", ""));

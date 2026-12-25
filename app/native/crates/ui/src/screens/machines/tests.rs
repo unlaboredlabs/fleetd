@@ -392,6 +392,20 @@ fn a_sign_ins_code_goes_back_sealed_and_isnt_kept() {
 }
 
 #[test]
+fn a_sign_in_that_fails_on_another_machine_leaves_this_ones_alone() {
+    let mut w = at("lab");
+    w.click("sign.claude");
+    let act = |machine: &str| Act::SignIn { machine: machine.into(), by: By::Claude, ends: false };
+    let url = Some(Once("https://login.example/start".into()));
+    w.hears(Heard::SignIn(SignIn { machine: "lab".into(), by: By::Claude, url, done: None, message: String::new() }));
+    w.done(act("lab"), None);
+    w.click("sign.claude.code");
+    w.types("made-up-code");
+    w.done(act("old"), Some("That code is spent."));
+    assert!(!w.off("sign.claude.send"), "what is typed is still there to send");
+}
+
+#[test]
 fn a_providers_key_is_dots_and_goes_sealed() {
     let mut w = window(true, false);
     w.asked();

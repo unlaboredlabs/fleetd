@@ -284,7 +284,9 @@ fn done(s: &mut App, act: Act, how: Result<Option<String>, Trouble>) {
     let mine = &mut s.screens.machines;
     mine.busy.retain(|a| *a != act);
     capacity::done(&mut mine.slide, &act, how.as_ref().err());
-    signs::done(&mut mine.signs, &act, how.as_ref().err());
+    if matches!(&act, Act::SignIn { machine, .. } if mine.on() == Some(machine)) {
+        signs::done(&mut mine.signs, &act, how.as_ref().err());
+    }
     connect::done(&mut mine.connects, &act, how.is_ok());
     let adds = match how {
         Ok(adds) => adds,
