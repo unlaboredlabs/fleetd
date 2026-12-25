@@ -92,7 +92,7 @@ pub struct Save {
 pub enum To {
     /// A new one of the team's.
     Team(Kind),
-    /// A variable of this name for this bot: a new one, or its new value.
+    /// A new variable of this name for this bot. The hub refuses one that is there: its new value goes to the item.
     Env(String, BotId),
     Item(String),
 }

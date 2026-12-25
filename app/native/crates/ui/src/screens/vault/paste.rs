@@ -1,15 +1,16 @@
 //! A pasted `.env` as a bot's variables in the vault: each a secret unless the person makes it plain, saved one by one.
-//! One that is saved leaves the rest to save when a later one fails.
+//! One that fails holds up no other: it is named once the rest are through, and Save tries it again.
 
 use std::hash::{BuildHasher, RandomState};
 
-use link::calls::vault::{Ask, Fields, Save, To};
-use link::model::BotId;
+use link::calls::vault::{Ask, Fields, Item, Kind as Of, Save, Scope, To};
+use link::model::{BotId, Trouble};
 use rune::{Cx, El, TextEdit, Tx, col, row, text};
 
 use super::env::{self, Pasted};
 use super::fields::{Area, area, let_go, open_secret};
-use super::{After, Body, Sheet, Sheeted, dialog as sheeted, model, plain_env, send};
+use super::list::shared_by;
+use super::{After, Body, Sheet, Sheeted, dialog as sheeted, model, plain_env, said, send};
 use crate::State as App;
 use crate::kit::{Kind, Toast};
 use crate::screens::settings::parts::choice;
@@ -21,10 +22,18 @@ pub struct Paste {
     vault: bool,
     text: TextEdit,
     pub vars: Vec<Pasted>,
-    /// Names that are saved, each with a mark of its value: pasted anew it is saved again. The mark is made with a key
-    /// of this paste's own, so it says nothing of the value.
-    saved: Vec<(String, u64)>,
+    saved: Vec<Saved>,
+    /// Those of this round that didn't go through, and why.
+    failed: Vec<(String, String)>,
     marks: RandomState,
+}
+
+struct Saved {
+    name: String,
+    /// Of its value: pasted anew it is saved again. It is made with a key of this paste's own, so it says nothing of
+    /// the value.
+    mark: u64,
+    item: Option<String>,
 }
 
 impl Drop for Paste {
@@ -39,12 +48,17 @@ impl Paste {
     }
 
     fn is_saved(&self, it: &Pasted) -> bool {
-        self.saved.iter().any(|(name, mark)| *name == it.name && *mark == self.mark(it))
+        self.saved.iter().any(|was| was.name == it.name && was.mark == self.mark(it))
     }
 
-    /// The next to save, and how many there are.
+    /// All that are still to save.
     fn left(&self) -> impl Iterator<Item = &Pasted> {
         self.vars.iter().filter(|v| v.problem().is_none() && !self.is_saved(v))
+    }
+
+    /// The one whose turn it is in this round.
+    fn turn(&self) -> Option<&Pasted> {
+        self.left().find(|v| self.failed.iter().all(|(name, _)| *name != v.name))
     }
 
     /// Reads it again, keeping what the person chose for a variable that hasn't changed.
@@ -59,14 +73,20 @@ impl Paste {
         self.vars = next;
     }
 
-    /// Which one didn't go through, and what did.
-    pub fn failed(&self, why: &str) -> String {
-        let name = self.left().next().map_or("", |v| v.name.as_str());
-        let before = match self.saved.len() {
-            0 => String::new(),
-            n => format!(" ({n} saved before it)"),
-        };
-        format!("{name}: {why}{before}")
+    /// Which didn't go through, those with the same reason together, and how many did.
+    fn trouble(&self) -> String {
+        let mut whys: Vec<(&str, Vec<&str>)> = Vec::new();
+        for (name, why) in &self.failed {
+            match whys.iter_mut().find(|(w, _)| w == why) {
+                Some((_, names)) => names.push(name),
+                None => whys.push((why, vec![name])),
+            }
+        }
+        let mut lines: Vec<_> = whys.iter().map(|(why, names)| format!("{}: {why}", names.join(", "))).collect();
+        if !self.saved.is_empty() {
+            lines.push(format!("Saved {}.", model::count(self.saved.len(), "variable")));
+        }
+        lines.join("\n")
     }
 }
 
@@ -77,6 +97,7 @@ pub fn open(s: &mut App, bot: BotId, vault: bool) {
         text: open_secret(true),
         vars: Vec::new(),
         saved: Vec::new(),
+        failed: Vec::new(),
         marks: RandomState::new(),
     };
     s.screens.vault.sheet(Body::Paste(paste));
@@ -103,39 +124,71 @@ fn submit(s: &mut App, _: &mut Tx) {
         let (bot, vars) = (paste.bot.clone(), paste.vars.clone());
         return plain_env::add(s, bot, vars);
     }
+    paste.failed.clear();
     next(s);
+}
+
+/// The bot's own variable of this name, which a new value goes to: the hub makes no second one.
+fn there<'a>(s: &'a App, paste: &'a Paste, name: &str) -> Option<&'a str> {
+    let made = paste.saved.iter().find(|was| was.name == name);
+    if let Some(item) = made.and_then(|was| was.item.as_deref()) {
+        return Some(item);
+    }
+    let own = |it: &&Item| {
+        let plain = it.kind == Of::Env && it.scope == Scope::Project && it.meta.sink.is_none();
+        plain && it.env.as_deref() == Some(name) && shared_by(it, &paste.bot).is_none()
+    };
+    let listed = s.screens.vault.listed(Some(&paste.bot), false)?;
+    listed.got.last.as_ref()?.iter().find(own).map(|it| it.id.as_str())
 }
 
 /// Saves the next one; false once there is none.
 fn next(s: &mut App) -> bool {
-    let Some(paste) = paste_of(s) else { return false };
-    let Some(var) = paste.left().next() else { return false };
+    let Some(Sheet { n: 0, body: Body::Paste(paste), .. }) = &s.screens.vault.sheet else {
+        return false;
+    };
+    let Some(var) = paste.turn() else { return false };
     let mut fields = Fields::default();
     fields.put("value", var.value.words());
-    let to = To::Env(var.name.clone(), paste.bot.clone());
+    let to = match there(s, paste, &var.name) {
+        Some(item) => To::Item(item.into()),
+        None => To::Env(var.name.clone(), paste.bot.clone()),
+    };
     let (label, secret) = (var.name.clone(), Some(var.secret));
     let save = Save { to, label, sites: None, secret, fields };
     send(s, After::Pasted, true, |n| Ask::Save { n, save });
     true
 }
 
-/// One is saved. `its`: the dialog waits for it still.
-pub fn saved(s: &mut App, its: bool) {
-    if !its {
-        return;
-    }
+/// One is through, or not: the next one's turn, and after the last what became of them all. The dialog waits for it.
+pub fn answered(s: &mut App, got: Result<Option<Box<Item>>, Trouble>) {
     if let Some(sheet) = &mut s.screens.vault.sheet {
         sheet.n = 0;
     }
     let Some(paste) = paste_of(s) else { return };
-    let done = paste.left().next().map(|v| (v.name.clone(), paste.mark(v)));
-    paste.saved.retain(|(name, _)| done.as_ref().is_none_or(|(n, _)| n != name));
-    paste.saved.extend(done);
-    let count = paste.saved.len();
-    if !next(s) {
-        s.screens.vault.close();
-        let title = format!("Saved {}", model::count(count, "variable"));
-        s.toast = Some(Toast::new(title, "Agents get them from their next start.").good());
+    let Some((name, mark)) = paste.turn().map(|v| (v.name.clone(), paste.mark(v))) else {
+        return;
+    };
+    match got {
+        Ok(item) => {
+            paste.saved.retain(|was| was.name != name);
+            let item = item.map(|it| it.id);
+            paste.saved.push(Saved { name, mark, item });
+        }
+        Err(why) => paste.failed.push((name, said(&why))),
+    }
+    let (count, trouble) = (paste.saved.len(), (!paste.failed.is_empty()).then(|| paste.trouble()));
+    if next(s) {
+        return;
+    }
+    let mine = &mut s.screens.vault;
+    match (trouble, &mut mine.sheet) {
+        (Some(why), Some(sheet)) => sheet.trouble = Some(why),
+        _ => {
+            mine.close();
+            let title = format!("Saved {}", model::count(count, "variable"));
+            s.toast = Some(Toast::new(title, "Agents get them from their next start.").good());
+        }
     }
 }
 

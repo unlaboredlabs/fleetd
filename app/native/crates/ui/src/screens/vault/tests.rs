@@ -415,30 +415,65 @@ fn a_value_an_agent_asked_for_keeps_its_name_through_an_edit() {
     assert_eq!(w.save().1.label, "DATABASE_URL");
 }
 
-#[test]
-fn a_paste_saves_one_by_one_and_goes_on_from_the_one_that_failed() {
+fn pasted(words: &str) -> Window {
     let mut w = listed(Page::BotVault, true);
     w.click("vault.add");
     w.click("menu-1");
-    w.types("vault.paste", "ONE=1\nTWO=made-up-two\nTHREE=3");
+    w.types("vault.paste", words);
     w.click("vault.go");
-    let (n, save) = w.save();
-    assert_eq!(save.to, To::Env("ONE".into(), bot()));
+    w
+}
+
+#[test]
+fn a_line_that_fails_holds_up_none_of_the_others() {
+    let mut w = pasted("ONE=1\nTWO=made-up-two\nTHREE=3\nFOUR=4");
     let item = || Box::new(Item::wire(call("vault_get", GITHUB, "item")).expect("item"));
-    w.hear(Heard::Saved(n, Ok(item())));
-    let (n, save) = w.save();
-    assert_eq!(save.to, To::Env("TWO".into(), bot()));
-    assert!(!format!("{save:?}").contains("made-up-two"));
-    w.hear(Heard::Saved(n, Err(why())));
-    let trouble = w.mine().sheet.as_ref().and_then(|s| s.trouble.clone()).unwrap_or_default();
-    assert!(trouble.starts_with("TWO: ") && trouble.contains("1 saved before it"), "{trouble}");
-    w.click("vault.go");
-    for name in ["TWO", "THREE"] {
+    for name in ["ONE", "TWO", "THREE", "FOUR"] {
         let (n, save) = w.save();
-        assert_eq!(save.to, To::Env(name.into(), bot()), "ONE isn't sent again");
+        assert_eq!(save.to, To::Env(name.into(), bot()));
+        assert!(!format!("{save:?}").contains("made-up-two"));
+        let fails = ["TWO", "FOUR"].contains(&name);
+        w.hear(Heard::Saved(n, if fails { Err(why()) } else { Ok(item()) }));
+    }
+    let trouble = w.mine().sheet.as_ref().and_then(|s| s.trouble.clone()).unwrap_or_default();
+    assert!(trouble.starts_with("TWO, FOUR: ") && trouble.ends_with("Saved 2 variables."), "{trouble}");
+    w.click("vault.go");
+    for name in ["TWO", "FOUR"] {
+        let (n, save) = w.save();
+        assert_eq!(save.to, To::Env(name.into(), bot()), "what is saved isn't sent again");
         w.hear(Heard::Saved(n, Ok(item())));
     }
-    assert!(w.mine().sheet.is_none() && w.toast().starts_with("Saved 3 variables"), "{}", w.toast());
+    assert!(w.mine().sheet.is_none() && w.toast().starts_with("Saved 4 variables"), "{}", w.toast());
+}
+
+#[test]
+fn a_pasted_name_that_is_there_gets_the_new_value() {
+    // Its own; one another bot shares with it, which stays that bot's; one that is written to a file.
+    let mut w = pasted("SENTRY_DSN=1\nTAX_API_KEY=2\nDATABASE_URL=3\nNEW=4");
+    let item = |id: &str| {
+        let mut it = Item::wire(call("vault_get", GITHUB, "item")).expect("item");
+        it.id = id.into();
+        Box::new(it)
+    };
+    let new = |name: &str| To::Env(name.into(), bot());
+    let own = To::Item("V00000000000000000000000000000021".into());
+    for to in [own, new("TAX_API_KEY"), new("DATABASE_URL")] {
+        let (n, save) = w.save();
+        assert_eq!(save.to, to);
+        w.hear(Heard::Saved(n, Ok(item("v-tax"))));
+    }
+    let (n, _) = w.save();
+    w.hear(Heard::Saved(n, Err(why())));
+    // Another value for one this paste has just made, before the list was read again.
+    w.types("vault.paste", "\nTAX_API_KEY=5");
+    w.click("vault.go");
+    let mut to = Vec::new();
+    while w.mine().sheet.is_some() {
+        let (n, save) = w.save();
+        to.push(save.to);
+        w.hear(Heard::Saved(n, Ok(item("v-tax"))));
+    }
+    assert!(to.contains(&To::Item("v-tax".into())) && to.contains(&new("NEW")) && to.len() == 2, "{to:?}");
 }
 
 #[test]

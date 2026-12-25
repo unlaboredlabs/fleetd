@@ -426,18 +426,15 @@ fn answered(s: &mut App, n: u32, got: Result<Option<Box<Item>>, Trouble>) {
     {
         open.by = None;
     }
+    if matches!(after, After::Pasted) && its {
+        return paste::answered(s, got);
+    }
     let item = match got {
         Ok(item) => item,
         Err(why) => {
             let why = said(&why);
             match mine.sheet.as_mut().filter(|_| its) {
-                Some(sheet) => {
-                    let why = match &sheet.body {
-                        Body::Paste(paste) => paste.failed(&why),
-                        _ => why,
-                    };
-                    (sheet.n, sheet.trouble) = (0, Some(why));
-                }
+                Some(sheet) => (sheet.n, sheet.trouble) = (0, Some(why)),
                 None => s.toast = Some(Toast::new("That didn't work", why).bad()),
             }
             if let Some(open) = s.screens.vault.open.as_mut().filter(|open| still(open)) {
@@ -446,9 +443,6 @@ fn answered(s: &mut App, n: u32, got: Result<Option<Box<Item>>, Trouble>) {
             return;
         }
     };
-    if matches!(after, After::Pasted) {
-        return paste::saved(s, its);
-    }
     if its {
         mine.sheet = None;
     }
