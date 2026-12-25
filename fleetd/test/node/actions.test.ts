@@ -2,14 +2,16 @@
 // fake session host: MCP servers' secrets, their Test over stdio, HTTP and SSE, and their place in a session's
 // `--mcp-config`; skills listed and given as a plugin; a session on a Claude account; the landed log; a clone with its
 // progress; `gh repo list` through a stand-in gh; an agent's image; a project's sign-ins forgotten.
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import * as fsp from "node:fs/promises";
 import { join } from "node:path";
 import { loadOrCreateBoxKey } from "../../src/node/identity.ts";
 import * as leadOnly from "../../src/node/lead_only.ts";
 import { downloadsDir } from "../../src/node/browser/downloads.ts";
 import { deliverOrderVar } from "../../src/node/secrets/env.ts";
+import { inOrder } from "../../src/node/secrets/files.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
 import type { NodeFrame } from "../../src/node/wire.ts";
 import { tempHome } from "../helpers.ts";
@@ -163,8 +165,37 @@ test("a session gets its role's MCP servers, its skills as a plugin and its Clau
   // A send's servers and skills are kept for the next start.
   await ok("send", { sessionId: "s1", runId: "r2", text: "again", mcp: { userServers: true, servers: [] }, skills: [] });
   expect(JSON.parse(readFileSync(join(dir, "mcp-servers.json"), "utf8"))).toEqual({ role: "lead", config: { userServers: true, servers: [] } });
-  await until("the skills taken away", () => !existsSync(join(dir, "hub-skills.json")) || undefined);
+  expect(existsSync(join(dir, "hub-skills.json"))).toBe(false);
   await until("the second run", () => service.store.session("s1")?.summary.latestRun?.id === "r2" && service.store.session("s1")?.summary.latestRun?.status === "completed");
+  // The agent runs on: a message that brings a skill reaches it once the skill is there, the next one after it, and
+  // what the folder held can be read all the while.
+  const bundle = (name: string) => ({ name, origin: "bot", files: [{ path: "SKILL.md", text: `# ${name}\n` }] });
+  const skill = (name: string) => join(dir, "plugin", "skills", name, "SKILL.md");
+  await ok("send", { sessionId: "s1", runId: "r3", text: "third", skills: [bundle("early")] });
+  expect(existsSync(skill("early"))).toBe(true);
+  let write = () => {};
+  const held = inOrder(`${dir} skills`, () => new Promise<void>((resolve) => (write = resolve)));
+  const order: string[] = [];
+  const seen: boolean[] = [];
+  const real = fsp.writeFile;
+  const spy = spyOn(fsp, "writeFile").mockImplementation((async (...args: Parameters<typeof real>) => {
+    seen.push(existsSync(skill("early")));
+    return real(...args);
+  }) as typeof real);
+  try {
+    const sent = [
+      ok("send", { sessionId: "s1", runId: "r4", text: "fourth", skills: [bundle("early"), bundle("late")] }).then(() => order.push(`r4 ${existsSync(skill("late"))}`)),
+      ok("send", { sessionId: "s1", runId: "r5", text: "fifth" }).then(() => order.push("r5")),
+    ];
+    await until("both runs", () => service.store.runs("s1").some((r) => r.id === "r5") || undefined);
+    write();
+    await Promise.all([held, ...sent]);
+  } finally {
+    spy.mockRestore();
+  }
+  expect(order).toEqual(["r4 true", "r5"]);
+  expect(seen.length).toBeGreaterThan(2);
+  expect(seen).not.toContain(false);
   await ok("stop", { sessionId: "s1" });
 });
 

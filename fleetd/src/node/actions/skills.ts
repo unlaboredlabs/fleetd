@@ -5,7 +5,7 @@
 // lists each as `fleetd:<name>`; the session's settings overlay turns off (`skillOverrides`) any other skill of a
 // winner's name claude would load itself. Nothing is written in the checkout.
 import { readFileSync, readdirSync, statSync } from "node:fs";
-import { copyFile, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { SkillOrigin } from "../../shared/contracts.ts";
 import type { RepoSkill, SkillBundle } from "../../shared/sessions.ts";
@@ -146,13 +146,14 @@ async function keptSkills(sessionDir: string): Promise<Candidate[]> {
 }
 
 /** Writes the session's plugin afresh from the checkout at `cwd` and the hub's skills kept for it, so a start always
- * has what the sources hold now. */
+ * has what the sources hold now. Written beside the old one and then put in its place: a running session reads it. */
 export const prepare = (sessionDir: string, cwd: string): Promise<Prepared> => inOrder(changes(sessionDir), () => write(sessionDir, cwd));
 
 async function write(sessionDir: string, cwd: string): Promise<Prepared> {
   const winners = resolveSkills([...repoCandidates(cwd), ...(await keptSkills(sessionDir))]);
-  const dir = join(sessionDir, "plugin");
-  await rm(dir, { recursive: true, force: true });
+  const plugin = join(sessionDir, "plugin");
+  const [dir, old] = [`${plugin}.next`, `${plugin}.old`];
+  for (const left of winners.length ? [dir, old] : [dir, old, plugin]) await rm(left, { recursive: true, force: true });
   if (!winners.length) return { skills: [] };
   await mkdirPrivate(join(dir, ".claude-plugin"));
   const manifest = { name: PLUGIN_NAME, description: "The skills fleetd gives this session: the repo's, the bot's and the workspace's." };
@@ -169,7 +170,10 @@ async function write(sessionDir: string, cwd: string): Promise<Prepared> {
       await rm(to, { recursive: true, force: true });
     }
   }
-  return { pluginDir: dir, skills };
+  await rename(plugin, old).catch(() => {});
+  await rename(dir, plugin);
+  await rm(old, { recursive: true, force: true });
+  return { pluginDir: plugin, skills };
 }
 
 /** A folder-relative path that stays in the folder. */

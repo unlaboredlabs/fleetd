@@ -723,6 +723,8 @@ export class SessionService {
   #retries = new Map<string, number>();
   /** Sends (including retries) not yet handed to a host. An older host exiting cannot close them. */
   #dispatching = new Set<string>();
+  /** Sessions whose skills folder is being written again for a message, until it is (`#deliver`). */
+  #skillsUnder = new Map<string, Promise<void>>();
   /** Node retries waiting out their delay, by run: a new message to the session sends its retry at once (`#retryNow`). */
   #retryWaits = new Map<string, { sessionId: string; timer: ReturnType<typeof setTimeout>; fire: () => void }>();
   /** This node's claude refused `--append-system-prompt-file`: until the node restarts, every start passes a session's
@@ -796,6 +798,7 @@ export class SessionService {
     // The hosts of re-adopted sessions: the orphan sweep spares them, everything under them and every process carrying
     // their sessions' markers, as it finds them then.
     const adoptedHosts: number[] = [];
+    const refreshed: Promise<void>[] = [];
     // Sessions whose claude went with the last node while a Monitor of theirs was kept: woken once the sweep below is
     // done, or it would stop the host each wake starts.
     const lost: string[] = [];
@@ -819,7 +822,7 @@ export class SessionService {
           const outdated = needsMask || (link && service.#codexNeedsShellPolicy(id, row));
           if (outdated) console.log(`${nowIso()} INFO a host without ${needsMask ? "live Claude order masking" : "the current Codex shell policy"} is stopped, not re-adopted {"sessionId":"${id}"}`);
           if (link && link.pid === row.local.pid && existsSync(row.local.cwd) && !outdated && !service.#gated(row)) {
-            service.#adopt(row, link);
+            refreshed.push(service.#adopt(row, link));
             adopted.add(id);
             const host = readRegistration(dir)?.hostPid;
             if (host) adoptedHosts.push(host);
@@ -855,6 +858,7 @@ export class SessionService {
     if (killed) console.warn(`${nowIso()} WARN killed processes sessions of a previous node left running {"killed":${killed}}`);
     else if (process.platform === "linux") console.log(`${nowIso()} INFO swept processes sessions of a previous node left running {"killed":0}`);
     await service.storage.setAside();
+    await Promise.all(refreshed);
     const temp = process.env.TMPDIR;
     if (temp?.startsWith(join(config.home, "own-tmp") + "/") && /^[a-f0-9-]{36}$/.test(temp.split("/").at(-1)!))
       service.storage.claim(temp, "node-temp", `node:${process.pid}`);
@@ -960,7 +964,8 @@ export class SessionService {
     }
   }
 
-  #adopt(row: SessionRow, link: HostLink): void {
+  /** Takes over a session that ran on; done once its `env.sh` is written again. */
+  #adopt(row: SessionRow, link: HostLink): Promise<void> {
     const id = row.summary.sessionId;
     const live = this.#newLive(link, this.#secrets(row));
     live.account = planOf(row);
@@ -977,7 +982,7 @@ export class SessionService {
     this.#live.set(id, live);
     // Its `env.sh` is as this node writes it from its next command on: one a node from before agents had homes of their
     // own wrote names the person's (../agent_home.ts).
-    void this.#refreshEnv(row, this.#projectEnv(row.summary.projectId));
+    const refreshed = this.#refreshEnv(row, this.#projectEnv(row.summary.projectId));
     // A previous run may still be in backoff. It is active in the summary, but it does not own
     // the host's next text. Resume each delayed retry only if it hasn't been dispatched yet.
     for (const wait of row.local.retryWaits ?? []) {
@@ -986,6 +991,7 @@ export class SessionService {
     }
     void this.#pump(id, live, row.local.pumpRunId ?? row.summary.activeRunId, new Set(row.local.stoppedRetryIds));
     this.update(id, () => {});
+    return refreshed;
   }
 
   #settleRestarted(id: string): void {
@@ -1974,14 +1980,17 @@ export class SessionService {
   }
 
   /** The hub's skills for a session changed: kept for its next start, and its skills folder written again now, so a
-   * running session reads a new one there (FLEETD_SKILLS_DIR) before its next start lists it. */
+   * running session reads a new one there (FLEETD_SKILLS_DIR) before its next start lists it. The run is recorded
+   * meanwhile, so messages keep their order and a stop finds it. */
   #refreshSkills(id: string, bundles: SkillBundle[]): void {
     const row = this.store.session(id);
     if (!row) return;
     const dir = join(this.home, "sessions", id);
-    void Promise.all([skills.keepSkills(dir, bundles), skills.prepare(dir, row.local.cwd)]).catch((error) => {
+    const written = Promise.all([skills.keepSkills(dir, bundles), skills.prepare(dir, row.local.cwd)]).then(() => {}, (error) => {
       console.log(`${nowIso()} WARN the session's skills were not refreshed: ${(error as Error).message} {"session":"${id}"}`);
     });
+    this.#skillsUnder.set(id, written);
+    void written.then(() => void (this.#skillsUnder.get(id) === written && this.#skillsUnder.delete(id)));
   }
 
   #takeOver(owner: string, id: string): void {
@@ -2736,6 +2745,12 @@ export class SessionService {
   async #deliver(id: string, command: Extract<SessionCommand, { Send: unknown }>, alias?: [uuid: string, runId: string], turn?: BenchTurn): Promise<void> {
     const runId = alias?.[1] ?? command.Send.run_id;
     this.#dispatching.add(runId);
+    // A running agent reads the skills that came with a message: it goes once they are there, unless stopped by then.
+    const skillsUnder = this.#live.has(id) ? this.#skillsUnder.get(id) : undefined;
+    if (skillsUnder) {
+      await skillsUnder;
+      if (!this.store.runs(id).some((run) => run.id === runId && isActive(run.status))) return void this.#dispatching.delete(runId);
+    }
     const [live, note] = await this.#ensureLive(id, false, turn).finally(() => this.#dispatching.delete(runId));
     turn?.abort.signal.throwIfAborted();
     if (this.#session(id).local.superseded) throw invalid(`session ${id} was superseded by a newer thread`);

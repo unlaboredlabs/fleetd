@@ -11,7 +11,9 @@ import { HostMonitors } from "../../src/node/runner/host/monitor.ts";
 import * as installation from "../../src/node/runner/codex_install.ts";
 import * as codex from "../../src/node/runner/codex_spec.ts";
 import { deliverOrderVar, writeSessionEnv } from "../../src/node/secrets/env.ts";
+import { inOrder } from "../../src/node/secrets/files.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
+import { Storage } from "../../src/node/storage.ts";
 import { tempHome } from "../helpers.ts";
 import { gitRepo, hubCalls, sessionConfig, until } from "./session-kit.ts";
 
@@ -247,7 +249,22 @@ test.skipIf(!here)("through a node update, a session that ran on runs its next c
       else delete old.config.shell_environment_policy.set;
       writeFileSync(specFile(id), JSON.stringify(old));
     }
-    service = await SessionService.start(sessionConfig(person.dir));
+    // On a busy disk its env.sh takes longer than all else a start does: the start is over only once it is written.
+    const order: string[] = [];
+    const real = Storage.prototype.setAside;
+    let rest = () => {};
+    const restDone = new Promise<void>((resolve) => (rest = resolve));
+    const setAside = spyOn(Storage.prototype, "setAside").mockImplementation(function (this: Storage) {
+      return real.call(this).finally(rest);
+    });
+    void inOrder(`${envFile} vars`, async () => {
+      await restDone;
+      for (let i = 0; i < 5; i++) await new Promise((next) => setImmediate(next));
+      order.push("written");
+    });
+    service = await SessionService.start(sessionConfig(person.dir)).finally(() => setAside.mockRestore());
+    order.push("started");
+    expect(order).toEqual(["written", "started"]);
     // claude's host ran on, and its next command sources the env.sh this node wrote.
     expect(local("s-agent").pid).toBe(pids.agent);
     const home = inShell("s-agent", 'echo "$HOME"');
