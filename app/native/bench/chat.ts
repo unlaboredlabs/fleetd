@@ -28,11 +28,12 @@ const made = async (kind: string): Promise<{ file: string; now: number }> => {
   return { file, now: Date.parse(all.now) };
 };
 
-/** Where to press at 1400x900; today's app has a menu bar of 26 px on Linux. A working bot's sign moves, so its steps
- * count until the whole window stands but for such marks. */
+/** Where to press at 1400x900; today's app has a menu bar of 26 px on Linux. What moves by itself, such as
+ * faces, is not waited for. Today's app has no light in a working bot's line without a graphics card, so more is let
+ * pass there. */
 const parts: Record<string, { chat: string; ours: string[]; today: string[] }> = {
-  steps: { chat: "steps", ours: ["beside:375,403:steps"], today: ["beside:375,425:steps"] },
-  relays: { chat: "relays", ours: ["open:616,369:relays"], today: ["open:612,367:relays"] },
+  steps: { chat: "steps", ours: ["beside:375,403:steps:6000"], today: ["beside:375,425:steps:6000"] },
+  relays: { chat: "relays", ours: ["beside:616,369:relays"], today: ["beside:612,367:relays"] },
   models: { chat: "models", ours: ["click:420,862", "open:/:models"], today: ["click:420,862", "open:/:models"] },
   idle: { chat: "relays", ours: ["rest"], today: ["rest"] },
   working: { chat: "steps", ours: ["rest"], today: ["rest"] },

@@ -202,7 +202,11 @@ pub fn main() -> Res<()> {
             out.push(w.open(pid, press, name)?);
         } else if let Some(part) = part.strip_prefix("beside:") {
             let (at, name) = part.split_once(':').ok_or("beside:<x>,<y>:<name>")?;
-            out.push(w.beside(pid, at, name)?);
+            let (name, moves) = match name.split_once(':') {
+                Some((name, moves)) => (name, moves.parse()?),
+                None => (name, MOVES),
+            };
+            out.push(w.beside(pid, at, name, moves)?);
         } else if let Some(part) = part.strip_prefix("turn:") {
             let (name, each) = part.split_once(':').unwrap_or((part, "30"));
             let each: usize = each.parse()?;
@@ -551,7 +555,7 @@ impl Win {
 
     /// Presses a spot beside the chat, where the signs of agents at work never stand still: ms until the whole window
     /// shows what it settles on, but for such signs, and the processor time of that and the seconds after it.
-    fn beside(&self, pid: u32, press: &str, name: &str) -> Res<String> {
+    fn beside(&self, pid: u32, press: &str, name: &str, moves: usize) -> Res<String> {
         self.point(spot(press)?)?;
         let whole = Area(0, 0, self.size.0, self.size.1);
         let from = Instant::now();
@@ -567,7 +571,7 @@ impl Win {
                 continue;
             }
             let (at, picture) = (ms(from.elapsed()), self.picture(whole)?);
-            if differ(&seen[seen.len() - 1].1, &picture) > MOVES {
+            if differ(&seen[seen.len() - 1].1, &picture) > moves {
                 seen.push((at, picture));
                 last = Instant::now();
                 // Only the first and the latest are looked at again.
@@ -577,7 +581,7 @@ impl Win {
             }
         }
         let end = seen[seen.len() - 1].1.clone();
-        let shown = seen.iter().find(|(_, p)| differ(p, &end) <= MOVES);
+        let shown = seen.iter().find(|(_, p)| differ(p, &end) <= moves);
         Ok(format!(
             "\"{name}Ms\":{:.0},\"{name}CpuMs\":{:.0}",
             shown.map_or(0.0, |(at, _)| *at),
