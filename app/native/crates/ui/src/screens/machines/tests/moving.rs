@@ -376,8 +376,8 @@ fn leads_to_the_live_one(all: &[(&str, &str)], open: &str) {
     let mut w = offered(true, false);
     with_teams(&mut w, all);
     let to = r#""team":"empty","url":"https://empty.example""#;
-    w.click("hub.move.open");
     w.hears(moves(&format!(r#""phase":"done",{to},"machines":[],"paused":{{"team":"empty"}}"#)));
+    w.click("hub.move.open");
     assert!(!w.off("move.team") && w.shown().contains(open), "{open} in {}", w.shown());
     w.click("move.team");
     same(&sent(&w), &[Command::Switch("empty".into())]);
