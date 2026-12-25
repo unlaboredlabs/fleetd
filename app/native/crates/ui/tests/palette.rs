@@ -133,7 +133,7 @@ fn a_key_gives_its_rows_in_the_next_frame_and_return_opens_the_first() {
         c,
         Command::Ask(calls::Ask::Find(Ask::Reach { open: Some(_) }))
     )));
-    assert!(w.shows(GARDEN) && w.shows("palette:settings.open"));
+    assert!(w.shows(GARDEN) && w.shows("palette:bot:home:devbox/shop"));
     w.press(Key::Text("g".into()));
     w.press(Key::Text("a".into()));
     assert!(w.shows(GARDEN) && !w.shows("palette:bot:home:devbox/shop"));
@@ -256,4 +256,58 @@ fn a_shortcut_over_the_palette_closes_it_and_works_once_and_one_that_is_off_leav
     assert!(w.shows("palette"));
     assert_eq!(press(&mut w, Key::ToggleSidebar), (On::Yes, true, true));
     assert!(!w.shows("palette"));
+    w.toggle();
+    assert_eq!(press(&mut w, Key::Settings), (On::Yes, true, true));
+    assert!(!w.shows("palette"));
+}
+
+#[test]
+fn a_simple_bot_has_no_places_for_agents_pull_requests_and_the_plan() {
+    let mut w = Window::new();
+    let of_shop = |w: &mut Window| {
+        ["agents", "train", "checklist", "decisions", "asked"].map(|tab| {
+            w.toggle();
+            w.typed(tab);
+            let shows = w.shows(&format!("palette:go:{tab}"));
+            w.toggle();
+            shows
+        })
+    };
+    w.toggle();
+    assert_eq!(of_shop(&mut w), [true; 5]);
+    let simple = Bot {
+        id: id("shop"),
+        title: "Shop".into(),
+        simple: true,
+        ..Bot::default()
+    };
+    w.hear(Event::Bots(vec![simple]));
+    assert_eq!(of_shop(&mut w), [false; 5]);
+}
+
+#[test]
+fn a_key_builds_only_the_rows_in_sight_and_up_from_the_first_shows_the_last() {
+    const LAST: &str = "palette:chat.find.words";
+    let ledger = |n: usize| Other {
+        workspace: "work".into(),
+        name: "Work".into(),
+        bot: id(&format!("ledger-{n}")),
+        title: format!("Ledger {n}"),
+    };
+    let mut w = Window::new();
+    w.hear(found(Heard::Others((0..500).map(ledger).collect())));
+    w.typed("led");
+    let built = |w: &mut Window| {
+        let rows = (0..500).filter(|n| w.shows(&format!("palette:bot:work:devbox/ledger-{n}")));
+        rows.count()
+    };
+    let first = built(&mut w);
+    assert!((10..40).contains(&first), "{first} rows");
+    assert!(!w.shows(LAST));
+    w.press(Key::Up);
+    w.frames();
+    assert!(w.shows(LAST));
+    // The next letter begins at the top again.
+    w.typed("g");
+    assert!(w.shows("palette:bot:work:devbox/ledger-0") && !w.shows(LAST));
 }

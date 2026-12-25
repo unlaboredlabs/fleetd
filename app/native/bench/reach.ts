@@ -55,7 +55,24 @@ const artifacts = Array.from({ length: 500 }, (_, i) => ({
 const answer = (tool: string, input: Any, output: Any) => fixture["calls"].push({ tool, input, outcome: { ok: true, output } });
 answer("pr_list", { projectRef }, { at: fixture["now"], prs });
 answer("artifacts_list", { projectRef }, { artifacts, files: [] });
-answer("chat_find", { projectRef }, { hits: [], more: false, count: 0 });
+// What the hub would say to "checkout": its newest 30, by the messages the file itself holds.
+const seen = new Map<string, Any>();
+for (const call of fixture["calls"] as Any[])
+  if (call["tool"] === "chat_history" && call["input"].projectRef?.projectId === projectRef.projectId)
+    for (const m of call["outcome"].output.messages as Any[]) seen.set(m["messageId"], m);
+const said_ = [...seen.values()].filter((m) => /checkout/iu.test(m["text"])).sort((a, b) => b["seq"] - a["seq"]);
+const hits = said_.slice(0, 30).map((m) => {
+  const whole = m["text"].replaceAll(/[`*#]/gu, "").replaceAll(/\s+/gu, " ").trim();
+  const from = Math.max(0, whole.search(/checkout/iu) - 40);
+  const text = `${from > 0 ? "…" : ""}${whole.slice(from, from + 160)}`;
+  const marks = [...text.matchAll(/checkout/giu)].map((at) => [at.index, at.index + 8]);
+  return { messageId: m["messageId"], seq: m["seq"], createdAt: m["createdAt"], author: m["author"], text, marks };
+});
+answer("chat_find", { projectRef }, { hits, more: said_.length > 30, count: said_.length });
 
+answer("chat_message_pins", { projectRef }, { pins: [] });
+
+// Today's app has find only where the workspace says it does.
+fixture["state"].features.push("chat_find_pins");
 fixture["name"] = "reach";
 writeFileSync(out, JSON.stringify(fixture));

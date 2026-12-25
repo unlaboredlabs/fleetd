@@ -55,13 +55,18 @@ fn floor(letters: &[char]) -> i32 {
 /// The best way the letters lie in `text`, in order: its score and the places of the letters, counted in characters.
 fn find(letters: &[char], text: &str) -> Option<(i32, Vec<usize>)> {
     // One for each character, so that a place in one is a place in the other.
-    let hay: Vec<char> = text
-        .chars()
-        .map(|c| c.to_lowercase().next().unwrap_or(c))
-        .collect();
+    let small = text.chars().map(|c| c.to_lowercase().next().unwrap_or(c));
+    // Most of a thousand rows don't have the letters: that is seen without copying any.
     let first = *letters.first()?;
-    let from = |start: usize| {
-        let (mut score, mut at, mut hits) = (0, start, Vec::<usize>::new());
+    let mut rest = small.clone();
+    if !letters.iter().all(|&letter| rest.any(|c| c == letter)) {
+        return None;
+    }
+    let hay: Vec<char> = small.collect();
+    let mut hits = Vec::<usize>::with_capacity(letters.len());
+    let mut from = |start: usize| {
+        let (mut score, mut at) = (0, start);
+        hits.clear();
         for &letter in letters {
             let found = at + hay[at..].iter().position(|&c| c == letter)?;
             score += 1;
@@ -77,14 +82,16 @@ fn find(letters: &[char], text: &str) -> Option<(i32, Vec<usize>)> {
             hits.push(found);
             at = found + 1;
         }
-        Some((score, hits))
+        Some((score, start))
     };
     let starts = (0..hay.len()).filter(|&i| hay[i] == first);
     // The first of the best, as every later one must beat it.
-    starts.map_while(from).fold(None, |best, one| match best {
-        Some((score, _)) if score >= one.0 => best,
-        _ => Some(one),
-    })
+    let best = starts.map_while(&mut from).reduce(|best, one| match one {
+        (score, _) if score > best.0 => one,
+        _ => best,
+    });
+    let (score, _) = from(best?.1)?;
+    Some((score, hits))
 }
 
 /// The bytes of `text` that the query found, to be coloured.
@@ -116,14 +123,15 @@ fn score(query: &str, letters: &[char], item: &Item) -> Option<i32> {
         if item.group == Group::Bots {
             return None;
         }
-        let said = item.detail.to_lowercase();
-        let begins = |t: &str| {
-            said.split(|c: char| !c.is_alphanumeric())
-                .any(|w| w.starts_with(t))
+        let words = item.detail.split(|c: char| !c.is_alphanumeric());
+        let begins = |word: &str, typed: &str| {
+            let mut word = word.chars().flat_map(char::to_lowercase);
+            let mut typed = typed.chars().flat_map(char::to_lowercase);
+            typed.all(|c| word.next() == Some(c))
         };
         query
             .split_whitespace()
-            .all(|t| begins(&t.to_lowercase()))
+            .all(|typed| words.clone().any(|word| begins(word, typed)))
             .then(|| of(&item.detail).unwrap_or(0) / 2)
     };
     let named = item.also.iter().filter_map(|word| of(word));
