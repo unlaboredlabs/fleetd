@@ -113,6 +113,7 @@ export function runPersonalComputerChild(opts: RunPersonalComputerChildOptions =
             emit({ t: "revoked", reason });
             void stopAndExit(false);
           },
+          onMayRemain: (botTitle) => emit({ t: "may_remain", botTitle }),
           onPermissionNeeded: (info) => emit({ t: "permission_needed", ...info }),
         });
         client.start();

@@ -31,6 +31,7 @@ import {
   killRunTree,
   readPersonalFile,
   runPersonalCommand,
+  type RunningPersonalCommand,
   writePersonalFile,
 } from "./exec.ts";
 import { addPendingRevoke, signPersonalComputerMessage } from "./key.ts";
@@ -62,6 +63,8 @@ export type PersonalComputerClientOptions = {
   macScreen?: MacScreenController;
   onState?: (state: { connected: boolean; runs: PcActiveWork[]; error?: string }) => void;
   onRevoked?: (reason: string) => void;
+  /** After a Stop by the person: something these bots started may still be running. */
+  onMayRemain?: (botTitle: string) => void;
   onPermissionNeeded?: (info: {
     missing: PcMacPermission[];
     botTitle: string;
@@ -75,7 +78,7 @@ type ActiveRun = {
   summary: string;
   startedAt: string;
   inputMode?: PcInputMode;
-  stop: (byPerson?: boolean) => Promise<void>;
+  stop: RunningPersonalCommand["stop"];
   done: Promise<void>;
   stoppedByPerson: boolean;
   stoppedByLead: boolean;
@@ -235,14 +238,17 @@ export class PersonalComputerClient {
       this.clearActiveFileOp(key);
       stoppedFileOp = true;
     }
-    if (targets.length > 0) {
-      await Promise.all(
-        targets.map(async (run) => {
-          await run.stop(byPerson).catch(() => {});
-          await run.done.catch(() => {});
-        }),
-      );
-    }
+    // All at once first: what may be one's or another's is nobody else's then. It also ends what earlier commands left.
+    const sweep = runId === undefined ? killClientRuns(this.clientId).catch(() => undefined) : undefined;
+    const unsure = new Set<string>();
+    await Promise.all(
+      targets.map(async (run) => {
+        const ended = await run.stop(byPerson).catch(() => undefined);
+        await run.done.catch(() => {});
+        if (!((sweep === undefined ? ended : await sweep)?.sure ?? false)) unsure.add(run.botTitle);
+      }),
+    );
+    if (byPerson && unsure.size > 0) this.opts.onMayRemain?.([...unsure].join(" and "));
     let releasedScreen = false;
     if (this.macScreen && runId !== undefined && this.heldInputMeta?.runId === runId) {
       releasedScreen = await this.macScreen.releaseHeld().catch(() => false);
@@ -252,15 +258,11 @@ export class PersonalComputerClient {
     if (!this.macScreen?.hasHeldInput()) {
       this.heldInputMeta = undefined;
     }
-    // Sweep any processes still carrying this run's or client's mark (e.g. a leftover child spawned by an earlier command).
-    let swept = false;
-    if (runId) {
-      if (findRunPids(runId).length > 0) {
-        swept = true;
-        await killRunTree(undefined, runId).catch(() => {});
-      }
-    } else if (this.activeRuns.size === 0) {
-      swept = await killClientRuns(this.clientId).catch(() => false);
+    // Sweep any processes still carrying this run's mark (e.g. a leftover child spawned by an earlier command).
+    let swept = (await sweep)?.found ?? false;
+    if (runId && findRunPids(runId).length > 0) {
+      swept = true;
+      await killRunTree(undefined, runId).catch(() => {});
     }
     if (targets.length > 0 || swept || stoppedFileOp || releasedScreen) {
       this.publishState();
@@ -781,6 +783,7 @@ export class PersonalComputerClient {
       inputMode,
       stop: async (byPerson = true) => {
         await controller.stop(frame.runId, byPerson);
+        return { found: true, sure: true };
       },
       done: Promise.resolve(),
       stoppedByPerson: false,

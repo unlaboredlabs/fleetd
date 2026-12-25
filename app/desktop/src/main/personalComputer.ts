@@ -14,7 +14,7 @@
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { killClientRuns } from "../../../../fleetd/src/personal_computer/exec.ts";
+import { killClientRuns, type Ended } from "../../../../fleetd/src/personal_computer/exec.ts";
 import { addPendingRevoke, readPendingRevokes } from "../../../../fleetd/src/personal_computer/key.ts";
 import type { PcActiveWork, PersonalComputerPlatform as PcWirePlatform } from "../../../../fleetd/src/shared/personal_computer.ts";
 import type { PcAppToChild, PcChildConfig, PcChildToApp } from "../../../../fleetd/src/shared/personal_computer_link.ts";
@@ -84,7 +84,9 @@ export interface PersonalComputerPorts {
   workspace(hub: HubId): PersonalComputerWorkspace | undefined;
   spawnChild(config: PcChildConfig): PersonalComputerChild;
   /** Sweeps any remaining OS processes tagged with a helper's `clientId` (defaults to `killClientRuns`). */
-  readonly sweepClientRuns?: (clientId: string) => Promise<boolean>;
+  readonly sweepClientRuns?: (clientId: string) => Promise<Ended>;
+  /** Something these stopped bots started may still be running: tells the person, whether or not a window is open. */
+  readonly mayRemain?: (bot: string) => void;
   /** Override grace windows in tests. */
   readonly stopGraceMs?: number;
   readonly shutdownGraceMs?: number;
@@ -249,6 +251,8 @@ export const parseChildMessage = (raw: unknown): PcChildToApp | null => {
       const reason = typeof o["reason"] === "string" && o["reason"] !== "" ? o["reason"] : "Revoked by workspace";
       return { t: "revoked", reason };
     }
+    case "may_remain":
+      return typeof o["botTitle"] === "string" ? { t: "may_remain", botTitle: o["botTitle"] } : null;
     default:
       return null;
   }
@@ -557,9 +561,19 @@ export class PersonalComputerManager {
       clientId,
     });
     const offs = [child.onMessage((message) => this.#onHelperMessage(reg, message)), child.onExit((code) => this.#onHelperExit(reg, code))];
+    // Heard to its end, as Off drops the helper at once and Stop may take longer.
+    child.onMessage((message) => {
+      if (message.t === "may_remain") this.#mayRemain(reg, message.botTitle);
+    });
     reg.helper = { child, clientId, unsubscribe: () => offs.forEach((off) => off()) };
     reg.connected = undefined;
     this.#emit(hub);
+  }
+
+  #mayRemain(reg: Registration, bot: string): void {
+    reg.notice = { kind: "stopped", bot, at: new Date(this.#ports.now()).toISOString(), mayRemain: true };
+    this.#ports.mayRemain?.(bot);
+    if (this.#current.get(reg.hub) === reg) this.#emit(reg.hub);
   }
 
   /** Takes the helper off its registration: nothing it says is heard any more, and no run is left on the sign. */
@@ -575,13 +589,14 @@ export class PersonalComputerManager {
 
   /** Ends the helper and every command it started, killing both if it doesn't answer; settles once they are gone. */
   #endHelper(reg: Registration, shutdown: { readonly revoke?: boolean; readonly immediate?: boolean }): Promise<void> {
+    const bots = reg.runs.map((run) => run.bot);
     const helper = this.#dropHelper(reg);
     if (helper === undefined) return Promise.resolve();
     const gone = new Promise<void>((resolve) => {
       const done = (code?: number) => {
         clearTimeout(timer);
         off();
-        void (code === 0 ? Promise.resolve() : this.#sweep(helper.clientId)).then(resolve);
+        void (code === 0 ? Promise.resolve() : this.#sweep(reg, helper.clientId, bots)).then(resolve);
       };
       const timer = setTimeout(done, (this.#ports.shutdownGraceMs ?? SHUTDOWN_GRACE_MS) + 100);
       const off = helper.child.onExit(done);
@@ -591,12 +606,10 @@ export class PersonalComputerManager {
     return gone;
   }
 
-  async #sweep(clientId: string): Promise<void> {
-    try {
-      await (this.#ports.sweepClientRuns ?? killClientRuns)(clientId);
-    } catch {
-      // Best-effort OS process sweep.
-    }
+  /** Ends what a helper that died left running of `bots`. */
+  async #sweep(reg: Registration, clientId: string, bots: readonly string[]): Promise<void> {
+    const ended = await (this.#ports.sweepClientRuns ?? killClientRuns)(clientId).catch(() => undefined);
+    if (ended?.sure !== true && bots.length > 0) this.#mayRemain(reg, [...new Set(bots)].join(" and "));
   }
 
   #onHelperMessage(reg: Registration, message: PcChildToApp): void {
@@ -615,8 +628,9 @@ export class PersonalComputerManager {
 
   /** Crash safety: never leave an active sign, or a command nobody watches, behind when the helper dies. */
   #onHelperExit(reg: Registration, code: number): void {
+    const bots = reg.runs.map((run) => run.bot);
     const helper = this.#dropHelper(reg);
-    if (helper !== undefined) void this.#sweep(helper.clientId);
+    if (helper !== undefined) void this.#sweep(reg, helper.clientId, bots);
     reg.crashed = `The background helper stopped${code === 0 ? "" : ` unexpectedly (exit ${String(code)})`}. Turn it off and back on to reconnect.`;
     this.#emit(reg.hub);
   }
@@ -758,7 +772,7 @@ export class PersonalComputerManager {
   }
 }
 
-export type FixturePersonalComputerScenario = "off" | "idle" | "in_use" | "in_use_two" | "stopped" | "offline" | "offline_in_use" | "off_again" | "error";
+export type FixturePersonalComputerScenario = "off" | "idle" | "in_use" | "in_use_two" | "stopped" | "stopped_unsure" | "offline" | "offline_in_use" | "off_again" | "error";
 
 export interface PersonalComputerController {
   snapshot(hub: HubId): PersonalComputerSnapshot;
@@ -818,10 +832,11 @@ export function createFixturePersonalComputer(computerName = "MacBook Pro", nowI
         set(hub, { hub, status: { kind: "in_use", runs: [activeRun, second] }, computerName });
         break;
       case "stopped":
+      case "stopped_unsure":
         set(hub, {
           hub,
           status: { kind: "idle" },
-          notice: { kind: "stopped", bot: "Fleetd", at: ago(0) },
+          notice: { kind: "stopped", bot: "Fleetd", at: ago(0), ...(scenario === "stopped_unsure" ? { mayRemain: true } : {}) },
           computerName,
         });
         break;

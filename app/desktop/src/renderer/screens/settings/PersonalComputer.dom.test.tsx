@@ -229,6 +229,17 @@ describe("PersonalComputerSection & PersonalComputerLine", () => {
     expect(document.body.textContent).toContain("Stopped");
   });
 
+  it("says when something a stopped command started may still be running", async () => {
+    const notice = { kind: "stopped", bot: "Fleetd", at: "2026-12-24T14:00:00.000Z" } as const;
+    const { pushSnapshot } = createMockPersonalComputer({ hub: "h1", status: { kind: "idle" }, notice, computerName: "devbox" }, "darwin");
+    await renderGeneral();
+    expect(document.body.textContent).toContain("Stopped Fleetd. On while fleetd is open.");
+    act(() => pushSnapshot({ hub: "h1", status: { kind: "idle" }, notice: { ...notice, mayRemain: true }, computerName: "devbox" }));
+    await settle();
+    expect(document.body.textContent).toContain("Stopped Fleetd. Something it started may still be running.");
+    expect(document.body.textContent).not.toContain("On while fleetd is open.");
+  });
+
   it("names every bot at work with its command, and Stop all stops exactly those", async () => {
     const startedAt = "2026-12-24T14:00:00.000Z";
     const { calls } = createMockPersonalComputer({

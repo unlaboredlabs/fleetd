@@ -18,7 +18,7 @@ import { LeadRecords } from "../src/hub/leads/records.ts";
 import { personalComputerLinkArea, wirePersonalComputers } from "../src/hub/personal_computers/index.ts";
 import { register as registerPersonalComputers } from "../src/hub/personal_computers/tools.ts";
 import { store } from "../src/hub/store/hub_store.ts";
-import { killClientRuns, runPersonalCommand } from "../src/personal_computer/exec.ts";
+import { killClientRuns, macOrphans, runPersonalCommand } from "../src/personal_computer/exec.ts";
 import { generatePersonalComputerKey, readPendingRevokes } from "../src/personal_computer/key.ts";
 import { PC_REFUSE } from "../src/shared/personal_computer.ts";
 import type { PcAppToChild } from "../src/shared/personal_computer_link.ts";
@@ -209,7 +209,7 @@ describe("personal computer child process lifecycle", () => {
     await runPromise;
   }, 15_000);
 
-  test("Stop kills both the command and a detached (setsid/double-forked) descendant, and reports stoppedByPerson", async () => {
+  test("Stop kills both the command and a detached (setsid/double-forked) descendant, reports stoppedByPerson, and tells the app when it can't be sure", async () => {
     const rig = setupHub();
     const { hub, callTool, root, hubUrl, enableComputer, callAsLead } = rig;
     const comp = await enableComputer("Alice Detach Box");
@@ -219,6 +219,8 @@ describe("personal computer child process lifecycle", () => {
       stdin: "pipe",
       stdout: "pipe",
       stderr: "inherit",
+      // No systemd that keeps the command together (and no app on a Mac), so what cut every tie could be missed.
+      env: { ...process.env, XDG_RUNTIME_DIR: "/nonexistent" },
     });
     cleanups.push(() => {
       try {
@@ -281,6 +283,7 @@ describe("personal computer child process lifecycle", () => {
     child.stdin.write(`${JSON.stringify(shutdownMsg)}\n`);
     await child.stdin.flush();
     expect(await child.exited).toBe(0);
+    expect(await new Response(child.stdout).text()).toContain('{"t":"may_remain","botTitle":"Shop Bot"}\n');
   }, 15_000);
 
   test("offline switch-off kills running work immediately and records pending revoke", async () => {
@@ -474,7 +477,7 @@ describe("a process that carries no mark in its environment", () => {
   test("the sweep after a crashed helper ends it", async () => {
     const { clientId, pid } = escape();
     await waitFor(() => runs(pid()), 6000, "the escaped process");
-    expect(await killClientRuns(clientId)).toBe(true);
+    expect(await killClientRuns(clientId)).toMatchObject({ found: true });
     await waitFor(() => !runs(pid()), 1000, "the escaped process to end");
   }, 15_000);
 
@@ -490,6 +493,66 @@ describe("a process that carries no mark in its environment", () => {
     await stopEnds(escaped);
     expect(runs(reader.pid!)).toBe(true);
   }, 15_000);
+
+  describe("that cut every tie", () => {
+    const cutLoose = () => escape({ perl: "setsid; POSIX::close($_) for 0..9" });
+    // The person's own systemd keeps each command together. Without one there is no such test.
+    const systemd = existsSync(`${process.env.XDG_RUNTIME_DIR ?? `/run/user/${process.getuid?.()}`}/bus`);
+
+    test.skipIf(process.platform !== "linux" || !systemd)("Stop ends it, for certain", async () => {
+      const { run, pid } = cutLoose();
+      await waitFor(() => runs(pid()), 6000, "the escaped process");
+      expect(await run.stop()).toEqual({ found: true, sure: true });
+      expect(runs(pid())).toBe(false);
+    }, 15_000);
+
+    test.skipIf(process.platform !== "linux" || !systemd)("the sweep after a crashed helper ends it, for certain", async () => {
+      const { clientId, pid } = cutLoose();
+      await waitFor(() => runs(pid()), 6000, "the escaped process");
+      expect(await killClientRuns(clientId)).toEqual({ found: true, sure: true });
+      expect(runs(pid())).toBe(false);
+    }, 15_000);
+
+    test("Stop isn't certain where nothing keeps a command together", async () => {
+      const before = process.env.XDG_RUNTIME_DIR;
+      process.env.XDG_RUNTIME_DIR = "/nonexistent";
+      const { run, pid } = cutLoose();
+      if (before === undefined) delete process.env.XDG_RUNTIME_DIR;
+      else process.env.XDG_RUNTIME_DIR = before;
+      await waitFor(() => runs(pid()), 6000, "the escaped process");
+      expect(await run.stop()).toEqual({ found: true, sure: false });
+    }, 15_000);
+  });
+
+  describe("on a Mac, found by what macOS knows", () => {
+    const self = { pid: 20, ppid: 10 };
+    const row = (pid: number, ppid: number, startedBy: number, app = 10) => ({ pid, ppid, id: pid, version: 1000 + pid, startedBy, app });
+    // The app is 10 and its helper 20. One command's shell is 30, another's 50.
+    const rows = [row(1, 0, 0, 1), row(10, 1, 1001), row(15, 1, 1010), row(20, 10, 1010), row(30, 20, 1020), row(50, 20, 1020)];
+    const orphan = row(40, 1, 1035);
+
+    test("it is the command's that began before it", () => {
+      expect(macOrphans([...rows, orphan], 29, [49], self)).toEqual({ pids: [40], unclear: false });
+      expect(macOrphans([...rows, orphan], 49, [], self)).toEqual({ pids: [], unclear: false });
+    });
+
+    test("one that may be another command's is left alone, and said to be unclear", () => {
+      expect(macOrphans([...rows, row(60, 1, 1055)], 49, [29], self)).toEqual({ pids: [], unclear: true });
+      expect(macOrphans([...rows, row(60, 1, 0)], 49, [], self)).toEqual({ pids: [], unclear: true });
+    });
+
+    test("what macOS started for the app, or what is another app's, is no command's", () => {
+      expect(macOrphans([...rows, row(60, 1, 1001), row(61, 1, 1035, 61)], 29, [], self)).toEqual({ pids: [], unclear: false });
+    });
+
+    test("it tells nothing when the app isn't the one held responsible, or the start isn't known", () => {
+      expect(macOrphans([...rows.map((p) => ({ ...p, app: 5 })), orphan], 29, [], self)).toBeUndefined();
+      expect(macOrphans([...rows, orphan], 0, [], self)).toBeUndefined();
+      expect(macOrphans([], 29, [], self)).toBeUndefined();
+      // An older macOS gives no versions.
+      expect(macOrphans([...rows, orphan].map((p) => ({ ...p, version: 0, startedBy: 0 })), 29, [], self)).toBeUndefined();
+    });
+  });
 
   /** Starts a command whose shell gets half a second before the run looks at its output, as on a busy computer. */
   const runOnBusyComputer = (command: string, homeDir: string, timeoutSec = 60) => {

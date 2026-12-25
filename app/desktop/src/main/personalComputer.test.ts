@@ -1205,8 +1205,9 @@ describe("Stop, in every order of events", () => {
 
   it("a helper silent after a Stop is killed with what it ran, and a new one starts for the same switch", async () => {
     const swept: string[] = [];
+    const said: string[] = [];
     const { manager, child, spawned, workspace } = setup({
-      ports: { stopGraceMs: 30, shutdownGraceMs: 30, sweepClientRuns: (id) => Promise.resolve(swept.push(id) > 0) },
+      ports: { stopGraceMs: 30, shutdownGraceMs: 30, sweepClientRuns: (id) => Promise.resolve({ found: swept.push(id) > 0, sure: false }), mayRemain: (bot) => void said.push(bot) },
     });
     await manager.enable("h1");
     child().state(true, { r1: "Alpha: make" });
@@ -1216,6 +1217,8 @@ describe("Stop, in every order of events", () => {
     await vi.waitFor(() => expect(spawned).toHaveLength(2));
     expect(frozen.shutdownCalls).toEqual([{ immediate: true }]);
     await vi.waitFor(() => expect(swept).toEqual([must(spawned[0]).config.clientId]));
+    await vi.waitFor(() => expect(said).toEqual(["Alpha"]));
+    expect(manager.snapshot("h1").notice).toMatchObject({ bot: "Alpha", mayRemain: true });
     expect(must(spawned[1]).config.computerId).toBe("pc_1");
     expect(workspace.disabled()).toEqual([]);
     // Nothing the old one still says counts.
@@ -1223,8 +1226,25 @@ describe("Stop, in every order of events", () => {
     expect(manager.active().runs).toEqual([]);
   });
 
+  it("says when something a stopped command started may still be running, also after Off", async () => {
+    const said: string[] = [];
+    const { manager, child } = setup({ ports: { mayRemain: (bot) => void said.push(bot) } });
+    await manager.enable("h1");
+    const helper = child();
+    helper.state(true, { r1: "Alpha: make" });
+    await manager.stop("h1", "r1");
+    helper.state(true, {});
+    expect(manager.snapshot("h1").notice).not.toHaveProperty("mayRemain");
+    helper.emit({ t: "may_remain", botTitle: "Alpha" });
+    expect(said).toEqual(["Alpha"]);
+    expect(manager.snapshot("h1").notice).toMatchObject({ bot: "Alpha", mayRemain: true });
+    await manager.disable("h1");
+    helper.emit({ t: "may_remain", botTitle: "Beta" });
+    expect(said).toEqual(["Alpha", "Beta"]);
+  });
+
   it("a quit right after Off still waits for the helper to end", async () => {
-    const { manager, child } = setup({ ports: { shutdownGraceMs: 30, sweepClientRuns: () => Promise.resolve(true) } });
+    const { manager, child } = setup({ ports: { shutdownGraceMs: 30, sweepClientRuns: () => Promise.resolve({ found: false, sure: true }) } });
     await manager.enable("h1");
     child().shutdown = () => undefined;
     await manager.disable("h1");

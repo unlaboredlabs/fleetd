@@ -47,6 +47,9 @@ export function PersonalComputerSection() {
   const runs = personalComputerRuns(snapshot.status);
   const onNote = personalComputerOnNote(platform);
 
+  const { notice } = snapshot;
+  const stopped = notice === undefined ? "" : `Stopped ${notice.bot}. ${notice.mayRemain === true ? "Something it started may still be running. " : ""}`;
+
   let line: string | undefined;
   let lineTone: "quiet" | "warning" | "danger" | undefined;
   switch (snapshot.status.kind) {
@@ -57,15 +60,16 @@ export function PersonalComputerSection() {
       line = "Starting…";
       break;
     case "idle":
-      line = snapshot.notice?.kind === "stopped" ? `Stopped ${snapshot.notice.bot}. ${onNote}` : onNote;
+      line = notice?.mayRemain === true ? stopped.trim() : `${stopped}${onNote}`;
+      if (notice?.mayRemain === true) lineTone = "warning";
       break;
     case "in_use":
       line = undefined;
       break;
     case "offline":
       line =
-        snapshot.notice?.kind === "stopped"
-          ? `Stopped ${snapshot.notice.bot}. Offline. Bots can't reach this computer until fleetd reconnects.`
+        stopped !== ""
+          ? `${stopped}Offline. Bots can't reach this computer until fleetd reconnects.`
           : "Offline. Bots can't reach this computer until fleetd reconnects. Turning off and Stop still work.";
       lineTone = "warning";
       break;
