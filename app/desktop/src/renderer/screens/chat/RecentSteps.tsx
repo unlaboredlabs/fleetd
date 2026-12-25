@@ -1,7 +1,6 @@
-// The steps panel and its live reader. The line that opens it stays in WakeRow, and what a start that
-// failed or never came offers, Try again and Restart bot, is here too: the first chat rarely shows it.
+// The steps panel and its live reader. The line that opens it stays in WakeRow.
 import { useEffect, useRef, useState } from "react";
-import { restartNote, tryAgainNow, turnClock, wakeWords, type Wake } from "../../../shared/wake";
+import { turnClock } from "../../../shared/wake";
 import { useData, useDataLayer } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
 import { plainWords, StepText } from "../agents/StepText";
@@ -59,82 +58,6 @@ function StepList({ project, since, doing, retry }: StepProps & { since: number;
           {empty ? "Couldn’t read its steps." : "Couldn’t update its steps."} {error}{" "}
           <button type="button" className={s.act} onClick={retry}>Try again</button>
         </div>
-      )}
-    </>
-  );
-}
-
-/** In a chat nothing is said in yet: why its lead couldn't start, and when it will (EmptyChat). */
-export function StartFailedLine({ project, wake }: { project: ProjectRef; wake: Wake }) {
-  const now = useHubNow(true);
-  return (
-    <p className={s.reason} role="status">
-      {wakeWords(wake, now)?.words}
-      <TryAgain project={project} />
-    </p>
-  );
-}
-
-/** Try again: the start's waiting try goes now. A press that started nothing says why beside it (shared/wake.ts tryAgainNote). */
-export function TryAgain({ project }: { project: ProjectRef }) {
-  const layer = useDataLayer();
-  const [busy, setBusy] = useState(false);
-  const [note, setNote] = useState<string>();
-  return (
-    <>
-      <button
-        type="button"
-        className={s.act}
-        disabled={busy}
-        onClick={() => {
-          setBusy(true);
-          setNote(undefined);
-          void tryAgainNow(() => layer.call("chat_start_now", { projectRef: project })).then((said) => {
-            setNote(said);
-            setBusy(false);
-          });
-        }}
-      >
-        Try again
-      </button>
-      {note === undefined ? null : (
-        <span className={s.note} role="status">
-          {note}
-        </span>
-      )}
-    </>
-  );
-}
-
-/** Restart lead, beside a start that never came: the lead's Restart lead (project_set leadRestart), and what it came to. */
-export function RestartLead({ project }: { project: ProjectRef }) {
-  const layer = useDataLayer();
-  const [busy, setBusy] = useState(false);
-  const [note, setNote] = useState<string>();
-  return (
-    <>
-      <button
-        type="button"
-        className={s.act}
-        disabled={busy}
-        onClick={() => {
-          setBusy(true);
-          setNote(undefined);
-          void layer
-            .call("project_set", { ...project, leadRestart: true })
-            .then(restartNote, (error: unknown) => restartNote({ ok: false, error: { message: error instanceof Error ? error.message : String(error) } }))
-            .then((said) => {
-              setNote(said);
-              setBusy(false);
-            });
-        }}
-      >
-        Restart bot
-      </button>
-      {note === undefined ? null : (
-        <span className={s.note} role="status">
-          {note}
-        </span>
       )}
     </>
   );
