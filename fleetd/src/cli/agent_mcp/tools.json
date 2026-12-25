@@ -897,36 +897,25 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Create a bot automation: name, prompt (each run opens an order), optional schedule (cron 0 9 * * 1-5 or once at 2026-11-03T18:00; tz defaults to last writer). Only people add webhooks. Call automation_confirm if runs act. watch makes a watcher. mail starts it on new Gmail: say which mail in one line; it drafts, never sends.",
+   "description": "Create a bot automation: name, prompt (each run opens an order), optional schedule (cron 0 9 * * 1-5 or once at 2026-11-03T18:00; tz defaults to last writer). Only people add webhooks. Call automation_confirm if runs act. watch makes a watcher. mail starts it on new Gmail (drafts, never sends): tell the person in one line which mail.",
    "inputSchema": {
     "properties": {
      "mail": {
-      "description": "Start it on new mail, only when a person asked: {} is the primary inbox, else from or search. No schedule or watch.",
+      "description": "Only when a person asks for it. {}: the primary inbox; else from or search.",
       "properties": {
        "account": {
-        "description": "google or google-2, when you have several.",
-        "maxLength": 64,
-        "minLength": 1,
-        "pattern": "^[^\\r\\n]*$",
+        "description": "google or google-2, if several.",
         "type": "string"
        },
        "from": {
         "description": "Addresses or domains.",
         "items": {
-         "maxLength": 254,
-         "minLength": 3,
-         "pattern": "^[^\\s]*$",
          "type": "string"
         },
-        "maxItems": 20,
-        "minItems": 1,
         "type": "array"
        },
        "search": {
         "description": "Gmail search, such as label:invoices.",
-        "maxLength": 300,
-        "minLength": 1,
-        "pattern": "^[^\\r\\n]*$",
         "type": "string"
        }
       },
@@ -1049,32 +1038,18 @@
       "type": "string"
      },
      "mail": {
-      "description": "Which mail it hears about now, whole.",
+      "description": "All of which mail, as in automation_create.",
       "properties": {
        "account": {
-        "description": "google or google-2, when you have several.",
-        "maxLength": 64,
-        "minLength": 1,
-        "pattern": "^[^\\r\\n]*$",
         "type": "string"
        },
        "from": {
-        "description": "Addresses or domains.",
         "items": {
-         "maxLength": 254,
-         "minLength": 3,
-         "pattern": "^[^\\s]*$",
          "type": "string"
         },
-        "maxItems": 20,
-        "minItems": 1,
         "type": "array"
        },
        "search": {
-        "description": "Gmail search, such as label:invoices.",
-        "maxLength": 300,
-        "minLength": 1,
-        "pattern": "^[^\\r\\n]*$",
         "type": "string"
        }
       },
