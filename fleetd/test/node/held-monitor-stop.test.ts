@@ -16,7 +16,7 @@ import { startSession, type Session } from "../../src/node/runner/host/session.t
 import { SessionService } from "../../src/node/sessions/index.ts";
 import { NodeStore } from "../../src/node/sessions/store.ts";
 import { P, tasksKit } from "../tasks-kit.ts";
-import { gitRepo, hubCalls, sessionConfig } from "./session-kit.ts";
+import { gitRepo, hubCalls, sessionConfig, until } from "./session-kit.ts";
 
 test("an adopted host gets its original Monitor ID immediately at capacity and deduplicates a dropped reply", async () => {
   const kit = tasksKit();
@@ -121,6 +121,7 @@ describe("held-Monitor stale thread stop on reconnect", () => {
         } };
         service.attach(() => {});
         await hubCalls(() => service).ok("subscribe", { caughtUp: true });
+        await until("the wake after the snapshot", () => sent.length > 0);
         expect(sent).toHaveLength(1);
         expect(sent[0]).toMatchObject({ threadId: "s1", call: { op: "monitor_wake", queued: true, text: expect.stringContaining('"build" was lost') } });
         expect(sent[0]?.call.wake).toMatch(/^[a-f0-9]{8}-1$/);
@@ -165,11 +166,14 @@ describe("held-Monitor stale thread stop on reconnect", () => {
       const service = await SessionService.start(config);
       try {
         const hub = hubCalls(() => service);
-        service.attach(() => {});
+        const streamed: string[] = [];
+        service.attach((frame) => void (frame.t === "machine_event" && streamed.push((frame.event as { type: string }).type)));
         kit.ports.stop = async (thread) => void await hub.ok("stop", { sessionId: thread.threadId, removeWorktree: false });
         expect((await kit.t.stop(kit.lead, taskId)).said).toContain("stopped for good");
         expect(service.store.session("s1")?.local.monitors).toBeUndefined();
         await hub.ok("subscribe", { caughtUp: true });
+        await until("the snapshot", () => streamed.includes("caught_up"));
+        await Promise.resolve();
         expect(service.store.runs("s1")).toEqual([]);
         expect(kit.t.get(taskId)?.state).toBe("cancelled");
       } finally {

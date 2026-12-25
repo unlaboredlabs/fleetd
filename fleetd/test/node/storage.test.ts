@@ -71,7 +71,7 @@ test("an interrupted Bun cache rename must pass the project guards again", async
     db.run("INSERT INTO storage_pending VALUES (?, ?)", [trash, JSON.stringify([cache])]);
     storage.lease("session:worker", "build");
     writeFileSync(join(cache, "installing"), Buffer.alloc(8192));
-    await storage.reconcile(true);
+    await storage.reconcile();
     await storage.pruneBunCaches(() => false, 1);
     expect(existsSync(join(cache, "installing"))).toBe(true);
     storage.release("build");
@@ -618,7 +618,7 @@ test("the node retries an interrupted removal, not a new occupant or an unregist
     db.run("INSERT INTO storage_pending VALUES (?, ?)", [trash, JSON.stringify([dir])]);
     renameSync(dir, trash);
     mkdirSync(dir);
-    await storage.reconcile(true);
+    await storage.reconcile();
     expect(existsSync(trash)).toBe(false);
     expect(existsSync(dir)).toBe(true);
     expect(existsSync(other)).toBe(true);
@@ -649,7 +649,8 @@ test("restart releases the previous node's disposable storage, never a leased fo
   await first.close();
   const next = new Storage(home.dir, db);
   try {
-    await next.reconcile(true);
+    next.setAside();
+    await next.reconcile();
     expect(next.sessions().sort()).toEqual(["held-profile", "worktree"]);
     await expect(next.erase(join(home.dir, "scratch"))).rejects.toThrow("held");
     await expect(next.erase(join(home.dir, "worktree"))).rejects.toThrow("held");

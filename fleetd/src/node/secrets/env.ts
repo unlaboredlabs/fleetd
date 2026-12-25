@@ -12,7 +12,7 @@
 // session that only reads or reviews sources: the same variables, but its `GH_TOKEN` and `FLEETD_GIT_TOKEN` are the
 // order's read tokens, kept under names of fleetd's own, and never the writer's. While the order holds no read token
 // that script sets none.
-import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { GIT_TOKEN_ENV, hostOfToken } from "../../shared/git_login.ts";
@@ -293,8 +293,13 @@ export function sessionEnvScript(scriptPath: string, varsPath?: string, orderScr
 /** Writes a session's `env.sh` (`CLAUDE_ENV_FILE` / `BASH_ENV`) and its sourced 0600 `env-vars.sh` atomically. */
 export function writeSessionEnv(scriptPath: string, botVars: Vars, orderScript?: string, ownHome?: string, secretNames?: ReadonlySet<string>): void {
   const varsPath = sessionVarsPath(scriptPath);
-  writeAtomic(varsPath, sessionVarsScript(botVars, secretNames));
-  writeAtomic(scriptPath, sessionEnvScript(scriptPath, varsPath, orderScript, ownHome));
+  // One that says the same stays: a write waits for the disk, and a start or a bot's change writes many.
+  const write = (path: string, text: string) => {
+    const info = lstatSync(path, { throwIfNoEntry: false });
+    if (!info?.isFile() || (info.mode & 0o777) !== 0o600 || readFileSync(path, "utf8") !== text) writeAtomic(path, text);
+  };
+  write(varsPath, sessionVarsScript(botVars, secretNames));
+  write(scriptPath, sessionEnvScript(scriptPath, varsPath, orderScript, ownHome));
 }
 
 function writeOrder(path: string, order: OrderFile, shown: string): void {
