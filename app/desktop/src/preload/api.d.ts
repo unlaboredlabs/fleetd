@@ -8,7 +8,7 @@ import type { LimitOf } from "../shared/billing";
 import type { SigninChange } from "../shared/signin";
 import type { BillingCapOutcome, BillingLimitOutcome, BillingOpen, BillingOpenOutcome, BillingOutcome, BillingWarningsOutcome, SigninDomainOutcome, SigninOutcome, CloudState, ConnectComputerOutcome, DeleteTeamOutcome, NewWorkspaceOutcome, ConnectGithubOutcome, FinishOutcome, GithubReposOutcome, InstallGithubOutcome, InstallHostOutcome, InviteOutcome, PhoneLinkOutcome, InviteRequest, InvitesOutcome, MoveOutcome, MoveTarget, WorkspaceChoice, RevokeInviteOutcome, SignInOutcome, SignOutOutcome, AccountPreviewOutcome, DeleteAccountOutcome, ConnectorOutcome } from "../shared/cloud";
 import type { ConnectorRequest } from "../shared/connector";
-import type { BrowserProxyRequest, ChatScope, ClaudeAccountRequest, ConnectionRequest, ErrorReport, FileRequest, GithubAppRequest, GoogleKeyRequest, HostAppKeyRequest, McpOauthClientRequest, McpServerRequest, OnePasswordRequest, OrderFocus, ProjectEnvRequest, ReportRequest, SandboxKeyRequest, SecretRequest, SessionWindowRequest, ToolOptionsRequest, VaultCopyRequest, VaultRevealOutcome, VaultRevealRequest, VaultSaveRequest, VaultUnlockRequest } from "../shared/ipc";
+import type { BrowserProxyRequest, ChatScope, ClaudeAccountRequest, ConnectionRequest, ErrorReport, FileRequest, GithubAppRequest, GoogleKeyRequest, HostAppKeyRequest, McpOauthClientRequest, McpServerRequest, OnePasswordRequest, OrderFocus, PageFileRequest, ProjectEnvRequest, ReportRequest, SandboxKeyRequest, SecretRequest, SessionWindowRequest, ToolOptionsRequest, VaultCopyRequest, VaultRevealOutcome, VaultRevealRequest, VaultSaveRequest, VaultUnlockRequest } from "../shared/ipc";
 import type { JoinHere, ThisComputer } from "../shared/joinHere";
 import type { MacHealthRead, MacHubUpdateOutcome, MacJoin, MacLeaveOutcome, MacPane, MacRedeemOutcome, MacRedeemRequest, MacRestartOutcome, MacSetupStatus } from "../shared/macSetup";
 import type { MacPersonalPermissionKind, MacPersonalPermissionPrompt, MacPersonalPermissionsStatus } from "../shared/macPersonalScreen";
@@ -36,6 +36,8 @@ export interface FleetdApi {
   readonly fixture: string | null;
   /** The window draws a translucent sidebar (macOS vibrancy): the page leaves the sidebar's background clear. */
   readonly vibrancy: boolean;
+  /** The system's own clock setting, 24-hour or 12-hour; null where the page's locale tells (the web app). */
+  readonly hours24: boolean | null;
   /**
    * Whether Chromium composites without a GPU, so every backdrop blur is drawn on the CPU each frame and the page's
    * glass goes solid. It answers once Chromium knows, which can be after the page has loaded (main/compositing.ts).
@@ -164,6 +166,8 @@ export interface FleetdApi {
      * `page` as itself. Never rejects.
      */
     saveReport(request: ReportRequest): Promise<SaveOutcome>;
+    /** Saves a file a bot's page made, under the page's name for it. */
+    savePageFile(request: PageFileRequest): Promise<SaveOutcome>;
     /** Listens to a transfer's progress; returns the way to stop. */
     progress(transfer: string, listener: (done: number, total: number) => void): () => void;
     cancel(transfer: string): Promise<void>;

@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { expect, it, vi } from "vitest";
-import { AT, live, project, snapshot } from "../../src/data/fixtures.test-util";
+import type { Activity } from "../../../shared/contracts";
+import { AT, card, lane, live, liveLane, project, snapshot } from "../../src/data/fixtures.test-util";
 import { createDataLayer } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
@@ -12,10 +13,10 @@ import { SimplePanel } from "./SimplePanel";
 vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "linux", fixture: null }));
 const dom = domRoot();
 
-const show = async (items: unknown[], automations: unknown[]) => {
+const show = async (items: unknown[], automations: unknown[], orders: unknown[] = []) => {
   const state = { projectRef: project, lastSeq: 0, needsYou: false, leadWorking: false };
   const answers: Record<string, unknown> = {
-    orders_board: { orders: [] },
+    orders_board: { orders },
     chat_history: { messages: [], moreBefore: false, moreAfter: false, state },
     checklist_get: { projectRef: project, items, updatedAt: AT },
     automation_list: { automations },
@@ -33,13 +34,14 @@ const show = async (items: unknown[], automations: unknown[]) => {
     push(snapshot(1));
   });
   for (let i = 0; i < 6; i++) await settle();
+  return push;
 };
 
 it("shows what the bot promised: its open to-dos, and the daily check it makes", async () => {
   const todo = (id: number, state: string, text: string) => ({ id, state, text, updatedAt: AT });
   await show(
     [todo(1, "todo", "Book the hall"), todo(2, "doing", "Compare caterers"), todo(3, "done", "Pick a date")],
-    [{ automationId: "a1", projectRef: project, name: "Check the ticket prices", paused: false, nextRunAt: new Date(Date.now() + 3_600_000).toISOString(), watch: { kind: "other", every: "day" } }],
+    [{ automationId: "a1", projectRef: project, name: "Check the ticket prices", prompt: "Look at the ticket prices", createdBy: "lead:devbox/storefront", paused: false, nextRunAt: new Date(Date.now() + 3_600_000).toISOString(), watch: { kind: "other", every: "day" } }],
   );
   expect([...dom.host.querySelectorAll("[data-todo]")].map((x) => x.textContent)).toEqual(["Compare caterers", "Book the hall"]);
   expect(dom.host.textContent).not.toContain("Pick a date");
@@ -48,17 +50,57 @@ it("shows what the bot promised: its open to-dos, and the daily check it makes",
   expect(dom.host.textContent).not.toContain("Nothing pending");
 });
 
+it("says of an empty page what a new bot can do, with or without a repo", async () => {
+  await show([], []);
+  expect(dom.host.textContent).toContain("Nothing pending");
+  expect(dom.host.textContent).toContain("to build a small tool, research something, or check a page every morning. You’ll see it here.");
+});
+
+it("says what an order's agent does from the moment it starts, with a usual time only once one was measured", async () => {
+  const starting = { kind: "starting", text: "Starting its computer", startedAt: AT } as const;
+  const order = card("W1", { title: "A page that turns CSV into a table", lanes: [lane("T1", "starting")] });
+  vi.useFakeTimers({ now: Date.parse(AT), toFake: ["Date"] });
+  try {
+    const push = await show([], [], [order]);
+    const line = () => [...dom.host.querySelectorAll("section small")].map((x) => x.textContent);
+    const says = (activity: Activity) =>
+      act(() => push({ t: "live", frame: { at: AT, full: true, lanes: [liveLane("T1", "working", { activity: { activity, since: AT } })] } }));
+    says(starting);
+    expect(dom.host.textContent).toContain("In progressA page that turns CSV into a table");
+    expect(line()).toEqual(["Starting its computer"]);
+    says({ ...starting, usualMs: 40_000 });
+    expect(line()).toEqual(["Starting its computer · usually about 40 seconds"]);
+    says({ kind: "edit", path: "index.html" });
+    expect(line()).toEqual(["Editing code"]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("shows the schedule's time zone beside the time only when it differs from this device's zone", async () => {
   const local = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
   const other = local === "America/New_York" ? "Europe/Amsterdam" : "America/New_York";
   const next = new Date(Date.now() + 3_600_000).toISOString();
   await show([], [
-    { automationId: "same", projectRef: project, name: "Local reminder", paused: false, nextRunAt: next, schedule: { cron: "0 9 * * *", tz: local } },
-    { automationId: "diff", projectRef: project, name: "Remote reminder", paused: false, nextRunAt: next, schedule: { cron: "0 9 * * *", tz: other } },
+    { automationId: "same", projectRef: project, name: "Local reminder", prompt: "Take a break", createdBy: "human", paused: false, nextRunAt: next, schedule: { cron: "0 9 * * *", tz: local } },
+    { automationId: "diff", projectRef: project, name: "Remote reminder", prompt: "Take a break", createdBy: "human", paused: false, nextRunAt: next, schedule: { cron: "0 9 * * *", tz: other } },
   ]);
   const summaries = [...dom.host.querySelectorAll("summary")];
   const localSummary = summaries.find((el) => el.textContent.includes("Local reminder"));
   const remoteSummary = summaries.find((el) => el.textContent.includes("Remote reminder"));
   expect(localSummary?.textContent).not.toContain(local);
   expect(remoteSummary?.textContent).toContain(other);
+});
+
+it("keeps the bot's notes to itself out of a reminder it set, and shows what a person wrote", async () => {
+  const at = new Date(Date.now() + 3_600_000).toISOString();
+  const reminder = (automationId: string, name: string, prompt: string, createdBy: string) => ({ automationId, projectRef: project, name, prompt, createdBy, paused: false, nextRunAt: at, schedule: { at, tz: "UTC" } });
+  await show([], [
+    reminder("a1", "Order the coffee beans", "Remind them to order beans. Start no agents; close the order once the reminder is sent.", "lead:devbox/storefront"),
+    reminder("a2", "Weekly numbers", "Add up last week's sales", "human"),
+  ]);
+  expect(dom.host.textContent).toContain("Order the coffee beans");
+  expect(dom.host.textContent).not.toContain("Start no agents");
+  expect(dom.host.textContent).toContain("Add up last week's sales");
+  expect(dom.host.querySelectorAll("details button").length).toBe(2);
 });

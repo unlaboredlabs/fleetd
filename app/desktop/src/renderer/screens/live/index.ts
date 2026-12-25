@@ -2,4 +2,4 @@
 export { AgentMark, ScreenMark } from "./PixelStrip";
 export { useNow, useSeen } from "./clock";
 export { middleEllipsis } from "./format";
-export { selectStrip, stripHeadline, type Strip } from "./strip";
+export { agentNow, selectStrip, stripHeadline, type Strip } from "./strip";

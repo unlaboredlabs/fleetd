@@ -22,7 +22,8 @@ export const whole = (s: LeadStart) => `${s.system.trimEnd()}\n\n${s.first}`;
 
 /**
  * `folder`: the folder of a project with no repo, for `assistant.start`; undefined for any other project. `models`: what
- * its agents run on (projects/picks.ts `modelsText`), under `lead.models`.
+ * its agents run on (projects/picks.ts `modelsText`), under `lead.models`; with a `folder`, as it is
+ * (`assistantModels`: a pin alone, nothing on Auto).
  */
 export function renderLeadStart(
   set: PromptSet,
@@ -44,7 +45,8 @@ export function renderLeadStart(
     projectRef: `${r.machineId}/${r.projectId}`,
     folder: folder ?? "",
   }, git);
-  const modelsBlock = folder === undefined && models.trim() !== "" ? `\n\n${set.render("lead.models", { models: models.trim() }).trimEnd()}` : "";
+  const told = folder === undefined && models.trim() !== "" ? set.render("lead.models", { models: models.trim() }) : models;
+  const modelsBlock = told.trim() === "" ? "" : `\n\n${told.trim()}`;
   const [voice, automations] =
     folder !== undefined ? [set.render("assistant.voice", {}), ""] : [set.render("lead.voice", {}), `\n\n${AUTOMATIONS}`];
   const dispatch = splitWork && folder === undefined ? `\n\n${DISPATCH}` : "";

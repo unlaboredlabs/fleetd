@@ -4,6 +4,7 @@
 // restarts it from its row (hubRestart.ts); a member's row has no such button. On a cloud workspace where an admin set
 // the person a spend limit, the row says it and this month's spend against it (admin/Limits.tsx): theirs alone.
 import { useState } from "react";
+import { clockFormat } from "../../../shared/clock";
 import { ASK_OWNER, notInWorkspace, overHere, type HubState } from "../../../shared/hub";
 import { LABEL_MAX, type HubColor } from "../../../shared/hubs";
 import { keyStoreLine } from "../../../shared/keyStoreLine";
@@ -75,7 +76,7 @@ function phaseLine(state: HubState): { tone: TextTone; text: string } {
     case "connecting":
       return { tone: "quiet", text: state.attempt > 1 ? `Connecting, attempt ${state.attempt}…` : "Connecting…" };
     case "retrying": {
-      const at = new Date(state.retryAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+      const at = clockFormat(undefined, { second: "2-digit" }).format(new Date(state.retryAt));
       return { tone: "warning", text: `Can't reach it: ${sentence(state.reason)} ${state.fix === undefined ? "" : `${state.fix} `}Trying again at ${at}.` };
     }
     case "refused":

@@ -1,10 +1,18 @@
 import { questionParts } from "./chatQuestions";
+import { clock } from "./clock";
 import { type ConnectAsk, connectAsk } from "./contracts/connectAsk";
 import type { Automation, ChatHistoryInput, ChatHistoryOutput, ChatMessage, ProjectChatState, ProjectRef, TodoItem } from "./contracts";
+
+/** What its page says with nothing on it: things any new bot can do, a repo or none. */
+export const nothingPending = (name: string): string => `Ask ${name} to build a small tool, research something, or check a page every morning. You’ll see it here.`;
 
 /** What is still open on its to-do list, what it is on first. */
 export const openTodos = (items: readonly TodoItem[] | undefined): readonly TodoItem[] =>
   ["doing", "todo"].flatMap((state) => (items ?? []).filter((item) => item.state === state));
+
+/** An order's agents in one line: what the first does ("Starting its computer"), and how many more are on it. */
+export const agentsLine = (now: readonly string[]): string | undefined =>
+  now.length < 2 ? now[0] : `${now[0] ?? ""}, and ${String(now.length - 1)} more ${now.length === 2 ? "agent" : "agents"}`;
 
 /** Watchers of a repo's CI and deployments, which look every few minutes: no reminder to wait for. */
 const CODE_WATCHES: readonly string[] = ["main_ci", "deploys"];
@@ -108,7 +116,7 @@ export function upcoming(automations: readonly Automation[], now: number, here =
     const todayDay = dayOf(nowDate, zone);
     const tzOpt = zone ? { timeZone: zone } : undefined;
     const day = dateDay === todayDay ? "Today" : dateDay === todayDay + 86_400_000 ? "Tomorrow" : date.toLocaleDateString(undefined, { month: "short", day: "numeric", ...tzOpt });
-    const time = date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit", ...tzOpt });
+    const time = clock(date, zone);
     return [{ entry, at: date.getTime(), day, time, ...(zone ? { zone } : {}), repeats: !!entry.schedule?.cron || entry.watch !== undefined }];
   }).sort((first, second) => first.at - second.at);
 }

@@ -3,6 +3,7 @@
 // person's own plan nobody pays it. The part that ran on the workspace's own keys, which their providers do bill, is
 // said beside it. What the workspace pays for fleetd's computers is Cloud spend, a section of its own (Usage.tsx).
 import { useMemo, useState, type ReactNode } from "react";
+import { clock } from "../../../shared/clock";
 import type { WorkspaceUsageCounts, WorkspaceUsageModel, WorkspaceUsageOutput, WorkspaceUsageTokens, WorkspaceUsageWork } from "../../../shared/contracts";
 import { Text, cx } from "../../ui";
 import { SettingsSection } from "../settings/parts";
@@ -278,7 +279,7 @@ export function Since({ usage }: { usage: WorkspaceUsageOutput }) {
   const day = dayOf(at);
   return (
     <Text size="xs" tone="quiet" title="Runs before this weren't recorded, so the first day may be only a part of one.">
-      {`Counted since ${day}${whole ? "" : `, ${at.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`}`}
+      {`Counted since ${day}${whole ? "" : `, ${clock(at)}`}`}
     </Text>
   );
 }

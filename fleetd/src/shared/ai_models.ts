@@ -739,13 +739,17 @@ export function autoGuide(models: readonly AiModel[]): string {
 /** A pick as the person reads it: "Auto", or "Opus 5.5, high reasoning". */
 export const pickWords = (on: RunsOn): string => `${shortName(on.model, speedOf(on))}, ${on.effort} reasoning`;
 
+/** What every lead is told of a pin, whichever start prompt it has: `on` is the pinned model. */
+export const pinText = (on: RunsOn): string =>
+  `A person pinned this bot's agents to ${pickWords(on)}: leave \`model\` and \`reasoning\` out of \`spawn_agent\`, and name another only when the person asks for it.`;
+
 /**
  * What a bot's lead is told its agents run on (`lead.models`): under Auto, each model it may name with what it is for,
  * strongest first; under a pin, that model. Pure: `on` is what Auto or the pin runs on now, `offered` the models.
  */
 export function modelsText(pick: AiPick, on: RunsOn, offered: readonly AiModel[]): string {
   if ("model" in pick) {
-    return `A person pinned this bot's agents to ${pickWords(on)}: leave \`model\` and \`reasoning\` out of \`spawn_agent\`, and name another only when the person asks for it. Available review choices:\n${autoGuide(offered)}`;
+    return `${pinText(on)} Available review choices:\n${autoGuide(offered)}`;
   }
   const guide = autoGuide(offered);
   const lead = [

@@ -251,6 +251,18 @@ test("OpenAI's speeds: Fast on a sign-in or a key, Ultrafast only on the workspa
   await expect(t.call("ai_picks_set", { part: "leads", pick: ultra })).rejects.toThrow(/runs only on the workspace's OpenAI API key/);
 });
 
+test("an agent runs on the model a person set, unless the lead names the one they asked for; on Auto the lead's pick runs", () => {
+  const t = hub();
+  const spawn = (model?: string) => {
+    const { model: ran, effort } = profiles(t.hub).byName(spawnProfile(t.hub, PROJECT, { kind: "write", ...(model ? { model, reasoning: "high" } : {}) }))!;
+    return [ran, effort];
+  };
+  expect(spawn("claude-haiku-5-5")).toEqual(["claude-haiku-5-5", "high"]);
+  picks(t.hub).set(PROJECT, "agents", { model: "claude-sonnet-5-5", reasoning: "low" });
+  expect(spawn()).toEqual(["claude-sonnet-5-5", "low"]);
+  expect(spawn("claude-haiku-5-5")).toEqual(["claude-haiku-5-5", "high"]);
+});
+
 test("spawn_agent points an admin to a switched-off model even when none of its company's models are on", () => {
   const t = hub([]);
   new ClaudeAccountStore(t.hub.db).putGeminiKey({

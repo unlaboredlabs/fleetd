@@ -7,6 +7,7 @@ import { app, BrowserWindow, clipboard, crashReporter, Menu, nativeTheme, net, p
 import { IPC } from "../shared/channels";
 import { asError } from "../shared/scrub";
 import { AppLog, diagnostics } from "./applog";
+import { hoursArgument } from "./clock";
 import { REPORT_DETAILS_MAX, reportMail } from "../shared/support";
 import { offerMoveToApplications } from "./moveToApplications";
 import { dialogUp, showMessageBox } from "./dialogs";
@@ -58,6 +59,7 @@ import { isQuiet, markRestart, othersShown, restartFailed, takeRestart, type Res
 import { SessionWindows } from "./sessionWindow";
 import { restorePlacement, trackPlacement } from "./windowState";
 import { TRAFFIC_LIGHTS } from "../shared/frame";
+import { fitWindow } from "./textSize";
 
 
 // Below 1000 px wide the sidebar hides itself (renderer/screens/shell/sidebarState.ts), so half a laptop's screen (720
@@ -180,6 +182,7 @@ const pagePreferences = (mode: HubsMode) => {
       // The hubs as the window opens, so the page renders at once rather than after a round trip; it asks again after.
       `--fleetd-hubs=${encodeURIComponent(JSON.stringify(hubService?.list() ?? []))}`,
       ...(mac ? ["--fleetd-vibrancy"] : []),
+      ...hoursArgument(),
     ],
   };
 };
@@ -301,6 +304,8 @@ void app.whenReady().then(() => {
   const ownUse = new OwnUse(Date.now());
   const touched = () => ownUse.touched(Date.now());
   app.on("browser-window-created", (_event, win) => {
+    // Before the page's first paint, at the text size Chromium kept.
+    win.webContents.on("dom-ready", () => fitWindow(win, process.platform === "darwin"));
     win.on("focus", touched).on("blur", touched);
     win.webContents.on("input-event", touched);
     // On Linux the menu bar is up only while Alt has it: always there, it is a second bar over the app's own, white on

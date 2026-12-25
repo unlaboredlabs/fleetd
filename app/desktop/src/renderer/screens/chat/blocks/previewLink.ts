@@ -1,5 +1,6 @@
 // Opening a share link signed in, and what is said of one: for its card in a chat (PreviewCard.tsx), a link's sign-in
 // page and the admins' list. Apart from the card, which loads once the first chat has shown.
+import { clock } from "../../../../shared/clock";
 import type { ShareLink, ShareLinkOpenInput, ShareLinkOpenOutput } from "../../../../shared/contracts";
 import { useData, useDataLayer } from "../../../src/data/react";
 import { selectMachines } from "../../../src/data/selectors";
@@ -10,7 +11,7 @@ import { toast } from "../../../ui";
 function untilText(at: string, now = Date.now()): string {
   const d = new Date(at);
   const today = new Date(now).toDateString() === d.toDateString();
-  const time = d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  const time = clock(d);
   return today ? `until ${time}` : `until ${d.toLocaleDateString(undefined, { weekday: "short" })} ${time}`;
 }
 

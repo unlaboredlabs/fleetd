@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // Find in a chat: asked on each key, with what the messages already here have shown before the hub answers; a search
 // that failed, or that doesn't cover the whole chat yet, says so rather than "No results".
-import { act } from "react";
+import { act, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ChatFindInput, ChatMessage } from "../../../../shared/contracts";
@@ -12,6 +12,8 @@ import { AT, live, project, snapshot } from "../../../src/data/fixtures.test-uti
 import { DataProvider } from "../../../src/data/react";
 import { projectKey } from "../../../src/data/store";
 import { UiProvider } from "../../../ui";
+import { useShown, type ShownMark } from "../shown";
+import { runCommand } from "../../palette";
 import { Find } from "./Find";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -182,4 +184,56 @@ it("asks for the next page again once the link is back, with the list closed", a
   });
   expect(asked).toHaveLength(3);
   expect(asked[2]?.input.before).toBe("m9");
+});
+
+/** The search over a chat whose shown message takes its mark, and with it the focus, as ChatScreen's list does. */
+function FindInChat({ onClose }: { onClose: () => void }) {
+  const [mark, setMark] = useState<ShownMark>();
+  const row = useRef<HTMLDivElement>(null);
+  const shown = useShown(row, mark);
+  return (
+    <>
+      <div ref={row} data-row="" tabIndex={shown ? -1 : undefined} />
+      <Find
+        project={project}
+        bot="storefront"
+        who={WHO}
+        names={new Map()}
+        focus={0}
+        onJump={(id) => (jumps.push(id), setMark((m) => ({ id, n: (m?.n ?? 0) + 1, at: Date.now() })))}
+        onClose={onClose}
+      />
+    </>
+  );
+}
+
+it("keeps the keys after the first Enter: Enter and ⌘G to the next hit, with Shift back, Escape closes", async () => {
+  let closed = 0;
+  act(() =>
+    root.render(
+      <UiProvider>
+        <DataProvider layer={createDataLayer(hub)}>
+          <FindInChat onClose={() => closed++} />
+        </DataProvider>
+      </UiProvider>,
+    ),
+  );
+  type("ship");
+  await asked[0]?.answer({ ok: true, output: { hits: [hit(9, "ship nine"), hit(8, "ship eight"), hit(7, "ship seven")], more: false, count: 3 } });
+  // As the keyboard does it: a key goes to whatever has the focus.
+  const key = (k: string, shiftKey = false) =>
+    act(async () => (document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: k, shiftKey, bubbles: true, cancelable: true })), await Promise.resolve()));
+  await key("Enter");
+  await key("Enter");
+  await key("Enter");
+  await key("Enter", true);
+  expect(jumps).toEqual(["m9", "m8", "m7", "m8"]);
+  // From anywhere, the message among them.
+  (host.querySelector("[data-row]") as HTMLElement).focus();
+  act(() => void runCommand("chat.findNext"));
+  act(() => void runCommand("chat.findPrevious"));
+  expect(jumps.slice(4)).toEqual(["m7", "m8"]);
+  act(() => field().focus());
+  await key("Escape");
+  expect(closed).toBe(1);
 });

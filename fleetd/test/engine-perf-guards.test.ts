@@ -1,6 +1,6 @@
 // Deterministic guards (query plans and counts, never timers) for hot hub loop, train and node-update paths.
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HubDb } from "../src/hub/store/db.ts";
@@ -120,18 +120,26 @@ describe("engine query-plan guards", () => {
       // No signers: the sent checksums are taken as they are, and this test is about the bytes kept and put in place.
       const feed: any = { signers: [], release: async () => { throw new Error("unexpected"); }, download: async () => newBytes };
 
-      // Case 1: running matches p.exe (hard-link fast path + atomic rename of next).
+      // Case 1: running matches p.exe (kept as a copy + atomic rename of next).
       const home1 = join(root, "h1");
       const exe1 = join(root, "fleetd-1");
       mkdirSync(join(home1, "update"), { recursive: true });
       writeFileSync(exe1, oldBytes);
+      // Held as a program running from it holds it, so its file can't be given to another.
+      const held = openSync(exe1, "r");
+      const runs = fstatSync(held).ino;
       writeFileSync(join(home1, "update", "fleetd.next"), newBytes);
       writeFileSync(join(home1, "update", "fleetd.next.sums.json"), JSON.stringify({ version: "0.9.2", sums: { [asset]: newSha }, pinned: true }));
       const p1: Place = { home: home1, exe: exe1, running: "0.9.1", releaseBuild: true, flavour: "bun", asset, services: [{ name: "fleetd-node", unit: "fleetd-node.service" }] };
       const r1 = await stage(update, p1, feed, () => oldBytes);
       expect(r1.kind).toBe("restarting");
       expect(readFileSync(exe1)).toEqual(newBytes);
-      if (r1.kind === "restarting") expect(readFileSync(r1.plan.prev)).toEqual(oldBytes);
+      if (r1.kind === "restarting") {
+        expect(readFileSync(r1.plan.prev)).toEqual(oldBytes);
+        // Its own file: macOS would name what still runs from the old one "fleetd.prev" were it the same.
+        expect(statSync(r1.plan.prev).ino).not.toBe(runs);
+      }
+      closeSync(held);
 
       // Case 2: running differs from p.exe on disk (falls back to writing running bytes to prev).
       const home2 = join(root, "h2");

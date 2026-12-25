@@ -265,6 +265,8 @@ export const IPC = {
   fileShow: "file:show",
   /** invoke(ReportRequest) → OpenOutcome. Main makes the report's page a PDF, or takes it as it is, and saves it where the person picks. */
   reportSave: "report:save",
+  /** invoke(PageFileRequest) → SaveOutcome. Main saves a file a bot's page made where the person picks. */
+  pageFileSave: "page-file:save",
   /** invoke(HubId, FileRequest) → OpenOutcome. Main reads a chat's picture from the hub and puts it on the clipboard. */
   fileCopyImage: "file:copy-image",
   /** main → renderer: (transfer, done, total), a few times a second while a file named by FileRequest.transfer comes. */

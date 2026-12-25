@@ -2998,9 +2998,9 @@ export type ChartSeries = {
 export type ChartType = "line" | "bar" | "area";
 
 /**
- * The order a lead reply's run closed, as the hub stamped the reply when the run ended: the order's whole time (its start
- * to its close) and the agents its lead started, and the run itself (from the run before's end to its own), which the
- * stamp opens.
+ * The order a lead reply's run closed, as the hub stamped the reply when the run ended: the order's time (its start
+ * to its close, without time its agents only waited to start) and the agents its lead started, and the run itself (from
+ * the run before's end to its own), which the stamp opens.
  */
 export type ChatClosed = {
   agents: number;

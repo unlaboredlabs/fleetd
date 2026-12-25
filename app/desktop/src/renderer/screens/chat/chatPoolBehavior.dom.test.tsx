@@ -13,6 +13,7 @@ import { AppFrame, TopBar } from "../../ui/layout/Layout";
 import { TooltipProvider } from "../../ui/primitives/Tooltip";
 import { commandFor } from "../palette/registry";
 import { ChatScreen } from "./ChatScreen";
+import { placesNow } from "./keptPlace";
 import { LOOK_MS } from "./looked";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -196,4 +197,62 @@ it("keeps hidden pooled chats out of AttentionLine commands and prevents off-scr
   });
   const clearedIds = calls.filter(([t]) => t === "chat_nudge_clear").map(([, i]) => (i as { messageId: string }).messageId);
   expect(clearedIds).not.toContain(nudgeB.messageId);
+});
+
+it("keeps a reading place the reader scrolled to, never one a resize left the chat at", async () => {
+  let view = 500;
+  Object.defineProperty(proto, "clientHeight", { configurable: true, get: () => view });
+  vi.spyOn(proto, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) {
+    return parseFloat((this.firstElementChild as HTMLElement | null)?.style.height ?? "0");
+  });
+  const messages = Array.from({ length: 40 }, (_, i) => msg(botA, i + 1, `line ${String(i + 1)}`));
+  let send: Parameters<HubApi["subscribe"]>[0] = () => undefined;
+  const layer = createDataLayer({
+    call: (tool) =>
+      Promise.resolve({
+        ok: true,
+        output: tool === "chat_history" ? { messages, moreBefore: false, moreAfter: false, state: { projectRef: botA, needsYou: false, leadWorking: false, lastSeq: 40 } } : {},
+      } as never),
+    subscribe: (l) => ((send = l), () => undefined),
+    resync: () => Promise.resolve(),
+    focus: () => Promise.resolve(),
+    chat: () => Promise.resolve(),
+  });
+  root = createRoot(host);
+  act(() => {
+    root?.render(
+      <DataProvider layer={layer}>
+        <TooltipProvider>
+          <AppFrame topBar={<TopBar />}>
+            <ChatScreen project={botA} active />
+          </AppFrame>
+        </TooltipProvider>
+      </DataProvider>,
+    );
+  });
+  await act(async () => {
+    send(live());
+    send(snapshot(1));
+    layer.chat.open(projectKey(botA));
+    await new Promise((r) => setTimeout(r, 30));
+  });
+  const list = host.querySelector<HTMLElement>('[aria-label="Conversation with the bot"]');
+  if (!list) throw new Error("no conversation");
+  expect(list.scrollHeight - list.scrollTop - view).toBe(0);
+  const scrollTo = (top: number) =>
+    act(() => {
+      list.scrollTop = top;
+      list.dispatchEvent(new Event("scroll"));
+    });
+
+  // A press anywhere in the chat lets go of its end; then the window is made small, which took the list to its top.
+  act(() => void list.firstElementChild?.dispatchEvent(new Event("pointerdown", { bubbles: true })));
+  view = 452;
+  scrollTo(0);
+  expect(placesNow().size).toBe(0);
+
+  view = 500;
+  act(() => void list.dispatchEvent(new Event("wheel")));
+  scrollTo(300);
+  expect(placesNow().get(projectKey(botA))).toBeDefined();
 });

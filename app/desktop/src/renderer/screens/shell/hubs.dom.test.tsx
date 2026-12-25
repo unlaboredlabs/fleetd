@@ -44,6 +44,7 @@ const fake = vi.hoisted(() => {
     platform: "linux",
     fixture: null,
     vibrancy: false,
+    hours24: null,
     softwareCompositing: () => Promise.resolve(false),
     version: "test",
     app: {
@@ -656,4 +657,33 @@ it("has one line to add a workspace while none is a cloud one, and it opens the 
   expect(items.map((i) => i.textContent)).toEqual(["Add a workspace…"]);
   act(() => items[0]?.click());
   expect(window.location.hash).toBe("#/onboarding?add");
+});
+
+it("lists each workspace as one row, with what is off with the one on show under them all", async () => {
+  const machines = (id: string): HubFrame => project(id, `${id}-bot`, { status: "offline", lastSeenAt: "2026-07-01T00:00:00.000Z" });
+  await mount([
+    { id: "hub", label: "Personal" },
+    { id: "acme", label: "Acme" },
+    { id: "north", label: "Northwind" },
+  ]);
+  act(() => {
+    for (const id of ["hub", "acme", "north"]) {
+      hub(id).send(live());
+      hub(id).send(machines(id));
+    }
+  });
+  await settle();
+  await act(async () => {
+    host.querySelector("[data-opens='hubs']")?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }));
+    await Promise.resolve();
+  });
+  await until(() => document.querySelector("[data-line]") !== null);
+  const rows = [...document.querySelectorAll<HTMLElement>("[role='menuitem']")];
+  // The three names, each after its mark's letter, then the shown one's own notice, and nothing between them.
+  expect(rows.slice(0, 3).map((r) => r.textContent)).toEqual(["PPersonal", "AAcme", "NNorthwind"]);
+  // (Its setup line comes under it once that has loaded.)
+  expect(rows.filter((r) => r.dataset["line"] === "machines")).toHaveLength(1);
+  expect(rows.findIndex((r) => r.dataset["line"] === "machines")).toBe(3);
+  // Another's says so as a dot at its row's end.
+  expect(rows[1]?.querySelector("[role='img']")?.getAttribute("aria-label")).toContain("Acme");
 });

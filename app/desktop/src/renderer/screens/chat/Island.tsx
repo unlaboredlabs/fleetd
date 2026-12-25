@@ -16,7 +16,7 @@ import { useDmTotal } from "../dms/hooks";
 import { countWords } from "../dms/count";
 import { HubText } from "../projects/HubText";
 import { panelRoute, toHash } from "../shell/routes";
-import { AgentMark, middleEllipsis, selectStrip, stripHeadline, type Strip } from "../live";
+import { agentNow, AgentMark, middleEllipsis, selectStrip, stripHeadline, type Strip, useNow } from "../live";
 import { leadDoing, sentenceCase } from "./activity";
 import type { ProjectRef } from "./slots";
 import s from "./island.module.css";
@@ -115,6 +115,28 @@ export function Island({ project, warning }: { project: ProjectRef; warning: str
         </span>
       )}
       {open && opens ? <Card id={cardId} strip={strip} warning={warning} dms={dms} project={project} onClose={close} /> : null}
+    </div>
+  );
+}
+
+/**
+ * A Simple bot's: its agents at work, from the moment one is started, and what a lone one does ("Starting its computer").
+ * Its panel has no agents to open, so it is no button and holds nothing else.
+ */
+export function SimpleIsland({ project }: { project: ProjectRef }) {
+  const strip = useData(selectStrip(project));
+  const skew = useData((st) => st.live.skewMs ?? 0);
+  const one = strip?.agents === 1 ? strip.lanes[0] : undefined;
+  const now = useNow(one !== undefined, 5_000) + skew;
+  const said = one === undefined ? undefined : agentNow(one, now);
+  const doing = useSteady(said, said ?? "", said === undefined || one?.line.thinking === true);
+  if (strip === undefined || strip.agents === 0) return null;
+  return (
+    <div className={s.island} data-island="" data-fit="">
+      <span className={s.press} role="group" aria-label={[stripHeadline(strip), doing].filter(Boolean).join(", ")} data-still="">
+        <Fleet strip={strip} />
+        {doing === undefined ? null : <span className={s.doing}>{doing}</span>}
+      </span>
     </div>
   );
 }

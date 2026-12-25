@@ -1001,8 +1001,11 @@ const STARTERS: [&str; 3] = [
 ];
 
 /// What a simple bot is asked.
-const PERSONAL: [&str; 3] =
-    ["Plan a weekend away", "Find a table for two this Friday", "Remind me to call home at six"];
+const PERSONAL: [&str; 3] = [
+    "Build me a small tool I can open in the browser.",
+    "Research something and write it up for me.",
+    "Draft a launch checklist.",
+];
 
 fn nothing_yet(s: &App, bot: &Bot, l: &Look, _: &mut Cx<App>) -> El {
     let t = l.t;

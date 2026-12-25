@@ -41,6 +41,12 @@ const usePersonPicture = (personId: string | undefined, avatar: string | undefin
 const worst = (marks: ReadonlyArray<HubMark | null>): HubMark | null =>
   marks.find((m) => m?.tone === "danger") ?? marks.find((m) => m !== null) ?? null;
 
+/** What is off with the hub in scope, the most pressing: its row's dot in the hub switcher. */
+export const useOwnMark = (): HubMark | null => {
+  const self = useHub();
+  return worst([linkMark(useHubState(), self.label, undefined, self.cloud === true && self.codePaired !== true), useWorkMark()]);
+};
+
 /** Each hub's link mark, from what every hub's watcher publishes, the frame's own hub from its live state. */
 const useLinkMarks = (): ReadonlyArray<HubMark | null> => {
   const hubs = useHubs();

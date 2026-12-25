@@ -1,6 +1,6 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
-import { openTodos, readWaiting, requestsForMe, upcoming, waitingKey, type ProjectSummary } from "../../desktop";
+import { nothingPending, openTodos, readWaiting, requestsForMe, upcoming, waitingKey, type AgentRow, type ProjectSummary } from "../../desktop";
 import { shallowEqual, useHubSelect, useSession, type ChatInfoProps } from "../../hubContext";
 import { keyOf, refOf } from "../../projectKey";
 import { chatScreens } from "../../screen";
@@ -9,11 +9,14 @@ import { Button } from "../../ui/Button";
 import { ConnectButton } from "../../ui/ConnectButton";
 import { DismissAsk } from "../../ui/DismissAsk";
 import { Icon } from "../../ui/Icon";
+import { orderNow } from "../agent/model";
 import { artifactsShown } from "../artifacts/model";
 import { useNow } from "../time";
 import { invalidateAutomations, peekAutomations, readAutomations } from "./api";
 import { useRead } from "./parts";
 import { returnToChat } from "./returnToChat";
+
+const NO_AGENTS: readonly AgentRow[] = [];
 
 export function SimpleInfo({ project, navigation }: { project: ProjectSummary; navigation: ChatInfoProps<"Info">["navigation"] }) {
   const theme = useTheme();
@@ -75,6 +78,28 @@ export function SimpleInfo({ project, navigation }: { project: ProjectSummary; n
   );
   // Reuse store.orders (live-synced via workstream.* events) instead of issuing a redundant orders_board RPC.
   const orders = useMemo(() => allOrders.filter((order) => keyOf(order.projectRef) === key && order.state === "open"), [allOrders, key]);
+  // What each order's agents do now: read again, a beat apart at most, as one of them starts, moves on or ends.
+  const agents = useRead(() => session.call("agents_list", { projectRef }), [session, key, live]);
+  const { reload: refreshAgents } = agents;
+  const rows = agents.value?.ok ? agents.value.output.agents : NO_AGENTS;
+  const threads = useRef<ReadonlySet<string>>(new Set());
+  useEffect(() => {
+    threads.current = new Set(rows.flatMap((row) => (row.threadRef === undefined ? [] : [row.threadRef.threadId])));
+  }, [rows]);
+  useEffect(() => {
+    let due: ReturnType<typeof setTimeout> | undefined;
+    const off = session.onEvent((event) => {
+      if (due !== undefined || !(event.type.startsWith("task.") || (event.threadId !== undefined && threads.current.has(event.threadId)))) return;
+      due = setTimeout(() => {
+        due = undefined;
+        refreshAgents();
+      }, 1000);
+    });
+    return () => {
+      off();
+      clearTimeout(due);
+    };
+  }, [session, refreshAgents]);
   const scheduled = useMemo(() => upcoming(schedules.value?.ok ? schedules.value.output.automations : [], now.nowMs), [schedules.value, now.nowMs]);
   const todos = useMemo(() => openTodos(checklist.value?.ok ? checklist.value.output.items : []), [checklist.value]);
   const current = waiting.value?.version === version ? waiting.value.messages : undefined;
@@ -87,7 +112,7 @@ export function SimpleInfo({ project, navigation }: { project: ProjectSummary; n
   const count = requests.length + takeovers.length;
   return (
     <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: theme.bg }} contentContainerStyle={styles.page}
-      refreshControl={<RefreshControl refreshing={schedules.reading && schedules.value === undefined} onRefresh={() => { waiting.reload(); invalidateAutomations(session, projectRef); schedules.reload(); checklist.reload(); void session.readScreens(key); }} />}>
+      refreshControl={<RefreshControl refreshing={schedules.reading && schedules.value === undefined} onRefresh={() => { waiting.reload(); invalidateAutomations(session, projectRef); schedules.reload(); checklist.reload(); agents.reload(); void session.readScreens(key); }} />}>
       {!current && !waiting.reading ? <Text style={quiet}>Some requests couldn’t load. Check the chat.</Text> : null}
       {count > 0 ? (
         <View style={styles.group}>
@@ -130,12 +155,18 @@ export function SimpleInfo({ project, navigation }: { project: ProjectSummary; n
       {orders.length ? (
         <View style={styles.group}>
           <Text accessibilityRole="header" style={heading}>In progress</Text>
-          {orders.map((order) => (
-            <View style={styles.status} key={order.workstreamId}>
-              <Icon name="unchecked" size={15} color={theme.success} />
-              <Text style={[text, styles.wrap]}>{order.title}</Text>
-            </View>
-          ))}
+          {orders.map((order) => {
+            const doing = orderNow(order, rows, now.nowMs);
+            return (
+              <View style={styles.status} key={order.workstreamId}>
+                <Icon name="unchecked" size={15} color={theme.success} />
+                <View style={styles.wrap}>
+                  <Text style={text}>{order.title}</Text>
+                  {doing === undefined ? null : <Text style={quiet}>{doing}</Text>}
+                </View>
+              </View>
+            );
+          })}
         </View>
       ) : null}
       {todos.length ? (
@@ -162,7 +193,7 @@ export function SimpleInfo({ project, navigation }: { project: ProjectSummary; n
         </View>
       ) : null}
       {schedules.value?.ok === false || checklist.value?.ok === false ? <Text style={quiet}>Some tasks couldn’t load.</Text> : null}
-      {current && schedules.value?.ok && checklist.value?.ok && !count && !orders.length && !todos.length && !scheduled.length ? <Text style={quiet}>Nothing pending. Ask {project.title} to set a reminder in chat.</Text> : null}
+      {current && schedules.value?.ok && checklist.value?.ok && !count && !orders.length && !todos.length && !scheduled.length ? <Text style={quiet}>Nothing pending. {nothingPending(project.title)}</Text> : null}
       <View style={styles.options}>
         <Button kind="plain" label="Memory" onPress={() => navigation.navigate("Memory", { key })} />
         {artifactsShown(hub) ? <Button kind="plain" label="Files and reports" onPress={() => navigation.navigate("Artifacts", { key })} /> : null}

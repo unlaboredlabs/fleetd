@@ -16,6 +16,7 @@ import {
   listModels,
   modelKey,
   modelsText,
+  pinText,
   pickWords,
   pinned,
   refOf,
@@ -449,6 +450,16 @@ export function leadProfileOf(hub: Hub, r: ProjectRef, served: ServedModels = ca
 }
 
 export { modelsText } from "../../shared/ai_models.ts";
+
+/** The model a person pinned `r`'s agents to, as its lead's session is recorded to have been told
+ * (../mcp_servers/model.ts `LeadMcpSet`): nothing on Auto. */
+export const agentsPin = (hub: Hub, r: ProjectRef): { agents?: string } => {
+  const pick = picks(hub).resolved(r, "agents");
+  return "model" in pick ? { agents: JSON.stringify(pick) } : {};
+};
+
+/** What the lead of a bot with no repo on a one-lead machine is told of its agents' model: a pin alone. */
+export const assistantModels = (hub: Hub, r: ProjectRef): string => ("model" in picks(hub).resolved(r, "agents") ? pinText(runsOn(hub, r, "agents")) : "");
 
 /** `modelsText` for the bot `r` now. */
 export const leadModels = (hub: Hub, r: ProjectRef, served: ServedModels = cachedServed(hub)): string => {

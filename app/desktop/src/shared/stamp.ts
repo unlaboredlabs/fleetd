@@ -6,7 +6,7 @@ import { workedFor } from "./turnWords";
 export const agentsWord = (n: number): string => `${String(n)} ${n === 1 ? "agent" : "agents"}`;
 
 /**
- * The stamp beside the reply a lead turn ended with. On the reply that closes an order: the order's whole time and its
+ * The stamp beside the reply a lead turn ended with. On the reply that closes an order: the order's time and its
  * agents, "Done in 3m 10s · 3 agents" (a three-minute order once read "Worked for 27s", its last turn alone), as the hub
  * stored it with the reply (ChatMessage.closed). Else the turn's own time, "Worked for 27s".
  */

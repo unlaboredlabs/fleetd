@@ -16,7 +16,7 @@ const main = vi.hoisted(() => {
 
 const page = domRoot();
 
-it("opens Settings › General for a notification that opened the window", async () => {
+it("opens Settings › General, or New bot, for a command that opened the window", async () => {
   const { hub } = fakeHub(() => Promise.resolve({ ok: true, output: {} }));
   const layer = createDataLayer(hub, Date.now, "effects");
   function Frame() {
@@ -32,4 +32,9 @@ it("opens Settings › General for a notification that opened the window", async
     await settle();
   });
   expect(currentRoute()).toMatchObject({ id: "settings", tab: "general" });
+  await act(async () => {
+    main.command("go:projects.add");
+    await settle();
+  });
+  expect(currentRoute()).toMatchObject({ id: "projects.add" });
 });

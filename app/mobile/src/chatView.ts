@@ -10,7 +10,7 @@ import { keyOf } from "./projectKey";
 export const chatStarters = (bot: Pick<ProjectSummary, "repos" | "simpleMode"> | undefined): readonly string[] =>
   bot?.simpleMode !== true && bot?.repos?.some((repo) => repo.repoKey !== undefined) === true
     ? ["What are you working on?", "Show me the open pull requests", "What failed in CI?"]
-    : ["Draft a launch checklist", "Remind me every Friday to plan my week", "Help me plan a project"];
+    : ["Build me a small tool I can open in the browser", "Research something and write it up for me", "Draft a launch checklist"];
 
 /** A bot nobody can write to: archived, or deleted by someone else while its chat was open. */
 export const isPutAway = (bot: ProjectSummary | undefined, deletedByOther: boolean): boolean => (bot === undefined ? deletedByOther : isArchived(bot));

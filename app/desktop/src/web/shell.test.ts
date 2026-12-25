@@ -253,6 +253,12 @@ describe("the web shell", () => {
     expect(t.saved.map((s) => [s.name, s.blob.type])).toEqual([["Autumn payments.html", "text/html"]]);
   });
 
+  it("saves a file a bot's page made as bytes only, never as a page of the app's own address", async () => {
+    const t = connected();
+    expect(await t.api.files.savePageFile({ name: "a/list.html", bytes: new TextEncoder().encode("<script>1</script>") })).toEqual({ ok: true });
+    expect(t.saved.map((s) => [s.name, s.blob.type, s.blob.size])).toEqual([["a list.html", "application/octet-stream", 18]]);
+  });
+
   it("pauses sleep polling while the tab is hidden and notifies hubs on visibility changes", () => {
     const shownCalls: boolean[] = [];
     const hubs = [{ woke: () => undefined, shown: (v: boolean) => void shownCalls.push(v), check: () => undefined, probe: () => undefined }] as unknown as Parameters<typeof followBrowser>[0];

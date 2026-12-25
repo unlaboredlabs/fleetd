@@ -2,7 +2,7 @@
 // it, and the page with that script put first. Shared by the desktop's fleetd-artifact:// pages (main/artifactFrames.ts),
 // the web app's (src/web/shell.ts, served by fleetd cloud on the team's own address, never the web app's) and the
 // cloud's frames route (the fleetd package's `apps/artifact_page`), so every one runs the same fence. No Node or DOM here.
-import { ARTIFACT_LINK, ARTIFACT_USED } from "./artifactLink";
+import { ARTIFACT_LINK, ARTIFACT_SAVE, ARTIFACT_USED } from "./artifactLink";
 
 /** What an artifact's page may do: run its own scripts and styles; load nothing. */
 export const ARTIFACT_CSP = [
@@ -27,6 +27,11 @@ export const ARTIFACT_CSP = [
  * The page's first script, holding its key. It takes itself out of the document, so the page's code never reads the
  * key (and fetching its own source is refused). A person's click on a link (a trusted event; a script's click isn't)
  * goes to the app's page instead of navigating the frame, and so does word that the person reads it or entered something here.
+ *
+ * A file the page saves goes there too: a link with `download` to bytes the page itself holds (a blob: or data: URL),
+ * clicked by the person, or by the page's script within 30 s of their press, ten a press; also a link the script never
+ * puts in the document. The sandbox still has no `allow-downloads`: with it, a download link to a web address would
+ * send that address, and what it carries, past every policy above. A download link to a web address stays a link.
  *
  * WebRTC's constructors go from every window the page can reach, and the page gets no frame, whose fresh window would
  * bring them back (the sandbox gives a frame's child its own origin today, but the fence doesn't count on it): making
@@ -101,12 +106,34 @@ export const first = (key: string): string => `<script>(() => {
     createScriptURL: (s) => s,
   });
   harden(window);
+  const now = performance.now.bind(performance);
+  const blobs = new Map();
+  const { createObjectURL, revokeObjectURL } = URL;
+  URL.createObjectURL = (o) => { const url = createObjectURL.call(URL, o); if (o instanceof Blob) blobs.set(url, o); return url; };
+  URL.revokeObjectURL = (url) => { blobs.delete(String(url)); revokeObjectURL.call(URL, url); };
+  let files = 0;
+  let until = 0;
+  for (const type of ["click", "keydown"]) window.addEventListener(type, (e) => { if (e.isTrusted) { files = 10; until = now() + 30000; } }, true);
+  const save = (a) => {
+    const file = a.hasAttribute("download") ? blobs.get(a.href) ?? (/^data:/iu.test(a.href) ? a.href : undefined) : undefined;
+    if (file === undefined) return false;
+    if (files > 0 && now() < until) {
+      files -= 1;
+      post({ ${ARTIFACT_SAVE}: { name: a.download, file }, key: "${key}" }, "*");
+    }
+    return true;
+  };
   window.addEventListener("click", (e) => {
     const a = e.target instanceof Element ? e.target.closest("a[href]") : null;
     if (a === null || a.getAttribute("href").startsWith("#")) return;
     e.preventDefault();
-    if (e.isTrusted) post({ ${ARTIFACT_LINK}: a.href, key: "${key}" }, "*");
+    if (!save(a) && e.isTrusted) post({ ${ARTIFACT_LINK}: a.href, key: "${key}" }, "*");
   }, true);
+  const loose = (a) => a instanceof HTMLAnchorElement && !a.isConnected && save(a);
+  const { click } = HTMLElement.prototype;
+  const { dispatchEvent } = EventTarget.prototype;
+  HTMLElement.prototype.click = function () { if (!loose(this)) click.call(this); };
+  EventTarget.prototype.dispatchEvent = function (e) { return (e?.type === "click" && loose(this)) || dispatchEvent.call(this, e); };
   let told = -Infinity;
   const used = (e) => {
     if (!e.isTrusted) return;

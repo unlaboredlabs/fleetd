@@ -1,5 +1,5 @@
-// A hub's lines in the hub switcher (Sidebar.tsx HubSwitcher; W607, W714): youMenu.ts words them, each one menu row
-// under the hub's name. All being well there is none. What is off is one row each, plain words then the one action a
+// The lines of the hub on show in the hub switcher (Sidebar.tsx HubSwitcher; W607, W714): youMenu.ts words them, each
+// one menu row under the list of hubs. All being well there is none. What is off is one row each, plain words then the one action a
 // click takes: Retry, Pair again, Update, Try again, Open (a machine's page, Hub › Machines › Updates), Finish (Hub ›
 // Setup). A row a member can do nothing about ends in who to ask and does nothing. This app's own update is no hub's:
 // one row in the menu under your name (AppItem). The most pressing thing off also marks the switcher (linkMark,
@@ -7,7 +7,7 @@
 import { ArrowUp } from "lucide-react";
 import { useDataLayer, useHub } from "../../src/data/react";
 import { useWork } from "./workMark";
-import { Arriving, Dot, MenuItem } from "../../ui";
+import { Arriving, Dot, MenuItem, MenuLabel, MenuSeparator } from "../../ui";
 import { useHubState } from "./hubFeed";
 import { revealNext } from "../settings/reveal";
 import { tabHref } from "../settings/route";
@@ -139,12 +139,12 @@ export function AppItem() {
 export const useHubUpdate = (): string | null => updateLine(useQuiet(useHubState(), false))?.text ?? null;
 
 /**
- * The hub in scope's lines under its name in the hub switcher: what is off with it, each with the one thing to do. The
- * hub's own line shows only when it has something to do (Retry, Pair) or to say (Updating…, Updated, Reconnecting…):
- * all well or connecting, its name above says enough.
+ * The hub in scope's lines under the hub switcher's list: what is off with it, each with the one thing to do, headed by
+ * its name (`of`) when there are several. The hub's own line shows only when it has something to do (Retry, Pair) or to
+ * say (Updating…, Updated, Reconnecting…): all well or connecting, its row says enough, and so there is nothing here.
  */
-export function HubLines() {
-  const lines = (startLeft: number | null) => <Lines startLeft={startLeft ?? 0} />;
+export function HubLines({ of }: { of?: string | undefined }) {
+  const lines = (startLeft: number | null) => <Lines startLeft={startLeft ?? 0} of={of} />;
   return (
     <Arriving fallback={lines(0)}>
       <StartLeft>{lines}</StartLeft>
@@ -152,7 +152,7 @@ export function HubLines() {
   );
 }
 
-function Lines({ startLeft }: { startLeft: number }) {
+function Lines({ startLeft, of }: { startLeft: number; of: string | undefined }) {
   const hub = useHubState();
   const work = useWork();
   const quiet = useQuiet(hub, false);
@@ -183,8 +183,11 @@ function Lines({ startLeft }: { startLeft: number }) {
     } else if (does.to === "machines") navigate({ id: "settings", tab: "hub.machines", at: self.id, ...(does.machineId === undefined ? {} : { machine: does.machineId }) });
     else openHubRow(several ? `hubs.${self.id}` : "hubs.hub");
   };
+  if (lines.length === 0) return null;
   return (
     <>
+      <MenuSeparator />
+      {of === undefined ? null : <MenuLabel>{of}</MenuLabel>}
       {lines.map((line) => (
         <LineItem key={line.key} line={line} act={act} />
       ))}

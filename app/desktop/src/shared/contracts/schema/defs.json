@@ -1290,7 +1290,7 @@
       "x-open": true
     },
     "ChatClosed": {
-      "description": "The order a lead reply's run closed, as the hub stamped the reply when the run ended: the order's whole time (its start\nto its close) and the agents its lead started, and the run itself (from the run before's end to its own), which the\nstamp opens.",
+      "description": "The order a lead reply's run closed, as the hub stamped the reply when the run ended: the order's time (its start\nto its close, without time its agents only waited to start) and the agents its lead started, and the run itself (from the run before's end to its own), which the\nstamp opens.",
       "properties": {
         "agents": {
           "minimum": 0,

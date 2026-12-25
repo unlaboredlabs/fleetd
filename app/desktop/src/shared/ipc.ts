@@ -1,6 +1,7 @@
 // Runtime validation of every renderer → main request. The renderer is treated as untrusted: main parses each
 // argument list here before any handler runs, and refuses anything else.
 import { z } from "zod";
+import { PAGE_FILE_MAX } from "./artifactLink";
 import { LinkHandlerClaim, NotifyRequest } from "./app";
 import { HUB_CACHE_MAX_BYTES } from "./cache";
 import { HUB_COLORS, HUB_ID, LABEL_MAX } from "./hubs";
@@ -488,6 +489,9 @@ export const ReportRequest = z.strictObject({
   kind: z.enum(["document", "page"]),
 });
 export type ReportRequest = z.infer<typeof ReportRequest>;
+/** A file a bot's page made, to save under the page's name for it. */
+export const PageFileRequest = z.strictObject({ name: z.string().min(1).max(500), bytes: z.instanceof(Uint8Array).refine((b) => b.byteLength <= PAGE_FILE_MAX) });
+export type PageFileRequest = z.infer<typeof PageFileRequest>;
 export const SessionWindowRequest = z.strictObject({ machineId: Segment, projectId: Segment, session: Segment, hub: z.string().regex(HUB_ID).optional() });
 export type SessionWindowRequest = z.infer<typeof SessionWindowRequest>;
 
@@ -650,6 +654,7 @@ export const REQUESTS = {
   [IPC.fileShow]: z.tuple([z.string().min(1).max(4096)]),
   [IPC.fileCopyImage]: z.tuple([HubId, FileRequest]),
   [IPC.reportSave]: z.tuple([ReportRequest]),
+  [IPC.pageFileSave]: z.tuple([PageFileRequest]),
   [IPC.fileCancel]: z.tuple([z.string().regex(TRANSFER_ID)]),
 } as const satisfies Record<InvokeChannel, z.ZodType>;
 
