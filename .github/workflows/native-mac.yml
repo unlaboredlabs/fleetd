@@ -9,6 +9,11 @@ on:
   schedule:
     - cron: "47 * * * *"
   workflow_dispatch:
+    inputs:
+      today:
+        description: "Only measure this app's screens and today's app beside each other."
+        type: boolean
+        default: false
 
 # At most one native Mac job in the whole repo.
 concurrency:
@@ -60,7 +65,7 @@ jobs:
 
   mac:
     needs: look
-    if: needs.look.outputs.go == 'true'
+    if: needs.look.outputs.go == 'true' && !inputs.today
     runs-on: macos-latest
     timeout-minutes: 45
     permissions:
@@ -91,3 +96,44 @@ jobs:
             app/native/target/release/fleetd-native
             app/native/target/numbers.json
             app/native/Cargo.lock
+
+  # Started by hand only: today's app takes minutes to build, and its numbers change little from week to week.
+  today:
+    needs: look
+    if: needs.look.outputs.go == 'true' && inputs.today
+    runs-on: macos-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: release/give-way.sh watch
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: app/desktop/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Today's app
+        working-directory: app/desktop
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm fixtures chat-long
+          pnpm build:test
+          node -p 'require("electron")'
+      - run: rustup toolchain install
+      - run: ./rune.sh
+      - run: cargo build --locked --release -p bench-window
+      - run: cargo build --locked --release -p ui --example scenes
+      - run: bun bench/run.ts --electron --json target/numbers.json
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: native-beside-today-macos-arm64
+          path: app/native/target/numbers.json*
