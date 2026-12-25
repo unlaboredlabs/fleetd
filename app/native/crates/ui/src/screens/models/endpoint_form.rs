@@ -18,7 +18,7 @@ const KEY: &str = "ai.at.key";
 const NAME: &str = "ai.at.name";
 const MODEL: &str = "ai.at.model";
 const CONTEXT: &str = "ai.at.context";
-const NO_LIST: &str = "This address doesn't list its models. Type one to test it with.";
+pub const NO_LIST: &str = "This address doesn't list its models. Type one to test it with.";
 
 /// Where something is wrong.
 #[derive(Clone, Copy, Debug, PartialEq)]

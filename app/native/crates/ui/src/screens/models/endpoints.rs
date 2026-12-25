@@ -112,10 +112,32 @@ pub fn failed(s: &mut App, done: &Act, why: &Trouble) {
                 model_of(s, at, id).map_or(id.clone(), |m| m.name)
             )
         }
-        Act::Endpoint(_) => return form::refused(s, said(why)),
+        Act::Endpoint(of) if on(s, &form_of(of)) => return form::refused(s, said(why)),
+        Act::Endpoint(of) => return left(s, of, said(why)),
+        Act::AddEndpointModel(at, id, _) if !on(s, &At::AddModel(at.clone(), id.clone())) => {
+            format!("Couldn't add {id}")
+        }
         _ => return,
     };
     s.toast = Some(Toast::new(title, said(why)).bad());
+}
+
+/// The page an endpoint is saved from.
+fn form_of(id: &Option<String>) -> At {
+    id.clone().map_or(At::NewEndpoint, At::Edit)
+}
+
+fn on(s: &App, at: &At) -> bool {
+    s.screens.models.at.last() == Some(at)
+}
+
+/// What a save came to once its page was left: the form on show may be another's.
+fn left(s: &mut App, of: &Option<String>, why: String) {
+    let title = match of {
+        Some(id) => format!("Couldn't change {}", name_of(s, id)),
+        None => "Couldn't add the endpoint".into(),
+    };
+    s.toast = Some(Toast::new(title, why).bad());
 }
 
 pub fn done(s: &mut App, done: &Act, got: Done) {
@@ -138,11 +160,25 @@ pub fn done(s: &mut App, done: &Act, got: Done) {
             instead(s, &At::NewEndpoint, Some(At::Endpoint(id)))
         }
         (Act::Endpoint(Some(id)), Tried::Saved(_)) => instead(s, &At::Edit(id.clone()), None),
+        (Act::Endpoint(of), tried) if !on(s, &form_of(of)) => {
+            let why = match tried {
+                Tried::Failed(why) => why.text,
+                _ => form::NO_LIST.into(),
+            };
+            left(s, of, why);
+        }
         (Act::Endpoint(_), Tried::Failed(why)) => form::failed(s, why),
         (Act::Endpoint(_), Tried::NeedsModel) => form::needs_model(s),
         (Act::AddEndpointModel(at, id, _), Tried::Saved(_)) => {
             let model = At::EndpointModel(at.clone(), id.clone());
             instead(s, &At::AddModel(at.clone(), id.clone()), Some(model));
+        }
+        (Act::AddEndpointModel(at, id, _), tried) if !on(s, &At::AddModel(at.clone(), id.clone())) => {
+            let why = match tried {
+                Tried::Failed(why) => why.text,
+                _ => format!("{} doesn't know this model", name_of(s, at)),
+            };
+            s.toast = Some(Toast::new(format!("Couldn't add {id}"), why).bad());
         }
         (Act::AddEndpointModel(..), Tried::Failed(why)) => {
             s.screens.models.endpoints.failed = Some(why)
@@ -165,7 +201,7 @@ pub fn done(s: &mut App, done: &Act, got: Done) {
 
 /// `to` in the place of a page that has done its work, if that is still the one on show.
 fn instead(s: &mut App, from: &At, to: Option<At>) {
-    if s.screens.models.at.last() == Some(from) {
+    if on(s, from) {
         back(s);
         s.screens.models.at.extend(to);
     }
@@ -867,7 +903,7 @@ fn add(s: &App, cx: &mut Cx<App>, at: &str, id: &str) -> Leaf {
     let failed = mine.endpoints.failed.as_ref();
     let sized = failed.filter(|f| f.at == link::calls::models::FailedAt::Context);
     let refused = mine
-        .wrong(|a| matches!(a, Act::AddEndpointModel(..)))
+        .wrong(|a| matches!(a, Act::AddEndpointModel(e, m, _) if e == at && m == id))
         .map(said);
     let other = failed.filter(|_| sized.is_none()).map(|f| f.text.clone());
     let other = other.or_else(|| mine.endpoints.wrong.clone()).or(refused);

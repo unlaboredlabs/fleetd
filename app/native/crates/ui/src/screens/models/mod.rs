@@ -611,7 +611,12 @@ fn did(s: &mut App, done: Act, got: Result<Done, Trouble>) {
             let page = mine.read.tailnet.as_ref().and_then(|t| t.login.clone());
             mine.opens = page;
         }
-        (Act::AddModel(_, id), got) => mine.available.added(id, got),
+        // Another company's page may be open by now, with an ID typed in it.
+        (Act::AddModel(c, id), got) => {
+            if matches!(mine.at.last(), Some(At::Company(on) | At::Offers(on)) if on == c) {
+                mine.available.added(id, got);
+            }
+        }
         (Act::AddPreset(_) | Act::RenamePreset(..), _) => mine.presets = presets::State::default(),
         (Act::Setup(..), _) => mine.setups = setups::State::default(),
         (

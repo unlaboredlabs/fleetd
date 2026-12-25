@@ -1230,6 +1230,88 @@ fn an_endpoint_that_moves_to_another_host_never_takes_its_key_along() {
 }
 
 #[test]
+fn a_save_that_fails_once_its_page_was_left_leaves_the_next_ones_form_alone() {
+    let failure = r#"{"failure":{"at":"key","text":"It refused the key."}}"#;
+    let answers = [
+        (Ok(failure), "It refused the key."),
+        (Ok(r#"{"needsModel":true}"#), "doesn't list its models"),
+        (Err(no("Nothing answered.")), "Nothing answered."),
+    ];
+    for (answer, why) in answers {
+        let mut w = endpoints().open();
+        let edit = |w: &mut Window, id: &str| {
+            w.click(&format!("ai.{id}"));
+            w.click("ai.endpoint.more");
+            w.choose("Edit…");
+        };
+        edit(&mut w, "a1b2c3d4");
+        w.hub.held = vec!["ai_connection_set"];
+        w.click("ai.at.send");
+        w.click("settings.back");
+        w.click("settings.back");
+        edit(&mut w, "e5f6a7b8");
+        match answer {
+            Ok(words) => w.says("ai_connection_set", words),
+            Err(why) => w.refuses("ai_connection_set", why),
+        }
+        w.lets_go();
+        w.reads("Couldn't change OpenRouter");
+        w.reads(why);
+        w.rt.state.toast = None;
+        w.goes_on();
+        w.silent(why);
+        assert!(w.there("ai.at.address") && !w.there("ai.at.model"));
+    }
+}
+
+#[test]
+fn a_model_that_fails_once_its_page_was_left_says_nothing_on_the_next_ones() {
+    let add = |w: &mut Window, id: &str| {
+        w.types("ai.sought", id);
+        w.click("ai.sought.add");
+    };
+    let failure = r#"{"failure":{"at":"model","text":"It has no such model."}}"#;
+    for answer in [Ok(failure), Err(no("It has no such model."))] {
+        let mut w = endpoints().open();
+        w.click("ai.a1b2c3d4");
+        add(&mut w, "acme/one");
+        w.types("ai.add.context", "128000");
+        w.hub.held = vec!["ai_connection_model_add"];
+        w.click("ai.add.go");
+        w.click("settings.back");
+        w.retypes("ai.sought", "acme/two");
+        w.click("ai.sought.add");
+        match answer {
+            Ok(words) => w.says("ai_connection_model_add", words),
+            Err(why) => w.refuses("ai_connection_model_add", why),
+        }
+        w.lets_go();
+        w.reads("Couldn't add acme/one");
+        w.reads("It has no such model.");
+        w.rt.state.toast = None;
+        w.goes_on();
+        assert!(w.there("ai.add.go"));
+        w.silent("It has no such model.");
+    }
+}
+
+#[test]
+fn a_model_added_once_its_companys_page_was_left_leaves_what_is_typed_on_the_next() {
+    let mut w = several().open();
+    w.click("ai.claude");
+    w.types("ai.add.id", "claude-next");
+    w.hub.held = vec!["ai_model_add"];
+    w.click("ai.add.go");
+    w.click("settings.back");
+    w.click("ai.openai");
+    w.types("ai.add.id", "gpt-next");
+    w.says("ai_model_add", answer("several", "ai_models_get"));
+    w.lets_go();
+    w.silent("claude-next is on.");
+    w.reads("gpt-next");
+}
+
+#[test]
 fn removing_an_endpoint_says_whose_model_goes_back_to_auto() {
     let mut w = endpoints().open();
     w.click("ai.a1b2c3d4");
