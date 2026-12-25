@@ -10,7 +10,7 @@ import type { PreviewBlock, ShareLink } from "../../../../shared/contracts";
 import { useToolQuery } from "../../../src/data/react";
 import { keptRunning, RUNNER_ID } from "../../../../shared/providers";
 import { Button, Text } from "../../../ui";
-import { type Stopped, untilText, useMachineName, useOpenPreview } from "./previewLink";
+import { endText, type Stopped, useMachineName, useOpenPreview } from "./previewLink";
 import b from "./blocks.module.css";
 
 const noInput = {};
@@ -30,7 +30,7 @@ export function PreviewCard({ preview }: { preview: PreviewBlock }) {
     : stopped !== undefined
       ? "Preview stopped"
       : link !== undefined
-        ? `${link.machineId === RUNNER_ID ? `Port ${link.port}` : `${machineName(link.machineId)}:${link.port}`} · ${untilText(link.expiresAt).replace(/^until/, "ends")}`
+        ? `${link.machineId === RUNNER_ID ? `Port ${link.port}` : `${machineName(link.machineId)}:${link.port}`} · ${endText(link, true)}`
         : port !== undefined
           ? `Port ${port}`
           : "Share link";

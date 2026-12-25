@@ -2,7 +2,7 @@
 // every project, which an admin sets on Workspace › Machines (unset, every machine's cap added up). The hub enforces all three (a spawn past the cap queues and starts when a slot frees); this is how the app reads and words
 // them. Pure, so it is tested without a screen.
 import type { ProjectRef, SandboxState, SlotState, SlotStatePerMachine } from "../../../shared/contracts";
-import { hostedProvider, RUNNER_ID, specOf } from "../../../shared/providers";
+import { FLEETD_COMPUTERS, hostedProvider, RUNNER_ID, specOf } from "../../../shared/providers";
 import { adminGroup } from "../../../shared/settingsPages";
 
 export interface ProjectAgents {
@@ -50,17 +50,18 @@ export interface Hold {
 }
 
 /**
- * On a fleetd cloud team whose hub has no sandbox_get (fleetd's computers are on for it): what its plan runs at once,
- * as the slot board's hosted limits say it (none while its credits or cap hold its computers).
+ * A bot on fleetd's computers (sandbox_get's `provided`): what its team's plan runs at once, as the slot board's hosted
+ * limits say it. The board lists none while the team has no plan or credits, or reached its cap.
  */
-export const providedHold = (slots: SlotState): Hold => ({
+const providedHold = (slots: Pick<SlotState, "hosted">): Hold => ({
   provided: true,
-  spill: [{ name: "fleetd's computers", limit: (slots.hosted ?? []).reduce((n, h) => n + h.limit, 0) }],
+  spill: (slots.hosted ?? []).map((h) => ({ name: FLEETD_COMPUTERS, limit: h.limit })),
 });
 
 const NO_HOLD: Hold = { spill: [] };
 
-export function holdOf(sandboxes: Pick<SandboxState, "providers" | "linux"> | undefined): Hold {
+export function holdOf(sandboxes: Pick<SandboxState, "providers" | "linux" | "provided"> | undefined, slots: Pick<SlotState, "hosted">, machineId: string): Hold {
+  if (sandboxes?.provided === true && machineId === RUNNER_ID) return providedHold(slots);
   const connected = (sandboxes?.providers ?? []).filter((p) => p.connected);
   const of = (p: { provider: string; limit: number }): ProviderLimit => ({ name: specOf(p.provider).name, limit: p.limit });
   const linux = sandboxes?.linux ?? "ours_first";
@@ -110,6 +111,7 @@ export function machineHolds(a: ProjectAgents, value: number, machineId: string,
   if (value <= a.machineCap) return null;
   const n = a.machineCap;
   if (hold.provided) {
+    if (n === 0 && hold.spill.length > 0) return "fleetd's computers take no new agents right now. Agents waiting start by themselves once they do.";
     return n === 0
       ? "No agent runs until the workspace has credits or a plan: an admin adds them in Billing."
       : `This workspace's plan runs ${n} agents at once, so this bot runs ${n} until an admin picks a bigger plan in Billing.`;
