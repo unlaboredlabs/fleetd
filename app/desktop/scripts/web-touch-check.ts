@@ -53,6 +53,22 @@ const phone = async () => {
   await page.locator(BOT).first().tap();
   await page.locator(CHAT).waitFor();
   await expect(page, `${at}, a chat`, false, true);
+  // A keyboard comes up (touch.ts marks the page so) after a touch in the chat: its last message stays over the box.
+  const log = page.getByLabel("Conversation with the bot");
+  await log.tap({ position: { x: 200, y: 300 } });
+  await page.evaluate("document.documentElement.toggleAttribute('data-covered', true); document.documentElement.style.setProperty('--window-h', '384px')");
+  const under = () => log.evaluate((el: { scrollHeight: number; clientHeight: number; scrollTop: number }) => [el.clientHeight, el.scrollHeight - el.clientHeight - el.scrollTop] as const);
+  await page.waitForTimeout(300);
+  const [height, below] = await under();
+  if (height !== 384 || below > 1) found.push(`${at}, a chat over the keyboard: ${String(height)} px tall, its end ${String(below)} px below the view`);
+  await page.evaluate("document.documentElement.toggleAttribute('data-covered', false); document.documentElement.style.removeProperty('--window-h')");
+  // A message's menu: a tap beside it closes that and presses nothing under it.
+  await page.locator("main [data-context-menu]", { hasText: "Two calls" }).dispatchEvent("contextmenu", { clientX: 150, clientY: 250 });
+  await page.locator('[role="menu"]').waitFor();
+  const kept = page.evaluate<boolean>("new Promise((done) => window.addEventListener('touchend', (e) => done(e.defaultPrevented), { once: true }))");
+  await page.touchscreen.tap(327, 577);
+  if (!(await kept)) found.push(`${at}, a tap beside a menu presses what is under it`);
+  await page.locator('[role="menu"]').waitFor({ state: "detached" });
   await page.locator('[data-opens="panel"]').first().tap();
   await page.locator(CHAT).waitFor({ state: "hidden" });
   await expect(page, `${at}, the chat's panel`, false, false);
@@ -70,6 +86,15 @@ const phone = async () => {
   await page.goBack();
   await page.locator(OPEN).waitFor({ state: "detached" }).catch(() => found.push(`${at}, Search: Back leaves it open`));
   await expect(page, `${at}, Back with Search open`, true, false);
+  // Two quick ones with a page open inside it: one step each, and the app stays.
+  await page.locator('[data-opens="connections"]').tap();
+  await page.locator(OPEN).getByRole("button", { name: "Add", exact: true }).tap();
+  await page.getByRole("button", { name: "Back to Connections", exact: true }).waitFor();
+  await page.goBack();
+  await page.waitForTimeout(100);
+  await page.goBack();
+  await page.locator(OPEN).waitFor({ state: "detached" }).catch(() => found.push(`${at}, Connections: two quick Backs leave it open`));
+  await expect(page, `${at}, two quick Backs in Connections`, true, false);
   await page.locator(BOT).first().tap();
   await page.locator(CHAT).waitFor();
   await page.goBack();

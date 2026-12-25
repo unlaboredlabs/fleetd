@@ -56,6 +56,6 @@ export const startSignedIn = async (session: WebSession, options: StartOptions):
   // Removed from a team since the last sign-in, and no gate said so: one plain line, once.
   const line = options.removedToast();
   if (line !== undefined) toast({ title: line, key: "removed" });
-  if (onTouch()) void import("./back").then((m) => m.backCloses());
+  if (onTouch()) void import("./back").then((m) => (m.backCloses(), m.tapCloses()));
   keepShell();
 };
