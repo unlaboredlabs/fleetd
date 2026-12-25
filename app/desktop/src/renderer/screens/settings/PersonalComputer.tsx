@@ -3,7 +3,7 @@
 // work at once, online or offline.
 import { MousePointer2 } from "lucide-react";
 import { useEffect, useState } from "react";
-import type { MacPersonalPermissionsStatus } from "../../../shared/macPersonalScreen";
+import { macPermissionNames, type MacPersonalPermissionsStatus } from "../../../shared/macPersonalScreen";
 import {
   emptyPersonalComputerSnapshot,
   isPersonalComputerOn,
@@ -149,14 +149,15 @@ export function PersonalComputerSection() {
   const activeMode = hasPointerKeys ? "pointer_keys" : (runs[0]?.inputMode ?? "command");
   const missingMacPerms =
     platform === "darwin" && on && macPerms?.supported === true && (!macPerms.screenRecording || !macPerms.accessibility);
+  const permNames = macPermissionNames(macPerms?.macOS);
   const missingMacPermsNote =
     macPerms === null
       ? ""
       : !macPerms.screenRecording && !macPerms.accessibility
-        ? "Screen Recording and Accessibility are needed before bots can see your screen or use apps."
+        ? `${permNames.screen_recording} and ${permNames.accessibility} are needed before bots can see your screen or use apps.`
         : !macPerms.screenRecording
-          ? "Screen Recording is needed before bots can see your screen."
-          : "Accessibility is needed before bots can use apps.";
+          ? `${permNames.screen_recording} is needed before bots can see your screen.`
+          : `${permNames.accessibility} is needed before bots can use apps.`;
 
   return (
     <>
