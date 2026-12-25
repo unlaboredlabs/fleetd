@@ -455,7 +455,7 @@ pub(super) fn picture(s: &App, t: &'static Theme, x: &Session, (w, h): (f32, f32
                 .border(2.0, Color::WHITE)
                 .box_shadow(theme::ring(Color::BLACK.alpha(0.6)))
         };
-        let mark = mark.filter(|_| x.kind.is_none()).map(place);
+        let mark = mark.filter(|_| model::is_page(x)).map(place);
         return el().size(w, h).fill(t.hover).clip_corners([0.0; 4]).children(film.view((w, h))).children(mark);
     }
     s.screens.sessions.here.wide.set(w);
@@ -556,7 +556,7 @@ fn bar(s: &App, cx: &mut Cx<App>, x: &Session) -> El {
         }
         kind => {
             let me = &s.screens.sessions;
-            if hands::takes(s) && x.kind.is_none() && super::has(s, "browser_navigate") {
+            if hands::takes(s) && model::is_page(x) && super::has(s, "browser_navigate") {
                 return address(line, s, cx, x);
             }
             let url = me.live.as_ref().filter(|l| l.session == x.id).and_then(|l| l.url.as_deref());

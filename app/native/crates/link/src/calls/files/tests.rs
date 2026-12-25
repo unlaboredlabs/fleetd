@@ -286,6 +286,109 @@ fn a_workbook_shows_its_cells_as_excel_does() {
     assert!(matches!(Workbook::open(&&b"no zip at all, but long enough"[..]), Err(Fault::Says(_))));
 }
 
+/// The first sheet's rows of a workbook with these parts.
+fn sheet_of(files: &[(&str, &str)]) -> Vec<Vec<String>> {
+    let file = zipped(files);
+    let book = Workbook::open(&&file[..]).unwrap();
+    let table = book.read(&&file[..], 0, table::MAX_ROWS).unwrap();
+    let row = |r| table.row(r).map(String::from).collect();
+    (0..table.rows()).map(row).collect()
+}
+
+#[test]
+fn cells_without_a_position_stand_after_the_empty_ones_before_them() {
+    let sheet = r#"<sheetData><row><c/><c s="1"/><c><v>42</v></c><c r="F1"/><c><v>7</v></c></row></sheetData>"#;
+    let rows = sheet_of(&[("xl/workbook.xml", "<sheet/>"), ("xl/worksheets/sheet1.xml", sheet)]);
+    assert_eq!(rows, [["", "", "42", "", "", "", "7"]]);
+}
+
+#[test]
+fn an_empty_tag_has_no_text() {
+    let rows = sheet_of(&[
+        ("xl/workbook.xml", "<sheet/>"),
+        ("xl/sharedStrings.xml", "<sst>\n<si>\n  <t/>\n</si><si><t>Pier</t></si>\n</sst>"),
+        // Were its cells' styles still being read, the last would be a date.
+        ("xl/styles.xml", "<cellXfs count=\"0\"/>\n<other><xf numFmtId=\"14\"/></other>"),
+        (
+            "xl/worksheets/sheet1.xml",
+            "<row><c t=\"s\">\n <v>0</v></c><c t=\"inlineStr\"><is>\n  <t/>\n</is></c><c>\n  <v/>\n</c>
+             <c t=\"s\"><v>1</v></c><c><v>9</v></c></row>",
+        ),
+    ]);
+    assert_eq!(rows, [["", "", "", "Pier", "9"]]);
+}
+
+#[test]
+fn a_workbook_is_read_however_it_is_packed() {
+    let book = r#"<workbook xmlns:ns1="r"><sheet name="Fares" ns1:id="b"/></workbook>"#;
+    let strings = "<sst><si><t>Pier</t></si></sst>";
+    let sheet = r#"<row><c t="s"><v>0</v></c></row>"#;
+    let other = "<row><c><v>1</v></c></row>";
+    for target in [
+        "../xl/worksheets/My%20sheet.xml",
+        "xl/worksheets/My sheet.xml",
+        "worksheets\\my sheet.xml",
+        "/XL/Worksheets/./My%20Sheet.xml",
+    ] {
+        let links = format!(
+            r#"<Relationship Id="s" Type="http://x/sharedStrings" Target="words.xml"/><Relationship Id="b" Target="{target}"/>"#
+        );
+        for (words, sheet_at) in [
+            ("xl/SharedStrings.xml", "xl/worksheets/My sheet.xml"),
+            ("xl/Words.xml", "xl\\Worksheets\\My%20sheet.xml"),
+        ] {
+            let rows = sheet_of(&[
+                ("xl/Workbook.xml", book),
+                ("xl/_rels/Workbook.xml.rels", &links),
+                (words, strings),
+                ("xl/worksheets/sheet1.xml", other),
+                (sheet_at, sheet),
+            ]);
+            assert_eq!(rows, [["Pier"]], "{target} {words}");
+        }
+    }
+}
+
+#[test]
+fn plain_text_and_comments_are_read_as_such_wherever_a_sheet_is_cut() {
+    let strings = "<!-- don't --><sst><si><t>a <![CDATA[< 'b' &amp;]]> &gt; c</t></si></sst>";
+    // Longer than the pieces it inflates in, so that some are cut within a comment or a CDATA.
+    let row = r#"<row><!-- <c><v>9</v></c> isn't --><c t="s"><v>0</v></c><c t="inlineStr"><is><t>é<![CDATA[<row> it's]]><!-- no --></t></is></c></row>"#;
+    let sheet = row.repeat(5_000);
+    let rows = sheet_of(&[
+        ("xl/workbook.xml", "<sheet/>"),
+        ("xl/sharedStrings.xml", strings),
+        ("xl/worksheets/sheet1.xml", &sheet),
+    ]);
+    assert_eq!(rows.len(), 5_000);
+    assert!(rows.iter().all(|r| *r == ["a < 'b' &amp; > c", "é<row> it's"]));
+}
+
+#[test]
+fn only_a_dates_format_makes_a_date() {
+    let codes = ["Standard", "0_d", "*s0", "0;[Red]d", "dd/mm/yy"];
+    let mut styles = String::from("<numFmts>");
+    let mut cells = String::from("<row>");
+    let mut used = String::from("<cellXfs>");
+    for (i, code) in codes.iter().enumerate() {
+        styles += &format!(r#"<numFmt numFmtId="{}" formatCode="{code}"/>"#, 170 + i);
+        used += &format!(r#"<xf numFmtId="{}"/>"#, 170 + i);
+        cells += &format!(r#"<c s="{i}"><v>42</v></c>"#);
+    }
+    let styles = format!("{styles}</numFmts>{used}</cellXfs>");
+    let cells = format!(r#"{cells}<c s="4"><v>0.5</v></c></row>"#);
+    let shown = |book| {
+        sheet_of(&[
+            ("xl/workbook.xml", book),
+            ("xl/styles.xml", &styles),
+            ("xl/worksheets/sheet1.xml", &cells),
+        ])
+    };
+    assert_eq!(shown("<sheet/>"), [["42", "42", "42", "42", "1900-02-10", "12:00"]]);
+    let mac = shown(r#"<workbookPr date1904="1"/><sheet/>"#);
+    assert_eq!(mac, [["42", "42", "42", "42", "1904-02-12", "12:00"]]);
+}
+
 #[test]
 fn a_sheet_opens_without_the_rest_of_its_workbook() {
     use std::fmt::Write;

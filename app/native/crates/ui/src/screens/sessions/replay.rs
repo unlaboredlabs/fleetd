@@ -431,9 +431,12 @@ fn failed(cx: &Cx<App>, file: &File, why: &CallError) -> El {
     let again = move |s: &mut App, tx: &mut Tx| {
         let Some(r) = at(s) else { return };
         r.why.retain(|(file, _)| *file != of);
-        if let Some(film) = r.film.as_mut().filter(|f| f.file == of) {
-            film.again();
-            (r.broken, r.steps) = (None, false);
+        match r.film.as_mut().filter(|f| f.file == of) {
+            Some(film) => {
+                film.again();
+                (r.broken, r.steps) = (None, false);
+            }
+            None => r.tape.again(&of),
         }
         let session = r.tape.session.clone();
         ask(s, &session, of.clone());

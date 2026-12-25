@@ -27,7 +27,8 @@ pub(super) fn session(id: &str) -> Session {
         },
         thread: format!("screen-{id}"),
         task: None,
-        kind: None,
+        // As the hub sends it.
+        kind: Some(link::calls::screens::Kind::Browser),
         model: None,
         phone: false,
         machine: None,

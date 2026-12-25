@@ -14,7 +14,9 @@ mod words;
 
 use std::collections::BTreeMap;
 
-use link::calls::automations::{Ask, Automation, Did, Heard, Kind, List, Run};
+use link::calls::automations::{
+    Ask, Automation, Did, Heard, Kind, List, Run, State as RunState,
+};
 use link::model::BotId;
 use rune::{Cx, El, Tx};
 
@@ -44,8 +46,8 @@ pub struct State {
     /// Webhooks made just now. Each is shown this once: they stay until the person has them.
     addresses: Vec<Address>,
     deleting: Option<Deleting>,
-    /// The request that adds the daily check-in, kept while it is tried again.
-    check_in: String,
+    /// The check-ins turned on that the list of their bot doesn't have yet, each with its request.
+    check_in: Vec<(BotId, String)>,
 }
 
 /// What the page shows.
@@ -110,6 +112,11 @@ impl State {
         self.skills.draft.text.to_string()
     }
 
+    /// What the last act with it came to.
+    pub fn echo(&self, id: &str) -> Option<&(bool, String)> {
+        self.echo.get(id)
+    }
+
     pub fn is_paused(&self, id: &str) -> bool {
         self.find(id).is_some_and(|a| self.paused(a))
     }
@@ -127,6 +134,13 @@ impl State {
         (self.open, self.deleting) = (Open::List, None);
         (self.form, self.watcher) = (Form::default(), Watcher::default());
         self.echo.clear();
+        self.check_in.retain(|(_, id)| self.doing.contains_key(id));
+    }
+
+    /// The request that adds the check-in to the open bot.
+    fn adding(&self) -> Option<&str> {
+        let mut all = self.check_in.iter();
+        all.find(|(bot, _)| Some(bot) == self.of.as_ref()).map(|(_, id)| &**id)
     }
 }
 
@@ -208,7 +222,7 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
         Heard::List { bot, list } if mine.of.as_ref() == Some(&bot) => {
             mine.list.heard(list);
             if mine.list.last.iter().any(|l| l.automations.iter().any(list::checks_in)) {
-                mine.check_in.clear();
+                mine.check_in.retain(|(of, _)| *of != bot);
             }
         }
         Heard::Runs { id, runs } if matches!(&mine.open, Open::Runs { id: on, .. } if *on == id) => {
@@ -276,6 +290,8 @@ fn did(s: &mut App, id: String, doing: Doing, out: Result<Did, link::model::Trou
                 deleting.error = Some(why);
             }
         }
+        // Another bot's page is open by now: nothing of it stays.
+        Doing::CheckIn if mine.adding() != Some(&*id) => mine.check_in.retain(|(_, of)| *of != id),
         Doing::CheckIn => {
             mine.echo.insert(CHECK_IN.into(), (false, why));
         }
@@ -304,7 +320,12 @@ fn ran(run: &Run, watches: Option<&Kind>) -> (bool, String) {
     let state = words::state(&run.state).to_lowercase();
     let why = run.why.as_deref().map_or(state, cron::capital);
     let why = why.trim_end_matches('.');
-    match (run.order.is_some(), watches) {
+    // Only an automation's run opens an order; a watcher just looks.
+    let runs = match watches {
+        None => run.order.is_some(),
+        Some(_) => run.state == RunState::Running,
+    };
+    match (runs, watches) {
         (true, None) => (true, "Running. Follow it in the chat.".into()),
         (true, Some(Kind::CheckIn)) => {
             let says = "Checking in. An offer comes in the chat only if something waits.";
