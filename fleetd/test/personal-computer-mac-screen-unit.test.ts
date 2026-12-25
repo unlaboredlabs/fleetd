@@ -571,7 +571,8 @@ test("Stop of a held button lets go of it and leaves every other bot's work and 
 });
 
 test("the person's Stop of a key held between two actions is told to that bot with its next one, once", async () => {
-  const transport = new StubTransport((req) => Promise.resolve({ ok: true, held: req.cmd === "input" }));
+  let slow = false;
+  const transport = new StubTransport((req) => (slow ? new Promise(() => {}) : Promise.resolve({ ok: true, held: req.cmd === "input" })));
   const home = mkdtempSync(join(tmpdir(), "fleetd-mac-told-"));
   const client = new PersonalComputerClient(
     { hubUrl: "http://127.0.0.1:1", computerId: "pc_1", name: "devbox", platform: "macos", dataDir: home, privateKeyB64: "", pubKey: "", parentPid: process.pid },
@@ -605,6 +606,16 @@ test("the person's Stop of a key held between two actions is told to that bot wi
     await client.stopWork(undefined, true);
     setSystemTime(Date.now() + 60_000);
     expect(await call("next3", "Editor")).toBe(false);
+    // One that was looking at the screen hears it from that look. Another bot's action tells it nothing.
+    for (const [bot, running, next] of [["Editor", "look", false], ["Watcher", "click", true]] as const) {
+      await call(`hold-${running}`, "Editor", true);
+      slow = true;
+      const stopped = running === "look" ? call(running, bot) : call(running, bot, true);
+      await client.stopWork(undefined, true);
+      expect(await stopped).toBe(true);
+      slow = false;
+      expect(await call(`next-${running}`, "Editor")).toBe(next);
+    }
   } finally {
     setSystemTime();
     await client.shutdown();

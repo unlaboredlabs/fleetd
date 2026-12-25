@@ -1898,13 +1898,27 @@ static AXUIElementRef copyPageHolder(AXUIElementRef el) {
   return holder;
 }
 
-// Waits up to a second for a menu in `el` to show (then returned), or for the one there to be gone.
-static AXUIElementRef awaitMenuIn(AXUIElementRef el, BOOL shown) {
-  AXUIElementRef menu = copyMenuIn(el);
+// The menu that stands in `el` or in what `el` is in: Chrome shows a page's list right beside the page, Safari further up.
+static AXUIElementRef copyMenuFrom(AXUIElementRef el) {
+  AXUIElementRef cur = (AXUIElementRef)CFRetain(el);
+  for (int i = 0; cur && i < 100; i++) {
+    AXUIElementRef menu = copyMenuIn(cur);
+    AXUIElementRef parent = menu ? NULL : copyParent(cur);
+    CFRelease(cur);
+    if (menu) return menu;
+    cur = parent;
+  }
+  if (cur) CFRelease(cur);
+  return NULL;
+}
+
+// Waits up to a second for such a menu to show (then returned), or for the one there to be gone.
+static AXUIElementRef awaitMenuFrom(AXUIElementRef el, BOOL shown) {
+  AXUIElementRef menu = copyMenuFrom(el);
   for (int i = 0; i < 20 && (menu != NULL) != shown && !atomic_load(&gStopRequested); i++) {
     if (menu) CFRelease(menu);
     usleep(50 * 1000);
-    menu = copyMenuIn(el);
+    menu = copyMenuFrom(el);
   }
   return menu;
 }
@@ -2020,13 +2034,13 @@ static NSDictionary *cmdAct(NSDictionary *req) {
     NSString *option = [req[@"option"] isKindOfClass:[NSString class]] ? req[@"option"] : nil;
     if (option.length > 0) {
       const BOOL popup = [role isEqualToString:@"AXPopUpButton"] || [role isEqualToString:@"AXMenuButton"] || [role isEqualToString:@"AXComboBox"];
-      // For a list on a page, Chrome shows a menu of the Mac's own beside the page, a moment later. Only a choice made
+      // For a list on a page, a browser shows a menu of the Mac's own outside it, a moment later. Only a choice made
       // there is whole: one made on the page leaves that menu standing, and picking the option chosen already clears it.
       AXUIElementRef holder = popup ? copyPageHolder(el) : NULL;
-      AXUIElementRef menu = holder ? copyMenuIn(holder) : NULL;
+      AXUIElementRef menu = holder ? copyMenuFrom(holder) : NULL;
       if (holder && !menu) {
         AXUIElementPerformAction(el, kAXPressAction);
-        menu = awaitMenuIn(holder, YES);
+        menu = awaitMenuFrom(holder, YES);
       }
       // Else first look among existing children (e.g. AXTabGroup, AXRadioGroup, AXList, AXMenu).
       AXUIElementRef match = copyDescendantNamed(menu ?: el, option, 4);
@@ -2058,7 +2072,7 @@ static NSDictionary *cmdAct(NSDictionary *req) {
       if (menu) {
         // The page takes nothing else until its menu is gone.
         CFRelease(menu);
-        menu = awaitMenuIn(holder, NO);
+        menu = awaitMenuFrom(holder, NO);
         if (menu) CFRelease(menu);
       }
       if (holder) CFRelease(holder);

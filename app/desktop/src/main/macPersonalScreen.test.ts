@@ -357,6 +357,42 @@ describe("macPersonalScreen.m security invariants", () => {
     }
   });
 
+  it("finds a page's menu beside the page as in Chrome, or further up as in Safari", () => {
+    const harness = [
+      "#include <stdio.h>",
+      "typedef struct Obj { int refs; struct Obj *parent; struct Obj *menu; } Obj;",
+      "typedef Obj *AXUIElementRef;",
+      "static Obj *CFRetain(Obj *o) { o->refs++; return o; }",
+      "static void CFRelease(Obj *o) { o->refs--; }",
+      "static Obj *copyParent(Obj *el) { return el->parent ? CFRetain(el->parent) : NULL; }",
+      "static Obj *copyMenuIn(Obj *el) { return el->menu ? CFRetain(el->menu) : NULL; }",
+      extractCFunction(helperSrc, "static AXUIElementRef copyMenuFrom("),
+      "int main(void) {",
+      "  Obj menu = {1, NULL, NULL}, window = {1, NULL, NULL}, tabs = {1, &window, NULL}, group = {1, &tabs, NULL}, scroll = {1, &group, NULL};",
+      "  if (copyMenuFrom(&scroll)) return 1;",
+      "  Obj *places[] = {&scroll, &tabs};",
+      "  for (int i = 0; i < 2; i++) {",
+      "    places[i]->menu = &menu;",
+      "    if (copyMenuFrom(&scroll) != &menu) return 2;",
+      "    places[i]->menu = NULL;",
+      "  }",
+      "  if (menu.refs != 3 || window.refs != 1 || tabs.refs != 1 || group.refs != 1 || scroll.refs != 1) return 3;",
+      '  puts("OK");',
+      "  return 0;",
+      "}",
+    ].join("\n");
+    const dir = mkdtempSync(join(tmpdir(), "fleetd-mac-menu-"));
+    try {
+      const cPath = join(dir, "menu.c");
+      const binPath = join(dir, "menu");
+      writeFileSync(cPath, harness, "utf8");
+      execFileSync("cc", ["-x", "c", "-Wall", "-Wextra", "-Werror", cPath, "-o", binPath], { stdio: "pipe" });
+      expect(execFileSync(binPath, [], { encoding: "utf8", timeout: 5000 }).trim()).toBe("OK");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("waits for a browser's page at the first look, and for a page's menu to close after a choice", () => {
     const tree = extractCFunction(helperSrc, "static NSDictionary *cmdTree(");
     const looks = /for \(int i = 0; i < (\d+) && awaitPage && !treeHasWebArea\(tree\)[^{]*\{\s*usleep\((\d+) \* 1000\);/u.exec(tree);
@@ -364,7 +400,7 @@ describe("macPersonalScreen.m security invariants", () => {
     expect(Number(looks?.[1]) * Number(looks?.[2])).toBeGreaterThanOrEqual(3000);
     const act = extractCFunction(helperSrc, "static NSDictionary *cmdAct(");
     expect(act).toContain("copyDescendantNamed(menu ?: el, option, 4)");
-    expect(act.indexOf("menu = awaitMenuIn(holder, NO);")).toBeGreaterThan(act.indexOf("AXUIElementPerformAction(match, kAXPressAction)"));
+    expect(act.indexOf("menu = awaitMenuFrom(holder, NO);")).toBeGreaterThan(act.indexOf("AXUIElementPerformAction(match, kAXPressAction)"));
   });
 
   it("allows pointer actions over other visible apps and safe releases when fleetd is frontmost", () => {

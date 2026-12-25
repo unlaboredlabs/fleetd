@@ -288,8 +288,10 @@ export class PersonalComputerClient {
     });
     // Keys and buttons go up now, not once the commands are over.
     const holds = runId === undefined || this.heldInputMeta?.runId === runId;
-    if (byPerson && holds && this.heldInputMeta && !targets.some((run) => run.inputMode === "pointer_keys")) {
-      this.untoldStop = { botTitle: this.heldInputMeta.botTitle, until: Date.now() + TELL_STOP_MS };
+    // A bot with something running hears of the Stop from that.
+    const holder = byPerson && holds ? this.heldInputMeta?.botTitle : undefined;
+    if (holder !== undefined && !targets.some((run) => run.botTitle === holder)) {
+      this.untoldStop = { botTitle: holder, until: Date.now() + TELL_STOP_MS };
     }
     const letGo = holds ? this.macScreen?.releaseHeld().catch(() => false) : undefined;
     await Promise.all(ending);
