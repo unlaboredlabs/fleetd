@@ -393,6 +393,20 @@ export function markRemoved(home: string, deleted = false): boolean {
 export const deletedLine = (hub: string) =>
   `${hub} was deleted, so fleetd stopped on this machine. Remove fleetd here with fleetd uninstall, or join another workspace with a new code (fleetd init --join).`;
 
+/** How long after its workspace first says it removed this machine the node asks again, before it stops its agents: one
+ * wrong answer never does. */
+export const REMOVED_AGAIN_MS = 60_000;
+
+/** The workspace removed this machine for sure: its agents, which carry on elsewhere, stop here. */
+async function stopAgents(home: string, sessions: SessionService): Promise<void> {
+  try {
+    const stopped = await sessions.leave();
+    process.stderr.write(`fleetd: stopped ${stopped} agent${stopped === 1 ? "" : "s"} here. Nothing was deleted: their folders, with any unpushed work, are in ${join(home, "worktrees")}\n`);
+  } catch (error) {
+    console.warn(`cannot stop this machine's agents: ${String(error)}`);
+  }
+}
+
 /** What a node its workspace removed says, at the refusal and at each start after it. */
 export const removedLine = (config: { machineId: string; hub: string }) =>
   `${config.machineId} was removed from ${config.hub}, so this node stays stopped. To work for it again, join with a new code (fleetd init --join, or Set up this Mac in the app); to take fleetd off this machine, run fleetd uninstall`;
@@ -472,7 +486,7 @@ export async function startNode(
   enrollToken?: string,
   exitWhenEnrolled = false,
   /** Tests: the hosted boxes' maker, with stand-in providers. */
-  o: { boxes?: (home: string, machineId: string, key: NodeBoxKey) => Boxes } = {},
+  o: { boxes?: (home: string, machineId: string, key: NodeBoxKey) => Boxes; removedAgainMs?: number } = {},
 ): Promise<RunningNode> {
   // The hold the node before this one kept for its update ends with it: what it held goes on now.
   clearHold(home);
@@ -816,6 +830,7 @@ export async function startNode(
     machineFingerprint: machineFingerprint(),
     ...(enrollToken ? { enrollToken, joinWithinMs: JOIN_WAIT_MS } : {}),
     ...(enrolled ? { onEnrolled: enrolled } : {}),
+    removedAgainMs: o.removedAgainMs ?? REMOVED_AGAIN_MS,
     onPersonalComputers: (enabled) => {
       hasPersonalComputers = enabled;
     },
@@ -847,8 +862,9 @@ export async function startNode(
     signal: shutdown.signal,
   });
   void fatal.then(
-    (refused) => {
+    async (refused) => {
       if (refused) {
+        if (refused.removed) await stopAgents(home, sessions);
         // The wire's reason for a removal says "hub" for older nodes' sake (shared/node_link.ts): people read this one.
         process.stderr.write(`fleetd: ${refused.removed ? removedLine(config) : refused.message}\n`);
         // Setup on the Mac shows the hub's words, not a wait for checks that never come.

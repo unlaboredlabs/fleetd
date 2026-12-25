@@ -86,6 +86,7 @@ import { type Given, keepSessionVariables, optionsFor, sessionVariables } from "
 import { holdsSignin, signinDirFor, signinOf } from "../actions/model_signin.ts";
 import { accountMovedNote, keyFallbackPrompt, signedOutNote } from "../../shared/key_fallback.ts";
 import { privateByName } from "../place/endpoint.ts";
+import { Keeper } from "../share/keep.ts";
 import { answers, boxAnswers, serve as servePort } from "../share/serve.ts";
 import { nodeTailnet } from "../sandbox/tailnet.ts";
 import { handles, nodeCall, type CallContext } from "../actions/calls.ts";
@@ -5456,6 +5457,17 @@ exec /bin/sh "$@"
     for (const id of this.#live.keys()) out[id] = "local";
     for (const [id, provider] of boxPlaces()) out[id] = provider;
     return out;
+  }
+
+  /** The workspace removed this machine: every session ends for good, with whatever its turns left running, the dev
+   * servers its share links kept too: the links ended with the machine. Their folders stay as they are, unpushed work
+   * included. How many agents were stopped. */
+  async leave(): Promise<number> {
+    const stopped = this.#live.size;
+    await this.stopAll();
+    await new Keeper(join(this.home, "hosts"), { now: Date.now, boxed: () => false }).sync([]);
+    await killOrphans(this.config.home, { hosts: [], sessions: new Set(), known: new Set(this.store.sessions().map((row) => row.summary.sessionId)) });
+    return stopped;
   }
 
   /** Ends every session for good (tests, `machine remove`): each host is stopped with its claude. */
