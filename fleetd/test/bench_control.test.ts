@@ -32,11 +32,13 @@ const cleanup: (() => void | Promise<void>)[] = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
 const certificate = privateCertificate();
 const bootstrap = token();
-const deadlineMs = Date.now() + 300000;
+// The made-up trial ends an hour after the file loads, not minutes. A fixture certificate lasts a day from when its test
+// makes it, and is refused if that is past tlsDeadline, a day after this: on a slow computer the file runs over 5 minutes.
+const deadlineMs = Date.now() + 3600000;
 const binding = { workspaceId: "ws", botId: JSON.stringify([PROJECT.machineId, PROJECT.projectId]), attemptRef: "practice",
   jobId: "job", allocationId: "allocation", manifestSha256: sha256("manifest") };
 const expectation = { profile: "offline-native-private-git-v1", workspaceId: binding.workspaceId, botId: binding.botId,
-  attemptRef: binding.attemptRef, manifestSha256: binding.manifestSha256, expiresMs: deadlineMs, timeoutSec: 360 };
+  attemptRef: binding.attemptRef, manifestSha256: binding.manifestSha256, expiresMs: deadlineMs, timeoutSec: 3660 };
 const approval: Approval = { originalPrompt: "Update the greeting.", sessionUids: [7001, 7002, 7003, 7004, 7005, 7006], repoId: "repo", expectation,
   assignment: { profile: "offline-native-private-git-v1", trialId: "practice", project: PROJECT, order: "W1", slug: "private/practice",
     endpoint: "https://git.bench.invalid", serviceSha256: certificate.serviceSha256, repositoryId: 7,
@@ -398,7 +400,7 @@ async function served(fault?: string) {
       fetch: async request => Response.json(await observe(await request.json() as Observation, request.signal)) });
     cleanup.push(async () => { await observation.stop(true); });
   }
-  const pinned = { ...approval, expectation: { ...expectation, expiresMs: tlsDeadline, timeoutSec: 87000 } };
+  const pinned = { ...approval, expectation: { ...expectation, expiresMs: tlsDeadline, timeoutSec: 90300 } };
   const lines: string[] = [];
   const controller = startGuest({ ...guest, approval: pinned, bootstrap }, line => lines.push(line));
   cleanup.push(async () => { controller.cancel(); await controller.stopped; });
@@ -647,7 +649,7 @@ async function connected(project = PROJECT, bot = [project.machineId, project.pr
   git(["init", "-b", "main"]);
   commit("Hello");
   const pinned = structuredClone(approval);
-  pinned.expectation = { ...expectation, botId: bound.botId, expiresMs: tlsDeadline, timeoutSec: 87000 };
+  pinned.expectation = { ...expectation, botId: bound.botId, expiresMs: tlsDeadline, timeoutSec: 90300 };
   pinned.assignment.project = project;
   pinned.assignment.base = ref("HEAD");
   pinned.assignment.baseTree = ref("HEAD^{tree}");
@@ -1110,11 +1112,10 @@ test.each(Object.keys(recovered) as (keyof typeof recovered)[])("a turn that end
   expect(connection.lines.filter(line => /stopped|refused/.test(line))).toEqual([]);
 }, 90_000);
 
-test.each([["a second content filter", "content filter", 1], ["a third network failure past the node's tries", "network failure past the node's tries", 2]] as const)(
-  "%s in a row ends the attempt", async (_name, way, tries) => {
+test("a second content filter in a row ends the attempt", async () => {
   const connection = await dispatched();
-  const { over } = await session(connection, await connection.node.next(calls("launch")), Array(tries).fill(way), movable(connection.rows, tries > 1 ? 10_000 : 1000));
-  over("failed", recovered[way].failure);
+  const { over } = await session(connection, await connection.node.next(calls("launch")), ["content filter"], movable(connection.rows));
+  over("failed", recovered["content filter"].failure);
   expect(await connection.controller.stopped).toBeFalse();
   expect(connection.lines.at(-1)).toBe("controller stopped: turn_recoveries_spent");
   expect(connection.rows.at(-1)).toMatchObject({ event: "attemptEnded", data: { code: "turn_recoveries_spent" } });

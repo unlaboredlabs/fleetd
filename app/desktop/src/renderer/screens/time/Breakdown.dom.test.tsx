@@ -14,7 +14,7 @@ import type { TimeBreakdownOutput } from "./types";
 
 let host: HTMLDivElement;
 let root: Root;
-let opened: { linked: Linked; ids: readonly number[] | undefined }[];
+let opened: { linked: Linked }[];
 beforeEach(() => {
   opened = [];
   host = document.createElement("div");
@@ -33,7 +33,7 @@ const show = (order: boolean) => {
     ...(order ? {} : { compare: { since: "2026-10-04T00:00:00.000Z", until: "2026-10-11T00:00:00.000Z" } }),
   }) as TimeBreakdownOutput;
   act(() =>
-    root.render(<Breakdown data={data} order={order} missing={undefined} pathIds={new Map([["fixing" as never, [7]]])} names={NO_NAMES} onLinked={(linked, ids) => opened.push({ linked, ids })} />),
+    root.render(<Breakdown data={data} order={order} missing={undefined} pathIds={new Map([["fixing" as never, [7]]])} names={NO_NAMES} onLinked={(linked) => opened.push({ linked })} />),
   );
   return data;
 };
@@ -71,7 +71,7 @@ it("keeps a review from before the two were apart whole, and says so where the p
 it("splits the critical path the same way", () => {
   show(true);
   act(() => row("Critical path", "Fixing what it found on").click());
-  expect(opened).toEqual([{ linked: { title: "Fixing what it found on the critical path", kinds: ["change.fixing"] }, ids: [7] }]);
+  expect(opened).toEqual([{ linked: { title: "Fixing what it found on the critical path", kinds: ["change.fixing"], spanIds: [7] } }]);
   row("Critical path", "CI on");
 });
 
@@ -91,7 +91,7 @@ it("shows Held changes as its own row apart from Waiting to merge", () => {
     ),
   };
   act(() =>
-    root.render(<Breakdown data={data} order={false} missing={undefined} pathIds={new Map()} names={NO_NAMES} onLinked={(linked, ids) => opened.push({ linked, ids })} />),
+    root.render(<Breakdown data={data} order={false} missing={undefined} pathIds={new Map()} names={NO_NAMES} onLinked={(linked) => opened.push({ linked })} />),
   );
   act(() => row("Agent time", "Held changes:").click());
   act(() => row("Agent time", "Waiting to merge:").click());

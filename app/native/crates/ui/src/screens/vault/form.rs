@@ -53,7 +53,8 @@ impl Form {
         if let Some(it) = out.item.take() {
             out.put(LABEL, model::title(&it));
             out.put(SITES, &it.meta.sites.join("\n"));
-            out.put(NAME, it.env.as_deref().unwrap_or(""));
+            // The key of a value an agent asked for is no name.
+            out.put(NAME, model::title(&it));
             if let Some(value) = &it.value {
                 out.put("vault.value", &value.0);
             }

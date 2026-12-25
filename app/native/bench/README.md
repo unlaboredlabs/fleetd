@@ -19,6 +19,10 @@ What is measured here, on one machine and with the same made-up data as today's 
   that show the floor. Its Rune features can be turned off one by one.
 - `probe/`: starts any X11 program and looks at it only from outside, so both apps are measured alike: when its first
   picture shows, when the last known chat does, when a pressed key changes the box, how often it draws.
+- `bun bench/screens.ts [--rounds N] [--only ours|today] [--part live|wall]`: a bot's browser watched and held, and a
+  wall of twelve live ones, over a made-up workspace that sends both apps the same pictures: how many land and how
+  evenly, processor and memory, and how long a key and a click take to reach the workspace and to show. Needs both apps
+  built (`cargo build --release -p probe -p fleetd-native`, `pnpm build:test` in `app/desktop`).
 - `reach.ts`: a search over months of work, in both apps. `bun bench/reach.ts $PWD/target/reach.json`, then for this one
   `xvfb-run -a -s "-screen 0 1920x1200x24" env FLEETD_FIXTURE=$PWD/target/reach.json target/release/probe
   search:k:checkout:385,110,620,700 -- target/release/examples/scenes --scene find-months --size 1400x900`;
@@ -39,4 +43,4 @@ What is measured here, on one machine and with the same made-up data as today's 
 - `vault.ts`: writes a fixture for today's app with the made-up vault of the scene `vault` (or `vault-many`).
 
 A key counts from the press sent to the X server until the letter is in the window's picture. Nothing here reaches a
-hub.
+real hub.

@@ -26,7 +26,6 @@ use std::rc::Rc;
 use link::model::{Bot, BotId, Command, Mention, Message, Quote, Say, Upload};
 use rune::{Cx, El, GrowthSpec, ScrollSpec, Spring, TextEdit, Tx, col, el, memo, row, text};
 
-
 use crate::State as App;
 use crate::face::Mood;
 use crate::icons::{self, icon};
@@ -70,6 +69,8 @@ pub struct State {
     last: Option<String>,
     /// Older messages are on their way.
     asked: bool,
+    /// The chat's top came near while others were: its older ones are asked for after them.
+    late: bool,
     /// The message the "New" line stands over.
     new: Option<String>,
     /// What a press in a message opened, folded or marked as copied: the message's key, then what of it.
@@ -168,7 +169,7 @@ impl State {
     pub(crate) fn opened(&mut self, bot: &BotId, draft: Option<&String>) {
         self.hail = true;
         self.heard = false;
-        self.asked = false;
+        (self.asked, self.late) = (false, false);
         self.sought = None;
         self.looked = 0;
         self.gaps.clear();
@@ -559,7 +560,9 @@ pub(crate) fn between(s: &mut App) {
     };
     let next = s.messages.iter().find(|m| m.seq > after).map(|m| m.seq);
     let ask = match next {
-        Some(before) if i < sight.start.midpoint(sight.end) => Command::Older { bot, before },
+        // The first message in sight stays where it is. What comes in below it pushes the gap on, out of sight; from the
+        // gap's other end it would come in between, and the gap stay where it is and ask again.
+        Some(before) if i <= sight.start => Command::Older { bot, before },
         _ => Command::Newer { bot, after },
     };
     s.screens.chat.asked = true;
@@ -576,8 +579,40 @@ pub(crate) fn served(s: &mut App) {
     ids::wanted(s);
 }
 
+/// A message in sight, and the place of its row.
+pub(crate) fn held(s: &App) -> Vec<(usize, String)> {
+    let chat = &s.screens.chat;
+    let rows = chat.sight.clone().filter_map(|i| Some((i, chat.rows.get(i)?)));
+    rows.filter(|(_, row)| matches!(row, Row::Message { .. }))
+        .map(|(i, row)| (i, name_of(row, &s.messages)))
+        .collect()
+}
+
+/// A page has come in: what is in sight stays there, so its rows moved with it. The window says so itself only once it
+/// has drawn. Then reads on, where that is still near.
+pub(crate) fn paged(s: &mut App, held: &[(usize, String)]) {
+    let chat = &s.screens.chat;
+    let now = |name: &str| {
+        let is = |row: &Row| matches!(row, Row::Message { .. }) && name_of(row, &s.messages) == name;
+        chat.rows.iter().position(is)
+    };
+    if let Some((was, now)) = held.iter().find_map(|(was, name)| Some((*was, now(name)?))) {
+        let at = |i: usize| (i + now).saturating_sub(was);
+        s.screens.chat.sight = at(chat.sight.start)..at(chat.sight.end);
+    }
+    between(s);
+}
+
+/// The older messages that were wanted while others were on their way.
+pub(crate) fn late(s: &mut App) {
+    if s.screens.chat.late {
+        older(s);
+    }
+}
+
 fn older(s: &mut App) {
     let chat = &mut s.screens.chat;
+    chat.late = chat.asked;
     if chat.asked || !s.more {
         return;
     }
@@ -749,6 +784,7 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, head: f32, dock: f32) -> 
         .on_key(keys::key)
         .on_focus_within_change(|s: &mut App, on: bool, _: &mut Tx| s.screens.chat.inside = on)
         .on_near_top(900.0, |s: &mut App, near: bool| {
+            s.screens.chat.late = false;
             if near {
                 older(s);
             }

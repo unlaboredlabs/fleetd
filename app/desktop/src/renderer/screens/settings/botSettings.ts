@@ -2,9 +2,10 @@
 // read (`machine: false`) answers from the workspace alone and shows every section at once; the full read also asks the
 // bot's machine (its working copies, its computer image), which can take seconds, and fills in only what needs it.
 // Without the feature (an older hub or cloud) it is the one full read, as before.
-import { useMemo } from "react";
+import { useCallback, useMemo } from "react";
 import type { ProjectSettingsGetOutput, ProjectSettings, RepoName } from "../../../shared/contracts";
 import { useData, useToolQuery } from "../../src/data/react";
+import { useHubCall } from "./hub";
 
 /** The workspace answers project_settings_get with `machine: false` at once. */
 const QUICK_SETTINGS = "settings_quick";
@@ -32,6 +33,16 @@ export function mergeSettings(
   if (full.data === undefined) return quick.data;
   if (full.at >= quick.at) return full.data;
   return { ...quick.data, settings: withMachine(quick.data.settings, full.data.settings) };
+}
+
+/** Reads one bot's settings from the hub now, for a save that must not write over what changed since the page read them. */
+export function useReadSettings(): (ref: { machineId: string; projectId: string }) => Promise<ProjectSettings> {
+  const served = useData((d) => d.features.includes(QUICK_SETTINGS));
+  const hubCall = useHubCall();
+  return useCallback(
+    ({ machineId, projectId }) => hubCall("project_settings_get", { machineId, projectId, ...(served ? { machine: false } : {}) }).then((o) => o.settings),
+    [served, hubCall],
+  );
 }
 
 /**

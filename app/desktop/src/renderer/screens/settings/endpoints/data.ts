@@ -89,7 +89,9 @@ export function useEndpointActions() {
           boxes,
         });
         if (!out.ok) throw new CallError(out.error);
-        return settle(out.output as AiConnectionTried, id);
+        const result = out.output as AiConnectionTried;
+        if (id === undefined && result.connection !== undefined) window.fleetd.app.metrics?.(layer.hub, "account_connected");
+        return settle(result, id);
       },
       test: (id: string): Promise<Tested> => call("ai_connection_test", { connectionId: id }, TESTS).then((out) => settle(out, id)),
       remove: async (id: string): Promise<void> => {

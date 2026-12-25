@@ -13,6 +13,7 @@ import { tokenHostOf } from "../../shared/git_login.ts";
 import type { Change, ChangeReview, ChangeState, KnownHubEventType, Merger, ProjectRef, RiskRules } from "../../shared/contracts.ts";
 import * as back from "./back.ts";
 import * as batch from "./batch.ts";
+import { stopRuns } from "./batch_runs.ts";
 import { noCiMerged, prGaveUp, prLeft, prMerged, prNote, prRefused } from "./events.ts";
 import { type Flaky, flakyNote, type Mine, ownTests, ownText, rerunFailed } from "./flaky.ts";
 import { type BaseConfig, type BaseRules, type CheckRun, GhError, githubWhy, limitReset, type OpenPull, type Pull, QUALITY_CHECK, QUALITY_PATH, READ_TRIES, type ShaRun, TRAIN_CONTEXT, type TrainGitHub, batchHeads, conflicts, held as isHeld, latest, NEXT_LABEL, labelled as hasLabel, workflowRun } from "./github.ts";
@@ -57,7 +58,6 @@ import {
   type Refusal,
   requiredChecks,
   ruleRefusal,
-  runningSince,
   short,
   type Stall,
   statusRuns,
@@ -66,6 +66,7 @@ import {
 import { scheduledPass } from "./scheduled.ts";
 import { observeStranded, STRANDED } from "./stranded.ts";
 import { rerunStale, type StaleHead } from "./stale.ts";
+import { onlyAlone, stalled, stallWhy, timeAlone } from "./stall.ts";
 import { wontRerun } from "./rerun.ts";
 import { type FreshLike, freshGithub, freshTrain, GITHUB_STALE_MS, isoMs, numberOf, parseMs, sleep, TRAIN_STALE_MS } from "./seams.ts";
 import type { TrainError } from "./tools.ts";
@@ -255,7 +256,8 @@ export type CiOutcome =
   | { kind: "green" }
   | { kind: "none"; gone: Seen[] }
   | { kind: "red"; runs: CheckRun[]; own?: Flaky[] }
-  | { kind: "timeout"; stall: Stall }
+  /** `onlyAlone`: checks a batch PR skips that a PR alone still needs. `needs`: the others it waits for, that never reported, or skipped for want of the label. */
+  | { kind: "timeout"; stall: Stall; onlyAlone?: string[]; needs?: string[] }
   | { kind: "missing" }
   | { kind: "moved"; closed?: true }
   | { kind: "held"; ids: string[] };
@@ -1077,49 +1079,19 @@ export class Train {
   async ciFailed(change: Change, failing: CheckRun[], stall?: Stall, own: Flaky[] = []): Promise<void> {
     const names = failing.map((r) => `${r.name} (${r.conclusion ?? r.status})`);
     const logUrl = failing.find((r) => r.html_url)?.html_url ?? undefined;
-    const min = (ms: number) => Math.round(ms / 60_000);
     let why: string;
     if (stall) {
-      let what: string;
-      const s = (n: number) => (n === 1 ? "" : "s");
-      switch (stall.kind) {
-        case "no_checks": {
-          what = `no check reported within ${min(this.options.ciTimeoutMs)} min`;
-          // Commit statuses alone aren't the CI of a repo with workflows, whose check runs may still come, until named.
-          const statuses = await hostApi(this, change.repo).statuses(change.repo, change.headSha).catch(() => []);
-          const others = [...new Set(statuses.map((x) => x.context).filter((c) => c !== TRAIN_CONTEXT))];
-          if (others.length > 0) {
-            const one = others.length === 1;
-            what +=
-              `. ${others.join(", ")} reported as ${one ? "a commit status" : "commit statuses"}, which the train counts once the base requires ` +
-              `${one ? "it" : "them"} or the repo's .fleetd/train.json names ${one ? "it" : "them"}`;
-          } else what += `. ${await this.lastCheck(change)}`;
-          break;
-        }
-        case "queued":
-          what = `${stall.count} check${s(stall.count)} waited ${min(this.options.ciQueueCeilingMs)} min for a runner and none started`;
-          break;
-        case "running":
-          what = `it did not finish within ${min(this.options.ciTimeoutMs)} min of its first check starting`;
-          break;
-        case "unreported":
-          what = `the ${stall.all ? "required " : ""}check${s(stall.names.length)} ${stall.names.join(", ")} never reported within ${min(this.options.ciTimeoutMs)} min; every other check passed`;
-          break;
-        case "never_ran": {
-          const one = stall.names.length === 1;
-          what =
-            `the check${one ? "" : "s"} ${stall.names.join(", ")} never ran, and every other check finished and passed ${min(NEVER_RAN_WAIT_MS)} min ago. The bot's train ` +
-            `settings or the repo's .fleetd/train.json name ${one ? "it" : "them"}: if a job was renamed or removed, fix the name there`;
-          break;
-        }
-        case "removed": {
-          const one = stall.names.length === 1;
-          what =
-            `its tree has no job for the check${one ? "" : "s"} ${stall.names.join(", ")}, which the base requires: ${one ? "it" : "they"} can't run on it, and ` +
-            `GitHub won't merge it until the base's rules stop requiring ${one ? "it" : "them"} (a repo admin's change: ask ` +
-            "for it first, or keep the job)";
-          break;
-        }
+      let what = stallWhy(stall, this.options);
+      if (stall.kind === "no_checks") {
+        // Commit statuses alone aren't the CI of a repo with workflows, whose check runs may still come, until named.
+        const statuses = await hostApi(this, change.repo).statuses(change.repo, change.headSha).catch(() => []);
+        const others = [...new Set(statuses.map((x) => x.context).filter((c) => c !== TRAIN_CONTEXT))];
+        if (others.length > 0) {
+          const one = others.length === 1;
+          what +=
+            `. ${others.join(", ")} reported as ${one ? "a commit status" : "commit statuses"}, which the train counts once the base requires ` +
+            `${one ? "it" : "them"} or the repo's .fleetd/train.json names ${one ? "it" : "them"}`;
+        } else what += `. ${await this.lastCheck(change)}`;
       }
       why = `${CI_TIMED_OUT} on ${short(change.headSha)}: ${what}`;
     } else {
@@ -1133,8 +1105,8 @@ export class Train {
     const data: Record<string, unknown> = { changeId: change.changeId, workstreamId: change.workstreamId, checks: failing.map((r) => r.name) };
     if (logUrl) data.logUrl = logUrl;
     this.emit(change.projectRef, "change.ci_failed", `${change.changeId} ${why}`, data);
-    if (stall?.kind === "queued" || stall?.kind === "running") {
-      // Its checks are still coming, and a push would only start them again: the lead hears of it, and the author is left to work.
+    if (stall?.kind === "queued" || stall?.kind === "running" || stall?.kind === "unsettled") {
+      // Its checks are still coming, or none is missing or red, and a push would only start them again: the lead hears of it, and the author is left to work.
       await this.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, `${why}; ${CI_WATCHED}`), change.workstreamId);
       return;
     }
@@ -1148,9 +1120,17 @@ export class Train {
     }
   }
 
+  /** Whether the checks GitHub still waits for on `sha`, its merge first asked for at `sinceMs`, ran out of time (`stalled`). */
+  private async checksStalled(repo: string, sha: string, base: string, sinceMs: number): Promise<boolean> {
+    // Nothing is out of time before its shortest limit: no read until then.
+    if (this.nowMs() - sinceMs < Math.min(this.options.ciTimeoutMs, this.options.ciQueueCeilingMs)) return false;
+    const runs = await hostApi(this, repo).allCheckRuns(repo, sha, base).catch(() => undefined);
+    return runs !== undefined && stalled(latest(runs), [], [], sinceMs, this.nowMs(), this.options) !== undefined;
+  }
+
   /** Polls the check runs of `sha` until all are done, one is red, or the timeout passes. */
   async waitCi(change: Change, repo: string, sha: string, base: string, lone: next.Lone | undefined, noted: string[]): Promise<CiOutcome> {
-    return (await this.watchCi(change, repo, sha, base, lone, noted)) ?? { kind: "timeout", stall: { kind: "running" } };
+    return (await this.watchCi(change, repo, sha, base, lone, noted)) ?? { kind: "timeout", stall: { kind: "unsettled" } };
   }
 
   /**
@@ -1203,7 +1183,9 @@ export class Train {
       start = ms;
       this.records.restartWait(change.changeId, WAIT_CI, sha, ms);
     };
+    // The checks it waits on, and every one on the head beside them, as last read.
     let last: CheckRun[] = [];
+    let own: CheckRun[] = [];
     let queuedSince: number | undefined;
     const reruns: next.Reruns = new Map();
     const failedReruns: next.Reruns = new Map();
@@ -1214,7 +1196,7 @@ export class Train {
     // check runs isn't kept: `requiredReported` judges statuses once check runs are listed.
     const seen = new Set<string>();
     const rerunOf = new Map<string, number>();
-    const waiting = (name: string): CheckRun => ({ id: 0, name, status: "in_progress", conclusion: null });
+    const waiting = (name: string): CheckRun => ({ id: 0, name, status: "queued", conclusion: null });
     const expected = (judged: CheckRun[], runs: CheckRun[], checkRuns: boolean) => {
       const out = judged.map((r) => ((rerunOf.get(r.name) ?? -1) >= r.id ? waiting(r.name) : r));
       for (const name of seen) if (!runs.some((r) => r.name === name)) out.push(waiting(name));
@@ -1301,8 +1283,11 @@ export class Train {
       }
       const runs = runsRead ?? [];
       const judgedRuns = expected(judge(runs), runs, all.length > 0);
-      if (judgedRuns.length > 0) last = judgedRuns;
-      else if (runs.length > 0) last = runs;
+      if (runsRead) {
+        own = runs;
+        if (judgedRuns.length > 0) last = judgedRuns;
+        else if (runs.length > 0) last = runs;
+      }
       let judged: Checks = checks(judgedRuns);
       if (judged.kind === "none" && runs.length > 0) judged = { kind: "green" };
       if (judged.kind === "red" && allCancelled(judged.runs)) {
@@ -1409,14 +1394,17 @@ export class Train {
         this.checkSpans(change, sha, last);
         return { kind: "timeout", stall: { kind: "never_ran", names: neverRan } };
       }
-      let stall = this.stalled(last, start);
+      const stall = stalled(own, last.filter((r) => r.status !== "completed"), unreported, start, now, this.options);
       if (stall) {
         this.checkSpans(change, sha, last);
-        // Every run finished: it is the required checks that never came, not CI that ran long.
-        if (stall.kind === "running" && unreported.length > 0) {
-          stall = { kind: "unreported", names: unreported, all: unreported.every((n) => baseRequires.includes(n)) };
-        }
-        return { kind: "timeout", stall };
+        // What the base's rules want beyond named checks (`ruled`) is no check's name: a batch is judged on it by itself.
+        const absent = unreported.filter((n) => !ruled.missing.includes(n));
+        const needs = [...last.filter((r) => r.status !== "completed").map((r) => r.name), ...(lone ? next.unprovenSkips(own, lone).map((r) => r.name) : []), ...absent];
+        return {
+          kind: "timeout",
+          stall: stall.kind === "unreported" ? { ...stall, all: unreported.every((n) => baseRequires.includes(n)) } : stall,
+          ...(alone ? { onlyAlone: onlyAlone(own, skips), needs: [...new Set(needs)] } : {}),
+        };
       }
       // A push while the train waits on CI: the PRs waiting in line take their new heads now.
       if (now - refreshed >= hostApi(this, repo).spread(this.options.pollIntervalMs, repo)) {
@@ -1608,16 +1596,6 @@ export class Train {
   async rerunCancelled(repo: string, cancelled: CheckRun[], runs: CheckRun[], reruns: next.Reruns): Promise<boolean | undefined> {
     const r = await next.rerunJobs(this, repo, cancelled, runs, reruns, CANCELLED_RERUNS);
     return !r.unknown && !r.spent && !r.gaveUp ? r.now : undefined;
-  }
-
-  /** Whether CI on a head has had its time (D128). */
-  private stalled(runs: CheckRun[], start: number): Stall | undefined {
-    const now = this.nowMs();
-    const over = (since: number, limit: number) => now - since >= limit;
-    if (runs.length === 0) return over(start, this.options.ciTimeoutMs) ? { kind: "no_checks" } : undefined;
-    const since = runningSince(runs, start);
-    if (since !== undefined) return over(Math.max(since, start), this.options.ciTimeoutMs) ? { kind: "running" } : undefined;
-    return over(start, this.options.ciQueueCeilingMs) ? { kind: "queued", count: runs.length } : undefined;
   }
 
   /**
@@ -2250,7 +2228,7 @@ export class Train {
     if (this.options.bench?.privateGit && !without) throw new Error("Private Bench requires verified absence of CI");
     const outcome: CiOutcome = without
       ? { kind: "none", gone: without }
-      : ((await this.watchCi(inCi, repo, headSha, base, lone, noted, undefined, stack)) ?? { kind: "timeout", stall: { kind: "running" } });
+      : ((await this.watchCi(inCi, repo, headSha, base, lone, noted, undefined, stack)) ?? { kind: "timeout", stall: { kind: "unsettled" } });
     if (outcome.kind === "missing") return batch.dropBehind(this, chain, "its checks never started", base);
     let gone = outcome.kind === "none" ? outcome.gone : undefined;
     const failed =
@@ -2259,11 +2237,16 @@ export class Train {
         : outcome.kind === "red"
           ? "didn't pass: its CI red"
           : outcome.kind === "timeout"
-            ? "didn't pass: its CI timed out"
+            ? `didn't pass: its CI timed out: ${stallWhy(outcome.stall, this.options)}`
             : outcome.kind === "held"
               ? GOT_HOLD
               : "was pushed to during its CI";
-    if (failed) batch.dropBehind(this, chain, failed, base);
+    // Out of time alone: the batch stacked on it has this PR in it, and lands both if it can still pass, unless this
+    // PR still needs a check no batch runs.
+    if (outcome.kind === "timeout" && timeAlone(outcome.stall) && !outcome.onlyAlone?.length) {
+      return batch.withBehind(this, repo, base, chain, started, stallWhy(outcome.stall, this.options), () => this.ciFailed(inCi, [], outcome.stall), outcome.needs);
+    }
+    if (failed) await batch.dropBehind(this, chain, failed, base);
     if (outcome.kind === "red") return this.ciFailed(inCi, outcome.runs, undefined, outcome.own);
     if (outcome.kind === "timeout") return this.ciFailed(inCi, [], outcome.stall);
     if (outcome.kind === "moved") return this.leftCi(inCi, outcome);
@@ -2273,22 +2256,22 @@ export class Train {
     if (current && !batch.reviewed(current)) {
       const waits = await this.awaitReviews([current]);
       if ("held" in waits) {
-        batch.dropBehind(this, chain, GOT_HOLD, base);
+        await batch.dropBehind(this, chain, GOT_HOLD, base);
         return this.stepAside(current);
       }
       const wait = waits[0]!;
-      if (wait.kind !== "clean") batch.dropBehind(this, chain, "was sent back to review", base);
+      if (wait.kind !== "clean") await batch.dropBehind(this, chain, "was sent back to review", base);
       if (wait.kind === "clean") this.addReviews(current, wait.reviews);
       else if (wait.kind === "blocked") return this.toReview(current);
       else return this.toReview(current, this.reviewOverdue(current));
       if (gone && !(gone = await this.goneChecks(current, base, true))) {
-        batch.dropBehind(this, chain, "goes again", base);
+        await batch.dropBehind(this, chain, "goes again", base);
         this.update(current.changeId, ["ci"], (c) => ({ ...c, state: "ready", lastError: GAINED_CI }));
         return;
       }
     }
     // With none to wait for it never waits for a batch's CI: what this look found would be old by then.
-    if (gone) batch.dropBehind(this, chain, "merges alone, as no CI runs on it", base);
+    if (gone) await batch.dropBehind(this, chain, "merges alone, as no CI runs on it", base);
     else if (chain.length > 1) return batch.landChain(this, repo, base, chain, started);
     await this.mergeAlone(this.records.get(inCi.changeId) ?? inCi, rebased, base, gone);
   }
@@ -2411,7 +2394,7 @@ export class Train {
           }
         }
       } else this.records.endWait(merging.changeId, WAIT_EXPECTED);
-      if (!(awaitsChecks(message) || waitsThere) || this.nowMs() - mergingSince >= this.options.ciTimeoutMs) break;
+      if (!(awaitsChecks(message) || waitsThere) || (await this.checksStalled(repo, headSha, base, mergingSince))) break;
       // GitHub still waits on a required check for this head: wait for it too and merge again.
       console.info(`train: merge of ${inCi.changeId} refused until checks report: ${message}`);
       const why = `${mergeRefused(repo, status, message)}; the train waits for those checks`;
@@ -2523,8 +2506,9 @@ export class Train {
     const ids = new Set(changes.map((c) => c.changeId));
     this.records.keepWaits(repo, [WAIT_BLOCKED, WAIT_PERSON, WAIT_BACK, WAIT_OWN_RED, STRANDED, WAIT_HOLD], [...ids]);
     for (const id of [...this.lateReruns.keys()]) if (!ids.has(id)) this.lateReruns.delete(id);
-    person.forget(this, repo, ids);
-    const live = [...this.records.inTrain(repo, ["rebasing", "ci", "merging"]), ...changes].map((c) => c.changeId);
+    const taken = this.records.inTrain(repo, ["rebasing", "ci", "merging"]).map((c) => c.changeId);
+    person.forget(this, repo, ids, new Set(taken));
+    const live = [...taken, ...ids];
     this.records.keepWaits(repo, [WAIT_CI, WAIT_SCREENS, WAIT_UNSTARTED, WAIT_EXPECTED, WAIT_REBASE, WAIT_RULES, WAIT_LANDING, WAIT_MERGE], live);
     forgetRegens(this, repo, live);
     for (const change of changes) {
@@ -3115,6 +3099,7 @@ export class Train {
       await scheduledPass(this, repo, train.projectRef);
       await this.checkMergedOutside(repo, train.watchSinceMs, train.projectRef);
       await batch.sweepScratch(this, repo);
+      await stopRuns(this, repo);
       await next.afterPass(this, repo);
       return await (verifying(this, this.trainProject(repo, train.projectRef)) ? lanes.laneNext(this, repo) : batch.next(this, repo));
     } finally {

@@ -4,8 +4,8 @@ use std::collections::BTreeSet;
 
 use link::calls::Heard as Any;
 use link::calls::screens::{
-    Control, Count, Heard, Host, Kept, Kind, LinkPerf, List, Live, Perf, Picture, Session, agents,
-    listed,
+    Act, Control, Count, Download, Heard, Host, Kept, Kind, LinkPerf, List, Live, Perf, Picture,
+    Session, agents, listed,
 };
 use link::json::Json;
 use link::model::{Bot, BotId, Event, Machine};
@@ -179,6 +179,36 @@ fn recorded(s: &mut State, id: &str, step: Option<usize>) {
     sessions::recorded(s, file, step);
 }
 
+/// One that is over, whose browser downloaded two files and a long-named one, the first on its way to the chat.
+fn downloaded(s: &mut State) {
+    recorded(s, "B15686", Some(2));
+    let mut all = s.bots.iter().flat_map(|b| s.screens.sessions.of(&b.id));
+    let mut x = all
+        .find(|x| x.id.starts_with("B15686"))
+        .expect("a screen")
+        .clone();
+    let file = |name: &str, bytes| Download {
+        at: x.started,
+        bytes,
+        name: name.into(),
+    };
+    x.downloads = vec![
+        file("invoice-2041.pdf", 184_320),
+        file("orders export (October).csv", 2_411_724),
+        file(
+            "a-very-long-name-that-the-shop-gave-its-yearly-statement-of-everything-that-was-sold-2026.xlsx",
+            48_128,
+        ),
+    ];
+    let id = x.id.clone();
+    hear(s, Heard::Session(Box::new(x)));
+    let send = Act::SendDownload {
+        session: id,
+        name: "invoice-2041.pdf".into(),
+    };
+    hear(s, Heard::Did(Box::new(send), Ok(())));
+}
+
 /// New screen over the wall, at a kind.
 fn new(s: &mut State, kind: Kind) {
     *s = load("sessions-preview");
@@ -248,6 +278,7 @@ pub const ALL: &[crate::Scene] = &[
     ("screens-replay-login", |s| recorded(s, "B15686", Some(2))),
     ("screens-replay-steps", |s| recorded(s, "B15686", None)),
     ("screens-replay-phone", |s| recorded(s, "B6e8a0", None)),
+    ("screens-downloads", downloaded),
     ("screens-new", |s| new(s, Kind::Browser)),
     ("screens-new-android", |s| new(s, Kind::Android)),
     ("screens-new-iphone", |s| new(s, Kind::Ios)),

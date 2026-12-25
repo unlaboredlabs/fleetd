@@ -312,6 +312,74 @@ fn the_check_in_is_a_switch_that_adds_it_once() {
 }
 
 #[test]
+fn a_check_in_that_failed_can_be_turned_on_after_the_page_was_left() {
+    let mut w = Window::new(true, Vec::new());
+    let create = |w: &mut Window| {
+        w.press("automations.checkin.on");
+        match &w.asked()[..] {
+            [Ask::Create(of, new)] => (of.clone(), new.id.clone()),
+            other => panic!("it is asked for, not {other:?}"),
+        }
+    };
+    let opens = |w: &mut Window, name: &str, page: Page| {
+        w.rt.update(|s, _| settings::open_bot(s, bot(name), page));
+        w.pass();
+        w.asked();
+    };
+    let (_, first) = create(&mut w);
+    w.did(&first, Err(trouble("No answer.")));
+    opens(&mut w, "shop", Page::General);
+    opens(&mut w, "shop", Page::Automations);
+    let (_, second) = create(&mut w);
+    // Under way, it stays on when the page is left, and it is none of another bot's.
+    opens(&mut w, "docs", Page::Automations);
+    let list = List::default();
+    w.hear(Heard::List {
+        bot: bot("docs"),
+        list: Ok(list),
+    });
+    let (of, docs) = create(&mut w);
+    assert_eq!(of, bot("docs"));
+    opens(&mut w, "shop", Page::Automations);
+    w.lists(Vec::new());
+    w.press("automations.checkin.on");
+    assert_eq!(w.asked(), [], "asked for already");
+    // One that fails while another bot's page is open leaves nothing on this one.
+    w.did(&docs, Err(trouble("No.")));
+    w.press("automations.checkin.on");
+    assert_eq!(w.asked(), []);
+    w.did(&second, Err(trouble("No.")));
+    assert_eq!(create(&mut w).1, second);
+}
+
+#[test]
+fn a_watcher_and_the_check_in_look_now() {
+    let mut w = Window::new(
+        true,
+        vec![watcher("w1", "main_ci"), watcher("c1", "checkin")],
+    );
+    let looks = Run {
+        state: RunState::Running,
+        why: None,
+        ..run(None)
+    };
+    for (row, id, says) in [
+        ("automation.w1", "w1", "Looking."),
+        ("automations.checkin", "c1", "Checking in."),
+    ] {
+        w.picks(row, 0);
+        assert_eq!(w.asked(), [Ask::Run(id.into())]);
+        w.did(id, Ok(Did::Ran(looks.clone())));
+        let echo = |w: &Window| w.rt.state.screens.automations.echo(id).cloned();
+        assert!(matches!(echo(&w), Some((true, said)) if said.starts_with(says)));
+        w.picks(row, 0);
+        w.did(id, Ok(Did::Ran(run(None))));
+        assert_eq!(echo(&w), Some((false, "Not now: It is paused.".into())));
+        w.asked();
+    }
+}
+
+#[test]
 fn deleting_waits_for_the_answer() {
     let mut w = Window::new(true, vec![own("a1")]);
     w.picks("automation.a1", 3);

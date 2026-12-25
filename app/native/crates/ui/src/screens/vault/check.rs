@@ -1,4 +1,4 @@
-//! The question a computer without Touch ID asks before a value is shown or copied, as today's app has it on Linux: a
+//! The question a computer other than a Mac asks before a value is shown or copied, as today's app has it on Linux: a
 //! dialog of the system's own, which no page and no agent's window can answer.
 
 use link::calls::vault::Checked;
@@ -10,15 +10,15 @@ const MORE: &str = "It's shown for 30 seconds, and a copy leaves the clipboard a
                     vault's activity.";
 
 /// What a dialog asks, in the words of today's app.
-pub struct Question {
-    pub title: String,
-    pub more: &'static str,
+struct Question {
+    title: String,
+    more: &'static str,
     /// Its first button.
-    pub verb: &'static str,
+    verb: &'static str,
 }
 
 /// `what` as "copy Amazon's password".
-pub fn question(what: &str) -> Question {
+fn question(what: &str) -> Question {
     let verb = if what.starts_with("copy") { "Copy" } else { "Show" };
     Question { title: format!("{}?", sentence(what)), more: MORE, verb }
 }

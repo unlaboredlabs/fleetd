@@ -12,6 +12,9 @@
 //   desktop-only         pairing, Set up this Mac, This computer, the tray, the app's update, folder pickers, GitHub's
 //                        sign-in through 127.0.0.1: answered as needing the desktop app, and hidden by the screens
 //                        (renderer/src/web.ts)
+import type { AppMetrics } from "../shared/appMetrics";
+import type { AppReplay } from "../shared/appReplay";
+import { liveGrant } from "../shared/metricsGrant";
 import type { FleetdApi } from "../preload/api";
 import type { LinkHandlerStatus, OpenTarget } from "../shared/app";
 import { fromBase64 } from "../shared/base64";
@@ -21,6 +24,7 @@ import { missingTool, type CallOutcome, type HubError, type HubState } from "../
 import { cleanLabel, HUB_COLORS, type HubColor, type HubEntry, type HubId } from "../shared/hubs";
 import type { CallRequest, FileRequest } from "../shared/ipc";
 import { readFile } from "../shared/transfer";
+import { emptyPersonalComputerSnapshot } from "../shared/personalComputer";
 import type { UpdatesState } from "../shared/updates";
 import type { KeyedTeam } from "../main/cloud/invites";
 
@@ -202,8 +206,20 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
 
   // The page's errors, for the person's own workspace as the desktop's go to theirs (shared/errorReport.ts): the one the
   // screen names, else the first.
+  // Only an eligible screen after first paint needs the sender. A late import cannot undo an opt-out.
+  let metrics: AppMetrics | undefined;
+  const granted = (id: string) => liveGrant(teams.has(id), hubs.get(id)?.state);
+  let replays: AppReplay | undefined;
+  let replayEnds = 0;
+  const endReplay = () => {
+    replayEnds++;
+    replays?.stop();
+    if (metrics) metrics.session = undefined;
+  };
+  let generation = 0;
   const reports = new ErrorReports((id, errors) => {
     const to = id !== null && hubs.has(id) ? id : hubs.keys().next().value;
+    if (to !== undefined) for (const error of errors) metrics?.error(to, error);
     return to === undefined ? Promise.resolve() : call(to)("app_error_report", { errors });
   });
 
@@ -336,7 +352,7 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
     },
     vault: {
       save: (hub, request) => vault().then((v) => v.saveVaultItem(request, call(hub))),
-      // A value is shown only behind Touch ID or Face ID, in the desktop and phone apps.
+      // A value is shown only after the device's own check, in the desktop and phone apps.
       reveal: () => Promise.resolve({ ok: false, error: desktopOnly }),
       copy: () => Promise.resolve({ ok: false, error: desktopOnly }),
       unlock: (hub, request) => vault().then((v) => v.unlockVault(request, call(hub))),
@@ -616,7 +632,21 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
       onJoinHere: () => () => undefined,
     },
     macSetup: { open: never, redeem: never, join: never, onJoin: () => () => undefined, health: never, openPane: never, restart: never, status: never, cancel: never, updateHub: never, leave: never, exit: never },
+    macPersonal: {
+      permissions: () => Promise.resolve({ supported: false, accessibility: false, screenRecording: false }),
+      request: () => Promise.resolve({ supported: false, accessibility: false, screenRecording: false }),
+      openPane: () => Promise.resolve(),
+    },
     menuBar: { read: () => Promise.resolve(null), fit: never, hide: never, menu: never },
+    personalComputer: {
+      state: (hub) => Promise.resolve(emptyPersonalComputerSnapshot(hub)),
+      enable: (hub) => Promise.resolve({ ok: false, message: NEEDS_DESKTOP, snapshot: emptyPersonalComputerSnapshot(hub) }),
+      disable: (hub) => Promise.resolve({ ok: true, snapshot: emptyPersonalComputerSnapshot(hub) }),
+      stop: (hub) => Promise.resolve({ ok: true, snapshot: emptyPersonalComputerSnapshot(hub) }),
+      active: () => Promise.resolve({ runs: [] }),
+      subscribe: () => () => undefined,
+      subscribeActive: () => () => undefined,
+    },
     projects: { pickFolder: () => Promise.resolve(null), readDrop: () => Promise.resolve({ kind: "other" }) },
     updates: {
       // fleetd cloud serves the newest web app: a reload is the update.
@@ -643,6 +673,33 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
       },
       setTheme: () => Promise.resolve(),
       linkHandler: () => Promise.resolve(linkHandler),
+      metrics: (hub, action) => {
+        if (action === null) {
+          generation++;
+          endReplay();
+        }
+        if (metrics) return metrics.update(hub, action);
+        if (!action || typeof action === "string") return;
+        const started = generation;
+        void import("../shared/appMetrics").then(({ AppMetrics }) => {
+          if (started !== generation) return;
+          metrics ??= new AppMetrics("web", () => deps.version, granted);
+          metrics.update(hub, action);
+        }).catch(() => undefined);
+      },
+      replay: async (hub, action) => {
+        if (action === null) {
+          endReplay();
+          return false;
+        }
+        const started = replayEnds;
+        const { AppReplay } = await import("../shared/appReplay");
+        if (started !== replayEnds) return false;
+        replays ??= new AppReplay("web", granted);
+        const sent = await replays.send(hub, action);
+        if (metrics && started === replayEnds && action.events.length > 0) metrics.session = sent ? action.session : undefined;
+        return sent;
+      },
       presence: () => Promise.resolve(false),
       setMenuState: () => Promise.resolve(),
       logError: (report) => {

@@ -151,11 +151,13 @@ impl State {
                     self.toast = Some(crate::kit::Toast::new("Couldn’t go to that message", why));
                 }
                 let came = !messages.is_empty();
+                let held = crate::screens::chat::held(self);
                 messages.into_iter().for_each(|m| self.put(m));
                 crate::screens::chat::refresh(self);
                 if came {
-                    crate::screens::chat::between(self);
+                    crate::screens::chat::paged(self, &held);
                 }
+                crate::screens::chat::late(self);
             }
             Event::Gaps { bot, after } if self.open.as_ref() == Some(&bot) => {
                 self.screens.chat.gaps = after;

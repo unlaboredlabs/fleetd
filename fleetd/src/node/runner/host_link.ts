@@ -20,6 +20,8 @@ export type Registration = {
   liveOrderMask?: true;
   /** Its Claude takes a `boundary` message into the running turn. A host without it cuts the turn's calls for one. */
   boundaryJoins?: true;
+  /** It knows background work's groups (../../shared/lead_groups.ts). A host without it is given none for that work. */
+  routineJoins?: true;
   hostPid: number;
   hostStart?: number | null;
   scope?: string;

@@ -3,7 +3,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { IPC } from "../shared/channels";
 import type { CallOutcome } from "../shared/hub";
 import { parseRequest } from "../shared/ipc";
-import { authorizer, copyVaultField, revealVaultItem, saveVaultItem, unlockVault, UNLOCKED_MS } from "./vault";
+import { authorizer, copyVaultField, proveHere, revealVaultItem, saveVaultItem, unlockVault, UNLOCKED_MS } from "./vault";
 
 const ID = "V0123456789abcdef0123456789abcdef";
 const CANARY = "canary-7Qx-not-a-real-secret";
@@ -72,13 +72,71 @@ describe("saving a vault item", () => {
   });
 });
 
+describe("the computer's own check", () => {
+  /** A Mac whose dialog answers as `auth` does, and a confirm that would say yes, counted. */
+  const mac = (auth: () => Promise<void>) => {
+    const asked = { auth: [] as string[], confirm: 0 };
+    const prove = proveHere({ platform: "darwin", ownerAuth: (what) => (asked.auth.push(what), auth()), confirm: () => (asked.confirm++, Promise.resolve(true)) });
+    return { asked, prove };
+  };
+
+  it("on a Mac is always macOS's dialog: no state of Touch ID hands the answer to a confirm", async () => {
+    // What macOS says when its dialog can't pass, as Electron hands it on: Touch ID locked after too many wrong
+    // fingers, none enrolled, no Touch ID on this Mac, an account with no password, and an error with no words.
+    for (const reason of ["Biometry is locked out.", "No identities are enrolled.", "Biometry is not available on this device.", "Passcode not set.", ""]) {
+      const m = mac(() => Promise.reject(new Error(reason)));
+      const proof = await m.prove("show Amazon");
+      expect(proof.ok).toBe(false);
+      expect(m.asked).toEqual({ auth: ["show Amazon"], confirm: 0 });
+      expect((proof as { why?: string }).why).toBe(reason === "" ? "Your Mac couldn't confirm it's you." : `Your Mac couldn't confirm it's you (${reason.slice(0, -1)}).`);
+    }
+    const passed = mac(() => Promise.resolve());
+    expect(await passed.prove("copy Amazon's password")).toEqual({ ok: true });
+    expect(passed.asked.confirm).toBe(0);
+  });
+
+  it("says nothing after a cancel, the person's or macOS's, in either spelling", async () => {
+    for (const reason of ["Authentication canceled.", "Authentication cancelled.", "Canceled by user.", "UI canceled by system."]) {
+      expect(await mac(() => Promise.reject(new Error(reason))).prove("show Amazon")).toEqual({ ok: false });
+    }
+  });
+
+  it("elsewhere is one native confirm, and macOS's dialog is never asked for", async () => {
+    for (const platform of ["linux", "win32"]) {
+      for (const yes of [true, false]) {
+        let auth = 0;
+        const prove = proveHere({ platform, ownerAuth: () => (auth++, Promise.resolve()), confirm: () => Promise.resolve(yes) });
+        expect(await prove("show Amazon")).toEqual({ ok: yes });
+        expect(auth).toBe(0);
+      }
+    }
+  });
+
+  it("a check that couldn't be made shows nothing and says why; the hub is never asked", async () => {
+    const hub = fakeHub({ password: CANARY });
+    const authorize = authorizer({ now: () => 0, prove: mac(() => Promise.reject(new Error("Biometry is locked out."))).prove });
+    const out = await revealVaultItem({ itemId: ID, label: "Amazon", fields: ["password"] }, hub.call, authorize, "hub");
+    expect(out).toEqual({ ok: false, error: { code: "failed", message: "Your Mac couldn't confirm it's you (Biometry is locked out)." } });
+    const later: Array<() => void> = [];
+    const ports = { readClipboard: () => Promise.resolve(""), writeClipboard: () => Promise.reject(new Error("copied")), later: (fn: () => void) => void later.push(fn) };
+    expect(await copyVaultField({ itemId: ID, label: "Amazon's password", field: "password" }, hub.call, authorize, "hub", ports)).toMatchObject({ ok: false, error: { code: "failed" } });
+    expect(hub.calls).toEqual([]);
+    // One that didn't pass covers nothing: the next try asks again.
+    let asked = 0;
+    const again = authorizer({ now: () => 0, prove: () => (asked++, Promise.resolve({ ok: false, why: "no" })) });
+    await revealVaultItem({ itemId: ID, label: "Amazon", fields: ["password"] }, hub.call, again, "hub");
+    await revealVaultItem({ itemId: ID, label: "Amazon", fields: ["password"] }, hub.call, again, "hub");
+    expect(asked).toBe(2);
+  });
+});
+
 describe("revealing and copying", () => {
   it("asks first: refused, the hub is never asked; passed, the fields open with a one-time key", async () => {
     const hub = fakeHub({ password: CANARY, username: "sam" });
     const c = clock();
     let asked = 0;
     let answer = false;
-    const authorize = authorizer({ now: c.now, authorize: () => (asked++, Promise.resolve(answer)) });
+    const authorize = authorizer({ now: c.now, prove: () => (asked++, Promise.resolve({ ok: answer })) });
     const refused = await revealVaultItem({ itemId: ID, label: "Amazon", fields: ["password"] }, hub.call, authorize, "hub");
     expect(refused).toMatchObject({ ok: false, error: { code: "cancelled" } });
     expect(hub.calls).toEqual([]);
@@ -102,7 +160,7 @@ describe("revealing and copying", () => {
     let clip = "";
     const later: Array<() => void> = [];
     const ports = { readClipboard: () => Promise.resolve(clip), writeClipboard: (t: string) => ((clip = t), Promise.resolve()), later: (fn: () => void) => void later.push(fn) };
-    const authorize = authorizer({ now: () => 0, authorize: () => Promise.resolve(true) });
+    const authorize = authorizer({ now: () => 0, prove: () => Promise.resolve({ ok: true }) });
     expect(await copyVaultField({ itemId: ID, label: "Amazon's password", field: "password" }, hub.call, authorize, "hub", ports)).toEqual({ ok: true });
     expect(clip).toBe(CANARY);
     later.shift()?.();

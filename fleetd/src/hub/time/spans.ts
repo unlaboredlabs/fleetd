@@ -142,6 +142,8 @@ export type Filter = {
   ids?: number[];
   /** Only spans with one of these labels (the label index). */
   labelIds?: number[];
+  /** Only the runs of this CI check, by its name. */
+  check?: string;
   /** Only spans of this kind, as a literal, so a partial index on it serves the read. */
   kind?: SpanKind;
   /** At the limit, keep the newest spans instead of the oldest. */

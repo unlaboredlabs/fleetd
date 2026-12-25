@@ -119,6 +119,15 @@ jobs:
           "$bin" --version | grep -F "$version"
           FLEETD_TEST_AGENT_BROWSER="$bin" FLEETD_TEST_CHROME="$(command -v google-chrome)" FLEETD_REQUIRE_AGENT_BROWSER=1 \
             bun test test/agent-browser-shapes.test.ts
+      # The pinned OpenCode (opencode_release.ts, fetched and checked by its sums as a node does) started in a repo, a
+      # home and an environment that each bring settings, plugins and keys of their own: none of it is loaded. The one
+      # live test that holds the fence when the pin moves; the file's other tests take two minutes and are run by hand
+      # (docs/CONTRIBUTING.md). A name that matches no test fails the step.
+      - name: The pinned OpenCode loads nothing of a repo's, a home's or the environment's own
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          bin="$(bun -e 'import { ensure } from "./src/node/runner/opencode.ts"; console.log(await ensure(process.argv[1]))' "$RUNNER_TEMP/opencode")"
+          OPENCODE_TEST_BIN="$bin" bun test test/node/opencode_live.test.ts -t "nothing in a hostile repo, home or environment is loaded"
       - run: npm ci --prefix tests/lab --no-audit --no-fund
         if: steps.scope.outputs.run == 'true'
         working-directory: ${{ github.workspace }}
@@ -313,6 +322,13 @@ jobs:
         # The renderer with the browser's shell (src/web), as fleetd cloud builds and serves it (docs: web-app.md);
         # it fails on anything of Electron or Node in it (scripts/web-check.ts).
         run: pnpm build:web
+      - if: steps.scope.outputs.run == 'true'
+        name: What a masked replay sends
+        # Opens that bundle in the runner's google-chrome against stand-ins for fleetd cloud and PostHog: nothing before a
+        # yes, on a self-hosted workspace or after Stop, and no word of the page in what is sent.
+        run: |
+          node fixtures/build.ts chat-waiting factory-busy
+          node perf/replay.ts
       - name: A release build refuses debugging switches
         # Builds both variants, lays each out as a packaged app and launches it: with a DevTools switch the release
         # build must exit before anything listens; the test build must still listen. The fuse-only cases (--inspect)
@@ -404,6 +420,13 @@ jobs:
         # SIGUSR1, and both MP4s must be H.264 with frames.
         if: steps.scope.outputs.run == 'true'
         run: xvfb-run -a -s "-screen 0 1920x1200x24" node perf/record-smoke.ts
+      - name: The web app in Safari's engine, at an iPhone's and an iPad's size
+        # Opened with the finger alone: the list, a chat, its panel and the way back (scripts/web-touch-check.ts).
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          "$GITHUB_WORKSPACE"/.github/actions/electron-cache/retry.sh pnpm exec playwright install --with-deps webkit
+          pnpm build:web
+          node scripts/web-touch-check.ts
 
   desktop-budgets-parts:
     # app/desktop's Linux perf budgets on the test build, on each PR and batch, so a PR that regresses them never merges:

@@ -704,7 +704,11 @@ impl<'a> Painter<'a> {
                 let key = flow && self.at(self.i + word.len()) == b':';
                 let tone = if key { Keyword } else { yaml_value(word) };
                 self.put(self.i, self.i + word.len(), tone);
-                self.i += word.len().max(1);
+                if word.is_empty() {
+                    // A space that isn't ASCII's.
+                    self.step();
+                }
+                self.i += word.len();
             } else if apart && (c.is_ascii_digit() || b"+-".contains(&c)) {
                 let word = self.peek(|b| letter(b) || b"+-.:".contains(&b));
                 self.put(self.i, self.i + word.len(), Constant);

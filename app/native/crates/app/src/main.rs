@@ -1,12 +1,16 @@
 //! The program: windows, menus, wiring. Each other concern is a file of its own, with one line in `main`.
 
-// Two files may: the handler that writes down a crash in a driver or a system library (crash/signal.rs), and the one
-// that asks a Mac for a finger (touch_id.rs).
+// Four files may: the handler that writes down a crash in a driver or a system library (crash/signal.rs), and the three
+// that ask a Mac for a finger (touch_id.rs), for a decoder (films.rs) and for a web view (report.rs).
 #![deny(unsafe_code)]
 
 mod crash;
 mod desktop;
 mod dirs;
+#[cfg(target_os = "macos")]
+mod films;
+#[cfg(target_os = "macos")]
+mod report;
 #[cfg(target_os = "macos")]
 mod touch_id;
 mod update;
@@ -75,6 +79,8 @@ fn main() {
         link::calls::vault::check_with(touch_id::ask);
         #[cfg(not(target_os = "macos"))]
         link::calls::vault::check_with(ui::screens::vault::check);
+        #[cfg(target_os = "macos")]
+        films::prepare();
         let events = handle.clone();
         link::start(dirs::data(), commands, move |event| {
             events.update(move |s: &mut State, tx| desktop::heard(s, event, tx))
@@ -96,6 +102,8 @@ fn first(tell: Sender<Command>) -> State {
         link: Some(tell),
         ..State::default()
     };
+    #[cfg(target_os = "macos")]
+    ui::screens::files::web_with(&mut s, report::view);
     desktop::restore(&mut s);
     link::stored(&dirs::data())
         .into_iter()

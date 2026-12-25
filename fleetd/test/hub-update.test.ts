@@ -8,6 +8,7 @@ import type { HubUpdateData } from "../src/shared/contracts.ts";
 import { type Feed, sha256Hex } from "../src/update/index.ts";
 import { type Plan } from "../src/update/finish.ts";
 import { tempHome } from "./helpers.ts";
+import { signing } from "./release_signing.ts";
 
 const home = tempHome();
 afterAll(home.done);
@@ -70,16 +71,16 @@ class Fake implements UpdatePorts {
   feed() {
     if (this.release) return this.release;
     const [version, bytes] = this.published;
-    return {
+    return signing({
       get: async (name: string) => {
         // A release from before rollouts: its newest build is the one.
         if (name === "rollout.json") throw new Error("GET `rollout.json`: 404 Not Found");
         return new TextEncoder().encode(
-          name === "release.json" ? JSON.stringify({ cliVersion: version }) : name === "SHA256SUMS" ? `${sha256Hex(bytes)}  fleetd-linux-x64\n` : "",
+          name === "release.json" ? JSON.stringify({ cliVersion: version, sha256: { "fleetd-linux-x64": sha256Hex(bytes) } }) : "",
         );
       },
-      stream: async (name: string, sink: (c: Uint8Array) => void) => sink(name === "fleetd-linux-x64" ? bytes : new Uint8Array()),
-    };
+      stream: async (name: string, sink: (c: Uint8Array) => void) => sink(name === `fleetd-linux-x64-${sha256Hex(bytes).slice(0, 16)}` ? bytes : new Uint8Array()),
+    });
   }
   running = () => this.version;
   releaseBuild = () => true;
@@ -176,7 +177,7 @@ function republishing(builds: [string, Uint8Array][]): Feed & { reads: string[] 
     if (name === "SHA256SUMS") return new TextEncoder().encode(`${sum}  ${asset}\n`);
     return name === asset ? bytes : new Uint8Array();
   };
-  return { reads, get: async (name) => bytesOf(name), stream: async (name, sink) => sink(bytesOf(name)) };
+  return signing({ reads, get: async (name) => bytesOf(name), stream: async (name, sink) => sink(bytesOf(name)) });
 }
 
 test("a release republished mid-update installs the build its release.json named, checked against it", async () => {
@@ -268,13 +269,13 @@ function rolledOut(builds: { build: string; version: string; bytes: Uint8Array; 
     })),
   };
   const reads: string[] = [];
-  const edge: Feed = {
+  const edge: Feed = signing({
     get: async (name) => {
       reads.push(name);
       if (name === "rollout.json") return new TextEncoder().encode(JSON.stringify(rollout));
       throw new Error(`GET \`${name}\`: 404 Not Found`);
     },
-  };
+  });
   const of = (build: string): Feed => {
     const b = builds.find((x) => x.build === build)!;
     const pin = `${asset}-${sha256Hex(b.bytes).slice(0, 16)}`;

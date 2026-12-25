@@ -125,7 +125,7 @@ function rig() {
   const asks = () => sends.filter((s) => s.includes("agents have all finished"));
   const order = (title: string) => workstream(hub, PROJECT, title).workstreamId;
   const settled = (w: string) =>
-    hub.db.all<{ settled: string | null }>("SELECT settled FROM research_owed WHERE workstream_id = ?", [w])[0]?.settled ?? undefined;
+    hub.db.all<{ settled: string | null }>("SELECT settled FROM research_owed WHERE workstream_id = ? AND settled_ms IS NOT NULL", [w])[0]?.settled ?? undefined;
   /** The lead closes the order, as its `close` logs it. */
   const close = (w: string, state: "done" | "stopped" = "done") => {
     tick();
@@ -228,7 +228,7 @@ test("a (quiet) turn, or a quiet answer to the ask, never settles it: one ask, t
   k.done();
 });
 
-test("several research orders at once, one with a failed agent: one ask for both, and its reply settles only what it closes", async () => {
+test("several research orders at once, one with a failed agent: one ask for both, and the reply to it settles both", async () => {
   const k = rig();
   const repo = k.order("Repo evaluation");
   const ota = k.order("Desktop OTA");
@@ -251,20 +251,20 @@ test("several research orders at once, one with a failed agent: one ask for both
   expect(k.asks()).toHaveLength(1);
   expect(k.asks()[0]).toContain(`${ota}'s agents`);
   expect(k.asks()[0]).toContain(`${incident}'s agents`);
-  // One reply to the ask for both: only the order it closed is settled; the other stays owed, on the state, unasked.
+  // One reply to the ask for both answers both, the one it leaves open too: neither is asked for or listed again.
   k.close(ota);
   k.lead("OTA: compatible with the cloud. Incident timing: the researcher failed before a verdict; say if I should rerun it.");
   k.endTurn();
   expect(k.settled(ota)).toBe("closed");
-  expect(k.settled(incident)).toBeUndefined();
-  expect(k.state()).toContain(`${incident} research answer owed`);
+  expect(k.settled(incident)).toBe("answered");
+  expect(k.state()).not.toContain("research answer owed");
   k.ends(r2, repo);
   await k.flush();
   k.lead("Repo evaluation: stay with two repos.");
   k.endTurn();
   expect(k.settled(repo)).toBe("answered");
   expect(k.asks()).toHaveLength(1);
-  expect(owedOpen(k.hub, PROJECT).map((o) => o.workstreamId)).toEqual([incident]);
+  expect(owedOpen(k.hub, PROJECT)).toEqual([]);
   k.done();
 });
 
@@ -528,5 +528,139 @@ test("an upgrade while the last result was on its way: owed after the start; old
   expect(owedOpen(k.hub, PROJECT).map((o) => o.workstreamId)).toEqual([w]);
   expect(k.asks()).toHaveLength(1);
   expect(k.asks()[0]).toContain(`${w}'s agents`);
+  k.done();
+});
+
+// 2026-12-24: the lead gave a comparison's answer at 21:53 UTC in a wake that named another order too, closed the order
+// at 21:57 with nothing to add, and was asked for the same answer again.
+test("an answer given in a wake with other news, the order closed some turns later: never asked for again", async () => {
+  const k = rig();
+  const w = k.order("Compare the two sandboxes");
+  const other = k.order("Desktop release");
+  const a = k.agent(w);
+  k.ends(a, w);
+  await k.flush();
+  k.endTurn();
+  // The ask goes in one wake with another order's news, and the reply gives the answer. The order stays open: its agent
+  // gets one last clean-up message.
+  k.ends(k.agent(other, "write"), other);
+  await k.flush();
+  expect(k.asks()).toHaveLength(1);
+  expect(k.asks()[0]).toContain("T2 finished");
+  k.lead("The second sandbox starts in half the time; here is the table.");
+  k.endTurn();
+  expect(k.settled(w)).toBe("answered");
+  expect(k.state()).not.toContain("research answer owed");
+  // The clean-up ends in a wake with other news, whose turn closes the order and has nothing to add.
+  k.ends(a, w);
+  k.ends(k.agent(other, "write"), other);
+  await k.flush();
+  k.close(w);
+  k.endTurn();
+  await k.flush();
+  k.person("thanks");
+  k.lead("You're welcome.");
+  k.endTurn();
+  await k.flush();
+  expect(k.settled(w)).toBe("closed");
+  expect(k.asks()).toHaveLength(1);
+  expect(k.notices(w)).toHaveLength(0);
+  k.done();
+});
+
+test("files handed over in an answer to the person are the answer: the order is listed no more, and its close asks nothing", async () => {
+  const k = rig();
+  const w = k.order("Design the badge");
+  k.ends(k.agent(w), w);
+  await k.flush();
+  k.endTurn();
+  await k.flush();
+  expect(k.asks()).toHaveLength(1);
+  k.endTurn();
+  expect(k.state()).toContain(`${w} research answer owed`);
+  k.person("The second one. Send me the files.");
+  await k.flush();
+  k.lead('```fleetd-block\n{"v":1,"kind":"file","attachmentId":"F1"}\n```');
+  k.endTurn();
+  expect(k.settled(w)).toBe("answered");
+  expect(k.state()).not.toContain("research answer owed");
+  k.person("got it");
+  await k.flush();
+  k.close(w);
+  k.endTurn();
+  await k.flush();
+  expect(k.asks()).toHaveLength(1);
+  expect(k.notices(w)).toHaveLength(0);
+  k.done();
+});
+
+test("a reply to the result and the person's message together: a close confirms it, and so does a quiet turn when asked", async () => {
+  const k = rig();
+  for (const closes of [true, false]) {
+    const w = k.order(closes ? "Choose a queue" : "Choose a cache");
+    const asked = k.asks().length;
+    k.ends(k.agent(w), w);
+    await k.flush();
+    // The message joins the run that has the result; its reply may answer either.
+    k.person("what about the queue?");
+    k.lead("Take the first: it needs no server.");
+    if (closes) {
+      k.endTurn(undefined, { later: true });
+      k.person("ok");
+      k.close(w);
+      k.endTurn();
+      await k.flush();
+      expect(k.settled(w)).toBe("closed");
+      expect(k.asks()).toHaveLength(asked);
+      continue;
+    }
+    k.endTurn();
+    await k.flush();
+    // Left open, it is asked once, and told not to repeat an answer already given.
+    expect(k.asks()).toHaveLength(asked + 1);
+    expect(k.asks().at(-1)).toContain("don't repeat it");
+    k.endTurn();
+    expect(k.settled(w)).toBe("answered");
+    expect(k.state()).not.toContain("research answer owed");
+  }
+  k.done();
+});
+
+test("a closed order's ask that the person's message joined is answered by that run's reply", async () => {
+  const k = rig();
+  const w = k.order("Choose a queue");
+  k.ends(k.agent(w), w);
+  await k.flush();
+  k.close(w);
+  k.endTurn();
+  await k.flush();
+  expect(k.asks()).toHaveLength(1);
+  k.person("and the cost?");
+  k.lead("Take the first queue; it costs nothing.");
+  k.endTurn();
+  await k.flush();
+  expect(k.settled(w)).toBe("answered");
+  expect(k.asks()).toHaveLength(1);
+  k.done();
+});
+
+test("an order closed with nothing said is asked about once, never on later wakes", async () => {
+  const k = rig();
+  const w = k.order("Compare the two sandboxes");
+  const other = k.order("Desktop release");
+  k.ends(k.agent(w), w);
+  k.ends(k.agent(other, "write"), other);
+  await k.flush();
+  k.close(w);
+  k.endTurn();
+  for (let i = 0; i < 3; i++) {
+    await k.flush();
+    k.endTurn();
+    k.ends(k.agent(other, "write"), other);
+  }
+  await k.flush();
+  expect(k.asks()).toHaveLength(1);
+  expect(k.notices(w)).toHaveLength(1);
+  expect(k.state()).not.toContain("research answer owed");
   k.done();
 });

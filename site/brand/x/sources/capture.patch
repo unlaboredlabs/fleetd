@@ -1,0 +1,162 @@
+diff --git a/app/desktop/fixtures/showcase/banner.ts b/app/desktop/fixtures/showcase/banner.ts
+new file mode 100644
+index 000000000..7ff513da3
+--- /dev/null
++++ b/app/desktop/fixtures/showcase/banner.ts
+@@ -0,0 +1,37 @@
++import { Fixture } from "../kit/fixture.ts";
++import { agentsAt, firstProject, writeChat } from "../kit/chat.ts";
++import type { JsonObject } from "../kit/json.ts";
++
++const REPO = "acme/storefront";
++const N = 236;
++const url = `https://github.com/${REPO}/pull/${String(N)}`;
++
++/** The X banners' workspace: one short ask, and the pull request that shipped. */
++export const banner = (base: Fixture): Fixture => {
++  const f = Fixture.from(base, "showcase-banner", "The X banners: storefront is asked for Apple Pay and ships it.");
++  const ref = firstProject(f);
++  agentsAt(f, [{ ref, n: 0 }]);
++  const now = Date.parse(f.now);
++  const iso = (min: number) => new Date(now - min * 60_000).toISOString();
++  const checks = { state: "passing", passed: 12, failed: 0, pending: 0 };
++  const pr: JsonObject = {
++    repo: REPO, number: N, url, title: "Apple Pay at checkout", branch: "fleetd/apple-pay", state: "merged",
++    author: { role: "implementer", profile: "high", title: "Apple Pay at checkout", login: "acme-fleet" },
++    review: { state: "approved", done: 1, needed: 1 }, checks, createdAt: iso(22), updatedAt: iso(2), mergedAt: iso(2),
++    queue: { changeId: "X236", state: "merged", length: 0 },
++  };
++  f.drop("pr_get");
++  f.answer("pr_get", { repo: REPO, number: N }, {
++    pr, body: "Shoppers can pay with Apple Pay.", checks: [{ name: "build", state: "passing", conclusion: "success", startedAt: iso(9), completedAt: iso(8) }], reviews: [], history: [], additions: 212, deletions: 18,
++    links: { pr: url, checks: `${url}/checks`, files: `${url}/files` },
++  });
++  const block = { v: 1, kind: "pr", repo: REPO, number: N };
++  const intro = "Shipped. Apple Pay is live at checkout.";
++  const text = `${intro}\n\n\`\`\`fleetd-block\n${JSON.stringify(block)}\n\`\`\``;
++  writeChat(f, ref, [
++    { author: "human", text: "Add Apple Pay to the checkout.", minutesAgo: 24 },
++    { author: "lead", text: "On it. One agent builds it, another reviews.", minutesAgo: 23 },
++    { author: "lead", text, minutesAgo: 1, parts: [{ start: 0, end: intro.length }, { start: intro.length + 2, end: text.length, block }] },
++  ]);
++  return f;
++};
+diff --git a/app/desktop/fixtures/showcase/index.ts b/app/desktop/fixtures/showcase/index.ts
+index ff35bf6d3..e1d8e5586 100644
+--- a/app/desktop/fixtures/showcase/index.ts
++++ b/app/desktop/fixtures/showcase/index.ts
+@@ -11,6 +11,7 @@
+ // The board, the PR list and the merge line move in STEPS: each step's rows carry its own updatedAt, and a "rows" frame
+ // swaps one step's rows for the next one's (src/main/hub/fixture.ts) before the event that makes the app read them again.
+ // The screens' rows change hands the same way, by their state and control; their pages are media/ (media.ts).
++import { banner } from "./banner.ts";
+ import { readFileSync } from "node:fs";
+ import path from "node:path";
+ import { Fixture } from "../kit/fixture.ts";
+@@ -745,6 +746,6 @@ const relay = (base: (name: SharedName) => Fixture): Fixture => {
+ export default defineGroup({
+   fixtures: (base) => {
+     const order = build(base("typical"), base("chat-empty"));
+-    return [order, hero(base), story(hero(base), REQUEST), simple(base), relay(base)];
++    return [order, hero(base), story(hero(base), REQUEST), simple(base), relay(base), banner(simple(base))];
+   },
+ });
+diff --git a/app/desktop/qa/bannerShot.ts b/app/desktop/qa/bannerShot.ts
+new file mode 100644
+index 000000000..249c68c5d
+--- /dev/null
++++ b/app/desktop/qa/bannerShot.ts
+@@ -0,0 +1,25 @@
++// QA_SCALE=3 node qa/bannerShot.ts <size> <dark|light> <out.png>
++import { launch, setView, show, settle } from "./harness.ts";
++import { asOnAMac } from "./clipParts.ts";
++const [, , size = "banner", theme = "dark", out = "banner.png"] = process.argv;
++const r = await launch("showcase-banner" as never);
++const p = r.page;
++try {
++  await setView(r.app, p, size as never, theme as never);
++  await show(p, "chat", "#/project/devbox/dcffccea-c5a7-40a6-940d-7f70239ffa22");
++  await asOnAMac(p);
++  await p.locator('[data-block="pr"]').first().waitFor({ timeout: 8000 });
++  const zoom = size === "banner125" ? 1.25 : size === "banner140" ? 1.4 : 1;
++  await p.evaluate((z) => {
++    // View > Zoom In leaves a Mac's window buttons their own size.
++    const lights = [...document.body.children].at(-1) as HTMLElement;
++    if (z > 1 && lights.getAttribute("aria-hidden") === "true") { lights.style.transform = `scale(${String(1 / z)})`; lights.style.transformOrigin = "0 50%"; }
++    const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
++    for (let n = walk.nextNode(); n; n = walk.nextNode()) if (/^(This is the start of the conversation|Today \d)/.test(n.textContent ?? "") && n.parentElement) n.parentElement.style.display = "none";
++  }, zoom);
++  await p.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
++  await p.mouse.move(2, 2);
++  await settle(p);
++  await p.screenshot({ path: out, caret: "hide" });
++  console.log(out, r.errors.slice(0, 5));
++} finally { await r.close(); }
+diff --git a/app/desktop/qa/clipParts.ts b/app/desktop/qa/clipParts.ts
+new file mode 100644
+index 000000000..4ad6877bd
+--- /dev/null
++++ b/app/desktop/qa/clipParts.ts
+@@ -0,0 +1,38 @@
++import type { Page } from "@playwright/test";
++export const hideByClass = async (page: Page, selector: string, text: string, how: "display: none" | "visibility: hidden") => {
++  const target = page.locator(selector, { hasText: text }).first();
++  await target.waitFor({ state: "attached", timeout: 10_000 });
++  const rule = await target.evaluate((el) => [...el.classList].map((c) => `.${CSS.escape(c)}`).join(""));
++  if (rule === "") throw new Error(`"${text}" has no class to hide it by`);
++  await page.addStyleTag({ content: `${rule} { ${how} !important; }` });
++};
++
++/** The window as on a Mac: its traffic lights where hiddenInset puts them (shared/frame.ts's TRAFFIC_LIGHTS, macOS 26's
++ * size and pitch, recordConfig.ts's trafficLights), the sidebar's first row left to them (tokens.css), a Mac's shortcuts,
++ * and no scroll bar (a Mac's hide while nothing scrolls). And no sample-data banner, nor the glass it leaves. */
++export async function asOnAMac(page: Page) {
++  await hideByClass(page, '[role="status"]', "Sample data, not connected", "display: none");
++  await page.evaluate(() => {
++    document.documentElement.dataset["platform"] = "darwin";
++    const top = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--top-bar-height")) || 52;
++    const lights = document.createElement("div");
++    lights.setAttribute("aria-hidden", "true");
++    lights.style.cssText = `position:fixed;z-index:2147483647;left:21px;top:${(top - 16) / 2 + 1}px;display:flex;gap:9px;pointer-events:none`;
++    for (const [fill, edge] of [["#ff5f57", "#e0443e"], ["#febc2e", "#dea123"], ["#28c840", "#1aab29"]]) {
++      const dot = document.createElement("span");
++      dot.style.cssText = `width:14px;height:14px;border-radius:50%;background:${fill};box-shadow:inset 0 0 0 .5px ${edge}`;
++      lights.append(dot);
++    }
++    document.body.append(lights);
++    const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
++    for (let n = walk.nextNode(); n; n = walk.nextNode()) if (n.textContent?.includes("Ctrl+")) n.textContent = n.textContent.replaceAll("Ctrl+", "⌘");
++    // The top row's glass sheet for the banner (layout.module.css .bannered): a lighter band across the window's top.
++    const row = document.querySelector("main ~ header[data-floats]");
++    const glass = [...(row?.classList ?? [])].map((c) => `.${CSS.escape(c)}`).join("");
++    if (glass === "") throw new Error("no top row to take the banner's glass from");
++    const style = document.createElement("style");
++    style.textContent = `${glass}::before { display: none !important; } *::-webkit-scrollbar { display: none !important; } * { scrollbar-width: none !important; }`;
++    document.head.append(style);
++  });
++}
++
+diff --git a/app/desktop/qa/registry.ts b/app/desktop/qa/registry.ts
+index 10c858723..d8c68b8dd 100644
+--- a/app/desktop/qa/registry.ts
++++ b/app/desktop/qa/registry.ts
+@@ -118,6 +118,7 @@ export const fixtures = [
+   "scroll-still",
+   // fleetd.sh's showcase: one request played from send to merge, recorded by showcase.spec.ts (fixtures/showcase).
+   "showcase-order",
++  "showcase-banner",
+   // ...and with each bot in its own colour and body: the landing page's hero (W847).
+   "showcase-hero",
+   // ...and calmer, one request from send to merge: the film on the hero's laptop.
+@@ -153,6 +154,11 @@ export const sizes = {
+   // The app's window filling a 14-inch laptop's screen (1344x883 points, a larger text size than its default) under
+   // the macOS menu bar: the film in the landing page's hero.
+   hero: { width: 1344, height: 840 },
++  banner: { width: 900, height: 600 },
++  bannerSide: { width: 1024, height: 600 },
++  banner125: { width: 720, height: 480 },
++  banner140: { width: 643, height: 429 },
++  bannerTall: { width: 900, height: 640 },
+ } as const;
+ export type SizeName = keyof typeof sizes;
+ /** What an entry without `sizes` is shot at. */
