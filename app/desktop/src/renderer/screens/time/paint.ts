@@ -202,7 +202,7 @@ export const paintPath = (ctx: CanvasRenderingContext2D, m: Model, v0: number, v
     if (s.end <= v0 || s.start >= v1) continue;
     const x0 = ((Math.max(s.start, v0) - v0) / (v1 - v0)) * w;
     const x1 = ((Math.min(s.end, v1) - v0) / (v1 - v0)) * w;
-    ctx.fillStyle = s.span === undefined ? p.danger : p.accent;
+    ctx.fillStyle = s.part === undefined ? p.danger : p.accent;
     ctx.fillRect(x0, y, Math.max(1, x1 - x0), 2);
   }
 };

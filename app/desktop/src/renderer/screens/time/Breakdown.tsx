@@ -6,7 +6,7 @@ import { byHeading, partKinds, partLabel, partNote, partTotals, type HeadingTota
 import { profileWord, Text, Truncate, cx, humanizeKey } from "../../ui";
 import { fmtTokens } from "../live/format";
 import type { Linked } from "./data";
-import { kindWord, agentName, delta, fmtBytes, fmtDur, gapText, pct, type Missing, type Names } from "./format";
+import { kindWord, agentName, delta, fmtBytes, fmtDur, gapText, pct, rangeText, type Missing, type Names } from "./format";
 import { partStyle } from "./look";
 import type { TimeBreakdownOutput } from "./types";
 import s from "./Time.module.css";
@@ -15,9 +15,9 @@ export interface BreakdownProps {
   readonly data: TimeBreakdownOutput;
   readonly order: boolean;
   readonly missing: Missing | undefined;
-  /** Span ids per part on the critical path, when the order's spans are loaded. */
-  readonly pathIds: ReadonlyMap<TimePart, readonly number[]> | undefined;
-  readonly onLinked: (linked: Linked, ids?: readonly number[]) => void;
+  /** Span ids per part on the critical path. */
+  readonly pathIds: ReadonlyMap<TimePart, readonly number[]>;
+  readonly onLinked: (linked: Linked) => void;
   /** Who ran a repeated command: the agent by what it worked on. */
   readonly names: Names;
   /** True while the previous filter's figures stay visible during an unseen filter change. */
@@ -136,7 +136,7 @@ function PartRows({ headings, whole, was, comparePending, label, onPart }: {
           <span className={cx(s.meter)} aria-hidden>
             <span style={{ ...partStyle(p.part), width: p.ms === 0 ? 0 : `${Math.max(2, (p.ms / max) * 100)}%` }} />
           </span>
-          <Truncate expand="none" size="xs" tone="quiet">
+          <Truncate expand="none" size="xs" tone="quiet" lines={2}>
             {kindsText(p, seen)}
           </Truncate>
           {showCompare ? (was !== undefined ? change(was.get(p.part) ?? 0, p.ms) : pendingCells) : null}
@@ -205,7 +205,7 @@ export function Breakdown({ data: b, order, missing, pathIds, onLinked, names, d
       </div>
       {prev !== undefined ? (
         <Text as="p" size="xs" tone="quiet" className={cx(s.after)}>
-          Before: {prev.since.slice(0, 10)} to {prev.until.slice(0, 10)} · agent time {fmtDur(prev.agentMs)} → {fmtDur(agent)} ({delta(prev.agentMs, agent)})
+          Before: {rangeText(Date.parse(prev.since), Date.parse(prev.until))} · agent time {fmtDur(prev.agentMs)} → {fmtDur(agent)} ({delta(prev.agentMs, agent)})
         </Text>
       ) : comparePending === true ? (
         <Text as="p" size="xs" tone="quiet" className={cx(s.after)}>
@@ -225,7 +225,7 @@ export function Breakdown({ data: b, order, missing, pathIds, onLinked, names, d
               headings={byHeading(partTotals(path.totals).filter((p) => p.ms > 0))}
               whole={pathTotal}
               label={(p) => `${partLabel(p.part)} on the critical path: ${fmtDur(p.ms)}. Light these spans.`}
-              onPart={(p) => onLinked({ ...partLink(p.part), title: `${partLabel(p.part)} on the critical path` }, pathIds?.get(p.part) ?? [])}
+              onPart={(p) => onLinked({ ...partLink(p.part), title: `${partLabel(p.part)} on the critical path${path.segmentsTruncated ? ", the part drawn" : ""}`, spanIds: pathIds.get(p.part) ?? [] })}
             />
             {idleMs > 0 ? (
               <div className={cx(s.tableHead, s.partHead)} role="row">
@@ -273,7 +273,7 @@ export function Breakdown({ data: b, order, missing, pathIds, onLinked, names, d
       ) : null}
 
       {b.ciChecks.length > 0 ? (
-        <Section title="Longest CI checks" detail={`GitHub's own start and end for each run, ±1 s; "on path" is what a check added past the second-slowest`}>
+        <Section title="Longest CI checks" detail={`The CI's own start and end for each run, ±1 s; "on path" is what a check added past the second-slowest`}>
           <div className={cx(s.table, s.cmdTable)} role="table" aria-label="CI checks">
             <div className={cx(s.tableHead)} role="row">
               {["Check", "runs", "total", "median", "longest", "on path"].map((h, i) => (
@@ -418,10 +418,10 @@ function Notes({ b, missing }: { b: TimeBreakdownOutput; missing: Missing | unde
   }
   if (b.coverage.capped === true) lines.push("Capped: there were too many steps, so the workspace read only the newest ones.");
   lines.push(
-    "≈ First token includes claude's own work before the request, the network, API queueing and prefill; they can't be told apart. Thinking and output are split as streamed; each message's total is exact.",
+    "≈ First token includes the agent's own work before the request, the network, API queueing and prefill; they can't be told apart. Thinking and output are split as streamed; each message's total is exact.",
     "≤ When several tools ran from one message, each call's own time is an upper bound; the group's time is exact and is under Other and parallel tools, whichever tools ran.",
     "split: one turn of the lead can serve several pieces of work, so its time is split equally across them. That is a rule, not a measurement.",
-    "±1 s: CI checks use GitHub's start and end, in whole seconds. Rows from different machines line up to within the network delay between them.",
+    "±1 s: CI checks use the start and end their CI gives, in whole seconds. Rows from different machines line up to within the network delay between them.",
     "Waiting on you runs from when an ask was published to your answer; when you first saw it isn't known.",
   );
   return (
