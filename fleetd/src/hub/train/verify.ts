@@ -211,9 +211,8 @@ async function confirm(t: Train, w: Watch, check: CheckRun, reran: Reran[]): Pro
   let cut: string | undefined;
   try {
     runs = await hostApi(t, repo).checkRuns(repo, sha, w.base);
-    const first = await firstRun(t, w, own);
-    started = Date.parse(first?.started_at ?? "");
-    cut = await cutOffBefore(t, w, check, first, runs);
+    started = Date.parse((await firstRun(t, w, own))?.started_at ?? "");
+    cut = await cutOffBefore(t, w, check);
   } catch (error) {
     console.warn(`train: checks of ${repo}@${short(sha)} not read to confirm ${check.name}'s failure: ${(error as Error).message}`);
     return "waiting";
@@ -249,15 +248,18 @@ async function confirm(t: Train, w: Watch, check: CheckRun, reran: Reran[]): Pro
 }
 
 /**
- * The job of `w`'s commit, cut off at its time limit, that `check` may only report: one still cut off, or run again
- * since `check` last ran, and cut off no later than `check`'s `first` red run ended. Red before it, the failure is its own.
+ * The job of `w`'s commit whose cut-off at its time limit `check`'s last run may only report: that run ended after the
+ * cut-off, and began before the job had finished again.
  */
-async function cutOffBefore(t: Train, w: Watch, check: CheckRun, first: CheckRun | undefined, runs: CheckRun[]): Promise<string | undefined> {
+async function cutOffBefore(t: Train, w: Watch, check: CheckRun): Promise<string | undefined> {
   for (const s of t.records.watchChecks(w.repo, w.sha)) {
-    if (s.did !== CUT) continue;
-    if (!runs.some((r) => r.name === s.name && (r.conclusion === "cancelled" || Date.parse(r.completed_at ?? "") > Date.parse(check.completed_at ?? "")))) continue;
-    const at = Date.parse((await firstRun(t, w, s))?.completed_at ?? "");
-    if (!(Date.parse(first?.completed_at ?? "") < at)) return s.name;
+    if (s.did !== CUT || s.name === check.name) continue;
+    const attempts = (await hostApi(t, w.repo).checkAttempts(w.repo, w.sha, s.name)).sort((a, b) => a.id - b.id);
+    const cut = attempts.find((r) => r.id === s.runId);
+    const next = attempts.find((r) => r.id > s.runId);
+    const before = Date.parse(check.completed_at ?? "") < Date.parse(cut?.completed_at ?? "");
+    const after = Date.parse(check.started_at ?? "") >= Date.parse(next?.completed_at ?? "");
+    if (!before && !after) return s.name;
   }
   return undefined;
 }

@@ -175,18 +175,21 @@ test("a revert still in review when main went green again by itself is dropped: 
  * A kit whose main has, on its merged commit, the job `desktop-packaged` of its CI, its runs ending as `ends` says one
  * after another (`cut`: cut off at its time limit; `stopped`: cancelled by someone), and `edge`, another workflow's
  * check that only repeats what CI ended as when it ran. `ci` itself is green. The job is cut off 15 minutes into its CI,
- * whose `mobile` ends at 32, as the merge is seen; `lint`: that CI has a `lint` too, red from its 2nd minute on.
+ * whose `mobile` ends at 32, as the merge is seen; `lint`: beside it a `lint` too, red at minute 2 and, re-run, at that one.
  */
-function cutKit(ends: ("cut" | "stopped" | "failure" | "success")[], lint = false): Kit {
+function cutKit(ends: ("cut" | "stopped" | "failure" | "success")[], lint?: number): Kit {
   const k = kit(() => false);
   const runs = k.gh.runs!;
-  const edge: string[] = [];
+  // The minute each run of the job ends; every run here takes one.
+  const ENDS = [15, 34, 40];
+  const edge: [string, number][] = [];
   let merged: string | undefined;
   let seen = 0;
+  const iso = (minute: number) => new Date(seen + (minute - 32) * 60_000).toISOString();
   k.gh.runs = (sha) => {
     const [r] = runs(sha) as Record<string, unknown>[];
     const id = r!.id as number;
-    const at = (name: string, run: number, job: number, conclusion: string, minute = 32) => ({ ...r, id: job, name, conclusion, completed_at: new Date(seen + (minute - 32) * 60_000).toISOString(), html_url: `https://github.com/${REPO}/actions/runs/${run}/job/${job}` });
+    const at = (name: string, run: number, job: number, conclusion: string, minute = 32) => ({ ...r, id: job, name, conclusion, started_at: iso(minute - 1), completed_at: iso(minute), html_url: `https://github.com/${REPO}/actions/runs/${run}/job/${job}` });
     const again = (run: number) => k.gh.failedReruns.filter((x) => x === run).length + k.gh.reruns.filter((j) => Math.floor(j / 1000) === run).length;
     const head = gitOut(k.origin, ["rev-parse", sha]);
     if (merged === undefined && has(k, "main", "a.txt")) {
@@ -197,11 +200,11 @@ function cutKit(ends: ("cut" | "stopped" | "failure" | "success")[], lint = fals
     if (head !== merged) return [r!, at("desktop-packaged", ci, ci * 1000, "success"), at("lint", ci, ci * 1000 + 200, "success"), at("edge", repeats, repeats * 1000, "success")];
     const packaged = ends.slice(0, again(ci) + 1).map((end, i) => {
       if (end === "cut") k.gh.cutOff.add(ci * 1000 + i);
-      return at("desktop-packaged", ci, ci * 1000 + i, end === "cut" || end === "stopped" ? "cancelled" : end, [15, 34, 40][i]);
+      return at("desktop-packaged", ci, ci * 1000 + i, end === "cut" || end === "stopped" ? "cancelled" : end, ENDS[i]);
     });
-    const lints = lint ? [2, ...k.gh.failedReruns.filter((x) => x === ci).map(() => 36)] : [];
-    while (edge.length <= again(repeats)) edge.push(packaged.at(-1)!.conclusion === "success" ? "success" : "failure");
-    const all = [at("mobile", ci, ci * 1000 + 100, "success"), ...packaged, ...lints.map((minute, i) => at("lint", ci, ci * 1000 + 200 + i, "failure", minute)), ...edge.map((end, i) => at("edge", repeats, repeats * 1000 + i, end))];
+    const lints = lint === undefined ? [] : [2, ...k.gh.failedReruns.filter((x) => x === ci).map(() => lint)];
+    while (edge.length <= again(repeats)) edge.push([packaged.at(-1)!.conclusion === "success" ? "success" : "failure", edge.length === 0 ? 32 : ENDS[packaged.length - 1]! + 2]);
+    const all = [at("mobile", ci, ci * 1000 + 100, "success"), ...packaged, ...lints.map((minute, i) => at("lint", ci, ci * 1000 + 200 + i, "failure", minute)), ...edge.map(([end, minute], i) => at("edge", repeats, repeats * 1000 + i, end, minute))];
     for (const x of all) if (x.conclusion === "failure") k.gh.jobLogs.set(x.id, "##[error]Process completed with exit code 1.");
     return [r!, ...all];
   };
@@ -258,15 +261,26 @@ test("a job cut off twice that somebody re-runs green before the check that repe
   expect(k.gh.reverted).toEqual([]);
 });
 
+test.each([
+  ["then passes", ["failure", "cut", "success"], []],
+  ["is cut off again", ["failure", "cut", "cut"], []],
+  // Its own failure, not a repeat of the cut-off.
+  ["then fails again", ["failure", "cut", "failure"], [1]],
+] as const)("a job that fails, is cut off on its re-run and %s: only a failure of its own that repeats has the merge reverted", async (_, ends, reverted) => {
+  const k = cutKit([...ends]);
+  await rerunsAfter(k);
+  expect(k.gh.reverted).toEqual([...reverted]);
+});
+
 test("a job someone or a newer push stopped is not run again", async () => {
   expect((await rerunsAfter(cutKit(["stopped", "success"]))).packaged).toBe(0);
 });
 
 test.each([
-  ["runs again, fails and then passes", ["cut", "failure", "success"]],
-  ["is cut off again", ["cut", "cut", "cut"]],
-] as const)("a check red before the job beside it was cut off, and again on its re-run, has its merge reverted when that job %s", async (_, ends) => {
-  const k = cutKit([...ends], true);
+  ["before that", 14],
+  ["once that job had run again", 36],
+])("a check red before the job beside it was cut off, and again %s, has its merge reverted", async (_, minute) => {
+  const k = cutKit(["cut", "failure", "success"], minute);
   await rerunsAfter(k);
   expect(k.gh.reverted).toEqual([1]);
 });
