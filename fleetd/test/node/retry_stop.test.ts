@@ -120,10 +120,12 @@ async function lead(legacy = false, retryScheduleMs = [delay, delay], leadGroup?
     return async (event: unknown) => theirs.data(undefined, new TextEncoder().encode(`${JSON.stringify({ seq: ++sent, event })}\n`));
   };
   const store = () => service.store;
+  /** How many processes were started. */
+  const started = () => start.mock.calls.length;
   const settle = async () => {
     for (let n = 0; n < 20; n++) await Promise.resolve();
   };
-  return { fillDisk, holdDatabase, another, store, file, kept, unacked, settle, commands, row, runs, items, send, stop, emit, begin, fail, restart, fireRetry, crashBeforeAck, close };
+  return { fillDisk, holdDatabase, another, store, started, file, kept, unacked, settle, commands, row, runs, items, send, stop, emit, begin, fail, restart, fireRetry, crashBeforeAck, close };
 }
 
 test.each(["completed", "failed", "interrupted"])("a Claude 503 with four joined inputs has one retry: %s", async (status) => {
@@ -347,6 +349,43 @@ test.each(["fillDisk", "holdDatabase"] as const)("a CLI that exits mid-run ends 
     jest.advanceTimersByTime(delay);
     await session.settle();
     expect(session.runs()).toMatchObject([{ status: "failed" }]);
+  } finally {
+    await session.close();
+  }
+});
+
+const exited = { Exited: { code: 1, signal: null, stderr_tail: "" } };
+const completed = { run_id: "first", outcome: { Completed: { text: "Done" } }, usage: null };
+
+test.each([
+  ["fillDisk", "after its run", [{ RunEnded: completed }], [exited]],
+  ["holdDatabase", "after its run", [{ RunEnded: completed }], [exited]],
+  ["holdDatabase", "with its run", [], [{ RunEnded: { ...completed, exited: true } }]],
+] as const)("a message after the process exited starts a new one, also when the exit could not be stored yet: %s, %s", async (refuse, _when, before, untold) => {
+  const session = await lead();
+  try {
+    for (const event of before) await session.emit(event);
+    await session.settle();
+    const free = session[refuse]();
+    for (const event of untold) await session.emit(event);
+    await session.settle();
+    free();
+    const started = session.started();
+    const sent = session.send("next");
+    for (let n = 0; n < 40; n++) {
+      await session.settle();
+      await new Promise((resolve) => setImmediate(resolve));
+      // The host tells of the exit a moment after the run's end.
+      if (n === 5 && !before.length) await session.emit(exited);
+      jest.advanceTimersByTime(delay);
+    }
+    await sent;
+    expect(session.started()).toBe(started + 1);
+    // The new process takes it up.
+    expect(session.commands.filter((command) => typeof command === "object" && "Send" in command && command.Send.run_id === "next")).toHaveLength(1);
+    await session.begin("next");
+    await session.settle();
+    expect(session.runs()).toMatchObject([{ id: "first", status: "completed" }, { id: "next", status: "running" }]);
   } finally {
     await session.close();
   }
