@@ -188,8 +188,8 @@ export type Reran = { name: string; runId: number };
  * re-run, or that re-run names no test. One whose first run named none (a build, lint, or a gate job reporting other jobs) repeats by failing again,
  * as before, unless it waited on test jobs of its own workflow run (they finished before it started) that are red
  * again too: then it is theirs, and repeats when one of their tests does. `flaky`, logged, when it doesn't; `order`
- * when `check` has no newer run to compare, or names no test and ran while a job of the commit stood cut off at its
- * time limit, which it may only report; `waiting` while a re-run is still going. A log not read counts as
+ * when `check` has no newer run to compare, or names no test and may only report a job still cut off at its time limit
+ * (`cutOffBefore`); `waiting` while a re-run is still going. A log not read counts as
  * repeated: it never makes a real failure look flaky.
  */
 async function confirm(t: Train, w: Watch, check: CheckRun, reran: Reran[]): Promise<Blame | undefined> {
@@ -208,9 +208,12 @@ async function confirm(t: Train, w: Watch, check: CheckRun, reran: Reran[]): Pro
   // It named no test: the test jobs of its own workflow run, red again, that it waited on.
   let runs: CheckRun[];
   let started: number;
+  let cut: string | undefined;
   try {
     runs = await hostApi(t, repo).checkRuns(repo, sha, w.base);
-    started = Date.parse((await firstRun(t, w, own))?.started_at ?? "");
+    const first = await firstRun(t, w, own);
+    started = Date.parse(first?.started_at ?? "");
+    cut = await cutOffBefore(t, w, first, runs);
   } catch (error) {
     console.warn(`train: checks of ${repo}@${short(sha)} not read to confirm ${check.name}'s failure: ${(error as Error).message}`);
     return "waiting";
@@ -237,19 +240,25 @@ async function confirm(t: Train, w: Watch, check: CheckRun, reran: Reran[]): Pro
     after.push(...theirs.after.filter((n) => !after.includes(n)));
   }
   if (mine.repeats || before.length === 0) {
-    const cut = cutOffBefore(t, w, check, runs);
     if (cut === undefined) return undefined;
-    console.info(`train: ${check.name} red on ${repo}@${short(sha)} may only report ${cut.name}, cut off at its time limit; a fix order instead`);
+    console.info(`train: ${check.name} red on ${repo}@${short(sha)} may only report ${cut}, cut off at its time limit; a fix order instead`);
     return "order";
   }
   console.info(flakyLine(check.name, repo, sha, before, after));
   return "flaky";
 }
 
-/** A job of `w`'s commit cut off at its time limit that hadn't finished its re-run when `check` last ran. */
-function cutOffBefore(t: Train, w: Watch, check: CheckRun, runs: CheckRun[]): CheckRun | undefined {
-  const cut = t.records.watchChecks(w.repo, w.sha).filter((s) => s.did === CUT);
-  return runs.find((r) => cut.some((s) => s.name === r.name) && (r.conclusion === "cancelled" || Date.parse(r.completed_at ?? "") > Date.parse(check.completed_at ?? "")));
+/**
+ * The job of `w`'s commit still cut off at its time limit that a check may only report: one whose `first` red run ended
+ * no sooner than that job was cut off. Red before it, the failure is the check's own.
+ */
+async function cutOffBefore(t: Train, w: Watch, first: CheckRun | undefined, runs: CheckRun[]): Promise<string | undefined> {
+  for (const s of t.records.watchChecks(w.repo, w.sha)) {
+    if (s.did !== CUT || !runs.some((r) => r.name === s.name && r.conclusion === "cancelled")) continue;
+    const at = Date.parse((await firstRun(t, w, s))?.completed_at ?? "");
+    if (!(Date.parse(first?.completed_at ?? "") < at)) return s.name;
+  }
+  return undefined;
 }
 
 /** The first red run of re-ran check `r` on `w`'s commit, among its every attempt. */

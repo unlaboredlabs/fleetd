@@ -467,8 +467,10 @@ async function cutOff(t: Train, w: Watch, runs: CheckRun[], events: Events, rera
       out.waiting = true;
       continue;
     }
-    // What GitHub doesn't answer is asked again next pass, for as long as a re-run may take to show.
-    const recent = now - Date.parse(r.completed_at ?? "") < RERUN_SHOW_MS;
+    // What GitHub doesn't answer is asked again next pass, for as long as a re-run may take to show: from the end of the
+    // whole workflow run, as nothing is asked before.
+    const ended = runs.filter((x) => workflowRun(x) === run).map((x) => Date.parse(x.completed_at ?? "") || 0);
+    const recent = now - Math.max(...ended) < RERUN_SHOW_MS;
     try {
       const read = (events.read ??= await hostApi(t, repo).shaRunEvents(repo, sha));
       const merges = !read.some(([id, event]) => id === run && NOT_THE_MERGES.includes(event));
