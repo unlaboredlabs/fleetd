@@ -188,15 +188,6 @@ export function hubWatch(hub: Hub): WatchPort {
     const [machineId, threadId] = parts(k);
     return { machineId, threadId };
   };
-  // The active run's own status: the summary's latest run when that is it, else as the followed view holds it. A
-  // message sent while the run waits for its computer queues a run behind it, which is then the latest.
-  const waitsToStart = (r: { machineId: string; threadId: string }): boolean => {
-    const tracked = ex().tracked(r);
-    if (tracked?.activeRunId === undefined) return false;
-    const status = ex().views.runStatus(r, tracked.activeRunId);
-    if (status !== undefined) return status === "queued" || status === "starting";
-    return tracked.activeRunStarting;
-  };
   const isLeadThread = (machineId: string, threadId: string): boolean => {
     try {
       return (
@@ -240,7 +231,7 @@ export function hubWatch(hub: Hub): WatchPort {
           const run = latestRun(hub, thread);
           if (run?.running && run.runId !== undefined) {
             // One whose run is still queued or starting (its computer not up yet) is said so, for its stall's words.
-            const starting = waitsToStart(thread);
+            const starting = ex().waitsToStart(thread);
             return [[key(thread.machineId, thread.threadId), run.runId, starting]];
           }
           const tracked = ex().tracked(thread);

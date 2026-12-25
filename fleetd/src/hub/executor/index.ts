@@ -403,7 +403,11 @@ export class Executors {
         const { t: _t, ...thread } = frame;
         this.views.applyFrame(machineId, thread);
         this.feedActivity(machineId, thread);
-        if (thread.event.type === "item" && namesAPr(thread.event)) executorHooks(this.hub).foundPr({ machineId, threadId: thread.sessionId });
+        if (thread.event.type === "item") {
+          const r = { machineId, threadId: thread.sessionId };
+          if (namesAPr(thread.event)) executorHooks(this.hub).foundPr(r);
+          executorHooks(this.hub).foundPushes(r, [thread.event]);
+        }
         return;
       }
       case "clone_progress": {
@@ -820,6 +824,17 @@ export class Executors {
 
   tracked(r: ThreadRef): TrackedThread | undefined {
     return this.machines.get(r.machineId)?.shell.threads.get(r.threadId);
+  }
+
+  /** Whether the thread's active run hasn't begun: its computer isn't up yet, or has no room. The run's own status: the
+   * summary's latest run when that is it, else as the followed view holds it. A message sent while the run waits for its
+   * computer queues a run behind it, which is then the latest. */
+  waitsToStart(r: ThreadRef): boolean {
+    const tracked = this.tracked(r);
+    if (tracked?.activeRunId === undefined) return false;
+    const status = this.views.runStatus(r, tracked.activeRunId);
+    if (status !== undefined) return status === "queued" || status === "starting";
+    return tracked.activeRunStarting;
   }
 
   /** Unlike a display read, a requester lookup must not see the shell retained from the previous link,

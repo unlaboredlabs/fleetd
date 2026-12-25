@@ -13,6 +13,7 @@ import { openBlocking } from "../reviews/read.ts";
 import { statusInputs } from "../status/rows.ts";
 import { type TaskHooks, taskHooks } from "../tasks/ports.ts";
 import { stateOf, upstream, writerOf } from "./next.ts";
+import { keepPushes } from "./pushes.ts";
 
 /** Trains in a project_get outcome (api limits `TRAINS`). */
 const TRAINS = 10;
@@ -92,6 +93,8 @@ export function start(hub: Hub): void {
     const task = JSON.parse(row.data) as { kind?: string; projectRef?: { machineId: string; projectId: string } };
     if (task.kind === "write" && task.projectRef) void train.writerOpenedPr(task.projectRef);
   });
+  // An agent that takes a PR over pushes to its branch: what the train says about the PR goes to it from then on.
+  executorHooks(hub).onPushed((thread, pushes) => keepPushes(hub.db, thread, pushes));
   // A stopped order's PRs leave the train (chat_stop, project_stop), through the chat area's hook.
   stopHooks(hub).takeLeftovers = (r, workstreamId, why) => train.takeLeftovers(r, workstreamId, why).map((c) => c.prNumber);
   train.start();
