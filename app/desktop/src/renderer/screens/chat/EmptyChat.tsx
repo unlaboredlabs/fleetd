@@ -2,6 +2,7 @@
 // send) so the first message is yours to edit. A bot from a repo has its lead write first (the workspace's intro): while
 // it reads the repo the card says so, and while no model is connected it says that, with Connect, and starts by itself
 // once one is. A lead that couldn't start reads nothing: the card says why and when it tries again, and the starters show.
+import { Suspense } from "react";
 import type { ProjectSummary } from "../../../shared/contracts";
 import { cx, Text } from "../../ui";
 import { ConnectModel } from "./ConnectModel";
@@ -100,7 +101,9 @@ export function EmptyChat({
           <>
             {failed === undefined ? null : (
               <div className={s.emptyWhy}>
-                <StartFailedLine project={project} wake={failed} />
+                <Suspense>
+                  <StartFailedLine project={project} wake={failed} />
+                </Suspense>
               </div>
             )}
             <Starters project={project} />
