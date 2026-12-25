@@ -240,11 +240,12 @@ function turnFor(c: Database, r: RunRow, m: string | null, p: string | null): (s
     )
     .all(r.m, r.thread, r.run);
   if (starters.length > 0) return starters.map((s) => s.person);
+  // Not the turn itself: what its session used after it has a span of its own, a clock's drift from the turn's start.
   const prev = c
-    .query<{ at: number | null }, [string | null, string | null, number]>(
-      "SELECT MAX(start_ms) AS at FROM time_spans WHERE machine_id = ?1 AND thread_id = ?2 AND start_ms < ?3 AND kind = 1",
+    .query<{ at: number | null }, [string | null, string | null, number, string | null]>(
+      "SELECT MAX(start_ms) AS at FROM time_spans WHERE machine_id = ?1 AND thread_id = ?2 AND start_ms < ?3 AND kind = 1 AND run_id IS NOT ?4",
     )
-    .get(r.m, r.thread, r.startMs)?.at;
+    .get(r.m, r.thread, r.startMs, r.run)?.at;
   const wrote = c
     .query<{ person: string | null }, [number, number, string | null, string | null]>(
       `SELECT person_id AS person FROM usage_facts INDEXED BY usage_facts_by_time

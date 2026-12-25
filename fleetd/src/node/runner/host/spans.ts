@@ -104,6 +104,8 @@ export class SpanBuilder {
   #retry: OpenWait | undefined;
   #compaction: OpenWait | undefined;
   #seq = 0;
+  /** The last run that ended. */
+  #last: { run: string; start: number } | undefined;
 
   constructor(readonly session: string) {}
 
@@ -301,7 +303,16 @@ export class SpanBuilder {
     }
     if (isActive) this.#active = undefined;
     this.#runs.delete(run);
+    this.#last = { run, start: open.start };
     return finish(this.session, run, open, status, durations, ms, usage, model, long);
+  }
+
+  /** The process ended with `usage` no run took: a run span of its own holds it, for the run it followed. It has that
+   * run's start (`ms` when none ended here) and no length, so it adds no work time and its key stays the same. */
+  leftover(usage: RunUsage, model: string | undefined, ms: number): SpanWire[] {
+    const { run, start } = this.#last ?? { run: "", start: ms };
+    const spans = finish(this.session, run, { start, leaves: [], dropped: 0 }, "ok", [undefined, undefined], start, usage, model);
+    return spans.map((s) => ({ ...s, key: headUtf16(`${this.session}/${run}/leftover/${start}`, 300) }));
   }
 }
 
