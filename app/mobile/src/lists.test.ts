@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { previewOf } from "./chatView";
 import { proposal, type ChatMessage, type ProjectChatState, type CommandApprovalItem, type HubEvent, type HumanRequest, type ProjectSummary, type ToolPreview } from "./desktop";
 import { chatStatus } from "./chatStatus";
-import { answerProblem, approvalOutcome, approvals, approvalView, botCard, botItemNow, chatList, lists, moreWords, needsMe, rowDot, rowLine, waitsOnOther, type Filter } from "./lists";
+import { answerProblem, approvalOutcome, approvals, approvalView, botCard, botItemNow, chatList, endsElsewhere, lists, moreWords, needsMe, rowDot, rowLine, waitsOnOther, type Filter } from "./lists";
 import { botOf } from "./botState";
 import { pinFace } from "./pinnedGrid";
 import { noPrefs } from "./prefs";
@@ -407,6 +407,12 @@ describe("chatList indexing and preview cache", () => {
     const header = { link: undefined, linkWord: undefined, working: false, machineOffline: false, waitsOnMe: true, quiet: undefined };
     expect(chatStatus({ ...header, stopped: true }).text).toBe("Stopped");
     expect(chatStatus(header).text).toBe("Waiting for you");
+  });
+
+  it("sends only a workspace key's stop to this app's own page of keys: a person's sign-in is renewed on a computer", () => {
+    const stop = { why: "signed_out" as const, provider: "claude", line: "Claude sign-in ended" };
+    expect(endsElsewhere(stop)).toBeUndefined();
+    expect(endsElsewhere({ ...stop, person: "p-member" })).toBe("Sign in again in fleetd on a computer.");
   });
 
   it("a teammate's question marks only their phone", () => {

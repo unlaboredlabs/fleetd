@@ -4,10 +4,9 @@ import { agentsLine, nothingPending, readWaiting, requestsForMe, upcoming, waiti
 import { stoppedOf } from "../../../shared/chatActivity";
 import type { BrowserSession } from "../../../shared/contracts";
 import { useData, useDataLayer, useToolQuery } from "../../src/data/react";
-import { waitsOnMe } from "../../src/data/selectors";
 import { projectKey } from "../../src/data/store";
 import { Button, onPhone } from "../../ui";
-import { useHubRole } from "../admin/role";
+import { useEndsStop, useHubRole } from "../admin/role";
 import { quoteOf } from "../chat/bubbles";
 import { DismissAsk } from "../chat/blocks/Ask";
 import { ConnectAction } from "../chat/blocks/ConnectAction";
@@ -80,7 +79,7 @@ export function SimplePanel({ project, files }: { project: ProjectKey; files: bo
   const pins = usePins(project);
   const work = workList(board.data?.orders.filter((order) => order.state === "open") ?? [], checklist.data?.items);
   const stopped = stoppedOf(state);
-  const canEnd = useData((store) => waitsOnMe(store.chatStates[key], store.me));
+  const canEnd = useEndsStop(stopped);
   const upcomingTasks = upcoming(scheduled.data?.automations ?? [], useNow(true, 60_000));
   const requests = requestsForMe(state, messages ?? [], me?.personId, administers, waiting.data ?? undefined);
   const takeovers = chatScreens(screens);

@@ -4003,6 +4003,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "person": {
+          "$ref": "#/$defs/PersonId",
+          "description": "In a chat's state, whose own sign-in it is: only they end it. Absent: an owner or admin does."
+        },
         "provider": {
           "description": "Whose settings end it: \"claude\", \"openai\", \"google\", \"xai\", or an added endpoint's \"@<id>\".",
           "type": "string"

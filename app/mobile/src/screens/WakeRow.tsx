@@ -36,14 +36,13 @@ import {
   type Wake,
 } from "../desktop";
 import { shallowEqual, useHubSelect, useSession, type ChatInfoProps, type RootParams } from "../hubContext";
-import { waitsOnMe } from "../lists";
 import { refOf, type Key } from "../store";
 import { codeRuns, leadActivityOf } from "../turn";
 import { mono, shape, space, type, useTheme } from "../theme";
 import { Avatar, type Pictured } from "../ui/Avatar";
 import { useAnnounceChange } from "../ui/announce";
 import { haptics } from "../ui/haptics";
-import { OpenModels } from "../ui/OpenModels";
+import { OpenModels, useEndsStop } from "../ui/OpenModels";
 import { SWAP_LEAVE_MS, swapInAfter, swapLeave, useReduceMotion } from "../ui/motion";
 import { readTurnSteps, TurnStepsReader, type TurnStepsView } from "../turnSteps";
 import { Shimmer } from "../ui/Shimmer";
@@ -111,7 +110,7 @@ function ModelWait({ title, picture }: { title: string; picture: Pictured | unde
 function ActivityStatusRow({ chatKey, status, title, picture }: { chatKey: Key; status: TransientStatus; title: string; picture: Pictured | undefined }) {
   const t = useTheme();
   const reduce = useReduceMotion();
-  const canEnd = useHubSelect((s) => status.stop !== undefined && waitsOnMe(s.chatStates[chatKey], s.me)) === true;
+  const canEnd = useEndsStop(status.stop);
   const pose = status.tone === "danger" ? "error" : "idle";
   // A warning says why and what to do about it: it wraps, where a passing word gives way on one line.
   const color = status.tone === "danger" ? t.danger : status.tone === "warning" ? t.warning : undefined;
@@ -129,7 +128,7 @@ function ActivityStatusRow({ chatKey, status, title, picture }: { chatKey: Key; 
           ) : (
             <Text style={[type.subhead, { color }]}>{status.label}</Text>
           )}
-          {canEnd ? <View style={styles.way}><OpenModels /></View> : null}
+          {canEnd && status.stop ? <View style={styles.way}><OpenModels stop={status.stop} /></View> : null}
         </View>
       </View>
     </Animated.View>

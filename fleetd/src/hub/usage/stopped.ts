@@ -1,6 +1,7 @@
 // Whether a bot is stopped until a person acts: its lead, or an agent of its, has work waiting on a login the model
 // provider refused for something only they can end (./stop.ts). Read off the usage layer as it stands, never kept: it is
 // over the moment that login is taken again. A bot with nothing waiting isn't stopped, whatever its login's state.
+import { accountFromKey } from "../../shared/account_key.ts";
 import type { ModelStop, ProjectRef } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { leads } from "../leads/index.ts";
@@ -22,7 +23,11 @@ export type Kept = { stop: ModelStop; at: string; label: string };
 const AGENTS = 50;
 
 const ownerOf = (account: string | undefined) => account?.slice(account.indexOf(":") + 1);
-const personOf = (account: string | undefined) => (ownerOf(account)?.startsWith("p_") ? { person: ownerOf(account) as string } : {});
+/** Of any of a person's accounts: a second one's key has its own ending. */
+const personOf = (account: string | undefined) => {
+  const owner = accountFromKey(ownerOf(account) ?? "");
+  return owner?.kind === "person" ? { person: owner.personId } : {};
+};
 const stopped = (found: { stop: ModelStop; since: string }, account: string | undefined): Stopped => ({
   ...found,
   label: stopLine(found.stop, ownerOf(account) === "hub"),

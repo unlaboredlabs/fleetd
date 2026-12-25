@@ -6,7 +6,7 @@ import { useState } from "react";
 import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, TextInput, View } from "react-native";
 import type { AntigravityStatusOutput, GeminiKey } from "../../../desktop/src/shared/contracts";
 import { keyRemoved } from "../../../desktop/src/shared/team";
-import { boxesOf, endpointOk, geminiKeyWords, KEY_LATER, keyOf as keyOfTyped, sealEach } from "../claude";
+import { boxesOf, endpointOk, geminiKeyWords, KEY_LATER, keyFailed, keyOf as keyOfTyped, sealEach } from "../claude";
 import { shallowEqual, useHubMeta, useHubSelect, useSession } from "../hubContext";
 import { oursOnly } from "../machines";
 import { keyOf } from "../store";
@@ -152,7 +152,7 @@ function GeminiKeySection({ teamKey, onSaved }: { teamKey: GeminiKey | undefined
         <ListRow title={busy === "save" ? "Saving…" : "Save"} {...(busy === null && changed ? { onPress: () => void save() } : {})} chevron={false} />
         {teamKey === undefined ? null : <ListRow title={busy === "remove" ? "Removing…" : "Remove"} destructive {...(busy === null ? { onPress: remove } : {})} chevron={false} />}
       </ListSection>
-      <Problem text={problem} />
+      <Problem text={problem ?? (busy !== null ? undefined : keyFailed(teamKey))} />
     </>
   );
 }

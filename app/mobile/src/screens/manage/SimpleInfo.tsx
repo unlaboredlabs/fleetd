@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef } from "react";
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { nothingPending, readWaiting, requestsForMe, stoppedOf, upcoming, waitingKey, workList, type AgentRow, type ProjectSummary } from "../../desktop";
 import { shallowEqual, useHubSelect, useSession, type ChatInfoProps } from "../../hubContext";
-import { waitsOnMe } from "../../lists";
 import { keyOf, refOf } from "../../projectKey";
 import { chatScreens } from "../../screen";
 import { space, TOUCH, type, useTheme } from "../../theme";
@@ -11,7 +10,7 @@ import { ConnectButton } from "../../ui/ConnectButton";
 import { DismissAsk } from "../../ui/DismissAsk";
 import { Icon } from "../../ui/Icon";
 import { orderNow } from "../agent/model";
-import { OpenModels } from "../../ui/OpenModels";
+import { OpenModels, useEndsStop } from "../../ui/OpenModels";
 import { artifactsShown } from "../artifacts/model";
 import { useNow } from "../time";
 import { invalidateAutomations, peekAutomations, readAutomations } from "./api";
@@ -105,6 +104,7 @@ export function SimpleInfo({ project, navigation }: { project: ProjectSummary; n
   const scheduled = useMemo(() => upcoming(schedules.value?.ok ? schedules.value.output.automations : [], now.nowMs), [schedules.value, now.nowMs]);
   const work = useMemo(() => workList(orders, checklist.value?.ok ? checklist.value.output.items : []), [orders, checklist.value]);
   const stopped = stoppedOf(chat);
+  const canEnd = useEndsStop(stopped);
   const current = waiting.value?.version === version ? waiting.value.messages : undefined;
   const requests = useMemo(() => requestsForMe(chat, messages, me, meRole === "owner" || meRole === "admin", current), [chat, messages, me, meRole, current]);
   const takeovers = useMemo(() => chatScreens(screens), [screens]);
@@ -125,7 +125,7 @@ export function SimpleInfo({ project, navigation }: { project: ProjectSummary; n
           </View>
           <View style={styles.request}>
             <Text style={[type.title3, { color: theme.label }]}>{stopped.line}</Text>
-            {waitsOnMe(chat, me) ? <View style={styles.options}><OpenModels /></View> : null}
+            {canEnd ? <View style={styles.options}><OpenModels stop={stopped} /></View> : null}
           </View>
         </View>
       ) : null}

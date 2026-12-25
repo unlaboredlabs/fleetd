@@ -55,5 +55,5 @@ export const keyFailed = (key: { readonly lastTest?: ClaudeHubApi["lastTest"] } 
 export const geminiKeyWords = (key: GeminiKey | undefined, ours = false): { value: string; footer?: string } => {
   if (key === undefined) return { value: "Not Set" };
   const sealed = sealedWords(key.sealedOn, ours);
-  return { value: "Set", footer: key.endpoint === undefined ? sealed : `${sealed} Sent through ${key.endpoint}.` };
+  return { value: key.lastTest?.ok === false ? "Failed" : "Set", footer: key.endpoint === undefined ? sealed : `${sealed} Sent through ${key.endpoint}.` };
 };

@@ -292,7 +292,7 @@ export function toThreadSummary(machineId: string, s: SessionSummary, prev: Summ
 }
 
 /** M4: a failure the node classed as a usage, rate or pool limit is a usage limit. */
-export const phase = (s: Summary) => (limitOfSummary(s) ? "usage_limited" : s.status);
+export const phase = (s: Summary, account?: string) => (limitOfSummary(s, account) ? "usage_limited" : s.status);
 
 function eventFor(p: string): EventType | undefined {
   switch (p) {
@@ -311,15 +311,16 @@ function eventFor(p: string): EventType | undefined {
 
 /**
  * The event a change from `prev` to `next` produces, if any. Unchanged phase and run produce none. Run ids:
- * undefined is unknown, null is no run.
+ * undefined is unknown, null is no run. `account`: the login it runs on, by key, which a refusal is read with.
  */
 export function transition(
   prev: [Summary, string | null | undefined] | undefined,
   next: [Summary, string | undefined],
+  account?: string,
 ): EventType | undefined {
-  const to = phase(next[0]);
+  const to = phase(next[0], account);
   if (!prev) return eventFor(to);
-  const from = phase(prev[0]);
+  const from = phase(prev[0], account);
   const [, prevRun] = prev;
   const newRun = typeof prevRun === "string" && next[1] !== undefined && prevRun !== next[1];
   if (from === to && !newRun) return undefined;
@@ -409,7 +410,7 @@ class Applier {
         : known?.activeRunId === activeRunId
           ? known.activeRunStarting
           : false);
-    const runStatus = phase(summary);
+    const runStatus = phase(summary, session.usageAccount);
     const limitedInputs = runStatus === "usage_limited" ? session.turnRunIds ?? known?.turnRunIds : undefined;
     const next: TrackedThread = {
       summary,
@@ -455,7 +456,7 @@ class Applier {
     }
     let kind: EventType | undefined;
     if (!(quietIfNew && !prev)) {
-      kind = transition(prev ? [prev[0], prev[1] === undefined ? undefined : prev[1]] : undefined, [summary, currentRun]);
+      kind = transition(prev ? [prev[0], prev[1] === undefined ? undefined : prev[1]] : undefined, [summary, currentRun], session.usageAccount);
       // A second prompt in the same run, raised before the hub saw it run again, is a new wait.
       if (kind === undefined && summary.status === "waiting" && known && next.pending?.requestId !== known.pending?.requestId) {
         kind = "waiting";

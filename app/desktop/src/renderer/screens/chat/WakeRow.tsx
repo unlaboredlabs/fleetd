@@ -18,7 +18,6 @@ import { useSteady } from "../../../shared/steady";
 import { leadLaneId } from "../../../shared/turnWords";
 import { accountAtLimit, askedAt, atWork, endedAt, lineKey, needsModel, STIR_MS, waitingFor, wakePose, wakeWords, workingLine, type Wake } from "../../../shared/wake";
 import { useData } from "../../src/data/react";
-import { waitsOnMe } from "../../src/data/selectors";
 import { projectKey, type DataState, type ProjectKey } from "../../src/data/store";
 import { Avatar, Popover, PopoverContent, PopoverTrigger, preloadable, preloadWhenIdle, retryChunk } from "../../ui";
 import { usePicture } from "../projects/ProjectAvatar";
@@ -29,6 +28,7 @@ import type { ProjectRef } from "./slots";
 import { useChatWake, useHubNow, useTransientStatus } from "./wake";
 import { Shimmer } from "./Shimmer";
 import s from "./wake.module.css";
+import { useEndsStop } from "../admin/role";
 import { ConnectModel, OpenModels } from "./ConnectModel";
 
 /** The size of the bot in the reply's place: its face reads at a glance, a step under a bubble's line pair. */
@@ -64,7 +64,7 @@ function ActivityStatus({ project, status }: { project: ProjectRef; status: Tran
   const key = projectKey(project);
   const summary = useData((d) => d.projects[key]);
   const picture = usePicture(summary);
-  const canEnd = useData((d) => status.stop !== undefined && waitsOnMe(d.chatStates[key], d.me));
+  const canEnd = useEndsStop(status.stop);
   const pose = status.tone === "danger" ? "error" : "idle";
   const toneClass = status.tone === "danger" ? s.statusDanger : status.tone === "warning" ? s.statusWarning : undefined;
   return (

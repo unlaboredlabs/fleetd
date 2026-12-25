@@ -70,6 +70,10 @@ export const isStickyStatus = (s: Pick<TransientStatus, "endsWait" | "tone">): b
 export const transientStatusExpiryMs = (s: TransientStatus | undefined): number | undefined =>
   s === undefined || isStickyStatus(s) ? undefined : s.receivedAtMs + TRANSIENT_STATUS_MS;
 
+/** Whether `me` can end a stop: whose own sign-in it is, else an owner or admin. A question open beside it changes nothing. */
+export const endsStop = (stop: ModelStop | undefined, me: string | undefined, admin: boolean): boolean =>
+  stop !== undefined && (stop.person === undefined ? admin : stop.person === me);
+
 /** Why the bot is stopped until a person acts (its model key has no credit, or its sign-in ended), as its hub says now. */
 export const stoppedOf = (state: Pick<ProjectChatState, "waitEndedNotice"> | undefined): ModelStop | undefined => state?.waitEndedNotice?.stop;
 

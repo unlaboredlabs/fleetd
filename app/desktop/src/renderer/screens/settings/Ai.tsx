@@ -108,6 +108,12 @@ const passed = (tried: Tried | undefined, last: ClaudeTest | undefined, nowMs: n
 
 const failedOnly = (tried: Tried | undefined): Tried | undefined => (tried !== undefined && "test" in tried && tried.test.ok ? undefined : tried);
 
+/** What ended one of a person's own sign-ins on a provider, as its last run was told. */
+const ownFailed = (me: PersonModel | undefined): Tried | undefined => {
+  const test = [me?.subscription, ...(me?.accounts ?? [])].find((account) => account?.lastTest?.ok === false)?.lastTest;
+  return test && { test };
+};
+
 const signOutWords = (team: boolean) =>
   team
     ? "Agents you start after this use the workspace's API key if you may use it. Otherwise, sign in again before you start work."
@@ -904,6 +910,7 @@ function GoogleRow({ planLater }: { planLater: ((company: Company) => void) | un
               <HubText>{`${refused.message} ${refused.fix}`}</HubText>
             </Notice>
           ) : null}
+          <TestResult tried={ownFailed(plan.me)} nowMs={nowMs} />
           <TestResult tried={failedOnly(row.tried) ?? (row.tried === undefined && admin && key?.lastTest !== undefined && !key.lastTest.ok ? { test: key.lastTest } : undefined)} nowMs={nowMs} />
           <Problem text={problem} />
         </>
@@ -1012,6 +1019,7 @@ function ProviderRow({ provider, status, plan, planLater }: {
               <HubText>{`${refused.message} ${refused.fix}`}</HubText>
             </Notice>
           ) : null}
+          <TestResult tried={ownFailed(plan.me)} nowMs={nowMs} />
           <TestResult tried={failedOnly(row.tried) ?? (row.tried === undefined && admin && key?.lastTest !== undefined && !key.lastTest.ok ? { test: key.lastTest } : undefined)} nowMs={nowMs} />
           <Problem text={problem} />
         </>

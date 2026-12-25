@@ -14,13 +14,14 @@ import { SimplePanel } from "./SimplePanel";
 vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "linux", fixture: null }));
 const dom = domRoot();
 
-const show = async (items: unknown[], automations: unknown[], more: { state?: object; orders?: unknown[]; waiting?: unknown[]; me?: string } = {}) => {
+const show = async (items: unknown[], automations: unknown[], more: { state?: object; orders?: unknown[]; waiting?: unknown[]; admin?: boolean } = {}) => {
   const state = { projectRef: project, lastSeq: 0, needsYou: false, leadWorking: false, ...more.state };
   const answers: Record<string, unknown> = {
     orders_board: { orders: more.orders ?? [] },
     chat_history: { messages: more.waiting ?? [], moreBefore: false, moreAfter: false, state },
     checklist_get: { projectRef: project, items, updatedAt: AT },
     automation_list: { automations },
+    hub_info: { version: "0.9.0", protocol: 1, busy: [], admin: more.admin ?? false, people: 3, me: { personId: "p_me", name: "Sam", role: more.admin ? "owner" : "member", createdAt: AT } },
   };
   const { hub, push } = fakeHub((tool) => Promise.resolve(tool in answers ? { ok: true as const, output: answers[tool] } : { ok: false as const, error: { code: "not_found", message: tool } }));
   const layer = createDataLayer(hub);
@@ -34,7 +35,7 @@ const show = async (items: unknown[], automations: unknown[], more: { state?: ob
   act(() => {
     push(live());
     push(snapshot(1));
-    layer.store.setState({ chatStates: { [projectKey(project)]: state }, me: more.me });
+    layer.store.setState({ chatStates: { [projectKey(project)]: state } });
   });
   for (let i = 0; i < 6; i++) await settle();
   return push;
@@ -108,19 +109,18 @@ it("keeps the bot's notes to itself out of a reminder it set, and shows what a p
   expect(dom.host.querySelectorAll("details button").length).toBe(2);
 });
 
-it("says a stopped bot stopped, with one way out for who can end it, and calls none of its work in progress", async () => {
+it.each([["owner", true, ["Open AI & models"]], ["member", false, []]] as const)("says a stopped bot stopped, with one way out for who can end it, and calls none of its work in progress: %s", async (_who, admin, buttons) => {
   const stop = { why: "credit", provider: "Claude", line: "Claude key is out of credit" };
-  const state = { needsYou: true, needsYouFor: ["p_owner"], waitEndedNotice: { at: AT, label: `Stopped: ${stop.line}.`, tone: "danger", stop } };
+  // Everyone's, as a question is open beside it: that lets nobody else end the stop.
+  const state = { needsYou: true, waitEndedNotice: { at: AT, label: `Stopped: ${stop.line}.`, tone: "danger", stop } };
   const orders = [{ workstreamId: "W1", projectRef: project, title: "Build the seating chart", state: "open", lanes: [], prs: [] }];
-  for (const [me, buttons] of [["p_owner", ["Open AI & models"]], ["p_member", []]] as const) {
-    await show([], [], { state, orders, me });
-    const [first] = dom.host.querySelectorAll("section");
-    expect(first?.querySelector("h2")?.textContent).toBe("Stopped");
-    expect(first?.textContent).toContain(stop.line);
-    expect([...(first?.querySelectorAll("button") ?? [])].map((x) => x.textContent)).toEqual(buttons);
-    expect(dom.host.textContent).not.toContain("In progress");
-    expect(dom.host.querySelector("[data-work]")?.textContent).toBe("Build the seating chart");
-  }
+  await show([], [], { state, orders, admin });
+  const [first] = dom.host.querySelectorAll("section");
+  expect(first?.querySelector("h2")?.textContent).toBe("Stopped");
+  expect(first?.textContent).toContain(stop.line);
+  expect([...(first?.querySelectorAll("button") ?? [])].map((x) => x.textContent)).toEqual(buttons);
+  expect(dom.host.textContent).not.toContain("In progress");
+  expect(dom.host.querySelector("[data-work]")?.textContent).toBe("Build the seating chart");
 });
 
 it("repeats only the question of a long bubble", async () => {

@@ -5,7 +5,7 @@
 // unit-tested.
 import { previewOf } from "./chatView";
 import { sealKey } from "./claude";
-import { botStage, cardOpen, chatItems, emptyChat, googleAsk, hasHidden, blockedStatus, isArchived, isChatVisible, leadLaneId, leadStart, notSent, requestWhat, rowSay, shellWord, stoppedOf, tilde, type BotStage, type Chat, type ChatItem, type ChatMessage, type CommandApprovalItem, type GoogleAsk, type HubError, type HumanRequest, type LeadStart, type PersonRef, type ProjectChatState, type ProjectSummary, type Proposal, type RowLine, type Waiting } from "./desktop";
+import { botStage, cardOpen, chatItems, emptyChat, googleAsk, hasHidden, blockedStatus, isArchived, isChatVisible, leadLaneId, leadStart, notSent, requestWhat, rowSay, shellWord, stoppedOf, tilde, type BotStage, type Chat, type ChatItem, type ChatMessage, type CommandApprovalItem, type GoogleAsk, type HubError, type HumanRequest, type LeadStart, type ModelStop, type PersonRef, type ProjectChatState, type ProjectSummary, type Proposal, type RowLine, type Waiting } from "./desktop";
 import { unreadCount, type Prefs } from "./prefs";
 import { keyOf, newerCopy, sameJson, sayable, type Key, type State } from "./store";
 
@@ -99,6 +99,9 @@ export const waitsOnOther = (s: Pick<State, "requests" | "me">, requestId: strin
 /** Whether a chat's lead waits on you: it needs someone, and you are among those it is for (`needsYouFor`), or no one in particular. */
 export const waitsOnMe = (chat: ProjectChatState | undefined, me: string | undefined): boolean =>
   chat?.needsYou === true && (chat.needsYouFor === undefined || me === undefined || chat.needsYouFor.includes(me));
+
+/** Where a stop ends when it isn't on this app's Connect a model, which takes only the workspace's keys: a person's own sign-in. */
+export const endsElsewhere = (stop: ModelStop): string | undefined => (stop.person === undefined ? undefined : "Sign in again in fleetd on a computer.");
 
 /**
  * Whether a chat waits on you, the one answer for all that says so: its row's place, line and dot, the Needs You filter

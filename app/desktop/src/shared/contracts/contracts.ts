@@ -3584,6 +3584,8 @@ export type ChatStatusLine = {
  */
 export type ModelStop = {
   line: string;
+  /** In a chat's state, whose own sign-in it is: only they end it. Absent: an owner or admin does. */
+  person?: PersonId;
   /** Whose settings end it: "claude", "openai", "google", "xai", or an added endpoint's "@<id>". */
   provider: string;
   /** `credit`: no money left on the key; `key`: the key is refused; `signed_out`: a person's sign-in ended. */

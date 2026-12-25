@@ -1333,7 +1333,7 @@ export class Chat {
     const fixers = stopped === undefined ? [] : stopped.person !== undefined ? [stopped.person] : this.admins();
     const waits = waitsFor(stopped && fixers.length === 0 ? [undefined] : [...parts.waiting, ...fixers], isOnHub);
     const waitEndedNotice: ChatWaitNotice | undefined = stopped
-      ? { label: stopped.label, tone: "danger", at: stopped.since, stop: stopped.stop }
+      ? { label: stopped.label, tone: "danger", at: stopped.since, stop: { ...stopped.stop, ...(stopped.person !== undefined ? { person: stopped.person } : {}) } }
       : !leadWorking &&
       rawNotice !== undefined &&
       rawNotice.stop === undefined &&

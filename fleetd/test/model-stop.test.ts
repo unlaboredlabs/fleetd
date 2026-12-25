@@ -23,6 +23,7 @@ import { TaskRecords } from "../src/hub/tasks/records.ts";
 import { start as startUsage } from "../src/hub/usage/loops.ts";
 import { CHECK_BACKOFF_MS, STOP_OVER_MS } from "../src/hub/usage/state.ts";
 import { usage } from "../src/hub/usage/wire.ts";
+import { endsStop } from "../../app/desktop/src/shared/chatActivity.ts";
 import type { Task } from "../src/shared/contracts.ts";
 import type { SessionSummary } from "../src/shared/sessions.ts";
 import { PROJECT, testHub } from "./hub-helpers.ts";
@@ -78,7 +79,7 @@ async function rig(o: { account?: string; before?: (hub: Hub, at: string) => voi
   const passed = { at: at(), machineId: thread.machineId, ok: true } as const;
   // With the workspace's key set, a thread whose own login ended goes on there at once.
   if (account === "hub") accounts.putHubApi({ sealedOn, updatedAt: at(), lastTest: passed });
-  accounts.putSubscription(ola, { sealedOn, connectedAt: at(), lastTest: passed });
+  accounts.putSubscription(account === "hub" ? ola : account, { sealedOn, connectedAt: at(), lastTest: passed });
   accounts.setThreadAccountKey(thread.machineId, thread.threadId, account);
   leads(hub).records.leadPut({ projectRef: PROJECT, threadId: thread.threadId, startedAt: at(), sessionGeneration: 1 });
   link(hub).can = () => true;
@@ -146,6 +147,7 @@ test("a key out of credit stops the bot everywhere at once, and it goes on by it
 
   // One fact: the chat's line, its dot (for those who can fix the workspace's key), its row and the key's row.
   expect(see()).toMatchObject({ needsYou: true, for: [ola, ada], stop: OUT, row: { state: "waiting_on_you", blockedReason: OUT.line } });
+  expect(see().stop?.person).toBeUndefined();
   expect(see().row.usagePausedReason).toBeUndefined();
   expect(said()).toEqual([expect.objectContaining({ label: stopLine(OUT, true), stop: OUT })]);
   expect(accounts.hubApi()?.lastTest).toMatchObject({ ok: false, error: stopTest(OUT) });
@@ -199,12 +201,35 @@ test("a long turn the provider took ends the stop while it still runs, and a pas
   expect(sent).toEqual(["lead"]);
 });
 
-test("a person's own sign-in that ended is theirs alone to fix", async () => {
-  const { accounts, turn, see } = await rig({ account: ola });
+test.each([["their first", ola], ["a second one", `${ola}.${"0123456789abcdef".repeat(2)}`]])("a person's own sign-in that ended is theirs alone to fix: %s", async (_which, account) => {
+  const { accounts, turn, see } = await rig({ account });
   await turn("r1", "running");
   await turn("r1", "failed", { class: "auth", message: "401 OAuth token has expired" });
-  expect(see()).toMatchObject({ needsYou: true, for: [ola], stop: { why: "signed_out", line: "Claude sign-in ended" } });
-  expect(accounts.subscription(ola)?.lastTest?.ok).toBe(false);
+  expect(see()).toMatchObject({ needsYou: true, for: [ola], stop: { why: "signed_out", line: "Claude sign-in ended", person: ola } });
+  expect(accounts.subscription(account)?.lastTest?.ok).toBe(false);
+});
+
+test("a question open to everyone while the bot is stopped doesn't make everyone able to end the stop", async () => {
+  const { hub, turn, see } = await rig();
+  chat(hub).add(PROJECT, { author: "human", text: "Fix the header", delivery: "turn" });
+  chat(hub).add(PROJECT, { author: "lead", text: "Which logo should it use, the old one or the new one?", addressed: [] });
+  await turn("r1", "running");
+  await turn("r1", "failed", { class: "invalid_request", message: CREDIT });
+  // The question is anyone's, so the dot is too; who ends the stop is said on the stop itself.
+  const { needsYou, for: whom, stop } = see();
+  expect([needsYou, whom]).toEqual([true, undefined]);
+  expect([endsStop(stop, ola, true), endsStop(stop, bo, false)]).toEqual([true, false]);
+  expect(endsStop({ ...stop!, person: bo }, ola, true)).toBe(false);
+  expect(endsStop({ ...stop!, person: bo }, bo, false)).toBe(true);
+});
+
+test("a refusal of a person's own plan that is no stop is told as a failure, not lost as a pause", async () => {
+  const { hub, turn, see } = await rig({ account: ola });
+  await turn("r1", "running");
+  await turn("r1", "failed", { class: "invalid_request", message: CREDIT });
+  const ends = events(hub).page(0).events.filter((e) => e.type === "thread.failed" || e.type === "thread.usage_limited");
+  expect(ends.map((e) => [e.type, (e.data as { error?: { message?: string } }).error?.message])).toEqual([["thread.failed", CREDIT]]);
+  expect(see().stop).toBeUndefined();
 });
 
 test("a provider that doesn't answer stops nothing: no dot, no red line on the key", async () => {
