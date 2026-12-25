@@ -179,6 +179,9 @@ fn wanted(s: &App) -> Option<Show> {
     let held = held(s).unwrap_or(&none);
     let only = held.feed.only;
     let dms = only == Some(Kind::Messages);
+    // An agent's own page has what it wrote and got among its steps.
+    let one = super::panel::agent(s).filter(|_| tab == Tab::Agents && has_letters(s));
+    let one = one.map(|id| Some(id.to_string()));
     Some(Show {
         bot: s.open.clone()?,
         asks: tab == Tab::Plan,
@@ -188,7 +191,7 @@ fn wanted(s: &App) -> Option<Show> {
             only,
             types: types(only, &s.features).collect(),
         }),
-        letters: (past && dms).then(|| held.letters.of.clone()),
+        letters: (past && dms).then(|| held.letters.of.clone()).or(one),
         names: can(s, "names"),
     })
 }

@@ -11,6 +11,7 @@ use crate::face::{self, Mood};
 use crate::icons::{self, icon};
 use crate::kit::{self, Item, Menu, Selects, item};
 use crate::screens::files;
+use crate::screens::panel::pins;
 use crate::theme::{self, QUICK, Theme, Weight, radius};
 use crate::words;
 
@@ -233,7 +234,7 @@ fn line(s: &State, m: &Message, part: &Part, p: &Place, l: &Look) -> El {
             picture::strip(s, &run, l, most)
         }
         Some(block) => {
-            let drawn = blocks::block(s, block, part, &format!("{}.{}", p.key, p.part), m, l);
+            let drawn = blocks::block(s, block, part, &format!("{}.{}", p.key, p.part), Some(m), l);
             if wide { drawn.w(l.wide) } else { drawn.max_w(most) }
         }
         None => bubble(s, m, part, p, most, l),
@@ -472,7 +473,7 @@ pub(super) fn about(m: &Message, part: usize) -> (String, Option<Quote>) {
     (words.to_string(), (m.seq != 0).then_some(quote))
 }
 
-pub(super) fn menu(_: &State, words: &str, quote: Option<&Quote>) -> Vec<Item> {
+pub(super) fn menu(s: &State, words: &str, quote: Option<&Quote>) -> Vec<Item> {
     let mut items = Vec::new();
     if !words.is_empty() {
         let (plain, source) = (plain(words), words.to_string());
@@ -493,6 +494,17 @@ pub(super) fn menu(_: &State, words: &str, quote: Option<&Quote>) -> Vec<Item> {
                 .icon(&icons::REPLY)
                 .into(),
         );
+        let pinned = s.open.as_ref().and_then(|bot| pins::is(s, bot, &quote.id));
+        if let Some(pinned) = pinned {
+            let (says, glyph) = if pinned { ("Unpin", &icons::PIN_OFF) } else { ("Pin", &icons::PIN) };
+            let set = move |s: &mut State, _: &mut Tx| {
+                if let Some(bot) = &s.open {
+                    pins::set(s, bot, &quote.id, !pinned);
+                }
+            };
+            items.push(Item::Line);
+            items.push(item(says, set).icon(glyph).into());
+        }
     }
     items
 }

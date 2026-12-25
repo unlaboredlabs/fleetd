@@ -683,7 +683,7 @@ fn a_message_can_stop_the_step_the_bot_is_at() {
 
 /// "T5 finished" reads as what T5 is called, asked for once the workspace says it can name them, and leads to it.
 #[test]
-fn an_agent_is_read_by_its_name() {
+fn an_agent_is_read_by_its_name_and_opens() {
     let (mut rt, sent) = window(Message {
         id: "m1".into(),
         text: "T5".into(),
@@ -713,8 +713,17 @@ fn an_agent_is_read_by_its_name() {
     };
     hear(&mut rt, Event::Heard(calls::Heard::Agents(agents)));
     press(&mut rt, "say.m1.0");
-    // Its page is a part to come, which is said rather than nothing.
-    assert!(rt.state.toast.is_some());
+    rt.update(|s, tx| {
+        ui::poll(s, 1.2, tx);
+    });
+    let asked: Vec<_> = sent.try_iter().collect();
+    let opens = |c: &Command| match c {
+        Command::Ask(calls::Ask::Agents(calls::agents::Ask::Open(Some(page)))) => {
+            format!("{page:?}").contains("T5")
+        }
+        _ => false,
+    };
+    assert!(asked.iter().any(opens), "{asked:?}");
 }
 
 /// Nobody presses the field first: what is typed once a chat has opened is a message to that bot.
@@ -746,6 +755,49 @@ fn an_opened_chat_takes_the_keys() {
     rt.frame(1.5);
     typed(&mut rt, "And you");
     rt.update(|s, _| assert_eq!(s.drafts.get(&other).map(String::as_str), Some("And you")));
+}
+
+/// A bubble's menu says what is so now, and asks the hub for the other.
+#[test]
+fn a_message_is_pinned_from_its_menu() {
+    const REPLY: &str = "menu-3";
+    const PIN: &str = "menu-5";
+    let lead = |id: &str| Message {
+        id: id.into(),
+        seq: 1,
+        text: "Releases go out on Tuesdays".into(),
+        author: Author::Lead,
+        ..Message::default()
+    };
+    let (mut rt, sent) = window(lead("m1"));
+    let menu = |rt: &mut Runtime<State>| {
+        rt.update(|_, tx| tx.focus("say.m1.0", true));
+        rt.frame(1.1);
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: Default::default(),
+        });
+        rt.frame(1.1);
+    };
+    menu(&mut rt);
+    assert!(
+        rt.presented(REPLY).is_some() && rt.presented(PIN).is_none(),
+        "an older hub has no pins"
+    );
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Escape,
+        mods: Default::default(),
+    });
+    rt.update(|s, tx| {
+        s.hear(Event::Features(vec!["chat_find_pins".into()]), tx);
+        let none = calls::agents::Heard::Pins(bot(), Ok(Vec::new()));
+        s.hear(Event::Heard(calls::Heard::Agents(none)), tx);
+    });
+    rt.frame(1.1);
+    menu(&mut rt);
+    press(&mut rt, PIN);
+    let pins = |c: Command| matches!(c, Command::Ask(calls::Ask::Agents(calls::agents::Ask::Pin { message, pinned: true, .. })) if message == "m1");
+    assert!(sent.try_iter().any(pins));
 }
 
 /// Rune draws a field's further lines over what is below it unless a box that scrolls holds them.
