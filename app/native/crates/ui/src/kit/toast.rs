@@ -36,13 +36,24 @@ pub struct Toast {
     tone: Tone,
     action: Option<(String, Run)>,
     gone: Option<Run>,
-    /// How long it still stays, and since when that runs, on the window's clock; `None` while it is held.
+    /// How long it still stays.
     left: f64,
-    since: Option<f64>,
+    /// As each window has it: the app's own, then the screen's.
+    windows: [Window; 2],
     pointed: bool,
     focused: bool,
-    /// The window is in the background. The view knows, and the view can't change the state.
+}
+
+/// Every window has a clock of its own, so each takes off only the time it was itself in front.
+struct Window {
+    /// Since when its time runs, on this window's clock; `None` while it is held.
+    since: Option<f64>,
+    /// In the background, or it hasn't shown it yet. The view knows, and the view can't change the state.
     away: Cell<bool>,
+}
+
+fn index(window: Option<&str>) -> usize {
+    usize::from(window == Some(screens::sessions::WINDOW))
 }
 
 const STAYS: f64 = 6.0;
@@ -84,10 +95,12 @@ impl Toast {
             action: None,
             gone: None,
             left: STAYS,
-            since: None,
+            windows: [(); 2].map(|()| Window {
+                since: None,
+                away: Cell::new(true),
+            }),
             pointed: false,
             focused: false,
-            away: Cell::new(false),
         }
     }
 
@@ -159,34 +172,43 @@ pub(crate) fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let Some(toast) = &mut s.toast else {
         return ran;
     };
-    if toast.pointed || toast.focused || toast.away.get() {
-        if let Some(since) = toast.since.take() {
-            toast.left -= now - since;
-        }
+    let window = &mut toast.windows[index(tx.window_key())];
+    if let Some(since) = window.since.take() {
+        toast.left -= now - since;
+    }
+    if toast.pointed || toast.focused || window.away.get() {
         tx.cancel_wake(crate::wake::TOAST);
         return ran;
     }
-    let since = *toast.since.get_or_insert(now);
-    let left = since + toast.left - now;
-    if left <= 0.0 {
+    if toast.left <= 0.0 {
         close(s, tx);
         return true;
     }
-    tx.wake_after_key(crate::wake::TOAST, Duration::from_secs_f64(left));
+    window.since = Some(now);
+    tx.wake_after_key(crate::wake::TOAST, Duration::from_secs_f64(toast.left));
     ran
+}
+
+/// The screen's window opens anew, and its clock starts again.
+pub(crate) fn opens(s: &mut State) {
+    if let Some(toast) = &mut s.toast {
+        toast.windows[1].since = None;
+    }
 }
 
 /// It waits for whoever is at another window.
 pub(crate) fn front(s: &mut State, on: bool, tx: &mut Tx) {
     if let Some(toast) = &s.toast {
-        toast.away.set(!on);
+        toast.windows[index(tx.window_key())].away.set(!on);
         soon(tx);
     }
 }
 
 pub(crate) fn layer(s: &State, cx: &mut Cx<State>) -> Option<El> {
     let toast = s.toast.as_ref()?;
-    toast.away.set(!cx.window_focused());
+    toast.windows[index(cx.window_key())]
+        .away
+        .set(!cx.window_focused());
     let t = theme::of(cx);
     let (w, h) = cx.window_size();
     let mut words = col().grow(1.0).min_w(0.0).gap(2.0).child(

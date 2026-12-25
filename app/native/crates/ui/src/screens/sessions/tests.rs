@@ -3,7 +3,7 @@
 use std::sync::mpsc::{Receiver, channel};
 
 use link::calls::screens::{
-    Act, Ask, Asked, Button, Control, Count, EndedAsking, File, Heard, Host, Input, Kept, Kind, List, Live, New, Picture, Press, Recorded, Session,
+    Act, Ask, Asked, Button, Control, Count, Download, EndedAsking, File, Heard, Host, Input, Kept, Kind, List, Live, New, Picture, Press, Recorded, Session,
     State as Runs, Wait,
 };
 use link::conn::CallError;
@@ -14,7 +14,7 @@ use link::wire::{Time, Wire};
 use rune::{Cx, Env, Key, KeyEvent, Mods, PhysicalInput, PhysicalKeyCode, PointerButton, Runtime, col, row, ClipboardContent};
 
 use super::tape::tests::{ACTIONS, DOM};
-use super::{State, hands, replay, heard, show, still};
+use super::{State, Where, hands, replay, heard, show, still};
 use crate::State as App;
 use crate::screens::{Part, Place, Screen};
 
@@ -330,6 +330,28 @@ fn an_address_goes_with_enter_and_escape_brings_the_pages_own_back() {
 }
 
 #[test]
+fn what_comes_late_of_the_screen_before_says_nothing_of_this_one() {
+    let mut w = window(mine(session("S1")));
+    let live = |session: &str, url: &str| {
+        Heard::Live(Live {
+            session: session.into(),
+            control: Control::Human,
+            width: 960,
+            height: 600,
+            url: Some(url.into()),
+        })
+    };
+    heard(&mut w.rt.state, live("S1", "https://shop.example.com/"));
+    heard(&mut w.rt.state, live("S0", "https://before.example.com/"));
+    heard(&mut w.rt.state, Heard::Away { session: "S0".into(), machine: "lab".into() });
+    let me = &w.rt.state.screens.sessions;
+    assert_eq!(me.here.address.text, "https://shop.example.com/");
+    assert!(me.live.as_ref().is_some_and(|l| l.session == "S1") && me.away.is_none());
+    heard(&mut w.rt.state, Heard::Away { session: "S1".into(), machine: "lab".into() });
+    assert_eq!(w.rt.state.screens.sessions.away.as_deref(), Some("lab"));
+}
+
+#[test]
 fn a_phone_is_pressed_looked_closer_at_and_then_takes_hands_again() {
     let mut w = window(iphone());
     w.press("phone.home");
@@ -562,6 +584,30 @@ fn steps_that_cant_be_read_say_so_and_are_asked_for_again() {
     assert!(!w.there("replay.again.actions") && w.there("step.5"));
 }
 
+#[test]
+fn a_video_that_cant_be_read_leaves_the_steps_to_go_through_and_comes_back() {
+    let mut x = ended();
+    let video = Recorded { file: File::Video, bytes: 900 };
+    x.files.push(video);
+    let mut w = window(x);
+    w.reads();
+    assert!(w.replay().broken.is_none() && !w.there("step.2"), "the video leads, its steps are folded");
+    let why = Heard::Unread {
+        session: "S1".into(),
+        file: File::Video,
+        why: CallError::offline(),
+    };
+    heard(&mut w.rt.state, why);
+    w.settles();
+    assert_eq!(w.replay().broken, Some("Its video isn’t here."));
+    w.press("step.2");
+    assert_eq!(w.replay().at, 2_000.0);
+    w.told();
+    w.press("replay.again.video");
+    assert!(matches!(&w.told()[..], [Ask::Read { file: File::Video, from: 0, .. }]));
+    assert!(w.replay().broken.is_none() && !w.there("replay.again.video"));
+}
+
 /// The whole window, a chat open in it.
 fn chat(size: (f32, f32)) -> Runtime<App> {
     app(size, vec![session("S1")]).0
@@ -702,7 +748,7 @@ fn a_new_screen_opens_on_its_computer_and_then_shows() {
     d.pass();
     assert!(!d.there());
     let open = d.rt.state.screens.sessions.open.as_ref().expect("the new one");
-    assert_eq!((open.session.as_str(), open.beside), ("S2", true));
+    assert_eq!((open.session.as_str(), open.at), ("S2", Where::Beside));
 }
 
 #[test]
@@ -916,4 +962,221 @@ fn the_live_ones_show_in_a_strip_over_the_message_box() {
     rt.update(|s, _| listed(s, Vec::new(), Vec::new()));
     pass(&mut rt, 20.0);
     assert!(rt.presented("screens.live").is_none());
+}
+
+#[test]
+fn what_was_downloaded_is_sent_to_the_chat_once() {
+    let mut x = ended();
+    let file = |name: &str| Download { at: Time(2_000), bytes: 4_200, name: name.into() };
+    x.downloads = vec![file("invoice.pdf"), file("export.csv")];
+    let bot = x.bot.clone();
+    let mut w = window(x);
+    // A day after its end its computer has none of them any more.
+    assert!(!w.there("download.invoice.pdf"));
+    w.rt.state.shell.now = Some(20_000);
+    w.rt.invalidate();
+    w.frames();
+    w.press("download.invoice.pdf");
+    let send = Act::SendDownload { session: "S1".into(), name: "invoice.pdf".into() };
+    assert_eq!(w.acts(), std::slice::from_ref(&send));
+    w.press("download.invoice.pdf");
+    assert!(w.acts().is_empty(), "one on its way isn't sent again");
+
+    let why = CallError { code: "gone".into(), message: "The computer is off.".into(), fix: None, reason: None };
+    heard(&mut w.rt.state, Heard::Did(Box::new(send.clone()), Err(why)));
+    assert!(w.rt.state.toast.is_some());
+    w.rt.invalidate();
+    w.frames();
+    w.press("download.invoice.pdf");
+    assert_eq!(w.acts(), std::slice::from_ref(&send));
+    heard(&mut w.rt.state, Heard::Did(Box::new(send), Ok(())));
+    w.rt.invalidate();
+    w.frames();
+    w.press("download.invoice.pdf");
+    assert!(w.acts().is_empty(), "nor one that went");
+
+    // Its chat has it: it leaves the list.
+    let there = link::model::File { name: "invoice.pdf".into(), ..Default::default() };
+    let s = &mut w.rt.state;
+    s.open = Some(bot);
+    s.messages = vec![link::model::Message { at: 15_000, files: vec![there], ..Default::default() }];
+    w.rt.invalidate();
+    w.frames();
+    assert!(!w.there("download.invoice.pdf") && w.there("download.export.csv"));
+}
+
+#[test]
+fn a_screen_moves_to_a_window_of_its_own_and_the_next_one_opens_there() {
+    let (mut rt, sent) = app((1400.0, 900.0), vec![session("S1"), session("S2")]);
+    let none = link::calls::agents::Heard::Agents { of: None, rows: Vec::new(), old: false, ahead: 0 };
+    rt.state.apply(Event::Heard(link::calls::Heard::Agents(none)));
+    rt.update(|s, tx| crate::screens::go(s, Place::Live(session("S1").bot, "S1".into()), tx));
+    pass(&mut rt, 1.0);
+    acts(&sent);
+    let at = "https://shop.example.com/";
+    let live = Live { session: "S1".into(), control: Control::Agent, width: 960, height: 600, url: Some(at.into()) };
+    heard(&mut rt.state, Heard::Live(live));
+    click(&mut rt, "screen.window", 2.0);
+    assert_eq!(rt.state.screens.sessions.here.address.text, at, "its address goes with it");
+    assert_eq!(acts(&sent), [Act::Take("S1".into())], "it is moved to be used");
+    // The app's own window has its list again, and the screen goes on being watched.
+    assert!(rt.presented("screen.stage").is_none(), "it left the app's own window");
+    assert!(rt.presented("screens.row.S1").is_some(), "the list is there again");
+    assert_eq!(rt.state.screens.sessions.sent.watch.as_deref(), Some("S1"));
+
+    let mut s = rt.state;
+    heard(&mut s, Heard::Session(Box::new(mine(session("S1")))));
+    let mut own = Runtime::new(s, super::own::view, (1180.0, 820.0), Env::new(true, 1.0));
+    own.set_window_key(Some("screen"));
+    own.window_focus(true);
+    let pass = |rt: &mut Runtime<App>, from: f64| {
+        for i in 0..5 {
+            let now = from + 0.1 * f64::from(i);
+            rt.update_if(|s, tx| State::tick(s, now, tx));
+            rt.frame(now);
+        }
+    };
+    still(&own.state, picture("S1"));
+    pass(&mut own, 3.0);
+    assert!(own.presented("screen.stage").is_some() && own.presented("screen.back").is_none());
+    assert!(own.presented("screen.window").is_none() && own.presented("screen.give").is_some());
+
+    // Another opened from its row takes its place there, and the page is the same for the app's own window.
+    own.update(|s, _| s.screens.sessions.open(&session("S2").bot, "S2", Where::Beside));
+    pass(&mut own, 4.0);
+    assert!(super::own::out(&own.state));
+    assert_eq!(own.state.screens.sessions.sent.watch.as_deref(), Some("S2"));
+}
+
+#[test]
+fn the_steps_follow_a_recording_in_the_window_it_is_in() {
+    let mut w = window(ended());
+    w.reads();
+    let mut own = Runtime::new(std::mem::take(&mut w.rt.state), super::own::view, (1180.0, 200.0), Env::new(true, 1.0));
+    own.set_window_key(Some("screen"));
+    own.window_focus(true);
+    own.state.screens.sessions.open.as_mut().unwrap().at = Where::Window;
+    let pass = |rt: &mut Runtime<App>, from: f64| {
+        for i in 0..10 {
+            let now = from + 0.1 * f64::from(i);
+            rt.update_if(|s, tx| State::tick(s, now, tx));
+            rt.frame(now);
+        }
+    };
+    pass(&mut own, 1.0);
+    let sees = |rt: &Runtime<App>| rt.presented("step.5").is_some_and(|([_, y, _, high], ..)| y + high <= 200.0);
+    assert!(!sees(&own), "the last step is further down");
+    // The app's own window looks first.
+    own.state.screens.sessions.replay.as_mut().unwrap().at = 10_000.0;
+    w.rt.state = std::mem::take(&mut own.state);
+    pass(&mut w.rt, 2.0);
+    own.state = std::mem::take(&mut w.rt.state);
+    own.invalidate();
+    pass(&mut own, 3.0);
+    assert!(sees(&own));
+}
+
+/// The app's window, open for half a minute, and the screen's own, just opened: one state, and a clock for each.
+struct Two {
+    /// The state is in the one looked at last.
+    main: Box<Runtime<App>>,
+    own: Box<Runtime<App>>,
+    at: f64,
+}
+
+impl Two {
+    fn new() -> (Two, Receiver<Command>) {
+        let (mut main, sent) = app((1400.0, 900.0), vec![session("S1")]);
+        main.update(|s, tx| crate::screens::go(s, Place::Live(session("S1").bot, "S1".into()), tx));
+        pass(&mut main, 1.0);
+        click(&mut main, "screen.window", 2.0);
+        let mut own = Runtime::new(App::default(), super::own::view, (1180.0, 820.0), Env::new(true, 1.0));
+        own.set_window_key(Some("screen"));
+        let mut two = Two { main: Box::new(main), own: Box::new(own), at: 0.0 };
+        two.front(true);
+        acts(&sent);
+        (two, sent)
+    }
+
+    /// Runs `f` with the state in the screen's window.
+    fn in_own<R>(&mut self, f: impl FnOnce(&mut Runtime<App>) -> R) -> R {
+        std::mem::swap(&mut self.main.state, &mut self.own.state);
+        self.own.invalidate();
+        let r = f(&mut self.own);
+        std::mem::swap(&mut self.main.state, &mut self.own.state);
+        self.main.invalidate();
+        r
+    }
+
+    /// Goes to one of them.
+    fn front(&mut self, own: bool) {
+        self.lasts(0.2);
+        self.main.window_focus(!own);
+        self.in_own(|rt| rt.window_focus(own));
+        self.lasts(0.2);
+    }
+
+    fn lasts(&mut self, seconds: f64) {
+        let until = self.at + seconds;
+        while self.at < until {
+            self.at += 0.1;
+            let at = self.at;
+            self.in_own(|rt| {
+                rt.update_if(|s, tx| super::own::poll(s, at, tx));
+                rt.frame(at);
+            });
+            self.main.update_if(|s, tx| crate::poll(s, 30.0 + at, tx));
+            self.main.frame(30.0 + at);
+        }
+    }
+}
+
+#[test]
+fn a_toast_stays_its_time_in_the_screens_own_window() {
+    let (mut two, _sent) = Two::new();
+    two.main.state.toast = Some(crate::kit::Toast::new("Couldn’t save it", "").bad());
+    two.lasts(5.0);
+    assert!(two.main.state.toast.is_some(), "it can be read where it came up");
+    two.lasts(2.0);
+    assert!(two.main.state.toast.is_none());
+}
+
+#[test]
+fn a_toast_seen_in_both_windows_goes_after_its_time_and_does_what_it_held_back() {
+    let (mut two, _sent) = Two::new();
+    let toast = crate::kit::Toast::new("Deleted", "").action("Undo", |_, _| ()).gone(|s, _| s.shell.by_name = true);
+    two.main.state.toast = Some(toast);
+    two.lasts(3.0);
+    two.front(false);
+    two.lasts(3.0);
+    assert!(two.main.state.toast.is_some());
+    two.lasts(3.0);
+    assert!(two.main.state.toast.is_none() && two.main.state.shell.by_name);
+}
+
+#[test]
+fn a_new_screen_is_waited_for_by_one_clock_while_another_has_its_window() {
+    let (mut two, sent) = Two::new();
+    two.main.state.screens.sessions.hosts = None;
+    two.front(false);
+    two.main.update(|s, _| super::new::open(s));
+    two.lasts(0.5);
+    heard(&mut two.main.state, Heard::Hosts(Ok(Vec::<Host>::wire(Json::parse_str(HOSTS).unwrap()).unwrap())));
+    two.main.invalidate();
+    two.lasts(0.5);
+    let at = 30.0 + two.at;
+    let [x, y, w, h] = two.main.presented("screen.go").expect("its button").0;
+    two.main.pointer_down(x + w / 2.0, y + h / 2.0);
+    two.main.pointer_up(x + w / 2.0, y + h / 2.0);
+    two.main.frame(at);
+    two.lasts(0.5);
+    let opens = acts(&sent);
+    let [Act::Open(new)] = &opens[..] else { panic!("{opens:?}") };
+    heard(&mut two.main.state, Heard::Did(Box::new(Act::Open(new.clone())), Ok(())));
+    two.main.invalidate();
+    two.lasts(10.0);
+    let waits = |two: &Two| two.main.state.screens.sessions.new.is_some();
+    assert!(waits(&two), "the list may still say it");
+    two.lasts(6.0);
+    assert!(!waits(&two), "it didn't, in its fifteen seconds");
 }
