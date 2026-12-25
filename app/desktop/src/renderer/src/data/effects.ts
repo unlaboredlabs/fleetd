@@ -194,6 +194,8 @@ export const effectsOf = (event: HubEvent, machines: Readonly<Record<string, unk
   // list that offers or names its models.
   if (type === "ai_connections.changed")
     out.push({ tool: "ai_connections_get" }, { tool: "ai_connection_models_get" }, { tool: "ai_picks_get" }, { tool: "ai_models_get" }, { tool: "ai_chip_catalog" }, { tool: "setup_list" });
+  // A coding tool's flags or variables changed, or a start left one out: its page.
+  if (type === "tool_options.changed") out.push({ tool: "tool_options_get" });
   if (type === "lead.started" || type === "project.settings" || type === "ai_picks.changed") out.push({ tool: "profiles_list" });
   // A vault item made, changed, moved or deleted, or used (an audit row): the Vault's lists, the open item and its
   // activity; a card's label shows in Payments too.
