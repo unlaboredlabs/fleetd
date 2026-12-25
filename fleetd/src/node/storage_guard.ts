@@ -7,6 +7,7 @@ import { toolDaemon } from "./runner/host/reaper.ts";
 import { argsAndEnv, descendants, gone, statOf, table, type Proc } from "./runner/procs.ts";
 import { exec, homeDir } from "./util.ts";
 import { checkOutputs } from "./worktree/outputs.ts";
+import { fetched } from "./worktree/remade.ts";
 
 async function darwinUsers(paths: string[], checkout: string | undefined, uses: (value: string) => boolean, attached: (proc: Proc, env: string[]) => boolean): Promise<Proc[]> {
   const buf = new Uint8Array(ARGS_MAX);
@@ -172,6 +173,7 @@ export async function protectStorage(path: string, checkout = false): Promise<st
     if (!entry || (checkout && entry === join(real, ".git"))) continue;
     const root = dirname(entry);
     if (basename(entry) === "HEAD" && !existsSync(join(root, "objects"))) continue;
+    if (basename(entry) === ".git" && await fetched(root)) continue;
     const outputs = basename(entry) === ".git" && await backedUp(root) ? await checkOutputs(root, path) : undefined;
     if (!outputs || outputs.held) throw new Error(`Storage holds a repository without a verified backup: ${root}`);
     for (const file of outputs.paths) paths.push(join(path, relative(real, file)));
