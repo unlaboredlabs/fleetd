@@ -9,6 +9,7 @@ export type MacPersonalScreenPermissions = {
   readonly supported: boolean;
   readonly accessibility: boolean;
   readonly screenRecording: boolean;
+  readonly macOS?: number;
 };
 
 type NativePersonalTcc = {
@@ -45,6 +46,8 @@ export type MacPersonalTccDeps = {
   readonly platform?: NodeJS.Platform;
   readonly resourcesPath?: string;
   readonly addon?: NativePersonalTcc | null;
+  /** `process.getSystemVersion()`: "27.0". */
+  readonly systemVersion?: string;
   readonly openExternal?: (url: string) => Promise<void> | void;
 };
 
@@ -58,8 +61,9 @@ export function readMacPersonalPermissions(deps: MacPersonalTccDeps = {}): MacPe
     return { supported: false, accessibility: false, screenRecording: false };
   }
   const addon = deps.addon !== undefined ? deps.addon : loadAddon(deps.resourcesPath ?? process.resourcesPath);
+  const macOS = Number.parseInt(deps.systemVersion ?? process.getSystemVersion(), 10);
   if (!addon) {
-    return { supported: true, accessibility: false, screenRecording: false };
+    return { supported: true, accessibility: false, screenRecording: false, macOS };
   }
   try {
     const raw = addon.status();
@@ -67,9 +71,10 @@ export function readMacPersonalPermissions(deps: MacPersonalTccDeps = {}): MacPe
       supported: true,
       accessibility: raw.accessibility,
       screenRecording: raw.screenRecording,
+      macOS,
     };
   } catch {
-    return { supported: true, accessibility: false, screenRecording: false };
+    return { supported: true, accessibility: false, screenRecording: false, macOS };
   }
 }
 

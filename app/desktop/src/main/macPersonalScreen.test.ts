@@ -307,6 +307,66 @@ describe("macPersonalScreen.m security invariants", () => {
     }
   });
 
+  it("keeps the option it found alive once the list it was found in is gone", () => {
+    // Each look at an element's children makes new objects, held by their list alone.
+    const harness = [
+      "#include <stdio.h>",
+      "#include <stdlib.h>",
+      "#include <string.h>",
+      "typedef int BOOL; typedef long CFIndex; typedef const char NSString;",
+      "typedef struct Obj { int refs; const char *name; int secure; int n; struct Obj *items[4]; } Obj;",
+      "typedef Obj *AXUIElementRef; typedef Obj *CFArrayRef; typedef Obj NSArray;",
+      "static int gone;",
+      "static Obj *make(const char *name, int secure) { Obj *o = calloc(1, sizeof *o); o->refs = 1; o->name = name; o->secure = secure; return o; }",
+      "static Obj *CFRetain(Obj *o) { o->refs++; return o; }",
+      '// What is let go of keeps its memory, renamed, so a use of it shows.',
+      'static void CFRelease(Obj *o) { if (--o->refs > 0) return; gone++; o->name = "gone"; for (int i = 0; i < o->n; i++) CFRelease(o->items[i]); }',
+      "#define CFBridgingRetain(list) (list)",
+      "static CFIndex CFArrayGetCount(Obj *l) { return l->n; }",
+      "static Obj *CFArrayGetValueAtIndex(Obj *l, CFIndex i) { return l->items[i]; }",
+      "static NSArray *axCopyChildren(Obj *el) {",
+      '  Obj *l = make("list", 0);',
+      '  if (!strcmp(el->name, "Large")) { l->items[l->n++] = make("Password", 1); l->items[l->n++] = make("menu", 0); }',
+      '  if (!strcmp(el->name, "menu")) { l->items[l->n++] = make("Small", 0); l->items[l->n++] = make("Large", 0); }',
+      "  return l;",
+      "}",
+      "static BOOL axIsSecureElement(Obj *el) { return el->secure; }",
+      "static BOOL axIsNamed(Obj *el, NSString *name) { return !strcmp(el->name, name); }",
+      extractCFunction(helperSrc, "static AXUIElementRef copyDescendantNamed("),
+      "int main(void) {",
+      "  // A popup whose value is the option asked for: the option in its menu is the match, not the popup.",
+      '  Obj *popup = make("Large", 0);',
+      '  Obj *found = copyDescendantNamed(popup, "Large", 4);',
+      '  if (!found || found == popup || strcmp(found->name, "Large") || found->refs != 1) return 1;',
+      '  if (copyDescendantNamed(popup, "Password", 4) || copyDescendantNamed(popup, "Huge", 4)) return 2;',
+      '  if (copyDescendantNamed(popup, "Large", 1)) return 3;',
+      '  if (popup->refs != 1 || !gone) return 4;',
+      '  puts("OK");',
+      "  return 0;",
+      "}",
+    ].join("\n");
+    const dir = mkdtempSync(join(tmpdir(), "fleetd-mac-choose-"));
+    try {
+      const cPath = join(dir, "choose.c");
+      const binPath = join(dir, "choose");
+      writeFileSync(cPath, harness, "utf8");
+      execFileSync("cc", ["-x", "c", "-Wall", "-Wextra", "-Werror", cPath, "-o", binPath], { stdio: "pipe" });
+      expect(execFileSync(binPath, [], { encoding: "utf8", timeout: 5000 }).trim()).toBe("OK");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("waits for a browser's page at the first look, and for a page's menu to close after a choice", () => {
+    const tree = extractCFunction(helperSrc, "static NSDictionary *cmdTree(");
+    const looks = /for \(int i = 0; i < (\d+) && awaitPage && !treeHasWebArea\(tree\)[^{]*\{\s*usleep\((\d+) \* 1000\);/u.exec(tree);
+    // Chrome shows its page a good two seconds after it is first asked.
+    expect(Number(looks?.[1]) * Number(looks?.[2])).toBeGreaterThanOrEqual(3000);
+    const act = extractCFunction(helperSrc, "static NSDictionary *cmdAct(");
+    expect(act).toContain("copyDescendantNamed(menu ?: el, option, 4)");
+    expect(act.indexOf("menu = awaitMenuIn(holder, NO);")).toBeGreaterThan(act.indexOf("AXUIElementPerformAction(match, kAXPressAction)"));
+  });
+
   it("allows pointer actions over other visible apps and safe releases when fleetd is frontmost", () => {
     expect(helperSrc).toContain("frontmostAppIsSystemProtected()");
     expect(helperSrc).toContain("CGPoint upPt = (targetProtected && wasHeld) ? gHeldButtons[btn].pos : pt;");
