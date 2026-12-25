@@ -432,6 +432,7 @@ fn key(l: &Look, ready: bool, works: bool) -> El {
         .hover_fill(theme::toward(fill, rune::Color::BLACK, 0.12))
         .hover_motion(QUICK, QUICK)
         .focusable(true)
+        .preserve_focus_on_press(true)
         .on_press(send);
     if l.still { el } else { el.press_scale(0.97) }
 }

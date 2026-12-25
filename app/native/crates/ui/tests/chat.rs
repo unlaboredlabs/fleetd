@@ -1164,6 +1164,20 @@ fn the_field_is_still_yours_after_sending() {
 }
 
 #[test]
+fn a_click_on_send_leaves_the_field_yours() {
+    let (mut rt, sent) = window(Message::default());
+    press(&mut rt, "composer");
+    for words in ["one", "two"] {
+        rt.ime(rune::Ime::Commit(words.into()));
+        rt.frame(1.2);
+        press(&mut rt, "send");
+        let went = |c| matches!(c, Command::Send { say, .. } if say.text == words);
+        assert!(sent.try_iter().any(went), "{words}");
+        assert_eq!(focused(&rt).as_deref(), Some("composer"));
+    }
+}
+
+#[test]
 fn a_file_window_that_cant_open_says_so() {
     let (mut rt, _sent) = window(Message::default());
     press(&mut rt, "attach");
