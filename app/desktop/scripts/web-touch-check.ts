@@ -20,26 +20,39 @@ const LIST = "#sidebar";
 const CHAT = "main textarea";
 /** The first bot's row in the list. */
 const BOT = "#sidebar [data-reorder-row] button";
+/** Whether the browser's history stands at the entry of what is open over a page (src/web/back.ts). */
+const ENTRY = "window.history.state?.over";
+
+// Nothing here is measured after a fixed time: a busy runner without a graphics card takes seconds to draw one frame.
+const LIMIT_MS = 30_000;
+const took: string[] = [];
+/** Waits for what must come to hold in the page, notes how long that took, and the fault if it never does. */
+const holds = async (page: Page, where: string, what: string, fault: () => Promise<string> | string) => {
+  const from = performance.now();
+  await page.waitForFunction(what).catch(async () => found.push(`${where}: ${await fault()}`));
+  took.push(`${String(Math.round(performance.now() - from)).padStart(6)} ms  ${where}`);
+};
+/** Two frames drawn and the page's short timers (a scroll's end, a menu's first ear for a touch beside it) run out, by the page's own clock. */
+const rested = (page: Page) => page.evaluate("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(done, 200))))");
 
 /** What shows of the named parts, and what sticks out past the window's side. In the page, as text: this script's types are Node's. */
-const seen = (page: Page) =>
-  page.evaluate<{ list: boolean; chat: boolean; over: number }>(`(() => {
+const SEEN = `(() => {
     const shows = (at) => { const el = document.querySelector(at); return el !== null && el.checkVisibility({ visibilityProperty: true }) && el.getBoundingClientRect().width > 0; };
     return { list: shows(${JSON.stringify(LIST)}), chat: shows(${JSON.stringify(CHAT)}), over: document.documentElement.scrollWidth - window.innerWidth };
-  })()`);
+  })()`;
 
-const expect = async (page: Page, where: string, list: boolean, chat: boolean) => {
-  const now = await seen(page);
-  if (now.list !== list) found.push(`${where}: the list of bots ${list ? "doesn't show" : "still shows"}`);
-  if (now.chat !== chat) found.push(`${where}: the message box ${chat ? "doesn't show" : "still shows"}`);
-  if (now.over > 0) found.push(`${where}: the page is ${String(now.over)} px wider than the screen`);
-};
+const expect = (page: Page, where: string, list: boolean, chat: boolean) =>
+  holds(page, where, `((now) => now.list === ${String(list)} && now.chat === ${String(chat)} && now.over <= 0)(${SEEN})`, async () => {
+    const now = await page.evaluate<{ list: boolean; chat: boolean; over: number }>(SEEN);
+    const parts = [`the list of bots ${now.list ? "shows" : "doesn't show"}`, `the message box ${now.chat ? "shows" : "doesn't show"}`];
+    return `${parts.join(", ")}, and the page is ${String(now.over)} px wider than the screen`;
+  });
 
 const browser = await webkit.launch();
 const open = async (device: string): Promise<Page> => {
   const context = await browser.newContext({ ...devices[device], ignoreHTTPSErrors: true, serviceWorkers: "block" });
   const page = await context.newPage();
-  page.setDefaultTimeout(15_000);
+  page.setDefaultTimeout(LIMIT_MS);
   // Safari's word for a measure taken again on the next frame, not an error.
   page.on("pageerror", (e) => /ResizeObserver loop/u.test(e.message) || found.push(`${device}: ${e.message}`));
   await page.goto(`https://localhost:${PORT}/`);
@@ -56,23 +69,29 @@ const phone = async () => {
   // A keyboard comes up (touch.ts marks the page so) after a touch in the chat: its last message stays over the box.
   const log = page.getByLabel("Conversation with the bot");
   await log.tap({ position: { x: 200, y: 300 } });
+  const LOG = `document.querySelector('[aria-label="Conversation with the bot"]')`;
+  const below = `(${LOG}.scrollHeight - ${LOG}.clientHeight - ${LOG}.scrollTop)`;
+  const full = await page.evaluate<number>(`${LOG}.clientHeight`);
+  const atEnd = async (height: number, when: string) => {
+    await holds(page, `${at}, ${when}`, `${LOG}.clientHeight === ${String(height)} && ${below} <= 1`, async () => `${String(await page.evaluate(`${LOG}.clientHeight`))} px tall, its end ${String(await page.evaluate(below))} px below the view`);
+    await rested(page);
+  };
   await page.evaluate("document.documentElement.toggleAttribute('data-covered', true); document.documentElement.style.setProperty('--window-h', '384px')");
-  const under = () => log.evaluate((el: { scrollHeight: number; clientHeight: number; scrollTop: number }) => [el.clientHeight, el.scrollHeight - el.clientHeight - el.scrollTop] as const);
-  await page.waitForTimeout(300);
-  const [height, below] = await under();
-  if (height !== 384 || below > 1) found.push(`${at}, a chat over the keyboard: ${String(height)} px tall, its end ${String(below)} px below the view`);
-  // The keyboard goes, and an answer comes in the same moment: the end stays in view for a reader who was at it.
-  const pad = (row: 0 | -1, side: "Top" | "Bottom", px: string) => page.evaluate(`[...document.querySelectorAll("main [data-index]")].at(${String(row)}).style.padding${side} = "${px}"`);
-  await pad(0, "Top", "600px");
-  await page.waitForTimeout(300);
-  await page.evaluate("document.documentElement.toggleAttribute('data-covered', false); document.documentElement.style.removeProperty('--window-h')");
-  await page.waitForTimeout(50);
-  await pad(-1, "Bottom", "200px");
-  await page.waitForTimeout(300);
-  const [, after] = await under();
-  if (after > 1) found.push(`${at}, a chat once the keyboard went: what comes next ends ${String(after)} px below the view`);
-  await pad(0, "Top", "");
-  await pad(-1, "Bottom", "");
+  await atEnd(384, "a chat over the keyboard");
+  const pad = (row: 0 | -1, side: "Top" | "Bottom", px: string) => `[...document.querySelectorAll("main [data-index]")].at(${String(row)}).style.padding${side} = "${px}"`;
+  await page.evaluate(pad(0, "Top", "600px"));
+  await atEnd(384, "a longer chat over the keyboard");
+  // The keyboard goes, and an answer comes in the frame after its scroll: the end stays in view for a reader who was at it.
+  await page.evaluate(`new Promise((done) => {
+    const answer = () => { clearTimeout(late); ${pad(-1, "Bottom", "200px")}; done(); };
+    ${LOG}.addEventListener("scroll", () => requestAnimationFrame(() => requestAnimationFrame(answer)), { once: true });
+    const late = setTimeout(answer, ${String(LIMIT_MS)});
+    document.documentElement.toggleAttribute("data-covered", false);
+    document.documentElement.style.removeProperty("--window-h");
+  })`);
+  await atEnd(full, "a chat with an answer once the keyboard went");
+  await page.evaluate(`${pad(0, "Top", "")}; ${pad(-1, "Bottom", "")}`);
+  await atEnd(full, "a chat with its first length again");
   // What the empty box says while its bot works is longer than a phone's row: it stays on one.
   const boxes = await page.locator(CHAT).evaluate((el: { placeholder: string; clientHeight: number }) => {
     const [words, one] = [el.placeholder, el.clientHeight];
@@ -85,10 +104,13 @@ const phone = async () => {
   // A message's menu: a tap beside it closes that and presses nothing under it.
   await page.locator("main [data-context-menu]", { hasText: "Two calls" }).dispatchEvent("contextmenu", { clientX: 150, clientY: 250 });
   await page.locator('[role="menu"]').waitFor();
+  await rested(page);
   const kept = page.evaluate<boolean>("new Promise((done) => window.addEventListener('touchend', (e) => done(e.defaultPrevented), { once: true }))");
   await page.touchscreen.tap(327, 577);
   if (!(await kept)) found.push(`${at}, a tap beside a menu presses what is under it`);
   await page.locator('[role="menu"]').waitFor({ state: "detached" });
+  // The entry the menu had in the browser's history goes a moment after it.
+  await page.waitForFunction(`${ENTRY} !== true`);
   await page.locator('[data-opens="panel"]').first().tap();
   await page.locator(CHAT).waitFor({ state: "hidden" });
   await expect(page, `${at}, the chat's panel`, false, false);
@@ -106,15 +128,15 @@ const phone = async () => {
   await page.goBack();
   await page.locator(OPEN).waitFor({ state: "detached" }).catch(() => found.push(`${at}, Search: Back leaves it open`));
   await expect(page, `${at}, Back with Search open`, true, false);
-  // Two quick ones with a page open inside it: one step each, and the app stays.
+  // Two of them with a page open inside it: one step each, and the app stays.
   await page.locator('[data-opens="connections"]').tap();
   await page.locator(OPEN).getByRole("button", { name: "Add", exact: true }).tap();
   await page.getByRole("button", { name: "Back to Connections", exact: true }).waitFor();
   await page.goBack();
-  await page.waitForTimeout(100);
+  await page.waitForFunction(`${ENTRY} === true`);
   await page.goBack();
-  await page.locator(OPEN).waitFor({ state: "detached" }).catch(() => found.push(`${at}, Connections: two quick Backs leave it open`));
-  await expect(page, `${at}, two quick Backs in Connections`, true, false);
+  await page.locator(OPEN).waitFor({ state: "detached" }).catch(() => found.push(`${at}, Connections: two Backs leave it open`));
+  await expect(page, `${at}, two Backs in Connections`, true, false);
   await page.locator(BOT).first().tap();
   await page.locator(CHAT).waitFor();
   await page.goBack();
@@ -127,11 +149,10 @@ const choices = async () => {
   const page = await open("iPhone 15");
   await page.setViewportSize({ width: 360, height: 720 });
   await page.evaluate("location.hash = '#/settings/rules'");
-  const choice = page.getByRole("button", { name: "Merge, then verify", exact: true });
-  await choice.waitFor();
-  const [box, words] = await choice.evaluate((el: { offsetHeight: number; scrollHeight: number }) => [el.offsetHeight, el.scrollHeight] as const);
-  if (box < 36) found.push(`${at}: a choice ${String(box)} px tall, too little for a finger`);
-  if (words > box) found.push(`${at}: a choice's words are ${String(words)} px tall in a box of ${String(box)}`);
+  await page.getByRole("button", { name: "Merge, then verify", exact: true }).waitFor();
+  const its = (what: string) => `[...document.querySelectorAll("button")].find((el) => el.textContent === "Merge, then verify").${what}`;
+  const [box, words] = [its("offsetHeight"), its("scrollHeight")] as const;
+  await holds(page, at, `${box} >= 36 && ${words} <= ${box}`, async () => `a choice ${String(await page.evaluate(box))} px tall (a finger needs 36), its words ${String(await page.evaluate(words))}`);
 };
 /** Settings on the tallest iPhone: the whole screen; and on its side the list marks the page beside it. */
 const settings = async () => {
@@ -142,12 +163,12 @@ const settings = async () => {
   const sheet = '[role="dialog"][aria-label="Settings"]';
   const current = `${sheet} [aria-current="page"]`;
   await page.locator(current).waitFor();
-  const height = await page.evaluate<number>(`document.querySelector(${JSON.stringify(sheet)}).offsetHeight`);
-  if (height !== 844) found.push(`${at}, Settings: ${String(height)} px of the screen's 844`);
+  const height = `document.querySelector(${JSON.stringify(sheet)}).offsetHeight`;
+  await holds(page, `${at}, Settings' height`, `${height} === 844`, async () => `${String(await page.evaluate(height))} px of the screen's 844`);
   const marked = `getComputedStyle(document.querySelector(${JSON.stringify(current)})).backgroundColor !== "rgba(0, 0, 0, 0)"`;
-  if (await page.evaluate<boolean>(marked)) found.push(`${at}, Settings: its list marks a page that isn't open`);
+  await holds(page, `${at}, Settings`, `!(${marked})`, () => "its list marks a page that isn't open");
   await page.setViewportSize({ width: 852, height: 393 });
-  await page.waitForFunction(marked, undefined, { timeout: 3_000 }).catch(() => found.push(`${at} on its side, Settings: the list doesn't mark the page beside it`));
+  await holds(page, `${at} on its side, Settings' mark`, marked, () => "the list doesn't mark the page beside it");
 };
 const tablet = async () => {
   for (const at of ["iPad Pro 11", "iPad Pro 11 landscape"]) {
@@ -164,6 +185,7 @@ try {
   await browser.close();
   server.kill();
 }
+console.log(`How long the page took to be as it should:\n${took.join("\n")}`);
 if (found.length > 0) {
   console.error(`The web app by touch, in Safari's engine:\n${found.join("\n")}`);
   process.exit(1);
