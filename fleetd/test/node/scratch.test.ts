@@ -12,7 +12,7 @@ import { HostMonitors, sendMonitorRequest } from "../../src/node/runner/host/mon
 import { HostLink } from "../../src/node/runner/host_link.ts";
 import { CHECK_PID_FILE } from "../../src/node/runner/host/unpushed.ts";
 import { agentHomeDir } from "../../src/node/agent_home.ts";
-import { atWork, scratchBusy } from "../../src/node/storage_guard.ts";
+import { scratchBusy } from "../../src/node/storage_guard.ts";
 import { why } from "../../src/hub/link/guard.ts";
 import { diskRoom } from "../../src/hub/slots/sizing.ts";
 import { read } from "../../src/node/load/index.ts";
@@ -219,24 +219,20 @@ test.each(["send", "takeover"])("a %s arriving during idle release continues the
   }
 });
 
-test("a program left running is at work in its first hour, and after that while it runs a hundredth of the time", () => {
-  expect(atWork(3599, 0)).toBe(true);
-  expect(atWork(3600, 36)).toBe(true);
-  expect(atWork(86_400, 6 * 3600)).toBe(true);
-  // An idle browser's daemon on the devbox: 145 s of 29 hours.
-  expect(atWork(103_560, 145)).toBe(false);
-});
-
-test.skipIf(process.platform !== "linux")("a program that only waits keeps a scratch dir until its agent has ended for good and an hour is over", async () => {
+test.skipIf(process.platform !== "linux").each([
+  ["agent-browser's daemon, with the browser it opened,", false, "AGENT_BROWSER_DAEMON=1 exec -a agent-browser bash -c 'sleep 60 & echo; wait'"],
+  ["Codex's own code-mode program", false, "exec -a /opt/codex-code-mode-host bash -c 'echo; read x'"],
+  ["a command that only waits", true, "exec -a ssh bash -c 'echo; read x'"],
+])("%s keeps the scratch dir of an agent at work, and of a finished one: %p", async (_name, holds, command) => {
   const home = tempHome();
-  const left = Bun.spawn(["cat"], { env: { HOME: home.dir, PATH: process.env.PATH }, stdin: "pipe" });
-  const busy = (endedAt?: number) => scratchBusy([home.dir], 0, undefined, undefined, endedAt);
+  const left = Bun.spawn(["bash", "-c", command], { env: { HOME: home.dir, PATH: process.env.PATH }, stdin: "pipe", stdout: "pipe", detached: true });
+  const host = { protocol: 1, hostPid: process.pid, pid: process.pid, marker: "" };
   try {
-    expect(await busy()).toBe(true);
-    expect(await busy(Date.now())).toBe(true);
-    expect(await busy(Date.now() + 2 * 3600_000)).toBe(false);
+    await left.stdout.getReader().read();
+    expect(await scratchBusy([home.dir], 0, undefined, host)).toBe(true);
+    expect(await scratchBusy([home.dir], 0, undefined, host, true)).toBe(holds);
   } finally {
-    left.kill();
+    process.kill(-left.pid, "SIGKILL");
     await left.exited;
     home.done();
   }

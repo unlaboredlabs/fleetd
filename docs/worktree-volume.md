@@ -25,9 +25,9 @@ volume or the node home that holds scratch data. The workspace checks reported s
 against ended tasks and pending wakes before requesting the node's normal safe removal. Do not
 delete folders by age or by a local session's idle status.
 
-A program an ended agent left running keeps its folder while it is at work. On Linux, one that
-has run for an hour or more and used under 1% of a processor in that time only waits (a browser's
-daemon, a dev server): it ends with the agent.
+A program an ended agent left running keeps its folder. On Linux, helpers that never end by
+finishing don't (a browser tool's or phone tool's daemon, the message bus, a virtual screen,
+Codex's own helper): they end with the agent.
 
 On this volume the node shares a Bun download cache across a project's worktrees. It checks
 the cache ten minutes after startup and every six hours after that. Above 4 GiB, the node

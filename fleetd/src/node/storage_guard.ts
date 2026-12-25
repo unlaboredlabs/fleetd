@@ -3,7 +3,8 @@ import { readdir, readFile } from "node:fs/promises";
 import { basename, dirname, join, relative } from "node:path";
 import { ARGS_MAX, darwinEnvOf, peerSession } from "./lead/peer.ts";
 import type { Registration } from "./runner/host_link.ts";
-import { gone, statOf, table, type Proc } from "./runner/procs.ts";
+import { toolDaemon } from "./runner/host/reaper.ts";
+import { argsAndEnv, descendants, gone, statOf, table, type Proc } from "./runner/procs.ts";
 import { exec, homeDir } from "./util.ts";
 import { checkOutputs } from "./worktree/outputs.ts";
 
@@ -32,29 +33,19 @@ async function darwinUsers(paths: string[], checkout: string | undefined, uses: 
   });
 }
 
-/** A program left running for `lived` seconds that ran for `ran` of them: at work, unless it has hardly run in an hour or
- * more, as servers that nothing calls any more do (a browser's daemon, a virtual screen, a dev server: under 0.2%). */
-export const atWork = (lived: number, ran: number) => !(lived >= 3600 && ran < lived / 100);
-
-/** Whether `proc`, as of `now`, only waits. Linux only, where a session's end also ends what it left running. */
-function waits(proc: Proc, now: number): boolean {
-  if (proc.start === undefined) return false;
-  try {
-    const stat = readFileSync(`/proc/${proc.pid}/stat`, "utf8");
-    const close = stat.lastIndexOf(")");
-    // The pause of a loop that checks on something: the loop itself is looked at too.
-    if (stat.slice(stat.indexOf("(") + 1, close) === "sleep") return true;
-    const [user, system] = stat.slice(close + 2).split(" ").slice(11, 13).map(Number);
-    const uptime = Number(readFileSync("/proc/uptime", "utf8").split(" ")[0]);
-    return !atWork(uptime - proc.start / 100 + (now - Date.now()) / 1000, (user! + system!) / 100);
-  } catch {
-    return false;
-  }
+/** `users` but the helpers that never end by finishing, which nothing waits for: a tool's daemon with all it runs, and
+ * Codex's own code-mode program. */
+function working(users: Proc[], host?: Registration): Proc[] {
+  const daemons = users.filter(proc => toolDaemon(proc.pid));
+  const procs = daemons.length ? table() : [];
+  const helpers = new Set(daemons.flatMap(proc => [proc, ...descendants(procs, proc.pid)]).map(proc => proc.pid));
+  return users.filter(proc => !helpers.has(proc.pid) &&
+    !(host && proc.ppid === host.pid && basename(argsAndEnv(proc.pid)[0][0] ?? "") === "codex-code-mode-host"));
 }
 
-/** Whether a program uses the scratch or home at `paths`, but the agent's own `host`. `endedAt`: the time now, given
- * once the agent has ended for good. Then a program it left that only waits doesn't count: it ends with the agent. */
-export async function scratchBusy(paths: string[], drainMs = 0, checkout?: string, host?: Registration, endedAt?: number): Promise<boolean> {
+/** Whether a program uses the scratch or home at `paths`, but the agent's own `host`. With `ended`, given once the agent
+ * has ended for good, its helpers don't count (`working`): they end with it. */
+export async function scratchBusy(paths: string[], drainMs = 0, checkout?: string, host?: Registration, ended = false): Promise<boolean> {
   if (!paths.length || (process.platform !== "linux" && process.platform !== "darwin")) return false;
   const vars = paths.flatMap(path => [`HOME=${path}`, `TMPDIR=${path}`]);
   const uses = (value: string) => (value.startsWith("HOME=") || value.startsWith("TMPDIR=")) && vars.some(root => value === root || value.startsWith(`${root}/`));
@@ -69,7 +60,7 @@ export async function scratchBusy(paths: string[], drainMs = 0, checkout?: strin
     const users = await darwinUsers(paths, checkout, uses, attached);
     return users.length > 0 && (!drainMs || !(await gone(users, drainMs)) || await scratchBusy(paths, 0, checkout, host));
   }
-  const users: Proc[] = [];
+  let users: Proc[] = [];
   const pids = (await readdir("/proc")).map(Number).filter(pid => pid > 1 && pid !== process.pid);
   for (let offset = 0; offset < pids.length; offset += 32) {
     await Promise.all(pids.slice(offset, offset + 32).map(async pid => {
@@ -77,11 +68,12 @@ export async function scratchBusy(paths: string[], drainMs = 0, checkout?: strin
       const values = env?.split("\0");
       if (!values?.some(uses)) return;
       const proc = statOf(pid);
-      if (proc && !proc.zombie && !attached(proc, values) && (endedAt === undefined || !waits(proc, endedAt))) users.push(proc);
+      if (proc && !proc.zombie && !attached(proc, values)) users.push(proc);
     }));
-    if (users.length && !drainMs) return true;
+    if (users.length && !drainMs && !ended) return true;
   }
-  return users.length > 0 && (!(await gone(users, drainMs)) || await scratchBusy(paths, 0, checkout, host, endedAt));
+  if (ended) users = working(users, host);
+  return users.length > 0 && (!(await gone(users, drainMs)) || await scratchBusy(paths, 0, checkout, host, ended));
 }
 
 async function output(argv: string[]): Promise<string> {

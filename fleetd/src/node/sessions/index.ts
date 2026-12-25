@@ -733,7 +733,7 @@ export class SessionService {
     const name = scratchName(scratchOwner(row));
     const paths = [agentHomeDir(this.home, name), join(this.home, "tmp", name)];
     const host = this.#live.get(row.summary.sessionId)?.link.registration;
-    return scratchBusy(paths, ended ? 500 : 0, row.local.cwd, host, ended ? this.#now() : undefined);
+    return scratchBusy(paths, ended ? 500 : 0, row.local.cwd, host, ended);
   }
 
   private constructor(store: NodeStore, config: SessionConfig) {
