@@ -2,6 +2,7 @@
 // and which run the panel follows.
 import type { GlyphState } from "../../ui";
 import type { JoinHere, ThisComputer } from "../../../shared/joinHere";
+import { clock } from "../../../shared/clock";
 import type { MachineAddRun, MachineHost, SetupStep } from "../../../shared/contracts";
 import { machineIdFromHost } from "../projects/source";
 import { settingsPath } from "../../../shared/settingsPages";
@@ -155,7 +156,7 @@ export const machineIdProblem = (name: string): string | undefined => {
 
 /** "Works once, until 14:32." in the person's own clock. */
 export const untilLine = (expiresAt: string): string =>
-  `The code works once, until ${new Date(expiresAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.`;
+  `The code works once, until ${clock(expiresAt)}.`;
 
 /**
  * Where the paste line stands. Joined once its node is online: at once for a machine that was offline when the line

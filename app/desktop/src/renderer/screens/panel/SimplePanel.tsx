@@ -129,7 +129,8 @@ export function SimplePanel({ project, files }: { project: ProjectKey; files: bo
                 <span>{entry.name}{repeats ? <Repeat2 aria-label="Repeats" /> : null}</span>
               </summary>
               <div className={styles.detail}>
-                {entry.prompt !== entry.name ? <p>{entry.prompt}</p> : null}
+                {/* The bot's own prompt is its note to itself, not the reminder's words: only a person's is shown. */}
+                {entry.prompt !== entry.name && !entry.createdBy.startsWith("lead:") ? <p>{entry.prompt}</p> : null}
                 <Button variant="link" onClick={() => navigate({ id: "settings", tab: "automations", for: key })}>Manage schedule</Button>
               </div>
             </details>

@@ -1,13 +1,13 @@
-import { app, Menu, shell, type MenuItemConstructorOptions } from "electron";
+import { app, BrowserWindow, Menu, shell, type MenuItemConstructorOptions } from "electron";
 import type { MenuCommand } from "../shared/menu";
 import { RELEASE_BUILD } from "./build";
 import type { Opener } from "./opener";
+import { stepTextSize } from "./textSize";
 import { accelerator, isShortcutId } from "../shared/shortcuts";
 import { aboutVersions } from "../shared/updates";
 
 const REPO_URL = "https://github.com/unlaboredlabs/fleetd";
 const DOCS_URL = "https://fleetd.sh/docs";
-
 
 /**
  * A menu item that runs a palette command. Its key is shared/shortcuts.ts's: the renderer's keymap runs it, so a
@@ -20,8 +20,9 @@ const item = (opener: Opener, id: MenuCommand, label: string): MenuItemConstruct
   label,
   ...(isShortcutId(id) ? { accelerator: accelerator(id), registerAccelerator: process.platform === "darwin" } : {}),
   // With the window closed (macOS), a click opens it and runs the command once the page is up.
-  click: (_item, _window, event) => {
-    if (event.triggeredByAccelerator) return;
+  click: (_item, window, event) => {
+    // The page took the key, or let it go. With no window there was none to.
+    if (event.triggeredByAccelerator && window !== undefined) return;
     opener.command(id);
   },
 });
@@ -40,6 +41,11 @@ export const installMenu = (
   app.setAboutPanelOptions(aboutVersions(app.getVersion(), mac));
   const separator = { type: "separator" } as const;
   // The page's own updates status answers it (screens/updates), so a click never stacks a dialog.
+  const zoom = (label: string, accelerator: string, step: -1 | 0 | 1): MenuItemConstructorOptions => ({
+    label,
+    accelerator,
+    click: () => stepTextSize(BrowserWindow.getAllWindows(), step, mac),
+  });
   const updates = item(opener, "app.checkForUpdates", "Check for Updates…");
   const template: Array<MenuItemConstructorOptions> = [
     ...(mac
@@ -87,6 +93,8 @@ export const installMenu = (
         { role: "selectAll" },
         separator,
         item(opener, "chat.find", "Find in Chat"),
+        item(opener, "chat.findNext", "Find Next"),
+        item(opener, "chat.findPrevious", "Find Previous"),
       ],
     },
     {
@@ -102,6 +110,12 @@ export const installMenu = (
         separator,
         item(opener, "hub.previous", "Previous Workspace"),
         item(opener, "hub.next", "Next Workspace"),
+        separator,
+        zoom("Actual Size", "CmdOrCtrl+0", 0),
+        zoom("Zoom In", "CmdOrCtrl+Plus", 1),
+        // ⌘+ without its Shift, as every Mac app takes it.
+        { ...zoom("Zoom In", "CmdOrCtrl+=", 1), visible: false },
+        zoom("Zoom Out", "CmdOrCtrl+-", -1),
         separator,
         { role: "togglefullscreen" },
         // Reload and devtools only in dev and test builds: a reload drops the live view's state for nothing, and

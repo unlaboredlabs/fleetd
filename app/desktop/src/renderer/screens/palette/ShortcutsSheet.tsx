@@ -2,13 +2,14 @@
 
 import { Dialog as D } from "radix-ui";
 import { X } from "lucide-react";
-import { LOCAL_KEYS, SHORTCUTS, displayKeys, type Platform, type Shortcut } from "../../../shared/shortcuts";
+import { BROWSER_KEEPS, LOCAL_KEYS, SHORTCUTS, displayKeys, type Platform, type Shortcut } from "../../../shared/shortcuts";
 import { Button, Kbd, Text } from "../../ui";
+import { onWeb } from "../../src/web";
 import { useReturnFocus } from "./focus";
 import { closeOverlay } from "./state";
 import s from "./Palette.module.css";
 
-const ALL: readonly Shortcut[] = Object.values(SHORTCUTS);
+const ALL: readonly Shortcut[] = Object.entries(SHORTCUTS).flatMap(([id, sc]) => (onWeb() && BROWSER_KEEPS.has(id) ? [] : [sc]));
 /** In the table's own order, so the sheet follows the table. */
 const SECTIONS = [...new Set(ALL.map((sc) => sc.section))];
 

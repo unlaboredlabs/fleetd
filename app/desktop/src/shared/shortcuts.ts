@@ -23,8 +23,11 @@ export const SHORTCUTS = {
   "shortcuts.show": { keys: "Mod+/", title: "Keyboard Shortcuts", section: "General" },
   "composer.focus": { keys: "Mod+L", title: "Focus Composer", section: "General" },
   "chat.find": { keys: "Mod+F", title: "Find in Chat", section: "General" },
+  "chat.findNext": { keys: "Mod+G", title: "Find Next", section: "General" },
+  "chat.findPrevious": { keys: "Mod+Shift+G", title: "Find Previous", section: "General" },
   "sidebar.toggle": { keys: "Mod+B", title: "Toggle Sidebar", section: "General" },
   "panel.toggle": { keys: "Mod+Alt+B", title: "Toggle Panel", section: "General" },
+  "go:projects.add": { keys: "Mod+N", title: "New Bot…", section: "Bots" },
   ...jump,
   "project.previous": { keys: "Mod+[", title: "Previous Bot", section: "Bots" },
   "project.next": { keys: "Mod+]", title: "Next Bot", section: "Bots" },
@@ -41,6 +44,9 @@ export const SHORTCUTS = {
   "session.perf": { keys: "Mod+Shift+P", title: "Show or Hide Screen Performance", section: "Screens" },
 } as const satisfies Record<string, Shortcut>;
 
+/** Keys a browser keeps for itself (a new window), so the web app never gets them and names none for these. */
+export const BROWSER_KEEPS: ReadonlySet<string> = new Set<keyof typeof SHORTCUTS>(["go:projects.add"]);
+
 export type ShortcutId = keyof typeof SHORTCUTS;
 
 export const isShortcutId = (id: string): id is ShortcutId => Object.hasOwn(SHORTCUTS, id);
@@ -51,6 +57,10 @@ export const isShortcutId = (id: string): id is ShortcutId => Object.hasOwn(SHOR
  * platform's form. Titles in the menus' Title Case, as SHORTCUTS'.
  */
 export const LOCAL_KEYS: readonly { readonly where: string; readonly keys: readonly string[]; readonly title: string }[] = [
+  // The menu's own (main/textSize.ts); a browser has the same for its page.
+  { where: "General", keys: ["Mod++"], title: "Zoom In" },
+  { where: "General", keys: ["Mod+-"], title: "Zoom Out" },
+  { where: "General", keys: ["Mod+0"], title: "Actual Size" },
   { where: "Command Palette", keys: ["↑", "↓"], title: "Move the Selection" },
   { where: "Command Palette", keys: ["Enter"], title: "Run It" },
   { where: "Command Palette", keys: ["Mod+K"], title: "Show Its Other Actions" },
@@ -137,7 +147,8 @@ const MAC_SYMBOLS: Readonly<Record<string, string>> = { Mod: "⌘", Shift: "⇧"
 
 /** As people read it: "⇧⌘." on macOS (Apple's modifier order), "Ctrl+Shift+." elsewhere. */
 export const displayKeys = (keys: string, platform: Platform): string => {
-  const parts = keys.split("+");
+  // A last "+" is the key itself ("Mod++").
+  const parts = keys.split(/\+(?!$)/u);
   const last = parts.pop() ?? "";
   // A named key reads as its name ("Enter"), a letter in capitals.
   const key = CODES[last] !== undefined && /^[A-Z]/u.test(last) ? last : last.toUpperCase();

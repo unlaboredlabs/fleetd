@@ -103,7 +103,7 @@ A block that can't be drawn shows its data as a plain table under a line saying 
 
 ## Search {#search}
 
-Press ⌘F (Ctrl+F) in a chat. Search covers the whole chat, back to its first message.
+Press ⌘F (Ctrl+F) in a chat. Search covers the whole chat, back to its first message. Enter goes to the next match, Shift+Enter to the one before, and Escape closes it.
 
 - Words match the start of a word, in any order: `deplo friday` finds "Deployed on Friday".
 - Quotes find an exact phrase: `"staging password"`.

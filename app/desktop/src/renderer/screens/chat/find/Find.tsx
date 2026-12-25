@@ -1,7 +1,7 @@
 // The chat's search (⌘F): a glass field floating at the top row's end, over the conversation. Results come as you
 // type, newest first with your words marked, under it; filters are chips in the field, typed (`from:lead`, `has:link`,
 // `on:2026-10-14`) or picked from the list. Enter opens the selected hit in the chat; after that Enter and ⇧Enter (or
-// ↓ and ↑) step to the next older and newer one, with "3 of 48" at the field's end. Esc closes it, and the chat goes
+// ↓ and ↑, or ⌘G and ⇧⌘G from anywhere) step to the next older and newer one, with "3 of 48" at the field's end. Esc closes it, and the chat goes
 // back to where you were. The hub searches the whole chat (chat_find), asked on each key; until it answers, the list
 // holds what the messages already here have (atHand.ts), and says so when the hub couldn't answer.
 import { ChevronDown, ChevronUp, Search, X } from "lucide-react";
@@ -12,6 +12,7 @@ import { useDataLayer } from "../../../src/data/react";
 import { projectKey } from "../../../src/data/store";
 import { useNow } from "../../live/clock";
 import type { ProjectRef } from "../slots";
+import { useCommands } from "../../palette";
 import { whenOf, whoOf } from "../pins/pins";
 import { atHand } from "./atHand";
 import { asks, chipLabel, chipOf, countLabel, findInput, offers, withChip, type Chip, type Who } from "./model";
@@ -160,6 +161,15 @@ export function Find(props: FindProps) {
     }
     jump(next);
   };
+
+  // ⌘G and ⇧⌘G, wherever the focus is: with the list still open, the first press opens the hit it is on, as Enter does.
+  useCommands(
+    [
+      { id: "chat.findNext", title: "Find next", group: "actions", searchOnly: true, run: () => (opened === undefined ? jump(selected) : void step(1)) },
+      { id: "chat.findPrevious", title: "Find previous", group: "actions", searchOnly: true, run: () => void step(-1) },
+    ],
+    [],
+  );
 
   /** The field's new words and filters. */
   const change = (to: string, filters: readonly Chip[]) => {

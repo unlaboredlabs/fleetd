@@ -57,6 +57,7 @@ const fake = vi.hoisted(() => {
     platform: "linux",
     fixture: null,
     vibrancy: false,
+    hours24: null,
     softwareCompositing: () => Promise.resolve(false),
     version: "test",
     app: {

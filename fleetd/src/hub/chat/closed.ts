@@ -1,7 +1,8 @@
 // The stamp on the lead reply that closes an order, "Done in 3m 10s · 3 agents" (ChatMessage.closed): written onto the
 // reply as the lead's run ends, from the log (the order's workstream.done inside the run) and the order's record (its
 // start, its agents), so it reads the same after a reload as it did live. An order that had come to rest and was taken
-// up again counts from the request the reply answers, not from the day it opened.
+// up again counts from the request the reply answers, not from the day it opened. Time in which its agents only waited for
+// a computer isn't in it: nobody was doing anything.
 import type { Change, ChatClosed, ChatMessage, ProjectRef, Task } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { readWorkstream } from "../leads/records.ts";
@@ -87,10 +88,26 @@ const leadBusy = (hub: Hub, run: RunEnd, atMs: number): boolean =>
  */
 const REST_MS = 5 * 60_000;
 
+type Span = { from: number; to: number };
+
+/** How much of `spans` lies in `within`, counted once where they overlap. */
+function covered(spans: readonly Span[], within: Span): number {
+  let total = 0;
+  let upTo = within.from;
+  for (const s of [...spans].sort((a, b) => a.from - b.from)) {
+    const to = Math.min(s.to, within.to);
+    if (to <= upTo) continue;
+    total += to - Math.max(s.from, upTo);
+    upTo = to;
+  }
+  return total;
+}
+
 /**
  * The lead's run of `thread` ended with event `seq`: when it closed an order, its reply (the lead's newest message of
  * the run) carries the stamp, announced: the order's whole time and its agents (the tasks its lead started, its QA
- * reviews among them, never the train's reviews). When a message of the person's took the order up again, the time and
+ * reviews among them, never the train's reviews), without the time in which nothing of it went on but agents waiting to
+ * start. When a message of the person's took the order up again, the time and
  * the agents count from it: an order left open for weeks and closed in a minute reads "Done in 1m". That is the newest
  * one that came with the order at rest, its lead idle and, for REST_MS, no agent or train review of it at work and no
  * pull request of it on the train, among the one the reply answers and those whose turn started one of its agents (a
@@ -114,7 +131,7 @@ export function stampClosed(hub: Hub, r: ProjectRef, thread: string, seq: number
   if (!reply || reply.closed !== undefined) return false;
   const tasks = hub.db.all<{ data: string }>("SELECT data FROM tasks WHERE workstream_id = ?1", [order.workstreamId])
     .map((t) => JSON.parse(t.data) as Task)
-    .map((t) => ({ from: parseMs(t.createdAt) ?? 0, to: parseMs(t.endedAt ?? "") ?? Infinity, counts: t.kind !== "review" || t.qa === true }));
+    .map((t) => ({ from: parseMs(t.createdAt) ?? 0, began: parseMs(t.startedAt ?? ""), to: parseMs(t.endedAt ?? "") ?? Infinity, counts: t.kind !== "review" || t.qa === true }));
   const agents = tasks.filter((t) => t.counts);
   const changes = hub.db.all<{ data: string }>(
     `SELECT data FROM changes WHERE +machine_id = ?1 AND +project_id = ?2
@@ -128,9 +145,14 @@ export function stampClosed(hub: Hub, r: ProjectRef, thread: string, seq: number
     if (ms === undefined || ms <= Math.max(order.startMs, asked ?? 0) || ms > order.doneMs) continue;
     if (!work.some((t) => t.from <= ms && t.to + REST_MS > ms) && !leadBusy(hub, run, ms)) asked = ms;
   }
+  const whole = { from: asked ?? order.startMs, to: order.doneMs };
+  const atWork = [...changes, ...tasks.map((t) => ({ from: t.began ?? t.to, to: t.to }))];
+  // An agent that never started waited until it ended.
+  const waiting = tasks.map((t) => ({ from: t.from, to: t.began ?? t.to }));
+  const waited = covered([...atWork, ...waiting], whole) - covered(atWork, whole);
   const closed: ChatClosed = {
     workstreamId: order.workstreamId,
-    ms: order.doneMs - (asked ?? order.startMs),
+    ms: whole.to - whole.from - waited,
     agents: asked === undefined ? agents.length : agents.filter((a) => a.from > asked).length,
     since: isoMs(order.floor),
     until: isoMs(order.since),

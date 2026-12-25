@@ -19,13 +19,13 @@ const BLUR_CLICK_MS = 300;
 export const LOOK_EVERY_MS = 30_000;
 
 /** Where the popover goes: under the icon, centred on it, kept inside the screen; top right where the icon has no place (Linux). */
-export const popoverBounds = (icon: Rectangle, height: number, area: Rectangle): Rectangle => {
+export const popoverBounds = (icon: Rectangle, height: number, area: Rectangle, width = POPOVER_WIDTH): Rectangle => {
   // A screen with no room to speak of (no display at all, as headless) doesn't cap it.
   const tall = area.height > 200 ? Math.min(Math.round(height), area.height - 2 * GAP) : Math.round(height);
   const placed = icon.width > 0 && icon.height > 0;
-  const x = placed ? Math.round(icon.x + icon.width / 2 - POPOVER_WIDTH / 2) : area.x + area.width - POPOVER_WIDTH - GAP;
+  const x = placed ? Math.round(icon.x + icon.width / 2 - width / 2) : area.x + area.width - width - GAP;
   const y = placed ? icon.y + icon.height + GAP : area.y + GAP;
-  return { x: Math.max(area.x + GAP, Math.min(x, area.x + area.width - POPOVER_WIDTH - GAP)), y, width: POPOVER_WIDTH, height: tall };
+  return { x: Math.max(area.x + GAP, Math.min(x, area.x + area.width - width - GAP)), y, width, height: tall };
 };
 
 export interface MenuBarDeps {
@@ -155,7 +155,9 @@ export class MenuBar {
 
   #bounds(): Rectangle {
     const icon = this.#tray?.getBounds() ?? { x: 0, y: 0, width: 0, height: 0 };
-    return popoverBounds(icon, this.#height, this.#deps.area({ x: icon.x, y: icon.y }));
+    // The page says its height in its own px, which grow with the app's text size (textSize.ts).
+    const size = this.#popover?.isDestroyed() === false ? this.#popover.webContents.getZoomFactor() : 1;
+    return popoverBounds(icon, this.#height * size, this.#deps.area({ x: icon.x, y: icon.y }), Math.round(POPOVER_WIDTH * size));
   }
 }
 

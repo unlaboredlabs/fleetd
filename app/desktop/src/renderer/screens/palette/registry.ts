@@ -9,7 +9,9 @@
 //   palette is open, so a large list costs nothing the rest of the time.
 
 import { useEffect, useRef } from "react";
+import type { ProjectSummary } from "../../../shared/contracts";
 import type { ShortcutId } from "../../../shared/shortcuts";
+import type { HubView } from "../../src/data/hubs";
 
 /**
  * Listed in this order when nothing is typed; also the tie-break when two items score the same. Projects first:
@@ -40,6 +42,8 @@ export interface Command {
   readonly detail?: string;
   /** Extra words that should find it ("preferences" for Settings). */
   readonly keywords?: readonly string[];
+  /** The bot it opens, for its picture, and when you or it last wrote there (ISO): bots are listed by it. */
+  readonly bot?: { readonly project: ProjectSummary; readonly hub: HubView; readonly usedAt: string };
   /** Shown only once something is typed: a setting by its own name. */
   readonly searchOnly?: boolean;
   /** Read when the palette opens and when the key is pressed; false hides it and lets the key fall through. */

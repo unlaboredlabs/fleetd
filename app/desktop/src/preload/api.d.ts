@@ -36,6 +36,8 @@ export interface FleetdApi {
   readonly fixture: string | null;
   /** The window draws a translucent sidebar (macOS vibrancy): the page leaves the sidebar's background clear. */
   readonly vibrancy: boolean;
+  /** The system's own clock setting, 24-hour or 12-hour; null where the page's locale tells (the web app). */
+  readonly hours24: boolean | null;
   /**
    * Whether Chromium composites without a GPU, so every backdrop blur is drawn on the CPU each frame and the page's
    * glass goes solid. It answers once Chromium knows, which can be after the page has loaded (main/compositing.ts).
