@@ -18,6 +18,8 @@ export type Registration = {
   protocol: number;
   leadGroup?: true;
   liveOrderMask?: true;
+  /** Its OpenCode relay counts an answer done at its last event. A host without it fails most turns of OpenCode 2. */
+  doneAtLastEvent?: true;
   /** Its Claude takes a `boundary` message into the running turn. A host without it cuts the turn's calls for one. */
   boundaryJoins?: true;
   /** It knows background work's groups (../../shared/lead_groups.ts). A host without it is given none for that work. */
