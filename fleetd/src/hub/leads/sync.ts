@@ -489,7 +489,7 @@ export function drainQueuedChatWrites(hub: Hub, thread: ThreadRef, switching = f
     const dropped = hub.db.all<{ sent_ms: number | null; client_request_id: string }>(
       `DELETE FROM queued_writes WHERE machine_id = ? AND thread_id = ? AND (
         ? = 0 OR client_request_id LIKE 'fleetd-handoff:%' OR
-        CASE WHEN client_request_id LIKE 'chat:%:again:own' THEN 0 WHEN client_request_id LIKE 'chat:%' THEN sent_ms IS NULL ELSE sent_ms IS NOT NULL END)
+        CASE WHEN client_request_id LIKE 'chat:%:again:own%' THEN 0 WHEN client_request_id LIKE 'chat:%' THEN sent_ms IS NULL ELSE sent_ms IS NOT NULL END)
        RETURNING sent_ms, client_request_id`, [thread.machineId, thread.threadId, switching ? 1 : 0]);
     for (const row of dropped) if (row.sent_ms === null) recoveryExpired(hub, row.client_request_id);
   });

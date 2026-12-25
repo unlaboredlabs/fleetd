@@ -274,8 +274,9 @@ for (const how of ["changes model", "is started again"]) {
       await (how === "changes model" ? pick() : area.switchSoon(r));
       await until("the new session", () => area.get(r)!.threadId !== old);
       const next = { machineId, threadId: area.get(r)!.threadId };
-      await until("its own turn's end", () => node.store.runs(next.threadId).find((run) => run.id === sendRunId(next, request))?.status === "completed");
-      expect(runInput(hub, r, next, sendRunId(next, request))).toEqual(chatInput(message));
+      const again = sendRunId(next, `${request}:2`);
+      await until("its own turn's end", () => node.store.runs(next.threadId).find((run) => run.id === again)?.status === "completed");
+      expect(runInput(hub, r, next, again)).toEqual(chatInput(message));
       expect(node.store.runs(old).map((run) => run.status)).toEqual(["interrupted", "interrupted"]);
       expect(hub.db.all("SELECT * FROM queued_writes")).toEqual([]);
       const prompts = readFileSync(log, "utf8").split("\n").filter((line) => line.includes('"method":"session/prompt"'));
