@@ -1,18 +1,18 @@
 /**
  * The chat's cards in this app and in today's, on the same made-up data and seen from outside: turning through a chat of
  * cards, that chat at rest, and three new bots' cards while they are made.
- * `xvfb-run -a -s "-screen 0 1920x1200x24" bun bench/cards.ts [--rounds N] [--only ours|today] [--json FILE] [--shots PATH]`,
+ * `xvfb-run -a -s "-screen 0 1920x1200x24" bun bench/cards.ts [--rounds N] [--tries N] [--steal PERCENT] [--only ours|today] [--json FILE] [--shots PATH]`,
  * from app/native, after `cargo build --release -p probe -p ui --example scenes --bin probe`, and `pnpm build:test` in
  * app/desktop.
  */
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 
 type Numbers = Record<string, number>;
 
-const { values } = parseArgs({ options: { rounds: { type: "string", default: "3" }, only: { type: "string" }, json: { type: "string" }, shots: { type: "string" } } });
+const { values } = parseArgs({ options: { rounds: { type: "string", default: "3" }, tries: { type: "string", default: "8" }, steal: { type: "string", default: "5" }, only: { type: "string" }, json: { type: "string" }, shots: { type: "string" } } });
 const root = path.resolve(import.meta.dir, "..");
 const desktop = path.resolve(root, "../desktop");
 const scratch = mkdtempSync(path.join(tmpdir(), "native-cards-bench-"));
@@ -56,16 +56,39 @@ const probe = async (app: App, fixture: keyof App["bot"], name: string, parts: s
   return JSON.parse(out) as Numbers;
 };
 
-const median = (all: number[]) => all.toSorted((a, b) => a - b)[Math.floor(all.length / 2)] ?? Number.NaN;
-const results: Record<string, Record<string, Numbers>> = {};
-for (const [name, app] of Object.entries(apps)) {
-  if (values.only !== undefined && values.only !== name) continue;
-  const all: Record<string, Numbers[]> = { asks: [], bars: [] };
-  for (let i = 0; i < Number(values.rounds); i++) {
-    all.asks?.push(await probe(app, "inline-asks", `${name}-asks`, ["turn:cards", "turn:again", "rest"]));
-    all.bars?.push(await probe(app, "bars", `${name}-bars`, ["watch:7:6:bars"]));
+/** The processor's time that was used, and what a virtual machine's host kept for others while something here wanted it. */
+const processor = () => {
+  const [user = 0, nice = 0, system = 0, , , irq = 0, soft = 0, steal = 0] = readFileSync("/proc/stat", "utf8").split("\n", 1)[0]?.split(/\s+/).slice(1).map(Number) ?? [];
+  return { used: user + nice + system + irq + soft, steal };
+};
+
+/** One run with the machine to itself: a host that takes the processor away slows either app, so such a run is done again. */
+const quiet = async (...run: Parameters<typeof probe>): Promise<Numbers> => {
+  for (let i = 0; i < Number(values.tries); i++) {
+    const before = processor();
+    const numbers = await probe(...run).catch((e: unknown) => e as Error);
+    const after = processor();
+    const steal = after.steal - before.steal;
+    const stealPercent = Math.round((1000 * steal) / Math.max(1, steal + after.used - before.used)) / 10;
+    if (stealPercent > Number(values.steal)) console.error(`${run[2]}: again, the host took ${stealPercent} %`);
+    else if (numbers instanceof Error) throw numbers;
+    else return { ...numbers, stealPercent };
   }
-  results[name] = Object.fromEntries(Object.entries(all).map(([part, runs]) => [part, Object.fromEntries(Object.keys(runs[0] ?? {}).map((k) => [k, median(runs.map((n) => n[k] ?? Number.NaN))]))]));
+  throw new Error(`${run[2]}: the machine was never quiet`);
+};
+
+const median = (all: number[]) => all.toSorted((a, b) => a - b)[Math.floor(all.length / 2)] ?? Number.NaN;
+const chosen = Object.entries(apps).filter(([name]) => values.only === undefined || values.only === name);
+const all = Object.fromEntries(chosen.map(([name]) => [name, { asks: [] as Numbers[], bars: [] as Numbers[] }]));
+// In turns, so that both apps meet the same machine.
+for (let i = 0; i < Number(values.rounds); i++)
+  for (const [name, app] of chosen) {
+    all[name]?.asks.push(await quiet(app, "inline-asks", `${name}-asks`, ["turn:cards", "turn:again", "rest"]));
+    all[name]?.bars.push(await quiet(app, "bars", `${name}-bars`, ["watch:15:6:bars"]));
+  }
+const results: Record<string, Record<string, Numbers>> = {};
+for (const [name, parts] of Object.entries(all)) {
+  results[name] = Object.fromEntries(Object.entries(parts).map(([part, runs]) => [part, Object.fromEntries(Object.keys(runs[0] ?? {}).map((k) => [k, median(runs.map((n) => n[k] ?? Number.NaN))]))]));
   console.log(`${name}: ${JSON.stringify(results[name])}`);
 }
 rmSync(scratch, { recursive: true, force: true });

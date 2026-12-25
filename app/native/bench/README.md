@@ -14,7 +14,8 @@ What is measured here, on one machine and with the same made-up data as today's 
   scrolled and pointed at. Needs `app/desktop` built with `pnpm build:test` and
   `cargo build --release -p probe -p ui --example scenes --bin probe`. `clock.cjs` gives today's app the data's date.
 - `bun bench/cards.ts [--rounds N] [--only ours|today]`: turning through a chat of cards up and down, that chat at rest,
-  and three new bots' cards while they are made, both apps on the same made-up data. Needs what `pages.ts` needs.
+  and three new bots' cards while they are made, both apps in turns on the same made-up data. A run the machine's
+  host took more than 5 % of the processor from is done again (`--steal`, `--tries`). Needs what `pages.ts` needs.
 - `bun bench/setup.ts [--rounds N] [--only ours|today] [--page start|newbot|automations|skills|skill]`: New bot, 60
   automations and 80 skills, the same way: opened, scrolled and left alone; Get started only left alone.
 - `window/`: the smallest window with fleetd's list and the long chat (1,550 messages), and the almost empty windows
