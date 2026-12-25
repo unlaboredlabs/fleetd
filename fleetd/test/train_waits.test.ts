@@ -91,7 +91,7 @@ test("a check that fails on main and on its re-run opens one fix order, and is n
 // --- Stacked PRs merged into another open PR's branch open no fix order; they tell that PR's writer instead ---
 
 function watchEarlierMerge(k: Kit, number: number, base: string): string {
-  pushTo(k, base, { "sub.txt": "sub\n" });
+  pushTo(k, base, { "sub.txt": `sub ${number}\n` });
   const sha = k.gh.headOf(base)!;
   k.train.records.ensureTrain(REPO, PROJECT, k.clock.ms);
   watchMerge(k.train, REPO, base, sha, `https://github.com/${REPO}/pull/${number}`);
@@ -143,3 +143,126 @@ test("multiple red checks on a base PR's branch (not yet on the train) coalesce 
 });
 
 // --- #1345: the train's waits survive a hub restart ---
+
+// --- No fix order for an older commit once a newer commit on main already passed the check ---
+
+test("a late failure on older commits opens no fix order once a newer commit on main already passed the check", async () => {
+  const k = kit();
+  k.gh.required = ["unit"];
+  k.trainFile([]);
+  const bySha = new Map<string, Record<string, unknown>[]>();
+  k.gh.runs = (ref) => bySha.get(k.gh.headOf(ref) ?? ref) ?? [job(1, 1, "unit", "success")];
+
+  const old1 = watchEarlierMerge(k, 101, "main");
+  bySha.set(old1, [job(10, 40, "unit", "success"), job(101, 40, "pin", "failure")]);
+  await step(k);
+  expect(k.gh.failedReruns).toEqual([40]);
+
+  const old2 = watchEarlierMerge(k, 102, "main");
+  bySha.set(old1, [job(10, 40, "unit", "success"), { ...run(1101, "pin"), html_url: `https://github.com/${REPO}/actions/runs/40/job/1101` }]);
+  bySha.set(old2, [job(11, 41, "unit", "success"), job(102, 41, "pin", "failure")]);
+  await step(k);
+  expect(k.gh.failedReruns).toEqual([40, 41]);
+
+  // A newer commit passes `pin` on main while both older reruns are still running; then an even newer commit has `pin` running.
+  k.commitMain({ "fix.txt": "fixed\n" });
+  const newer = k.gh.headOf("main")!;
+  bySha.set(old2, [job(11, 41, "unit", "success"), { ...run(1102, "pin"), html_url: `https://github.com/${REPO}/actions/runs/41/job/1102` }]);
+  bySha.set(newer, [job(12, 42, "unit", "success"), job(103, 42, "pin", "success")]);
+  await step(k);
+
+  k.commitMain({ "more.txt": "more\n" });
+  const newest = k.gh.headOf("main")!;
+  bySha.set(newest, [job(13, 43, "unit", "success"), { ...run(104, "pin"), html_url: `https://github.com/${REPO}/actions/runs/43/job/104` }]);
+
+  // Now the reruns of both older commits finish failing.
+  bySha.set(old1, [job(10, 40, "unit", "success"), job(1101, 40, "pin", "failure")]);
+  bySha.set(old2, [job(11, 41, "unit", "success"), job(1102, 41, "pin", "failure")]);
+  await step(k, k.train, 6 * 60_000);
+  await step(k);
+  expect(k.host.orders).toEqual([]);
+  expect(k.train.records.watches(REPO)).toEqual([]);
+});
+
+test("a newer commit where the check is still running waits to decide without opening or skipping early", async () => {
+  const runCase = async (newerConclusion: "success" | "failure") => {
+    const k = kit();
+    k.gh.required = ["unit"];
+    k.trainFile([]);
+    const bySha = new Map<string, Record<string, unknown>[]>();
+    k.gh.runs = (ref) => bySha.get(k.gh.headOf(ref) ?? ref) ?? [job(1, 1, "unit", "success")];
+
+    const older = watchEarlierMerge(k, 201, "main");
+    bySha.set(older, [job(10, 50, "unit", "success"), job(501, 50, "pin", "failure")]);
+    await step(k);
+    expect(k.gh.failedReruns).toEqual([50]);
+
+    // Older rerun fails while a newer commit on main still has `pin` running.
+    k.commitMain({ "next.txt": "next\n" });
+    const newer = k.gh.headOf("main")!;
+    bySha.set(older, [job(10, 50, "unit", "success"), job(1501, 50, "pin", "failure")]);
+    bySha.set(newer, [job(11, 51, "unit", "success"), { ...run(503, "pin"), html_url: `https://github.com/${REPO}/actions/runs/51/job/503` }]);
+    await step(k, k.train, 6 * 60_000);
+    expect(k.host.orders).toEqual([]);
+    expect(k.train.records.watches(REPO).map((w) => w.sha)).toEqual([older]);
+
+    // Now the newer commit finishes `pin`.
+    bySha.set(newer, [job(11, 51, "unit", "success"), job(503, 51, "pin", newerConclusion)]);
+    await step(k);
+    await step(k);
+    return k;
+  };
+
+  const passed = await runCase("success");
+  expect(passed.host.orders).toEqual([]);
+  expect(passed.train.records.watches(REPO)).toEqual([]);
+
+  const failed = await runCase("failure");
+  expect(failed.host.orders).toHaveLength(1);
+});
+
+test("red on the newest commit opens one order, and passing on a newer commit closes an idle order or notifies a busy one once", async () => {
+  const setup = async (busy: boolean) => {
+    const k = kit();
+    k.gh.required = ["unit"];
+    k.trainFile([]);
+    const bySha = new Map<string, Record<string, unknown>[]>();
+    k.gh.runs = (ref) => bySha.get(k.gh.headOf(ref) ?? ref) ?? [job(1, 1, "unit", "success")];
+
+    const bad = watchEarlierMerge(k, 301, "main");
+    bySha.set(bad, [job(10, 60, "unit", "success"), job(601, 60, "pin", "failure")]);
+    await step(k);
+    bySha.set(bad, [job(10, 60, "unit", "success"), job(1601, 60, "pin", "failure")]);
+    await step(k);
+    await step(k);
+    expect(k.host.orders).toHaveLength(1);
+
+    const orderId = "W100";
+    if (busy) {
+      k.host.tasks.set("T99", { taskId: "T99", projectRef: PROJECT, workstreamId: orderId, kind: "write", state: "running" });
+    }
+    const wakesBefore = k.host.wakes.length;
+
+    k.commitMain({ "good.txt": "good\n" });
+    const good = k.gh.headOf("main")!;
+    bySha.set(good, [job(11, 61, "unit", "success"), job(603, 61, "pin", "success")]);
+    await step(k);
+    return { k, orderId, good, wakesBefore };
+  };
+
+  const idle = await setup(false);
+  expect(idle.k.host.closedOrders.get(idle.orderId)).toContain("`pin` passed on main");
+  expect(idle.k.host.closedOrders.get(idle.orderId)).toContain(idle.good.slice(0, 12));
+
+  const busy = await setup(true);
+  expect(busy.k.host.closedOrders.has(busy.orderId)).toBe(false);
+  const wakes = busy.k.host.wakes.slice(busy.wakesBefore);
+  expect(wakes).toHaveLength(1);
+  expect(wakes[0]).toContain("`pin` passed on main");
+  expect(wakes[0]).toContain(busy.good.slice(0, 12));
+  expect(wakes[0]).toContain(busy.orderId);
+
+  // Another pass does not wake the lead a second time.
+  await step(busy.k);
+  expect(busy.k.host.wakes.slice(busy.wakesBefore)).toHaveLength(1);
+});

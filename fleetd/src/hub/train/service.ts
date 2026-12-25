@@ -75,7 +75,7 @@ import type { TrainError } from "./tools.ts";
 import { labelBrief, stoppedComment, TRAIN_LABEL, trainLabelled } from "./label.ts";
 import { behind } from "./up_to_date.ts";
 import { dropHealed, repoVerifying, verifying } from "./verify.ts";
-import { fixing, landedUntested, rerunning, watchFinished, watchMerge, watchPass } from "./watch.ts";
+import { fixing, healFixOrders, landedUntested, rerunning, watchFinished, watchMerge, watchPass } from "./watch.ts";
 import { Repeats, warnHourly } from "./repeats.ts";
 import { writersBranch } from "../tasks/pr.ts";
 import { openBlocking } from "../reviews/read.ts";
@@ -3259,6 +3259,11 @@ export class Train {
         state,
         failing: failing.map((f) => [...f].slice(0, 120).join("")).filter((f) => f !== ""),
       });
+    }
+    try {
+      await healFixOrders(this, repo, base);
+    } catch (error) {
+      this.warnHourly(["train.heal_fix_orders", repo], ghMessage(error), `train: fix order healing for ${repo} deferred: ${ghMessage(error)}`);
     }
     try {
       await this.mainRed.observe(repo, base, sha, runs, pushes);

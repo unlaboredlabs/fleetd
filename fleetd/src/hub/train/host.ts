@@ -46,6 +46,10 @@ export type WorkstreamView = {
   stopped?: boolean;
   /** Opened by the train for a PR's `fleetd-train` label (label.ts): it closes when the PR merges or closes. */
   fromLabel?: boolean;
+  /** Opened by the train as a fix order (`train-fix:...`): closes when its check passes on a newer commit. */
+  fromFix?: boolean;
+  /** Marked as an incident: never closed automatically. */
+  incident?: boolean;
 };
 
 export type EventView = { seq: number; eventType: string; data: unknown };

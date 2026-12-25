@@ -432,14 +432,34 @@ export class ChangeRecords {
   }
 
   /** The newest fix order opened for `check` failing on the repo's base, and the commit it failed on. */
-  fixOrder(repo: string, check: string): { sha: string; order: WorkstreamId } | undefined {
+  fixOrder(repo: string, check: string): { sha: string; order: WorkstreamId; atMs: number } | undefined {
     const row = this.db.conn
-      .query<{ sha: string; workstream_id: string }, [string, string]>(
-        `SELECT sha, workstream_id FROM train_fix_orders WHERE repo = ?1 AND check_name = ?2
+      .query<{ sha: string; workstream_id: string; at_ms: number }, [string, string]>(
+        `SELECT sha, workstream_id, at_ms FROM train_fix_orders WHERE repo = ?1 AND check_name = ?2
            ORDER BY at_ms DESC, rowid DESC LIMIT 1`,
       )
       .get(repo.toLowerCase(), check);
-    return row ? { sha: row.sha, order: row.workstream_id } : undefined;
+    return row ? { sha: row.sha, order: row.workstream_id, atMs: row.at_ms } : undefined;
+  }
+
+  /** Every fix-order row for `repo`, for closing or waking orders whose checks later passed on a newer commit. */
+  fixOrders(repo: string): { workstreamId: WorkstreamId; checkName: string; sha: string; atMs: number; healedAtMs: number | null }[] {
+    return this.db.conn
+      .query<{ workstream_id: string; check_name: string; sha: string; at_ms: number; healed_at_ms: number | null }, [string]>(
+        `SELECT workstream_id, check_name, sha, at_ms, healed_at_ms FROM train_fix_orders
+           WHERE repo = ?1 ORDER BY at_ms, rowid`,
+      )
+      .all(repo.toLowerCase())
+      .map((r) => ({ workstreamId: r.workstream_id, checkName: r.check_name, sha: r.sha, atMs: r.at_ms, healedAtMs: r.healed_at_ms }));
+  }
+
+  /** Records once that `order`'s lead was told its checks passed on a newer commit. */
+  markFixOrderHealed(repo: string, order: WorkstreamId, atMs: number): boolean {
+    return (
+      this.db.conn
+        .query("UPDATE train_fix_orders SET healed_at_ms = ?3 WHERE repo = ?1 AND workstream_id = ?2 AND healed_at_ms IS NULL")
+        .run(repo.toLowerCase(), order, atMs).changes > 0
+    );
   }
 
   hasFixCommit(repo: string, sha: string, order: WorkstreamId): boolean {
