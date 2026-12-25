@@ -53,7 +53,7 @@ const OPT_IN = new Set(["pull_request", "personal_computer"]);
 export const BUILT_IN: Snapshot = { ...all, tools: all.tools.filter((t) => !OPT_IN.has(t.name)) };
 const PERSONAL_COMPUTER_SPEC = all.tools.find((t) => t.name === "personal_computer");
 
-/** Includes `personal_computer` in a snapshot only when the workspace has at least one enabled personal computer. */
+/** Includes `personal_computer` in a snapshot only when anyone in the workspace has a personal computer, switched on or off again. */
 export function withPersonalComputer(snapshot: Snapshot, enabled: boolean): Snapshot {
   if (!enabled || !PERSONAL_COMPUTER_SPEC) {
     return snapshot.tools.some((t) => t.name === "personal_computer")

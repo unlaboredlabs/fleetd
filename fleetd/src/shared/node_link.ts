@@ -289,7 +289,7 @@ export type HubWelcome = {
   machineId?: string;
   /** In the welcome of a link that carried an enroll code: what the joining machine sets up. */
   uses?: JoinUses;
-  /** True when the workspace has at least one enabled personal computer, so leads see `personal_computer`. */
+  /** True when anyone in the workspace has a personal computer, switched on or off again, so leads see `personal_computer`. */
   personalComputers?: boolean;
 };
 
@@ -553,7 +553,7 @@ export type NodeAction = {
   /** `git_identity`: the commit author for the node's agents, from the workspace's linked GitHub account
    * (`login <id+login@users.noreply.github.com>`), as it links and when it changes. */
   identity?: { name: string; email: string };
-  /** `personal_computers`: whether this workspace currently has at least one enabled personal computer. */
+  /** `personal_computers`: whether anyone in this workspace has a personal computer, switched on or off again. */
   enabled?: boolean;
 };
 

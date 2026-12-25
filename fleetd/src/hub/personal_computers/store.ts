@@ -127,11 +127,29 @@ export function listAllEnabled(db: Database): StoredPersonalComputer[] {
   return rows.map(fromRow);
 }
 
-export function countEnabled(db: Database): number {
-  const row = db
-    .query<{ n: number }, []>("SELECT COUNT(*) AS n FROM personal_computers WHERE revoked_ms IS NULL")
-    .get();
-  return row?.n ?? 0;
+/** Names of `personId`'s computers whose switch was turned off, the latest first. */
+export function listSwitchedOff(db: Database, personId: string): string[] {
+  return db
+    .query<{ name: string }, [string]>(
+      `SELECT name FROM personal_computers WHERE person_id = ? AND revoked_ms IS NOT NULL
+       GROUP BY name ORDER BY MAX(revoked_ms) DESC, MAX(rowid) DESC`,
+    )
+    .all(personId)
+    .map((row) => row.name);
+}
+
+/**
+ * Whether anyone still in the workspace has a personal computer, switched on or off again: leads then have the
+ * `personal_computer` tool. It stays once the switch is off, so a call says why it is refused instead of the tool being gone.
+ */
+export function hasPersonalComputers(db: Database): boolean {
+  return (
+    db
+      .query(
+        `SELECT 1 FROM personal_computers c JOIN people p ON p.person_id = c.person_id AND p.removed_ms IS NULL LIMIT 1`,
+      )
+      .get() !== null
+  );
 }
 
 export function touchPersonalComputerSeen(db: Database, computerId: string, nowMs: number, name?: string): void {
