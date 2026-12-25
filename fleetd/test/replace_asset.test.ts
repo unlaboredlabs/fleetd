@@ -26,7 +26,13 @@ case "$1 $2" in
       [ "$f" != --clobber ] || continue
       name="$(basename "$f")"
       rm -f "$RELEASE/$name"
-      sleep "$SLOW"
+      if [ -n "\${UNBLOCK_ON:-}" ] && [[ "$name" == *"$UNBLOCK_ON" ]]; then : > "$RELEASE/../unblock"; fi
+      if [ -n "\${HOLD_FILE:-}" ] && [[ "$name" == *"$HOLD_FILE" ]]; then
+        i=0; while [ ! -e "$RELEASE/../unblock" ] && [ "$i" -lt 150 ]; do sleep 0.02; i=$((i + 1)); done
+        if [ -e "$RELEASE/../unblock" ]; then did "unblocked $name"; else did "blocked $name"; fi
+      else
+        sleep "$SLOW"
+      fi
       case "$name" in *"\${FAILS:-/}") echo "HTTP 502: upload failed" >&2; exit 1 ;; esac
       cp "$f" "$RELEASE/.$name" && mv "$RELEASE/.$name" "$RELEASE/$name"
       did "up $name"
@@ -226,4 +232,18 @@ test("two that cross end with one of their files under the name, whole", async (
   expect(["a\n", "b\n", "c\n"]).toContain(r.read("rollout.json"));
   // Nothing was lost on the way: the others wait under the name they were replaced as.
   expect(r.names().filter((n) => n.startsWith("old-")).map(r.read).sort().join("")).toBe(["a\n", "b\n", "c\n", "old\n"].filter((x) => x !== r.read("rollout.json")).join(""));
+});
+
+test("a slow large upload in slot 1 does not head-of-line-block the rest of a >6-file batch", async () => {
+  const big = "x".repeat(1_000_005);
+  const files = Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`asset-${i + 1}.bin`, `${i + 1}-${big}`]));
+  const r = release({});
+  const ran = await r.replace(r.made(files), { HOLD_FILE: "asset-1.bin", UNBLOCK_ON: "asset-8.bin" });
+  expect(ran.status).toBe(0);
+  const events = r.log().map((l) => l.replace(/^\d+ /, ""));
+  // asset-8.bin starts and unblocks asset-1.bin while asset-1.bin is still in flight; head-of-line waiting on slot 0
+  // would stall asset-7 and asset-8 until asset-1 timed out ("blocked asset-1.bin").
+  expect(events).toContain("unblocked asset-1.bin");
+  expect(events).not.toContain("blocked asset-1.bin");
+  expect(r.names()).toHaveLength(8);
 });

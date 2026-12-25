@@ -36,6 +36,13 @@ id="$$$RANDOM"
 now() { date -u +%Y%m%dT%H%M%SZ; }
 began="$(now)"
 
+# short_try <command>...: caps NET_TRY at 20 s for small (< 1 MB) uploads without raising a smaller caller limit.
+short_try() {
+  local NET_TRY="${NET_TRY:-45}"
+  if [ "$NET_TRY" -gt 20 ]; then NET_TRY=20; fi
+  "$@"
+}
+
 # held <file>: the release's files as GitHub lists them, into <file>.json, and as `name digest size address` lines.
 held() {
   gh release view "$to" --json assets > "$1.json" &&
@@ -46,8 +53,32 @@ the() { awk -v f="$1" -v n="$2" '$1 == n { print $f }' "$3"; }
 sha() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -c1-64; }
 # side_by_side <command> <argument>...: the command for each argument, 6 at once; fails when one did.
 side_by_side() {
-  local run="$1" failed=0 pids=() pid
+  local run="$1"
   shift
+  [ $# -gt 0 ] || return 0
+  if [ "${BASH_VERSINFO[0]:-0}" -gt 4 ] || { [ "${BASH_VERSINFO[0]:-0}" -eq 4 ] && [ "${BASH_VERSINFO[1]:-0}" -ge 3 ]; }; then
+    # Subshell keeps wait -n from reaping a caller's background job (put_small) and prevents a hung upload from
+    # blocking the remaining slots.
+    local rc=0
+    (
+      failed=0 running=0
+      for arg in "$@"; do
+        "$run" "$arg" &
+        running=$((running + 1))
+        if [ "$running" -ge 6 ]; then
+          wait -n || failed=1
+          running=$((running - 1))
+        fi
+      done
+      while [ "$running" -gt 0 ]; do
+        wait -n || failed=1
+        running=$((running - 1))
+      done
+      exit "$failed"
+    ) || rc=$?
+    return "$rc"
+  fi
+  local failed=0 pids=() pid
   for arg in "$@"; do
     "$run" "$arg" &
     pids+=("$!")
@@ -79,7 +110,7 @@ done
 
 # 1. A large file is a call of its own; the small ones share one, as each call reads the whole release first.
 put() { gh release upload "$to" "$1" --clobber; }
-put_small() { gh release upload "$to" "${small[@]}" --clobber; }
+put_small() { short_try gh release upload "$to" "${small[@]}" --clobber; }
 sent=0
 if [ ${#small[@]} -gt 0 ]; then
   put_small &
@@ -120,7 +151,7 @@ swap() {
 if [ ${#taken[@]} -gt 0 ]; then
   # The names' own minute, whatever sending the files took.
   SECONDS=0 NET_BUDGET=60
-  if [ "${NET_TRY:-90}" -gt 20 ]; then NET_TRY=20; fi
+  if [ "${NET_TRY:-45}" -gt 20 ]; then NET_TRY=20; fi
   held "$work/held"
   for name in "${taken[@]}"; do
     next="next-$began-$id-$name" is=""
