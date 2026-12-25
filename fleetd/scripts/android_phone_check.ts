@@ -11,8 +11,8 @@ const REVERSED = 18_098;
 const PAGE = "fleetd phone check";
 const THREAD = "phone-check";
 
-/** How long the phone's first boot may take: on a new computer, whose image is still being read in, it outlasts one
- * session_start, which then says to call again. */
+/** How long the phone's first start may take: on a new computer, whose image is still being read in, its boot, or its
+ * boot and its network, outlast one session_start, which then says to call again. */
 const BOOT_MS = 4 * 60_000;
 
 /** Starts an Android session in `box` as an agent's session_start does, and says what the phone can't reach. */
@@ -42,7 +42,7 @@ export async function phoneCheck(box: AndroidBox): Promise<string[]> {
     const start = (): Promise<Record<string, unknown>> =>
       sessions.start(THREAD, "/", "the phone's check").catch((e: Error) => {
         if (!e.message.startsWith("The Android emulator is starting") || Date.now() > until) throw e;
-        console.log("phone: still booting, session_start called again");
+        console.log(`phone: session_start called again: ${e.message}`);
         return start();
       });
     const started = await start();
