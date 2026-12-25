@@ -1,9 +1,11 @@
 // A chat message as the hub keeps and reads it, without the database (index.ts stores them): the limits, a new
 // message's shape, its row's JSON, and when a chat needs the person.
 import { greeting, questionParts } from "../../../../app/desktop/src/shared/chatQuestions.ts";
+import { connectAsk } from "../../../../app/desktop/src/shared/contracts/connectAsk.ts";
 import { isBotCard } from "../../../../app/desktop/src/shared/proposal.ts";
 import type {
   ArtifactPublished,
+  AskBlock,
   AttachmentRef,
   ChatAuthor,
   ChatChip,
@@ -15,6 +17,7 @@ import type {
   ChatMentionOrigin,
   ChatMessage,
   ChatNudge,
+  ChatPart,
   ChatReplyTo,
   LeadText,
   MemoryRefreshed,
@@ -331,4 +334,47 @@ export function waitsFor(waiting: (PersonId | undefined)[], onHub: (person: Pers
 export function nudgeWaiting(nudge: ChatNudge, now: number): boolean {
   const at = parseMs(nudge.at);
   return nudge.cleared === undefined && at !== undefined && now - at < CHAT_NUDGE_MS;
+}
+
+const normAsk = (s: string): string => s.trim().replace(/\s+/gu, " ").toLowerCase();
+
+function askKey(block: AskBlock): string {
+  const connect = connectAsk(block);
+  if (connect !== undefined) return `connect:${connect.connect}:${connect.repo?.toLowerCase() ?? ""}`;
+  const options = (block.options ?? []).map(normAsk).join("\0");
+  return `ask:${normAsk(block.question)}\0${options}`;
+}
+
+/**
+ * Drops any `ask` card from a new lead message when a person pressed Dismiss on the same card earlier in `history` and
+ * nobody has written since: Dismiss means "not now", so the lead doesn't immediately post the card again.
+ */
+export function stripDismissedAsks(
+  text: string,
+  parts: ChatPart[] | undefined,
+  history: readonly ChatMessage[],
+): { text: string; parts: ChatPart[] | undefined } {
+  if (!parts?.some((p) => p.block?.kind === "ask")) return { text, parts };
+  let lastHumanSeq = 0;
+  for (const m of history) {
+    if (m.history === undefined && m.author === "human" && m.seq > lastHumanSeq) lastHumanSeq = m.seq;
+  }
+  const dismissed = new Set<string>();
+  for (const m of history) {
+    if (m.history !== undefined || m.author !== "lead" || m.state !== "final") continue;
+    for (const p of m.parts ?? []) {
+      if (p.block?.kind === "ask" && p.dismissed === true && p.connected !== true && p.dismissedSeq !== undefined && p.dismissedSeq >= lastHumanSeq) {
+        dismissed.add(askKey(p.block));
+      }
+    }
+  }
+  if (dismissed.size === 0) return { text, parts };
+  const drop = parts.filter((p) => p.block?.kind === "ask" && dismissed.has(askKey(p.block)));
+  if (drop.length === 0) return { text, parts };
+  let out = text;
+  for (const p of [...drop].sort((a, b) => b.start - a.start)) {
+    out = `${out.slice(0, p.start)}${out.slice(p.end)}`;
+  }
+  const clean = out.replace(/\n{3,}/gu, "\n\n").trim();
+  return { text: clean, parts: clean === "" ? undefined : split(clean) };
 }

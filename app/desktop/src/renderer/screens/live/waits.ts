@@ -103,6 +103,10 @@ const PLAIN: readonly (readonly [RegExp, string])[] = [
 ];
 const plainly = (reason: string): string => PLAIN.reduce((s, [from, to]) => s.replace(from, to), reason);
 
+import { FLEETD_COMPUTERS, RUNNER_ID } from "../../../shared/providers.ts";
+
+const machineWord = (name: string | undefined): string => (name === RUNNER_ID ? FLEETD_COMPUTERS : (name ?? "its machine"));
+
 /** The cloud's "fleetd's computers only" line (src/machines/where.ts `providedWords`): it starts nowhere until an admin
  * lets the workspace's agents run on its own machines, or what holds it there changes. */
 const ONLY_KEPT = /^the (?:workspace|team)'s agents run on fleetd's computers only, and (?!(?:they are|it is) full)(.+?)(?:: an admin picks .*)?$/u;
@@ -120,14 +124,14 @@ export function queuedWords(reason: string | undefined): QueuedWait {
   if (reason === undefined || reason.trim() === "") return calm("waiting to start");
   // The hub's own words for it (fleetd/src/hub/tasks/index.ts), whole: no other reason's clause ending "is offline".
   const offline = /^machine (\S+) is offline$/u.exec(reason);
-  if (offline) return { words: `waiting for ${offline[1] ?? "its machine"} to come back online`, stuck: true };
+  if (offline) return { words: `waiting for ${machineWord(offline[1])} to come back online`, stuck: true };
   const kept = ONLY_KEPT.exec(reason);
   if (kept) return { words: `can't start until an admin lets it run on your machines: ${plainly(kept[1] ?? "")}`, stuck: true };
   const machine = /^machine cap: (\d+) of (\d+) running on (.+?) \(/u.exec(reason);
   const hosted = HOSTED_FULL.exec(reason);
   if (machine) {
     const [, used, of, name] = machine;
-    const where = name ?? "its machine";
+    const where = machineWord(name);
     if (hosted) return calm(`waiting for a free slot on ${where} or ${/fleetd's computers/u.test(hosted[0]) ? "on fleetd's computers" : "in a hosted sandbox"} (all busy)`);
     return calm(`waiting for a free slot on ${where} (${n(used)} of ${n(of)} busy)`);
   }
@@ -141,7 +145,7 @@ export function queuedWords(reason: string | undefined): QueuedWait {
   const bot = /^Max agents: (\d+) of (\d+) running/u.exec(reason);
   if (bot) return calm(`waiting for a free slot: this bot runs up to ${n(bot[2])} ${n(bot[2]) === 1 ? "agent" : "agents"} at once`);
   const disk = /^disk: no room for another agent on (.+?) until/u.exec(reason);
-  if (disk) return calm(`waiting for disk space on ${disk[1] ?? "its machine"}`);
+  if (disk) return calm(`waiting for disk space on ${machineWord(disk[1])}`);
   return calm(`waiting to start: ${plainly(reason)}`);
 }
 
@@ -280,7 +284,7 @@ const TERSE: readonly (readonly [RegExp, string])[] = [
   [/^running its tests$/u, "its tests"],
   [/^waiting for its lead to answer its question$/u, "lead's answer"],
   [/^still running on fleetd's computers$/u, "its box"],
-  [/^waiting for (\S+) to come back online$/u, "$1 offline"],
+  [/^waiting for (.+) to come back online$/u, "$1 offline"],
   [/^can't start until an admin/u, "an admin"],
   [/^waiting for disk space on (.+)$/u, "disk space"],
   [/^waiting for a free slot\b.*$/u, "free slot"],
