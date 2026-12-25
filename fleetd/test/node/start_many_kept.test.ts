@@ -2,11 +2,12 @@
 // through them, and answers while it does.
 import { afterAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { serve, stop } from "../../src/hub/http/index.ts";
 import { build } from "../../src/hub/serve/index.ts";
 import { store } from "../../src/hub/store/hub_store.ts";
+import { staleEnvProjects } from "../../src/node/secrets/env.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
 import { NodeStore, type SessionRow } from "../../src/node/sessions/store.ts";
 import type { MachineEventFrame, SessionSummary } from "../../src/shared/sessions.ts";
@@ -152,4 +153,25 @@ test("housekeeping and a bot's changed variables leave the node its turns", asyn
   // Answered with the stopped sessions' files still to go.
   expect(written()).toBeLessThan(KEPT);
   await until("the last session's variables", () => written() === KEPT);
+}, 60_000);
+
+test("a node that stops before every stopped session has a bot's changed variables finishes it at its next start", async () => {
+  const root = tempHome();
+  cleanups.push(root.done);
+  const { env } = keptHome(root.dir);
+  const holding = () => Array.from({ length: KEPT }, (_, n) => env(n).replace(/\.sh$/, "-vars.sh")).filter((path) => existsSync(path) && readFileSync(path, "utf8").includes("made-up-value")).length;
+  const first = await SessionService.start(sessionConfig(root.dir));
+  const { ok } = hubCalls(() => first);
+  await ok("project_env", { projectId: "p1", set: [{ name: "DEMO", value: "made-up-value" }], remove: [] });
+  await until("the variable in every session's file", () => holding() === KEPT);
+  await ok("project_env", { projectId: "p1", set: [], remove: ["DEMO"] });
+  await first.shutdown();
+  expect(holding()).toBeGreaterThan(0);
+
+  const next = await SessionService.start(sessionConfig(root.dir));
+  cleanups.push(() => next.shutdown());
+  await next.housekeep();
+  expect(holding()).toBe(0);
+  // Finished: the start after this one has nothing left to go through.
+  expect(staleEnvProjects(join(root.dir, "node"))).toEqual([]);
 }, 60_000);

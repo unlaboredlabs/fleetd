@@ -71,7 +71,7 @@ import * as heavySlots from "../heavy_slots.ts";
 import { buildJobsHere } from "../load/index.ts";
 import { dropOldWork } from "../device/work.ts";
 import { removePartials } from "../repos/index.ts";
-import { applyProjectEnv, copyProjectEnv, exportable, forgetOrderVars, forgetProjectEnv, orderEnvFile, orderScriptPath, orderValues, orderVar, orderVarsForSpawn, projectEntries, projectSecrets, projectVars, writeSessionEnv } from "../secrets/env.ts";
+import { applyProjectEnv, clearEnvStale, copyProjectEnv, exportable, forgetOrderVars, forgetProjectEnv, markEnvStale, orderEnvFile, orderScriptPath, orderValues, orderVar, orderVarsForSpawn, projectEntries, projectSecrets, projectVars, staleEnvProjects, writeSessionEnv } from "../secrets/env.ts";
 import { shellQuote, writeAtomic } from "../secrets/files.ts";
 import { headUtf16, homeDir, nowIso, selfArgv, tailUtf16, type Env } from "../util.ts";
 import type { NodeFrame } from "../wire.ts";
@@ -866,6 +866,8 @@ export class SessionService {
 
   async #housekeep(): Promise<void> {
     const stopping = () => this.#stopping;
+    // First what a node before this one had no time to finish: the files may hold a removed secret.
+    if (!this.#claimed) for (const projectId of staleEnvProjects(this.home)) await this.#refreshProjectEnv(projectId);
     await this.storage.reconcile(stopping);
     if (!this.#claimed) {
       await this.#claimKept();
@@ -1201,8 +1203,9 @@ export class SessionService {
   }
 
   /** Updates sessions' `env.sh` and live secret maskers after a bot's variables change, so already-running or
-   * starting leads and agents pick up added, edited or removed variables on their very next shell command. */
-  #refreshProjectEnv(projectId: string): void {
+   * starting leads and agents pick up added, edited or removed variables on their very next shell command. Done when
+   * the stopped ones have them too. */
+  #refreshProjectEnv(projectId: string): Promise<void> {
     const env = this.#projectEnv(projectId);
     const refresh = (id: string) => {
       const row = this.store.session(id);
@@ -1216,13 +1219,15 @@ export class SessionService {
     // The stopped ones keep no old value either, but there may be thousands: behind the answer, one at a time.
     const turn = {};
     this.#envRefresh.set(projectId, turn);
-    void (async () => {
+    const over = () => this.#stopping || this.#envRefresh.get(projectId) !== turn;
+    return (async () => {
       for await (const summary of this.store.summaries()) {
-        if (this.#stopping || this.#envRefresh.get(projectId) !== turn) return;
+        if (over()) return;
         if (summary.projectId !== projectId || running.has(summary.sessionId)) continue;
         refresh(summary.sessionId);
         await yieldTurn();
       }
+      if (!over()) clearEnvStale(this.home, projectId);
     })().catch(console.warn);
   }
 
@@ -1445,22 +1450,24 @@ export class SessionService {
         this.#projectRoot(c.projectId);
         let secrets: { name: string; fingerprint: string }[];
         try {
+          markEnvStale(this.home, c.projectId);
           secrets = applyProjectEnv(this.home, c.projectId, c.set ?? [], c.remove ?? [], this.config.boxKey);
         } catch (error) {
           throw invalid((error as Error).message);
         }
-        this.#refreshProjectEnv(c.projectId);
+        void this.#refreshProjectEnv(c.projectId);
         return { kind: "project_env", secrets };
       }
       case "project_env_copy":
         this.#projectRoot(c.from);
         this.#projectRoot(c.to);
         try {
+          markEnvStale(this.home, c.to);
           copyProjectEnv(this.home, c.from, c.to);
         } catch (error) {
           throw invalid((error as Error).message);
         }
-        this.#refreshProjectEnv(c.to);
+        void this.#refreshProjectEnv(c.to);
         return { kind: "done" };
       case "order_env_drop":
         try {

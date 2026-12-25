@@ -219,6 +219,25 @@ export function forgetProjectEnv(home: string, projectId: string): void {
   if (plain(projectId)) rmSync(join(home, ORDER_DIR, projectId), { recursive: true, force: true });
 }
 
+/** The mark that the project's variables changed and its stopped sessions' files may still hold the old ones: set
+ * before the change, gone once every file is written, so a node that stops in between finishes it at its next start. */
+const STALE = ".stale";
+const staleFile = (home: string, projectId: string) => join(home, PROJECT_DIR, `${projectId}${STALE}`);
+
+export function markEnvStale(home: string, projectId: string): void {
+  privateDir(join(home, PROJECT_DIR));
+  writeAtomic(staleFile(home, projectId), "");
+}
+
+export function clearEnvStale(home: string, projectId: string): void {
+  rmSync(staleFile(home, projectId), { force: true });
+}
+
+export function staleEnvProjects(home: string): string[] {
+  const dir = join(home, PROJECT_DIR);
+  return existsSync(dir) ? readdirSync(dir).filter((name) => name.endsWith(STALE)).map((name) => name.slice(0, -STALE.length)) : [];
+}
+
 const plain = (id: string) => /^[A-Za-z0-9_-]+$/.test(id);
 const orderFile = (home: string, projectId: string, orderId: string) =>
   plain(projectId) && plain(orderId) ? join(home, ORDER_DIR, projectId, `${orderId}.json`) : undefined;
