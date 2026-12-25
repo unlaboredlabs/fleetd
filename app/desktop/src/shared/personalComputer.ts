@@ -25,6 +25,8 @@ export interface PersonalComputerNotice {
   readonly kind: "stopped";
   readonly bot: string;
   readonly at: string;
+  /** Something it started may still be running: the helper couldn't be sure. */
+  readonly mayRemain?: boolean;
 }
 
 /** Everything Settings › General shows for one workspace. */

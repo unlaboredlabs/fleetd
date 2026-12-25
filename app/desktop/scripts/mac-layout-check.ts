@@ -45,6 +45,7 @@ need(fs.existsSync(path.join(contents, "MacOS/fleetd")), "no Contents/MacOS/flee
 if (process.platform === "darwin") {
   need(fs.existsSync(path.join(contents, "Helpers/fleetd-mac-screen")), "no Contents/Helpers/fleetd-mac-screen");
   need(fs.existsSync(path.join(resources, "macPersonalTcc.node")), "no Resources/macPersonalTcc.node");
+  need(fs.existsSync(path.join(resources, "macProcesses.node")), "no Resources/macProcesses.node");
 }
 for (const helper of ["fleetd Helper.app", "fleetd Helper (GPU).app", "fleetd Helper (Renderer).app", "fleetd Helper (Plugin).app"]) {
   need(fs.existsSync(path.join(contents, "Frameworks", helper)), `no ${helper}`);
