@@ -6,7 +6,7 @@
 // a box shares, is ./antigravity_spec.ts.
 import { chmodSync, existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { notingFile } from "../../shared/installed.ts";
@@ -75,20 +75,23 @@ export async function install(get: Fetch = fetchBytes, target = localBinary()): 
   if (createHash("sha512").update(payload).digest("hex") !== manifest.sha512) throw new Error("the Antigravity download doesn't match its checksum");
   const dir = join(target, "..");
   mkdirSync(dir, { recursive: true });
-  const staged = join(dir, `.agy-${process.pid}`);
-  rmSync(staged, { recursive: true, force: true });
-  if (manifest.url.includes(".tar.gz")) {
-    mkdirSync(staged);
-    await writeFile(join(staged, "agy.tar.gz"), payload);
-    await untar(["-xzf", join(staged, "agy.tar.gz"), "-C", staged], "Antigravity");
-    const unpacked = join(staged, "antigravity");
-    if (!existsSync(unpacked)) throw new Error("the Antigravity download holds no `antigravity` binary");
-    chmodSync(unpacked, 0o755);
-    renameSync(unpacked, target);
+  // Its own: agents that start together on a machine without agy each install it.
+  const staged = join(dir, `.agy-${randomUUID()}`);
+  try {
+    if (manifest.url.includes(".tar.gz")) {
+      mkdirSync(staged);
+      await writeFile(join(staged, "agy.tar.gz"), payload);
+      await untar(["-xzf", join(staged, "agy.tar.gz"), "-C", staged], "Antigravity");
+      const unpacked = join(staged, "antigravity");
+      if (!existsSync(unpacked)) throw new Error("the Antigravity download holds no `antigravity` binary");
+      chmodSync(unpacked, 0o755);
+      renameSync(unpacked, target);
+    } else {
+      await writeFile(staged, payload, { mode: 0o755 });
+      renameSync(staged, target);
+    }
+  } finally {
     rmSync(staged, { recursive: true, force: true });
-  } else {
-    await writeFile(staged, payload, { mode: 0o755 });
-    renameSync(staged, target);
   }
   return target;
 }
