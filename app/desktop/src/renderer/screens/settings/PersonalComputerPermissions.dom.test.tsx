@@ -103,6 +103,38 @@ describe("PersonalComputerPermissions", () => {
     await click(doneBtn);
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it("calls the two permissions what this macOS's System Settings calls them", async () => {
+    const show = async (macOS: number) => {
+      await act(async () => {
+        dom.root.render(
+          <UiProvider>
+            <PersonalComputerPermissions
+              key={macOS}
+              open={true}
+              prompt={null}
+              readStatus={() => Promise.resolve({ supported: true, accessibility: false, screenRecording: false, macOS })}
+              requestPermission={() => Promise.resolve({ supported: true, accessibility: false, screenRecording: false, macOS })}
+              onClose={() => undefined}
+            />
+          </UiProvider>,
+        );
+        await settle();
+      });
+      const row = (kind: MacPersonalPermissionKind) => requireElement(document.body.querySelector(`[data-permission="${kind}"]`), kind);
+      return [row("screen_recording").textContent, row("accessibility").textContent, document.body.textContent];
+    };
+    const [screen27, apps27, all27] = await show(27);
+    expect(screen27).toContain("Screen & System Audio Recording");
+    expect(apps27).toContain("Device Control and Data Access");
+    expect(all27).toContain("share the Screen & System Audio Recording and Device Control and Data Access permissions you grant to fleetd.");
+    const [screen26, apps26] = await show(26);
+    expect(screen26).toContain("Screen & System Audio Recording");
+    expect(apps26).toContain("Accessibility");
+    const [screen14, apps14] = await show(14);
+    expect(screen14).toContain("Screen Recording");
+    expect(apps14).toContain("Accessibility");
+  });
 });
 
 describe("PersonalComputerScreenBanner", () => {

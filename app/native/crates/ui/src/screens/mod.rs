@@ -96,6 +96,10 @@ macro_rules! screens {
             out
         }
 
+        pub(crate) fn front(s: &mut State, on: bool, tx: &mut Tx) {
+            $(<$all as Part>::front(s, on, tx);)*
+        }
+
         pub(crate) fn on(s: &State, command: Command) -> On {
             $(match <$all as Part>::on(s, command) {
                 On::Hidden => {}

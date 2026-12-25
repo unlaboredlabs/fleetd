@@ -98,7 +98,7 @@ impl Config {
 
 /// One request to the workspace at `address` with this device's key, for what fleetd cloud keeps beside the hub: its
 /// billing, how people sign in, the invites by email. The answer's body, or the workspace's own words for why not.
-/// Only for a workspace that came with the account: a hub of one's own is never asked. Waits for the network and the
+/// Only for a workspace of fleetd cloud (`on_cloud`): a hub of one's own is never asked. Waits for the network and the
 /// keyring.
 pub fn team(
     home: &Path,
@@ -106,8 +106,25 @@ pub fn team(
     path: &str,
     body: Option<&str>,
 ) -> Result<Vec<u8>, Trouble> {
+    team_by(Config::built().as_ref(), home, address, path, body)
+}
+
+/// Whether it came with the account, whose sign-in checked its address, or was paired by a code, a link or a device key
+/// at an address that is a cloud team's.
+fn on_cloud(entry: &Entry, config: Option<&Config>) -> bool {
+    let teams = |c: &Config| address::team(&entry.hub, &c.accounts, c.local).is_some();
+    entry.cloud || config.is_some_and(teams)
+}
+
+fn team_by(
+    config: Option<&Config>,
+    home: &Path,
+    address: &str,
+    path: &str,
+    body: Option<&str>,
+) -> Result<Vec<u8>, Trouble> {
     let book = Book::read(home);
-    let entry = book.at(address).filter(|e| e.cloud);
+    let entry = book.at(address).filter(|e| on_cloud(e, config));
     let to = entry.and_then(|e| Some((e, e.origin()?)));
     let Some((entry, origin)) = to else {
         let message = "This workspace isn't on fleetd cloud.";
@@ -731,6 +748,7 @@ pub fn keep(
 mod tests {
     use super::*;
     use crate::http::tests::served;
+    use crate::store::tests::Temp;
 
     #[test]
     fn a_request_to_the_team_carries_the_key_and_a_refusal_its_words() {
@@ -768,10 +786,72 @@ mod tests {
         assert_eq!(read(r#"{"deletes":[],"leaves":[],"blocked":[1]}"#), None);
     }
 
+    /// A home with one workspace, at `hub`, and its key.
+    fn paired(of: &str, hub: &str) -> Temp {
+        let home = Temp::new(of);
+        let mut book = Book::read(&home.0);
+        book.put(Entry {
+            id: "a".into(),
+            name: "Storefront".into(),
+            hub: hub.into(),
+            cloud: false,
+            color: None,
+        });
+        book.save(&home.0);
+        std::fs::create_dir_all(home.0.join("keys")).unwrap();
+        std::fs::write(home.0.join("keys/a"), "made-up").unwrap();
+        home
+    }
+
     #[test]
-    fn only_a_workspace_of_the_account_is_asked() {
-        let home = Path::new("/nowhere");
-        let why = team(home, "https://devbox.example", "/billing/v1", None).unwrap_err();
-        assert_eq!(why.code, "unsupported");
+    fn a_team_paired_with_a_code_is_asked_too() {
+        let ok = b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}".to_vec();
+        let (at, asked) = served(vec![ok.clone(), ok]);
+        let config = Config::new(&at, "client", true);
+        let home = paired("cloud-coded", &at);
+        let ask = |path, body| team_by(config.as_ref(), &home.0, &at, path, body);
+        assert_eq!(ask("/accounts/v1/invites", None).unwrap(), b"{}");
+        ask("/accounts/v1/invites/i/revoke", Some("")).unwrap();
+        let asked = asked.join().unwrap();
+        assert!(asked[0].starts_with("GET /accounts/v1/invites HTTP/1.1\r\n"));
+        assert!(asked[0].contains("\r\nauthorization: Bearer made-up\r\n"));
+        // Taking an invite back says nothing, so it doesn't say that it is JSON.
+        assert!(asked[1].starts_with("POST ") && asked[1].contains("\r\ncontent-length: 0\r\n"));
+        assert!(!asked[1].contains("content-type"), "{}", asked[1]);
+    }
+
+    #[test]
+    fn no_address_but_a_teams_is_asked() {
+        let config = Config::new("https://accounts.fleetd.dev", "client", false);
+        let config = config.as_ref();
+        let entry = |hub: &str, cloud| Entry {
+            id: "a".into(),
+            name: "Storefront".into(),
+            hub: hub.into(),
+            cloud,
+            color: None,
+        };
+        let team = "https://acme.fleetd.dev";
+        assert!(on_cloud(&entry(team, false), config));
+        assert!(on_cloud(&entry(team, true), config));
+        // A build that knows no cloud can't tell a team's address.
+        assert!(!on_cloud(&entry(team, false), None));
+        for (n, hub) in [
+            "http://devbox:4790",
+            "http://127.0.0.1:4790",
+            "https://devbox.example",
+            "http://acme.fleetd.dev",
+            "https://acme.fleetd.dev:8443",
+            "https://fleetd.dev",
+            "https://acme.evilfleetd.dev",
+            "https://acme.fleetd.dev.evil.example",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let home = paired(&format!("cloud-other-{n}"), hub);
+            let got = team_by(config, &home.0, hub, "/billing/v1", None);
+            assert_eq!(got.unwrap_err().code, "unsupported", "{hub}");
+        }
     }
 }

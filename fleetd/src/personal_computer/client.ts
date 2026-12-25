@@ -36,7 +36,10 @@ import {
   writePersonalFile,
 } from "./exec.ts";
 import { addPendingRevoke, signPersonalComputerMessage } from "./key.ts";
-import { MacScreenController, type PcScreenHubFrame } from "./mac_screen.ts";
+import { MacScreenController, type PcScreenHubFrame, resultTypeForFrame } from "./mac_screen.ts";
+
+/** Later than this, a bot's next action is a new try, not the one the person stopped. */
+const TELL_STOP_MS = 30_000;
 
 /** Minimal WebSocket interface compatible with both `ws` (Electron/Node) and WHATWG `WebSocket` (Bun/Node). */
 export interface PcWebSocketLike {
@@ -199,6 +202,8 @@ export class PersonalComputerClient {
   private macScreen: MacScreenController | undefined;
   /** The key or button a bot holds down between actions, under the id of the action that began it. */
   private heldInputMeta: { runId: string; botTitle: string; startedAt: string; target?: string } | undefined;
+  /** The bot whose held key or button the person's Stop let go of between two actions: its next one, if soon, says so. */
+  private untoldStop: { botTitle: string; until: number } | undefined;
   private lastScreenTarget: string | undefined;
 
   constructor(
@@ -271,7 +276,9 @@ export class PersonalComputerClient {
     }
     // All at once first: what may be one's or another's is nobody else's then. It also ends what earlier commands left.
     // A command accepted meanwhile starts after it, as it could not always be told from what must end.
-    const sweep = runId === undefined ? killClientRuns(this.clientId).catch(() => undefined) : undefined;
+    // So does the Stop of the only command running: what may be its own or an ended one's is no other's.
+    const only = runId !== undefined && targets.length === 1 && this.activeRuns.size === 1;
+    const sweep = runId === undefined || only ? killClientRuns(this.clientId).catch(() => undefined) : undefined;
     this.sweeps = Promise.all([this.sweeps, sweep]);
     const unsure: ActiveRun[] = [];
     const ending = targets.map(async (run) => {
@@ -281,6 +288,11 @@ export class PersonalComputerClient {
     });
     // Keys and buttons go up now, not once the commands are over.
     const holds = runId === undefined || this.heldInputMeta?.runId === runId;
+    // A bot with something running hears of the Stop from that.
+    const holder = byPerson && holds ? this.heldInputMeta?.botTitle : undefined;
+    if (holder !== undefined && !targets.some((run) => run.botTitle === holder)) {
+      this.untoldStop = { botTitle: holder, until: Date.now() + TELL_STOP_MS };
+    }
     const letGo = holds ? this.macScreen?.releaseHeld().catch(() => false) : undefined;
     await Promise.all(ending);
     // Before the commands are over: one that can't be ended may stay for long. Once, though the workspace may pass on the same Stop.
@@ -794,6 +806,14 @@ export class PersonalComputerClient {
   }
 
   private handleScreenFrame(frame: PcScreenHubFrame): void {
+    if (this.untoldStop?.botTitle === frame.botTitle) {
+      const soon = Date.now() < this.untoldStop.until;
+      this.untoldStop = undefined;
+      if (soon) {
+        this.send({ t: resultTypeForFrame(frame), id: frame.id, runId: frame.runId, stoppedByPerson: true } as PcClientFrame);
+        return;
+      }
+    }
     const startedAt = new Date().toISOString();
     const action: PersonalComputerScreenAction =
       frame.t === "pc_screenshot"
