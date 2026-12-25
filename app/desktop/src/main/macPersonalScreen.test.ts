@@ -34,8 +34,165 @@ describe("macPersonalScreen.m security invariants", () => {
     // Legacy macOS 12-13 path captures only explicit non-protected window IDs and never falls back to CGDisplayCreateImage.
     expect(helperSrc).toContain("CGWindowListCreateImageFromArray");
     expect(helperSrc).not.toContain("CGDisplayCreateImage");
-    expect(helperSrc).toContain("pointHitsProtectedWindowOrMenuBar(CGPointMake(x, y))");
-    expect(helperSrc).toContain("layer >= kCGMainMenuWindowLevel");
+    expect(helperSrc).toContain("pointHitsProtectedWindowOrMenuBar(CGPointMake(x, y), &anyProtectedWindow)");
+    expect(helperSrc).toContain("if (err != kAXErrorSuccess || !hit) return anyProtectedWindow;");
+    expect(helperSrc).toContain("layer >= mainMenuWindowLevel");
+  });
+
+  it("refuses clicks on protected windows beneath pass-through system overlays without blocking other apps' menus or floating panels", () => {
+    const structStart = helperSrc.indexOf("typedef struct {\n  int layer;");
+    const structEnd = helperSrc.indexOf("static BOOL hitListBlocksPoint(");
+    expect(structStart).toBeGreaterThan(0);
+    expect(structEnd).toBeGreaterThan(structStart);
+    const windowStruct = helperSrc.slice(structStart, structEnd);
+    const hitListFn = extractCFunction(helperSrc, "static BOOL hitListBlocksPoint(");
+    const wsPathFn = extractCFunction(helperSrc, "static BOOL isWindowServerExecutablePath(");
+    const dockPathFn = extractCFunction(helperSrc, "static BOOL isDockExecutablePath(");
+    const overlayFn = extractCFunction(helperSrc, "static BOOL isPassThroughOverlayCandidate(");
+
+    // Ensure topmostWindowAtPoint skips only verified pass-through system overlays, not interactive panels.
+    expect(helperSrc).toContain(
+      "if (filterPid == 0 && isPassThroughSystemOverlay(layer, pid, isProtectedPid(pid), rect)) continue;",
+    );
+    expect(helperSrc).not.toContain("if (filterPid == 0 && layer != 0) continue;");
+
+    const harness = [
+      "#include <stddef.h>",
+      "#include <stdint.h>",
+      "#include <stdio.h>",
+      "#include <string.h>",
+      "typedef int BOOL;",
+      "enum { NO = 0, YES = 1, kCursorLevel = INT32_MAX - 17, kMaxLevel = INT32_MAX - 16, kDockLevel = 20, kMenuLevel = 24 };",
+      windowStruct,
+      hitListFn,
+      wsPathFn,
+      dockPathFn,
+      overlayFn,
+      "typedef struct { int layer; int pid; BOOL isProtected; const char *path; BOOL fullDisplay; } RawWin;",
+      "static int selectFallbackPid(const RawWin *wins, size_t n) {",
+      "  for (size_t i = 0; i < n; i++) {",
+      "    if (wins[i].layer < 0) continue;",
+      "    if (isPassThroughOverlayCandidate(wins[i].layer, wins[i].isProtected, wins[i].path, wins[i].fullDisplay, kCursorLevel, kDockLevel)) continue;",
+      "    return wins[i].pid;",
+      "  }",
+      "  return 0;",
+      "}",
+      "static BOOL checkStack(const RawWin *wins, size_t n, BOOL frontProtected, BOOL *outAnyProt) {",
+      "  WindowAtPoint buf[8];",
+      "  for (size_t i = 0; i < n; i++) {",
+      "    buf[i].layer = wins[i].layer;",
+      "    buf[i].isProtected = wins[i].isProtected;",
+      "    buf[i].isPassThroughOverlay = isPassThroughOverlayCandidate(wins[i].layer, wins[i].isProtected, wins[i].path, wins[i].fullDisplay, kCursorLevel, kDockLevel);",
+      "  }",
+      "  return hitListBlocksPoint(buf, n, frontProtected, kMenuLevel, outAnyProt);",
+      "}",
+      "int main(void) {",
+      '  const char *WS = "/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer";',
+      '  const char *DOCK = "/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock";',
+      '  const char *FLEETD = "/Applications/Fleetd.app/Contents/MacOS/Fleetd";',
+      '  const char *TEXTEDIT = "/System/Applications/TextEdit.app/Contents/MacOS/TextEdit";',
+      '  const char *PANEL = "/Applications/Hammerspoon.app/Contents/MacOS/Hammerspoon";',
+      "  BOOL anyProt = NO;",
+      "  // 1. macOS 27: WindowServer cursor + full-display Dock L20 above fleetd L0 -> must block.",
+      "  const RawWin macos27Fleetd[] = {",
+      "    { kCursorLevel, 606, NO, WS, NO },",
+      "    { kDockLevel, 934, NO, DOCK, YES },",
+      "    { 0, 500, YES, FLEETD, NO },",
+      "  };",
+      "  if (!checkStack(macos27Fleetd, 3, YES, &anyProt) || !anyProt) return 1;",
+      "  if (!checkStack(macos27Fleetd, 3, NO, &anyProt) || !anyProt) return 2;",
+      "  // 2. Unprotected app at L0 in front of fleetd beneath Dock overlay -> allow, anyProt=YES for AX-error fail-closed.",
+      "  const RawWin otherOnTop[] = {",
+      "    { kDockLevel, 934, NO, DOCK, YES },",
+      "    { 0, 101, NO, TEXTEDIT, NO },",
+      "    { 0, 500, YES, FLEETD, NO },",
+      "  };",
+      "  if (checkStack(otherOnTop, 3, YES, &anyProt) || !anyProt) return 3;",
+      "  // 3. Unprotected app's popup menu (L101) or floating panel (L3) over background fleetd -> allow (AX resolves it), anyProt=YES.",
+      "  const RawWin popupOverFleetd[] = {",
+      "    { 101, 101, NO, TEXTEDIT, NO },",
+      "    { kDockLevel, 934, NO, DOCK, YES },",
+      "    { 0, 500, YES, FLEETD, NO },",
+      "  };",
+      "  if (checkStack(popupOverFleetd, 3, NO, &anyProt) || !anyProt) return 4;",
+      "  const RawWin panelOverFleetd[] = {",
+      "    { kDockLevel, 934, NO, DOCK, YES },",
+      "    { 3, 202, NO, PANEL, NO },",
+      "    { 0, 500, YES, FLEETD, NO },",
+      "  };",
+      "  if (checkStack(panelOverFleetd, 3, NO, &anyProt) || !anyProt) return 5;",
+      "  // 4. Unprotected app alone beneath WindowServer cursor + Dock overlay -> allow, anyProt=NO, fallback hits TextEdit.",
+      "  const RawWin otherOnly[] = {",
+      "    { kCursorLevel, 606, NO, WS, NO },",
+      "    { kDockLevel, 934, NO, DOCK, YES },",
+      "    { 0, 101, NO, TEXTEDIT, NO },",
+      "  };",
+      "  if (checkStack(otherOnly, 3, YES, &anyProt) || anyProt) return 6;",
+      "  if (selectFallbackPid(otherOnly, 3) != 101) return 7;",
+      "  // 5. Empty menu bar (L24) blocks when fleetd is frontmost, allows when another app is frontmost.",
+      "  const RawWin menuBar[] = {",
+      "    { kMenuLevel, 606, NO, WS, NO },",
+      "    { kDockLevel, 934, NO, DOCK, YES },",
+      "    { 0, 101, NO, TEXTEDIT, NO },",
+      "  };",
+      "  if (!checkStack(menuBar, 3, YES, &anyProt)) return 8;",
+      "  if (checkStack(menuBar, 3, NO, &anyProt)) return 9;",
+      "  // 6. Protected status/tray icon (L25) or floating auth dialog (L8) always blocks, even beneath another window.",
+      "  const RawWin trayIcon[] = {",
+      "    { 25, 606, NO, WS, NO },",
+      "    { 25, 500, YES, FLEETD, NO },",
+      "    { kMenuLevel, 606, NO, WS, NO },",
+      "  };",
+      "  if (!checkStack(trayIcon, 3, NO, &anyProt) || !anyProt) return 10;",
+      "  const RawWin authSheet[] = {",
+      "    { kDockLevel, 934, NO, DOCK, YES },",
+      "    { 8, 500, YES, FLEETD, NO },",
+      "    { 0, 101, NO, TEXTEDIT, NO },",
+      "  };",
+      "  if (!checkStack(authSheet, 3, NO, &anyProt) || !anyProt) return 11;",
+      "  const RawWin coveredAuthSheet[] = {",
+      "    { 10, 202, NO, PANEL, NO },",
+      "    { 8, 500, YES, FLEETD, NO },",
+      "    { 0, 101, NO, TEXTEDIT, NO },",
+      "  };",
+      "  if (!checkStack(coveredAuthSheet, 3, NO, &anyProt) || !anyProt) return 12;",
+      "  // 7. Interactive non-system panel at L3, L101, cursor level, or max level above TextEdit must NOT be skipped (returns panel PID -> target_mismatch).",
+      "  const int panelLevels[] = { 3, 101, kCursorLevel, kMaxLevel };",
+      "  for (size_t i = 0; i < 4; i++) {",
+      "    const RawWin stack[] = {",
+      "      { kCursorLevel, 606, NO, WS, NO },",
+      "      { panelLevels[i], 202, NO, PANEL, NO },",
+      "      { 0, 101, NO, TEXTEDIT, NO },",
+      "    };",
+      "    if (selectFallbackPid(stack, 3) != 202) return 13 + (int)i;",
+      "  }",
+      "  // 8. Spoofed paths or non-full-display Dock bar must NOT be treated as pass-through.",
+      '  if (isPassThroughOverlayCandidate(kCursorLevel, NO, "/tmp/WindowServer", NO, kCursorLevel, kDockLevel)) return 17;',
+      "  if (isPassThroughOverlayCandidate(kDockLevel, NO, DOCK, NO, kCursorLevel, kDockLevel)) return 18;",
+      "  if (isPassThroughOverlayCandidate(kDockLevel, NO, PANEL, YES, kCursorLevel, kDockLevel)) return 19;",
+      "  // 9. Protected window at cursor level must NEVER be skipped, even if marked pass-through.",
+      "  const RawWin protectedAtCursor[] = { { kCursorLevel, 500, YES, FLEETD, NO }, { 0, 101, NO, TEXTEDIT, NO } };",
+      "  if (!checkStack(protectedAtCursor, 2, NO, &anyProt) || !anyProt) return 20;",
+      "  const WindowAtPoint directProtectedPassThrough[] = { { kCursorLevel, YES, YES }, { 0, NO, NO } };",
+      "  if (!hitListBlocksPoint(directProtectedPassThrough, 2, NO, kMenuLevel, &anyProt) || !anyProt) return 21;",
+      '  puts("OK");',
+      "  return 0;",
+      "}",
+    ].join("\n");
+
+    const dir = mkdtempSync(join(tmpdir(), "fleetd-mac-hitlist-"));
+    try {
+      const cPath = join(dir, "hitlist.c");
+      const binPath = join(dir, "hitlist");
+      writeFileSync(cPath, harness, "utf8");
+      execFileSync("cc", ["-x", "c", "-Wall", "-Wextra", "-Werror", cPath, "-o", binPath], {
+        stdio: "pipe",
+      });
+      const out = execFileSync(binPath, [], { encoding: "utf8", timeout: 5000 }).trim();
+      expect(out).toBe("OK");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("serializes held-input state and CGEventPost releases on a serial signal queue", () => {
