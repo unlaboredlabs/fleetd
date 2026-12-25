@@ -12,6 +12,8 @@ interface ImportMetaEnv {
   readonly MAIN_VITE_FLEETD_ACCOUNTS_URL?: string;
   /** The WorkOS client id the cloud's sign-in page is opened with, inlined at build time; unset in releases. */
   readonly MAIN_VITE_FLEETD_WORKOS_CLIENT_ID?: string;
+  /** Who signs fleetd's releases (fleetd/src/update/release-certs.pem), inlined at build time (electron.vite.config.ts). */
+  readonly MAIN_VITE_FLEETD_RELEASE_CERTS?: string;
   /**
    * The certificate (PEM) renderer hot updates are signed with (renderer-bundle.ts): the phone's over-the-air update
    * certificate, inlined from build-release.yml for builds from main and tags. Unset, the app takes none.

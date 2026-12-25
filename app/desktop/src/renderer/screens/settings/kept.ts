@@ -5,6 +5,7 @@ import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { mergeLines } from "../../../shared/mergeLines";
 import { useDataLayer } from "../../src/data/react";
+import { selectProjects } from "../../src/data/selectors";
 import { holdOnReload } from "../../src/held";
 import type { Draft } from "./editor";
 
@@ -18,6 +19,10 @@ function put(all: Kept, key: string, to: unknown): Kept {
   return to === null ? rest : { ...rest, [key]: to };
 }
 
+/** The bot a key is over ("memory/<machine>/<project>/MEMORY.md"). Your own memory's and workspace-wide keys have a part
+ *  less ("memory/user/MEMORY.md"): their "user" and "hub" may be a machine's name too. */
+const BOT = /^[^/]+\/([^/]+)\/([^/]+)\/[^/]+$/u;
+
 const stores = new WeakMap<object, Store>();
 
 function useKeptStore(): Store {
@@ -26,7 +31,14 @@ function useKeptStore(): Store {
   if (store === undefined) {
     const made: Store = createStore(() => ({}));
     stores.set(layer, made);
-    holdOnReload(() => Object.keys(made.getState()).length > 0);
+    // Not for what is over a bot that was removed: there is nothing left to save it to, nor a page to drop it on.
+    holdOnReload(() => {
+      const bots = selectProjects(layer.store.getState());
+      return Object.keys(made.getState()).some((key) => {
+        const [, machineId, projectId] = BOT.exec(key) ?? [];
+        return bots === undefined || projectId === undefined || bots.some((b) => b.machineId === machineId && b.projectId === projectId);
+      });
+    });
     store = made;
   }
   return store;
