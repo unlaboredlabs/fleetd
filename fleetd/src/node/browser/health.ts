@@ -2,8 +2,9 @@
 // installed and started Chrome, why it doesn't work, and the one command that mends it where there is one. It goes to
 // the hub with each heartbeat (../hosts), and to `browser/health.json` in the node's home for `fleetd init` on this
 // machine, which claims a browser only once one started.
-import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { writeInto } from "../secrets/files.ts";
 
 export type BrowserHealth = {
   /** `starting`: installed, and no Chrome started yet. */
@@ -63,13 +64,8 @@ export function startTrouble(error: string, command = librariesCommand): Browser
 const pathOf = (home: string) => join(home, "browser", "health.json");
 
 /** Keeps `health` for `fleetd init`, with this process's id: a node before it may have left one. */
-export function writeHealth(home: string, health: BrowserHealth): void {
-  try {
-    const path = pathOf(home);
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(`${path}.next`, JSON.stringify({ ...health, pid: process.pid }));
-    renameSync(`${path}.next`, path);
-  } catch {}
+export async function writeHealth(home: string, health: BrowserHealth): Promise<void> {
+  await writeInto(pathOf(home), JSON.stringify({ ...health, pid: process.pid }), 0o644).catch(() => {});
 }
 
 /** What the node running now said last; undefined when none that runs said anything. */

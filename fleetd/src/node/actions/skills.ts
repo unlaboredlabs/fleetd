@@ -4,13 +4,13 @@
 // the node copies the winners into a session-only plugin, `<home>/sessions/<id>/plugin` (`--plugin-dir`), so claude
 // lists each as `fleetd:<name>`; the session's settings overlay turns off (`skillOverrides`) any other skill of a
 // winner's name claude would load itself. Nothing is written in the checkout.
-import { copyFileSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { copyFile, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { SkillOrigin } from "../../shared/contracts.ts";
 import type { RepoSkill, SkillBundle } from "../../shared/sessions.ts";
-import { mkdirPrivate } from "../config.ts";
+import { inOrder } from "../secrets/files.ts";
 import { nowIso } from "../util.ts";
-import { removeIfThere } from "./refusal.ts";
 
 export const PLUGIN_NAME = "fleetd";
 /** Set in every session: the plugin's skills folder, where a skill the hub added after the session started is read
@@ -123,17 +123,22 @@ export function repoSkills(root: string): RepoSkill[] {
 }
 
 /** Keeps the hub's skills from a launch or a send in the session's directory, for every start of it. */
-export function keepSkills(sessionDir: string, bundles: SkillBundle[]): void {
-  mkdirPrivate(sessionDir);
-  const path = join(sessionDir, HUB_SKILLS_FILE);
-  if (!bundles.length) return removeIfThere(() => rmSync(path));
-  writeFileSync(path, JSON.stringify(bundles));
+export function keepSkills(sessionDir: string, bundles: SkillBundle[]): Promise<void> {
+  return inOrder(changes(sessionDir), async () => {
+    await mkdirPrivate(sessionDir);
+    const path = join(sessionDir, HUB_SKILLS_FILE);
+    await (bundles.length ? writeFile(path, JSON.stringify(bundles)) : rm(path, { force: true }));
+  });
 }
 
-function keptSkills(sessionDir: string): Candidate[] {
+/** A session's skills change in the order its launch, sends and starts came. */
+const changes = (sessionDir: string) => `${sessionDir} skills`;
+const mkdirPrivate = (dir: string) => mkdir(dir, { recursive: true, mode: 0o700 });
+
+async function keptSkills(sessionDir: string): Promise<Candidate[]> {
   let bundles: SkillBundle[];
   try {
-    bundles = JSON.parse(readFileSync(join(sessionDir, HUB_SKILLS_FILE), "utf8")) as SkillBundle[];
+    bundles = JSON.parse(await readFile(join(sessionDir, HUB_SKILLS_FILE), "utf8")) as SkillBundle[];
   } catch {
     return [];
   }
@@ -141,60 +146,66 @@ function keptSkills(sessionDir: string): Candidate[] {
 }
 
 /** Writes the session's plugin afresh from the checkout at `cwd` and the hub's skills kept for it, so a start always
- * has what the sources hold now. */
-export function prepare(sessionDir: string, cwd: string): Prepared {
-  const winners = resolveSkills([...repoCandidates(cwd), ...keptSkills(sessionDir)]);
-  const dir = join(sessionDir, "plugin");
-  rmSync(dir, { recursive: true, force: true });
+ * has what the sources hold now. Written beside the old one and then put in its place: a running session reads it. */
+export const prepare = (sessionDir: string, cwd: string): Promise<Prepared> => inOrder(changes(sessionDir), () => write(sessionDir, cwd));
+
+async function write(sessionDir: string, cwd: string): Promise<Prepared> {
+  const winners = resolveSkills([...repoCandidates(cwd), ...(await keptSkills(sessionDir))]);
+  const plugin = join(sessionDir, "plugin");
+  const [dir, old] = [`${plugin}.next`, `${plugin}.old`];
+  for (const left of winners.length ? [dir, old] : [dir, old, plugin]) await rm(left, { recursive: true, force: true });
   if (!winners.length) return { skills: [] };
-  mkdirPrivate(join(dir, ".claude-plugin"));
+  await mkdirPrivate(join(dir, ".claude-plugin"));
   const manifest = { name: PLUGIN_NAME, description: "The skills fleetd gives this session: the repo's, the bot's and the workspace's." };
-  writeFileSync(join(dir, ".claude-plugin", "plugin.json"), `${JSON.stringify(manifest)}\n`);
+  await writeFile(join(dir, ".claude-plugin", "plugin.json"), `${JSON.stringify(manifest)}\n`);
   const skills: string[] = [];
   for (const c of winners) {
     const to = join(dir, "skills", c.name);
     try {
-      if ("dir" in c.from) copySkill(c.from.dir, to);
-      else writeFiles(to, c.from.files);
+      if ("dir" in c.from) await copySkill(c.from.dir, to);
+      else await writeFiles(to, c.from.files);
       skills.push(c.name);
     } catch (error) {
       console.log(`${nowIso()} WARN skill left out of the session: ${(error as Error).message} {"skill":"${c.name}"}`);
-      rmSync(to, { recursive: true, force: true });
+      await rm(to, { recursive: true, force: true });
     }
   }
-  return { pluginDir: dir, skills };
+  await rename(plugin, old).catch(() => {});
+  await rename(dir, plugin);
+  await rm(old, { recursive: true, force: true });
+  return { pluginDir: plugin, skills };
 }
 
 /** A folder-relative path that stays in the folder. */
 const safeRel = (path: string) => !!path && !path.startsWith("/") && !path.includes("\\") && path.split("/").every((p) => p && p !== "." && p !== "..");
 
-function writeFiles(to: string, files: [string, string][]): void {
+async function writeFiles(to: string, files: [string, string][]): Promise<void> {
   for (const [rel, text] of files) {
     if (!safeRel(rel)) throw new Error(`${rel} leaves its folder`);
     const path = join(to, rel);
-    mkdirPrivate(dirname(path));
-    writeFileSync(path, text);
+    await mkdirPrivate(dirname(path));
+    await writeFile(path, text);
   }
 }
 
 /** Copies a checkout's skill folder, its dot-files left out, within SKILL_FILES_CAP and SKILL_BYTES_CAP. Links are
  * followed, as skills.sh links `.claude/skills/<name>` to `.agents/skills/<name>`. */
-function copySkill(from: string, to: string): void {
+async function copySkill(from: string, to: string): Promise<void> {
   let files = 0;
   let bytes = 0;
   const stack: [string, string][] = [[from, to]];
   while (stack.length) {
     const [src, dst] = stack.pop()!;
-    mkdirPrivate(dst);
-    for (const name of readdirSync(src)) {
+    await mkdirPrivate(dst);
+    for (const name of await readdir(src)) {
       if (name.startsWith(".")) continue;
-      const meta = statSync(join(src, name));
+      const meta = await stat(join(src, name));
       if (meta.isDirectory()) stack.push([join(src, name), join(dst, name)]);
       else if (meta.isFile()) {
         files++;
         bytes += meta.size;
         if (files > SKILL_FILES_CAP || bytes > SKILL_BYTES_CAP) throw new Error(`${from} is past ${SKILL_FILES_CAP} files or ${SKILL_BYTES_CAP / 1024} KB`);
-        copyFileSync(join(src, name), join(dst, name));
+        await copyFile(join(src, name), join(dst, name));
       }
     }
   }

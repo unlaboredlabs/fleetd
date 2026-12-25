@@ -138,9 +138,9 @@ test("hostedPlace.start mirrors env.sh before syncIn so git gets the order's GH_
   const dir = join(home, "hosts", id);
   const sessDir = join(home, "sessions", id);
   mkdirSync(sessDir, { recursive: true, mode: 0o700 });
-  deliverOrderVar(home, "p1", "W1", "GH_TOKEN", new TextEncoder().encode("ghs_order_sync_token"));
+  await deliverOrderVar(home, "p1", "W1", "GH_TOKEN", new TextEncoder().encode("ghs_order_sync_token"));
   const envFile = join(sessDir, "env.sh");
-  writeSessionEnv(
+  await writeSessionEnv(
     envFile,
     [
       ["BOT_VAR", "from-bot"],
@@ -206,7 +206,7 @@ exec '${realGit}' "$@"
     expect(recorded[0]).toBe("GH_TOKEN=ghs_order_sync_token|BOT_VAR=from-bot|ANTHROPIC_API_KEY=bot-sync-key|OAUTH=");
     // The order's token renewed at an agent's ask: the order's script goes into the box now, not at the next look.
     expect(mirroredIn(id)).toContain(orderScriptPath(home, "p1", "W1"));
-    deliverOrderVar(home, "p1", "W1", "GH_TOKEN", new TextEncoder().encode("ghs_order_renewed_now"));
+    await deliverOrderVar(home, "p1", "W1", "GH_TOKEN", new TextEncoder().encode("ghs_order_renewed_now"));
     const before = events.filter((e) => e === "mirror").length;
     await mirrorNow(id);
     expect(events.filter((e) => e === "mirror").length).toBe(before + 1);
@@ -224,10 +224,10 @@ test("hostedPlace.start fallback setupAgain gets bot and order variables and nev
   const dir = join(home, "hosts", id);
   const sessDir = join(home, "sessions", id);
   mkdirSync(sessDir, { recursive: true, mode: 0o700 });
-  deliverOrderVar(home, "p1", "W2", "GH_TOKEN", new TextEncoder().encode("ghs_order_setup_token"));
-  deliverOrderVar(home, "p1", "W2", "SHARED", new TextEncoder().encode("from-order"));
+  await deliverOrderVar(home, "p1", "W2", "GH_TOKEN", new TextEncoder().encode("ghs_order_setup_token"));
+  await deliverOrderVar(home, "p1", "W2", "SHARED", new TextEncoder().encode("from-order"));
   const envFile = join(sessDir, "env.sh");
-  writeSessionEnv(
+  await writeSessionEnv(
     envFile,
     [
       ["BOT_VAR", "from-bot"],

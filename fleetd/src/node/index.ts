@@ -669,7 +669,8 @@ export async function startNode(
             .then((r) => link.send({ t: "secret_result", ...r }));
           return;
         }
-        return ctx.send({ t: "secret_result", ...deliverSecret(deliver, secretsCtx) });
+        void deliverSecret(deliver, secretsCtx).then((r) => ctx.send({ t: "secret_result", ...r }), logFailed(frame.t));
+        return;
       }
       case "gated_task_target":
       case "gated_task_run": {

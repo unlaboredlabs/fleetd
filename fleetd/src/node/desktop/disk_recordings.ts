@@ -4,11 +4,11 @@
 // `video.mp4` (a Linux desktop's x264, encoded once for the video and the live view), else its JPEGs encoded into
 // `video.webm` at the first frame's size (a Mac screen's is its own). Once the session ends and the hub has heard so (`send`, after the desktops' own report), it goes to the
 // hub a piece at a time, tried again at each sweep until it does, with any a Rust node's iOS screens left.
-import { appendFileSync, mkdirSync, rmSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { RECORDING_FILES } from "../../shared/screens_wire.ts";
 import { jpegSize } from "../browser/fit.ts";
-import { files, type HubCall, type Meta, Mp4Sink, readMeta, type Recording, type RecordingStore, scrubFile, Uploads, type Video, VideoSink, writeMeta } from "../browser/record.ts";
+import { addLine, files, type HubCall, type Meta, Mp4Sink, readMeta, type Recording, type RecordingStore, scrubFile, Uploads, type Video, VideoSink, writeMeta } from "../browser/record.ts";
 import { NO_VIDEO } from "./session.ts";
 
 /** A video whose ffmpeg starts with the first frame: H.264 copied into `dir`'s MP4, or JPEGs encoded into its WebM
@@ -84,45 +84,42 @@ export class DiskDesktopRecordings implements RecordingStore {
     this.uploads = new Uploads(hub, "desktop");
   }
 
-  open(meta: Meta): Recording {
+  async open(meta: Meta): Promise<Recording> {
     const dir = join(this.root, meta.sessionId);
     const ffmpeg = this.ffmpeg();
     const note = ffmpeg ? undefined : NO_VIDEO;
-    const write = (m: Meta) => {
+    const write = async (m: Meta) => {
       try {
-        writeMeta(dir, m);
+        await writeMeta(dir, m);
       } catch (e) {
         console.warn(`desktop ${meta.sessionId}: session file not written: ${(e as Error).message}`);
       }
     };
-    write({ ...meta, ...(note ? { note } : {}) });
+    await write({ ...meta, ...(note ? { note } : {}) });
     const video = ffmpeg ? new FirstFrameVideo(this.ffmpeg, dir) : undefined;
     return {
       key: dir,
       ...(video ? { video } : {}),
       ...(note ? { note } : {}),
-      append: (file, line) => {
-        mkdirSync(dir, { recursive: true, mode: 0o700 });
-        appendFileSync(join(dir, RECORDING_FILES[file].name), `${line}\n`);
-      },
+      append: (file, line) => addLine(dir, RECORDING_FILES[file].name, line),
       filled: () => {},
       end: async (ended, scrub, atMs) => {
         let why = ended.note;
         const failed = await video?.finish(atMs);
         if (failed) {
           const made = video?.file();
-          if (made) rmSync(made, { force: true });
+          if (made) await rm(made, { force: true });
           why = why ? `${why}; no video: ${failed}` : `no video: ${failed}`;
         }
         // The action log was scrubbed line by line as it was written; scrubbed once more whole, with every secret known.
-        const actions = join(dir, RECORDING_FILES.actions.name);
+        const { name } = RECORDING_FILES.actions;
         try {
-          scrubFile(actions, scrub);
+          await scrubFile(dir, name, scrub);
         } catch (e) {
           console.warn(`desktop ${meta.sessionId}: recording not scrubbed: ${(e as Error).message}`);
-          rmSync(actions, { force: true });
+          await rm(join(dir, name), { force: true });
         }
-        write({ ...meta, endedAt: ended.endedAt, credentialsFilled: ended.credentialsFilled, ...(why ? { note: why } : {}) });
+        await write({ ...meta, endedAt: ended.endedAt, credentialsFilled: ended.credentialsFilled, ...(why ? { note: why } : {}) });
         const made = files(dir).map(([file, bytes]) => ({ file, bytes }));
         return { files: made, ...(why ? { note: why } : {}) };
       },

@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { existsSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import { recordingsDir, SimScreens } from "../src/node/device/ios/sim_screen.ts";
+import { changesMade } from "../src/node/secrets/files.ts";
 import { tempHome } from "./helpers.ts";
 
 const homes: { done: () => void }[] = [];
@@ -30,6 +31,7 @@ test("a lend's recording, in the folder the simulators' recordings share, isn't 
   const runner = { wrapper: "/bin/true", env: {}, udid: "PHONE" };
   phone.open({ screen: { hostKey: "k", sessionId: "Bphone" }, agent: "T1", udid: "PHONE", device: "iPhone 15 on iOS 18.1", scale: 3, runner, controlFile: join(home.dir, "control") });
   // The lend has gone on for six minutes: its folder and session.json were last written when it opened.
+  await changesMade();
   const dir = join(recordingsDir(home.dir), "Bphone");
   const then = (Date.now() - 6 * 60_000) / 1000;
   for (const p of [join(dir, "session.json"), dir]) utimesSync(p, then, then);

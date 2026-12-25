@@ -21,6 +21,7 @@ import { publicKeyOf, seal } from "../src/shared/sealed_box.ts";
 import { ToolError } from "../src/shared/errors.ts";
 import { addMachine, addProject, agent, callLead, setLead, testHub } from "./screens_helpers.ts";
 import { NodeBoxKey } from "../src/node/identity.ts";
+import { changesMade } from "../src/node/secrets/files.ts";
 import { Masker } from "../src/node/mask.ts";
 import { type TestNode, testNode } from "./node_helpers.ts";
 import { noSharedPlaywright, tempHome } from "./helpers.ts";
@@ -217,37 +218,41 @@ test("the node leaves a person's takeover open when its lead exits", async () =>
 test.each(["connected", "offline during fill", "offline during expiry"])("the agent's CLI policy follows a remote browser while %s", async (connection) => {
   const { t, agentNode, runner } = await fleet({ secrets: [] });
   const caps = [...t.link.linked.get("devbox")!.caps];
-  const file = Bun.file(policyPath(agentNode.node.home, "t1"));
+  const written = async () => {
+    await changesMade();
+    return await Bun.file(policyPath(agentNode.node.home, "t1")).text();
+  };
   const start = () => agentNode.local.call("session_start", { purpose: "look" }, "t1");
   const { sessionId } = await start() as { sessionId: string };
-  expect(await file.text()).toBe(policy(false));
+  expect(await written()).toBe(policy(false));
   const host = browser(runner.node);
   const session = host.live([...runner.router.hosted.keys()][0]!)!;
   if (connection === "offline during fill") t.link.unlink("devbox");
   sealBrowser(host, session, "fake", "test value");
   await new Promise<void>((resolve) => setImmediate(resolve));
   if (connection === "offline during fill") {
-    expect(await file.text()).toBe(policy(false));
+    expect(await written()).toBe(policy(false));
     t.link.link("devbox", caps);
   }
-  expect(await file.text()).toBe(policy(true));
+  expect(await written()).toBe(policy(true));
   if (connection === "offline during expiry") t.link.unlink("devbox");
   await host.housekeep(Date.now() + 60 * 60_000);
   if (connection === "offline during expiry") {
-    expect(await file.text()).toBe(policy(true));
+    expect(await written()).toBe(policy(true));
     t.link.link("devbox", caps);
   }
+  for (let i = 0; i < 300 && agentNode.router.remotes.has("t1"); i++) await Bun.sleep(10);
   expect(agentNode.router.remotes.has("t1")).toBe(false);
-  expect(await file.text()).toBe("");
+  expect(await written()).toBe("");
   await start();
   if (connection === "offline during expiry") {
     t.link.unlink("devbox");
     t.link.link("devbox", caps);
   }
   agentNode.link.deliver({ t: "browser_policy", threadId: "t1", sessionId, state: "closed" });
-  expect(await file.text()).toBe(policy(false));
+  expect(await written()).toBe(policy(false));
   await agentNode.local.call("session_end", {}, "t1");
-  expect(await file.text()).toBe("");
+  expect(await written()).toBe("");
 });
 
 test("a session the hub places on another machine: sealed to it, started there, driven through the relay", async () => {
@@ -391,7 +396,9 @@ test("a desktop the hub places on another machine: the agent's secrets sealed to
   expect(log).toContain("***DEPLOY_TOKEN***");
   expect(log).not.toContain("hunter2");
   expect(log).toContain("ops_never_sealed");
-  expect(existsSync(join(runner.node.home, "desktop", "recordings", started.sessionId))).toBe(false);
+  const kept = join(runner.node.home, "desktop", "recordings", started.sessionId);
+  for (let i = 0; i < 300 && existsSync(kept); i++) await Bun.sleep(10);
+  expect(existsSync(kept)).toBe(false);
 }, 30_000);
 
 /** A node whose hub places the session on `runner`, sealed to `pub`: the two `session_route` calls it made. */

@@ -924,6 +924,10 @@ export class Host {
         return [done, none];
       }
       case "run":
+        // The job's home, with the person's developer tools' folders linked into it (../agent_home.ts).
+        await prepareAgentHome(jobHome(agent), homeDir()).catch((e) => {
+          throw failed("the job's home was not made on the Mac", e);
+        });
         return [await inTurn(this.cacheTurns, "shared", async () => this.start(agent, step.args, step.env ?? [], step.background, own)), none];
       case "logs":
         return [await this.logs(agent.name, step.job, step.offset), none];
@@ -1017,12 +1021,6 @@ export class Host {
       rmSync(end, { force: true });
     } catch (e) {
       throw failed("the job's log was not made on the Mac", e);
-    }
-    try {
-      // The job's home, with the person's developer tools' folders linked into it (../agent_home.ts).
-      prepareAgentHome(jobHome(agent), homeDir());
-    } catch (e) {
-      throw failed("the job's home was not made on the Mac", e);
     }
     const cwd = existsSync(repoOf(agent)) ? repoOf(agent) : agent.dir;
     const at = (p: string) => resolve(cwd, p.replace(/^(~|\$HOME)(?=\/)/, () => jobHome(agent))) + (p.endsWith("/") ? "/" : "");

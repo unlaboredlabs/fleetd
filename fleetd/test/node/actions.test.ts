@@ -2,18 +2,20 @@
 // fake session host: MCP servers' secrets, their Test over stdio, HTTP and SSE, and their place in a session's
 // `--mcp-config`; skills listed and given as a plugin; a session on a Claude account; the landed log; a clone with its
 // progress; `gh repo list` through a stand-in gh; an agent's image; a project's sign-ins forgotten.
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import * as fsp from "node:fs/promises";
 import { join } from "node:path";
 import { loadOrCreateBoxKey } from "../../src/node/identity.ts";
 import * as leadOnly from "../../src/node/lead_only.ts";
 import { downloadsDir } from "../../src/node/browser/downloads.ts";
 import { deliverOrderVar } from "../../src/node/secrets/env.ts";
+import { inOrder } from "../../src/node/secrets/files.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
 import type { NodeFrame } from "../../src/node/wire.ts";
 import { tempHome } from "../helpers.ts";
-import { hubCalls, sealer, until as waitFor } from "./session-kit.ts";
+import { gitRepo, hubCalls, sealer, sessionConfig, until as waitFor } from "./session-kit.ts";
 
 const home = tempHome();
 const nodeHome = join(home.dir, "node");
@@ -165,7 +167,92 @@ test("a session gets its role's MCP servers, its skills as a plugin and its Clau
   expect(JSON.parse(readFileSync(join(dir, "mcp-servers.json"), "utf8"))).toEqual({ role: "lead", config: { userServers: true, servers: [] } });
   expect(existsSync(join(dir, "hub-skills.json"))).toBe(false);
   await until("the second run", () => service.store.session("s1")?.summary.latestRun?.id === "r2" && service.store.session("s1")?.summary.latestRun?.status === "completed");
+  // The agent runs on: a message that brings a skill reaches it once the skill is there, the next one after it, and
+  // what the folder held can be read all the while.
+  const bundle = (name: string) => ({ name, origin: "bot", files: [{ path: "SKILL.md", text: `# ${name}\n` }] });
+  const skill = (name: string) => join(dir, "plugin", "skills", name, "SKILL.md");
+  await ok("send", { sessionId: "s1", runId: "r3", text: "third", skills: [bundle("early")] });
+  expect(existsSync(skill("early"))).toBe(true);
+  const { promise, resolve: write } = Promise.withResolvers<void>();
+  const held = inOrder(`${dir} skills`, () => promise);
+  const order: string[] = [];
+  const seen: boolean[] = [];
+  const real = fsp.writeFile;
+  const spy = spyOn(fsp, "writeFile").mockImplementation((async (...args: Parameters<typeof real>) => {
+    seen.push(existsSync(skill("early")));
+    return real(...args);
+  }) as typeof real);
+  try {
+    const sent = [
+      ok("send", { sessionId: "s1", runId: "r4", text: "fourth", skills: [bundle("early"), bundle("late")] }).then(() => order.push(`r4 ${existsSync(skill("late"))}`)),
+      ok("send", { sessionId: "s1", runId: "r5", text: "fifth" }).then(() => order.push("r5")),
+    ];
+    write();
+    await Promise.all([held, ...sent]);
+  } finally {
+    spy.mockRestore();
+  }
+  expect(order).toEqual(["r4 true", "r5"]);
+  expect(seen.length).toBeGreaterThan(2);
+  expect(seen).not.toContain(false);
   await ok("stop", { sessionId: "s1" });
+});
+
+test("a message that brings skills waits for them while its session starts, and through a node's stop", async () => {
+  const own = tempHome();
+  const dir = join(own.dir, "node", "sessions", "s1");
+  const [gate, host] = [join(own.dir, "gate"), join(own.dir, "host.sh")];
+  writeFileSync(host, `#!/bin/sh\nwhile [ ! -e "${gate}" ]; do sleep 0.02; done\nexec "${join(import.meta.dir, "fake-host.sh")}" "$@"\n`, { mode: 0o755 });
+  gitRepo(join(own.dir, "repo"));
+  const config = sessionConfig(own.dir, { fleetd: [host] });
+  let node = await SessionService.start(config);
+  const hub = hubCalls(() => node);
+  const bundle = (name: string) => ({ name, origin: "bot", files: [{ path: "SKILL.md", text: `# ${name}\n` }] });
+  const there = (name: string) => existsSync(join(dir, "plugin", "skills", name, "SKILL.md"));
+  const runs = () => node.store.runs("s1").map((r) => `${r.id} ${r.status}`);
+  // The disk is busy: nothing of the session's skills is written until `free()`.
+  const busy = () => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    void inOrder(`${dir} skills`, () => promise);
+    return resolve;
+  };
+  let free = () => {};
+  try {
+    await hub.ok("project_upsert", { projectId: "p1", title: "demo", workspaceRoot: join(own.dir, "repo") });
+    await hub.ok("launch", { sessionId: "s1", projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "brief", role: "lead", ahead: true, skills: [bundle("early")] });
+    await until("its start's skills", () => there("early") || undefined);
+    free = busy();
+    const first = hub.ok("send", { sessionId: "s1", runId: "r1", text: "hang: first", skills: [bundle("late")] }).then(() => there("late"));
+    const stopped = hub.ok("interrupt", { sessionId: "s1", runId: "r1" });
+    writeFileSync(gate, "");
+    await until("its process", () => node.places()["s1"]);
+    expect(runs()).toEqual([]);
+    free();
+    expect(await first).toBe(true);
+    // A stop that came after the message ends it, and the agent runs on.
+    await stopped;
+    expect(runs()).toEqual(["r1 interrupted"]);
+    expect(node.places()["s1"]).toBe("local");
+
+    // The node stops meanwhile: nothing says it took the message, so the next node takes it when the hub sends it again.
+    free = busy();
+    const message = { sessionId: "s1", runId: "r2", text: "important", skills: [bundle("last")] };
+    const lost = hub.call("send", message);
+    const stopping = node.shutdown();
+    free();
+    await stopping;
+    expect((await lost).result).toMatchObject({ err: { code: "runner_unavailable" } });
+    node = await SessionService.start(config);
+    expect(runs()).toEqual(["r1 interrupted"]);
+    await hub.ok("send", message);
+    await until("the message", () => runs()[1] === "r2 completed" || undefined);
+    expect(there("last")).toBe(true);
+  } finally {
+    free();
+    writeFileSync(gate, "");
+    await node.stopAll();
+    own.done();
+  }
 });
 
 test("mcp_test and session mcp.json pass bot and order variables to stdio servers without workspace model credentials", async () => {
@@ -178,7 +265,7 @@ test("mcp_test and session mcp.json pass bot and order variables to stdio server
     ],
     remove: [],
   });
-  deliverOrderVar(nodeHome, "p1", "W9", "GH_TOKEN", new TextEncoder().encode("ghs_mcp_order_token"));
+  await deliverOrderVar(nodeHome, "p1", "W9", "GH_TOKEN", new TextEncoder().encode("ghs_mcp_order_token"));
   const envCheck = (wantKey: string, wantBotVar: string) => {
     const p = join(home.dir, `mcp-env-${wantKey || "global"}.sh`);
     const init = JSON.stringify({ jsonrpc: "2.0", id: 0, result: { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "env-mcp", version: "1" } } });
