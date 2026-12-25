@@ -257,7 +257,7 @@ pub fn run(s: &mut State, command: Command, tx: &mut Tx) -> bool {
                 s.open_chat(bot, None);
             }
         }
-        Command::ToggleSidebar => s.shell.closed = !s.shell.closed,
+        Command::ToggleSidebar => s.shell.close(!s.shell.closed()),
         Command::FocusComposer => tx.focus(crate::screens::chat::composer::FIELD, false),
         Command::Attach => crate::screens::chat::composer::pick(s, tx),
         Command::Palette => crate::screens::palette::toggle(s, tx),

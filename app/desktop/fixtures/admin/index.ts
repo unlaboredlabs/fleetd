@@ -298,7 +298,7 @@ export function answerHub(f: Fixture, me: JsonObject = sam, admin = true, member
     link: `fleetd://pair?hub=${encodeURIComponent(HUB)}&code=K7QM-4XWD`,
     hubUrl: HUB,
   });
-  // Pair a phone (Settings › Hubs & devices): a 15-minute code, at the address the app reaches the hub at.
+  // Open on your phone, self-hosted: a 15-minute code, at the address the app reaches the hub at.
   f.answer("pair_code_create", undefined, {
     code: "R4TN-8HQC",
     link: `fleetd://pair?hub=${encodeURIComponent(HUB)}&code=R4TN-8HQC`,

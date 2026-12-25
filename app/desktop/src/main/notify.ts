@@ -15,17 +15,32 @@ export class Notifier {
     this.#opener = opener;
   }
 
+  /** How many it holds. */
+  get held(): number {
+    return this.#shown.size;
+  }
+
   /** False when this system shows no notifications, so Settings' test can say so. */
   show(request: NotifyRequest): boolean {
+    return this.#post(request, () => this.#opener.open(request.target));
+  }
+
+  /** Main's own, as Stop is in the menu bar too, with no window open: something these stopped bots started may still be running. */
+  mayRemain(bot: string): void {
+    const body = "Something it started may still be running on this computer.";
+    this.#post({ tag: `personal-computer:${bot}`, title: `Stopped ${bot}`, body }, () => this.#opener.command("settings.open"));
+  }
+
+  #post({ tag, title, body }: Pick<NotifyRequest, "tag" | "title" | "body">, onClick: () => void): boolean {
     if (!Notification.isSupported()) return false;
-    this.#shown.get(request.tag)?.close();
-    const notification = new Notification({ title: request.title, body: request.body });
+    this.#shown.get(tag)?.close();
+    const notification = new Notification({ title, body });
     notification.on("click", () => {
-      this.#opener.open(request.target);
-      this.#forget(request.tag, notification);
+      onClick();
+      this.#forget(tag, notification);
     });
-    notification.on("close", () => this.#forget(request.tag, notification));
-    this.#shown.set(request.tag, notification);
+    notification.on("close", () => this.#forget(tag, notification));
+    this.#shown.set(tag, notification);
     notification.show();
     return true;
   }

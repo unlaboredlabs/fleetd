@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { pairLinkStep } from "./pairLink";
+import { noCloud, pairLinkStep } from "./pairLink";
 
 describe("pairLinkStep", () => {
   const LINK = "fleetd://pair?hub=http%3A%2F%2Fdevbox.tail1234.ts.net%3A4790&code=abcd-2345";
@@ -44,3 +44,8 @@ describe("pairLinkStep", () => {
   });
 });
 
+
+it("an app built without fleetd cloud says why it can't use a cloud code, and only on an iPhone sends to a store", () => {
+  expect(noCloud(true).message).toBe("It was built without fleetd cloud, so it pairs only with a workspace you run yourself. For fleetd cloud, get fleetd from the App Store.");
+  expect(noCloud(false).message).toBe("It was built without fleetd cloud, so it pairs only with a workspace you run yourself.");
+});

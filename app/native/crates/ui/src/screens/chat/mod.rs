@@ -468,7 +468,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let Some(bot) = open_bot(s) else {
         return none(s, t);
     };
-    let side = if s.shell.closed { 0.0 } else { s.shell.width };
+    let side = s.shell.room();
     let side = side + super::panel::width(s, cx);
     let pane = (cx.window_size().0 - side).max(320.0);
     let look = Look {
@@ -598,6 +598,7 @@ fn conversation(s: &App, cx: &mut Cx<App>, look: Look, dock: f32) -> El {
         .h_full()
         .scroll(ScrollSpec { stick_bottom: true })
         .scroll_margin(TOP + PAD)
+        .on_scroll_offset(crate::wake::scrolled)
         .role("log")
         .label("Messages")
         .on_key(keys::key)
@@ -814,7 +815,7 @@ fn top(s: &App, cx: &mut Cx<App>, bot: &Bot, l: &Look) -> El {
         .px(12.0)
         .gap(8.0)
         .items_center();
-    if s.shell.closed {
+    if s.shell.closed() {
         // Room for the window's own buttons, where they stand over the page.
         let left = cx.chrome_insets().leading;
         bar = bar.pl(left.max(12.0)).child(
@@ -824,7 +825,7 @@ fn top(s: &App, cx: &mut Cx<App>, bot: &Bot, l: &Look) -> El {
                 &icons::PANEL_LEFT,
                 "Show the sidebar",
                 32.0,
-                |s: &mut App, _: &mut Tx| s.shell.closed = false,
+                |s: &mut App, _: &mut Tx| s.shell.close(false),
             )
             .help("Show the sidebar"),
         );

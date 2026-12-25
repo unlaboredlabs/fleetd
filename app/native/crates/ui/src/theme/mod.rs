@@ -54,11 +54,13 @@ pub fn named(dark: bool) -> &'static Theme {
 }
 
 impl Theme {
+    // The last shadow lies on top here, the first in CSS: the hairline comes last, or the others would darken it.
+
     /// Under a menu, a popover: a hairline and one soft, close shadow.
     pub fn menu_lift(&self, el: El) -> El {
-        el.box_shadow(ring(self.menu_edge))
+        el.box_shadow(drop(8.0, 20.0, -6.0, self.shadow))
             .box_shadow(drop(1.0, 2.0, 0.0, self.shadow.alpha(self.shadow.a / 2.0)))
-            .box_shadow(drop(8.0, 20.0, -6.0, self.shadow))
+            .box_shadow(ring(self.menu_edge))
     }
 
     /// Under a dialog or a sheet.
@@ -68,21 +70,29 @@ impl Theme {
         } else {
             (hex(0x0f17_200d), drop(12.0, 32.0, -16.0, hex(0x0f17_2024)))
         };
-        el.box_shadow(ring(self.sheet_edge))
+        el.box_shadow(far)
             .box_shadow(drop(1.0, 2.0, 0.0, near))
-            .box_shadow(far)
+            .box_shadow(ring(self.sheet_edge))
     }
 
     /// Under what floats over a chat (the composer, a capsule).
     pub fn glass_lift(&self, el: El) -> El {
         if self.dark {
-            el.box_shadow(drop(1.0, 2.0, 0.0, hex(0x0000_004d)))
-                .box_shadow(drop(8.0, 22.0, -6.0, hex(0x0000_0080)))
+            el.box_shadow(drop(8.0, 22.0, -6.0, hex(0x0000_0080)))
+                .box_shadow(drop(1.0, 2.0, 0.0, hex(0x0000_004d)))
         } else {
-            el.box_shadow(drop(1.0, 2.0, 0.0, hex(0x0f17_200a)))
-                .box_shadow(drop(12.0, 32.0, -12.0, hex(0x0f17_2029)))
+            el.box_shadow(drop(12.0, 32.0, -12.0, hex(0x0f17_2029)))
+                .box_shadow(drop(1.0, 2.0, 0.0, hex(0x0f17_200a)))
         }
     }
+}
+
+/// `share` of the way from one colour to another as CSS's `color-mix(in srgb)` goes: Rune's own `mix` is in linear light,
+/// where a little white on black is a lot. Both solid.
+pub fn toward(from: Color, to: Color, share: f32) -> Color {
+    let ([r, g, b, _], [r2, g2, b2, _]) = (from.premul_srgb(1.0), to.premul_srgb(1.0));
+    let part = |a: f32, b: f32| ((a + (b - a) * share) * 255.0).round() as u8;
+    Color::srgb_u8(part(r, r2), part(g, g2), part(b, b2))
 }
 
 /// A line just outside an edge, as a CSS `0 0 0 1px`.
@@ -161,7 +171,7 @@ pub const ENTER: Curve = Curve::tween(0.1, Easing::cubic(0.22, 1.0, 0.36, 1.0));
 /// What travels: a row to its new place, a fold.
 pub const TRAVEL: Spring = Spring::from_response(0.36, 1.0);
 
-/// How a menu, a popover or a dialog comes and goes: from a hair smaller, and away with a short fade.
+/// How a menu, a popover or a dialog comes: from a hair smaller. It is gone at once.
 pub fn pop(still: bool) -> Transition {
     Transition {
         insertion: Effect {
@@ -170,10 +180,7 @@ pub fn pop(still: bool) -> Transition {
             ..Effect::IDENTITY
         },
         removal: Effect::opacity(0.0),
-        springs: SpringPair::new(
-            Spring::from_response(0.14, 1.0),
-            Spring::from_response(0.1, 1.0),
-        ),
+        springs: SpringPair::new(Spring::from_response(0.14, 1.0), Spring::NONE),
         ..Transition::identity()
     }
 }

@@ -410,7 +410,7 @@ function botsTable(usage: WorkspaceUsageOutput, cloud: boolean): Rows {
   return {
     heads,
     rows: usage.bots.map((b) => ({
-      key: b.projectRef === undefined ? "removed" : `${b.projectRef.machineId}/${b.projectRef.projectId}`,
+      key: b.projectRef === undefined ? b.name : `${b.projectRef.machineId}/${b.projectRef.projectId}`,
       name: b.name,
       quiet: b.projectRef === undefined,
       head: <Text className={u.cut}>{b.name}</Text>,

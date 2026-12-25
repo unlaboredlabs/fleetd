@@ -47,12 +47,15 @@ const isEmpty = (d: Draft): boolean => d.text === "" && d.files.length === 0 && 
 /**
  * The composer's round button: Send once there's something to send, a file still uploading included (the message
  * shows as sending and goes once it is up); Stop while the lead works (`canStop`) and nothing is written or picked,
- * since anything written goes as a message it reads at its next step; else none.
+ * since anything written goes as a message it reads at its next step; else none. Stop takes Send's place only once
+ * STOP_AFTER_SEND_MS have passed since the last send (`justSent`), so a second tap on Send never stops the bot.
  */
-export const sendSlot = (d: Draft, canStop: boolean): "send" | "stop" | "none" => {
+export const sendSlot = (d: Draft, canStop: boolean, justSent = false): "send" | "stop" | "none" => {
   if (d.text.trim() !== "" || d.files.some((f) => f.error === undefined)) return "send";
-  return canStop && d.text.trim() === "" && d.files.length === 0 ? "stop" : "none";
+  return canStop && !justSent && d.text.trim() === "" && d.files.length === 0 ? "stop" : "none";
 };
+
+export const STOP_AFTER_SEND_MS = 1500;
 
 /** A file's upload, settled: its name as sent and the workspace's reference, or why not. */
 export type FileDone = { readonly name: string } & ({ readonly ref: AttachmentRef; readonly uploadedAt: number } | { readonly error: string });

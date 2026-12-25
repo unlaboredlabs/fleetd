@@ -247,7 +247,7 @@ fn a_shortcut_over_the_palette_closes_it_and_works_once_and_one_that_is_off_leav
     let mut w = Window::new();
     let press = |w: &mut Window, key: Key| {
         let mut out = (On::Grey, false, false);
-        w.rt.update(|s, tx| out = (on(s, key), run(s, key, tx), s.shell.closed));
+        w.rt.update(|s, tx| out = (on(s, key), run(s, key, tx), s.shell.closed()));
         w.frames();
         out
     };

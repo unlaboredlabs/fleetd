@@ -18,6 +18,7 @@ import { setRequested } from "./requested.ts";
 import { titleOf } from "./stored.ts";
 import { briefSteps, proofOn } from "./steps.ts";
 import { stallNow } from "./incident.ts";
+import { isLabelBrief } from "../train/label.ts";
 
 export type IntakeInput = {
   projectRef: ProjectRef;
@@ -229,6 +230,16 @@ export class Workstreams {
         "Close it once they merge. To drop one, close the PR on GitHub and the train lets it go.",
       );
     }
+    // A person may be typing into a form for this order's variables: it never closes under them. A label's order ends
+    // with its PR, whoever waits: its forms go with it (closeEnded).
+    const forms = isLabelBrief(w.brief) ? [] : approvals(this.hub).orderForms(caller, id);
+    if (forms.length > 0) {
+      throw new ToolError(
+        "invalid",
+        `${id} still waits for the person to enter ${forms.map((r) => `${r.secret?.key ?? "a secret"} (${r.requestId})`).join(", ")}.`,
+        "Close it once they have. If it isn't needed any more, take it back first with request_withdraw.",
+      );
+    }
     const done: Workstream = {
       ...w,
       state: "done",
@@ -237,7 +248,7 @@ export class Workstreams {
     };
     this.records.workstreamPut(done);
     this.event(done, "workstream.done", `${id} is done: ${why}`, { workstreamId: id, reason: why, by });
-    await approvals(this.hub).closeTaskCommands(caller, id);
+    await approvals(this.hub).closeEnded(caller, id);
     const { stopped, running } = await this.stopLeftovers(caller, id, why);
     let next = "Closed.";
     if (done.recovery?.recovered) next += ` Tell the person what worked: ${done.recovery.recovered}`;

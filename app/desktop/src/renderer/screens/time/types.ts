@@ -62,6 +62,7 @@ export const KIND_CATEGORY = {
   "run.startup": "machine",
   compaction: "machine",
   "runner.other": "machine",
+  "run.unsplit": "machine",
   "wait.offline": "machine",
   "queue.slot": "queue",
   "queue.lease": "queue",

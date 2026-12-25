@@ -7,8 +7,14 @@ import { CODE_SHAPE, hubOrigin, normalizeCode, type PairFailure } from "../../..
 
 export type PairLink = { readonly ok: true; readonly hub: string; readonly code: string } | { readonly ok: false; readonly failure: PairFailure };
 
-/** Where a fleetd cloud team's code comes from, said wherever the phone asks for one beside `fleetd pair`. */
-export const CLOUD_CODE = "On fleetd cloud, the code is under Settings › Account › Pair a phone in the web app.";
+/** fleetd cloud's one way in, said wherever the phone asks for a self-hosted workspace's code. */
+export const CLOUD_CODE = "On fleetd cloud, choose Open on your phone in the web app's menu, and scan that instead.";
+
+/** Open on your phone's code met by an app built without fleetd cloud's values (your own build): why it can't use it, and what can. */
+export const noCloud = (ios: boolean): { readonly title: string; readonly message: string } => ({
+  title: "This app can't open fleetd cloud",
+  message: `It was built without fleetd cloud, so it pairs only with a workspace you run yourself.${ios ? " For fleetd cloud, get fleetd from the App Store." : ""}`,
+});
 
 const SCAN_AGAIN = `Show a new pairing code from your workspace (\`fleetd pair\`, or the desktop app) and scan it again, or enter the code by hand. ${CLOUD_CODE}`;
 

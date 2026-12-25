@@ -22,6 +22,7 @@ export const PART_LOOK: Record<TimePart, Look> = {
   commands: { fill: `color-mix(in srgb, ${WORKING} 50%, var(--text))` },
   files: { fill: WORKING, striped: true, edge: WORKING },
   overhead: { edge: WORKING },
+  unsplit: { fill: `color-mix(in srgb, ${WORKING} 50%, var(--bg))`, edge: WORKING },
   reviewing: { fill: CHECKING },
   // Striped: solid, its shade is too near to running commands'.
   fixing: { fill: DEEP, striped: true, under: CHECKING },

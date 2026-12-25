@@ -54,6 +54,10 @@ export const afterExtract = (context: ExtractContext): void => {
     "build/macPersonalTcc.m", "-o", join(resourcesDir, "macPersonalTcc.node"),
   ]);
   execFileSync("/usr/bin/clang", [
+    "-arch", "arm64", "-arch", "x86_64", "-mmacosx-version-min=12.0", "-bundle", "-undefined", "dynamic_lookup",
+    "-I", nodeInclude, "build/macProcesses.c", "-o", join(resourcesDir, "macProcesses.node"),
+  ]);
+  execFileSync("/usr/bin/clang", [
     "-arch", "arm64", "-arch", "x86_64", "-mmacosx-version-min=12.0", "-O2",
     "-fobjc-arc",
     "-framework", "Foundation", "-framework", "AppKit", "-framework", "ApplicationServices",

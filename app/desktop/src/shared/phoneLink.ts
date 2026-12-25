@@ -1,11 +1,15 @@
 // Open on your phone (fleetd cloud's handoff, contracts ACCOUNTS_PHONE_PATH): the QR code the web and desktop apps
 // show is a link to fleetd.sh's phone page with the one-time grant after `#`, which a browser never sends to a server.
 // The phone app's scanner reads the grant from it and signs in; the phone's own camera opens the page, which opens
-// the app with `fleetd://phone?grant=…`, or says how to get it (MOBILE_APP_PAGE). Parsed by hand: React Native's URL
+// the app with `fleetd://phone?grant=…`, or leads to the App Store (IPHONE_APP). Parsed by hand: React Native's URL
 // has no searchParams. Imports nothing, so the phone, the desktop, the web app and the site's page all read it.
 
-/** How to get the phone app today, the one place that says so: it points to the App Store once the app is there. */
-export const MOBILE_APP_PAGE = "https://fleetd.sh/docs/mobile";
+/**
+ * Where a stranger gets the phone app, the one place the apps read it from. fleetd.sh's page (site/phone.html) says the
+ * same, held to these by site.test.mjs, and so does docs/site's mobile.md.
+ */
+export const IPHONE_APP = "https://apps.apple.com/us/app/fleetd/id6828359033";
+export const ANDROID_APP = "Android: not yet.";
 
 /** fleetd.sh's page a phone's camera opens from the QR code (site/phone.html). */
 export const PHONE_PAGE = "https://fleetd.sh/phone";

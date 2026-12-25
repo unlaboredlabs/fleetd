@@ -362,9 +362,9 @@ export const previewOf = (item: Pick<ChatItem, "text" | "message" | "author"> & 
   return item.author === "human" && line !== "" ? `You: ${line}` : line;
 };
 
-/** The message whose card answers an approval: where a tapped approval opens its chat. Undefined: not in what's read. */
+/** The message whose card answers a request (an approval, a secret, a sign-in): where a tapped one opens its chat. Undefined: not in what's read. */
 export const cardOf = (items: readonly Pick<ChatItem, "message">[], requestId: string): string | undefined =>
-  items.find((i) => i.message?.item?.kind === "command_approval" && i.message.item.requestId === requestId)?.message?.messageId;
+  items.find((i) => i.message?.item !== undefined && "requestId" in i.message.item && i.message.item.requestId === requestId)?.message?.messageId;
 
 /**
  * Where a chat opened at a message (a search hit) or an approval (its notification) lands: the message, once it is
@@ -824,6 +824,24 @@ export const offsetTo = (y: number, length: number, viewPosition: number, visibl
  * older than `y`, no further than the oldest end of `length`, in a list `height` tall.
  */
 export const olderOffset = (y: number, length: number, room: number, height: number): number => Math.max(0, Math.min(y + room * 0.85, length - height));
+
+/**
+ * Where to scroll the upside-down thread from `y` so a card typed in shows between its bar and its composer (`room`, on
+ * the screen as the card is): the card's end, its answers, over the composer, but never its `start` (the field, or all of it) above the bar.
+ * Undefined where it shows already; never past `newest`, the thread's newest end.
+ */
+export const typedOffset = (y: number, newest: number, card: { readonly start: number; readonly end: number }, room: { readonly top: number; readonly end: number }): number | undefined => {
+  const over = card.start - room.top;
+  const up = over < 0 ? over : Math.max(0, Math.min(card.end - room.end, over));
+  const to = Math.max(newest, y - up);
+  return Math.abs(to - y) < 1 ? undefined : to;
+};
+
+/**
+ * Where a chat come back to is put, from `y`: its newest end where it was there (not `held` up the thread), and never
+ * past it, over the room a keyboard since gone had made. Undefined where it stands right.
+ */
+export const returnOffset = (y: number, newest: number, held: boolean): number | undefined => (y < newest - 1 || (!held && y > newest + 1) ? newest : undefined);
 
 /** The newest message among the rows on screen: read once seen, as chat apps mark it. */
 export const seenSeq = (rows: readonly ThreadRow[]): number | undefined => {

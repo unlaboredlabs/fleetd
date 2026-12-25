@@ -25837,6 +25837,11 @@
           "type": "string"
         },
         {
+          "const": "run.unsplit",
+          "description": "A whole run of which only its start and end were recorded, so what it did can't be told.",
+          "type": "string"
+        },
+        {
           "const": "wait.offline",
           "description": "A write waiting in the hub's queue for an offline machine.",
           "type": "string"
@@ -30311,7 +30316,7 @@
           "$ref": "#/$defs/WorkspaceUsageCounts"
         },
         "name": {
-          "description": "The bot's name as people read it; \"Removed bots\" for those removed since, together.",
+          "description": "The bot's name as people read it. Without a `projectRef`: \"Removed bots\" for those removed since, together, and\n\"Helpers\" for fleetd's own short runs that were for no bot; \"Helpers and removed bots\" has only agent hours,\nthose of both together, as hours aren't kept by run.",
           "maxLength": 200,
           "minLength": 1,
           "pattern": "^[^\\r\\n]*$",
@@ -30319,7 +30324,7 @@
         },
         "projectRef": {
           "$ref": "defs.json#/$defs/ProjectRef",
-          "description": "Absent: the bots removed since, together."
+          "description": "Absent: no one bot the workspace has."
         }
       },
       "required": [
