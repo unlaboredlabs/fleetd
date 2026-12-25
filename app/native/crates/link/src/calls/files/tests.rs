@@ -651,8 +651,8 @@ fn between<'a>(text: &'a str, from: &str, to: &str) -> &'a str {
     text.split_once(from).unwrap().1.split_once(to).unwrap().0
 }
 
-fn page(t: &mut Trial<Area>, html: &str) -> String {
-    let of = Artifact {
+fn report(html: &str) -> Arc<Artifact> {
+    Arc::new(Artifact {
         name: "harbour".into(),
         this: Version {
             version: 1,
@@ -664,8 +664,11 @@ fn page(t: &mut Trial<Area>, html: &str) -> String {
         },
         content: html.into(),
         versions: Vec::new(),
-    };
-    t.ask(Ask::Page(Arc::new(of)));
+    })
+}
+
+fn page(t: &mut Trial<Area>, html: &str) -> String {
+    t.ask(Ask::Page(report(html)));
     match t.table.said.pop() {
         Some(Heard::Page { at: Ok(at), .. }) => at,
         other => panic!("{other:?}"),
@@ -723,6 +726,27 @@ fn a_web_report_gets_no_frames_of_its_own() {
         end,
         "<fleetd-removed-IFRAME src=a></iframe><frames><fleetd-removed-embed/><p>5 < 6 é</p><fleetd-removed-object\ndata=b>"
     );
+}
+
+#[test]
+fn a_report_in_the_window_answers_its_two_addresses_while_it_is_open() {
+    let of = report("<!doctype html><p>Low water</p>");
+    let framed = web::Framed::new(&of).unwrap();
+    let at = framed.address();
+    let (csp, outer) = framed.answer(&at).unwrap();
+    assert!(csp.contains("frame-src fleetd-report:;") && !outer.contains("Low water"));
+    let inner = format!("{at}{}", between(&outer, "<iframe src=\"", "\""));
+    let (csp, page) = framed.answer(&inner).unwrap();
+    assert!(csp.starts_with(web::CSP) && page.ends_with("</script><p>Low water</p>"));
+    assert!(framed.allows(&at, true) && framed.allows(&format!("{inner}#tides"), false));
+    let others = [&at[..at.len() - 1], &format!("{at}?a"), &format!("{inner}/"), "https://harbour.example/", ""];
+    for other in others {
+        assert!(framed.answer(other).is_none(), "{other}");
+    }
+    assert!(!framed.allows(&inner, true), "by itself it could leave");
+    assert!(!framed.allows(&at, false));
+    drop(of);
+    assert!(framed.answer(&at).is_none());
 }
 
 /// The fence is today's app's, word for word: when that one is mended, this one is.

@@ -258,10 +258,8 @@ fn json_folds_by_its_lines() {
     assert!(rt.presented(&most).is_some());
 }
 
-#[test]
-fn a_report_that_is_a_web_page_opens_in_the_browser() {
-    let (mut rt, from) = window();
-    press(&mut rt, "a.sweep");
+fn web_report(rt: &mut Runtime<State>) -> Arc<Artifact> {
+    press(rt, "a.sweep");
     let of = Arc::new(Artifact {
         name: "sweep".into(),
         this: Version {
@@ -271,16 +269,42 @@ fn a_report_that_is_a_web_page_opens_in_the_browser() {
         content: "<p>Done</p>".into(),
         versions: vec![version(1)],
     });
-    let (bot, name) = (bot(), "sweep".to_string());
     let heard = Heard::Artifact {
-        bot,
-        name: name.clone(),
+        bot: bot(),
+        name: "sweep".into(),
         version: None,
         got: Ok(of.clone()),
     };
     files::heard(&mut rt.state, heard);
     rt.invalidate();
-    frames(&mut rt);
+    frames(rt);
+    of
+}
+
+#[test]
+fn a_report_that_is_a_web_page_shows_in_the_window_where_it_can() {
+    let (mut rt, _from) = window();
+    files::web_with(&mut rt.state, |framed| {
+        framed
+            .answer(&framed.address())
+            .map(|_| rune::NativeView::new())
+    });
+    web_report(&mut rt);
+    let ([x, _, w, h], _) = rt.presented("files.web").expect("the report");
+    assert!(rt.presented("files.browser").is_none());
+    assert_eq!(rt.native_views().len(), 1);
+    assert!(
+        x == 13.0 && w == 574.0 && h > 300.0,
+        "it fills the tab: {w}x{h}"
+    );
+    press(&mut rt, "files.back");
+    assert!(rt.native_views().is_empty());
+}
+
+#[test]
+fn a_report_that_is_a_web_page_opens_in_the_browser() {
+    let (mut rt, from) = window();
+    let of = web_report(&mut rt);
     asked(&from);
     press(&mut rt, "files.browser");
     assert!(matches!(&asked(&from)[..], [Ask::Page(asked)] if *asked == of));
@@ -289,7 +313,7 @@ fn a_report_that_is_a_web_page_opens_in_the_browser() {
         files::heard(
             &mut rt.state,
             Heard::Page {
-                name: name.clone(),
+                name: "sweep".into(),
                 at,
             },
         );
