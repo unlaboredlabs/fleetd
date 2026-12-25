@@ -76,6 +76,7 @@ export const APP_FEATURES = [
   "browser_rtc",
   "settings_quick",
   "ai_connections",
+  "tool_options",
   // sign_in_dismiss ends any secret request, not only a sign-in form: the apps show Skip on it.
   "secret_skip",
   // names_get reads many agents' and orders' titles at once, where the apps asked task_get and order_get for each.

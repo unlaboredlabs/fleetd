@@ -82,7 +82,8 @@ export const NO_NAMES: Names = {
 export const fmtDur = (raw: number): string => {
   const ms = Math.max(0, Math.round(raw));
   if (ms < 1_000) return `${ms} ms`;
-  if (ms < 10_000) return `${(ms / 1000).toFixed(1)}s`;
+  if (ms < 9_950) return `${(ms / 1000).toFixed(1)}s`;
+  if (ms < 10_000) return "10s";
   if (ms < 60_000) return `${Math.floor(ms / 1000)}s`;
   if (ms < 600_000) {
     const s = Math.floor(ms / 1000) % 60;
@@ -212,11 +213,11 @@ export interface Inexact {
 
 export const WHY = {
   firstToken:
-    "Time to the first token includes claude's own work before the request, the network, API queueing and prefill; they can't be told apart.",
+    "Time to the first token includes the agent's own work before the request, the network, API queueing and prefill; they can't be told apart.",
   phases: "Split as streamed: summarized thinking can arrive in bursts. The message's total is exact.",
   parallel:
     "Ran alongside other tools from the same message, so this call's own time is an upper bound. The group's time is exact.",
-  ciCheck: "GitHub's own start and end, which are whole seconds.",
+  ciCheck: "The CI's own start and end, which are whole seconds.",
   human: "From when the ask was published to your answer; when you first saw it isn't known.",
   lead: "One turn of the lead can serve several pieces of work; its time is split equally across them.",
 } as const;

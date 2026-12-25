@@ -263,6 +263,10 @@ export const read = (c: Database, f: Filter, limit: number): Row[] => readMeta(c
 
 const opt = <T>(v: T | null): T | undefined => (v === null ? undefined : v);
 
+/** The labels that read exactly `text`: one per program it was run by. */
+export const labelIdsOf = (c: Database, text: string): number[] =>
+  c.query<{ id: number }, [string]>("SELECT id FROM time_labels WHERE text = ?1").all(text).map((r) => r.id);
+
 /** Spans overlapping `[since, until)` that match, by id after `afterId`, at most `limit`. Open spans are cut at `until`. */
 export function readMeta(c: Database, f: Filter, limit: number, seek?: "end" | "kind" | "first"): [Row, Meta][] {
   const args: SQLQueryBindings[] = [f.untilMs, f.sinceMs];
@@ -292,7 +296,7 @@ export function readMeta(c: Database, f: Filter, limit: number, seek?: "end" | "
     }
     sql += ` AND ${out}`;
   };
-  const seekGapsOrLabels = f.kind === "gap" || (f.untilMs - f.sinceMs <= DAY && f.labelIds !== undefined);
+  const seekGapsOrLabels = f.kind === "gap" || f.labelIds !== undefined;
   const noScopeIdx = seek === "end" || seekGapsOrLabels;
   if (f.machineId !== undefined) add(noScopeIdx ? "+s.machine_id = ?" : "s.machine_id = ?", [f.machineId]);
   if (f.project) add(noScopeIdx ? "+s.machine_id = ? AND s.project_id = ?" : "s.machine_id = ? AND s.project_id = ?", f.project);
@@ -306,6 +310,7 @@ export function readMeta(c: Database, f: Filter, limit: number, seek?: "end" | "
   if (f.thread) add("s.machine_id = ? AND s.thread_id = ?", f.thread);
   if (f.threadId !== undefined) add("s.thread_id = ?", [f.threadId]);
   if (f.role !== undefined) add("s.role = ?", [f.role]);
+  if (f.check !== undefined) add("CASE WHEN json_valid(s.extra) THEN json_extract(s.extra, '$.check') END = ?", [f.check]);
   if (f.kinds) add("s.kind IN (SELECT value FROM json_each(?))", [JSON.stringify(f.kinds.map(kindCode))]);
   if (f.afterId !== undefined) add("s.id > ?", [f.afterId]);
   sql += ` ORDER BY s.id ${f.newest ? "DESC" : ""} LIMIT ${Math.trunc(limit)}`;

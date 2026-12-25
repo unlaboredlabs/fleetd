@@ -102,6 +102,8 @@
     "./shared/connection_probe": "./fleetd/src/shared/connection_probe.ts",
     "./hub/connections/rules": "./fleetd/src/hub/connections/rules.ts",
     "./shared/connections": "./fleetd/src/shared/connections.ts",
+    "./hub/tool_options/rules": "./fleetd/src/hub/tool_options/rules.ts",
+    "./shared/tool_options": "./fleetd/src/shared/tool_options.ts",
     "./shared/clock": "./fleetd/src/shared/clock.ts",
     "./shared/efforts": "./fleetd/src/shared/efforts.ts",
     "./shared/egress_mux": "./fleetd/src/shared/egress_mux.ts",
