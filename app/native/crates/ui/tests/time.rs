@@ -3,11 +3,12 @@
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 
-use link::calls::time::{Ask, Figures, Heard, Scope, Show, Step, Steps};
+use link::calls::settings::{About, Heard as Told};
+use link::calls::time::{Ask, Figures, Findings, Heard, List, Scope, Show, Step, Steps, Whole};
 use link::calls::{self};
 use link::conn::CallError;
 use link::json::Json;
-use link::model::{Command, Conn, Event};
+use link::model::{Command, Conn, Event, Machine};
 use link::wire::Wire;
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use ui::State;
@@ -55,6 +56,11 @@ struct Window {
 
 impl Window {
     fn new() -> Window {
+        Window::picked("{}")
+    }
+
+    /// Opened with these filters kept from before.
+    fn picked(filters: &str) -> Window {
         let (link, sent) = channel();
         let mut s = State {
             link: Some(link),
@@ -65,6 +71,7 @@ impl Window {
             ..State::default()
         };
         s.shell.now = Some(NOW);
+        s.shell.keep("time.filters", filters);
         s.turn(Screen::Time);
         let rt = Runtime::new(s, ui::view, (1300.0, 900.0), Env::new(false, 1.0));
         Window { rt, sent, at: 0.0 }
@@ -107,6 +114,13 @@ impl Window {
         self.rt.presented(key).map(|p| p.0)
     }
 
+    /// Where these words stand.
+    fn words(&self, words: &str) -> Option<[f32; 4]> {
+        let all = self.rt.elements().into_iter();
+        let mut said = all.filter(|e| e.text.as_ref().is_some_and(|t| t.contains(words)));
+        said.next().map(|e| e.rect)
+    }
+
     fn press(&mut self, key: &str) {
         let (x, y) = self.along(key, 0.5);
         self.rt.pointer_down(x, y);
@@ -126,9 +140,13 @@ impl Window {
         self.later();
     }
 
-    /// On one piece of work, whose three commands ran in the first, the middle and the last of its 90 minutes.
     fn on_work() -> Window {
-        let mut w = Window::new();
+        Window::on_work_with("{}")
+    }
+
+    /// On one piece of work, whose three commands ran in the first, the middle and the last of its 90 minutes.
+    fn on_work_with(filters: &str) -> Window {
+        let mut w = Window::picked(filters);
         w.rt.update(|s, _| page::of_order(s, Some("order".into())));
         w.later();
         let want = w.show().want;
@@ -177,6 +195,17 @@ fn steps(steps: Vec<Step>, whole: bool) -> Heard {
     )
 }
 
+fn sent(steps: Vec<Step>) -> Arc<List> {
+    Arc::new(List {
+        steps,
+        ..List::default()
+    })
+}
+
+fn findings(found: &str) -> Arc<Findings> {
+    Arc::new(read(&format!(r#"{{"insights":{found}}}"#)))
+}
+
 const COMMANDS: &str = "time.part/Commands";
 /// Everything a person sees after a press is where it stays, one frame later.
 #[test]
@@ -223,7 +252,7 @@ fn a_part_leads_to_its_steps_in_the_order_they_happened() {
     };
     assert_eq!(pick.kinds, ["tool.bash", "git"]);
     let steps = vec![step(1, 20), step(2, 5), step(3, 40)];
-    w.hear(Heard::List(want, pick, Ok(Arc::new(steps))));
+    w.hear(Heard::List(want, pick, Ok(sent(steps))));
     let y = |id: u64| w.at(&format!("time.step/{id}")).expect("a step")[1];
     assert!(y(2) < y(1) && y(1) < y(3));
     w.key(Key::Escape);
@@ -430,8 +459,163 @@ fn findings_that_cannot_be_read_anew_say_so() {
     w.press("time.tab/Insights");
     let show = w.show();
     let found = |answer| Heard::Findings(show.want.clone(), show.before, answer);
-    w.hear(found(Ok(Arc::new(Vec::new()))));
+    w.hear(found(Ok(findings("[]"))));
     assert!(w.at("time.reread").is_none());
     w.hear(found(Err(CallError::offline())));
     assert!(w.at("time.reread").is_some());
+}
+
+#[test]
+fn a_machine_is_picked_over_all_work_alone() {
+    let bot = r#"{"machine":"devbox","project":{"machineId":"m","projectId":"p"}}"#;
+    let on_bot = Window::picked(bot);
+    assert!(matches!(on_bot.show().want.scope, Scope::Bot(_)));
+    let on_work = Window::on_work_with(r#"{"machine":"devbox"}"#);
+    for mut w in [on_bot, on_work] {
+        w.later();
+        let [x, y, ..] = w.words("All machines").expect("it narrows to none");
+        w.rt.pointer_down(x + 4.0, y + 4.0);
+        w.rt.pointer_up(x + 4.0, y + 4.0);
+        w.later();
+        assert!(w.rt.state.menu.is_none(), "and can't be picked");
+    }
+    let mut on_all = Window::picked(r#"{"machine":"devbox"}"#);
+    assert_eq!(on_all.show().want.scope, Scope::Machine("devbox".into()));
+    on_all.later();
+    assert!(on_all.words("devbox").is_some());
+    on_all.press("time.machine");
+    assert!(on_all.rt.state.menu.is_some());
+}
+
+#[test]
+fn a_cloud_workspace_offers_only_machines_that_are_someones() {
+    let mut w = Window::new();
+    let about = About {
+        without: vec!["a call".into()],
+        ..About::default()
+    };
+    let hosted = Machine {
+        id: "hosted".into(),
+        ..Machine::default()
+    };
+    w.rt.update(|s, _| {
+        s.apply(Event::Heard(calls::Heard::Settings(Told::About(about))));
+        (s.known, s.machines) = (true, vec![hosted]);
+    });
+    w.later();
+    assert!(w.at("time.role").is_some() && w.at("time.machine").is_none());
+    let own = Machine {
+        id: "devbox".into(),
+        ..Machine::default()
+    };
+    w.rt.update(|s, _| s.machines.push(own));
+    w.later();
+    w.press("time.machine");
+    assert!(w.words("fleetd’s computers").is_some());
+}
+
+#[test]
+fn a_workspace_that_cannot_narrow_to_a_role_is_said_to_show_every_one() {
+    let mut w = Window::picked(r#"{"role":"reviewer"}"#);
+    let show = w.show();
+    w.hear(Heard::Figures(show.want, Ok(Arc::new(figures(30)))));
+    w.press("time.tab/Insights");
+    let show = w.show();
+    let one = r#"{"rule":"slow_commands","message":"Slow","numbers":[],"spanIds":[7]}"#;
+    for (role, every) in [("", true), (r#","role":"reviewer""#, false)] {
+        let found = read(&format!(r#"{{"insights":[{one}]{role}}}"#));
+        let heard = Heard::Findings(show.want.clone(), show.before, Ok(Arc::new(found)));
+        w.hear(heard);
+        assert_eq!(w.words("They cover every role").is_some(), every);
+    }
+    w.press("time.tab/Breakdown");
+    w.press(COMMANDS);
+    let Some(Ask::List(want, pick)) = w.asked().pop() else {
+        panic!("the steps are asked for")
+    };
+    let list = List {
+        steps: vec![step(1, 20)],
+        every_role: true,
+        ..List::default()
+    };
+    w.hear(Heard::List(want, pick, Ok(Arc::new(list))));
+    assert!(w.words("1 step. They cover every role").is_some());
+}
+
+#[test]
+fn a_command_or_a_check_is_asked_for_by_its_name() {
+    let mut w = Window::new();
+    let show = w.show();
+    let mut f = figures(30);
+    f.commands = vec![read(
+        r#"{"label":"bun test","n":2,"totalMs":9000,"p50Ms":4000,"maxMs":5000,"failed":0}"#,
+    )];
+    f.checks = vec![read(
+        r#"{"name":"site","n":2,"totalMs":9000,"p50Ms":4000,"maxMs":5000,"criticalExcessMs":0}"#,
+    )];
+    w.hear(Heard::Figures(show.want, Ok(Arc::new(f))));
+    for (row, label, check) in [
+        ("time.command/0", Some("bun test"), None),
+        ("time.check/0", None, Some("site")),
+    ] {
+        w.rt.update(|_, tx| tx.focus(row, true));
+        w.later();
+        w.key(Key::Enter);
+        let Some(Ask::List(_, pick)) = w.asked().pop() else {
+            panic!("{row} lists its steps")
+        };
+        assert_eq!(
+            (pick.label.as_deref(), pick.check.as_deref()),
+            (label, check)
+        );
+        w.key(Key::Escape);
+    }
+}
+
+#[test]
+fn what_was_found_in_the_period_before_leads_to_its_steps_there() {
+    let mut w = Window::picked(r#"{"compare":true}"#);
+    let show = w.show();
+    w.hear(Heard::Figures(show.want, Ok(Arc::new(figures(30)))));
+    w.press("time.tab/Insights");
+    let show = w.show();
+    let before = show.before.expect("compared");
+    let found = findings(
+        r#"[{"rule":"slow_commands","message":"Slow then","numbers":[],"firedIn":"compare","spanIds":[7]},
+        {"rule":"slow_commands","message":"Slow now","numbers":[],"firedIn":"current","spanIds":[8]}]"#,
+    );
+    w.hear(Heard::Findings(show.want.clone(), show.before, Ok(found)));
+    for (i, id, want) in [(0, 7, show.want.over(before)), (1, 8, show.want)] {
+        w.press(&format!("time.finding/{i}"));
+        let Some(Ask::List(asked, pick)) = w.asked().pop() else {
+            panic!("its steps are listed")
+        };
+        assert_eq!((asked, pick.ids), (want, vec![id]));
+        w.key(Key::Escape);
+    }
+}
+
+#[test]
+fn a_part_lights_the_steps_of_the_role_picked() {
+    let mut w = Window::on_work_with(r#"{"role":"reviewer"}"#);
+    let lane = |id: &str, role: &str| {
+        format!(
+            r#"{{"laneId":"{id}","title":"","role":"{role}","threadRef":{{"machineId":"devbox","threadId":"{id}"}}}}"#
+        )
+    };
+    let whole: Whole = read(&format!(
+        r#"{{"order":{{"workstreamId":"order","title":"","projectRef":{{"machineId":"m","projectId":"p"}},
+        "lanes":[{},{}],"prs":[]}},"doneLanes":[]}}"#,
+        lane("t", "writer"),
+        lane("r", "reviewer"),
+    ));
+    w.hear(Heard::Order(Arc::new(whole)));
+    let mut theirs = long(2, 40);
+    theirs.thread = Some("r".into());
+    w.hear(steps(vec![theirs], true));
+    w.press("time.tab/Breakdown");
+    w.press(COMMANDS);
+    w.press("time.lit.list");
+    assert!(w.at("time.step/2").is_some());
+    assert!(w.at("time.step/1").is_none() && w.at("time.step/3").is_none());
 }

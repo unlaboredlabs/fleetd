@@ -6,7 +6,8 @@ use std::sync::mpsc::channel;
 
 use link::calls;
 use link::calls::time::{
-    Ask, At, Coverage, Figures, Heard, Order, Scope, Step, Steps, Total, Want, Whole, Window,
+    Ask, At, Coverage, Figures, Findings, Heard, List, Order, Scope, Step, Steps, Total, Want,
+    Whole, Window,
 };
 use link::json::Json;
 use link::model::{BotId, Command, Event};
@@ -198,9 +199,12 @@ impl<'a> Hub<'a> {
                 }
                 out.push(Heard::Figures(want.clone(), Ok(Arc::new(figures))));
                 let found = self.of("time_insights", want, compared, |_| true);
-                let found = found
-                    .and_then(|j| list(j.get("insights")?))
-                    .unwrap_or_default();
+                let found = Findings {
+                    findings: found
+                        .and_then(|j| list(j.get("insights")?))
+                        .unwrap_or_default(),
+                    role: want.role.clone(),
+                };
                 out.push(Heard::Findings(
                     want.clone(),
                     show.before,
@@ -223,10 +227,13 @@ impl<'a> Hub<'a> {
                     kinds == pick.kinds && rule.as_deref() == pick.rule.as_deref()
                 };
                 let steps = self.of("time_spans", &want, false, same);
-                let steps: Vec<Step> = steps
-                    .and_then(|j| list(j.get("spans")?))
-                    .unwrap_or_default();
-                out.push(Heard::List(want, pick, Ok(Arc::new(steps))));
+                let sent = List {
+                    steps: steps
+                        .and_then(|j| list(j.get("spans")?))
+                        .unwrap_or_default(),
+                    ..List::default()
+                };
+                out.push(Heard::List(want, pick, Ok(Arc::new(sent))));
             }
             Ask::Around(at) => {
                 let word = |i: Json, k: &str| i.get(k).and_then(Json::str).map(String::from);

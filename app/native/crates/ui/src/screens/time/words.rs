@@ -275,6 +275,15 @@ impl Names {
         Some((title, bot))
     }
 
+    /// What the agent whose step it is does; none for what no agent ran, as a pull request's checks.
+    pub fn role(&self, step: &Step) -> Option<&str> {
+        let thread = step.thread.as_ref()?;
+        if self.leads.contains(thread) {
+            return Some("lead");
+        }
+        self.agents.get(thread).map(|a| a.role.as_str())
+    }
+
     /// Whose step it is: "About page", "lead", "PR #212", "requests".
     pub fn lane(&self, step: &Step) -> String {
         if let Some(thread) = &step.thread {

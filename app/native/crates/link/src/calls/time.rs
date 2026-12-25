@@ -40,8 +40,6 @@ pub struct Want {
     pub since: i64,
     /// Now, when not given.
     pub until: Option<i64>,
-    /// One machine's part of a bot's time.
-    pub machine: Option<String>,
     pub role: Option<String>,
 }
 
@@ -63,7 +61,6 @@ impl Want {
 
     fn filters(&self) -> String {
         Obj::new()
-            .maybe(self.machine.as_ref(), |o, m| o.str("machineId", m))
             .maybe(self.role.as_ref(), |o, r| o.str("role", r))
             .end()
     }
@@ -116,10 +113,24 @@ pub struct Show {
 }
 
 /// Steps of one sort, as a finding or a row of the figures links to them.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Pick {
     pub rule: Option<String>,
     pub kinds: Vec<&'static str>,
+    pub label: Option<String>,
+    pub check: Option<String>,
+    /// The very steps, when they are known.
+    pub ids: Vec<u64>,
+}
+
+/// The first steps of one sort.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct List {
+    pub steps: Vec<Step>,
+    /// The hub has more than it sent.
+    pub more: bool,
+    /// A role was picked and the hub, an older one, sent every role's.
+    pub every_role: bool,
 }
 
 /// An item of an agent's transcript.
@@ -146,10 +157,10 @@ pub enum Ask {
 pub enum Heard {
     /// Of the period on show, or of the one before it.
     Figures(Want, Result<Arc<Figures>, CallError>),
-    Findings(Want, Option<Span>, Result<Arc<Vec<Finding>>, CallError>),
+    Findings(Want, Option<Span>, Result<Arc<Findings>, CallError>),
     /// More of a piece of work's steps, or some of them again.
     Steps(String, Result<Steps, CallError>),
-    List(Want, Pick, Result<Arc<Vec<Step>>, CallError>),
+    List(Want, Pick, Result<Arc<List>, CallError>),
     Around(At, Result<Arc<Window>, CallError>),
     Names(Arc<Vec<Order>>),
     /// One piece of work with every agent it had, and its bot's lead.
@@ -383,7 +394,7 @@ impl Area {
                 desk.say(Heard::Figures(want.clone(), Ok(Arc::new(was))));
             }
         } else if let Some(was) = kept::<_, Findings>(desk, file, &show.name) {
-            let found = Heard::Findings(want.clone(), show.before, Ok(Arc::new(was.findings)));
+            let found = Heard::Findings(want.clone(), show.before, Ok(Arc::new(was)));
             desk.say(found);
         }
     }
@@ -438,6 +449,12 @@ impl super::Area for Area {
                     .maybe((!pick.kinds.is_empty()).then_some(&pick.kinds), |o, k| {
                         o.strs("kinds", k.iter().copied())
                     })
+                    .maybe(pick.label.as_ref(), |o, l| o.str("label", l))
+                    .maybe(pick.check.as_ref(), |o, c| o.str("check", c))
+                    .maybe((!pick.ids.is_empty()).then_some(&pick.ids), |o, ids| {
+                        let ids: Vec<_> = ids.iter().map(u64::to_string).collect();
+                        o.raw("ids", &format!("[{}]", ids.join(",")))
+                    })
                     .end();
                 desk.call("time_spans", &input, CALL_TIMEOUT, Tag::List(want, pick));
             }
@@ -489,13 +506,19 @@ impl super::Area for Area {
                     Err(e) if cut_off(e) => self.say_kept(desk, &want, FINDINGS),
                     _ => {}
                 }
-                let found = read(answer).map(|f: Findings| Arc::new(f.findings));
+                let found = read(answer).map(Arc::new);
                 desk.say(Heard::Findings(want, before, found));
             }
             Tag::Steps(order) => self.page(desk, order, read(answer)),
             Tag::List(want, pick) => {
-                let steps = read(answer).map(|p: Page| Arc::new(p.steps));
-                desk.say(Heard::List(want, pick, steps));
+                let list = read(answer).map(|p: Page| {
+                    Arc::new(List {
+                        more: p.next.is_some(),
+                        every_role: want.role.is_some() && p.role != want.role,
+                        steps: p.steps,
+                    })
+                });
+                desk.say(Heard::List(want, pick, list));
             }
             Tag::Around(at) => desk.say(Heard::Around(at, read(answer).map(Arc::new))),
             Tag::Names => {
@@ -625,7 +648,11 @@ wire! {
         end "endMs": i64,
     }
 
-    Findings = "TimeInsightsOutput" { findings "insights": Vec<Finding> }
+    Findings = "TimeInsightsOutput" {
+        findings "insights": Vec<Finding>,
+        /// The one they were narrowed to; none from an older hub.
+        role "role": Option<String>,
+    }
     Finding = "Insight" {
         rule "rule": String,
         message "message": String,
@@ -639,6 +666,7 @@ wire! {
     Page = "TimeSpansOutput" {
         steps "spans": Vec<Step>,
         next "nextAfterId": Option<u64>,
+        role "role": Option<String>,
         coverage "coverage": Coverage,
     }
     Step = "Span" {
@@ -801,7 +829,6 @@ mod tests {
             scope,
             since: 1_792_368_000_000,
             until: None,
-            machine: None,
             role: Some("reviewer".into()),
         };
         Show {
@@ -958,18 +985,28 @@ mod tests {
     fn a_list_and_a_transcript_are_asked_once() {
         let mut t = Trial::<Area>::default();
         let pick = Pick {
-            rule: None,
             kinds: vec!["ci.check"],
+            label: Some("bun test".into()),
+            check: Some("site".into()),
+            ids: vec![7, 9],
+            ..Pick::default()
         };
-        let mut want = show(Scope::All).want;
-        want.machine = Some("devbox".into());
-        t.ask(Ask::List(want, pick));
+        t.ask(Ask::List(show(Scope::All).want, pick));
         let input = t.answer("time_spans", &page(&[step(1, false)], Some(1)));
         assert!(input.contains(r#""kinds":["ci.check"]"#), "{input}");
         assert!(
-            input.contains(r#""filters":{"machineId":"devbox","role":"reviewer"}"#),
+            input.contains(r#""filters":{"role":"reviewer"}"#),
             "{input}"
         );
+        assert!(
+            input.contains(r#""label":"bun test","check":"site","ids":[7,9]"#),
+            "{input}"
+        );
+        // This hub said neither that these are all nor that they are the role's.
+        let Some(Heard::List(.., Ok(list))) = t.table.said.last() else {
+            panic!("no list")
+        };
+        assert!(list.more && list.every_role);
         t.ask(Ask::Around(At {
             machine: "devbox".into(),
             thread: "t".into(),

@@ -331,8 +331,10 @@ impl Rows<'_> {
         } else {
             self.of
         };
+        let cut = self.path.is_some_and(|path| path.cut) && !ids.is_empty();
+        let drawn = if cut { ", the part drawn" } else { "" };
         let steps = Steps {
-            title: format!("{}{whose}", p.part.label()),
+            title: format!("{}{whose}{drawn}", p.part.label()),
             kinds: p.part.kinds(),
             ids,
             own: true,

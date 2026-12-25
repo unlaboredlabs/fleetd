@@ -19,7 +19,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use link::calls::time::{
-    Ask, At, Figures, Finding, Heard, Order, Scope, Show, Span, Step, Want, Whole,
+    Ask, At, Figures, Findings, Heard, Order, Scope, Show, Span, Step, Want, Whole,
 };
 use link::conn::CallError;
 use rune::{Cx, El, ScrollSpec, Tx, col, el, row, text};
@@ -89,7 +89,7 @@ pub struct State {
     /// The last one whose figures came, to look at while the next are asked for.
     was: Option<Show>,
     figures: BTreeMap<Want, Held<Figures>>,
-    findings: BTreeMap<(Want, Option<Span>), Held<Vec<Finding>>>,
+    findings: BTreeMap<(Want, Option<Span>), Held<Findings>>,
     waiting: bool,
     orders: Arc<Vec<Order>>,
     whole: Option<Arc<Whole>>,
@@ -128,7 +128,7 @@ impl State {
         of(show, false).or_else(was)
     }
 
-    fn found(&self) -> Option<&Held<Vec<Finding>>> {
+    fn found(&self) -> Option<&Held<Findings>> {
         let show = self.show.as_ref()?;
         self.findings.get(&(show.want.clone(), show.before))
     }
@@ -217,6 +217,7 @@ fn look(s: &mut App) {
     let now = minute(factory::clock(s));
     let page = &mut s.screens.time;
     page.now = now;
+    page.line.narrow(page.filters.role, &page.names);
     let findings = page.tab == Tab::Findings;
     let show = page.filters.show(page.order.as_deref(), now, findings);
     if let Some(last) = page.show.take() {
@@ -300,7 +301,7 @@ pub fn light_part(s: &mut App, part: usize) {
 fn light(s: &mut App, steps: Steps) {
     let page = &mut s.screens.time;
     let own = page.order.is_some() && page.line.order == page.order;
-    if own && page.line.light(steps.clone()) {
+    if own && page.line.light(steps.clone(), &page.names) {
         return turn(s, Tab::Timeline);
     }
     sheets::open(s, steps);
@@ -327,6 +328,8 @@ struct Steps {
     check: Option<String>,
     /// The very steps, when they are known.
     ids: Vec<u64>,
+    /// They are of the period before.
+    before: bool,
     /// They are a part's: a call that ran beside others shows only what counts to it.
     own: bool,
 }

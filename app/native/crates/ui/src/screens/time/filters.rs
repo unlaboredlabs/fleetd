@@ -81,6 +81,11 @@ impl Filters {
         }
     }
 
+    /// A piece of work or a bot says already where its time was spent; the hub narrows neither to a machine.
+    pub fn of_machine(&self, order: Option<&str>) -> bool {
+        order.is_none() && self.bot.is_none()
+    }
+
     pub fn show(&self, order: Option<&str>, now: i64, findings: bool) -> Show {
         let scope = match (order, &self.bot, &self.machine) {
             (Some(order), ..) => Scope::Order(order.into()),
@@ -96,11 +101,9 @@ impl Filters {
         let long = until.unwrap_or(now) - since;
         let before: Option<Span> =
             (self.compare && order.is_none()).then_some((since - long, since));
-        let of_bot = matches!(scope, Scope::Bot(_));
         let want = Want {
             since,
             until,
-            machine: self.machine.clone().filter(|_| of_bot),
             role: self.role.map(Into::into),
             scope,
         };
@@ -110,9 +113,8 @@ impl Filters {
             (_, range) => range.name().to_string(),
         };
         let name = format!(
-            "{:?} {:?} {:?} {range} {}",
+            "{:?} {:?} {range} {}",
             want.scope,
-            want.machine,
             want.role,
             before.is_some()
         );
@@ -207,10 +209,8 @@ mod tests {
         let show = f.show(Some("W8"), NOW, false);
         assert_eq!(show.want.scope, Scope::Order("W8".into()));
         assert_eq!((show.want.since, show.before), (NOW - 365 * DAY, None));
-        assert_eq!(show.want.machine, None);
         let show = f.show(None, NOW, false);
         assert_eq!(show.want.scope, Scope::Bot(bot()));
-        assert_eq!(show.want.machine.as_deref(), Some("devbox"));
         assert_eq!(show.before, Some((NOW - 2 * HOUR, NOW - HOUR)));
     }
 

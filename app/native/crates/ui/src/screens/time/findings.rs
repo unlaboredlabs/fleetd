@@ -70,6 +70,7 @@ fn one(cx: &Cx<App>, i: usize, f: &Finding, wide: f32) -> El {
         title: title.replace('`', ""),
         rule: Some(f.rule.clone()),
         ids: f.steps.clone(),
+        before: f.fired == Some(Fired::Before),
         ..Steps::default()
     };
     let n = f.steps.len() as u32;
@@ -164,13 +165,18 @@ pub fn view(s: &App, cx: &Cx<App>, wide: f32) -> El {
             None => loading(t, wide),
         };
     };
-    if found.is_empty() {
+    if found.findings.is_empty() {
         let words = "None of the workspace’s rules fired for this period: no repeated test runs, slow checks on the \
                      critical path, long waits on you or agents held at the agent limit.";
         return note(t, Some("Nothing stands out"), words);
     }
-    let intro = "Found by fixed rules over the recorded steps, never by an AI model. Each one shows the numbers that set \
-                 it off.";
+    let mut intro = "Found by fixed rules over the recorded steps, never by an AI model. Each one shows the numbers that \
+                     set it off."
+        .to_string();
+    let role = s.screens.time.show.as_ref().map(|s| &s.want.role);
+    if role.is_some_and(|r| r.is_some() && *r != found.role) {
+        intro += " They cover every role: this workspace can’t narrow them to the one picked yet.";
+    }
     col()
         .w_full()
         .gap(8.0)
@@ -185,7 +191,7 @@ pub fn view(s: &App, cx: &Cx<App>, wide: f32) -> El {
             col()
                 .role("list")
                 .w_full()
-                .children(found.iter().enumerate().map(|(i, f)| one(cx, i, f, wide))),
+                .children(found.findings.iter().enumerate().map(|(i, f)| one(cx, i, f, wide))),
         )
 }
 

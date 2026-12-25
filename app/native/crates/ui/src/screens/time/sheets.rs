@@ -1,8 +1,9 @@
 //! The two side sheets: the steps behind a row or a finding, one a line, and what an agent said and ran around one.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
-use link::calls::time::{Ask, At, PAGE, Pick, Said, Status, Step, Want, Window};
+use link::calls::time::{Ask, At, List as Sent, PAGE, Pick, Said, Status, Step, Want, Window};
 use link::conn::CallError;
 use rune::{Cursor, Cx, El, GrowthSpec, ScrollSpec, Tx, col, el, row, text};
 
@@ -23,11 +24,9 @@ pub struct List {
 }
 
 struct Rows {
-    steps: Arc<Vec<Step>>,
+    sent: Arc<Sent>,
     /// Those of them the row counts.
     at: Vec<usize>,
-    /// The workspace sent as many as it sends at once, so there can be more.
-    full: bool,
     days: bool,
     /// What the ones still going run to.
     until: i64,
@@ -38,14 +37,15 @@ impl List {
         self.want == *want && self.pick == *pick
     }
 
-    pub fn take(&mut self, answer: Result<Arc<Vec<Step>>, CallError>, now: i64) {
+    pub fn take(&mut self, answer: Result<Arc<Sent>, CallError>, now: i64) {
         let end = self.want.until.unwrap_or(now).min(now);
-        self.answer = Some(answer.map(|steps| Rows::of(steps, &self.of, end)));
+        self.answer = Some(answer.map(|sent| Rows::of(sent, &self.of, end)));
     }
 }
 
 impl Rows {
-    fn of(steps: Arc<Vec<Step>>, of: &Steps, until: i64) -> Rows {
+    fn of(sent: Arc<Sent>, of: &Steps, until: i64) -> Rows {
+        let steps = &sent.steps;
         let named = |s: &Step| {
             let check = s.extra.as_ref().and_then(|e| e.check.as_ref());
             of.label
@@ -53,33 +53,37 @@ impl Rows {
                 .is_none_or(|l| s.label.as_ref() == Some(l))
                 && of.check.as_ref().is_none_or(|c| check == Some(c))
         };
-        let all = |keep: &dyn Fn(&Step) -> bool| -> Vec<usize> {
-            let kept = steps.iter().enumerate().filter(|(_, s)| keep(s));
-            kept.map(|(i, _)| i).collect()
+        // An older workspace narrows by rule and kind alone.
+        let ids: HashSet<u64> = of.ids.iter().copied().collect();
+        let keep = |s: &Step| match ids.is_empty() {
+            true => named(s),
+            false => ids.contains(&s.id),
         };
-        let mut at = all(&|s| of.ids.contains(&s.id));
-        // A rule's own steps can be beyond what was sent; others of the same rule still say what it found.
-        if at.is_empty() && (of.ids.is_empty() || of.rule.is_some()) {
-            at = all(&named);
-        }
+        let kept = steps.iter().enumerate().filter(|(_, s)| keep(s));
+        let mut at: Vec<usize> = kept.map(|(i, _)| i).collect();
         // They don’t come in the order they happened.
         at.sort_by_key(|&i| steps[i].start);
         let ends = [at.first(), at.last()].map(|i| i.map(|i| day(steps[*i].start)));
         Rows {
             days: ends[0] != ends[1],
-            full: steps.len() >= PAGE,
-            steps,
             at,
             until,
+            sent,
         }
     }
 
     fn count(&self, narrowed: bool) -> String {
         let n = plural(self.at.len() as u32, "step");
-        match (self.full, narrowed) {
+        let n = match (self.sent.more, narrowed) {
             (false, _) => n,
             (true, false) => format!("{n}, the first the workspace sent; there may be more"),
             (true, true) => format!("{n} among the first {PAGE} of this kind; there may be more"),
+        };
+        match self.sent.every_role {
+            true => format!(
+                "{n}. They cover every role: this workspace can’t list one role’s yet"
+            ),
+            false => n,
         }
     }
 }
@@ -92,12 +96,17 @@ pub struct Around {
 /// Lists the steps behind a row or a finding.
 pub fn open(s: &mut App, of: Steps) {
     let page = &mut s.screens.time;
-    let Some(want) = page.show.as_ref().map(|s| s.want.clone()) else {
+    let Some(show) = &page.show else {
         return;
     };
+    let before = show.before.filter(|_| of.before);
+    let want = before.map_or_else(|| show.want.clone(), |span| show.want.over(span));
     let pick = Pick {
         rule: of.rule.clone(),
         kinds: of.kinds.clone(),
+        label: of.label.clone(),
+        check: of.check.clone(),
+        ids: of.ids.clone(),
     };
     page.list = Some(List {
         of,
@@ -114,13 +123,13 @@ pub fn known(s: &mut App, of: Steps, steps: Vec<Step>, until: i64) {
     let Some(want) = page.show.as_ref().map(|s| s.want.clone()) else {
         return;
     };
-    let mut rows = Rows::of(Arc::new(steps), &of, until);
-    rows.full = false;
+    let sent = Sent {
+        steps,
+        ..Sent::default()
+    };
+    let rows = Rows::of(Arc::new(sent), &of, until);
     page.list = Some(List {
-        pick: Pick {
-            rule: None,
-            kinds: Vec::new(),
-        },
+        pick: Pick::default(),
         of,
         want,
         answer: Some(Ok(rows)),
@@ -151,7 +160,7 @@ pub fn list(_: &App, list: &List, cx: &Cx<App>) -> El {
         Some(Err(e)) => told(t, quiet(t, why(e), room).color(t.danger).role("alert")),
         Some(Ok(rows)) if rows.at.is_empty() => {
             let narrowed = list.of.narrows();
-            let words = match rows.full && narrowed {
+            let words = match rows.sent.more && narrowed {
                 true => "None among the first steps the workspace sent; there are more it didn’t.",
                 false => "No steps in this period.",
             };
@@ -173,14 +182,14 @@ pub fn list(_: &App, list: &List, cx: &Cx<App>) -> El {
                     rows.at.len(),
                     28.0,
                     |s: &App, i| {
-                        let id = held(s).and_then(|(r, _)| Some(r.steps[*r.at.get(i)?].id));
+                        let id = held(s).and_then(|(r, _)| Some(r.sent.steps[*r.at.get(i)?].id));
                         format!("time.step/{}", id.unwrap_or(0)).into()
                     },
                     move |s: &App, i| {
                         let Some((rows, own)) = held(s) else {
                             return el();
                         };
-                        let Some(step) = rows.at.get(i).map(|i| &rows.steps[*i]) else {
+                        let Some(step) = rows.at.get(i).map(|i| &rows.sent.steps[*i]) else {
                             return el();
                         };
                         one(t, step, rows, own, &s.screens.time.names, room)

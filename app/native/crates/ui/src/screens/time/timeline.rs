@@ -83,6 +83,8 @@ pub struct Line {
     /// The stretch on show; none for all of it.
     view: Option<View>,
     lit: Option<Lit>,
+    /// The role picked: a row lights its steps alone.
+    role: Option<&'static str>,
     hover: Option<Hover>,
     /// From where to where a drag has come.
     drag: Option<(f32, f32)>,
@@ -134,9 +136,7 @@ impl Line {
         self.seen = model.items.iter().filter_map(|i| i.part).collect();
         self.model = Some(model);
         self.rev += 1;
-        if let Some(lit) = self.lit.take() {
-            self.light(lit.of);
-        }
+        self.relight(names);
         // The same thing is still under the pointer, unless what came moved it.
         if self.under() != under {
             self.hover = None;
@@ -162,14 +162,35 @@ impl Line {
     }
 
     /// Lights the bars of these steps; false when none has one.
-    pub fn light(&mut self, of: Steps) -> bool {
-        let Some(m) = &self.model else { return false };
-        let ids = matched(m, &of);
-        let bars = m.bars_for(ids, of.rule.is_none());
+    pub fn light(&mut self, of: Steps, names: &Names) -> bool {
+        let bars = self.bars(&of, names);
         let any = !bars.is_empty();
         self.lit = any.then_some(Lit { of, bars });
         self.rev += 1;
         any
+    }
+
+    fn bars(&self, of: &Steps, names: &Names) -> HashSet<u64> {
+        let Some(m) = &self.model else {
+            return HashSet::new();
+        };
+        m.bars_for(matched(m, of, self.role, names), of.rule.is_none())
+    }
+
+    fn relight(&mut self, names: &Names) {
+        if let Some(lit) = self.lit.take() {
+            let bars = self.bars(&lit.of, names);
+            self.lit = Some(Lit { bars, ..lit });
+        }
+    }
+
+    /// What is lit follows the role picked.
+    pub fn narrow(&mut self, role: Option<&'static str>, names: &Names) {
+        if self.role != role {
+            self.role = role;
+            self.relight(names);
+            self.rev += 1;
+        }
     }
 
     pub fn is_lit(&self) -> bool {
@@ -279,7 +300,7 @@ impl Line {
 }
 
 /// The steps behind a row or a finding among the piece of work's own.
-fn matched(m: &Model, of: &Steps) -> Vec<u64> {
+fn matched(m: &Model, of: &Steps, role: Option<&str>, names: &Names) -> Vec<u64> {
     if !of.ids.is_empty() {
         return of.ids.clone();
     }
@@ -288,6 +309,7 @@ fn matched(m: &Model, of: &Steps) -> Vec<u64> {
         (of.kinds.is_empty() || of.kinds.contains(&s.kind.as_str()))
             && (of.label.is_none() || of.label == s.label)
             && (of.check.is_none() || of.check == check(s))
+            && (role.is_none() || names.role(s) == role)
     };
     m.steps.iter().filter(named).map(|s| s.id).collect()
 }

@@ -10,10 +10,13 @@ use super::{Tab, compare, look, of_order, set, turn, words};
 use crate::State as App;
 use crate::kit::{self, Item, Kind, Menu, button, dot, item};
 use crate::screens::factory::{OFFLINE, away, why};
+use crate::screens::settings;
 use crate::theme::{self, QUICK, Weight};
 
 /// The newest pieces of work the menu offers.
 const LISTED: usize = 40;
+/// What the cloud calls the machine that starts agents on fleetd's computers.
+const RUNNER: &str = "hosted";
 
 /// "‹ Chat" and whose work it is, over one piece of it.
 pub fn back(cx: &Cx<App>, order: Option<(&str, &BotId)>, s: &App) -> Vec<El> {
@@ -107,6 +110,19 @@ fn work(s: &App) -> Vec<Item> {
     out
 }
 
+/// A machine as a person reads it.
+fn machine(id: &str) -> String {
+    match id {
+        RUNNER => "fleetd’s computers".into(),
+        id => id.into(),
+    }
+}
+
+/// Whether the workspace is a cloud one with no machine of its own: there is none to pick.
+fn none_own(s: &App) -> bool {
+    settings::cloud(s) && s.known && s.machines.iter().all(|m| m.id == RUNNER)
+}
+
 fn machines(s: &App) -> Vec<Item> {
     let on = s.screens.time.filters.machine.clone();
     let all = item("All machines", |s, _| set(s, |f| f.machine = None)).checked(on.is_none());
@@ -117,7 +133,7 @@ fn machines(s: &App) -> Vec<Item> {
         let to = id.clone();
         let run = move |s: &mut App, _: &mut Tx| set(s, |f| f.machine = Some(to.clone()));
         let on = on.as_ref() == Some(&id);
-        item(id, run).checked(on).into()
+        item(machine(&id), run).checked(on).into()
     }));
     out
 }
@@ -193,13 +209,18 @@ pub fn filters(s: &App, cx: &Cx<App>) -> El {
             self::work,
             false,
         ))
-        .child(chip(
-            "time.machine",
-            "Machine",
-            all(f.machine.clone(), "All machines"),
-            machines,
-            false,
-        ))
+        // One picked before the last machine went still shows, to be cleared.
+        .children((f.machine.is_some() || !none_own(s)).then(|| {
+            let on = f.of_machine(page.order.as_deref());
+            let picked = f.machine.as_deref().filter(|_| on).map(machine);
+            chip(
+                "time.machine",
+                "Machine",
+                all(picked, "All machines"),
+                machines,
+                !on,
+            )
+        }))
         .child(chip(
             "time.role",
             "Role",
@@ -220,7 +241,7 @@ pub fn filters(s: &App, cx: &Cx<App>) -> El {
 pub fn tabs(s: &App, cx: &Cx<App>) -> El {
     let t = theme::of(cx);
     let page = &s.screens.time;
-    let found = page.found().and_then(|f| f.data.as_ref()).map(|f| f.len());
+    let found = page.found().and_then(|f| f.data.as_ref()).map(|f| f.findings.len());
     let one = |tab: Tab, name: &str, count: Option<usize>| {
         let open = page.tab == tab;
         let ink = if open { t.text } else { t.quiet };
