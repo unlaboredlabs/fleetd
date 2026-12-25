@@ -807,6 +807,8 @@ impl super::Area for Area {
                 }
             },
             Tag::Pin(b, pinned) => match got {
+                // Another bot is on show by now: its pins stay, and these are read when this one shows again.
+                Ok(_) if shown != Some(&b) => {}
                 Ok(_) => {
                     // The next read may say again what the last one did.
                     self.reads[Key::Pins as usize].seen = None;
