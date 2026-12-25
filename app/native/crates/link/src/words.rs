@@ -194,6 +194,21 @@ pub fn reply(quote: &str, text: &str) -> String {
     format!("> {}\n\n{text}", quote_of(quote))
 }
 
+/// The byte where `units` UTF-16 units of the text end; none inside a character or past its end.
+pub fn byte_at(text: &str, units: u32) -> Option<usize> {
+    let mut left = units as usize;
+    let mut chars = text.char_indices();
+    while left > 0 {
+        left = left.checked_sub(chars.next()?.1.len_utf16())?;
+    }
+    Some(chars.next().map_or(text.len(), |(at, _)| at))
+}
+
+/// How many UTF-16 units a text has.
+pub fn units(text: &str) -> u32 {
+    text.encode_utf16().count() as u32
+}
+
 /// The quote and the words under it, of a message that replies to a bubble.
 pub fn reply_of(text: &str) -> Option<(&str, &str)> {
     let (quote, body) = text.strip_prefix("> ")?.split_once("\n\n")?;

@@ -16,7 +16,8 @@ use crate::chat::{self, Answer, People as _, Stamp};
 use crate::conn::{CALL_TIMEOUT, CallError, Io};
 use crate::json::{Json, Obj};
 use crate::model::{
-    self, Bot, BotId, Command, Event, Machine, Message, Notice, Section, Tone, Turn,
+    self, Bot, BotId, Command, Event, Look, Machine, Message, Notice, Open, Section, Tone, Turn,
+    Wants,
 };
 use crate::outbox::{Outbox, Step};
 use crate::row::{Row, id_json, latest_of, lineless};
@@ -303,7 +304,7 @@ impl Space {
     }
 
     pub fn needs_you(&self) -> bool {
-        self.shown.iter().any(|b| b.needs_you)
+        self.shown.iter().any(Bot::waits)
     }
 
     fn bots(&self) -> Vec<Bot> {
@@ -842,6 +843,9 @@ impl Space {
         let ran = self.rows.iter().any(|r| r.bot == state.bot && r.working);
         let stopped = at.filter(|_| ran && !state.working);
         let turn = self.turns.entry(state.bot.clone()).or_default();
+        if state.working && !ran {
+            turn.began = at;
+        }
         turn.asleep = state.asleep;
         turn.said = state.idle.is_some();
         turn.ended = state
@@ -852,6 +856,23 @@ impl Space {
             .max(turn.ended);
         turn.over = state.over.as_ref().map(|t| t.0).max(turn.over);
         turn.order.clone_from(&state.order);
+        let open = |o: &OpenIn| Open {
+            message: o.message.clone(),
+            kind: match &*o.kind {
+                "command_approval" => Wants::Approval,
+                "secret_request" => Wants::Secret,
+                "memory_hold" => Wants::Memory,
+                _ => Wants::Other,
+            },
+            person: o.asks.clone(),
+        };
+        turn.open = state.open.iter().map(open).collect();
+        let look = |n: &NudgeIn| Look {
+            message: n.message.clone(),
+            at: n.at.0,
+            reason: n.reason.clone(),
+        };
+        turn.looks = state.nudges.iter().map(look).collect();
         if let Some(n) = &state.notice
             && turn.notice.as_ref().is_none_or(|was| was.at < n.at.0)
         {
@@ -1017,6 +1038,8 @@ impl Space {
                     let turn = self.turns.entry(s.bot.clone()).or_default();
                     turn.moved = s.moved;
                     turn.blocked.clone_from(&blocked);
+                    turn.fix = s.fix;
+                    turn.paused = s.paused;
                     turn.warning = s.warning;
                     self.turned = true;
                     if let Some(row) = self.row(&s.bot) {
@@ -1078,7 +1101,7 @@ impl Space {
             Tag::Image(name) => self.image(name, answer, dropped),
             Tag::Stop(bot) => {
                 if let Err(e) = answer {
-                    self.say(Event::NotStopped(bot, e.message));
+                    self.say(Event::NotStopped(bot, unstopped(&e.code).into()));
                 }
             }
             Tag::StartNow(bot) => {
@@ -1634,6 +1657,7 @@ impl Space {
                 .str("boxPubKey", &m.box_pub_key)
                 .str("status", &m.status)
                 .bool("agentsMac", m.agents_mac)
+                .bool("runner", m.runner)
                 .end()
         };
         let json = Obj::new()
@@ -1810,6 +1834,7 @@ fn machine(m: MachineIn) -> Machine {
         box_pub_key: m.box_pub_key.unwrap_or_default(),
         status: m.status,
         agents_mac: m.agents_mac,
+        runner: m.runner,
     }
 }
 
@@ -1818,6 +1843,18 @@ fn section(s: SectionIn) -> Section {
         id: s.id,
         name: s.name,
         bots: s.chats,
+    }
+}
+
+/// Why a bot and its agents weren't stopped, never in the hub's own words.
+fn unstopped(code: &str) -> &'static str {
+    match code {
+        "forbidden" => "This app isn’t allowed to stop this bot’s work.",
+        "offline" | "disconnected" => "Not connected to the workspace, so nothing was stopped.",
+        "timeout" => {
+            "The workspace didn’t answer, so the bot and its agents may still be working. Try Stop again."
+        }
+        _ => "Couldn’t stop the bot and its agents. Try Stop again.",
     }
 }
 
@@ -2042,6 +2079,35 @@ mod tests {
             !asks(&mut space, Some(list)),
             "the chat that was open stays"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn what_fixes_a_blocked_bot_is_told_in_the_hubs_word() {
+        let (mut space, all, dir) = heard("fix");
+        for fix in [
+            "connect_model",
+            "switch_on_model",
+            "billing",
+            "open_machine",
+        ] {
+            let json = format!(
+                r#"{{"rows":[{{"projectRef":{{"machineId":"devbox","projectId":"website"}},"agentsRunning":0,
+                "state":"blocked","blockedReason":"It can’t start","blockedFix":"{fix}"}}]}}"#
+            );
+            space.answer(
+                &mut Io::default(),
+                Tag::Status,
+                Ok(Json::parse_str(&json).unwrap()),
+            );
+            space.settled();
+            let told: Vec<Event> = all.lock().unwrap().drain(..).collect();
+            let turns = told.iter().find_map(|e| match e {
+                Event::Turns(turns) => Some(turns),
+                _ => None,
+            });
+            assert_eq!(turns.unwrap()[0].1.fix.as_deref(), Some(fix));
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

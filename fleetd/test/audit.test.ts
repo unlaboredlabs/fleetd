@@ -36,3 +36,20 @@ test("only an owner's or admin's own device reads the log: members and agent key
   expect((await k.call<AuditListOutput>(k.device(undefined, admin.personId, "Ann's laptop"), "audit_list")).events).toEqual([]);
 });
 
+test("archiving a bot, and bringing it back, each leave a line with the person's name; one that was so already leaves none", async () => {
+  const k = rig();
+  const bob = people(k.hub).create("Bob", "member");
+  const desk = k.device([{ role: "operate", machines: "*" }], bob.personId, "Bob's laptop");
+  await k.call(desk, "project_archive", { ...BOT, archived: true });
+  await k.call(desk, "project_archive", { ...BOT, archived: true });
+  await k.call(k.owner, "project_archive", { ...BOT, archived: false });
+  await k.call(k.owner, "project_archive", { ...BOT, archived: false });
+  const reader = k.device([{ role: "read", machines: "*" }], bob.personId, "Bob's phone");
+  expect((await refusal(k.call(reader, "project_archive", { ...BOT, archived: true }))).code).toBe("forbidden");
+  const owner = people(k.hub).get(k.ownerId)!.name;
+  expect((await k.list({ kind: "bot" })).events.reverse().map((e) => [e.actor.name, e.summary, e.outcome, e.kind, e.bot?.name])).toEqual([
+    ["Bob", 'Archived the bot "Shop"', "ok", "bot.settings", "Shop"],
+    [owner, 'Brought back the bot "Shop"', "ok", "bot.settings", "Shop"],
+    ["Bob", 'Tried to archive the bot "Shop"', "refused", "bot.settings", "Shop"],
+  ]);
+});

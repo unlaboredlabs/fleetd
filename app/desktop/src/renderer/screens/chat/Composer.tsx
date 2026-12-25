@@ -360,7 +360,7 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
     setDraft(() => ({ text: "", attached: [] }));
     onSent?.(replyTo !== undefined);
     // The quote stays in the text for every client; the hub gives the lead the whole bubble `replyTo` names.
-    const text = replyTo === undefined || replyTo.quote === "" ? checked.text : replyText(replyTo.quote, checked.text);
+    const text = replyTo === undefined || replyTo.quote === "" ? checked.text : replyText(replyTo.quote, checked.text).trimEnd();
     const reply = replyTo === undefined ? {} : { replyTo: { messageId: replyTo.id, part: replyTo.part } };
     const named = skills.named(checked.text);
     const input = {
@@ -375,7 +375,8 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
     // Some still upload: it shows as sending with the files up so far, and goes once the rest are; if one fails, it is
     // back in the box saying so.
     const id = crypto.randomUUID();
-    chat.hold(projectKey, { ...input, ...(files.length > 0 ? { attachments: files } : {}) }, id);
+    const names = text === "" ? attached.filter((a) => a.upload === undefined).map((a) => a.name) : undefined;
+    chat.hold(projectKey, { ...input, ...(files.length > 0 ? { attachments: files } : {}) }, id, names);
     void drafts.whenUploaded(projectKey, checked.text, attached, keepMentions, chips).then((all) => {
       if (all === undefined) chat.discard(projectKey, id);
       else void chat.release(projectKey, id, all);

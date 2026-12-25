@@ -44,6 +44,7 @@ wire! {
         box_pub_key "boxPubKey": Option<String>,
         status "status": String,
         agents_mac "agentsMac": bool,
+        runner "runner": bool,
     }
 
     StatusLine = "ChatStatusLine" { line "line": String }
@@ -60,6 +61,9 @@ wire! {
         ends "endsWait": bool,
     }
 
+    OpenIn = "ChatOpenItem" { message "messageId": String, kind "kind": String, asks "for": Option<String> }
+    NudgeIn = "ChatOpenNudge" { message "messageId": String, at "at": Time, reason "reason": String }
+
     ChatState = "ProjectChatState" {
         bot "projectRef": BotId,
         last_seq "lastSeq": u64,
@@ -68,7 +72,8 @@ wire! {
         needs_you "needsYou": bool,
         needs "needsYouFor": Option<Vec<String>>,
         status "status": Option<StatusLine>,
-        open "openItems": Vec<Raw>,
+        open "openItems": Vec<OpenIn>,
+        nudges "nudges": Vec<NudgeIn>,
         asleep "leadAsleep": bool,
         idle "leadIdleAt": Option<Time>,
         over "waitEndedAt": Option<Time>,
@@ -96,7 +101,7 @@ wire! {
         height "height": Option<u32>,
     }
 
-    Remembered = "RememberedItem" { hold "hold": Option<String> }
+    Remembered = "RememberedItem" { hold "hold": Option<String>, text "text": String, reason "reason": Option<String> }
     ImportCard = "VaultImportCard" { state "state": String }
     Origin = "ChatMentionOrigin" { title "title": String, machine "machineId": String, project "projectId": String, message "messageId": String }
     /// A bot has a title, a person a name.
@@ -106,6 +111,14 @@ wire! {
         title "title": Option<String>,
         person "personId": Option<String>,
         name "name": Option<String>,
+    }
+    /// A model someone picked in their words; the places count UTF-16 units, as today's app does.
+    ChipIn = "ChatChip" {
+        model "model": String,
+        level "effort": Option<String>,
+        speed "speed": Option<String>,
+        start "start": Option<u32>,
+        end "end": Option<u32>,
     }
     Letter = "LeadText" { to "to": Option<String> }
 
@@ -133,9 +146,12 @@ wire! {
         failed "turnFailed": Option<String>,
         from "mentionFrom": Option<Origin>,
         mentions "mentions": Vec<MentionIn>,
+        chips "chips": Vec<ChipIn>,
         letter "lead": Option<Letter>,
         waiting "waitingOn": Option<String>,
         payer "payerWait": Option<String>,
+        delivery "delivery": Option<String>,
+        app "client": Option<String>,
     }
 
     Hist = "ChatHistoryOutput" { messages "messages": Vec<Raw>, more "moreBefore": bool, after "moreAfter": bool, state "state": ChatState }
@@ -155,6 +171,8 @@ wire! {
         running "agentsRunning": u32,
         state "state": String,
         reason "blockedReason": Option<String>,
+        fix "blockedFix": Option<String>,
+        paused "usagePausedOn": Option<String>,
         warning "warning": Option<String>,
         moved "leadMoved": bool,
     }

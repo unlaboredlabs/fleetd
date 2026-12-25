@@ -8,6 +8,7 @@
 // events and errors PostHog gets with their one list of what may leave (analytics.ts). Pure modules that import no packages, so Metro and vitest read them as they are (metro.config.js); ci.yml
 // runs this app's checks when they change.
 export { BOTS_EACH, botsOf, withBotOrders } from "../../desktop/src/shared/bots";
+export { inARow } from "../../desktop/src/shared/inARow";
 export { cardOpen, wroteHere } from "../../desktop/src/shared/chatUnseen";
 export { hostNames, hostOf, projectHosts, prUrl, repoText } from "../../desktop/src/shared/gitHost";
 export { onlyHello, openTodos, readWaiting, requestsForMe, showBlock, upcoming, waitingKey, SIMPLE_DESCRIPTION } from "../../desktop/src/shared/simpleBot";

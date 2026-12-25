@@ -13,11 +13,11 @@ mod row;
 mod setups;
 #[cfg(test)]
 mod tests;
-mod words;
+pub(crate) mod words;
 
 use link::calls::models::keys::{Ask as Typed, Step};
 use link::calls::models::{
-    Accounts, Act, Ask, Available, Catalog, Company, Done, Edit, Endpoint, EndpointModel,
+    Accounts, Act, Ask, Available, Catalog, Chip, Company, Done, Edit, Endpoint, EndpointModel,
     Endpoints, Entry, Heard, Members, Part as Which, Pick, Picks, Preset, Preview, Read, Setups,
     Status, Tailnet, Test, Usage, Whose,
 };
@@ -409,6 +409,16 @@ fn on_page(s: &App) -> Option<Page> {
     sheet.open.then_some(sheet.page)
 }
 
+/// The models a message can pick and the person's presets, once both have been read or refused.
+pub fn offered(s: &App) -> Option<(&[Chip], &[Preset])> {
+    let read = &s.screens.models.read;
+    let there = |last: bool, trouble: bool| last || trouble;
+    let ready = there(read.catalog.last.is_some(), read.catalog.trouble.is_some())
+        && there(read.presets.last.is_some(), read.presets.trouble.is_some());
+    let all = read.catalog.last.as_ref().map_or(&[][..], |c| &c.models);
+    ready.then_some((all, read.presets.last.as_deref().unwrap_or_default()))
+}
+
 /// What the pages on show need from the workspace.
 fn wanted(s: &App) -> Vec<Read> {
     let accounts = || Company::ALL.map(Read::Accounts);
@@ -421,6 +431,9 @@ fn wanted(s: &App) -> Vec<Read> {
         out.extend(statuses());
         out.push(Read::Available);
         out.extend(connect::key_open(s).then_some(Read::Tailnet));
+    }
+    if crate::screens::chat::slash::wanted(s) && page != Some(Page::Models) {
+        out.extend([Read::Catalog, Read::Presets]);
     }
     let Some(page) = page else { return out };
     match page {

@@ -43,6 +43,21 @@ test("a person named like an agent's id is introduced as a person: their key dec
   }
 });
 
+test("a photo sent without words reads as its file alone, and as a reply under the bubble it answers, quoted once", () => {
+  const t = testHub();
+  try {
+    const set = prompts(t.hub.db).current(PROJECT);
+    const files = "\n\nAttached:\n/srv/shop/.fleetd/attachments/F1-shopfront.png";
+    const photo = message({ author: "human", text: "", attachments: [{ attachmentId: "F1", name: "shopfront.png", mime: "image/png", bytes: 68 }] });
+    expect(forLead(set, photo, undefined, files, "Ada", WHEN)).toBe(`A person (Ada) writes in your chat (${WHEN}, m7):\n\n${files}`);
+    const asked = message({ messageId: "m6", author: "lead", text: "Which photo goes on the front page?" });
+    const reply = { ...photo, text: "> Which photo goes on the front page?", replyTo: { messageId: "m6", part: 0 } };
+    expect(forLead(set, reply, asked, files, "Ada", WHEN)).toEndWith(`Replying to your message at 10:00 UTC:\n> Which photo goes on the front page?\n\n${files}`);
+  } finally {
+    t.done();
+  }
+});
+
 test("an agent can't pass its words off as a person's: they come quoted under its own line", () => {
   const t = testHub();
   try {
