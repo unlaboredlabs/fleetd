@@ -44,6 +44,8 @@ export type GoogleRecord = {
   keyBad?: true;
   /** By the server's name. */
   rows: Record<string, GoogleRow>;
+  /** Where the service posts new mail and, sealed, what it signs with: its own answer for `url`, asked once. */
+  mail?: { url: string; secret: string };
   /** Connections still to end at the service; `googleId` when its sign-in finished here. */
   leaving?: { accountId: string; googleId?: string }[];
 };

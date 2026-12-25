@@ -1,12 +1,16 @@
 // An automation's or a watcher's runs, newest first: when, what started it, its state, and the message it wrote in the
-// chat (its first line, which opens it there) or why it was skipped or failed.
+// chat (its first line, which opens it there) or why it was skipped or failed. A run of new mail lists what it read.
 import type { ProjectRef } from "../../../shared/contracts";
 import { StatusChip, Text } from "../../ui";
 import { useToolQuery } from "../../src/data/react";
 import { errorText } from "../settings/hub";
 import { messageHref, runChip, runNote, triggerWord, when } from "./model";
 import { dollars } from "./watchModel";
+import { runMailWord } from "./mailModel";
 import s from "./automations.module.css";
+
+/** Of the mail one run read, those listed under it: the ones that need the person first. */
+const MAILS_SHOWN = 10;
 
 /** Its runs, newest first, each with its trigger, state, its message in the chat, and a watcher's cost. */
 export function Runs({ automationId, projectRef }: { automationId: string; projectRef: ProjectRef }) {
@@ -42,6 +46,25 @@ export function Runs({ automationId, projectRef }: { automationId: string; proje
               {note !== null && cost !== null ? " · " : null}
               {cost}
             </Text>
+            {r.mails === undefined || r.mails.length === 0 ? null : (
+              <ul className={s.mails} aria-label="Mail">
+                {[...r.mails]
+                  .sort((x, y) => Number(y.finding !== undefined) - Number(x.finding !== undefined))
+                  .slice(0, MAILS_SHOWN)
+                  .map((m) => (
+                  <li key={m.messageId}>
+                    <Text size="xs" tone="quiet" className={s.mail}>
+                      {runMailWord(m)}
+                    </Text>
+                  </li>
+                ))}
+                {r.mails.length > MAILS_SHOWN ? (
+                  <li>
+                    <Text size="xs" tone="quiet">{`${String(r.mails.length - MAILS_SHOWN)} more`}</Text>
+                  </li>
+                ) : null}
+              </ul>
+            )}
           </li>
         );
       })}

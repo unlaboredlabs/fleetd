@@ -143,6 +143,7 @@ export const TRIGGER_WORD: Readonly<Record<AutomationTrigger, string>> = {
   schedule: "Schedule",
   webhook: "Webhook",
   manual: "Run now",
+  mail: "New mail",
 };
 
 const STATE: Readonly<Record<AutomationRunState, { tone: StatusTone; label: string }>> = {

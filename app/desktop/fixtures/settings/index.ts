@@ -172,7 +172,7 @@ function memory(f: Fixture) {
 
 /**
  * Settings → Automations: the first project has a weekday schedule whose last run is done, a webhook whose run is
- * still open (so its next trigger was skipped), and a paused monthly one. Other projects have none yet.
+ * still open (so its next trigger was skipped), a paused monthly one, and New mail. Other projects have none yet.
  */
 function automations(f: Fixture) {
   const projects = isObject(f.snapshot) && Array.isArray(f.snapshot["projects"]) ? f.snapshot["projects"].filter(isObject) : [];
@@ -189,6 +189,7 @@ function automations(f: Fixture) {
   const notes = "au_fixtureNote1";
   const ci = "au_fixtureCi001";
   const sentry = "au_fixtureSentr";
+  const mail = "au_fixtureMail1";
   const depsRuns = [
     run(deps, 4, { trigger: "schedule", at: "2026-10-19T07:00:00.000Z", state: "done", workstreamId: "W41", scheduledAt: "2026-10-19T07:00:00.000Z", endedAt: "2026-10-19T08:12:00.000Z" }),
     run(deps, 3, { trigger: "manual", at: "2026-10-16T13:20:00.000Z", state: "done", workstreamId: "W36", by: "human", endedAt: "2026-10-16T14:02:00.000Z" }),
@@ -211,6 +212,23 @@ function automations(f: Fixture) {
       endedAt: "2026-10-19T09:31:10.000Z",
     }),
     run(ci, 10, { trigger: "schedule", at: "2026-10-19T09:15:00.000Z", state: "done", scheduledAt: "2026-10-19T09:15:00.000Z", costUsd: 0.0074, endedAt: "2026-10-19T09:15:40.000Z" }),
+  ];
+  // New mail: one that wanted an answer, and two that wanted nothing.
+  const anna = { messageId: "18c1", threadId: "18c1", from: "Anna Kowalska <anna@example.com>", subject: "Contract for January" };
+  const mailRuns = [
+    run(mail, 15, { trigger: "mail", at: "2026-10-19T09:41:00.000Z", state: "done", workstreamId: "W58", costUsd: 0.0021, said: "Anna Kowalska · Contract for January", mails: [{ ...anna, finding: "Wants a yes on the new price by Friday." }], endedAt: "2026-10-19T09:43:00.000Z" }),
+    run(mail, 14, {
+      trigger: "mail",
+      at: "2026-10-19T07:12:00.000Z",
+      state: "done",
+      why: "None of the 2 mails needed you.",
+      costUsd: 0.0018,
+      mails: [
+        { messageId: "18c0", threadId: "18c0", from: "Lakeside Rail <tickets@example.com>", subject: "Your receipt for 18 October" },
+        { messageId: "18bf", threadId: "18bf", from: "Orchard Weekly <news@example.com>", subject: "Five things to plant before the frost" },
+      ],
+      endedAt: "2026-10-19T07:12:30.000Z",
+    }),
   ];
   const base = { projectRef, createdBy: "human", createdAt: made, updatedAt: made };
   const list = [
@@ -242,6 +260,17 @@ function automations(f: Fixture) {
       schedule: { cron: "0 8 1 * *", tz: "Europe/Berlin" },
       webhook: false,
       paused: true,
+    },
+    {
+      ...base,
+      automationId: mail,
+      name: "New mail",
+      prompt: "Tell me about mail that needs me, with a draft reply. Stay quiet about the rest.",
+      mail: { account: "google" },
+      webhook: false,
+      paused: false,
+      lastRun: mailRuns[0] ?? null,
+      lastMail: { at: "2026-10-19T09:40:00.000Z", from: anna.from, subject: anna.subject },
     },
     {
       ...base,
@@ -277,7 +306,8 @@ function automations(f: Fixture) {
     nextRunAt: "2026-10-20T02:00:00.000Z",
     lastRun: { at: "2026-10-19T02:00:00.000Z", trigger: "schedule", state: "done", added: 2, replaced: 1, removed: 1 },
   };
-  f.answer("automation_list", { projectRef }, { automations: json(list), memoryRefresh, watchable: ["main_ci", "deploys", "other"] });
+  f.answer("automation_list", { projectRef }, { automations: json(list), memoryRefresh, watchable: ["main_ci", "deploys", "other"], mailAccounts: [{ name: "google", account: "mara@example.com" }, { name: "google-2", account: "hello@example.com" }] });
+  f.answer("automation_runs", { automationId: mail }, { runs: mailRuns });
   f.answer("automation_runs", { automationId: ci }, { runs: ciRuns });
   f.answer("automation_runs", { automationId: sentry }, { runs: [] });
   f.answer("automation_runs", { automationId: deps }, { runs: depsRuns });

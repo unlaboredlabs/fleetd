@@ -114,7 +114,7 @@ test("reads and plain writes run unasked; what sends, shares or deletes asks; no
   expect(allowed).toContain("mcp__google__gmail_draft");
   // Never the whole server, which would let each of its tools through.
   expect(allowed).not.toContain("mcp__google");
-  const asks = ["gmail_send", "gmail_reply", "calendar_create_event", "calendar_update_event", "calendar_delete_event", "drive_share"];
+  const asks = ["gmail_send", "gmail_reply", "gmail_send_draft", "calendar_create_event", "calendar_update_event", "calendar_delete_event", "drive_share"];
   expect(GOOGLE_TOOLS.map((t) => t.name).filter((n) => toolPolicy(server, n) !== "read")).toEqual(asks);
   for (const n of asks) expect(allowed).not.toContain(`mcp__google__${n}`);
   expect(disallowed).toEqual([]);

@@ -3,8 +3,8 @@
 // still apply. A person makes, edits, pauses, runs and deletes them here and reads their runs, each linked to its
 // order. A webhook URL holds its secret, so the hub returns it only when it is made or rotated: shown once, here.
 // The nightly memory refresh isn't one of them: it is on the project's Memory, beside the memory it tidies.
-// New automation (+) offers the Daily check-in as a preset beside one of your own (CheckIn.tsx): added, it is the first
-// row of Automations.
+// New automation (+) offers the Daily check-in (CheckIn.tsx) and New mail (NewMail.tsx) as presets beside one of your
+// own: added, they are the first rows of Automations.
 import { memo, useEffect, useState } from "react";
 import type { Automation, ProjectRef } from "../../../shared/contracts";
 import { Button, Dialog, Field, Input, Segmented, Switch, Text, Textarea, copyText, type TextTone } from "../../ui";
@@ -39,6 +39,8 @@ import s from "./automations.module.css";
 import { Runs } from "./Runs";
 import { isCheckIn, isWatcher } from "./watchModel";
 import { CheckInRow, useAddCheckIn } from "./CheckIn";
+import { isMail, MAIL_TITLE } from "./mailModel";
+import { MailEditor, MailRow } from "./NewMail";
 import { Watching } from "./Watching";
 
 const READS = ["automation_list", "automation_runs"] as const;
@@ -75,18 +77,24 @@ export function Automations({ route }: { route: SettingsRoute }) {
   }
 
   const all = list.data?.automations ?? [];
-  const automations = all.filter((a) => a.watch === undefined);
+  const automations = [...all.filter(isMail), ...all.filter((a) => a.watch === undefined && !isMail(a))];
+  const mailAccounts = list.data?.mailAccounts;
   const daily = all.find(isCheckIn);
   const name = project ? scopeName(project, projects) : null;
   // A new or changed automation is its own page in this one's place (ListDetail.tsx).
-  const edited = editing === null || editing === "new" ? undefined : automations.find((a) => a.automationId === editing);
+  const edited = automations.find((a) => a.automationId === editing);
+  const mail = editing === "mail" || edited?.mail !== undefined;
   const editor =
-    ref === undefined || editing === null || (editing !== "new" && edited === undefined)
+    ref === undefined || editing === null || (editing !== "new" && editing !== "mail" && edited === undefined)
       ? null
       : {
-          title: edited === undefined ? "New automation" : `Edit ${edited.name}`,
+          title: edited !== undefined ? `Edit ${edited.name}` : mail ? MAIL_TITLE : "New automation",
           screen: "settings.automations.editor",
-          children: <Editor key={editing} projectRef={ref} {...(edited === undefined ? {} : { automation: edited })} onClose={() => setEditing(null)} onUrl={(u) => setUrl(u)} />,
+          children: mail ? (
+            <MailEditor key={editing} projectRef={ref} accounts={mailAccounts ?? []} {...(edited === undefined ? {} : { automation: edited })} onClose={() => setEditing(null)} />
+          ) : (
+            <Editor key={editing} projectRef={ref} {...(edited === undefined ? {} : { automation: edited })} onClose={() => setEditing(null)} onUrl={(u) => setUrl(u)} />
+          ),
         };
   return (
     <div className={settings.scroll} data-screen="settings.automations">
@@ -105,6 +113,8 @@ export function Automations({ route }: { route: SettingsRoute }) {
                 items={[
                   // Offered until the bot has one: a bot checks in once a day at most.
                   ...(daily !== undefined || list.data === undefined ? [] : [{ label: "Daily check-in", onSelect: checkIn.add }]),
+                  // An older hub names no accounts: it can't hear of mail.
+                  ...(mailAccounts === undefined ? [] : [{ label: `${MAIL_TITLE}…`, onSelect: () => setEditing("mail") }]),
                   { label: "Your own…", onSelect: () => setEditing("new") },
                 ]}
               />
@@ -126,7 +136,11 @@ export function Automations({ route }: { route: SettingsRoute }) {
             <ul className={s.list} aria-label="Automations">
               {automations.map((a) => (
                 <li key={a.automationId}>
-                  <Card automation={a} locked={locked} onEdit={() => setEditing(a.automationId)} onUrl={(u) => setUrl(u)} />
+                  {isMail(a) ? (
+                    <MailRow automation={a} accounts={mailAccounts ?? []} locked={locked} onEdit={() => setEditing(a.automationId)} />
+                  ) : (
+                    <Card automation={a} locked={locked} onEdit={() => setEditing(a.automationId)} onUrl={(u) => setUrl(u)} />
+                  )}
                 </li>
               ))}
             </ul>

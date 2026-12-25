@@ -54,6 +54,7 @@ type Kind = "text" | "list" | "yes";
 const ARGS: Readonly<Record<string, Readonly<Record<string, Kind>>>> = {
   gmail_send: { to: "list", cc: "list", bcc: "list", subject: "text", body: "text" },
   gmail_reply: { thread_id: "text", to: "list", cc: "list", bcc: "list", body: "text" },
+  gmail_send_draft: { draft_id: "text" },
   calendar_create_event: { title: "text", start: "text", end: "text", timezone: "text", guests: "list", location: "text", description: "text", meet: "yes", calendar: "text" },
   calendar_update_event: { event_id: "text", title: "text", start: "text", end: "text", timezone: "text", guests: "list", location: "text", description: "text", calendar: "text" },
   drive_share: { file_id: "text", with: "text", role: "text", message: "text" },
@@ -61,6 +62,7 @@ const ARGS: Readonly<Record<string, Readonly<Record<string, Kind>>>> = {
 const NEEDS: Readonly<Record<string, readonly string[]>> = {
   gmail_send: ["to", "subject", "body"],
   gmail_reply: ["thread_id", "to", "body"],
+  gmail_send_draft: ["draft_id"],
   calendar_create_event: ["title", "start", "end", "guests"],
   calendar_update_event: ["event_id"],
   drive_share: ["file_id", "with", "role"],
@@ -225,6 +227,22 @@ export const googleAsk = (p: ToolPreview): GoogleAsk | undefined => {
         ],
         ...says("Message", "body"),
       };
+    case "gmail_send_draft":
+      return {
+        kind: "mail",
+        wants: "send a saved draft",
+        app: "Gmail",
+        ...send,
+        ...(about?.to === undefined
+          ? { fields: [{ label: "Draft", values: [], note: "Couldn't read all of the draft. Open it in Gmail before you say yes." }] }
+          : {
+              fields: [
+                { label: "To", values: about.to },
+                { label: "Subject", values: [about.title === "" ? "(no subject)" : about.title] },
+              ],
+              ...(about.text === undefined || about.text === "" ? {} : { text: { label: "Message", value: about.text.replace(/\r\n/g, "\n") } }),
+            }),
+      };
     case "calendar_create_event":
       return {
         kind: "event",
@@ -355,6 +373,8 @@ export const askSheet = (ask: GoogleAsk): AskSheet => {
     const subject = first("Subject");
     const answers = find("Replies to");
     const mail = answers?.values[0];
+    const draft = find("Draft")?.note;
+    if (draft !== undefined) return { above: [quiet(draft)], lines: [] };
     return {
       above: [
         { word: "To", people: find("To")?.values ?? [], large: true },

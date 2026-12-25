@@ -180,6 +180,10 @@
     "AutomationCreateCall": {
       "description": "`automation_create`: a new automation in the lead's project. A webhook is added in the app, where a person sees\nits secret URL.",
       "properties": {
+        "mail": {
+          "$ref": "defs.json#/$defs/AutomationMail",
+          "description": "Start it on new mail (a person asked for it), with no schedule or watch. {} is the primary inbox of the bot's one Google account."
+        },
         "name": {
           "maxLength": 80,
           "minLength": 1,
@@ -200,10 +204,6 @@
           "description": "Make it a watcher (a person asked for one): `kind` main_ci or deploys, or other with the one sentence of what to watch as\nthe prompt; `every` sets its schedule, so leave schedule out."
         }
       },
-      "required": [
-        "name",
-        "prompt"
-      ],
       "type": "object"
     },
     "AutomationDeleteCall": {
@@ -277,6 +277,10 @@
       "properties": {
         "automationId": {
           "$ref": "defs.json#/$defs/AutomationId"
+        },
+        "mail": {
+          "$ref": "defs.json#/$defs/AutomationMail",
+          "description": "Which mail it hears about now, whole; only for one that new mail starts."
         },
         "name": {
           "maxLength": 80,
