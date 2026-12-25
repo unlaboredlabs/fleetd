@@ -13,13 +13,14 @@
 # and site/install.sh take a build and its checksums from (fleetd/src/update/signed.ts). release.json and SHA256SUMS
 # stay as they are beside it, for the builds from before it. The nightly copy has none: only those builds read it.
 #
-# Edge replaces its assets in place, and GitHub's downloads can hand one reader files of two builds (a cache's older
-# SHA256SUMS beside the next build's binary). So each CLI build and desktop app package also goes up pinned, under a
+# Edge's assets change under the names they keep (replace.sh: the new file goes up beside the old one and takes its
+# name, and the old one stays until the downloads begun on it are over), and GitHub's downloads can hand one reader files
+# of two builds (a cache's older SHA256SUMS beside the next build's binary). So each CLI build and desktop app package also goes up pinned, under a
 # name with the first 16 hex digits of its SHA-256 (pinned.sh) that never changes once uploaded, and release.json's
 # sha256 ({asset: SHA-256}) names them: hubs, nodes, `fleetd update` and site/install.sh read a build and its checksums
 # from that one file and download the pinned copies. The app's feeds (update-yml.sh) name its pinned package, so an
-# app updating reads the package and its sha512 from one file too. Pins no release.json names go once they are 2 hours
-# old, so a reader holding an older release.json or feed still finds its build meanwhile. The nightly copy holds no
+# app updating reads the package and its sha512 from one file too. Pins no release.json names go once their successor
+# is 2 hours old, so a reader holding an older release.json or feed still finds its build, and ends its download. The nightly copy holds no
 # pins: its release.json and feeds name the plain files.
 #
 # Edge was called nightly until D203, and builds from before then (CLI, hub, nodes, app) read the `nightly` release.
@@ -37,13 +38,14 @@
 # CLI moves a Linux install in one run (build-release.yml).
 #
 # The Mac app's disk image (macos-dmg.sh) goes up under its plain name only, never pinned: it is for a person
-# downloading from fleetd.sh (fleetd.sh/download/mac), and nothing reads it from release.json.
+# downloading, and nothing reads it from release.json. fleetd.sh/download/mac hands out the one in the newest app's own
+# build-<number> release (site/cloudflare/download-mac.mjs), which nothing replaces; edge's is for the links to it.
 #
 # The desktop app's update feeds (latest-mac.yml, latest-linux.yml, from update-yml.sh) go up after the assets they
 # point at, for the same reason. An edge build that didn't build the desktop app keeps the previous feeds.
 #
 # A numbered edge build (BUILD, D701) is also a release of its own, `build-<number>`: its pinned files (the Bun CLI's
-# builds and the desktop app's packages this run built), its feeds and, from the mobile job, its phone bundle. Nothing
+# builds and the desktop app's packages this run built), the Mac app's disk image, its feeds and, from the mobile job, its phone bundle. Nothing
 # there is ever replaced (a stapled app goes up under its own pin, macos-staple.sh), so a reader can't get half a build.
 # Then, at once, the build goes into rollout.json on edge (rollout.ts add), which names it: hubs take it from there ring
 # by ring, and which build edge's latest-*.yml and phone bundle offer is the rollout's, so a numbered build doesn't
@@ -218,30 +220,8 @@ if [ -f release.signed ]; then signed=(./release.signed); fi
 cat SHA256SUMS release.json
 jq -r '.changes[:20][] | "\(.commit[:7]) \(.areas | join(",")): \(.subject)"' changes.json
 
-# upload_many <tag> <file>...: uploads independent files concurrently (up to 6 at once) so multi-hundred-MB releases
-# saturate runner uplink instead of blocking sequentially inside a single `gh release upload`.
-upload_many() {
-  local to="$1"
-  shift
-  [ $# -gt 0 ] || return 0
-  if [ $# -eq 1 ]; then
-    gh release upload "$to" "$1" --clobber
-    return
-  fi
-  local max="${PUBLISH_UPLOAD_JOBS:-6}"
-  local -a pids=()
-  local failed=0
-  for file in "$@"; do
-    gh release upload "$to" "$file" --clobber &
-    pids+=("$!")
-    if [ "${#pids[@]}" -ge "$max" ]; then
-      wait "${pids[0]}" || failed=1
-      pids=("${pids[@]:1}")
-    fi
-  done
-  for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
-  [ "$failed" -eq 0 ]
-}
+# put <tag> <file>...: the files on the release, side by side, none of them ever away or cut short under a download.
+put() { NET_BUDGET="$(net_left)" "$here/replace.sh" "$@"; }
 
 # rolling <tag> <title> <notes> [keep]: points <tag> at this commit and makes its prerelease say so; with `keep`, an
 # existing release keeps its notes (edge's, once rollout.ts add wrote the rollout's there).
@@ -269,11 +249,11 @@ rolling() {
 upload() {
   local to="$1" lists="$2"
   shift 2
-  upload_many "$to" "${assets[@]}"
-  if [ $# -gt 0 ]; then upload_many "$to" "$@"; fi
+  put "$to" "${assets[@]}"
+  if [ $# -gt 0 ]; then put "$to" "$@"; fi
   local listed=("$lists/SHA256SUMS" "$lists/release.json" changes.json)
   if [ -f "$lists/release.signed" ]; then listed+=("$lists/release.signed"); fi
-  upload_many "$to" "${listed[@]}"
+  put "$to" "${listed[@]}"
   for name in "${retired[@]}"; do gh release delete-asset "$to" "$name" -y 2>/dev/null || true; done
   echo "published https://github.com/${GITHUB_REPOSITORY:-unlaboredlabs/fleetd}/releases/tag/$to"
 }
@@ -283,7 +263,7 @@ numbered=false
 if [ "$CHANNEL" = edge ] && [ -n "$BUILD" ]; then numbered=true; fi
 if [ "$numbered" = true ]; then
   # The build's own release (see the top): its pins but the Rust-era CLI names, which only release.json's readers use,
-  # then its feeds.
+  # and the Mac's disk image, then its feeds.
   own="build-$BUILD"
   # A number is one build's for good. Its release made by another commit stops the publish before anything goes up:
   # on Nov 26 builds that restarted at 0.9.0 put their files and feeds into the older builds' releases of the same
@@ -310,8 +290,9 @@ if [ "$numbered" = true ]; then
   for pin in ${pins[@]+"${pins[@]}"}; do
     [[ "$(basename "$pin")" =~ ^fleetd-(linux|darwin)- ]] || mine+=("$pin")
   done
-  if [ ${#mine[@]} -gt 0 ]; then upload_many "$own" "${mine[@]}"; fi
-  if [ ${#feeds[@]} -gt 0 ]; then upload_many "$own" "${feeds[@]}"; fi
+  for dmg in fleetd-desktop-macos-*.dmg; do mine+=("$dmg"); done
+  if [ ${#mine[@]} -gt 0 ]; then put "$own" "${mine[@]}"; fi
+  if [ ${#feeds[@]} -gt 0 ]; then put "$own" "${feeds[@]}"; fi
   feeds=()
   # Hubs take the build from here, ring by ring, and the desktop app's feeds offer it now (rollout.ts). Everything it
   # reads is up: the build's own release, and release.json and changes.json here in dist/.
@@ -326,17 +307,16 @@ if [ "$CHANNEL" = edge ]; then
     notes+=$'\n\n'"$upgrade"
     rolling edge "Edge" "$notes" "$([ "$numbered" = true ] && echo keep)"
     # Pins and plain assets have disjoint names; upload both before feeds, SHA256SUMS and release.json.
-    upload_many edge ${pins[@]+"${pins[@]}"} "${assets[@]}"
-    if [ ${#feeds[@]} -gt 0 ]; then upload_many edge "${feeds[@]}"; fi
-    upload_many edge ./SHA256SUMS ./release.json changes.json ${signed[@]+"${signed[@]}"}
+    put edge ${pins[@]+"${pins[@]}"} "${assets[@]}"
+    if [ ${#feeds[@]} -gt 0 ]; then put edge "${feeds[@]}"; fi
+    put edge ./SHA256SUMS ./release.json changes.json ${signed[@]+"${signed[@]}"}
     keep="$(jq -r '.sha256 // {} | to_entries[] | "\(.key) \(.value)"' release.json | while read -r name sum; do
       pin="$(pinned "$name" "$sum")"
       printf '%s\n%s\n' "$pin" "$pin.blockmap"
     done)"
-    cutoff="$(date -u -d '2 hours ago' +%FT%TZ)"
     del_pids=()
-    while read -r at name; do
-      if [[ "$name" =~ ^fleetd-.+-[0-9a-f]{16}(\.zip|\.zip\.blockmap|\.AppImage)?$ && "$at" < "$cutoff" ]] && ! grep -qxF "$name" <<< "$keep"; then
+    while read -r name; do
+      if ! grep -qxF "$name" <<< "$keep"; then
         (gh release delete-asset edge "$name" -y || true) &
         del_pids+=("$!")
         if [ "${#del_pids[@]}" -ge 6 ]; then
@@ -344,7 +324,7 @@ if [ "$CHANNEL" = edge ]; then
           del_pids=("${del_pids[@]:1}")
         fi
       fi
-    done < <(gh release view edge --json assets -q '.assets[] | "\(.createdAt) \(.name)"')
+    done < <(gh release view edge --json assets | superseded '^fleetd-.+-[0-9a-f]{16}(\.zip|\.zip\.blockmap|\.AppImage)?$')
     for pid in ${del_pids[@]+"${del_pids[@]}"}; do wait "$pid" || true; done
     echo "published https://github.com/${GITHUB_REPOSITORY:-unlaboredlabs/fleetd}/releases/tag/edge"
   ) &
@@ -389,7 +369,7 @@ else
     exit 1
   fi
   # The pins first: the release.json that names them goes up after them.
-  if [ ${#pins[@]} -gt 0 ]; then upload_many "$tag" "${pins[@]}"; fi
+  if [ ${#pins[@]} -gt 0 ]; then put "$tag" "${pins[@]}"; fi
   upload "$tag" . ${feeds[@]+"${feeds[@]}"}
 fi
 

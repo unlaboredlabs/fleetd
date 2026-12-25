@@ -64,6 +64,6 @@ if ! held "$work/again" || ! cmp -s "$work/again/release.signed" "$work/was/rele
   exit 0
 fi
 # The signed file first, as a publish: release.json is for the builds from before it.
-gh release upload "$TAG" "$work/out/release.signed" --clobber
-gh release upload "$TAG" "$work/out/release.json" --clobber
+"$here/replace.sh" "$TAG" "$work/out/release.signed"
+"$here/replace.sh" "$TAG" "$work/out/release.json"
 echo "signed $TAG's release.json with the stapled $asset"

@@ -65,6 +65,9 @@ const HOUR = 3_600_000;
 const TAG = "edge";
 /** Builds listed at most; a build no longer listed loses its release's files. */
 export const MAX_BUILDS = 60;
+/** How long a build stays listed, with its files, after the next one came out: a download begun on it ends. Only an
+ * urgent build (everyone's at once) leaves the ones before it less than that by itself. */
+const SUPERSEDED_MS = 2 * HOUR;
 /** How far back builds stay for Update speed Steady: one per 6 hours, the newest that passed in each. */
 export const KEEP_MS = 3 * 24 * HOUR;
 const SLOT_MS = 6 * HOUR;
@@ -131,9 +134,10 @@ export function plainNotes(subjects: string[]): string[] {
   return out;
 }
 
-/** The builds to keep, newest first: every build up to the newest that reached everyone, one good build before that to
- * go back to, and for Steady, the newest passed build of each 6 hours of the last 3 days; MAX_BUILDS at most. And the
- * build that built each kept build's desktop app, its feed's files (`feedBuild`), whether it passed itself or not. */
+/** The builds to keep, newest first: every build up to the newest that reached everyone, any whose next one came out in
+ * the last 2 hours (SUPERSEDED_MS), one good build before that to go back to, and for Steady, the newest passed build of
+ * each 6 hours of the last 3 days; MAX_BUILDS at most. And the build that built each kept build's desktop app, its
+ * feed's files (`feedBuild`), whether it passed itself or not. */
 export function prune(builds: RolloutBuild[], now: number): RolloutBuild[] {
   const good = (b: RolloutBuild) => b.haltedAt === undefined && b.pulledAt === undefined;
   // A day-numbered build (2026.11.23.x, eleven of them) stays listed for good: a hub on one, from before 0.MINOR.PATCH,
@@ -145,6 +149,7 @@ export function prune(builds: RolloutBuild[], now: number): RolloutBuild[] {
   const slots = new Set<number>();
   const kept = builds.filter((b, i) => {
     if (dayNumbered(b) || (full < 0 ? now - ms(b.publishedAt) < KEEP_MS : i <= full)) return true;
+    if (i > 0 && now - ms(builds[i - 1]!.publishedAt) < SUPERSEDED_MS) return true;
     const slot = Math.floor(ms(b.publishedAt) / SLOT_MS);
     if (i === fallback) {
       slots.add(slot);
@@ -374,6 +379,37 @@ async function runGhAsync(args: string[]): Promise<{ status: number; stdout: str
   }
 }
 
+const REPLACE = join(import.meta.dir, "replace.sh");
+/** What a failed replace.sh does next, as for a gh call: waits that long and tries again, or throws. One GitHub never
+ * answered ends there: replace.sh tried that often enough itself. */
+function replaceAgain(tag: string, paths: string[], attempt: number, status: number | null, stderr: string): number {
+  const wait = nextTry(["replace.sh", tag], attempt, 0, stderr);
+  if (wait === undefined) throw new Error(`replace.sh ${tag} ${paths.map((p) => basename(p)).join(" ")}: ${stderr.trim() || `exited ${status}`}`);
+  return wait;
+}
+const dryReplace = (tag: string, paths: string[]) => console.log(`dry run, not done: replace ${tag} ${paths.map((p) => basename(p)).join(" ")}`);
+
+/** Puts files on a release (replace.sh): whoever reads one gets the old or the new one, whole. */
+function replace(tag: string, ...paths: string[]): void {
+  if (DRY) return dryReplace(tag, paths);
+  for (let attempt = 1; ; attempt++) {
+    const r = spawnSync(REPLACE, [tag, ...paths], { encoding: "utf8", stdio: ["ignore", "ignore", "pipe"] });
+    if (r.status === 0) return;
+    Bun.sleepSync(replaceAgain(tag, paths, attempt, r.status, r.stderr ?? String(r.error)));
+  }
+}
+
+/** `replace`, beside others. */
+async function replaceAsync(tag: string, ...paths: string[]): Promise<void> {
+  if (DRY) return dryReplace(tag, paths);
+  for (let attempt = 1; ; attempt++) {
+    const proc = Bun.spawn([REPLACE, tag, ...paths], { stdout: "ignore", stderr: "pipe" });
+    const [stderr, status] = await Promise.all([new Response(proc.stderr).text(), proc.exited]);
+    if (status === 0) return;
+    await Bun.sleep(replaceAgain(tag, paths, attempt, status, stderr));
+  }
+}
+
 function gh(args: string[], input?: string): string {
   const r = runGh(args, input);
   if (r.status !== 0) throw new Error(`gh ${args.join(" ")}: ${(r.stderr || r.stdout).trim()}`);
@@ -433,9 +469,9 @@ function writeJson(name: string, value: unknown): void {
     const signed = join(dir, ROLLOUT_SIGNED);
     const made = spawnSync(join(import.meta.dir, "sign.sh"), ["rollout", path, signed], { stdio: "inherit", env: { ...process.env, UPDATES_PRIVATE_KEY_PEM: KEY } });
     if (made.status !== 0) throw new Error(`sign.sh rollout: exited ${made.status ?? made.signal}`);
-    if (existsSync(signed)) gh(["release", "upload", TAG, signed, "--clobber"]);
+    if (existsSync(signed)) replace(TAG, signed);
   }
-  gh(["release", "upload", TAG, path, "--clobber"]);
+  replace(TAG, path);
 }
 
 /** What a downloaded rollout.signed holds, once sign.sh's check took it; undefined when edge has none yet. One that
@@ -498,7 +534,7 @@ function readSigned(): Rollout | undefined {
 /** fleetd's own repo, as sign.sh tells it: every rollout it holds is signed. */
 const OWN = process.env.GITHUB_REPOSITORY === "unlaboredlabs/fleetd";
 /** How often a run of fleetd's own repo looks again for a rollout.signed that isn't there, SETTLE_MS apart: another
- * run's write has it off the release for a moment (gh replaces a file by removing it first). */
+ * run's write has it off the release for a moment (between the two names replace.sh changes). */
 const SIGNED_TRIES = 3;
 /** Edge's rollout while it has no rollout.signed: a fork's rollout.json, or nothing listed where there is none. In
  * fleetd's own repo a rollout.json is never read in its place, so nothing but what an earlier run signed is signed
@@ -741,10 +777,14 @@ async function writeFeeds(r: Rollout, now: number, work: string, filesOf: (build
       }
     }
   }
-  await mapLimit(uploads, GH_CONCURRENCY, async (u) => {
-    await ghAsync(["release", "upload", u.tag, u.path, "--clobber"]);
-    u.onDone?.();
-    console.log(u.log);
+  await mapLimit([TAG, "nightly"], GH_CONCURRENCY, async (tag) => {
+    const mine = uploads.filter((u) => u.tag === tag);
+    if (mine.length === 0) return;
+    await replaceAsync(tag, ...mine.map((u) => u.path));
+    for (const u of mine) {
+      u.onDone?.();
+      console.log(u.log);
+    }
   });
 }
 
@@ -960,12 +1000,12 @@ async function servePhone(
   const tarball = join(work, "mobile-updates.tar.gz");
   // Fast gzip level 1: Hermes bytecode and PNG assets inside are already incompressible; cuts pack time ~5x.
   await tarAsync(["-czf", tarball, "-C", out, "."], { ...process.env, GZIP: "-1" });
-  await ghAsync(["release", "upload", TAG, tarball, "--clobber"]);
+  await replaceAsync(TAG, tarball);
   edge.add("mobile-updates.tar.gz");
   // Written AFTER mobile-updates.tar.gz so the marker never advances ahead of the tarball.
   const marker = join(work, SERVED_MARKER);
   writeFileSync(marker, text);
-  await ghAsync(["release", "upload", TAG, marker, "--clobber"]);
+  await replaceAsync(TAG, marker);
   edge.add(SERVED_MARKER);
   console.log(`mobile-updates.tar.gz:\n${text}`);
 }
@@ -997,7 +1037,7 @@ async function phoneAdd(path: string): Promise<void> {
   } catch {
     cpSync(path, named);
   }
-  await ghAsync(["release", "upload", TAG, named, "--clobber"]);
+  await replaceAsync(TAG, named);
   const r = updatePhone(
     (r) => {
       if (r.updates.some((x) => x.id === u.id)) return false;
