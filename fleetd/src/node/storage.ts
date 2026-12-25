@@ -203,8 +203,9 @@ export class Storage {
       && entry.identity === identity(path) && this.releaseIgnored(owner);
   }
 
-  deferScan(owner: string, now: number): void {
-    this.db.run("INSERT OR REPLACE INTO storage_retry VALUES (?, ?)", [owner, now + 24 * 60 * 60_000]);
+  /** The hub isn't offered `owner`'s session for removal again within `hours`. */
+  deferScan(owner: string, now: number, hours = 24): void {
+    this.db.run("INSERT OR REPLACE INTO storage_retry VALUES (?, ?)", [owner, now + hours * 60 * 60_000]);
   }
 
   scanned(owner: string): void {

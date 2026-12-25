@@ -31,6 +31,16 @@ clears the cache once the project's worktrees are idle and unleased. The next in
 what it needs again. This is a soft limit, not a reservation. The node does not manage a custom
 `BUN_INSTALL_CACHE_DIR`. Clearing a cache frees space inside the volume, not in the host image.
 
+## What a finished agent's worktree is kept for
+
+A finished agent's worktree goes by itself. Changed and untracked files keep it, and so do
+commits not pushed (below) and ignored files nothing makes again, which are held for seven
+days: settings, databases, recordings, and any file the node can't account for. Packages a
+lockfile names, build output, folders marked with a `CACHEDIR.TAG` and exact copies of
+tracked files don't count, and a kept worktree gives them back. If your repository generates
+other ignored files, mark them `linguist-generated` in its `.gitattributes`. The node tries a
+kept worktree again once a day, or after an hour if something was still running in it.
+
 ## Recovering a retained commit
 
 If a linked worktree is kept for a local-only commit, the node waits seven days from the

@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { chmodSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Storage } from "../../src/node/storage.ts";
 import { addToPath } from "../../src/node/bun_copies.ts";
 import { mountedUnder, protectStorage } from "../../src/node/storage_guard.ts";
@@ -129,6 +129,91 @@ test.each(["worktree", "scratch"] as const)("only retained worktrees prune setup
     home.done();
   }
 });
+
+/** What an agent's own installs, builds and tools leave in a worktree, all ignored by git. */
+const REMADE = [
+  "node_modules/left/index.js", "node_modules/@scope/pkg/lib/a.js", "node_modules/left/node_modules/deep/index.js", "node_modules/.bin/left",
+  "node_modules/.bun/left@1.0.0/node_modules/left/index.js", "node_modules/.cache/x.bin", "app/node_modules/left/index.js",
+  "target/debug/tool", "venv/lib/mod.py", "lib/__pycache__/mod.cpython-313.pyc", "dist/index.js", "dist/assets/app-B21XIYbs.css", "dist/logo.png",
+  "dist/Demo.app/Contents/Info.plist", "app/.next/cache.bin", "test-results/.last-run.json", "generated/data.json",
+];
+/** What nothing makes again, as far as anyone can tell, in the same places. */
+const WORK = [
+  ".env", "app/.env.local", "data.sqlite", "target/debug/state.db", "dist/run.sqlite-wal", "venv/.env", "generated/seed.sql", "generated/take.webm",
+  "recording.mp4", "test-results/flow.webm", "notes.txt", "dist/screenshot.png", "dist/report.json", "lib/dist/index.js",
+  "node_modules/loose.js", "node_modules/unlocked/index.js", "node_modules/left/patched.js", "node_modules/.cache/dev.sqlite",
+];
+
+function leftovers(path: string, files: string[]) {
+  for (const file of files) {
+    mkdirSync(dirname(join(path, file)), { recursive: true });
+    writeFileSync(join(path, file), file === "dist/logo.png" ? "the logo" : `made: ${file}`);
+  }
+  // A dependency edited by hand, long after its install.
+  const patched = "node_modules/left/patched.js";
+  if (files.includes(patched)) utimesSync(join(path, patched), new Date(), new Date(Date.now() + 600_000));
+}
+
+async function finished(run: (path: string) => Promise<void>) {
+  const home = tempHome();
+  const db = new Database(":memory:");
+  const storage = new Storage(home.dir, db);
+  const path = join(home.dir, "tree");
+  const git = (...args: string[]) => expect(Bun.spawnSync(["git", "-C", path, "-c", "user.name=t", "-c", "user.email=t@t", ...args]).exitCode).toBe(0);
+  try {
+    mkdirSync(join(path, "app"), { recursive: true });
+    git("init", "-q");
+    writeFileSync(join(path, ".gitignore"), [...REMADE, ...WORK, "target", "venv"].map((file) => `/${file}`).join("\n"));
+    writeFileSync(join(path, ".gitattributes"), "/generated/** linguist-generated\n");
+    writeFileSync(join(path, "logo.png"), "the logo");
+    writeFileSync(join(path, "bun.lock"), '{ "packages": { "left": ["left@1.0.0"], "@scope/pkg": ["@scope/pkg@1.0.0"], "left/deep": ["deep@2.0.0"] } }');
+    for (const dir of [".", "app"]) writeFileSync(join(path, dir, "package.json"), '{ "scripts": { "build": "tool" } }');
+    git("add", ".");
+    git("commit", "-qm", "init");
+    storage.claim(path, "worktree", "session:ended");
+    leftovers(path, REMADE);
+    writeFileSync(join(path, "target/CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55\n# cargo's");
+    writeFileSync(join(path, "venv/pyvenv.cfg"), "home = /usr/bin");
+    await run(path);
+  } finally {
+    await storage.close();
+    db.close();
+    home.done();
+  }
+}
+
+test("packages, build output and caches a finished agent made don't hold its worktree", () => finished(async (path) => {
+  const outputs = await checkOutputs(path);
+  expect(outputs.held).toBe(false);
+  // Only a target exactly as fleetd left it goes on to the next reader.
+  expect(outputs.warm).toBe(false);
+}));
+
+test("a kept worktree gives those back and keeps every file nothing makes again", () => finished(async (path) => {
+  leftovers(path, WORK);
+  expect((await checkOutputs(path)).held).toBe(true);
+  for (const file of WORK) expect([file, readFileSync(join(path, file), "utf8")]).toEqual([file, `made: ${file}`]);
+  expect(REMADE.filter((file) => existsSync(join(path, file)))).toEqual([]);
+}));
+
+test.each(WORK)("%s alone holds a finished worktree", (file) => finished(async (path) => {
+  leftovers(path, [file]);
+  expect((await checkOutputs(path)).held).toBe(true);
+  expect(existsSync(join(path, file))).toBe(true);
+}));
+
+test("a repository in an ignored folder holds a finished worktree, which still gives its packages back", () => finished(async (path) => {
+  expect(Bun.spawnSync(["git", "init", "-q", join(path, "target/clone")]).exitCode).toBe(0);
+  writeFileSync(join(path, "target/clone/draft"), "only copy");
+  expect((await checkOutputs(path)).held).toBe(true);
+  expect(readFileSync(join(path, "target/clone/draft"), "utf8")).toBe("only copy");
+  expect(REMADE.filter((file) => existsSync(join(path, file)))).toEqual([]);
+}));
+
+test("a worktree whose agent may come back keeps the packages it installed itself", () => finished(async (path) => {
+  await checkOutputs(path, path, true, undefined, undefined, false);
+  expect(REMADE.filter((file) => !existsSync(join(path, file)))).toEqual([]);
+}));
 
 test("setup's files are fingerprinted behind the agent's start, and one the agent changed meanwhile is never setup's", async () => {
   const home = tempHome();

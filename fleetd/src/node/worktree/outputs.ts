@@ -4,6 +4,7 @@ import { chmod, lstat, readFile, unlink } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import { storageAt } from "../storage.ts";
 import { exec } from "../util.ts";
+import { remade } from "./remade.ts";
 
 type Receipt = Map<string, string>;
 
@@ -116,18 +117,27 @@ async function localPackageCopy(root: string, path: string): Promise<boolean> {
   return (await readFile(installed)).equals(await readFile(source));
 }
 
-/** `woken`: aborted once the worktree's agent goes on again. Nothing more is deleted from then, and it throws. */
-export async function checkOutputs(root: string, ownerPath = root, retained = false, invalidate?: () => void, woken?: AbortSignal): Promise<{ held: boolean; warm: boolean; paths: string[] }> {
+/**
+ * Whether the ignored files of the worktree at `root` hold it back, and those deleted from it when something does. Work
+ * is what neither setup's receipts nor, once its agent has `ended`, `remade` accounts for. `woken`: aborted once the
+ * worktree's agent goes on again. Nothing more is deleted from then, and it throws.
+ */
+export async function checkOutputs(root: string, ownerPath = root, retained = false, invalidate?: () => void, woken?: AbortSignal, ended = true): Promise<{ held: boolean; warm: boolean; paths: string[] }> {
   await recording.get(root);
   const paths = await ignored(root);
   const storage = storageAt(ownerPath);
   const entry = storage?.entry(ownerPath);
   const files = receipts(root);
+  // First, as it reads no file whole: hashing every package against its receipt takes seconds of disk.
+  const made = ended ? await remade(root, paths) : new Set<string>();
   const known = new Set<string>();
-  await batches(paths, async (path) => {
+  // A target goes on to the next reader only as fleetd left it, so its receipts are read either way.
+  await batches(paths.filter((path) => !made.has(path) || path.startsWith("target/")), async (path) => {
     const receipt = files.get(path);
     if (receipt && receipt === await stamp(join(root, path), receipt.startsWith("sha256:"))) known.add(path);
   });
+  const warm = paths.every((path) => !path.startsWith("target/") || known.has(path));
+  for (const path of made) known.add(path);
   const packages = paths.filter((path) => !known.has(path) && path.split("/").includes("node_modules"));
   for (const path of packages) {
     if (!await localPackageCopy(root, path).catch(() => false)) break;
@@ -149,5 +159,5 @@ export async function checkOutputs(root: string, ownerPath = root, retained = fa
       woken?.throwIfAborted();
     }
   }
-  return { held, warm: !unknown.some((path) => path.startsWith("target/")), paths: paths.map((path) => join(root, path)) };
+  return { held, warm, paths: paths.map((path) => join(root, path)) };
 }

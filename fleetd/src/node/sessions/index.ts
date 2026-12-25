@@ -4879,7 +4879,11 @@ exec /bin/sh "$@"
     if (this.#removing.has(owner)) throw invalid(`session ${id} already has a worktree removal in progress`);
     const woken = new AbortController();
     this.#removing.set(owner, woken);
-    if (removeWorktree === true) this.storage.removing.add(storageOwner(row));
+    if (removeWorktree === true) {
+      this.storage.removing.add(storageOwner(row));
+      // A removal refused at once (a command still runs there) comes round again too, but not with every heartbeat.
+      this.storage.deferScan(storageOwner(row), this.#now(), 1);
+    }
     try {
       const result = await this.#stopSession(id, removeWorktree, why, superseded, removeWorktree === true ? woken.signal : undefined);
       if (removeWorktree === true && row.local.bench && this.#bench) {
