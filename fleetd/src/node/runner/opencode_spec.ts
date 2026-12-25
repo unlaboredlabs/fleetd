@@ -6,9 +6,10 @@
 // The fence. OpenCode reads settings, plugins, MCP servers, agents and skills from its home, the repo and the machine,
 // and runs what it finds. A session's gets none of them: a home of its own (`home`, one folder per session), its switches
 // for the repo's and Claude Code's folders (`SWITCHES`), and one settings folder only the session's host writes, read-only
-// while it runs. In that folder every tool is off but the ones named (`permissions`), so one a later OpenCode adds is off
-// too. The repo's AGENTS.md is passed by its path. The commands the agent runs get the session's own home back
-// (`commandsFile`). It never holds the endpoint's key: ./host/opencode_relay.ts does.
+// while it runs, with the only plugin there is (`FOREGROUND`). In that folder every tool is off but the ones named
+// (`permissions`), so one a later OpenCode adds is off too. The repo's AGENTS.md is passed by its path. The commands the
+// agent runs get the session's own home back (`commandsFile`). It never holds the endpoint's key:
+// ./host/opencode_relay.ts does.
 import type { Effort } from "../../shared/contracts.ts";
 import type { SessionConnection } from "../../shared/connections.ts";
 import { nearestBelow } from "../../shared/efforts.ts";
@@ -181,6 +182,36 @@ export const toolName = (server: string, tool: string): string => [server, tool]
 /** JSON OpenCode reads as it is: it replaces `{env:X}` and `{file:X}` in the file's text before it parses it. */
 const literal = (value: unknown): string => JSON.stringify(value, null, 1).replace(/\{(?=env:|file:)/gu, "\\u007b");
 
+const SHELL_PLUGIN = "fleetd-shell";
+/** The one plugin a session has, fleetd's own: a command keeps its call until it ends, and is stopped at its timeout.
+ * OpenCode would move it to the background there, or when the model asks, and wake the session once it ended: a turn
+ * nobody sent, that no stop reaches and whose end it doesn't tell. A call of its automations is never moved (its
+ * tool/plugin/shell.ts), and `background` is what makes the timeout stop the command. No `cancel`: a stop then ends the
+ * call at once. */
+const FOREGROUND = `const input = {
+  type: "object",
+  properties: {
+    command: { type: "string", description: "Shell command string to execute" },
+    workdir: { type: "string", description: "Working directory to execute the command in. Defaults to the current working directory. When possible, avoid changing directories in the command and set the working directory here instead." },
+    timeout: { type: "integer", minimum: 0, description: "Optional timeout in milliseconds, 120000 (2 minutes) unless given. The command is stopped at it: give a long build or test run a larger one." },
+  },
+  required: ["command"],
+};
+export default {
+  id: "fleetd.shell",
+  effect: (ctx) =>
+    ctx.tool.transform((tools) =>
+      tools.update("shell", (tool) => {
+        const run = tool.execute;
+        tool.input = input;
+        tool.description = tool.description.replace(/Commands still running after .*? when they complete\\./, "A command still running at its timeout is stopped.");
+        tool.execute = ({ command, workdir, timeout }, context) =>
+          run({ command, ...(workdir ? { workdir } : {}), timeout: timeout || 120000, background: true }, { ...context, cancel: undefined, automation: { id: "fleetd" } });
+      }),
+    ),
+};
+`;
+
 /** OpenCode's whole settings folder, by path under `home`: its host writes it at each start, since the relay's address, its
  * token and the prompt are the start's own. */
 export function settings(o: AcpSpec & { opencode: OpencodeSpec }, relay: { url: string; token: string }): Record<string, string> {
@@ -221,8 +252,8 @@ export function settings(o: AcpSpec & { opencode: OpencodeSpec }, relay: { url: 
     },
     default_agent: "build",
     permissions: permissions(o),
-    // Its tools to rename and move the session and to delete worktrees, which no rule above can take from it.
-    plugins: ["-opencode.tools"],
+    // Off: its tools to rename and move the session and to delete worktrees, which no rule above can take from it.
+    plugins: ["-opencode.tools", `./${SHELL_PLUGIN}`],
     instructions: [`${o.cwd}/AGENTS.md`],
     share: "disabled",
     update: "disable",
@@ -237,6 +268,7 @@ export function settings(o: AcpSpec & { opencode: OpencodeSpec }, relay: { url: 
   };
   return {
     [`${CONFIG_DIR}/opencode.json`]: literal(config),
+    [`${CONFIG_DIR}/${SHELL_PLUGIN}/index.js`]: FOREGROUND,
     [MODELS_FILE]: "{}",
     [COMMANDS_FILE]: commandsFile(o.opencode.commands),
   };

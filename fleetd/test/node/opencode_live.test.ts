@@ -261,6 +261,54 @@ for (const kind of KINDS) live(`${kind}: a conversation past the model's context
   });
 }, 60_000);
 
+for (const kind of KINDS) live(`${kind}: a summary without the headings OpenCode asks for shrinks the conversation; none at all ends the turn plainly, and the next one goes on`, () => {
+  let text = "We did things: PROSE-MARK.";
+  const more = `Begin. ${"word ".repeat(1500)}`;
+  return on(kind, (a, n) => (summarizes(a) || a.text.includes("required summary template") ? { text } : { text: `Reply ${n}`, usage: { input: 9_500, output: 20 } }), { model: { context: 12_000 } }, async (run, end) => {
+    for (const id of ["r1", "r2", "r3", "r4", "r5", "r6"]) expect((await run.turn(id, more)).outcome).toMatchObject({ Completed: {} });
+    expect(end.asked.at(-1)!.text).toContain("PROSE-MARK");
+    expect((await run.turn("r7", "/compact")).outcome).toMatchObject({ Completed: {} });
+    // Right after it there is nothing new to shrink, which is no failure.
+    expect((await run.turn("r8", "/compact")).outcome).toMatchObject({ Completed: {} });
+    expect((await run.turn("r9", "Short.")).outcome).toMatchObject({ Completed: {} });
+    text = "";
+    const none = failed("other", "OpenCode couldn't shrink this conversation: Compaction produced no summary");
+    expect((await run.turn("r10", "/compact")).outcome).toMatchObject(none);
+    for (const id of ["r11", "r12", "r13", "r14"]) expect((await run.turn(id, more)).outcome).toMatchObject(none);
+    text = "PROSE-AGAIN.";
+    expect((await run.turn("r15", more)).outcome).toMatchObject({ Completed: {} });
+    expect(end.asked.at(-1)!.text).toContain("PROSE-AGAIN");
+  });
+}, 60_000);
+
+live("a command keeps its turn until it ends, also one asked for in the background; its timeout or a stop kills it", async () => {
+  const calls: Record<string, object> = {
+    "ONE": { command: "sleep 3; echo BUILD-OK", background: true },
+    "TWO": { command: "echo begun; sleep 4; touch late", timeout: 1500 },
+    "THREE": { command: "sleep 4; touch late" },
+  };
+  await on("chat", (a) => {
+    const last = a.body.messages.at(-1);
+    if (last.role === "tool") return { text: `It said: ${JSON.stringify(last.content)}` };
+    return { tool: "shell", input: calls[a.body.messages.findLast((m: any) => m.role === "user").content.trim()] as Record<string, unknown> };
+  }, {}, async (run, end) => {
+    expect((await run.turn("r1", "ONE")).outcome).toEqual({ Completed: { text: expect.stringContaining("BUILD-OK") } });
+    expect(JSON.stringify(end.asked[0]!.body.tools.find((t: any) => t.function.name === "shell"))).not.toContain("background");
+    expect((await run.turn("r2", "TWO")).outcome).toEqual({ Completed: { text: expect.stringMatching(/stopped at its 1\.5-second timeout.*begun/u) } });
+    run.send("r3", "THREE");
+    await until(() => run.of("Item").filter((i) => i.status === "running").length === 3, "the command runs");
+    await Bun.sleep(300);
+    const at = Date.now();
+    run.session.command("Interrupt");
+    expect((await run.ended("r3")).outcome).toBe("Interrupted");
+    expect(Date.now() - at).toBeLessThan(3_000);
+    await Bun.sleep(5_000);
+    expect(existsSync(join(run.cwd, "late"))).toBe(false);
+    expect(end.asked).toHaveLength(5);
+    expect(run.of("RunEnded")).toHaveLength(3);
+  });
+}, 60_000);
+
 live("the tool results of a long conversation stay the first turn's: no later turn shows or counts them again", async () => {
   const reply = (a: Asked): Reply => (a.results < 8 ? { tool: "shell", input: { command: `seq -s ' ' ${a.results} 8000 | fold -w 200`, description: "Count" } } : { text: "Counted." });
   await on("chat", reply, {}, async (run) => {

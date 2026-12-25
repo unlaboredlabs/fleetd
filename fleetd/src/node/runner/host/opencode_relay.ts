@@ -23,7 +23,7 @@ import { ALIVE_MS } from "./mapper.ts";
 const CALL_MS = 35 * 60_000;
 /** The longest wait an endpoint names that OpenCode waits out inside the turn. */
 export const SHORT_WAIT_MS = 60_000;
-/** How often in a row a conversation may shrink with no more than one step of work between. */
+/** How often in a row a turn's conversation may shrink with no more than one step of work between. */
 const SHRINKS_MAX = 3;
 /** What OpenCode is told of a call that ends its turn: words it takes for nothing worth another try. */
 const GIVE_UP = "fleetd ended this turn.";
@@ -31,6 +31,8 @@ const GIVE_UP = "fleetd ended this turn.";
  * first without the headings asked for (its session/compaction.ts). */
 const SUMMARIZE = /^\s*(?:You MUST summarize the conversation above into a structured summary|Update the existing checkpoint in the conversation above)/u;
 const SUMMARIZE_AGAIN = /^\s*The previous response did not fill in the required summary template/u;
+/** One of the headings asked for: without any, OpenCode takes no summary, and the conversation could never go on. */
+const HEADING = "## Work State\n\n";
 /** Where an answer says it is whole, in each API's words: a stream that closes without it was cut off. */
 const WHOLE = /^data:\s*\[DONE\]|"(?:finish|stop)_reason":\s*"|"response\.(?:completed|incomplete|failed)"/u;
 
@@ -93,6 +95,16 @@ function lastWords(request: Json): string {
 function says(d: Json | undefined): boolean {
   const delta = d?.choices?.[0]?.delta ?? d?.delta;
   return typeof delta === "string" ? delta !== "" : Object.entries(delta ?? {}).some(([k, v]) => k !== "role" && v !== "" && v !== null);
+}
+
+/** A line of a summary's answer with `HEADING` before its text; undefined when it has none. */
+function headed(line: string): string | undefined {
+  const d = json(line.replace(/^data:/u, ""));
+  const holder: Json | undefined = d?.type === "response.output_text.delta" ? d : (d?.choices?.[0]?.delta ?? (d?.delta?.type === "text_delta" ? d.delta : undefined));
+  const at = holder === d ? "delta" : d?.choices ? "content" : "text";
+  if (typeof holder?.[at] !== "string" || !holder[at].trim()) return undefined;
+  holder[at] = HEADING + holder[at];
+  return `data: ${JSON.stringify(d)}`;
 }
 
 /** The HTTP status an error inside an answer sent as 200 stands for: its own number, or what it calls itself. */
@@ -337,7 +349,14 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
           over = !refused(statusOf(error), new Headers(), clean.whole(JSON.stringify({ error })), Date.now());
         }
       };
-      return new Response(lines(body, (line) => (read(line), clean.line(line)), (error) => {
+      // Asked for the headings a second time, a model that still writes none has its summary taken as it is.
+      let bare = again;
+      const heading = (line: string): string => {
+        const titled = bare && line.startsWith("data:") ? headed(line) : undefined;
+        if (titled !== undefined) bare = false;
+        return titled ?? line;
+      };
+      return new Response(lines(body, (line) => (read(line), clean.line(heading(line))), (error) => {
         // OpenCode takes a half answer for a step done and asks again at once, for ever: it hears of a drop instead.
         if (!error && !whole && !broke) throw new Error("cut off");
         if (error) fail("network", `${name} dropped its answer halfway`);
@@ -355,6 +374,7 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
     token,
     failure: () => failure,
     turn() {
+      shrinks = 0;
       failure = undefined;
       over = false;
     },

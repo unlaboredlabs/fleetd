@@ -499,6 +499,27 @@ test("a conversation that shrinks over and over without getting anywhere ends th
   expect(relay.failure()).toMatchObject({ class: "invalid_request", message: expect.stringMatching(/context window of 64,000 tokens/) });
 });
 
+test("each turn may shrink its conversation anew", async () => {
+  const { relay, post, body } = setup("chat", () => ({ text: "hi" }));
+  for (let i = 0; i < 8; i++) {
+    relay.turn();
+    expect((await post(undefined, body(SUMMARIZE))).status).toBe(200);
+    await post();
+  }
+});
+
+for (const kind of KINDS) test(`${kind}: a summary asked for again gets one of the headings OpenCode looks for before its first words, and no other answer does`, async () => {
+  const { post, body } = setup(kind, () => ({ text: "", pieces: ["", "We did ", "things."], thought: "Hm" }));
+  const said = async (ask: string) => {
+    const { text } = await post(undefined, body(ask));
+    const all = text.split("\n").flatMap((l) => (l.startsWith("data: {") ? [JSON.parse(l.slice(6))] : []));
+    return all.map((d) => (d.type === "response.output_text.delta" ? d.delta : (d.choices?.[0]?.delta?.content ?? d.delta?.text ?? ""))).join("");
+  };
+  expect(await said(AGAIN)).toBe("## Work State\n\nWe did things.");
+  expect(await said(SUMMARIZE)).toBe("We did things.");
+  expect(await said("hello")).toBe("We did things.");
+});
+
 test("a steer is seen with the call that carries it, and the tokens before it stay the turn's before", async () => {
   const { relay, post, body } = setup("chat", () => ({ text: "hi" }));
   await post();

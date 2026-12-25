@@ -86,6 +86,8 @@ export function opencodeDriver(given: OpencodeSession, relay: OpencodeRelay, mak
   const tools = new Map<string, { name: string; input: Json; shown: boolean }>();
   const seen = new Set<string>();
   let held: number | undefined;
+  /** Why the conversation's last shrinking in this turn failed, in OpenCode's words. */
+  let unshrunk: { why: string; asked: boolean } | undefined;
 
   const usage = (u: RunUsage | undefined): Json =>
     u ? { usage: { inputTokens: u.inputTokens, outputTokens: u.outputTokens, cachedReadTokens: u.cacheReadInputTokens, cachedWriteTokens: u.cacheCreationInputTokens, ...(u.costUsd !== undefined ? { costUsd: u.costUsd } : {}) } } : {};
@@ -206,7 +208,9 @@ export function opencodeDriver(given: OpencodeSession, relay: OpencodeRelay, mak
     }
     const before = notice();
     const failure = cancelled ? undefined : relay.failure();
-    const error = m.error ?? (failure && { message: failure.message });
+    // A `/compact` that failed is answered like one that went well.
+    const error = unshrunk && !cancelled && (m.error || unshrunk.asked) ? { message: `OpenCode couldn't shrink this conversation: ${unshrunk.why}` } : (m.error ?? (failure && { message: failure.message }));
+    unshrunk = undefined;
     const carried = out.length > 1 ? relay.carried() : undefined;
     tools.clear();
     seen.clear();
@@ -233,6 +237,9 @@ export function opencodeDriver(given: OpencodeSession, relay: OpencodeRelay, mak
       const chunk = kind === "agent_message_chunk" || kind === "agent_thought_chunk";
       // Nothing it says between turns is a turn of its own. Its own count of tokens and price is the relay's to give.
       if (out.length === 0 || kind === "usage_update") return [];
+      const shrinking = u._meta?.["opencode/compaction"] as Json | undefined;
+      // With nothing said yet there is nothing to shrink, and nothing wrong.
+      if (shrinking) unshrunk = shrinking.status === "failed" && shrinking.error?.type !== "compaction.unavailable" ? { why: str(shrinking.error?.message) ?? "it didn't say why", asked: shrinking.reason === "manual" } : undefined;
       let fresh = kind === "tool_call";
       if (chunk) {
         const id = str(u.messageId) ?? "";

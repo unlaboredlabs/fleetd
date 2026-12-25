@@ -89,6 +89,28 @@ test("a no to a call ends OpenCode's turn, and the same run goes on without it",
   expect(runs([hear({ id: (goesOn.replies[0] as { id: string }).id, result: { stopReason: "end_turn" } })!], "RunEnded")).toEqual(["r1"]);
 });
 
+test("a conversation that didn't shrink when asked ends its run as failed, and in plain words also when OpenCode ends the turn itself", () => {
+  const { driver, id, hear, opened, update } = session();
+  opened();
+  const end = (runId: string, text: string, status: string, reason: string, error: object | undefined, answer: object) => {
+    const sent = id(driver.send(runId, text, "plain"));
+    update({ sessionUpdate: "session_info_update", _meta: { "opencode/compaction": { status: "started", messageId: "m", reason } } });
+    update({ sessionUpdate: "session_info_update", _meta: { "opencode/compaction": { status, messageId: "m", reason, error } } });
+    return hear({ id: sent, ...answer })!.events.flatMap((e) => (typeof e === "object" && "RunEnded" in e ? [e.RunEnded.outcome] : []))[0];
+  };
+  const none = { type: "compaction.failed", message: "Compaction produced no summary" };
+  const ok = { result: { stopReason: "end_turn" } };
+  const plain = { Failed: { message: "OpenCode couldn't shrink this conversation: Compaction produced no summary" } };
+  expect(end("r1", "/compact", "failed", "manual", none, ok)).toMatchObject(plain);
+  expect(end("r2", "Go", "failed", "auto", none, { error: { code: -32603, message: `Internal error: ${none.message}`, data: {} } })).toMatchObject(plain);
+  // The next turn is clear of it, one that goes on without it went well, and a stop is a stop.
+  expect(end("r3", "/compact", "completed", "manual", undefined, ok)).toMatchObject({ Completed: {} });
+  expect(end("r4", "Go", "failed", "auto", none, ok)).toMatchObject({ Completed: {} });
+  expect(end("r5", "/compact", "failed", "manual", { type: "compaction.unavailable", message: "Nothing to compact yet" }, ok)).toMatchObject({ Completed: {} });
+  driver.stop();
+  expect(end("r6", "/compact", "failed", "manual", { type: "aborted", message: "Compaction cancelled" }, { result: { stopReason: "cancelled" } })).toBe("Interrupted");
+});
+
 test("a conversation is asked for twice, then a new one goes on with what was said, and the chat says so", () => {
   const { driver, id, hear, opening, configOptions } = session({ resume: "s0", history: "HISTORY" });
   expect(opening!.replies).toMatchObject([{ method: "session/resume", params: { sessionId: "s0" } }]);

@@ -36,13 +36,15 @@ fleetd is TypeScript on Bun, and the desktop and phone apps. The shipped `fleetd
   it), then from `fleetd/` run
   `OPENCODE_TEST_BIN=/absolute/path/to/opencode bun test test/node/{opencode_live,sessions_opencode}.test.ts`: they run
   the real one, without a key, against a stand-in endpoint of each kind. The hostile repo in `opencode_live` proves the
-  fence, and `opencode-1.19.6.sql` that a conversation of the version before 2.x goes on; CI's `fleetd build` runs those
-  two on the pin, fetched by its sums, and the rest are yours to run. The fence is `OPENCODE_DISABLE_PROJECT_CONFIG`, a
-  home of its own that holds only fleetd's settings, and permissions that deny every tool not named: when the hostile
-  repo's test fails, a new release looks for settings another way (its `config/discovery.ts`). Two more things to compare
-  by hand in a new release: how it asks for a summary (`SUMMARIZE` in the relay) and its tables (`opencode_db.ts`, which
-  makes a conversation's copy). A conversation it can't open goes on in a new one with the messages so far, and the chat
-  says so. Without `OPENCODE_TEST_BIN`, `sessions_opencode` runs on `fake-opencode.ts`; keep its frames as the real one sends them.
+  fence, `opencode-1.19.6.sql` that a conversation of the version before 2.x goes on, and a third test that fleetd's own
+  small plugin (`FOREGROUND` in the spec) keeps commands in the foreground; CI's `fleetd build` runs those three on the
+  pin, fetched by its sums, and the rest are yours to run. The fence is `OPENCODE_DISABLE_PROJECT_CONFIG`, a home of its
+  own that holds only fleetd's settings, and permissions that deny every tool not named: when the hostile repo's test
+  fails, a new release looks for settings another way (its `config/discovery.ts`). Two more things to compare by hand in
+  a new release: how it asks for a summary (`SUMMARIZE` and `HEADING` in the relay) and its tables (`opencode_db.ts`,
+  which makes a conversation's copy). A conversation it can't open goes on in a new one with the messages so far, and the
+  chat says so. Without `OPENCODE_TEST_BIN`, `sessions_opencode` runs on `fake-opencode.ts`; keep its frames as the real
+  one sends them.
   A turn on an endpoint costs what its answers say it billed (`usage.cost`), but only from a host whose own docs say that
   is in US dollars (`DOLLARS` in `shared/connections.ts`), else its list's price. A call that told neither leaves the turn
   without a cost, which no reader makes up from the tokens it did tell, and an explicit 0 is a known cost.
