@@ -4,7 +4,6 @@
 import type { ProjectRef, SandboxState, SlotState, SlotStatePerMachine } from "../../../shared/contracts";
 import { hostedProvider, RUNNER_ID, specOf } from "../../../shared/providers";
 import { adminGroup } from "../../../shared/settingsPages";
-import { NO_DISK_ROOM } from "./placesModel";
 
 export interface ProjectAgents {
   /** Agents of the project running now (its lead's own turns aside). Above `max` right after a lower. */
@@ -148,6 +147,9 @@ export interface MachineAgents {
 }
 
 const sentence = (text: string): string => (text.endsWith(".") ? text : `${text}.`);
+
+/** Why an online machine with agents to spare takes no new ones (`diskRoom` 0): its row's end and its page say it. */
+export const NO_DISK_ROOM = "No disk room for new agents";
 
 /** Where a machine's number comes from: "Auto: memory 60 GB, about 2 GB an agent.", or a person's setting. */
 export function machineSource(m: SlotStatePerMachine): string {

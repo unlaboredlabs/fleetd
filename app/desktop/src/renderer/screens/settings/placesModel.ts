@@ -1,15 +1,13 @@
 // Hub › Machines' one model, apart from React: every place agents and screens run (a machine, a hosted sandbox
 // provider) is a row with its state as one dot and, at its end, what it is doing or what is wrong in a few words.
 // Pure so it is tested on its own.
+import { NO_DISK_ROOM } from "./agentsModel";
 import type { Mark } from "./parts";
 
 /** A machine's dot: ready while online with nothing failing, needs someone otherwise. */
 export const machineMark = (status: string, needs: string | undefined): Mark => (status === "online" && needs === undefined ? "ready" : "needs");
 
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
-
-/** Why an online machine with agents to spare takes no new ones (`diskRoom` 0): its row's end and its page say it. */
-export const NO_DISK_ROOM = "No disk room for new agents";
 
 /**
  * What a well machine is doing, at its row's end: the agents running there and the screens it hosts now, only the
