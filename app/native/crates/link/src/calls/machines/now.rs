@@ -40,7 +40,8 @@ wire! {
         cap "cap": u64,
         /// What a person set for all bots together.
         set "fleetCap": Option<u64>,
-        machines "perMachine": Vec<Seat>,
+        /// None from a hub of before machines had numbers of their own; empty where no machine is.
+        machines "perMachine": Option<Vec<Seat>>,
         hosted "hosted": Vec<Hosted>,
     }
     Seat = "SlotStatePerMachine" {
@@ -183,7 +184,7 @@ wire! {
 
 impl Slots {
     pub fn of(&self, machine: &str) -> Option<&Seat> {
-        self.machines.iter().find(|s| s.machine == machine)
+        self.machines.iter().flatten().find(|s| s.machine == machine)
     }
 }
 
