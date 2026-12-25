@@ -365,7 +365,7 @@ fn plainly(reason: &str) -> String {
 
 /// A queued agent's reason, and whether it is stuck: its machine is offline, or an admin has to change a setting. Only
 /// the reason's first clause counts; why it doesn't go elsewhere is the lead's.
-fn queued_words(reason: Option<&str>) -> (String, bool) {
+pub(crate) fn queued_words(reason: Option<&str>) -> (String, bool) {
     let calm = |words: String| (words, false);
     let Some(reason) = reason else {
         return calm("waiting to start".into());
