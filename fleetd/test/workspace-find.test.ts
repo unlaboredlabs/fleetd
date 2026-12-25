@@ -71,9 +71,9 @@ function rig() {
   };
   /** The lead shows its file in a message. */
   const sent = (p: ProjectRef, id: string) => show(hub.db.conn, p, [{ start: 0, end: 1, block: { v: 1, kind: "file", attachmentId: id } }]);
-  const find = async (words: string, caller = me, limit?: number): Promise<WorkspaceFindOutput> => {
+  const find = async (words: string, caller = me, limit?: number, near?: ProjectRef): Promise<WorkspaceFindOutput> => {
     await catchUp(hub);
-    const out = await tools.call(hub, caller, "workspace_find", { words, ...(limit ? { limit } : {}) });
+    const out = await tools.call(hub, caller, "workspace_find", { words, ...(limit ? { limit } : {}), ...(near ? { near } : {}) });
     if ("error" in out) throw new Error(JSON.stringify(out.error));
     return out.output as WorkspaceFindOutput;
   };
@@ -132,6 +132,54 @@ test("one search finds the message, the report and the file, by title and by the
   expect(names(await find("sldes"))).toEqual({ messages: [], reports: [], files: [] });
   expect(await find("  ")).toEqual({ messages: [], reports: [], files: [] });
   expect((await find("landlord", me, 1)).messages).toHaveLength(1);
+});
+
+test("the words in a row come before the words apart, and among equals the open bot's come first", async () => {
+  const { hub, clock, find, report, upload } = rig();
+  const say = (p: ProjectRef, text: string) => chat(hub).add(p, { author: "human", text });
+  const later = () => void (clock.ms += 60_000);
+  say(club, "We said the Lantern festival opens at nine.");
+  await upload(club, "old.csv", "text/csv", "the lantern festival\n");
+  report(club, "old", "Old", "First a lantern.\n\nThen the lantern festival itself.");
+  later();
+  say(shop, "Another lantern festival, in the shop.");
+  report(shop, "row", "Row", "A lantern festival.");
+  for (let i = 0; i < 4; i++) {
+    later();
+    say(shop, `Festival ${i}: bring a lantern.`);
+    report(shop, `apart-${i}`, `Festival with a lantern ${i}`, "x");
+    await upload(shop, `apart-${i}.csv`, "text/csv", "festival,lantern\n");
+  }
+  later();
+  say(club, "A lantern for the festival.");
+  later();
+  say(shop, "The festival needs a lantern.");
+  report(shop, "apart-9", "Text apart", "festival of lantern");
+  later();
+  report(club, "apart", "Club apart", "festival of lantern");
+
+  const open = await find("lantern festival", me, 4, club);
+  expect(names(open)).toEqual({
+    messages: ["We said the Lantern festival opens at nine.", "Another lantern festival, in the shop.", "A lantern for the festival.", "The festival needs a lantern."],
+    reports: ["Old", "Row", "Festival with a lantern 3", "Festival with a lantern 2"],
+    files: ["old.csv", "apart-3.csv", "apart-2.csv", "apart-1.csv"],
+  });
+  // The line shows them in a row, not the first of them alone.
+  expect(marked(open.messages[0]!.hit.text, open.messages[0]!.hit.marks)).toEqual(["Lantern festival"]);
+  expect(marked(open.reports[0]!.line!.text, open.reports[0]!.line!.marks)).toEqual(["lantern festival"]);
+  // With no bot open, or one its person may not read, the newest of each.
+  for (const near of [undefined, home]) {
+    const out = names(await find("lantern festival", near ? key("operate", { human: true, machines: ["devbox"] }) : me, 4, near));
+    expect(out.messages.slice(0, 3)).toEqual(["Another lantern festival, in the shop.", "We said the Lantern festival opens at nine.", "The festival needs a lantern."]);
+    expect(out.reports.slice(0, 2)).toEqual(["Row", "Old"]);
+  }
+  // One word, or a quoted phrase, is one match: the open bot's come first. As it is typed, too.
+  expect(names(await find("lantern", me, 2, club)).messages).toEqual(["A lantern for the festival.", "We said the Lantern festival opens at nine."]);
+  expect(names(await find('"lantern festival"', me, 1, club)).messages).toEqual(["We said the Lantern festival opens at nine."]);
+  expect(names(await find("lantern fes", me, 1, club)).messages).toEqual(["We said the Lantern festival opens at nine."]);
+  // Archived, the open bot's own are in no answer.
+  hub.db.conn.run("INSERT INTO project_settings (machine_id, project_id, archived_ms) VALUES ('devbox', 'club', 1)");
+  expect((await find("lantern festival", me, 20, club)).messages.every((m) => m.projectRef.projectId === "shop")).toBe(true);
 });
 
 test("a search shows only the bots its person may read, and no archived or deleted one", async () => {

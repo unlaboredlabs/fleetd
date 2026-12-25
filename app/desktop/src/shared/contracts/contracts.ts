@@ -14346,6 +14346,8 @@ export type WorkspaceUsageDay = {
 
 export type WorkspaceFindInput = {
   limit?: number;
+  /** The bot the person has open: among equal matches, its own come first. */
+  near?: ProjectRef;
   /** Words and "quoted phrases", read as `chat_find` reads them: every one must be in the title, name or text. */
   words: string;
 };
@@ -14389,14 +14391,14 @@ export type WorkspaceFindFile = {
 
 /** `workspace_find`: what holds every word in the bots the caller may read, archived ones left out. */
 export type WorkspaceFindOutput = {
-  /** The words in the name first, then newest. */
+  /** The words in a row first, then in the name, then in the bot `near`, then newest. */
   files: WorkspaceFindFile[];
   /** The workspace is still indexing older ones: they may be missing. */
   indexing?: true;
-  /** Newest first. */
+  /** The words in a row first, then in the bot `near`, then newest. */
   messages: WorkspaceFindMessage[];
   next?: string;
-  /** The words in the title first, then newest. */
+  /** The words in a row first, then in the title, then in the bot `near`, then newest. */
   reports: WorkspaceFindReport[];
   truncated?: boolean;
 };

@@ -22,6 +22,7 @@ export const AUDITED_TOOLS = [
   "automation_pause",
   "automation_rotate",
   "automation_delete",
+  "project_archive",
   "project_remove",
   "approval_answer",
   "pr_merge",
