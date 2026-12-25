@@ -19,8 +19,9 @@ function put(all: Kept, key: string, to: unknown): Kept {
   return to === null ? rest : { ...rest, [key]: to };
 }
 
-/** The bot a key is over ("memory/<machine>/<project>/MEMORY.md"); your own memory's and workspace-wide keys have none. */
-const BOT = /^[^/]+\/(?!user\/|hub\/)([^/]+)\/([^/]+)\//u;
+/** The bot a key is over ("memory/<machine>/<project>/MEMORY.md"). Your own memory's and workspace-wide keys have a part
+ *  less ("memory/user/MEMORY.md"): their "user" and "hub" may be a machine's name too. */
+const BOT = /^[^/]+\/([^/]+)\/([^/]+)\/[^/]+$/u;
 
 const stores = new WeakMap<object, Store>();
 
