@@ -108,7 +108,7 @@ test.skipIf(process.platform !== "linux")("background processes that end togethe
     expect(summary(id)?.watchingUntil).toBeUndefined();
   } finally {
     await ok("stop", { sessionId: id });
-    for (const path of [key, go]) rmSync(path, { force: true });
+    for (const path of [key, go, join(repo, "up")]) rmSync(path, { force: true });
   }
 });
 

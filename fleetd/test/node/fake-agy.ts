@@ -58,7 +58,8 @@ let dropped = false;
 
 async function prompt(id: unknown, sessionId: string, text: string): Promise<void> {
   if (text === "detached-many") {
-    const command = "for i in 1 2 3 4 5 6; do setsid sh -c 'while [ ! -e go ]; do sleep 0.05; done; exit 0' </dev/null >/dev/null 2>&1 & done";
+    // The turn ends once all six are up in sessions of their own: one still starting then isn't seen as left running.
+    const command = "for i in 1 2 3 4 5 6; do setsid sh -c 'echo >> up; while [ ! -e go ]; do sleep 0.05; done; exit 0' </dev/null >/dev/null 2>&1 & done; until [ \"$(cat up 2>/dev/null | wc -l)\" -eq 6 ]; do sleep 0.02; done";
     const call = { toolCallId: "many", name: "run_command", kind: "execute", title: "Start servers", rawInput: { CommandLine: command, toolSummary: "Start servers" } };
     update(sessionId, { sessionUpdate: "tool_call", status: "in_progress", ...call });
     update(sessionId, { sessionUpdate: "tool_call_update", ...call, status: "completed", rawOutput: { exit_code: Bun.spawnSync(["sh", "-c", command]).exitCode } });
