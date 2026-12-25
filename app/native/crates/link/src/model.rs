@@ -527,6 +527,8 @@ pub struct Machine {
     /// The hub's word: `online`, `offline`, or one newer than this build.
     pub status: String,
     pub agents_mac: bool,
+    /// fleetd's computers, which stand in the list as one: nobody's own.
+    pub runner: bool,
 }
 
 /// A piece of work of a bot, as its card has it.

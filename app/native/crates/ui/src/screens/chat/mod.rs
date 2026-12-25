@@ -79,9 +79,10 @@ pub struct State {
     new: Option<String>,
     /// What a press in a message opened, folded or marked as copied: the message's key, then what of it.
     pub(super) flips: BTreeSet<String>,
-    /// What Show last went to, of what waits on me; and the message whose questions I hid from the band.
+    /// What Show last went to, of what waits on me; and the message whose questions I hid from the band, by workspace
+    /// and bot.
     shown: Option<String>,
-    hidden: Option<String>,
+    hidden: BTreeMap<(String, BotId), String>,
     /// The messages to look at that were, until the workspace knows; and the one in view, since when.
     looked_at: Vec<link::model::Look>,
     looking: Option<(link::model::Look, f64)>,
@@ -199,6 +200,8 @@ impl State {
         self.own = false;
         self.stopping = false;
         self.unstopped = None;
+        self.shown = None;
+        self.billed = None;
         self.beside.open();
         self.viewing = None;
         self.pictures.leave();
@@ -355,7 +358,6 @@ pub(crate) fn refresh(s: &mut App) {
     }
     files::wanted(s);
     ids::wanted(s);
-    waiting::wanted(s);
 }
 
 /// The time has moved on, or something was heard: the bot at the conversation's end may say something else.
@@ -367,6 +369,7 @@ pub(crate) fn tick(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         s.screens.chat.hail = false;
         tx.focus(composer::FIELD, false);
     }
+    waiting::wanted(s);
     waiting::tick(s, now, tx);
     beside::tick(s, now, tx)
 }

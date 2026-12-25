@@ -44,6 +44,7 @@ wire! {
         box_pub_key "boxPubKey": Option<String>,
         status "status": String,
         agents_mac "agentsMac": bool,
+        runner "runner": bool,
     }
 
     StatusLine = "ChatStatusLine" { line "line": String }

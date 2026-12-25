@@ -1657,6 +1657,7 @@ impl Space {
                 .str("boxPubKey", &m.box_pub_key)
                 .str("status", &m.status)
                 .bool("agentsMac", m.agents_mac)
+                .bool("runner", m.runner)
                 .end()
         };
         let json = Obj::new()
@@ -1833,6 +1834,7 @@ fn machine(m: MachineIn) -> Machine {
         box_pub_key: m.box_pub_key.unwrap_or_default(),
         status: m.status,
         agents_mac: m.agents_mac,
+        runner: m.runner,
     }
 }
 

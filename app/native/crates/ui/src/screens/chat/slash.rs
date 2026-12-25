@@ -27,6 +27,8 @@ enum Step {
 /// The list while it is open: the `/` and what was typed after it, and what of that this step still looks for.
 pub(super) struct Slash {
     at: Range<usize>,
+    /// The words at `at`, to tell what is typed on from what is put in their place.
+    was: String,
     query: String,
     step: Step,
     picked: usize,
@@ -175,21 +177,23 @@ pub(super) fn typed(s: &mut State, was: usize) {
     let Some(mut open) = chat.slash.take().filter(|_| !slashed) else {
         let words = before.strip_suffix('/').filter(|_| slashed);
         if words.is_some_and(|w| w.chars().next_back().is_none_or(char::is_whitespace)) {
-            chat.slash = Some(Slash { at: end - 1..end, query: String::new(), step: Step::Models, picked: 0 });
+            chat.slash = Some(Slash { at: end - 1..end, was: "/".into(), query: String::new(), step: Step::Models, picked: 0 });
         }
         return;
     };
-    if end <= open.at.start || !before[open.at.start..].starts_with('/') {
+    let Some(words) = before.get(open.at.start..).filter(|w| w.starts_with('/')) else {
         return;
+    };
+    if let Some(more) = words.strip_prefix(&*open.was) {
+        open.query.push_str(more);
+    } else if let Some(gone) = open.was.strip_prefix(words) {
+        let left = open.query.len().saturating_sub(gone.len());
+        open.query.truncate(open.query.floor_char_boundary(left));
+    } else {
+        // Corrected or pasted over: other words, looked for from the start.
+        (open.step, open.query) = (Step::Models, words[1..].into());
     }
-    match before.get(open.at.end..) {
-        Some(more) => open.query.push_str(more),
-        None => {
-            let gone = open.at.end - end;
-            let left = open.query.len().saturating_sub(gone);
-            open.query.truncate(open.query.floor_char_boundary(left));
-        }
-    }
+    open.was = words.into();
     open.at.end = end;
     open.picked = 0;
     // Nothing is meant by it: it is a slash. What a workspace without models would offer isn't known to be nothing.
@@ -241,10 +245,10 @@ pub(super) fn key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
 
 fn pick(s: &mut State, i: usize) {
     let Some((open, rows)) = offer(s) else { return };
-    let (at, row) = (open.at.clone(), rows.into_iter().nth(i));
+    let (at, was, row) = (open.at.clone(), open.was.clone(), rows.into_iter().nth(i));
     let Some(row) = row else { return };
     if let Some((step, query)) = row.next {
-        s.screens.chat.slash = Some(Slash { at, query, step, picked: 0 });
+        s.screens.chat.slash = Some(Slash { at, was, query, step, picked: 0 });
         return;
     }
     let label = models::offered(s).map(|(all, _)| label(all, &row.chip)).unwrap_or_default();
@@ -394,5 +398,24 @@ mod tests {
         assert_eq!((label(&all, &fast[0].chip).as_str(), fast[0].next.is_none()), ("Opus 5.6 high fast", true));
         let twin = Preset { name: String::new(), model: all[2].model.clone(), level: None, speed: None };
         assert_eq!(label(&all, &twin), "kimi-k3 from Acme");
+    }
+
+    /// Spelling, an input method or a paste may change what stands before the caret, its letters longer than before.
+    #[test]
+    fn words_put_in_place_of_what_was_typed_are_looked_for_as_they_stand() {
+        let live = link::model::Conn::Live { hub: String::new(), protocol: link::PROTOCOL };
+        let mut s = State { conn: live, features: vec!["ai_chips".into()], ..State::default() };
+        let mut write = |from: &str, to: &str| {
+            s.screens.chat.edit = TextEdit::new(to);
+            s.screens.chat.edit.set_caret(to.len());
+            typed(&mut s, from.len());
+            s.screens.chat.slash.as_ref().map(|open| (open.at.clone(), open.query.clone()))
+        };
+        assert_eq!(write("é ", "é /"), Some((3..4, String::new())));
+        assert_eq!(write("é /", "é /caf"), Some((3..7, "caf".into())));
+        assert_eq!(write("é /caf", "é /c—f"), Some((3..9, "c—f".into())));
+        assert_eq!(write("é /c—f", "é /c—"), Some((3..8, "c—".into())));
+        assert_eq!(write("é /c—", "é /opus"), Some((3..8, "opus".into())), "as long as before");
+        assert_eq!(write("é /opus", "e—/opus"), None, "its slash isn't where it was");
     }
 }

@@ -3,7 +3,7 @@
 
 use link::calls::approvals::{About, Item};
 use link::calls::{admin, plan};
-use link::model::{Author, Block, Conn, Look as LookAt, Message, Part, Turn, Wants};
+use link::model::{Author, Block, BotId, Conn, Look as LookAt, Message, Part, Turn, Wants};
 use rune::{Color, El, Tx, row, text};
 
 use super::{LIST, Look, Row, capsule};
@@ -318,22 +318,31 @@ pub(super) fn offers(s: &State) -> Vec<Offer> {
     waits.into_iter().chain(first).collect()
 }
 
-/// Whether money is what stops it, an admin is told: the bill is read when the bot is newly blocked.
+/// Whether money is what stops it, an admin is told: the bill is read when the bot is newly blocked, or opened so.
+/// Not before the workspace has said who they are.
 pub(super) fn wanted(s: &mut State) {
-    let why = turn(s).and_then(|t| t.blocked.clone());
-    if why == s.screens.chat.billed {
+    let told = pages::admin(s) && pages::cloud(s);
+    let why = turn(s).and_then(|t| t.blocked.as_ref()).filter(|_| told);
+    if why == s.screens.chat.billed.as_ref() {
         return;
     }
-    if why.is_some() && pages::admin(s) && pages::cloud(s) {
+    let why = why.cloned();
+    if why.is_some() {
         s.send(admin::Ask::Read(admin::What::Billing).into());
     }
     s.screens.chat.billed = why;
 }
 
+/// Which chat is open: another workspace may have a bot of the same id.
+fn here(s: &State) -> Option<(String, BotId)> {
+    Some((s.workspace.clone(), s.open.clone()?))
+}
+
 /// Over the message box, one at a time: what waits on you, else why the bot can't go on, else what there is to look at.
 pub(super) fn pill(s: &State, cx: &mut rune::Cx<State>, l: &Look) -> Option<El> {
     if let Some(waiting) = waiting(s, l.now, l.h24) {
-        let hidden = waiting.questions && s.screens.chat.hidden == waiting.at.first().cloned();
+        let hid = here(s).and_then(|chat| s.screens.chat.hidden.get(&chat));
+        let hidden = waiting.questions && hid == waiting.at.first();
         if !hidden {
             return Some(waits(s, cx, l, waiting));
         }
@@ -388,9 +397,9 @@ fn waits(s: &State, cx: &mut rune::Cx<State>, l: &Look, waiting: Waiting) -> El 
     let which = shown.filter(|_| of > 1).map(|i| format!("{} of {of}", i + 1));
     let label = format!("Waiting on you: {}", waiting.what);
     let hide = waiting.questions.then(|| {
-        let id = waiting.at[0].clone();
+        let (chat, id) = (here(s), waiting.at[0].clone());
         icon_button(cx, "waiting.hide", &icons::X, "Hide until there’s a new question", 20.0, move |s: &mut State, _: &mut Tx| {
-            s.screens.chat.hidden = Some(id.clone());
+            s.screens.chat.hidden.extend(chat.clone().map(|chat| (chat, id.clone())));
         })
         .help("Hide until there’s a new question")
         .mr(-8.0)
@@ -412,7 +421,9 @@ fn blocked(s: &State, l: &Look) -> Option<El> {
     let why = turn.blocked.clone().filter(|_| !super::open_bot(s).is_some_and(|b| b.working))?;
     let admin = pages::admin(s);
     // Where fleetd's computers took over, its own machine is no obstacle.
-    let down = s.machines.iter().find(|m| !m.agents_mac && m.status != "online" && s.open.as_ref().is_some_and(|b| b.machine == m.id));
+    let mut own = s.machines.iter().filter(|m| !m.agents_mac && !m.runner).peekable();
+    let alone = own.peek().is_none();
+    let down = own.find(|m| m.status != "online" && s.open.as_ref().is_some_and(|b| b.machine == m.id));
     let down = down.filter(|_| admin && !turn.moved && !turn.modelless).map(|m| m.id.clone());
     let head = if why.is_empty() { "Blocked" } else { "Blocked:" };
     let label = format!("{head} {why}");
@@ -431,7 +442,6 @@ fn blocked(s: &State, l: &Look) -> Option<El> {
     };
     let button = |key, says: &str, to| does(t, key, says, says.into(), page(to));
     let paid = admin && down.is_none() && !turn.modelless && screens::admin::unpaid(s);
-    let own = s.machines.iter().any(|m| !m.agents_mac);
     Some(
         says(l, "blocked", head, t.danger, why)
             .label(label.trim_end().to_string())
@@ -439,7 +449,7 @@ fn blocked(s: &State, l: &Look) -> Option<El> {
             .children(down.map(|id| does(t, "blocked.machine", "Open machine", "Open machine".into(), opens(id))))
             .children(turn.modelless.then(|| button("blocked.connect", "Connect", Page::Models)))
             .children(paid.then(|| button("blocked.billing", "Billing", Page::Billing)))
-            .children((paid && !own).then(|| button("blocked.add", "Add a machine", Page::Machines))),
+            .children((paid && alone).then(|| button("blocked.add", "Add a machine", Page::Machines))),
     )
 }
 
