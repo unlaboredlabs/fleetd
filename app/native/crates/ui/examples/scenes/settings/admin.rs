@@ -1,11 +1,17 @@
 //! The administration pages as one of the workspace's people sees them: `qa/admin.ts` writes the file that
 //! `FLEETD_FIXTURE` names, and today's app reads the same one.
 
-use link::calls::Heard as Any;
+use std::cell::RefCell;
+use std::sync::mpsc::{Receiver, channel};
+
 use link::calls::admin::{Heard, What, told};
+use link::calls::machines::{self, Act};
 use link::calls::settings as about;
+use link::calls::{Ask as Asked, Heard as Any};
 use link::json::Json;
-use link::model::{Conn, Event, Person, Trouble, Workspace};
+use link::model::{Command, Conn, Event, Machine, Person, Trouble, Workspace};
+use link::shapes::MachineIn;
+use link::wire::Wire;
 use ui::State;
 use ui::screens::settings::{self, Page};
 
@@ -24,7 +30,28 @@ const HUB: &[(What, &str)] = &[
     (What::Audit, "audit_list"),
     (What::Ran, "project_approvals"),
 ];
+/// What the Machines pages read.
+const MACHINES: &[(machines::What, &str)] = &[
+    (machines::What::Status, "fleetd_status"),
+    (machines::What::Roles, "machine_roles"),
+    (machines::What::Checks, "doctor_list"),
+    (machines::What::Setup, "setup_list"),
+    (machines::What::Boxes, "sandbox_get"),
+    (machines::What::Update, "hub_update_status"),
+    (machines::What::Hosts, "machine_hosts"),
+    (machines::What::Runs, "machine_add_status"),
+];
 const CLOUD: &[(What, &str)] = &[(What::Billing, "billing"), (What::SignIn, "signin")];
+
+fn machine(m: MachineIn) -> Machine {
+    Machine {
+        id: m.id,
+        name: m.name,
+        box_pub_key: m.box_pub_key.unwrap_or_default(),
+        status: m.status,
+        agents_mac: m.agents_mac,
+    }
+}
 
 pub fn on(s: &mut State, page: Page) {
     over(s, page, 30);
@@ -55,6 +82,12 @@ pub fn over(s: &mut State, page: Page, days: u64) {
         });
         call.and_then(|c| c.get("outcome")?.get("output"))
     };
+    let snapshot = json
+        .get("frames")
+        .and_then(|f| f.items()?.next()?.get("snapshot"));
+    let machines = snapshot.and_then(|s| s.get("machines")?.items());
+    let machines = machines.into_iter().flatten().filter_map(MachineIn::wire);
+    s.apply(Event::Machines(machines.map(machine).collect()));
     let cloud = json.get("cloud");
     let hub = json.get("state").and_then(|s| s.get("hub")?.str());
     let hub = hub.unwrap_or_default().into_owned();
@@ -112,6 +145,63 @@ pub fn over(s: &mut State, page: Page, days: u64) {
     for heard in all {
         s.apply(Event::Heard(Any::Admin(heard)));
     }
+    for (what, tool) in MACHINES {
+        let got = answer(tool).and_then(|got| machines::told(*what, Ok(got)));
+        if let Some(heard) = got {
+            s.apply(Event::Heard(Any::Machines(heard)));
+        }
+    }
+    if page == Page::Machines {
+        let (link, sent) = channel();
+        s.link = Some(link);
+        ASKED.with(|asked| *asked.borrow_mut() = Some((sent, bytes.clone())));
+    }
     s.shell.keep("usage.days", days.to_string());
     settings::show(s, page);
+}
+
+thread_local! {
+    /// What the Machines pages ask for, and the file that answers.
+    static ASKED: RefCell<Option<(Receiver<Command>, Vec<u8>)>> = const { RefCell::new(None) };
+}
+
+/// The answers to what was pressed in Add machine.
+pub fn poll(s: &mut State) -> bool {
+    let heard = ASKED.with(|asked| {
+        let asked = asked.borrow();
+        let Some((sent, file)) = asked.as_ref() else {
+            return Vec::new();
+        };
+        let acts = sent.try_iter().filter_map(|it| match it {
+            Command::Ask(Asked::Machines(machines::Ask::Do(act))) => Some(act),
+            _ => None,
+        });
+        acts.flat_map(|act| {
+            said(&act, file)
+                .into_iter()
+                .chain([machines::Heard::Done(act, Ok(None))])
+        })
+        .collect()
+    });
+    let some = !heard.is_empty();
+    for it in heard {
+        s.apply(Event::Heard(Any::Machines(it)));
+    }
+    some
+}
+
+fn said(act: &Act, file: &[u8]) -> Option<machines::Heard> {
+    let json = Json::parse(file)?;
+    let answer = |tool: &str| {
+        let mut calls = json.get("calls")?.items()?;
+        let call = calls.find(|c| c.get("tool").and_then(Json::str).as_deref() == Some(tool))?;
+        call.get("outcome")?.get("output")
+    };
+    Some(match act {
+        Act::Plan(_) => machines::Heard::Plan(Wire::wire(answer("machine_add_plan")?)?),
+        Act::Add(_) => machines::Heard::Run(Wire::wire(answer("machine_add")?.get("run")?)?),
+        Act::Line { .. } => machines::Heard::Line(Wire::wire(answer("machine_join")?)?),
+        Act::Code { .. } => machines::Heard::Code(Wire::wire(answer("mac_code_create")?)?),
+        _ => return None,
+    })
 }
