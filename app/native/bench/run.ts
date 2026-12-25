@@ -5,7 +5,7 @@
  * from outside; `--electron` puts today's app through the same (app/desktop after `pnpm build:test`). On a Mac nothing
  * outside may watch or press keys, so only what the process and the system report is read: start, memory, rest.
  */
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { closeSync, existsSync, mkdtempSync, openSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -55,8 +55,19 @@ const scenes: Scene[] = [
 // The interface itself, fed the fixtures by its own scenes: `cargo build --release -p ui --example scenes`.
 const look = path.join(release, "examples/scenes");
 if (existsSync(look)) {
+  // As the program itself (`drawn` in crates/app/src/main.rs): a card counts when it can be opened.
+  const nodes = existsSync("/dev/dri") ? readdirSync("/dev/dri").filter((name) => name.startsWith("renderD")) : [];
+  const card = ["/dev/nvidiactl", "/dev/dxg", ...nodes.map((name) => `/dev/dri/${name}`)].some((node) => {
+    try {
+      closeSync(openSync(node, "r+"));
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  const env: Record<string, string> = process.platform === "linux" && !card ? { RUNE_CPU_FIRST: "only" } : {};
   const program = (scene: string) => [look, "--scene", scene, "--size", "1400x900"];
-  scenes.push({ name: "fleetd's list and chat", program: program("long"), env: {}, files: [look], live: { program: program("answers"), env: { FLEETD_FIXTURE: fixture }, watch: { working: 4, answers: 10.5 } } });
+  scenes.push({ name: "fleetd's list and chat", program: program("long"), env, files: [look], live: { program: program("answers"), env: { FLEETD_FIXTURE: fixture }, watch: { working: 4, answers: 10.5 } } });
 }
 if (values.electron === true) {
   const dist = path.join(desktop, "node_modules/electron/dist");
