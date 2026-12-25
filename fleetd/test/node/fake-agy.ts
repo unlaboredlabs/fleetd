@@ -117,12 +117,12 @@ async function prompt(id: unknown, sessionId: string, text: string): Promise<voi
     const daemon = "$PWD/helpers/agent-device/dist/src/internal/daemon.js";
     const left = "</dev/null >/dev/null 2>&1 &";
     const command = [
-      `mkdir -p "$(dirname "${daemon}")"; mkfifo helpers/hold; echo 'echo $$ >> helpers/up; read x < helpers/hold' > "${daemon}"`,
-      `AGENT_BROWSER_DAEMON=1 setsid bash -c 'exec -a "$PWD/bin/agent-browser" bash "$0"' "${daemon}" ${left}`,
-      `setsid bash -c 'exec -a adb bash "$0" -L tcp:5037 fork-server server --reply-fd 4' "${daemon}" ${left}`,
+      `mkdir -p "$(dirname "${daemon}")"; mkfifo helpers/hold; echo 'echo $$ >> helpers/up; read x < helpers/hold' | tee helpers/serve > "${daemon}"`,
+      `AGENT_BROWSER_DAEMON=1 setsid bash -c 'exec -a "$PWD/bin/agent-browser" bash "$0"' helpers/serve ${left}`,
+      `setsid bash -c 'exec -a adb bash "$0" -L tcp:5037 fork-server server --reply-fd 4' helpers/serve ${left}`,
       `setsid bash "${daemon}" ${left}`,
-      `for name in dbus-daemon Xvfb; do setsid bash -c 'exec -a "/usr/bin/$1" bash "$0"' "${daemon}" $name ${left} done`,
-      `until [ "$(cat helpers/up 2>/dev/null | wc -l)" -eq 5 ]; do sleep 0.02; done`,
+      `for name in dbus-daemon dbus-launch Xvfb; do setsid bash -c 'exec -a "/usr/bin/$1" bash "$0"' helpers/serve $name ${left} done`,
+      `until [ "$(cat helpers/up 2>/dev/null | wc -l)" -eq 6 ]; do sleep 0.02; done`,
     ].join("\n");
     const call = { toolCallId: "daemons", name: "run_command", kind: "execute", title: "Open the app", rawInput: { CommandLine: command, toolSummary: "Open the app" } };
     update(sessionId, { sessionUpdate: "tool_call", status: "in_progress", ...call });

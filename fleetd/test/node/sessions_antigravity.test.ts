@@ -493,7 +493,7 @@ test.skipIf(process.platform !== "linux")("helpers that the browser, the phone a
     await ok("launch", { sessionId: id, projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: id, runId: "r1", role: "worker", profile: "gemini", model: "gemini-4-neon", effort: "high" });
     await until("the turn to complete", () => summary(id)?.latestRun?.status === "completed");
     const pids = readFileSync(join(helpers, "up"), "utf8").trim().split("\n").map(Number);
-    expect(pids).toHaveLength(5);
+    expect(pids).toHaveLength(6);
     for (const pid of pids) expect(process.kill(pid, 0)).toBe(true);
     expect(summary(id)?.watching).toBeUndefined();
     expect(summary(id)?.watchingUntil).toBeUndefined();

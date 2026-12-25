@@ -102,8 +102,8 @@ const recorded = new Set<string>();
  * for. */
 export const adopted = (p: Proc, ownGroup: number, ownSession: number) => p.pgid !== ownGroup && (p.pgid !== p.pid || p.sid !== ownSession);
 
-/** Programs that only ever serve others: the message bus and the screen that an app or a test run under Xvfb starts. */
-const SERVERS = new Set(["dbus-daemon", "Xvfb"]);
+/** Programs that only ever serve others: the message bus, what started it, and the screen that an app or a test run under Xvfb starts. */
+const SERVERS = new Set(["dbus-daemon", "dbus-launch", "Xvfb"]);
 
 /** Whether `pid` is a helper that a tool leaves running for the session's next command, which never ends by finishing:
  * agent-browser's daemon, agent-device's, the adb server, or one of `SERVERS`. */
