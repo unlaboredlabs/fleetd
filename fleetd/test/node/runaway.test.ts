@@ -155,12 +155,13 @@ describe.skipIf(!linux)("on a stand-in for the cgroup", () => {
     }
   });
 
-  test("a refusal whose command has gone since ends nothing", async () => {
+  test("a command that ended by itself once it was refused more: nothing else ends, and the agent hears why", async () => {
     const s = await stand({ "pids.max": "100", "pids.current": "11" });
     try {
       s.say({ "pids.events": "max 3\n" });
-      await Bun.sleep(100);
-      expect([s.large.exitCode, s.small.exitCode, existsSync(s.file)]).toEqual([null, null, false]);
+      await until("the words", () => s.told.length > 0);
+      expect(s.told[0]).toContain("wanted more than the 100 processes and threads one agent may run at once on this machine, was refused them and has gone since. fleetd ended nothing.");
+      expect([s.large.exitCode, s.small.exitCode, running(`sleep ${nap(3)}`).length]).toEqual([null, null, 8]);
     } finally {
       await s.done();
     }

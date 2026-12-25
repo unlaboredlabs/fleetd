@@ -134,6 +134,8 @@ export type Limit = { memory: number; shared: boolean } | { tasks: number };
 /** A command as it was when it was ended: what started it, and what it had. */
 export type Ended = { command: string; processes: number; tasks: number; bytes: number };
 
+const GREW = "Something in it kept starting processes: find out what before you run it again, or do it another way.";
+
 /** The words the agent reads: what ended (the command, or only the process the kernel killed), why, and that nothing
  * else did. */
 export function words(limit: Limit, ended: Ended | undefined, victim: Seen | undefined, at: string, machine = totalmem()): string {
@@ -143,12 +145,14 @@ export function words(limit: Limit, ended: Ended | undefined, victim: Seen | und
       : limit.shared
         ? `agents on this machine went past their shared memory cap of ${gb(limit.memory)} (this machine's ${gb(machine)} less what it keeps for the system and fleetd), and this session was among those that held the most`
         : `this session went past its memory cap of ${gb(limit.memory)} (of this machine's ${gb(machine)}, which it shares with the system, fleetd and other agents)`;
+  if ("tasks" in limit && !ended)
+    return `fleetd: at ${at.slice(11, 19)} UTC a command of this session wanted more than the ${count(limit.tasks)} processes and threads one agent may run at once on this machine, was refused them and has gone since. fleetd ended nothing. ${GREW}`;
   const what = ended
     ? `fleetd ended \`${cut(ended.command)}\` and everything it had started (${count(ended.processes)} ${ended.processes === 1 ? "process" : "processes"}, ${count(ended.tasks)} with their threads, ${gb(ended.bytes)})`
     : `the kernel killed ${victim ? `\`${cut(victim.command)}\` (pid ${victim.pid}, ${gb(victim.bytes)})` : "a process of this session"}`;
   const next =
     "tasks" in limit || (ended?.processes ?? 0) >= 100
-      ? "Something in it kept starting processes: find out what before you run it again, or do it another way."
+      ? GREW
       : "Run it again with less memory (fewer workers or a smaller input), or find what grew.";
   return `fleetd: at ${at.slice(11, 19)} UTC ${what}: ${why}. Nothing else was stopped; the session and its other commands run on. ${next}`;
 }
@@ -258,8 +262,8 @@ export function watchMemory(file: string, { cgroup = ownCgroup(), tick = TICK_MS
   };
 
   /** Ends the command that has the most of what ran out (`of`), as it is now or was at the last look, before the kernel
-   * took a process of it, and says so. Only says so where the agent's own `victim` had more, or the command is gone. */
-  const met = (limit: Limit, of: (s: Seen) => number, victim?: Seen) => {
+   * took a process of it, and says so. Only says so where the agent's own `victim` had more, or the command has `gone`. */
+  const met = (limit: Limit, of: (s: Seen) => number, victim?: Seen, gone = false) => {
     const groups = own();
     const now = groups ? commands(groups) : new Map<number, Proc[]>();
     const details = new Map([...now].map(([key, procs]) => [key, procs.flatMap((p) => seen(p.pid) ?? [])]));
@@ -272,9 +276,7 @@ export function watchMemory(file: string, { cgroup = ownCgroup(), tick = TICK_MS
     for (const [key, all] of details) most.set(key, Math.max(most.get(key) ?? 0, sum(all, of)));
     const [key, had] = [...most].sort((a, b) => b[1] - a[1])[0] ?? [];
     const agents = victim && !commandAt.has(victim.pid) && of(victim) > (had ?? 0);
-    const command = key === undefined || agents ? undefined : now.get(key);
-    // The command that asked for too many has ended by itself, and saw it was refused.
-    if (!command && "tasks" in limit) return;
+    const command = key === undefined || agents || gone ? undefined : now.get(key);
     let text: string;
     let said = false;
     if (command) {
@@ -312,7 +314,10 @@ export function watchMemory(file: string, { cgroup = ownCgroup(), tick = TICK_MS
       const shared = (scopeOoms === hadOoms || ownMax === undefined) && parent !== undefined;
       const cap = shared ? parent.max : max;
       met({ memory: cap, shared }, (s) => s.bytes, killed(before, (pid) => !exited(pid), cap));
-    } else if (refused > hadRefused && tasksMax !== undefined && (limitOf("pids.current") ?? 0) * 2 >= tasksMax) met({ tasks: tasksMax }, (s) => s.tasks);
+    } else if (refused > hadRefused && tasksMax !== undefined) {
+      // Many a command ends by itself once it is refused (that clone did): what still runs then isn't the one.
+      met({ tasks: tasksMax }, (s) => s.tasks, undefined, (limitOf("pids.current") ?? 0) * 2 < tasksMax);
+    }
   };
 
   /** Notes each process, and which command it is of, and sets the commands' scores by what the session holds. */
