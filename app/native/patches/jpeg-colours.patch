@@ -1,0 +1,201 @@
+A JPEG's colours are worked out 64 pixels at a time, in loops the compiler turns into vectors, instead of one by one.
+The result is the same to the bit. A 1280x800 screen is read in under half the time.
+
+diff --git a/crates/rune-jpeg/src/color.rs b/crates/rune-jpeg/src/color.rs
+index bd0bd1e..58884e2 100644
+--- a/crates/rune-jpeg/src/color.rs
++++ b/crates/rune-jpeg/src/color.rs
+@@ -75,24 +75,51 @@ pub(crate) const fn ycbcr_to_rgb(y: u8, cb: u8, cr: u8) -> [u8; 3] {
+ /// Tile width in pixels for stack-buffered sequential row appends (`64 * 4 = 256` bytes).
+ pub(crate) const ROW_TILE_PIXELS: usize = 64;
+ 
+-#[inline]
+-fn convert_ycbcr_rgb8(py: &[u8], pcb: &[u8], pcr: &[u8], dst: &mut [u8]) {
+-    for (((px, &y), &cb), &cr) in dst.chunks_exact_mut(3).zip(py).zip(pcb).zip(pcr) {
+-        let [r, g, b] = ycbcr_to_rgb(y, cb, cr);
+-        px[0] = r;
+-        px[1] = g;
+-        px[2] = b;
++/// How many pixels [`convert_wide`] takes at once.
++const WIDE: usize = 64;
++
++/// [`ycbcr_to_rgb`] for [`WIDE`] pixels, with the same result to the bit: the constants are split so every product is
++/// of two 16-bit numbers (`91_881 = 65_536 + 26_345`), which the compiler turns into the vectors of any target.
++#[inline(always)]
++fn convert_wide<const BPP: usize>(y: &[u8; WIDE], cb: &[u8; WIDE], cr: &[u8; WIDE], dst: &mut [[u8; BPP]]) {
++    let round = |v: i32| ((v + 32_768) >> 16) as i16;
++    let [mut r, mut g, mut b] = [[0u8; WIDE]; 3];
++    let near_0 = |c: u8| (i16::from(c) - 128, i32::from(c) - 128);
++    for i in 0..WIDE {
++        let (cr, cr32) = near_0(cr[i]);
++        r[i] = (i16::from(y[i]) + cr + round(26_345 * cr32)).clamp(0, 255) as u8;
++    }
++    for i in 0..WIDE {
++        let ((_, cb32), (cr, cr32)) = (near_0(cb[i]), near_0(cr[i]));
++        g[i] = (i16::from(y[i]) - cr + round(18_734 * cr32 - 22_554 * cb32)).clamp(0, 255) as u8;
++    }
++    for i in 0..WIDE {
++        let (cb, cb32) = near_0(cb[i]);
++        b[i] = (i16::from(y[i]) + 2 * cb + round(-14_942 * cb32)).clamp(0, 255) as u8;
++    }
++    for (i, px) in dst[..WIDE].iter_mut().enumerate() {
++        px[0] = r[i];
++        px[1] = g[i];
++        px[2] = b[i];
++        if BPP == 4 {
++            px[3] = 255;
++        }
+     }
+ }
+ 
+ #[inline]
+-fn convert_ycbcr_rgba8(py: &[u8], pcb: &[u8], pcr: &[u8], dst: &mut [u8]) {
+-    for (((px, &y), &cb), &cr) in dst.chunks_exact_mut(4).zip(py).zip(pcb).zip(pcr) {
+-        let [r, g, b] = ycbcr_to_rgb(y, cb, cr);
+-        px[0] = r;
+-        px[1] = g;
+-        px[2] = b;
+-        px[3] = 255;
++fn convert_ycbcr<const BPP: usize>(py: &[u8], pcb: &[u8], pcr: &[u8], dst: &mut [u8]) {
++    let dst = dst.as_chunks_mut::<BPP>().0;
++    let ((ys, y1), (cbs, cb1), (crs, cr1)) = (py.as_chunks(), pcb.as_chunks(), pcr.as_chunks());
++    for (((px, y), cb), cr) in dst.chunks_exact_mut(WIDE).zip(ys).zip(cbs).zip(crs) {
++        convert_wide(y, cb, cr, px);
++    }
++    let done = ys.len() * WIDE;
++    for (((px, &y), &cb), &cr) in dst[done..].iter_mut().zip(y1).zip(cb1).zip(cr1) {
++        px[..3].copy_from_slice(&ycbcr_to_rgb(y, cb, cr));
++        if BPP == 4 {
++            px[3] = 255;
++        }
+     }
+ }
+ 
+@@ -118,7 +145,7 @@ pub(crate) fn append_row(
+                 .zip(pcr.chunks(ROW_TILE_PIXELS))
+             {
+                 let bytes = cy.len() * 4;
+-                convert_ycbcr_rgba8(cy, ccb, ccr, &mut tile[..bytes]);
++                convert_ycbcr::<4>(cy, ccb, ccr, &mut tile[..bytes]);
+                 out.extend_from_slice(&tile[..bytes]);
+             }
+         }
+@@ -130,7 +157,7 @@ pub(crate) fn append_row(
+                 .zip(pcr.chunks(ROW_TILE_PIXELS))
+             {
+                 let bytes = cy.len() * 3;
+-                convert_ycbcr_rgb8(cy, ccb, ccr, &mut tile[..bytes]);
++                convert_ycbcr::<3>(cy, ccb, ccr, &mut tile[..bytes]);
+                 out.extend_from_slice(&tile[..bytes]);
+             }
+         }
+@@ -210,7 +237,7 @@ pub(crate) fn convert_row(
+             }
+         }
+         (ColorSpace::YCbCr, OutputFormat::Rgb8) => {
+-            convert_ycbcr_rgb8(
++            convert_ycbcr::<3>(
+                 &planes[0][..w],
+                 &planes[1][..w],
+                 &planes[2][..w],
+@@ -218,7 +245,7 @@ pub(crate) fn convert_row(
+             );
+         }
+         (ColorSpace::YCbCr, OutputFormat::Rgba8) => {
+-            convert_ycbcr_rgba8(
++            convert_ycbcr::<4>(
+                 &planes[0][..w],
+                 &planes[1][..w],
+                 &planes[2][..w],
+@@ -358,6 +385,35 @@ fn convert_h2_nearest<const ALPHA: bool>(r: YCbCrH2Row<'_>, xs: usize, cw: usize
+     }
+ }
+ 
++/// The [`WIDE`] chroma samples that `cur[at..]` widens to, each half way to the sample beside it (and, `VERT`, a
++/// quarter of the way to the row `near`).
++#[inline(always)]
++fn wide_tri<const VERT: bool>(cur: &[u8], near: &[u8], at: usize) -> [u8; WIDE] {
++    const HALF: usize = WIDE / 2;
++    let row = |c: &[u8]| -> [u8; HALF + 2] {
++        *c[at - 1..].first_chunk().expect("the caller leaves a sample on each side")
++    };
++    let (cur, near) = (row(cur), row(near));
++    let mut tap = [0u16; HALF + 2];
++    for i in 0..HALF + 2 {
++        tap[i] = if VERT { u16::from(cur[i]) * 3 + u16::from(near[i]) } else { u16::from(cur[i]) };
++    }
++    let (shift, b0, b1) = if VERT { (4, 8, 7) } else { (2, 1, 2) };
++    let (mut left, mut right) = ([0u8; HALF], [0u8; HALF]);
++    for i in 0..HALF {
++        left[i] = ((tap[i + 1] * 3 + tap[i] + b0) >> shift) as u8;
++    }
++    for i in 0..HALF {
++        right[i] = ((tap[i + 1] * 3 + tap[i + 2] + b1) >> shift) as u8;
++    }
++    let mut out = [0u8; WIDE];
++    for i in 0..HALF {
++        out[i * 2] = left[i];
++        out[i * 2 + 1] = right[i];
++    }
++    out
++}
++
+ fn convert_h2_tri<const ALPHA: bool, const VERT: bool>(
+     r: YCbCrH2Row<'_>,
+     xs: usize,
+@@ -391,7 +447,25 @@ fn convert_h2_tri<const ALPHA: bool, const VERT: bool>(
+         let (cb0, cr0) = (tap(r.cb_cur, cb_n, 0), tap(r.cr_cur, cr_n, 0));
+         emit(dst, r.y[0], r.y[1], (cb0, cb0, tap(r.cb_cur, cb_n, 1)), (cr0, cr0, tap(r.cr_cur, cr_n, 1)));
+     }
+-    let (is, ie) = (cs.max(1), ce.min(last));
++    let (mut is, ie) = (cs.max(1), ce.min(last));
++    if is + WIDE / 2 <= ie {
++        loop {
++            let (cb, cr) = (wide_tri::<VERT>(r.cb_cur, cb_n, is), wide_tri::<VERT>(r.cr_cur, cr_n, is));
++            let y = r.y[is * 2..].first_chunk().expect("two luma samples a chroma sample");
++            let dst = &mut dst[(is - cs) * 2 * bpp..];
++            if ALPHA {
++                convert_wide(y, &cb, &cr, dst.as_chunks_mut::<4>().0);
++            } else {
++                convert_wide(y, &cb, &cr, dst.as_chunks_mut::<3>().0);
++            }
++            is += WIDE / 2;
++            if is == ie {
++                break;
++            }
++            // The last one goes over some of the one before it again.
++            is = is.min(ie - WIDE / 2);
++        }
++    }
+     if is < ie {
+         let (mut cbp, mut cbm) = (tap(r.cb_cur, cb_n, is - 1), tap(r.cb_cur, cb_n, is));
+         let (mut crp, mut crm) = (tap(r.cr_cur, cr_n, is - 1), tap(r.cr_cur, cr_n, is));
+diff --git a/crates/rune-jpeg/src/upsample_fast_tests.rs b/crates/rune-jpeg/src/upsample_fast_tests.rs
+index 65ea4ab..8dfae15 100644
+--- a/crates/rune-jpeg/src/upsample_fast_tests.rs
++++ b/crates/rune-jpeg/src/upsample_fast_tests.rs
+@@ -145,6 +145,24 @@ fn ycbcr_chroma_deltas_matches_bt601_reference() {
+     }
+ }
+ 
++#[test]
++fn many_pixels_at_once_are_the_same_as_one_by_one() {
++    // Every pair of chroma values, under a few of luma, and rows that end anywhere.
++    let all: Vec<(u8, u8)> = (0..=255).flat_map(|cb| (0..=255).map(move |cr| (cb, cr))).collect();
++    let (cb, cr): (Vec<u8>, Vec<u8>) = all.into_iter().unzip();
++    for (luma, w) in [(0, cb.len()), (1, 63), (90, 65), (128, cb.len()), (200, 200), (255, cb.len())] {
++        let y: Vec<u8> = (0..w).map(|i| if luma == 90 { i as u8 } else { luma }).collect();
++        for (format, bpp) in [(OutputFormat::Rgba8, 4), (OutputFormat::Rgb8, 3)] {
++            let mut row = vec![0u8; w * bpp];
++            convert_row(ColorSpace::YCbCr, format, &[&y, &cb, &cr, &[]], w, &mut row);
++            for (i, px) in row.chunks_exact(bpp).enumerate() {
++                assert_eq!(px[..3], ycbcr_to_rgb(y[i], cb[i], cr[i]), "pixel {i} of {w}");
++                assert!(bpp == 3 || px[3] == 255);
++            }
++        }
++    }
++}
++
+ #[test]
+ fn recip_u32_exact_for_all_denoms_and_accumulators() {
+     for d in 1usize..=64 {
