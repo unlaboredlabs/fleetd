@@ -59,8 +59,10 @@ impl Band {
             shape
         });
         let (band, gone, left) = (self.0.clone(), self.0.clone(), card.clone());
-        // A card that goes while it is in sight never says that it is out of it.
-        el.a11y_hidden()
+        // A card that goes while it is in sight never says that it is out of it. Without a key of its own the card's next
+        // row would take the band's place once CI is done, and it would never be told that it went.
+        el.key(format!("{card}.band"))
+            .a11y_hidden()
             .on_unmount_any(move |_| {
                 gone.seen.borrow_mut().remove(&left);
             })
