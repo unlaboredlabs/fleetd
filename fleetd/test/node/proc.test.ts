@@ -61,7 +61,7 @@ describe.if(linux)("on Linux", () => {
     const unknown = await leftover({ TMPDIR, FLEETD_RUNNER_SESSION: marker("unknown") }, "");
     const ours = await leftover({ TMPDIR, FLEETD_RUNNER_SESSION: marker(session) }, "setsid", [], true);
     try {
-      const killed = await killOrphans(home.dir, { hosts: [], sessions: new Set(), known: new Set([session]) });
+      const killed = await killOrphans(home.dir, { hosts: [], sessions: new Set(), known: async () => new Set([session]) });
       expect(await goneSoon([ours.child.pid, ours.sleep])).toEqual([]);
       expect([other.child.pid, other.sleep, unknown.child.pid, unknown.sleep].every(alive)).toBe(true);
       expect(killed).toBe(2);
@@ -116,7 +116,7 @@ describe.if(linux)("on Linux", () => {
     const build = await leftover(env, `${scope} --description='fleetd heavy run'`, [], true);
     try {
       expect(statOf(other.sleep)?.pgid).toBe(other.child.pid);
-      await killOrphans(home.dir, { hosts: [], sessions: new Set(), known: new Set([session]) });
+      await killOrphans(home.dir, { hosts: [], sessions: new Set(), known: async () => new Set([session]) });
       expect(await goneSoon([other.child.pid, ours.child.pid, ours.sleep, build.child.pid, build.sleep])).toEqual([]);
       expect(alive(other.sleep)).toBe(true);
       await killRecorded(other.child.pid, "0", session, SOCK, 100);
@@ -150,7 +150,7 @@ describe.if(linux)("on Linux", () => {
     const marked = await leftover({ TMPDIR: scratch, FLEETD_RUNNER_SESSION: marker("s-adopted") }, "");
     const gone = await leftover({ TMPDIR: scratch, FLEETD_RUNNER_SESSION: marker("s-gone") }, "");
     try {
-      expect(await killOrphans(home.dir, { hosts: [host.pid], sessions: new Set(["s-adopted"]), known: new Set(["s-adopted", "s-gone"]) })).toBe(2);
+      expect(await killOrphans(home.dir, { hosts: [host.pid], sessions: new Set(["s-adopted"]), known: async () => new Set(["s-adopted", "s-gone"]) })).toBe(2);
       await gone.child.exited;
       expect(gone.child.signalCode).toBe("SIGTERM");
       for (const p of [host.pid, late, marked.child.pid, marked.sleep]) expect(alive(p)).toBe(true);

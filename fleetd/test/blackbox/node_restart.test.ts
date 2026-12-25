@@ -60,7 +60,7 @@ async function hostedSession(m: ReturnType<typeof machine>): Promise<Registratio
   link.applied = Number.MAX_SAFE_INTEGER;
   await link.detach();
 
-  const store = new NodeStore(join(m.home, "sessions.sqlite"));
+  const store = await NodeStore.open(join(m.home, "sessions.sqlite"));
   store.upsertProject({ projectId: "p1", title: "p1", workspaceRoot: work, updatedAt: "2026-11-08T00:00:00Z" } as never);
   const summary = {
     sessionId: SESSION,
@@ -75,7 +75,7 @@ async function hostedSession(m: ReturnType<typeof machine>): Promise<Registratio
   };
   const local = { cwd: work, addDirs: [], configDir: join(m.root, "user/.claude"), workspaceRoot: work, started: true, pid: registration.pid };
   store.commit({ summary, local } as never, [], false);
-  store.close();
+  await store.close();
   return registration;
 }
 

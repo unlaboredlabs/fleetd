@@ -9,7 +9,6 @@ import { claudeDriver } from "../../src/node/runner/host/session.ts";
 import { HostLink, PROTOCOL, type HostHandlers, type SessionCommand } from "../../src/node/runner/host_link.ts";
 import { MAX_RUN_RETRIES, RETRY_MESSAGE, SessionService } from "../../src/node/sessions/index.ts";
 import { tempHome } from "../helpers.ts";
-import { crashable } from "../property/crash-db.ts";
 import { gitRepo, hubCalls, sessionConfig } from "./session-kit.ts";
 
 const sessionId = "devbox-lead";
@@ -82,6 +81,7 @@ async function lead(legacy = false, retryScheduleMs = [delay, delay], leadGroup?
     await restart();
   };
   const close = async () => {
+    release();
     jest.useRealTimers();
     await service.shutdown();
     start.mockRestore();
@@ -95,17 +95,19 @@ async function lead(legacy = false, retryScheduleMs = [delay, delay], leadGroup?
   commands.length = 0;
   /** A full disk under the node's store until the returned call. */
   const fillDisk = () => {
-    const { conn, crash } = crashable(service.store.db);
-    Object.assign(service.store, { db: conn });
-    crash.full = true;
-    return () => void (crash.full = false);
+    const full = Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" });
+    const { disk } = service.store;
+    Object.defineProperty(disk, "refused", { value: full, configurable: true });
+    return () => void delete (disk as { refused?: unknown }).refused;
   };
-  const file = service.store.db.filename;
+  const file = service.store.path;
+  let release = () => {};
   /** Another connection holds the node's database until the returned call. */
   const holdDatabase = () => {
     const other = new Database(file);
+    other.run("PRAGMA busy_timeout = 5000");
     other.run("BEGIN IMMEDIATE");
-    return () => other.close();
+    return (release = () => other.close());
   };
   /** The steps and messages kept, in the order they were stored. */
   const kept = (table: "items" | "messages") =>
@@ -127,7 +129,9 @@ async function lead(legacy = false, retryScheduleMs = [delay, delay], leadGroup?
   const settle = async () => {
     for (let n = 0; n < 20; n++) await Promise.resolve();
   };
-  return { fillDisk, holdDatabase, another, store, started, hangUp, file, kept, unacked, settle, commands, row, runs, items, send, stop, emit, begin, fail, restart, fireRetry, crashBeforeAck, close };
+  /** What the file holds, once it has every change so far. */
+  const stored = async (table: "items" | "messages") => (await service.store.disk.read("newest", table, sessionId, 100)).map((json) => JSON.parse(json).id as string);
+  return { fillDisk, holdDatabase, another, store, started, hangUp, file, kept, stored, unacked, settle, commands, row, runs, items, send, stop, emit, begin, fail, restart, fireRetry, crashBeforeAck, close };
 }
 
 test.each(["completed", "failed", "interrupted"])("a Claude 503 with four joined inputs has one retry: %s", async (status) => {
@@ -302,7 +306,7 @@ test("Stop retires a joined retry and interrupts a separate running steer across
     await session.begin("next");
     // Answered once the steer has stopped too.
     const stopping = session.stop();
-    await Promise.resolve();
+    await session.store().flushed();
     expect(session.runs()).toMatchObject([{ status: "interrupted" }, { status: "interrupted" }, { status: "running" }]);
     expect(session.commands).toMatchObject([{ Send: { run_id: "next" } }, "Interrupt"]);
     await session.emit({ RunEnded: { run_id: "next", outcome: "Interrupted", usage: null } });
@@ -325,13 +329,13 @@ test.each([
     const free = session.fillDisk();
     await session.emit({ RunEnded: { run_id: "first", outcome, usage: null } });
     await session.emit({ Exited: { code: 2, signal: null, stderr_tail: "" } });
-    await session.settle();
+    await session.settle(); 
     jest.advanceTimersByTime(delay);
-    await session.settle();
+    await session.settle(); 
     expect(session.runs()).toMatchObject([{ status: "running" }]);
     free();
     jest.advanceTimersByTime(delay);
-    await session.settle();
+    await session.settle(); 
     expect(session.runs()).toMatchObject([{ status }]);
     // The one that died goes on in a new process, where it was.
     expect(session.row().local.retryWaits?.map((wait) => wait.runId) ?? []).toEqual(status === "running" ? ["first"] : []);
@@ -340,16 +344,16 @@ test.each([
   }
 });
 
-test.each(["fillDisk", "holdDatabase"] as const)("a CLI that exits mid-run ends the run once the node can write again: %s", async (refuse) => {
+test("a CLI that exits mid-run ends the run once a full disk has room again", async () => {
   const session = await lead();
   try {
-    const free = session[refuse]();
+    const free = session.fillDisk();
     await session.emit({ Exited: { code: 1, signal: null, stderr_tail: "" } });
-    await session.settle();
+    await session.settle(); 
     expect(session.runs()).toMatchObject([{ status: "running" }]);
     free();
     jest.advanceTimersByTime(delay);
-    await session.settle();
+    await session.settle(); 
     expect(session.runs()).toMatchObject([{ status: "failed" }]);
   } finally {
     await session.close();
@@ -409,72 +413,36 @@ test.each(
 
 const step = (id: string) => ({ Item: { id, status: "completed", title: id, startedAt: "", completedAt: "", updatedAt: "", kind: { type: "thinking", text: id } } });
 
-test("events that came while another process held the database are stored in order once it lets go", async () => {
+test("while another process holds the database, sessions go on, and nothing is told before it is stored", async () => {
   const session = await lead();
   try {
+    const others = [];
+    for (const id of ["a", "b", "c", "d", "e", "f"]) others.push(await session.another(id));
+    session.commands.length = 0;
     const release = session.holdDatabase();
+    const from = Bun.nanoseconds();
+    for (const emit of others) await emit({ RunStarted: { run_id: "own" } });
     await session.emit(step("one"));
     await session.emit({ AssistantText: { message_id: "said", text: "Done" } });
     await session.emit(step("two"));
     await session.emit({ RunEnded: { run_id: "first", outcome: { Completed: { text: "Done" } }, usage: null } });
-    await session.settle();
+    const sent = session.send("next");
+    let answered = false;
+    void sent.then(() => (answered = true));
+    await session.settle(); 
     jest.advanceTimersByTime(delay);
-    await session.settle();
-    expect(session.kept("items")).toEqual([]);
-    expect([...session.unacked.keys()]).toEqual([2, 3, 4, 5]);
-    release();
-    jest.advanceTimersByTime(delay);
-    await session.settle();
-    expect(session.kept("items")).toEqual(["one", "two"]);
-    expect(session.kept("messages")).toEqual(["first", "said"]);
-    expect(session.runs()).toMatchObject([{ status: "completed" }]);
-  } finally {
-    await session.close();
-  }
-});
-
-// SQLite's own wait stops the whole node: with each session waiting its 5 s in turn, the node answered nobody and lost
-// its link.
-test("while another process holds the database, the sessions wait together and the node goes on", async () => {
-  const session = await lead();
-  try {
-    const ids = ["a", "b", "c", "d", "e", "f"];
-    const others = [];
-    for (const id of ids) others.push(await session.another(id));
-    const asked = spyOn(session.store(), "writable");
-    const release = session.holdDatabase();
-    const from = Bun.nanoseconds();
-    for (const emit of others) await emit({ RunStarted: { run_id: "own" } });
-    for (let round = 1; round <= 3; round++) {
-      await session.settle();
-      expect(asked).toHaveBeenCalledTimes(round);
-      jest.advanceTimersByTime(250);
-    }
     expect((Bun.nanoseconds() - from) / 1e6).toBeLessThan(4_000);
-    release();
-    await session.settle();
-    jest.advanceTimersByTime(250);
-    await session.settle();
-    for (const id of ids) expect(session.store().run(id, "own")).toMatchObject({ status: "running" });
-  } finally {
-    await session.close();
-  }
-});
-
-test("a run out of tries fails once, also when another process held the database as it ended", async () => {
-  const session = await lead(false, [delay]);
-  try {
-    await session.fail();
-    const retryId = await session.fireRetry();
-    await session.begin(retryId);
-    const release = session.holdDatabase();
-    await session.emit({ RunEnded: { run_id: retryId, outcome: { Failed: { class: "overloaded", apiStatus: 502, message: "Still down", retries: 0 } }, usage: null, tool_calls: 0 } });
-    await session.settle();
-    release();
-    jest.advanceTimersByTime(delay);
-    await session.settle();
-    expect(session.runs()).toMatchObject([{ id: "first", status: "failed", failure: { retries: 1 } }]);
-    expect(session.items()).toHaveLength(1);
+    expect(session.kept("items")).toEqual(["one", "two"]);
+    for (const id of ["a", "b", "c", "d", "e", "f"]) expect(session.store().run(id, "own")).toMatchObject({ status: "running" });
+    // The host keeps its events, the workspace waits for its answer, and claude hears nothing yet.
+    expect([...session.unacked.keys()]).toEqual([1, 2, 3, 4, 5]);
+    expect([answered, session.commands]).toEqual([false, []]);
+    release(); 
+    await sent;
+    expect(session.unacked.size).toBe(0);
+    expect(session.commands).toMatchObject([{ Send: { run_id: "next" } }]);
+    expect(await session.stored("items")).toEqual(["one", "two"]);
+    expect(await session.stored("messages")).toEqual(["first", "said", "next"]);
   } finally {
     await session.close();
   }
@@ -486,12 +454,11 @@ test("a retry due while another process holds the database goes once it lets go"
     await session.fail();
     const release = session.holdDatabase();
     session.commands.length = 0;
-    jest.advanceTimersByTime(delay);
-    await session.settle();
+    const retrying = session.fireRetry();
+    await session.settle(); 
     expect(session.commands).toEqual([]);
-    release();
-    const retryId = await session.fireRetry();
-    expect(session.commands).toEqual([{ Send: { run_id: retryId, text: RETRY_MESSAGE, mode: "plain" } }]);
+    release(); 
+    expect(session.commands).toEqual([{ Send: { run_id: await retrying, text: RETRY_MESSAGE, mode: "plain" } }]);
   } finally {
     await session.close();
   }
@@ -515,8 +482,8 @@ test("programs that open the database to read cost a session no event, and none 
       await new Promise((resolve) => setImmediate(resolve));
     }
     await readers;
-    expect(warnings.mock.calls.flat().filter((line) => String(line).includes("database is locked"))).toEqual([]);
-    expect(session.kept("items")).toEqual(steps);
+    expect(warnings.mock.calls.flat().filter((line) => String(line).includes("database"))).toEqual([]);
+    expect(await session.stored("items")).toEqual(steps.slice(-100));
   } finally {
     warnings.mockRestore();
     await session.close();

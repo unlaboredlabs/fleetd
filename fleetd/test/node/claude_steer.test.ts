@@ -332,7 +332,7 @@ for (const [updated, name] of [[false, "through the node and its session host"],
       const last = (JSON.parse(asked[1]!).messages as Wire[]).at(-1)!.content as Wire[];
       expect(last.map((b) => b.content ?? b.text)).toEqual(["one", "two", expect.stringMatching(/a teammate's note$/)]);
       expect(service.store.runs("worker").find((r) => r.id === "note")).toMatchObject({ joinedTo: "task" });
-      expect(service.store.steerEventsAfter(0).map((f) => f.event)).toMatchObject([
+      expect((await service.store.steerEventsAfter(0)).map((f) => f.event)).toMatchObject([
         { runId: "note", stage: "delivered", how: "joined" },
         { runId: "note", stage: "acknowledged", excerpt: "Answer 2." },
       ]);
@@ -343,7 +343,7 @@ for (const [updated, name] of [[false, "through the node and its session host"],
     await throughNode(updated, async ({ service, ok, asked }) => {
       await ok("interrupt", { sessionId: "worker" });
       await until("both runs to end", () => service.store.runs("worker").every((r) => r.status === "interrupted"));
-      expect(service.store.steerEventsAfter(0).map((f) => f.event)).toMatchObject([{ runId: "note", stage: "withdrawn", reason: expect.stringContaining("was stopped") }]);
+      expect((await service.store.steerEventsAfter(0)).map((f) => f.event)).toMatchObject([{ runId: "note", stage: "withdrawn", reason: expect.stringContaining("was stopped") }]);
       await Bun.sleep(200);
       expect(asked).toHaveLength(1);
     });

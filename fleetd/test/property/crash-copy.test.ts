@@ -67,10 +67,10 @@ class Faults {
  * opening one costs a test more than a run does.
  */
 const scratch = tempHome();
-const store = new NodeStore(join(scratch.dir, "sessions.sqlite"));
+const store = await NodeStore.open(join(scratch.dir, "sessions.sqlite"));
 store.db.run("PRAGMA synchronous = OFF");
-afterAll(() => {
-  store.close();
+afterAll(async () => {
+  await store.close();
   scratch.done();
 });
 let runs = 0;

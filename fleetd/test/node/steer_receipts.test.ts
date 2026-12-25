@@ -57,7 +57,7 @@ test("a steer sent while the initial host is starting survives the spawn commit"
     writeFileSync(gate, "go\n");
     await Promise.all([launch, send]);
     await until("the answer", () => service.store.runs(sessionId).some((r) => r.id === "second" && r.status === "completed"));
-    expect(service.store.steerEventsAfter(0).map((f) => f.event)).toMatchObject([
+    expect((await service.store.steerEventsAfter(0)).map((f) => f.event)).toMatchObject([
       { runId: "second", steerId: "S1", stage: "delivered" },
       { runId: "second", steerId: "S1", stage: "acknowledged" },
     ]);
@@ -93,7 +93,7 @@ async function taggedSession(prompt: string, delayMs = 50, appServer?: string) {
   const row = () => node.store.session(sessionId)!;
   const status = (id: string, state: string) => until(`${id} ${state}`, () => node.store.runs(sessionId).some((r) => r.id === id && r.status === state));
   const send = (runId: string, text: string, riders?: string[]) => ok("send", { sessionId, runId, text, mode: "boundary", steer: { id: `tag-${runId}`, riders } });
-  const receipts = () => node.store.steerEventsAfter(0).flatMap(({ event: e }) => e.type === "steer" ? [e] : []);
+  const receipts = async () => (await node.store.steerEventsAfter(0)).flatMap(({ event: e }) => e.type === "steer" ? [e] : []);
   const replies = () => node.store.newestMessages(sessionId, 20)[0].filter((m) => m.role === "assistant").map((m) => [m.runId, m.text]);
   const answer = () => ok("answer", { sessionId, requestId: row().summary.pendingPermission!.requestId, decision: { behavior: "allow" } });
   const restart = async (loseHost = false) => {
@@ -120,7 +120,7 @@ test("a successful generic retry cannot confirm a refused tagged prompt", async 
     await s.send("first", "flaky: connection refused");
     await s.status("first", "completed");
     expect(s.replies()).toEqual([["initial", "ok: hi"], ["first", `ok: ${RETRY_MESSAGE}`]]);
-    expect(s.receipts().map((r) => [r.runId, r.stage])).toEqual([["first", "failed"]]);
+    expect((await s.receipts()).map((r) => [r.runId, r.stage])).toEqual([["first", "failed"]]);
   } finally {
     await s.stop();
   }
@@ -134,7 +134,7 @@ test("host loss keeps queued steer and rider receipts with the text until recove
     await s.restart(true);
     await until("the old process to end", () => !s.row().summary.activeRunId);
     expect(s.replies()).toEqual([]);
-    expect(s.receipts()).toMatchObject([
+    expect(await s.receipts()).toMatchObject([
       { runId: "queued", steerId: "rider", stage: "queued", heldForRecovery: true },
       { runId: "queued", steerId: "tag-queued", stage: "queued", heldForRecovery: true },
     ]);
@@ -142,7 +142,7 @@ test("host loss keeps queued steer and rider receipts with the text until recove
     await s.status("recover", "completed");
     expect(s.replies()).toEqual([["recover", "ok: answer 42\n\ncarry on"]]);
     for (const id of ["rider", "tag-queued"]) {
-      expect(s.receipts().filter((r) => r.steerId === id).map((r) => [r.runId, r.stage])).toEqual([["queued", "queued"], ["queued", "delivered"], ["queued", "acknowledged"]]);
+      expect((await s.receipts()).filter((r) => r.steerId === id).map((r) => [r.runId, r.stage])).toEqual([["queued", "queued"], ["queued", "delivered"], ["queued", "acknowledged"]]);
     }
     expect(s.row().local.steerTracks).toBeUndefined();
   } finally {
@@ -164,7 +164,7 @@ test("host loss after adoption closes a tool turn but preserves another run's sc
     await s.status("last", "completed");
     await s.status("second", "completed");
     expect(s.row().summary.activeRunId).toBeUndefined();
-    expect(s.receipts().filter((r) => r.runId === "third").map((r) => r.stage)).toEqual(["failed"]);
+    expect((await s.receipts()).filter((r) => r.runId === "third").map((r) => r.stage)).toEqual(["failed"]);
     expect(s.replies().slice(-2)).toEqual([["second", `ok: ${RETRY_MESSAGE}`], ["last", "ok: hi"]]);
   } finally {
     await s.stop();

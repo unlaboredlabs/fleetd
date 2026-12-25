@@ -98,7 +98,7 @@ describe("held-Monitor stale thread stop on reconnect", () => {
     try {
       const config = sessionConfig(dir);
       mkdirSync(config.home, { recursive: true });
-      const store = new NodeStore(join(config.home, "sessions.sqlite"));
+      const store = await NodeStore.open(join(config.home, "sessions.sqlite"));
       const now = new Date().toISOString();
       store.upsertProject({ projectId: "p1", title: "Shop", workspaceRoot: dir, updatedAt: now });
       store.commit({
@@ -111,7 +111,7 @@ describe("held-Monitor stale thread stop on reconnect", () => {
           monitors: [{ id: "m1", description: "build", untilMs: Date.now() + 60_000 }],
         },
       }, [], false);
-      store.close();
+      await store.close();
       const service = await SessionService.start(config);
       try {
         const sent: LeadCallFrame[] = [];
@@ -148,7 +148,7 @@ describe("held-Monitor stale thread stop on reconnect", () => {
 
       const config = sessionConfig(dir);
       mkdirSync(config.home, { recursive: true });
-      const store = new NodeStore(join(config.home, "sessions.sqlite"));
+      const store = await NodeStore.open(join(config.home, "sessions.sqlite"));
       const now = new Date().toISOString();
       const untilMs = Date.now() - 1000;
       store.upsertProject({ projectId: "p1", title: "Shop", workspaceRoot: dir, updatedAt: now });
@@ -162,7 +162,7 @@ describe("held-Monitor stale thread stop on reconnect", () => {
           monitors: [{ id: "m1", description: "build", untilMs }],
         },
       }, [], false);
-      store.close();
+      await store.close();
       const service = await SessionService.start(config);
       try {
         const hub = hubCalls(() => service);
@@ -192,7 +192,7 @@ describe("held-Monitor stale thread stop on reconnect", () => {
       gitRepo(repo);
       const cfg = sessionConfig(dir, { heldWakeMs: 50 });
       mkdirSync(cfg.home, { recursive: true });
-      const store = new NodeStore(join(cfg.home, "sessions.sqlite"));
+      const store = await NodeStore.open(join(cfg.home, "sessions.sqlite"));
       const now = new Date().toISOString();
       store.upsertProject({ projectId: "p1", title: "Shop", workspaceRoot: repo, updatedAt: now });
       store.commit(
@@ -221,7 +221,7 @@ describe("held-Monitor stale thread stop on reconnect", () => {
         [],
         false,
       );
-      store.close();
+      await store.close();
 
       const service = await SessionService.start(cfg);
       try {

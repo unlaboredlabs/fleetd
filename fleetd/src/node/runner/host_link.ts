@@ -51,6 +51,9 @@ export class HostLink {
   applied = 0;
   /** The node let go of the host (its shutdown): the events end without an exit, and the session goes on. */
   detached = false;
+  /** Runs a write to the host once what it rests on is stored: a service that stores behind its own back (../sessions/
+   * store.ts `saved`) sets it, so neither a command nor an acknowledgement is ahead of what the next node will find. */
+  gate: (write: () => void) => void = (write) => write();
   #socket: HostSocket | undefined;
   /** What the socket hasn't taken yet: Bun's sockets don't buffer, so a write past what the kernel takes at once goes
    * when it drains (a long message, a pasted image, went cut otherwise). */
@@ -158,12 +161,11 @@ export class HostLink {
     return new Promise((resolve) => (this.#waiter = resolve));
   }
 
-  #write(line: unknown): boolean {
-    if (this.#ended || !this.#socket) return false;
+  #write(line: unknown): void {
+    if (this.#ended || !this.#socket) return;
     const bytes = new TextEncoder().encode(`${JSON.stringify(line)}\n`);
     this.#out = this.#out ? Buffer.concat([this.#out, bytes]) : bytes;
     this.#flush();
-    return true;
   }
 
   #flush(): void {
@@ -174,7 +176,9 @@ export class HostLink {
   }
 
   send(command: SessionCommand): boolean {
-    return this.#write({ command });
+    if (this.#ended || !this.#socket) return false;
+    this.gate(() => this.#write({ command }));
+    return true;
   }
 
   #ack(): void {
@@ -183,7 +187,7 @@ export class HostLink {
       upto = this.#handed.shift();
       this.#acked++;
     }
-    if (upto !== undefined) this.#write({ ack: upto });
+    if (upto !== undefined) this.gate(() => this.#write({ ack: upto }));
   }
 
   /** Lets go of the host without ending its session, once the service applied what it was handed. */
@@ -194,6 +198,9 @@ export class HostLink {
     const deadline = Date.now() + DRAIN_MS;
     while (this.applied < total && Date.now() < deadline) await Bun.sleep(10);
     this.#ack();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([new Promise<void>((through) => this.gate(through)), new Promise((late) => (timer = setTimeout(late, deadline - Date.now())))]);
+    clearTimeout(timer);
     while (this.#out && Date.now() < deadline) await Bun.sleep(10);
     this.#socket?.end();
     await Promise.race([this.#closed, Bun.sleep(CLOSE_MS)]);
