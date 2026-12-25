@@ -459,6 +459,63 @@ fn a_repo_picked_can_be_changed_and_a_start_that_waits_is_called_off() {
         w.asked().1.is_empty(),
         "no bot before a repo is picked again"
     );
+    w.press("start.repo.1");
+    assert!(w.asked().1.is_empty(), "nor before Start is pressed again");
+    w.press("start.go");
+    assert!(w.created().repos);
+}
+
+#[test]
+fn a_model_that_is_changed_calls_off_a_start_that_waits_too() {
+    let mut w = Window::new(true, true, Kept::default());
+    w.facts(with_plan(nothing(true)));
+    w.hear(repos());
+    w.press("start.repo.0");
+    w.press("start.go");
+    w.hear(Heard::Bought(None));
+    w.press("start.model.change");
+    let mut paid = with_plan(nothing(true));
+    paid.billing = billing(true);
+    let fleet = paid.fleet.as_mut().expect("a fleet");
+    fleet.machines.push(machine("runner", true));
+    w.facts(paid);
+    w.asked();
+    w.press("start.model.go");
+    assert!(
+        w.asked().1.is_empty(),
+        "no bot before Start is pressed again"
+    );
+    w.press("start.go");
+    w.created();
+}
+
+#[test]
+fn who_merges_is_only_said_for_a_bot_with_a_repo() {
+    for repo in [true, false] {
+        let mut w = Window::new(true, true, Kept::default());
+        let mut paid = with_plan(nothing(true));
+        paid.billing = billing(true);
+        let fleet = paid.fleet.as_mut().expect("a fleet");
+        fleet.machines.push(machine("runner", true));
+        w.facts(paid);
+        w.hear(repos());
+        w.press("start.repo.0");
+        w.press("start.merges");
+        let title = if repo { "notes-api" } else { "first-bot" };
+        if !repo {
+            w.press("start.repo.change");
+            w.press("start.without");
+        }
+        w.press("start.go");
+        w.created();
+        w.ends_in(title);
+        let merges = w
+            .asked()
+            .1
+            .iter()
+            .any(|a| matches!(a, projects::Ask::Merges(_)));
+        assert_eq!(merges, repo);
+    }
 }
 
 #[test]

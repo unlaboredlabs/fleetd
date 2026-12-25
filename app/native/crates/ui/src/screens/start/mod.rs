@@ -545,7 +545,7 @@ fn start(s: &mut App) {
     let repos = s.screens.start.repos.iter().flat_map(|r| &r.all);
     let folder = picked.as_ref().and_then(|p| repos.into_iter().find(|r| r.full() == *p)?.folder.clone());
     s.screens.start.pressed = Some(crate::now());
-    let merges = s.screens.start.merges;
+    let merges = picked.is_some() && s.screens.start.merges;
     let new = newbot::First {
         name: picked.is_none().then(|| NO_REPO.into()),
         repo: picked,
@@ -562,9 +562,9 @@ fn pick(s: &mut App, repo: Option<&str>) {
     s.screens.start.trouble = None;
 }
 
+/// Cancels a Start that waits for its payment: paid for, it waits for a press.
 fn change_repo(s: &mut App) {
-    keep(s, |k| k.repo = None);
-    // Cancels a Start that waits for its payment.
+    keep(s, |k| (k.repo, k.starting) = (None, false));
     s.screens.start.pay = Pay::No;
 }
 
@@ -572,8 +572,10 @@ fn use_model(s: &mut App, model: Option<Company>) {
     keep(s, |k| (k.model, k.change, k.after) = (model.or(k.model), false, false));
 }
 
+/// Cancels it too.
 fn change_model(s: &mut App) {
-    keep(s, |k| (k.change, k.after) = (true, false));
+    keep(s, |k| (k.change, k.after, k.starting) = (true, false, false));
+    s.screens.start.pay = Pay::No;
 }
 
 fn after(s: &mut App, company: Company) {
