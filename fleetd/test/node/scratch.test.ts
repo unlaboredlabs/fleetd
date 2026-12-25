@@ -273,6 +273,107 @@ test.each(["ignored", "unpushed"])("a retained %s change loses only proven outpu
   }
 });
 
+/** A package the agent installed itself, which the worktree's bun.lock names. */
+function install(path: string) {
+  mkdirSync(join(path, "node_modules/left"), { recursive: true });
+  writeFileSync(join(path, "node_modules/left/index.js"), "left");
+}
+
+test.each(["writer", "reader"])("a finished %s's worktree goes by itself with the packages its agent installed", async (kind) => {
+  const kit = await nodeKit();
+  try {
+    writeFileSync(join(kit.repo, "bun.lock"), '{ "packages": { "left": ["left@1.0.0"] } }');
+    git(kit.repo, "add", "bun.lock");
+    git(kit.repo, "commit", "-qm", "lock");
+    git(kit.repo, "push", "-q", "origin", "main");
+    await kit.launch(kind, "run", kind === "reader" ? { type: "detached", baseRef: "main" } : undefined);
+    await until("the run", kit.done(kind, "run"));
+    const path = kit.service.store.session(kind)!.summary.worktreePath!;
+    install(path);
+    expect((await kit.call("stop", { sessionId: kind, removeWorktree: true })).result).toEqual({ ok: { kind: "done" } });
+    expect(existsSync(path)).toBe(false);
+  } finally {
+    await kit.service.stopAll();
+    kit.home.done();
+  }
+});
+
+test.each(["untouched", "edited"])("a finished worktree with a build and the repository a script fetched for it, %s", async (kind) => {
+  const kit = await nodeKit();
+  try {
+    const from = join(kit.home.dir, "from");
+    mkdirSync(from);
+    git(from, "init", "-q");
+    writeFileSync(join(from, "lib.rs"), "theirs");
+    git(from, "add", ".");
+    git(from, "commit", "-qm", "theirs");
+    await kit.launch("reader", "run", { type: "detached", baseRef: "main" });
+    await until("the run", kit.done("reader", "run"));
+    const path = kit.service.store.session("reader")!.summary.worktreePath!;
+    mkdirSync(join(path, "target/debug/.fingerprint"), { recursive: true });
+    writeFileSync(join(path, "target/CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55");
+    writeFileSync(join(path, "target/debug/tool"), "built");
+    // As app/native/rune.sh leaves .rune: one commit, its patches staged, the tree noted, no remote's branches.
+    const clone = join(path, "target/fetched");
+    git(from, "init", "-q", clone);
+    expect(git(clone, "fetch", "-q", "--depth", "1", `file://${from}`, "HEAD").status).toBe(0);
+    git(clone, "checkout", "-q", "FETCH_HEAD");
+    writeFileSync(join(clone, "lib.rs"), "patched");
+    git(clone, "add", ".");
+    writeFileSync(join(clone, ".git/fleetd-tree"), git(clone, "write-tree").stdout);
+    if (kind === "edited") writeFileSync(join(clone, "lib.rs"), "the agent");
+    const { result } = await kit.call("stop", { sessionId: "reader", removeWorktree: true });
+    if (kind === "untouched") expect(result).toEqual({ ok: { kind: "done" } });
+    else expect(result).toHaveProperty("err");
+    expect(existsSync(path)).toBe(kind === "edited");
+    if (kind === "edited") expect(readFileSync(join(clone, "lib.rs"), "utf8")).toBe("the agent");
+  } finally {
+    await kit.service.stopAll();
+    kit.home.done();
+  }
+});
+
+test.each(["changed", "untracked", "unpushed"])("a finished worktree with %s work keeps it and gives its packages back", async (kind) => {
+  const kit = await nodeKit();
+  try {
+    await kit.launch("writer", "run");
+    await until("the run", kit.done("writer", "run"));
+    const path = kit.service.store.session("writer")!.summary.worktreePath!;
+    writeFileSync(join(path, "bun.lock"), "left");
+    if (kind !== "untracked") git(path, "add", "bun.lock");
+    if (kind === "unpushed") git(path, "commit", "-qm", "local");
+    install(path);
+    expect((await kit.call("stop", { sessionId: "writer", removeWorktree: true })).result).toMatchObject({ err: { code: "git" } });
+    expect(existsSync(join(path, "node_modules/left/index.js"))).toBe(false);
+    expect(readFileSync(join(path, "bun.lock"), "utf8")).toBe("left");
+    if (kind === "unpushed") expect(git(path, "log", "-1", "--format=%s").stdout.trim()).toBe("local");
+  } finally {
+    await kit.service.stopAll();
+    kit.home.done();
+  }
+});
+
+test("a removal refused at once touches nothing in the worktree and isn't offered again for an hour", async () => {
+  const kit = await nodeKit();
+  try {
+    await kit.launch("writer", "run");
+    await until("the run", kit.done("writer", "run"));
+    const path = kit.service.store.session("writer")!.summary.worktreePath!;
+    writeFileSync(join(path, "bun.lock"), "left");
+    install(path);
+    const { storage } = kit.service;
+    expect(storage.sessions()).toEqual(["writer"]);
+    kit.service.update("writer", (c) => void (c.row.local.monitors = [{ id: "watch", untilMs: Date.now() + 60_000 }]));
+    expect((await kit.call("stop", { sessionId: "writer", removeWorktree: true })).result).toHaveProperty("err");
+    expect(existsSync(join(path, "node_modules/left/index.js"))).toBe(true);
+    expect(storage.sessions()).toEqual([]);
+    expect(storage.sessions(32, Date.now() + 61 * 60_000)).toEqual(["writer"]);
+  } finally {
+    await kit.service.stopAll();
+    kit.home.done();
+  }
+});
+
 test.each(["writer", "reader"])("after seven days a clean local-only %s tip is recoverable without the worktree", async (kind) => {
   const kit = await nodeKit();
   try {

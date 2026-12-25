@@ -1,0 +1,3 @@
+# Ignored files a script of this repo makes again: a finished agent's folder isn't kept for them (fleetd/src/node/worktree/remade.ts).
+/site/docs/** linguist-generated
+/app/desktop/fixtures/*.json linguist-generated
