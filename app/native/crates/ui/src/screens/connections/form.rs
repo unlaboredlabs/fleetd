@@ -42,6 +42,8 @@ pub struct Entry {
     mode: Mode,
     value: TextEdit,
     item: String,
+    /// The item's field it is from.
+    field: Option<String>,
     label: Option<String>,
     prefix: String,
     keep: bool,
@@ -56,6 +58,7 @@ impl Entry {
             mode: Mode::Paste,
             value: TextEdit::new("").secure(),
             item: String::new(),
+            field: None,
             label: None,
             prefix: prefix.into(),
             keep: false,
@@ -69,6 +72,7 @@ impl Entry {
             "vault" => {
                 (out.mode, out.saved) = (Mode::Set, true);
                 out.item = value.item.clone().unwrap_or_default();
+                out.field = value.field.clone();
                 out.label = value.label.clone();
             }
             "secret" => {
@@ -97,6 +101,7 @@ impl Entry {
         };
         (self.keep, self.saved) = (false, false);
         self.item.clear();
+        self.field = None;
         self.label = None;
     }
 }
@@ -328,7 +333,7 @@ impl Form {
                 _ if !entry.item.is_empty() => Give::Vault {
                     name: own,
                     item: entry.item.clone(),
-                    field: None,
+                    field: entry.field.clone(),
                     prefix: Some(entry.prefix.clone()).filter(|p| !p.is_empty()),
                 },
                 _ if entry.keep => Give::Keep(own),

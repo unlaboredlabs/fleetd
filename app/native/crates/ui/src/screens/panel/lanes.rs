@@ -141,7 +141,7 @@ fn on<'a>(s: &'a App, bot: &BotId) -> Vec<&'a Pr> {
     let is = |lane: &Lane, pr: &Pr| {
         let checks = matches!(lane.role, Role::Reviewer | Role::Verifier | Role::Qa);
         let own = !checks && pr.task.is_some() && lane.task == pr.task;
-        own || lane.pr.as_ref().is_some_and(|p| p.number == pr.number)
+        own || lane.pr.as_ref().is_some_and(|p| p.number == pr.number && p.repo == pr.repo)
     };
     let prs = s.screens.panel.prs.iter().filter(|(of, _)| of == bot);
     let mut out: Vec<&Pr> = prs

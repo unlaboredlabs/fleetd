@@ -33,7 +33,8 @@ pub enum Dropped {
 
 /// Whether it may be one, by its look alone.
 pub fn may_be(path: &Path) -> bool {
-    path.is_dir() || is_link(path)
+    // A link to a folder isn't one: [`read`] doesn't follow it.
+    fs::symlink_metadata(path).is_ok_and(|it| it.is_dir()) || is_link(path)
 }
 
 fn is_link(path: &Path) -> bool {
@@ -171,6 +172,11 @@ mod tests {
         assert_eq!(read(&dir.join("long.url")), None);
         std::os::unix::fs::symlink(&link, dir.join("away.url")).unwrap();
         assert_eq!(read(&dir.join("away.url")), None);
+        std::os::unix::fs::symlink(&shop, dir.join("away")).unwrap();
+        assert!(
+            may_be(&shop) && !may_be(&dir.join("away")),
+            "what can't be read isn't taken"
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 
