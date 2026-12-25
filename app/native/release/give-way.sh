@@ -25,7 +25,7 @@ for status in queued in_progress; do
     --jq '.workflow_runs[] | select(.path | contains("/native") | not) | .id')
   for run in $runs; do
     found=$(gh api "$api/runs/$run/jobs?per_page=100" --jq '.jobs[]
-      | select(.status == "queued" and any(.labels[]; startswith("macos")) and now - (.created_at | fromdate) > 60)
+      | select(.status == "queued" and any(.labels[]; startswith("macos") or startswith("xcode-")) and now - (.created_at | fromdate) > 60)
       | "\(.workflow_name): \(.name) has waited for a Mac runner since \(.created_at)"')
     who+=${found:+$found$'\n'}
   done
