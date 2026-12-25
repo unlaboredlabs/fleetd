@@ -262,6 +262,36 @@ test.each([
   expect(await shown(7)).toEqual({ ...(lead[0] >= 0 ? removed : {}), Helpers: [100, 0], "Helpers and removed bots": [0, in7] });
 });
 
+test("what a lead's session used after its turn counts once, for who the turn was for, and adds no hours", async () => {
+  const kit = testHub();
+  const db = kit.hub.db.conn;
+  const user = kit.device();
+  const now = kit.clock.now();
+  db.query("INSERT INTO projects (machine_id, project_id, search, last_activity_at, data) VALUES ('devbox', 'app', 'app', '', '{}')").run();
+  db.query("INSERT INTO leads (machine_id, project_id, thread_id, started_at, session_generation) VALUES ('devbox', 'app', 'lead', '', 1)").run();
+  const start = now - 30 * MIN;
+  db.query("INSERT INTO usage_facts(kind, key, machine_id, project_id, at_ms, person_id) VALUES ('message', 'asked', 'devbox', 'app', ?, 'maya')").run(start - 1_000);
+  const spans = new SpanBuilder("lead");
+  const used = (inputTokens: number) => ({ inputTokens, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 });
+  spans.runStarted("wake-1", start);
+  const turn = spans.runEnded("wake-1", "ok", [undefined, undefined], start + 10 * MIN, used(2), "claude-opus-5-6");
+  const shown = async () => {
+    const out = await kit.call<WorkspaceUsageOutput>(user, "workspace_usage", { days: 7, tz: "UTC" });
+    const who = db.query("SELECT person_id AS who, SUM(input) AS input FROM usage_tokens GROUP BY 1").all();
+    return { input: out.total.tokens?.inputTokens, agentMs: out.total.agentMs, who };
+  };
+  ingestNode(db, "devbox", 0, turn as never);
+  const before = await shown();
+  expect(before).toMatchObject({ input: 2, who: [{ who: "maya", input: 2 }] });
+  expect(before.agentMs).toBe(10 * MIN);
+  // The machine's clock reads a little different by then, and a node that restarted sends the span again.
+  const left = spans.leftover(used(100), "claude-opus-5-6", now);
+  for (const offset of [5, 9]) {
+    ingestNode(db, "devbox", offset, left as never);
+    expect(await shown()).toEqual({ input: 102, agentMs: before.agentMs, who: [{ who: "maya", input: 102 }] });
+  }
+});
+
 test("a period before that runs weren't recorded for is not compared with", () => {
   expect(answer([], null)).toMatchObject({ models: [], work: [], total: { tokens: { runs: 0 } } });
   expect(answer([], null).tokensSince).toBeUndefined();
