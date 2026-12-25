@@ -27,7 +27,7 @@ import { rolesOn } from "../machine_roles/places.ts";
 import { Memory, youForLead } from "../memory/index.ts";
 import { calledIn, connectedSplit, type LeadMcpSet, mcpServers, newSince, sameSet } from "../mcp_servers/index.ts";
 import { leadPeople, writer as writerName } from "../people/store.ts";
-import { leadModels, leadProfileOf, noModelOn, picks } from "../projects/picks.ts";
+import { agentsPin, assistantModels, leadModels, leadProfileOf, noModelOn, picks } from "../projects/picks.ts";
 import { giveRules } from "../projects/setups.ts";
 import { cachedServed, refreshServed } from "../projects/served.ts";
 import { profiles, runsOnLabel, type Chosen } from "../projects/profiles.ts";
@@ -687,7 +687,8 @@ export class Leads {
     return idle?.since !== undefined && nowMs(this.hub.clock) - idle.since > LEAD_FRESH_AFTER_MS;
   }
 
-  /** While the lead is idle and its MCP servers differ from those its session started with: before and now. */
+  /** While the lead is idle and its MCP servers, or the model its agents are pinned to, differ from those its session
+   * started with: before and now. */
   private mcpChanged(r: ProjectRef): { before: LeadMcpSet; now: LeadMcpSet } | undefined {
     const lead = this.records.leadGet(r);
     if (!lead) return undefined;
@@ -706,7 +707,7 @@ export class Leads {
   }
 
   private leadSet(r: ProjectRef): LeadMcpSet {
-    return mcpServers(this.hub).leadSet(r);
+    return { ...mcpServers(this.hub).leadSet(r), ...agentsPin(this.hub, r) };
   }
 
   /**
@@ -734,10 +735,11 @@ export class Leads {
     return this.cold(r) || this.mcpChanged(r) !== undefined || this.accountMoved(r) || this.switchReady(r) || this.aheadStale(r);
   }
 
-  /** What a lead's start hangs on besides the digest: whether it does its own work (no repo), and its bot's repos. */
-  private shapeOf(r: ProjectRef, project: ProjectSummary, runMachine = this.runMachineOf(r) ?? r.machineId): string {
+  /** What a lead's start hangs on besides the digest: whether it does its own work (no repo), its bot's repos, and the
+   * model its agents are pinned to. */
+  private shapeOf(r: ProjectRef, project: ProjectSummary, runMachine = this.runMachineOf(r) ?? r.machineId, pin = agentsPin(this.hub, r)): string {
     const ownWork = leadWiring(this.hub).ports.oneLeadMode(runMachine) && (project.repos ?? []).length === 0;
-    return JSON.stringify({ ownWork, repos: reposBlock(r, project.repos ?? []) ?? null });
+    return JSON.stringify({ ownWork, repos: reposBlock(r, project.repos ?? []) ?? null, ...pin });
   }
 
   /** Lead threads already known to have run a turn or to have started without an ahead `shape` (monotonic; bounded). */
@@ -786,7 +788,8 @@ export class Leads {
 
   /**
    * A lead started ahead that hasn't run a turn, whose bot's repos changed since its start was built, as repos a new
-   * bot's dialog adds after making it do: that start says the wrong repos (and maybe the wrong role).
+   * bot's dialog adds after making it do, or the model its agents are pinned to: that start says the wrong ones (and
+   * maybe the wrong role). Its thread may not be known yet, so `mcpChanged` doesn't cover it.
    */
   private aheadStale(r: ProjectRef): boolean {
     const ahead = this.aheadUnrun(r);
@@ -1477,11 +1480,13 @@ export class Leads {
     const launched = JSON.stringify(choice);
     giveRules(this.hub, r);
     const memory = Memory.of(this.hub).injected(r, true, youForLead(this.hub.db));
+    // Read with the prompt that names it: a pick saved before the launch below starts the next turn fresh again.
+    const pin = agentsPin(this.hub, r);
     const start = renderLeadStart(
       set,
       r,
       project.title,
-      ownWork ? "" : leadModels(this.hub, r, served),
+      ownWork ? assistantModels(this.hub, r) : leadModels(this.hub, r, served),
       digest,
       memory.text,
       leadPeople(this.hub.db),
@@ -1546,7 +1551,7 @@ export class Leads {
     // Read before the launch: a change that lands meanwhile starts the next turn fresh again.
     let mcp: LeadMcpSet | undefined;
     try {
-      mcp = this.leadSet(r);
+      mcp = { ...mcpServers(this.hub).leadSet(r), ...pin };
     } catch (error) {
       console.warn("the lead's MCP servers were not read:", error);
     }
@@ -1679,7 +1684,7 @@ export class Leads {
         textSha,
         runMachine,
         ...(restored ? { restored: true } : {}),
-        ...(quiet ? { ahead: true, shape: this.shapeOf(r, project, runMachine) } : {}),
+        ...(quiet ? { ahead: true, shape: this.shapeOf(r, project, runMachine, pin) } : {}),
       },
     });
     return this.withState(lead);
