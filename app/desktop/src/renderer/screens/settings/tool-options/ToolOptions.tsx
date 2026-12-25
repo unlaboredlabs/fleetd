@@ -118,6 +118,7 @@ function ToolForm({ entry }: { entry: ToolOptionsEntry }) {
   const [idle, setIdle] = useState<Draft | null>(null);
   const draft = kept ?? (idle?.from === savedAs(entry) ? idle : draftOf(entry));
   const edits = changed(draft, entry);
+  const clearing = edits !== null && edits.flags.trim() === "" && edits.variables.length === 0;
   // Someone else saved this tool since typing began: theirs isn't replaced unseen.
   const over = kept !== null && kept.from !== savedAs(entry);
   const [left, setLeft] = useState(false);
@@ -242,7 +243,7 @@ function ToolForm({ entry }: { entry: ToolOptionsEntry }) {
       {edits === null || over ? null : (
         <div className={o.foot}>
           <Button type="submit" variant="primary" disabled={busy}>
-            {busy ? `Starting ${entry.name}…` : "Test and save"}
+            {busy ? (clearing ? "Saving…" : `Starting ${entry.name}…`) : clearing ? "Save" : "Test and save"}
           </Button>
           <Button variant="ghost" disabled={busy} onClick={discard}>
             Discard

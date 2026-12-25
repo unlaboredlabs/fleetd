@@ -1,5 +1,5 @@
 // An OpenCode session's database as it is copied, masked and put into another home. On made-up conversations in the
-// pinned version's tables; the real OpenCode resuming one is in opencode_live.test.ts.
+// pinned version's tables, and 1.x's; the real OpenCode resuming one is in opencode_live.test.ts.
 import { Database } from "bun:sqlite";
 import { afterAll, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import { mask, place, snapshot } from "../../src/node/runner/opencode_db.ts";
 import { DATABASE } from "../../src/node/runner/opencode_spec.ts";
 import { isDatabase, KEY_HIDDEN } from "../../src/shared/session_copy.ts";
-import { conversation } from "./opencode-tables.ts";
+import { conversation, oldConversation } from "./opencode-tables.ts";
 
 const root = mkdtempSync(join(tmpdir(), "opencode-db-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -21,7 +21,12 @@ const fresh = () => {
 const texts = (path: string) => {
   const db = new Database(path, { readonly: true });
   try {
-    return db.query<{ data: string }, []>("SELECT data FROM part ORDER BY time_created, id").all().map((r) => JSON.parse(r.data).text ?? JSON.parse(r.data).type);
+    const old = db.query("SELECT 1 FROM sqlite_master WHERE name = 'part'").get();
+    const rows = old ? "SELECT data, NULL AS parts FROM part ORDER BY time_created, id" : "SELECT m.data, (SELECT json_group_array(json(p.data)) FROM session_part p WHERE p.message_id = m.id) AS parts FROM session_message m ORDER BY m.seq";
+    return db.query<{ data: string; parts: string | null }, []>(rows).all().flatMap(({ data, parts }) => {
+      const m = JSON.parse(data);
+      return (m.content ? [...m.content, ...JSON.parse(parts!)] : [m]).map((p) => p.text ?? p.summary ?? p.type ?? p.status);
+    });
   } finally {
     db.close();
   }
@@ -46,10 +51,10 @@ test("a copy taken while another process writes is one whole file, each message 
       const db = new Database(out, { readonly: true });
       expect(db.query("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
       const count = (of: string) => db.query<{ n: number }, []>(`SELECT count(*) AS n FROM ${of}`).get()!.n;
-      expect(count("part")).toBe(count("message"));
-      expect(count("message")).toBeGreaterThan(last);
+      expect(count("session_part")).toBe(count("session_message"));
+      expect(count("session_message")).toBeGreaterThan(last);
       expect(count("event")).toBe(0);
-      last = count("message");
+      last = count("session_message");
       db.close();
     }
   } finally {
@@ -72,8 +77,49 @@ test("no conversation yet, or none that can be read, is one plain line and exit 
 });
 
 test("a copy leaves out what a shrunk conversation no longer reads", () => {
+  for (const keeps of [true, false]) {
+    const home = fresh();
+    const c = conversation(home);
+    c.say("user", "FIRST");
+    c.say("assistant", "one");
+    const tail = c.say("user", "KEPT");
+    c.say("assistant", "two");
+    c.add("compaction", { status: "completed", summary: "SUMMARY", metadata: keeps ? { keepID: tail } : {} });
+    c.say("user", "after");
+    // One that failed changes nothing.
+    c.add("compaction", { status: "failed", error: { message: "x" } });
+    c.close();
+    const out = join(fresh(), "copy.db");
+    expect(snapshot(home, out)).toBe(true);
+    expect(texts(out)).toEqual([...(keeps ? ["KEPT", "two"] : []), "SUMMARY", "after", "failed"]);
+    expect(readFileSync(out).includes("FIRST")).toBe(false);
+  }
+});
+
+test("what OpenCode 2 has taken over from a 1.x is copied from its own tables, and from the old ones until then", () => {
   const home = fresh();
+  const before = oldConversation(home);
+  before.say("user", "OLD-WORDS");
+  before.close();
   const c = conversation(home);
+  c.say("user", "TAKEN-OVER");
+  c.close();
+  const out = join(fresh(), "copy.db");
+  const db = new Database(join(home, DATABASE));
+  db.run("CREATE TABLE kv (key text PRIMARY KEY, value text NOT NULL)");
+  db.run(`INSERT INTO kv VALUES ('migration.v1-v2', '{"phase":"sessions"}')`);
+  snapshot(home, out);
+  expect(readFileSync(out).includes("OLD-WORDS")).toBe(true);
+  db.run(`UPDATE kv SET value = '{"phase":"completed"}'`);
+  db.close();
+  snapshot(home, out);
+  expect(readFileSync(out).includes("OLD-WORDS")).toBe(false);
+  expect(readFileSync(out).includes("TAKEN-OVER")).toBe(true);
+});
+
+test("a copy of a 1.x conversation leaves out what it no longer reads once shrunk", () => {
+  const home = fresh();
+  const c = oldConversation(home);
   c.say("user", "FIRST");
   c.say("assistant", "one");
   const tail = c.say("user", "KEPT");
@@ -96,8 +142,10 @@ test("secrets, values filled into a page and well-known keys are in no table, a 
   const c = conversation(home);
   const [secret, filled, key] = ['made-up "quoted" secret-91', "filled in-page 4417", `ghp_${"MadeUp0NotAToken".repeat(3)}`];
   c.say("user", `${secret}\n${key} and ${filled.replaceAll(" ", "+")}`);
-  c.add({ role: "assistant" }, { type: "reasoning", text: `It is ${secret}`, metadata: { anthropic: { signature: "abc" } } });
-  c.add({ role: "assistant" }, { type: "reasoning", text: "Nothing in it", metadata: { anthropic: { signature: "def" } } });
+  // What it took over from a 1.x is in the message itself, its own beside it.
+  const thought = (text: string) => ({ type: "reasoning", text, native: { signature: "abc" } });
+  c.add("assistant", { content: [thought(`It is ${secret}`), thought("Nothing in it")] });
+  c.add("assistant", { content: [] }, [thought(`Still ${secret}`), thought("Nor here")]);
   c.close();
   const out = join(fresh(), "copy.db");
   snapshot(home, out);
@@ -105,9 +153,7 @@ test("secrets, values filled into a page and well-known keys are in no table, a 
   const bytes = readFileSync(out);
   for (const found of ["secret-91", "4417", key]) expect(bytes.includes(found)).toBe(false);
   const left = texts(out);
-  expect(left).toHaveLength(2);
-  expect(left[0]).toContain(KEY_HIDDEN);
-  expect(left[1]).toBe("Nothing in it");
+  expect(left).toEqual([expect.stringContaining(KEY_HIDDEN), "Nothing in it", "Nor here"]);
 
   const next = fresh();
   mkdirSync(dirname(join(next, DATABASE)), { recursive: true });

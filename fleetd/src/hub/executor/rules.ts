@@ -2,8 +2,10 @@
 import { HOSTS } from "../../shared/git_host.ts";
 import type { MachineId, ThreadId } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
+import { RUNNER_ID } from "../../shared/sandbox.ts";
 import type { SessionError, ThreadItem } from "../../shared/sessions.ts";
 import { offline, unknownThread } from "../api/refusals.ts";
+import { hostedFailure } from "../link/node_errors.ts";
 import { ExecutorError, type NodeOperation } from "./error.ts";
 
 /** A finished command whose output holds a GitHub pull URL, such as `gh pr create`'s (executor/mod.rs `names_a_pr`). */
@@ -50,11 +52,12 @@ export function fromExecutor(error: unknown): ToolError {
   if (!(error instanceof ExecutorError)) throw error;
   switch (error.kind) {
     case "not_connected":
-      return offline(error.machineId);
+      return error.machineId === RUNNER_ID ? hostedFailure(error) : offline(error.machineId);
     case "thread_not_found":
       return unknownThread({ machineId: error.machineId, threadId: error.extra.threadId ?? "" });
     case "node_failed":
       console.warn(`executor: node request failed: ${error.message}`);
+      if (error.machineId === RUNNER_ID) return hostedFailure(error);
       return new ToolError("failed", error.message, error.extra.fix ?? "Try again. If it keeps failing, check that the computer is online and runs the latest fleetd.");
   }
 }

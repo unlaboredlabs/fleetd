@@ -26,7 +26,7 @@ function setup(kind: EndpointKind, reply: (n: number) => Reply, o: { connection?
   const connection = at(ep.url, kind, o.connection);
   const relay = opencodeRelay({ connection, ...o.spec }, o.masker, o.key ?? (() => ({ value: KEY, endpoint: ep.url })), o.writing);
   done.push(ep.stop, relay.stop);
-  const body = (tools = true, text = "hello") => ({ model: "maker/model:free", stream: true, ...(tools ? { tools: [{ type: "function" }] } : {}), messages: [{ role: "user", content: text }] });
+  const body = (text = "hello") => ({ model: "maker/model:free", stream: true, tools: [{ type: "function" }], messages: [{ role: "user", content: text }] });
   const post = async (path: string = KIND_PATH[kind], b: unknown = body(), headers: Record<string, string> = { authorization: `Bearer ${relay.token}` }) => {
     const r = await fetch(relay.url + path, { method: "POST", headers, body: JSON.stringify(b) });
     return { status: r.status, text: await r.text().catch(() => "broken"), headers: r.headers };
@@ -474,10 +474,13 @@ test("a public address over plain http is refused at the call", async () => {
   expect(relay.failure()).toMatchObject({ class: "invalid_request", message: expect.stringContaining("https://") });
 });
 
+/** How OpenCode asks for a summary (its session/compaction.ts), with its tools as in any call. */
+const SUMMARIZE = "You MUST summarize the conversation above into a structured summary that will be given to another agent to resume the work.";
+const AGAIN = "The previous response did not fill in the required summary template. Do not call tools.";
 test("a conversation that shrinks over and over without getting anywhere ends the turn; one that works in between doesn't", async () => {
   const { ep, relay, post, body } = setup("chat", () => ({ text: "hi" }));
   for (let i = 0; i < 6; i++) {
-    expect((await post(undefined, body(false))).status).toBe(200);
+    expect((await post(undefined, body(SUMMARIZE))).status).toBe(200);
     await post();
     await post();
   }
@@ -485,12 +488,36 @@ test("a conversation that shrinks over and over without getting anywhere ends th
   const before = ep.asked.length;
   let status = 200;
   for (let i = 0; i < 10 && status === 200; i++) {
-    status = (await post(undefined, body(false))).status;
-    if (status === 200) await post();
+    status = (await post(undefined, body(SUMMARIZE))).status;
+    if (status !== 200) break;
+    // A summary asked for again, in the right shape, is the same shrinking.
+    await post(undefined, body(AGAIN));
+    await post();
   }
   expect(status).toBe(400);
-  expect(ep.asked.length - before).toBe(6);
+  expect(ep.asked.length - before).toBe(9);
   expect(relay.failure()).toMatchObject({ class: "invalid_request", message: expect.stringMatching(/context window of 64,000 tokens/) });
+});
+
+test("each turn may shrink its conversation anew", async () => {
+  const { relay, post, body } = setup("chat", () => ({ text: "hi" }));
+  for (let i = 0; i < 8; i++) {
+    relay.turn();
+    expect((await post(undefined, body(SUMMARIZE))).status).toBe(200);
+    await post();
+  }
+});
+
+for (const kind of KINDS) test(`${kind}: a summary asked for again gets one of the headings OpenCode looks for before its first words, and no other answer does`, async () => {
+  const { post, body } = setup(kind, () => ({ text: "", pieces: ["", "We did ", "things."], thought: "Hm" }));
+  const said = async (ask: string) => {
+    const { text } = await post(undefined, body(ask));
+    const all = text.split("\n").flatMap((l) => (l.startsWith("data: {") ? [JSON.parse(l.slice(6))] : []));
+    return all.map((d) => (d.type === "response.output_text.delta" ? d.delta : (d.choices?.[0]?.delta?.content ?? d.delta?.text ?? ""))).join("");
+  };
+  expect(await said(AGAIN)).toBe("## Work State\n\nWe did things.");
+  expect(await said(SUMMARIZE)).toBe("We did things.");
+  expect(await said("hello")).toBe("We did things.");
 });
 
 test("a steer is seen with the call that carries it, and the tokens before it stay the turn's before", async () => {
@@ -499,7 +526,7 @@ test("a steer is seen with the call that carries it, and the tokens before it st
   relay.expect('do "this"\ninstead');
   await post();
   expect(relay.carried()).toBeUndefined();
-  await post(undefined, body(true, 'the user says: do "this"\ninstead'));
+  await post(undefined, body('the user says: do "this"\ninstead'));
   expect(relay.carried()).toBe(3);
   expect(relay.take(3)?.outputTokens).toBe(40);
   expect(relay.take()?.outputTokens).toBe(20);
@@ -527,6 +554,6 @@ test("on fleetd's computers: the token as a bearer for every kind, one id a requ
 
 test("a bot's secret in the conversation never leaves for the endpoint", async () => {
   const { ep, post, body } = setup("chat", () => ({ text: "hi" }), { masker: new Masker([["BOT", "bot-secret-value"]]) });
-  await post(undefined, body(true, "it is bot-secret-value"));
+  await post(undefined, body("it is bot-secret-value"));
   expect(ep.asked[0]!.text).not.toContain("bot-secret-value");
 });

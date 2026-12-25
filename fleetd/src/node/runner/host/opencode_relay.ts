@@ -23,10 +23,16 @@ import { ALIVE_MS } from "./mapper.ts";
 const CALL_MS = 35 * 60_000;
 /** The longest wait an endpoint names that OpenCode waits out inside the turn. */
 export const SHORT_WAIT_MS = 60_000;
-/** How often in a row a conversation may shrink with no more than one step of work between. */
+/** How often in a row a turn's conversation may shrink with no more than one step of work between. */
 const SHRINKS_MAX = 3;
 /** What OpenCode is told of a call that ends its turn: words it takes for nothing worth another try. */
 const GIVE_UP = "fleetd ended this turn.";
+/** How OpenCode's ask for a summary begins, the conversation being too long; and its second one, when the model wrote the
+ * first without the headings asked for (its session/compaction.ts). */
+const SUMMARIZE = /^\s*(?:You MUST summarize the conversation above into a structured summary|Update the existing checkpoint in the conversation above)/u;
+const SUMMARIZE_AGAIN = /^\s*The previous response did not fill in the required summary template/u;
+/** One of the headings asked for: without any, OpenCode takes no summary, and the conversation could never go on. */
+const HEADING = "## Work State\n\n";
 /** Where an answer says it is whole, in each API's words: a stream that closes without it was cut off. */
 const WHOLE = /^data:\s*\[DONE\]|"(?:finish|stop)_reason":\s*"|"response\.(?:completed|incomplete|failed)"/u;
 
@@ -41,8 +47,6 @@ export type OpencodeRelay = {
   /** `text` was sent while a turn runs: `carried` says which call first carried it to the model. */
   expect(text: string): void;
   carried(): number | undefined;
-  /** How many summaries of a shrinking conversation the model has begun: OpenCode writes each as a message. */
-  summaries(): number;
   /** The tokens the conversation held at its last call. */
   context(): number | undefined;
   stop(): void;
@@ -80,10 +84,27 @@ function told(d: Json, was: Tokens | undefined): Tokens | undefined {
  * that failed before has none. `dollars`: the `cost` it tells is in US dollars. */
 type Call = { n: number; dollars: boolean; answered?: true; tokens?: Tokens };
 
+/** The last text a request has in the user's name, in each API's shape. */
+function lastWords(request: Json): string {
+  const all: unknown = request.messages ?? request.input;
+  const content = Array.isArray(all) ? all.findLast((m) => m?.role === "user")?.content : undefined;
+  return String((Array.isArray(content) ? content.findLast((p) => typeof p?.text === "string")?.text : content) ?? "");
+}
+
 /** Whether a line of an answer has some of what the model said: chat's first one may only name its role. */
 function says(d: Json | undefined): boolean {
   const delta = d?.choices?.[0]?.delta ?? d?.delta;
   return typeof delta === "string" ? delta !== "" : Object.entries(delta ?? {}).some(([k, v]) => k !== "role" && v !== "" && v !== null);
+}
+
+/** A line of a summary's answer with `HEADING` before its text; undefined when it has none. */
+function headed(line: string): string | undefined {
+  const d = json(line.replace(/^data:/u, ""));
+  const holder: Json | undefined = d?.type === "response.output_text.delta" ? d : (d?.choices?.[0]?.delta ?? (d?.delta?.type === "text_delta" ? d.delta : undefined));
+  const at = holder === d ? "delta" : d?.choices ? "content" : "text";
+  if (typeof holder?.[at] !== "string" || !holder[at].trim()) return undefined;
+  holder[at] = HEADING + holder[at];
+  return `data: ${JSON.stringify(d)}`;
 }
 
 /** The HTTP status an error inside an answer sent as 200 stands for: its own number, or what it calls itself. */
@@ -151,7 +172,6 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
   let made = 0;
   let shrinks = 0;
   let steps = 0;
-  let summaries = 0;
   let context: number | undefined;
   let awaited: { text: string; at?: number } | undefined;
   let toldMs = Date.now();
@@ -238,12 +258,13 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
       if (!parsed || parsed.model !== model.id) return Response.json({ error: { message: "That isn't this session's model." } }, { status: 400 });
       if (over) return giveUp();
       const n = ++made;
-      // Only a summary goes out with no tools: the conversation is being shrunk.
-      const shrinking = !Array.isArray(parsed.tools) || parsed.tools.length === 0;
+      const asked = lastWords(parsed);
+      const again = SUMMARIZE_AGAIN.test(asked);
+      const shrinking = again || SUMMARIZE.test(asked);
       if (!shrinking && ++steps > 1) shrinks = 0;
       if (shrinking) {
         steps = 0;
-        if (++shrinks > SHRINKS_MAX) {
+        if (shrinks >= SHRINKS_MAX && !again) {
           fail("invalid_request", `This work no longer fits the model's context window of ${model.context.toLocaleString("en-US")} tokens: shrinking the conversation ${SHRINKS_MAX} times in a row didn't help. A model with a larger context is needed`);
           return giveUp();
         }
@@ -306,7 +327,7 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
 
       const call: Call = { n, dollars: connection.dollars ?? saysDollars(address) };
       calls.push(call);
-      if (shrinking) summaries++;
+      if (shrinking && !again) shrinks++;
       let broke = false;
       let whole = !/event-stream/iu.test(type);
       const read = (line: string): void => {
@@ -328,7 +349,14 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
           over = !refused(statusOf(error), new Headers(), clean.whole(JSON.stringify({ error })), Date.now());
         }
       };
-      return new Response(lines(body, (line) => (read(line), clean.line(line)), (error) => {
+      // Asked for the headings a second time, a model that still writes none has its summary taken as it is.
+      let bare = again;
+      const heading = (line: string): string => {
+        const titled = bare && line.startsWith("data:") ? headed(line) : undefined;
+        if (titled !== undefined) bare = false;
+        return titled ?? line;
+      };
+      return new Response(lines(body, (line) => (read(line), clean.line(heading(line))), (error) => {
         // OpenCode takes a half answer for a step done and asks again at once, for ever: it hears of a drop instead.
         if (!error && !whole && !broke) throw new Error("cut off");
         if (error) fail("network", `${name} dropped its answer halfway`);
@@ -346,6 +374,7 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
     token,
     failure: () => failure,
     turn() {
+      shrinks = 0;
       failure = undefined;
       over = false;
     },
@@ -369,7 +398,6 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
       awaited = { text: JSON.stringify(text.trim().slice(0, 300)).slice(1, -1) };
     },
     carried: () => awaited?.at,
-    summaries: () => summaries,
     context: () => context,
     stop: () => void server.stop(true),
   };

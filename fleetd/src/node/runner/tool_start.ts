@@ -94,6 +94,8 @@ const ANSI = /\u001b\[[0-9;?]*[A-Za-z]/gu;
 const HELP = /^(?:-{1,2}[A-Za-z?]|(?:options|flags|usage|commands|arguments|positionals)\b.*:)|\[(?:boolean|string|number|array|choices|default)\b/iu;
 const WHY = /\b(?:error|unknown|unexpected|unrecogni[sz]ed|invalid|not defined|cannot|can't|fail(?:ed|ure)?|panic\w*)\b/iu;
 
+/** OpenCode's own line above the one that says it. */
+const HEADING = /^\W*error\W*$/iu;
 const WARNS = /^\W*(?:\d\S*\s+)?\W*warn(?:ing)?\b/iu;
 
 /** The line of what a tool printed that says why it stopped. */
@@ -102,7 +104,7 @@ export function whyOf(printed: string): string | undefined {
   const said = lines.filter((l) => !HELP.test(l));
   // A warning is no reason to stop, whatever words it has: Codex prints one at each start in a temporary folder.
   const told = said.filter((l) => !WARNS.test(l));
-  const line = told.find((l) => WHY.test(l)) ?? (said.length < lines.length ? "It printed its help and stopped, as it does for a flag it doesn't know" : (told.at(-1) ?? said.at(-1)));
+  const line = told.find((l) => WHY.test(l) && !HEADING.test(l)) ?? (said.length < lines.length ? "It printed its help and stopped, as it does for a flag it doesn't know" : (told.at(-1) ?? said.at(-1)));
   return line === undefined ? undefined : line.length > SAID_MAX ? `${line.slice(0, SAID_MAX)}…` : line;
 }
 

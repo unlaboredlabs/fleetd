@@ -37,6 +37,11 @@
 @media (max-width: 560px) {
   .row {
     grid-template-columns: minmax(0, 1fr) var(--control);
+    row-gap: var(--space-1);
+    padding-block: 0;
+  }
+  .row + .row {
+    margin-top: var(--space-4);
   }
   .row > :nth-child(1) {
     grid-column: 1 / -1;

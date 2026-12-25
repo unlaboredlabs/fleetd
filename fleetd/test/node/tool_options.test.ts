@@ -89,6 +89,8 @@ test("each tool starts once with them as it does for work, and says in its own w
 
 test("the reason is the line that says it, never a line of the tool's help", () => {
   const help = 'opencode acp\n\nOptions:\n  --print-logs  print logs to stderr  [boolean]\n  --log-level  log level  [string] [choices: "DEBUG", "ERROR"]\n      [string] [default: "/tmp/failed"]\n';
+  const opencode = "DESCRIPTION\n  Start an Agent Client Protocol server\n\nFLAGS\n  --login    Run auth login instead of starting the server\n\nGLOBAL FLAGS\n  --log-level <all|error|fatal>    Sets the minimum log level (choices: all, error, fatal)\n";
+  expect(whyOf(`${opencode}\nERROR\n  Unrecognized flag: --nope in command opencode acp\n`)).toBe("Unrecognized flag: --nope in command opencode acp");
   expect(whyOf(`${help}Unknown argument: nope`)).toBe("Unknown argument: nope");
   expect(whyOf(help)).toBe("It printed its help and stopped, as it does for a flag it doesn't know");
   expect(whyOf("starting\nstopped\n")).toBe("stopped");

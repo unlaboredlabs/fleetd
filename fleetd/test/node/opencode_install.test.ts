@@ -22,7 +22,7 @@ const target = `${process.platform === "darwin" ? "macos" : process.platform}-${
 
 function fake(printed: string = RELEASE.version) {
   const dir = fresh();
-  const binary = `#!/bin/sh\necho '${printed}'\n`;
+  const binary = `#!/bin/sh\necho 'opencode v${printed}'\n`;
   writeFileSync(join(dir, "opencode"), binary);
   chmodSync(join(dir, "opencode"), 0o755);
   expect(Bun.spawnSync(["tar", "-czf", join(dir, "a.tar.gz"), "-C", dir, "opencode"]).exitCode).toBe(0);
