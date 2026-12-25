@@ -19,6 +19,11 @@ const AIR: char = '\u{a0}';
 const BY_CODE: f32 = 0.8;
 const BY_MARK: f32 = 0.4;
 
+/// A mark in the brackets Geist has: those it came in would be a system font's, and a box until that is found.
+fn drawn(mark: &str) -> String {
+    mark.replace('⟨', "‹").replace('⟩', "›")
+}
+
 /// How the next words look; what isn't said is as the rest.
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Look {
@@ -160,7 +165,7 @@ impl Say {
                         |l| l.mark = true,
                         |s| {
                             s.isolated(Direction::Ltr, |s| {
-                                s.own(&mark);
+                                s.own(&drawn(&mark));
                             });
                         },
                     );
@@ -403,7 +408,7 @@ mod tests {
 
     #[test]
     fn only_words_that_can_turn_need_keeping_apart() {
-        assert!(!"“Drop the café’s table” ⟨U+202E⟩ €5".chars().any(turns));
+        assert!(!"“Drop the café’s table” ‹U+202E› €5".chars().any(turns));
         for text in ["שלום", "سلام", "a\u{202e}b", "\u{1e900}"] {
             assert!(text.chars().any(turns), "{text:?}");
         }
@@ -422,13 +427,13 @@ mod tests {
     fn a_hidden_character_is_its_mark_and_splits_the_isolate_around_it() {
         let mut s = say();
         s.own("on ").exact("ab\u{202e}cd", true);
-        assert_eq!(s.text, "on ab\u{a0}⟨U+202E⟩\u{a0}cd");
+        assert_eq!(s.text, "on ab\u{a0}‹U+202E›\u{a0}cd");
         let ranges: Vec<_> = s.isolates.iter().map(|(r, _)| &s.text[r.clone()]).collect();
-        assert_eq!(ranges, ["ab\u{a0}", "⟨U+202E⟩", "\u{a0}cd"]);
+        assert_eq!(ranges, ["ab\u{a0}", "‹U+202E›", "\u{a0}cd"]);
         assert!(
             s.looks
                 .iter()
-                .any(|(r, l)| l.mark && &s.text[r.clone()] == "⟨U+202E⟩")
+                .any(|(r, l)| l.mark && &s.text[r.clone()] == "‹U+202E›")
         );
     }
 
@@ -443,7 +448,7 @@ mod tests {
             assert_eq!(&text[r.clone()], "\u{a0}");
             text.replace_range(r, "");
         }
-        assert_eq!(text, "on a b⟨U+200B⟩c d");
+        assert_eq!(text, "on a b‹U+200B›c d");
     }
 
     #[test]
@@ -453,7 +458,7 @@ mod tests {
             s.own("“").prose("a `b\u{200b}` c").own("”");
         });
         assert!(s.looks.windows(2).all(|w| w[0].0.end <= w[1].0.start));
-        assert_eq!(s.text, "“a \u{a0}b\u{a0}⟨U+200B⟩\u{a0}\u{a0} c”");
+        assert_eq!(s.text, "“a \u{a0}b\u{a0}‹U+200B›\u{a0}\u{a0} c”");
     }
 
     #[test]

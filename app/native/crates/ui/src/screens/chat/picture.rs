@@ -12,7 +12,7 @@ use super::Look;
 use crate::State;
 use crate::icons::{self, icon};
 use crate::screens::files::picture as files;
-use crate::theme::{Weight, radius};
+use crate::theme::{Theme, Weight, radius};
 
 #[derive(Default)]
 pub struct Pictures {
@@ -93,13 +93,13 @@ impl Pictures {
     }
 
     /// The picture as the chat has it; an error when it can't be shown.
-    pub(super) fn get(&self, attachment: &str) -> Option<Result<&rune::Image, ()>> {
+    pub(in crate::screens) fn get(&self, attachment: &str) -> Option<Result<&rune::Image, ()>> {
         let image = self.ready.get(attachment)?;
         Some(image.as_ref().ok().filter(|i| i.error().is_none()).ok_or(()))
     }
 
     /// Whether it has to be asked for: the first time only.
-    pub(super) fn lacks(&mut self, attachment: &str) -> bool {
+    pub(in crate::screens) fn lacks(&mut self, attachment: &str) -> bool {
         self.asked.insert(attachment.to_string())
     }
 
@@ -201,7 +201,7 @@ fn drawn(s: &State, i: &Image, l: &Look, fit: SurfaceFit) -> El {
                 .focusable(true)
                 .on_press(move |s: &mut State, _: &mut Tx| super::viewer::open(s, &id));
             match &s.open {
-                Some(bot) => offers(s, el, l, bot, i),
+                Some(bot) => offers(s, el, l.t, bot, i),
                 None => el,
             }
         }
@@ -220,22 +220,21 @@ fn drawn(s: &State, i: &Image, l: &Look, fit: SurfaceFit) -> El {
 }
 
 /// Saving and copying it: a button over its corner while the pointer is on it, and the menu of a right press.
-fn offers(s: &State, el: El, l: &Look, bot: &BotId, i: &Image) -> El {
+pub(in crate::screens) fn offers(s: &State, el: El, t: &Theme, bot: &BotId, i: &Image) -> El {
     let of = Rc::new((bot.clone(), i.clone()));
     let menu = of.clone();
     let busy = files::busy(s, &i.attachment);
     let name = if i.name.is_empty() { "image" } else { &i.name };
-    let save = l
-        .t
+    let save = t
         .glass_lift(row())
         .key(format!("picture.{}.save", i.attachment))
         .pin(None, Some(8.0), Some(8.0), None)
         .size(32.0, 32.0)
         .center()
         .radius(radius::PILL)
-        .fill(l.t.raised)
-        .hover_fill(crate::theme::toward(l.t.raised, l.t.text, 0.06))
-        .border(1.0, l.t.glass_edge_open)
+        .fill(t.raised)
+        .hover_fill(crate::theme::toward(t.raised, t.text, 0.06))
+        .border(1.0, t.glass_edge_open)
         .cursor(rune::Cursor::Pointer)
         .role("button")
         .label(format!("Save {name}"))
@@ -244,7 +243,7 @@ fn offers(s: &State, el: El, l: &Look, bot: &BotId, i: &Image) -> El {
         .disabled(busy)
         .group_opacity(if busy { 1.0 } else { 0.0 }, 1.0)
         .on_press(move |s: &mut State, _: &mut Tx| files::download(s, &of.0, &of.1))
-        .child(icon(&icons::DOWNLOAD, 14.0, if busy { l.t.quiet } else { l.t.text }));
+        .child(icon(&icons::DOWNLOAD, 14.0, if busy { t.quiet } else { t.text }));
     el.hover_group()
         .on_secondary_press(move |s: &mut State, p, _: &mut Tx| {
             s.menu = Some(files::menu(p, &menu.0, &menu.1));

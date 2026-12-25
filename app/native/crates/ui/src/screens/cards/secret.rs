@@ -113,7 +113,11 @@ pub fn card(p: &Paper, cx: &mut Cx<State>) -> El {
         seal_to.as_deref().filter(|_| can),
         field.is_some(),
     );
-    let foot = p.foot(decide, machine.map(|_| Aside::Sealed), None);
+    let foot = p.foot(
+        decide,
+        machine.map(|_| Aside::Sealed("Never shown in the chat")),
+        None,
+    );
     let label = if field.is_some() {
         "Secure input"
     } else {

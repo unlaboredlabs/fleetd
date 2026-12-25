@@ -7,6 +7,7 @@ use link::PROTOCOL;
 use link::calls::approvals::{Act, By, Heard, Item, Now, Request, State as Stands};
 use link::json::Json;
 use link::model::{Bot, BotId, Command, Conn, Event, Machine, Message};
+use link::shapes::ImportCard;
 use link::wire::Wire;
 use rune::{Cx, El, Env, Key, KeyEvent, Runtime, ScrollSpec, col};
 
@@ -28,15 +29,19 @@ fn page(s: &State, cx: &mut Cx<State>) -> El {
         .scroll(ScrollSpec::default())
         .children(cards)
         .children(layer)
+        .children(crate::screens::chat::viewer::layer(s, cx))
 }
 
 struct Window {
     rt: Runtime<State>,
     sent: Receiver<Command>,
-    at: f64,
 }
 
 fn window(items: &[&str]) -> Window {
+    show(items.iter().map(|item| read(item)).collect())
+}
+
+fn show(items: Vec<Item>) -> Window {
     let (link, sent) = channel();
     let mut s = State {
         link: Some(link),
@@ -64,11 +69,11 @@ fn window(items: &[&str]) -> Window {
         ..Bot::default()
     }]));
     s.apply(Event::Opened(bot.clone()));
-    let messages = (items.iter().enumerate())
+    let messages = (items.into_iter().enumerate())
         .map(|(i, item)| Message {
             id: format!("m{i}"),
             seq: i as u64 + 1,
-            card: Some(Box::new(read(item))),
+            card: Some(Box::new(item)),
             ..Message::default()
         })
         .collect();
@@ -79,8 +84,8 @@ fn window(items: &[&str]) -> Window {
     });
     while sent.try_recv().is_ok() {}
     let rt = Runtime::new(s, page, (560.0, 700.0), Env::new(false, 1.0));
-    let mut w = Window { rt, sent, at: 0.0 };
-    w.frames();
+    let mut w = Window { rt, sent };
+    w.ticks(3);
     w
 }
 
@@ -89,11 +94,15 @@ fn read(item: &str) -> Item {
 }
 
 impl Window {
-    fn frames(&mut self) {
-        for _ in 0..3 {
-            self.at += 0.016;
-            self.rt.frame(self.at);
+    fn ticks(&mut self, n: usize) {
+        for _ in 0..n {
+            self.rt.frame(0.016);
         }
+    }
+
+    /// Until what moves has come to rest.
+    fn frames(&mut self) {
+        self.ticks(40);
     }
 
     fn there(&self, key: &str) -> bool {
@@ -210,6 +219,7 @@ fn a_failed_answer_can_be_given_again() {
     w.hears(Heard::Failed {
         request: "Q1".into(),
         code: "timeout".into(),
+        why: None,
     });
     // Enter on the card tries the same answer again, once however long it is held.
     w.enter();
@@ -263,4 +273,161 @@ fn nothing_goes_while_the_workspace_is_away() {
     w.frames();
     w.click("card:Q1:yes");
     assert!(w.acts().is_empty());
+}
+
+const IMPORT: &str = r#"{"proposalId":"VP1","state":"open","scope":"hub","why":"For the samples","items":[{"ref":"op://Shop/Linen","kind":"login","title":"Linen","site":"linen.example"},{"ref":"op://Shop/Card","kind":"card","title":"Card"}]}"#;
+
+fn importing() -> Window {
+    let card = ImportCard::wire(Json::parse(IMPORT.as_bytes()).unwrap()).unwrap();
+    show(vec![Item::import(&card).unwrap()])
+}
+
+/// Which items an import sent.
+fn brought(acts: &[Act]) -> Vec<&str> {
+    let [Act::Import { items, .. }] = acts else {
+        panic!("{acts:?}")
+    };
+    items.iter().map(|(_, title)| &**title).collect()
+}
+
+#[test]
+fn an_import_goes_once_with_what_is_ticked() {
+    let mut w = importing();
+    w.click("card:VP1:item:0");
+    w.frames();
+    w.click("card:VP1:import");
+    w.click("card:VP1:import");
+    w.click("card:VP1:dismiss");
+    assert_eq!(brought(&w.acts()), ["Card"]);
+    // While it is on its way no tick changes.
+    w.click("card:VP1:item:1");
+    w.frames();
+    assert_eq!(w.rt.state.cards.own["VP1"].unticked.len(), 1);
+    w.hears(Heard::Failed {
+        request: "VP1".into(),
+        code: "timeout".into(),
+        why: Some("1Password didn’t answer.".into()),
+    });
+    let shown = format!("{:?}", w.rt.elements());
+    assert!(shown.contains("1Password didn’t answer."));
+    w.click("card:VP1:item:0");
+    w.frames();
+    w.click("card:VP1:import");
+    assert_eq!(brought(&w.acts()), ["Linen", "Card"]);
+}
+
+#[test]
+fn an_import_with_nothing_ticked_brings_nothing() {
+    let mut w = importing();
+    w.click("card:VP1:item:0");
+    w.click("card:VP1:item:1");
+    w.frames();
+    w.click("card:VP1:import");
+    assert!(w.acts().is_empty());
+    w.click("card:VP1:dismiss");
+    assert!(matches!(&w.acts()[..], [Act::Dismiss { request }] if request == "VP1"));
+}
+
+#[test]
+fn an_import_answered_elsewhere_ends_here() {
+    let mut w = importing();
+    let brings = |n: u64, missed: Option<&str>| Now {
+        imported: Some(n),
+        missed: missed.map(str::to_owned),
+        ..Now::is(Stands::Stored)
+    };
+    w.click("card:VP1:import");
+    assert_eq!(w.acts().len(), 1);
+    // Its message tells it first; the answer to the click knows what was missed.
+    w.hears(Heard::Ended {
+        request: "VP1".into(),
+        now: brings(1, None),
+    });
+    assert!(w.there("card:VP1") && !w.there("card:VP1:import"));
+    w.hears(Heard::Took {
+        request: "VP1".into(),
+        after: 0,
+        now: brings(1, Some("Card: It has no number.")),
+    });
+    let shown = format!("{:?}", w.rt.elements());
+    assert!(shown.contains("Imported 1 item into the vault. Card: It has no number."));
+}
+
+const CLICK: &str = r#"{"kind":"command_approval","requestId":"Q9","machineId":"devbox","state":"open","permission":{"threadId":"t","requestId":"p9","toolName":"browser_click","summary":"Click","screenshot":"F1","preview":{"action":"confirm","server":"browser","tool":"confirm_step","title":"Click “Pay”","input":"{\"site\":\"shop.example\",\"button\":\"Pay\",\"does\":\"Pays\"}"}}}"#;
+
+#[test]
+fn a_pages_picture_opens_large_and_alone() {
+    let mut w = window(&[CLICK]);
+    assert!(w.there("card:Q9:shot"));
+    w.click("card:Q9:shot");
+    assert!(!w.there("viewer"));
+    w.rt.state.apply(Event::Image {
+        attachment: "F1".into(),
+        bytes: include_bytes!("../../../tests/page.jpg").to_vec(),
+    });
+    w.rt.state.screens.chat.pictures.wait();
+    w.rt.invalidate();
+    w.frames();
+    // Its shape at the card's height.
+    let [_, _, wide, high] = w.rt.presented("card:Q9:shot").unwrap().0;
+    assert_eq!((wide, high), (224.0, 140.0));
+    w.click("card:Q9:shot");
+    w.frames();
+    assert!(w.there("viewer.stage"));
+    assert!(w.acts().is_empty());
+}
+
+const BOT: &str = r#"{"kind":"command_approval","requestId":"Q7","machineId":"devbox","state":"approved","by":"human:Ada","permission":{"threadId":"t","requestId":"p7","toolName":"mcp__fleetd__project_propose","summary":"Proposes a new bot","preview":{"server":"fleetd","tool":"project_propose","action":"write","title":"Create the bot “Docs”","input":"{\"machineId\":\"devbox\",\"path\":\"/srv/docs\",\"projectId\":\"6b1f0c2e-4d7a-4e19-9c3b-000000000001\",\"repo\":\"acme/docs\",\"title\":\"Docs\"}"}}}"#;
+
+/// The bar as it is drawn: how strong it is, and how much of it is full.
+fn bar(w: &Window) -> (f32, f32) {
+    let ([_, _, all, _], shows) = w.rt.presented("card:Q7:bar").expect("a bar");
+    let ([_, _, full, _], _) = w.rt.presented("card:Q7:made").expect("how far it is");
+    (shows, full / all)
+}
+
+fn cloned(w: &mut Window, percent: f64) {
+    w.rt.state.apply(Event::Clone {
+        add_id: "6b1f0c2e-4d7a-4e19-9c3b-000000000001".into(),
+        phase: "receiving".into(),
+        percent: Some(percent),
+    });
+    w.rt.invalidate();
+}
+
+#[test]
+fn a_clones_bar_comes_late_and_glides() {
+    let mut w = window(&[BOT]);
+    cloned(&mut w, 10.0);
+    w.ticks(3);
+    assert_eq!(bar(&w).0, 0.0, "a bot made at once shows no bar");
+    w.frames();
+    let (shows, from) = bar(&w);
+    assert_eq!(shows, 1.0);
+    cloned(&mut w, 90.0);
+    w.ticks(3);
+    let between = bar(&w).1;
+    w.frames();
+    w.frames();
+    let to = bar(&w).1;
+    assert!(
+        from + 0.02 < between && between + 0.02 < to,
+        "{from} {between} {to}"
+    );
+}
+
+#[test]
+fn a_clones_bar_stands_still_where_motion_is_reduced() {
+    let mut w = window(&[BOT]);
+    w.rt.set_system_reduced_motion(true);
+    cloned(&mut w, 10.0);
+    w.ticks(3);
+    let (shows, from) = bar(&w);
+    cloned(&mut w, 90.0);
+    w.ticks(3);
+    let at_once = bar(&w).1;
+    w.frames();
+    w.frames();
+    assert_eq!(shows, 1.0);
+    assert!(from < at_once && at_once == bar(&w).1);
 }
