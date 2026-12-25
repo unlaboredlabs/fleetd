@@ -95,11 +95,15 @@ export interface LinkedSheetProps {
   readonly asOfMs?: number | undefined;
   /** The list is a part's: each step shows the time that part counts, not the whole call where others overlapped it. */
   readonly own?: boolean | undefined;
+  /** The workspace has more steps than it sent for this list. */
+  readonly more?: boolean | undefined;
+  /** A role was picked and the list holds every role's steps all the same. */
+  readonly everyRole?: boolean | undefined;
   readonly onClose: () => void;
   readonly onSpan: (span: Span) => void;
 }
 
-export function LinkedSheet({ title, answer, names, nowMs, asOfMs, own, onClose, onSpan }: LinkedSheetProps) {
+export function LinkedSheet({ title, answer, names, nowMs, asOfMs, own, more, everyRole, onClose, onSpan }: LinkedSheetProps) {
   const spans = answer?.ok === true ? answer.value : [];
   const asOf = asOfMs ?? nowMs;
   // A list over days needs the day beside each time; within one day the clock alone reads faster.
@@ -113,12 +117,13 @@ export function LinkedSheet({ title, answer, names, nowMs, asOfMs, own, onClose,
       ) : !answer.ok ? (
         <Text tone="danger">{answer.error}</Text>
       ) : spans.length === 0 ? (
-        <Text tone="quiet">No steps in this period.</Text>
+        <Text tone="quiet">{more === true ? "None among the first steps of this period; there are too many to look through them all." : "No steps in this period."}</Text>
       ) : (
         <div className={cx(s.linked)}>
           <Text size="xs" tone="quiet">
             {spans.length} step{spans.length === 1 ? "" : "s"}
-            {spans.length >= 500 ? " (the first 500)" : ""}
+            {more === true ? ", the first of this period; it may have more" : ""}
+            {everyRole === true ? ". They cover every role: this workspace can't list one role's yet" : ""}
           </Text>
           <div className={cx(s.linkedList)}>
             <VirtualList

@@ -8,6 +8,7 @@
 import type { AgentKeyInfo, AuditActor, HubEvent, PersonId, ProjectRef } from "../../shared/contracts.ts";
 import type { ToolError } from "../../shared/errors.ts";
 import { HOSTS } from "../../shared/git_host.ts";
+import { codingToolName } from "../../shared/tool_options.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Caller, CallObserver } from "../api/registry.ts";
 import type { ToolName } from "../api/tool_roles.ts";
@@ -311,6 +312,8 @@ const PLANS: Record<AuditedTool, Plan> = {
   ai_model_set: (_hub, input) => workspace(`Switched ${str(input.model) ?? "a model"}${input.fast === true ? " (fast)" : ""} ${input.enabled === true ? "on" : "off"}`, "AI"),
   ai_model_add: (_hub, input) => workspace(`Added the model ID ${str(input.model) ?? ""}`.trim(), "AI"),
   ai_model_remove: (_hub, input) => workspace(`Removed the model ID ${str(input.model) ?? ""}`.trim(), "AI"),
+  // Names alone: a flag's value may be private too, and a variable's is sealed.
+  tool_options_set: (_hub, input) => ({ ...workspace(`Changed the flags and variables of ${codingToolName(str(input.tool) ?? "")}`, "AI"), did: tested }),
   ai_connection_add: (_hub, input) => ({ ...connection(true, `the model endpoint ${str(input.name)?.trim() ?? ""}`.trim()), did: tested }),
   ai_connection_set: (hub, input) => {
     const { name, endpoint } = endpointOf(hub, input);

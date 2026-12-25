@@ -179,7 +179,7 @@ fn link_key(rest: &str) -> Result<String, &'static str> {
 }
 
 /// A query's word without its percent signs.
-fn decoded(text: &str) -> String {
+pub(crate) fn decoded(text: &str) -> String {
     let mut out = Vec::with_capacity(text.len());
     let mut bytes = text.bytes();
     while let Some(b) = bytes.next() {

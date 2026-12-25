@@ -267,6 +267,30 @@ describe("metrics_get hub integration & CLI", () => {
     }
   });
 
+  test("a bot's view names the orders other bots landed in the same repo, where the caller may read them", async () => {
+    const now = Date.parse("2026-11-15T12:00:00Z");
+    const { hub, done } = testHub(now);
+    const records = new LeadRecords(hub.db);
+    try {
+      const bots = [["Port the checkout", PROJECT], ["Speed up the search", { ...PROJECT, projectId: "p2" }], ["Rotate the logs", { machineId: "other-devbox", projectId: "p3" }]] as const;
+      bots.forEach(([title, projectRef], i) => {
+        const { workstream } = records.workstreamCreate({
+          projectRef, title, text: title, clientRequestId: `order:${i}`, channel: "app", by: "person:ada", at: isoMs(now - DAY),
+        });
+        upsertMerge(hub.db.conn, {
+          repo: REPO, unitKey: `pr:${i + 1}`, prNumber: i + 1, title: `Part ${i + 1}`, route: "train", mergedMs: now - (i + 1) * MIN,
+          workstreamId: workstream.workstreamId, ...projectRef, src: "train",
+        });
+      });
+      const names = async (who: ReturnType<typeof caller>) =>
+        (await metricsGet(hub, who, { projectRef: PROJECT, since: isoMs(now - 7 * DAY), tz: "UTC" })).merges.map((m) => m.workstreamTitle);
+      expect(await names(caller("admin", true))).toEqual(["Port the checkout", "Speed up the search", "Rotate the logs"]);
+      expect(await names({ ...caller("read", true), grants: [{ role: "read", machines: [PROJECT.machineId] }] })).toEqual(["Port the checkout", "Speed up the search", undefined]);
+    } finally {
+      done();
+    }
+  });
+
   test("per-order request time differs from per-change order-to-merged time and updates live", async () => {
     const now = Date.parse("2026-11-15T12:00:00Z");
     const since = now - 7 * DAY;
@@ -416,6 +440,9 @@ describe("metrics_get hub integration & CLI", () => {
       expect(out.tiles.orderToMerged.n).toBe(3);
       expect(out.tiles.orderToMerged.medianMs).toBe(20 * MIN);
       expect(out.tiles.orderToMerged.p90Ms).toBe(30 * MIN);
+
+      // Each landed change names its order: the PR's own title is another thing.
+      expect(out.merges.map((m) => m.workstreamTitle)).toEqual(Array(3).fill("Ship checkout redesign"));
 
       // Per-order request time sees BOTH done human orders (1h research + 3h multi-merge -> median 2h, p90 3h).
       expect(out.requests).toBeDefined();

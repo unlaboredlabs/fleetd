@@ -63,6 +63,7 @@ export const AUDITED_TOOLS = [
   "ai_model_set",
   "ai_model_add",
   "ai_model_remove",
+  "tool_options_set",
   "ai_connection_add",
   "ai_connection_set",
   "ai_connection_test",
