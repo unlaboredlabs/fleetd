@@ -131,7 +131,9 @@ fn turn(s: &State) -> Option<&Turn> {
 
 fn waiting(s: &State, now: i64, h24: bool) -> Option<Waiting> {
     let open = |m: &&Message| {
-        m.card.as_deref().is_some_and(|item| s.cards.waits(item)) && to_me(s, m.whom.as_deref())
+        // An import is no request of its bot's: it waits in its message alone.
+        let asks = |item: &Item| !matches!(item.about, About::Import { .. }) && s.cards.waits(item);
+        m.card.as_deref().is_some_and(asks) && to_me(s, m.whom.as_deref())
     };
     let cards: Vec<&Message> = s.messages.iter().filter(open).collect();
     // A line of the bot's memory is asked of each admin: the one for me, loaded or not.

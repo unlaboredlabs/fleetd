@@ -8,6 +8,7 @@ use super::proposal::Proposal;
 use super::value::Value;
 use super::{call, google, hidden, proposal};
 use crate::json::Json;
+use crate::shapes::{ImportCard, ImportItem};
 use crate::wire::{Raw, Shape, Time, Wire};
 use crate::{names, wire};
 
@@ -146,6 +147,10 @@ pub struct Now {
     pub saved: bool,
     /// A sign-in was given while its page couldn't take it: its agent has it filled later.
     pub held: bool,
+    /// How many items an import brought.
+    pub imported: Option<u64>,
+    /// Those it couldn't bring, each with why.
+    pub missed: Option<String>,
 }
 
 impl Now {
@@ -160,6 +165,8 @@ impl Now {
             output: None,
             saved: false,
             held: false,
+            imported: None,
+            missed: None,
         }
     }
 
@@ -175,6 +182,8 @@ impl Now {
             output: newer.output.clone().or_else(|| self.output.clone()),
             saved: newer.saved || self.saved,
             held: newer.held || self.held,
+            imported: newer.imported.or(self.imported),
+            missed: newer.missed.clone().or_else(|| self.missed.clone()),
         }
     }
 }
@@ -368,6 +377,12 @@ pub enum About {
     },
     /// A new bot.
     Bot(Proposal),
+    /// Items of the person's 1Password for the workspace's vault, or as this bot's variables.
+    Import {
+        why: String,
+        items: Vec<ImportItem>,
+        variables: bool,
+    },
     /// It didn't say.
     Unsaid,
 }
@@ -413,6 +428,7 @@ pub fn shapes() -> Vec<Shape> {
         RawRequest::shape(),
     ];
     all.extend(super::picker::shapes());
+    all.extend(super::calls::shapes());
     all
 }
 
@@ -530,6 +546,8 @@ impl From<RawRequest> for Request {
                 output: said(r.output),
                 saved: sign_in.as_ref().is_some_and(|s| s.saved.is_some()),
                 held: sign_in.is_some_and(|s| s.held.is_some()),
+                imported: None,
+                missed: None,
             },
             run: r.task_gated.map(Run::from),
         }
@@ -683,7 +701,45 @@ fn previewed(p: RawPreview, screenshot: Option<String>, hides: &mut Hides) -> Ab
     }
 }
 
+impl ImportCard {
+    pub(crate) fn now(&self) -> Now {
+        let state = match &*self.state {
+            "open" => State::Open,
+            "imported" => State::Stored,
+            "dismissed" => State::Denied,
+            other => State::Other(other.into()),
+        };
+        Now {
+            imported: self.imported,
+            ..Now::is(state)
+        }
+    }
+}
+
 impl Item {
+    /// What a lead would bring from the person's 1Password; none when it doesn't say what.
+    pub fn import(card: &ImportCard) -> Option<Self> {
+        let request = card.proposal.clone().filter(|_| !card.items.is_empty())?;
+        let why = card.why.clone().unwrap_or_default();
+        let mut hides = Hides(false);
+        hides.text(&why);
+        for item in &card.items {
+            hides.text(&item.title);
+            item.site.iter().for_each(|s| hides.text(s));
+        }
+        Some(Self {
+            request,
+            about: About::Import {
+                why,
+                items: card.items.clone(),
+                variables: matches!(card.scope.as_deref(), Some("project" | "order")),
+            },
+            checker: None,
+            hidden: hides.0,
+            posted: card.now(),
+        })
+    }
+
     fn secret(s: RawSecret) -> Self {
         let mut hides = Hides(false);
         [&s.name, &s.sink].into_iter().for_each(|t| hides.text(t));

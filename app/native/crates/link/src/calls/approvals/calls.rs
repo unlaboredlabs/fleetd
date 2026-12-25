@@ -11,9 +11,12 @@ use crate::conn::CallError;
 use crate::json::{Json, Obj};
 use crate::seal::{self, Secret};
 use crate::wire;
-use crate::wire::Wire;
+use crate::wire::{Raw, Shape, Wire};
 
 pub(super) const TIMEOUT: Duration = Duration::from_secs(30);
+/// Reading items from 1Password may install its SDK on a machine first.
+const IMPORT: Duration = Duration::from_secs(240);
+const BRING: &str = "vault_import";
 /// What a call comes back to, on the link's own thread.
 pub type Done = Box<dyn FnOnce(Result<Json<'_>, CallError>) + Send>;
 
@@ -26,6 +29,12 @@ pub trait Calls: Clone + Send + 'static {
 wire! {
     Listed = "RequestsListOutput" { requests "requests": Vec<Request> }
     Ended = "SignInDismissOutput" { request "request": Request }
+    Brought = "VaultImportOutput" { errors "errors": Vec<Missed>, items "items": Vec<Raw> }
+    Missed = "VaultImportError" { at "ref": String, message "message": String }
+}
+
+pub(super) fn shapes() -> [Shape; 3] {
+    [Listed::shape(), Ended::shape(), Brought::shape()]
 }
 
 #[derive(Default)]
@@ -55,6 +64,8 @@ struct Flight<C: Calls> {
     request: String,
     workspace: u64,
     over: bool,
+    /// What went wrong is said in the workspace's own words: an import's names what the person ticked.
+    tells: bool,
 }
 
 impl<C: Calls> Flight<C> {
@@ -75,10 +86,18 @@ impl<C: Calls> Flight<C> {
                 after,
                 now,
             },
-            Err(e) => Heard::Failed {
-                request,
-                code: e.code,
-            },
+            Err(e) => {
+                let code = e.code.clone();
+                let why = self.tells.then(|| {
+                    let t = crate::calls::vault::trouble(e);
+                    [Some(t.message), t.fix]
+                        .into_iter()
+                        .flatten()
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                });
+                Heard::Failed { request, code, why }
+            }
         });
     }
 }
@@ -213,6 +232,34 @@ impl<C: Calls> Approvals<C> {
                     },
                 );
             }
+            Act::Import { request, items } => {
+                let refs = items.iter().map(|(at, _)| &**at);
+                let input = Obj::new().str("proposalId", &request);
+                let input = input.strs("refs", refs).end();
+                self.fly(
+                    request,
+                    BRING,
+                    || Ok(input),
+                    move |out| {
+                        let brought = Brought::wire(out);
+                        let missed = brought.iter().flat_map(|b| &b.errors).map(|e| {
+                            let title = items.iter().find(|(at, _)| *at == e.at);
+                            format!("{}: {}", title.map_or(&e.at, |(_, t)| t), e.message)
+                        });
+                        Now {
+                            missed: Some(missed.collect::<Vec<_>>().join(" "))
+                                .filter(|m| !m.is_empty()),
+                            imported: brought.as_ref().map(|b| b.items.len() as u64),
+                            ..Now::is(State::Stored)
+                        }
+                    },
+                );
+            }
+            Act::Dismiss { request } => {
+                let input = Obj::new().str("proposalId", &request);
+                let input = input.bool("dismiss", true).end();
+                self.fly(request, BRING, || Ok(input), |_| Now::is(State::Denied));
+            }
             Act::Search { request, site } => self.clone().search(request, site),
             Act::Connect {
                 request,
@@ -259,10 +306,12 @@ impl<C: Calls> Approvals<C> {
             request,
             workspace: shared.workspace,
             over: false,
+            tells: tool == BRING,
         };
         drop(shared);
+        let time = if tool == BRING { IMPORT } else { TIMEOUT };
         match input() {
-            Ok(input) => self.ask(tool, input, TIMEOUT, move |out| flight.land(out.map(now))),
+            Ok(input) => self.ask(tool, input, time, move |out| flight.land(out.map(now))),
             Err(code) => flight.land(Err(CallError {
                 code: code.into(),
                 ..CallError::offline()

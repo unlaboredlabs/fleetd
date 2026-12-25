@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use crate::b64;
 use crate::calls;
 use crate::calls::alerts::Alerts;
-use crate::calls::approvals::Done;
+use crate::calls::approvals::{Done, Heard};
 use crate::chat::{self, Answer, People as _, Stamp};
 use crate::conn::{CALL_TIMEOUT, CallError, Io};
 use crate::json::{Json, Obj};
@@ -955,8 +955,15 @@ impl Space {
             chat.asks.retain(|(seq, _)| *seq != m.seq);
             if !m.visible() {
                 if let Ok(i) = place {
-                    if live && m.item.is_some() {
+                    if live && (m.item.is_some() || m.import.is_some()) {
                         chat.index[i].stamp = stamp;
+                        // No list of the hub's says how an import ended, as one does of requests.
+                        if let Some(import) = &m.import
+                            && let Some(request) = import.proposal.clone()
+                        {
+                            let now = import.now();
+                            (self.emit)(Event::Card(Heard::Ended { request, now }));
+                        }
                     } else {
                         chat.index.remove(i);
                         gone.push(m.seq);
@@ -2077,6 +2084,35 @@ mod tests {
             !asks(&mut space, Some(list)),
             "the chat that was open stays"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_import_that_ends_in_view_says_so_and_stays() {
+        let (mut space, all, dir) = heard("import");
+        let bot = BotId {
+            machine: "devbox".into(),
+            project: "website".into(),
+        };
+        space.chat = Some(Chat::new(bot.clone()));
+        let mut hear = |state: &str, at: &str| {
+            let json = asked(state, at).replace(
+                r#""item":{"kind":"gated","requestId":"Q1""#,
+                r#""vaultImport":{"proposalId":"VP1","imported":1,"items":[{"ref":"op://a/b","kind":"login","title":"b"}]"#,
+            );
+            let (raw, m) = parsed(&json).unwrap();
+            space.message(bot.clone(), raw, m);
+        };
+        hear("open", "00");
+        hear("imported", "01");
+        let all = std::mem::take(&mut *all.lock().unwrap());
+        assert!(
+            all.iter()
+                .any(|e| matches!(e, Event::Message { message, .. } if message.card.is_some()))
+        );
+        assert!(!all.iter().any(|e| matches!(e, Event::Gone { .. })));
+        let ended = |e: &Event| matches!(e, Event::Card(Heard::Ended { request, now }) if request == "VP1" && now.imported == Some(1));
+        assert!(all.iter().any(ended));
         let _ = std::fs::remove_dir_all(dir);
     }
 

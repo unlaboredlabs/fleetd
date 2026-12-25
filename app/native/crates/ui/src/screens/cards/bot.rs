@@ -6,7 +6,9 @@ use link::calls::approvals::proposal::{Proposal, Stage, details, repo_text};
 use link::calls::approvals::words::{Tone, Tried, machine};
 use link::calls::approvals::{Act, State as Stands};
 use link::model::BotId;
-use rune::{Align, Color, Cx, El, Icon, Key, LoopSpec, Side, Tx, col, el, row, text};
+use rune::{
+    Align, Beat, Color, Cx, Easing, El, Icon, Key, LoopSpec, Sequence, Side, Tx, col, el, row, text,
+};
 
 use super::frame::{Paper, mix, tint};
 use super::say::Say;
@@ -15,7 +17,7 @@ use crate::State;
 use crate::face::{self, Mood};
 use crate::icons::{self, icon};
 use crate::kit::{self, Kind};
-use crate::theme::{self, QUICK, Weight, radius};
+use crate::theme::{self, QUICK, TRAVEL, Weight, radius};
 
 const HIGH: f32 = 144.0;
 const BOT: f32 = 140.0;
@@ -129,7 +131,7 @@ pub fn card(p: &Paper, made: &Proposal, cx: &mut Cx<State>) -> El {
                     forbidden,
                     open.clone(),
                 ))
-                .child(more(p)),
+                .child(more(p, stage != Stage::Creating)),
         );
     let id = p.request.to_string();
     let mut card = row()
@@ -162,7 +164,7 @@ pub fn card(p: &Paper, made: &Proposal, cx: &mut Cx<State>) -> El {
     if let Some(bot) = open {
         card = card.on_press(move |s: &mut State, _: &mut Tx| s.open_chat(bot.clone(), None));
     }
-    let page = el().w_full().py(12.0).child(card);
+    let page = el().w_full().child(card);
     if !p.own.more {
         return page;
     }
@@ -339,11 +341,25 @@ fn acts(
     all
 }
 
+/// The bar comes 240 ms in: what is made at once never shows one.
+const COMES: &[Beat] = &[
+    Beat::new(0.0).opacity(0.0),
+    Beat::new(0.24).opacity(0.0),
+    Beat::new(0.4)
+        .opacity(1.0)
+        .easing(Easing::cubic(0.22, 1.0, 0.36, 1.0)),
+];
+
 /// How far it is, as git reports it; with nothing to count, a bar that only says it works.
 fn bar(p: &Paper, cx: &Cx<State>, percent: Option<u8>) -> El {
     let t = p.t;
-    let fill = el().h(3.0).radius(1.5).fill(t.accent_fill);
+    let fill = el()
+        .key(p.key("made"))
+        .h(3.0)
+        .radius(1.5)
+        .fill(t.accent_fill);
     let track = el()
+        .key(p.key("bar"))
         .role("progressbar")
         .grow(1.0)
         .min_w(24.0)
@@ -352,11 +368,12 @@ fn bar(p: &Paper, cx: &Cx<State>, percent: Option<u8>) -> El {
         .ml(4.0)
         .radius(1.5)
         .clip_rounded(1.5)
-        .fill(t.hairline);
+        .fill(t.hairline)
+        .looping(LoopSpec::sequence(Sequence::new(COMES)));
     match percent {
         Some(percent) => track
             .range_value(f64::from(percent), 0.0, 100.0)
-            .child(fill.w_frac(f32::from(percent) / 100.0)),
+            .child(fill.w_frac(f32::from(percent) / 100.0).motion(TRAVEL)),
         None if cx.is_reduced_motion() => track.child(fill.w_full().opacity(0.35)),
         None => track.child(fill.w_frac(0.4).looping(LoopSpec::slide(
             1.4,
@@ -366,37 +383,41 @@ fn bar(p: &Paper, cx: &Cx<State>, percent: Option<u8>) -> El {
     }
 }
 
-/// All that Create makes, and where, one press away in every state.
-fn more(p: &Paper) -> El {
+/// All that Create makes, and where, one press away in every state. `alone` with the room beside it: a bar takes that
+/// room itself.
+fn more(p: &Paper, alone: bool) -> El {
     let t = p.t;
     let id = p.request.to_string();
     let color = if p.own.more { t.text } else { t.quiet };
-    row().grow(1.0).justify_end().child(
-        row()
-            .key(p.key("more"))
-            .role("button")
-            .label("Details")
-            .expanded(p.own.more)
-            .focusable(true)
-            .items_center()
-            .gap(3.0)
-            .py(2.0)
-            .pl(if p.wide <= 360.0 { 4.0 } else { 8.0 })
-            .radius(radius::XS)
-            .hover_group()
-            .hover_motion(QUICK, QUICK)
-            .on_press(move |s: &mut State, _: &mut Tx| {
-                let own = s.cards.own(&id);
-                own.more = !own.more;
-            })
-            .child(
-                text("Details")
-                    .font(theme::sm())
-                    .color(color)
-                    .group_color(t.text),
-            )
-            .child(icon(&icons::CHEVRON_DOWN, 12.0, color).group_color(t.text)),
-    )
+    row()
+        .grow(if alone { 1.0 } else { 0.0 })
+        .justify_end()
+        .child(
+            row()
+                .key(p.key("more"))
+                .role("button")
+                .label("Details")
+                .expanded(p.own.more)
+                .focusable(true)
+                .items_center()
+                .gap(3.0)
+                .py(2.0)
+                .pl(if p.wide <= 360.0 { 4.0 } else { 8.0 })
+                .radius(radius::XS)
+                .hover_group()
+                .hover_motion(QUICK, QUICK)
+                .on_press(move |s: &mut State, _: &mut Tx| {
+                    let own = s.cards.own(&id);
+                    own.more = !own.more;
+                })
+                .child(
+                    text("Details")
+                        .font(theme::sm())
+                        .color(color)
+                        .group_color(t.text),
+                )
+                .child(icon(&icons::CHEVRON_DOWN, 12.0, color).group_color(t.text)),
+        )
 }
 
 fn facts(p: &Paper, all: Vec<(&'static str, String)>) -> El {

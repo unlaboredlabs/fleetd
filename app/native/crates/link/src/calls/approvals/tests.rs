@@ -13,6 +13,7 @@ use crate::conn::CallError;
 use crate::json::Json;
 use crate::model::Machine;
 use crate::seal::Secret;
+use crate::shapes::ImportCard;
 use crate::wire::{Shape, Wire};
 
 macro_rules! fixture {
@@ -75,6 +76,7 @@ fn every_card_of_today_says_what_it_is_about() {
         About::Site { .. } => "site",
         About::Tool { .. } => "tool",
         About::Bot(_) => "bot",
+        About::Import { .. } => "import",
         About::Unsaid => "unsaid",
     };
     let kinds: Vec<_> = fixture!("asks").iter().map(kind).collect();
@@ -455,7 +457,8 @@ fn a_double_click_answers_once() {
             },
             Heard::Failed {
                 request: "Q2".into(),
-                code: "machine_offline".into()
+                code: "machine_offline".into(),
+                why: None
             },
         ]
     );
@@ -473,7 +476,8 @@ fn an_answer_that_never_comes_back_is_over_all_the_same() {
         take(&seen),
         [Heard::Failed {
             request: "Q1".into(),
-            code: "offline".into()
+            code: "offline".into(),
+            why: None
         }]
     );
 }
@@ -516,6 +520,92 @@ fn another_workspace_hears_nothing_of_the_last_one() {
     hub.answer(Ok("{}"));
     hub.answer(Ok(r#"{"requests":[]}"#));
     assert_eq!(take(&seen).len(), 2);
+}
+
+/// The two in today's fixtures: they stand in a message, not as its item.
+fn imports() -> Vec<Item> {
+    let file = include_str!("../../../../../../desktop/fixtures/inline/asks.json");
+    let items = Json::parse_str(file).unwrap().get("items").unwrap();
+    let card = |i: Json<'_>| ImportCard::wire(i.get("vaultImport")?);
+    let cards = items.items().unwrap().filter_map(card);
+    cards.map(|c| Item::import(&c).unwrap()).collect()
+}
+
+#[test]
+fn an_import_brings_what_is_ticked_once_and_says_what_it_missed() {
+    let cards = imports();
+    let into: Vec<_> = (cards.iter())
+        .map(|i| match &i.about {
+            About::Import {
+                items, variables, ..
+            } => (items.len(), *variables),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(into, [(2, false), (1, true)]);
+    let (hub, app, seen) = app();
+    let bring = || Act::Import {
+        request: "VP1".into(),
+        items: vec![
+            ("op://Shop/Linen".into(), "Linen House".into()),
+            ("op://Shop/Card".into(), "Mastercard".into()),
+        ],
+    };
+    app.act(bring());
+    app.act(bring());
+    app.act(Act::Dismiss {
+        request: "VP1".into(),
+    });
+    assert_eq!(
+        hub.sent(),
+        [r#"vault_import {"proposalId":"VP1","refs":["op://Shop/Linen","op://Shop/Card"]}"#]
+    );
+    hub.answer(Ok(
+        r#"{"items":[{"itemId":"V1"}],"errors":[{"ref":"op://Shop/Card","message":"It has no number."}]}"#,
+    ));
+    let Some(Heard::Took { now, .. }) = take(&seen).pop() else {
+        panic!()
+    };
+    assert_eq!(
+        words::outcome(&cards[0], &now),
+        Some((
+            Tone::Danger,
+            "Imported 1 item into the vault. Mastercard: It has no number.".into()
+        ))
+    );
+    app.act(Act::Dismiss {
+        request: "VP2".into(),
+    });
+    assert_eq!(
+        hub.sent(),
+        [r#"vault_import {"proposalId":"VP2","dismiss":true}"#]
+    );
+    hub.answer(Ok(r#"{"items":[],"errors":[]}"#));
+    let Some(Heard::Took { now, .. }) = take(&seen).pop() else {
+        panic!()
+    };
+    assert_eq!(
+        words::outcome(&cards[1], &now),
+        Some((Tone::Quiet, "Not imported".into()))
+    );
+    // Nobody answers: the person reads why, in words.
+    app.act(bring());
+    hub.0.lock().unwrap().clear();
+    let Some(Heard::Failed { why, .. }) = take(&seen).pop() else {
+        panic!()
+    };
+    assert!(why.unwrap().starts_with("Not connected"));
+}
+
+#[test]
+fn an_import_with_nothing_in_it_is_no_card() {
+    let read =
+        |json: &str| Item::import(&ImportCard::wire(Json::parse_str(json).unwrap()).unwrap());
+    assert!(read(r#"{"proposalId":"VP1","state":"dismissed","why":"","items":[]}"#).is_none());
+    let card = read(
+        r#"{"proposalId":"VP1","state":"open","why":"x","items":[{"ref":"op://a/b","kind":"login","title":"a\u202eb"}]}"#,
+    );
+    assert!(card.unwrap().hidden);
 }
 
 /// What a machine opens the box with.
@@ -581,7 +671,8 @@ fn only_the_sealed_box_leaves() {
         heard[0],
         Heard::Failed {
             request: "Q3".into(),
-            code: "invalid".into()
+            code: "invalid".into(),
+            why: None
         }
     );
     assert_eq!(

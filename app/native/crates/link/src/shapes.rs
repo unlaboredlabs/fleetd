@@ -101,7 +101,15 @@ wire! {
     }
 
     Remembered = "RememberedItem" { hold "hold": Option<String>, text "text": String, reason "reason": Option<String> }
-    ImportCard = "VaultImportCard" { state "state": String }
+    ImportCard = "VaultImportCard" {
+        proposal "proposalId": Option<String>,
+        state "state": String,
+        why "why": Option<String>,
+        scope "scope": Option<String>,
+        imported "imported": Option<u64>,
+        items "items": Vec<ImportItem>,
+    }
+    ImportItem = "VaultImportCardItem" { at "ref": String, kind "kind": String, title "title": String, site "site": Option<String> }
     Origin = "ChatMentionOrigin" { title "title": String, machine "machineId": String, project "projectId": String, message "messageId": String }
     /// A bot has a title, a person a name.
     MentionIn = "ChatMention" {

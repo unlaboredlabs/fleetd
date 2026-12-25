@@ -25,6 +25,7 @@ pub use item::{
 pub use picker::{Found, Picker};
 
 use crate::seal::Secret;
+pub use crate::shapes::ImportItem;
 use login::Login;
 
 /// What the person did with a card. A secret in it is wiped once it is sealed, or once it can't be.
@@ -50,6 +51,13 @@ pub enum Act {
     },
     /// Nothing is given, for good: who asked hears it.
     End { request: String },
+    /// Brings these of a lead's import, `(where it is in 1Password, its title)`, into the vault.
+    Import {
+        request: String,
+        items: Vec<(String, String)>,
+    },
+    /// Brings none of them.
+    Dismiss { request: String },
     /// Looks in the person's 1Password for a login of `site`.
     Search { request: String, site: String },
     /// First a service account token, sealed to every machine agents run on (`(id, key)`).
@@ -84,10 +92,16 @@ pub enum Heard {
         after: u64,
         now: Now,
     },
-    /// It didn't, or nobody knows: the error's code, the hub's or the link's.
+    /// It didn't, or nobody knows: the error's code, the hub's or the link's. `why`: an import's, in words.
     Failed {
         request: String,
         code: String,
+        why: Option<String>,
+    },
+    /// An import ended, here or elsewhere: its message says so, no request does.
+    Ended {
+        request: String,
+        now: Now,
     },
     Picker {
         request: String,
