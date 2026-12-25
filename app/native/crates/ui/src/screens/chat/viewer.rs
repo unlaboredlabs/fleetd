@@ -118,6 +118,15 @@ pub fn open(s: &mut State, attachment: &str) {
     let Some(at) = shots.iter().position(|(i, _)| i.attachment == attachment) else {
         return;
     };
+    show(s, shots, at);
+}
+
+/// One picture that stands in no message's list: a card's.
+pub fn alone(s: &mut State, image: &Image, caption: &str) {
+    show(s, vec![(image.clone(), caption.into())], 0);
+}
+
+fn show(s: &mut State, shots: Vec<(Image, String)>, at: usize) {
     s.screens.chat.viewing = Some(Viewing {
         shots,
         at,

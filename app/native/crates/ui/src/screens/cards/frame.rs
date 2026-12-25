@@ -40,6 +40,8 @@ pub enum Sign {
     Click,
     Once,
     Blocked,
+    Vault,
+    Variables,
 }
 
 /// The arrow that takes a thing back, crossed out: there is no way back.
@@ -62,6 +64,8 @@ impl Sign {
             Sign::Click => (&icons::MOUSE_POINTER_CLICK, "Last step"),
             Sign::Once => (&icons::TERMINAL, "Runs once"),
             Sign::Blocked => (&icons::SHIELD_ALERT, "Blocked"),
+            Sign::Vault => (&icons::VAULT, "Into the workspace vault"),
+            Sign::Variables => (&icons::KEY_ROUND, "Into the bot's variables"),
         }
     }
 }
@@ -350,6 +354,7 @@ impl Paper<'_> {
     pub fn failure(&self, machine: &str) -> Option<(Tried, String, bool)> {
         let (tried, code) = self.own.failed.as_ref().filter(|_| self.open)?;
         let (words, again) = failure(*tried, code, machine);
+        let words = self.own.why.clone().unwrap_or(words);
         Some((*tried, words, again))
     }
 
@@ -382,9 +387,10 @@ impl Paper<'_> {
         let alone = long.is_none() && aside.is_some() && self.wide < 372.0;
         let left = self.decide(decide, long, under);
         let aside = match aside {
-            Some(Aside::Sealed) if crowded => None,
-            Some(Aside::Sealed) => Some(self.sealed(!narrow)),
-            Some(Aside::Choice(el)) => Some(el),
+            Some(Aside::Sealed(_)) if crowded => None,
+            Some(Aside::Sealed(words)) => Some(self.sealed(words, !narrow)),
+            // As high as the answers, whose line it stands on.
+            Some(Aside::Choice(el)) => Some(el.h(28.0)),
             None => None,
         };
         let mut more = more.map(|m| m.build(self, crowded));
@@ -419,17 +425,13 @@ impl Paper<'_> {
         }
     }
 
-    fn sealed(&self, lock: bool) -> El {
+    fn sealed(&self, words: &str, lock: bool) -> El {
         row()
             .h(28.0)
             .items_center()
             .gap(6.0)
             .children(lock.then(|| icon(&icons::LOCK, 13.0, self.t.quiet)))
-            .child(
-                text("Never shown in the chat")
-                    .font(theme::sm())
-                    .color(self.t.quiet),
-            )
+            .child(text(words).font(theme::sm()).color(self.t.quiet))
     }
 
     fn decide(&self, d: Decide, long: Option<bool>, under: bool) -> El {
@@ -517,8 +519,8 @@ impl Paper<'_> {
 
 /// What goes beside the answers.
 pub enum Aside {
-    /// What is typed is never shown in the chat.
-    Sealed,
+    /// Who never sees what is given, beside a lock.
+    Sealed(&'static str),
     /// A choice that goes with them.
     Choice(El),
 }

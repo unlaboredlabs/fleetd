@@ -131,7 +131,9 @@ fn turn(s: &State) -> Option<&Turn> {
 
 fn waiting(s: &State, now: i64, h24: bool) -> Option<Waiting> {
     let open = |m: &&Message| {
-        m.card.as_deref().is_some_and(|item| s.cards.waits(item)) && to_me(s, m.whom.as_deref())
+        // An import is no request of its bot's: it waits in its message alone.
+        let asks = |item: &Item| !item.imports() && s.cards.waits(item);
+        m.card.as_deref().is_some_and(asks) && to_me(s, m.whom.as_deref())
     };
     let cards: Vec<&Message> = s.messages.iter().filter(open).collect();
     // A line of the bot's memory is asked of each admin: the one for me, loaded or not.
@@ -161,7 +163,10 @@ fn waiting(s: &State, now: i64, h24: bool) -> Option<Waiting> {
     let whole = s.screens.chat.gaps.last().copied().unwrap_or(0);
     let known = s.messages.iter().rev().take_while(|m| m.seq == 0 || m.seq > whole);
     let mut answered = Vec::new();
+    let mut import = false;
     for m in known {
+        // The hub takes an import's words for a question of its bot's.
+        import |= m.card.as_ref().is_some_and(|c| c.imports());
         match (&m.author, &m.reply_to) {
             // An answer to one bubble answers that one, whoever gave it.
             (Author::Human, Some(q)) => {
@@ -186,7 +191,7 @@ fn waiting(s: &State, now: i64, h24: bool) -> Option<Waiting> {
         }
     }
     // Only a page that isn't loaded can hold what it waits for.
-    (s.screens.chat.heard && (s.more || whole > 0)).then(|| Waiting {
+    (!import && s.screens.chat.heard && (s.more || whole > 0)).then(|| Waiting {
         what: "a reply".into(),
         at: Vec::new(),
         questions: false,

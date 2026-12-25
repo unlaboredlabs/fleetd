@@ -20,6 +20,7 @@ mod tests;
 pub(crate) mod waiting;
 
 pub(crate) use super::blocks::code;
+pub(in crate::screens) use picture::offers;
 pub(crate) use steps::took;
 
 use std::cell::RefCell;

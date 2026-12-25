@@ -4,6 +4,7 @@
 use link::calls::approvals::Item;
 use link::json::Json;
 use link::model::{Bot, BotId, Conn, Event, Machine, Message};
+use link::shapes::ImportCard;
 use link::wire::Wire;
 use rune::{Cx, El, ScrollSpec, col, text};
 use ui::State;
@@ -27,6 +28,17 @@ pub const ALL: &[crate::Scene] = &[
         load(s, "asks", &["Q101", "Q103", "Q104", "Q119"])
     }),
     ("cards-secret", |s| load(s, "asks", &["Q115"])),
+    ("cards-click", |s| load(s, "asks", &["Q107"])),
+    ("cards-import", |s| load(s, "asks", &["VP"])),
+    ("cards-new", |s| {
+        load(s, "propose", &["Q61", "Q63", "Q64", "Q66"]);
+        // One clone that counts, one that doesn't yet, and a bot that is there.
+        s.apply(Event::Clone {
+            add_id: "6b1f0c2e-4d7a-4e19-9c3b-000000000001".into(),
+            phase: "receiving".into(),
+            percent: Some(64.0),
+        });
+    }),
 ];
 
 /// The cards of one file, or only these of it.
@@ -48,19 +60,27 @@ fn load(s: &mut State, name: &str, only: &[&str]) {
         ..Machine::default()
     }]));
     s.apply(Event::Features(vec!["secret_skip".into()]));
-    s.apply(Event::Bots(vec![Bot {
-        id: bot.clone(),
-        title: "Storefront".into(),
+    let made = BotId {
+        machine: "devbox".into(),
+        project: "6b1f0c2e-4d7a-4e19-9c3b-000000000006".into(),
+    };
+    let bots = [(&bot, "Storefront"), (&made, "Recipes")].map(|(id, title)| Bot {
+        id: id.clone(),
+        title: title.into(),
         color: "blue".into(),
         shape: "pebble".into(),
         ..Bot::default()
-    }]));
+    });
+    s.apply(Event::Bots(bots.into()));
     s.apply(Event::Opened(bot.clone()));
     let bytes = read(&format!("inline/{name}"));
     let items = Json::parse(&bytes).and_then(|j| j.get("items")?.items());
-    let cards = items.into_iter().flatten().filter_map(Item::wire);
+    let cards = (items.into_iter().flatten()).filter_map(|item| match item.get("vaultImport") {
+        Some(card) => Item::import(&ImportCard::wire(card)?),
+        None => Item::wire(item),
+    });
     let messages = (cards.enumerate())
-        .filter(|(_, card)| only.is_empty() || only.contains(&&*card.request))
+        .filter(|(_, card)| only.is_empty() || only.iter().any(|id| card.request.starts_with(id)))
         .map(|(i, card)| Message {
             id: card.request.clone(),
             seq: i as u64 + 1,
@@ -73,6 +93,19 @@ fn load(s: &mut State, name: &str, only: &[&str]) {
         messages,
         more: false,
     });
+    // The page a click would be on, as today's app gets it.
+    let asks = read("inline-asks");
+    let page = Json::parse(&asks).and_then(|j| {
+        let call = (j.get("calls")?.items()?)
+            .find(|c| c.get("tool").and_then(Json::str).as_deref() == Some("attachment_get"))?;
+        let file = call.get("outcome")?.get("output")?.get("dataB64")?.str()?;
+        link::b64::decode(&file)
+    });
+    s.apply(Event::Image {
+        attachment: "F907".into(),
+        bytes: page.expect("the picture"),
+    });
+    s.screens.chat.pictures.wait();
 }
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
