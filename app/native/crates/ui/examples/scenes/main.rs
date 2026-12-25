@@ -4,6 +4,7 @@
 mod automations;
 mod blocks;
 mod cards;
+mod connections;
 mod factory;
 mod files;
 mod find;
@@ -20,6 +21,7 @@ mod screens;
 mod settings;
 mod skills;
 mod time;
+mod vault;
 
 use rune::{App, AppSpec, Cx, El};
 use ui::State;
@@ -52,6 +54,7 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
     fixture::poll(s, now, tx)
         | models::poll(s, now, tx)
         | ui::poll(s, now, tx)
+        | vault::poll(s, tx)
         | settings::admin::poll(s)
         | panel::poll(s, tx)
 }
@@ -98,8 +101,10 @@ fn main() {
             skills::ALL,
             settings::ALL,
             models::ALL,
+            connections::ALL,
             factory::ALL,
             time::ALL,
+            vault::ALL,
             pages::ALL,
             screens::ALL,
         ]

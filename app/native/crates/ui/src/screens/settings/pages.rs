@@ -236,8 +236,11 @@ pub static PAGES: [Entry; 24] = [
             find("accounts.plans", "Your AI accounts", &["claude account", "google account", "antigravity account", "openai account", "chatgpt", "grok", "plan", "subscription", "sign in"]).only(models::with_plans),
             find("hubs.hub", "Workspace", &["pair", "connection", "disconnect", "key", "server", "rename", "name", "label", "colour", "color", "remove", "restart"]).only(one),
             find("hubs.add", "Add a workspace", &["pair", "another workspace", "second workspace", "another hub", "connect", "personal", "work"]),
+            find("github.account", "Your GitHub", &["github", "connect", "pr", "pull request", "sign in", "token"]),
             find("devices", "Your devices", &["phone", "signed in", "keys", "sign out"]).about("Account: the devices signed in as you, and Pair a phone"),
             find("devices.pair", "Pair a phone", &["iphone", "android", "mobile", "qr", "scan", "code"]),
+            find("onepassword", "1Password", &["one password", "password", "logins", "sign in", "vault", "fill", "credentials"]),
+            find("onepassword.token", "1Password service account", &["1password", "token", "ops_", "OP_SERVICE_ACCOUNT_TOKEN", "vault", "test"]),
         ]),
     page(Page::Memory, "Memory", At::Index(Section::Personal), all, bots::memory)
         .about("How you work, as the leads remember it: yours alone")
@@ -286,8 +289,7 @@ pub static PAGES: [Entry; 24] = [
             find("admin.github", "GitHub App", &["app", "manifest", "installation", "webhook", "workspace accounts"]),
             find("admin.gitcafe", "GitCafe", &["git.cafe", "app", "connect", "repos", "disconnect"]).only(own),
             find("admin.origin", "Origin", &["cursor", "app", "connect", "repos", "disconnect"]).only(own),
-        ])
-        .unwritten(),
+        ]),
     page(Page::Machines, "Machines", At::Index(Section::Workspace), admin, machines::page)
         .about("Add a machine, its roles, max agents, updates, share links")
         .also(&["machine", "computer", "box", "repair", "remove", "devices"])
@@ -316,8 +318,7 @@ pub static PAGES: [Entry; 24] = [
         .finds(&[
             find("vault.import", "Import from 1Password", &["one password", "vault", "logins", "cards"]),
             find("hub.vault", "Vault key", &["recovery code", "rotate", "unlock", "passphrase", "locked"]).only(admin),
-        ])
-        .unwritten(),
+        ]),
     page(Page::Usage, "Usage", At::Index(Section::Administration), admin, admin::usage)
         .about("Time and spend by person and bot")
         .also(&["stats", "statistics", "activity", "who uses", "per person", "per member", "agent hours", "merged", "spend", "cost", "analytics"]),
@@ -356,8 +357,7 @@ pub static PAGES: [Entry; 24] = [
         ])
         .unwritten(),
     page(Page::BotVault, "Bot variables", At::Under(Page::Bot), has_vault, vault::of_bot)
-        .also(&["vault", "env", ".env", "secrets", "api key", "token"])
-        .unwritten(),
+        .also(&["vault", "env", ".env", "secrets", "api key", "token"]),
     page(Page::BotMemory, "Memory", At::Bot, has_bot, bots::of_bot)
         .also(&["bot memory", "rules", "project", "review", "reviewer", "skills", "held", "keep", "approve"])
         .finds(&[

@@ -1,8 +1,11 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { buildHour, saveHour } from "../src/hub/time/hours.ts";
+import { kindCode } from "../src/hub/time/kinds.ts";
+import { closeLeftParks, projectSome } from "../src/hub/time/project.ts";
 import { answer } from "../src/hub/time/reads.ts";
 import { DAY, HOUR, prune, resetHours, spansRevision, write } from "../src/hub/time/store.ts";
+import { events } from "../src/hub/store/events.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import { Registry } from "../src/hub/api/registry.ts";
 import { caller, testHub } from "./hub-helpers.ts";
@@ -684,6 +687,254 @@ test("one command's, one check's or a finding's own steps are found past the fir
       tool: "time_spans", caller: { ...caller("read", true), grants: [{ role: "read", machines: ["other"] }] }, now,
       input: { scope: { kind: "fleet" }, filters: { machineId: "devbox" }, since },
     } as never)).toThrow();
+  } finally {
+    done();
+  }
+});
+
+test("open spans in whole UTC days count in agentMs, byCategory, compare, and every table without exceeding the total", () => {
+  const { hub, done } = testHub();
+  const c = hub.db.conn;
+  const iso = (ms: number) => new Date(ms).toISOString();
+  try {
+    const day0 = Math.floor(hub.clock.now() / DAY) - 14;
+    const now = (day0 + 14) * DAY + 12 * HOUR;
+    const curSince = now - 7 * DAY;
+    const cmpSince = now - 14 * DAY;
+    const cmpUntil = curSince;
+    const openParkStart = (day0 + 11) * DAY + 6 * HOUR; // inside whole UTC days of current period
+    const openWaitStart = (day0 + 11) * DAY + 8 * HOUR;
+    const cmpOpenStart = (day0 + 3) * DAY + 5 * HOUR; // inside whole UTC days of compare period
+
+    hub.db.transaction((conn) => {
+      conn
+        .query("INSERT INTO workstreams (machine_id, project_id, state, data) VALUES ('devbox', 'bot-a', 'active', '{}')")
+        .run();
+      write(conn, {
+        src: "n:devbox",
+        srcKey: "closed-model",
+        lane: "t-closed",
+        ids: { machineId: "devbox", projectId: "bot-a", workstreamId: "W1", threadId: "t-closed", role: "implementer", profile: "opus" },
+        kind: "model.message",
+        status: "ok",
+        startMs: (day0 + 10) * DAY + HOUR,
+        endMs: (day0 + 10) * DAY + HOUR + 10_000,
+      });
+      write(conn, {
+        src: "h",
+        srcKey: "open-park",
+        lane: "thread:devbox/th-park",
+        ids: { machineId: "devbox", projectId: "bot-a", workstreamId: "W1", threadId: "th-park", role: "implementer", profile: "gemini-4-neon-low" },
+        kind: "park.usage",
+        status: "ok",
+        startMs: openParkStart,
+      });
+      write(conn, {
+        src: "h",
+        srcKey: "open-wait",
+        lane: "requests:W1",
+        ids: { machineId: "devbox", projectId: "bot-a", workstreamId: "W1", role: "lead", profile: "opus" },
+        kind: "wait.request",
+        status: "ok",
+        startMs: openWaitStart,
+        extra: { key: "API_KEY" },
+      });
+      write(conn, {
+        src: "h",
+        srcKey: "cmp-open-park",
+        lane: "thread:devbox/th-cmp",
+        ids: { machineId: "devbox", projectId: "bot-a", workstreamId: "W1", threadId: "th-cmp", role: "implementer", profile: "gemini-4-neon-low" },
+        kind: "park.usage",
+        status: "ok",
+        startMs: cmpOpenStart,
+      });
+      const liveHour = Math.floor(now / HOUR);
+      for (let h = Math.floor(cmpSince / HOUR); h < liveHour; h++) saveHour(conn, buildHour(conn, h), now);
+    });
+
+    type BreakdownOut = {
+      agentMs: number;
+      byCategory: { cat: string; ms: number }[];
+      byProfile?: { profile: string; agentMs: number }[];
+      humanWait: { totalMs: number };
+      compare?: { agentMs: number; byCategory: { cat: string; ms: number }[] };
+    };
+    const check = (out: BreakdownOut, label: string) => {
+      expect(out.byCategory.reduce((s, x) => s + x.ms, 0), `${label} byCategory`).toBe(out.agentMs);
+      expect((out.byProfile ?? []).reduce((s, x) => s + x.agentMs, 0), `${label} byProfile`).toBeLessThanOrEqual(out.agentMs);
+      const humanMs = out.byCategory.find((x) => x.cat === "human")?.ms ?? 0;
+      expect(out.humanWait.totalMs, `${label} humanWait`).toBeLessThanOrEqual(humanMs);
+      if (out.compare) {
+        expect(out.compare.byCategory.reduce((s, x) => s + x.ms, 0), `${label} compare`).toBe(out.compare.agentMs);
+      }
+    };
+
+    const expectedOpenPark = now - openParkStart;
+    const expectedOpenWait = now - openWaitStart;
+    const expectedTotal = 10_000 + expectedOpenPark + expectedOpenWait;
+    const expectedCmp = cmpUntil - cmpOpenStart;
+
+    const scopes = [
+      { name: "fleet", input: { scope: { kind: "fleet" as const }, since: iso(curSince), compare: { since: iso(cmpSince), until: iso(cmpUntil) } } },
+      { name: "project", input: { scope: { kind: "project" as const, projectRef: { machineId: "devbox", projectId: "bot-a" } }, since: iso(curSince), compare: { since: iso(cmpSince), until: iso(cmpUntil) } } },
+      { name: "machine", input: { scope: { kind: "machine" as const, machineId: "devbox" }, since: iso(curSince), compare: { since: iso(cmpSince), until: iso(cmpUntil) } } },
+      { name: "lead", input: { scope: { kind: "lead" as const, projectRef: { machineId: "devbox", projectId: "bot-a" } }, since: iso(curSince), compare: { since: iso(cmpSince), until: iso(cmpUntil) } } },
+      { name: "role", input: { scope: { kind: "fleet" as const }, filters: { role: "implementer" as const }, since: iso(curSince), compare: { since: iso(cmpSince), until: iso(cmpUntil) } } },
+      { name: "order", input: { scope: { kind: "order" as const, workstreamId: "W1" }, since: iso(curSince), compare: { since: iso(cmpSince), until: iso(cmpUntil) } } },
+    ];
+
+    for (const tc of scopes) {
+      const fast = answer(c, { tool: "time_breakdown", caller: caller("read"), now, input: tc.input }, false) as BreakdownOut;
+      const slow = answer(c, { tool: "time_breakdown", caller: caller("read"), now, input: tc.input }, true) as BreakdownOut;
+      expect(fast, tc.name).toEqual(slow);
+      check(fast, tc.name);
+      if (tc.name === "fleet" || tc.name === "project" || tc.name === "machine" || tc.name === "order") {
+        expect(fast.agentMs, `${tc.name} total`).toBe(expectedTotal);
+        expect(fast.compare?.agentMs, `${tc.name} compare`).toBe(expectedCmp);
+      } else if (tc.name === "lead") {
+        expect(fast.agentMs, "lead total").toBe(expectedOpenWait);
+      } else if (tc.name === "role") {
+        expect(fast.agentMs, "role total").toBe(10_000 + expectedOpenPark);
+        expect(fast.agentMs).toBeLessThanOrEqual(expectedTotal);
+      }
+    }
+  } finally {
+    done();
+  }
+});
+
+test("park.usage closes on task end/restart, order close, repeated usage_limited, and lead restart", () => {
+  const { hub, done } = testHub();
+  const c = hub.db.conn;
+  const now = hub.clock.now();
+  const iso = (ms: number) => new Date(ms).toISOString();
+  try {
+    hub.db.transaction((conn) => {
+      conn.query("INSERT INTO workstreams (machine_id, project_id, state, data) VALUES ('devbox', 'bot-a', 'active', '{}')").run();
+      conn.query("INSERT INTO workstreams (machine_id, project_id, state, data) VALUES ('devbox', 'bot-b', 'active', '{}')").run();
+      conn
+        .query("INSERT INTO tasks (machine_id, project_id, workstream_id, state, thread_id, data) VALUES ('devbox', 'bot-a', 'W1', 'running', 'th-cancel', '{}')")
+        .run();
+      conn
+        .query("INSERT INTO tasks (machine_id, project_id, workstream_id, state, thread_id, data) VALUES ('devbox', 'bot-a', 'W1', 'running', 'th-restart-1', '{}')")
+        .run();
+      conn
+        .query("INSERT INTO tasks (machine_id, project_id, workstream_id, state, thread_id, data) VALUES ('devbox', 'bot-b', 'W2', 'running', 'th-order-done', '{}')")
+        .run();
+      conn
+        .query("INSERT INTO tasks (machine_id, project_id, workstream_id, state, thread_id, data) VALUES ('devbox', 'bot-a', 'W1', 'running', 'th-still-parked', '{}')")
+        .run();
+      conn
+        .query("INSERT INTO leads (machine_id, project_id, thread_id, started_at, session_generation) VALUES ('devbox', 'bot-a', 'th-lead-1', ?1, 1)")
+        .run(iso(now));
+    });
+
+    const log = (
+      offset: number,
+      type: Parameters<ReturnType<typeof events>["append"]>[0]["type"],
+      extra: { machineId?: string; projectId?: string; threadId?: string } = {},
+      data: Record<string, unknown> = {},
+    ) => {
+      events(hub).append({
+        at: iso(now + offset),
+        type,
+        summary: type,
+        machineId: extra.machineId ?? "devbox",
+        ...(extra.projectId ? { projectId: extra.projectId } : {}),
+        ...(extra.threadId ? { threadId: extra.threadId } : {}),
+        data,
+      });
+    };
+
+    log(1, "workstream.created", { projectId: "bot-b" }, { workstreamId: "W2" });
+    log(10, "thread.usage_limited", { threadId: "th-cancel" });
+    log(20, "thread.usage_limited", { threadId: "th-cancel" });
+    log(30, "task.cancelled", {}, { taskId: "T1" });
+    log(40, "thread.usage_limited", { threadId: "th-restart-1" });
+    log(50, "task.started", { threadId: "th-restart-2" }, { taskId: "T2" });
+    log(60, "thread.usage_limited", { threadId: "th-order-done" });
+    log(70, "workstream.done", { projectId: "bot-b" }, { workstreamId: "W2" });
+    log(80, "thread.usage_limited", { threadId: "th-lead-1" });
+    log(90, "lead.started", { projectId: "bot-a", threadId: "th-lead-2" }, { sessionGeneration: 2 });
+    log(100, "thread.usage_limited", { threadId: "th-still-parked" });
+
+    while (projectSome(hub, 10_000)) {}
+
+    const rows = c
+      .query<{ thread_id: string | null; start_ms: number; end_ms: number | null }, [number]>(
+        "SELECT thread_id, start_ms, end_ms FROM time_spans WHERE kind = ?1 ORDER BY start_ms, id",
+      )
+      .all(kindCode("park.usage"));
+    expect(rows).toEqual([
+      { thread_id: "th-cancel", start_ms: now + 10, end_ms: now + 20 },
+      { thread_id: "th-cancel", start_ms: now + 20, end_ms: now + 30 },
+      { thread_id: "th-restart-1", start_ms: now + 40, end_ms: now + 50 },
+      { thread_id: "th-order-done", start_ms: now + 60, end_ms: now + 70 },
+      { thread_id: "th-lead-1", start_ms: now + 80, end_ms: now + 90 },
+      { thread_id: "th-still-parked", start_ms: now + 100, end_ms: null },
+    ]);
+
+    // Simulate pre-fix orphaned open park.usage spans and verify closeLeftParks repairs them without closing the still-parked one.
+    hub.db.transaction((conn) => {
+      conn
+        .query("INSERT INTO tasks (machine_id, project_id, workstream_id, state, thread_id, ended_at, data) VALUES ('devbox', 'bot-a', 'W1', 'cancelled', 'th-ended-orphan', ?1, '{}')")
+        .run(iso(now + 250));
+      conn
+        .query("INSERT INTO tasks (machine_id, project_id, workstream_id, state, thread_id, data) VALUES ('devbox', 'bot-a', 'W1', 'running', 'th-moved-new', ?1)")
+        .run(JSON.stringify({ startedAt: iso(now + 260) }));
+      conn.query("UPDATE leads SET thread_id = 'th-lead-2', started_at = ?1 WHERE machine_id = 'devbox' AND project_id = 'bot-a'").run(iso(now + 280));
+      write(conn, {
+        src: "h",
+        srcKey: "park/devbox/th-ended-orphan/9001",
+        kind: "park.usage",
+        startMs: now + 200,
+        ids: { machineId: "devbox", projectId: "bot-a", workstreamId: "W1", taskId: "T5", threadId: "th-ended-orphan", role: "implementer" },
+        lane: "thread:devbox/th-ended-orphan",
+        status: "ok",
+      });
+      write(conn, {
+        src: "h",
+        srcKey: "park/devbox/th-moved-old/9002",
+        kind: "park.usage",
+        startMs: now + 210,
+        ids: { machineId: "devbox", projectId: "bot-a", workstreamId: "W1", taskId: "T6", threadId: "th-moved-old", role: "implementer" },
+        lane: "thread:devbox/th-moved-old",
+        status: "ok",
+      });
+      write(conn, {
+        src: "h",
+        srcKey: "park/devbox/th-closed-order-orphan/9003",
+        kind: "park.usage",
+        startMs: now + 65,
+        ids: { machineId: "devbox", projectId: "bot-b", workstreamId: "W2", threadId: "th-closed-order-orphan", role: "implementer" },
+        lane: "thread:devbox/th-closed-order-orphan",
+        status: "ok",
+      });
+      write(conn, {
+        src: "h",
+        srcKey: "park/devbox/th-lead-old/9004",
+        kind: "park.usage",
+        startMs: now + 220,
+        ids: { machineId: "devbox", projectId: "bot-a", threadId: "th-lead-old", role: "lead" },
+        lane: "thread:devbox/th-lead-old",
+        status: "ok",
+      });
+      closeLeftParks(conn);
+    });
+
+    const repaired = c
+      .query<{ thread_id: string | null; end_ms: number | null }, [number, number]>(
+        "SELECT thread_id, end_ms FROM time_spans WHERE kind = ?1 AND start_ms >= ?2 ORDER BY start_ms, id",
+      )
+      .all(kindCode("park.usage"), now + 65);
+    expect(repaired).toEqual([
+      { thread_id: "th-closed-order-orphan", end_ms: now + 70 },
+      { thread_id: "th-lead-1", end_ms: now + 90 },
+      { thread_id: "th-still-parked", end_ms: null },
+      { thread_id: "th-ended-orphan", end_ms: now + 250 },
+      { thread_id: "th-moved-old", end_ms: now + 260 },
+      { thread_id: "th-lead-old", end_ms: now + 280 },
+    ]);
   } finally {
     done();
   }
