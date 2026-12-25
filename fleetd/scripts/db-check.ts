@@ -16,6 +16,7 @@ import { MIGRATIONS } from "../src/gen/migrations.ts";
 import { HubDb } from "../src/hub/store/db.ts";
 import { migrate, REWRITTEN, userVersion } from "../src/hub/store/migrations.ts";
 import { NodeStore } from "../src/node/sessions/store.ts";
+import { SCHEMA_VERSION } from "../src/node/sessions/disk-ops.ts";
 
 const [hubPath, nodePath] = process.argv.slice(2);
 if (!hubPath) {
@@ -94,11 +95,11 @@ try {
     if (!existsSync(nodePath)) differ(`node: no ${nodePath}`);
     else {
       const node = readOnly(nodePath);
-      const store = new NodeStore(join(scratch, "sessions.sqlite"));
+      const store = await NodeStore.open(join(scratch, "sessions.sqlite"));
       compare("node schema", schema(node), schema(store.db));
-      const [have, want] = [userVersion(node), userVersion(store.db)];
+      const [have, want] = [userVersion(node), SCHEMA_VERSION];
       if (have !== want) differ(`node: user_version is ${have}, a fresh store's ${want}`);
-      store.close();
+      await store.close();
       node.close();
     }
   }

@@ -32,8 +32,9 @@ describe("macPersonalTcc", () => {
         requestAccessibility: () => true,
         requestScreenRecording: () => false,
       },
+      systemVersion: "27.0.1",
     });
-    expect(status).toEqual({ supported: true, accessibility: true, screenRecording: false });
+    expect(status).toEqual({ supported: true, accessibility: true, screenRecording: false, macOS: 27 });
   });
 
   test("requests native permission and opens System Settings pane when still denied", async () => {
@@ -52,6 +53,7 @@ describe("macPersonalTcc", () => {
     };
     await requestMacPersonalPermission("accessibility", {
       platform: "darwin",
+      systemVersion: "26.1",
       addon,
       openExternal: (url) => {
         opened.push(url);
@@ -59,6 +61,7 @@ describe("macPersonalTcc", () => {
     });
     await requestMacPersonalPermission("screen_recording", {
       platform: "darwin",
+      systemVersion: "26.1",
       addon,
       openExternal: (url) => {
         opened.push(url);
@@ -75,6 +78,7 @@ describe("macPersonalTcc", () => {
     const opened: string[] = [];
     const res = await requestMacPersonalPermission("accessibility", {
       platform: "darwin",
+      systemVersion: "26.1",
       addon: {
         status: () => ({ accessibility: true, screenRecording: true }),
         requestAccessibility: () => true,
@@ -84,7 +88,7 @@ describe("macPersonalTcc", () => {
         opened.push(url);
       },
     });
-    expect(res).toEqual({ supported: true, accessibility: true, screenRecording: true });
+    expect(res).toEqual({ supported: true, accessibility: true, screenRecording: true, macOS: 26 });
     expect(opened).toEqual([]);
   });
 });

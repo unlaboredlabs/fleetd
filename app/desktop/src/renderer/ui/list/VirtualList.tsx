@@ -300,7 +300,13 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
         // Ignore 0x0 reports from content-visibility: hidden pooled chats so cached rows stay mounted and laid out.
         if (rw <= 0 || rh <= 0) return;
         if (rw !== widthRef.current || rh !== heightRef.current) {
+          // A phone's keyboard takes the view's foot, and turning it all of the view: a reader at the end stays there.
+          const stays = followRef.current === true && instance.options.scrollEndThreshold >= 0 && !wasFarAway.current;
           apply(rw, rh, true);
+          if (stays) {
+            el.scrollTop = el.scrollHeight;
+            holdScroll(instance);
+          }
         } else if (rectKey !== "") {
           lastViewportRects.set(rectKey, { width: rw, height: rh });
         }

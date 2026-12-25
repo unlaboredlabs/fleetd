@@ -21,12 +21,12 @@ import { type CheckRun, jobOf, TRAIN_CONTEXT, workflowRun } from "./github.ts";
 import { hostApi, supported } from "./host_api.ts";
 import { pastRerun, rerunsJobs } from "./host_rules.ts";
 import { batchNames, defaultBase, gatedName, workflows } from "./next.ts";
-import { NOT_THE_MERGES } from "./main_ci.ts";
+import { checkOutcomes, NOT_THE_MERGES } from "./main_ci.ts";
 import type { Watch } from "./records.ts";
 import { askAgain } from "./rerun.ts";
 import { type Fast, isRed, short } from "./rules.ts";
 import { TRAIN_BY, type Train, writersBranch } from "./service.ts";
-import { blame, repoVerifying, seenOf } from "./verify.ts";
+import { blame, repoVerifying } from "./verify.ts";
 
 /** A merged commit is watched at least this long, so checks that start late are seen. */
 const WATCH_SETTLE_MS = 5 * 60_000;
@@ -163,6 +163,66 @@ export async function watchFinished(t: Train, repo: string, base: string, merged
 }
 
 /**
+ * Closes open train-opened fix orders whose failing check(s) have since passed on a newer commit on `base`
+ * when nothing is running in them (and they are not marked as incidents), or wakes the lead once if they are busy.
+ */
+export async function healFixOrders(t: Train, repo: string, base: string): Promise<void> {
+  const passed = t.sync.passedChecks(repo);
+  if (Object.keys(passed).length === 0) return;
+  const rows = t.records.fixOrders(repo);
+  if (rows.length === 0) return;
+  const byOrder = new Map<string, { checks: Set<string>; shas: Set<string>; latestMs: number; healed: boolean }>();
+  for (const r of rows) {
+    let g = byOrder.get(r.workstreamId);
+    if (!g) {
+      g = { checks: new Set(), shas: new Set(), latestMs: r.commitMs, healed: false };
+      byOrder.set(r.workstreamId, g);
+    }
+    g.checks.add(r.checkName);
+    g.shas.add(r.sha.toLowerCase());
+    if (r.commitMs > g.latestMs) g.latestMs = r.commitMs;
+    if (r.healedAtMs !== null) g.healed = true;
+  }
+  for (const [orderId, group] of byOrder) {
+    const w = t.host.workstream(orderId);
+    if (!w?.open || !w.fromFix) continue;
+    const hits: [string, string][] = [];
+    let allPassed = true;
+    for (const check of group.checks) {
+      const hit = passed[check];
+      if (!hit || group.shas.has(hit.sha) || hit.atMs <= group.latestMs) {
+        allPassed = false;
+        break;
+      }
+      hits.push([check, short(hit.sha)]);
+    }
+    if (!allPassed || hits.length === 0) continue;
+    const summary =
+      hits.length === 1
+        ? `\`${hits[0]![0]}\` passed on ${base} (${hits[0]![1]}).`
+        : `${hits.map(([name, sha]) => `\`${name}\` (${sha})`).join(", ")} passed on ${base}.`;
+    if (!t.host.orderBusy(w.projectRef, orderId) && !w.incident && t.host.closeOrder) {
+      try {
+        await t.host.closeOrder(w.projectRef, orderId, `${summary} Main is green for this check now; no fix needed.`);
+        console.info(`train: closed idle fix order ${orderId} on ${repo}: ${summary}`);
+        continue;
+      } catch (error) {
+        console.warn(`train: idle fix order ${orderId} on ${repo} not closed: ${(error as Error).message}`);
+      }
+    }
+    if (!group.healed) {
+      const line = `${summary} Fix order ${orderId} may no longer be needed; close it if nothing is left to do.`;
+      try {
+        await t.host.wakeLead(w.projectRef, line, undefined, orderId);
+        t.records.markFixOrderHealed(repo, orderId, t.nowMs());
+      } catch (error) {
+        console.warn(`train: lead not woken about healed fix order ${orderId} on ${repo}: ${(error as Error).message}`);
+      }
+    }
+  }
+}
+
+/**
  * Each pass: every watched commit's checks read, each new failure re-run once or given its fix order on the default
  * branch (or told to the base PR's writer on another open PR's branch; `failedCheck`), and the watch ended once they
  * all finished and no re-run is still to show.
@@ -178,7 +238,19 @@ export async function watchPass(t: Train, repo: string): Promise<void> {
     t.warnHourly(["watch.default_branch", repo], message, `train: default branch of ${repo} not read for watch: ${message}`);
     return;
   }
+  // Iterate newest-first so checks that passed, are still running, finished red, or opened a fix order on a newer
+  // watched commit inform older watched commits in the same pass without extra GitHub calls.
+  const newerPending = new Set<string>();
+  const newerRed = new Set<string>();
+  const newerOrdered = new Set<string>();
+  const rerunningChecks = new Set<string>();
   for (const w of list) {
+    if (w.base === def) {
+      for (const name of rerunning(t, repo, w.sha)) rerunningChecks.add(name);
+    }
+  }
+  let recordedPass = false;
+  for (const w of [...list].reverse()) {
     const now = t.nowMs();
     if (now - w.sinceMs >= WATCH_MAX_MS) {
       t.records.endWatch(repo, w.sha);
@@ -198,6 +270,11 @@ export async function watchPass(t: Train, repo: string): Promise<void> {
       continue;
     }
     recovered(t, w, runs);
+    let outcomes: ReturnType<typeof checkOutcomes> | undefined;
+    if (isDefault) {
+      outcomes = checkOutcomes(runs);
+      if (t.sync.recordPassed(repo, w.sha, w.sinceMs, outcomes.passed)) recordedPass = true;
+    }
     const events: Events = { read: undefined };
     // The workflow runs it re-ran a job of in this pass: going again, though `runs` read them done.
     const reranNow = new Set<number>();
@@ -206,9 +283,13 @@ export async function watchPass(t: Train, repo: string): Promise<void> {
     // then verify" is.
     const failed = failedAfter(runs, fast, batch, w.untested || repoVerifying(t, repo, w.projectRef));
     if (isDefault) {
+      const thisRed = new Set<string>();
+      const thisOrdered = new Set<string>();
       for (const [check, onBatch] of failed) {
-        if (await failedCheck(t, w, check, onBatch, runs, events, reranNow, true)) waiting = true;
+        if (await failedCheck(t, w, check, onBatch, runs, events, reranNow, true, undefined, newerPending, newerRed, rerunningChecks, newerOrdered, thisRed, thisOrdered)) waiting = true;
       }
+      for (const name of thisRed) newerRed.add(name);
+      for (const name of thisOrdered) newerOrdered.add(name);
     } else if (failed.length > 0) {
       const seenAll = t.records.watchChecks(repo, w.sha);
       const unhandled = failed.filter(([check]) => !nonDefaultSettled(seenAll, check));
@@ -229,9 +310,13 @@ export async function watchPass(t: Train, repo: string): Promise<void> {
         }
       }
     }
+    if (outcomes) {
+      for (const name of outcomes.pending) newerPending.add(name);
+    }
     const done = runs.every((r) => r.status === "completed");
     if (done && !waiting && now - w.sinceMs >= WATCH_SETTLE_MS) t.records.endWatch(repo, w.sha);
   }
+  if (recordedPass) await healFixOrders(t, repo, def);
 }
 
 /** Whether a check on a non-default branch has already been settled for `check`. */
@@ -361,6 +446,12 @@ async function failedCheck(
   reranNow: Set<number>,
   isDefault: boolean,
   toTell?: BasePrFailure[],
+  newerPending?: ReadonlySet<string>,
+  newerRed?: ReadonlySet<string>,
+  rerunningChecks?: Set<string>,
+  newerOrdered?: ReadonlySet<string>,
+  thisRed?: Set<string>,
+  thisOrdered?: Set<string>,
 ): Promise<boolean> {
   const { repo, sha } = w;
   const name = check.name;
@@ -369,11 +460,18 @@ async function failedCheck(
   const seen = t.records.watchChecks(repo, sha).filter((s) => s.name === name);
   if (seen.some((s) => s.did === FIXING || s.did === FLAKY || s.did === TOLD || s.did === SKIPPED)) return false;
   const due = isDefault && seen.some((s) => s.did === ORDER_DUE);
-  if (due) {
-    const ci = t.mainCi(repo);
-    if (ci?.sha && ci.sha !== sha && ci.asOfMs >= w.sinceMs && seenOf(ci.runs, name)[0] === "green") {
+  const mine = seen.find((s) => s.runId === check.id);
+  if (mine && !due && mine.did !== RERAN) return false;
+  if (isDefault) {
+    const newer = t.sync.newerCheckStatus(repo, name, sha, w.sinceMs);
+    if (newer === "passed") {
+      console.info(`train: ${name} failed on older commit ${repo}@${sha}, but already passed on a newer commit on ${w.base}; no fix order`);
       t.records.putWatchCheck(repo, sha, name, 0, SKIPPED, now);
       return false;
+    }
+    if (!newerRed?.has(name) && (newer === "pending" || newerPending?.has(name))) {
+      thisRed?.add(name);
+      return true;
     }
   }
   const report = (reran: boolean): Promise<boolean> | boolean => {
@@ -381,13 +479,12 @@ async function failedCheck(
       toTell?.push({ check, reran });
       return false;
     }
-    return fixOrder(t, w, check, reran, onBatch);
+    return fixOrder(t, w, check, reran, onBatch, false, thisOrdered);
   };
-  const mine = seen.find((s) => s.runId === check.id);
   if (mine && !due) {
-    if (mine.did !== RERAN) return false;
     if (now - mine.atMs < RERUN_SHOW_MS) return true;
     console.warn(`train: ${name} re-run after the merge of ${repo}@${sha} never showed; ${isDefault ? "opening its fix order" : "telling the base PR's writer"}`);
+    thisRed?.add(name);
     return report(true);
   }
   const reran = seen.some((s) => s.did === RERAN);
@@ -411,15 +508,33 @@ async function failedCheck(
     }
   }
   if (isDefault) {
-    const known = t.records.fixOrder(repo, name);
-    const order = known && t.host.workstream(known.order);
-    if (order?.open) {
-      await attachFailure(t, repo, sha, [name], order);
+    if (newerOrdered?.has(name)) {
+      t.records.putWatchCheck(repo, sha, name, 0, SKIPPED, now);
       return false;
     }
-    if (due) return fixOrder(t, w, check, reran, onBatch, true);
+    const known = t.records.fixOrder(repo, name);
+    const order = known && t.host.workstream(known.order);
+    if (known && order?.open) {
+      if (known.commitMs > w.sinceMs && known.sha !== sha) {
+        t.records.putWatchCheck(repo, sha, name, 0, SKIPPED, now);
+        return false;
+      }
+      await attachFailure(t, repo, sha, [name], order, w.sinceMs);
+      return false;
+    }
+    if (due) {
+      thisRed?.add(name);
+      return fixOrder(t, w, check, reran, onBatch, true, thisOrdered);
+    }
   }
-  if (reran) return report(true);
+  if (reran) {
+    thisRed?.add(name);
+    return report(true);
+  }
+  if (isDefault && rerunningChecks?.has(name)) {
+    thisRed?.add(name);
+    return true;
+  }
   if (!rerunsJobs(repo)) {
     // Its whole run goes again, or its reporter is asked for it: the checks read as running until that result is in.
     // Asked for before, it reads as failed only with a red result since, or none in time (`unshown`).
@@ -434,11 +549,16 @@ async function failedCheck(
       return out.busy || report(false);
     }
     if (run !== undefined) reranNow.add(run);
+    if (isDefault) for (const r of beside) rerunningChecks?.add(r.name);
+    thisRed?.add(name);
     return true;
   }
   // A check no Actions job reports: nothing re-runs it.
   const job = jobOf(check);
-  if (job === undefined) return report(false);
+  if (job === undefined) {
+    thisRed?.add(name);
+    return report(false);
+  }
   // Every failed job of its workflow run goes again at once, with the jobs that need them: a gate job that only reports a
   // shard's result never re-runs alone, red again with no test run again (W1096).
   try {
@@ -446,21 +566,24 @@ async function failedCheck(
     else supported(await hostApi(t, repo).rerunJob(repo, job), "run one check again");
   } catch (error) {
     console.warn(`train: ${name} failed after the merge of ${repo}@${sha} and GitHub refused its re-run; ${isDefault ? "opening its fix order" : "telling the base PR's writer"}: ${(error as Error).message}`);
+    thisRed?.add(name);
     return report(false);
   }
   const again = run === undefined ? [check] : runs.filter((r) => workflowRun(r) === run && isRed(r) && r.conclusion !== "cancelled");
   console.info(`train: ${name} failed after the merge of ${repo}@${sha}; re-ran ${run !== undefined ? `the failed jobs of workflow run ${run}` : `job ${job}`} once`);
   for (const r of again) {
     if (!t.records.watchChecks(repo, sha).some((s) => s.name === r.name && s.did === RERAN)) t.records.putWatchCheck(repo, sha, r.name, r.id, RERAN, now);
+    if (isDefault) rerunningChecks?.add(r.name);
   }
   if (run !== undefined) reranNow.add(run);
+  thisRed?.add(name);
   return true;
 }
 
-export async function attachFailure(t: Train, repo: string, sha: string, checks: string[], { projectRef, workstreamId: order }: WorkstreamView): Promise<void> {
+export async function attachFailure(t: Train, repo: string, sha: string, checks: string[], { projectRef, workstreamId: order }: WorkstreamView, commitMs = t.nowMs()): Promise<void> {
   const known = t.records.hasFixCommit(repo, sha, order);
   const now = t.nowMs();
-  const added = checks.filter(check => t.records.putFixOrder(repo, check, sha, order, now));
+  const added = checks.filter(check => t.records.putFixOrder(repo, check, sha, order, now, commitMs));
   if (known || !added.length || t.host.orderBusy(projectRef, order)) return;
   const line = `${added.join(", ")} failed again on ${repo}@${short(sha)}. Nothing is running in ${order}. Resume the fix there if still needed.`;
   await t.host.wakeLead(projectRef, line, undefined, order);
@@ -528,7 +651,7 @@ export async function fixUnderWay(t: Train, w: Watch, check: CheckRun): Promise<
  * failure that didn't repeat on the re-run as flaky (verify.ts).
  * True while the watch must stay for it: a bisect still waits on a run.
  */
-async function fixOrder(t: Train, w: Watch, check: CheckRun, reran: boolean, onBatch: boolean, retry = false): Promise<boolean> {
+async function fixOrder(t: Train, w: Watch, check: CheckRun, reran: boolean, onBatch: boolean, retry = false, newerOrdered?: Set<string>): Promise<boolean> {
   const repo = w.repo;
   const fix = await fixUnderWay(t, w, check);
   if (fix !== undefined) {
@@ -555,7 +678,8 @@ async function fixOrder(t: Train, w: Watch, check: CheckRun, reran: boolean, onB
   try {
     const order = await t.host.openOrder(w.projectRef, fixOrderText(w, check, reran, onBatch), `train-fix:${repo}:${w.sha}:${check.name}`);
     console.info(`train: ${check.name} failed after the merge of ${repo}@${w.sha}; fix order ${order} opened`);
-    t.records.putFixOrder(repo, check.name, w.sha, order, t.nowMs());
+    t.records.putFixOrder(repo, check.name, w.sha, order, t.nowMs(), w.sinceMs);
+    newerOrdered?.add(check.name);
   } catch (error) {
     const message = (error as Error).message;
     t.warnHourly(["watch.fix_order", repo, w.sha, check.name], message, `train: fix order for ${check.name} on ${repo} not opened; tried again next pass: ${message}`);

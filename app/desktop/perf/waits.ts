@@ -1,16 +1,18 @@
 // The waits a person has inside the web app, timed click by click in Google Chrome against a made-up workspace that
 // answers late: `node perf/waits.ts --dir <out/web of a build>` after `pnpm build:web` and `pnpm fixtures`. Run it on
 // two builds for a before and an after.
-//   node perf/waits.ts [--dir out/web] [--rtt 45] [--runs 3] [--mbit 0] [--up 0] [--loss 0] [--rest 0] [--only settings,pages,panel,history,menu,pr,prnow,approve,attach,mention,dead,nogithub] [--old-hub] [--shot <path prefix>] [--dark]
+//   node perf/waits.ts [--dir out/web] [--rtt 45] [--runs 3] [--mbit 0] [--up 0] [--loss 0] [--rest 0] [--only settings,pages,panel,history,menu,pr,prnow,approve,attach,mention,dead,nogithub,search] [--old-hub] [--shot <path prefix>] [--dark]
 // Every file and every answer waits --rtt; GitHub's reads in pr_get, pr_files and pr_diff wait GITHUB on top, kept for
 // the next read as the workspace keeps them. --old-hub: a workspace without names_get that reads a pull request's files
 // after its detail. --up: the line's speed for what the app sends, in Mbit/s; --loss: the share of frames, in percent, held
 // back as a lost packet holds them, with all behind them. --rest: how long the pointer rests on what it presses first. A step's time runs from the press to the
-// frame its words are on screen; `calls` counts what it asked.
+// frame its words are on screen; `calls` counts what it asked. `search` types into Find and the palette at a person's
+// pace and gives each key's time, median and slowest twentieth, until the results are those of what it typed, or more.
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
 import { chromium, type Locator, type Page, type WebSocketRoute } from "@playwright/test";
+import { hitText, marksOf, parseWords } from "../../../fleetd/src/hub/chat/find_rules.ts";
 
 const desktopDir = path.resolve(import.meta.dirname, "..");
 const args = process.argv.slice(2);
@@ -21,7 +23,7 @@ const arg = (name: string, fallback: string) => {
 const WEB = path.resolve(arg("dir", path.join(desktopDir, "out", "web")));
 const RTT = Number(arg("rtt", "45"));
 const RUNS = Number(arg("runs", "3"));
-const ONLY = arg("only", "settings,pages,panel,history,menu,pr,prnow,approve,attach,mention,dead,nogithub").split(",");
+const ONLY = arg("only", "settings,pages,panel,history,menu,pr,prnow,approve,attach,mention,dead,nogithub,search").split(",");
 /** The line's speed in Mbit/s; 0, no limit. */
 const MBIT = Number(arg("mbit", "0"));
 const UP = Number(arg("up", "0"));
@@ -32,6 +34,8 @@ const SHOT = arg("shot", "");
 /** How long GitHub takes for a pull request's detail and for its files, and the workspace to carry an approval out. */
 const GITHUB = { detail: 520, files: 380 };
 const APPROVE = 900;
+/** What a hub takes to search a chat of 200,000 messages (fleetd/bench/chat-find.ts), for each letter typed, and how long a person takes between keys. */
+const FIND = { hub: 10, key: 140 };
 /**
  * What a file's calls took fleetd cloud on 24 December 2026: each piece, a put, and each kept piece the put reads back
  * (a 3 MB picture in six pieces and a put took 7.4 s, its first piece and the rest in one put 2.0 s, one put 1.1 s).
@@ -67,7 +71,7 @@ const BOT = { machineId: "devbox", projectId: "dcffccea-c5a7-40a6-940d-7f70239ff
 const CHAT = `#/project/${BOT.machineId}/${BOT.projectId}`;
 const ok = (output: unknown): Outcome => ({ ok: true, output });
 /** A call's input: only the fields the made-up workspace reads. */
-interface Input { readonly taskId?: string; readonly workstreamId?: string; readonly number?: number; readonly requestId?: string; readonly ids?: readonly string[]; readonly uploadId?: string; readonly dataB64?: string }
+interface Input { readonly taskId?: string; readonly workstreamId?: string; readonly number?: number; readonly requestId?: string; readonly ids?: readonly string[]; readonly uploadId?: string; readonly dataB64?: string; readonly words?: string; readonly limit?: number }
 
 /** History: 50 rows a page, each naming an agent and an order the board no longer has. */
 const EVENTS = Array.from({ length: 50 }, (_, i) => ({
@@ -126,6 +130,11 @@ class Line {
 function workspace(fixture: Fixture, asked: Ask[], line: Line, only: string) {
   const gh = github();
   let kept = 0;
+  const chat = fixture.calls
+    .filter((c) => c.tool === "chat_history" && matches({ projectRef: BOT }, c.input))
+    .flatMap((c) => (c.outcome.output as { messages: readonly { messageId: string; seq: number; author: string; createdAt: string; text: string }[] }).messages)
+    .sort((a, b) => b.seq - a.seq);
+  chat.push({ messageId: "m-first", seq: 0, author: "human", createdAt: "2026-06-01T09:00:00.000Z", text: "The quokka stays on the landing page" });
   const found = (tool: string, input: Input) => fixture.calls.find((c) => c.tool === tool && (c.input === undefined || matches(c.input, input)))?.outcome;
   const answer = async (tool: string, input: Input): Promise<Outcome> => {
     if (tool === "names_get" && !OLD_HUB) return ok({ names: (input.ids ?? []).map((id) => ({ id, projectRef: BOT, title: `Past work ${id}` })) });
@@ -143,6 +152,13 @@ function workspace(fixture: Fixture, asked: Ask[], line: Line, only: string) {
     }
     if (tool === "chat_mentions") return ok({ bots: [{ ...BOT, title: "Billing" }], people: [] });
     if (only === "nogithub" && (tool === "pr_files" || tool === "pr_diff")) return { ok: false, error: { code: "failed", message: "GitHub isn't connected: an admin connects it in Connections." } };
+    if (tool === "chat_find" || tool === "workspace_find") {
+      await new Promise((r) => setTimeout(r, FIND.hub));
+      const terms = parseWords(input.words ?? "");
+      const all = chat.filter((m) => terms.every((t) => marksOf(m.text, [t]).length > 0));
+      const hits = all.slice(0, input.limit ?? 20).map((m) => ({ messageId: m.messageId, seq: m.seq, author: m.author, createdAt: m.createdAt, ...hitText(m.text, [], terms) }));
+      return ok(tool === "chat_find" ? { hits, more: all.length > hits.length, count: all.length } : { reports: [], files: [], messages: hits.map((hit) => ({ projectRef: BOT, hit })) });
+    }
     if (tool === "events_list") return ok({ events: EVENTS, more: false });
     if (tool === "pr_get") await gh.detail(input.number ?? 0);
     if (tool === "pr_files" || tool === "pr_diff") {
@@ -188,7 +204,7 @@ function workspace(fixture: Fixture, asked: Ask[], line: Line, only: string) {
         else if (frame.t === "live") send({ t: "live", ...(frame["frame"] as object) });
       }
     };
-    const ready = () => send({ t: "ready", protocol: 1, features: ["chat_mentions", ...(OLD_HUB ? [] : ["names"])] });
+    const ready = () => send({ t: "ready", protocol: 1, features: ["chat_mentions", "chat_find_pins", "workspace_find", ...(OLD_HUB ? [] : ["names"])] });
     ready();
     replay();
     let early: "auth" | "snapshot" | "none" = "auth";
@@ -316,6 +332,30 @@ const settled = async (page: Page, at: Locator) => {
     was = now;
   }
 };
+/** Each key's time until the results are those of what is typed by then, or of more: the words marked in them say which. */
+const keys = new Map<string, number[]>();
+async function typed(page: Page, step: string, within: string, word: string) {
+  await page.evaluate(({ within, word }) => {
+    const w = window as unknown as { __keys: Promise<number[]> };
+    w.__keys = new Promise((resolve) => {
+      const at: number[] = [];
+      const took: number[] = [];
+      window.addEventListener("keydown", () => at.push(performance.now()), { capture: true });
+      const frame = () => {
+        const marks = [...document.querySelectorAll<HTMLElement>(`${within} [role=option] mark`)].map((m) => m.innerText.toLowerCase());
+        const shown = Math.max(0, ...marks.filter((m) => word.startsWith(m)).map((m) => m.length));
+        for (let i = 0; i < Math.min(shown, at.length); i++) took[i] ??= performance.now() - (at[i] ?? 0);
+        // One letter finds everything, so the palette asks from the second.
+        if (at.length >= word.length && took[word.length - 1] !== undefined) resolve(took.slice(1));
+        else requestAnimationFrame(frame);
+      };
+      requestAnimationFrame(frame);
+    });
+  }, { within, word });
+  await page.keyboard.type(word, { delay: FIND.key });
+  keys.set(step, [...(keys.get(step) ?? []), ...(await page.evaluate(() => (window as unknown as { __keys: Promise<number[]> }).__keys))]);
+}
+
 const go = (page: Page, hash: string) => page.evaluate((h) => void (location.hash = h), hash);
 
 const suites: Record<string, () => Promise<void>> = {
@@ -451,6 +491,20 @@ const suites: Record<string, () => Promise<void>> = {
       took.set(step, [...(took.get(step) ?? []), { shown: ms(t), last: ms(t) ?? 0, calls: line.opened - lost.links }]);
     await close();
   },
+  async search() {
+    // Words of the messages the chat opens with, and one said only long ago.
+    for (const [kind, words] of [["", ["receipt", "pricing", "checkout", "headline"]], [", long ago", ["quokka"]]] as const)
+      for (const word of words)
+        for (const [name, chord, within] of [["Find", "Control+f", "[data-find]"], ["Palette", "Control+k", "[role=dialog]"]] as const) {
+          const { page, close } = await open("chat-long", CHAT);
+          await page.keyboard.press(chord);
+          await page.locator(`${within} input`).waitFor();
+          await page.waitForTimeout(500);
+          await typed(page, `${name}${kind}`, within, word);
+          await shot(page, `${name.toLowerCase()}-${word}`);
+          await close();
+        }
+  },
   async nogithub() {
     const { page, asked, close } = await open("showcase-hero", `${CHAT}/prs`, 1, 1360, "nogithub");
     const row = page.locator(`#project-panel a[data-pr="${String(NO_GITHUB)}"]`).first();
@@ -473,3 +527,5 @@ const mid = (xs: readonly (number | null)[]) => {
 };
 console.log(`${WEB}, ${UP > 0 ? `${String(UP)} Mbit/s up, ` : ""}${LOSS > 0 ? `${String(LOSS * 100)}% lost, ` : ""}${OLD_HUB ? "a workspace without names_get" : "a workspace with names_get"}, ${String(RTT)} ms a round trip, ${String(RUNS)} runs, ${String(REST)} ms over it first: median ms shown / last change, calls`);
 for (const [step, runs] of took) console.log(`${step.padEnd(38)} ${mid(runs.map((r) => r.shown)).padStart(6)} / ${mid(runs.map((r) => r.last)).padStart(5)}  ${mid(runs.map((r) => r.calls)).padStart(4)}`);
+const at = (xs: readonly number[], share: number) => String(Math.round([...xs].sort((a, b) => a - b)[Math.min(xs.length - 1, Math.floor(xs.length * share))] ?? NaN));
+for (const [step, times] of keys) console.log(`${step.padEnd(38)} each key's results: ${at(times, 0.5)} ms at the median, ${at(times, 0.95)} for the slowest twentieth, ${String(times.length)} keys`);

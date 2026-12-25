@@ -9,7 +9,9 @@ mod files;
 mod find;
 mod fixture;
 mod getting_in;
+mod models;
 mod newbot;
+mod pages;
 mod panel;
 mod parts;
 mod plan;
@@ -20,6 +22,7 @@ mod time;
 
 use rune::{App, AppSpec, Cx, El};
 use ui::State;
+use ui::commands;
 use ui::screens::updates::Step;
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -45,7 +48,10 @@ fn updates(s: &mut State, step: Step) {
 }
 
 fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
-    fixture::poll(s, now, tx) | ui::poll(s, now, tx)
+    fixture::poll(s, now, tx)
+        | models::poll(s, now, tx)
+        | ui::poll(s, now, tx)
+        | settings::admin::poll(s)
 }
 
 /// A picture's name, and what makes the state it shows.
@@ -65,10 +71,15 @@ const PARTS: &[Scene] = &[
 
 fn main() {
     rune::text::set_pretty_wrap(true);
-    App::new(AppSpec {
+    let app = App::new(AppSpec {
         fonts: ui::FONTS,
         families: ui::FAMILIES,
         poll: Some(poll),
+        // As the app does it.
+        on_key: Some(|s, event, tx| {
+            commands::pressed(event, tx.physical_key())
+                .is_some_and(|entry| commands::run(s, entry.command, tx))
+        }),
         scenes: [
             PARTS,
             getting_in::ALL,
@@ -83,13 +94,16 @@ fn main() {
             newbot::ALL,
             automations::ALL,
             settings::ALL,
+            models::ALL,
             factory::ALL,
             time::ALL,
+            pages::ALL,
             screens::ALL,
         ]
         .concat()
         .leak(),
         ..AppSpec::new("scenes", (1400.0, 900.0), State::default, view)
-    })
-    .run();
+    });
+    pages::WINDOW.set(app.handle()).ok();
+    app.run();
 }

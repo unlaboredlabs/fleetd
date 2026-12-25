@@ -632,10 +632,13 @@ export async function startNode(
   /** A frame's work that failed past its own handling: logged, and the node carries on. */
   const logFailed = (what: string) => (error: unknown) => console.warn(`${new Date().toISOString()} WARN ${what} failed: ${String((error as Error)?.message ?? error)}`);
 
-  const handle = (frame: HubFrame, ctx: LinkContext) => {
+  const handle = (frame: HubFrame, ctx: LinkContext): void => {
     if (sessions.offlineBench && !["session_call", "lead_result", "spans_ack"].includes(frame.t)) return;
     const refused = relay.toolOnly ? refusedOnMac(frame) : undefined;
     if (refused) return ctx.send(refused);
+    // An idle session's row is in the file only: brought in before what asks for it, in the order asked.
+    const about = (frame as { threadId?: unknown }).threadId;
+    if (sessions.store.away(about)) return void sessions.store.load(about).then(() => handle(frame, ctx)).catch(logFailed(frame.t));
     const own = link.handler(frame.t);
     if (own) return own(frame, ctx);
     switch (frame.t) {

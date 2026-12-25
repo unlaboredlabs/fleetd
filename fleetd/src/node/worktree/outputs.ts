@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { chmod, lstat, readFile, unlink } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
+import { promisify } from "node:util";
+import { gunzip, gzip } from "node:zlib";
 import { storageAt } from "../storage.ts";
 import { exec } from "../util.ts";
 import { proves, remade } from "./remade.ts";
@@ -24,9 +26,13 @@ async function stamp(path: string, digest: boolean): Promise<string> {
   return `${info.dev}:${info.ino}:${info.ctimeNs}:${info.size}`;
 }
 
-function receipts(root: string): Receipt {
-  const row = storageAt(root)?.db.query<{ files: Uint8Array<ArrayBuffer> }, [string]>("SELECT files FROM storage_outputs WHERE root = ?").get(root);
-  return new Map(row ? JSON.parse(new TextDecoder().decode(Bun.gunzipSync(row.files))) : []);
+// A worktree with its packages has a hundred thousand files: neither is done on the node's own thread.
+const pack = promisify(gzip);
+const unpack = promisify(gunzip);
+
+async function receipts(root: string): Promise<Receipt> {
+  const files = await storageAt(root)?.db.outputs(root);
+  return new Map(files ? JSON.parse((await unpack(files)).toString()) : []);
 }
 
 async function batches(paths: string[], visit: (path: string) => Promise<void>, size = 64): Promise<void> {
@@ -50,13 +56,12 @@ export async function recordOutputs(root: string): Promise<void> {
   const storage = storageAt(root);
   if (!storage) return;
   await recording.get(root);
-  const files = receipts(root);
+  const files = await receipts(root);
   await batches((await ignored(root)).filter((path) => path.startsWith("target/")), async (path) => { files.set(path, await stamp(join(root, path), false)); });
-  save(storage, root, files);
+  storage.db.keepOutputs(root, await packed(files));
 }
 
-const save = (storage: NonNullable<ReturnType<typeof storageAt>>, root: string, files: Receipt) =>
-  storage.db.run("INSERT OR REPLACE INTO storage_outputs VALUES (?, ?)", [root, Bun.gzipSync(Buffer.from(JSON.stringify([...files])))]);
+const packed = async (files: Receipt) => new Uint8Array(await pack(JSON.stringify([...files])));
 
 /**
  * Records the files setup made as fleetd's own: those not there `before` it. Returns once they are listed; reading them
@@ -72,10 +77,10 @@ export async function recordSetup(root: string, before: Set<string>): Promise<vo
   const ended = (await lstat(root, { bigint: true })).ctimeNs;
   const created = (await ignored(root)).filter((path) => !before.has(path));
   const identity = storage.entry(root)?.identity;
-  const done = fingerprint(root, created, ended).then((made) => {
+  const done = fingerprint(root, created, ended).then(async (made) => {
+    const files = await packed(new Map([...await receipts(root), ...made]));
     // The worktree went meanwhile, or another was made at its path.
-    if (storage.entry(root)?.identity !== identity) return;
-    save(storage, root, new Map([...receipts(root), ...made]));
+    if (storage.entry(root)?.identity === identity) storage.db.keepOutputs(root, files);
   }).catch(console.warn).finally(() => {
     if (recording.get(root) === done) recording.delete(root);
   });
@@ -126,7 +131,7 @@ export async function checkOutputs(root: string, ownerPath = root, retained = fa
   const paths = await ignored(root);
   const storage = storageAt(ownerPath);
   const entry = storage?.entry(ownerPath);
-  const files = receipts(root);
+  const files = await receipts(root);
   // First, as it reads no file whole: hashing every package against its receipt takes seconds of disk.
   const made = ended ? await remade(root, paths) : new Set<string>();
   const known = new Set<string>();

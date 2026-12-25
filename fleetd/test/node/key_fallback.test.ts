@@ -9,7 +9,7 @@ import { loadOrCreateBoxKey } from "../../src/node/identity.ts";
 import type { SpanWire } from "../../src/node/runner/host/spans.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
 import { tempHome } from "../helpers.ts";
-import { gitRepo, hubCalls, sealer, sessionConfig, until } from "./session-kit.ts";
+import { gitRepo, hubCalls, sealer, sessionConfig, until, untilTruthy } from "./session-kit.ts";
 
 setDefaultTimeout(30_000);
 const home = tempHome();
@@ -27,8 +27,8 @@ const launch = (sessionId: string, projectId: string, more: Record<string, unkno
 const ended = (id: string) => until(`${id}'s run`, () => (summary(id)?.latestRun?.status !== "running" && summary(id)?.latestRun?.status !== "starting" ? summary(id)?.latestRun : undefined));
 /** What each of the session's runs ran on, as its span says it to the hub. */
 const paid = (id: string, runs: number) =>
-  until(`${id}'s spans`, () => {
-    const spans = service.store.spansAfter(0, 1_000).map(([, s]) => s as SpanWire).filter((s) => s.sessionId === id && s.kind === "run");
+  untilTruthy(`${id}'s spans`, async () => {
+    const spans = (await service.store.spansAfter(0, 1_000)).map(([, s]) => s as SpanWire).filter((s) => s.sessionId === id && s.kind === "run");
     return spans.length >= runs ? spans.map((s) => s.extra?.paid) : undefined;
   });
 

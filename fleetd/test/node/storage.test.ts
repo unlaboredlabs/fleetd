@@ -8,11 +8,12 @@ import { mountedUnder, protectStorage } from "../../src/node/storage_guard.ts";
 import { beforeSetup, checkOutputs, recordSetup } from "../../src/node/worktree/outputs.ts";
 import { upload, waitingIn, writeMeta } from "../../src/node/browser/record.ts";
 import { tempHome } from "../helpers.ts";
+import { ledgerOn } from "./ledger.ts";
 
 test("the shared Bun cache is bounded only when the project's last worker is idle", async () => {
   const home = tempHome();
   const db = new Database(":memory:");
-  const storage = new Storage(home.dir, db);
+  const storage = new Storage(home.dir, ledgerOn(db));
   const project = join(home.dir, "worktrees", ".cow", "project");
   const cache = join(project, ".bun-cache");
   try {
@@ -26,13 +27,13 @@ test("the shared Bun cache is bounded only when the project's last worker is idl
     }
     mkdirSync(cache, { recursive: true });
     writeFileSync(join(cache, "package"), Buffer.alloc(8192));
-    await storage.pruneBunCaches(() => false);
-    await storage.pruneBunCaches(id => id === "reader", 1);
+    await storage.pruneBunCaches(async () => false);
+    await storage.pruneBunCaches(async (ids) => ids.includes("reader"), 1);
     storage.lease("session:writer", "build");
-    await storage.pruneBunCaches(() => false, 1);
+    await storage.pruneBunCaches(async () => false, 1);
     storage.release("build");
     expect(existsSync(join(cache, "package"))).toBe(true);
-    await storage.pruneBunCaches(() => false, 1);
+    await storage.pruneBunCaches(async () => false, 1);
     expect(existsSync(cache)).toBe(false);
     expect(existsSync(join(project, "reader"))).toBe(true);
     expect(storage.entry(cache)).toBeNull();
@@ -46,7 +47,7 @@ test("the shared Bun cache is bounded only when the project's last worker is idl
     renameSync(cache, join(project, "old"));
     symlinkSync(custom, cache);
     writeFileSync(join(custom, "keep"), Buffer.alloc(8192));
-    await storage.pruneBunCaches(() => false, 1);
+    await storage.pruneBunCaches(async () => false, 1);
     expect(existsSync(join(custom, "keep"))).toBe(true);
   } finally {
     await storage.close();
@@ -58,7 +59,7 @@ test("the shared Bun cache is bounded only when the project's last worker is idl
 test("an interrupted Bun cache rename must pass the project guards again", async () => {
   const home = tempHome();
   const db = new Database(":memory:");
-  const storage = new Storage(home.dir, db);
+  const storage = new Storage(home.dir, ledgerOn(db));
   const project = join(home.dir, "worktrees", ".cow", "project");
   const cache = join(project, ".bun-cache");
   const trash = join(project, ".fleetd-trash-old");
@@ -72,10 +73,10 @@ test("an interrupted Bun cache rename must pass the project guards again", async
     storage.lease("session:worker", "build");
     writeFileSync(join(cache, "installing"), Buffer.alloc(8192));
     await storage.reconcile();
-    await storage.pruneBunCaches(() => false, 1);
+    await storage.pruneBunCaches(async () => false, 1);
     expect(existsSync(join(cache, "installing"))).toBe(true);
     storage.release("build");
-    await storage.pruneBunCaches(() => false, 1);
+    await storage.pruneBunCaches(async () => false, 1);
     expect(existsSync(cache)).toBe(false);
     expect(db.query("SELECT * FROM storage_pending").all()).toEqual([]);
   } finally {
@@ -88,7 +89,7 @@ test("an interrupted Bun cache rename must pass the project guards again", async
 test("cleanup samples large removals and bounds the receipt log without losing pending work", async () => {
   const home = tempHome();
   const db = new Database(":memory:");
-  const storage = new Storage(home.dir, db);
+  const storage = new Storage(home.dir, ledgerOn(db));
   try {
     db.run("INSERT INTO storage_pending VALUES ('still-deleting', '[]')");
     const entry = { owner: "session:ended", kind: "worktree" } as const;
@@ -111,7 +112,7 @@ test("cleanup samples large removals and bounds the receipt log without losing p
 test.each(["worktree", "scratch"] as const)("only retained worktrees prune setup outputs and sample across batches (%s)", async (kind) => {
   const home = tempHome();
   const db = new Database(":memory:");
-  const storage = new Storage(home.dir, db);
+  const storage = new Storage(home.dir, ledgerOn(db));
   const path = join(home.dir, "tree");
   try {
     expect(Bun.spawnSync(["git", "init", "-q", path]).exitCode).toBe(0);
@@ -138,12 +139,12 @@ test("a worktree put off before the update is due once after it, and one put off
   db.run("CREATE TABLE storage_retry (owner TEXT PRIMARY KEY, retry_at INTEGER NOT NULL)");
   db.run("INSERT INTO storage_retry VALUES ('session:old', ?)", [Date.now() + 60 * 60_000]);
   try {
-    let storage = new Storage(home.dir, db);
+    let storage = new Storage(home.dir, ledgerOn(db));
     storage.db.run("INSERT INTO storage_paths(path, owner, kind, identity) VALUES (?, 'session:old', 'worktree', 'x')", [path]);
     expect(storage.sessions()).toEqual(["old"]);
     storage.deferScan("session:old", Date.now());
     await storage.close();
-    storage = new Storage(home.dir, db);
+    storage = new Storage(home.dir, ledgerOn(db));
     expect(storage.sessions()).toEqual([]);
     await storage.close();
   } finally {
@@ -183,7 +184,7 @@ function leftovers(path: string, files: string[]) {
 async function finished(run: (path: string) => Promise<void>) {
   const home = tempHome();
   const db = new Database(":memory:");
-  const storage = new Storage(home.dir, db);
+  const storage = new Storage(home.dir, ledgerOn(db));
   const path = join(home.dir, "tree");
   const git = (...args: string[]) => expect(Bun.spawnSync(["git", "-C", path, "-c", "user.name=t", "-c", "user.email=t@t", ...args]).exitCode).toBe(0);
   try {
@@ -279,7 +280,7 @@ test("a worktree whose agent may come back keeps the packages it installed itsel
 test("setup's files are fingerprinted behind the agent's start, and one the agent changed meanwhile is never setup's", async () => {
   const home = tempHome();
   const db = new Database(":memory:");
-  const storage = new Storage(home.dir, db);
+  const storage = new Storage(home.dir, ledgerOn(db));
   const path = join(home.dir, "tree");
   const store = join(home.dir, "store");
   const recorded = () => db.query("SELECT count(*) FROM storage_outputs").values()[0]![0];
@@ -336,7 +337,7 @@ test("a bind mount holds the whole checkout but not a similarly named one", () =
 test.if(process.platform === "linux" || process.platform === "darwin")("a detached build holds its parent scratch but not a sibling with a common prefix", async () => {
   const home = tempHome();
   const db = new Database(":memory:");
-  const storage = new Storage(home.dir, db);
+  const storage = new Storage(home.dir, ledgerOn(db));
   const scratch = join(home.dir, "tmp-build");
   const sibling = join(home.dir, "tmp");
   const nested = join(scratch, "private");
@@ -364,7 +365,7 @@ test.if(process.platform === "linux" || process.platform === "darwin")("a detach
 test("a container gone between Docker's listing and its inspect holds nothing; any other failed inspect keeps the directory", async () => {
   const home = tempHome();
   const db = new Database(":memory:");
-  const storage = new Storage(home.dir, db);
+  const storage = new Storage(home.dir, ledgerOn(db));
   const saved = process.env.PATH;
   const dir = join(home.dir, "worker");
   try {
@@ -408,7 +409,7 @@ test("a container gone between Docker's listing and its inspect holds nothing; a
 test("an unavailable Docker API keeps possible bind holders but an unrelated QEMU guest permits cleanup", async () => {
   const home = tempHome();
   const db = new Database(":memory:");
-  const storage = new Storage(home.dir, db);
+  const storage = new Storage(home.dir, ledgerOn(db));
   const saved = process.env.PATH;
   const dir = join(home.dir, "worker");
   try {
@@ -467,7 +468,7 @@ test("an unavailable Docker API keeps possible bind holders but an unrelated QEM
 test("ignored holds expire in seven days, never while leased", async () => {
   const home = tempHome();
   const db = new Database(":memory:");
-  const storage = new Storage(home.dir, db);
+  const storage = new Storage(home.dir, ledgerOn(db));
   try {
     const week = 7 * 24 * 60 * 60_000;
     expect(storage.releaseIgnored("session:older", 0)).toBe(false);
@@ -486,7 +487,7 @@ test("ignored holds expire in seven days, never while leased", async () => {
 test("a local repository holds both scratch and home until its work is backed up", async () => {
   const home = tempHome();
   const db = new Database(":memory:");
-  const storage = new Storage(home.dir, db);
+  const storage = new Storage(home.dir, ledgerOn(db));
   try {
     const path = join(home.dir, "scratch");
     const folder = join(home.dir, "home");
@@ -521,7 +522,7 @@ test("a local repository holds both scratch and home until its work is backed up
 test("dirty and unpushed repositories keep the entire scratch, including backed-up clones", async () => {
   const home = tempHome();
   const db = new Database(":memory:");
-  const storage = new Storage(home.dir, db);
+  const storage = new Storage(home.dir, ledgerOn(db));
   const scratch = join(home.dir, "scratch");
   const owner = "session:done";
   const git = (...args: string[]) => expect(Bun.spawnSync(["git", "-c", "user.name=test", "-c", "user.email=test@devbox.test", ...args]).exitCode).toBe(0);
@@ -562,7 +563,7 @@ test("dirty and unpushed repositories keep the entire scratch, including backed-
 test.each(["local commit", "dirty sibling", "clean"])("a shared clone keeps its sibling object store and unpublished parent (%s)", async (layout) => {
   const home = tempHome();
   const db = new Database(":memory:");
-  const storage = new Storage(home.dir, db);
+  const storage = new Storage(home.dir, ledgerOn(db));
   const scratch = join(home.dir, "scratch");
   const remote = join(home.dir, "remote.git");
   const source = join(scratch, "source");
@@ -599,7 +600,7 @@ test.each(["local commit", "dirty sibling", "clean"])("a shared clone keeps its 
 test("a repository keeps drafts in a sibling selected by core.worktree", async () => {
   const home = tempHome();
   const db = new Database(":memory:");
-  const storage = new Storage(home.dir, db);
+  const storage = new Storage(home.dir, ledgerOn(db));
   const scratch = join(home.dir, "scratch");
   const repo = join(scratch, "checkout");
   const work = join(scratch, "work");
@@ -622,7 +623,7 @@ test("a repository keeps drafts in a sibling selected by core.worktree", async (
 test.each(["git-new-workdir", "home first", "scratch first"])("a retained checkout keeps symlinked Git data (%s)", async (layout) => {
   const home = tempHome();
   const db = new Database(":memory:");
-  const storage = new Storage(home.dir, db);
+  const storage = new Storage(home.dir, ledgerOn(db));
   const scratch = join(home.dir, "scratch");
   const repo = join(scratch, "checkout");
   const shared = layout === "git-new-workdir" ? join(scratch, "shared") : join(home.dir, "agent-home");
@@ -663,7 +664,7 @@ test.each(["git-new-workdir", "home first", "scratch first"])("a retained checko
 test("a retained repository keeps read-only siblings and links untouched", async () => {
   const home = tempHome();
   const db = new Database(":memory:");
-  const storage = new Storage(home.dir, db);
+  const storage = new Storage(home.dir, ledgerOn(db));
   const scratch = join(home.dir, "scratch");
   const cache = join(scratch, "cache");
   const external = join(home.dir, "external");
@@ -694,7 +695,7 @@ test("a retained repository keeps read-only siblings and links untouched", async
 test("scratch with a Git file keeps siblings that may hold its repository", async () => {
   const home = tempHome();
   const db = new Database(":memory:");
-  const storage = new Storage(home.dir, db);
+  const storage = new Storage(home.dir, ledgerOn(db));
   try {
     const scratch = join(home.dir, "scratch");
     const checkout = join(scratch, "checkout");
@@ -716,7 +717,7 @@ test("scratch with a Git file keeps siblings that may hold its repository", asyn
 test("read-only scratch goes without changing an external hard link or following a directory link", async () => {
   const home = tempHome();
   const db = new Database(":memory:");
-  const storage = new Storage(home.dir, db);
+  const storage = new Storage(home.dir, ledgerOn(db));
   try {
     const dir = join(home.dir, "scratch");
     const nested = join(dir, "extension");
@@ -741,7 +742,7 @@ test("read-only scratch goes without changing an external hard link or following
 test("the cleanup scan yields for disk reads and does not forget a replacement claimed meanwhile", async () => {
   const home = tempHome();
   const db = new Database(":memory:");
-  const storage = new Storage(home.dir, db);
+  const storage = new Storage(home.dir, ledgerOn(db));
   try {
     const dir = join(home.dir, "scratch");
     mkdirSync(dir);
@@ -764,7 +765,7 @@ test("the cleanup scan yields for disk reads and does not forget a replacement c
 test("the node retries an interrupted removal, not a new occupant or an unregistered sibling", async () => {
   const home = tempHome();
   const db = new Database(":memory:");
-  const storage = new Storage(home.dir, db);
+  const storage = new Storage(home.dir, ledgerOn(db));
   try {
     const dir = join(home.dir, "scratch");
     const trash = join(home.dir, ".fleetd-trash-old");
@@ -794,10 +795,39 @@ test("the node retries an interrupted removal, not a new occupant or an unregist
   }
 });
 
+test("a folder moved out of the way before a crash is found again, and its receipt goes with its rows or not at all", async () => {
+  const home = tempHome();
+  const db = new Database(":memory:");
+  const storage = new Storage(home.dir, ledgerOn(db));
+  try {
+    const dir = join(home.dir, "scratch");
+    const trash = join(home.dir, ".fleetd-trash-moved");
+    const other = join(home.dir, ".fleetd-trash-other");
+    mkdirSync(dir);
+    mkdirSync(other);
+    storage.claim(dir, "scratch", "session:ended");
+    // The move is on the disk; what the node wrote down of it isn't.
+    renameSync(dir, trash);
+    db.run("CREATE TRIGGER refuse BEFORE DELETE ON storage_paths BEGIN SELECT RAISE(ABORT, 'refused'); END");
+    await storage.reconcile();
+    expect([existsSync(trash), existsSync(other)]).toEqual([false, true]);
+    expect(storage.entries().map((entry) => entry.trash)).toEqual([trash]);
+    expect(db.query("SELECT path FROM storage_freed").values()).toEqual([]);
+    db.run("DROP TRIGGER refuse");
+    await storage.reconcile();
+    expect(storage.entries()).toEqual([]);
+    expect(db.query("SELECT count(*) FROM storage_freed").values()).toEqual([[1]]);
+  } finally {
+    await storage.close();
+    db.close();
+    home.done();
+  }
+});
+
 test("restart releases the previous node's disposable storage, never a leased folder or a checkout", async () => {
   const home = tempHome();
   const db = new Database(":memory:");
-  const first = new Storage(home.dir, db);
+  const first = new Storage(home.dir, ledgerOn(db));
   for (const kind of ["worktree", "scratch", "profile", "transfer", "held-profile"] as const) {
     const path = join(home.dir, kind);
     mkdirSync(path);
@@ -805,7 +835,7 @@ test("restart releases the previous node's disposable storage, never a leased fo
   }
   first.lease("session:scratch", "job:1");
   await first.close();
-  const next = new Storage(home.dir, db);
+  const next = new Storage(home.dir, ledgerOn(db));
   try {
     next.setAside();
     await next.reconcile();
@@ -832,12 +862,12 @@ test("a recording stays through a failed upload; restart finds it without a time
   const root = join(home.dir, "browser", "recordings");
   const dir = join(root, "recording");
   const db = new Database(":memory:");
-  const first = new Storage(home.dir, db);
+  const first = new Storage(home.dir, ledgerOn(db));
   writeMeta(dir, { sessionId: "recording", kind: "browser", threadId: "agent", cwd: root, purpose: "test", startedAt: new Date(0).toISOString(), credentialsFilled: 0 });
   writeFileSync(join(dir, "actions.jsonl"), "{}");
   expect(waitingIn(root, [], 1)).toEqual([]);
   await first.close();
-  const next = new Storage(home.dir, db);
+  const next = new Storage(home.dir, ledgerOn(db));
   try {
     expect(waitingIn(root, ["recording"], 2)).toEqual([]);
     expect(waitingIn(root, [], 3)).toEqual([dir]);

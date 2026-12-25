@@ -110,6 +110,7 @@ import * as warm from "../worktree/warm.ts";
 import { beforeSetup, recordSetup } from "../worktree/outputs.ts";
 import { AUTOPUSH_EVERY_MS, pushTaskBranch } from "../worktree/autopush.ts";
 import { gitCommandEnv } from "../util.ts";
+import { IN_MEMORY } from "./disk-ops.ts";
 import { ITEMS_KEPT_MS, NodeStore, SPANS_KEPT, yieldTurn, type SessionLocal, type SessionRow } from "./store.ts";
 import { Health } from "./health.ts";
 import { ownHomeDir, ownHomeEnv } from "../own_homes.ts";
@@ -160,10 +161,14 @@ function orderGithubToken(home: string, projectId: string, orderId: string, read
 /** Whether the session reads its order's variables as one that only reads or reviews (`SessionLaunch.repoAccess`). */
 const readsOnly = (row: SessionRow): boolean => row.local.repoAccess === "read";
 
-const SNAPSHOT_WINDOW = 200;
+const SNAPSHOT_WINDOW = IN_MEMORY;
 const DELTA_EVERY_MS = 100;
 /** How soon a write a full disk refused is tried again. */
-const DISK_FULL_RETRY_MS = 250;
+const REFUSED_RETRY_MS = 250;
+/** A session with nothing under way that nobody asked for in this long goes from the node's memory; the file has it. */
+const UNLOAD_AFTER_MS = 3600_000;
+/** The calls that change nothing: their answer waits for nothing to be stored. */
+const READS: ReadonlySet<string> = new Set(["window", "read_item", "read_file", "list_files", "has_file", "changes", "default_branch", "runner_info", "repo_inspect", "repo_scan", "preview_serve", "project_worktrees"]);
 const FILES_FOR_MS = 30_000;
 const INTERRUPT_GRACE_MS = 5_000;
 /** Then how long an interrupt waits for that process to go: with the grace before it, inside the hub's wait for the answer
@@ -685,6 +690,8 @@ export class SessionService {
   #heldTimer: ReturnType<typeof setTimeout> | undefined;
   #limits = new Map<string, LoginLimit>();
   #spans = { enabled: false, sent: 0 };
+  #flushing = false;
+  #spansWanted = false;
   #onRunning: ((n: number) => void)[] = [];
   #reaper: ReturnType<typeof setInterval> | undefined;
   #warmPruner: ReturnType<typeof setInterval> | undefined;
@@ -737,8 +744,8 @@ export class SessionService {
 
   #usingScratch(id: string): boolean {
     return this.#live.has(id) || this.#spawning.has(id) || this.#settingUp.has(id) || this.#launching.has(id) || this.#held.includes(id)
-      || this.screens?.holdsScreen(id) === true || this.store.runs(id).some(run => isActive(run.status))
-      || !!this.store.session(id)?.local.monitors?.some(watch => watch.untilMs > this.#now());
+      || this.screens?.holdsScreen(id) === true || (this.store.loaded(id) && (this.store.runs(id).some(run => isActive(run.status))
+      || !!this.store.session(id)?.local.monitors?.some(watch => watch.untilMs > this.#now())));
   }
 
   #checking(row: SessionRow): boolean {
@@ -759,10 +766,10 @@ export class SessionService {
 
   private constructor(store: NodeStore, config: SessionConfig) {
     this.#bench = config.bench ?? benchConfig();
-    if (this.#bench) this.#pendingCheckouts = new PendingCheckouts(store.db);
+    if (this.#bench) this.#pendingCheckouts = new PendingCheckouts(store.ledger);
     this.store = store;
     this.config = config;
-    this.storage = new Storage(config.home, store.db);
+    this.storage = new Storage(config.home, store.ledger);
   }
 
   get offlineBench() { return !!this.#bench?.offlineSocket; }
@@ -771,7 +778,7 @@ export class SessionService {
    * runs are re-adopted; the active runs of the rest close as interrupted. */
   static async start(config: SessionConfig): Promise<SessionService> {
     mkdirPrivate(config.home);
-    const service = new SessionService(new NodeStore(join(config.home, "sessions.sqlite")), config);
+    const service = new SessionService(await NodeStore.open(join(config.home, "sessions.sqlite")), config);
     setOnTranscript((id) => service.#scrubTranscript(id, service.screens?.filledSince(id, 0) ?? []));
     const hosts = join(config.home, "hosts");
     const adopted = new Set<string>();
@@ -782,7 +789,7 @@ export class SessionService {
     // done, or it would stop the host each wake starts.
     const lost: string[] = [];
     if (service.offlineBench) {
-      if (service.store.sessions().length) throw invalid("Offline Bench requires a fresh node");
+      if ((await service.store.sessionIds()).length) throw invalid("Offline Bench requires a fresh node");
       return service;
     }
     for (const row of service.store.unsettled()) {
@@ -833,7 +840,7 @@ export class SessionService {
     // The rest of what the VMs left (their tools, disks and homes), now that each one's transcript is back here.
     const vmLeft = sweepVm(config.home);
     if (vmLeft) console.log(`${nowIso()} INFO removed what local VMs left on this machine {"entries":${vmLeft}}`);
-    const killed = await killOrphans(config.home, { hosts: adoptedHosts, sessions: adopted, known: new Set(service.store.sessionIds()) });
+    const killed = await killOrphans(config.home, { hosts: adoptedHosts, sessions: adopted, known: (ids) => service.store.known(ids) });
     if (killed) console.warn(`${nowIso()} WARN killed processes sessions of a previous node left running {"killed":${killed}}`);
     else if (process.platform === "linux") console.log(`${nowIso()} INFO swept processes sessions of a previous node left running {"killed":0}`);
     service.storage.setAside();
@@ -888,12 +895,15 @@ export class SessionService {
     }
     if (this.#stopping) return;
     await this.#releaseRetired();
+    this.store.unload((id) => this.#usingScratch(id), Date.now() - UNLOAD_AFTER_MS);
     if (this.#stopping || this.#now() < this.#nextCachePrune) return;
     this.#nextCachePrune = this.#now() + 6 * 3600_000;
-    await this.storage.pruneBunCaches(id => {
-      if (this.#stopping || this.#storageBusy(id)) return true;
-      const row = this.store.session(id);
-      return !row || this.#checking(row);
+    await this.storage.pruneBunCaches(async (ids) => {
+      await Promise.all(ids.map((id) => this.store.load(id)));
+      return this.#stopping || ids.some((id) => {
+        const row = this.store.session(id);
+        return !row || this.#storageBusy(id) || this.#checking(row);
+      });
     });
   }
 
@@ -905,10 +915,8 @@ export class SessionService {
       try { this.storage.claim(path, kind, owner); } catch (error) { console.warn(`Storage kept ${path}: ${error}`); }
     };
     const cacheProjects = new Set(this.store.projects().map(project => project.projectId));
-    for await (const { sessionId } of this.store.summaries()) {
+    for await (const row of this.store.sessions()) {
       if (this.#stopping) return;
-      const row = this.store.session(sessionId);
-      if (!row) continue;
       if (clone.onVolume(home, row.local.cwd)) cacheProjects.add(row.summary.projectId);
       const owner = storageOwner(row);
       const name = scratchName(scratchOwner(row));
@@ -985,6 +993,7 @@ export class SessionService {
   #newLive(link: HostLink, secrets: [string, string][]): Live {
     let markExited!: () => void;
     const exited = new Promise<void>((r) => (markExited = r));
+    link.gate = (write) => this.store.saved(write);
     return { generation: ++this.#generation, pid: link.pid, link, lastActive: Date.now(), closing: false, exited, markExited, secrets, aliases: new Map(), tools: new Set(), watching: new Map(), withdrawn: new Set(), stopped: new Set() };
   }
 
@@ -1220,35 +1229,36 @@ export class SessionService {
    * the stopped ones have them too. */
   #refreshProjectEnv(projectId: string): Promise<void> {
     const env = this.#projectEnv(projectId);
-    const refresh = (id: string) => {
-      const row = this.store.session(id);
+    const refresh = (row: SessionRow | undefined) => {
       if (row?.summary.projectId !== projectId) return;
-      const live = this.#live.get(id);
+      const live = this.#live.get(row.summary.sessionId);
       if (live) live.secrets = this.#secrets(row, env.secrets);
       this.#refreshEnv(row, env);
     };
     const running = new Set([...this.#live.keys(), ...this.#spawning.keys(), ...this.#launching.keys(), ...this.#settingUp.keys()]);
-    for (const id of running) refresh(id);
+    for (const id of running) refresh(this.store.session(id));
     // The stopped ones keep no old value either, but there may be thousands: behind the answer, one at a time.
     const turn = {};
     this.#envRefresh.set(projectId, turn);
     const over = () => this.#stopping || this.#envRefresh.get(projectId) !== turn;
     return (async () => {
-      for await (const summary of this.store.summaries()) {
+      for await (const row of this.store.sessions(projectId)) {
         if (over()) return;
-        if (summary.projectId !== projectId || running.has(summary.sessionId)) continue;
-        refresh(summary.sessionId);
+        if (running.has(row.summary.sessionId)) continue;
+        refresh(row);
         await yieldTurn();
       }
       if (!over()) clearEnvStale(this.home, projectId);
     })().catch(console.warn);
   }
 
-  /** A welcomed link: the streams go through `send` until the returned function detaches it. */
+  /** A welcomed link: the streams go through `send` until the returned function detaches it. The hub hears of nothing
+   * that isn't stored yet: a node that starts again would have less than it told. */
   attach(send: (frame: NodeFrame) => void): () => void {
-    this.#outlet = send;
+    const outlet = (frame: NodeFrame) => this.store.saved(() => void (this.#outlet === outlet && send(frame)));
+    this.#outlet = outlet;
     return () => {
-      if (this.#outlet !== send) return;
+      if (this.#outlet !== outlet) return;
       this.#outlet = undefined;
       this.#subscribed = false;
       this.#reading = undefined;
@@ -1424,7 +1434,12 @@ export class SessionService {
   /** Answers one `session_call`. */
   async handle(frame: SessionCallFrame): Promise<SessionReplyFrame> {
     try {
-      return { id: frame.id, result: { ok: await this.#call(frame.call) } };
+      const c = frame.call as Record<string, any>;
+      for (const id of [c.sessionId, c.thread, c.workspace?.fromSession, c.benchAdvance?.sessionId]) if (this.store.away(id)) await this.store.load(id);
+      const ok = await this.#call(frame.call);
+      // What it did is stored before the hub counts on it.
+      if (!READS.has(c.op) || c.pushed || c.resumeAutoPush) await this.store.flushed();
+      return { id: frame.id, result: { ok } };
     } catch (error) {
       const refusal =
         error instanceof Refusal
@@ -1562,7 +1577,7 @@ export class SessionService {
         this.#followed.delete(c.sessionId);
         return { kind: "done" };
       case "window": {
-        const [entries, focus] = this.store.window(c.sessionId, c.itemId, c.before, c.after);
+        const [entries, focus] = await this.store.window(c.sessionId, c.itemId, c.before, c.after);
         return { kind: "window", entries, ...(focus === undefined ? {} : { focus }) };
       }
       case "session_copy":
@@ -1611,7 +1626,7 @@ export class SessionService {
         return { kind: "done" };
       }
       case "read_item": {
-        const item = this.store.item(c.sessionId, c.itemId);
+        const item = await this.store.readItem(c.sessionId, c.itemId);
         if (!item) throw notFound(`no item ${c.itemId} in session ${c.sessionId}`);
         return { kind: "item", item };
       }
@@ -1789,11 +1804,16 @@ export class SessionService {
     return clone.worktrees(this.home, projectId);
   }
 
+  /** A project's sessions, whether at work or not. */
+  async #rows(projectId: string): Promise<SessionRow[]> {
+    const rows: SessionRow[] = [];
+    for await (const row of this.store.sessions(projectId)) rows.push(row);
+    return rows;
+  }
+
   async #projectWorktrees(projectId: string): Promise<SessionOutput> {
     const root = this.#projectRoot(projectId);
-    const retained = this.store
-      .sessions()
-      .filter((r) => r.summary.projectId === projectId && r.local.baseRef && r.summary.worktreePath);
+    const retained = (await this.#rows(projectId)).filter((r) => r.local.baseRef && r.summary.worktreePath);
     if (retained.some((row) => clone.onVolume(this.home, row.local.cwd)) && !clone.mounted(this.home))
       throw invalid("worktree volume missing: mount it before checking this bot's worktrees");
     const held = [];
@@ -1816,10 +1836,13 @@ export class SessionService {
   async #projectRemove(projectId: string, removeWorktrees: boolean, erase: boolean, removeFolder: boolean): Promise<SessionOutput> {
     if ([...this.#verifying.values()].some(turn => turn.identity.projectId === projectId)) throw invalid("Bench checkout verification in progress");
     if (removeWorktrees) {
-      for (const { session } of this.#pendingCheckouts?.sessions(projectId) ?? []) await this.#stop(session, true);
+      for (const { session } of this.#pendingCheckouts?.sessions(projectId) ?? []) {
+        await this.store.load(session);
+        await this.#stop(session, true);
+      }
     }
     const project = this.store.project(projectId);
-    const ids = this.store.sessions().filter((r) => r.summary.projectId === projectId);
+    const ids = await this.#rows(projectId);
     if (removeWorktrees && ids.some((row) => clone.onVolume(this.home, row.local.cwd)) && !clone.mounted(this.home))
       throw invalid("worktree volume missing: mount it before removing this bot's worktrees");
     // All at once: a busy agent's claude takes its few seconds' grace to stop, and one after another a bot with many
@@ -1836,7 +1859,7 @@ export class SessionService {
     if (clone.mounted(this.home)) worktreeDirs.push(join(this.home, "worktrees", ".cow", projectId));
     if (erase) this.store.tx(() => {
       for (const [owner, rows] of Map.groupBy(ids, storageOwner)) this.storage.retire(owner, rows.map((row) => row.summary.sessionId));
-      this.store.forgetSessions(projectId);
+      this.store.forgetSessions(projectId, ids.map((row) => row.summary.sessionId));
     });
     void (async () => {
       for (const dir of workers) {
@@ -1977,11 +2000,12 @@ export class SessionService {
       await turn.record("intent", turn.carry ? { continues: turn.carry.dispatchId } : {});
       if (this.offlineBench) this.#offlinePending.set(sessionId, turn);
       turn.abort.signal.throwIfAborted();
-      for (const row of this.store.sessions()) {
-        if (row.local.cwd !== path) continue;
+      const sharing: SessionRow[] = [];
+      for await (const row of this.store.sessions()) if (row.local.cwd === path) sharing.push(row);
+      for (const row of sharing) {
         const id = row.summary.sessionId;
         if (this.#removing.has(scratchOwner(row)) || this.#spawning.has(id) || this.#settingUp.has(id) ||
-            (id !== sessionId && this.#live.has(id)) || this.store.runs(id).some(run => isActive(run.status) && (id !== sessionId || run.id !== runId))) {
+            (id !== sessionId && this.#live.has(id)) || this.store.loaded(id) && this.store.runs(id).some(run => isActive(run.status) && (id !== sessionId || run.id !== runId))) {
           throw invalid("Bench checkout is in use");
         }
       }
@@ -1997,7 +2021,7 @@ export class SessionService {
     }
   }
 
-  #startLaunch(launch: SessionLaunch): Promise<SessionOutput> {
+  async #startLaunch(launch: SessionLaunch): Promise<SessionOutput> {
     const { projectId, sessionId, workspace } = launch;
     const config = this.#bench;
     if (config?.offlineSocket && (!config.projects.has(projectId) || launch.setup?.commands?.length || launch.restore || launch.desktopStart)) {
@@ -2011,7 +2035,8 @@ export class SessionService {
     if (!config?.projects.has(projectId) || this.store.session(sessionId)) return this.#launch(launch);
     const from = workspace.type === "worktree" && workspace.fromSession ? this.store.session(workspace.fromSession) : undefined;
     const path = from?.local.cwd ?? (workspace.type === "root" ? this.store.project(projectId)?.workspaceRoot ?? "" : join(this.#worktreesDir(projectId), sessionId));
-    const prior = from ?? (workspace.type === "root" ? this.store.sessions().find(row => row.local.cwd === path && row.local.bench) : undefined);
+    let prior = from;
+    if (!prior && workspace.type === "root") for await (const row of this.store.sessions()) if (row.local.cwd === path && row.local.bench) { prior = row; break; }
     if (pending && (this.#removing.has(sessionId) || pending.identity.path !== path || !existsSync(path) || pending.root !== this.store.project(projectId)?.workspaceRoot)) {
       throw invalid("Pending Bench checkout is not available");
     }
@@ -2796,7 +2821,8 @@ export class SessionService {
   /** Ends the running turn, and with it the messages that wait on it. A host's stop withdraws those itself, except the
    * ones an older host got as `plain` (`#cutsForBoundary`): the node withdraws them. */
   #stopTurn(id: string, live: Live): void {
-    live.link.send("Interrupt");
+    // A full disk stores nothing until somebody makes room: the agent stops before that.
+    live.link.send("Interrupt", !!this.store.disk.refused);
     if (!this.#cutsForBoundary(id, live)) return;
     const steers = this.#session(id).local.queuedSteers ?? [];
     for (const run of this.store.runs(id)) {
@@ -2838,7 +2864,8 @@ export class SessionService {
     if (this.#session(id).local.superseded) throw invalid(`session ${id} was superseded by a newer thread`);
     if (this.#gated(this.#session(id)) && !turn) throw invalid("Bench start requires verification");
     const current = this.#live.get(id);
-    if (current && !current.closing && !current.died && !this.#bench?.offlineSocket) {
+    // `ending`: its process is gone, and the pump has yet to come to the exit.
+    if (current && !current.closing && !current.died && !current.link.ending && !this.#bench?.offlineSocket) {
       if (turn) await turn.check("handoff");
       return [current, undefined];
     }
@@ -2852,7 +2879,7 @@ export class SessionService {
       const row = this.#session(id);
       await turn.check("handoff");
       turn.startingHost = true;
-      const link = await offlineHost(this.#bench.offlineSocket, turn, row, turn.carry ? undefined : this.#conversation(id), this.config.benchHooks);
+      const link = await offlineHost(this.#bench.offlineSocket, turn, row, turn.carry ? undefined : await this.#conversation(id), this.config.benchHooks);
       if (turn.abort.signal.aborted || this.#stopping) {
         link.send(shutdown(0));
         throw invalid("Offline Bench dispatch interrupted");
@@ -3177,11 +3204,11 @@ export class SessionService {
 
   /** A node keeps the chat independently of the harness. Carry the original brief and recent settled messages
    * into the first Codex turn only. Don't resend any pending messages, or interpret old tool calls as actions. */
-  #conversation(id: string): string | undefined {
+  async #conversation(id: string): Promise<string | undefined> {
     const runs = this.store.runs(id);
     const done = new Set(runs.filter((r) => !isActive(r.status) && r.startedAt).map((r) => r.id));
     if (!done.size) return undefined;
-    const [messages] = this.store.newestMessages(id, 500);
+    const messages = await this.store.lastMessages(id, 500);
     const brief = runs[0] && done.has(runs[0].id) ? this.store.message(id, runs[0].id) : undefined;
     const parts: string[] = [];
     let left = 120_000;
@@ -3236,7 +3263,7 @@ export class SessionService {
     ].join("\n"));
     const stateFile = join(dir, "codex-thread");
     const speed = codex.speedOn(auth, row.local.ultrafast ? "ultrafast" : row.local.fast ? "fast" : undefined);
-    const history = row.summary.keyFallback || existsSync(stateFile) ? undefined : this.#conversation(id);
+    const history = row.summary.keyFallback || existsSync(stateFile) ? undefined : await this.#conversation(id);
     const launch = codex.spec({
       exactReview: row.local.exactReview ?? row.local.exactModel,
       cwd: spec.cwd,
@@ -3496,17 +3523,22 @@ exec /bin/sh "$@"
       delta = keep ? { messageId, text: kept } : undefined;
       if (out) this.#thread(id, { type: "delta", messageId, ...(runId ? { runId } : {}), append: masker.text(out) });
     };
-    // An event a full disk refused: applied again until there is room, before the ones after it.
-    let refused: RunnerEvent | undefined;
     for (;;) {
-      let raw = refused ?? (await live.link.next());
-      refused = undefined;
+      let raw = await live.link.next();
       if (raw === undefined) {
         if (live.link.detached) break;
         // A hosted session's box that stopped says so, in place of the link's silence.
         const why = boxEnd(id);
         raw = { Exited: { code: null, signal: null, stderr_tail: why ?? "the runner stopped reporting on claude", ...(why ? { why } : {}) } };
       }
+      // While a full disk takes no writes the event waits, before it changes anything. It isn't acknowledged either: a node
+      // that stops meanwhile gets it again from the host.
+      const written = !(typeof raw === "object" && raw !== null && "Delta" in raw);
+      while (written && this.store.disk.refused && !live.link.detached) {
+        if (diskFull(this.store.disk.refused)) live.diskFull = true;
+        await Bun.sleep(REFUSED_RETRY_MS);
+      }
+      if (written && this.store.disk.refused) break;
       const more = this.screens?.filledSince(id, filled.length);
       if (more || live.secrets !== secrets) {
         if (more) filled = more;
@@ -3697,7 +3729,7 @@ exec /bin/sh "$@"
               SPANS_KEPT,
               this.#spans.sent,
             );
-            this.#flushSpans();
+            void this.#flushSpans();
             break;
           case "Withdrawn": {
             const run = this.#resolve(live, body.run_id);
@@ -3713,15 +3745,6 @@ exec /bin/sh "$@"
             break;
         }
       } catch (error) {
-        if (diskFull(error)) {
-          // Not acknowledged either: a node that stops meanwhile gets it again from the host.
-          refused = raw;
-          live.diskFull = true;
-          live.link.applied--;
-          await new Promise((resolve) => setTimeout(resolve, DISK_FULL_RETRY_MS));
-          if (live.link.detached) break;
-          continue;
-        }
         console.warn(`${nowIso()} WARN session event not applied {"sessionId":"${id}","error":${JSON.stringify(String(error))}}`);
       } finally {
         live.link.applied++;
@@ -3947,14 +3970,7 @@ exec /bin/sh "$@"
           delete c.row.local.pidStart;
         }
       });
-    } catch (error) {
-      // The pump tells of this exit again; until then a new message waits for it.
-      if (diskFull(error)) {
-        live.closing = true;
-        this.#live.set(id, live);
-        throw error;
-      }
-    }
+    } catch {}
     for (const run of closed) this.#retries.delete(run);
     live.markExited();
     if (preservesQueued(cause)) this.#restartLegacy(id);
@@ -4697,6 +4713,7 @@ exec /bin/sh "$@"
   #resend(id: string, runId: string, delayMs: number, unread: boolean, instead?: string, uncounted = false): void {
     const fire = async () => {
       this.#retryWaits.delete(runId);
+      if (this.store.disk.refused) return this.#resend(id, runId, REFUSED_RETRY_MS, unread, instead, uncounted);
       if (!this.store.runs(id).some((r) => r.id === runId && isActive(r.status))) return;
       const text = instead ?? (unread ? this.#unreadInput(id, runId) : RETRY_MESSAGE);
       try {
@@ -4714,7 +4731,7 @@ exec /bin/sh "$@"
         // Sent: it runs as any message from here, and goes again the next time its process ends for a subagent.
         if (uncounted) this.#retries.delete(runId);
       } catch (error) {
-        if (diskFull(error)) return this.#resend(id, runId, DISK_FULL_RETRY_MS, unread, instead, uncounted);
+        if (diskFull(error)) return this.#resend(id, runId, REFUSED_RETRY_MS, unread, instead, uncounted);
         this.#retries.delete(runId);
         this.#failRun(id, runId, failureOf(error), (error as Error).message);
       }
@@ -4725,7 +4742,8 @@ exec /bin/sh "$@"
   /** Each of the session's runs waiting out a node retry goes again now: someone wrote to it (a message, a wake), so
    * nobody waits out a delay Claude may be back well before. One that fails again waits its next delay. */
   #retryNow(id: string): void {
-    for (const [runId, wait] of this.#retryWaits) {
+    // A copy: one that can't be stored yet is set to wait again at once.
+    for (const [runId, wait] of [...this.#retryWaits]) {
       if (wait.sessionId !== id) continue;
       clearTimeout(wait.timer);
       this.#retryWaits.delete(runId);
@@ -4825,7 +4843,7 @@ exec /bin/sh "$@"
     if (await within(ended, INTERRUPT_GRACE_MS)) return { kind: "done" };
     if (this.#live.get(id) === live) {
       live.closing = true;
-      live.link.send(shutdown(0));
+      live.link.send(shutdown(0), true);
     }
     if (await within(ended, INTERRUPT_KILL_MS)) return { kind: "done" };
     throw new Refusal("internal", "the agent did not stop");
@@ -4870,9 +4888,14 @@ exec /bin/sh "$@"
       const idleSince = (summary: SessionSummary) => summary.latestRun?.endedAt ?? summary.updatedAt;
       const waiting: SessionSummary[] = [];
       for await (const summary of this.store.summaries()) if (summary.worktreePath) waiting.push(summary);
-      for (const { sessionId: id } of waiting.sort((a, b) => idleSince(a).localeCompare(idleSince(b)))) {
+      for (const listed of waiting.sort((a, b) => idleSince(a).localeCompare(idleSince(b)))) {
+        const id = listed.sessionId;
         await yieldTurn();
         if (this.#stopping) return;
+        const idle = Date.parse(idleSince(listed));
+        const looked = this.#looked.get(id) ?? 0;
+        if ((looked > idle && looked > this.#now() - LOOK_AGAIN_MS) || !existsSync(listed.worktreePath!) || !low(listed.worktreePath!)) continue;
+        await this.store.load(id);
         const row = this.store.session(id);
         if (!row) continue;
         const { local, summary } = row;
@@ -4880,9 +4903,7 @@ exec /bin/sh "$@"
         const { cwd, workspaceRoot } = local;
         const owner = scratchOwner(row);
         const busy = () => this.#removing.has(owner) || this.storage.held(storageOwner(row)) || this.#storageBusy(owner) || this.#storageBusy(id) || this.#checking(row) || this.#hasSuccessor(row);
-        const looked = this.#looked.get(id) ?? 0;
-        if (looked > Date.parse(idleSince(summary)) && looked > this.#now() - LOOK_AGAIN_MS) continue;
-        if (!existsSync(cwd) || !low(cwd) || busy()) continue;
+        if (busy()) continue;
         const woken = new AbortController();
         const done = (async () => {
           if (await this.#writerBusy(row)) return;
@@ -5146,48 +5167,64 @@ exec /bin/sh "$@"
     return { kind: "done" };
   }
 
-  /** Accepts the hub's subscription. The events after `after` go at once; the snapshot it gets without one, or when
-   * they are no longer all kept, goes behind the answer, as reading thousands of sessions takes a while. */
+  /** Accepts the hub's subscription. What it gets goes behind the answer, as reading it takes a while: the events after
+   * `after`, or the snapshot it gets without one, or when they are no longer all kept. */
   #subscribe(after: number | undefined, spansAfter: number | undefined, caughtUp: boolean, receiptsAfter?: number): SessionOutput {
     this.#subscribed = true;
-    this.#reading = undefined;
-    const streamed = () => {
-      if (caughtUp) this.#machine({ seq: this.store.latestSeq(), at: nowIso(), event: { type: "caught_up" } });
-      if (spansAfter !== undefined && spansAfter !== null) {
-        // A cursor past every row this outbox ever had is from a reset database: send all of it.
-        this.#spans = { enabled: true, sent: spansAfter > this.store.spansHead() ? 0 : spansAfter };
-        this.#flushSpans();
-      }
-      // After the replay: the hub reads the wakes' runs as they start.
-      queueMicrotask(() => this.#wakeHeld());
-    };
-    const replay = after === undefined || after === null ? undefined : this.store.eventsAfter(after);
-    if (replay) {
-      for (const f of replay) this.#machine(f);
-      streamed();
-    } else void this.#sendSnapshot(receiptsAfter ?? undefined, streamed);
-    return { kind: "done" };
-  }
-
-  async #sendSnapshot(receiptsAfter: number | undefined, streamed: () => void): Promise<void> {
     const mine = (this.#reading = { held: [] as MachineEventFrame[] });
     const outlet = this.#outlet;
     const wanted = () => this.#reading === mine && this.#outlet === outlet && !this.#stopping;
+    void (async () => {
+      const replayed = after !== undefined && after !== null && (await this.#sendEvents(after, mine.held, wanted));
+      if (!replayed) await this.#sendSnapshot(receiptsAfter ?? undefined, mine.held, wanted);
+      // Undone meanwhile: the link went, or the hub subscribed again.
+      if (this.#reading || this.#outlet !== outlet || this.#stopping) return;
+      if (caughtUp) this.#machine({ seq: this.store.latestSeq(), at: nowIso(), event: { type: "caught_up" } });
+      // After the replay: the hub reads the wakes' runs as they start.
+      queueMicrotask(() => this.#wakeHeld());
+      if (spansAfter === undefined || spansAfter === null) return;
+      // A cursor past every row this outbox ever had is from a reset database: send all of it.
+      const head = await this.store.spansHead();
+      if (this.#outlet !== outlet) return;
+      this.#spans = { enabled: true, sent: spansAfter > head ? 0 : spansAfter };
+      await this.#flushSpans();
+    })().catch((error) => this.#stopping || console.error(`${nowIso()} ERROR the workspace's subscription failed: ${(error as Error).message}`));
+    return { kind: "done" };
+  }
+
+  /** The events after `after`, then those `held` since; false when they are no longer all kept. */
+  async #sendEvents(after: number, held: MachineEventFrame[], wanted: () => boolean): Promise<boolean> {
+    const replay = await this.store.eventsAfter(after).catch((error) => {
+      console.warn(`${nowIso()} WARN the events weren't read for the workspace, which gets every session anew: ${(error as Error).message}`);
+      return undefined;
+    });
+    if (!wanted()) return true;
+    if (!replay) return false;
+    this.#reading = undefined;
+    for (const f of replay) this.#machine(f);
+    const last = replay.at(-1)?.seq ?? after;
+    for (const f of held) if (f.seq > last) this.#machine(f);
+    return true;
+  }
+
+  async #sendSnapshot(receiptsAfter: number | undefined, held: MachineEventFrame[], wanted: () => boolean): Promise<void> {
     while (wanted()) {
       try {
+        // A snapshot carries no steer receipts: those stored past the hub's cursor go first.
+        const receipts = receiptsAfter === undefined ? [] : await this.store.steerEventsAfter(receiptsAfter);
         const snapshot = await this.store.snapshot(wanted);
         if (!snapshot || !wanted()) return;
         const { seq, projects, sessions } = snapshot;
-        // A snapshot carries no steer receipts: those stored past the hub's cursor go first.
-        const receipts = receiptsAfter === undefined ? [] : this.store.steerEventsAfter(receiptsAfter);
+        const last = receipts.at(-1)?.seq ?? 0;
         this.#reading = undefined;
         for (const f of receipts) this.#machine(f);
+        for (const f of held) if (receiptsAfter !== undefined && f.event.type === "steer" && f.seq > last && f.seq <= seq) this.#machine(f);
         this.#machine({ seq, at: nowIso(), event: { type: "snapshot", projects, sessions } });
         // Of the events before it, those it doesn't show.
         const shown = ({ seq: at, event: { type } }: MachineEventFrame) =>
-          type === "steer" ? receiptsAfter !== undefined : at <= seq && (type === "session_updated" || type === "project_upserted" || type === "project_removed");
-        for (const f of mine.held) if (!shown(f)) this.#machine(f);
-        return streamed();
+          at <= seq && (type === "steer" ? receiptsAfter !== undefined : type === "session_updated" || type === "project_upserted" || type === "project_removed");
+        for (const f of held) if (!shown(f)) this.#machine(f);
+        return;
       } catch (error) {
         console.error(`${nowIso()} ERROR the sessions weren't read for the workspace; reading them again: ${(error as Error).message}`);
         await Bun.sleep(1_000);
@@ -5195,15 +5232,29 @@ exec /bin/sh "$@"
     }
   }
 
-  #flushSpans(): void {
-    if (!this.#spans.enabled || !this.#outlet) return;
-    for (;;) {
-      const rows = this.store.spansAfter(this.#spans.sent, SPANS_PER_FRAME);
-      if (!rows.length) return;
-      const fromRid = rows[0]![0];
-      const toRid = rows[rows.length - 1]![0];
-      this.#outlet({ t: "spans", fromRid, toRid, spans: rows.map(([, s]) => s) });
-      this.#spans.sent = toRid;
+  /** Sends the hub the spans it doesn't have, one read at a time. */
+  async #flushSpans(): Promise<void> {
+    this.#spansWanted = true;
+    if (this.#flushing) return;
+    this.#flushing = true;
+    try {
+      while (this.#spansWanted) {
+        this.#spansWanted = false;
+        const [spans, outlet] = [this.#spans, this.#outlet];
+        const { sent } = spans;
+        if (!spans.enabled || !outlet) return;
+        const rows = await this.store.spansAfter(sent, SPANS_PER_FRAME);
+        // From another place now: the hub subscribed again, or asked to go back.
+        this.#spansWanted ||= rows.length > 0 || this.#spans !== spans || spans.sent !== sent;
+        if (!rows.length || this.#spans !== spans || spans.sent !== sent || this.#outlet !== outlet) continue;
+        const toRid = rows.at(-1)![0];
+        outlet({ t: "spans", fromRid: rows[0]![0], toRid, spans: rows.map(([, span]) => span) });
+        spans.sent = toRid;
+      }
+    } catch (error) {
+      if (!this.#stopping) console.warn(`${nowIso()} WARN the timings weren't read for the workspace: ${(error as Error).message}`);
+    } finally {
+      this.#flushing = false;
     }
   }
 
@@ -5212,7 +5263,7 @@ exec /bin/sh "$@"
     this.store.spansAcked(upto);
     if (rewind) {
       this.#spans.sent = upto;
-      this.#flushSpans();
+      void this.#flushSpans();
     }
   }
 
@@ -5406,7 +5457,7 @@ exec /bin/sh "$@"
     let gone = 0;
     let after: number | undefined = 0;
     while (after !== undefined && !this.#stopping) {
-      const [n, next]: [number, number | undefined] = this.store.pruneItems(after, before);
+      const [n, next]: [number, number | undefined] = await this.store.pruneItems(after, before);
       gone += n;
       after = next;
       await Bun.sleep(pauseMs);
@@ -5536,13 +5587,12 @@ exec /bin/sh "$@"
     clearTimeout(this.#prober);
     clearTimeout(this.#loginCheck);
     for (const wait of this.#retryWaits.values()) clearTimeout(wait.timer);
-    await Promise.all([...this.#live.values()].map((live) => live.link.detach()));
+    await Promise.all([...this.#live.values()].map((live) => live.link.detach(() => this.store.disk.settle())));
     this.#live.clear();
     for (const turn of this.#offlinePending.values()) await this.#teardown(turn);
     clearInterval(this.#storageTimer);
     await this.#storageScan;
-    await this.storage.close();
-    this.store.close();
+    await this.#close();
   }
 
   /** Where each live session runs now (its id → "local" or a hosted provider), for the hub's slot board: a claude
@@ -5559,14 +5609,25 @@ exec /bin/sh "$@"
    * included. How many agents were stopped. */
   async leave(): Promise<number> {
     const stopped = this.#live.size;
-    await this.stopAll();
+    await this.#endAll();
     await new Keeper(join(this.home, "hosts"), { now: Date.now, boxed: () => false }).sync([]);
-    await killOrphans(this.config.home, { hosts: [], sessions: new Set(), known: new Set(this.store.sessions().map((row) => row.summary.sessionId)) });
+    await killOrphans(this.config.home, { hosts: [], sessions: new Set(), known: (ids) => this.store.known(ids) });
+    await this.#close();
     return stopped;
   }
 
   /** Ends every session for good (tests, `machine remove`): each host is stopped with its claude. */
   async stopAll(): Promise<void> {
+    await this.#endAll();
+    await this.#close();
+  }
+
+  async #close(): Promise<void> {
+    await this.storage.close();
+    await this.store.close();
+  }
+
+  async #endAll(): Promise<void> {
     for (const turn of this.#verifying.values()) turn.abort.abort();
     clearInterval(this.#storageTimer);
     this.#stopping = true;
@@ -5584,6 +5645,5 @@ exec /bin/sh "$@"
       await placeAt(dir).stop(dir);
     }
     await Promise.all(this.#scrubs);
-    await this.storage.close();
   }
 }

@@ -130,11 +130,11 @@ pub(crate) fn signed(
         let _ = write!(request, "authorization: Bearer {}\r\n", key.words());
     }
     if let Some(body) = body {
-        let _ = write!(
-            request,
-            "content-type: application/json\r\ncontent-length: {}\r\n",
-            body.len()
-        );
+        // An empty one is no JSON: a server that reads what it is told would refuse it.
+        if !body.is_empty() {
+            request.push_str("content-type: application/json\r\n");
+        }
+        let _ = write!(request, "content-length: {}\r\n", body.len());
     }
     request.push_str("\r\n");
     request.push_str(body.unwrap_or(""));

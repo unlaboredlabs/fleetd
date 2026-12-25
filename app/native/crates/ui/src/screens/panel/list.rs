@@ -2,6 +2,7 @@
 //! and at the other bots.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
 
 use link::calls::agents::{Agent, Ask, Item, Lane, Role, Status, lead_id};
 use link::model::{BotId, Conn};
@@ -199,6 +200,15 @@ fn agent_menu(s: &App, bot: &BotId, id: &str) -> Vec<kit::Item> {
         out.push(item("Copy branch", move |_, tx| tx.copy(branch.clone())).into());
     }
     out
+}
+
+/// Changes with what its row shows: for a version of what the row stands in.
+pub fn agent_seen(s: &App, agent: &Agent, now: i64) -> impl Hash + use<> {
+    let lane = &agent.lane;
+    let line = line(s, lane).at(now);
+    let mark = mark(&lane.status, line.thinking, offline(s, lane)) as u8;
+    let model = words::model(lane).map(|m| (m.name, m.level));
+    (lane.title.clone(), mark, line, model, detail(lane))
 }
 
 /// One agent: its state as a mark, its title and the model it thinks with, and under them what it does now.

@@ -1,5 +1,6 @@
 // sessions.sqlite's growth (node/store.rs): steps older than 30 days pruned in batches, never the chat nor the steps of
 // a session at work; the span outbox held to its bounds while the hub is away, with a `gap` span saying what went.
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { NodeStore } from "../../src/node/sessions/store.ts";
@@ -7,23 +8,28 @@ import { ending, settle } from "../../src/node/sessions/state.ts";
 import type { RunInfo, SessionSummary, ThreadItem } from "../../src/node/sessions/types.ts";
 import { tempHome } from "../helpers.ts";
 
-const open = () => {
+const open = async () => {
   const home = tempHome();
-  return { store: new NodeStore(join(home.dir, "sessions.sqlite")), home };
+  return { store: await NodeStore.open(join(home.dir, "sessions.sqlite")), home };
 };
 
-test("new node databases support incremental space reclamation", () => {
-  const { store, home } = open();
+test("new node databases support incremental space reclamation", async () => {
+  const { store, home } = await open();
   try {
-    expect(store.db.query("PRAGMA auto_vacuum").values()).toEqual([[2]]);
+    await store.close();
+    const file = new Database(store.path, { readonly: true });
+    // A read still under way as it closed isn't waited for, and holds the file for a moment as it ends.
+    file.run("PRAGMA busy_timeout = 5000");
+    expect(file.query("PRAGMA auto_vacuum").values()).toEqual([[2]]);
+    file.close();
   } finally {
-    store.close();
+    await store.close();
     home.done();
   }
 });
 
-test("turn updates skip old completions without losing replays, ordering or input attribution", () => {
-  const { store, home } = open();
+test("turn updates skip old completions without losing replays, ordering or input attribution", async () => {
+  const { store, home } = await open();
   try {
     const put = store.db.query("INSERT INTO runs (session_id, id, ordinal, json) VALUES ('thread', ?, ?, ?)");
     const add = (run: RunInfo) => put.run(run.id, run.ordinal, JSON.stringify(run));
@@ -53,13 +59,13 @@ test("turn updates skip old completions without losing replays, ordering or inpu
     add({ id: "live", ordinal: 505, status: "failed", failure: { class: "usage_limit", message: "limit", retries: 0 } });
     expect(summary(check()).turnRunIds).toContain("old2");
   } finally {
-    store.close();
+    await store.close();
     home.done();
   }
 });
 
-test("transcript windows seek by session in insertion order without sorting the thread", () => {
-  const { store, home } = open();
+test("transcript windows seek by session in insertion order without sorting the thread", async () => {
+  const { store, home } = await open();
   try {
     for (const table of ["messages", "items"]) {
       const plan = store.db.query(`EXPLAIN QUERY PLAN SELECT json FROM ${table} WHERE session_id = ? ORDER BY rid DESC LIMIT ?`).values("thread", 201);
@@ -67,13 +73,13 @@ test("transcript windows seek by session in insertion order without sorting the 
       expect(plan.flat().join(" ")).not.toContain("TEMP B-TREE");
     }
   } finally {
-    store.close();
+    await store.close();
     home.done();
   }
 });
 
-test("the items prune takes old steps in batches, but no chat nor a working session's", () => {
-  const { store, home } = open();
+test("the items prune takes old steps in batches, but no chat nor a working session's", async () => {
+  const { store, home } = await open();
   try {
     const item = (id: string, at: string) =>
       ({ id, runId: "r1", status: "completed", title: "", startedAt: at, completedAt: at, updatedAt: at, kind: { type: "command", command: "npm test", output: "ok", exitCode: 0 } }) as ThreadItem;
@@ -84,12 +90,12 @@ test("the items prune takes old steps in batches, but no chat nor a working sess
     });
     store.putItem("s2", item("i0", old));
     for (let n = 0; n < 3; n++) store.putItem("s1", item(`new${n}`, fresh));
-    store.db.query("INSERT INTO sessions (id, project_id, summary, local) VALUES ('s2', 'p1', '{\"activeRunId\":\"r1\"}', '{}')").run();
+    store.commit({ summary: { sessionId: "s2", projectId: "p1", activeRunId: "r1" }, local: {} } as never, [], false);
     store.putMessage("s1", { id: "m1", role: "user", text: "hi", createdAt: old });
     const before = "2026-10-04T10:00:00.000Z";
     let [gone, batches, after]: [number, number, number | undefined] = [0, 0, 0];
     while (after !== undefined) {
-      const [n, next] = store.pruneItems(after, before);
+      const [n, next] = await store.pruneItems(after, before);
       [gone, batches, after] = [gone + n, batches + 1, next];
     }
     expect([gone, batches]).toEqual([1_500, 5]);
@@ -97,7 +103,7 @@ test("the items prune takes old steps in batches, but no chat nor a working sess
     expect(store.item("s2", "i0")).toBeDefined();
     expect(store.message("s1", "m1")).toBeDefined();
   } finally {
-    store.close();
+    await store.close();
     home.done();
   }
 });

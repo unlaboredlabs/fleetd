@@ -5,7 +5,9 @@ use std::sync::mpsc::channel;
 
 use link::calls::find::{self, Hit, Other, Page};
 use link::calls::{self, Heard};
+use link::json::Json;
 use link::model::{BotId, Cause, Command, Conn, Event, Trouble};
+use link::wire::Wire;
 use rune::Tx;
 use ui::State;
 use ui::screens::palette::find::look_for;
@@ -109,8 +111,66 @@ fn palette(s: &mut State, words: &str) {
     ]))));
 }
 
+/// A chat opened far back, where what is between that and its end hasn't been read.
+fn gap(s: &mut State, offline: bool) {
+    *s = load("chat-long", "storefront");
+    let bot = s.open.clone().expect("a bot");
+    s.messages.retain(|m| m.seq <= 200 || m.seq > 490);
+    s.apply(Event::Gaps {
+        bot: bot.clone(),
+        after: vec![200],
+    });
+    if offline {
+        s.apply(away());
+    }
+    let last = s.messages.iter().find(|m| m.seq == 200);
+    let id = last.map(|m| m.id.clone());
+    s.open_chat(bot, id);
+}
+
+fn away() -> Event {
+    Event::Conn(Conn::Offline {
+        hub: "http://devbox:4790".into(),
+        cloud: false,
+        cause: Cause::default(),
+        retry_at: 0,
+    })
+}
+
+/// The chat of `bench/reach.ts`'s file, and all there is to find in it as the hub has answered: to time a search.
+fn months(s: &mut State) {
+    let name = std::env::var("FLEETD_FIXTURE").unwrap_or("chat-long".into());
+    *s = load(&name, "storefront");
+    let bytes = crate::fixture::read(&name);
+    let json = Json::parse(&bytes).expect("JSON");
+    let calls = || {
+        json.get("calls")
+            .and_then(Json::items)
+            .into_iter()
+            .flatten()
+    };
+    let said = |tool: &str| {
+        let call = calls().find(|c| c.get("tool").and_then(Json::str).as_deref() == Some(tool));
+        call.and_then(|c| c.get("outcome")?.get("output"))
+    };
+    let bot = s.open.clone().expect("a bot");
+    let mut heard = |h| s.apply(Event::Heard(Heard::Find(h)));
+    if let Some(out) = said("agents_list").and_then(find::AgentsOut::wire) {
+        heard(find::Heard::Agents(out.agents));
+    }
+    if let Some(out) = said("pr_list").and_then(find::PullsOut::wire) {
+        heard(find::Heard::Pulls(bot.clone(), out.prs));
+    }
+    if let Some(out) = said("artifacts_list").and_then(find::FilesOut::wire) {
+        heard(find::Heard::Files(bot, find::files(out)));
+    }
+}
+
 /// A scene's name begins with its part's: "find-…".
 pub const ALL: &[crate::Scene] = &[
+    ("find-gap", |s| gap(s, false)),
+    ("find-gap-offline", |s| gap(s, true)),
+    ("find-months", months),
     ("find-palette", |s| palette(s, "in")),
     ("find-palette-long", |s| palette(s, "internal")),
     ("find-palette-none", |s| palette(s, "zebra")),
@@ -140,12 +200,7 @@ pub const ALL: &[crate::Scene] = &[
     }),
     ("find-offline", |s| {
         looking(s, "the");
-        s.apply(Event::Conn(Conn::Offline {
-            hub: "http://devbox:4790".into(),
-            cloud: false,
-            cause: Cause::default(),
-            retry_at: 0,
-        }));
+        s.apply(away());
         let code = "offline".into();
         heard(
             s,

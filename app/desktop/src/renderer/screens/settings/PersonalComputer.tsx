@@ -1,11 +1,14 @@
 // Settings › General › This computer: "Let bots use this computer" (desktop-only, macOS and Linux).
 // Off by default. Turning it on opens one short sheet with plain words and one button; turning it off and Stop
 // work at once, online or offline.
+import { MousePointer2 } from "lucide-react";
 import { useEffect, useState } from "react";
+import { macPermissionNames, type MacPersonalPermissionsStatus } from "../../../shared/macPersonalScreen";
 import {
   emptyPersonalComputerSnapshot,
   isPersonalComputerOn,
-  PERSONAL_COMPUTER_OFF_LINE,
+  personalComputerHint,
+  personalComputerOffLine,
   personalComputerOnNote,
   personalComputerRuns,
   personalComputerSheetLines,
@@ -16,6 +19,9 @@ import { useHub } from "../../src/data/react";
 import { Button, Dialog, Text } from "../../ui";
 import { SettingsSection, SwitchRow } from "./parts";
 import p from "./PersonalComputer.module.css";
+import { PersonalComputerPermissions } from "./PersonalComputerPermissions";
+
+const PERMISSIONS_POLL_MS = 1000;
 
 export function PersonalComputerSection() {
   const hub = useHub();
@@ -23,6 +29,8 @@ export function PersonalComputerSection() {
   const [snapshot, setSnapshot] = useState<PersonalComputerSnapshot>(() => emptyPersonalComputerSnapshot(hub.id));
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [enabling, setEnabling] = useState(false);
+  const [macPerms, setMacPerms] = useState<MacPersonalPermissionsStatus | null>(null);
+  const [permsOpen, setPermsOpen] = useState(false);
 
   useEffect(() => {
     const pc = (window.fleetd as { personalComputer?: typeof window.fleetd.personalComputer }).personalComputer;
@@ -40,10 +48,32 @@ export function PersonalComputerSection() {
     };
   }, [hub.id]);
 
+  const on = isPersonalComputerOn(snapshot.status);
+
+  useEffect(() => {
+    if (platform !== "darwin" || !on) return;
+    const macPersonal = (window.fleetd as { macPersonal?: typeof window.fleetd.macPersonal }).macPersonal;
+    if (macPersonal?.permissions === undefined) return;
+    let live = true;
+    // Read again while this is on screen: they change in System Settings and in the walkthrough a bot's ask opens.
+    const read = () =>
+      void macPersonal
+        .permissions()
+        .then((next) => {
+          if (live) setMacPerms((was) => (was?.accessibility === next.accessibility && was.screenRecording === next.screenRecording ? was : next));
+        })
+        .catch(() => undefined);
+    read();
+    const timer = window.setInterval(read, PERMISSIONS_POLL_MS);
+    return () => {
+      live = false;
+      window.clearInterval(timer);
+    };
+  }, [platform, on]);
+
   // Only macOS and Linux are supported.
   if (platform !== "darwin" && platform !== "linux") return null;
 
-  const on = isPersonalComputerOn(snapshot.status);
   const runs = personalComputerRuns(snapshot.status);
   const onNote = personalComputerOnNote(platform);
 
@@ -55,7 +85,7 @@ export function PersonalComputerSection() {
   let lineTone: "quiet" | "warning" | "danger" | undefined;
   switch (snapshot.status.kind) {
     case "off":
-      line = PERSONAL_COMPUTER_OFF_LINE;
+      line = personalComputerOffLine(platform);
       break;
     case "starting":
       line = "Starting…";
@@ -90,6 +120,7 @@ export function PersonalComputerSection() {
       return;
     }
     setConfirmOpen(false);
+    setPermsOpen(false);
     void window.fleetd.personalComputer.disable(hub.id).then((res) => {
       setSnapshot(res.snapshot);
     });
@@ -113,7 +144,20 @@ export function PersonalComputerSection() {
     for (const run of runs) void window.fleetd.personalComputer.stop(hub.id, run.runId);
   };
 
-  const sheetLines = personalComputerSheetLines();
+  const sheetLines = personalComputerSheetLines(platform);
+  const hasPointerKeys = runs.some((run) => run.inputMode === "pointer_keys");
+  const activeMode = hasPointerKeys ? "pointer_keys" : (runs[0]?.inputMode ?? "command");
+  const missingMacPerms =
+    platform === "darwin" && on && macPerms?.supported === true && (!macPerms.screenRecording || !macPerms.accessibility);
+  const permNames = macPermissionNames(macPerms?.macOS);
+  const missingMacPermsNote =
+    macPerms === null
+      ? ""
+      : !macPerms.screenRecording && !macPerms.accessibility
+        ? `${permNames.screen_recording} and ${permNames.accessibility} are needed before bots can see your screen or use apps.`
+        : !macPerms.screenRecording
+          ? `${permNames.screen_recording} is needed before bots can see your screen.`
+          : `${permNames.accessibility} is needed before bots can use apps.`;
 
   return (
     <>
@@ -121,7 +165,7 @@ export function PersonalComputerSection() {
         <SwitchRow
           reveal="general.personal-computer"
           title="Let bots use this computer"
-          hint="Lets the leads of your bots run commands and use files on this computer when working on your requests."
+          hint={personalComputerHint(platform)}
           line={line}
           lineTone={lineTone}
           checked={on}
@@ -130,9 +174,33 @@ export function PersonalComputerSection() {
           data={{ "data-personal-computer-status": snapshot.status.kind }}
         />
 
+        {missingMacPerms ? (
+          <div className={p.macPermissionsBar} data-personal-computer-mac-permissions="">
+            <Text size="xs" tone="quiet" className={p.macPermissionsText}>
+              {missingMacPermsNote}
+            </Text>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => setPermsOpen(true)}
+              data-personal-computer-mac-permissions-open=""
+            >
+              Allow screen &amp; app access…
+            </Button>
+          </div>
+        ) : null}
+
         {runs.length > 0 ? (
-          <div className={p.activeBar} role="status" aria-live="polite" data-personal-computer-active="">
-            <span className={p.dot} aria-hidden />
+          <div
+            className={p.activeBar}
+            role="status"
+            aria-live="polite"
+            data-personal-computer-active=""
+            data-input-mode={activeMode}
+          >
+            <span className={p.indicator} aria-hidden>
+              {hasPointerKeys ? <MousePointer2 size={14} strokeWidth={2} /> : <span className={p.dot} />}
+            </span>
             <div className={p.activeRuns}>
               {runs.map((run) => (
                 <div key={run.runId} className={p.activeText}>
@@ -141,7 +209,9 @@ export function PersonalComputerSection() {
                       {run.bot}
                     </Text>
                     <Text size="sm" tone="quiet">
-                      is using this computer
+                      {run.inputMode === "pointer_keys"
+                        ? "is using your pointer and keyboard"
+                        : "is using this computer"}
                     </Text>
                   </div>
                   <code className={p.activeCommand} title={run.command}>
@@ -180,6 +250,10 @@ export function PersonalComputerSection() {
           ))}
         </ul>
       </Dialog>
+
+      {permsOpen ? (
+        <PersonalComputerPermissions open prompt={null} onClose={() => setPermsOpen(false)} />
+      ) : null}
     </>
   );
 }

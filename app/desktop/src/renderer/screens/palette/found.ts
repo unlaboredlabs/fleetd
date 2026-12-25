@@ -1,19 +1,18 @@
 // What the bots made and said, in the palette under its commands: the reports, files and messages that hold the words
-// typed, asked of every workspace that can search them (`workspace_find`) a moment after the typing stops. The last
-// answer stays while the next is on its way, so the list doesn't blink with each letter.
+// typed, asked of every workspace that can search them (`workspace_find`) on each key. The last answer stays while the
+// next is on its way, so the list doesn't blink with each letter.
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { WorkspaceFindOutput } from "../../../shared/contracts";
 import type { HubSetStore, HubView } from "../../src/data/hubs";
 import { useHubSet } from "../../src/data/react";
 import { selectProjects } from "../../src/data/selectors";
 import { projectKey } from "../../src/data/store";
+import { oneAtATime } from "../chat/find/oneAtATime";
 import { whenOf, whoOf } from "../chat/pins/pins";
 import { onHub, panelRoute, toHash, type ProjectKey, type Screen } from "../shell/routes";
 import { followHubs } from "./projects";
 import type { Command } from "./registry";
 
-/** How long typing pauses before the workspaces are asked. */
-const PAUSE_MS = 120;
 /** Rows of each kind: enough to see it, or to type a word more. */
 const LIMIT = 5;
 
@@ -99,18 +98,21 @@ export function useFound(query: string): Found {
   const hubs: HubSetStore | undefined = useHubSet();
   const words = query.trim();
   const [found, setFound] = useState<Omit<Found, "asking"> & { readonly words: string }>({ rows: [], words: "" });
-  const asked = useRef(0);
+  const asked = useRef("");
+  const [inTurn] = useState(oneAtATime);
   // One letter finds everything.
   const active = useCanFind() && words.length > 1;
   useEffect(() => {
-    const n = ++asked.current;
     if (!active || hubs === undefined) return;
-    const t = setTimeout(() => {
-      void search(hubs.getState().hubs, words).then((out) => {
-        if (asked.current === n) setFound({ ...out, words });
-      });
-    }, PAUSE_MS);
-    return () => clearTimeout(t);
-  }, [hubs, words, active]);
+    asked.current = words;
+    void inTurn(async () => {
+      if (asked.current !== words) return;
+      const out = await search(hubs.getState().hubs, words);
+      if (asked.current === words) setFound({ ...out, words });
+    });
+    return () => {
+      asked.current = "";
+    };
+  }, [hubs, words, active, inTurn]);
   return useMemo(() => (active ? { ...found, asking: found.words !== words } : NONE), [active, found, words]);
 }

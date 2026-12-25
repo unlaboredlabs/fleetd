@@ -167,7 +167,7 @@ test("a new lead whose program isn't up in time never replaces the old one, and 
     expect(view(hub, r).leadRunning).toBeUndefined();
     expect(area.get(r)?.threadId).toBe(old);
     expect(node.store.session(old)?.local.superseded).toBeUndefined();
-    const late = node.store.sessions().find((row) => row.summary.sessionId !== old)!;
+    const late = node.store.session((await node.store.sessionIds()).find((id) => id !== old)!)!;
     expect(late.local.superseded).toBe(true);
     await sleep(500);
     expect(node.store.session(late.summary.sessionId)?.local.pid).toBeUndefined();
@@ -187,7 +187,7 @@ test("a computer whose fleetd can't confirm a start keeps its lead, mid-turn, an
     await pick();
     await until("the refused switch", () => area.switchError(r));
     expect(area.switchError(r)).toContain("Update fleetd on devbox; the switch then goes through by itself.");
-    expect(node.store.sessions()).toHaveLength(1);
+    expect(await node.store.sessionIds()).toHaveLength(1);
     expect(node.store.runs(old).map((run) => run.status)).toEqual(["waiting"]);
     // What its link does once it is back, updated.
     caps.add(CAP_CONFIRM_START);

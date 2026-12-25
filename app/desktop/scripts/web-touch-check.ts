@@ -1,8 +1,9 @@
 // The web app under a finger, in Safari's engine at an iPhone's and an iPad's size: `node scripts/web-touch-check.ts`
 // after `pnpm build:web`, `pnpm fixtures` and `playwright install webkit` (--dir: another build's out/web). It opens a fixture's workspace signed in
 // (perf/web.ts --serve) and goes the way a person does: on a phone the list alone, a tap to a chat, its panel, and Back
-// from each, and Settings; on a tablet the list beside the chat. Nothing may reach past the screen's side, and nothing throw. A real
-// iPhone's keyboard and bars no emulation has: src/web/touch.test.ts keeps the numbers measured on one.
+// from each (the browser's own closes what is open over the page first), and Settings; on a tablet the list beside the
+// chat. Nothing may reach past the screen's side, and nothing throw. A real iPhone's keyboard and bars no
+// emulation has: src/web/touch.test.ts keeps the numbers measured on one.
 import { spawn } from "node:child_process";
 import path from "node:path";
 import { devices, type Page, webkit } from "@playwright/test";
@@ -52,6 +53,22 @@ const phone = async () => {
   await page.locator(BOT).first().tap();
   await page.locator(CHAT).waitFor();
   await expect(page, `${at}, a chat`, false, true);
+  // A keyboard comes up (touch.ts marks the page so) after a touch in the chat: its last message stays over the box.
+  const log = page.getByLabel("Conversation with the bot");
+  await log.tap({ position: { x: 200, y: 300 } });
+  await page.evaluate("document.documentElement.toggleAttribute('data-covered', true); document.documentElement.style.setProperty('--window-h', '384px')");
+  const under = () => log.evaluate((el: { scrollHeight: number; clientHeight: number; scrollTop: number }) => [el.clientHeight, el.scrollHeight - el.clientHeight - el.scrollTop] as const);
+  await page.waitForTimeout(300);
+  const [height, below] = await under();
+  if (height !== 384 || below > 1) found.push(`${at}, a chat over the keyboard: ${String(height)} px tall, its end ${String(below)} px below the view`);
+  await page.evaluate("document.documentElement.toggleAttribute('data-covered', false); document.documentElement.style.removeProperty('--window-h')");
+  // A message's menu: a tap beside it closes that and presses nothing under it.
+  await page.locator("main [data-context-menu]", { hasText: "Two calls" }).dispatchEvent("contextmenu", { clientX: 150, clientY: 250 });
+  await page.locator('[role="menu"]').waitFor();
+  const kept = page.evaluate<boolean>("new Promise((done) => window.addEventListener('touchend', (e) => done(e.defaultPrevented), { once: true }))");
+  await page.touchscreen.tap(327, 577);
+  if (!(await kept)) found.push(`${at}, a tap beside a menu presses what is under it`);
+  await page.locator('[role="menu"]').waitFor({ state: "detached" });
   await page.locator('[data-opens="panel"]').first().tap();
   await page.locator(CHAT).waitFor({ state: "hidden" });
   await expect(page, `${at}, the chat's panel`, false, false);
@@ -61,6 +78,40 @@ const phone = async () => {
   await page.getByRole("button", { name: "Back", exact: true }).tap();
   await page.locator(BOT).first().waitFor();
   await expect(page, `${at}, back to the list`, true, false);
+  // Something open over a page: the browser's Back closes it, and the next one is the page's.
+  const OPEN = '[role="dialog"][data-state="open"]';
+  await page.getByRole("button", { name: "Search", exact: true }).tap();
+  await page.locator(OPEN).waitFor();
+  if ((await page.locator(`${OPEN} kbd >> visible=true`).count()) > 0 || (await page.getByText("Esc closes").isVisible())) found.push(`${at}, Search: it tells a finger which keys to press`);
+  await page.goBack();
+  await page.locator(OPEN).waitFor({ state: "detached" }).catch(() => found.push(`${at}, Search: Back leaves it open`));
+  await expect(page, `${at}, Back with Search open`, true, false);
+  // Two quick ones with a page open inside it: one step each, and the app stays.
+  await page.locator('[data-opens="connections"]').tap();
+  await page.locator(OPEN).getByRole("button", { name: "Add", exact: true }).tap();
+  await page.getByRole("button", { name: "Back to Connections", exact: true }).waitFor();
+  await page.goBack();
+  await page.waitForTimeout(100);
+  await page.goBack();
+  await page.locator(OPEN).waitFor({ state: "detached" }).catch(() => found.push(`${at}, Connections: two quick Backs leave it open`));
+  await expect(page, `${at}, two quick Backs in Connections`, true, false);
+  await page.locator(BOT).first().tap();
+  await page.locator(CHAT).waitFor();
+  await page.goBack();
+  await page.locator(BOT).first().waitFor();
+  await expect(page, `${at}, Back in a chat`, true, false);
+};
+/** A few choices side by side on a small Android phone: each on one line, in its own box. */
+const choices = async () => {
+  const at = "360 px wide, Rules & access";
+  const page = await open("iPhone 15");
+  await page.setViewportSize({ width: 360, height: 720 });
+  await page.evaluate("location.hash = '#/settings/rules'");
+  const choice = page.getByRole("button", { name: "Merge, then verify", exact: true });
+  await choice.waitFor();
+  const [box, words] = await choice.evaluate((el: { offsetHeight: number; scrollHeight: number }) => [el.offsetHeight, el.scrollHeight] as const);
+  if (box < 36) found.push(`${at}: a choice ${String(box)} px tall, too little for a finger`);
+  if (words > box) found.push(`${at}: a choice's words are ${String(words)} px tall in a box of ${String(box)}`);
 };
 /** Settings on the tallest iPhone: the whole screen; and on its side the list marks the page beside it. */
 const settings = async () => {
@@ -87,7 +138,7 @@ const tablet = async () => {
   }
 };
 try {
-  const done = await Promise.allSettled([phone(), settings(), tablet()]);
+  const done = await Promise.allSettled([phone(), choices(), settings(), tablet()]);
   for (const each of done) if (each.status === "rejected") found.push(each.reason instanceof Error ? each.reason.message : String(each.reason));
 } finally {
   await browser.close();

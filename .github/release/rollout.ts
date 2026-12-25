@@ -293,8 +293,10 @@ export function releaseNotes(r: Rollout, now: number): string {
 /** Tries of one gh call whose failure may well pass a moment later; the waits between them double from GH_RETRY_MS. */
 const GH_TRIES = 5;
 const GH_RETRY_MS = Number(process.env.ROLLOUT_GH_RETRY_MS ?? 5000);
-/** One try's longest: a call GitHub never answers is a failure to try again, not a hung ticker. */
-const GH_TRY_MS = 5 * 60_000;
+/** One try's longest: a call GitHub never answers is a failure to try again, not a hung ticker or publish. The largest
+ * file, the phone's updates (110 MB), takes seconds. As net.sh's, whose GH_CUTS tries of such a call these are too. */
+const GH_TRY_MS = Number(process.env.NET_TRY ?? 90) * 1000;
+const GH_CUTS = 3;
 /** gh's words when it never got GitHub's answer. */
 const NETWORK = /connection reset|connection refused|no such host|i\/o timeout|tls handshake timeout|unexpected eof|network is unreachable|ETIMEDOUT/i;
 
@@ -319,32 +321,42 @@ const GH_CONCURRENCY = 6;
 const SERVED_MARKER = "mobile-updates-served.txt";
 
 /**
- * One gh call, tried again (GH_TRIES at most, about 75 s of waits) while it fails on GitHub rather than on what it
- * asked: on Nov 25 an edit of edge's notes got HTTP 500 twice through an incident. Any other failure ends at once.
+ * How long to wait before a failed gh call's next try, saying so; undefined when it ends there. It is tried again
+ * (GH_TRIES at most, about 75 s of waits) while it fails on GitHub rather than on what it asked: on Nov 25 an edit of
+ * edge's notes got HTTP 500 twice through an incident. Any other failure ends at once, but for a call that was cut off
+ * unanswered (`cuts` tries of it so far): GitHub may have done it, or be doing it still, so what the next try finds
+ * (a file landing under the same name) is no answer yet either. That one is tried again at once, GH_CUTS tries in all.
  */
+function nextTry(args: string[], attempt: number, cuts: number, stderr: string): number | undefined {
+  if (attempt >= (cuts > 0 ? GH_CUTS : GH_TRIES) || (cuts === 0 && !ghTransient(stderr))) return undefined;
+  const wait = cuts > 0 ? 0 : GH_RETRY_MS * 2 ** (attempt - 1);
+  console.log(`::warning::gh ${args.slice(0, 2).join(" ")} failed (try ${attempt} of ${cuts > 0 ? GH_CUTS : GH_TRIES}), retrying in ${wait / 1000} s: ${stderr.trim()}`);
+  return wait;
+}
+
 function runGh(args: string[], input?: string): { status: number; stdout: string; stderr: string; transient: boolean } {
   if (DRY && args[0] === "release" && ["upload", "edit", "delete-asset", "create", "delete"].includes(args[1] ?? "")) {
     console.log(`dry run, not done: gh ${args.slice(0, 4).map((a) => (a.startsWith("/") ? basename(a) : a.length > 60 ? `${a.slice(0, 60)}…` : a)).join(" ")}`);
     return { status: 0, stdout: "", stderr: "", transient: false };
   }
-  for (let attempt = 1; ; attempt++) {
+  for (let attempt = 1, cuts = 0; ; attempt++) {
     const r = spawnSync("gh", args, { encoding: "utf8", input, maxBuffer: 64 << 20, timeout: GH_TRY_MS });
     const stderr = r.error ? `${r.stderr ?? ""}${String(r.error)}` : (r.stderr ?? "");
     if (r.status === 0) return { status: 0, stdout: r.stdout, stderr, transient: false };
-    const again = ghTransient(stderr);
-    if (!again || attempt >= GH_TRIES) return { status: r.status ?? 1, stdout: r.stdout ?? "", stderr, transient: again };
-    const wait = GH_RETRY_MS * 2 ** (attempt - 1);
-    console.log(`::warning::gh ${args.slice(0, 2).join(" ")} failed (try ${attempt} of ${GH_TRIES}), retrying in ${wait / 1000} s: ${stderr.trim()}`);
+    if ((r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") cuts++;
+    const wait = nextTry(args, attempt, cuts, stderr);
+    if (wait === undefined) return { status: r.status ?? 1, stdout: r.stdout ?? "", stderr, transient: ghTransient(stderr) };
     Bun.sleepSync(wait);
   }
 }
 
+/** `runGh`, beside others. */
 async function runGhAsync(args: string[]): Promise<{ status: number; stdout: string; stderr: string; transient: boolean }> {
   if (DRY && args[0] === "release" && ["upload", "edit", "delete-asset", "create", "delete"].includes(args[1] ?? "")) {
     console.log(`dry run, not done: gh ${args.slice(0, 4).map((a) => (a.startsWith("/") ? basename(a) : a.length > 60 ? `${a.slice(0, 60)}…` : a)).join(" ")}`);
     return { status: 0, stdout: "", stderr: "", transient: false };
   }
-  for (let attempt = 1; ; attempt++) {
+  for (let attempt = 1, cuts = 0; ; attempt++) {
     const proc = Bun.spawn(["gh", ...args], { stdout: "pipe", stderr: "pipe" });
     let timedOut = false;
     const timer = setTimeout(() => {
@@ -355,10 +367,9 @@ async function runGhAsync(args: string[]): Promise<{ status: number; stdout: str
     clearTimeout(timer);
     const errText = timedOut ? `${stderr}ETIMEDOUT` : stderr;
     if (status === 0 && !timedOut) return { status: 0, stdout, stderr: errText, transient: false };
-    const again = ghTransient(errText);
-    if (!again || attempt >= GH_TRIES) return { status: status || 1, stdout, stderr: errText, transient: again };
-    const wait = GH_RETRY_MS * 2 ** (attempt - 1);
-    console.log(`::warning::gh ${args.slice(0, 2).join(" ")} failed (try ${attempt} of ${GH_TRIES}), retrying in ${wait / 1000} s: ${errText.trim()}`);
+    if (timedOut) cuts++;
+    const wait = nextTry(args, attempt, cuts, errText);
+    if (wait === undefined) return { status: status || 1, stdout, stderr: errText, transient: ghTransient(errText) };
     await Bun.sleep(wait);
   }
 }
@@ -380,7 +391,7 @@ function readJson<T>(name: string, parse: (text: string) => T, none: T): T {
   const dry = dryWritten.get(name);
   if (dry !== undefined) return parse(dry);
   const dir = mkdtempSync(join(process.env.RUNNER_TEMP ?? tmpdir(), "rollout-"));
-  const r = runGh(["release", "download", TAG, "-p", name, "-D", dir]);
+  const r = runGh(["release", "download", TAG, "-p", name, "-D", dir, "--clobber"]);
   if (r.status !== 0 || !existsSync(join(dir, name))) {
     if (/no assets match|not found/i.test(r.stderr)) return none;
     throw new Error(`couldn't read ${name}: ${r.stderr.trim()}`);
@@ -392,7 +403,7 @@ async function readJsonAsync<T>(name: string, parse: (text: string) => T, none: 
   const dry = dryWritten.get(name);
   if (dry !== undefined) return parse(dry);
   const dir = mkdtempSync(join(process.env.RUNNER_TEMP ?? tmpdir(), "rollout-"));
-  const r = await runGhAsync(["release", "download", TAG, "-p", name, "-D", dir]);
+  const r = await runGhAsync(["release", "download", TAG, "-p", name, "-D", dir, "--clobber"]);
   if (r.status !== 0 || !existsSync(join(dir, name))) {
     if (/no assets match|not found/i.test(r.stderr)) return none;
     throw new Error(`couldn't read ${name}: ${r.stderr.trim()}`);
@@ -482,7 +493,7 @@ function updateJson<T>(read: () => T, name: string, change: (r: T) => boolean, h
 
 function readSigned(): Rollout | undefined {
   const dir = mkdtempSync(join(process.env.RUNNER_TEMP ?? tmpdir(), "rollout-"));
-  return signedRollout(dir, runGh(["release", "download", TAG, "-p", ROLLOUT_SIGNED, "-D", dir]));
+  return signedRollout(dir, runGh(["release", "download", TAG, "-p", ROLLOUT_SIGNED, "-D", dir, "--clobber"]));
 }
 /** fleetd's own repo, as sign.sh tells it: every rollout it holds is signed. */
 const OWN = process.env.GITHUB_REPOSITORY === "unlaboredlabs/fleetd";
@@ -508,7 +519,7 @@ const readRollout = (): Rollout => (dryWritten.has("rollout.json") ? undefined :
 async function readRolloutAsync(): Promise<Rollout> {
   if (!dryWritten.has("rollout.json")) {
     const dir = mkdtempSync(join(process.env.RUNNER_TEMP ?? tmpdir(), "rollout-"));
-    const signed = signedRollout(dir, await runGhAsync(["release", "download", TAG, "-p", ROLLOUT_SIGNED, "-D", dir]));
+    const signed = signedRollout(dir, await runGhAsync(["release", "download", TAG, "-p", ROLLOUT_SIGNED, "-D", dir, "--clobber"]));
     if (signed !== undefined) return signed;
   }
   return unsigned();

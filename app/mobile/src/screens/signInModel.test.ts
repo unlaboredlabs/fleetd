@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { loginPicker, type SignInPicker } from "../desktop";
-import { SIGN_IN_NOT_TAKEN, signInAsks, signInOutcome, signInReady, signInSend, skipShown, withdrawnOutcome } from "./signInModel";
+import { halfTyped, SIGN_IN_NOT_TAKEN, signInAsks, signInOutcome, signInReady, signInSend, skipShown, withdrawnOutcome } from "./signInModel";
 
 describe("a sign-in form", () => {
   it("only asks for a code with its selector, including on the later page", () => {
@@ -61,4 +61,11 @@ describe("a sign-in form", () => {
     expect(SIGN_IN_NOT_TAKEN).toContain("nothing was typed and nothing was kept");
     expect(SIGN_IN_NOT_TAKEN).not.toContain("chat");
   });
+});
+
+it("keeps a half-typed secret for its own workspace alone", () => {
+  const [home, other] = [{}, {}];
+  halfTyped(home).set("Q5", "made-up");
+  expect(halfTyped(home).get("Q5")).toBe("made-up");
+  expect(halfTyped(other).get("Q5")).toBeUndefined();
 });

@@ -377,9 +377,6 @@ function SecretItem({ item, read, asker, face }: { item: SecretRequestItem; read
   };
 
   const [, , , path] = /^(env|file):([^:]+):(\/.*)$/u.exec(item.sink) ?? [];
-  // Kept with one order's variables: its agents get it, and it goes when the order closes.
-  const order = /^order:[^:]+:(W\d+)$/u.exec(item.sink)?.[1];
-  const orderTitle = useData((d) => (order === undefined ? undefined : d.orders?.[order]?.title));
   const can = target.ok && answerable && !busy;
   const retry = failed?.failure.retry === true && failed.action !== "skip" && draft !== "";
   const cannot = useWhileOpen(target.ok || "offline" in target ? undefined : `${target.message} ${target.fix}`, outcome);
@@ -391,7 +388,7 @@ function SecretItem({ item, read, asker, face }: { item: SecretRequestItem; read
         wants={input === undefined ? <>needs a secret{target.ok ? <> on <Name text={target.machine} /></> : null}</> : <>needs your <Quote text={input.label} /> for <Quote text={input.site.name} /></>}
         notes={
           <>
-            <HiddenWarning fields={[item.name, target.ok ? target.where : undefined, orderTitle, input?.site.name, input?.site.domain, input?.label]} lines={[item.text, note, input?.why]} />
+            <HiddenWarning fields={[item.name, target.ok ? target.where : undefined, input?.site.name, input?.site.domain, input?.label]} lines={[item.text, note, input?.why]} />
             {note === undefined ? null : <p className={a.note}>{prose(note)}</p>}
             {cannot === undefined ? null : <p className={a.note} data-tone="warning">{cannot}</p>}
           </>
@@ -399,13 +396,7 @@ function SecretItem({ item, read, asker, face }: { item: SecretRequestItem; read
         bar={input === undefined ? undefined : <Address domain={input.site.domain} />}
         fields={
           <div className={a.fields}>
-            {input !== undefined ? null : order !== undefined ? (
-              <p className={a.file}>
-                <span>
-                  For the agents of {orderTitle === undefined ? "one order" : <Quote text={orderTitle} />}, until it closes
-                </span>
-              </p>
-            ) : (
+            {input !== undefined || item.sink.startsWith("order:") ? null : (
               <p className={a.file}>
                 <code>
                   <Exact text={path ?? item.name} ltr />

@@ -90,7 +90,16 @@ It is off by default and does not appear in the web app or on the phone. On flee
 in with your own account (members connected only with a pairing code must sign in with an account first).
 
 - **What it allows**: the leads of your bots can run commands as your user in your real home directory with your tools,
-  and read or change your files.
+  and read or change your files. On a Mac, they can also see your screen and use your apps — reading app controls and
+  acting in the background without moving your pointer when the app supports it, or using your pointer and keyboard when
+  an app does not.
+- **macOS permissions**: Screen Recording and Accessibility are asked only the first time a lead asks to see your screen
+  or use an app on a Mac; commands and files work without either permission. Commands run by bots on this Mac share the
+  Screen Recording and Accessibility permissions you grant to fleetd. Newer macOS versions list them in System Settings as
+  **Screen & System Audio Recording** (since macOS 15) and **Device Control and Data Access** (since macOS 27).
+- **What bots leave alone on a Mac**: fleetd itself, password fields, the lock screen, and macOS sign-in or security
+  prompts. Whole-screen captures exclude fleetd and system sign-in windows. Typed text and chosen options are never
+  written to Activity or shown in the on-computer sign (only where the bot acted and how many characters were typed).
 - **Who can trigger it**: only a lead, and only while answering your own message in chat. Teammates' messages in a
   shared bot, and every order, automation, webhook and agent, yours included, are refused.
 - **When it stops**: it runs only while the fleetd desktop app is running (no background service). On macOS it stops
@@ -98,10 +107,11 @@ in with your own account (members connected only with a pairing code must sign i
   once, even offline. Signing out of the workspace or connecting it again, as you or someone else, turns the switch off
   too.
 - **Seeing and stopping activity**: while a bot uses this computer, a quiet line appears in the app window and an item
-  appears in the macOS menu bar or Linux tray showing each bot's name, what it is running, and **Stop**. Clicking
-  **Stop** ends what is shown, even offline; what a command hands to the system itself (`launchd`, `systemd`,
-  `cron`, `open`) or to a program that was already running (`tmux`, Docker) outlives Stop, without a warning.
-  So can a program that has deliberately cut every tie to its command. When fleetd can't be sure that the rest
+  appears in the macOS menu bar or Linux tray showing each bot's name, what it is running, and **Stop**. When a bot
+  uses your pointer and keyboard on a Mac, the line and menu bar say so directly. Clicking **Stop** ends what is
+  shown, even offline, and releases any held key or mouse button; those are also released when the connection drops or
+  the bot goes idle. What a command hands to the system itself (`launchd`, `systemd`, `cron`, `open`) or to a program
+  that was already running (`tmux`, Docker) outlives Stop, without a warning. So can a program that has deliberately cut every tie to its command. When fleetd can't be sure that the rest
   has ended, a notification and this setting say that something may still be running: on a Mac when a
   background program may belong to another command, on Linux when you have no `systemd` user session, and on both when a
   program runs as another user (`sudo`). The setting keeps saying so until you turn the switch on again or quit fleetd.
@@ -110,11 +120,12 @@ in with your own account (members connected only with a pairing code must sign i
   [machine](/docs/machines). It works alongside a computer that already runs a workspace or is joined as a machine.
 
 **Risks**: once on, leads run commands with no per-command approval prompt and with everything your user account can
-reach. People who share a bot with you can steer what it does here and read what it finds, a bot misled by a web page
-or a mail could do harm, and whoever runs the workspace's server can run commands here while the switch is on. On a
-self-hosted workspace, an admin (who usually runs the server) can pair a device in your name and so reach this computer
-while the switch is on; redeeming an admin's invite for someone who already has a computer switched on turns their
-computers off.
+reach. On a Mac, leads can also see open windows and act in your signed-in apps and browsers without another prompt, and
+commands they run share the Screen Recording and Accessibility permissions granted to fleetd. People who share a bot
+with you can steer what it does here and read what it finds, a bot misled by a web page or a mail could do harm, and
+whoever runs the workspace's server can run commands here while the switch is on. On a self-hosted workspace, an admin
+(who usually runs the server) can pair a device in your name and so reach this computer while the switch is on;
+redeeming an admin's invite for someone who already has a computer switched on turns their computers off.
 
 ## Where time went {#time}
 
@@ -226,7 +237,8 @@ Usage counts things. It never shows what anyone wrote.
 
 ## Shortcuts {#shortcuts}
 
-⌘/ lists every shortcut. ⌘K finds any command or setting by name.
+⌘/ lists every shortcut. ⌘K finds any command, bot, setting or pull request by name, and messages, files and reports by
+their words.
 
 | Keys | Does |
 |---|---|

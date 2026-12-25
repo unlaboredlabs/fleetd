@@ -810,21 +810,31 @@ jobs:
           merge-multiple: true
       # Edge runs one build at a time (edge.yml), but a re-run of an older one still comes after newer builds: an older
       # build never lands over a newer one. release.json's commit is what edge holds; one off main's history (or none)
-      # doesn't stop the publish.
+      # doesn't stop the publish. A question GitHub never answered does: it is no sign that edge isn't newer.
       - name: Is edge already newer
         id: newer
         if: inputs.channel == 'edge'
         env:
           GH_TOKEN: ${{ github.token }}
+          NET_TRY: "20"
+          NET_BUDGET: "90"
         run: |
-          held="$(gh release download edge -p release.json -O - 2>/dev/null | jq -r '.commit // empty' || true)"
+          . .github/release/net.sh
+          unanswered() { echo "::error::GitHub never answered what edge holds, so nothing was published; run it again"; exit 1; }
+          rc=0
+          gh release download edge -p release.json -O "$RUNNER_TEMP/held.json" --clobber 2>/dev/null || rc=$?
+          [ "$rc" -ne 124 ] || unanswered
+          held="$(jq -r '.commit // empty' "$RUNNER_TEMP/held.json" 2>/dev/null || true)"
           echo "edge holds: ${held:-nothing}, this run: $RELEASE_SHA"
           if [ -n "$held" ] && [ "$held" != "$RELEASE_SHA" ]; then
             newer=false
             if git cat-file -e "$held^{commit}" 2>/dev/null && git merge-base --is-ancestor "$RELEASE_SHA" "$held"; then
               newer=true
-            elif [ "$(gh api "repos/$GITHUB_REPOSITORY/compare/$RELEASE_SHA...$held" --jq .status 2>/dev/null || true)" = ahead ]; then
-              newer=true
+            else
+              rc=0
+              status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$RELEASE_SHA...$held" --jq .status 2>/dev/null)" || rc=$?
+              [ "$rc" -ne 124 ] || unanswered
+              if [ "$status" = ahead ]; then newer=true; fi
             fi
             if [ "$newer" = true ]; then
               echo "edge already holds a newer commit; not publishing"
@@ -869,6 +879,8 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+    outputs:
+      shares: ${{ steps.export.outputs.shares }}
     env:
       FLEETD_APP_ID: ${{ vars.FLEETD_APP_ID }}
       FLEETD_UPDATES_CHANNEL: ${{ inputs.channel }}
@@ -899,10 +911,15 @@ jobs:
           UPDATES_CERT_PEM: ${{ vars.UPDATES_CERT_PEM }}
           GOOGLE_SERVICES_JSON: ${{ vars.GOOGLE_SERVICES_JSON }}
         run: ../../.github/release/mobile-env.sh ios android
-      - name: Export
+      - id: export
+        name: Export
         run: |
           out="$RUNNER_TEMP/export"
-          npx expo export --platform ios --platform android --output-dir "$out/dist"
+          npx expo export --platform ios --platform android --output-dir "$out/dist" ${EXPO_PUBLIC_FLEETD_SHARE_USAGE:+--source-maps}
+          if [ -n "${EXPO_PUBLIC_FLEETD_SHARE_USAGE:-}" ]; then
+            node ../../.github/release/mobile-maps.mjs export "$out/dist" "$RUNNER_TEMP/maps"
+            echo shares=1 >> "$GITHUB_OUTPUT"
+          fi
           npx expo config --type public --json > "$out/expo-config.json"
           printf 'ios=%s\nandroid=%s\n' "$RUNTIME_IOS" "$RUNTIME_ANDROID" > "$out/runtimes"
       - uses: actions/upload-artifact@v7
@@ -912,6 +929,44 @@ jobs:
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
+      - if: env.EXPO_PUBLIC_FLEETD_SHARE_USAGE != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: mobile-maps-export
+          path: ${{ runner.temp }}/maps/
+          if-no-files-found: error
+          retention-days: 1
+
+  mobile-maps:
+    # The bundles' source maps, for PostHog to read an error's place in our source (.github/release/mobile-maps.mjs),
+    # as mobile-release.yml's maps job does for edge's. Only once the apps send errors at all (mobile-env.sh); an
+    # upload that fails holds up no release: the errors still arrive, without a readable place.
+    name: mobile-maps
+    needs: [mobile-export]
+    if: always() && needs.mobile-export.result == 'success' && needs.mobile-export.outputs.shares != ''
+    continue-on-error: true
+    environment:
+      name: ${{ github.ref == 'refs/heads/main' && 'release' || '' }}
+      deployment: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: mobile-maps-*
+          path: maps
+          merge-multiple: true
+      - name: Upload
+        env:
+          HOG_HOST: https://eu.posthog.com
+          HOG_PROJECT_ID: "416569"
+          HOG_PERSONAL_API_KEY: ${{ secrets.POSTHOG_API_KEY }}
+        run: |
+          if [ ! -d maps ]; then echo "No bundle was made."; exit 0; fi
+          npx --yes hog@1.3.4 error-tracking upload --kind hermes maps
 
   mobile-updates:
     # Signs the export's manifests with the code signing key (.github/release/mobile-update.sh, which needs only Node's

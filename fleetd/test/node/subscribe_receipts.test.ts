@@ -36,7 +36,8 @@ test("a snapshot subscribe gets the steer receipts stored past the hub's cursor,
       await service.handle({ id: "sub", call: { op: "subscribe", ...call } as never });
       await until("the snapshot", () => got.some((f) => f.event.type === "snapshot"));
       detach();
-      return got.map((f) => (f.event.type === "steer" ? `${f.event.steerId} ${f.event.stage}` : f.event.type));
+      // Another event may have come after the snapshot by now.
+      return got.slice(0, got.findIndex((f) => f.event.type === "snapshot") + 1).map((f) => (f.event.type === "steer" ? `${f.event.steerId} ${f.event.stage}` : f.event.type));
     };
     expect(await subscribe({ receiptsAfter: seen })).toEqual(["S2 delivered", "S1 acknowledged", "snapshot"]);
     // An older hub (no cursor) gets the snapshot alone, as before.

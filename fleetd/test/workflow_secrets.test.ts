@@ -102,7 +102,7 @@ const bad = (job: Job, workflow: Workflow = {}): string[] => problems("x.yml", {
 test("the workflows are read, and the jobs that sign and publish are among those that name `release`", () => {
   expect(WORKFLOWS.length).toBeGreaterThan(15);
   const release = WORKFLOWS.flatMap(([file, w]) => Object.entries(w.jobs ?? {}).filter(([, job]) => JSON.stringify(job.environment ?? "").includes("release")).map(([id]) => `${file}: ${id}`));
-  for (const job of ["build-release.yml: publish", "build-release.yml: desktop-macos", "desktop-renderer.yml: publish", "web-bundle.yml: publish", "mobile-release.yml: update", "native-release.yml: publish", "rollout.yml: ticker", "staple.yml: staple", "cloud-pin.yml: dispatch"]) {
+  for (const job of ["build-release.yml: publish", "build-release.yml: desktop-macos", "desktop-renderer.yml: publish", "web-bundle.yml: publish", "mobile-release.yml: update", "native-release.yml: publish", "rollout.yml: ticker", "staple.yml: staple", "rollout.yml: cloud-pin"]) {
     expect(release).toContain(job);
   }
 });

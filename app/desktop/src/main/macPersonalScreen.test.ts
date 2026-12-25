@@ -24,19 +24,34 @@ function extractCFunction(source: string, signaturePrefix: string): string {
 describe("macPersonalScreen.m security invariants", () => {
   const helperSrc = readFileSync(resolve(__dirname, "../../build/macPersonalScreen.m"), "utf8");
 
-  it("protects fleetd's own app and excludes protected windows atomically on both capture paths", () => {
+  it("protects fleetd's own app and what lies under the pointer", () => {
     expect(helperSrc).toContain('@"sh.fleetd.app"');
     expect(helperSrc).toContain('@"sh.fleetd.app."');
     expect(helperSrc).toContain('getenv("FLEETD_SELF_PID")');
     expect(helperSrc).toContain('getenv("FLEETD_SELF_BUNDLE_ID")');
     expect(helperSrc).toContain('"/fleetd.app/"');
-    expect(helperSrc).toContain("excludingWindows:excluded");
-    // Legacy macOS 12-13 path captures only explicit non-protected window IDs and never falls back to CGDisplayCreateImage.
-    expect(helperSrc).toContain("CGWindowListCreateImageFromArray");
-    expect(helperSrc).not.toContain("CGDisplayCreateImage");
     expect(helperSrc).toContain("pointHitsProtectedWindowOrMenuBar(CGPointMake(x, y), &anyProtectedWindow)");
     expect(helperSrc).toContain("if (err != kAXErrorSuccess || !hit) return anyProtectedWindow;");
     expect(helperSrc).toContain("layer >= mainMenuWindowLevel");
+  });
+
+  it("captures the whole screen only from windows it names, so one that opens meanwhile stays out", () => {
+    // macOS 14 and later: every ScreenCaptureKit filter lists what may be seen, none lists what to leave out.
+    const filters = [...helperSrc.matchAll(/\[\[SCContentFilter alloc\] (\w+):\w+(?: (\w+):(\w+))?/gu)]
+      .map((m) => m.slice(1).filter(Boolean).join(" "));
+    expect(filters).toEqual(["initWithDesktopIndependentWindow", "initWithDisplay includingWindows allowed"]);
+    expect(helperSrc).toContain(
+      "if (!owner || isProtectedBundleId(owner.bundleIdentifier) || isProtectedPid(owner.processID)) continue;\n" +
+        "              [allowed addObject:w];",
+    );
+    expect(helperSrc).toContain("cfg.includeChildWindows = NO;");
+    // macOS 12-13: the same rule by window ID, and never the display itself.
+    const legacy = extractCFunction(helperSrc, "static CGImageRef captureDisplayExcludingProtectedLegacy(");
+    expect(legacy).toContain("if (!pidNum || isProtectedPid((pid_t)pidNum.intValue)) continue;");
+    expect(legacy).toContain("img = fromArrayFn(displayBounds, allowedIds, kCGWindowImageBestResolution);");
+    expect(helperSrc).not.toContain("CGDisplayCreateImage");
+    expect([...helperSrc.matchAll(/return fn\(CGRectNull, (\w+), windowId,/gu)].map((m) => m[1]))
+      .toEqual(["kCGWindowListOptionIncludingWindow"]);
   });
 
   it("refuses clicks on protected windows beneath pass-through system overlays without blocking other apps' menus or floating panels", () => {
@@ -290,6 +305,102 @@ describe("macPersonalScreen.m security invariants", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("keeps the option it found alive once the list it was found in is gone", () => {
+    // Each look at an element's children makes new objects, held by their list alone.
+    const harness = [
+      "#include <stdio.h>",
+      "#include <stdlib.h>",
+      "#include <string.h>",
+      "typedef int BOOL; typedef long CFIndex; typedef const char NSString;",
+      "typedef struct Obj { int refs; const char *name; int secure; int n; struct Obj *items[4]; } Obj;",
+      "typedef Obj *AXUIElementRef; typedef Obj *CFArrayRef; typedef Obj NSArray;",
+      "static int gone;",
+      "static Obj *make(const char *name, int secure) { Obj *o = calloc(1, sizeof *o); o->refs = 1; o->name = name; o->secure = secure; return o; }",
+      "static Obj *CFRetain(Obj *o) { o->refs++; return o; }",
+      '// What is let go of keeps its memory, renamed, so a use of it shows.',
+      'static void CFRelease(Obj *o) { if (--o->refs > 0) return; gone++; o->name = "gone"; for (int i = 0; i < o->n; i++) CFRelease(o->items[i]); }',
+      "#define CFBridgingRetain(list) (list)",
+      "static CFIndex CFArrayGetCount(Obj *l) { return l->n; }",
+      "static Obj *CFArrayGetValueAtIndex(Obj *l, CFIndex i) { return l->items[i]; }",
+      "static NSArray *axCopyChildren(Obj *el) {",
+      '  Obj *l = make("list", 0);',
+      '  if (!strcmp(el->name, "Large")) { l->items[l->n++] = make("Password", 1); l->items[l->n++] = make("menu", 0); }',
+      '  if (!strcmp(el->name, "menu")) { l->items[l->n++] = make("Small", 0); l->items[l->n++] = make("Large", 0); }',
+      "  return l;",
+      "}",
+      "static BOOL axIsSecureElement(Obj *el) { return el->secure; }",
+      "static BOOL axIsNamed(Obj *el, NSString *name) { return !strcmp(el->name, name); }",
+      extractCFunction(helperSrc, "static AXUIElementRef copyDescendantNamed("),
+      "int main(void) {",
+      "  // A popup whose value is the option asked for: the option in its menu is the match, not the popup.",
+      '  Obj *popup = make("Large", 0);',
+      '  Obj *found = copyDescendantNamed(popup, "Large", 4);',
+      '  if (!found || found == popup || strcmp(found->name, "Large") || found->refs != 1) return 1;',
+      '  if (copyDescendantNamed(popup, "Password", 4) || copyDescendantNamed(popup, "Huge", 4)) return 2;',
+      '  if (copyDescendantNamed(popup, "Large", 1)) return 3;',
+      '  if (popup->refs != 1 || !gone) return 4;',
+      '  puts("OK");',
+      "  return 0;",
+      "}",
+    ].join("\n");
+    const dir = mkdtempSync(join(tmpdir(), "fleetd-mac-choose-"));
+    try {
+      const cPath = join(dir, "choose.c");
+      const binPath = join(dir, "choose");
+      writeFileSync(cPath, harness, "utf8");
+      execFileSync("cc", ["-x", "c", "-Wall", "-Wextra", "-Werror", cPath, "-o", binPath], { stdio: "pipe" });
+      expect(execFileSync(binPath, [], { encoding: "utf8", timeout: 5000 }).trim()).toBe("OK");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("finds a page's menu beside the page as in Chrome, or further up as in Safari", () => {
+    const harness = [
+      "#include <stdio.h>",
+      "typedef struct Obj { int refs; struct Obj *parent; struct Obj *menu; } Obj;",
+      "typedef Obj *AXUIElementRef;",
+      "static Obj *CFRetain(Obj *o) { o->refs++; return o; }",
+      "static void CFRelease(Obj *o) { o->refs--; }",
+      "static Obj *copyParent(Obj *el) { return el->parent ? CFRetain(el->parent) : NULL; }",
+      "static Obj *copyMenuIn(Obj *el) { return el->menu ? CFRetain(el->menu) : NULL; }",
+      extractCFunction(helperSrc, "static AXUIElementRef copyMenuFrom("),
+      "int main(void) {",
+      "  Obj menu = {1, NULL, NULL}, window = {1, NULL, NULL}, tabs = {1, &window, NULL}, group = {1, &tabs, NULL}, scroll = {1, &group, NULL};",
+      "  if (copyMenuFrom(&scroll)) return 1;",
+      "  Obj *places[] = {&scroll, &tabs};",
+      "  for (int i = 0; i < 2; i++) {",
+      "    places[i]->menu = &menu;",
+      "    if (copyMenuFrom(&scroll) != &menu) return 2;",
+      "    places[i]->menu = NULL;",
+      "  }",
+      "  if (menu.refs != 3 || window.refs != 1 || tabs.refs != 1 || group.refs != 1 || scroll.refs != 1) return 3;",
+      '  puts("OK");',
+      "  return 0;",
+      "}",
+    ].join("\n");
+    const dir = mkdtempSync(join(tmpdir(), "fleetd-mac-menu-"));
+    try {
+      const cPath = join(dir, "menu.c");
+      const binPath = join(dir, "menu");
+      writeFileSync(cPath, harness, "utf8");
+      execFileSync("cc", ["-x", "c", "-Wall", "-Wextra", "-Werror", cPath, "-o", binPath], { stdio: "pipe" });
+      expect(execFileSync(binPath, [], { encoding: "utf8", timeout: 5000 }).trim()).toBe("OK");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("waits for a browser's page at the first look, and for a page's menu to close after a choice", () => {
+    const tree = extractCFunction(helperSrc, "static NSDictionary *cmdTree(");
+    const looks = /for \(int i = 0; i < (\d+) && awaitPage && !treeHasWebArea\(tree\)[^{]*\{\s*usleep\((\d+) \* 1000\);/u.exec(tree);
+    // Chrome shows its page a good two seconds after it is first asked.
+    expect(Number(looks?.[1]) * Number(looks?.[2])).toBeGreaterThanOrEqual(3000);
+    const act = extractCFunction(helperSrc, "static NSDictionary *cmdAct(");
+    expect(act).toContain("copyDescendantNamed(menu ?: el, option, 4)");
+    expect(act.indexOf("menu = awaitMenuFrom(holder, NO);")).toBeGreaterThan(act.indexOf("AXUIElementPerformAction(match, kAXPressAction)"));
   });
 
   it("allows pointer actions over other visible apps and safe releases when fleetd is frontmost", () => {

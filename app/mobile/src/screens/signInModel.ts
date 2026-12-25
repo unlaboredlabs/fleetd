@@ -30,6 +30,16 @@ export const signInOutcome = (fields: readonly SignInField[], saved: boolean, he
 /** A sign-in form the workspace refused before anything reached the page: what happened, and what became of it. */
 export const SIGN_IN_NOT_TAKEN = "Not filled in: the workspace couldn't pass this on, so nothing was typed and nothing was kept. Try again, or dismiss it and the agent is told.";
 
+const HALF_TYPED = new WeakMap<object, Map<string, string>>();
+
+/** What was typed on a secret's card and not sent yet, by its request: it outlives the card, which goes as the chat is
+ * left or scrolled far from it. In memory alone, and gone with the paired workspace's session. */
+export const halfTyped = (session: object): Map<string, string> => {
+  const kept = HALF_TYPED.get(session) ?? new Map<string, string>();
+  HALF_TYPED.set(session, kept);
+  return kept;
+};
+
 /** The line a withdrawn form folds to: ended by a person (a secret is skipped), else closed once nobody needed it. */
 export const withdrawnOutcome = (state: string, by: string | undefined, ended = "Dismissed"): string | undefined =>
   state !== "withdrawn" ? undefined : by?.startsWith("human:") === true ? ended : "Not needed any more";

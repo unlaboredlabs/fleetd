@@ -16,6 +16,7 @@ import { NodeBoxKey } from "../src/node/identity.ts";
 import { Storage } from "../src/node/storage.ts";
 import { publicKeyOf } from "../src/shared/sealed_box.ts";
 import { tempHome } from "./helpers.ts";
+import { ledgerOn } from "./node/ledger.ts";
 import { testNode } from "./node_helpers.ts";
 
 const cleanups: (() => void)[] = [];
@@ -110,14 +111,14 @@ test("after a node restart agent-device still reaches the session's Mac simulato
 test("an interrupted Mac launch cannot permanently pin an ended checkout", async () => {
   const { host, wt, macRoot } = setup({ own: true });
   const db = new Database(":memory:");
-  const first = new Storage(dirname(wt), db);
+  const first = new Storage(dirname(wt), ledgerOn(db));
   const log = join(macRoot, "T7", "jobs", "1.log");
   mkdirSync(dirname(log), { recursive: true });
   writeFileSync(log, "");
   first.claim(wt, "worktree", "session:ended");
   first.leaseCheckout(wt, `mac:${log}`);
   await first.close();
-  const next = new Storage(dirname(wt), db);
+  const next = new Storage(dirname(wt), ledgerOn(db));
   try {
     host.adoptJobs();
     expect(next.sessions()).toEqual(["ended"]);

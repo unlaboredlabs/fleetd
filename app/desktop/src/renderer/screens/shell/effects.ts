@@ -64,7 +64,8 @@ export const useMainProcess = (): void => {
   useEffect(() => {
     const offMenu = window.fleetd.app.onMenuCommand((id) => {
       closeOverlay();
-      runCommand(id);
+      // Settings' own commands come after the first screen: a window opened for this one doesn't have them yet.
+      if (!runCommand(id) && id === "settings.open") navigate({ id: "settings", tab: "general" });
     });
     const offOpen = window.fleetd.app.onOpen((target) => {
       closeOverlay();

@@ -39,15 +39,16 @@ function sessionOf(env: string[]): string | undefined {
  * a process of a session the node re-adopted (`adopted`): one under its host, or one carrying its marker. Both are read
  * from the same look at the process table the orphans come from: re-adopted sessions run on while the node starts, and
  * a process one started after an earlier look (a test's CLI, a box's bootstrap, on Nov 22) was taken for an orphan and
- * got SIGTERM. How many it found. Linux only: elsewhere a process's environment can't be read here. */
+ * got SIGTERM. `known`: which of the sessions some process names are this node's. How many it found. Linux only: elsewhere a process's environment can't be read here. */
 export async function killOrphans(
   home: string,
-  { hosts, sessions: adopted, known }: { hosts: number[]; sessions: Set<string>; known: Set<string> },
+  { hosts, sessions: adopted, known: knownOf }: { hosts: number[]; sessions: Set<string>; known: (sessions: string[]) => Promise<Set<string>> },
   graceMs = ORPHAN_GRACE_MS,
 ): Promise<number> {
   if (process.platform !== "linux") return 0;
   const roots = orphanRoots(home);
   const socket = `${NODE_SOCK}${leadSocketPath(home)}`;
+  const known = await knownOf([...new Set(table().flatMap((p) => (p.zombie ? [] : (sessionOf(argsAndEnv(p.pid)[1]) ?? []))))]);
   const allowed = sessionCgroups(new Set([...known].filter((session) => !adopted.has(session))));
   const procs = table();
   const live = new Set(hosts.flatMap((host) => [host, ...descendants(procs, host).map((p) => p.pid)]));

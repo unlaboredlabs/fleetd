@@ -2,8 +2,8 @@
 <!-- Open on your phone (app/desktop/src/shared/phoneLink.ts): the page a phone's camera opens from the QR code the web
      and desktop apps show, https://fleetd.sh/phone#<grant>. The grant is after `#`, which a browser never sends to a
      server, and this page sends it nowhere: it hands it to the fleetd app (fleetd://phone?grant=…) on a press, and takes
-     it out of the address and the history at once. Without the app, how to get it (/docs/mobile, the one place that
-     says so). A link with no grant, or a damaged one, says to show a new code. Never indexed, nothing loaded but fonts. -->
+     it out of the address and the history at once. Without the app, the App Store (phoneLink.ts IPHONE_APP and
+     ANDROID_APP, held to it by site.test.mjs). A link with no grant, or a damaged one, says to show a new code. Never indexed, nothing loaded but fonts. -->
 <html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
@@ -129,12 +129,12 @@ h1{margin-top:18px;font-weight:600;letter-spacing:-.042em;line-height:1.05;font-
   <h1 id="h-ready">Open fleetd on this phone</h1>
   <p class="sub">You’ll be signed in as on your computer.</p>
   <p class="go"><a class="open" id="open" href="/docs/mobile">Open in fleetd</a></p>
-  <p class="get">No app yet? <a href="/docs/mobile">Get the phone app</a></p>
+  <p class="get">No app yet? <a href="https://apps.apple.com/us/app/fleetd/id6828359033">Get it from the App Store</a>, then scan the code again. Android: not yet.</p>
 </section>
 <section class="w head" id="damaged" aria-labelledby="h-damaged">
   <h1 id="h-damaged">This QR code is damaged</h1>
   <p class="sub">On your computer, open your menu in fleetd and choose Open on your phone for a new one.</p>
-  <p class="get"><a href="/docs/mobile">Get the phone app</a></p>
+  <p class="get"><a href="https://apps.apple.com/us/app/fleetd/id6828359033">Get the iPhone app</a>. Android: not yet.</p>
 </section>
 </main>
 

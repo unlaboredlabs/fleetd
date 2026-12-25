@@ -1,13 +1,13 @@
-// Open on your phone, from your menu (You.tsx): a QR code the phone app, or the phone's Camera, scans to be signed in
+// Open on your phone, from your menu (You.tsx) and Settings › Account (Devices.tsx): a QR code the phone app, or the phone's Camera, scans to be signed in
 // as you here, with no email and no code to type. On a fleetd cloud workspace the code carries a one-time grant
 // (main/cloud/phone.ts, fleetd cloud's handoff): good once, for two minutes, then a fresh one takes its place a few
 // times while the dialog stays open, and after that New code. On a self-hosted one, or a cloud team paired with a code,
-// it is the hub's pairing code (pair_code_create), as Settings' Pair a phone shows. Either way the phone ends up a
+// it is the hub's pairing code (pair_code_create), with its address and code as text for typing. Either way the phone ends up a
 // device of its own, listed in Devices and signed out there; once it shows up in people_list (its key.paired event
 // refetches it), the code gives way to its name. The link is never put in the page's attributes or logged.
 import { Check, Smartphone } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { MOBILE_APP_PAGE } from "../../../shared/phoneLink";
+import { ANDROID_APP, IPHONE_APP } from "../../../shared/phoneLink";
 import { Button, Dialog, Text } from "../../ui";
 import { useData, useHub } from "../../src/data/react";
 import { usePeople } from "../admin/usePeople";
@@ -33,7 +33,7 @@ export const lifeLeft = (expiresAt: string, now: number): number => {
   return left > 0 && left <= LONGEST_MS ? left : CLOUD_LIFE_MS;
 };
 
-type Code = { readonly link: string; readonly expiresAt: string; readonly renews: boolean };
+type Code = { readonly link: string; readonly expiresAt: string; readonly renews: boolean; readonly typed?: { readonly hub: string; readonly code: string } };
 type State =
   | { readonly phase: "making" }
   | { readonly phase: "shown"; readonly code: Code; readonly renewed: number }
@@ -72,7 +72,7 @@ function PhoneBody({ onClose }: { onClose: () => void }) {
     }
     try {
       const out = await call("pair_code_create", appUrl === undefined ? {} : { hubUrl: appUrl });
-      return { link: out.link, expiresAt: out.expiresAt, renews: false };
+      return { link: out.link, expiresAt: out.expiresAt, renews: false, typed: { hub: out.hubUrl, code: out.code } };
     } catch (e) {
       return { message: `Couldn't make a code: ${errorText(e)}` };
     }
@@ -134,13 +134,17 @@ function PhoneBody({ onClose }: { onClose: () => void }) {
       ) : (
         <div className={p.words}>
           <Text>{cloud ? "Scan with your phone's camera." : "Scan with the fleetd app on your phone, or its camera."}</Text>
+          {shown?.code.typed === undefined ? null : <Typed {...shown.code.typed} />}
           {shown !== null && !shown.code.renews ? <Lasts expiresAt={shown.code.expiresAt} /> : null}
         </div>
       )}
       <div className={p.actions}>
-        <Button variant="quiet" icon={<Smartphone aria-hidden />} onClick={() => void window.fleetd.openExternal(MOBILE_APP_PAGE)}>
-          Get the phone app
+        <Button variant="quiet" icon={<Smartphone aria-hidden />} onClick={() => void window.fleetd.openExternal(IPHONE_APP)}>
+          Get the iPhone app
         </Button>
+        <Text size="sm" tone="quiet">
+          {ANDROID_APP}
+        </Text>
         {state.phase === "failed" ? (
           <Button variant="primary" autoFocus onClick={fresh}>
             Try again
@@ -179,6 +183,34 @@ function Square({ state, onFresh }: { state: State; onFresh: () => void }) {
         </>
       ) : null}
     </div>
+  );
+}
+
+/** A self-hosted hub's address and code, to type where a camera can't scan. */
+function Typed({ hub, code }: { hub: string; code: string }) {
+  return (
+    <dl className={p.typed}>
+      <dt>
+        <Text size="xs" tone="quiet">
+          Workspace
+        </Text>
+      </dt>
+      <dd>
+        <Text mono size="sm">
+          {hub}
+        </Text>
+      </dd>
+      <dt>
+        <Text size="xs" tone="quiet">
+          Code
+        </Text>
+      </dt>
+      <dd>
+        <Text mono size="sm" strong>
+          {code}
+        </Text>
+      </dd>
+    </dl>
   );
 }
 

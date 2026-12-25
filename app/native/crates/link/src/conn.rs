@@ -53,7 +53,7 @@ pub struct CallError {
 }
 
 impl CallError {
-    fn new(code: &str, message: String) -> Self {
+    pub(crate) fn new(code: &str, message: String) -> Self {
         CallError {
             code: code.into(),
             message,

@@ -1,7 +1,8 @@
 //! One pull request, in the list's place: the way back and, at the line's end, its changes and its page on its site;
 //! its title and where it stands; then what it waits on, its description, checks, reviews, and its way to main so far.
 
-use link::calls::pulls::{Act, Agent, Ask, Check, One, Pull, Read, Review, Row, Step};
+use link::calls::agents::Agent;
+use link::calls::pulls::{Act, Ask, Check, One, Pull, Read, Review, Row, Step};
 use link::model::Conn;
 use rune::{Cx, El, GridTrack, ScrollSpec, Tx, col, el, rich, row, text};
 
@@ -9,12 +10,11 @@ use super::list::{check_icon, checks_mark};
 use super::words::{self, Tone};
 use super::{Kept, Look, Name, council, open};
 use crate::State as App;
-use crate::glyph::{Glyph, glyph};
 use crate::icons;
-use crate::kit::{self, Button, Kind, dot, icon_button};
+use crate::kit::{self, Button, Kind, Selects, dot, icon_button};
 use crate::screens::chat::prose::{self, Ink};
-use crate::screens::{Place, go};
-use crate::theme::{self, QUICK, Theme, Weight, radius};
+use crate::screens::panel;
+use crate::theme::{self, Theme, Weight, radius};
 
 /// Passed checks fold away past this many, so the failing ones stay in sight.
 const PASSED: usize = 5;
@@ -78,9 +78,7 @@ pub fn view(s: &App, cx: &Cx<App>, name: &Name, look: Look) -> El {
         )],
         None => vec![note(t, "Loading…".into(), None).busy(true)],
     };
-    let working = kept
-        .filter(|k| words::open(r) && !k.agents.is_empty())
-        .map(|k| at_work(s, &k.agents, look));
+    let working = words::open(r).then(|| at_work(s, cx, &pull)).flatten();
     let said = held.is_some_and(|h| h.host_error.is_some());
     let measure = col()
         .w_full()
@@ -252,7 +250,7 @@ fn head(r: &Row, one: Option<&One>, look: Look) -> El {
                 .wrap()
                 .max_lines(3)
                 .help_when_truncated(title)
-                .selectable(true)
+                .selects(t)
                 .role("heading"),
         )
         .child(
@@ -327,7 +325,7 @@ fn summary(cx: &Cx<App>, r: &Row, one: Option<&One>, live: bool, look: Look) -> 
         .w_full()
         .gap(2.0)
         .child(text(state.sentence.clone()).font(style).color(color).wrap())
-        .children(why.map(|w| kit::said(t, w, theme::sm(), t.quiet).wrap().selectable(true)));
+        .children(why.map(|w| kit::said(t, w, theme::sm(), t.quiet).wrap().selects(t)));
 
     let sm = |words: String, color| {
         text(words)
@@ -455,52 +453,17 @@ fn section(t: &Theme, title: &str, aside: Option<String>, body: Vec<El>) -> El {
         .children(body)
 }
 
-/// The agents at work on it now, its reviewers or a fixer: each opens its own.
-fn at_work(s: &App, agents: &[Agent], look: Look) -> El {
-    let t = look.t;
-    let line = |a: &Agent| {
-        let mark = match a.status.as_str() {
-            "starting" | "working" | "stalled" => Glyph::Working,
-            _ => Glyph::Queued,
-        };
-        let place = s.open.clone().map(|b| Place::Agent(b, a.id.clone()));
-        let el = row()
-            .key(format!("pull.agent.{}", a.id))
-            .w_full()
-            .items_center()
-            .gap(8.0)
-            .min_h(32.0)
-            .px(8.0)
-            .radius(radius::ROW)
-            .child(glyph(t, mark, &a.id, 2.0))
-            .child(
-                text(a.title.clone())
-                    .font(theme::sm())
-                    .color(t.text)
-                    .truncate()
-                    .help_when_truncated(a.title.clone())
-                    .grow(1.0)
-                    .min_w(0.0),
-            )
-            .children(a.model.clone().map(|m| {
-                text(m)
-                    .font(theme::xs())
-                    .color(t.quiet)
-                    .nowrap()
-            }));
-        match place.filter(crate::screens::has) {
-            Some(place) => el
-                .role("link")
-                .hover_fill(t.hover)
-                .hover_motion(QUICK, QUICK)
-                .focusable(true)
-                .focus_ring(2.0, -2.0, t.focus)
-                .on_press(move |s: &mut App, tx: &mut Tx| go(s, place.clone(), tx)),
-            None => el,
-        }
+/// The agents at work on it now, its reviewers or a fixer, as the panel's list shows them: each opens its own.
+fn at_work(s: &App, cx: &Cx<App>, pull: &Pull) -> Option<El> {
+    let on = |a: &&&Agent| {
+        let pr = a.lane.pr.as_ref();
+        pr.is_some_and(|p| p.number == u64::from(pull.number) && p.repo.eq_ignore_ascii_case(&pull.repo))
     };
-    let rows = col().mx(-8.0).children(agents.iter().map(line));
-    section(t, "At work on it now", None, vec![rows])
+    let look = panel::Look::of(s, cx);
+    let agents = panel::mine(s, s.open.as_ref()?);
+    let rows: Vec<El> = agents.iter().filter(on).map(|a| panel::agent_row(s, &look, a)).collect();
+    let body = (!rows.is_empty()).then(|| col().mx(-8.0).children(rows))?;
+    Some(section(look.t, "At work on it now", None, vec![body]))
 }
 
 /// What only its own read says.
@@ -631,7 +594,7 @@ fn checks(cx: &Cx<App>, r: &Row, all: &[Check], whole: bool, look: Look) -> Vec<
                     .color(t.text)
                     .truncate()
                     .help_when_truncated(c.name.clone())
-                    .selectable(true)
+                    .selects(t)
                     .grow(1.0)
                     .min_w(0.0),
             )

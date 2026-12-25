@@ -10,7 +10,7 @@ pub mod words;
 
 use std::cell::Cell;
 
-use link::calls::agents::{Ask, Heard, Lane};
+use link::calls::agents::{Agent, Ask, Heard, Lane};
 use link::model::BotId;
 use rune::{Cx, El, Tx};
 
@@ -18,8 +18,9 @@ use super::{Part, Place, Screen};
 use crate::State as App;
 use crate::commands::{Command, On};
 use crate::wake::PANEL;
-use look::Look;
 pub use frame::door;
+pub(crate) use list::{agent_row, agent_seen, line, mine};
+pub(crate) use look::Look;
 pub use words::activity;
 
 #[derive(Default)]
@@ -164,6 +165,54 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
         }
         _ => {}
     }
+}
+
+/// The agent with that task or that thread, of any bot whose agents are known, as long as it isn't over.
+pub(crate) fn at_work<'a>(s: &'a App, task: Option<&str>, thread: Option<&str>) -> Option<&'a Agent> {
+    let is = |a: &&Agent| {
+        let l = &a.lane;
+        let same = task.is_some() && l.task.as_deref() == task;
+        let thread_ = l.thread.as_ref().map(|t| &*t.id);
+        !l.status.settled() && (same || thread.is_some() && thread_ == thread)
+    };
+    s.screens.panel.agents.by.values().flatten().find(is)
+}
+
+/// What the agent with that thread is called, at work or not.
+pub(crate) fn of_thread<'a>(s: &'a App, thread: &str) -> Option<&'a str> {
+    let all = s.screens.panel.agents.by.values().flatten().map(|a| &a.lane);
+    let is = |l: &&Lane| l.thread.as_ref().is_some_and(|t| t.id == thread);
+    all.into_iter().find(is).map(|l| &*l.title)
+}
+
+/// What an agent or an order is called.
+pub(super) fn name(s: &App, id: &str) -> Option<String> {
+    let listed = || {
+        let all = s.screens.panel.agents.by.values().flatten().map(|a| &a.lane);
+        all.into_iter().find(|l| l.task.as_deref() == Some(id)).map(|l| &*l.title)
+    };
+    super::plan::name(s, id).or_else(listed).map(String::from)
+}
+
+/// "T12" for an agent, "W3" for an order.
+fn is_id(id: &str, letter: char) -> bool {
+    id.strip_prefix(letter).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Opens the agent or the order that a link in words names. Whether it did.
+pub fn follow(s: &mut App, to: &str, tx: &mut Tx) -> bool {
+    let Some(bot) = s.open.clone() else {
+        return false;
+    };
+    let place = if is_id(to, 'T') {
+        Place::Agent(bot, to.into())
+    } else if is_id(to, 'W') {
+        Place::Order(bot, to.into())
+    } else {
+        return false;
+    };
+    super::go(s, place, tx);
+    true
 }
 
 /// The panel at the chat's right, as wide as `width` says; nothing while it is closed.

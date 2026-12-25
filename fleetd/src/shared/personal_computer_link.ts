@@ -321,6 +321,8 @@ export type PcChildConfig = {
   parentPid: number;
   /** Optional path to the macOS screen helper binary (`Contents/Helpers/fleetd-mac-screen`). */
   macScreenHelperPath?: string;
+  /** Optional bundle identifier of the desktop app (`sh.fleetd.app`) so the screen helper leaves fleetd alone even in dev runs. */
+  selfBundleId?: string;
   /** Optional per-helper client tag stamped into `FLEETD_PC_CLIENT_ID` so the desktop app can sweep runs if the helper freezes. */
   clientId?: string;
 };

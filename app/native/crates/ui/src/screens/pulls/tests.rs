@@ -340,6 +340,29 @@ fn others_that_are_read_dont_push_out_the_changes_on_show() {
 }
 
 #[test]
+fn what_merges_now_keeps_its_time_inside_the_narrowest_panel() {
+    let (mut rt, _sent) = window(&[row_json(""), row_json(r#""number":234"#)]);
+    let change = |n: u32| {
+        format!(
+            r#"{{"changeId":"X{n}","repo":"acme/storefront","prNumber":{n},"branch":"b","state":"ci","createdAt":"2026-12-11T10:00:00Z","updatedAt":"2026-12-11T10:00:00Z"}}"#
+        )
+    };
+    let train = format!(r#"{{"changes":[{},{}]}}"#, change(233), change(234));
+    hear(&mut rt.state, Heard::Train(bot(), Ok(of::<Changes>(&train).changes)));
+    let mut since = |width: f32| {
+        rt.set_viewport((width, 844.0), 1.0);
+        draw(&mut rt);
+        let name = |part: &str| format!("moving.acme/storefront#233.{part}");
+        let at = |part: &str| rt.presented(&name(part)).expect("its part").0;
+        let ([_, stage, ..], [x, y, w, _]) = (at("stage"), at("since"));
+        assert!(x >= 0.0 && x + w <= width, "{x} and {w} in {width}");
+        y - stage
+    };
+    assert!(since(420.0) < 8.0, "on the stage's own line where it has the room");
+    assert!(since(290.0) > 8.0, "else below it");
+}
+
+#[test]
 fn a_person_marks_it_urgent_and_a_refusal_says_why() {
     let queued = queue("queued");
     let (mut rt, sent) = window(&[row_json(&queued)]);
@@ -496,12 +519,64 @@ fn one_files_lines_show_in_a_page_of_somebody_elses() {
     draw(&mut rt);
     press(&mut rt, "diff.retry.src/pay.ts");
     assert_eq!(asked(&sent), [first()]);
-    let diff = r#"{"headSha":"abc","total":1,"lines":[{"kind":"add","new":1,"text":"const paid = true;"}]}"#;
-    hear(&mut rt.state, heard(Ok(of::<Diff>(diff))));
+    let diff = r#"{"headSha":"abc","total":1,"lines":[{"kind":"add","new":1,"text":"const paid = true;"},{"kind":"add","new":2,"text":"    LONG"},{"kind":"context","new":3,"text":"}"}]}"#;
+    // Longer than the room after its indent, and shorter than two lines of it.
+    let long = "word".repeat(12);
+    let diff = diff.replace("\"total\":1", "\"total\":3").replace("LONG", &long);
+    hear(&mut rt.state, heard(Ok(of::<Diff>(&diff))));
     draw(&mut rt);
     assert!(rt.presented("diff.retry.src/pay.ts").is_none());
-    assert!(rt.presented("diff.rows").is_some());
     assert_eq!(asked(&sent), []);
+    let [x, y, w, h] = rt.presented("diff.rows").expect("its lines").0;
+    assert_eq!(h, 4.0 * 18.0, "a long word starts on the line of its indent");
+    rt.pointer_down(x + 100.0, y + 4.0);
+    rt.pointer_move(x + w - 4.0, y + h - 4.0);
+    rt.pointer_up(x + w - 4.0, y + h - 4.0);
+    let copied = rt.selected_text().unwrap_or_default();
+    assert!(copied.ends_with(&format!(";\n    {long}\n}}")), "a copy has its indent: {copied}");
+}
+
+#[test]
+fn a_card_in_a_chat_reads_through_the_same_door() {
+    let (mut rt, sent) = window(&[]);
+    asked(&sent);
+    let s = &mut rt.state;
+    let repo = pull().repo;
+    super::want(s, &repo, 233);
+    super::want(s, &repo, 233);
+    assert_eq!(asked(&sent), [Ask::Cards(vec![pull()])]);
+    assert!(super::known(s, &repo, 233).is_none());
+    hear(s, Heard::One(pull(), Err("no".into())));
+    assert_eq!(super::known(s, &repo, 233).map(|k| k.is_err()), Some(true));
+    hear(s, Heard::One(pull(), Ok(Box::new(of(&one_json("", ""))))));
+    let title = super::known(s, &repo, 233).and_then(|k| Some(k.ok()?.row.title.as_str()));
+    assert_eq!(title, Some("Stop charging twice on retry"));
+    // As many as a chat shows at once are kept true, not each it ever showed.
+    (0..60).for_each(|n| super::want(s, &repo, n));
+    assert_eq!(s.screens.pulls.cards.len(), super::CARDS);
+    <super::State as screens::Part>::bot(s);
+    assert_eq!(asked(&sent).last(), Some(&Ask::Cards(Vec::new())));
+}
+
+#[test]
+fn cards_that_are_read_push_out_neither_each_other_nor_the_changes_on_show() {
+    let (mut rt, _sent) = window(&[]);
+    let s = &mut rt.state;
+    let repo = pull().repo;
+    s.screens.pulls.opened.0 = Some((bot(), pull()));
+    let files = r#"{"files":[{"path":"a.rs","status":"modified","additions":1,"deletions":0}],"total":1}"#;
+    hear(s, Heard::Files(pull(), 0, Ok(of::<Files>(files))));
+    let cards = super::CARDS as u32;
+    (0..cards).for_each(|n| super::want(s, &repo, n));
+    for number in (0..cards).chain(1000..1040) {
+        let repo = repo.clone();
+        hear(s, Heard::One(Pull { repo, number }, Err("no".into())));
+    }
+    assert!((0..cards).all(|n| super::known(s, &repo, n).is_some()));
+    let kept = &s.screens.pulls.kept;
+    assert_eq!(kept.len(), super::KEEP);
+    let open = kept.iter().find(|k| k.0 == pull()).expect("the open one");
+    assert_eq!(open.1.changes.files.len(), 1);
 }
 
 #[test]
@@ -514,4 +589,33 @@ fn a_lone_cards_checks_are_read_when_its_tab_comes_after_it() {
     asked(&sent);
     screens::tab(s, Some(Tab::Shipping));
     assert_eq!(asked(&sent), [Ask::Read(Read::One(pull()))]);
+}
+
+#[test]
+fn a_page_shows_who_is_at_work_on_it_and_nobody_who_is_done() {
+    use link::calls::agents::{self, AgentsIn};
+    let (mut rt, sent) = window(&[row_json("")]);
+    open(&mut rt);
+    let one = |id: &str, status: &str, number: u32| {
+        format!(
+            r#"{{"laneId":"{id}","title":"{id}","role":"review","status":"{status}","projectRef":{{"machineId":"{}","projectId":"{}"}},"projectTitle":"Shop","pr":{{"repo":"Acme/Storefront","number":{number},"state":"open","url":"https://github.com/acme/storefront/pull/{number}"}}}}"#,
+            bot().machine,
+            bot().project
+        )
+    };
+    let rows = [one("on", "working", 233), one("done", "done", 233), one("other", "working", 234)];
+    let rows = of::<AgentsIn>(&format!(r#"{{"agents":[{}]}}"#, rows.join(","))).agents;
+    assert_eq!(rows.len(), 3);
+    asked(&sent);
+    let all = agents::Heard::Agents {
+        of: None,
+        rows,
+        old: false,
+        ahead: 0,
+    };
+    rt.state.apply(Event::Heard(link::calls::Heard::Agents(all)));
+    draw(&mut rt);
+    let shown = ["on", "done", "other"].map(|id| rt.presented(&format!("a.{id}")).is_some());
+    assert_eq!(shown, [true, false, false]);
+    assert_eq!(asked(&sent), [], "the panel's own list, not a read more");
 }

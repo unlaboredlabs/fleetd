@@ -2,24 +2,35 @@
 // type, newest first with your words marked, under it; filters are chips in the field, typed (`from:lead`, `has:link`,
 // `on:2026-10-14`) or picked from the list. Enter opens the selected hit in the chat; after that Enter and ⇧Enter (or
 // ↓ and ↑) step to the next older and newer one, with "3 of 48" at the field's end. Esc closes it, and the chat goes
-// back to where you were. The hub searches the whole chat (chat_find): nothing here depends on what is loaded.
+// back to where you were. The hub searches the whole chat (chat_find), asked on each key; until it answers, the list
+// holds what the messages already here have (atHand.ts), and says so when the hub couldn't answer.
 import { ChevronDown, ChevronUp, Search, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import type { ChatFindHit } from "../../../../shared/contracts";
+import type { ChatFindHit, ChatFindInput } from "../../../../shared/contracts";
 import { Button, cx } from "../../../ui";
 import { useDataLayer } from "../../../src/data/react";
+import { projectKey } from "../../../src/data/store";
 import { useNow } from "../../live/clock";
 import type { ProjectRef } from "../slots";
 import { whenOf, whoOf } from "../pins/pins";
+import { atHand } from "./atHand";
 import { asks, chipLabel, chipOf, countLabel, findInput, offers, withChip, type Chip, type Who } from "./model";
 import { marked } from "./marked";
+import { oneAtATime } from "./oneAtATime";
 import s from "./find.module.css";
 
-/** How long typing pauses before the hub is asked. */
-const PAUSE_MS = 120;
 const PAGE = 20;
 
-type Found = { readonly hits: readonly ChatFindHit[]; readonly more: boolean; readonly count?: number | undefined; readonly countMore: boolean };
+interface Found {
+  readonly hits: readonly ChatFindHit[];
+  readonly more: boolean;
+  readonly count?: number | undefined;
+  readonly countMore?: boolean | undefined;
+  /** The hub hasn't read all of the chat's older messages into its search yet. */
+  readonly indexing?: boolean | undefined;
+  /** The hub couldn't say, for the first page or the next. */
+  readonly failed?: boolean | undefined;
+}
 
 export interface FindProps {
   readonly project: ProjectRef;
@@ -42,15 +53,16 @@ export function Find(props: FindProps) {
   const input = useRef<HTMLInputElement>(null);
   const [text, setText] = useState("");
   const [chips, setChips] = useState<readonly Chip[]>([]);
-  const [shownFound, setFound] = useState<Found>();
-  const [loading, setLoading] = useState(false);
+  const [answer, setAnswer] = useState<Found & { readonly to: ChatFindInput }>();
+  /** Bumped to ask the same again. */
+  const [tries, setTries] = useState(0);
   /** The list under the field: open while typing, closed once a hit is open in the chat. */
   const [listOpen, setListOpen] = useState(true);
   /** The row the list's selection is on. */
   const [selected, setSelected] = useState(0);
-  /** The hit open in the chat, by its place in the hits. */
-  const [at, setAt] = useState<number>();
-  const asked = useRef(0);
+  /** The hit open in the chat: its message. */
+  const [opened, setOpened] = useState<string>();
+  const [inTurn] = useState(oneAtATime);
   const list = useRef<HTMLDivElement>(null);
   /** Moved by the keyboard: that row is brought into the list's view; the pointer's moves never scroll it. */
   const keyed = useRef(false);
@@ -68,42 +80,55 @@ export function Find(props: FindProps) {
   const offered = useMemo(() => (listOpen ? offers(text, chips, who) : []), [listOpen, text, who, chips]);
   const words = offered.length > 0 && last.includes(":") ? text.slice(0, text.length - last.length) : text;
 
-  // As you type: the first page of what the words and chips find, a moment after the typing stops.
-  const active = asks(words, chips);
+  const wanted = words.trim();
+  const question = useMemo(() => (asks(wanted, chips) ? findInput(project, wanted, chips, who.me) : undefined), [project, wanted, chips, who.me]);
+  const asked = useRef(question);
+  const here = useMemo(
+    () => (question === undefined ? [] : atHand(layer.store.getState().chats[projectKey(question.projectRef)]?.messages ?? [], question, PAGE)),
+    [layer, question],
+  );
+  // On each key: the first page of what the words and chips find.
   useEffect(() => {
-    const n = ++asked.current;
-    if (!active) return;
-    const t = setTimeout(() => {
-      setLoading(true);
-      void layer.call("chat_find", { ...findInput(project, words, chips, who.me), limit: PAGE }).then((r) => {
-        if (asked.current !== n) return;
-        setLoading(false);
-        // A failed search leaves nothing that looks like its answer.
-        const out = r.ok ? r.output : { hits: [], more: false, count: undefined, countMore: undefined };
-        setFound({ hits: out.hits, more: out.more, count: out.count, countMore: out.countMore === true });
-        setSelected(0);
-        setAt(undefined);
-      });
-    }, PAUSE_MS);
-    return () => clearTimeout(t);
-  }, [layer, project, words, chips, who.me, active]);
-  const found = active ? shownFound : undefined;
+    asked.current = question;
+    if (question === undefined) return;
+    void inTurn(async () => {
+      if (asked.current !== question) return;
+      const r = await layer.call("chat_find", { ...question, limit: PAGE });
+      if (asked.current === question) setAnswer({ to: question, ...(r.ok ? r.output : { hits: here, more: false, failed: true }) });
+    });
+    return () => {
+      asked.current = undefined;
+    };
+  }, [layer, question, here, inTurn, tries]);
+  const loading = question !== undefined && answer?.to !== question;
+  // Until the next answer the last one's count and note stay, and with nothing at hand its hits too, so nothing blinks
+  // with each key.
+  const found: Found | undefined = question === undefined ? undefined : loading && here.length > 0 ? { ...answer, hits: here, more: false } : answer;
+  const place = opened === undefined ? -1 : (found?.hits.findIndex((h) => h.messageId === opened) ?? -1);
+  const at = place < 0 ? undefined : place;
 
   const paging = useRef(false);
   const more = useCallback(async (): Promise<readonly ChatFindHit[] | undefined> => {
-    const f = found;
-    const tail = f?.hits.at(-1);
-    if (f === undefined || !f.more || tail === undefined || paging.current) return undefined;
+    const tail = answer?.hits.at(-1);
+    if (answer === undefined || answer.to !== question || !answer.more || tail === undefined || paging.current) return undefined;
     paging.current = true;
-    const n = asked.current;
-    const r = await layer.call("chat_find", { ...findInput(project, words, chips, who.me), before: tail.messageId, limit: PAGE });
+    const r = await layer.call("chat_find", { ...answer.to, before: tail.messageId, limit: PAGE });
     paging.current = false;
-    if (asked.current !== n || !r.ok) return undefined;
-    const out = r.output;
-    const hits = [...f.hits, ...out.hits];
-    setFound({ ...f, hits, more: out.more });
+    if (asked.current !== answer.to) return undefined;
+    const hits = r.ok ? [...answer.hits, ...r.output.hits] : answer.hits;
+    setAnswer({ ...answer, hits, more: r.ok ? r.output.more : true, failed: !r.ok });
     return hits;
-  }, [found, layer, project, words, chips, who.me]);
+  }, [answer, question, layer]);
+
+  const failed = found?.failed === true;
+  const again = useCallback(() => {
+    // What failed is read again: the next page, or the first.
+    setAnswer(answer?.more === true ? { ...answer, failed: false } : undefined);
+    if (answer?.more === true) void more();
+    else setTries((n) => n + 1);
+  }, [answer, more]);
+  // The link is back.
+  useEffect(() => (failed ? layer.store.subscribe((s, was) => s.fresh && !was.fresh && again()) : undefined), [failed, layer, again]);
 
   useEffect(() => {
     if (!keyed.current) return;
@@ -114,7 +139,7 @@ export function Find(props: FindProps) {
   const jump = (i: number, hits = found?.hits) => {
     const hit = hits?.[i];
     if (hit === undefined) return;
-    setAt(i);
+    setOpened(hit.messageId);
     setSelected(i);
     setListOpen(false);
     onJump(hit.messageId);
@@ -129,14 +154,23 @@ export function Find(props: FindProps) {
     if (next >= hits.length) {
       const longer = await more();
       if (longer !== undefined && next < longer.length) jump(next, longer);
+      // The list says why there is no older one.
+      else if (longer !== undefined) setListOpen(true);
       return;
     }
     jump(next);
   };
 
+  /** The field's new words and filters. */
+  const change = (to: string, filters: readonly Chip[]) => {
+    setText(to);
+    setChips(filters);
+    setSelected(0);
+    setOpened(undefined);
+    if (!asks(to, filters)) setAnswer(undefined);
+  };
   const addChip = (chip: Chip, rest: string) => {
-    setChips((c) => withChip(c, chip));
-    setText(rest);
+    change(rest, withChip(chips, chip));
     setListOpen(true);
     input.current?.focus();
   };
@@ -151,7 +185,7 @@ export function Find(props: FindProps) {
     }
     if (e.key === "Backspace" && text === "" && chips.length > 0) {
       e.preventDefault();
-      setChips((c) => c.slice(0, -1));
+      change(text, chips.slice(0, -1));
       return;
     }
     if (e.key === " " && last.includes(":")) {
@@ -190,8 +224,10 @@ export function Find(props: FindProps) {
     }
   };
 
-  const count = countLabel(found?.count, found?.countMore === true, at);
-  const showList = listOpen && (offered.length > 0 || (found !== undefined && found.hits.length > 0));
+  // Nothing found is said only once the whole chat was searched for these very words.
+  const count = found?.count === 0 && (loading || found.indexing === true) ? undefined : countLabel(found?.count, found?.countMore === true, at);
+  const note = offered.length > 0 ? undefined : failed ? "Couldn’t search the whole chat." : found?.indexing === true ? "Older messages are still being made searchable." : undefined;
+  const showList = listOpen && (offered.length > 0 || (found !== undefined && found.hits.length > 0) || note !== undefined);
   return (
     <div className={s.find} role="search" data-floats="" data-find="">
       <div className={s.field} onMouseDown={(e) => e.target === e.currentTarget && e.preventDefault()}>
@@ -199,7 +235,7 @@ export function Find(props: FindProps) {
         {chips.map((c, i) => (
           <span key={`${String(i)}${chipLabel(c)}`} className={s.chip}>
             {chipLabel(c)}
-            <button type="button" className={s.unchip} aria-label={`Remove ${chipLabel(c)}`} onClick={() => setChips((all) => all.filter((x) => x !== c))}>
+            <button type="button" className={s.unchip} aria-label={`Remove ${chipLabel(c)}`} onClick={() => change(text, chips.filter((x) => x !== c))}>
               <X aria-hidden />
             </button>
           </span>
@@ -210,14 +246,13 @@ export function Find(props: FindProps) {
           value={text}
           placeholder={chips.length === 0 ? "Search" : ""}
           aria-label="Search this chat"
-          aria-expanded={showList}
+          aria-expanded={showList && rows > 0}
           aria-controls="find-results"
           role="combobox"
           spellCheck={false}
           onChange={(e) => {
-            setText(e.target.value);
+            change(e.target.value, chips);
             setListOpen(true);
-            setSelected(0);
           }}
           onFocus={() => setListOpen(true)}
           onKeyDown={onKey}
@@ -247,40 +282,56 @@ export function Find(props: FindProps) {
         </span>
       </div>
       {showList ? (
-        <div ref={list} className={s.results} id="find-results" role="listbox" aria-label={offered.length > 0 ? "Filters" : "Results"}>
-          {offered.length > 0
-            ? offered.map((c, i) => (
-                <div
-                  key={chipLabel(c)}
-                  role="option"
-                  aria-selected={i === selected}
-                  className={cx(s.row, s.filter, i === selected && s.selected)}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onMouseEnter={() => setSelected(i)}
-                  onClick={() => addChip(c, words)}
-                >
-                  {chipLabel(c)}
-                </div>
-              ))
-            : found?.hits.map((h, i) => (
-                <div
-                  key={h.messageId}
-                  role="option"
-                  aria-selected={i === selected}
-                  className={cx(s.row, i === selected && s.selected)}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onMouseEnter={() => setSelected(i)}
-                  onClick={() => jump(i)}
-                  id={`find-hit-${String(i)}`}
-                >
-                  <span className={s.head}>
-                    <span className={s.who}>{whoOf(h, props.bot, who.me, props.names)}</span>
-                    <span className={s.when}>{whenOf(h.createdAt, nowMs)}</span>
-                  </span>
-                  <span className={s.line}>{marked(h.text, h.marks)}</span>
-                </div>
-              ))}
-          {offered.length === 0 && found?.more === true ? <MoreRow list={list} onMore={more} /> : null}
+        <div className={s.results}>
+          {rows > 0 ? (
+            <div ref={list} className={s.list}>
+              <div id="find-results" role="listbox" aria-label={offered.length > 0 ? "Filters" : "Results"}>
+                {offered.length > 0
+                  ? offered.map((c, i) => (
+                      <div
+                        key={chipLabel(c)}
+                        role="option"
+                        aria-selected={i === selected}
+                        className={cx(s.row, s.filter, i === selected && s.selected)}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onMouseEnter={() => setSelected(i)}
+                        onClick={() => addChip(c, words)}
+                      >
+                        {chipLabel(c)}
+                      </div>
+                    ))
+                  : found?.hits.map((h, i) => (
+                      <div
+                        key={h.messageId}
+                        role="option"
+                        aria-selected={i === selected}
+                        className={cx(s.row, i === selected && s.selected)}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onMouseEnter={() => setSelected(i)}
+                        onClick={() => jump(i)}
+                        id={`find-hit-${String(i)}`}
+                      >
+                        <span className={s.head}>
+                          <span className={s.who}>{whoOf(h, props.bot, who.me, props.names)}</span>
+                          <span className={s.when}>{whenOf(h.createdAt, nowMs)}</span>
+                        </span>
+                        <span className={s.line}>{marked(h.text, h.marks)}</span>
+                      </div>
+                    ))}
+              </div>
+              {offered.length === 0 && found?.more === true && !failed ? <MoreRow list={list} onMore={more} /> : null}
+            </div>
+          ) : null}
+          {note === undefined ? null : (
+            <div className={s.note} role="status">
+              {note}
+              {failed ? (
+                <Button variant="quiet" onMouseDown={(e) => e.preventDefault()} onClick={again}>
+                  Try again
+                </Button>
+              ) : null}
+            </div>
+          )}
         </div>
       ) : null}
     </div>

@@ -40,8 +40,13 @@ const frame = (filename: Rule) => object({
   platform: oneOf("custom"), lang: oneOf("javascript"), filename, function: optional(oneOf("?")),
   lineno: coordinate, colno: coordinate, in_app: (v) => v === true, resolved: (v) => v === true,
 });
-const exception = (filename: Rule): Rule => {
-  const validFrame = frame(filename);
+// The phone's: an offset into its one Hermes bundle. PostHog reads it back to a source line from the map uploaded under
+// chunk_id (.github/release/mobile-maps.mjs): an over-the-air bundle's hash, or a native build's platform and number.
+const phoneFrame = object({
+  platform: oneOf("hermes"), lang: oneOf("javascript"), filename: oneOf("main.jsbundle"), function: oneOf("?"),
+  colno: coordinate, in_app: (v) => v === true, chunk_id: pattern(/^(?:[0-9a-f]{32}|(?:ios|android)-\d{1,10})$/u),
+});
+const exception = (validFrame: Rule): Rule => {
   const entry = object({
     type: oneOf("Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "URIError", "AggregateError"),
     value: oneOf(""),
@@ -60,7 +65,7 @@ const app: Fields = {
   release: pattern(/^(?:dev|web|unknown|[0-9a-f]{7,40}|\d{1,10}|\d+\.\d+\.\d+(?:\+\d{8}\.[0-9a-f]{7,12}|-edge\.[\d.]+)?)$/u),
 };
 // Reviewed chunk stems from out/{web,renderer}/assets (strip the eight-character
-// build hash), plus the main process and phone. Unknown filenames never leave the app.
+// build hash), plus the main process. Unknown filenames never leave the app.
 const bundles = new Set(`
 AddProjectScreen AdminGithub AgentCard AgentRows Agents AgentsPane Ai Approvals Ask AuditLog Billing BotItem
 BotMemory BotMenu BotRelay Boundary BrowserAddress Button Chart ChatScreen ChecklistPane Choice CloudAccount Code
@@ -72,20 +77,20 @@ GitHosts Github GoogleSignIn Guide HubPages
 HubStatus Hubs ImageStrip ImageViewer ImportMemory InlineChatItem Limits ListDetail Listen MacSetup MachinePage
 Mark Markdown.module MarkdownBody Members Memory Memory.module MentionLine MentionPicker MenuBar Misc.module ModelMenu
 Models MoveToCloud Name NewScreen NewWorkspace OnboardingScreen OnePassword Overlay.module Palette Palette.module
-PauseNotice People PhoneDialog PhonePane PictureChip Places PrCard PreviewCard PrDetail ProjectList ProjectPanel Projects
+PauseNotice People PersonalComputerLine PersonalComputerPermissions PhoneDialog PhonePane PictureChip Places PrCard PreviewCard PrDetail ProjectList ProjectPanel Projects
 Prompts Providers RecentSteps Remembered RemoveProjectDialog ReportBlock RestartLine ScreenCard Screens
 ScreensPage ScreensPill SectionName Segmented Select SessionRows SessionView SessionWindow SettingsScreen
 SettingsSheet SetupScreen ShareLinks Shell ShortcutsSheet SignIn SignInForm Signin Skills SkillsPane StartScreen
 Tabs Tailscale TimeScreen Toast ToastList TurnList Updates UpdatesHost Usage UsageTokens Vault VaultForms VaultImportCard
 WorkspaceRow account accounts actions activity addMachine admin.module agentsModel app app-window appMetrics appReplay
-arrow-left artifactLink artifactPage attachments auditModel automations base64 billing blocks.module
+arrow-left artifactLink artifactPage attachments auditModel automations back base64 billing blocks.module
 browserAddress bubbles catalog check checks chevron-left chevron-right circle circle-check circle-dashed circle-x
 claudeEndpoint claudeModel claudeParts claudeToken clipboard clock cloud commands connections connector core
 counts createLucideIcon credit-card css data devicesModel diff dist editor efforts engine-javascript external-link
 feed files filters finished first focusProject folds format github globe go hand held hidden hooks html hub hubFeed icons
 icons-later idle index invites javascript json jsx kept key-round key-square keys laptop legal lib
 libsodium-wrappers live lock machineText mail main map-pin markdown marked message-square-text model modelChips
-navigation onboarding.module overlays page palette panes parts pdf phone phoneLink picture pin plug preload-helper
+navigation onboarding.module oneAtATime overlays page palette panes parts pdf phone phoneLink picture pin plug preload-helper
 profiles projectModel projects projects.module prose provided providers python queries reach react Replays recorder removal reopen
 reportPage reveal role rolldown-runtime route routes rust scene screens search secret sessions.module settings.module settingsPages
 setupsRead shell shellscript shortcuts sidebarLayout signInPicker signin skillsModel sliders-horizontal source
@@ -94,10 +99,11 @@ tsx typescript ui under undo-2 updates useHostApps usePeople vault vaultModel va
 wake web when whoMergesModel windows words workspaces yaml yourWork YouRows
 `.trim().split(/\s+/u).map((name) => `${name}.js`));
 export const bundle: Rule = (value) => typeof value === "string" && bundles.has(value);
-const appException = object({ ...app, screen: appScreen, $exception_list: exception(bundle) });
+const appException = object({ ...app, surface: oneOf("web", "desktop"), screen: appScreen, $exception_list: exception(frame(bundle)) });
+const phoneException = object({ ...app, surface: oneOf("phone"), screen: appScreen, $exception_list: exception(phoneFrame) });
 const serviceException = object({
   ...service, area: optional(serviceArea),
-  $exception_list: exception(pattern(/^src\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_.-]+\.ts$/u)),
+  $exception_list: exception(frame(pattern(/^src\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_.-]+\.ts$/u))),
 });
 
 const events: Fields = {
@@ -114,7 +120,7 @@ const events: Fields = {
   screen_opened: object({ ...app, screen: appScreen }),
   account_connected: object(app),
   approval_answered: object(app),
-  $exception: (v) => appException(v) || serviceException(v),
+  $exception: (v) => appException(v) || phoneException(v) || serviceException(v),
 };
 
 export const allowedEvent = (event: string, properties: unknown): boolean =>

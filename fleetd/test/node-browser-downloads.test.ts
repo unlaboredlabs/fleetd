@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { DOWNLOADS_KEPT_MS, Downloads, downloadPath, downloadsDir, sweepDownloads } from "../src/node/browser/downloads.ts";
 import { Storage } from "../src/node/storage.ts";
 import { tempHome } from "./helpers.ts";
+import { ledgerOn } from "./node/ledger.ts";
 
 const homes: { done: () => void }[] = [];
 afterEach(() => {
@@ -37,7 +38,7 @@ test("only expired legacy browser download directories enter the ledger for remo
   mkdirSync(folder("personal"));
   symlinkSync(folder("personal"), folder("B3"));
   const db = new Database(":memory:");
-  const storage = new Storage(root, db);
+  const storage = new Storage(root, ledgerOn(db));
   try {
     sweepDownloads(root, ["B2"], Date.now() + DOWNLOADS_KEPT_MS + 1000);
     for (const id of [screen, "B1"]) expect(existsSync(folder(id))).toBe(false);

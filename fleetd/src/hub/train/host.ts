@@ -46,6 +46,10 @@ export type WorkstreamView = {
   stopped?: boolean;
   /** Opened by the train for a PR's `fleetd-train` label (label.ts): it closes when the PR merges or closes. */
   fromLabel?: boolean;
+  /** Opened by the train as a fix order (`train-fix:...`): closes when its check passes on a newer commit. */
+  fromFix?: boolean;
+  /** Marked as an incident: never closed automatically. */
+  incident?: boolean;
 };
 
 export type EventView = { seq: number; eventType: string; data: unknown };
@@ -93,7 +97,9 @@ export interface TrainHost {
   /** The project's write tasks that are running or done, with their branches. */
   writers(projectRef: ProjectRef): [string, string][];
   handoffBranch?(projectRef: ProjectRef, repo: string, branch: string): boolean;
-  prWriters(change: Change, after: number): { taskId: string; pr?: string | null; prUrl?: string | null }[];
+  prWriters(change: Change, after: number): { taskId: string; pr?: string | null; prUrl?: string | null; createdAt?: string }[];
+  /** Why the agent hasn't begun what it was last told, and its title: queued, or its computer not up; undefined once it runs. */
+  notStarted?(taskId: string): { title: string; why: string } | undefined;
   /** Tasks.message from `by`; throws its message. */
   messageTask(projectRef: ProjectRef, by: string, taskId: string, text: string): Promise<void>;
   /** What an ended task still waits on that may wake it by itself (its wait_ci, a Monitor), besides its waits on the

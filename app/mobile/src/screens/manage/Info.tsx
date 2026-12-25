@@ -20,17 +20,18 @@ import { listTime } from "../../chatView";
 import { BOT_ADMIN_ONLY, isArchived, mergesOf, repoText, type ProjectSummary, type TodoItem } from "../../desktop";
 import { everyoneIn } from "../../../../desktop/src/shared/pairing";
 import { heldForMe, heldValue } from "../../botMemory";
-import { approvals, mine } from "../../lists";
+import { mine, needsMe } from "../../lists";
 import { keyOf } from "../../projectKey";
 import { shallowEqual, useHubMeta, useHubSelect, useSession, type ChatInfoProps } from "../../hubContext";
 import { space, type, useTheme } from "../../theme";
+import { searchColors } from "../../ui/searchColors";
 import { haptics } from "../../ui/haptics";
 import { Icon } from "../../ui/Icon";
 import { ListRow, ListSection } from "../../ui/List";
 import { EmptyState } from "../../ui/States";
 import { useNow } from "../time";
 import { deleteProject, readForDelete, readInfo, setArchived, withPart, type Info as InfoRead } from "./api";
-import { agentGroups, checklist, endedDetail, deleteBlocked, deleteWords, glanceOf, machineName, merges, mergesByDay, openChanges, runningFor, type AgentLine, type DeleteWords } from "./model";
+import { agentGroups, agentsListed, checklist, endedDetail, deleteBlocked, deleteWords, glanceOf, machineName, merges, mergesByDay, openChanges, runningFor, type AgentLine, type DeleteWords } from "./model";
 import { AgentLive, Hero, Landed } from "./InfoHero";
 import { useBot } from "../../ui/botState";
 import { errorWords, Problem, useBotLocked } from "./parts";
@@ -219,13 +220,14 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
   const [busy, setBusy] = useState<"delete" | "archive" | null>(null);
   const [typing, setTyping] = useState<DeleteWords | null>(null);
   const v = info.value;
+  const messages = dms ? (v?.dms ?? 0) : 0;
   // Memory lines waiting for this person's OK, as an owner or admin.
   const heldCount = useMemo(() => heldForMe(openItems, me), [openItems, me]);
   const pending = useMemo(
-    () => approvals(requests).filter((request) => keyOf(request.projectRef) === key && mine(request, me)),
+    () => (requests ?? []).filter((request) => request.state === "open" && keyOf(request.projectRef) === key && mine(request, me)),
     [requests, key, me],
   );
-  const first = pending[0];
+  const waits = useHubSelect((s) => needsMe(s, key));
   const memory = (
     <ListRow
       title="Memory"
@@ -255,7 +257,7 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
         placement: "stacked",
         hideWhenScrolling: true,
         autoCapitalize: "none",
-        tintColor: t.accent,
+        ...searchColors(t),
         onFocus: () => setSearching(true),
         onChangeText: (e) => {
           const words = e.nativeEvent.text;
@@ -268,7 +270,7 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
         },
       },
     });
-  }, [navigation, searchable, t.accent]);
+  }, [navigation, searchable, t]);
   // The filters, in the bar's own menu while searching, each ticked while it's on (iOS 26).
   const filtered = query.from !== undefined || query.when !== undefined || query.has.length > 0;
   useLayoutEffect(() => {
@@ -370,14 +372,15 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
     >
       <Hero project={p} state={botState} glance={glance} days={days} onBot={editable ? editIcon : undefined} />
 
-      {first !== undefined || heldCount > 0 || attention.length > 0 ? (
+      {waits || heldCount > 0 || attention.length > 0 ? (
         <ListSection header="Needs attention" plain>
-          {first === undefined ? null : (
+          {waits ? (
             <ListRow
-              title={pending.length === 1 ? "1 approval waiting" : `${pending.length} approvals waiting`}
-              onPress={() => navigation.navigate(...returnToChat(key, { requestId: first.requestId }))}
+              title="Waiting for you"
+              {...(pending.length > 1 ? { value: String(pending.length) } : {})}
+              onPress={() => navigation.navigate(...returnToChat(key, pending[0] === undefined ? {} : { requestId: pending[0].requestId }))}
             />
-          )}
+          ) : null}
           {heldCount > 0 ? memory : null}
           {attention.map(agentRow)}
         </ListSection>
@@ -406,13 +409,13 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
           ))}
         </ListSection>
       ) : null}
-      {idle.length > 0 || finished.length > 0 || dms || v?.agents?.length === 0 || (v?.agents === undefined && info.reading) ? (
+      {agentsListed({ idle: idle.length, finished: finished.length, messages, agents: v?.agents?.length, reading: info.reading }) ? (
         <ListSection header="Agents" plain>
           {v?.agents === undefined && info.reading ? spinner : null}
           {idle.length > 0 ? <ListRow title={`${idle.length} idle`} onPress={() => navigation.push("AgentGroup", { key, group: "Idle", agents: idle })} /> : null}
           {finished.length > 0 ? <ListRow title={`${finished.length} finished`} onPress={() => navigation.push("AgentGroup", { key, group: "Finished", agents: finished })} /> : null}
           {v?.agents?.length === 0 ? <ListRow title="Nothing running" /> : null}
-          {dms ? <ListRow title="DMs between agents" value={countValue(v?.dms)} onPress={() => navigation.navigate("Dms", { key })} /> : null}
+          {messages > 0 ? <ListRow title="Agent messages" value={countValue(messages)} onPress={() => navigation.navigate("Dms", { key })} /> : null}
         </ListSection>
       ) : null}
 
@@ -428,7 +431,7 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
       <Problem text={v?.error === undefined ? undefined : `Not everything was read: ${errorWords(v.error)}`} />
 
       <ListSection header="Bot" plain>
-        <ListRow title="Who merges" value={mergesOf(p) === "people" ? "You" : "fleetd"} {...(live ? { onPress: () => navigation.navigate("WhoMerges", { key }) } : {})} />
+        {p.repos?.length === 0 ? null : <ListRow title="Who merges" value={mergesOf(p) === "people" ? "You" : "fleetd"} {...(live ? { onPress: () => navigation.navigate("WhoMerges", { key }) } : {})} />}
         {heldCount === 0 ? memory : null}
         {/* Its agents' screens: the live ones' pictures, the finished and ended ones (ScreenList.tsx); none is in the chat. */}
         <ListRow title="Screens" onPress={() => navigation.navigate("ScreenList", { key })} />
@@ -520,7 +523,7 @@ const styles = StyleSheet.create({
   pressed: { opacity: 0.6 },
   // In the To-do's plain section: flush with its label, as its rows are.
   item: { flexDirection: "row", alignItems: "center", gap: space.md, paddingVertical: 11, minHeight: 44 },
-  foot: { flexDirection: "row", gap: space.xl, marginHorizontal: space.lg, marginTop: space.xxl },
+  foot: { flexDirection: "row", flexWrap: "wrap", columnGap: space.xl, rowGap: space.md, marginHorizontal: space.lg, marginTop: space.xxl },
   footLink: { flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 32 },
   footNote: { marginHorizontal: space.lg, marginTop: space.xs },
 });
