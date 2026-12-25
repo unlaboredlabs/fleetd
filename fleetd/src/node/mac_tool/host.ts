@@ -62,7 +62,7 @@ import {
 } from "./protocol.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
 import { type JobSpec, masker, type Rm } from "./job.ts";
-import { clearOutput, outputOf, REBUILDABLE_CACHES, removeEndedFolder } from "./output.ts";
+import { clearOutput, emptyLogs, outputOf, REBUILDABLE_CACHES, removeEndedFolder, SIMULATOR_LOGS } from "./output.ts";
 import { BUILD_ROOM, FLOOR, freeBytes, JOB_ENV, LOW_FREE, readHolders } from "./disk.ts";
 
 export { FLOOR, LOW_FREE, REBUILDABLE_CACHES };
@@ -73,6 +73,9 @@ export const FOLDER_DAYS = 3;
 export const ROOM_FREE = 50e9;
 /** A cache touched within this long may be a build's that runs now: it is never freed for room. */
 export const CACHE_IDLE = 3600_000;
+/** What a sweep asks macOS to free of its search index, and how long to leave it after an ask that freed next to nothing. */
+export const PURGE = 5e9;
+export const PURGE_AGAIN = 6 * 3600_000;
 /** An ended task's folder a step used within this long stays until the hub's next word: the task may have gone on. */
 export const ENDED_QUIET = 10 * 60_000;
 /** An ended task's own job still running with no mac step from it for this long is a leftover (three ended tasks'
@@ -387,10 +390,11 @@ function inspection(words: string[] | undefined): boolean {
 const SAFE_RM_PREFIXES = [
   "Library/Developer/Xcode/DerivedData",
   "Library/Developer/CoreSimulator/Caches",
-  "Library/Logs/CoreSimulator",
+  SIMULATOR_LOGS,
   ...REBUILDABLE_CACHES.map((c) => c.rel),
   ".npm",
   "work/.cache",
+  "work.noindex/.cache",
 ];
 
 /** Whether `raw` is strictly a safely rebuildable cache or agent DerivedData path that `rm` may target below FLOOR. */
@@ -508,6 +512,26 @@ export async function pruneUnavailableSims(xcrun = "xcrun"): Promise<boolean> {
 }
 
 const TASK_ID = /^T[1-9][0-9]*$/;
+/** A simulator that never booted holds a few megabytes: nothing to gain. */
+const SIM_WORTH = 500e6;
+
+/** Resets the default set's simulators shut down and unused for FOLDER_DAYS: each stays, as new, without what its boots
+ * and apps left (3.4 GB in one on Dec 25). Never `keep`'s, nor one named for fleetd or a task. Whether any was reset. */
+export async function eraseIdleSims(keep: Set<string>, now = Date.now(), xcrun = "xcrun"): Promise<boolean> {
+  const listed = await runTimed([xcrun, "simctl", "list", "devices", "available", "-j"], 60_000);
+  if (listed.code !== 0) return false;
+  type Sim = { udid: string; name: string; state: string; dataPath: string; dataPathSize?: number };
+  let erased = false;
+  for (const sim of Object.values((JSON.parse(listed.stdout) as { devices: Record<string, Sim[]> }).devices).flat()) {
+    if (sim.state !== "Shutdown" || (sim.dataPathSize ?? 0) < SIM_WORTH || keep.has(sim.udid) || /^fleetd-|(^|[^A-Za-z0-9])T[1-9][0-9]*($|[^A-Za-z0-9])/.test(sim.name)) continue;
+    // Its last boot or shutdown is the last write to its record.
+    const used = await stat(join(dirname(sim.dataPath), "device.plist")).then((s) => s.mtimeMs, () => now);
+    if (used > now - FOLDER_DAYS * 86_400_000) continue;
+    // simctl refuses one booted meanwhile.
+    if ((await runTimed([xcrun, "simctl", "erase", sim.udid], 60_000)).code === 0) erased = true;
+  }
+  return erased;
+}
 const UDID_RE = /^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$/;
 
 /** Whether `name` contains task id `task` (e.g. `T42`) as a standalone token, never matching `T42` inside `T420`. */
@@ -718,6 +742,15 @@ export class Host {
   foregroundIdle = FOREGROUND_IDLE;
   /** Removes unavailable simulators (`xcrun simctl delete unavailable`); only set on the agents' Mac. */
   pruneUnavailableSims: (() => Promise<boolean>) | undefined;
+  /** Resets simulators unused for days but those it is given (`eraseIdleSims`); only set on the agents' Mac. */
+  eraseIdleSims: ((keep: Set<string>) => Promise<boolean>) | undefined;
+  /** Clang's shared module cache, outside the home; only set on the agents' Mac. */
+  moduleCache: string | undefined;
+  /** Asks macOS to free `bytes` of its search index (spotlight.ts), and says how many it did; only set on the agents' Mac. */
+  purgeIndex: ((bytes: number) => Promise<number>) | undefined;
+  /** The ask under way, and when the next may come. */
+  purging: Promise<void> | undefined;
+  private purgeAfter = 0;
   /** Removes simulators created by ended tasks (recorded `.sims` + per-task named devices). */
   pruneTaskSims: ((tasks: string[], recorded: RecordedSim[], protectedUdids: Set<string>) => Promise<string[]>) | undefined;
   /** Ended task ids whose name-based DerivedData/simulator prune already ran when no folder remained. */
@@ -744,7 +777,7 @@ export class Host {
   private readonly desktops = new Set<string>();
 
   constructor(
-    /** `~/work`: each agent's folder, and `.mirrors/` of each project's snapshots. */
+    /** `~/work.noindex` (`workRoot`): each agent's folder, and `.mirrors/` of each project's snapshots. */
     readonly root: string,
     /** This node's box key: what the agents' nodes seal their steps to. */
     private readonly key: { open(sealed: Uint8Array): Uint8Array | null },
@@ -1407,6 +1440,7 @@ export class Host {
    * and idle non-task sessions while the disk is short of LOW_FREE. What went, by name. One runs at a time:
    * a caller while it runs gets its answer. */
   private housekeepWithBytes(now = Date.now(), need = BUILD_ROOM): Promise<{ gone: string[]; freedBytes: number }> {
+    this.askPurge(now);
     this.keeping ??= inTurn(this.cacheTurns, "shared", async () => {
       const before = this.free();
       const busy = this.busy();
@@ -1426,6 +1460,8 @@ export class Host {
           cacheHome: this.desktops.size ? undefined : this.cacheHome,
           inspectGradle: this.inspectGradle,
           pruneUnavailableSims: this.pruneUnavailableSims,
+          eraseIdleSims: this.eraseIdleSims && (() => this.eraseIdleSims!(this.protectedSimUdids(new Set()))),
+          moduleCache: this.moduleCache,
           busyJobs,
           openFiles: () => this.listOpenFiles(),
           buildRoom: need,
@@ -1440,6 +1476,22 @@ export class Host {
       return { gone, freedBytes: Math.max(0, after - before) };
     }).finally(() => (this.keeping = undefined));
     return this.keeping;
+  }
+
+  /** Below ROOM_FREE, well before a build has to wait, asks macOS for the space its search index can give back. It
+   * takes minutes, so nothing waits for it. One that freed next to nothing isn't repeated for PURGE_AGAIN. */
+  private askPurge(now: number): void {
+    if (!this.purgeIndex || this.purging || now < this.purgeAfter || this.free() >= ROOM_FREE) return;
+    this.purging = this.purgeIndex(PURGE)
+      .catch((e: unknown) => {
+        console.warn(`${new Date().toISOString()} WARN macOS wasn't asked for its search index's space {"error":${JSON.stringify(String(e))}}`);
+        return 0;
+      })
+      .then((freed) => {
+        this.purging = undefined;
+        if (freed < PURGE / 5) this.purgeAfter = now + PURGE_AGAIN;
+        else console.info(`${new Date().toISOString()} INFO macOS freed ${(freed / 1e9).toFixed(1)} GB of its search index`);
+      });
   }
 
   /** The note of what holds the disk being written, at most one at a time. */
@@ -1636,7 +1688,7 @@ export class Host {
         mine.jobs.set(Number(n), entry);
         for (const f of [file, `${n}.log`, `${n}.end`]) kept.add(f);
         // Its relay, by its pid and the log it holds: a pid another process took since is never its.
-        if (!existsSync(end) && (relays.get(log) === record.pid || relayOf(record.pid, log))) {
+        if (!existsSync(end) && (relays.get(log) === record.pid || relayOf(record.pid, `/${name}/jobs/${n}.log`))) {
           if (record.cwd) storageAt(record.cwd)?.leaseCheckout(record.cwd, `mac:${log}`);
           else if (this.own) {
             const storage = storageAt(this.root);
@@ -1674,7 +1726,8 @@ function alive(pid: number): boolean {
   }
 }
 
-/** Whether `pid` is the relay holding the job's `log` (job.ts), which its command line names. */
+/** Whether `pid` is the relay holding the job's `log` (job.ts), which its command line names: `/T1/jobs/1.log`, as agents'
+ * folders may have moved since it started (spotlight.ts `workRoot`). */
 function relayOf(pid: number, log: string): boolean {
   if (!alive(pid)) return false;
   const ps = Bun.spawnSync(["ps", "-o", "command=", "-p", String(pid)], { stdout: "pipe", stderr: "ignore" });
@@ -1843,7 +1896,7 @@ async function emptyDirContents(dir: string): Promise<boolean> {
   let removed = false;
   for (const name of entries) {
     try {
-      await rm(join(dir, name), { recursive: true, force: true });
+      await removeEndedFolder(join(dir, name));
       removed = true;
     } catch {
       // Leave locked/in-use entries alone and keep clearing the rest.
@@ -1879,6 +1932,10 @@ export type RelieveOptions = {
   cacheHome?: string;
   /** Prunes unavailable simulators (`xcrun simctl delete unavailable`); returns true when any were removed. */
   pruneUnavailableSims?: () => Promise<boolean>;
+  /** Resets simulators unused for days (`eraseIdleSims`); returns true when any was. */
+  eraseIdleSims?: () => Promise<boolean>;
+  /** Clang's module cache, shared by every build on the agents' Mac. */
+  moduleCache?: string;
   /** Agents currently running a `mac run` job (subset of `busy`, which also includes held simulators). */
   busyJobs?: Set<string>;
   /** The Mac's open files (`lsof -nP -Fn0`): while jobs run, a shared cache or build goes only when none is open in it. */
@@ -1968,11 +2025,14 @@ export async function relieve(
   if (free() < ROOM_FREE && opts.pruneUnavailableSims) {
     if (await opts.pruneUnavailableSims().catch(() => false)) note("unavailable simulators");
   }
+  if (free() < ROOM_FREE && (await opts.eraseIdleSims?.().catch(() => false))) note("unused simulators' data");
   if (opts.cacheHome) {
-    for (const c of REBUILDABLE_CACHES) {
+    if (free() < ROOM_FREE && (await emptyLogs(join(opts.cacheHome, SIMULATOR_LOGS)))) note("CoreSimulator logs");
+    const caches = REBUILDABLE_CACHES.map((c) => ({ path: join(opts.cacheHome!, c.rel), label: c.label }));
+    if (opts.moduleCache) caches.push({ path: opts.moduleCache, label: "Clang module cache" });
+    for (const { path, label } of caches) {
       if (free() >= ROOM_FREE) return gone;
-      const path = join(opts.cacheHome, c.rel);
-      if (existsSync(path) && (await unused(path)) && (await emptyDirContents(path))) note(c.label);
+      if (existsSync(path) && (await unused(path)) && (await emptyDirContents(path))) note(label);
     }
     if (!jobsBusy && free() < ROOM_FREE && await clearIdleGradle(opts.cacheHome, opts.inspectGradle).catch(() => false)) note("Gradle cache");
   }
