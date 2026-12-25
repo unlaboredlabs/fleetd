@@ -1,17 +1,17 @@
 # The downloads of fleetd native (app/native), the experimental Rust desktop app: built, signed, seen to update itself,
-# and, once that is switched on, put on a release of their own. Started by hand (Actions › Native release › Run
-# workflow) on main; from another branch only the updater's trial runs, which reads no secret. Nothing waits for it: no
-# check, no merge, no release of today's app.
+# and put on a release of their own. Started by hand (Actions › Native release › Run workflow) on main; from another
+# branch only the updater's trial runs, which reads no secret. Nothing waits for it: no check, no merge, no release of
+# today's app.
 #
-# Publishing is off until the repository variable FLEETD_NATIVE_PUBLISH is `true`. Until then a run leaves its files on
-# the run and changes nothing else.
+# It publishes while the repository variable FLEETD_NATIVE_PUBLISH is `true`. Otherwise a run leaves its files on the
+# run and changes nothing else.
 #
 # What it reads:
 #   MACOS_CERT_P12_BASE64, MACOS_CERT_PASSWORD, MACOS_SIGN_IDENTITY, NOTARY_*   today's app's signing secrets, through
 #                               today's script (.github/release/macos-sign.sh): the same team, another app id
 #   FLEETD_NATIVE_UPDATE_KEYS   variable: the public halves of the keys that sign updates, in hex, a comma between two.
 #                               They are built into the app; without it the app never updates itself
-#   FLEETD_NATIVE_UPDATE_KEY    secret: the private key that signs the feed, an Ed25519 PEM
+#   FLEETD_NATIVE_UPDATE_KEY    secret of the environment `release`: the private key that signs the feed, an Ed25519 PEM
 #
 # The release is one, tagged `native`, always marked pre-release and never "latest", so nothing that looks for today's
 # app finds it. Its feed (`latest`) is replaced last, once every file it names is there.

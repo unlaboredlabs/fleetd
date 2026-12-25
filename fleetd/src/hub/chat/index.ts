@@ -63,6 +63,7 @@ import {
   personalMemory,
   type Reach,
   serialize,
+  stripDismissedAsks,
   textOf,
   visibleChatSql,
   waiters,
@@ -366,7 +367,13 @@ export class Chat {
       if (n.artifact !== undefined) message.artifact = n.artifact;
       if (n.vaultImport !== undefined) message.vaultImport = n.vaultImport;
       if (n.skills && n.skills.length > 0) message.skills = n.skills;
-      const parts = show(c, r, author === "lead" && !n.streaming ? partsOf(text) : undefined);
+      let rawParts = author === "lead" && !n.streaming ? partsOf(text) : undefined;
+      if (n.history === undefined && rawParts?.some((p) => p.block?.kind === "ask")) {
+        const kept = stripDismissedAsks(text, rawParts, this.asked(r));
+        message.text = kept.text;
+        rawParts = kept.parts;
+      }
+      const parts = show(c, r, rawParts);
       if (parts) message.parts = parts;
       this.answers(c, message, n.source, n.reach);
       // A `reply` always names what it answers, even when a later bubble of its words opens with no id.
@@ -926,9 +933,15 @@ export class Chat {
 
   /** A streamed message is complete: its final text, announced, written onto the stored message. */
   finish(message: ChatMessage, text: string): ChatMessage {
-    const final = textOf(text);
+    let final = textOf(text);
     const now = this.nowTs();
-    const leadParts = message.author === "lead" ? show(this.db.conn, message.projectRef, partsOf(final)) : undefined;
+    let rawParts = message.author === "lead" ? partsOf(final) : undefined;
+    if (message.history === undefined && rawParts?.some((p) => p.block?.kind === "ask")) {
+      const kept = stripDismissedAsks(final, rawParts, this.asked(message.projectRef));
+      final = kept.text;
+      rawParts = kept.parts;
+    }
+    const leadParts = message.author === "lead" ? show(this.db.conn, message.projectRef, rawParts) : undefined;
     const done = (m: ChatMessage) => {
       if (m.author === "lead") {
         if (leadParts) m.parts = leadParts;
@@ -1708,10 +1721,15 @@ export class Chat {
     // An offered Connect card shows its button however much was written since.
     const card = own && offersConnect(own) ? own : waitingQuestions(this.asked(projectRef)).find((candidate) => candidate.messageId === messageId)?.parts?.[part];
     if (card?.block?.kind !== "ask" || card.dismissed) return false;
+    const latest =
+      this.db.conn
+        .query<{ seq: number }, [string, string]>("SELECT COALESCE(MAX(seq), 0) AS seq FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2")
+        .get(projectRef.machineId, projectRef.projectId)?.seq ?? 0;
     const changed = this.update(messageId, (current) => {
       const target = current.parts?.[part];
       if (target?.block?.kind !== "ask" || target.dismissed) return false;
       target.dismissed = true;
+      target.dismissedSeq = Math.max(current.seq, latest);
       current.updatedAt = isoMs(Math.max(this.now(), (parseMs(current.updatedAt ?? current.createdAt) ?? 0) + 1));
       return true;
     });

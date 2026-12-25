@@ -32,14 +32,15 @@ const within = (iso: string | undefined, turn: TurnRef): boolean => {
 export function TurnBody({ turn, order, project, onOpen }: { turn: TurnRef; order: string | undefined; project: ProjectKey; onOpen: () => void }) {
   const projectRef = { machineId: project.machineId, projectId: project.projectId };
   const key = projectKey(project);
-  const tasks = useToolQuery("tasks_list", { projectRef, limit: TASKS_READ }).data?.tasks;
+  const tasksQuery = useToolQuery("tasks_list", { projectRef, limit: TASKS_READ });
+  const tasks = tasksQuery.data?.tasks;
   const screensOn = useData((st) => st.features.includes(FEATURE));
   const sessions = useToolQuery("browser_sessions", { projectRef }, { enabled: screensOn }).data?.sessions;
   const lead = useData((st) => st.agents?.find((a) => a.role === "lead" && projectKey(a.projectRef) === key)?.threadRef);
   const leadWork = useToolQuery("agent_work", { machineId: lead?.machineId ?? "", threadId: lead?.threadId ?? "", limit: LEAD_STEPS }, { enabled: lead !== undefined }).data?.steps;
   const list = useMemo(() => {
     if (tasks === undefined) return undefined;
-    const ours: Task[] = tasks.filter((t) => t.kind !== "review" && (order !== undefined ? t.workstreamId === order : within(t.createdAt, turn)));
+    const ours: Task[] = tasks.filter((t) => (t.kind !== "review" || t.qa === true) && (order !== undefined ? t.workstreamId === order : within(t.createdAt, turn)));
     const ids = new Set(ours.map((t) => t.taskId));
     const links: TurnLink[] = [
       ...(leadWork ?? []).flatMap((step: WorkStep) => (step.kind === "action" && within(step.at, turn) ? urlsIn(step.action.summary) : [])).map((url) => ({ url, label: siteOf(url) })),
@@ -51,7 +52,9 @@ export function TurnBody({ turn, order, project, onOpen }: { turn: TurnRef; orde
     ];
     return turnList(ours, links);
   }, [tasks, sessions, leadWork, turn, order]);
-  if (list === undefined) return <div className={s.loading} aria-busy="true" aria-label="Reading what it did" />;
+  if (list === undefined || (tasksQuery.isFetching && list.agents.length === 0 && list.files.length === 0 && list.links.length === 0)) {
+    return <div className={s.loading} aria-busy="true" aria-label="Reading what it did" />;
+  }
   if (list.agents.length === 0 && list.files.length === 0 && list.links.length === 0) {
     return (
       <Text size="sm" tone="quiet" className={s.empty}>

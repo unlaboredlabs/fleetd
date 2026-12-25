@@ -3627,6 +3627,8 @@ export type ChatPart = {
   /** An ask whose service was connected; `dismissed` is set with it. */
   connected?: boolean;
   dismissed?: boolean;
+  /** Chat sequence when a person pressed Dismiss on this ask; absent when closed by the lead or a merge. */
+  dismissedSeq?: number;
   end: number;
   /** Whether the lead requests a reply to this bubble. Absent: infer from its words. */
   reply?: "ask" | "info";

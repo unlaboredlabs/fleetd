@@ -183,7 +183,7 @@ export function personRemovedWake(fromName: string, toName: string, count: numbe
 }
 
 export function dismissedAskWake(question: string): string {
-  return `This question was dismissed without an answer. Don't wait for it or treat it as approval.\n${quoted(question)}`;
+  return `This card was dismissed without an answer — take it as "not now". Don't wait for it, treat it as approval, retry what it asked for, or post the same card again unless the person brings it up again.\n${quoted(question)}`;
 }
 
 /** Wake line once a service the chat's Connect button asked for is connected. */
