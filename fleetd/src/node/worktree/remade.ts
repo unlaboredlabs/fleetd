@@ -76,7 +76,7 @@ async function tagged(dir: string): Promise<"cargo" | "other" | undefined> {
  * Whether the repository at `dir` is one a script fetched and left as it is: its files are the tree the script noted in
  * .git/fleetd-tree (as app/native/rune.sh does, with its patches applied), and it has no commit made here.
  */
-async function fetched(dir: string): Promise<boolean> {
+export async function fetched(dir: string): Promise<boolean> {
   const note = (name: string) => readFile(join(dir, ".git", name), "utf8").then((text) => text.trim().split("\n"), (): string[] => []);
   const [[tree = ""], shallow] = await Promise.all([note("fleetd-tree"), note("shallow")]);
   if (!/^[0-9a-f]{40,64}$/.test(tree)) return false;

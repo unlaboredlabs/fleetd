@@ -298,6 +298,41 @@ test.each(["writer", "reader"])("a finished %s's worktree goes by itself with th
   }
 });
 
+test.each(["untouched", "edited"])("a finished worktree with a build and the repository a script fetched for it, %s", async (kind) => {
+  const kit = await nodeKit();
+  try {
+    const from = join(kit.home.dir, "from");
+    mkdirSync(from);
+    git(from, "init", "-q");
+    writeFileSync(join(from, "lib.rs"), "theirs");
+    git(from, "add", ".");
+    git(from, "commit", "-qm", "theirs");
+    await kit.launch("reader", "run", { type: "detached", baseRef: "main" });
+    await until("the run", kit.done("reader", "run"));
+    const path = kit.service.store.session("reader")!.summary.worktreePath!;
+    mkdirSync(join(path, "target/debug/.fingerprint"), { recursive: true });
+    writeFileSync(join(path, "target/CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55");
+    writeFileSync(join(path, "target/debug/tool"), "built");
+    // As app/native/rune.sh leaves .rune: one commit, its patches staged, the tree noted, no remote's branches.
+    const clone = join(path, "target/fetched");
+    git(from, "init", "-q", clone);
+    expect(git(clone, "fetch", "-q", "--depth", "1", `file://${from}`, "HEAD").status).toBe(0);
+    git(clone, "checkout", "-q", "FETCH_HEAD");
+    writeFileSync(join(clone, "lib.rs"), "patched");
+    git(clone, "add", ".");
+    writeFileSync(join(clone, ".git/fleetd-tree"), git(clone, "write-tree").stdout);
+    if (kind === "edited") writeFileSync(join(clone, "lib.rs"), "the agent");
+    const { result } = await kit.call("stop", { sessionId: "reader", removeWorktree: true });
+    if (kind === "untouched") expect(result).toEqual({ ok: { kind: "done" } });
+    else expect(result).toHaveProperty("err");
+    expect(existsSync(path)).toBe(kind === "edited");
+    if (kind === "edited") expect(readFileSync(join(clone, "lib.rs"), "utf8")).toBe("the agent");
+  } finally {
+    await kit.service.stopAll();
+    kit.home.done();
+  }
+});
+
 test.each(["changed", "untracked", "unpushed"])("a finished worktree with %s work keeps it and gives its packages back", async (kind) => {
   const kit = await nodeKit();
   try {
