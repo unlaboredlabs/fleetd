@@ -73,6 +73,18 @@
   line-height: var(--leading-md);
   font-weight: var(--weight-strong);
 }
+/* Nothing hovers under a finger: the hint's words stand under the title. */
+:root[data-touch] .hint {
+  position: static;
+  width: auto;
+  height: auto;
+  clip-path: none;
+  white-space: normal;
+  color: var(--quiet);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-regular);
+  line-height: var(--leading-xs);
+}
 /* A label or a title with a hint takes keyboard focus: its ring around its own words, clear of its letters. */
 .title {
   align-self: flex-start;

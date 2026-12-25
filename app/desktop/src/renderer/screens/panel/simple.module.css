@@ -15,7 +15,6 @@
   right: var(--space-4);
   color: var(--quiet);
 }
-.mobile { display: none; }
 .page section + section { margin-top: var(--space-8); }
 .page h2 {
   display: flex;
@@ -104,9 +103,8 @@
   overflow-wrap: anywhere;
 }
 .request svg { width: 15px; height: 15px; }
-@media (max-width: 700px) {
-  .mobile { display: flex; margin: -8px 0 var(--space-8) -8px; }
-  .page { padding: var(--space-6); font-size: 16px; }
+:root[data-phone] {
+  .page { padding: calc(var(--top-bar-height) + var(--space-4)) var(--space-6) var(--space-6); font-size: 16px; }
   .page section + section { margin-top: var(--space-10); }
   .row { padding-block: var(--space-3); }
   .page button { min-height: 44px; min-width: 44px; }

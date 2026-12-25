@@ -26,6 +26,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     match parts::ON.get() {
         "" => ui::view(s, cx),
         "cards" => ui::over(s, cx, cards::view),
+        "files" => ui::over(s, cx, files::view),
+        "report" => ui::over(s, cx, blocks::report),
         "plan" => ui::over(s, cx, plan::view),
         part => ui::over(s, cx, |s, cx| parts::view(part, s, cx)),
     }
