@@ -93,11 +93,11 @@ it("says once, and calmly, that a model is to be connected", async () => {
 });
 
 it("says why its lead couldn't start and what to ask it, never that it still reads the repo", async () => {
-  await open([], { repos: [shop] }, {}, { kind: "starting", startedAt: AT });
+  await open([], { repos: [shop] }, {}, { kind: "starting", text: "", startedAt: AT });
   expect(dom.host.textContent).toMatch(/Reading [^.]*…/u);
   dom.remount();
   const later = (min: number) => new Date(Date.parse(AT) + min * 60_000).toISOString();
-  await open([], { repos: [shop] }, {}, { kind: "starting", startedAt: AT, failed: { reason: "fleetd's computers are at capacity", retryAt: later(50), freeAt: later(50) } });
+  await open([], { repos: [shop] }, {}, { kind: "starting", text: "", startedAt: AT, failed: { reason: "fleetd's computers are at capacity", retryAt: later(50), freeAt: later(50) } });
   expect(dom.host.textContent).not.toContain("Reading ");
   expect(dom.host.textContent).toContain("Couldn’t start. fleetd's computers are at capacity; they start again at ");
   expect([...dom.host.querySelectorAll("button")].map((b) => b.textContent)).toContain("Try again");
