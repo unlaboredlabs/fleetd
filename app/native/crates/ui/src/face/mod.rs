@@ -10,7 +10,7 @@ mod rig;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use rune::{Color, Cx, El, LiveShape, Tx, canvas_live};
+use rune::{Color, Cx, El, LiveShape, Tx, canvas_live, el};
 
 pub use rig::Mood;
 use rig::{CROP, Random, Rig};
@@ -132,7 +132,9 @@ pub fn bot<S>(cx: &Cx<S>, look: &Look, mood: Mood, size: f32) -> El {
 pub fn worn(t: &Theme, look: &Look, mood: Mood, size: f32) -> El {
     let key = (hash(&look.id), size.to_bits(), cover::is_front());
     let shape = STAGE.with_borrow_mut(|stage| stage.wear(key, look, mood, size, t.dark));
-    canvas_live(&shape)
+    let face = canvas_live(&shape)
+        // Another bot's in its place is a new element: only that says anew that it is in sight.
+        .key(format!("{key:?}"))
         .size(size, size)
         // Only the drawing changes: the view needn't run again, which while scrolling would be a second time a frame.
         .on_mount_any(move |tx| {
@@ -148,7 +150,8 @@ pub fn worn(t: &Theme, look: &Look, mood: Mood, size: f32) -> El {
                 tx.wake_after_key(WAKE, std::time::Duration::ZERO);
             }
             tx.live_only();
-        })
+        });
+    el().size(size, size).child(face)
 }
 
 use crate::wake::FACES as WAKE;
@@ -502,6 +505,35 @@ mod tests {
                 new
             })
             .count()
+    }
+
+    #[test]
+    fn another_bots_face_in_the_place_of_one_moves_too() {
+        let view = |id: &String, cx: &mut Cx<String>| {
+            rune::row().child(bot(cx, &Look::new(id, "", ""), Mood::Idle, 24.0))
+        };
+        let mut rt = rune::Runtime::new(
+            "a".to_string(),
+            view,
+            (100.0, 100.0),
+            rune::Env::new(false, 1.0),
+        );
+        let mut seen = |id: &str, at: f64| {
+            rt.state = id.into();
+            rt.invalidate();
+            rt.frame(at);
+            rt.frame(at + 0.5);
+            let of = |id| {
+                STAGE.with_borrow(|s| {
+                    s.members
+                        .get(&(hash(id), 24_f32.to_bits(), cover::is_front()))
+                        .map_or(0, |m| m.seen)
+                })
+            };
+            [of("a"), of("b")]
+        };
+        assert_eq!(seen("a", 0.0), [1, 0]);
+        assert_eq!(seen("b", 1.0), [0, 1]);
     }
 
     #[test]

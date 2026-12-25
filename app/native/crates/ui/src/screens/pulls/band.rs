@@ -1,7 +1,8 @@
 //! While CI runs on what merges now, a short band of dither steps along its card's top edge, then rests. The only thing
 //! here that moves by itself, on the glyphs' own beat; a step draws the band again and nothing else.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -21,7 +22,8 @@ const WIDE: f32 = 0.24;
 struct Shared {
     rev: LiveRev,
     step: Cell<u64>,
-    seen: Cell<u32>,
+    /// The cards in sight with it.
+    seen: RefCell<BTreeSet<String>>,
     calm: Cell<bool>,
 }
 
@@ -37,7 +39,8 @@ impl Band {
         }
     }
 
-    pub fn view(&self, color: Color) -> El {
+    /// `card`: whose top edge it is.
+    pub fn view(&self, color: Color, card: String) -> El {
         let band = self.0.clone();
         let el = canvas_with_live(&self.0.rev, move |[w, h], _, mut shape| {
             let (from, to, alpha) = if band.calm.get() {
@@ -55,17 +58,25 @@ impl Band {
             }
             shape
         });
-        let band = self.0.clone();
-        el.a11y_hidden().on_visible_any(move |seen, tx| {
-            let n = band.seen.get();
-            band.seen.set(if seen { n + 1 } else { n.saturating_sub(1) });
-            tx.wake_after_key(PULLS, Duration::ZERO);
-        })
+        let (band, gone, left) = (self.0.clone(), self.0.clone(), card.clone());
+        // A card that goes while it is in sight never says that it is out of it.
+        el.a11y_hidden()
+            .on_unmount_any(move |_| {
+                gone.seen.borrow_mut().remove(&left);
+            })
+            .on_visible_any(move |seen, tx| {
+                if seen {
+                    band.seen.borrow_mut().insert(card.clone());
+                } else {
+                    band.seen.borrow_mut().remove(&card);
+                }
+                tx.wake_after_key(PULLS, Duration::ZERO);
+            })
     }
 
     pub fn tick(&self, now: f64, tx: &mut Tx) {
         let band = &self.0;
-        if band.seen.get() == 0 || band.calm.get() {
+        if band.seen.borrow().is_empty() || band.calm.get() {
             return;
         }
         let beat = (now / BEAT + 0.01) as u64;

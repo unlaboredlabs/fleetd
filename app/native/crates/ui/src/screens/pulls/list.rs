@@ -470,7 +470,7 @@ fn card(s: &App, m: &Moving, named: bool, look: Look) -> El {
     let lone = m.members.first().filter(|_| n == 1);
     let one = lone.and_then(|x| s.screens.pulls.kept(&x.pull)?.one.as_deref());
     let band = (m.stage == Stage::Ci).then(|| {
-        let band = s.screens.pulls.band.view(t.accent);
+        let band = s.screens.pulls.band.view(t.accent, m.key());
         band.h(2.0).absolute(0.0, 0.0).w_frac(1.0)
     });
     let card = col()

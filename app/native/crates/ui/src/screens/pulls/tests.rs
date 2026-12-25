@@ -291,6 +291,46 @@ fn arrows_go_from_row_to_row_and_enter_opens_the_one_they_are_on() {
 }
 
 #[test]
+fn a_card_that_is_gone_asks_for_no_more_frames() {
+    let (mut rt, _sent) = window(&[row_json("")]);
+    let change = r#"{"changes":[{"changeId":"X1","repo":"acme/storefront","prNumber":233,"branch":"b","state":"ci","createdAt":"2026-12-01T00:00:00Z","updatedAt":"2026-12-01T00:00:00Z"}]}"#;
+    rt.window_focus(true);
+    hear(&mut rt.state, Heard::Train(bot(), Ok(of::<Changes>(change).changes)));
+    draw(&mut rt);
+    let wakes = |s: &App| {
+        let mut tx = Tx::default();
+        s.screens.pulls.band.tick(0.0, &mut tx);
+        tx.has_arming_wakes()
+    };
+    assert!(wakes(&rt.state), "CI's band moves while it is in sight");
+    // Its page takes the list's place.
+    open(&mut rt);
+    assert!(!wakes(&rt.state));
+    super::open(&mut rt.state, None, &mut Tx::default());
+    draw(&mut rt);
+    assert!(wakes(&rt.state), "and again once it is back");
+}
+
+#[test]
+fn others_that_are_read_dont_push_out_the_changes_on_show() {
+    let (mut rt, _sent) = window(&[row_json("")]);
+    open(&mut rt);
+    let s = &mut rt.state;
+    let files = r#"{"files":[{"path":"a.rs","status":"modified","additions":1,"deletions":0}],"total":1}"#;
+    hear(s, Heard::Files(pull(), 0, Ok(of::<Files>(files))));
+    for number in 1000..1040 {
+        let other = Pull { number, ..pull() };
+        hear(s, Heard::Files(other.clone(), 0, Ok(of::<Files>(files))));
+        hear(s, Heard::One(other, Err("no".into())));
+    }
+    let with: Vec<_> = (s.screens.pulls.kept.iter())
+        .filter(|k| k.1.has_changes())
+        .map(|k| k.0.number)
+        .collect();
+    assert_eq!(with, [233, 1036, 1037, 1038, 1039]);
+}
+
+#[test]
 fn what_merges_now_keeps_its_time_inside_the_narrowest_panel() {
     let (mut rt, _sent) = window(&[row_json(""), row_json(r#""number":234"#)]);
     let change = |n: u32| {
