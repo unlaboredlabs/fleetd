@@ -405,7 +405,9 @@ export class PersonalComputerManager {
   readonly #ending = new Set<Promise<void>>();
   readonly #changeListeners = new Set<(hub: HubId, snapshot: PersonalComputerSnapshot) => void>();
   readonly #activeListeners = new Set<(active: PersonalComputerActive) => void>();
-  readonly #permissionListeners = new Set<(prompt: MacPersonalPermissionPrompt) => void>();
+  readonly #permissionListeners = new Set<() => void>();
+  /** What a bot last asked macOS's permissions for, until the app window takes it: there may be none open. */
+  #permissionPrompt: { readonly reg: Registration; readonly prompt: MacPersonalPermissionPrompt } | undefined;
   #disposed: Promise<void> | undefined;
 
   constructor(ports: PersonalComputerPorts) {
@@ -479,9 +481,16 @@ export class PersonalComputerManager {
     return () => this.#activeListeners.delete(listener);
   }
 
-  onPermissionNeeded(listener: (prompt: MacPersonalPermissionPrompt) => void): () => void {
+  onPermissionNeeded(listener: () => void): () => void {
     this.#permissionListeners.add(listener);
     return () => this.#permissionListeners.delete(listener);
+  }
+
+  /** The permissions a bot still waits for, handed out once; null when its switch went off meanwhile. */
+  takePermissionPrompt(): MacPersonalPermissionPrompt | null {
+    const held = this.#permissionPrompt;
+    this.#permissionPrompt = undefined;
+    return held !== undefined && this.#current.get(held.reg.hub) === held.reg ? held.prompt : null;
   }
 
   #emit(hub: HubId): void {
@@ -647,12 +656,8 @@ export class PersonalComputerManager {
       return;
     }
     if (message.t === "permission_needed") {
-      const prompt: MacPersonalPermissionPrompt = {
-        missing: message.missing,
-        botTitle: message.botTitle,
-        action: message.action,
-      };
-      for (const listener of this.#permissionListeners) listener(prompt);
+      this.#permissionPrompt = { reg, prompt: { missing: message.missing, botTitle: message.botTitle, action: message.action } };
+      for (const listener of this.#permissionListeners) listener();
       return;
     }
     if (message.t !== "state") return;
@@ -836,7 +841,8 @@ export interface PersonalComputerController {
   stop(hub: HubId, runId: string): Promise<PersonalComputerActionResult>;
   onChange(listener: (hub: HubId, snapshot: PersonalComputerSnapshot) => void): () => void;
   onActiveChange(listener: (active: PersonalComputerActive) => void): () => void;
-  onPermissionNeeded(listener: (prompt: MacPersonalPermissionPrompt) => void): () => void;
+  onPermissionNeeded(listener: () => void): () => void;
+  takePermissionPrompt(): MacPersonalPermissionPrompt | null;
   start(): Promise<void>;
   onHubLive(hub: HubId): Promise<void>;
   onHubsChanged(): void;
@@ -856,7 +862,8 @@ export function createFixturePersonalComputer(computerName = "MacBook Pro", nowI
   const snapshots = new Map<HubId, PersonalComputerSnapshot>();
   const changeListeners = new Set<(hub: HubId, snapshot: PersonalComputerSnapshot) => void>();
   const activeListeners = new Set<(active: PersonalComputerActive) => void>();
-  const permissionListeners = new Set<(prompt: MacPersonalPermissionPrompt) => void>();
+  const permissionListeners = new Set<() => void>();
+  let permissionPrompt: MacPersonalPermissionPrompt | null = null;
   const parsedNow = nowIso === undefined ? Number.NaN : Date.parse(nowIso);
   const baseMs = Number.isFinite(parsedNow) ? parsedNow : Date.now();
   const ago = (minutes: number) => new Date(baseMs - minutes * 60_000).toISOString();
@@ -977,6 +984,11 @@ export function createFixturePersonalComputer(computerName = "MacBook Pro", nowI
       permissionListeners.add(l);
       return () => permissionListeners.delete(l);
     },
+    takePermissionPrompt: () => {
+      const held = permissionPrompt;
+      permissionPrompt = null;
+      return held;
+    },
     start: () => Promise.resolve(),
     onHubLive: () => Promise.resolve(),
     onHubsChanged: () => undefined,
@@ -987,7 +999,8 @@ export function createFixturePersonalComputer(computerName = "MacBook Pro", nowI
     },
     setScenario,
     emitPermissionNeeded: (prompt) => {
-      for (const l of permissionListeners) l(prompt);
+      permissionPrompt = prompt;
+      for (const l of permissionListeners) l();
     },
   };
 }

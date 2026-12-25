@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import {
   PC_REFUSE,
   pcActionSummary,
+  pcCharCountLabel,
   pcScreenInputBannerSummary,
   type PcActiveWork,
   type PcInputMode,
@@ -470,11 +471,12 @@ export class PersonalComputerClient {
         return;
       }
 
-      // Never leave a mouse button or key held down if the workspace link drops.
+      // The workspace gives up every screen call with the link, so none runs on here, queued ones included, and no
+      // mouse button or key stays down.
       if (this.macScreen) {
         this.heldInputMeta = undefined;
         void this.macScreen
-          .releaseOnDisconnect()
+          .stop(undefined, false)
           .then((released) => {
             if (released && !this.stopped) this.publishState();
           })
@@ -776,10 +778,6 @@ export class PersonalComputerClient {
         : undefined;
     if (explicitTarget) this.lastScreenTarget = explicitTarget;
     const target = explicitTarget ?? this.lastScreenTarget;
-    const countLabel = (s: string): string => {
-      const n = Array.from(s).length;
-      return n === 1 ? "1 character" : `${n} characters`;
-    };
     const summary =
       frame.t === "pc_screen_input"
         ? pcScreenInputBannerSummary(frame.inputKind, {
@@ -793,9 +791,9 @@ export class PersonalComputerClient {
               : frame.t === "pc_screen_tree"
                 ? [frame.app, frame.windowTitle, frame.root].filter(Boolean).join(" · ")
                 : frame.act === "choose" && frame.option !== undefined
-                  ? `${frame.act} ${frame.ref}: ${countLabel(frame.option)}`
+                  ? `${frame.act} ${frame.ref}: ${pcCharCountLabel(Array.from(frame.option).length)}`
                   : frame.act === "type" && frame.text !== undefined
-                    ? `${frame.act} ${frame.ref}: ${countLabel(frame.text)}`
+                    ? `${frame.act} ${frame.ref}: ${pcCharCountLabel(Array.from(frame.text).length)}`
                     : `${frame.act} ${frame.ref}`,
           );
     const inputMode: PcInputMode = frame.t === "pc_screen_input" ? "pointer_keys" : "screen";

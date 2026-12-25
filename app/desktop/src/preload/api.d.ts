@@ -365,7 +365,7 @@ export interface FleetdApi {
     request(kind: MacPersonalPermissionKind): Promise<MacPersonalPermissionsStatus>;
     /** Opens System Settings › Privacy & Security at `kind`. */
     openPane(kind: MacPersonalPermissionKind): Promise<void>;
-    /** Fires when a bot first asks to see the screen or use an app and macOS hasn't granted permission yet. */
+    /** Fires when a bot asks to see the screen or use an app without macOS's permission, or did before this window opened. */
     onPermissionNeeded(listener: (prompt: MacPersonalPermissionPrompt) => void): () => void;
   };
   /** The agents' Mac's menu bar popover (src/main/menuBar.ts). */

@@ -371,4 +371,30 @@ describe("PersonalComputerSection & PersonalComputerLine", () => {
     expect(document.body.querySelector('[data-dialog="personal-computer-mac-permissions"]')).not.toBeNull();
     expect(document.body.textContent).toContain("Studio Bot asked to see your screen");
   });
+
+  it("drops the missing-permission line in open Settings once the walkthrough a bot's ask opened has it granted", async () => {
+    const status = { supported: true, accessibility: false, screenRecording: true };
+    const { emitPermissionNeeded } = createMockPersonalComputer({ hub: "h1", status: { kind: "idle" }, computerName: "devbox" }, "darwin");
+    window.fleetd.macPersonal.permissions = () => Promise.resolve({ ...status });
+    window.fleetd.macPersonal.request = () => {
+      status.accessibility = true;
+      return Promise.resolve({ ...status });
+    };
+    await renderGeneral();
+    const line = () => document.querySelector("[data-personal-computer-mac-permissions]");
+    expect(line()?.textContent).toContain("Accessibility is needed");
+
+    await act(async () => {
+      emitPermissionNeeded({ missing: ["accessibility"], botTitle: "Studio Bot", action: "screen_tree" });
+      await settle();
+    });
+    const allow = [...document.body.querySelectorAll<HTMLButtonElement>('[data-dialog="personal-computer-mac-permissions"] button')].find((b) =>
+      b.textContent.trim().startsWith("Allow"),
+    );
+    if (allow === undefined) throw new Error("missing Allow button");
+    await click(allow);
+    // Settings reads them again within a second.
+    for (let i = 0; i < 40 && line() !== null; i++) await act(() => new Promise((r) => setTimeout(r, 100)));
+    expect(line()).toBeNull();
+  });
 });

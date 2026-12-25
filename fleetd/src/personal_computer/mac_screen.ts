@@ -467,6 +467,8 @@ export class MacScreenController {
   ): Promise<PcScreenClientFrame> {
     this.queued.delete(qEntry);
     const resType = resultTypeForFrame(frame);
+    // The call before this one left it to the queue to let go of a held key; one that ends here must see to it.
+    this.scheduleHeldIdleRelease();
     if (this.closed || qEntry.cancelled || enqueuedSeq < this.stopAllSeq) {
       const byPerson = qEntry.cancelled ? qEntry.stoppedByPerson : this.stopAllByPerson;
       return this.stoppedFrame(resType, frame.id, frame.runId, byPerson);
@@ -627,25 +629,6 @@ export class MacScreenController {
   async releaseHeld(): Promise<boolean> {
     if (!this.hasHeldInput()) return false;
     const busy = this.inFlight?.isInput === true;
-    this.clearHeldInput();
-    await this.transport?.releaseAndReset(busy);
-    return true;
-  }
-
-  /**
-   * Called when the workspace link drops: cancels any in-flight pointer/keyboard action and releases
-   * held mouse buttons and keyboard keys so nothing stays stuck while offline.
-   */
-  async releaseOnDisconnect(): Promise<boolean> {
-    const activeInput = this.inFlight?.isInput ? this.inFlight : null;
-    const wasHeld = this.hasHeldInput();
-    if (!activeInput && !wasHeld) return false;
-    if (activeInput) {
-      activeInput.stopped = true;
-      activeInput.stoppedByPerson = false;
-      activeInput.cancel();
-    }
-    const busy = this.inFlight !== null;
     this.clearHeldInput();
     await this.transport?.releaseAndReset(busy);
     return true;

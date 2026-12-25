@@ -1280,8 +1280,8 @@ describe("macOS screen helper wiring, permissions, and pointer/keys tray state",
     const { manager, spawned } = setup({ platform: "darwin" });
     const { tray, created, menus } = makeFakeTray();
     manager.onActiveChange((active) => tray.update(active));
-    const prompts: unknown[] = [];
-    manager.onPermissionNeeded((p) => prompts.push(p));
+    let asked = 0;
+    manager.onPermissionNeeded(() => (asked += 1));
 
     await manager.enable("h1");
     const child = must(spawned[0]).child;
@@ -1292,7 +1292,7 @@ describe("macOS screen helper wiring, permissions, and pointer/keys tray state",
       botTitle: "Studio Bot",
       action: "screenshot",
     });
-    expect(prompts).toEqual([{ missing: ["screen_recording"], botTitle: "Studio Bot", action: "screenshot" }]);
+    expect(asked).toBe(1);
 
     // When both a command and a pointer_keys run are active, the menu bar highlights Pointer & keys.
     child.emit({
@@ -1307,5 +1307,22 @@ describe("macOS screen helper wiring, permissions, and pointer/keys tray state",
     expect(tray.state().title).toBe(" Studio · Pointer & keys +1");
     expect(must(created[0]).tooltip).toContain("Studio is using your pointer and keyboard");
     expect(menus.at(-1)?.some((m) => m.label === "Studio is using your pointer and keyboard")).toBe(true);
+  });
+
+  it("keeps a bot's ask for permissions until a window takes it, once, and drops it when the switch goes off", async () => {
+    const { manager, spawned } = setup({ platform: "darwin" });
+    const ask = (at: number) =>
+      must(spawned[at]).child.emit({ t: "permission_needed", missing: ["screen_recording"], botTitle: "Studio Bot", action: "screenshot" });
+    await manager.enable("h1");
+    // No window is open, so nobody listens.
+    ask(0);
+    expect(manager.takePermissionPrompt()).toEqual({ missing: ["screen_recording"], botTitle: "Studio Bot", action: "screenshot" });
+    expect(manager.takePermissionPrompt()).toBeNull();
+
+    ask(0);
+    await manager.disable("h1");
+    expect(manager.takePermissionPrompt()).toBeNull();
+    await manager.enable("h1");
+    expect(manager.takePermissionPrompt()).toBeNull();
   });
 });
