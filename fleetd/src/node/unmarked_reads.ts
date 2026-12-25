@@ -4,14 +4,19 @@
 // needs no such marks, and one flag on a folder (chattr's `A`) turns them off for all that is made in it from then on.
 import { spawn } from "node:child_process";
 
-// The home's own flag goes last and says all of it is done, so only the first start on a home there already does more
-// than look. What agents work in (`worktrees`, `tmp`) is not walked; their new folders take the flag from these two.
+// Level by level, the home itself first: whatever the node makes meanwhile is in a folder that already has the flag, or
+// is there to be seen as its own level is listed. Five levels hold what the node reads (a Google sign-in's token is
+// among the deepest); what lies deeper is the agents' programs' own, as is what is in `worktrees`, `tmp`, an agent's home and
+// a preview, which are not walked: their new folders take the flag. The file at the end says all of it is done, so later
+// starts only look.
 const SCRIPT = `
 cd "$1" || exit 0
 flags=$(lsattr -d . 2>/dev/null) || exit 0
-case "\${flags%% *}" in *A*) exit 0 ;; esac
-find . -xdev -mindepth 1 -maxdepth 2 \\( -path './worktrees/*' -o -path './tmp/*' \\) -prune -o \\( -type d -o -type f \\) -exec chattr -f +A {} +
-chattr -f +A .
+case "\${flags%% *}" in *A*) [ -e .unmarked-reads ] && exit 0 ;; esac
+for level in 0 1 2 3 4 5; do
+  find . -xdev -mindepth $level -maxdepth $level \\( -path './worktrees/*' -o -path './tmp/*' -o -path './homes/*/*/*' -o -path './previews/*/*/*' \\) -prune -o \\( -type d -o -type f \\) -exec chattr -f +A {} +
+done
+: > .unmarked-reads
 `;
 
 /** Turns off the marks of reading under the node's `home`, by a program of its own. A disk or machine without the flag

@@ -25,13 +25,15 @@ const flags = process.platform === "linux" && Bun.which("chattr") !== null && Bu
 rmSync(probe, { recursive: true });
 
 test.skipIf(!flags)("what a node writes in its home is read without a mark, in a home of before too", async () => {
-  for (const dir of ["sessions/old", "hosts", "worktrees/theirs", "tmp/theirs"]) mkdirSync(join(home, dir), { recursive: true });
-  const config = file("node.json");
+  const signin = "model-accounts/google/someone/antigravity-cli";
+  for (const dir of ["sessions/old/device", "hosts", signin, "worktrees/theirs", "tmp/theirs"]) mkdirSync(join(home, dir), { recursive: true });
+  const before = [file("node.json"), file("sessions/old/mcp-servers.json"), file(signin, "token")];
 
   await unmarkedReads(home);
 
   mkdirSync(join(home, "sessions/new"));
-  expect([config, file("sessions/old/mcp-servers.json"), file("sessions/new/mcp-servers.json"), join(home, "sessions/new"), join(home, "hosts"), home].filter(marked)).toEqual([]);
+  const written = [file("sessions/old/tools.json"), file("sessions/old/device/config.json"), file("sessions/new/mcp-servers.json"), file(signin, "renewed")];
+  expect([...before, ...written, join(home, "sessions/new"), join(home, "hosts"), home].filter(marked)).toEqual([]);
   // What an agent already works in is left as it is.
   expect(Bun.spawnSync(["lsattr", "-d", join(home, "worktrees/theirs"), join(home, "tmp/theirs")]).stdout.toString()).not.toMatch(/^\S*A/m);
 
@@ -39,4 +41,23 @@ test.skipIf(!flags)("what a node writes in its home is read without a mark, in a
   Bun.spawnSync(["chattr", "-A", join(home, "hosts")]);
   await unmarkedReads(home);
   expect(Bun.spawnSync(["lsattr", "-d", join(home, "hosts")]).stdout.toString()).not.toMatch(/^\S*A/m);
+});
+
+test.skipIf(!flags)("a folder the node makes while its home is gone through is not missed", async () => {
+  const fresh = join(home, "tmp/fresh");
+  const bin = join(home, "tmp/bin");
+  mkdirSync(join(fresh, "sessions"), { recursive: true });
+  mkdirSync(bin);
+  // Each time the flag is about to be set, the node makes two more folders.
+  writeFileSync(join(bin, "chattr"), `#!/bin/sh\nmkdir "at-$$" "sessions/at-$$"\nexec ${Bun.which("chattr")} "$@"\n`, { mode: 0o755 });
+  const path = process.env.PATH;
+  process.env.PATH = `${bin}:${path}`;
+  try {
+    await unmarkedReads(fresh);
+  } finally {
+    process.env.PATH = path;
+  }
+  const made = [fresh, join(fresh, "sessions")].flatMap((dir) => readdirSync(dir).filter((n) => n.startsWith("at-")).map((n) => join(dir, n)));
+  expect(made.length).toBeGreaterThan(2);
+  expect(made.filter(marked)).toEqual([]);
 });
