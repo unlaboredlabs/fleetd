@@ -322,6 +322,69 @@ fn a_new_login_leaves_as_a_secret_and_its_form_is_wiped() {
 }
 
 #[test]
+fn a_late_answer_leaves_what_was_opened_since_alone() {
+    let item = |id: &str| Item::wire(call("vault_get", GITHUB, "item")).map(|it| Item { id: id.into(), ..it }).expect("item");
+    let mut w = listed(Page::Vault, true);
+    let open = |w: &Window| w.mine().open.as_ref().map(|open| open.id.clone());
+    let show = |w: &mut Window, id: &str| w.rt.state.screens.vault.open = Some(item::Open::new(item(id)));
+    // Brought back, deleted or given to other bots while another item's page is open: that page stays as it is.
+    for after in [After::Restored, After::Deleted("GitHub".into()), After::Gone("GitHub".into()), After::UsedBy] {
+        show(&mut w, GITHUB);
+        send(&mut w.rt.state, after, false, |n| Ask::Restore { n, item: GITHUB.into() });
+        let n = w.mine().n;
+        show(&mut w, VISA);
+        let open_now = w.rt.state.screens.vault.open.as_mut().expect("open");
+        (open_now.busy, open_now.by) = (true, Some(calls::vault::UsedBy::All));
+        w.hear(Heard::Done(n, None));
+        assert_eq!(open(&w).as_deref(), Some(VISA));
+        assert!(w.mine().open.as_ref().is_some_and(|open| open.busy && open.by.is_some()));
+    }
+    // One that failed, too.
+    show(&mut w, GITHUB);
+    send(&mut w.rt.state, After::Restored, false, |n| Ask::Restore { n, item: GITHUB.into() });
+    let n = w.mine().n;
+    show(&mut w, VISA);
+    w.rt.state.screens.vault.open.as_mut().expect("open").busy = true;
+    w.hear(Heard::Done(n, Some(why())));
+    assert!(w.mine().open.as_ref().is_some_and(|open| open.busy));
+    // Its own page closes.
+    show(&mut w, GITHUB);
+    send(&mut w.rt.state, After::Restored, false, |n| Ask::Restore { n, item: GITHUB.into() });
+    let n = w.mine().n;
+    w.hear(Heard::Done(n, None));
+    assert_eq!(open(&w), None);
+}
+
+#[test]
+fn an_item_added_late_opens_no_page_elsewhere() {
+    let mut w = listed(Page::Vault, true);
+    w.click("vault.add");
+    w.click("menu-0");
+    w.types("vault.label", "Wiki");
+    w.types("vault.sites", "https://wiki.example.com/login");
+    w.types("vault.password", HIDDEN);
+    w.click("vault.go");
+    let (n, _) = w.save();
+    settings::show(&mut w.rt.state, Page::BotVault);
+    w.frames();
+    let item = Item::wire(call("vault_get", GITHUB, "item")).expect("item");
+    w.hear(Heard::Saved(n, Ok(Box::new(item))));
+    assert!(w.mine().open.is_none(), "a bot's page isn't where it was added");
+    assert!(w.toast().starts_with("Added GitHub (bot)"), "{}", w.toast());
+}
+
+#[test]
+fn another_bots_variables_that_come_late_replace_none() {
+    let mut w = window(Page::Bot, true, false, (1180.0, 820.0));
+    let on = w.mine().at.as_ref().and_then(|(_, bot)| bot.clone()).expect("a bot");
+    w.hear(Heard::Env(on.clone(), Ok(Vec::new())));
+    let other = BotId { machine: "devbox".into(), project: "another".into() };
+    w.hear(Heard::Env(other, Err(why())));
+    let (whose, vars) = w.mine().vars.as_ref().expect("its own");
+    assert!(*whose == on && vars.trouble.is_none() && vars.last.is_some());
+}
+
+#[test]
 fn an_edit_sends_only_what_was_typed() {
     let mut w = opened(GITHUB);
     w.click("vault.edit");

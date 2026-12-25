@@ -61,9 +61,9 @@ pub struct State {
     /// A bot's variables on a workspace without a vault.
     vars: Option<(BotId, Kept<Vec<Var>>)>,
     sheet: Option<Sheet>,
-    /// The last number a call went out with, and what each that is still out was for.
+    /// The last number a call went out with.
     n: u32,
-    out: Vec<(u32, After)>,
+    out: Vec<Out>,
     /// On its way to the clipboard, which only a frame can reach.
     copied: Option<Copied>,
     /// Where typing goes when its form has just closed.
@@ -123,6 +123,13 @@ enum Body {
     RemoveToken,
     Var(Box<plain_env::Form>),
     VarRemove { bot: BotId, name: String, secret: bool },
+}
+
+/// A call that is still out: what it was for, and the item whose page was open.
+struct Out {
+    n: u32,
+    of: Option<String>,
+    after: After,
 }
 
 /// What a call was for, to say so once it is done.
@@ -195,7 +202,8 @@ fn send(s: &mut App, after: After, waits: bool, ask: impl FnOnce(u32) -> Ask) {
     let mine = &mut s.screens.vault;
     mine.n += 1;
     let n = mine.n;
-    mine.out.push((n, after));
+    let of = mine.open.as_ref().map(|open| open.id.clone());
+    mine.out.push(Out { n, of, after });
     if waits && let Some(sheet) = &mut mine.sheet {
         (sheet.n, sheet.trouble) = (n, None);
     }
@@ -343,10 +351,12 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
         Heard::Status(got) => mine.status.heard(got),
         Heard::Token(got) => mine.own.token.heard(got),
         Heard::Env(bot, got) => {
-            if mine.vars.as_ref().is_none_or(|(b, _)| *b != bot) {
-                mine.vars = Some((bot, Kept::default()));
+            let on = mine.at.as_ref().and_then(|(_, bot)| bot.as_ref());
+            // Not in the place of those on show, when another bot's come late.
+            if mine.vars.as_ref().is_none_or(|(b, _)| *b != bot && on != Some(b)) {
+                mine.vars = Some((bot.clone(), Kept::default()));
             }
-            if let Some((_, vars)) = &mut mine.vars {
+            if let Some((_, vars)) = mine.vars.as_mut().filter(|(b, _)| *b == bot) {
                 vars.heard(got);
             }
         }
@@ -404,13 +414,15 @@ fn settled(s: &mut App, whose: fn(&Body) -> bool, why: Option<Trouble>, failed: 
 /// The answer to a call that went out by [`send`].
 fn answered(s: &mut App, n: u32, got: Result<Option<Box<Item>>, Trouble>) {
     let mine = &mut s.screens.vault;
-    let Some(at) = mine.out.iter().position(|(out, _)| *out == n) else {
+    let Some(at) = mine.out.iter().position(|out| out.n == n) else {
         return;
     };
-    let (_, after) = mine.out.swap_remove(at);
+    let Out { of, after, .. } = mine.out.swap_remove(at);
+    // Another dialog or another item may be open by now: theirs isn't touched.
     let its = mine.sheet.as_ref().is_some_and(|sheet| sheet.n == n);
+    let still = |open: &item::Open| Some(&open.id) == of.as_ref();
     if matches!(after, After::UsedBy)
-        && let Some(open) = &mut mine.open
+        && let Some(open) = mine.open.as_mut().filter(|open| still(open))
     {
         open.by = None;
     }
@@ -428,7 +440,7 @@ fn answered(s: &mut App, n: u32, got: Result<Option<Box<Item>>, Trouble>) {
                 }
                 None => s.toast = Some(Toast::new("That didn't work", why).bad()),
             }
-            if let Some(open) = &mut s.screens.vault.open {
+            if let Some(open) = s.screens.vault.open.as_mut().filter(|open| still(open)) {
                 open.busy = false;
             }
             return;
@@ -446,7 +458,7 @@ fn answered(s: &mut App, n: u32, got: Result<Option<Box<Item>>, Trouble>) {
     let toast = match after {
         After::Added => {
             // The new one's own page, wherever the list stood.
-            let on = matches!(mine.at, Some((Page::Vault | Page::BotVault, _)));
+            let on = its && matches!(mine.at, Some((Page::Vault | Page::BotVault, _)));
             if let Some(item) = item.filter(|_| on) {
                 mine.trash = false;
                 mine.open = Some(item::Open::new(*item));
@@ -455,15 +467,15 @@ fn answered(s: &mut App, n: u32, got: Result<Option<Box<Item>>, Trouble>) {
         }
         After::Edited => Toast::new(format!("Saved {title}"), next),
         After::Deleted(title) => {
-            mine.open = None;
+            mine.open.take_if(|open| still(open));
             Toast::new(format!("Deleted {title}"), "It's in the trash for 30 days.")
         }
         After::Gone(title) => {
-            mine.open = None;
+            mine.open.take_if(|open| still(open));
             Toast::new(format!("{title} is gone for good"), "")
         }
         After::Restored => {
-            mine.open = None;
+            mine.open.take_if(|open| still(open));
             Toast::new(format!("Restored {title}"), "")
         }
         After::Moved(None) => Toast::new(format!("Moved {title} to the workspace vault"), ""),
