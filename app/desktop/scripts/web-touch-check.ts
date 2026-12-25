@@ -86,6 +86,15 @@ const phone = async () => {
   await page.goBack();
   await page.locator(OPEN).waitFor({ state: "detached" }).catch(() => found.push(`${at}, Search: Back leaves it open`));
   await expect(page, `${at}, Back with Search open`, true, false);
+  // Two quick ones with a page open inside it: one step each, and the app stays.
+  await page.locator('[data-opens="connections"]').tap();
+  await page.locator(OPEN).getByRole("button", { name: "Add", exact: true }).tap();
+  await page.getByRole("button", { name: "Back to Connections", exact: true }).waitFor();
+  await page.goBack();
+  await page.waitForTimeout(100);
+  await page.goBack();
+  await page.locator(OPEN).waitFor({ state: "detached" }).catch(() => found.push(`${at}, Connections: two quick Backs leave it open`));
+  await expect(page, `${at}, two quick Backs in Connections`, true, false);
   await page.locator(BOT).first().tap();
   await page.locator(CHAT).waitFor();
   await page.goBack();
