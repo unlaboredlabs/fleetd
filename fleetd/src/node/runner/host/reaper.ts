@@ -4,7 +4,7 @@
 // session's orphans under the host, recorded beside its dir for the task's end (../host.ts `endLeft`).
 import { dlopen, FFIType } from "bun:ffi";
 import { appendFileSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { nowIso } from "../../util.ts";
 import { dedupe, descendants, parseStat, statOf, table, unkept, type Proc } from "../procs.ts";
 
@@ -102,11 +102,36 @@ const recorded = new Set<string>();
  * for. */
 export const adopted = (p: Proc, ownGroup: number, ownSession: number) => p.pgid !== ownGroup && (p.pgid !== p.pid || p.sid !== ownSession);
 
+/** Programs that only ever serve others: the message bus and the screen that an app or a test run under Xvfb starts. */
+const SERVERS = new Set(["dbus-daemon", "Xvfb"]);
+
+/** Whether `pid` is a helper that a tool leaves running for the session's next command, which never ends by finishing:
+ * agent-browser's daemon, agent-device's, the adb server, or one of `SERVERS`. */
+export function toolDaemon(pid: number): boolean {
+  let argv: string[];
+  let env: string[];
+  try {
+    argv = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
+    env = readFileSync(`/proc/${pid}/environ`, "latin1").split("\0");
+  } catch {
+    return false;
+  }
+  const program = basename(argv[0] ?? "");
+  return (
+    SERVERS.has(program) ||
+    (program === "agent-browser" && env.includes("AGENT_BROWSER_DAEMON=1")) ||
+    (program === "adb" && argv.includes("fork-server")) ||
+    argv[1]?.endsWith("/agent-device/dist/src/internal/daemon.js") === true
+  );
+}
+
 let adopting = false;
+/** The commands of the session marked `marker` that outlived their shell, each told to `notify` when it exits: work the
+ * agent waits for, so never a `toolDaemon`, which would hold its finished agent's news from the lead. */
 export function watchDetached(marker: string, notify: (child: Proc, status: number) => void): Proc[] {
   if (!linux || !adopting) return [];
   const children = ownChildren(process.pid).filter(child => !tracked.has(child.pid) && !onExit.has(key(child)));
-  const jobs = unkept(marked(children, marker));
+  const jobs = unkept(marked(children, marker)).filter((child) => !toolDaemon(child.pid));
   for (const child of jobs) {
     adoptedOrphans.add(key(child));
     onExit.set(key(child), notify);

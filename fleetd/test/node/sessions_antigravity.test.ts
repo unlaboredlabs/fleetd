@@ -483,3 +483,22 @@ test("an agent kept to a few tools, as a screen check's checker is, has every ot
     rmSync(agyLog, { force: true });
   }
 });
+
+test.skipIf(process.platform !== "linux")("helpers that the browser, the phone and a test screen leave running hold no wait after the turn", async () => {
+  const id = "tool-daemons";
+  const key = join(home.dir, "node", "gemini-key.json");
+  const helpers = join(repo, "helpers");
+  writeFileSync(key, JSON.stringify({ value: "team-key" }), { mode: 0o600 });
+  try {
+    await ok("launch", { sessionId: id, projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: id, runId: "r1", role: "worker", profile: "gemini", model: "gemini-4-neon", effort: "high" });
+    await until("the turn to complete", () => summary(id)?.latestRun?.status === "completed");
+    const pids = readFileSync(join(helpers, "up"), "utf8").trim().split("\n").map(Number);
+    expect(pids).toHaveLength(5);
+    for (const pid of pids) expect(process.kill(pid, 0)).toBe(true);
+    expect(summary(id)?.watching).toBeUndefined();
+    expect(summary(id)?.watchingUntil).toBeUndefined();
+  } finally {
+    await ok("stop", { sessionId: id });
+    for (const path of [key, helpers]) rmSync(path, { recursive: true, force: true });
+  }
+});
