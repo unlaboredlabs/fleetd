@@ -64,6 +64,7 @@ export default defineConfig({
     plugins: [react(), devCsp(), pdfjsDecoders(), preloadChunks({ entries: ["src/renderer/ui/markdown/MarkdownBody.tsx"], fonts: /Geist-(Regular|SemiBold)-basic-/u })],
     // The FLEETD_RECORD encoder is a page of its own (src/main/instrument/record.ts); nothing else loads it.
     // Minified: a third of the code for the renderer to parse at launch.
-    build: { license, minify: true, rollupOptions: { input: { index: resolve(import.meta.dirname, "src/renderer/index.html"), recorder: resolve(import.meta.dirname, "src/renderer/demo/recorder.html") } } },
+    // Inline small marks (antigravity.svg is ~4.5 KB, past Vite's 4 KB default) so they load as data URLs like the others.
+    build: { license, minify: true, assetsInlineLimit: 8192, rollupOptions: { input: { index: resolve(import.meta.dirname, "src/renderer/index.html"), recorder: resolve(import.meta.dirname, "src/renderer/demo/recorder.html") } } },
   },
 });
