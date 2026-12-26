@@ -4,6 +4,7 @@
   "private": true,
   "description": "What another repository may import from this one at a pinned commit: docs/CONTRIBUTING.md, \"The package\".",
   "files": [
+    "engine",
     "fleetd/package.json",
     "fleetd/src",
     "fleetd/test/fake-app.ts",
@@ -39,6 +40,7 @@
     }
   },
   "exports": {
+    "./engine/*": "./engine/*",
     "./contracts": "./app/desktop/src/shared/contracts/contracts.ts",
     "./contracts/schema/*.json": "./app/desktop/src/shared/contracts/schema/*.json",
     "./contracts/schema/defs": "./app/desktop/src/shared/contracts/schema/defs.ts",

@@ -48,6 +48,11 @@ fleetd is TypeScript on Bun, and the desktop and phone apps. The shipped `fleetd
   A turn on an endpoint costs what its answers say it billed (`usage.cost`), but only from a host whose own docs say that
   is in US dollars (`DOLLARS` in `shared/connections.ts`), else its list's price. A call that told neither leaves the turn
   without a cost, which no reader makes up from the tokens it did tell, and an explicit 0 is a known cost.
+- `engine/`: the service on Postgres that holds many teams' work, moving here area by area. The self-hosted hub doesn't
+  use it yet. It has its own license (FSL-1.1-MIT, `engine/LICENSE`; everything else here is MIT), its own README, which
+  says how to run its checks, and its own CI job, `fleetd engine`, which the `fleetd` check waits for. `scripts/check.sh`
+  doesn't run them, so run them by hand after a change there.
+  Issues about it are welcome, but pull requests to it from outside aren't taken yet.
 - `app/desktop/src/shared/contracts/`: the wire contract, everything that crosses a wire between fleetd's parts and the
   apps: the TypeScript types (`contracts.ts`), which the hub, the node and both apps import, and the JSON Schemas
   (`schema/`), which the hub decodes calls with and the app's fixtures are checked against. Both are kept by hand: a
@@ -156,6 +161,7 @@ imported.
 | `fleetd/shared/<module>` | `src/shared`'s pure modules: the node link's frames (`node_link`) and tags (`wire_tags`), `ToolError` (`errors`), the Settings group fleetd's lines name (`settings_path`: fleetd cloud calls `setSettingsFlavour("team")` as it starts), the rest |
 | `fleetd/tools` | the MCP tools (`src/pkg/tools.ts`): `TOOL_LIST`, each with its description, role and schemas in tools/list's order, `SCHEMAS` (McpTools.json, parsed), `decodeInput` and `AUDITED_TOOLS` (the calls the audit log records) |
 | `fleetd/update/signed` | a release's signed files (`src/update/signed.ts`): `verifySigned` gives the JSON of a `release.signed` or `rollout.signed` once a certificate of `RELEASE_CERTS` signed it, the list built into the programs (`release-certs.pem`), so a server reads a rollout as `fleetd update` does |
+| `fleetd/engine/<path>` | the engine's files, each at its own path under `engine/`, extension included (`fleetd/engine/src/db.ts`). They use a database and the network, so the rule that an exported module is pure doesn't hold there. Under FSL-1.1-MIT, not MIT |
 | `fleetd/fakes/app`, `fleetd/fakes/node` | the stand-in app and node the hub's tests drive (`test/fake-app.ts`, `test/fake-node.ts`) |
 | `fleetd/gen/migrations` | the hub's migrations in order, each with its SQL |
 | `fleetd/hub/<area>/<module>` | the hub's pure modules, each at its own path under `src/hub` |

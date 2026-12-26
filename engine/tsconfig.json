@@ -1,0 +1,5 @@
+{
+  "extends": "../fleetd/tsconfig.json",
+  "compilerOptions": { "typeRoots": ["../fleetd/node_modules/@types"], "allowJs": true },
+  "include": ["src", "test"]
+}

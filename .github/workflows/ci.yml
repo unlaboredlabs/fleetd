@@ -191,22 +191,72 @@ jobs:
       - run: bun test --parallel=4 --shard=${{ matrix.shard }}/3 --timings=test/timings.json
         if: steps.scope.outputs.run == 'true'
 
+  fleetd-engine:
+    # The engine (engine/: the service on Postgres) with the parts of fleetd it imports: its type check, and its tests on
+    # a Postgres of their own, once with one team in every database and once with two, where a neighbour's rows must stay
+    # as they were. Runs when engine/ or something fleetd-build reads changed.
+    name: fleetd engine
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && '0' || '2' }}
+      - name: Scope
+        id: scope
+        working-directory: ${{ github.workspace }}
+        run: .github/fleetd-scope.sh engine
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        if: steps.scope.outputs.run == 'true'
+        with:
+          bun-version: 1.4.3
+      - run: bun install --frozen-lockfile
+        if: steps.scope.outputs.run == 'true'
+        working-directory: fleetd
+      - name: Type check (tsc-rs, tsc)
+        if: steps.scope.outputs.run == 'true'
+        run: ../fleetd/node_modules/.bin/tsc-rs -p tsconfig.json && ../fleetd/node_modules/.bin/tsc -p tsconfig.json
+      - name: PgBouncer
+        if: steps.scope.outputs.run == 'true'
+        run: sudo apt-get -qq update && sudo apt-get -qq install -y --no-install-recommends pgbouncer
+      # engine/scripts/testdb.ts fetches it once, checked by its sum.
+      - name: The tests' Postgres, kept between runs
+        if: steps.scope.outputs.run == 'true'
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/fleetd/postgres
+          key: engine-postgres-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('engine/scripts/testdb.ts') }}
+      - name: Tests, one team
+        if: steps.scope.outputs.run == 'true'
+        env:
+          ENGINE_TEAMS: 1
+        run: bun scripts/testdb.ts -- bun test --parallel=4
+      - name: Tests, two teams
+        if: steps.scope.outputs.run == 'true'
+        env:
+          ENGINE_TEAMS: 2
+        run: bun scripts/testdb.ts -- bun test --parallel=4
+
   fleetd:
-    # fleetd's check: passes when fleetd-build and every shard of fleetd-tests passed (each reports success at once when
+    # fleetd's check: passes when fleetd-build, fleetd-engine and every shard of fleetd-tests passed (each reports success at once when
     # nothing it reads changed). main's required check, and one of .fleetd/train.json's fastChecks, so the train waits
     # for it on each PR and batch: rename all three in one PR.
     name: fleetd
-    needs: [fleetd-build, fleetd-tests]
+    needs: [fleetd-build, fleetd-engine, fleetd-tests]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - env:
           BUILD: ${{ needs.fleetd-build.result }}
+          ENGINE: ${{ needs.fleetd-engine.result }}
           TESTS: ${{ needs.fleetd-tests.result }}
         run: |
-          echo "fleetd build: $BUILD; fleetd tests: $TESTS"
-          [ "$BUILD" = success ] && [ "$TESTS" = success ]
+          echo "fleetd build: $BUILD; fleetd engine: $ENGINE; fleetd tests: $TESTS"
+          [ "$BUILD" = success ] && [ "$ENGINE" = success ] && [ "$TESTS" = success ]
 
   site:
     # fleetd.sh may only mention what fleetd has. Check for stale terms and unknown commands; `/` is the
