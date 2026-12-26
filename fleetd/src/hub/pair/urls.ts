@@ -6,9 +6,7 @@ import { isIP } from "node:net";
 import { join } from "node:path";
 import type { Hub, Listen } from "../api/hub.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
-
-/** Form URL encoding: space as `+`, `*-._` and alphanumerics kept, the rest `%XX`. */
-export const formEncode = (text: string): string => new URLSearchParams({ x: text }).toString().slice(2);
+import { formEncode } from "../../shared/text.ts";
 
 /** `fleetd://pair?hub=<hub, URL-encoded>&code=<code>`. */
 export const deepLink = (hub: string, code: string) => `fleetd://pair?hub=${formEncode(hub)}&code=${code}`;

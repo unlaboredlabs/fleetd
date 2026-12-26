@@ -1,7 +1,7 @@
 // MCP's OAuth sign-in as a client runs it, over the `Net` it is given (oauth.ts gives the hub's): discovery of a
 // server's authorization server, client registration, PKCE, the authorize URL, and the token and revoke calls.
 import { createHash, randomBytes } from "node:crypto";
-import { formEncode } from "../pair/urls.ts";
+import { formEncode } from "../../shared/text.ts";
 
 export const TIMEOUT_MS = 20_000;
 export const PROTOCOL_VERSION = "2025-06-18";

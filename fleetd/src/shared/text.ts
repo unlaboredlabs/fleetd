@@ -66,3 +66,6 @@ export function branchTask(branch: string): string | undefined {
   const m = /^fleetd\/T([1-9][0-9]*)/.exec(branch);
   return m ? `T${m[1]}` : undefined;
 }
+
+/** Form URL encoding: space as `+`, `*-._` and alphanumerics kept, the rest `%XX`. */
+export const formEncode = (text: string): string => new URLSearchParams({ x: text }).toString().slice(2);
