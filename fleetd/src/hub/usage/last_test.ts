@@ -6,17 +6,24 @@ import type { Hub } from "../api/hub.ts";
 import { ClaudeAccountStore } from "../claude_accounts/index.ts";
 import { ModelAccountStore, providerFor } from "../model_accounts/index.ts";
 import { events } from "../store/events.ts";
+import { runningLogin } from "../leads/usage.ts";
 import { stopIn } from "./classify.ts";
+import { heldOn, ranOn } from "./ran_on.ts";
 import { accountOfData } from "./state.ts";
 import { stopTest } from "./stop.ts";
 
 type Data = Record<string, unknown>;
 
 /** The account `event` says something of (by key), and what: a stop's words, or none when a turn on it went through. */
-function saidOf(event: HubEvent): { key: string; error?: string } | undefined {
+function saidOf(hub: Hub, event: HubEvent): { key: string; error?: string } | undefined {
   const data = event.data as Data | undefined;
   if (!data) return undefined;
-  if (event.type === "thread.completed") return typeof data.usageAccount === "string" ? { key: data.usageAccount } : undefined;
+  if (event.type === "thread.completed") {
+    const { machineId, threadId } = event;
+    if (typeof data.usageAccount !== "string" || machineId === undefined || threadId === undefined) return undefined;
+    const key = ranOn(data.usageAccount, runningLogin(hub, { machineId, threadId }).account, (named) => heldOn(hub, named, machineId));
+    return key === undefined ? undefined : { key };
+  }
   const key = accountOfData(data);
   if (key === undefined) return undefined;
   if (event.type === "usage.breaker") {
@@ -28,7 +35,7 @@ function saidOf(event: HubEvent): { key: string; error?: string } | undefined {
 }
 
 export function noteRun(hub: Hub, event: HubEvent): void {
-  const said = saidOf(event);
+  const said = saidOf(hub, event);
   if (!said || event.machineId === undefined) return;
   const [name, person] = said.key.split(":");
   const provider = person === undefined || person === "hub" ? undefined : providerFor(name);

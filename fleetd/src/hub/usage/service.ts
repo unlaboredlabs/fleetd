@@ -21,6 +21,7 @@ import { localUsageKey } from "../model_accounts/index.ts";
 import { BATCH_MS, type NewEvent, type WaitInput, type WaitResult } from "../store/events.ts";
 import { isoMs, parseMs } from "../store/time.ts";
 import { limitOfEvent, type UsageParked } from "./classify.ts";
+import { ranOn } from "./ran_on.ts";
 import {
   type EndpointNames,
   type MachineUsage,
@@ -75,6 +76,8 @@ export type UsageDeps = {
   probeQueued?(thread: ThreadKey): boolean;
   /** The Claude account the thread was launched on, by key (`hub`, a person's id); none for the machine's own login. */
   accountOf(thread: ThreadKey): string | undefined;
+  /** Whether the row of the account `key` says `machineId` holds it (./ran_on.ts); absent: none does. */
+  heldOn?(key: string, machineId: string): boolean;
   /** Optional bulk loader used during initial event-log replay to avoid per-event SQL lookups. */
   allAccounts?: () => Map<string, string>;
   /** An added endpoint's name by its usage key, for what a pause on it says. */
@@ -195,13 +198,13 @@ export class Usage {
 
   private accountOfEvent(event: HubEvent, replayAccounts?: Map<string, string>): string | undefined {
     if (event.machineId === undefined || event.threadId === undefined) return undefined;
-    const recorded = (event.data as { usageAccount?: unknown } | undefined)?.usageAccount;
-    if (typeof recorded === "string") return recorded;
+    const machineId = event.machineId;
+    const data = event.data as { usageAccount?: unknown; model?: unknown } | undefined;
     const account = replayAccounts !== undefined
-      ? replayAccounts.get(`${event.machineId}\0${event.threadId}`)
-      : this.deps.accountOf({ machineId: event.machineId, threadId: event.threadId });
-    const model = (event.data as { model?: unknown } | undefined)?.model;
-    return account ?? (typeof model === "string" ? localUsageKey(model) : undefined);
+      ? replayAccounts.get(`${machineId}\0${event.threadId}`)
+      : this.deps.accountOf({ machineId, threadId: event.threadId });
+    const recorded = account ?? (typeof data?.model === "string" ? localUsageKey(data.model) : undefined);
+    return ranOn(data?.usageAccount, recorded, (key) => this.deps.heldOn?.(key, machineId) === true);
   }
 
   private apply(event: HubEvent, replayAccounts?: Map<string, string>): void {

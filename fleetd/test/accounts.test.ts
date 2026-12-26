@@ -14,6 +14,7 @@ import { auditLog } from "../src/hub/audit/store.ts";
 import { fakeNodePort, type Link } from "../src/hub/link/node_port.ts";
 import { link as nodeLink } from "../src/hub/link/server.ts";
 import { events } from "../src/hub/store/events.ts";
+import { noteRun } from "../src/hub/usage/last_test.ts";
 import { usage } from "../src/hub/usage/wire.ts";
 import { forTask as opForTask } from "../src/hub/onepassword/index.ts";
 import { store } from "../src/hub/store/hub_store.ts";
@@ -171,6 +172,53 @@ test("Add a model ID tests only the caller's ChatGPT sign-in, even when a teamma
   const account = mine.accounts![0]!.account;
   if (account.kind !== "person") throw new Error("expected a personal account");
   expect(link.calls.filter(([, request]) => request.op === "model_test").map(([, request]) => request.personId)).toEqual([account.accountId]);
+});
+
+for (const provider of ["claude", "openai"]) test(`${provider}: a limit and a completed turn count for the account on record for their thread, and for another one they name only where its row says their machine holds it`, async () => {
+  const { hub } = setup();
+  const meter = usage(hub);
+  const claude = provider === "claude";
+  const key = (person: string) => (claude ? person : `${provider}:${person}`);
+  const at = "2026-11-08T09:59:00.000Z";
+  const refused = { at, machineId: "mac", ok: false, error: "refused" };
+  const put = (person: string, machines: string[]) => {
+    const row = JSON.stringify({ ...sub(machines), lastTest: refused });
+    if (claude) hub.db.conn.query("INSERT INTO claude_accounts VALUES (?, ?)").run(person, row);
+    else hub.db.conn.query("INSERT INTO model_accounts VALUES (?, ?, ?)").run(provider, person, row);
+  };
+  const [own, elsewhere, both] = ["p_aaaaaaaa", "p_bbbbbbbb", "p_cccccccc"];
+  put(own, ["lab"]);
+  put(elsewhere, ["mac"]);
+  put(both, ["lab", "mac"]);
+  const accounts = new ClaudeAccountStore(hub.db);
+  accounts.setThreadAccountKey("lab", "one", key(own));
+  const lastTest = (person: string) => (claude ? accounts.subscription(person) : new ModelAccountStore(hub.db, providerFor(provider)!).subscription(person))?.lastTest;
+  const said = async (type: "thread.usage_limited" | "thread.completed", named?: string) => {
+    const data = { ...(named === undefined ? {} : { usageAccount: named }), ...(type === "thread.completed" ? {} : { usageClass: "usage_limit", resumeAt: "2026-11-08T11:00:00.000Z" }) };
+    noteRun(hub, events(hub).append({ machineId: "lab", threadId: "one", at, type, summary: "", data }));
+    await meter.drain();
+  };
+
+  // An account held on another machine alone: what lab says of it counts for no account.
+  await said("thread.usage_limited", key(elsewhere));
+  expect([elsewhere, own].map((person) => meter.limited(key(person)))).toEqual([undefined, undefined]);
+  await said("thread.completed", key(elsewhere));
+  expect(lastTest(elsewhere)).toEqual(refused);
+  expect(lastTest(own)).toEqual(refused);
+
+  // One lab holds too, as where a turn ends on the account it began on while its thread has moved.
+  await said("thread.usage_limited", key(both));
+  expect(meter.limited(key(both))).toBeDefined();
+  expect(meter.limited(key(own))).toBeUndefined();
+  await said("thread.completed", key(both));
+  expect(lastTest(both)?.ok).toBe(true);
+
+  // The thread's own, named or not.
+  await said("thread.usage_limited");
+  expect(meter.limited(key(own))).toBeDefined();
+  await said("thread.completed", key(own));
+  expect(lastTest(own)?.ok).toBe(true);
+  expect(lastTest(elsewhere)).toEqual(refused);
 });
 
 for (const provider of ["claude", "google", "openai"]) {
