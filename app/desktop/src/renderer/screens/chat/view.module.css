@@ -1155,6 +1155,20 @@ a.sentToBot:focus-visible {
   text-wrap: balance;
   margin-top: var(--space-2);
 }
+/* Why a new bot stopped before anyone wrote: its notice under Stopped, with Open AI & models below. */
+.emptyStop {
+  margin: var(--space-2) 0 0;
+  font-size: var(--text-md);
+  line-height: var(--leading-md);
+  color: var(--quiet);
+  text-wrap: balance;
+}
+.emptyDanger {
+  color: var(--danger);
+}
+.emptyWarning {
+  color: var(--warning);
+}
 /* A starter: a quiet box on the sheet, its words left, filling the composer when pressed. */
 .starter {
   display: flex;

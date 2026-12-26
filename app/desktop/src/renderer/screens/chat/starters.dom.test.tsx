@@ -29,10 +29,20 @@ const line = (seq: number, author: "human" | "lead", text: string) => ({ message
 const HELLO = line(1, "lead", "Hi, I'm Storefront. What shall we start with?");
 const shop = { repoId: "R1", name: "shop", checkout: project, repoKey: "github.com/acme/shop" };
 
-const open = async (messages: ReturnType<typeof line>[], more: Partial<ProjectSummary> = {}, status: Record<string, unknown> = {}, starting?: Extract<Activity, { kind: "starting" }>, cloudMachineOff = false, orders: unknown[] = []) => {
+const open = async (
+  messages: ReturnType<typeof line>[],
+  more: Partial<ProjectSummary> = {},
+  status: Record<string, unknown> = {},
+  starting?: Extract<Activity, { kind: "starting" }>,
+  cloudMachineOff = false,
+  orders: unknown[] = [],
+  opts: { role?: "owner" | "member"; chatState?: Record<string, unknown> } = {},
+) => {
   const ok = (output: unknown) => Promise.resolve({ ok: true as const, output });
+  const role = opts.role ?? "owner";
   const { hub, push } = fakeHub((tool) => {
-    if (tool === "chat_history") return ok({ messages, moreBefore: false, moreAfter: false, state: { projectRef: project, lastSeq: messages.length, needsYou: false, leadWorking: starting !== undefined } });
+    if (tool === "hub_info") return ok({ version: "0.9.0", protocol: 1, busy: [], admin: role === "owner", me: { personId: "p_aaaaaaaa", name: "Sam", role, createdAt: AT } });
+    if (tool === "chat_history") return ok({ messages, moreBefore: false, moreAfter: false, state: { projectRef: project, lastSeq: messages.length, needsYou: false, leadWorking: starting !== undefined, ...opts.chatState } });
     if (tool === "orders_board") return ok({ orders });
     if (tool === "status_get") return ok({ rows: [{ projectRef: project, title: "storefront", asOf: AT, agentsRunning: 0, state: "idle", ...status }] });
     return Promise.resolve({ ok: false as const, error: { code: "not_found", message: `${tool} isn't faked` } });
@@ -54,7 +64,14 @@ const open = async (messages: ReturnType<typeof line>[], more: Partial<ProjectSu
   if (cloudMachineOff) snap.snapshot.machines = snap.snapshot.machines.map((m) => ({ ...m, status: "offline" as const }));
   act(() => {
     push(live());
-    push({ ...snap, snapshot: { ...snap.snapshot, projects: snap.snapshot.projects.map((p) => ({ ...p, ...more })) } });
+    push({
+      ...snap,
+      snapshot: {
+        ...snap.snapshot,
+        projects: snap.snapshot.projects.map((p) => ({ ...p, ...more })),
+        ...(opts.chatState === undefined ? {} : { chats: [{ projectRef: project, lastSeq: messages.length, needsYou: false, leadWorking: false, ...opts.chatState }] }),
+      },
+    });
     if (starting !== undefined) {
       push({ ...snap, snapshot: { ...snap.snapshot, projects: snap.snapshot.projects.map((p) => ({ ...p, ...more })), chats: [{ projectRef: project, lastSeq: 0, needsYou: false, leadWorking: true }] } });
       push({ t: "live", frame: { at: AT, full: true, lanes: [liveLane(leadLaneId(project), "working", { activity: { activity: starting, since: AT } })] } });
@@ -62,6 +79,7 @@ const open = async (messages: ReturnType<typeof line>[], more: Partial<ProjectSu
     layer.chat.open(projectKey(project));
   });
   for (let i = 0; i < 8; i++) await settle();
+  return layer;
 };
 const offered = () => [...dom.host.querySelectorAll("button")].map((b) => b.textContent).filter((t) => ([...STARTERS, ...NO_REPO_STARTERS] as readonly string[]).includes(t));
 
@@ -127,4 +145,30 @@ it("says why its lead couldn't start and what to ask it, never that it still rea
   expect(dom.host.textContent).toContain("Waiting for a computer. fleetd's computers are at capacity. It starts by itself once one is free, at ");
   expect([...dom.host.querySelectorAll("button")].map((b) => b.textContent)).toContain("Try again");
   expect(offered()).toEqual([...STARTERS]);
+});
+
+it("shows the stopped notice and button in an empty chat, and clears them once the account works", async () => {
+  const label = "The workspace's Claude key is out of credit. Add credit in the Anthropic Console (Billing), or use another key or model in Settings › AI & models. The bot goes on by itself once that's done.";
+  const stop = { why: "credit" as const, provider: "claude", line: "Claude key is out of credit" };
+  const waitEndedNotice = { at: AT, label, tone: "danger" as const, stop };
+  const layer = await open([], { simpleMode: true }, {}, undefined, false, [], { role: "owner", chatState: { needsYou: true, waitEndedNotice } });
+  expect(dom.host.textContent).toContain(label);
+  expect(dom.host.textContent).not.toContain("How can storefront help?");
+  expect(offered()).toEqual([]);
+  expect([...dom.host.querySelectorAll("button")].map((b) => b.textContent)).toContain("Open AI & models");
+
+  // Once the account works again, the stop notice clears and the empty chat returns to normal.
+  act(() => {
+    layer.store.setState({ chatStates: { [projectKey(project)]: { projectRef: project, lastSeq: 0, needsYou: false, leadWorking: false } } });
+  });
+  await settle();
+  expect(dom.host.textContent).not.toContain(label);
+  expect(dom.host.textContent).toContain("How can storefront help?");
+  expect(offered()).toEqual([...NO_REPO_STARTERS]);
+
+  // A member on a workspace key sees the notice without the button to change workspace settings.
+  dom.remount();
+  await open([], { simpleMode: true }, {}, undefined, false, [], { role: "member", chatState: { needsYou: true, waitEndedNotice } });
+  expect(dom.host.textContent).toContain(label);
+  expect([...dom.host.querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Open AI & models");
 });

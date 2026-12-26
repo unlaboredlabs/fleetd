@@ -640,9 +640,11 @@ export async function tryOpenaiKey(home: string, fetcher: Fetcher = fetch): Prom
 }
 
 /** What an OpenAI key's Test says of a key whose account has no credit left. */
-export const OPENAI_NO_CREDIT = "OpenAI says this account is out of credit. Add credit in OpenAI's platform (Settings › Billing), then test again.";
+export const OPENAI_NO_CREDIT =
+  "OpenAI says this account is out of credit. Add credit in OpenAI's platform (Settings › Billing). Bots go on by themselves after that, or Test starts them at once.";
 /** What it says of a key past the spending limit set on it or its project. */
-export const OPENAI_SPEND_LIMIT = "OpenAI says this key has reached its spending limit. Raise the limit in OpenAI's platform (the key's project › Limits), then test again.";
+export const OPENAI_SPEND_LIMIT =
+  "OpenAI says this key has reached its spending limit. Raise the limit in OpenAI's platform (the key's project › Limits). Bots go on by themselves after that, or Test starts them at once.";
 /** What it says of a key OpenAI doesn't know. */
 export const OPENAI_KEY_UNKNOWN = "OpenAI doesn't take this key: it is wrong, expired or revoked. Copy it again from OpenAI's platform.";
 

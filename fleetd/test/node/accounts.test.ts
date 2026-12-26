@@ -5,7 +5,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { HELPER, installDir, SDK_VERSION } from "../../src/node/actions/onepassword.ts";
-import { applyOpenaiKey, geminiVars, held, openaiVars, OPENAI_NO_CREDIT, tried, tryOpenaiKey } from "../../src/node/actions/accounts.ts";
+import { applyOpenaiKey, geminiVars, held, openaiVars, OPENAI_NO_CREDIT, OPENAI_SPEND_LIMIT, tried, tryOpenaiKey } from "../../src/node/actions/accounts.ts";
 import { KEY_NO_CREDIT, plainRefusal } from "../../src/hub/claude_accounts/refusal.ts";
 import { loadOrCreateBoxKey } from "../../src/node/identity.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
@@ -355,6 +355,14 @@ test("a key whose account has no credit fails its Test, though its endpoint list
     expect(broke.error).toContain("credit balance is too low");
     expect(broke.error).not.toContain("sk-broke");
     expect(plainRefusal(broke.error)).toBe(KEY_NO_CREDIT);
+    expect(KEY_NO_CREDIT).not.toMatch(/then test/i);
+    expect(KEY_NO_CREDIT).toMatch(/bots go on by themselves/i);
+    expect(KEY_NO_CREDIT).toMatch(/\bTest\b.*at once/i);
+    for (const msg of [OPENAI_NO_CREDIT, OPENAI_SPEND_LIMIT]) {
+      expect(msg).not.toMatch(/then test/i);
+      expect(msg).toMatch(/bots go on by themselves/i);
+      expect(msg).toMatch(/\bTest\b.*at once/i);
+    }
     expect(await ok("claude_account_test", { account: { kind: "hub" }, trial: { sealed: sealed("sk-good"), endpoint } })).toEqual({ kind: "claude_account_tested", ok: true });
     expect(await ok("claude_account_test", { account: { kind: "hub" }, trial: { sealed: sealed("sk-gateway"), endpoint } })).toEqual({ kind: "claude_account_tested", ok: true });
     // One message of one token on Haiku, each.
