@@ -13,7 +13,7 @@
 import { AI_SETTINGS, GROK_SETTINGS } from "../../shared/settings_path.ts";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
-import { access, mkdir, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { mkdirPrivate, readConfig } from "../config.ts";
 import { Storage } from "../storage.ts";
@@ -753,12 +753,14 @@ export class SessionService {
       || !!this.store.session(id)?.local.monitors?.some(watch => watch.untilMs > this.#now())));
   }
 
-  #checking(row: SessionRow): boolean {
+  /** Whether a pre-push check still runs in its worktree. Off the event loop: each idle session is asked every minute,
+   * and memory has let go of these small files by then. */
+  async #checking(row: SessionRow): Promise<boolean> {
     if (!row.local.branch || !row.local.baseRef || row.local.hosted) return false;
-    const dir = setup.gitDir(row.local.cwd);
-    if (!dir || !existsSync(join(dir, CHECK_PID_FILE))) return false;
+    const dir = await setup.gitDirOff(row.local.cwd);
+    if (!dir || (await readFile(join(dir, CHECK_PID_FILE)).catch(() => undefined)) === undefined) return false;
     const live = this.#live.get(row.summary.sessionId);
-    return !!recordedCheck(dir, readPrePush(row.local.cwd), live?.pid ?? 0, live?.link.registration.marker ?? "");
+    return !!recordedCheck(dir, () => readPrePush(row.local.cwd), live?.pid ?? 0, live?.link.registration.marker ?? "");
   }
 
   async #writerBusy(row: SessionRow, ended = false): Promise<boolean> {
@@ -899,11 +901,12 @@ export class SessionService {
     if (this.#stopping || this.#now() < this.#nextCachePrune) return;
     this.#nextCachePrune = this.#now() + 6 * 3600_000;
     await this.storage.pruneBunCaches(async (ids) => {
-      await Promise.all(ids.map((id) => this.store.load(id)));
-      return this.#stopping || ids.some((id) => {
+      const checking = await Promise.all(ids.map(async (id) => {
+        await this.store.load(id);
         const row = this.store.session(id);
-        return !row || this.#storageBusy(id) || this.#checking(row);
-      });
+        return !row || this.#checking(row);
+      }));
+      return this.#stopping || checking.includes(true) || ids.some((id) => !this.store.session(id) || this.#storageBusy(id));
     });
   }
 
@@ -4066,12 +4069,12 @@ exec /bin/sh "$@"
         const row = this.store.session(id);
         if (!row || row.summary.activeRunId) return;
         const limitMs = state.idleReapLimitMs(this.config.idleReapMs, this.#idleReapMs, hostedOf(row.local.hosted) !== undefined, row.local.role);
-        if (Date.now() - live.lastActive < limitMs || this.#checking(row) || this.screens?.holdsScreen(id)) return;
+        if (Date.now() - live.lastActive < limitMs || this.screens?.holdsScreen(id)) return;
         if ([...live.watching.values()].some(until => until > this.#now())) return;
         return row;
       };
       const row = idle();
-      if (!row || await this.#writerBusy(row) || !idle()) continue;
+      if (!row || await this.#writerBusy(row) || await this.#checking(row) || !idle()) continue;
       console.log(`${nowIso()} INFO reaping an idle claude process {"sessionId":"${id}"}`);
       live.closing = true;
       live.link.send(shutdown(REAP_GRACE_MS));
@@ -4620,12 +4623,13 @@ exec /bin/sh "$@"
     const live = this.#live.get(id);
     const row = this.store.session(id);
     if (!row) return { kind: "done" };
-    if (this.store.runs(id).some((r) => isActive(r.status))) return { kind: "done" };
+    const atWork = () => this.store.runs(id).some((r) => isActive(r.status));
+    if (atWork()) return { kind: "done" };
     if (live && [...live.watching.values()].some((until) => until > this.#now())) return { kind: "done" };
     if ((this.#session(id).local.monitors ?? []).some((m) => m.untilMs > this.#now())) return { kind: "done" };
-    if (this.screens?.holdsScreen(id) || this.#checking(row)) return { kind: "done" };
+    if (this.screens?.holdsScreen(id)) return { kind: "done" };
     const release = row.local.role === "worker" && row.local.branch && row.local.baseRef && !row.local.hosted && row.summary.worktreePath === row.local.cwd;
-    if (!release) return this.#stop(id, false, "its task ended");
+    if (!release) return (await this.#checking(row)) || atWork() ? { kind: "done" } : this.#stop(id, false, "its task ended");
     const pending = this.#releasing.get(id);
     if (pending) return pending;
     const stop = this.#stop(id, "release", "its task ended").finally(() => this.#releasing.delete(id));
@@ -4666,14 +4670,14 @@ exec /bin/sh "$@"
         if (local.role !== "worker" || !local.branch || !local.baseRef || local.hosted || local.superseded || summary.worktreePath !== local.cwd) continue;
         const { cwd, workspaceRoot } = local;
         const owner = scratchOwner(row);
-        const busy = () => this.#removing.has(owner) || this.storage.held(storageOwner(row)) || this.#storageBusy(owner) || this.#storageBusy(id) || this.#checking(row) || this.#hasSuccessor(row);
-        if (busy()) continue;
+        const busy = () => this.#removing.has(owner) || this.storage.held(storageOwner(row)) || this.#storageBusy(owner) || this.#storageBusy(id) || this.#hasSuccessor(row);
+        if (busy() || await this.#checking(row) || busy()) continue;
         const woken = new AbortController();
         const done = (async () => {
           if (await this.#writerBusy(row)) return;
           this.#looked.set(id, this.#now());
           await protectStorage(cwd, true);
-          if (busy()) return;
+          if (await this.#checking(row) || busy()) return;
           await worktree.freeOutputs(workspaceRoot, cwd, () => this.#outputsGone(id, row), woken.signal);
         })().catch((error) => console.info(`Storage kept ${cwd}: ${(error as Error).message}`));
         this.#freeing = { owner, woken, done };
@@ -4719,8 +4723,7 @@ exec /bin/sh "$@"
   async #stopSession(id: string, removeWorktree: boolean | "release", why: string, superseded: boolean, woken?: AbortSignal): Promise<SessionOutput> {
     // Removal is cleanup, not cancellation. A success tells the hub never to retry, so refuse before touching setup
     // or a pending recovery wake, and check again after waiting for the agent to exit.
-    const checkRemoval = () => {
-      if (!removeWorktree) return;
+    const refuse = (checking = false) => {
       woken?.throwIfAborted();
       const session = this.#session(id);
       if (this.storage.held(storageOwner(session))) throw invalid(`session ${id} is still in use`);
@@ -4732,18 +4735,26 @@ exec /bin/sh "$@"
       const shared = this.#takeovers.get(scratchOwner(session));
       if (shared?.some(other => other !== id && this.#usingScratch(other)))
         throw invalid(`session ${id} not removed: another session is still using its scratch directory`);
-      if (this.#checking(session)) throw invalid(`session ${id} not removed: a pre-push check is still running`);
+      if (checking) throw invalid(`session ${id} not removed: a pre-push check is still running`);
       if (this.#settingUp.has(id) || this.store.runs(id).some((r) => isActive(r.status)))
         throw invalid(`session ${id} not removed: it has an active run`);
       if (this.#held.includes(id)) throw invalid(`session ${id} not removed: a Monitor wake is pending`);
     };
-    checkRemoval();
+    const checkRemoval = async () => refuse(await this.#checking(this.#session(id)));
+    // A stop that removes nothing takes its place at once: what comes right behind it finds the agent closing.
+    if (removeWorktree) {
+      // What memory already refuses goes before the look at the disk: until this is over, nothing else starts there.
+      refuse();
+      const checking = await this.#checking(this.#session(id));
+      if (checking && removeWorktree === "release") return { kind: "done" };
+      refuse(checking);
+    }
     if (removeWorktree && this.#live.has(id)) {
       if (await this.#writerBusy(this.#session(id), removeWorktree === true)) {
         if (removeWorktree === "release") return { kind: "done" };
         throw invalid(`session ${id} not removed: a command is still using its home`);
       }
-      checkRemoval();
+      await checkRemoval();
     }
     // A stopped session (e.g. a moved task's stale thread stopped on reconnect) must never be woken by Monitor-lost recovery.
     this.#held = this.#held.filter((h) => h !== id);
@@ -4816,7 +4827,7 @@ exec /bin/sh "$@"
       if (removeWorktree === true && row.local.baseRef) throw invalid(`${row.local.cwd} not removed: a share link keeps its session's dev server running from it`);
       return { kind: "done" };
     }
-    checkRemoval();
+    if (removeWorktree) await checkRemoval();
     if (removeWorktree === "release") {
       const { workspaceRoot, cwd, branch } = row.local;
       if (branch && !this.#live.has(id)) {
@@ -4843,7 +4854,7 @@ exec /bin/sh "$@"
         },
         ...(woken ? { woken } : {}),
       };
-      checkRemoval();
+      await checkRemoval();
       let deleted = false;
       if (branch) {
         deleted = await worktree.remove(workspaceRoot, cwd, branch, baseRef, row.local.pushedHead, row.local.pushedBranch, (actual) => {
