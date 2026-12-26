@@ -20,6 +20,7 @@ const settings = () => import("../settings/SettingsScreen");
 const SettingsScreen = preloadable(() => settings().then((m) => m.SettingsScreen));
 /** Settings opens as a sheet over the app (Shell); the sheet ships in Settings' chunk. */
 export const SettingsSheet = preloadable(() => import("../settings/SettingsSheet").then((m) => m.SettingsSheet));
+export const MissingBot = preloadable(() => import("./MissingBot").then((m) => m.MissingBot));
 const ScreensPage = preloadable(() => import("../screensPage/ScreensPage").then((m) => m.ScreensPage));
 const FactoryScreen = preloadable(() => import("../factory/FactoryScreen").then((m) => m.FactoryScreen));
 const TimeScreen = preloadable(() => import("../time/TimeScreen").then((m) => m.TimeScreen));

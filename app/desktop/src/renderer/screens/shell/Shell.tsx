@@ -19,7 +19,6 @@ import { useMetricsSupport } from "../factory/support";
 import { useDockBadge, useMainProcess, useMenuState, useModHeld, useNotifications } from "./effects";
 import { useHubState } from "./hubFeed";
 import { useBotPlace } from "./botHub";
-import { MissingBot } from "./MissingBot";
 import { hubKey, HubScope, useData, useDataLayer, useHub, useHubs } from "../../src/data/react";
 import type { HubView } from "../../src/data/hubs";
 import { homeProject, nextWanting, projectId, routeOf, stepProject, type SidebarProject } from "./model";
@@ -32,7 +31,7 @@ import { HOME, listView, panelRoute, toHash, type ProjectKey, type Screen } from
 import { PanelHandleProvider, PanelSlot, panelUp, useProjectPanel } from "./panel";
 import { ConnectionBanner, needsOnboarding } from "../onboarding";
 import { Boundary } from "../../src/Boundary";
-import { ChatPool, preloadScreens, ScreenHost, screenPart, SettingsSheet } from "./screens";
+import { ChatPool, MissingBot, preloadScreens, ScreenHost, screenPart, SettingsSheet } from "./screens";
 import { Sidebar, SidebarTop } from "./Sidebar";
 import { useHeldRows, useSidebar, useSidebarBeside, type Sidebar as SidebarOwn } from "./sidebarState";
 import { BOTS_SECTION, showHub, shownRows, unfold, unfoldsFor, useFolded, useSidebarView, viewedHub } from "./sidebarLayout";
@@ -572,7 +571,9 @@ function Frame({ route, away, hubs, sidebar: ownSidebar, sheetHub, phone, lost }
           </div>
           <div className={s.screen} data-held={held || undefined}>
             {lost !== null ? (
-              <MissingBot looking={lost === "looking"} />
+              <Arriving fallback={null}>
+                <MissingBot looking={lost === "looking"} />
+              </Arriving>
             ) : stray ? null : shown.id === "home" && bare ? (
               <div data-screen="home.empty" style={{ display: "contents" }}>
                 <Arriving fallback={null}>

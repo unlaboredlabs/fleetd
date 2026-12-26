@@ -26,7 +26,7 @@ const soughtBot = (screen: Screen, said: HubSaid): string | null => {
 const lists = (hub: HubView, bot: string): boolean => bot in hub.layer.store.getState().projects;
 
 /** Whether a workspace's list isn't read yet, so it may still have the bot. */
-const isUnread = (hub: HubView): boolean => !hub.layer.store.getState().fresh;
+export const isUnread = (hub: HubView): boolean => !hub.layer.store.getState().fresh;
 
 /** The id of the workspace that has `bot`, `at`'s first; null while one is unread, undefined when none has it. */
 const find = (hubs: readonly HubView[], at: HubId, bot: string): HubId | null | undefined => {
@@ -34,17 +34,11 @@ const find = (hubs: readonly HubView[], at: HubId, bot: string): HubId | null | 
   return here?.id ?? (hubs.some(isUnread) ? null : undefined);
 };
 
-const follow = (hubs: readonly HubView[], onChange: () => void): (() => void) => {
+/** Calls `onChange` when any of these workspaces' lists change. */
+export const follow = (hubs: readonly HubView[], onChange: () => void): (() => void) => {
   const stops = hubs.map((h) => h.layer.store.subscribe(onChange));
   return () => stops.forEach((stop) => stop());
 };
-
-/** The names of the workspaces still to answer, in words; "" when all have. */
-export const useUnread = (hubs: readonly HubView[]): string =>
-  useSyncExternalStore(
-    useCallback((onChange: () => void) => follow(hubs, onChange), [hubs]),
-    () => new Intl.ListFormat("en", { type: "conjunction" }).format(hubs.filter(isUnread).map((h) => h.label)),
-  );
 
 /** Where the bot `screen` opens is; null when there is nothing to look for (one workspace, or the address names it). */
 export const useBotPlace = (hubs: readonly HubView[], screen: Screen, at: HubId, said: HubSaid): BotPlace | null => {
