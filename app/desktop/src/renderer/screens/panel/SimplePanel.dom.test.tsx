@@ -8,6 +8,7 @@ import { DataProvider } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
 import { UiProvider } from "../../ui";
 import { domRoot, fakeHub, settle, type Call } from "../dom.test-util";
+import { panelPresentation } from "../shell/routes";
 import { SimplePanel } from "./SimplePanel";
 
 vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "linux", fixture: null }));
@@ -151,6 +152,9 @@ it("lists a change only this person may merge under what needs them, with a way 
   act(() => first?.querySelector("button")?.click());
   expect(window.location.hash).toContain("acme/shop");
   expect(window.location.hash).toContain("7");
+  // It opens over the bot's one page, and its way back is to that page.
+  const view = (pr: { repo: string; number: number } | null) => panelPresentation({ tab: "prs", pr }, true);
+  expect([view({ repo: "acme/shop", number: 7 }), view(null)]).toEqual(["detail", "simple"]);
   // Nothing asked of GitHub while no change waits.
   calls.length = 0;
   await show([], [], { calls });
