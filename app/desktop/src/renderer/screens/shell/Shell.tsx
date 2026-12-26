@@ -50,6 +50,8 @@ import { onWeb } from "../../src/web";
 // chunk of its own, loaded once the first chat has shown.
 const MovedBanner = preloadable(() => import("../admin/MoveToCloud").then((m) => m.MovedBanner));
 preloadWhenIdle(MovedBanner);
+// What you put on a chat by hand, carried to its hub: loaded once the first chat has shown.
+const HandMarks = preloadable(() => import("./HandMarks").then((m) => m.HandMarks));
 // Masked replays and their question, only where fleetd's cloud lets usage be shared: a chunk loaded once the first chat
 // has shown.
 const Replays = preloadable(() => import("../../src/replay/Replays").then((m) => m.Replays));
@@ -176,7 +178,11 @@ const HubWatch = memo(function HubWatch({ open }: { open: ProjectKey | null }) {
   useEffect(() => publishRows(id, { projects, count, state }), [id, projects, count, state]);
   useEffect(() => () => dropRows(id), [id]);
   useNotifications(state.phase === "live");
-  return null;
+  return useShownYet(5_000) ? (
+    <Suspense fallback={null}>
+      <HandMarks open={open} />
+    </Suspense>
+  ) : null;
 });
 
 /**

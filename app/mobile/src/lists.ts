@@ -5,7 +5,7 @@
 // unit-tested.
 import { previewOf } from "./chatView";
 import { sealKey } from "./claude";
-import { botStage, cardOpen, chatItems, emptyChat, googleAsk, hasHidden, blockedStatus, isArchived, isChatVisible, leadLaneId, leadStart, notSent, requestWhat, rowSay, shellWord, stoppedOf, tilde, type BotStage, type Chat, type ChatItem, type ChatMessage, type CommandApprovalItem, type GoogleAsk, type HubError, type HumanRequest, type LeadStart, type ModelStop, type PersonRef, type ProjectChatState, type ProjectSummary, type Proposal, type RowLine, type Waiting } from "./desktop";
+import { botStage, cardOpen, chatItems, emptyChat, googleAsk, hasHidden, blockedStatus, isArchived, isChatVisible, leadLaneId, leadStart, notSent, QUESTIONS_DISMISS, questionsWait, requestWhat, rowSay, shellWord, stoppedOf, tilde, type BotStage, type Chat, type ChatItem, type ChatMessage, type CommandApprovalItem, type GoogleAsk, type HubError, type HumanRequest, type LeadStart, type ModelStop, type PersonRef, type ProjectChatState, type ProjectSummary, type Proposal, type RowLine, type Waiting } from "./desktop";
 import { unreadCount, type Prefs } from "./prefs";
 import { keyOf, newerCopy, sameJson, sayable, type Key, type State } from "./store";
 
@@ -363,6 +363,8 @@ export interface ChatRow extends Row {
   readonly unread: number;
   /** Marked unread by hand: a dot with no count. */
   readonly markedUnread: boolean;
+  /** Only its lead's questions light its dot, and the hub can dismiss them all: its menu does. */
+  readonly questions: boolean;
   /** The chat's newest seq, as the hub says: what Mark as Read reads up to. */
   readonly lastSeq: number;
 }
@@ -392,6 +394,7 @@ export const sameChatRow = (a: ChatRow, b: ChatRow): boolean =>
     a.muted === b.muted &&
     a.unread === b.unread &&
     a.markedUnread === b.markedUnread &&
+    a.questions === b.questions &&
     a.lastSeq === b.lastSeq);
 
 /**
@@ -400,13 +403,14 @@ export const sameChatRow = (a: ChatRow, b: ChatRow): boolean =>
  * and whether it's muted (its count goes grey). Archived projects are only under Archived, except while a card of
  * theirs waits. `pinned`: this hub's pins, in the person's order (prefs.ts pinsOf).
  */
-export const chatList = (s: Parameters<typeof lists>[0], prefs: Prefs, filter: Filter = "all", pinned: readonly Key[] = []): readonly ChatRow[] | undefined => {
+export const chatList = (s: Parameters<typeof lists>[0] & Partial<Pick<State, "hub">>, prefs: Prefs, filter: Filter = "all", pinned: readonly Key[] = []): readonly ChatRow[] | undefined => {
   const all = lists(s);
   if (all === undefined) return undefined;
   const pinnedRank = new Map<Key, number>();
   for (let i = 0; i < pinned.length; i++) pinnedRank.set(pinned[i]!, i);
   const mutedSet = new Set(prefs.muted);
   const unreadSet = new Set(prefs.unread);
+  const dismisses = s.hub?.phase === "live" && s.hub.features?.includes(QUESTIONS_DISMISS) === true;
   const rows = [...(filter === "archived" ? all.archived : [...all.needsYou, ...all.chats])]
     .map((r): ChatRow => {
       const held = knownChat(s, r.key)?.messages ?? [];
@@ -416,6 +420,7 @@ export const chatList = (s: Parameters<typeof lists>[0], prefs: Prefs, filter: F
         muted: mutedSet.has(r.key),
         unread: unreadCount(prefs, r.key, s.chatStates[r.key]?.lastSeq, held, s.me),
         markedUnread: unreadSet.has(r.key),
+        questions: dismisses && r.waiting?.kind === "reply" && questionsWait(s.chatStates[r.key], s.me),
         lastSeq: s.chatStates[r.key]?.lastSeq ?? 0,
       };
     })

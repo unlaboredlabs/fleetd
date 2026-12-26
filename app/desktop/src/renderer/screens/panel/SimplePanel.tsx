@@ -1,6 +1,7 @@
 import { ArrowUpRight, Circle, CircleDashed, CirclePause, FileText, Pin, Repeat2, Settings } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { agentsLine, nothingPending, readWaiting, requestsForMe, upcoming, waitingKey, workList, type Work } from "../../../shared/simplePanel";
+import { QUESTIONS_DISMISS } from "../../../shared/chatUnseen";
 import { stoppedOf } from "../../../shared/chatActivity";
 import type { BrowserSession } from "../../../shared/contracts";
 import { useData, useDataLayer, useToolQuery } from "../../src/data/react";
@@ -61,6 +62,7 @@ export function SimplePanel({ project, files }: { project: ProjectKey; files: bo
   const ready = useData((store) => !store.chatSends[key]?.some((send) => send.state.t === "sending"));
   const state = useData((store) => store.chatStates[key]);
   const messages = useData((store) => store.chats[key]?.messages);
+  const dismisses = useData((store) => store.features.includes(QUESTIONS_DISMISS));
   const screensOn = useData((store) => store.features.includes("browser_sessions"));
   const name = useData((store) => store.projects[key]?.title);
   const { me, administers, pending } = useHubRole();
@@ -122,9 +124,14 @@ export function SimplePanel({ project, files }: { project: ProjectKey; files: bo
                     ))}
                     {dismiss}
                   </div>
-                ) : <Button variant="link" onClick={() => goToMessage(key, request.id, request.part === undefined ? undefined : {
-                  id: request.id, part: request.part, quote: quoteOf(request.quote ?? request.title),
-                })}>{request.action} <ArrowUpRight /></Button>}
+                ) : (
+                  <div className={styles.choices}>
+                    <Button variant="link" onClick={() => goToMessage(key, request.id, request.part === undefined ? undefined : {
+                      id: request.id, part: request.part, quote: quoteOf(request.quote ?? request.title),
+                    })}>{request.action} <ArrowUpRight /></Button>
+                    {request.part !== undefined && dismisses ? dismiss : null}
+                  </div>
+                )}
               </div>
             );
           })}

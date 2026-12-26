@@ -22,7 +22,7 @@ export interface Want {
 export interface SidebarProject extends ProjectRow {
   /** Why it wants you now; undefined when it doesn't. */
   readonly want: Want | undefined;
-  /** The lead's chat has a message newer than the one you last saw there. */
+  /** The lead's chat has a message newer than the one you last saw there, or you marked it unread. */
   readonly unread: boolean;
   /** Its newest line (latest.ts): "You: ship it", "Asks for your approval"; empty while unknown or there is none. */
   readonly line: string;
@@ -60,7 +60,9 @@ export interface MarksIn {
   readonly blocked?: ReadonlyMap<string, string | undefined> | undefined;
   /** The chat seq last seen per "machineId/projectId" (data/seen.ts). */
   readonly seen?: Readonly<Record<string, number>> | undefined;
-  /** The project on screen: never unread. */
+  /** The chats you marked unread by hand, by "machineId/projectId". */
+  readonly unread?: ReadonlySet<string> | undefined;
+  /** The project on screen: unread only by hand. */
   readonly open?: ProjectKey | null | undefined;
   /** Each chat's newest line, by "machineId/projectId" (latest.ts). */
   readonly latest?: Readonly<Record<string, { readonly text: string; readonly at: string; readonly moved?: string | undefined; readonly person?: { readonly id: string; readonly name: string } | undefined; readonly waitsOn?: { readonly id: string; readonly name: string } | undefined }>> | undefined;
@@ -115,7 +117,7 @@ export const toSidebar = (rows: ReadonlyArray<ProjectRow> | undefined, marks: Ma
   for (const s of marks.sections ?? []) for (const c of s.chats) if (!section.has(projectId(c))) section.set(projectId(c), s.id);
   return rows?.map((r): SidebarProject => {
     const seen = marks.seen?.[r.key];
-    const unread = r.key !== open && r.lastSeq !== undefined && seen !== undefined && r.lastSeq > seen;
+    const unread = marks.unread?.has(r.key) === true || (r.key !== open && r.lastSeq !== undefined && seen !== undefined && r.lastSeq > seen);
     const latest = marks.latest?.[r.key];
     const at = latest?.moved ?? (latest !== undefined && latest.at !== "" ? latest.at : undefined) ?? (marks.lastAt?.[r.key] ?? r.project.lastActivityAt);
     const by = latest?.person;

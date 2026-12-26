@@ -7,13 +7,13 @@ import { createDataLayer } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
 import { UiProvider } from "../../ui";
-import { domRoot, fakeHub, settle } from "../dom.test-util";
+import { domRoot, fakeHub, settle, type Call } from "../dom.test-util";
 import { SimplePanel } from "./SimplePanel";
 
 vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "linux", fixture: null }));
 const dom = domRoot();
 
-const show = async (items: unknown[], automations: unknown[], more: { state?: object; orders?: unknown[]; waiting?: unknown[]; admin?: boolean } = {}) => {
+const show = async (items: unknown[], automations: unknown[], more: { state?: object; orders?: unknown[]; waiting?: unknown[]; admin?: boolean; features?: string[]; calls?: Call[] } = {}) => {
   const state = { projectRef: project, lastSeq: 0, needsYou: false, leadWorking: false, ...more.state };
   const answers: Record<string, unknown> = {
     orders_board: { orders: more.orders ?? [] },
@@ -22,7 +22,7 @@ const show = async (items: unknown[], automations: unknown[], more: { state?: ob
     automation_list: { automations },
     hub_info: { version: "0.9.0", protocol: 1, busy: [], admin: more.admin ?? false, people: 3, me: { personId: "p_me", name: "Sam", role: more.admin ? "owner" : "member", createdAt: AT } },
   };
-  const { hub, push } = fakeHub((tool) => Promise.resolve(tool in answers ? { ok: true as const, output: answers[tool] } : { ok: false as const, error: { code: "not_found", message: tool } }));
+  const { hub, push } = fakeHub((tool) => Promise.resolve(tool in answers ? { ok: true as const, output: answers[tool] } : { ok: false as const, error: { code: "not_found", message: tool } }), more.calls);
   const layer = createDataLayer(hub);
   await dom.render(
     <UiProvider>
@@ -32,7 +32,7 @@ const show = async (items: unknown[], automations: unknown[], more: { state?: ob
     </UiProvider>,
   );
   act(() => {
-    push(live());
+    push(live(more.features));
     push(snapshot(1));
     layer.store.setState({ chatStates: { [projectKey(project)]: state } });
   });
@@ -126,4 +126,17 @@ it("repeats only the question of a long bubble", async () => {
   const text = "I can't look at it yet: the App has no access to `acme/shop`. Is that the exact name?";
   await show([], [], { state: { needsYou: true, lastSeq: 1 }, waiting: [{ messageId: "M1", projectRef: project, seq: 1, author: "lead", state: "final", text, createdAt: AT }] });
   expect(dom.host.querySelector("section")?.textContent).toBe("Needs youIs that the exact name?Reply in chat ");
+});
+
+it("dismisses a question the bot asked in its own words, on a hub that can", async () => {
+  const calls: Call[] = [];
+  const asked = { state: { needsYou: true, lastSeq: 1 }, waiting: [{ messageId: "M1", projectRef: project, seq: 1, author: "lead", state: "final", text: "Which hall do you want?", createdAt: AT }] };
+  const buttons = () => [...dom.host.querySelectorAll<HTMLElement>("section button")].map((b) => b.textContent.trim());
+  await show([], [], asked);
+  expect(buttons()).toEqual(["Reply in chat"]);
+  await show([], [], { ...asked, features: ["questions_dismiss"], calls });
+  expect(buttons()).toEqual(["Reply in chat", "Dismiss"]);
+  act(() => [...dom.host.querySelectorAll<HTMLElement>("section button")].at(-1)?.click());
+  await settle();
+  expect(calls.filter((c) => c.tool === "chat_ask_dismiss").map((c) => c.input)).toEqual([{ projectRef: project, messageId: "M1", part: 0 }]);
 });

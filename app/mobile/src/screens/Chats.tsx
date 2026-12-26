@@ -8,7 +8,7 @@
 // and the filters in the header (Android: a row of chips over the list). Swipe a row right to mark it read or unread or to pin it, left to mute
 // it, as a chat swipes in Messages (ui/SwipeRow.tsx); hold it or a pinned avatar for the same in iOS's own menu
 // (ui/HoldMenu.tsx). A filter or a search shows the pinned chats as rows. Pins are kept per person on the hub
-// (pins.ts), and so is how far each chat was read (reads.ts); mute and a chat marked unread live on this phone (prefs.ts). Search finds chats by name, messages by their words (search.ts), and what the hub finds: reports, files and older messages (Found.tsx). Pulling down reads
+// (pins.ts), and so is how far each chat was read (reads.ts); and marked unread; mute lives on this phone (prefs.ts). Search finds chats by name, messages by their words (search.ts), and what the hub finds: reports, files and older messages (Found.tsx). Pulling down reads
 // the hub again. Under the pins, the chats in none of the person's sections come first, then each section under its
 // quiet label (Sections.tsx), which folds it at a tap; a chat's hold menu moves it to one. A filter or a search is a
 // flat list, with no labels. Beside the chat (src/split.ts), a row opens its chat in the other pane, marked while it's open.
@@ -37,7 +37,7 @@ import { ownSection, sectionLines, type SectionLine } from "../sections";
 import { splitOf, type Strip } from "../split";
 import { diskMeImage, type MeImageDrawn } from "../cacheStore";
 import { lineWords, useRun, type ChatMessage } from "../desktop";
-import type { Key } from "../store";
+import { refOf, type Key } from "../store";
 import { shape, space, type, useTheme } from "../theme";
 import { searchColors } from "../ui/searchColors";
 import { archiveWords, UNDO_MS } from "../archive";
@@ -389,10 +389,29 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
   useAnnounce(archivedLine?.text);
   const archiveItem = (row: ChatRow): MenuItem => ({ label: archiveWords(row.project.title, row.archived).label, icon: "archive", onPress: () => archive(row) });
   const hideItem = (row: ChatRow) => sectionMenus.hideItem(row, row.pinned ? () => pin(row) : undefined);
-  const holdActions = (row: ChatRow): readonly MenuItem[] => [...rowActions(row, pin), sectionMenus.moveItem(row), hideItem(row), archiveItem(row)];
+  // Beside Mark as Read: puts away what its lead asked, answering nothing. An approval, a sign-in or a secret stays.
+  const dismissItem = (row: ChatRow): readonly MenuItem[] =>
+    row.questions
+      ? [
+          {
+            label: "Dismiss Questions",
+            icon: "close",
+            onPress: () =>
+              void session.call("chat_ask_dismiss", { projectRef: refOf(row.key), through: row.lastSeq }).then((r) => {
+                if (r.ok) return haptics.success();
+                haptics.warning();
+                Alert.alert("Couldn’t dismiss its questions", errorWords(r.error));
+              }),
+          },
+        ]
+      : [];
+  const holdActions = (row: ChatRow): readonly MenuItem[] => {
+    const [read, ...rest] = rowActions(row, pin);
+    return [read, ...dismissItem(row), ...rest, sectionMenus.moveItem(row), hideItem(row), archiveItem(row)];
+  };
   // What a row does, as the list is now: one object for good, so a row draws again only when its own chat changed.
-  const rowActs = useRef<RowActs>({ open: () => undefined, pin, more: () => [] });
-  rowActs.current = { open: (key, messageId) => open(key, messageId), pin, more: (row) => [sectionMenus.moveItem(row), hideItem(row), archiveItem(row)] };
+  const rowActs = useRef<RowActs>({ open: () => undefined, pin, menu: () => [] });
+  rowActs.current = { open: (key, messageId) => open(key, messageId), pin, menu: holdActions };
   // A change to the sections the hub refused is taken back: a quiet line over the list says why, for a while.
   const [refused, setRefused] = useState<string>();
   useEffect(
@@ -952,11 +971,11 @@ const rowActions = (row: ChatRow, pin: (row: ChatRow) => void): readonly [MenuIt
 /** The swiped row's symbols: the menu's, filled, as Messages' circles draw them. */
 const FILLED: Partial<Record<IconName, IconName>> = { read: "readFill", unread: "unreadFill", pin: "pinned", unpin: "unpinFill", mute: "muteFill", unmute: "unmuteFill" };
 
-/** What a row does: open its chat, pin it, and what its hold menu offers after read, pin and mute. */
+/** What a row does: open its chat, pin it, and what its hold menu offers. */
 interface RowActs {
   readonly open: (key: Key, messageId?: string) => void;
   readonly pin: (row: ChatRow) => void;
-  readonly more: (row: ChatRow) => readonly MenuItem[];
+  readonly menu: (row: ChatRow) => readonly MenuItem[];
 }
 
 const sameSwipingChat = (a: { row: ChatRow; open: boolean; acts: object }, b: typeof a): boolean =>
@@ -964,7 +983,7 @@ const sameSwipingChat = (a: { row: ChatRow; open: boolean; acts: object }, b: ty
 
 /**
  * A chat row that swipes, as in Messages: right for read (blue, a full swipe's) and pin (orange), left for mute
- * (indigo, a full swipe's too). `more`: what its hold menu offers after those (Move to Section…, Hide or Unhide, Archive).
+ * (indigo, a full swipe's too). Held, its menu offers those and the rest (Dismiss Questions, Move to Section…, Hide or Unhide, Archive).
  */
 /**
  * `open`: its chat is open in the pane beside the list, which marks it as Messages on an iPad does. It draws again only
@@ -974,9 +993,7 @@ const SwipingChat = memo(function SwipingChat({ row, open, acts: latest }: { row
   const t = useTheme();
   // Opening and pinning go through the list as it is now, which a row drawn earlier doesn't hold.
   const onPress = () => latest.current.open(row.key);
-  const more = latest.current.more(row);
-  const acts = rowActions(row, (r) => latest.current.pin(r));
-  const [read, pin, mute] = acts;
+  const [read, pin, mute] = rowActions(row, (r) => latest.current.pin(r));
   // Read out with names where its preview holds fleetd's ids, as the preview shows them.
   const label = useSpoken(rowLabel(row));
   const swipe = (a: MenuItem, color: string): SwipeAction => ({ label: a.label, icon: FILLED[a.icon] ?? a.icon, color, onPress: a.onPress });
@@ -984,7 +1001,7 @@ const SwipingChat = memo(function SwipingChat({ row, open, acts: latest }: { row
     <SwipeRow id={row.key} leading={[swipe(read, t.blue), swipe(pin, t.orange)]} trailing={[swipe(mute, t.indigo)]}>
       {(tap) => (
         <HoldMenu
-          items={[...acts, ...more]}
+          items={latest.current.menu(row)}
           radius={ROW_RADIUS}
           color={t.bg}
           onPress={tap(onPress)}

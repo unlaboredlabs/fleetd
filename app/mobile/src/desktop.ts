@@ -10,7 +10,9 @@
 export { BOTS_EACH, botsOf, withBotOrders } from "../../desktop/src/shared/bots";
 export { twinLines } from "../../desktop/src/shared/twins";
 export { inARow } from "../../desktop/src/shared/inARow";
-export { cardOpen, wroteHere } from "../../desktop/src/shared/chatUnseen";
+export { cardOpen, CHAT_UNREAD, QUESTIONS_DISMISS, wroteHere } from "../../desktop/src/shared/chatUnseen";
+export { questionsWait } from "../../desktop/src/shared/questionsWait";
+export { greeting, questionParts } from "../../desktop/src/shared/chatQuestions";
 export { hostNames, hostOf, projectHosts, prUrl, repoText } from "../../desktop/src/shared/gitHost";
 export { onlyHello, showBlock, SIMPLE_DESCRIPTION } from "../../desktop/src/shared/simpleBot";
 export { agentsLine, nothingPending, readWaiting, requestsForMe, upcoming, waitingKey, workList } from "../../desktop/src/shared/simplePanel";

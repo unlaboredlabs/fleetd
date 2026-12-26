@@ -1,15 +1,18 @@
-// A bot's menu, from its row or pin in the sidebar: Open, pins, sections, Rename, its settings, Copy path, Archive, and
+// A bot's menu, from its row or pin in the sidebar: Open, Mark as unread, Dismiss questions, pins, sections, Rename, its settings, Copy path, Archive, and
 // Delete for an admin. Drawn only once it opens, so it loads after the first chat has shown; what it changes and the
 // dialogs it opens are the list's (Sidebar.tsx useBotMenu).
 import { Plus } from "lucide-react";
 import type { ChatSection, ProjectRef } from "../../../shared/contracts";
 import { RUNNER_ID } from "../../../shared/providers";
 import { SECTIONS_MAX } from "../../../shared/sectionList";
-import { useDataLayer } from "../../src/data/react";
+import { CHAT_UNREAD, QUESTIONS_DISMISS } from "../../../shared/chatUnseen";
+import { questionsWait } from "../../../shared/questionsWait";
+import { useData, useDataLayer } from "../../src/data/react";
 import { ContextMenuCopy, ContextMenuItem, ContextMenuRadioGroup, ContextMenuRadioItem, ContextMenuSeparator, ContextMenuSub, toast } from "../../ui";
 import type { ProjectTarget } from "../projects/actions";
 import { isArchived } from "../projects/model";
 import type { RemoveTarget } from "../projects/RemoveProjectDialog";
+import { markUnread } from "./HandMarks";
 import { projectId as idOf, routeOf } from "./model";
 import type { Naming } from "./SectionLabel";
 import { hideChat, isHidden, moveChat, ownSection, roomForSection, sectionOf } from "./sections";
@@ -33,9 +36,23 @@ interface BotMenuProps {
 export function BotMenu({ p, sections, locked, change, onOpen, onPin, onUnpin, onNaming, onRename, onSettings, onDelete }: BotMenuProps) {
   const layer = useDataLayer();
   const { machineId, projectId, title, workspaceRoot } = p.project;
+  const chat = useData((s) => s.chatStates[idOf(p.project)]);
+  const me = useData((s) => s.me);
+  const marks = useData((s) => s.features.includes(CHAT_UNREAD));
+  const dismisses = useData((s) => s.features.includes(QUESTIONS_DISMISS));
+  const lastSeq = chat?.lastSeq ?? 0;
+  const failed = (title: string) => (why: string | undefined) => why === undefined || toast({ title, description: why, tone: "danger" });
   return (
     <>
       <ContextMenuItem onSelect={onOpen}>Open</ContextMenuItem>
+      {marks && lastSeq > 0 ? (
+        <ContextMenuItem onSelect={() => void markUnread(layer, routeOf(p), lastSeq, !p.unread).then(failed("Couldn’t mark that chat"))}>{p.unread ? "Mark as read" : "Mark as unread"}</ContextMenuItem>
+      ) : null}
+      {dismisses && p.want?.word === "reply" && questionsWait(chat, me) ? (
+        <ContextMenuItem onSelect={() => void layer.call("chat_ask_dismiss", { projectRef: routeOf(p), through: lastSeq }).then((out) => failed("Couldn’t dismiss its questions")(out.ok ? undefined : out.error.message))}>
+          Dismiss questions
+        </ContextMenuItem>
+      ) : null}
       <ContextMenuItem onSelect={p.pinned ? onUnpin : onPin}>{p.pinned ? "Unpin" : "Pin to top"}</ContextMenuItem>
       <MoveToSection sections={sections} chat={routeOf(p)} title={title} onMove={(to) => change((now) => moveChat(now, routeOf(p), to))} onNew={onNaming} />
       {isHidden(sections, routeOf(p)) ? (

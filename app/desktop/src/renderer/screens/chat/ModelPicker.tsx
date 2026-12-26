@@ -1,15 +1,17 @@
-import { ChevronRight } from "lucide-react";
-import { Fragment, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { Suspense, useId, useState, type KeyboardEvent } from "react";
 import type { AiChipModel, AiPreset, ModelChip } from "../../../shared/contracts";
 import { useData, useToolQuery } from "../../src/data/react";
 import { modelLabel, modelName, modelWords } from "../../../shared/modelLabel";
-import { cx, Text } from "../../ui";
+import { preloadable, preloadWhenIdle } from "../../ui";
 import { chipText, offered } from "./modelChips";
-import s from "./mentionPicker.module.css";
+
+// The list itself comes after the first chat, once the app is idle, as the `$` and `@` lists do.
+const ModelListView = preloadable(() => import("./ModelList").then((m) => m.ModelList));
+preloadWhenIdle(ModelListView);
 
 type Step = { kind: "Models" } | { kind: "Effort" | "Speed"; chip: ModelChip };
 type Picker = { start: number; end: number; query: string; step: Step; index: number };
-type Choice = { group: string; title: string; detail?: string; chip: ModelChip; model: AiChipModel; next?: Step; query?: string };
+export type Choice = { group: string; title: string; detail?: string; chip: ModelChip; model: AiChipModel; next?: Step; query?: string };
 
 const matches = (label: string, word: string) => label.toLowerCase().includes(word);
 
@@ -75,13 +77,7 @@ export function useModelPicker(apply: (start: number, end: number, chip: ModelCh
   const ready = enabled && !catalog.isPending && !presets.isPending;
   const rows = ready ? choices(picker, catalog.data?.models ?? [], presets.data?.presets ?? []) : [];
   const index = Math.min(picker?.index ?? 0, rows.length - 1);
-  const selected = useRef<HTMLLIElement>(null);
   const listId = useId();
-  useLayoutEffect(() => {
-    const option = selected.current;
-    if (index === 0 && option?.parentElement) option.parentElement.scrollTop = 0;
-    else option?.scrollIntoView({ block: "nearest" });
-  }, [index, picker?.step]);
   const refreshingEmptyCatalog = !catalog.data?.models.length && catalog.isFetching;
   if (picker && (!available || (ready && !rows.length && !refreshingEmptyCatalog))) setPicker(undefined);
 
@@ -124,28 +120,10 @@ export function useModelPicker(apply: (start: number, end: number, chip: ModelCh
     event.stopPropagation();
     return true;
   };
-  const popup = rows.length ? (
-    <ul className={cx(s.list, s.models)} id={listId} role="listbox" aria-label="Model picker">
-      {rows.map((row, position) => (
-        <Fragment key={`${row.group}:${row.title}:${row.model.model}`}>
-          {row.group !== rows[position - 1]?.group ? <li role="presentation" className={cx(s.group, position > 0 && s.groupGap)}>{row.group}</li> : null}
-          <li
-            id={`${listId}-${position}`}
-            role="option"
-            aria-selected={position === index}
-            data-active={position === index || undefined}
-            className={s.option}
-            ref={position === index ? selected : undefined}
-            onMouseMove={() => { if (picker && index !== position) setPicker({ ...picker, index: position }); }}
-            onMouseDown={(event) => { event.preventDefault(); choose(row); }}
-          >
-            <Text size="sm" className={s.name}>{row.title}</Text>
-            {row.detail ? <Text size="xs" tone="quiet" className={s.name}>{row.detail}</Text> : null}
-            {row.next ? <ChevronRight className={s.next} size={14} aria-hidden /> : null}
-          </li>
-        </Fragment>
-      ))}
-    </ul>
+  const popup = picker && rows.length ? (
+    <Suspense fallback={null}>
+      <ModelListView id={listId} rows={rows} index={index} step={picker.step} point={(to) => setPicker({ ...picker, index: to })} choose={choose} />
+    </Suspense>
   ) : null;
   const aria = popup ? { "aria-controls": listId, "aria-activedescendant": `${listId}-${index}`, "aria-autocomplete": "list" as const } : {};
   return { popup, input, onKeyDown, close, aria };

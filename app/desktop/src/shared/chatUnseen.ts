@@ -19,7 +19,7 @@ export interface UnseenView {
   readonly seen?: number | undefined;
   /** Hidden, archived, or muted on this phone: its new messages don't count, a card does. */
   readonly quiet?: boolean;
-  /** Marked unread by hand on this phone. */
+  /** Marked unread by hand. */
   readonly markedUnread?: boolean;
 }
 
@@ -44,3 +44,8 @@ export const countsOnIcon = (chat: UnseenChat | undefined, view: UnseenView): bo
  */
 export const wroteHere = (m: Pick<ChatMessage, "author" | "person" | "mentionFrom" | "history">, me: string): boolean =>
   m.author === "human" && m.person?.personId === me && m.mentionFrom === undefined && m.history === undefined;
+
+/** What the hub says it serves (its features): a question in the lead's own words, and a chat's all at once, can be dismissed. */
+export const QUESTIONS_DISMISS = "questions_dismiss";
+/** And: it keeps a chat marked unread by hand, on every device. */
+export const CHAT_UNREAD = "chat_unread";

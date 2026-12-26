@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef } from "react";
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
-import { nothingPending, readWaiting, requestsForMe, stoppedOf, upcoming, waitingKey, workList, type AgentRow, type ProjectSummary } from "../../desktop";
+import { nothingPending, QUESTIONS_DISMISS, readWaiting, requestsForMe, stoppedOf, upcoming, waitingKey, workList, type AgentRow, type ProjectSummary } from "../../desktop";
 import { shallowEqual, useHubSelect, useSession, type ChatInfoProps } from "../../hubContext";
 import { keyOf, refOf } from "../../projectKey";
 import { chatScreens } from "../../screen";
@@ -50,6 +50,7 @@ export function SimpleInfo({ project, navigation }: { project: ProjectSummary; n
   const meRole = slice?.meRole;
   const screens = slice?.screens;
   const live = hub.phase === "live";
+  const dismisses = live && hub.features?.includes(QUESTIONS_DISMISS) === true;
   const ready = live && !sends?.some((send) => send.state.t === "sending");
   const messages = chatMessages ?? latest ?? [];
   const version = waitingKey(chat, messages);
@@ -161,7 +162,7 @@ export function SimpleInfo({ project, navigation }: { project: ProjectSummary; n
                     <Text style={[type.subhead, styles.label, { color: theme.accent }]}>{option}</Text>
                   </Pressable>
                 )) : <Button kind="plain" label={request.action} onPress={() => open(request.id)} />}
-                {request.connect || request.options?.length ? <DismissAsk chatKey={key} messageId={request.id} part={request.part ?? 0} disabled={!ready} onDismiss={waiting.reload} /> : null}
+                {request.connect || request.options?.length || (request.part !== undefined && dismisses) ? <DismissAsk chatKey={key} messageId={request.id} part={request.part ?? 0} disabled={!ready} onDismiss={waiting.reload} /> : null}
               </View>
             </View>
           ))}

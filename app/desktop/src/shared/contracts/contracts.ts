@@ -3146,10 +3146,13 @@ export type ChatFileVersion = {
   version: number;
 };
 
+/** One question (`messageId` and `part`), or every one that waits on the caller up to `through`. Approvals and secrets stay. */
 export type ChatAskDismissInput = {
-  messageId: ChatMessageId;
-  part: number;
+  messageId?: ChatMessageId;
+  part?: number;
   projectRef: ProjectRef;
+  /** The newest message `seq` the person has: a question that came since stays. */
+  through?: number;
 };
 
 export type ChatAskDismissOutput = {
@@ -3667,6 +3670,8 @@ export type ChatRead = {
   projectRef: ProjectRef;
   /** The newest message `seq` they have seen there. It only moves forward. */
   seq: number;
+  /** They marked it unread by hand. A set that moves `seq` forward without it clears it. */
+  unread?: boolean;
 };
 
 /** `chat.reads`: whose read marks moved. */

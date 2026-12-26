@@ -1,5 +1,5 @@
-// `chat_reads_get` and `chat_reads_set`: how far a person has read each chat, the same on each of their devices. A set
-// that moves a mark announces `chat.reads`, which only that person's devices see.
+// `chat_reads_get` and `chat_reads_set`: how far a person has read each chat and which they marked unread by hand, the same on
+// each of their devices. A set that changes a mark announces `chat.reads`, which only that person's devices see.
 import type { ChatRead, ChatReadsSetInput, ProjectRef } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
@@ -46,12 +46,12 @@ export function register(tools: Registry): void {
       );
       let moved = false;
       const kept = new Map<string, ChatRead>();
-      for (const { projectRef: r, seq } of input.reads) {
+      for (const { projectRef: r, seq, unread } of input.reads) {
         if (!has(r)) continue;
         // Never past what the chat holds: a mark from before the hub was restored would hide what comes next.
         const upTo = Math.min(seq, newest.get(r.machineId, r.projectId)?.seq ?? 0);
-        if (putRead(conn, person, r, upTo)) moved = true;
-        kept.set(id(r), { projectRef: { machineId: r.machineId, projectId: r.projectId }, seq: readOf(conn, person, r) ?? upTo });
+        if (putRead(conn, person, r, upTo, unread)) moved = true;
+        kept.set(id(r), readOf(conn, person, r) ?? { projectRef: { machineId: r.machineId, projectId: r.projectId }, seq: upTo });
       }
       return { reads: [...kept.values()], moved };
     });

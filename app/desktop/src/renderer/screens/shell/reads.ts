@@ -1,5 +1,6 @@
 // What you have seen in each chat, kept with your other devices, and the number it makes on the app's icon. The marks
-// are the hub's (chat_reads_get / _set): the newest message you have seen in each chat, moving forward only. This app
+// are the hub's (chat_reads_get / _set): the newest message you have seen in each chat, moving forward only,
+// and the chats you marked unread by hand (HandMarks.tsx), which stay so until you open one. This app
 // keeps its own too (data/seen.ts), so a chat you open is read at once and stays read offline; the two meet here: the
 // hub's newer ones are taken over, and this app's newer ones go up, many in one call. A chat neither has a mark for
 // starts read, not as a backlog of unread, once the hub has said it has none. The icon's number is the chats with
@@ -49,7 +50,7 @@ const subscribe = (w: () => void) => {
   watchers.add(w);
   return () => watchers.delete(w);
 };
-const useHere = (): boolean => useSyncExternalStore(subscribe, () => here && document.visibilityState === "visible");
+export const useHere = (): boolean => useSyncExternalStore(subscribe, () => here && document.visibilityState === "visible");
 
 /** What the hub is known to hold of each chat, by project key: its answers, and what it took from here since. */
 const known = new WeakMap<DataLayer, Map<string, number>>();
@@ -60,9 +61,15 @@ const knownOf = (layer: DataLayer): Map<string, number> => {
 };
 
 /** The hub's marks as last read: undefined until it answers, null when it keeps none (from before the marks). */
-const useHubReads = () => {
+export const useHubReads = () => {
   const { data, error } = useToolQuery("chat_reads_get", NONE);
   return data !== undefined ? data.reads : error instanceof CallError && lacksTool(error.error) ? null : undefined;
+};
+
+/** The chats you marked unread by hand, on any device, by project key. */
+export const useMarkedUnread = (): ReadonlySet<string> => {
+  const reads = useHubReads();
+  return useMemo(() => new Set(reads?.flatMap((r) => (r.unread === true ? [projectId(r.projectRef)] : []))), [reads]);
 };
 
 /**
@@ -90,6 +97,7 @@ export const useChatReads = (rows: readonly ProjectRow[] | undefined, openKey: s
   const live = useData((s) => s.fresh && s.hub.phase === "live");
   const atWindow = useHere();
   const reads = useHubReads();
+  const marked = useMarkedUnread();
   useEffect(() => {
     if (sure && me !== undefined) adoptSeen(hub, me);
   }, [sure, hub, me]);
@@ -159,11 +167,12 @@ export const useChatReads = (rows: readonly ProjectRow[] | undefined, openKey: s
     (event: HubEvent) => {
       if (event.type !== "chat.message" || me === undefined) return;
       const data = eventData(event as HubEventOf<"chat.message">);
-      if (data?.message !== undefined && wroteHere(data.message, me)) markSeen({ [seenKey(me, hubKey(hub, projectId(data.projectRef)))]: data.seq });
-      // Too big for the event to say who wrote it: the hub's own mark does.
-      else if (data?.author === "human" && data.message === undefined) void layer.queryClient.invalidateQueries({ queryKey: ["call", "chat_reads_get"] });
+      const mine = data?.message !== undefined && wroteHere(data.message, me);
+      if (mine) markSeen({ [seenKey(me, hubKey(hub, projectId(data.projectRef)))]: data.seq });
+      // Too big for the event to say who wrote it: the hub's own mark does, as it does that one marked unread is read by it.
+      if (mine ? marked.has(projectId(data.projectRef)) : data?.author === "human" && data.message === undefined) void layer.queryClient.invalidateQueries({ queryKey: ["call", "chat_reads_get"] });
     },
-    [hub, layer, me],
+    [hub, layer, me, marked],
   );
   useHubEvents(onEvent);
   return seen;
@@ -176,6 +185,7 @@ export const useIconCount = (open: ProjectKey | null): number | undefined => {
   const chats = useData((s) => s.chatStates);
   const me = useData((s) => s.me);
   const reads = useHubReads();
+  const marked = useMarkedUnread();
   const { hub } = useDataLayer();
   const all = useSeen();
   const sections = useSections();
@@ -192,6 +202,6 @@ export const useIconCount = (open: ProjectKey | null): number | undefined => {
       const marks = [seenIn(all, me, hubKey(hub, r.key)), theirs.get(r.key), r.key === reading ? r.lastSeq : undefined].filter((n) => n !== undefined);
       return marks.length === 0 ? undefined : Math.max(...marks);
     };
-    return rows.filter((r) => countsOnIcon(chats[r.key], { me, seen: seenOn(r), quiet: isArchived(r.project) || hidden.has(r.key) })).length;
-  }, [reads, today, rows, chats, me, all, sections, reading, hub]);
+    return rows.filter((r) => countsOnIcon(chats[r.key], { me, seen: seenOn(r), quiet: isArchived(r.project) || hidden.has(r.key), markedUnread: marked.has(r.key) })).length;
+  }, [reads, today, rows, chats, me, all, sections, reading, hub, marked]);
 };

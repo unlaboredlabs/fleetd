@@ -1,6 +1,7 @@
-// The questions you hid from a chat's top bar (its ×): per chat, the lead message whose questions the bar stops
-// saying, until the lead asks in a newer one. This app's own memory, not the hub's, so it lives in localStorage and
-// lasts across restarts, as Activity's seen marks do (screens/activity/seen.ts).
+// The questions you dismissed from a chat's top bar (its ×): per chat, the lead message whose questions the bar and the
+// row's dot stop saying at once, offline too, until the hub has dismissed them for each of your devices (shell/HandMarks.tsx)
+// and the chat waits on nobody. A hub from before it could leaves them hidden here alone, until the lead asks in a
+// newer message.
 import { useMemo, useSyncExternalStore } from "react";
 
 const KEY = "fleetd.hiddenWaits";
@@ -36,8 +37,13 @@ const current = () => {
 };
 
 /** Hides the questions of `message` in `chat` ("<machine>/<project>"). Without storage it lasts the window. */
-export const hideWait = (chat: string, message: string, through = 0): void => {
-  const next = JSON.stringify({ ...parse(current()), [chat]: { message, through } });
+export const hideWait = (chat: string, message: string, through = 0): void => save({ ...parse(current()), [chat]: { message, through } });
+
+/** Forgets what was hidden in `chat`: it waits on nothing any more. */
+export const forgetWait = (chat: string): void => save(Object.fromEntries(Object.entries(parse(current())).filter(([key]) => key !== chat)));
+
+const save = (marks: Readonly<Record<string, HiddenWait>>): void => {
+  const next = JSON.stringify(marks);
   try {
     window.localStorage.setItem(KEY, next);
     held = undefined;

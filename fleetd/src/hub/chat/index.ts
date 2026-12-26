@@ -71,6 +71,7 @@ import {
   MERGE_READY_SOURCE,
   mergeAskOver,
   postedByHub,
+  putAway,
   waitingQuestions,
   waitsFor,
 } from "./rules.ts";
@@ -1714,28 +1715,47 @@ export class Chat {
     }
   }
 
+  /** Dismisses what part `part` of `message` still asks, a card or the lead's own words, and tells the lead. False when it no longer waits. */
   dismissAsk(message: ChatMessage, part: number): boolean {
-    const { projectRef, messageId } = message;
     const own = message.parts?.[part];
     // An offered Connect card shows its button however much was written since.
-    const card = own && offersConnect(own) ? own : waitingQuestions(this.asked(projectRef)).find((candidate) => candidate.messageId === messageId)?.parts?.[part];
-    if (card?.block?.kind !== "ask" || card.dismissed) return false;
+    const open = own && offersConnect(own) ? message : waitingQuestions(this.asked(message.projectRef)).find((m) => m.messageId === message.messageId);
+    return this.dismissed(message.projectRef, open ? this.dismiss(open, part) : []);
+  }
+
+  /**
+   * Dismisses every question up to `through` that lights this chat's dot for `person` (anyone's, without one), as one
+   * line to the lead. An approval, a sign-in, a secret and a held memory line stay: only their own card ends them.
+   */
+  dismissQuestions(r: ProjectRef, through: number, person?: PersonId): boolean {
+    const theirs = ({ for: who }: ChatMessage) => who === undefined || person === undefined || who.personId === person || !this.onHub(who.personId);
+    const open = waitingQuestions(this.asked(r)).filter((m) => m.seq <= through && theirs(m));
+    return this.dismissed(r, open.flatMap((m) => this.dismiss(m)));
+  }
+
+  private dismissed(r: ProjectRef, asked: string[]): boolean {
+    if (asked.length === 0) return false;
+    leadWakes(this.hub).trigger(r, { kind: "line", line: "event", text: dismissedAskWake(...asked) });
+    return true;
+  }
+
+  /** Marks what `open`, a message as `waitingQuestions` gives it, still asks (in part `only`) dismissed. The words of each. */
+  private dismiss(open: ChatMessage, only?: number): string[] {
+    const { machineId, projectId } = open.projectRef;
+    const { words, over } = putAway(open, only);
+    if (words.length === 0) return [];
     const latest =
       this.db.conn
         .query<{ seq: number }, [string, string]>("SELECT COALESCE(MAX(seq), 0) AS seq FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2")
-        .get(projectRef.machineId, projectRef.projectId)?.seq ?? 0;
-    const changed = this.update(messageId, (current) => {
-      const target = current.parts?.[part];
-      if (target?.block?.kind !== "ask" || target.dismissed) return false;
-      target.dismissed = true;
-      target.dismissedSeq = Math.max(current.seq, latest);
-      current.updatedAt = isoMs(Math.max(this.now(), (parseMs(current.updatedAt ?? current.createdAt) ?? 0) + 1));
+        .get(machineId, projectId)?.seq ?? 0;
+    const changed = this.update(open.messageId, (m) => {
+      m.parts = over(m, Math.max(m.seq, latest));
+      m.updatedAt = isoMs(Math.max(this.now(), (parseMs(m.updatedAt ?? m.createdAt) ?? 0) + 1));
       return true;
     });
-    if (!changed) return false;
+    if (!changed) return [];
     this.announce(changed);
-    leadWakes(this.hub).trigger(projectRef, { kind: "line", line: "event", text: dismissedAskWake(card.block.question) });
-    return true;
+    return words;
   }
 
   /** PR `number` merged or closed: what the lead still asked the person about merging it waits for no answer, nor for a look. */

@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import type { ChatSection, ProjectRef, ProjectSummary } from "../../../shared/contracts";
+import type { ChatSection, ProjectChatState, ProjectRef, ProjectSummary } from "../../../shared/contracts";
 import type { HubFrame } from "../../../shared/hub";
 import { createDataLayer, type DataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider, useDataLayer } from "../../src/data/react";
@@ -42,6 +42,8 @@ let pins: ProjectRef[];
 let stored: ChatSection[];
 /** Every list sent to the hub, in order. */
 let sets: ChatSection[][];
+/** What a row's menu asked of the hub: questions dismissed, chats marked. */
+let asks: unknown[];
 /** Why the hub refuses the next set, if it does. */
 let refuse: { code: string; message: string } | undefined;
 /** What the hub's read of your sections waits for before it answers, and why it fails, if it does. */
@@ -59,6 +61,7 @@ const dom = domRoot({
     pins = [];
     stored = [];
     sets = [];
+    asks = [];
     refuse = undefined;
     reading = Promise.resolve();
     unread = undefined;
@@ -69,6 +72,13 @@ const dom = domRoot({
           const { projectRef } = input as { projectRef: ProjectRef };
           return Promise.resolve({ ok: true, output: { messages: [], moreBefore: false, moreAfter: false, state: { projectRef, needsYou: false, leadWorking: false, lastSeq: 0 } } });
         }
+        if (tool === "chat_ask_dismiss" || tool === "chat_reads_set") {
+          // A chat seen for the first time is marked read by itself.
+          if (tool === "chat_ask_dismiss" || JSON.stringify(input).includes('"unread"')) asks.push(input);
+          return Promise.resolve(refuse === undefined ? { ok: true, output: { ok: true, reads: [] } } : { ok: false, error: refuse });
+        }
+        if (tool === "requests_list") return Promise.resolve({ ok: true, output: { requests: [] } });
+        if (tool === "chat_reads_get") return Promise.resolve({ ok: true, output: { reads: [] } });
         if (tool === "chat_pins_get") return Promise.resolve({ ok: true, output: { pins, set: true } });
         if (tool === "chat_sections_get") return reading.then(() => (unread === undefined ? { ok: true, output: { sections: stored } } : { ok: false, error: unread }));
         if (tool === "chat_sections_set") {
@@ -116,7 +126,7 @@ function Bar({ jumpHints }: { jumpHints: boolean }) {
 // Newest first: new, docs, garden, web, api; old last.
 const PROJECTS = [project("api", "09:01"), project("web", "09:02"), project("garden", "09:03"), project("docs", "09:04"), project("new", "09:05"), project("old", "08:00")];
 
-const mount = async (jumpHints = false, projects = PROJECTS) => {
+const mount = async (jumpHints = false, projects = PROJECTS, chats: ProjectChatState[] = [], features: string[] = []) => {
   act(() =>
     dom.root.render(
       <UiProvider>
@@ -127,8 +137,8 @@ const mount = async (jumpHints = false, projects = PROJECTS) => {
     ),
   );
   act(() => {
-    listener({ t: "state", state: { phase: "live", hub: "devbox:4710", protocol: 1 } });
-    listener({ t: "snapshot", snapshot: { cursor: 1, attention: [], machines: [], projects } });
+    listener({ t: "state", state: { phase: "live", hub: "devbox:4710", protocol: 1, features } });
+    listener({ t: "snapshot", snapshot: { cursor: 1, attention: [], machines: [], projects, chats } });
   });
   await settle();
 };
@@ -224,4 +234,36 @@ it("offers a bot's path only where its folder is on a machine of one's own", asy
   rightClick(row("garden"));
   expect(menu().map((i) => i.textContent)).toContain("Open settings");
   expect(menu().map((i) => i.textContent)).not.toContain("Copy path");
+});
+
+it("dismisses a bot's questions and marks its chat from its row, where the hub can and only questions light its dot", async () => {
+  const waits = (id: string, more: Partial<ProjectChatState> = {}): ProjectChatState => ({ projectRef: ref(id), lastSeq: 4, needsYou: true, leadWorking: false, ...more });
+  const chats = [
+    waits("api"),
+    waits("web", { openItems: [{ messageId: "m1", kind: "command_approval" }] }),
+    waits("garden", { needsYou: false }),
+    waits("docs", { waitEndedNotice: { at: "2026-10-26T09:00:00.000Z", label: "Stopped.", tone: "danger", stop: { why: "credit", provider: "Claude", line: "Out of credit" } } }),
+  ];
+  const offers = async (title: string) => {
+    rightClick(row(title));
+    const now = menu().map((i) => i.textContent).slice(1, 3);
+    act(() => void document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    await settle();
+    return now;
+  };
+  await mount(false, PROJECTS, chats);
+  expect(await offers("api")).toEqual(["Pin to top", "Move to section"]);
+  await mount(false, PROJECTS, chats, ["questions_dismiss", "chat_unread"]);
+  expect(await offers("api")).toEqual(["Mark as unread", "Dismiss questions"]);
+  for (const title of ["web", "garden", "docs"]) expect(await offers(title)).toEqual(["Mark as unread", "Pin to top"]);
+
+  rightClick(row("garden"));
+  await choose("Mark as unread");
+  rightClick(row("api"));
+  await choose("Dismiss questions");
+  expect(asks).toEqual([{ reads: [{ projectRef: ref("garden"), seq: 4, unread: true }] }, { projectRef: ref("api"), through: 4 }]);
+  refuse = { code: "invalid", message: "Open the chat to see it." };
+  rightClick(row("api"));
+  await choose("Dismiss questions");
+  expect(document.body.textContent).toContain("Couldn’t dismiss its questionsOpen the chat to see it.");
 });

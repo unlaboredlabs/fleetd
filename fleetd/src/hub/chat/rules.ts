@@ -276,6 +276,26 @@ export function waitingIn(messages: ChatMessage[], open: ChatMessage[]): ChatMes
   return waiting.concat(unanswered(messages, false));
 }
 
+/**
+ * What dismissing `open`, a message as `waitingQuestions` gives it, puts away: all it still asks, or only part `only`.
+ * The words of each, none when nothing there waits, and the stored message's parts after, a card's dismissed at `seq`.
+ */
+export function putAway(open: ChatMessage, only?: number): { words: string[]; over: (m: ChatMessage, seq?: number) => ChatPart[] } {
+  const shown = open.parts ?? [{ start: 0, end: open.text.length }];
+  const asks = questionParts(open.text, shown).flatMap((q) => (only === undefined || q.part === only ? [q.part] : []));
+  return {
+    words: asks.map((i) => {
+      const { block, start, end } = shown[i]!;
+      return block?.kind === "ask" ? block.question : open.text.slice(start, end).trim();
+    }),
+    over: (m, seq) =>
+      (m.parts ?? shown).map((part, i) => {
+        if (!asks.includes(i)) return part;
+        return part.block ? { ...part, dismissed: true, ...(seq === undefined ? {} : { dismissedSeq: seq }) } : { ...part, reply: "info" as const };
+      }),
+  };
+}
+
 export function waitingQuestions(messages: ChatMessage[]): ChatMessage[] {
   return unanswered(messages, true).filter((message) => !message.vaultImport);
 }

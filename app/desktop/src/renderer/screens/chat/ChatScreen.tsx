@@ -237,7 +237,7 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
     () => (needsYou === true && items !== undefined ? waitingOn(items, { older, open: openItems }, Date.now(), undefined, me) : undefined),
     [needsYou, items, older, openItems, me],
   );
-  // Questions you hid stay off the bar until the lead asks in a newer message; the chat still waits on them.
+  // Questions you dismissed are off the bar at once, before the hub has them so (hiddenWait).
   const hidden = useHiddenWait(hubKey(hub, key));
   const question = waiting?.question;
   const barWaiting = question !== undefined && question === hidden ? undefined : waiting;
