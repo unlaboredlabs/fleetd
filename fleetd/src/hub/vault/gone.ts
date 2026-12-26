@@ -12,8 +12,8 @@ export const GONE = "gone:";
  * Deletes bot `r`'s variables and its orders', the trash too, with every other vault item of its own, and the record
  * of what its own file and its orders' held on its machine, of any bot's variable: they went with its folder. What
  * another file or order holds of one of its variables, shared with that bot or reaching it through a repo they both
- * hold, stays on record under the variable's name (GONE) until that machine's pass takes it back there. The machines
- * with such a record, each owed a pass.
+ * hold, stays on record under the variable's name (GONE) until that machine's pass takes it back there, with the
+ * fingerprint of every value on record for that name there. The machines with such a record, each owed a pass.
  */
 export function botGone(c: Database, r: ProjectRef): string[] {
   const [m, p] = [r.machineId, r.projectId];
@@ -29,17 +29,27 @@ export function botGone(c: Database, r: ProjectRef): string[] {
     const at = d.target.indexOf(":");
     const kind = d.target.slice(0, at);
     if (d.env_name === null || (kind !== "project" && kind !== "order")) continue;
-    c.query("INSERT OR IGNORE INTO vault_deliveries (item_id, machine_id, target, version, fingerprint, at_ms, error) VALUES (?, ?, ?, ?, ?, ?, NULL)").run(
-      GONE + d.env_name,
-      d.machine_id,
-      d.target,
-      d.version,
-      d.fingerprint,
-      d.at_ms,
-    );
+    const was = c
+      .query<{ fingerprint: string | null }, [string, string, string]>("SELECT fingerprint FROM vault_deliveries WHERE item_id = ? AND machine_id = ? AND target = ?")
+      .get(GONE + d.env_name, d.machine_id, d.target);
+    c.query(
+      `INSERT INTO vault_deliveries (item_id, machine_id, target, version, fingerprint, at_ms, error) VALUES (?, ?, ?, ?, ?, ?, NULL)
+       ON CONFLICT (item_id, machine_id, target) DO UPDATE SET fingerprint = excluded.fingerprint`,
+    ).run(GONE + d.env_name, d.machine_id, d.target, d.version, was ? both(kind, was.fingerprint, d.fingerprint) : d.fingerprint, d.at_ms);
     machines.add(d.machine_id);
   }
   c.query("DELETE FROM vault_deliveries WHERE item_id IN (SELECT item_id FROM vault_items WHERE machine_id = ? AND project_id = ?)").run(m, p);
   c.query("DELETE FROM vault_items WHERE machine_id = ? AND project_id = ?").run(m, p);
   return [...machines];
+}
+
+/**
+ * The fingerprints two deliveries of one name to one target have on record, space-separated as a delivery's own are
+ * (deliver.ts `unsure`). None on record is a value a bot's file may hold unanswered, which stays unknown, and nothing
+ * an order's file was given.
+ */
+function both(kind: string, a: string | null, b: string | null): string | null {
+  if (kind === "project" && (a === null || b === null)) return null;
+  const prints = new Set(`${a ?? ""} ${b ?? ""}`.split(" ").filter((x) => x !== ""));
+  return prints.size > 0 ? [...prints].join(" ") : null;
 }

@@ -13,6 +13,8 @@ import { ExecutorError } from "../src/hub/executor/index.ts";
 import { erase } from "../src/hub/project_lead/erase.ts";
 import { type DeliveryPort, deliveries } from "../src/hub/vault/deliver.ts";
 import { fingerprintOf } from "../src/hub/vault/fields.ts";
+import { takeIn } from "../src/hub/vault/loops.ts";
+import { seal } from "../src/shared/sealed_box.ts";
 import type { ChatActivityEventData, ProjectRef } from "../src/shared/contracts.ts";
 import { refusal as refused } from "./people-kit.ts";
 import { M, OTHER, PROJECT, type VaultHub, vaultHub } from "./vault-kit.ts";
@@ -272,6 +274,73 @@ for (const held of ["first sent", "sent again with a new value"] as const) {
     expect(k.hub.db.all("SELECT name FROM order_env")).toEqual([]);
   });
 }
+
+/** The kit's node, keeping an order's variable it is sent and answering nothing. */
+function keepsUnanswered(port: DeliveryPort): () => void {
+  const deliverSecret = port.deliverSecret;
+  port.deliverSecret = async (m, input) => {
+    await deliverSecret(m, input);
+    throw new Error("the node answered nothing");
+  };
+  return () => void (port.deliverSecret = deliverSecret);
+}
+const orderFile5 = () => Object.fromEntries(k.node.orderFiles.get("p1/W5") ?? []);
+const orderVar = async (value: string) => {
+  const id = await save({ ...DOCS, envName: "DEPLOY_KEY", sealed: k.sealToHub({ value }), usedBy: [PROJECT], reach: "orders" });
+  k.hub.db.conn.query(`UPDATE vault_items SET meta = json_set(meta, '$.orders', json('["W5"]')) WHERE item_id = ?`).run(id);
+  return id;
+};
+
+test("a deleted bot's variable an order's file kept without answering isn't taken in as the order's own when its computer links: the pass takes it back", async () => {
+  order5();
+  await orderVar("deploy-1");
+  const port = k.hub.peek<DeliveryPort>("vault.port")!;
+  dropsByFingerprint(port);
+  const answers = keepsUnanswered(port);
+  await sync();
+  answers();
+  expect(orderFile5()).toEqual({ DEPLOY_KEY: "deploy-1" });
+  k.node.online = false;
+  removeBot(DOCS);
+  await sync();
+  k.node.online = true;
+  // The computer links: its node tells what the order's file holds.
+  const sealed = Buffer.from(seal(k.hubPub(), Buffer.from("deploy-1"))).toString("base64");
+  k.node.adopt = { vars: [{ scope: "order", projectId: "p1", orderId: "W5", name: "DEPLOY_KEY", secret: true, sealed, fingerprint: fingerprintOf("deploy-1"), bytes: 8 }], sinks: [] };
+  await takeIn(k.hub, M);
+  expect(k.v.store.select("env_name = 'DEPLOY_KEY'", [])).toEqual([]);
+  expect(orderFile5()).toEqual({});
+  expect(deliveryRows()).toEqual([]);
+});
+
+test("a deleted bot's two variables of one name on record for one order: the order's file loses whichever value it holds", async () => {
+  order5();
+  const first = await orderVar("deploy-1");
+  const port = k.hub.peek<DeliveryPort>("vault.port")!;
+  dropsByFingerprint(port);
+  await sync();
+  expect(orderFile5()).toEqual({ DEPLOY_KEY: "deploy-1" });
+  // While the machine is offline the variable goes to the trash and another of its name is saved; the node keeps the
+  // new one's value without answering.
+  k.node.online = false;
+  await k.call(k.ownerDevice, "vault_delete", { itemId: first });
+  const second = await orderVar("deploy-2");
+  await sync();
+  k.node.online = true;
+  const answers = keepsUnanswered(port);
+  await sync();
+  answers();
+  expect(orderFile5()).toEqual({ DEPLOY_KEY: "deploy-2" });
+  expect(deliveryRows()).toEqual([
+    { item_id: first, target: "order:p1/W5" },
+    { item_id: second, target: "order:p1/W5" },
+  ].sort((a, b) => a.item_id.localeCompare(b.item_id)));
+
+  removeBot(DOCS);
+  await sync();
+  expect(orderFile5()).toEqual({});
+  expect(deliveryRows()).toEqual([]);
+});
 
 test("a variable deleted with its bot while a pass sends it to another bot is taken back by the next pass", async () => {
   await save({ ...OTHER, envName: "BLOG_ONLY", sealed: k.sealToHub({ value: "blog-own" }) });
