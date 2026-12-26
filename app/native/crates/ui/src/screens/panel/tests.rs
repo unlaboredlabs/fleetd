@@ -170,6 +170,22 @@ fn who_waits_on_the_person_is_first() {
 }
 
 #[test]
+fn agents_asked_for_before_the_link_was_up_didnt_fail() {
+    let (mut rt, _sent) = window((1400.0, 900.0));
+    let bars = |rt: &Runtime<App>| rt.elements().iter().any(|e| e.label.as_deref() == Some("Loading agents"));
+    for code in ["offline", "disconnected"] {
+        hear(&mut rt, Heard::NoAgents(Some(bot()), refused(code)));
+        pass(&mut rt, 1.0, 1.5);
+        assert!(!says(&rt, "Couldn’t read the agents") && bars(&rt), "{code}");
+    }
+    // What the hub refused is said, and stays so while the link is away.
+    hear(&mut rt, Heard::NoAgents(Some(bot()), refused("internal")));
+    hear(&mut rt, Heard::NoAgents(Some(bot()), refused("offline")));
+    pass(&mut rt, 2.0, 2.5);
+    assert!(says(&rt, "Couldn’t read the agents") && !bars(&rt));
+}
+
+#[test]
 fn a_busy_bots_list_makes_only_what_is_in_sight() {
     let (mut rt, _sent) = window((1400.0, 900.0));
     let one = |i: u32| agent("shop", &format!("n{i}"), "One of many", "working", i % 60);
@@ -806,6 +822,14 @@ fn a_simple_bot_shows_what_comes_and_what_it_works_on() {
     assert_eq!(shown, ["simple.W1", "simple.next", "simple.later"], "in the order they come");
     press(&mut rt, "simple.next", 4.0);
     assert!(says(&rt, "Words of next") && rt.presented("simple.next.set").is_some());
+    // Asked before the link was up, at every start: read again by now, so nothing is wrong.
+    hear(&mut rt, Heard::Waiting(bot(), Err(refused("offline"))));
+    hear(&mut rt, Heard::Coming(bot(), Err(refused("disconnected"))));
+    hear(&mut rt, Heard::NoOrders(bot(), refused("offline")));
+    rt.update(|s, _| crate::screens::sessions::heard(s, screens::Heard::Listed(bot(), Err(refused("offline")))));
+    pass(&mut rt, 4.6, 4.9);
+    assert!(!says(&rt, "Some requests couldn’t load. Check the chat.") && !says(&rt, "Some tasks couldn’t load."));
+    assert!(rt.presented("simple.later").is_some());
     // What was read stays when it can't be read again, and is said so.
     hear(&mut rt, Heard::Coming(bot(), Err(refused("internal"))));
     pass(&mut rt, 5.0, 5.5);

@@ -189,9 +189,9 @@ fn all(s: &mut App) {
     s.turn(Screen::Sessions);
 }
 
-/// Whether a bot's couldn't be read.
+/// Whether the workspace couldn't give a bot's.
 pub fn lost(s: &App, bot: &BotId) -> bool {
-    s.screens.sessions.failed.contains_key(bot)
+    s.screens.sessions.failed.get(bot).is_some_and(|e| !e.unheard())
 }
 
 /// The panel's tab that a screen beside the chat stands in: a real phone has its own.

@@ -1392,6 +1392,12 @@ impl Space {
             };
             self.joined.insert(bot.clone(), size);
             self.painted = true;
+            // A chat without a word yet is whole: the store has it from the start.
+            let first = if seqs.is_empty() && !hist.more {
+                0
+            } else {
+                first
+            };
             if let Some(chat) = &mut self.chat {
                 chat.kept = if joins { chat.kept.min(first) } else { first };
             }
@@ -1959,6 +1965,33 @@ mod tests {
         assert_eq!(hear("streaming", "Let me look", "01"), []);
         let whole = hear("final", "Done.", "02");
         assert!(matches!(&whole[..], [Event::Message { message, .. }] if message.text == "Done."));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_new_bots_chat_is_kept_from_its_first_word() {
+        let (mut space, _, dir) = heard("first");
+        let bot = BotId {
+            machine: "devbox".into(),
+            project: "website".into(),
+        };
+        space.show(bot.clone());
+        let none = r#"{"messages":[],"moreBefore":false,"moreAfter":false,
+            "state":{"projectRef":{"machineId":"devbox","projectId":"website"},"lastSeq":0}}"#;
+        space.page(
+            bot.clone(),
+            Part::Newest,
+            Ok(Json::parse_str(none).unwrap()),
+            false,
+        );
+        let first = r#"{"messageId":"m1","projectRef":{"machineId":"devbox","projectId":"website"},"seq":1,"author":"lead",
+            "text":"Hello","createdAt":"2026-12-24T10:00:00.000Z","updatedAt":"2026-12-24T10:00:01.000Z","state":"final"}"#
+            .replace('\n', "");
+        let (raw, m) = parsed(&first).unwrap();
+        space.message(bot.clone(), raw, m);
+        let page = space.store.page(&bot, u64::MAX, 9);
+        assert_eq!(page.iter().map(|(seq, _)| seq).collect::<Vec<_>>(), [1]);
+        assert!(!page.more);
         let _ = std::fs::remove_dir_all(dir);
     }
 
