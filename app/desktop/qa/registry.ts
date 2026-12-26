@@ -471,6 +471,8 @@ export const screens: readonly Screen[] = [
     },
   },
   { id: "chat", route: STRAY_BOT, fixtures: ["typical"], variant: "stray" },
+  // The same with several workspaces, none of which has it: it says so, and opens no other bot.
+  { id: "chat", route: STRAY_BOT, fixtures: ["sidebar-hubs"], variant: "nowhere", expect: "error" },
   // With two hubs: a name typed, then Acme picked in Adds to. The dialog stays where it was, over Personal's chat, with
   // the name and Acme's machine; nothing in it was made again (the flash, W754).
   {

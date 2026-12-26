@@ -28,9 +28,11 @@ export function MissingBot({ looking, alone = false }: { looking: boolean; alone
   const actions = alone ? undefined : <Button onClick={() => (window.location.hash = "#/")}>Go to your bots</Button>;
   if (!looking) {
     return (
-      <EmptyState title="This bot isn’t in any of your workspaces" actions={actions}>
-        It may have been deleted, or the link is from a workspace you’re not in.
-      </EmptyState>
+      <div data-screen="chat.not-found" style={{ display: "contents" }}>
+        <EmptyState title="This bot isn’t in any of your workspaces" actions={actions}>
+          It may have been deleted, or the link is from a workspace you’re not in.
+        </EmptyState>
+      </div>
     );
   }
   return (
