@@ -28,8 +28,8 @@ import { otherCheckouts } from "./repos.ts";
 import { tooOld } from "./settings.ts";
 
 const ERASED =
-  "Erased: its chat, memory, skills, approvals and purchases, asks and decisions, orders and tasks, automations, kept browser " +
-  "sign-ins, transcripts, attachments and screen recordings";
+  "Erased: its chat, memory, skills, variables, approvals and purchases, asks and decisions, orders and tasks, automations, kept browser " +
+  "sign-ins, MCP sign-ins, transcripts, attachments and screen recordings";
 
 export async function remove(hub: Hub, caller: Caller, input: ProjectRemoveInput): Promise<{ ok: true; next: string }> {
   const m = input.machineId;

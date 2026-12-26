@@ -128,6 +128,32 @@ export const BOT_TABLES = [
   "vault_imports",
 ] as const;
 
+/** The tables `projectRemove` clears of a project by `machine_id` and `project_id`, once its node no longer has it. */
+export const FORGOTTEN = [
+  "projects",
+  "threads",
+  "project_settings",
+  "project_env",
+  "mcp_servers",
+  "order_env",
+  "memory_changes",
+  "memory_refreshes",
+  "memory_refresh_lines",
+  "memory_lines",
+  "project_sites",
+  "project_approvals",
+  "project_auto_approved",
+  "project_avatars",
+  "project_icons",
+  "project_setup_changes",
+  "project_setup_clones",
+  "skill_versions",
+  "skill_uses",
+  "artifact_versions",
+  "artifact_seen",
+  "chat_reads",
+] as const;
+
 /**
  * Tables with a `machine_id` that `machineRemove` keeps: bot data (bots outlive any machine they ran on), the record
  * of work done, and revoked node keys. A test holds every table to one list or the other.
@@ -682,30 +708,7 @@ export class HubStore {
   /** Drops the project, its cached threads, its settings and its repos, once its node no longer has it. */
   projectRemove(r: ProjectRef): void {
     this.db.transaction((conn) => {
-      for (const table of [
-        "projects",
-        "threads",
-        "project_settings",
-        "project_env",
-        "mcp_servers",
-        "order_env",
-        "memory_changes",
-        "memory_refreshes",
-        "memory_refresh_lines",
-        "memory_lines",
-        "project_sites",
-        "project_approvals",
-        "project_auto_approved",
-        "project_avatars",
-        "project_icons",
-        "project_setup_changes",
-        "project_setup_clones",
-        "skill_versions",
-        "skill_uses",
-        "artifact_versions",
-        "artifact_seen",
-        "chat_reads",
-      ]) {
+      for (const table of FORGOTTEN) {
         conn.query(`DELETE FROM ${table} WHERE machine_id = ? AND project_id = ?`).run(r.machineId, r.projectId);
       }
       repos.removeProject(conn, r);

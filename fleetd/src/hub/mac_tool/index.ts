@@ -23,11 +23,10 @@ import { sweep } from "../sweep/index.ts";
 import { tasks as taskService } from "../tasks/index.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import { request } from "../machine_roles/calls.ts";
-import { isAgentsMac, macFor, offeringMac, offersMac } from "../machine_roles/mac.ts";
+import { isAgentsMac, macFor, noMac } from "../machine_roles/mac.ts";
 import { newKey, rolesOn, simPlace } from "../machine_roles/places.ts";
 import { CAP_AGENTS_MAC, CAP_OWN_MAC } from "../../shared/screens_wire.ts";
 import { link } from "../link/index.ts";
-import { settingsPath } from "../../shared/settings_path.ts";
 
 /** The longest step: a first push indexes a whole tree on the Mac. The agent's node waits a little longer. */
 export const SEND_WAIT = 170_000;
@@ -112,14 +111,7 @@ function callerOf(caller: LeadCaller): void {
 
 function theMac(hub: Hub, caller: LeadCaller): { machineId: string; here: boolean; key: string | undefined } {
   const mac = macFor(hub, caller.projectRef.machineId);
-  if (!mac) {
-    const [offers] = offeringMac(hub);
-    throw new ToolError(
-      "machine_offline",
-      "No agents' Mac is online: none joined this workspace, it's turned off, or it's waiting for its account to log in again after a restart.",
-      offers === undefined ? `do without the Mac and say so in your result; an admin connects one in ${settingsPath()} › Machines` : `do without the Mac and say so in your result. ${offersMac(offers)}`,
-    );
-  }
+  if (!mac) throw noMac(hub);
   return { ...mac, key: store(hub).machineGet(mac.machineId)?.boxPubKey };
 }
 

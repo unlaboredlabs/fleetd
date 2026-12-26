@@ -185,7 +185,8 @@ export async function takeSecret(
     // Kept in the vault: the node gets it once it is back, so the person needn't enter it again.
     return { fingerprint: row.meta.fingerprint ?? "", bytes: row.meta.bytes ?? 0 };
   }
-  return { fingerprint: held.fingerprint, bytes: row.meta.bytes ?? 0 };
+  // The first on record: a delivery that failed keeps the fingerprint of what it sent beside it (deliver.ts `unsure`).
+  return { fingerprint: held.fingerprint.split(" ")[0]!, bytes: row.meta.bytes ?? 0 };
 }
 
 /**
