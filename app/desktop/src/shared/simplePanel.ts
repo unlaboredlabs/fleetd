@@ -1,4 +1,5 @@
 import { questionParts } from "./chatQuestions";
+import { cardOpen } from "./chatUnseen";
 import { clock } from "./clock";
 import { type ConnectAsk, connectAsk } from "./contracts/connectAsk";
 import type { Automation, ChatHistoryInput, ChatHistoryOutput, ChatMessage, OrderCard, ProjectChatState, ProjectRef, TodoItem } from "./contracts";
@@ -163,3 +164,16 @@ export function upcoming(automations: readonly Automation[], now: number, here =
     return [{ entry, at: date.getTime(), day, time, ...(zone ? { zone } : {}), repeats: !!entry.schedule?.cron || entry.watch !== undefined }];
   }).sort((first, second) => first.at - second.at);
 }
+
+/**
+ * Whether only questions light the chat's dot for this person, so dismissing them puts it out: a stop and an open card
+ * end their own way. The bot's menu offers that by it, on the desktop, the web and the phone.
+ */
+export const questionsWait = (
+  chat: Pick<ProjectChatState, "needsYou" | "needsYouFor" | "openItems" | "waitEndedNotice"> | undefined,
+  me: string | undefined,
+): boolean =>
+  chat?.needsYou === true &&
+  (chat.needsYouFor === undefined || me === undefined || chat.needsYouFor.includes(me)) &&
+  chat.waitEndedNotice?.stop === undefined &&
+  !cardOpen(chat, me);

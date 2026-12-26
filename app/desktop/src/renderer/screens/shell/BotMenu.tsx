@@ -6,7 +6,7 @@ import type { ChatSection, ProjectRef } from "../../../shared/contracts";
 import { RUNNER_ID } from "../../../shared/providers";
 import { SECTIONS_MAX } from "../../../shared/sectionList";
 import { CHAT_UNREAD, QUESTIONS_DISMISS } from "../../../shared/chatUnseen";
-import { questionsWait } from "../../../shared/questionsWait";
+import { questionsWait } from "../../../shared/simplePanel";
 import { useData, useDataLayer } from "../../src/data/react";
 import { ContextMenuCopy, ContextMenuItem, ContextMenuRadioGroup, ContextMenuRadioItem, ContextMenuSeparator, ContextMenuSub, toast } from "../../ui";
 import type { ProjectTarget } from "../projects/actions";
