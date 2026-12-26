@@ -1,5 +1,5 @@
-// Database URLs as Bun's client takes them, for the service (src/config.ts) and what runs beside it alike. Nothing but
-// the language's own: a backup runs with no packages installed.
+// Database URLs as Bun's client takes them, for the service (src/config.ts) and what runs beside it alike, such as a
+// backup. It imports nothing.
 
 type Env = Record<string, string | undefined>;
 

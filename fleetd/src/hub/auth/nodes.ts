@@ -138,7 +138,7 @@ export class NodeKeys {
    * token the one freeId settles.
    */
   enrollNode(token: string, machineId: string, pubKey: string, fingerprint?: string): string {
-    if (this.nameless(token)) machineId = this.freeId(machineId, pubKey, fingerprint);
+    if (this.nameless(token)) machineId = this.freeId(machineId, pubKey);
     const theirs = this.db.conn
       .query<{ machine_id: string }, [string, string]>(
         "SELECT machine_id FROM node_keys WHERE pub_key = ? AND machine_id != ? LIMIT 1",
@@ -166,27 +166,23 @@ export class NodeKeys {
 
   /**
    * The id a nameless code enrolls `pubKey` under: the one that key holds already (the computer joins again), else
-   * `wish`, or `wish-2`, `wish-3`… when another computer's machine or an open code for one has it.
+   * `wish`, or `wish-2`, `wish-3`… when a machine, its node key or an open code for one has it. The fingerprint is
+   * the node's own word, so it settles no id: a reinstalled computer, whose key is new, joins again under its name
+   * with a code that names it (machine_join with rejoin, `fleetd pair --worker <machine-id>`).
    */
-  private freeId(wish: string, pubKey: string, fingerprint: string | undefined): string {
+  private freeId(wish: string, pubKey: string): string {
     const held = this.db.conn
       .query<{ machine_id: string }, [string]>("SELECT machine_id FROM node_keys WHERE pub_key = ? LIMIT 1")
       .get(pubKey);
     if (held) return held.machine_id;
-    const taken = (id: string) => {
+    const taken = (id: string) =>
       // The hosted sandboxes' id is never a computer's.
-      if (id === HOSTED_ID) return true;
-      const key = this.db.conn
-        .query<{ fingerprint: string | null }, [string]>("SELECT fingerprint FROM node_keys WHERE machine_id = ?")
-        .get(id);
-      if (key) return fingerprint === undefined || key.fingerprint !== fingerprint;
-      return (
-        this.db.conn.query("SELECT 1 FROM machines WHERE machine_id = ?").get(id) !== null ||
-        this.db.conn
-          .query("SELECT 1 FROM enroll_tokens WHERE machine_id = ? AND used_ms IS NULL AND expires_ms > ?")
-          .get(id, this.clock.now()) !== null
-      );
-    };
+      id === HOSTED_ID ||
+      this.db.conn.query("SELECT 1 FROM node_keys WHERE machine_id = ?").get(id) !== null ||
+      this.db.conn.query("SELECT 1 FROM machines WHERE machine_id = ?").get(id) !== null ||
+      this.db.conn
+        .query("SELECT 1 FROM enroll_tokens WHERE machine_id = ? AND used_ms IS NULL AND expires_ms > ?")
+        .get(id, this.clock.now()) !== null;
     let id = wish;
     for (let k = 2; taken(id); k++) id = suffixed(wish, k);
     return id;
