@@ -273,6 +273,29 @@ test("a removed machine's node, back with its key, is told it was removed; anoth
   await again.closed;
 });
 
+test("a line that names no machine joins a computer under a free name; its own key, or a code that names it, keeps its name", async () => {
+  const any = () => hub.auth.nodes.createEnrollToken(undefined, "test").token;
+  const join = async (options: ConstructorParameters<typeof FakeNode>[1]) => {
+    const node = new FakeNode(url, { machineId: "laptop", fingerprint: "fp-laptop", ...options });
+    const { machineId } = await node.tag("welcome");
+    node.close();
+    await node.closed;
+    return { node, machineId };
+  };
+  const first = await join({ enrollToken: any() });
+  expect(first.machineId).toBe("laptop");
+  const enrolled = hub.auth.nodes.nodePubKey("laptop");
+  // Its own key joins again as laptop.
+  expect((await join({ enrollToken: any(), key: first.node.key })).machineId).toBe("laptop");
+  // Another key gets a name of its own, whichever computer its hello says it is.
+  expect((await join({ enrollToken: any() })).machineId).toBe("laptop-2");
+  expect(hub.auth.nodes.nodePubKey("laptop")).toBe(enrolled);
+  // Reinstalled, the computer has a new key: a code that names laptop (machine_join with rejoin) enrolls it as laptop.
+  const back = await join({ enrollToken: hub.auth.nodes.createEnrollToken("laptop", "test").token });
+  expect(back.machineId).toBe("laptop");
+  expect(hub.auth.nodes.nodePubKey("laptop")).toBe(back.node.key.pubKey);
+});
+
 test("a frame that doesn't decode is refused alone; a broken lead call is answered; a flood closes the link", async () => {
   const node = await linked("worker-14");
   const quiet = console.warn;

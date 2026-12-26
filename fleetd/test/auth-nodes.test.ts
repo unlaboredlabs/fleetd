@@ -64,3 +64,23 @@ test("enroll codes: one open per machine, burned once, and each refusal says how
   expect(nodes.nodePubKey("devbox")).toBeUndefined();
 });
 
+
+test("a machine joins again under its own name with its own key or a code that names it", () => {
+  const db = HubDb.memory();
+  const nodes = new Auth(db, at(1_792_000_000_000)).nodes;
+  const any = () => nodes.createEnrollToken(undefined, "test").token;
+  expect(nodes.enrollNode(any(), "devbox", "k1", "fp")).toBe("devbox");
+  // Its own key joins again as itself, whatever name it asks for.
+  expect(nodes.enrollNode(any(), "devbox", "k1", "fp")).toBe("devbox");
+  expect(nodes.enrollNode(any(), "renamed", "k1", "fp")).toBe("devbox");
+  // With a code that names no machine, another key joins as a machine of its own, whatever computer it says it is.
+  expect(nodes.enrollNode(any(), "devbox", "k2", "fp")).toBe("devbox-2");
+  expect(nodes.enrollNode(any(), "devbox", "k3", "fp3")).toBe("devbox-3");
+  expect(nodes.enrollNode(any(), "devbox", "k4")).toBe("devbox-4");
+  expect(nodes.nodePubKey("devbox")).toBe("k1");
+  expect(nodes.nodeFingerprint("devbox")).toBe("fp");
+  // A code that names the machine enrolls the computer's new key as it.
+  expect(nodes.enrollNode(nodes.createEnrollToken("devbox", "test").token, "devbox", "k5", "fp")).toBe("devbox");
+  expect(nodes.nodePubKey("devbox")).toBe("k5");
+  expect(nodes.enrollNode(any(), "laptop", "k5", "fp")).toBe("devbox");
+});
