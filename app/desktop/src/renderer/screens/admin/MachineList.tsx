@@ -19,10 +19,10 @@ import { roleWord } from "../settings/machinesModel";
 import { loadWords, machineMark } from "../settings/placesModel";
 import { useReveal } from "../settings/search";
 import { GroupNote, SettingsList, SettingsListRow, SettingsSection } from "../settings/parts";
-import { toHash } from "../shell/routes";
 import { needsOf } from "./machines";
 import { useServes } from "./role";
 import a from "./admin.module.css";
+import { useHref } from "../shell/navigation";
 import g from "../settings/groups.module.css";
 
 const noInput = {};
@@ -48,6 +48,7 @@ export function AddMachineButton({ onClick, disabled }: { onClick: () => void; d
 
 /** `onAdd`: opens Add machine, from the empty list's own button. */
 export function MachineList({ onAdd }: { onAdd?: () => void }) {
+  const href = useHref();
   // As the hub last checked them, and as a machine's page reads them: a check that failed is the row's dot.
   // fleetd cloud runs no doctor: no checks to read there.
   const checks = useToolQuery("doctor_list", allChecks, { enabled: useServes("doctor_list") }).data?.checks;
@@ -102,7 +103,7 @@ export function MachineList({ onAdd }: { onAdd?: () => void }) {
                         </Truncate>
                       </span>
                     }
-                    open={{ href: toHash({ id: "settings", tab: "hub.machines", machine: m.machineId }) }}
+                    open={{ href: href({ id: "settings", tab: "hub.machines", machine: m.machineId }) }}
                     data={{ "data-machine": m.status }}
                   >
                     {m.machineId === m.name ? null : (

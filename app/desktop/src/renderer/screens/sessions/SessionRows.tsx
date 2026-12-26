@@ -11,7 +11,8 @@ import { Button, StateGlyph, Text, Tooltip, Truncate, cx, toast, useArrived } fr
 import { useData, useDataLayer } from "../../src/data/react";
 import { parseMs } from "../live/format";
 import { agoText } from "../projects/machineText";
-import { panelRoute, toHash } from "../shell/routes";
+import { useHref } from "../shell/navigation";
+import { panelRoute } from "../shell/routes";
 import { durationOf, fmtDuration, glyphOf, isLive, siteOf, STATE_TONE, STATE_WORD, waitLine, type BrowserSession, type ScreenWaiting } from "./model";
 import { useScreenFeed, useThumb } from "./feed";
 import s from "./sessions.module.css";
@@ -67,7 +68,7 @@ export const sessionDetail = (x: BrowserSession, now: number): string => [x.agen
 export function SessionRow({ list, session: x, now, ...rest }: { list: string; session: BrowserSession; now: number } & ComponentProps<"a">) {
   const fresh = useArrived(list, x.id);
   // A real iPhone's lend opens in the Phone tab, any other screen in the Agents tab's.
-  const href = toHash(panelRoute(x.projectRef, { tab: x.phone === true ? "phone" : "sessions", session: x.id }));
+  const href = useHref()(panelRoute(x.projectRef, { tab: x.phone === true ? "phone" : "sessions", session: x.id }));
   const ended = parseMs(x.endedAt);
   const asking = x.state === "asking";
   const live = isLive(x);

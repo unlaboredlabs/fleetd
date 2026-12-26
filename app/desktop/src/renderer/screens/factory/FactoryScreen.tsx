@@ -6,7 +6,8 @@ import { useData, useToolQuery } from "../../src/data/react";
 import { selectConnection } from "../../src/data/selectors";
 import { Dialog, Dot, FrameTitle, Text, cx } from "../../ui";
 import { useCommands } from "../palette";
-import { toHash, type ProjectKey } from "../shell/routes";
+import { useHref } from "../shell/navigation";
+import type { ProjectKey } from "../shell/routes";
 import { errorText } from "../time/data";
 import { CallError } from "../../src/data/queries";
 import { CiChart } from "./charts/Ci";
@@ -41,10 +42,6 @@ const navigate = (hash: string) => {
   window.location.hash = hash;
 };
 
-const chatHref = (ref: ProjectRef, messageId?: string): string => toHash({ id: "project", project: ref, message: messageId ?? null });
-const factoryHref = (ref: ProjectRef | null): string => toHash({ id: "factory", project: ref });
-const mergeOrderHref = (m: MetricsMerge): string | undefined => (m.workstreamId === undefined || m.projectRef === undefined ? undefined : chatHref(m.projectRef));
-
 export function FactoryScreen(props: FactoryScreenProps) {
   const [filters, setFilters] = useState<Filters>(loadFilters);
   const [nowMs, setNow] = useState(Date.now);
@@ -72,6 +69,7 @@ export function FactoryScreen(props: FactoryScreenProps) {
     [projects],
   );
   const orderTitle = useCallback((id: string): string | undefined => orders?.[id]?.title, [orders]);
+  const href = useHref();
   const handleSeen = useCallback(() => setSeen(true), []);
 
   // Never put the last bot’s figures or selection under a new filter.
@@ -82,7 +80,7 @@ export function FactoryScreen(props: FactoryScreenProps) {
   };
   const changeProject = (p: ProjectKey | null) => {
     setNow(Date.now());
-    navigate(factoryHref(p));
+    navigate(href({ id: "factory", project: p }));
   };
 
   useCommands(
@@ -194,6 +192,10 @@ function Figures(p: FiguresProps) {
 
 const Output = memo(function Output(p: FiguresProps & { onHover: (h: Hover | undefined) => void }) {
   const { data, input, onHover } = p;
+  const href = useHref();
+  const chatHref = useCallback((ref: ProjectRef, messageId?: string) => href({ id: "project", project: ref, message: messageId ?? null }), [href]);
+  const factoryHref = useCallback((ref: ProjectRef | null) => href({ id: "factory", project: ref }), [href]);
+  const mergeOrderHref = useCallback((m: MetricsMerge) => (m.workstreamId === undefined || m.projectRef === undefined ? undefined : chatHref(m.projectRef)), [chatHref]);
   const [selection, select] = useState<string>();
   const [expanded, setExpanded] = useState(false);
   const frame = useRef<HTMLDivElement>(null);

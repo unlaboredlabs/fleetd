@@ -9,7 +9,8 @@ import { Hand } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { Button, StateGlyph, Text, Truncate, cx } from "../../ui";
 import { ScreenMark } from "../live";
-import { toHash, type ProjectKey } from "../shell/routes";
+import { useHref } from "../shell/navigation";
+import type { ProjectKey } from "../shell/routes";
 import { glyphOf, type BrowserSession } from "../sessions/model";
 import { useSessions } from "../sessions/hub";
 import { useScreenFeed, useThumb } from "../sessions/feed";
@@ -79,10 +80,11 @@ function Tile({ session: x, bot, onOpened }: { session: BrowserSession; bot: str
   const view = cardView(x, bot, 0);
   const thumb = useThumb(x.id);
   const take = useTakeOver(x);
+  const href = useHref();
   const phone = x.kind === "ios" || x.kind === "android";
   return (
     <li className={cx(s.tile, view.asking && s.tileAsking)} data-screen-tile={x.id} data-state={x.state}>
-      <a className={s.open} href={toHash(sessionRoute(x))} onClick={onOpened} aria-label={`Watch ${view.title}`}>
+      <a className={s.open} href={href(sessionRoute(x))} onClick={onOpened} aria-label={`Watch ${view.title}`}>
         <span className={cx(card.picture, s.picture, phone && card.phone, thumb === undefined && card.blank)} data-kind={x.kind ?? "browser"}>
           {thumb === undefined ? <KindIcon kind={x.kind} /> : <img src={thumb} alt="" draggable={false} />}
         </span>

@@ -56,8 +56,11 @@ export interface FirstLoadChunks {
   readonly app: string;
 }
 
-/** Primitives re-exported by ui/index.ts and radix-ui's barrel that reach unused Radix packages (overlays handles used ones). */
-const SKIP_IN_APP = /[\\/](?:src[\\/]renderer[\\/]ui[\\/]primitives[\\/](?:Select|Tabs|Choice)\.tsx|node_modules[\\/]radix-ui[\\/].+)$/u;
+/**
+ * What ui/index.ts re-exports and the first chat doesn't draw: code blocks with their highlighter (they come with the
+ * markdown parser), and primitives that, as radix-ui's barrel, reach unused Radix packages (overlays handles used ones).
+ */
+const SKIP_IN_APP = /[\\/](?:src[\\/]renderer[\\/]ui[\\/](?:primitives[\\/](?:Select|Tabs|Choice)\.tsx|markdown[\\/](?:Code\.tsx|highlighter\.ts))|node_modules[\\/]radix-ui[\\/].+)$/u;
 
 export const firstLoadChunks = ({ entry, shell, app }: FirstLoadChunks) => {
   const inShared = new Set<string>();

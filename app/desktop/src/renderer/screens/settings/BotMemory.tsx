@@ -8,8 +8,8 @@ import { HeldMemory, Memory } from "./Memory";
 import { MemoryRefreshSetting } from "./Projects";
 import { ProjectSkills } from "./Skills";
 import { PageHead, SettingsList, SettingsListRow, SettingsSection } from "./parts";
-import { formatRoute, replaceRoute, type SettingsRoute } from "./route";
-import { hashFor } from "../shell/navigation";
+import { replaceRoute, type SettingsRoute } from "./route";
+import { useHref } from "../shell/navigation";
 import s from "./settings.module.css";
 
 export function BotMemory({ route }: { route: SettingsRoute }) {
@@ -36,13 +36,14 @@ export function BotMemory({ route }: { route: SettingsRoute }) {
 }
 
 export function BuiltInPrompts({ project }: { project: Scope | null }) {
+  const link = useHref();
   const live = useLive();
   const shown = useShown();
   const ref = project ? projectRefOf(project) : undefined;
   const list = useToolQuery("prompt_get", ref ? { projectRef: ref } : {}, { enabled: live });
   if (!shown) return null;
   const edits = list.data === undefined ? 0 : editCount(list.data.prompts ?? [], list.data.orphans ?? [], project ? "project" : "global");
-  const href = project ? formatRoute({ tab: "prompts", for: scopeKey(project) }) : hashFor({ id: "settings", tab: "hub.prompts" });
+  const href = link(project ? { id: "settings", tab: "prompts", for: scopeKey(project) } : { id: "settings", tab: "hub.prompts" });
   return (
     <SettingsSection part="builtin-prompts">
       <SettingsList label="Built-in prompts">

@@ -5,7 +5,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
 import type { ToolInput, ToolName, ToolOutput } from "../../../shared/contracts";
-import { FIRST_HUB } from "../../../shared/hubs";
+import { FIRST_HUB, type HubId } from "../../../shared/hubs";
 import { noneOwn } from "../../../shared/providers";
 import type { HubSet, HubSetStore, HubView } from "./hubs";
 import { callKey, type DataLayer } from "./queries";
@@ -131,6 +131,12 @@ export const useHubSet = (): HubSetStore | undefined => useContext(HubsContext);
 
 /** Whether to say which hub something is on: only once there are several. */
 export const useSeveralHubs = (): boolean => useHubs().length > 1;
+
+/** The hub a link on screen here names: the one in scope, once there are several; with one, none does. */
+export const useLinkHub = (): HubId | undefined => {
+  const hub = useContext(HubContext);
+  return useSeveralHubs() ? hub?.id : undefined;
+};
 
 /** `FIRST_HUB`'s layer keeps its keys as they were; another hub's are prefixed with its id (seen marks, last project). */
 export const hubKey = (hub: string, key: string): string => (hub === FIRST_HUB ? key : `${hub}:${key}`);

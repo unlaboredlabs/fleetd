@@ -6,13 +6,12 @@ import { ProfilePill } from "../agents/parts";
 import { agoText } from "../projects/machineText";
 import { parseMs } from "../live/format";
 import { durationOf, fmtDuration, glyphOf, isLive, STATE_TONE, STATE_WORD } from "../sessions/model";
-import { toHash, type Screen } from "../shell/routes";
+import type { Screen } from "../shell/routes";
 import { isPhone, KIND_WORD, placeLine, type PageScreen } from "./data";
 import s from "./page.module.css";
 
 /** The page with one screen open: the view, live or its replay. */
 export const openRoute = (p: PageScreen): Screen => ({ id: "screens", open: { project: p.x.projectRef, session: p.x.id } });
-export const openHref = (p: PageScreen): string => toHash(openRoute(p));
 
 /**
  * Its picture at the size the design gives it: a browser's, a desktop's or the Mac's fills the frame; a phone stands

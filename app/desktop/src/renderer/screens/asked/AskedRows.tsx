@@ -6,7 +6,8 @@ import { useEffect, useMemo, useRef } from "react";
 import { callKey } from "../../src/data/queries";
 import { useToolQuery } from "../../src/data/react";
 import { PROJECT_TOOLS } from "../projects/model";
-import { orderHref } from "../automations/model";
+import { orderRoute } from "../automations/model";
+import { useHref } from "../shell/navigation";
 import type { ProjectKey } from "../shell/routes";
 import { age, fullWhen } from "../live/when";
 import type { OpenAsk } from "./askedModel";
@@ -40,11 +41,12 @@ export const useAskedWork = (project: ProjectKey, enabled = true) => {
 
 /** The open work, newest first, under the Plan list's own label. */
 export function AskedRows({ rows, now }: { rows: readonly OpenAsk[]; now: number }) {
+  const href = useHref();
   return (
     <ul className={s.rows} aria-label="Asked of other bots">
       {rows.map((r) => (
         <li key={r.workstreamId}>
-          <a className={s.row} href={orderHref(r.workstreamId)}>
+          <a className={s.row} href={href(orderRoute(r.workstreamId))}>
             <span className={s.title}>{r.title}</span>
             {r.headline === undefined ? null : <span className={s.headline}>{r.headline}</span>}
             <span className={s.meta}>

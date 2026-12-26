@@ -51,7 +51,8 @@ export { Bot } from "./primitives/Bot";
 export { ROLE_WORD, type AgentRole } from "./primitives/roles";
 export { profileWord } from "./primitives/profiles";
 
-export { Code, InlineCode, renderTokens, type CodeProps } from "./markdown/Code";
+export { Code, renderTokens, type CodeProps } from "./markdown/Code";
+export { InlineCode } from "./markdown/InlineCode";
 export { resolveLang, langForPath, highlight, type CodeLang, type Tokens } from "./markdown/highlighter";
 export { Markdown, preloadMarkdown, type MarkdownMention, type MarkdownProps } from "./markdown/Markdown";
 export { isListScrolling, onScrollIdle } from "./list/scrollState";

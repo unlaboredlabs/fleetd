@@ -18,19 +18,20 @@ import { AppAnalytics, useAnalytics } from "../../src/analytics";
 import { useMetricsSupport } from "../factory/support";
 import { useDockBadge, useMainProcess, useMenuState, useModHeld, useNotifications } from "./effects";
 import { useHubState } from "./hubFeed";
+import { useBotPlace } from "./botHub";
 import { hubKey, HubScope, useData, useDataLayer, useHub, useHubs } from "../../src/data/react";
 import type { HubView } from "../../src/data/hubs";
 import { homeProject, nextWanting, projectId, routeOf, stepProject, type SidebarProject } from "./model";
 import { useSidebarProjects } from "./data";
 import { useIconCount } from "./reads";
 import { dropRows, publishRows, useHubRows } from "./hubRows";
-import { goBack, navigate, setRouteHubs, useNamesHub, useRoute, type Routed } from "./navigation";
+import { goBack, navigate, setRouteHubs, useHubSaid, useNamesHub, useRoute, type Routed } from "./navigation";
 import { PANEL_TABS, served } from "../panel/tabs";
 import { HOME, listView, panelRoute, toHash, type ProjectKey, type Screen } from "./routes";
 import { PanelHandleProvider, PanelSlot, panelUp, useProjectPanel } from "./panel";
 import { ConnectionBanner, needsOnboarding } from "../onboarding";
 import { Boundary } from "../../src/Boundary";
-import { ChatPool, preloadScreens, ScreenHost, screenPart, SettingsSheet } from "./screens";
+import { ChatPool, MissingBot, preloadScreens, ScreenHost, screenPart, SettingsSheet } from "./screens";
 import { Sidebar, SidebarTop } from "./Sidebar";
 import { useHeldRows, useSidebar, useSidebarBeside, type Sidebar as SidebarOwn } from "./sidebarState";
 import { BOTS_SECTION, showHub, shownRows, unfold, unfoldsFor, useFolded, useSidebarView, viewedHub } from "./sidebarLayout";
@@ -117,7 +118,18 @@ export function Shell() {
   const hubs = useHubs();
   const sidebar = useSidebar();
   setRouteHubs(hubs.map((h) => h.id));
-  const route = useRoute();
+  const asked = useRoute();
+  // An address with a bot and no workspace (an old link, a bookmark) is on the workspace that has the bot, at once and
+  // then by its own address; while that isn't known, or none has it, no chat opens (MissingBot).
+  const place = useBotPlace(hubs, asked, asked.at, useHubSaid());
+  const lost = typeof place === "string" ? place : null;
+  const found = place === null || typeof place === "string" ? asked.at : place.at;
+  const route = useMemo(() => (found === asked.at ? asked : { ...asked, at: found }), [asked, found]);
+  const moved = found !== asked.at;
+  const names = place !== null && lost === null;
+  useEffect(() => {
+    if (names) navigate(route, { replace: true });
+  }, [names, route]);
   useEffect(preloadScreens, []);
   // `#/` opens the last project, which may be on another hub than the route's: the screen goes on that project's hub,
   // so the frame, its chat and every read are that hub's, before the redirect names it and after, if it never lands.
@@ -131,7 +143,7 @@ export function Shell() {
   // Under Settings the app stays on the hub it was on, whichever hub the sheet is on (it has that hub's scope): a
   // switch of the hub a Hub page manages never remounts the frame, and the sheet in it, as the other hub's.
   const [under, setUnder] = useState(at);
-  if (route.id !== "settings" && under !== at) setUnder(at);
+  if ((route.id !== "settings" || moved) && under !== at) setUnder(at);
   const hub = hubs.find((h) => h.id === (route.id === "settings" ? under : at)) ?? hubs.find((h) => h.id === at) ?? hubs[0];
   // The project on screen, the same object while it is the same project: each hub's watcher reads by it.
   const homeOpen = useMemo(() => (homeRow === null ? null : routeOf(homeRow)), [homeRow?.key]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -139,11 +151,11 @@ export function Shell() {
   // Settings opened on another hub (a bot's settings in List, a Hub page's hub) still returns to the chat it left.
   const [away, setAway] = useState<Screen>(HOME);
   const left: Screen = { ...route, at };
-  if (route.id !== "settings" && route.id !== "onboarding" && toHash(left) !== toHash(away)) setAway(left);
+  if (lost === null && route.id !== "settings" && route.id !== "onboarding" && toHash(left) !== toHash(away)) setAway(left);
   const view = useSidebarView();
   if (hub === undefined) return null;
   const sheetHub = hubs.find((h) => h.id === route.at) ?? hub;
-  const open = route.id === "project" || route.id === "session" ? route.project : homeRow?.hub === hub.id ? homeOpen : null;
+  const open = lost !== null ? null : route.id === "project" || route.id === "session" ? route.project : homeRow?.hub === hub.id ? homeOpen : null;
   // Keyed by the hub: a query keeps the client it was made with, so what is on screen starts afresh on another hub
   // rather than reading the one before. The sidebar's shown or hidden is the window's, not a hub's. New bot is outside
   // it, on the hub on view unless it picks another: neither its Adds to nor the bot it opens on another hub remounts it.
@@ -156,7 +168,7 @@ export function Shell() {
             <HubWatch open={h.id === hub.id ? open : null} />
           </HubScope>
         ))}
-        <Frame route={{ ...route, at: hub.id }} away={away} hubs={hubs} sidebar={sidebar} sheetHub={sheetHub} phone={phone} />
+        <Frame route={{ ...route, at: hub.id }} away={away} hubs={hubs} sidebar={sidebar} sheetHub={sheetHub} phone={phone} lost={lost} />
       </HubScope>
       <Arriving fallback={null}>
         <NewBot on={viewedHub(view, hubs, hub.id)} />
@@ -218,7 +230,7 @@ const placedRow = (p: SidebarProject, hub: HubId): Placed => {
   return placed;
 };
 
-function Frame({ route, away, hubs, sidebar: ownSidebar, sheetHub, phone }: { route: Routed; away: Screen; hubs: readonly HubView[]; sidebar: SidebarOwn; sheetHub: HubView; phone: boolean }) {
+function Frame({ route, away, hubs, sidebar: ownSidebar, sheetHub, phone, lost }: { route: Routed; away: Screen; hubs: readonly HubView[]; sidebar: SidebarOwn; sheetHub: HubView; phone: boolean; lost: "looking" | "nowhere" | null }) {
   const hub = useHubState();
   const features = useData((st) => st.features);
   // A restart's held view (data/store.ts RESTART_HOLD_MS): what shows is as it was, so it steps back a little.
@@ -309,15 +321,15 @@ function Frame({ route, away, hubs, sidebar: ownSidebar, sheetHub, phone }: { ro
   const fresh = useData((st) => st.fresh);
   const [seen, setSeen] = useState<string | null>(null);
   if (listed && seen !== chatKey) setSeen(chatKey);
-  const gone = chatKey !== null && fresh && !listed;
-  const stray = gone && seen !== chatKey;
+  const gone = lost !== null || (chatKey !== null && fresh && !listed);
+  const stray = lost !== null || (gone && seen !== chatKey);
   useEffect(() => {
-    if (!stray || sheet) return;
+    if (!stray || sheet || lost !== null) return;
     // Said, so a teammate's link from another workspace doesn't pass for the wrong chat.
     toast({ title: "That bot isn’t in this workspace" });
     navigate({ id: "home", at: route.at }, { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stray]);
+  }, [stray, lost]);
   const streamed = stray ? null : chatKey;
   // At commit, not after the paint: its first read (chat_history) is on the way to the chat's rows.
   useLayoutEffect(() => {
@@ -378,7 +390,7 @@ function Frame({ route, away, hubs, sidebar: ownSidebar, sheetHub, phone }: { ro
   const chrome = !onboarding;
   const movedBanner = useShownYet(onWeb() ? MOVED_AFTER_CHAT_MAX_MS : 5_000);
   // Settings opens over Get started too, which links to it (Connect Claude): it has the window to itself, not the sheet.
-  const settings = sheet && (chrome || screen.id === "start");
+  const settings = sheet && lost === null && (chrome || screen.id === "start");
 
   const { on: shares } = useAnalytics(scope);
   // The only screens a masked replay may show; Settings only as this same workspace's.
@@ -558,7 +570,11 @@ function Frame({ route, away, hubs, sidebar: ownSidebar, sheetHub, phone }: { ro
             ) : null}
           </div>
           <div className={s.screen} data-held={held || undefined}>
-            {stray ? null : shown.id === "home" && bare ? (
+            {lost !== null ? (
+              <Arriving fallback={null}>
+                <MissingBot looking={lost === "looking"} />
+              </Arriving>
+            ) : stray ? null : shown.id === "home" && bare ? (
               <div data-screen="home.empty" style={{ display: "contents" }}>
                 <Arriving fallback={null}>
                   <FirstRun onAddProject={() => go({ id: "projects.add" })} />
