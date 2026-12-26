@@ -9,9 +9,9 @@ import {
   CHAT_PAGE,
   holdSends,
   mergeOwn,
+  parked,
   queued,
   settleSends,
-  standsBehind,
   toResend,
   upsertSend,
   holds as holdsMessage,
@@ -227,17 +227,16 @@ export const createChatActions = (
   const rowOf = (key: ProjectKey, id: string) => store.getState().chatSends[key]?.find((r) => r.clientRequestId === id);
   const putRow = (key: ProjectKey, row: ChatSend) =>
     update((s) => ({ chatSends: { ...s.chatSends, [key]: upsertSend(s.chatSends[key] ?? [], row) } }));
-  const dropRow = (key: ProjectKey, id: string) =>
+  const discard = (key: ProjectKey, id: string) => {
     update((s) => ({ chatSends: { ...s.chatSends, [key]: (s.chatSends[key] ?? []).filter((r) => r.clientRequestId !== id) } }));
+    void held.next(key);
+  };
 
   /** One chat_send for a row under its own id; a timeout is retried once before it is called unanswered. */
-  const sendRow = async (key: ProjectKey, row: ChatSend): Promise<SendOutcome> => {
-    if (store.getState().hub.phase !== "live") {
-      // No link to send it on: it waits, and the next snapshot sends it (onState).
-      putRow(key, row.state.t === "reconnecting" || row.state.t === "unanswered" ? row : { ...row, state: { t: "queued" } });
-      return "pending";
-    }
-    putRow(key, { ...row, state: { t: "sending" } });
+  const sendRow = async (key: ProjectKey, row: ChatSend): Promise<void> => {
+    // No link to send it on: it waits, and the next snapshot sends it (onState).
+    if (store.getState().hub.phase !== "live") return putRow(key, parked(row));
+    putRow(key, row);
     let generation = store.getState().generation;
     const input: ChatSendInput = {
       projectRef: refOf(key),
@@ -277,27 +276,25 @@ export const createChatActions = (
             chatSends: { ...s.chatSends, [key]: (s.chatSends[key] ?? []).filter((x) => x.clientRequestId !== row.clientRequestId) },
           };
         });
-        return "sent";
+        return;
       }
       const result: CallResult = { ok: false, error: r.error };
       const current = rowOf(key, row.clientRequestId);
       // The echo settled it while the call was out (or it was discarded): nothing left to say.
-      if (current === undefined) return "sent";
+      if (current === undefined) return;
       const next = afterCall(current, result);
       if (next !== undefined) putRow(key, next);
-      if (next?.state.t === "waiting") held.arm(key);
-      return next?.state.t === "failed" ? "failed" : "pending";
+      return;
     }
   };
 
-  const held = holdSends({ rows: (key) => store.getState().chatSends[key] ?? [], send: sendRow });
+  const held = holdSends({ rows: (key) => store.getState().chatSends[key] ?? [], put: putRow, send: sendRow });
 
-  /** A message just written goes now, or after those of its chat that wait. */
-  const sendNew = (key: ProjectKey, row: ChatSend): Promise<SendOutcome> => {
-    if (!standsBehind(store.getState().chatSends[key] ?? [], row.clientRequestId)) return sendRow(key, row);
-    putRow(key, { ...row, state: { t: "waiting" } });
-    held.arm(key);
-    return Promise.resolve("pending");
+  /** The message goes now, or after those of its chat before it. */
+  const sendInOrder = async (key: ProjectKey, row: ChatSend): Promise<SendOutcome> => {
+    await held.send(key, row, store.getState().hub.phase === "live");
+    const left = rowOf(key, row.clientRequestId);
+    return left === undefined ? "sent" : left.state.t === "failed" ? "failed" : "pending";
   };
 
   const rowFor = (id: string, input: Parameters<ChatActions["send"]>[1]): ChatSend => ({
@@ -320,17 +317,17 @@ export const createChatActions = (
     const uploaded = rowOf(key, id);
     if (uploaded?.uploading !== true) return undefined;
     const { uploading: _, names: __, ...row } = uploaded;
-    return sendNew(key, { ...row, attachments });
+    return sendInOrder(key, { ...row, attachments });
   };
 
   const send: ChatActions["send"] = async (key, input, clientRequestId) => {
     const id = clientRequestId ?? crypto.randomUUID();
-    return sendNew(key, rowOf(key, id) ?? rowFor(id, input));
+    return sendInOrder(key, rowOf(key, id) ?? rowFor(id, input));
   };
 
   const retry: ChatActions["retry"] = async (key, id) => {
     const row = rowOf(key, id);
-    return row !== undefined && row.state.t !== "sending" ? sendRow(key, row) : undefined;
+    return row !== undefined && row.state.t !== "sending" ? sendInOrder(key, row) : undefined;
   };
 
   // Every snapshot sends the queued rows; after a real loss (a phase other than live), the cut-off ones too, all
@@ -349,7 +346,7 @@ export const createChatActions = (
       if (focused !== null && next.chatWindows?.[focused]?.held === true) void rereadWindow(focused);
       const resend = lost ? toResend : queued;
       lost = false;
-      for (const [key, rows] of Object.entries(next.chatSends)) for (const row of resend(rows)) void sendRow(key, row);
+      for (const [key, rows] of Object.entries(next.chatSends)) held.resend(key, resend(rows));
       return;
     }
     for (const key of opened) {
@@ -491,7 +488,7 @@ export const createChatActions = (
     hold,
     release,
     retry,
-    discard: dropRow,
+    discard,
     probeStop,
     stop,
     jump,

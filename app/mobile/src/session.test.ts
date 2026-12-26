@@ -229,6 +229,47 @@ describe("Session", () => {
     }
   });
 
+  it("messages written while the link is away arrive as typed, one more on its return last, and a refused one holds up none", async () => {
+    const { hub, session } = setup();
+    session.openChat(KEY);
+    hub.answer("chat_history", page([]));
+    await flush();
+    session.send(KEY, "one");
+    // The hub took it, and the link went with its answer.
+    hub.link.close(1006);
+    await flush();
+    for (const text of ["two", "three", "four"]) session.send(KEY, text);
+    await flush();
+    expect(session.state.sends[KEY]?.map((r) => [r.text, r.state.t])).toEqual([["one", "reconnecting"], ["two", "queued"], ["three", "queued"], ["four", "queued"]]);
+    vi.advanceTimersByTime(1000);
+    hub.ready();
+    session.send(KEY, "as it returns");
+    hub.link.frame(snapshot);
+    session.send(KEY, "after");
+    session.send(SHOP_KEY, "elsewhere");
+    const calls = () => hub.link.sent.map((x) => x as { t: string; id: string; tool?: string; input: { text: string; clientRequestId: string } }).filter((c) => c.tool === "chat_send");
+    // The hub at its worst: it runs a connection's calls side by side, so of those out at once the last is stored first.
+    const done = new Set<string>();
+    const stored = ["one"];
+    for (let c = calls().at(-1); c !== undefined; c = calls().findLast((x) => !done.has(x.id))) {
+      done.add(c.id);
+      const { text, clientRequestId } = c.input;
+      if (text === "elsewhere") {
+        // It waited for none of the other chat's.
+        expect(done.size).toBe(1);
+        hub.link.frame({ t: "error", id: c.id, code: "forbidden", message: "No." });
+      } else if (text === "three") hub.link.frame({ t: "error", id: c.id, code: "invalid", message: "No." });
+      else {
+        if (!stored.includes(text)) stored.push(text);
+        hub.link.frame({ t: "result", id: c.id, output: { message: message(1 + stored.indexOf(text), text, { author: "human", clientRequestId: `key_1:${clientRequestId}` }) } });
+      }
+      await flush();
+    }
+    expect(stored).toEqual(["one", "two", "four", "as it returns", "after"]);
+    expect(calls().filter((c) => c.input.text === "one")).toMatchObject([{ input: { clientRequestId: "c1" } }]);
+    expect(chatItems(session.state.chats[KEY]!, session.state.sends[KEY] ?? []).map((i) => [i.text, i.state]).at(-1)).toEqual(["three", "failed"]);
+  });
+
   it("never sends a held message taken back because its upload failed", async () => {
     const { hub, session } = setup();
     const id = session.hold(KEY, "Look");
