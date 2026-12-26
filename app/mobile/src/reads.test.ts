@@ -153,7 +153,7 @@ describe("the shared cases", () => {
       expect((marked && !quiet) || c.card === "mine", c.name).toBe(c.counts);
       // A bot with a card is never only under Archived, where nobody would find it.
       expect(chatList(phone.session.state, prefs.get(), "archived")!.some((r) => r.key === row.key), c.name).toBe(c.archived === true && c.card !== "mine");
-      if (c.card === "mine") expect(row.want, c.name).toBeDefined();
+      if (c.card === "mine") expect(row.waiting, c.name).toBeDefined();
     }
   });
 });

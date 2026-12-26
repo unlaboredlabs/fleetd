@@ -14,7 +14,7 @@ export { cardOpen, CHAT_UNREAD, QUESTIONS_DISMISS, wroteHere } from "../../deskt
 export { greeting, questionParts } from "../../desktop/src/shared/chatQuestions";
 export { hostNames, hostOf, projectHosts, prUrl, repoText } from "../../desktop/src/shared/gitHost";
 export { onlyHello, showBlock, SIMPLE_DESCRIPTION } from "../../desktop/src/shared/simpleBot";
-export { agentsLine, nothingPending, questionsWait, readWaiting, requestsForMe, upcoming, waitingKey, workList } from "../../desktop/src/shared/simplePanel";
+export { agentsLine, nothingPending, questionsWait, readWaiting, requestsForMe, upcoming, waitingKey, workList, yoursToMerge } from "../../desktop/src/shared/simplePanel";
 export type {
   AgentKeyInfo,
   AiChipModel,
@@ -257,7 +257,7 @@ export { clockAt, updateStatus, type Row as UpdateRow, type Status } from "../..
 export { loadRun, resetFlow, startUpdate, useAuto, useFlow, useReady, useRun, type Auto, type Flow, type FlowDeps } from "../../desktop/src/renderer/screens/updates/flow";
 export { cellFrames, CELLS, GRAIN_BEATS, phaseOf, SHAPES, stillOf, type GlyphState } from "../../desktop/src/shared/glyph";
 export { doingWords, leadLaneId, sentenceCase, workedFor, workedToward, type TurnSpan } from "../../desktop/src/shared/turnWords";
-export { lineWords, requestWhat, rowLine as rowSay, type RowLine, type Waiting } from "../../desktop/src/shared/rowLine";
+export { blockOf, lineWords, requestWhat, rowLine as rowSay, TO_MERGE, waitsOnYou, type Block, type RowLine, type Waiting } from "../../desktop/src/shared/rowLine";
 export { changeStat, changeTotals, computerWord, endedWord, fileParts, ranFor, reviewModel, runModel, withLevel } from "../../desktop/src/shared/finished";
 export {
   blockedStatus,

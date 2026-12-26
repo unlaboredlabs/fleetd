@@ -7,6 +7,7 @@ import { ChevronLeft, ExternalLink } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useData, useDataLayer, useToolQuery } from "../../src/data/react";
 import { selectLiveAgents } from "../../src/data/selectors";
+import { projectKey } from "../../src/data/store";
 import type { PrCheck, PrGetOutput, PrReviewEntry, PrRow, ProjectRef } from "../../../shared/contracts";
 import { machineCode } from "../chat/format";
 import { Button, Markdown, StatusChip, Text, Tooltip, Truncate, cx, toast, type TextTone } from "../../ui";
@@ -74,12 +75,14 @@ interface PrDetailProps {
   readonly project?: ProjectRef | undefined;
 }
 
-/** One PR's top line: the way back to the list, and at its end what the PR's view adds. */
-export function PrTop({ onBack, children }: { onBack: () => void; children?: ReactNode }) {
+/** One PR's top line: the way back to the list (to the bot's one page in Simple view, which has no list), and at its end
+ * what the PR's view adds. */
+export function PrTop({ onBack, project, children }: { onBack: () => void; project: ProjectRef | undefined; children?: ReactNode }) {
+  const simple = useData((st) => project !== undefined && st.projects[projectKey(project)]?.simpleMode === true);
   return (
     <div className={s.prTop}>
       <Button variant="quiet" size="sm" icon={<ChevronLeft aria-hidden />} onClick={onBack}>
-        All pull requests
+        {simple ? "Back" : "All pull requests"}
       </Button>
       {children === undefined ? null : <span className={s.prTools}>{children}</span>}
     </div>
@@ -102,7 +105,7 @@ export function PrDetail({ repo, number, row, nowMs, tab, onTab, onBack, githubS
     // Nothing held and no hub to ask: "Loading" would never finish.
     return (
       <>
-        <PrTop onBack={onBack} />
+        <PrTop project={project} onBack={onBack} />
         {!fresh ? (
           <div className={s.paneNote} data-screen="prs.detail.offline">
             <Text tone="quiet">#{number} shows once you’re connected.</Text>
@@ -133,7 +136,7 @@ export function PrDetail({ repo, number, row, nowMs, tab, onTab, onBack, githubS
   const where = pr.branch === undefined ? ref : `${ref} · ${data?.baseBranch === undefined ? pr.branch : `${pr.branch} → ${data.baseBranch}`}`;
   return (
     <div className={s.pr} data-screen={data !== undefined ? "prs.detail" : query.isError ? "prs.detail.error" : "prs.detail.loading"}>
-      <PrTop onBack={onBack}>
+      <PrTop project={project} onBack={onBack}>
         {canPrioritize(pr) ? <Priority repo={pr.repo} number={pr.number} urgent={pr.urgent === true} /> : null}
         <Tooltip content={changes ? "Back to the pull request" : "The files it changes, and their diff"}>
           <Button variant={changes ? "secondary" : "quiet"} size="sm" aria-pressed={changes} data-changes="" onClick={() => onTab(changes ? "overview" : "changes")}>

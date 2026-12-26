@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef } from "react";
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
-import { nothingPending, QUESTIONS_DISMISS, readWaiting, requestsForMe, stoppedOf, upcoming, waitingKey, workList, type AgentRow, type ProjectSummary } from "../../desktop";
+import { nothingPending, QUESTIONS_DISMISS, readWaiting, requestsForMe, stoppedOf, TO_MERGE, upcoming, waitingKey, workList, yoursToMerge, type AgentRow, type ProjectSummary } from "../../desktop";
 import { shallowEqual, useHubSelect, useSession, type ChatInfoProps } from "../../hubContext";
 import { keyOf, refOf } from "../../projectKey";
 import { chatScreens } from "../../screen";
@@ -63,6 +63,10 @@ export function SimpleInfo({ project, navigation }: { project: ProjectSummary; n
   const { reload: refreshSchedules } = schedules;
   const checklist = useRead(() => session.call("checklist_get", { projectRef }), [session, key, live]);
   const { reload: refreshChecklist } = checklist;
+  // Read again as the count moves: a change came to be this person's to merge, or no longer is.
+  const toMerge = chat?.toMerge ?? 0;
+  const changes = useRead(async () => (toMerge === 0 ? undefined : session.call("pr_list", { projectRef })), [session, key, live, toMerge]);
+  const merges = useMemo(() => (toMerge > 0 && changes.value?.ok ? yoursToMerge(changes.value.output.prs) : []), [toMerge, changes.value]);
   useEffect(() => {
     if (live) void session.readScreens(key);
   }, [session, key, live]);
@@ -113,11 +117,11 @@ export function SimpleInfo({ project, navigation }: { project: ProjectSummary; n
   const heading = [type.headline, { color: theme.label }];
   const text = [type.body, { color: theme.label }];
   const quiet = [type.subhead, { color: theme.secondary }];
-  const count = requests.length + takeovers.length;
+  const count = requests.length + takeovers.length + merges.length;
   return (
     <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: theme.bg }} contentContainerStyle={styles.page}
-      refreshControl={<RefreshControl refreshing={schedules.reading && schedules.value === undefined} onRefresh={() => { waiting.reload(); invalidateAutomations(session, projectRef); schedules.reload(); checklist.reload(); agents.reload(); void session.readScreens(key); }} />}>
-      {!current && !waiting.reading ? <Text style={quiet}>Some requests couldn’t load. Check the chat.</Text> : null}
+      refreshControl={<RefreshControl refreshing={schedules.reading && schedules.value === undefined} onRefresh={() => { waiting.reload(); invalidateAutomations(session, projectRef); schedules.reload(); checklist.reload(); changes.reload(); agents.reload(); void session.readScreens(key); }} />}>
+      {(!current && !waiting.reading) || changes.value?.ok === false ? <Text style={quiet}>Some requests couldn’t load. Check the chat.</Text> : null}
       {stopped ? (
         <View style={styles.group}>
           <View style={styles.status}>
@@ -166,6 +170,13 @@ export function SimpleInfo({ project, navigation }: { project: ProjectSummary; n
               </View>
             </View>
           ))}
+          {merges.map(({ repo, number, title }) => (
+            <View key={`${repo}#${String(number)}`} style={styles.request}>
+              <Text style={[type.title3, { color: theme.label }]}>{TO_MERGE}</Text>
+              <Text style={quiet}>{title}</Text>
+              <View style={styles.options}><Button kind="plain" label="Open change" onPress={() => navigation.navigate("Pr", { key, repo, number, title })} /></View>
+            </View>
+          ))}
         </View>
       ) : null}
       {([[stopped ? "Paused" : "In progress", work.working, stopped ? theme.tertiary : theme.success], ["To do", work.todo, theme.tertiary]] as const).map(([label, items, color]) => items.length ? (
@@ -197,7 +208,7 @@ export function SimpleInfo({ project, navigation }: { project: ProjectSummary; n
         </View>
       ) : null}
       {schedules.value?.ok === false || checklist.value?.ok === false ? <Text style={quiet}>Some tasks couldn’t load.</Text> : null}
-      {!stopped && current && schedules.value?.ok && checklist.value?.ok && !count && !work.working.length && !work.todo.length && !scheduled.length ? <Text style={quiet}>Nothing pending. {nothingPending(project.title)}</Text> : null}
+      {!stopped && current && schedules.value?.ok && checklist.value?.ok && !count && toMerge === 0 && !work.working.length && !work.todo.length && !scheduled.length ? <Text style={quiet}>Nothing pending. {nothingPending(project.title)}</Text> : null}
       <View style={styles.options}>
         <Button kind="plain" label="Memory" onPress={() => navigation.navigate("Memory", { key })} />
         {artifactsShown(hub) ? <Button kind="plain" label="Files and reports" onPress={() => navigation.navigate("Artifacts", { key })} /> : null}

@@ -20,6 +20,8 @@ import {
   mergeChatUpdate,
   mergeOwn,
   settleSends,
+  blockOf,
+  type Block,
   upsertSend,
   type CallResult,
   type Chat,
@@ -175,6 +177,8 @@ export interface State {
   readonly chatActivity?: Readonly<Record<Key, TransientStatus>> | undefined;
   /** Why each blocked bot can't start, as Status last said it ("" with no reason); absent: not blocked. */
   readonly blocked?: Readonly<Record<Key, string>> | undefined;
+  /** What blocks each bot from outside its work and what fixes it, for its row's dot and line (shared/rowLine.ts blockOf). */
+  readonly blocks?: Readonly<Record<Key, Block>> | undefined;
   readonly billingHeld?: Readonly<Record<string, Activity>> | undefined;
   /** The blocked bots whose block is a usage pause, each with the machine Resume (usage_resume) lifts it on. */
   readonly usagePaused?: Readonly<Record<Key, string>> | undefined;
@@ -458,6 +462,16 @@ const withLiveHolds = (held: State["billingHeld"], live: State["leadActivity"]):
   return next;
 };
 
+/** The blocks without the billing one of a bot whose lead is seen to start: that is over before Status is read again. */
+const withLiveBlocks = (blocks: Readonly<Record<Key, Block>>, live: State["leadActivity"]): Readonly<Record<Key, Block>> => {
+  let next = blocks;
+  for (const [key, block] of Object.entries(blocks)) {
+    const activity = block.fix === "billing" ? live[leadLaneId(refOf(key))] : undefined;
+    if (activity !== undefined && leadRun(true, activity) !== "blocked") next = without(next, key);
+  }
+  return next;
+};
+
 export const reduce = (s: State, a: Action): State => {
   switch (a.t) {
     case "frame":
@@ -557,15 +571,20 @@ export const reduce = (s: State, a: Action): State => {
     case "status": {
       const blocked = Object.fromEntries(a.rows.filter((r) => r.state === "blocked").map((r) => [keyOf(r.projectRef), r.blockedReason ?? ""]));
       const holds: Record<string, Activity> = {};
+      const said: Record<Key, Block> = {};
       for (const row of a.rows) {
+        const block = blockOf(row);
+        // The same object while it says the same, so its row draws nothing again.
+        if (block !== undefined) said[keyOf(row.projectRef)] = sameJson(block, s.blocks?.[keyOf(row.projectRef)]) ? s.blocks![keyOf(row.projectRef)]! : block;
         if (row.state !== "blocked" || row.blockedFix !== "billing") continue;
         const reason = row.blockedReason ?? "";
         holds[leadLaneId(row.projectRef)] = { kind: "starting", text: reason, failed: { reason } };
       }
       const billingHeld = withLiveHolds(holds, s.leadActivity) ?? holds;
+      const blocks = withLiveBlocks(said, s.leadActivity);
       const moved = Object.fromEntries(a.rows.filter((r) => r.leadMoved === true).map((r) => [keyOf(r.projectRef), true as const]));
       const usagePaused = Object.fromEntries(a.rows.flatMap((r) => (r.state === "blocked" && r.usagePausedOn !== undefined ? [[keyOf(r.projectRef), r.usagePausedOn] as const] : [])));
-      return sameJson(blocked, s.blocked) && sameJson(billingHeld, s.billingHeld ?? {}) && sameJson(moved, s.moved) && sameJson(usagePaused, s.usagePaused) ? s : { ...s, blocked, billingHeld, moved, usagePaused };
+      return sameJson(blocked, s.blocked) && sameJson(blocks, s.blocks) && sameJson(billingHeld, s.billingHeld ?? {}) && sameJson(moved, s.moved) && sameJson(usagePaused, s.usagePaused) ? s : { ...s, blocked, blocks, billingHeld, moved, usagePaused };
     }
     case "requests": {
       const answering = Object.keys(s.cut).length === 0 ? s.answering : Object.fromEntries(Object.entries(s.answering).filter(([id]) => s.cut[id] === undefined));
@@ -680,7 +699,7 @@ const applyFrame = (s: State, frame: HubFrame, nowMs: number): State => {
           else since[lane.laneId] = ms;
         }
       }
-      return { ...s, leadActivity: next, leadActivitySince: since, billingHeld: withLiveHolds(s.billingHeld, next), skewMs };
+      return { ...s, leadActivity: next, leadActivitySince: since, billingHeld: withLiveHolds(s.billingHeld, next), ...(s.blocks === undefined ? {} : { blocks: withLiveBlocks(s.blocks, next) }), skewMs };
     }
     case "browser_frame":
     case "screen_thumb":
@@ -853,8 +872,8 @@ export const effectsOf = (event: HubEvent, projects?: State["projects"]): { read
     // An agent started, ended or changed its order: who works where (the bots).
     board: event.type.startsWith("task.") || event.type.startsWith("workstream."),
     // A machine gone offline or back, a usage pause or limit: whether a bot is blocked (the desktop's effects.ts); a
-    // lead started, as one moved to fleetd's computers or back: where it runs.
-    status: event.type.startsWith("machine.") || event.type.startsWith("usage.") || event.type === "lead.started",
+    // lead started, as one moved to fleetd's computers or back: where it runs. The models a bot can run on.
+    status: event.type.startsWith("machine.") || event.type.startsWith("usage.") || event.type === "lead.started" || event.type === "ai_connections.changed" || event.type === "ai_picks.changed",
     // A removed machine's projects went with it.
     snapshot: event.type === "project.added" || event.type === "project.removed" || event.type === "project.settings" || event.type === "machine.removed" || joins,
     pins: event.type === "chat.pins",

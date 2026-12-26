@@ -175,7 +175,7 @@ it("shows no number once every chat is read, whatever old questions were never a
   // Not for a moment on the way there either.
   expect(shown.counts).toEqual([0]);
   // The list still says who waits for an answer.
-  expect(shown.rows?.map((r) => r.want?.word)).toEqual(["reply", "reply", "reply"]);
+  expect(shown.rows?.map((r) => r.want?.kind)).toEqual(["reply", "reply", "reply"]);
 });
 
 it("counts each case as the phone and the hub do, on its own and all together", async () => {
@@ -395,7 +395,7 @@ it("lists an archived bot while a card in it waits on you, with its mark, as the
   requests = [{ requestId: "R1", projectRef: ref("old"), kind: "approval", state: "open", text: "Deploy it?" }];
   const card = { messageId: "m2", kind: "command_approval" as const };
   await start([project("old", true), project("quiet", true)], [chat("old", 2, { needsYou: true, openItems: [card] }), chat("quiet", 5)]);
-  expect(shown.rows?.map((r) => [r.key, r.want?.word])).toEqual([["devbox/old", "approve"]]);
+  expect(shown.rows?.map((r) => [r.key, r.want?.kind])).toEqual([["devbox/old", "approve"]]);
   expect(shown.count).toBe(1);
   requests = [];
   await happens("chat.waiting", "old", chat("old", 2));

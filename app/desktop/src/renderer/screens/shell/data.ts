@@ -10,13 +10,14 @@ import { chatItems, emptyChat } from "../../src/data/chat";
 import { hubKey, useData, useDataLayer, useToolQuery } from "../../src/data/react";
 import { selectShownProjects } from "../../src/data/selectors";
 import { cardOpen } from "../../../shared/chatUnseen";
+import { blockOf, type Block } from "../../../shared/rowLine";
 import { waitingOn } from "../chat/attentionModel";
 import { hideWait, useHiddenWaits } from "../chat/hiddenWait";
 import { sidebarOrder } from "../projects/model";
 import { projectId, toSidebar, type SidebarProject } from "./model";
 import type { ProjectKey } from "./routes";
 import { usePersonNames } from "../admin/names";
-import { useHubRole } from "../admin/role";
+import { useHubRole, useSettledAdministers } from "../admin/role";
 import { useFollowLatest, useLatest } from "./latest";
 import { arranged, usePins } from "./pins";
 import { useChatReads, useMarkedUnread } from "./reads";
@@ -42,16 +43,21 @@ export const useSidebarProjects = (open: ProjectKey | null): ReadonlyArray<Sideb
   const openKey = open === null ? null : projectId(open);
   const seen = useChatReads(rows, openKey);
   const unread = useMarkedUnread();
-  // A bot with no model connected isn't blocked: its chat asks for one, and its row stays quiet.
-  const blocked = useMemo(
-    () => (status === undefined ? undefined : new Map(status.filter((r) => r.state === "blocked" && r.blockedFix !== "connect_model").map((r) => [projectId(r.projectRef), r.blockedReason]))),
-    [status],
-  );
+  const blocked = useMemo(() => {
+    if (status === undefined) return undefined;
+    const blocks = new Map<string, Block>();
+    for (const row of status) {
+      const block = blockOf(row);
+      if (block !== undefined) blocks.set(projectId(row.projectRef), block);
+    }
+    return blocks;
+  }, [status]);
   // Your pinned ones on top, in your order (pins.ts).
   const pins = usePins();
   // Then the ones in none of your sections, then each section's (sections.ts).
   const sections = useSections();
   const me = useHubRole().me?.personId;
+  const admin = useSettledAdministers();
   const hidden = useHiddenWaits();
   const dismissed = useMemo(() => Object.keys(chats).filter((key) => hidden[hubKey(hub, key)] !== undefined), [chats, hidden, hub]);
   const histories = useData(useShallow((s) => Object.fromEntries(dismissed.map((key) => [key, s.chats[key]?.messages]))));
@@ -79,7 +85,7 @@ export const useSidebarProjects = (open: ProjectKey | null): ReadonlyArray<Sideb
   }, [hiddenReplies, chats, hidden, hub]);
   const names = usePersonNames();
   return useMemo(() => {
-    const shown = toSidebar(rows, { requests, blocked, seen, unread, open, latest, lastAt, pins, sections, me, names, hiddenReplies });
+    const shown = toSidebar(rows, { requests, blocked, admin, seen, unread, open, latest, lastAt, pins, sections, me, names, hiddenReplies });
     return shown === undefined
       ? undefined
       : arranged(
@@ -88,6 +94,6 @@ export const useSidebarProjects = (open: ProjectKey | null): ReadonlyArray<Sideb
           undefined,
           sections?.map((s) => s.id),
         );
-  }, [rows, requests, blocked, seen, unread, open, latest, lastAt, pins, sections, me, names, hiddenReplies, chats]);
+  }, [rows, requests, blocked, admin, seen, unread, open, latest, lastAt, pins, sections, me, names, hiddenReplies, chats]);
 };
 

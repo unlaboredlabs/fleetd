@@ -91,7 +91,7 @@ export const backView = (view: PanelView): PanelView | null => (hasItem(view) ? 
 export function panelPresentation(view: PanelView, simple?: boolean) {
   if (!simple) return "tabs";
   if (view.tab === "artifacts" || view.tab === "pinned") return "saved";
-  if ((view.tab === "sessions" || view.tab === "phone" || view.tab === "skills") && hasItem(view)) return "detail";
+  if ((view.tab === "sessions" || view.tab === "phone" || view.tab === "skills" || view.tab === "prs") && hasItem(view)) return "detail";
   return "simple";
 }
 

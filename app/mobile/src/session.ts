@@ -1276,9 +1276,13 @@ export class Session {
       for (const listener of this.#eventListeners) listener(frame.event);
       const effects = effectsOf(frame.event, this.#state.projects);
       if (effects.requests) void this.#readRequests();
-      if (effects.board) this.#board.owe(botsOf(frame.event, this.#state.projects ?? {}, this.#state.orders));
+      const bots = effects.board ? botsOf(frame.event, this.#state.projects ?? {}, this.#state.orders) : [];
+      if (effects.board) this.#board.owe(bots);
+      // A blocked bot whose agents moved may be blocked no more, as the desktop reads it (queries.ts invalidateNow).
+      const blocks = this.#state.blocks ?? {};
+      const mayFree = (bots ?? Object.keys(blocks)).some((bot) => blocks[bot] !== undefined);
       // Of every bot: a machine and an account's usage reach all that are on them, whichever the event names.
-      if (effects.status) this.#status.owe();
+      if (effects.status || mayFree) this.#status.owe();
       if (effects.snapshot) this.#client.resync();
       if (effects.pins) void this.#pins.read();
       if (effects.sections) void this.#sections.read();

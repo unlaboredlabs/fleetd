@@ -90,7 +90,7 @@ export function PrsPane({ project, pr, tab, onTab, at = null }: PrsPaneProps) {
         <PrDetail key={`${selected.repo}#${selected.number}`} repo={selected.repo} number={selected.number} row={row} nowMs={hubNow} tab={tab} onTab={onTab} onBack={back} githubSaid={list.data?.githubError !== undefined} project={project} />
       ) : picked === "unknown" ? (
         <>
-          <PrTop onBack={back} />
+          <PrTop project={project} onBack={back} />
           <div data-screen="prs.detail.missing" className={s.detailEmpty}>
             <PanelEmpty title={`#${pr?.number ?? ""} isn’t in this bot`} />
           </div>
@@ -98,7 +98,7 @@ export function PrsPane({ project, pr, tab, onTab, at = null }: PrsPaneProps) {
       ) : rows === undefined && !fresh ? (
         // Nothing held and no hub to ask: "Loading" and bars would never finish.
         <>
-          {pr === null ? null : <PrTop onBack={back} />}
+          {pr === null ? null : <PrTop project={project} onBack={back} />}
           <div className={s.paneNote}>
             <Text tone="quiet">{pr === null ? "Pull requests show once you’re connected." : `#${pr.number} shows once you’re connected.`}</Text>
           </div>
@@ -106,7 +106,7 @@ export function PrsPane({ project, pr, tab, onTab, at = null }: PrsPaneProps) {
       ) : pr !== null ? (
         // The number alone waits for the list to know its repo.
         <>
-          <PrTop onBack={back} />
+          <PrTop project={project} onBack={back} />
           <div className={s.paneNote} data-screen="prs.detail.loading" aria-busy={!list.isError}>
             <Text tone="quiet">Loading #{pr.number}…</Text>
           </div>

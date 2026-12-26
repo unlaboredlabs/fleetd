@@ -1,8 +1,9 @@
 import { ArrowUpRight, Circle, CircleDashed, CirclePause, FileText, Pin, Repeat2, Settings } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
-import { agentsLine, nothingPending, readWaiting, requestsForMe, upcoming, waitingKey, workList, type Work } from "../../../shared/simplePanel";
+import { agentsLine, nothingPending, readWaiting, requestsForMe, upcoming, waitingKey, workList, yoursToMerge, type Work } from "../../../shared/simplePanel";
 import { QUESTIONS_DISMISS } from "../../../shared/chatUnseen";
 import { stoppedOf } from "../../../shared/chatActivity";
+import { TO_MERGE } from "../../../shared/rowLine";
 import type { BrowserSession } from "../../../shared/contracts";
 import { useData, useDataLayer, useToolQuery } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
@@ -77,6 +78,9 @@ export function SimplePanel({ project, files }: { project: ProjectKey; files: bo
   const scheduled = useToolQuery("automation_list", { projectRef });
   const checklist = useToolQuery("checklist_get", { projectRef });
   const sessions = useToolQuery("browser_sessions", { projectRef }, { enabled: screensOn });
+  const merging = (state?.toMerge ?? 0) > 0;
+  const changes = useToolQuery("pr_list", { projectRef }, { enabled: live && merging });
+  const merges = merging ? yoursToMerge(changes.data?.prs) : [];
   const screens = sessions.data?.sessions ?? [];
   const pins = usePins(project);
   const work = workList(board.data?.orders.filter((order) => order.state === "open") ?? [], checklist.data?.items);
@@ -85,9 +89,9 @@ export function SimplePanel({ project, files }: { project: ProjectKey; files: bo
   const upcomingTasks = upcoming(scheduled.data?.automations ?? [], useNow(true, 60_000));
   const requests = requestsForMe(state, messages ?? [], me?.personId, administers, waiting.data ?? undefined);
   const takeovers = chatScreens(screens);
-  const count = requests.length + takeovers.length;
-  const failed = waiting.isError || waiting.data === null || (screensOn && sessions.isError);
-  const loaded = live && waiting.data && (!screensOn || sessions.data) && !pending;
+  const count = requests.length + takeovers.length + merges.length;
+  const failed = waiting.isError || waiting.data === null || (screensOn && sessions.isError) || (merging && changes.isError);
+  const loaded = live && waiting.data && (!screensOn || sessions.data) && !merging && !pending;
   return (
     <div className={styles.page} data-simple="">
       <Button className={styles.settings} variant="quiet" iconOnly aria-label="Bot settings" onClick={() => navigate({ id: "settings", tab: "projects", for: key })}><Settings /></Button>
@@ -135,6 +139,15 @@ export function SimplePanel({ project, files }: { project: ProjectKey; files: bo
               </div>
             );
           })}
+          {merges.map(({ repo, number, title }) => (
+            <div className={styles.request} key={`${repo}#${String(number)}`}>
+              <span>{TO_MERGE}</span>
+              <small>{title}</small>
+              <div className={styles.choices}>
+                <Button variant="link" onClick={() => navigate(panelRoute(project, { tab: "prs", pr: { repo, number } }))}>Open change <ArrowUpRight /></Button>
+              </div>
+            </div>
+          ))}
         </section>
       ) : null}
       {work.working.length > 0 ? (

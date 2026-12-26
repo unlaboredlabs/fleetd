@@ -409,6 +409,60 @@ describe("chatList indexing and preview cache", () => {
     expect(chatStatus(header).text).toBe("Waiting for you");
   });
 
+  it("lights the dot for a change only this person may merge, says so in its line, and offers no dismissal of it", () => {
+    const row = (chat: Partial<ProjectChatState>) => {
+      const state = {
+        ...initial({ phase: "live", hub: "http://devbox:4790", protocol: 1, features: ["questions_dismiss"] }),
+        requests: [],
+        projects: { "m1/shop": proj("shop", "Shop") },
+        chatStates: { "m1/shop": { projectRef: { machineId: "m1", projectId: "shop" }, lastSeq: 1, leadWorking: false, needsYou: false, ...chat } },
+      };
+      const [r] = chatList(state, noPrefs, "all", []) ?? [];
+      return r && [rowDot(r), rowLine(r).text, r.questions, chatList(state, noPrefs, "needsYou", [])?.length, needsMe(state, "m1/shop")];
+    };
+    expect(row({ toMerge: 1 })).toEqual(["needsYou", "A change to merge", false, 1, true]);
+    expect(row({ toMerge: 2 })).toEqual(["needsYou", "2 changes to merge", false, 1, true]);
+    // A question comes first; put away, the change is still there.
+    expect(row({ toMerge: 1, needsYou: true })).toEqual(["needsYou", "Waiting for your reply", true, 1, true]);
+    expect(row({})).toEqual([undefined, "", false, 0, false]);
+  });
+
+  it("lights the dot for what blocks a bot only for who can put it right; a pause and a member's row say it in grey", () => {
+    const row = (blockedFix: string | undefined, admin: boolean) => {
+      const projectRef = { machineId: "m1", projectId: "shop" };
+      const base = reduce({ ...initial({ phase: "live", hub: "http://devbox:4790", protocol: 1 }), admin, requests: [], projects: { "m1/shop": proj("shop", "Shop") } }, {
+        t: "status", rows: [{ projectRef, title: "Shop", asOf: AT, agentsRunning: 0, state: "blocked", blockedReason: "devbox is offline", ...(blockedFix === undefined ? {} : { blockedFix }) }] as never,
+      });
+      const [r] = chatList(base, noPrefs, "all", []) ?? [];
+      // The chat's header and the bot's page have words of their own for a block.
+      expect(needsMe(base, "m1/shop")).toBe(false);
+      return r && [rowDot(r), rowLine(r)];
+    };
+    const blocked = { lead: "Blocked:", text: "devbox is offline" };
+    for (const fix of ["open_machine", "switch_on_model", "billing"]) {
+      expect(row(fix, true), fix).toEqual(["needsYou", { ...blocked, tone: "want" }]);
+      expect(row(fix, false), fix).toEqual([undefined, blocked]);
+    }
+    for (const fix of ["resume", undefined]) expect(row(fix, true), fix).toEqual([undefined, blocked]);
+    // Its chat asks for a model, and the row stays quiet.
+    expect(row("connect_model", true)).toEqual([undefined, { text: "" }]);
+  });
+
+  it("says what blocks a bot behind its question once that is put away", () => {
+    const projectRef = { machineId: "m1", projectId: "shop" };
+    const chat = { projectRef, lastSeq: 1, leadWorking: false, needsYou: true } as unknown as ProjectChatState;
+    const asks = reduce({ ...initial({ phase: "live", hub: "http://devbox:4790", protocol: 1 }), admin: true, requests: [], projects: { "m1/shop": proj("shop", "Shop") }, chatStates: { "m1/shop": chat } }, {
+      t: "status", rows: [{ projectRef, title: "Shop", asOf: AT, agentsRunning: 0, state: "waiting_on_you", blockedFix: "billing", blockedReason: "This workspace has no plan or credits" }] as never,
+    });
+    const row = (state: typeof asks) => {
+      const [r] = chatList(state, noPrefs, "all", []) ?? [];
+      return r && [rowDot(r), rowLine(r)];
+    };
+    expect(row(asks)).toEqual(["needsYou", { text: "Waiting for your reply", tone: "want" }]);
+    const away = { ...asks, chatStates: { "m1/shop": { ...chat, needsYou: false } } };
+    expect(row(away)).toEqual(["needsYou", { lead: "Blocked:", text: "This workspace has no plan or credits", tone: "want" }]);
+  });
+
   it("sends only a workspace key's stop to this app's own page of keys: a person's sign-in is renewed on a computer", () => {
     const stop = { why: "signed_out" as const, provider: "claude", line: "Claude sign-in ended" };
     expect(endsElsewhere(stop)).toBeUndefined();
@@ -430,6 +484,7 @@ describe("chatList indexing and preview cache", () => {
     const row = (chat: Partial<ProjectChatState>, features = ["questions_dismiss"]) => chatList({
       ...initial({ phase: "live", hub: "http://devbox:4790", protocol: 1, features }),
       me: "p-me",
+      requests: [],
       projects: { "m1/shop": proj("shop", "Shop") },
       chatStates: { "m1/shop": { projectRef: { machineId: "m1", projectId: "shop" }, lastSeq: 1, leadWorking: false, needsYou: true, ...chat } },
     }, noPrefs, "all", [])?.[0]?.questions;
@@ -450,15 +505,16 @@ describe("chatList indexing and preview cache", () => {
         projects: { "m1/shop": proj("shop", "Shop") },
         requests: [{ ...asked("s1"), kind: "secret", secret: { key: "cdn.token", sink: "env:shop", ...(sealTo === undefined ? {} : { sealTo }) } }],
       }, noPrefs, "all", [])?.[0];
-    expect(row()?.want).toBe("1 secret to enter on the desktop");
-    expect(row("hub-box-key")?.want).toBe("1 secret to enter");
+    expect(row()?.waiting).toMatchObject({ kind: "secret", count: 1, elsewhere: true });
+    expect(row("hub-box-key")?.waiting?.elsewhere).toBeUndefined();
     const keyed = chatList({
       ...initial({ phase: "live", hub: "http://devbox:4790", protocol: 1 }),
       machines: [{ machineId: "devbox", name: "devbox", nodeVersion: "1", status: "online", lastSeenAt: "2026-12-01T10:00:00.000Z", tags: [], boxPubKey: "Az+6kf/abi0V7SO+sn4h++sIgyPoNDAneLBDFaJf3TA=" }],
       projects: { "m1/shop": proj("shop", "Shop") },
       requests: [{ ...asked("s1"), kind: "secret", secret: { key: "cdn.token", sink: "env:devbox:/srv/.env" } }],
     }, noPrefs, "all", [])?.[0];
-    expect(keyed?.want).toBe("1 secret to enter");
+    expect(keyed?.waiting?.kind).toBe("secret");
+    expect(keyed?.waiting?.elsewhere).toBeUndefined();
   });
 });
 
