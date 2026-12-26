@@ -20,7 +20,7 @@ import { leadCalls } from "../lead_calls/index.ts";
 import { type HubFrame, link } from "../link/index.ts";
 import type { RequestTag } from "../../shared/node_link.ts";
 import { store } from "../store/hub_store.ts";
-import { isAgentsMac, macMachine } from "./mac.ts";
+import { isAgentsMac, macMachine, noMac } from "./mac.ts";
 import {
   able,
   callerOf,
@@ -150,7 +150,11 @@ export async function route(hub: Hub, caller: LeadCaller, call: SessionRouteCall
       "use it, or end it with session_end before starting another",
     );
   }
-  const all = runners(hub).map((r) => r.runner);
+  const candidates = runners(hub).map((r) => r.runner);
+  // A whole-Mac session goes to the agents' Mac alone, the machine the workspace gave that role, online or not; with
+  // none, the refusal the `mac` calls give, which names a Mac that offers to be it.
+  const all = host === "mac" ? candidates.filter((r) => isAgentsMac(hub, r.machineId)) : candidates;
+  if (host === "mac" && all.length === 0) throw noMac(hub);
   // Across machines only from an agent's node that seals its session's secrets to the runner; Android stays on the
   // agent's own machine because agent-device and adb drive a local emulator, never one on another machine.
   const remote = host !== "android" && remoteOn(hub.db.conn) && link(hub).can(origin, CAP_SESSION_SEAL);

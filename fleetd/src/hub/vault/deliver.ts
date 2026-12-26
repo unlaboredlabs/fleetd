@@ -17,14 +17,16 @@ import { seal } from "../../shared/sealed_box.ts";
 import { CAP_ORDER_ENV, CAP_PROJECT_SETTINGS } from "../../shared/node_link.ts";
 import type { Hub } from "../api/hub.ts";
 import { approvals } from "../approvals/index.ts";
-import { executors } from "../executor/index.ts";
+import { ExecutorError, executors } from "../executor/index.ts";
 import { orderEnvDrop, projectEnv } from "../executor/projects.ts";
 import { link } from "../link/server.ts";
+import { nodeHasNoProject } from "../policy/index.ts";
 import { orderEnvStore } from "../projects/order_env.ts";
 import { projectSettings } from "../projects/settings.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
 import { fingerprintOf } from "./fields.ts";
+import { GONE } from "./gone.ts";
 import { type ItemRow, type Vault, vault } from "./index.ts";
 import { sinkSettled } from "./sink_delivery.ts";
 import { forEveryAgent, layered, namedFor, namedOnly, sharedLayer } from "./share.ts";
@@ -151,6 +153,36 @@ export class Deliveries {
       .run(itemId, m, target, version, fingerprint, this.hub.clock.now(), error);
   }
 
+  /**
+   * A delivery to an order that failed: the node may hold the value on record or the one it was sent, so the
+   * fingerprints of both stay, and the variable is taken back by each (`toOrder`).
+   */
+  private unsure(itemId: string, m: string, target: string, version: number, sent: string, error: string): void {
+    this.hub.db.conn
+      .query(
+        `INSERT INTO vault_deliveries (item_id, machine_id, target, version, fingerprint, at_ms, error) VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (item_id, machine_id, target) DO UPDATE SET version = excluded.version, at_ms = excluded.at_ms, error = excluded.error,
+           fingerprint = CASE WHEN fingerprint IS NULL OR instr(' ' || fingerprint || ' ', ' ' || excluded.fingerprint || ' ') > 0
+             THEN COALESCE(fingerprint, excluded.fingerprint) ELSE fingerprint || ' ' || excluded.fingerprint END`,
+      )
+      .run(itemId, m, target, version, sent, this.hub.clock.now(), error);
+  }
+
+  /**
+   * What a delivery of `row` is recorded under: its item, or the variable's name once the item went with its bot while
+   * the node was asked (gone.ts). The machine then gets one more pass, which takes the variable back.
+   */
+  private kept(row: ItemRow, m: string): string {
+    if (vault(this.hub).store.get(row.itemId) !== undefined) return row.itemId;
+    this.again.add(m);
+    return GONE + row.envName;
+  }
+
+  /** The name of the variable a delivery holds: its item's, or the one it is recorded under once the item is gone. */
+  private nameOf(d: Delivery): string | undefined {
+    return d.itemId.startsWith(GONE) ? d.itemId.slice(GONE.length) : vault(this.hub).store.get(d.itemId)?.envName;
+  }
+
   private forget(itemId: string, m: string, target: string): void {
     this.hub.db.conn.query("DELETE FROM vault_deliveries WHERE item_id = ? AND machine_id = ? AND target = ?").run(itemId, m, target);
   }
@@ -257,7 +289,12 @@ export class Deliveries {
         else await this.toSink(m, target, send, gone);
       } catch (e) {
         console.warn(`vault: ${target} on ${m} not delivered: ${(e as Error).message}`);
-        for (const row of send) this.record(row.itemId, m, target, row.version, null, (e as Error).message.slice(0, 300));
+        for (const row of send) this.record(kind === "sink" ? row.itemId : this.kept(row, m), m, target, row.version, null, (e as Error).message.slice(0, 300));
+        // A node with no such bot holds nothing of it to take back: what it was given is forgotten.
+        const projectId = target.slice(target.indexOf(":") + 1).split("/")[0]!;
+        if (kind !== "sink" && e instanceof ExecutorError && nodeHasNoProject(e.extra.nodeMessage, projectId)) {
+          for (const d of gone) this.forget(d.itemId, m, d.target);
+        }
       }
     }
   }
@@ -281,9 +318,9 @@ export class Deliveries {
       );
     }
     // A name another item now gives is overwritten by it, not removed.
-    const remove = gone.map((d) => vault(this.hub).store.get(d.itemId)?.envName).filter((n): n is string => n !== undefined && !want.has(n));
+    const remove = gone.map((d) => this.nameOf(d)).filter((n): n is string => n !== undefined && !want.has(n));
     await p.projectEnv(m, projectId, set, [...new Set(remove)]);
-    for (const [row, fp] of prints) this.record(row.itemId, m, projectTarget(projectId), row.version, fp, null);
+    for (const [row, fp] of prints) this.record(this.kept(row, m), m, projectTarget(projectId), row.version, fp, null);
     for (const d of gone) this.forget(d.itemId, m, d.target);
     if (send.length > 0 || gone.length > 0) this.used("deliver", m, projectId, undefined, send, gone.length);
   }
@@ -296,9 +333,15 @@ export class Deliveries {
     for (const row of send) {
       const value = this.value(row);
       const sealed = Buffer.from(seal(box, Buffer.from(value))).toString("base64");
-      const out = await p.deliverSecret(m, { sink: `order:${m}:${order}`, sealed, secretKey: "vault.env", envName: row.envName, projectId });
-      if (out.fingerprint === undefined) throw new Error(out.error ?? "the node kept nothing");
-      this.record(row.itemId, m, target, row.version, out.fingerprint, null);
+      let out: { fingerprint?: string; error?: string };
+      try {
+        out = await p.deliverSecret(m, { sink: `order:${m}:${order}`, sealed, secretKey: "vault.env", envName: row.envName, projectId });
+        if (out.fingerprint === undefined) throw new Error(out.error ?? "the node kept nothing");
+      } catch (e) {
+        this.unsure(this.kept(row, m), m, target, row.version, fingerprintOf(value), (e as Error).message.slice(0, 300));
+        throw e;
+      }
+      this.record(this.kept(row, m), m, target, row.version, out.fingerprint, null);
       orderEnvStore.save(this.hub.db.conn, r, order, {
         name: row.envName!,
         fingerprint: out.fingerprint,
@@ -308,9 +351,10 @@ export class Deliveries {
       });
     }
     for (const d of gone) {
-      const name = vault(this.hub).store.get(d.itemId)?.envName;
+      const name = this.nameOf(d);
       if (name !== undefined && !want.has(name) && d.fingerprint) {
-        await p.orderEnvDrop(m, projectId, order, [name, d.fingerprint]);
+        // By each fingerprint on record: a delivery that failed may have left either value (`unsure`).
+        for (const print of d.fingerprint.split(" ")) await p.orderEnvDrop(m, projectId, order, [name, print]);
         orderEnvStore.forgetOne(this.hub.db.conn, r, order, name);
       }
       this.forget(d.itemId, m, d.target);

@@ -171,7 +171,7 @@ test("removing a bot checks its gates, then removes it and the checkouts only it
   const out = await k.ok(admin, "project_remove", { ...app, removeWorktrees: true });
   expect(out).toEqual({
     ok: true,
-    next: "Erased: its chat, memory, skills, approvals and purchases, asks and decisions, orders and tasks, automations, kept browser sign-ins, transcripts, attachments and screen recordings. Its folder, files and branches stay on the machine.",
+    next: "Erased: its chat, memory, skills, variables, approvals and purchases, asks and decisions, orders and tasks, automations, kept browser sign-ins, MCP sign-ins, transcripts, attachments and screen recordings. Its folder, files and branches stay on the machine.",
   });
   // It leaves the list as Delete answers, before its node has taken it out.
   expect(store(k.hub).projectsShown("devbox").map((p) => p.projectId)).not.toContain("app");
