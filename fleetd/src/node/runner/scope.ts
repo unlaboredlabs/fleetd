@@ -409,20 +409,19 @@ const readCgroup = (pid: number | string) => {
   }
 };
 
-function fleetdScopes(sessions: ReadonlySet<string>, includeHeavy = true): Set<string> {
-  const paths = new Set<string>();
+/** Whether the cgroup at `path` is the scope of one of `sessions`, or a heavy run's: what systemd wrote of it when it
+ * was made, in a file it keeps in memory. Asking `systemctl` held the node's one thread up while the disk was busy. */
+function fleetdScope(path: string, sessions: ReadonlySet<string>, includeHeavy = true): boolean {
+  const uid = process.getuid!();
+  if (!path.includes(`/user@${uid}.service/`)) return false;
+  let unit: string;
   try {
-    const result = Bun.spawnSync(["systemctl", "--user", "show", "--property=ControlGroup,Description", "*.scope"], {
-      timeout: 2_000, stderr: "ignore",
-    });
-    if (!result.success) return paths;
-    for (const unit of result.stdout.toString().split("\n\n")) {
-      const path = /^ControlGroup=(\/.+\.scope)$/m.exec(unit)?.[1];
-      const session = /^Description=fleetd agent (.+)$/m.exec(unit)?.[1];
-      if (path && ((session && sessions.has(session)) || (includeHeavy && /^Description=fleetd heavy run$/m.test(unit)))) paths.add(path);
-    }
-  } catch {}
-  return paths;
+    unit = readFileSync(join(process.env.XDG_RUNTIME_DIR || `/run/user/${uid}`, "systemd/transient", basename(path)), "utf8");
+  } catch {
+    return false;
+  }
+  const about = /^Description=fleetd (?:agent (.+)|heavy run)$/m.exec(unit);
+  return about !== null && (about[1] === undefined ? includeHeavy : sessions.has(about[1]));
 }
 
 export const scopePath = (pid: number) => /^0::(\/.*\/run-[^/]+\.scope)$/m.exec(readCgroup(pid))?.[1];
@@ -439,7 +438,7 @@ export function drainOwnHostScope(session: string): void {
 function drainScope(path: string, session: string): void {
   if (process.platform !== "linux" || !/\/run-[^/]+\.scope$/.test(path)) return;
   const dir = `/sys/fs/cgroup${path}`;
-  if (!existsSync(dir) || !fleetdScopes(new Set([session]), false).has(path)) return;
+  if (!existsSync(dir) || !fleetdScope(path, new Set([session]), false)) return;
   const signalled = new Map<number, number | undefined>();
   for (;;) {
     let members: number[];
@@ -466,13 +465,15 @@ function drainScope(path: string, session: string): void {
 export function sessionCgroups(sessions: ReadonlySet<string>) {
   if (process.platform !== "linux") return () => true;
   const own = readCgroup("self");
-  let scopes: Set<string> | undefined;
+  const ours = new Map<string, boolean>();
   return ({ pid }: { pid: number }) => {
     const group = readCgroup(pid);
     if (!group || !own) return false;
     if (group === own) return true;
     const path = /^0::(\/.+\.scope)$/m.exec(group)?.[1];
-    return !!path && (scopes ??= fleetdScopes(sessions)).has(path);
+    if (!path) return false;
+    if (!ours.has(path)) ours.set(path, fleetdScope(path, sessions));
+    return ours.get(path)!;
   };
 }
 

@@ -91,10 +91,22 @@ const read = (file: string) => {
 /** Why the conversation at `file` doesn't hold the saved request as expected, so a resume can't take it out;
  * undefined when it does. */
 export function savedRequestMissing(file: string): string | undefined {
-  const text = read(file);
-  if (text === undefined) return "it can't be read";
-  const out = strip(text);
+  const out = savedRequest(file, false);
   return "why" in out ? out.why : undefined;
+}
+
+/** How many of the saved request's records the conversation at a file gave up (`take`) or would, or why it can't. */
+export type Saved = { taken: number } | { why: string };
+
+/** What a resume of the conversation at `file` can expect, or with `take` what it did: a long one is hundreds of MB to
+ * read, so on a thread of its own (./masking.ts). */
+export function savedRequest(file: string, take: boolean): Saved {
+  const text = read(file);
+  if (text === undefined) return { why: "it can't be read" };
+  const out = strip(text);
+  if ("why" in out) return out;
+  if (take) put(file, out.text);
+  return { taken: out.taken };
 }
 
 export const holdsSavedRequest = (file: string) => savedRequestMissing(file) === undefined;
@@ -102,11 +114,12 @@ export const holdsSavedRequest = (file: string) => savedRequestMissing(file) ===
 /** Takes the saved request out of the conversation at `file`: how many records went, or undefined when the file
  * isn't as expected (then it is left as it is). */
 export function takeSavedRequest(file: string): number | undefined {
-  const text = read(file);
-  const out = text === undefined ? undefined : withoutSavedRequest(text);
-  if (!out) return undefined;
+  const out = savedRequest(file, true);
+  return "why" in out ? undefined : out.taken;
+}
+
+function put(file: string, text: string): void {
   const tmp = `${file}.saved-request`;
-  writeFileSync(tmp, out.text, { mode: statSync(file).mode & 0o777 });
+  writeFileSync(tmp, text, { mode: statSync(file).mode & 0o777 });
   renameSync(tmp, file);
-  return out.taken;
 }

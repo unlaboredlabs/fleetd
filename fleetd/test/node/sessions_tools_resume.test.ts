@@ -1,8 +1,9 @@
 // A session's claude keeps the definition of each fleetd tool it started with, whatever a later tools/list says. After
 // an update changes one, the session's next turn resumes it first, once, with a line in its steps; a message sent
 // during that resume lands once. A tool that is only new reaches it through tools/list_changed, with no resume.
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
+import * as fs from "node:fs";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { toolMarks } from "../../src/cli/agent_mcp/tools.ts";
@@ -61,15 +62,31 @@ test("after an update changes a tool it has, the next turn resumes it once, and 
   writeFileSync(marksFile(), JSON.stringify({ ...toolMarks("lead"), checklist: "the older checklist" }));
   putTranscript(TRANSCRIPT);
   const before = pid();
+  // A conversation can be hundreds of MB: going through it on the node's one thread held up every agent of the machine.
+  const onThread: string[] = [];
+  const file = transcript();
+  const spies = (["readFileSync", "writeFileSync", "renameSync"] as const).map((name) => {
+    const real = fs[name] as (...args: unknown[]) => unknown;
+    return spyOn(fs as unknown as Record<string, (...args: unknown[]) => unknown>, name).mockImplementation((...args) => {
+      if (String(args[0]).startsWith(file)) onThread.push(name);
+      return real(...args);
+    });
+  });
   const turn = send("r4", "four");
+  // Sent while the conversation is looked at for the turn before.
+  const next = send("r4b", "four and a half");
   await until("the resume's step", () => resumes().length === 1);
   // Sent while the old claude is closing and the new one starts.
   await send("r5", "five");
-  await turn;
+  await Promise.all([turn, next]);
   await done("r4");
+  await done("r4b");
   await done("r5");
+  for (const spy of spies) spy.mockRestore();
+  expect(onThread).toEqual([]);
+  expect(["r4", "r4b", "r5"].map((r) => run(r)!.ordinal)).toEqual([2, 3, 4]);
   expect(pid()).not.toBe(before);
-  expect([said("four"), said("ok: four"), said("five"), said("ok: five")]).toEqual([1, 1, 1, 1]);
+  expect(["four", "ok: four", "four and a half", "ok: four and a half", "five", "ok: five"].map(said)).toEqual([1, 1, 1, 1, 1, 1]);
   expect(resumes()).toHaveLength(1);
   expect(resumes()[0]!.runId).toBe("r4");
   await changesMade();
@@ -84,4 +101,37 @@ test("after an update changes a tool it has, the next turn resumes it once, and 
   await done("r6");
   expect(pid()).toBe(after);
   expect(resumes()).toHaveLength(1);
+});
+
+test("a stop sent while the conversation is looked at for a message comes after that message", async () => {
+  let turns = 0;
+  /** A message on older tools, then `op` before the look for it is over. Its claude stays, unless `conversation` holds
+   * a saved request to take out. */
+  const overtaken = async (text: string, op: string, args: Record<string, unknown>, conversation = "{}\n") => {
+    const first = `s${++turns}`;
+    await send(first, first);
+    await done(first);
+    await changesMade();
+    writeFileSync(marksFile(), JSON.stringify({ ...toolMarks("lead"), checklist: "the older checklist" }));
+    putTranscript(conversation);
+    const runId = `${first}-next`;
+    const turn = send(runId, text);
+    await ok(op, { sessionId: ID, ...args });
+    await turn;
+    return runId;
+  };
+  const stopped = await overtaken("hang: one", "interrupt", { reason: "stopped by the person" });
+  expect(run(stopped)?.status).toBe("interrupted");
+  // The message waits for the claude that takes the new tools: stopped before, it never goes to it.
+  const had = resumes().length;
+  const closing = await overtaken("hang: one and a half", "interrupt", { reason: "stopped by the person" }, TRANSCRIPT);
+  expect(resumes()).toHaveLength(had + 1);
+  expect(run(closing)).toMatchObject({ status: "interrupted" });
+  expect(run(closing)!.startedAt).toBeUndefined();
+  // The session's task ended: its claude goes only when it has nothing to do.
+  const idle = await overtaken("two", "stop", { idle: true });
+  await done(idle);
+  expect(said("ok: two")).toBe(1);
+  const cancelled = await overtaken("hang: three", "stop", { removeWorktree: false });
+  expect(run(cancelled)?.endedAt).toBeString();
 });
