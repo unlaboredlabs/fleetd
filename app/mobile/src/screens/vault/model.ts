@@ -2,7 +2,7 @@
 // kind's fields and checks (a card's brand, its expiry as MM/YY, a variable's name by the hub's rule), the one quiet
 // line a row shows ("Visa ••4242", "amazon.com", "Germany", "Secret"), why a control is off, and the list's sections and
 // search. Values never come through here except as the person types them into a form; the lists hold metadata alone.
-import { ACTION_WORDS, ADDRESS_FIELDS, CARD_FIELDS, CLEARABLE, digits, expired, fieldsFor, groupNumber, isSecretEnv, KIND_WORDS, listWords, luhn, sameRef, sitesOf, type Reach, type UsedBy } from "../../../../desktop/src/shared/vaultRules";
+import { ACTION_WORDS, ADDRESS_FIELDS, CARD_FIELDS, CLEARABLE, digits, expired, fieldsFor, groupNumber, KIND_WORDS, listWords, luhn, sameRef, sitesOf, type Reach, type UsedBy } from "../../../../desktop/src/shared/vaultRules";
 import { isArchived, type HubState, type ProjectRef, type ProjectSummary } from "../../desktop";
 import { totpKeyProblem } from "./totp";
 import type { VaultAuditEntry, VaultItemSummary, VaultKind } from "./types";

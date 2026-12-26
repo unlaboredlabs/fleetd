@@ -1,14 +1,14 @@
 // What the Vault's screens share: each kind's tile (a key, a card, a house, a terminal, as iOS's Passwords draws its
 // groups), the reads again on a vault event and on coming back to a screen, and which list a screen shows.
-import { useFocusEffect, useNavigation, useRoute, type RouteProp } from "@react-navigation/native";
+import { useNavigation, useRoute, type RouteProp } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import type { SFSymbol, AndroidSymbol } from "expo-symbols";
-import { useCallback, useEffect, useRef } from "react";
+import { useEffect } from "react";
 import { StyleSheet, View } from "react-native";
 import type { VaultParams } from "../../hubContext";
 import type { Session } from "../../session";
 import { useTheme } from "../../theme";
-import { Symbol } from "../manage/parts";
+import { Symbol, useOnReturn } from "../manage/parts";
 import { touchesVault } from "./api";
 import type { VaultKind } from "./types";
 
@@ -33,13 +33,7 @@ export function KindTile({ kind, size = 29 }: { kind: VaultKind; size?: number }
 /** Reads again on a vault event (an item changed, or used), and on coming back to the screen after the first time. */
 export const useVaultChanged = (session: Session, reload: () => void): void => {
   useEffect(() => session.onEvent((event) => (touchesVault(event) ? reload() : undefined)), [session, reload]);
-  const shown = useRef(false);
-  useFocusEffect(
-    useCallback(() => {
-      if (shown.current) reload();
-      shown.current = true;
-    }, [reload]),
-  );
+  useOnReturn(reload);
 };
 
 /** The Vault's screens' navigation, in either stack they sit in (Settings', a project's). */

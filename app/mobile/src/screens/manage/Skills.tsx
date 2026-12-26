@@ -1,20 +1,17 @@
 // A project's skills, pushed from its screen: the ones it saved itself first, then the installed ones, each a row with its
 // name, its description and who changed it last or when it was last used; an off one dimmed. Tapping one opens its
 // view (Skill.tsx). The list reads again on skills.changed, so a skill its lead saves shows up while it is open.
-import { useFocusEffect } from "@react-navigation/native";
-import { memo, useCallback, useEffect, useMemo, useRef } from "react";
+import { memo, useCallback, useMemo } from "react";
 import { ActivityIndicator, Pressable, RefreshControl, SectionList, StyleSheet, Text, View, type SectionListData, type SectionListRenderItemInfo } from "react-native";
-import type { ProjectRef } from "../../desktop";
 import { shallowEqual, useHubSelect, useSession, type ChatInfoProps } from "../../hubContext";
-import type { Session } from "../../session";
 import { shape, space, type, useTheme } from "../../theme";
 import { haptics } from "../../ui/haptics";
 import { Icon } from "../../ui/Icon";
 import { groupRowStyle, listStyles } from "../../ui/List";
 import { EmptyState } from "../../ui/States";
 import { useNow } from "../time";
-import { errorWords, Note, Problem, Symbol, useRead } from "./parts";
-import { invalidateSkills, listSkills, peekSkills, skillsUnavailable, touchesSkills } from "./skillsApi";
+import { errorWords, Note, Problem, Symbol, useProjectRead } from "./parts";
+import { listSkills, peekSkills, skillsOf, skillsUnavailable } from "./skillsApi";
 import { isOff, kindOf, rowLine, skillGroups, skillKey, type Kind, type Skill } from "./skillsModel";
 
 interface SkillSection {
@@ -32,19 +29,16 @@ export function Skills({ navigation, route }: ChatInfoProps<"Skills">) {
   const slice = useHubSelect((s) => ({ p: s.projects?.[key], meName: s.meName }), shallowEqual);
   const p = slice?.p;
   const meName = slice?.meName;
-  const list = useRead(
-    () => (p === undefined ? Promise.resolve(undefined) : listSkills(session, p)),
-    [session, p?.machineId, p?.projectId],
-    () => (p === undefined ? undefined : peekSkills(session, p)),
+  const list = useProjectRead(
+    p,
+    skillsOf,
+    [],
+    (at) => listSkills(session, at),
+    (at) => peekSkills(session, at),
   );
-  useSkillsChanged(session, p, list.reload);
   const r = list.value;
   const unavailable = p === undefined || r?.ok !== true ? undefined : skillsUnavailable(session, p);
 
-  const refresh = useCallback(() => {
-    if (p !== undefined) invalidateSkills(session, p);
-    list.reload();
-  }, [session, p, list.reload]);
 
   const openSkill = useCallback(
     (s: Skill) => {
@@ -100,7 +94,7 @@ export function Skills({ navigation, route }: ChatInfoProps<"Skills">) {
       windowSize={5}
       contentInsetAdjustmentBehavior="automatic"
       contentContainerStyle={{ paddingBottom: space.xxl }}
-      refreshControl={<RefreshControl refreshing={false} onRefresh={refresh} tintColor={t.secondary} />}
+      refreshControl={<RefreshControl refreshing={false} onRefresh={list.refresh} tintColor={t.secondary} />}
       ListHeaderComponent={
         r === undefined ? (
           <ActivityIndicator style={styles.loading} color={t.secondary} />
@@ -120,29 +114,6 @@ export function Skills({ navigation, route }: ChatInfoProps<"Skills">) {
     />
   );
 }
-
-/** Reads again on a skills.changed for this project, and on coming back to the screen (the first focus is the mount's read). */
-export const useSkillsChanged = (session: Session, p: ProjectRef | undefined, reload: () => void): void => {
-  const machineId = p?.machineId;
-  const projectId = p?.projectId;
-  useEffect(() => {
-    if (machineId === undefined || projectId === undefined) return;
-    const ref = { machineId, projectId };
-    return session.onEvent((event) => {
-      if (touchesSkills(event, ref)) {
-        invalidateSkills(session, ref);
-        reload();
-      }
-    });
-  }, [session, machineId, projectId, reload]);
-  const shown = useRef(false);
-  useFocusEffect(
-    useCallback(() => {
-      if (shown.current) reload();
-      shown.current = true;
-    }, [reload]),
-  );
-};
 
 /** A skill's tile, a list row's soft neutral one: sparkles for its own, a box for an installed one, a folder for its
  * folder's. */

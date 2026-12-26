@@ -8,7 +8,7 @@
 // Delete Bot are quiet links at the foot; Delete opens a sheet that erases everything fleetd keeps for it, with a
 // tickbox for its folder, once its name is typed (TypedDelete). Its name, repos, setup, AI picks, approvals,
 // payments, vault, skills, check-in and browser sign-ins are the desktop's and the web's.
-import { StackActions, useFocusEffect } from "@react-navigation/native";
+import { StackActions } from "@react-navigation/native";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Alert, FlatList, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { NativeStackHeaderItem } from "@react-navigation/native-stack";
@@ -35,7 +35,7 @@ import { agentGroups, agentsListed, checklist, endedDetail, deleteBlocked, delet
 import { AgentLive, Hero, Landed } from "./InfoHero";
 import { useBot } from "../../ui/botState";
 import { OpenModels, useEndsStop } from "../../ui/OpenModels";
-import { errorWords, Problem, useBotLocked } from "./parts";
+import { errorWords, Problem, useBotLocked, useOnReturn } from "./parts";
 import { artifactsShown } from "../artifacts/model";
 import { countValue, dmsShown } from "../dms/model";
 import { TypedDelete } from "./TypedDelete";
@@ -211,15 +211,9 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
     (part) => (p.simpleMode ? Promise.resolve({}) : readInfo(session, p, Date.now(), { skills: false, dms }, part)),
     [session, key, dms, live, status, p.simpleMode],
   );
-  // Back from a screen it pushed: read again unless just read (the first focus is the mount's read).
+  // Back from a screen it pushed: read again unless just read.
   const { reload } = info;
-  const shown = useRef(false);
-  useFocusEffect(
-    useCallback(() => {
-      if (shown.current) reload(false);
-      shown.current = true;
-    }, [reload]),
-  );
+  useOnReturn(useCallback(() => reload(false), [reload]));
   const [busy, setBusy] = useState<"delete" | "archive" | null>(null);
   const [typing, setTyping] = useState<DeleteWords | null>(null);
   const v = info.value;
