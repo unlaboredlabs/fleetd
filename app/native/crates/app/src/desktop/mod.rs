@@ -428,6 +428,21 @@ fn now() -> i64 {
 mod tests {
     use super::*;
 
+    /// macOS draws a PNG in one of its two smallest kinds as coloured noise: on the disk image, in its Settings.
+    #[test]
+    fn the_macs_icon_has_no_picture_that_shows_as_noise() {
+        let icon = include_bytes!("../../../../release/icon.icns");
+        let (mut kinds, mut rest) = (Vec::new(), &icon[8..]);
+        while let [a, b, c, d, w, x, y, z, ..] = *rest {
+            kinds.push([a, b, c, d]);
+            rest = &rest[u32::from_be_bytes([w, x, y, z]) as usize..];
+        }
+        assert_eq!(
+            kinds,
+            [b"ic11", b"ic12", b"ic07", b"ic08", b"ic09"].map(|k| *k)
+        );
+    }
+
     #[test]
     fn the_window_comes_forward_when_the_browser_is_done() {
         let waiting = SignInStep::Waiting {

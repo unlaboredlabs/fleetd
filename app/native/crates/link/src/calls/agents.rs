@@ -92,7 +92,7 @@ pub enum Heard {
     NoAgents(Option<BotId>, CallError),
     /// A bot's open orders, their agents left out.
     Orders(BotId, Vec<Order>),
-    NoOrders(BotId),
+    NoOrders(BotId, CallError),
     Also(BotId, Got<Vec<Item>>),
     /// How many messages the bot's agents wrote to each other.
     Letters(BotId, u64),
@@ -803,7 +803,7 @@ impl super::Area for Area {
                         board.orders.iter_mut().for_each(|o| o.lanes.clear());
                         desk.say(Heard::Orders(b, board.orders));
                     }
-                    Err(_) => desk.say(Heard::NoOrders(b)),
+                    Err(e) => desk.say(Heard::NoOrders(b, e)),
                 }
             }
             Tag::Also(b) => {

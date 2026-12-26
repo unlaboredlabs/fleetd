@@ -250,13 +250,13 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
         }
         Heard::Also(_, Err(_)) => {}
         Heard::Orders(bot, mut orders) => {
-            simple::orders(s, bot.clone(), Some(&orders));
+            simple::orders(s, bot.clone(), Ok(&orders));
             let mine = &mut s.screens.panel;
             let prs = orders.iter_mut().flat_map(|o| std::mem::take(&mut o.prs)).collect();
             mine.prs = Some((bot, prs));
             mine.orders.extend(orders.into_iter().map(|o| (o.id, o.title)));
         }
-        Heard::NoOrders(bot) => simple::orders(s, bot, None),
+        Heard::NoOrders(bot, why) => simple::orders(s, bot, Err(why)),
         Heard::Waiting(bot, got) => simple::waits(s, bot, got),
         Heard::Coming(bot, got) => simple::coming(s, bot, got),
         Heard::NotDismissed(why) => simple::not_dismissed(s, why),
