@@ -1,12 +1,14 @@
 // What the project screens share: a text field as a grouped row, a row with a checkmark, the hub's error in
 // a section's footnote, a sheet's ✕ and ✓ (iOS 26's own bar buttons, prominent for the ✓; text buttons on Android), and
 // the destructive confirm (an action sheet on iOS).
+import { useFocusEffect } from "@react-navigation/native";
 import type { NativeStackNavigationOptions } from "@react-navigation/native-stack";
 import { SymbolView, type AndroidSymbol, type SFSymbol } from "expo-symbols";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ActionSheetIOS, ActivityIndicator, Alert, Platform, Pressable, StyleSheet, Text, TextInput, View, type TextInputProps } from "react-native";
-import { botLocked, type HubError } from "../../desktop";
+import { botLocked, type HubError, type HubEvent, type ProjectRef } from "../../desktop";
 import { useHubSelect, useSession } from "../../hubContext";
+import type { Session } from "../../session";
 import { shape, space, type, useTheme, type Palette } from "../../theme";
 import { haptics } from "../../ui/haptics";
 import { UNSPOKEN } from "../../ui/Icon";
@@ -166,6 +168,45 @@ export const useRead = <T,>(
   }, [reload]);
   useEffect(() => session.onLive(reload), [session, reload]);
   return { value, reading, reload };
+};
+
+/** Reads again on coming back to the screen (the first focus is the mount's read). */
+export const useOnReturn = (reload: () => void): void => {
+  const shown = useRef(false);
+  useFocusEffect(
+    useCallback(() => {
+      if (shown.current) reload();
+      shown.current = true;
+    }, [reload]),
+  );
+};
+
+/** What a screen reads of its project (its skills, its artifacts): again on an event that `touches` it, on coming back, and on a pull, never from what was kept. */
+export const useProjectRead = <T,>(
+  p: ProjectRef | undefined,
+  from: { touches: (event: HubEvent, p: ProjectRef) => boolean; invalidate: (hub: Session, p: ProjectRef) => void },
+  of: readonly unknown[],
+  read: (p: ProjectRef) => Promise<T>,
+  peek: (p: ProjectRef) => T | undefined,
+): { value: T | undefined; reload: () => void; refresh: () => void } => {
+  const session = useSession();
+  const machineId = p?.machineId;
+  const projectId = p?.projectId;
+  const { value, reload } = useRead(
+    () => (p === undefined ? Promise.resolve(undefined) : read(p)),
+    [session, machineId, projectId, ...of],
+    () => (p === undefined ? undefined : peek(p)),
+  );
+  const refresh = useCallback(() => {
+    if (machineId !== undefined && projectId !== undefined) from.invalidate(session, { machineId, projectId });
+    reload();
+  }, [session, machineId, projectId, from, reload]);
+  useEffect(() => {
+    if (machineId === undefined || projectId === undefined) return;
+    return session.onEvent((event) => (from.touches(event, { machineId, projectId }) ? refresh() : undefined));
+  }, [session, machineId, projectId, from, refresh]);
+  useOnReturn(reload);
+  return { value, reload, refresh };
 };
 
 const styles = StyleSheet.create({

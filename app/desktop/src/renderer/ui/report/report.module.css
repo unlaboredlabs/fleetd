@@ -428,11 +428,6 @@
   height: auto;
   overflow: visible;
 }
-.bandFill {
-  fill: color-mix(in srgb, var(--text) 2.5%, transparent);
-  stroke: var(--hairline);
-  stroke-width: 1;
-}
 .bandLabel {
   fill: var(--quiet);
   font-size: 11px;
@@ -475,9 +470,6 @@
   stroke: var(--bg);
   stroke-width: 4px;
   stroke-linejoin: round;
-}
-.edgeLabelOnBand {
-  stroke: color-mix(in srgb, var(--text) 2.5%, var(--bg));
 }
 
 /* Checks: two columns that fill top to bottom, one per item. */

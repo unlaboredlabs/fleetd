@@ -9,10 +9,9 @@ import { haptics } from "../../ui/haptics";
 import { Icon } from "../../ui/Icon";
 import { groupRowStyle, ListRow, listStyles } from "../../ui/List";
 import { EmptyState } from "../../ui/States";
-import { errorWords, Problem, useRead } from "../manage/parts";
+import { errorWords, Problem, useProjectRead } from "../manage/parts";
 import { useNow } from "../time";
-import { invalidateArtifacts, peekArtifact, readArtifact } from "./api";
-import { useArtifactsChanged } from "./Artifacts";
+import { artifactsOf, peekArtifact, readArtifact } from "./api";
 import type { ArtifactVersion } from "./model";
 
 export function ArtifactVersions({ navigation, route }: ChatInfoProps<"ArtifactVersions">) {
@@ -21,16 +20,13 @@ export function ArtifactVersions({ navigation, route }: ChatInfoProps<"ArtifactV
   const session = useSession();
   const { key, name, shown } = route.params;
   const p = useHubSelect((s) => s.projects?.[key]);
-  const read = useRead(
-    () => (p === undefined ? Promise.resolve(undefined) : readArtifact(session, p, name)),
-    [session, p?.machineId, p?.projectId, name],
-    () => (p === undefined ? undefined : peekArtifact(session, p, name)),
+  const read = useProjectRead(
+    p,
+    artifactsOf,
+    [name],
+    (at) => readArtifact(session, at, name),
+    (at) => peekArtifact(session, at, name),
   );
-  useArtifactsChanged(session, p, read.reload);
-  const refresh = useCallback(() => {
-    if (p !== undefined) invalidateArtifacts(session, p);
-    read.reload();
-  }, [session, p, read.reload]);
 
   const r = read.value;
   const versions = r?.ok === true ? r.value.versions : [];
@@ -66,7 +62,7 @@ export function ArtifactVersions({ navigation, route }: ChatInfoProps<"ArtifactV
       windowSize={5}
       contentInsetAdjustmentBehavior="automatic"
       contentContainerStyle={{ paddingBottom: space.xxl }}
-      refreshControl={<RefreshControl refreshing={false} onRefresh={refresh} tintColor={t.secondary} />}
+      refreshControl={<RefreshControl refreshing={false} onRefresh={read.refresh} tintColor={t.secondary} />}
       ListHeaderComponent={
         !r.ok ? (
           <Problem text={`Couldn't read its versions: ${errorWords(r.error)}`} />

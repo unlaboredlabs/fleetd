@@ -16,7 +16,7 @@ export const groupRowStyle = (index: number, count: number, backgroundColor: str
   ...(index === count - 1 ? { borderBottomLeftRadius: shape.group, borderBottomRightRadius: shape.group } : {}),
 });
 
-export function ListSection({ header, footer, plain = false, children }: { header?: string; footer?: string; plain?: boolean; children: ReactNode }) {
+export function ListSection({ header, footer, plain = false, children }: { header?: string; footer?: string | undefined; plain?: boolean; children: ReactNode }) {
   const t = useTheme();
   const rows = Children.toArray(children).filter(isValidElement);
   const grouped = !plain && (rows.some((row) => row.type !== ListRow) || (header !== undefined && rows.length > 1));

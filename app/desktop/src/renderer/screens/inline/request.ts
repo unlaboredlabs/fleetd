@@ -1,8 +1,9 @@
 // What the two inline chat items say, as pure functions: where a secret lands and whether it can be sealed now, the
 // exact command an approval runs, and the one result line under it.
-import type { ChatItem, CommandApprovalItem, GatedClass, GatedRunSpec, HumanRequest, Machine, SecretRequestItem, SignInField } from "../../../shared/contracts";
+import type { ChatItem, CommandApprovalItem, HumanRequest, Machine, SecretRequestItem } from "../../../shared/contracts";
 import { shellWord } from "../../../shared/hidden";
 import type { HubError } from "../../../shared/hub";
+import { codeOnly } from "../../../shared/signInForm";
 import { shortElapsed } from "../chat/format";
 import { answeredWords, previewNeedsConfirm, previewOutcome } from "./toolPreview";
 
@@ -112,14 +113,6 @@ export { shellWord };
 export const secretSource = (e: { secretKey: string; envName?: string }): string =>
   e.secretKey === "vault.env" && e.envName !== undefined ? e.envName : e.secretKey;
 
-/** The secrets a command is started with, by name: the variable and the stored secret it comes from, never a value. */
-export const secretEnvLines = (gated: GatedRunSpec): string[] =>
-  (gated.secretEnv ?? []).map((e) => `\`${e.name}\` gets the secret \`${secretSource(e)}\``);
-
-/** The class in plain words; every gated command raises the stakes, so it always has one. */
-export const classWords = (c: GatedClass): string =>
-  c === "irreversible" ? "Can't be undone" : c === "money" ? "Costs money" : "Uses a credential";
-
 export type Outcome = { readonly tone: "quiet" | "success" | "danger" | "warning"; readonly text: string };
 
 /** A state from a newer hub: no raw word, just what to do. */
@@ -221,14 +214,6 @@ export const secretTitle = (item: SecretRequestItem): string =>
       ? item.secureInput.label
       : `${item.secureInput.label} for ${item.secureInput.site.name}`;
 
-/** A sign-in form that asks only for a one-time code: the step after a password. */
-export const codeOnly = (fields: readonly SignInField[]): boolean => fields.length === 1 && fields[0] === "otp";
-
-/** What a sign-in form asks for: a login is the username and password together (so the vault keeps it whole), and the
- * code when the page shows one. */
-export const signInAsks = (fields: readonly SignInField[]): SignInField[] =>
-  codeOnly(fields) ? ["otp"] : fields.includes("otp") ? ["username", "password", "otp"] : ["username", "password"];
-
 /**
  * Why an authenticator secret typed in a sign-in form won't make codes, in the person's words; undefined when it will,
  * or when nothing was typed. The workspace checks it again (fleetd/src/hub/vault/fields.ts totpParams): this says why
@@ -259,26 +244,6 @@ export const authenticatorProblem = (text: string): string | undefined => {
   if (!/^[A-Z2-7]*$/u.test(clean)) return "A setup key has letters A to Z and digits 2 to 7 only. Copy it again from the site.";
   if (Math.floor((clean.length * 5) / 8) < 10) return "That setup key is too short: a site's has at least 16 letters and digits.";
   return undefined;
-};
-
-/** What a sign-in form holds as it is typed: the page's fields, and the login's authenticator secret. */
-export type SignInDraft = Partial<Record<SignInField | "totp", string>>;
-
-/** Whether a sign-in form may be sent: each asked field typed (the code may be left out when the authenticator secret
- * is there to make it), and a secret, when typed, that makes codes. */
-export const signInReady = (asks: readonly SignInField[], d: SignInDraft): boolean => {
-  const secret = (d.totp ?? "").trim() !== "";
-  return authenticatorProblem(d.totp ?? "") === undefined && asks.every((f) => (d[f] ?? "").trim() !== "" || (f === "otp" && secret));
-};
-
-/** What a sign-in form sends: the asked fields and the secret, when typed; and whether to save. A code's form saves
- * nothing but the secret, so it saves exactly when one is given. */
-export const signInSend = (asks: readonly SignInField[], d: SignInDraft, save: boolean, code: boolean): { values: SignInDraft; save: boolean } => {
-  const secret = (d.totp ?? "").trim();
-  return {
-    values: { ...Object.fromEntries(asks.map((f) => [f, d[f] ?? ""])), ...(secret === "" ? {} : { totp: secret }) },
-    save: code ? secret !== "" : save,
-  };
 };
 
 export type Action = "approve" | "deny" | "save" | "fill" | "dismiss" | "skip";

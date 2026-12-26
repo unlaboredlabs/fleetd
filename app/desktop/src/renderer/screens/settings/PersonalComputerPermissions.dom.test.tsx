@@ -1,6 +1,5 @@
 // @vitest-environment happy-dom
-// Tests the macOS permissions walkthrough dialog (Accessibility + Screen Recording) and the active sign
-// distinguishing background app control from pointer & keyboard fallback.
+// Tests the macOS permissions walkthrough dialog (Accessibility + Screen Recording).
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -10,7 +9,6 @@ import type {
 import { UiProvider } from "../../ui";
 import { preloadDialog } from "../../ui/primitives/Dialog";
 import { click, domRoot, settle } from "../dom.test-util";
-import { PersonalComputerScreenBanner } from "../shell/PersonalComputerScreenBanner";
 import { PersonalComputerPermissions } from "./PersonalComputerPermissions";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -134,47 +132,5 @@ describe("PersonalComputerPermissions", () => {
     const [screen14, apps14] = await show(14);
     expect(screen14).toContain("Screen Recording");
     expect(apps14).toContain("Accessibility");
-  });
-});
-
-describe("PersonalComputerScreenBanner", () => {
-  it("distinguishes background app control from pointer & keyboard fallback and triggers Stop", async () => {
-    const onStop = vi.fn();
-
-    await act(async () => {
-      dom.root.render(
-        <UiProvider>
-          <PersonalComputerScreenBanner
-            active={{ bot: "Studio Bot", summary: "Use app: press e4", inputMode: "screen" }}
-            onStop={onStop}
-          />
-        </UiProvider>,
-      );
-      await settle();
-    });
-
-    const banner = requireElement(dom.host.querySelector('[data-banner="personal-computer"]'), "banner");
-    expect(banner.getAttribute("data-input-mode")).toBe("screen");
-    expect(banner.textContent).toContain("Studio Bot is using this computer");
-    expect(banner.textContent).toContain("Use app: press e4");
-
-    await act(async () => {
-      dom.root.render(
-        <UiProvider>
-          <PersonalComputerScreenBanner
-            active={{ bot: "Studio Bot", summary: "Drag in Figma", inputMode: "pointer_keys" }}
-            onStop={onStop}
-          />
-        </UiProvider>,
-      );
-      await settle();
-    });
-
-    expect(banner.getAttribute("data-input-mode")).toBe("pointer_keys");
-    expect(banner.textContent).toContain("Studio Bot is using your pointer and keyboard");
-    expect(banner.textContent).toContain("Drag in Figma");
-
-    await click(requireElement(banner.querySelector("button"), "Stop button"));
-    expect(onStop).toHaveBeenCalledTimes(1);
   });
 });

@@ -8,13 +8,11 @@
 // a decoder that fails watches without H.264, JPEG from then on.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { BrowserFrame } from "../../../shared/contracts";
-import { H264_CODEC, H264_CONFIG } from "../../../shared/h264";
+import { H264_CONFIG } from "../../../shared/h264";
 import { frameBytesOf } from "../../../shared/hub";
 import { useData, useDataLayer } from "../../src/data/react";
 import { Surface } from "./player";
 import { perfDecodeIn, perfDecodeOut, perfDrawn } from "./perf";
-
-export const CODEC = H264_CODEC;
 
 const bytes = (b64: string): Uint8Array<ArrayBuffer> => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 

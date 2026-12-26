@@ -5,7 +5,7 @@
 // it takes the state as it is now. A sheet leaves the screen under it showing, so that one stays live.
 import type { NavigationProp, NavigationState, ParamListBase, RouteProp } from "@react-navigation/native";
 import { useContext, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
-import { HubStoreContext, type HubContextValue, type HubStore } from "../hubContext";
+import { HubStoreContext, type HubStore } from "../hubContext";
 import type { State } from "../store";
 import { caught } from "./Caught";
 import { StripRoom } from "./StripRoom";
@@ -41,9 +41,6 @@ export const coveredIn = (state: Pick<NavigationState, "routes"> | undefined, ke
   const above = at < 0 ? undefined : routes[at + 1];
   return above !== undefined && COVERING.has(above.name);
 };
-
-/** The hub as a covered screen reads it: what it read when it was covered, and the live one again once it isn't. */
-export const heldHub = (held: HubContextValue | undefined, live: HubContextValue, covered: boolean): HubContextValue => (covered && held !== undefined ? held : live);
 
 const still = (state: State): HubStore => ({ subscribe: () => () => undefined, getState: () => state });
 

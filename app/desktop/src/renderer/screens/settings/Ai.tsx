@@ -828,102 +828,17 @@ function usePlan(provider: KnownModelProvider) {
 }
 
 function GoogleRow({ planLater }: { planLater: ((company: Company) => void) | undefined }) {
-  const { members, setMembers, problem, botNames } = useShared();
-  const solo = usePeopleCount() === 1;
-  const admin = useAdministers();
   const google = useGoogle();
-  const plan = usePlan("google");
   const name = useMachineName();
-  const noMachine = useNoMachine();
-  const nowMs = useNow(true, 60_000);
-  const hubCall = useHubCall();
-  const refetch = useRefetch();
-  const row = useRowState();
-  const seal = useSealKey("gemini", "antigravity_status");
-  const keyTest = useKeyTest("gemini_key_test", "antigravity_status");
-  const status = google.status;
-  const sub = plan.me?.subscription;
-  const key = status?.teamKey;
   const signed = google.machines.filter((m) => m.signedIn !== undefined);
-  const keyIn = status?.keyIn ?? [];
-  const connected = sub !== undefined || key !== undefined || signed.length > 0 || keyIn.length > 0;
-  const words = joinWords([
-    sub === undefined ? (signed.length === 0 ? null : signed.length === 1 ? `Signed in on ${name(signed[0]?.machineId ?? "")}` : `Signed in on ${signed.length} machines`) : sub.plan === undefined ? "Signed in" : `Signed in · ${sub.plan}`,
-    key !== undefined ? "API key" : keyIn.length === 0 ? null : `Key in ${keyIn.length === 1 ? "1 bot" : `${keyIn.length} bots`}`,
-  ]);
-  const refused = refusedWay(plan.me);
-  const [mine, leads] = runsOnSaid(plan.me?.runsOn, plan.leadsRunOn, [], plan.me?.person.personId, noMachine);
-  const hint = [
-    mine,
-    signed.length === 0 ? null : `Signed in on ${signed.map((m) => `${name(m.machineId)} (${m.signedIn ?? ""})`).join(", ")}.`,
-    leads,
-    ...(key === undefined || !admin ? [] : [...keyLines(key, nowMs), membersLine(members)]),
-    keyIn.length === 0 ? null : `Bots with their own key: ${botNames(keyIn)}.`,
-  ]
-    .filter((l) => l !== null)
-    .join(" ");
-  const signIn = plan.me !== undefined && sub === undefined ? signInPress("google", planLater, () => row.setPanel({ kind: "plan" })) : undefined;
-  const addKey = admin && key === undefined ? () => row.setPanel({ kind: "key" }) : undefined;
-  const more: Item[] = [
-    ...(admin && key !== undefined
-      ? [{ label: row.testing ? "Testing…" : "Test the API key", onSelect: () => row.test(keyTest) }, { label: "Replace the API key…", onSelect: () => row.setPanel({ kind: "key" }) }, ...membersItem(members, setMembers)]
-      : []),
-  ];
-  const removes: Item[] = [
-    ...(admin && key !== undefined
-      ? [
-          {
-            label: "Remove the API key",
-            danger: true as const,
-            onSelect: () =>
-              row.setRemoving({
-                title: "Remove the workspace's Gemini API key?",
-                description: keyRemoved("google", { noMachine, solo }),
-                action: "Remove",
-                onRemove: () => hubCall("gemini_key_remove", {}).then(() => (row.setTried(undefined), refetch(["antigravity_status", "model_accounts_get", "setup_list", "ai_models_get", "ai_picks_get", "ai_chip_catalog", "ai_setups_get"]))),
-              }),
-          },
-        ]
-      : []),
-  ];
-  const close = () => row.setPanel(undefined);
-  return (
-    <CompanyRow
-      room={mostRoom(plan.me, nowMs)}
-      company="google"
-      ready={status !== undefined || plan.answered}
-      words={row.testing ? joinWords([words ?? null, "Checking the key…"]) : words}
-      works={row.testing ? undefined : passed(row.tried, key?.lastTest, nowMs)}
-      hint={hint}
-      connected={connected}
-      signIn={signIn}
-      later={planLater !== undefined}
-      addKey={addKey}
-      more={more}
-      removes={removes}
-      panelOpen={row.panel !== undefined}
-      onCancel={row.panel?.kind === "key" ? undefined : close}
-      notices={
-        <>
-          {refused !== null ? (
-            <Notice tone="warning">
-              <HubText>{`${refused.message} ${refused.fix}`}</HubText>
-            </Notice>
-          ) : null}
-          <TestResult tried={ownFailed(plan.me)} nowMs={nowMs} />
-          <TestResult tried={failedOnly(row.tried) ?? (row.tried === undefined && admin && key?.lastTest !== undefined && !key.lastTest.ok ? { test: key.lastTest } : undefined)} nowMs={nowMs} />
-          <Problem text={problem} />
-        </>
-      }
-    >
-      <AccountList company="google" me={plan.me} row={row} nowMs={nowMs} />
-      {row.panel?.kind === "plan" ? <PlanSignIn provider="google" onDone={close} /> : null}
-      {row.panel?.kind === "key" ? (
-        <KeyForm company="google" members={members} saved={key} onSave={(k, e) => seal(k, e).then((failed) => (failed === null ? (close(), row.test(keyTest), null) : failed))} onCancel={close} />
-      ) : null}
-      {row.removing === undefined ? null : <ConfirmRemove {...row.removing} onClose={() => row.setRemoving(undefined)} />}
-    </CompanyRow>
-  );
+  const machines =
+    signed.length === 0
+      ? undefined
+      : {
+          words: signed.length === 1 ? `Signed in on ${name(signed[0]?.machineId ?? "")}` : `Signed in on ${signed.length} machines`,
+          hint: `Signed in on ${signed.map((m) => `${name(m.machineId)} (${m.signedIn ?? ""})`).join(", ")}.`,
+        };
+  return <ProviderRow provider="google" status={google.status} plan={usePlan("google")} machines={machines} planLater={planLater} />;
 }
 
 function OpenaiRow({ planLater }: { planLater: ((company: Company) => void) | undefined }) {
@@ -936,10 +851,19 @@ function GrokRow({ planLater }: { planLater: ((company: Company) => void) | unde
   return <ProviderRow provider="xai" status={status} plan={usePlan("xai")} planLater={planLater} />;
 }
 
-function ProviderRow({ provider, status, plan, planLater }: {
-  provider: "openai" | "xai";
-  status: OpenaiStatusOutput | undefined;
+/** A company's key as the hub's tools name it, and its name in words. */
+const KEY = {
+  google: { account: "gemini", name: "Gemini", status: "antigravity_status" },
+  openai: { account: "openai", name: "OpenAI", status: "openai_status" },
+  xai: { account: "xai", name: "xAI", status: "xai_status" },
+} as const;
+
+function ProviderRow({ provider, status, plan, machines, planLater }: {
+  provider: keyof typeof KEY;
+  status: { keyIn: ProjectRef[]; teamKey?: Key | undefined } | undefined;
   plan: ReturnType<typeof usePlan>;
+  /** Google's own: the machines signed in from the app, in the row's words and in its hint. */
+  machines?: { words: string; hint: string } | undefined;
   planLater?: ((company: Company) => void) | undefined;
 }) {
   const { members, setMembers, problem, botNames } = useShared();
@@ -950,21 +874,22 @@ function ProviderRow({ provider, status, plan, planLater }: {
   const hubCall = useHubCall();
   const refetch = useRefetch();
   const row = useRowState();
-  const seal = useSealKey(provider, `${provider}_status`);
-  const keyTest = useKeyTest(`${provider}_key_test`, `${provider}_status`);
+  const { account, name, status: read } = KEY[provider];
+  const seal = useSealKey(account, read);
+  const keyTest = useKeyTest(`${account}_key_test`, read);
   const sub = plan.me?.subscription;
   const key = status?.teamKey;
   const keyIn = status?.keyIn ?? [];
-  const connected = sub !== undefined || key !== undefined || keyIn.length > 0;
+  const connected = sub !== undefined || key !== undefined || machines !== undefined || keyIn.length > 0;
   const words = joinWords([
-    sub === undefined ? null : sub.plan === undefined ? "Signed in" : `Signed in · ${sub.plan}`,
+    sub === undefined ? (machines?.words ?? null) : sub.plan === undefined ? "Signed in" : `Signed in · ${sub.plan}`,
     key !== undefined ? "API key" : keyIn.length === 0 ? null : `Key in ${keyIn.length === 1 ? "1 bot" : `${keyIn.length} bots`}`,
   ]);
   const refused = refusedWay(plan.me);
   const [mine, leads] = runsOnSaid(plan.me?.runsOn, plan.leadsRunOn, [], plan.me?.person.personId, noMachine);
   const hint = [
     mine,
-    sub === undefined || sub.sealedOn.length === 0 ? null : sealedLine(sub.sealedOn),
+    provider === "google" ? (machines?.hint ?? null) : sub === undefined || sub.sealedOn.length === 0 ? null : sealedLine(sub.sealedOn),
     leads,
     ...(key === undefined || !admin ? [] : [...keyLines(key, nowMs), membersLine(members)]),
     keyIn.length === 0 ? null : `Bots with their own key: ${botNames(keyIn)}.`,
@@ -986,10 +911,10 @@ function ProviderRow({ provider, status, plan, planLater }: {
             danger: true as const,
             onSelect: () =>
               row.setRemoving({
-                title: `Remove the workspace's ${provider === "xai" ? "xAI" : "OpenAI"} API key?`,
+                title: `Remove the workspace's ${name} API key?`,
                 description: keyRemoved(provider, { noMachine, solo }),
                 action: "Remove",
-                onRemove: () => hubCall(`${provider}_key_remove`, {}).then(() => (row.setTried(undefined), refetch([`${provider}_status`, "model_accounts_get", "setup_list", "ai_models_get", "ai_picks_get", "ai_chip_catalog", "ai_setups_get"]))),
+                onRemove: () => hubCall(`${account}_key_remove`, {}).then(() => (row.setTried(undefined), refetch([read, "model_accounts_get", "setup_list", "ai_models_get", "ai_picks_get", "ai_chip_catalog", "ai_setups_get"]))),
               }),
           },
         ]

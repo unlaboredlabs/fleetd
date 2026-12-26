@@ -26,14 +26,8 @@ type TabId = "timeline" | "breakdown" | "insights";
 export interface TimeScreenProps {
   /** The order to open on (its timeline); none opens the fleet's breakdown. */
   readonly order?: string | undefined;
-  /** Opens where the work lives, given its thread item when there is one. Defaults to its project's chat. */
-  readonly onOpenOrder?: (order: string, at?: { readonly threadId: string; readonly itemId: string }) => void;
-  /** Opens a CI check's page in the browser. Without one, the link is copied: the renderer opens nothing itself. */
-  readonly onOpenUrl?: (url: string) => void;
   /** Fixed "now" for fixtures and screenshots. */
   readonly now?: number;
-  /** Filters to start from instead of the saved ones (fixtures). */
-  readonly initialFilters?: Filters;
   /** The Factory's tabs, this one Agent time (factory/FactoryTabs), first among the title row's controls. */
   readonly tabs?: ReactNode;
 }
@@ -43,6 +37,7 @@ const navigateTo = (hash: string) => {
   window.location.hash = hash;
 };
 
+/** A CI check's page: its link is copied, as the renderer opens nothing itself. */
 const copyLink = (url: string) => {
   void copyText(url).then((ok) => toast({ title: ok ? "Link to the check copied" : "Couldn't copy the link", tone: ok ? "success" : "danger" }));
 };
@@ -55,15 +50,12 @@ const minuteNow = (): number => Math.floor(Date.now() / 60_000) * 60_000;
 
 export function TimeScreen(props: TimeScreenProps) {
   // Going back from one piece of work goes to its project's chat.
-  const openOrder =
-    props.onOpenOrder ??
-    ((o: string) => {
-      const project = names.orders.get(o)?.ref;
-      navigateTo(project === undefined ? "#/" : toHash({ id: "project", project, message: null }));
-    });
-  const openUrl = props.onOpenUrl ?? copyLink;
+  const openOrder = (o: string) => {
+    const project = names.orders.get(o)?.ref;
+    navigateTo(project === undefined ? "#/" : toHash({ id: "project", project, message: null }));
+  };
   const [order, setOrder] = useState(props.order);
-  const [filters, setFilters] = useState<Filters>(() => props.initialFilters ?? loadFilters());
+  const [filters, setFilters] = useState<Filters>(loadFilters);
   const [nowMs, setNow] = useState(() => props.now ?? minuteNow());
   const [tab, setTab] = useState<TabId>(props.order !== undefined ? "timeline" : "breakdown");
   const [view, setView] = useState<readonly [number, number] | undefined>();
@@ -167,7 +159,7 @@ export function TimeScreen(props: TimeScreenProps) {
   /** A click on one span: a check's page, else its transcript at that item. */
   const openSpan = (span: Span) => {
     if (span.extra?.url !== undefined) {
-      openUrl(span.extra.url);
+      copyLink(span.extra.url);
       return;
     }
     if (span.machineId === undefined || span.threadId === undefined || span.itemId === undefined) return;
@@ -415,11 +407,7 @@ export function TimeScreen(props: TimeScreenProps) {
         who={who}
         answer={windowAnswer}
         onClose={() => setWindowAt(undefined)}
-        onOpenInOrder={
-          orderOf !== undefined && windowAt?.threadId !== undefined && windowAt.itemId !== undefined
-            ? () => openOrder(orderOf, { threadId: windowAt.threadId ?? "", itemId: windowAt.itemId ?? "" })
-            : undefined
-        }
+        onOpenInOrder={orderOf !== undefined && windowAt !== undefined ? () => openOrder(orderOf) : undefined}
       />
       <LinkedSheet
         title={linked?.title}

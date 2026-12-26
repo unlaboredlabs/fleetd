@@ -12,6 +12,7 @@
 // and no remove, and goes with its last bot like any other. A bot's menu hides it or unhides it.
 import { useEffect, useMemo, useState } from "react";
 import type { ChatSection, ProjectRef } from "../../../shared/contracts";
+import { SECTION_NAME_MAX, SECTIONS_MAX } from "../../../shared/sectionList";
 import type { DataLayer } from "../../src/data/queries";
 import { useDataLayer, useReadOf, useToolQuery } from "../../src/data/react";
 import { ahead, keptPerHub } from "./ahead";
@@ -34,10 +35,6 @@ export const hiddenLast = (sections: readonly ChatSection[]): readonly ChatSecti
   const at = sections.findIndex((s) => s.id === HIDDEN_SECTION);
   return at === -1 || at === sections.length - 1 ? sections : [...sections.filter((s) => s.id !== HIDDEN_SECTION), sections[at] as ChatSection];
 };
-
-/** The hub's limits (chat_sections_set), checked here first so what it would refuse is said before it is sent. */
-export const SECTION_NAME_MAX = 40;
-export const SECTIONS_MAX = 50;
 
 /** A new section's id: the hub keeps it as sent, through a rename or a move. */
 export const newSectionId = (): string => crypto.randomUUID();
@@ -71,28 +68,6 @@ export const isHidden = (sections: readonly ChatSection[], chat: ProjectRef): bo
 
 /** Whether one more section fits once `chat` has left its own: the hub keeps up to SECTIONS_MAX. */
 export const roomForSection = (sections: readonly ChatSection[], chat: ProjectRef): boolean => kept(without(sections, projectId(chat))).length < SECTIONS_MAX;
-
-export const renameSection = (sections: readonly ChatSection[], id: string, name: string): readonly ChatSection[] =>
-  sections.some((s) => s.id === id && s.name !== name.trim()) ? sections.map((s) => (s.id === id ? { ...s, name: name.trim() } : s)) : sections;
-
-/** Without the section: its chats are in none, back on top of the list. */
-export const removeSection = (sections: readonly ChatSection[], id: string): readonly ChatSection[] => sections.filter((s) => s.id !== id);
-
-/**
- * The section moved one place up (-1) or down (1) among those on show (`shown`, their ids in order): past the next one
- * you see, and any between that have no chat on show (all pinned or archived), so a move always shows.
- */
-export const moveSection = (sections: readonly ChatSection[], id: string, by: -1 | 1, shown: readonly string[]): readonly ChatSection[] => {
-  const section = sections.find((s) => s.id === id);
-  const at = shown.indexOf(id);
-  const past = at === -1 ? undefined : shown[at + by];
-  const to = sections.findIndex((s) => s.id === past);
-  if (section === undefined || to === -1) return sections;
-  const next = sections.filter((s) => s.id !== id);
-  // Without it, the ones after it are one place up: `to` is before the one passed going up, after it going down.
-  next.splice(to, 0, section);
-  return next;
-};
 
 /**
  * The section dragged by its label and let go on another (`onto`): it takes that one's place, which moves a place

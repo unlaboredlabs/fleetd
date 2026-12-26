@@ -1,11 +1,10 @@
 // The one filter row above everything it scopes: the range first, then the project, then compare (dataviz:
 // filters in one row, date range first).
-import { ChevronDown } from "lucide-react";
-import { useState, type ReactNode } from "react";
-import { Button, Menu, MenuContent, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuTrigger, Text } from "../../ui";
+import { useState } from "react";
+import { Button, MenuRadioGroup, MenuRadioItem, MenuSeparator, Text } from "../../ui";
 import type { ProjectKey } from "../shell/routes";
 import { stampMs } from "../time/format";
-import { CustomRange } from "../time/FilterBar";
+import { Chip, CustomRange } from "../time/FilterBar";
 import { RANGES, RANGE_LABEL, period, type Filters, type Range } from "./filters";
 import s from "./Factory.module.css";
 
@@ -21,20 +20,6 @@ export interface FilterRowProps {
 }
 
 const keyOf = (p: ProjectKey) => `${p.machineId}/${p.projectId}`;
-
-function Chip({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <Menu>
-      <MenuTrigger asChild>
-        <Button variant="secondary" title={label} className={s.chip}>
-          {label}
-          <ChevronDown aria-hidden className={s.chev} />
-        </Button>
-      </MenuTrigger>
-      <MenuContent className={s.menu}>{children}</MenuContent>
-    </Menu>
-  );
-}
 
 export function FilterRow({ filters: f, project, projects, nowMs, onFilters, onProject }: FilterRowProps) {
   const [custom, setCustom] = useState(false);

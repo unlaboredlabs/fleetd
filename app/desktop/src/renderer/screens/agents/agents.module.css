@@ -296,22 +296,8 @@
   padding: 2px 0 2px var(--space-3);
   border-left: 1px solid var(--hairline);
 }
-.verb {
-  flex: none;
-  min-width: 48px;
-}
-.machine {
-  flex: 1;
-  display: flex;
-  min-width: 0;
-  color: var(--quiet);
-}
 .failed {
   color: var(--danger);
-}
-/* A step in words (a start, a retry): wrapped whole, so its reason after the step's name stays readable. */
-.prose {
-  overflow-wrap: anywhere;
 }
 
 /* Elsewhere: work on the repo that isn't this project's, laid out as an agent's row but not a link. */

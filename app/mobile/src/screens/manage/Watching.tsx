@@ -3,8 +3,7 @@
 // it watches, how often and its last day's cost, with its on switch; Add Watcher and a row open Watcher, which picks
 // what to watch (a preset the bot can have, or one sentence) and how often, looks now, and deletes it. A watcher runs
 // on its bot's Agents pick: another model for one is asked for in the chat.
-import { useFocusEffect } from "@react-navigation/native";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import { RefreshControl, ScrollView, Switch } from "react-native";
 import {
   BOT_ADMIN_ONLY,
@@ -26,7 +25,7 @@ import { space, useTheme } from "../../theme";
 import { haptics } from "../../ui/haptics";
 import { ListRow, ListSection } from "../../ui/List";
 import { invalidateAutomations, peekAutomations, readAutomations, touchesAutomations } from "./api";
-import { CheckRow, confirmDestructive, errorWords, FieldRow, Note, Problem, sheetOptions, useBotLocked, useRead } from "./parts";
+import { CheckRow, confirmDestructive, errorWords, FieldRow, Note, Problem, sheetOptions, useBotLocked, useOnReturn, useRead } from "./parts";
 
 /** The phone's zone, which a new watcher's daily look keeps to. */
 const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
@@ -47,14 +46,8 @@ export function Watching({ navigation, route }: ChatInfoProps<"Watching">) {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<HubError | null>(null);
   // Read again on each return: a watcher added, changed or deleted on Watcher shows once you are back.
-  const first = useRef(true);
   const { reload } = read;
-  useFocusEffect(
-    useCallback(() => {
-      if (first.current) first.current = false;
-      else reload();
-    }, [reload]),
-  );
+  useOnReturn(reload);
   // A look that ran, a watcher changed from elsewhere, or something new to watch (deploys, once GitHub has said there
   // are any): the list catches up while it is open.
   useEffect(

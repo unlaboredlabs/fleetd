@@ -123,12 +123,6 @@ export type NamedState =
   | { readonly kind: "connected"; readonly server: McpServer }
   | { readonly kind: "off"; readonly server: McpServer };
 
-/** Where an entry stands: not added, else where its first account stands (accountState). */
-export const namedState = (entry: Named, servers: ReadonlyArray<McpServer>): NamedState => {
-  const first = accountsOf(entry, servers)[0];
-  return first === undefined ? { kind: "add" } : accountState(first);
-};
-
 /** Where one account stands: wanting a sign-in (first or again), mid sign-in, connected, or turned off. */
 export const accountState = (server: McpServer): Exclude<NamedState, { kind: "add" }> => {
   if (!server.enabled) return { kind: "off", server };
@@ -141,18 +135,3 @@ export const accountState = (server: McpServer): Exclude<NamedState, { kind: "ad
   return { kind: "signin", server, problem: o?.problem };
 };
 
-/** The state's word beside the entry's name; none before it is added. */
-export const namedWord = (state: NamedState): { text: string; tone: "quiet" | "danger" } | null => {
-  switch (state.kind) {
-    case "add":
-      return null;
-    case "connected":
-      return { text: "Connected", tone: "quiet" };
-    case "signing":
-      return { text: "Signing in…", tone: "quiet" };
-    case "off":
-      return { text: "Off", tone: "quiet" };
-    case "signin":
-      return { text: "Sign in needed", tone: "danger" };
-  }
-};

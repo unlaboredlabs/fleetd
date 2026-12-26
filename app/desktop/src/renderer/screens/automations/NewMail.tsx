@@ -3,60 +3,26 @@
 // rest: a mail that needs the person comes as one chat message with a draft, and every other stays in the row's runs.
 import { memo, useState } from "react";
 import type { Automation, MailAccount, ProjectRef } from "../../../shared/contracts";
-import { Button, Dialog, Field, Input, preloadOnReach, Segmented, Select, Text, Textarea, Toggle } from "../../ui";
+import { Button, Field, Input, preloadOnReach, Segmented, Select, Text, Textarea } from "../../ui";
 import { useEveryone } from "../admin/role";
 import { ConnectionsSheet } from "../connections/sheet";
 import { openConnections } from "../connections/state";
 import { errorText, useHubCall, useRefetch } from "../settings/hub";
-import { ListDetail } from "../settings/ListDetail";
-import { GroupNote, RowMenu, SettingsRow, SettingsSection } from "../settings/parts";
+import { GroupNote, SettingsSection } from "../settings/parts";
 import settings from "../settings/settings.module.css";
 import { accountWord, MAIL_ABOUT, type MailDraft, mailDraft, mailInput, mailProblems, mailState, mailUpdate, WHICH, type Which, whichWord } from "./mailModel";
 import { PROMPT_MAX } from "./model";
-import { Runs } from "./Runs";
-import s from "./automations.module.css";
+import { LookRow, READS } from "./rowParts";
 
-const READS = ["automation_list", "automation_runs"] as const;
-
-/** One automation new mail starts. A member looks now and reads its runs; only an admin changes it. */
+/** One automation new mail starts. */
 export const MailRow = memo(function MailRow(props: { automation: Automation; accounts: MailAccount[]; locked: boolean; onEdit: () => void }) {
   const a = props.automation;
-  const on = !a.paused;
-  const hubCall = useHubCall();
-  const refetch = useRefetch();
-  const [busy, setBusy] = useState(false);
-  const [echo, setEcho] = useState<{ ok: boolean; text: string } | null>(null);
-  const [history, setHistory] = useState(false);
-  const [deleting, setDeleting] = useState(false);
-  const act = (work: () => Promise<string | null>) => {
-    setBusy(true);
-    setEcho(null);
-    work().then(
-      (done) => {
-        setBusy(false);
-        if (done) setEcho({ ok: true, text: done });
-        refetch([...READS]);
-      },
-      (e: unknown) => {
-        setBusy(false);
-        setEcho({ ok: false, text: errorText(e) });
-      },
-    );
-  };
-  const reading = a.lastRun?.state === "running";
   return (
-    <SettingsRow
-      title={
-        <>
-          {a.name}
-          {reading ? (
-            <Text size="sm" tone="accent" className={s.state}>
-              Reading
-            </Text>
-          ) : null}
-        </>
-      }
-      label={a.name}
+    <LookRow
+      automation={a}
+      locked={props.locked}
+      onEdit={props.onEdit}
+      runningWord="Reading"
       hint={MAIL_ABOUT}
       data={{ "data-automation": a.automationId }}
       line={
@@ -69,83 +35,12 @@ export const MailRow = memo(function MailRow(props: { automation: Automation; ac
           </Text>
         </>
       }
-      control={
-        <div className={settings.actions}>
-          <Toggle
-            aria-label={a.name}
-            checked={on}
-            disabled={busy || props.locked}
-            onCheckedChange={(next) =>
-              act(async () => {
-                await hubCall("automation_pause", { automationId: a.automationId, paused: !next });
-                return null;
-              })
-            }
-          />
-          <RowMenu
-            label={a.name}
-            disabled={busy}
-            items={[
-              ...(on
-                ? [
-                    {
-                      label: "Look now",
-                      onSelect: () =>
-                        act(async () => {
-                          const out = await hubCall("automation_run", { automationId: a.automationId });
-                          return out.run.state === "running" ? "Looking. It speaks in the chat only if a mail needs you." : `Not now: ${out.run.why ?? "skipped"}.`;
-                        }),
-                    },
-                  ]
-                : []),
-              ...(props.locked ? [] : [{ label: "Edit", onSelect: props.onEdit }]),
-              { label: "Runs", onSelect: () => setHistory(true) },
-              ...(props.locked ? [] : [{ label: "Delete", onSelect: () => setDeleting(true), danger: true }]),
-            ]}
-          />
-        </div>
-      }
-    >
-      {echo ? (
-        <div role="status">
-          <Text size="xs" tone={echo.ok ? "quiet" : "danger"}>
-            {echo.text}
-          </Text>
-        </div>
-      ) : null}
-      {history ? (
-        <ListDetail
-          back="Automations"
-          onBack={() => setHistory(false)}
-          detail={{ title: `${a.name}: runs`, screen: "settings.automations.runs", children: <SettingsSection title="Run history"><Runs automationId={a.automationId} projectRef={a.projectRef} /></SettingsSection> }}
-        />
-      ) : null}
-      {deleting ? (
-        <Dialog
-          open
-          onOpenChange={(open) => !open && setDeleting(false)}
-          title={`Delete ${a.name}?`}
-          description="The bot hears about no more mail through it, and its run history goes. Drafts it saved and what it said in the chat stay."
-          footer={
-            <>
-              <Button onClick={() => setDeleting(false)}>Keep it</Button>
-              <Button
-                variant="danger"
-                onClick={() => {
-                  setDeleting(false);
-                  act(async () => {
-                    await hubCall("automation_delete", { automationId: a.automationId });
-                    return null;
-                  });
-                }}
-              >
-                Delete
-              </Button>
-            </>
-          }
-        />
-      ) : null}
-    </SettingsRow>
+      switchLabel={a.name}
+      looks={!a.paused}
+      lookingWords="Looking. It speaks in the chat only if a mail needs you."
+      deleteTitle={`Delete ${a.name}?`}
+      deleteWords="The bot hears about no more mail through it, and its run history goes. Drafts it saved and what it said in the chat stay."
+    />
   );
 });
 

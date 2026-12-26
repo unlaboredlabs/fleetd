@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ChatMessage } from "./desktop";
-import { matchesName, queryOf, searchMessages, snippetOf } from "./search";
+import { matchesName, queryOf, searchMessages } from "./search";
 
 const REF = { machineId: "m1", projectId: "inv" };
 
@@ -24,14 +24,14 @@ describe("search", () => {
   });
 
   it("matches across markdown formatting and ignores fleetd-block JSON for non-human authors", () => {
-    const bold = snippetOf("See **deploy pipeline** for details", "deploy pipeline", true);
+    const bold = searchMessages({ a: [msg("m1", 1, "See **deploy pipeline** for details")] }, "deploy pipeline")[0];
     expect(bold?.snippet).toBe("See deploy pipeline for details");
     expect(bold?.snippet.slice(...bold.marks[0]!)).toBe("deploy pipeline");
 
     const block = 'Done.\n```fleetd-block\n{"v":1,"kind":"stats","items":[{"label":"SecretToken","value":"1"}]}\n```';
-    expect(snippetOf(block, "SecretToken", true)).toBeUndefined();
-    expect(snippetOf(block, "SecretToken", false)).toBeDefined();
-    expect(snippetOf(block, "done", true)).toBeDefined();
+    expect(searchMessages({ a: [msg("m1", 1, block)] }, "SecretToken")).toEqual([]);
+    expect(searchMessages({ a: [msg("m1", 1, block, { author: "human" })] }, "SecretToken")).toHaveLength(1);
+    expect(searchMessages({ a: [msg("m1", 1, block)] }, "done")).toHaveLength(1);
   });
 
   it("deduplicates by messageId, skips streaming, orders newest first, and caps at 60", () => {

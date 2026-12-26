@@ -232,41 +232,6 @@ export async function setView(app: ElectronApplication, page: Page, size: SizeNa
   if (!(await holdView(page))) await settle(page);
 }
 
-// For a picture of the real window (the macOS traffic lights are native, so a page screenshot can't show them): no
-// viewport override, the window itself at the size, and the page laid out in it. Throws when the screen can't hold
-// that size, rather than labelling a cropped or shrunk window with it.
-export async function setNativeView(app: ElectronApplication, page: Page, size: SizeName, theme: Theme) {
-  const { width, height } = sizes[size];
-  views.delete(page);
-  await (await cdp(page)).send("Emulation.clearDeviceMetricsOverride");
-  const real = await app.evaluate(
-    async ({ BrowserWindow, nativeTheme }, v) => {
-      nativeTheme.themeSource = v.theme;
-      const win = BrowserWindow.getAllWindows()[0];
-      if (!win) throw new Error("the app opened no window");
-      // As in setView.
-      for (const until = Date.now() + 30_000; !win.isVisible(); ) {
-        if (Date.now() > until) throw new Error(`the app's window never showed (${win.getBounds().width}×${win.getBounds().height}, page loading: ${String(win.webContents.isLoading())})`);
-        await new Promise((tick) => setTimeout(tick, 20));
-      }
-      win.setContentSize(v.width, v.height);
-      for (let i = 0; i < 25; i++) {
-        await new Promise((tick) => setTimeout(tick, 20));
-        const [w = 0, h = 0] = win.getContentSize();
-        if (w === v.width && h === v.height) break;
-      }
-      const [w = 0, h = 0] = win.getContentSize();
-      return { width: w, height: h };
-    },
-    { width, height, theme },
-  );
-  if (real.width !== width || real.height !== height) {
-    throw new Error(`the window is ${real.width}×${real.height}: this screen can't hold ${size} (${width}×${height})`);
-  }
-  await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
-  await page.waitForFunction((v) => window.innerWidth === v.width && window.innerHeight === v.height, { width, height });
-}
-
 // The viewport each page was last set to.
 const views = new WeakMap<Page, { width: number; height: number }>();
 
@@ -398,24 +363,6 @@ export async function assertExpectedState(page: Page, screen: Pick<Screen, "id" 
 // font or resize, more often on the slower macOS runners; a fixed two frames shot them mid-fit. `fonts.ready` waits
 // for the faces the current layout asked for; `fonts.status` alone is "loaded" before any face has been requested.
 // A page that never holds still (a running animation) is shot after 3 s rather than hanging the run.
-/** The app's hubs, by name, as the page reads them. */
-export type Listed = { readonly fleetd: { readonly hubs: { list(): Promise<ReadonlyArray<{ readonly label: string }>> } } };
-
-/** The place of the hub on show among the hubs, as the hub row's switcher names it: a page function (page.evaluate(onShow)). */
-export const onShow = async (): Promise<number> => {
-  const names = (await (window as unknown as Listed).fleetd.hubs.list()).map((h) => h.label);
-  return names.indexOf(document.querySelector("[data-opens='hubs'] [class*='switcherName']")?.textContent ?? "");
-};
-
-/** Picks the hub at `index` among the hubs from the hub row's switcher, as a person does (W1105: the foot has no marks). */
-export async function pickHub(page: Page, index: number) {
-  const names = await page.evaluate(async () => (await (window as unknown as Listed).fleetd.hubs.list()).map((h) => h.label));
-  const name = names[index];
-  if (name === undefined) throw new Error(`no hub ${String(index)} among ${names.join(", ")}`);
-  await page.locator("[data-opens='hubs']").first().click();
-  await page.getByRole("menu", { name: "Workspaces" }).getByRole("menuitem").filter({ hasText: name }).first().click();
-}
-
 export async function settle(page: Page) {
   await loaded(page);
   await page.evaluate(async () => {

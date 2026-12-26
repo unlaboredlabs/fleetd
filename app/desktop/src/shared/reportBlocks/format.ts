@@ -51,12 +51,6 @@ export function formatFull(v: number, unit?: string): string {
   return withUnit(plainNumber(v, Math.abs(v) >= 1000 ? 0 : 2), unit);
 }
 
-/** A signed change: "+2.1%", "−12 ms", "0". */
-export function formatDelta(v: number, unit?: string): string {
-  const body = formatValue(Math.abs(v), unit);
-  return v > 0 ? `+${body}` : v < 0 ? `−${body}` : body;
-}
-
 /**
  * An axis tick: the unit rides only on units read as part of the number (%, $, ×). `top`, the axis's largest tick,
  * puts every tick in one scale: 0 · 2.5K · 5K · 7.5K · 10K, never 5,000 beside 10K.

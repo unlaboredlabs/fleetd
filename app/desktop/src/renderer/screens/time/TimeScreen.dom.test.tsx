@@ -15,7 +15,7 @@ import { live, snapshot } from "../../src/data/fixtures.test-util";
 import { UiProvider } from "../../ui";
 import { TimeScreen } from "./TimeScreen";
 import { FIXTURE_ORDER, fixtureAnswers } from "./fixture";
-import type { Filters } from "./filters";
+import { saveFilters, type Filters } from "./filters";
 import type { Span, TimeBreakdownInput, TimeBreakdownOutput, TimeInsightsInput, TimeInsightsOutput, TimeSpansInput, TimeSpansOutput } from "./types";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -109,6 +109,7 @@ function createHarness() {
 
   const render = (opts: { open?: boolean; now?: number; initialFilters?: Filters; order?: string } = {}) => {
     const open = opts.open ?? true;
+    if (opts.initialFilters !== undefined) saveFilters(opts.initialFilters);
     act(() => {
       root.render(
         <UiProvider>
@@ -117,7 +118,6 @@ function createHarness() {
               <TimeScreen
                 {...(opts.order === undefined ? {} : { order: opts.order })}
                 {...(opts.now === undefined ? {} : { now: opts.now })}
-                {...(opts.initialFilters === undefined ? {} : { initialFilters: opts.initialFilters })}
               />
             ) : null}
           </DataProvider>

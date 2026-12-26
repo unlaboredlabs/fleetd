@@ -8,9 +8,8 @@ import { haptics } from "../../ui/haptics";
 import { Icon } from "../../ui/Icon";
 import { EmptyState } from "../../ui/States";
 import { useNow } from "../time";
-import { errorWords, Problem, Symbol, useRead } from "./parts";
-import { useSkillsChanged } from "./Skills";
-import { invalidateSkills, peekSkill, readSkill } from "./skillsApi";
+import { errorWords, Problem, Symbol, useProjectRead } from "./parts";
+import { peekSkill, readSkill, skillsOf } from "./skillsApi";
 import { versionLine, type SkillVersion } from "./skillsModel";
 
 export function SkillHistory({ navigation, route }: ChatInfoProps<"SkillHistory">) {
@@ -21,16 +20,13 @@ export function SkillHistory({ navigation, route }: ChatInfoProps<"SkillHistory"
   const slice = useHubSelect((s) => ({ p: s.projects?.[key], meName: s.meName }), shallowEqual);
   const p = slice?.p;
   const meName = slice?.meName;
-  const read = useRead(
-    () => (p === undefined ? Promise.resolve(undefined) : readSkill(session, p, origin, name)),
-    [session, p?.machineId, p?.projectId, origin, name],
-    () => (p === undefined ? undefined : peekSkill(session, p, origin, name)),
+  const read = useProjectRead(
+    p,
+    skillsOf,
+    [origin, name],
+    (at) => readSkill(session, at, origin, name),
+    (at) => peekSkill(session, at, origin, name),
   );
-  useSkillsChanged(session, p, read.reload);
-  const refresh = useCallback(() => {
-    if (p !== undefined) invalidateSkills(session, p);
-    read.reload();
-  }, [session, p, read.reload]);
 
   const openVersion = useCallback(
     (version: number) => {
@@ -61,7 +57,7 @@ export function SkillHistory({ navigation, route }: ChatInfoProps<"SkillHistory"
       windowSize={5}
       contentInsetAdjustmentBehavior="automatic"
       contentContainerStyle={styles.list}
-      refreshControl={<RefreshControl refreshing={false} onRefresh={refresh} tintColor={t.secondary} />}
+      refreshControl={<RefreshControl refreshing={false} onRefresh={read.refresh} tintColor={t.secondary} />}
       ListHeaderComponent={!r.ok ? <Problem text={`Couldn't read its history: ${errorWords(r.error)}`} /> : undefined}
       renderItem={renderItem}
     />

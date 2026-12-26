@@ -76,8 +76,6 @@ export const agentModel = (run: RanOn & { role?: AgentRow["role"]; effort?: stri
 export const endedDetail = (model: string, at: string | undefined): string | undefined =>
   at === undefined ? (model === "" ? undefined : model) : model === "" ? `Ended ${at}` : `${model}, ended ${at}`;
 
-export type Tone = "accent" | "warning" | "danger" | "quiet";
-
 export interface AgentLine {
   readonly id: string;
   /** Its task, which its page opens by once it ended. */
@@ -126,40 +124,6 @@ export const agentGroups = (agents: readonly AgentRow[], nowMs: number) => {
   }
   return { attention, active, idle, finished: recentlyEnded(agents, nowMs).map((row) => agentLine(row, nowMs)) };
 };
-
-const PHASE: Record<OrderCard["phase"], string> = {
-  waiting_on_you: "Needs you",
-  working: "Working",
-  reviewing: "In review",
-  merging: "Merging",
-  queued: "Queued",
-  planning: "Planning",
-  idle: "Idle",
-  done: "Done",
-  stopped: "Stopped",
-};
-
-export interface OrderLine {
-  readonly id: string;
-  readonly title: string;
-  readonly phase: string;
-  /** "2 of 3 steps": the board's settled of total, once it has more than one. */
-  readonly progress?: string;
-  readonly tone: Tone;
-}
-
-/** Its open orders, what needs you first, then the newest. */
-export const orderLines = (orders: readonly OrderCard[]): OrderLine[] =>
-  orders
-    .filter((o) => o.state === "open")
-    .sort((a, b) => Number(b.phase === "waiting_on_you") - Number(a.phase === "waiting_on_you") || b.updatedAt.localeCompare(a.updatedAt))
-    .map((o) => ({
-      id: o.workstreamId,
-      title: o.title,
-      phase: o.phaseDetail ?? PHASE[o.phase],
-      ...(o.total > 1 ? { progress: `${String(o.settled)} of ${String(o.total)}` } : {}),
-      tone: o.phase === "waiting_on_you" ? "warning" : o.phase === "idle" || o.phase === "queued" ? "quiet" : "accent",
-    }));
 
 /** How many recent merges its screen lists. */
 const MERGES_SHOWN = 5;

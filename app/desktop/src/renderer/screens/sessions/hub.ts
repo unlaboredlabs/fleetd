@@ -130,10 +130,6 @@ export interface HubDom {
   readonly html: string;
 }
 
-/** What agent-browser was told in a command line (its command and what follows), or [] when it drives no page: the
- * weightiest of the line's browser commands, as the step's words say it (shared/steps.ts browserPart). */
-export const browserWords = (command: string): string[] => browserPart(command) ?? [];
-
 /** A CSS selector, not one of agent-browser's own refs (`@e3`) or locators (`text=…`). */
 const cssOf = (target: string | undefined): string | undefined =>
   target === undefined || target === "" || target.startsWith("@") || /^[a-z]+=/u.test(target) ? undefined : target;

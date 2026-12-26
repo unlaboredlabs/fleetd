@@ -289,10 +289,6 @@
   grid-row: 1;
 }
 
-.summaryWhy {
-  grid-column: 1;
-}
-
 .welcomeFoot {
   display: flex;
   align-items: center;

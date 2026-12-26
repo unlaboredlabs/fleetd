@@ -18,12 +18,6 @@ export const whoMergesWords = (host: string): Readonly<Record<Merger, string>> =
   fleetd: "The merge train (fleetd's own way of testing and merging reviewed pull requests) merges each one once it's reviewed and its tests pass. One with the hold label waits for you either way.",
 });
 
-/** The picked choice's one line, shown under the choice (D786); the hover keeps the longer words. */
-export const WHO_MERGES_LINE: Readonly<Record<Merger, string>> = {
-  people: `You: fleetd reviews each PR and keeps it ready; you merge it from the chat or on ${HOSTS.github.name}.`,
-  fleetd: "fleetd: the merge train merges each pull request once it's reviewed and its tests pass.",
-};
-
 /**
  * New bot's who-merges switch (AddProjectScreen.tsx, Get started, the phone's New Bot): its name, off for a new bot
  * (You merge), and the line under it saying what it does, the same on or off: under "Let fleetd merge", a line that

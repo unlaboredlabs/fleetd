@@ -13,7 +13,7 @@
 // the page shows still, its scripts off (stillPage).
 import { fileSize } from "../../chatView";
 import { toBase64 } from "../../bytes";
-import { ARTIFACT_LINK, ARTIFACT_SAVE, artifactTarget, botNamed, dataUrl, kindOf, linkIn, PAGE_FILE_MAX, PAGE_FILE_TOO_BIG, PAGE_FILE_UNREADABLE, pageFileName, saveOf, type ArtifactFormat, type ArtifactPublished, type ArtifactSummary, type ArtifactVersion, type ChatFile, type HubState, type ProjectSummary } from "../../desktop";
+import { ARTIFACT_LINK, ARTIFACT_SAVE, artifactTarget, botNamed, dataUrl, DESKTOP_ARTIFACT_CSP, kindOf, linkIn, PAGE_FILE_MAX, PAGE_FILE_TOO_BIG, PAGE_FILE_UNREADABLE, pageFileName, saveOf, type ArtifactFormat, type ArtifactPublished, type ArtifactSummary, type ArtifactVersion, type ChatFile, type HubState, type ProjectSummary } from "../../desktop";
 
 export type { ArtifactFormat, ArtifactPublished, ArtifactSummary, ArtifactVersion, ChatFile };
 
@@ -115,23 +115,8 @@ export const reportFile = (v: Pick<ArtifactVersion, "title" | "format">, content
   return { name: `${name}.${html ? "html" : "md"}`, mime: html ? "text/html" : "text/markdown", text };
 };
 
-/** What an artifact's page may do: run its own inline scripts and styles; load nothing. */
-export const ARTIFACT_CSP = [
-  "default-src 'none'",
-  "script-src 'unsafe-inline' 'unsafe-eval'",
-  "style-src 'unsafe-inline'",
-  "img-src data: blob:",
-  "font-src data:",
-  "media-src data: blob:",
-  "connect-src 'none'",
-  "frame-src 'none'",
-  "worker-src 'none'",
-  "form-action 'none'",
-  "base-uri 'none'",
-  // Every string the page makes into HTML, or a script out of, goes through the first script's policy.
-  "require-trusted-types-for 'script'",
-  "trusted-types default",
-].join("; ");
+/** What an artifact's page may do, as the desktop has it, but for the sandbox: a page's own tag can't set one. */
+export const ARTIFACT_CSP = DESKTOP_ARTIFACT_CSP.replace("; sandbox allow-scripts", "");
 
 /**
  * The page's first script, holding its key. It takes itself out of the document, so the page's code never reads the

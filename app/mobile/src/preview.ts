@@ -7,7 +7,7 @@ import * as WebBrowser from "expo-web-browser";
 import { Alert } from "react-native";
 import type { Session } from "./session";
 
-export { previewOf, untilWords } from "./previewLink";
+export { previewOf } from "./previewLink";
 
 /** Nothing answers on the link's port: whether Restart can start its server, and why a Restart didn't. */
 export type Stopped = { restartable: boolean; why?: string };

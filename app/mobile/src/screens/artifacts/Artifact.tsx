@@ -14,11 +14,10 @@ import { haptics } from "../../ui/haptics";
 import { ArtifactLinks, Markdown, ReportBlocks } from "../../ui/Markdown";
 import { ReportBlock } from "../../ui/report/ReportBlock";
 import { EmptyState } from "../../ui/States";
-import { errorWords, Problem, Symbol, useRead } from "../manage/parts";
+import { errorWords, Problem, Symbol, useProjectRead } from "../manage/parts";
 import { useNow } from "../time";
-import { invalidateArtifacts, peekArtifact, readArtifact } from "./api";
+import { artifactsOf, peekArtifact, readArtifact } from "./api";
 import { ArtifactFrame } from "./ArtifactFrame";
-import { useArtifactsChanged } from "./Artifacts";
 import { hasScripts, linkTarget, reportFile, rowLine, type ArtifactVersion } from "./model";
 
 export function Artifact({ navigation, route }: ChatInfoProps<"Artifact">) {
@@ -28,16 +27,13 @@ export function Artifact({ navigation, route }: ChatInfoProps<"Artifact">) {
   const { key, name, version } = route.params;
   const projects = useHubSelect((s) => s.projects);
   const p = projects?.[key];
-  const read = useRead(
-    () => (p === undefined ? Promise.resolve(undefined) : readArtifact(session, p, name, version)),
-    [session, p?.machineId, p?.projectId, name, version],
-    () => (p === undefined ? undefined : peekArtifact(session, p, name, version)),
+  const read = useProjectRead(
+    p,
+    artifactsOf,
+    [name, version],
+    (at) => readArtifact(session, at, name, version),
+    (at) => peekArtifact(session, at, name, version),
   );
-  useArtifactsChanged(session, p, read.reload);
-  const refresh = useCallback(() => {
-    if (p !== undefined) invalidateArtifacts(session, p);
-    read.reload();
-  }, [session, p, read.reload]);
   const r = read.value;
   const v = r?.ok === true ? r.value : undefined;
   const versions = v?.versions ?? [];
@@ -155,7 +151,7 @@ export function Artifact({ navigation, route }: ChatInfoProps<"Artifact">) {
       style={{ backgroundColor: t.bg }}
       contentInsetAdjustmentBehavior="automatic"
       contentContainerStyle={styles.doc}
-      refreshControl={<RefreshControl refreshing={false} onRefresh={refresh} tintColor={t.secondary} />}
+      refreshControl={<RefreshControl refreshing={false} onRefresh={read.refresh} tintColor={t.secondary} />}
     >
       {older}
       <Text style={[type.footnote, { color: t.secondary }]}>{rowLine(a, listTime(a.at, now))}</Text>

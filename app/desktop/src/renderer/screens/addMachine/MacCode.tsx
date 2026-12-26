@@ -8,19 +8,10 @@ import { useData, useDataLayer } from "../../src/data/react";
 import { Button, StateGlyph, Text } from "../../ui";
 import { errorText, useHubCall } from "../settings/hub";
 import { toHash } from "../shell/routes";
+import { useNowEvery } from "../live/clock";
 import { Head } from "./Head";
 import { macCodeOver, macCodeState, macCodeWords, spacedCode } from "./model";
 import s from "./addMachine.module.css";
-
-/** A clock for the code's expiry: no ticking on screen. */
-const useNow = (): number => {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const id = window.setInterval(() => setNow(Date.now()), 5_000);
-    return () => window.clearInterval(id);
-  }, []);
-  return now;
-};
 
 export function MacCode(props: { onLine: () => void; onBack: () => void; onDone: () => void }) {
   const call = useHubCall();
@@ -29,7 +20,7 @@ export function MacCode(props: { onLine: () => void; onBack: () => void; onDone:
   const [made, setMade] = useState<{ readonly out: MacCodeCreateOutput; readonly online: boolean; readonly linked: string | undefined }>();
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
-  const now = useNow();
+  const now = useNowEvery(5_000);
   // What the hub says of the code, read again on the clock's tick while it may still change: used, closed after ten
   // wrong codes, or revoked.
   const [hubState, setHubState] = useState<string>();

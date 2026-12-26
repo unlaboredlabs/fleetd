@@ -2,12 +2,12 @@
 // key, sealed here to each machine's box key before it leaves the phone (as the desktop seals it on its own device),
 // and its endpoint, Anthropic's own prefilled; one on the tailnet says so while Tailscale isn't connected, with Connect.
 // In words the screen shows; pure, so it is tested on its own (the random one-time key comes from the screen).
-import type { ClaudeHubApi, GeminiKey, Machine } from "../../desktop/src/shared/contracts";
+import type { ClaudeHubApi, Machine } from "../../desktop/src/shared/contracts";
 import { fromBase64, toBase64, utf8Encode } from "./bytes";
 import { machineLabel } from "./desktop";
 import { keyPairOf, seal } from "./seal";
 
-export { ANTHROPIC_ENDPOINT, endpointShown, endpointToSave, tailnetLine } from "../../desktop/src/shared/claudeEndpoint";
+export { endpointShown, endpointToSave, tailnetLine } from "../../desktop/src/shared/claudeEndpoint";
 
 /** Every machine a Claude secret is sealed to: each whose node has a box key, never the agents' Mac. */
 export const boxesOf = (machines: ReadonlyArray<Pick<Machine, "machineId" | "boxPubKey" | "agentsMac">>): { machineId: string; boxPubKey: string }[] =>
@@ -40,20 +40,13 @@ const sealedWords = (sealedOn: readonly { readonly machineId: string }[], ours: 
   return on.length === 0 ? (ours ? "Not stored yet." : "Not on any machine yet.") : `Stored encrypted on ${on.join(", ")}.`;
 };
 
-/** The row's value on Settings, and the section's footer here: where the key is, through what. */
-export const keyWords = (api: ClaudeHubApi | undefined, ours = false): { value: string; footer?: string } => {
-  if (api === undefined) return { value: "Not Set" };
-  const sealed = sealedWords(api.sealedOn, ours);
-  return { value: api.lastTest?.ok === false ? "Failed" : "Set", footer: api.endpoint === undefined ? sealed : `${sealed} Sent through ${api.endpoint}.` };
+/** The key section's footer: where the key is, through what. */
+export const keyFooter = (key: Pick<ClaudeHubApi, "sealedOn" | "endpoint"> | undefined, ours: boolean): string | undefined => {
+  if (key === undefined) return undefined;
+  const sealed = sealedWords(key.sealedOn, ours);
+  return key.endpoint === undefined ? sealed : `${sealed} Sent through ${key.endpoint}.`;
 };
 
 /** Why the saved key doesn't work, as its last try or Test found: the provider refused it, or it has no credit left. */
 export const keyFailed = (key: { readonly lastTest?: ClaudeHubApi["lastTest"] } | undefined): string | undefined =>
   key?.lastTest?.ok === false ? `Not working: ${key.lastTest.error ?? "the provider gave no reason"}` : undefined;
-
-/** The team's Gemini key's value and footer on Google's page, as keyWords: where it is sealed, through what. */
-export const geminiKeyWords = (key: GeminiKey | undefined, ours = false): { value: string; footer?: string } => {
-  if (key === undefined) return { value: "Not Set" };
-  const sealed = sealedWords(key.sealedOn, ours);
-  return { value: key.lastTest?.ok === false ? "Failed" : "Set", footer: key.endpoint === undefined ? sealed : `${sealed} Sent through ${key.endpoint}.` };
-};
