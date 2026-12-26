@@ -43,7 +43,7 @@ function screenAccounts(dir: string, machineHome: string, personId: string) {
     return { account, fingerprint };
   });
   return (project: number) => {
-    const db = new DatabaseSync(path.join(dir, "hub/hub.sqlite"));
+    const db = new DatabaseSync(path.join(dir, "hub/hub.sqlite"), { timeout: 5000 });
     try {
       const save = db.prepare("INSERT INTO claude_accounts (account, data) VALUES (?, ?) ON CONFLICT(account) DO UPDATE SET data = excluded.data");
       save.run("openai", JSON.stringify({ updatedAt: connectedAt, sealedOn: [] }));
@@ -223,7 +223,7 @@ const seedWaits = async (f: Parameters<Parameters<typeof withFactory>[1]>[0], mu
 const seedQueue = (f: Parameters<Parameters<typeof withFactory>[1]>[0], workstreamId: string, projects: Ref[]) => {
   const hubDb = path.join(f.dir, "hub", "hub.sqlite");
   check(fs.existsSync(hubDb), `seedQueue: expected existing hub database at ${hubDb}`);
-  const db = new DatabaseSync(hubDb);
+  const db = new DatabaseSync(hubDb, { timeout: 5000 });
   try {
     const now = new Date().toISOString();
     const repo = "acme/inventory";
