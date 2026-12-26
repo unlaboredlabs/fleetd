@@ -32,7 +32,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { capsuleOf, findPinsShown } from "../messagePins";
 import { arrivalsOf, ENTER_MS, rowKeyOf, type Arrival, type Arrivals } from "../arrivals";
 import { agentName, answersOf, directReplyOf, farFailure, farOpening, farStep, isBotRelay, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, foldPictures, sentStrip, type Picture, cardOf, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, returnOffset, sameRow, seenSeq, selectThread, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, typedOffset, unmarked, viaNote, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
-import { archivedWords, deletedWords, isArchived, messagePlaceholder, chatItems, emptyChat, blockedStatus, holds, leadRun, onlyHello, leadStart, pickTransientStatus, replied, showBlock, stoppedOf, transientStatusExpiryMs, useOwnTurn, useWakeHold, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem, type HumanRequest, type ProjectSummary, type SecretRequestItem, proposal, connectedLine, type Proposal } from "../desktop";
+import { archivedWords, deletedWords, isArchived, messagePlaceholder, chatItems, emptyChat, blockedStatus, holds, leadRun, onlyHello, leadStart, pickTransientStatus, replied, showBlock, stoppedOf, transientStatusExpiryMs, useOwnTurn, useWakeHold, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type TransientStatus, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem, type HumanRequest, type ProjectSummary, type SecretRequestItem, proposal, connectedLine, type Proposal } from "../desktop";
 import { shallowEqual, useHubMeta, useHubSelect, useSession, type RootParams } from "../hubContext";
 import { keptRunning } from "../machines";
 import { openPreview, type Stopped } from "../preview";
@@ -61,6 +61,7 @@ import { bubble as metrics, jumbo } from "../bubble";
 import { Bubble, Jumbo } from "../ui/Bubble";
 import { Button } from "../ui/Button";
 import { ConnectButton } from "../ui/ConnectButton";
+import { OpenModels, useEndsStop } from "../ui/OpenModels";
 import { DismissAsk } from "../ui/DismissAsk";
 import { Card } from "../ui/Card";
 import { Composer, type PendingFiles } from "../ui/Composer";
@@ -1015,12 +1016,13 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   const starters = useMemo(() => (putAway ? [] : chatStarters(project)), [putAway, project]);
   const sayStarter = useCallback((text: string) => now.current.send(text), []);
   const hello = !putAway && chat.loaded && !chat.hasOlder && win === undefined && !working && items.length > 0 && onlyHello(items);
+  const emptyStopped = !loading && items.length === 0 && activityStatus?.stop !== undefined ? activityStatus : undefined;
   const listHeader = useMemo(
     () => (
       <View>
         {win?.hasNewer === true ? <ActivityIndicator style={styles.older} color={t.secondary} /> : null}
         {/* A cloud bot waking or transient system status under the lead's bubble, until done. */}
-        {wake !== undefined || activityStatus !== undefined ? (
+        {wake !== undefined || (activityStatus !== undefined && emptyStopped === undefined) ? (
           <WakeRow chatKey={chatKey} wake={wake} status={activityStatus} title={title} picture={project} />
         ) : slot.slot ? (
           <WakeSlot />
@@ -1031,7 +1033,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
         <View style={{ height: composerHeight + TURN_BAND }} />
       </View>
     ),
-    [win?.hasNewer, t.secondary, wake, activityStatus, chatKey, title, project, slot.slot, composerHeight, hello, starters, sayStarter],
+    [win?.hasNewer, t.secondary, wake, activityStatus, emptyStopped, chatKey, title, project, slot.slot, composerHeight, hello, starters, sayStarter],
   );
   const listFooter = useMemo(
     () => (
@@ -1110,7 +1112,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
               // A window far back reads on towards the newest as it is scrolled down.
               {...(win === undefined ? {} : { onStartReached: () => void session.pageWindow(chatKey, "newer"), onStartReachedThreshold: 1 })}
               ListHeaderComponent={listHeader}
-              {...(loading ? {} : { ListEmptyComponent: <EmptyThread picture={project} title={title} starters={starters} onPick={sayStarter} /> })}
+              {...(loading ? {} : { ListEmptyComponent: <EmptyThread picture={project} title={title} starters={starters} onPick={sayStarter} stopped={emptyStopped} /> })}
               // The list is upside down: its footer is the top, under the clear header.
               ListFooterComponent={listFooter}
               renderItem={renderRow}
@@ -1239,10 +1241,22 @@ const SHEET_GONE_MS = 350;
 
 const stopId = (): string => `stop-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
 
-/** A chat with nothing in it yet: who it is, and a few things to say to start. Turned upright: the list is
- * upside down, and on Android left for right too. */
-function EmptyThread({ picture, title, starters, onPick }: { picture: Pictured | undefined; title: string; starters: readonly string[]; onPick: (text: string) => void }) {
+/** A chat with nothing in it yet: who it is, and a few things to say to start — or why it stopped. Turned upright:
+ * the list is upside down, and on Android left for right too. */
+function EmptyThread({ picture, title, starters, onPick, stopped }: { picture: Pictured | undefined; title: string; starters: readonly string[]; onPick: (text: string) => void; stopped?: TransientStatus | undefined }) {
   const t = useTheme();
+  const canEnd = useEndsStop(stopped?.stop);
+  if (stopped !== undefined) {
+    const color = stopped.tone === "danger" ? t.danger : stopped.tone === "warning" ? t.warning : t.secondary;
+    return (
+      <View style={styles.emptyThread}>
+        <Avatar name={title} size={88} picture={picture} bot={stopped.tone === "danger" ? "error" : "idle"} />
+        <Text style={[type.title3, styles.center, { color: t.label }]}>Stopped</Text>
+        <Text style={[type.subhead, styles.center, { color }]}>{stopped.label}</Text>
+        {canEnd && stopped.stop ? <View style={styles.emptyAct}><OpenModels stop={stopped.stop} /></View> : null}
+      </View>
+    );
+  }
   return (
     <View style={styles.emptyThread}>
       <Avatar name={title} size={88} picture={picture} />
@@ -2549,6 +2563,7 @@ const styles = StyleSheet.create({
   hidden: { opacity: 0 },
   list: { paddingHorizontal: metrics.margin, flexGrow: 1 },
   emptyThread: { flex: 1, alignItems: "center", justifyContent: "center", gap: space.sm, paddingHorizontal: space.xl, transform: [Platform.OS === "android" ? { scale: -1 } : { scaleY: -1 }] },
+  emptyAct: { marginTop: space.sm },
   center: { textAlign: "center" },
   starters: { alignSelf: "stretch", gap: space.sm, marginTop: space.lg },
   startersUnder: { paddingHorizontal: space.lg },

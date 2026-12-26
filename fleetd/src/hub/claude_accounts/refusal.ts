@@ -11,7 +11,7 @@ export const TOKEN_REFUSED_FIX = "Sign in with Claude again, or paste a new toke
 
 /** What the workspace says of a key whose account has no credit left: Claude lists its models, but runs nothing on it. */
 export const KEY_NO_CREDIT =
-  "This key is out of credit: Anthropic said “Credit balance is too low”. Buy credits or turn on auto-reload in the Anthropic Console (Billing), then test it again.";
+  "This key is out of credit: Anthropic said “Credit balance is too low”. Buy credits or turn on auto-reload in the Anthropic Console (Billing). Bots go on by themselves after that, or Test starts them at once.";
 
 /** Claude Code's own words for a refused key ("Invalid API key · Fix external API key") or subscription token
  * (401 / authentication_error / invalid OAuth token), or Anthropic's for a key with no credit

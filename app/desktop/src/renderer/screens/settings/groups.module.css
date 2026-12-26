@@ -326,6 +326,50 @@
   align-self: start;
   margin-top: calc((var(--leading-md) - var(--control)) / 2);
 }
+/* A built-in provider's account on its own page: title and hint keep column 1 clear of its controls in column 2, while
+   its accounts, open forms and notices span the full card below. */
+.listRow[data-paged] {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  align-content: center;
+}
+.listRow[data-paged] > .rowText {
+  display: contents;
+}
+.listRow[data-paged] > .rowText > .name {
+  grid-column: 1;
+  grid-row: 1;
+  padding-block: calc((var(--control) - var(--leading-md)) / 2);
+}
+:root[data-touch] .listRow[data-paged] > .rowText > .name > .hint {
+  flex: 1 0 100%;
+  margin-top: 2px;
+}
+.listRow[data-paged] > .control {
+  grid-column: 2;
+  grid-row: 1;
+  align-self: start;
+  margin-top: 0;
+}
+.listRow[data-paged] > .control:has(> [aria-haspopup="menu"]) {
+  margin-right: -7px;
+}
+.listRow[data-paged] > .rowText > :not(.name),
+.listRow[data-paged] > .rowNotices {
+  grid-column: 1 / -1;
+}
+@media (max-width: 540px) {
+  .listRow[data-paged]:has(> .control > :nth-child(2)):not(:has(> .control > [aria-haspopup="menu"])) {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: var(--space-2);
+  }
+  .listRow[data-paged]:has(> .control > :nth-child(2)):not(:has(> .control > [aria-haspopup="menu"])) > .control {
+    grid-column: 1;
+    grid-row: 2;
+    justify-content: flex-start;
+    flex-wrap: wrap;
+  }
+}
 /* A memory topic unfolded in place: its chevron stays on the name's line (its 20 px line, under the row's 10 px top),
    not halfway down a whole file, and what it opened sits over the row's opener, so a press in it reaches its own
    entries and buttons. */

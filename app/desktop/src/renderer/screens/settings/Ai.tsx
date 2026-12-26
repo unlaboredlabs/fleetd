@@ -88,10 +88,10 @@ function runsOnSaid(
 const refusedWay = (me: PersonalAccount | undefined): { message: string; fix: string } | null =>
   me?.runsOn.kind === "refused" && brokenWay({ runsOn: me.runsOn, mayUseKey: me.mayUseHubApi, signedIn: me.subscription !== undefined }) ? me.runsOn : null;
 
-/** Where a key is held and how its last test went, in the row's hover. */
+/** Where a key is held and how its last passing test went, in the row's hover (a failure shows in its own notice). */
 const keyLines = (key: Key, nowMs: number): string[] => [
   `${sealedLine(key.sealedOn)}${key.endpoint === undefined ? "" : ` Through ${key.endpoint}.`}`,
-  ...(key.lastTest === undefined ? [] : [testLine(key.lastTest, nowMs).text]),
+  ...(key.lastTest?.ok === true ? [testLine(key.lastTest, nowMs).text] : []),
 ];
 
 /** The words for a plan and machines signed in and keys, as each row puts them. */
