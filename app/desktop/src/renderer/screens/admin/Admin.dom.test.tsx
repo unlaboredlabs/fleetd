@@ -3,21 +3,20 @@
 // owners and admins); Settings' entry saying how much setup is left; an invite created with a name and role, its link
 // copied once, and an open one revoked; a role changed and a person removed, each the call the hub expects.
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { beforeAll, expect, it, vi } from "vitest";
 import type { HubInfoOutput, PeopleListOutput, Person } from "../../../shared/contracts";
 import type { HubFrame } from "../../../shared/hub";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { TooltipProvider } from "../../ui/primitives/Tooltip";
+import { domRoot, settle } from "../dom.test-util";
 import { Sidebar } from "../shell/Sidebar";
 import { preloadAllSettings, SettingsScreen } from "../settings/SettingsScreen";
 import { SettingsSheet } from "../settings/SettingsSheet";
 
 beforeAll(() => preloadAllSettings());
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
   (globalThis as { fleetd?: unknown }).fleetd = { platform: "linux" };
 });
@@ -48,38 +47,31 @@ const counts = { agents: 1, agentMs: 60_000, approvals: 0, failed: 0, merged: 1,
 const ownUsage = { bots: [], days: [], members: [{ person: ref(bob), role: "member", counts }], total: counts };
 const LINK = "fleetd://pair?hub=http%3A%2F%2Fdevbox%3A4790&code=ABCD-2345";
 
-let host: HTMLDivElement;
-let root: Root;
 let calls: Array<{ tool: string; input: unknown }>;
 let copied: string[];
 /** Required setup steps the hub says are left. */
 let setupLeft: number;
 
-beforeEach(() => {
-  calls = [];
-  copied = [];
-  setupLeft = 0;
-  vi.stubGlobal("fleetd", {
-    platform: "linux",
-    fixture: null,
-    copy: (text: string) => (copied.push(text), Promise.resolve()),
-    updates: { subscribe: () => () => undefined, state: () => new Promise(() => undefined) },
-    // The sheet opens on General, whose presence switch main keeps.
-    app: { presence: () => Promise.resolve(false) },
-  });
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
+const dom = domRoot({
+  before: () => {
+    calls = [];
+    copied = [];
+    setupLeft = 0;
+    vi.stubGlobal("fleetd", {
+      platform: "linux",
+      fixture: null,
+      copy: (text: string) => (copied.push(text), Promise.resolve()),
+      updates: { subscribe: () => () => undefined, state: () => new Promise(() => undefined) },
+      // The sheet opens on General, whose presence switch main keeps.
+      app: { presence: () => Promise.resolve(false) },
+    });
+  },
+  after: () => {
+    document.body.innerHTML = "";
+    vi.unstubAllGlobals();
+    window.location.hash = "";
+  },
 });
-afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
-  document.body.innerHTML = "";
-  vi.unstubAllGlobals();
-  window.location.hash = "";
-});
-
-const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
 
 function Entry() {
   return (
@@ -132,24 +124,21 @@ const render = async (info: Partial<HubInfoOutput> | null, what: "page" | "sideb
     focus: () => Promise.resolve(),
     chat: () => Promise.resolve(),
   };
-  await act(async () => {
-    root.render(
-      <UiProvider>
-        <DataProvider layer={createDataLayer(hub)}>
-          {what === "page" ? (
-            <SettingsScreen />
-          ) : what === "sidebar" ? (
-            <Entry />
-          ) : (
-            <TooltipProvider>
-              <SettingsSheet onClose={() => undefined} />
-            </TooltipProvider>
-          )}
-        </DataProvider>
-      </UiProvider>,
-    );
-    await Promise.resolve();
-  });
+  await dom.render(
+    <UiProvider>
+      <DataProvider layer={createDataLayer(hub)}>
+        {what === "page" ? (
+          <SettingsScreen />
+        ) : what === "sidebar" ? (
+          <Entry />
+        ) : (
+          <TooltipProvider>
+            <SettingsSheet onClose={() => undefined} />
+          </TooltipProvider>
+        )}
+      </DataProvider>
+    </UiProvider>,
+  );
   await act(async () => {
     listener({ t: "state", state: { phase: "live", hub: "devbox:4790", protocol: 1 } });
     listener({ t: "snapshot", snapshot: { cursor: 1, attention: [], machines: [], projects: [] } });
@@ -165,10 +154,9 @@ it("tells a member who follows a link to a Hub page that it isn't theirs, and re
   for (const hash of ["#/settings/hub/usage", "#/settings/hub/accounts", "#/settings/hub/setup", "#/settings/hub/prompts"]) {
     window.location.hash = hash;
     await render({ me: bob, admin: false });
-    expect(host.querySelector("[data-screen='settings.hub.denied']"), hash).not.toBeNull();
-    expect(host.textContent).toContain("This page is for the workspace's owners and admins.");
-    act(() => root.unmount());
-    root = createRoot(host);
+    expect(dom.host.querySelector("[data-screen='settings.hub.denied']"), hash).not.toBeNull();
+    expect(dom.host.textContent).toContain("This page is for the workspace's owners and admins.");
+    dom.remount();
   }
   expect(sent("people_list")).toEqual([]);
   expect(sent("claude_settings_get")).toEqual([]);
@@ -177,13 +165,13 @@ it("tells a member who follows a link to a Hub page that it isn't theirs, and re
 it("shows a member everyone's name and role, read only, and their own spending", async () => {
   window.location.hash = "#/settings/hub/people";
   await render({ me: bob, admin: false });
-  const row = (name: string) => host.querySelector<HTMLElement>(`[role='listitem'][aria-label='${name}']`);
+  const row = (name: string) => dom.host.querySelector<HTMLElement>(`[role='listitem'][aria-label='${name}']`);
   expect(row("Sam Rivera")?.textContent).toContain("Owner");
   expect(row("Alice Chen")?.textContent).toContain("Admin");
   expect(row("Bob Okafor")?.textContent).toMatch(/You.*Member/u);
   // Nothing to press, and nobody's devices, accounts or invites.
-  expect(host.querySelectorAll("[data-screen='settings.hub.members'] button, [data-screen='settings.hub.members'] [role='combobox']").length).toBe(0);
-  expect(host.textContent).not.toMatch(/ThinkPad|device|Dana Ito|Invite someone/u);
+  expect(dom.host.querySelectorAll("[data-screen='settings.hub.members'] button, [data-screen='settings.hub.members'] [role='combobox']").length).toBe(0);
+  expect(dom.host.textContent).not.toMatch(/ThinkPad|device|Dana Ito|Invite someone/u);
   for (const tool of ["claude_accounts_get", "github_app_get", "usage_status"]) expect(sent(tool), tool).toEqual([]);
-  expect(host.querySelector("[aria-label='Your spending']")?.textContent).toContain("$4.20 in the last 30 days");
+  expect(dom.host.querySelector("[aria-label='Your spending']")?.textContent).toContain("$4.20 in the last 30 days");
 });

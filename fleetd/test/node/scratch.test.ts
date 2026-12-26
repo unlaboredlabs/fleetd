@@ -19,7 +19,7 @@ import { read } from "../../src/node/load/index.ts";
 import * as clone from "../../src/node/worktree/clone.ts";
 import * as worktree from "../../src/node/worktree/index.ts";
 import { keptFile, keptText } from "../../src/shared/share_kept.ts";
-import { tempHome } from "../helpers.ts";
+import { alive, tempHome } from "../helpers.ts";
 import { untilTruthy } from "./session-kit.ts";
 
 // The session host starts twice (sh, then bun), and the repo takes a git process a step: a loaded machine (CI, or a
@@ -28,14 +28,6 @@ setDefaultTimeout(30_000);
 
 const git = (cwd: string, ...args: string[]) => spawnSync("git", ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8" });
 const until = <T>(what: string, fn: () => T | undefined | false, ms = 10_000) => untilTruthy(what, fn, ms);
-const alive = (pid: number) => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-};
 const scratchName = (id: string) => createHash("sha256").update(id).digest("hex").slice(0, 16);
 
 /** A node over a repo with an origin, its project p1 upserted. */

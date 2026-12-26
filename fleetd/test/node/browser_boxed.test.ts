@@ -10,11 +10,11 @@ import { Box } from "../../src/node/sandbox/box.ts";
 import { GUEST_PROTOCOL } from "../../src/node/sandbox/guest.ts";
 import { Mux, NODE_CHANNELS } from "../../src/node/sandbox/mux.ts";
 import type { ScreenBox } from "../../src/node/place/box_screens.ts";
-import { Cdp, type Transport } from "../../src/node/browser/cdp.ts";
+import { Cdp } from "../../src/node/browser/cdp.ts";
 import { Broker, start } from "../../src/node/browser/index.ts";
 import { Router, start as startRoute } from "../../src/node/session_route/index.ts";
 import { NodeBoxKey } from "../../src/node/identity.ts";
-import { testNode } from "../node_helpers.ts";
+import { fakeBrowser, testNode } from "../node_helpers.ts";
 
 const root = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "fleetd-boxed-"));
 const cleanups: (() => void | Promise<void>)[] = [];
@@ -54,30 +54,6 @@ test("a guest from before dials refuses one plainly, and a channel it opens in t
   await closed;
   expect(end.writableFinished).toBe(true);
 });
-
-/** A browser that answers every command with its method, and has one page (node-browser.test.ts's). */
-function fakeBrowser(): Transport {
-  let deliver: (text: string) => void = () => {};
-  let attaches = 0;
-  return {
-    send(text) {
-      const m = JSON.parse(text) as { id: number; method: string; params?: { targetId?: string } };
-      const result =
-        m.method === "Target.getTargets"
-          ? { targetInfos: [{ targetId: "P1", type: "page", url: "about:blank" }] }
-          : m.method === "Target.createTarget"
-            ? { targetId: "C1" }
-            : m.method === "Target.attachToTarget"
-              ? { sessionId: m.params?.targetId === "C1" ? "check-s" : ++attaches === 1 ? "broker-s" : "driver-s" }
-              : { echo: m.method };
-      queueMicrotask(() => deliver(JSON.stringify({ id: m.id, result })));
-      return true;
-    },
-    onMessage: (fn) => (deliver = fn),
-    onClose: () => {},
-    close: () => {},
-  };
-}
 
 test("a hosted agent's browser runs in its box and stays on its own node, which alone reaches the box, wherever the hub would place it", async () => {
   const t = testNode();

@@ -2,8 +2,7 @@
 // ⌘K finds what the bots made and said: reports, files and messages holding the words, each opening where it is; a
 // workspace that can't search them is never asked, and a failed search says so.
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { FleetStatus, WorkspaceFindOutput } from "../../../shared/contracts";
 import type { HubFrame } from "../../../shared/hub";
 import { AT, live } from "../../src/data/fixtures.test-util";
@@ -11,10 +10,10 @@ import { createHubSet } from "../../src/data/hubs";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider, HubsProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
+import { domRoot } from "../dom.test-util";
 import { Palette } from "./Palette";
 import { registerCommands } from "./registry";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "linux", fixture: null }));
 
 const CLUB = { machineId: "devbox", projectId: "club" } as const;
@@ -37,8 +36,6 @@ const FOUND: WorkspaceFindOutput = {
 const calls: Record<string, unknown>[] = [];
 let answer: () => unknown = () => ({ ok: true, output: FOUND });
 let features: string[] = ["workspace_find"];
-let host: HTMLDivElement;
-let root: Root;
 let send: Parameters<HubApi["subscribe"]>[0] = () => undefined;
 const hub: HubApi = {
   call: (tool, input) => {
@@ -52,24 +49,22 @@ const hub: HubApi = {
   chat: () => Promise.resolve(),
 };
 
-beforeEach(() => {
-  calls.length = 0;
-  features = ["workspace_find"];
-  answer = () => ({ ok: true, output: FOUND });
-  window.location.hash = "";
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
-});
-afterEach(() => {
-  act(() => root.unmount());
-  document.body.innerHTML = "";
+const dom = domRoot({
+  before: () => {
+    calls.length = 0;
+    features = ["workspace_find"];
+    answer = () => ({ ok: true, output: FOUND });
+    window.location.hash = "";
+  },
+  after: () => {
+    document.body.innerHTML = "";
+  },
 });
 
 const open = async (query: string, wait = 200) => {
   const layer = createDataLayer(hub);
   act(() =>
-    root.render(
+    dom.root.render(
       <UiProvider>
         <DataProvider layer={layer}>
           <Palette initialQuery={query} />
@@ -109,8 +104,7 @@ it("asks nothing of a workspace that can't search them, nor for one letter", asy
   await open("landlord");
   expect(calls).toEqual([]);
   expect(document.body.textContent).toContain("Nothing matches.");
-  act(() => root.unmount());
-  root = createRoot(host);
+  dom.remount();
   features = ["workspace_find"];
   await open("l");
   expect(calls).toEqual([]);
@@ -189,7 +183,7 @@ it("among equals, puts the open workspace's before another's", async () => {
   const hubs = createHubSet({ hubs: { list: () => Promise.resolve([]), subscribe: () => () => undefined } } as unknown as Pick<Window["fleetd"], "hub" | "hubs">, list, layerOf);
   window.location.hash = "#/project/devbox/club?at=away";
   act(() =>
-    root.render(
+    dom.root.render(
       <UiProvider>
         <DataProvider layer={createDataLayer(hub)}>
           <HubsProvider hubs={hubs}>

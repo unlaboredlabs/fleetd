@@ -12,8 +12,8 @@ import { checkCall } from "../src/hub/lead_calls/policy.ts";
 import type { CallerAgent, LeadCall } from "../src/hub/leads/seams.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import type { ProjectRef, ProjectSummary } from "../src/shared/contracts.ts";
-import { ToolError } from "../src/shared/errors.ts";
 import { PROJECT, testHub } from "./hub-helpers.ts";
+import { refusal } from "./people-kit.ts";
 
 // Shop (the helpers' own, on lab-a) reads; Unlabored Labs shares its machine; Ledger runs on another, lab-b.
 const LABS: ProjectRef = { machineId: PROJECT.machineId, projectId: "labs-7" };
@@ -33,15 +33,7 @@ function rig() {
     checkCall(agent, c);
     return (await leadCalls(t.hub).handler(c.op)?.({ projectRef: r, by: leadBy(r), agent }, c)) as Record<string, any>;
   };
-  const refused = async (p: Promise<unknown>) => {
-    try {
-      await p;
-    } catch (error) {
-      if (error instanceof ToolError) return error.toJSON();
-      throw error;
-    }
-    throw new Error("not refused");
-  };
+  const refused = async (p: Promise<unknown>) => (await refusal(p)).toJSON();
   /** A file shown in `r`'s chat: its id. */
   const file = async (r: ProjectRef, text: string) => {
     const { attachmentId } = await keep(t.hub, { bytes: new TextEncoder().encode(text) }, "forms.txt", "text/plain", "key_h");

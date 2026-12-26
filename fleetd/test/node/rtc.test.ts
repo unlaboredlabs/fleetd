@@ -3,6 +3,7 @@ import { RTCPeerConnection } from "werift";
 import { type BrowserFrame, type BrowserInput } from "../../src/shared/contracts.ts";
 import type { BrowserRtcReport } from "../../src/shared/screens_wire.ts";
 import { Peers } from "../../src/node/rtc/index.ts";
+import { waitFor } from "../helpers.ts";
 
 function harness() {
   const inputs: { sessionId: string; input: BrowserInput }[] = [];
@@ -15,13 +16,7 @@ function harness() {
   return { peers, inputs, reports };
 }
 
-const until = async (what: () => boolean, ms = 10_000) => {
-  const end = performance.now() + ms;
-  while (!what()) {
-    if (performance.now() > end) throw new Error("timed out");
-    await Bun.sleep(10);
-  }
-};
+const until = (what: () => boolean, ms = 10_000) => waitFor(what, ms);
 
 const apps: RTCPeerConnection[] = [];
 afterEach(async () => {

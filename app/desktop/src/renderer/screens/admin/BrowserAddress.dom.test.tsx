@@ -4,64 +4,56 @@
 // a URL checked before it's sealed and sent by main (never through the workspace call itself), Off again; a workspace
 // without the tools says so; a self-hosted workspace has no such page.
 import { act, type ReactNode } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { BrowserEgressSetInput, BrowserEgressState } from "../../../shared/contracts";
 import type { HubFrame } from "../../../shared/hub";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider, HubScope, useDataLayer } from "../../src/data/react";
 import { UiProvider } from "../../ui";
+import { domRoot, settle } from "../dom.test-util";
 import { BrowserAddress } from "./BrowserAddress";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
   (globalThis as { fleetd?: unknown }).fleetd = { platform: "linux" };
 });
 
 const me = { personId: "p_aaaaaaaa", name: "Sam Rivera", role: "owner" as const, createdAt: "2026-09-01T08:00:00.000Z" };
 
-let host: HTMLDivElement;
-let root: Root;
 let state: BrowserEgressState;
 let sets: BrowserEgressSetInput[];
 let sealed: { hub: string; boxPubKey: string; url: string }[];
 let missing: boolean;
 
-beforeEach(() => {
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
-  state = {
-    mode: "off",
-    address: "203.0.113.7",
-    hubBoxKey: "box-key",
-    machines: [
-      { machineId: "studio", name: "Studio Mac", online: true },
-      { machineId: "laptop", name: "Laptop", online: false },
-    ],
-  };
-  sets = [];
-  sealed = [];
-  missing = false;
-  (globalThis as { fleetd?: unknown }).fleetd = {
-    platform: "linux",
-    secret: {
-      browserProxy: (hub: string, request: { boxPubKey: string; url: string }) => {
-        sealed.push({ hub, ...request });
-        state = { ...state, mode: "proxy", proxy: { scheme: "http", host: "proxy.example.com", port: 8080 }, address: "198.51.100.4" };
-        return Promise.resolve({ ok: true, output: state });
+const dom = domRoot({
+  before: () => {
+    state = {
+      mode: "off",
+      address: "203.0.113.7",
+      hubBoxKey: "box-key",
+      machines: [
+        { machineId: "studio", name: "Studio Mac", online: true },
+        { machineId: "laptop", name: "Laptop", online: false },
+      ],
+    };
+    sets = [];
+    sealed = [];
+    missing = false;
+    (globalThis as { fleetd?: unknown }).fleetd = {
+      platform: "linux",
+      secret: {
+        browserProxy: (hub: string, request: { boxPubKey: string; url: string }) => {
+          sealed.push({ hub, ...request });
+          state = { ...state, mode: "proxy", proxy: { scheme: "http", host: "proxy.example.com", port: 8080 }, address: "198.51.100.4" };
+          return Promise.resolve({ ok: true, output: state });
+        },
       },
-    },
-  };
+    };
+  },
+  after: () => {
+    document.body.innerHTML = "";
+    window.location.hash = "";
+  },
 });
-afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
-  document.body.innerHTML = "";
-  window.location.hash = "";
-});
-
-const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
 
 function Scoped({ cloud, children }: { cloud: boolean; children: ReactNode }) {
   const layer = useDataLayer();
@@ -99,18 +91,15 @@ const render = async (cloud = true) => {
     focus: () => Promise.resolve(),
     chat: () => Promise.resolve(),
   };
-  await act(async () => {
-    root.render(
-      <UiProvider>
-        <DataProvider layer={createDataLayer(hub)}>
-          <Scoped cloud={cloud}>
-            <BrowserAddress />
-          </Scoped>
-        </DataProvider>
-      </UiProvider>,
-    );
-    await Promise.resolve();
-  });
+  await dom.render(
+    <UiProvider>
+      <DataProvider layer={createDataLayer(hub)}>
+        <Scoped cloud={cloud}>
+          <BrowserAddress />
+        </Scoped>
+      </DataProvider>
+    </UiProvider>,
+  );
   await act(async () => {
     listener({ t: "state", state: { phase: "live", hub: "acme.fleetd.dev", protocol: 1 } });
     listener({ t: "snapshot", snapshot: { cursor: 1, attention: [], machines: [], projects: [], chats: [] } });
@@ -130,13 +119,13 @@ const click = async (el: HTMLElement) => {
 };
 
 const button = (name: string) => {
-  const found = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent.trim() === name);
+  const found = [...dom.host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent.trim() === name);
   if (found === undefined) throw new Error(`no button ${name}`);
   return found;
 };
 
 const pick = async (label: string, option: string) => {
-  const trigger = host.querySelector<HTMLElement>(`[role='combobox'][aria-label='${label}']`);
+  const trigger = dom.host.querySelector<HTMLElement>(`[role='combobox'][aria-label='${label}']`);
   if (trigger === null) throw new Error(`no picker ${label}`);
   await act(async () => {
     trigger.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }));
@@ -156,16 +145,16 @@ const type = async (input: HTMLInputElement, text: string) => {
   });
 };
 
-const mode = () => host.querySelector("[data-egress-mode]")?.getAttribute("data-egress-mode");
-const address = () => host.querySelector("[data-egress-address]")?.textContent;
+const mode = () => dom.host.querySelector("[data-egress-mode]")?.getAttribute("data-egress-mode");
+const address = () => dom.host.querySelector("[data-egress-address]")?.textContent;
 
 it("seals a pasted proxy URL in main, after checking it, and never sends it through the workspace call", async () => {
   await render();
   await pick("Route browser traffic", "Your own proxy");
-  const input = host.querySelector<HTMLInputElement>("input[aria-label='Proxy URL']");
+  const input = dom.host.querySelector<HTMLInputElement>("input[aria-label='Proxy URL']");
   if (input === null) throw new Error("no proxy field");
   await type(input, "ftp://u:hunter2@proxy.example.com:21");
-  expect(host.textContent).not.toContain("hunter2");
+  expect(dom.host.textContent).not.toContain("hunter2");
   expect(button("Save").disabled).toBe(true);
   await type(input, "http://u:hunter2@proxy.example.com:8080");
   await click(button("Save"));
@@ -173,6 +162,6 @@ it("seals a pasted proxy URL in main, after checking it, and never sends it thro
   expect(sets).toEqual([]);
   expect(mode()).toBe("proxy");
   expect(address()).toBe("198.51.100.4");
-  expect(host.textContent).not.toContain("hunter2");
-  expect(host.querySelector<HTMLInputElement>("input[aria-label='Proxy URL']")?.value).toBe("");
+  expect(dom.host.textContent).not.toContain("hunter2");
+  expect(dom.host.querySelector<HTMLInputElement>("input[aria-label='Proxy URL']")?.value).toBe("");
 });

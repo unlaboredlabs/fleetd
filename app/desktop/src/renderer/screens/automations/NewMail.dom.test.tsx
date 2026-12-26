@@ -15,7 +15,6 @@ import { chooseFromAdd, chooseFromRow } from "../settings/rowMenu.testing";
 import { Automations } from "./Automations";
 import { MAIL_PROMPT } from "./mailModel";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
   (globalThis as { fleetd?: unknown }).fleetd = { platform: "linux", fixture: null };
 });

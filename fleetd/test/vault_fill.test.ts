@@ -9,7 +9,7 @@ import { leadCalls, type LeadCaller } from "../src/hub/lead_calls/index.ts";
 import { events } from "../src/hub/store/events.ts";
 import { onSite, registerLeadCalls } from "../src/hub/vault/calls.ts";
 import { totpCode } from "../src/hub/vault/fields.ts";
-import { ToolError } from "../src/shared/errors.ts";
+import { refusal as refused } from "./people-kit.ts";
 import { browserSession, M, OTHER, PROJECT, type VaultHub, vaultHub } from "./vault-kit.ts";
 
 let k: VaultHub;
@@ -28,15 +28,6 @@ afterEach(() => k.done());
 const save = (input: Record<string, unknown>, caller = k.ownerDevice) => k.call<{ item: { itemId: string } }>(caller, "vault_save", input).then((o) => o.item.itemId);
 const fill = async (call: Record<string, unknown>, caller: LeadCaller = lead) =>
   (await leadCalls(k.hub).handler("vault_fill")!(caller, { op: "vault_fill", sessionId: S, ...call } as never)) as { itemId: string; label: string; auditId: number; sealed: string };
-const refused = async (p: Promise<unknown>) => {
-  try {
-    await p;
-  } catch (e) {
-    if (e instanceof ToolError) return e;
-    throw e;
-  }
-  throw new Error("expected a refusal");
-};
 const audit = () => k.hub.db.all<{ action: string; outcome: string; item_id: string; data: string }>("SELECT action, outcome, item_id, data FROM vault_audit WHERE action LIKE 'fill%' ORDER BY n");
 
 async function shopLogin() {

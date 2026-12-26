@@ -9,7 +9,7 @@ import { SessionService, type SessionConfig } from "../../src/node/sessions/inde
 import type { SpanWire } from "../../src/node/runner/host/spans.ts";
 import { ACCOUNT_MOVED_NOTE } from "../../src/shared/key_fallback.ts";
 import { KEY_GONE_MARK, signedOutRefusal } from "../../src/shared/sessions.ts";
-import { tempHome } from "../helpers.ts";
+import { alive, tempHome } from "../helpers.ts";
 import { gitRepo, hubCalls, until as waitFor, untilTruthy } from "./session-kit.ts";
 
 const home = tempHome();
@@ -558,7 +558,6 @@ test.skipIf(process.platform !== "linux")("a finished writer's worktree goes wit
   const key = join(home.dir, "node", "gemini-key.json");
   writeFileSync(key, JSON.stringify({ value: "team-key" }), { mode: 0o600 });
   const remove = () => call("stop", { sessionId: id, removeWorktree: true });
-  const alive = (pid: number) => { try { return process.kill(pid, 0); } catch { return false; } };
   try {
     const agent = { projectId: "p1", runtimeMode: "full-access", role: "worker", profile: "gemini", model: "gemini-4-neon", effort: "high" };
     await ok("launch", { ...agent, sessionId: id, workspace: { type: "worktree", baseRef: "main", branch: "fleetd/left-helpers" }, prompt: "tool-daemons", runId: "r1" });

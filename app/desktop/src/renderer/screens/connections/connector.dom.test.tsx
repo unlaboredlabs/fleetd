@@ -3,16 +3,15 @@
 // a cloud workspace it shows each app and key, a key made is shown once in its dialog and gone once that closes,
 // and a member sees the list without the controls.
 import { act, type ReactNode } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { Connection, ConnectorList, ConnectorRequest } from "../../../shared/connector";
 import type { HubFrame } from "../../../shared/hub";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider, HubScope, useDataLayer } from "../../src/data/react";
 import { UiProvider } from "../../ui";
+import { click, domRoot, settle } from "../dom.test-util";
 import { ConnectionsSheet } from "./ConnectionsSheet";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
   (globalThis as { fleetd?: unknown }).fleetd = { platform: "linux" };
 });
@@ -20,46 +19,39 @@ vi.hoisted(() => {
 const KEY = "fld_0123456789abcdefghij";
 const AT = "2026-10-19T10:00:00.000Z";
 
-let host: HTMLDivElement;
-let root: Root;
 let list: ConnectorList;
 let asked: ConnectorRequest[];
 
-beforeEach(() => {
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
-  asked = [];
-  list = {
-    address: "https://acme.fleetd.dev/mcp",
-    canManage: true,
-    connections: [{ id: "con_aaaaaaaa", name: "Claude", via: "oauth", access: "send", bots: null, createdAt: AT, lastUsedAt: AT, webhook: null }],
-  };
-  (globalThis as { fleetd?: unknown }).fleetd = {
-    platform: "linux",
-    copy: () => Promise.resolve(),
-    openExternal: () => Promise.resolve({ ok: true }),
-    cloud: {
-      connector: (_hub: string, request: ConnectorRequest) => {
-        asked.push(request);
-        if (request.op === "list") return Promise.resolve({ ok: true, answer: { op: "list", list } });
-        if (request.op === "make") {
-          const connection: Connection = { id: "con_bbbbbbbb", name: request.name, via: "key", access: request.access, bots: request.bots, createdAt: AT, lastUsedAt: null, webhook: null };
-          list = { ...list, connections: [...list.connections, connection] };
-          return Promise.resolve({ ok: true, answer: { op: "make", connection, key: KEY, prompt: `Use ${KEY}` } });
-        }
-        return Promise.resolve({ ok: false, failure: { code: "", message: "Not in this test." } });
+const dom = domRoot({
+  before: () => {
+    asked = [];
+    list = {
+      address: "https://acme.fleetd.dev/mcp",
+      canManage: true,
+      connections: [{ id: "con_aaaaaaaa", name: "Claude", via: "oauth", access: "send", bots: null, createdAt: AT, lastUsedAt: AT, webhook: null }],
+    };
+    (globalThis as { fleetd?: unknown }).fleetd = {
+      platform: "linux",
+      copy: () => Promise.resolve(),
+      openExternal: () => Promise.resolve({ ok: true }),
+      cloud: {
+        connector: (_hub: string, request: ConnectorRequest) => {
+          asked.push(request);
+          if (request.op === "list") return Promise.resolve({ ok: true, answer: { op: "list", list } });
+          if (request.op === "make") {
+            const connection: Connection = { id: "con_bbbbbbbb", name: request.name, via: "key", access: request.access, bots: request.bots, createdAt: AT, lastUsedAt: null, webhook: null };
+            list = { ...list, connections: [...list.connections, connection] };
+            return Promise.resolve({ ok: true, answer: { op: "make", connection, key: KEY, prompt: `Use ${KEY}` } });
+          }
+          return Promise.resolve({ ok: false, failure: { code: "", message: "Not in this test." } });
+        },
       },
-    },
-  };
+    };
+  },
+  after: () => {
+    document.body.innerHTML = "";
+  },
 });
-afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
-  document.body.innerHTML = "";
-});
-
-const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
 
 function Scoped({ cloud, children }: { cloud: boolean; children: ReactNode }) {
   const layer = useDataLayer();
@@ -79,18 +71,15 @@ const render = async (cloud: boolean) => {
     focus: () => Promise.resolve(),
     chat: () => Promise.resolve(),
   };
-  await act(async () => {
-    root.render(
-      <UiProvider>
-        <DataProvider layer={createDataLayer(hub)}>
-          <Scoped cloud={cloud}>
-            <ConnectionsSheet onClose={() => undefined} />
-          </Scoped>
-        </DataProvider>
-      </UiProvider>,
-    );
-    await Promise.resolve();
-  });
+  await dom.render(
+    <UiProvider>
+      <DataProvider layer={createDataLayer(hub)}>
+        <Scoped cloud={cloud}>
+          <ConnectionsSheet onClose={() => undefined} />
+        </Scoped>
+      </DataProvider>
+    </UiProvider>,
+  );
   await act(async () => {
     listener({ t: "state", state: { phase: "live", hub: "acme.fleetd.dev", protocol: 1 } });
     listener({ t: "snapshot", snapshot: { cursor: 1, attention: [], machines: [], projects: [], chats: [] } });
@@ -104,13 +93,6 @@ const button = (name: string) => {
   const found = [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent.trim() === name || b.getAttribute("aria-label") === name);
   if (found === undefined) throw new Error(`no button ${name}`);
   return found;
-};
-const click = async (el: HTMLElement) => {
-  await act(async () => {
-    el.click();
-    await Promise.resolve();
-  });
-  await settle();
 };
 const type = async (input: HTMLInputElement, text: string) => {
   await act(async () => {
@@ -261,18 +243,15 @@ it("batches per-bot MCP server reads into one call on new hubs and falls back on
       focus: () => Promise.resolve(),
       chat: () => Promise.resolve(),
     };
-    await act(async () => {
-      root.render(
-        <UiProvider>
-          <DataProvider key={key} layer={createDataLayer(hub)}>
-            <Scoped cloud={false}>
-              <ConnectionsSheet onClose={() => undefined} />
-            </Scoped>
-          </DataProvider>
-        </UiProvider>,
-      );
-      await Promise.resolve();
-    });
+    await dom.render(
+      <UiProvider>
+        <DataProvider key={key} layer={createDataLayer(hub)}>
+          <Scoped cloud={false}>
+            <ConnectionsSheet onClose={() => undefined} />
+          </Scoped>
+        </DataProvider>
+      </UiProvider>,
+    );
     await act(async () => {
       listener({ t: "state", state: { phase: "live", hub: "devbox", protocol: 1 } });
       listener({ t: "snapshot", snapshot: { cursor: 1, attention: [], machines: [], projects: bots, chats: [] } });

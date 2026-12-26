@@ -10,6 +10,8 @@ import type { ExitInfo } from "../../src/node/runner/host/events.ts";
 import { StreamMapper } from "../../src/node/runner/host/mapper.ts";
 import { startSession, type Session } from "../../src/node/runner/host/session.ts";
 import { statOf } from "../../src/node/runner/procs.ts";
+import { waitFor as until } from "../helpers.ts";
+import { procAlive as alive } from "./session-kit.ts";
 
 const FAKE_CLAUDE = `#!/bin/sh
 trap '' TERM
@@ -36,16 +38,8 @@ afterAll(() => rmSync(root, { recursive: true, force: true }));
 let n = 0;
 
 /** Running (not a zombie). */
-const alive = (pid: number) => statOf(pid)?.zombie === false;
 const within = <T>(p: Promise<T>, ms: number, what: string): Promise<T> =>
   Promise.race([p, Bun.sleep(ms).then(() => Promise.reject(new Error(`timed out: ${what}`)))]);
-async function until(check: () => boolean, ms: number, what: string): Promise<void> {
-  const deadline = Date.now() + ms;
-  while (!check()) {
-    if (Date.now() > deadline) throw new Error(`timed out: ${what}`);
-    await Bun.sleep(10);
-  }
-}
 
 class Fake {
   readonly dir = join(root, `fake-${++n}`);

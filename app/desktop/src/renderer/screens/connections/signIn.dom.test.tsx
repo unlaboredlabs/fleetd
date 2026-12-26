@@ -2,17 +2,16 @@
 // Signing in with a person's own OAuth app: a first time asks for the app; when only the address it must allow has
 // changed, the step says so, gives the address, fills in the client ID it knows and never asks for the secret it holds.
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { McpOauthStartOutput, McpServer } from "../../../shared/contracts";
 import type { HubFrame } from "../../../shared/hub";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
+import { click, domRoot, settle } from "../dom.test-util";
 import { ConnectionsSheet } from "./ConnectionsSheet";
 import { SignInDialog } from "./SignIn";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
   (globalThis as { fleetd?: unknown }).fleetd = { platform: "linux" };
 });
@@ -33,8 +32,6 @@ const docs: McpServer = {
 
 const signedOut = { status: "signed_out", issuer: "https://github.example.com" };
 
-let host: HTMLDivElement;
-let root: Root;
 let opened: string[];
 let starts: unknown[];
 let sealed: { clientId: string; clientSecret: string }[];
@@ -48,37 +45,33 @@ const needs = (known?: { clientId: string; secretKept: boolean }): McpOauthStart
   needsClient: { issuer: "https://github.example.com", boxPubKey: "PLbT6u/TjE7fUmFDY/LwzCP3+H8lWoWn974ap9elY2c=", ...(known === undefined ? {} : { known }) },
 });
 
-beforeEach(() => {
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
-  [opened, starts, sealed, closed] = [[], [], [], 0];
-  (globalThis as { fleetd?: unknown }).fleetd = {
-    platform: "linux",
-    signInReturn: () => Promise.resolve(null),
-    signInOpen: (_returnTo: string | null, url: string) => {
-      opened.push(url);
-      return Promise.resolve({ ok: true });
-    },
-    secret: {
-      mcpServer: () => {
-        server = { ...docs, oauth: signedOut };
-        return Promise.resolve({ ok: true, output: { server } });
+const dom = domRoot({
+  before: () => {
+    [opened, starts, sealed, closed] = [[], [], [], 0];
+    (globalThis as { fleetd?: unknown }).fleetd = {
+      platform: "linux",
+      signInReturn: () => Promise.resolve(null),
+      signInOpen: (_returnTo: string | null, url: string) => {
+        opened.push(url);
+        return Promise.resolve({ ok: true });
       },
-      mcpOauthClient: (_hub: string, request: { clientId: string; clientSecret: string }) => {
-        sealed.push({ clientId: request.clientId, clientSecret: request.clientSecret });
-        return Promise.resolve({ ok: true, output: { redirectUri: ADDRESS, authorizeUrl: AUTHORIZE } });
+      secret: {
+        mcpServer: () => {
+          server = { ...docs, oauth: signedOut };
+          return Promise.resolve({ ok: true, output: { server } });
+        },
+        mcpOauthClient: (_hub: string, request: { clientId: string; clientSecret: string }) => {
+          sealed.push({ clientId: request.clientId, clientSecret: request.clientSecret });
+          return Promise.resolve({ ok: true, output: { redirectUri: ADDRESS, authorizeUrl: AUTHORIZE } });
+        },
       },
-    },
-  };
-});
-afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
-  document.body.innerHTML = "";
+    };
+  },
+  after: () => {
+    document.body.innerHTML = "";
+  },
 });
 
-const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
 const render = async (view: "signin" | "connections" | "settings" = "signin", connect?: "notion") => {
   server = view === "signin" ? docs : undefined;
   const hub: HubApi = {
@@ -96,16 +89,13 @@ const render = async (view: "signin" | "connections" | "settings" = "signin", co
     focus: () => Promise.resolve(),
     chat: () => Promise.resolve(),
   };
-  await act(async () => {
-    root.render(
-      <UiProvider>
-        <DataProvider layer={createDataLayer(hub)}>
-          {view !== "signin" ? <ConnectionsSheet connect={connect} inline={view === "settings"} onClose={() => (closed += 1)} /> : <SignInDialog server={docs} onClose={() => (closed += 1)} onSignedIn={() => undefined} />}
-        </DataProvider>
-      </UiProvider>,
-    );
-    await Promise.resolve();
-  });
+  await dom.render(
+    <UiProvider>
+      <DataProvider layer={createDataLayer(hub)}>
+        {view !== "signin" ? <ConnectionsSheet connect={connect} inline={view === "settings"} onClose={() => (closed += 1)} /> : <SignInDialog server={docs} onClose={() => (closed += 1)} onSignedIn={() => undefined} />}
+      </DataProvider>
+    </UiProvider>,
+  );
   await act(async () => {
     listener({ t: "state", state: { phase: "live", hub: "devbox:4795", protocol: 1 } });
     listener({ t: "snapshot", snapshot: { cursor: 1, attention: [], machines: [], projects: [], chats: [] } });
@@ -118,13 +108,6 @@ const button = (name: string) => {
   const found = [...document.querySelectorAll<HTMLButtonElement>("button")].findLast((b) => b.textContent.trim() === name || b.getAttribute("aria-label") === name);
   if (found === undefined) throw new Error(`no button ${name}`);
   return found;
-};
-const click = async (el: HTMLElement) => {
-  await act(async () => {
-    el.click();
-    await Promise.resolve();
-  });
-  await settle();
 };
 const type = async (input: HTMLInputElement, text: string) => {
   await act(async () => {

@@ -3,14 +3,13 @@
 // whose hub_info keeps failing, keeps its last answer, and a hub never seen serves everything; one hub's answer never
 // carries over to another.
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { CallOutcome, HubFrame } from "../../../shared/hub";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
+import { domRoot, settle } from "../dom.test-util";
 import { resetServes, useServes } from "./role";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
   (globalThis as { fleetd?: unknown }).fleetd = { platform: "linux" };
 });
@@ -21,30 +20,15 @@ const NEVER = new Promise<CallOutcome>(() => undefined);
 const failing = (): Promise<CallOutcome> => Promise.resolve({ ok: false, error: { code: "timeout", message: "The workspace didn't answer in time." } });
 const answering = (output: object) => (): Promise<CallOutcome> => Promise.resolve({ ok: true, output });
 
-let host: HTMLDivElement;
-let root: Root;
-
-beforeEach(() => {
-  resetServes();
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
-});
-afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
-});
+const dom = domRoot({ before: resetServes });
 
 function Probe() {
   return <span data-serves={String(useServes("hub_restart"))} />;
 }
 
-const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
-
 /** The probe on hub `id`, whose hub_info answers with `info`, in a fresh data layer (a remount, or the app's next start). */
 const render = async (id: string, info: () => Promise<CallOutcome>) => {
-  act(() => root.unmount());
-  root = createRoot(host);
+  dom.remount();
   let send: (frame: HubFrame) => void = () => undefined;
   const hub: HubApi = {
     call: (tool) => (tool === "hub_info" ? info() : Promise.resolve({ ok: true, output: {} })),
@@ -53,14 +37,11 @@ const render = async (id: string, info: () => Promise<CallOutcome>) => {
     focus: () => Promise.resolve(),
     chat: () => Promise.resolve(),
   };
-  await act(async () => {
-    root.render(
-      <DataProvider layer={createDataLayer(hub, Date.now, id)}>
-        <Probe />
-      </DataProvider>,
-    );
-    await Promise.resolve();
-  });
+  await dom.render(
+    <DataProvider layer={createDataLayer(hub, Date.now, id)}>
+      <Probe />
+    </DataProvider>,
+  );
   await act(async () => {
     send({ t: "state", state: { phase: "live", hub: `http://${id}:4790`, protocol: 1 } });
     send({ t: "snapshot", snapshot: { cursor: 1, attention: [], machines: [], projects: [] } });
@@ -68,7 +49,7 @@ const render = async (id: string, info: () => Promise<CallOutcome>) => {
   });
   await settle();
 };
-const said = () => host.querySelector("[data-serves]")?.getAttribute("data-serves");
+const said = () => dom.host.querySelector("[data-serves]")?.getAttribute("data-serves");
 
 it("keeps a self-run hub's controls while its hub_info fails, and never carries one hub's answer to another", async () => {
   await render("devbox", answering(SELF_RUN));

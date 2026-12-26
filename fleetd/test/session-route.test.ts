@@ -23,7 +23,7 @@ import { addMachine, addProject, agent, callLead, setLead, testHub } from "./scr
 import { NodeBoxKey } from "../src/node/identity.ts";
 import { changesMade } from "../src/node/secrets/files.ts";
 import { Masker } from "../src/node/mask.ts";
-import { type TestNode, testNode } from "./node_helpers.ts";
+import { fakeBrowser, type TestNode, testNode } from "./node_helpers.ts";
 import { noSharedPlaywright, tempHome } from "./helpers.ts";
 import { Desktops, start as startDesktop } from "../src/node/desktop/index.ts";
 
@@ -49,30 +49,6 @@ test("a relay channel's messages open only at the other end, in order, once", ()
   expect(runnerEnd.open("hi")).toBeUndefined();
   expect(agentEnd.open(runnerEnd.seal(new Uint8Array([1, 2])))).toEqual(new Uint8Array([1, 2]));
 });
-
-/** A browser that answers every command with its method, and has one page. */
-function fakeBrowser(): Transport {
-  let deliver: (text: string) => void = () => {};
-  let attaches = 0;
-  return {
-    send(text) {
-      const m = JSON.parse(text) as { id: number; method: string; params?: { targetId?: string } };
-      const result =
-        m.method === "Target.getTargets"
-          ? { targetInfos: [{ targetId: "P1", type: "page", url: "about:blank" }] }
-          : m.method === "Target.createTarget"
-            ? { targetId: "C1" }
-            : m.method === "Target.attachToTarget"
-              ? { sessionId: m.params?.targetId === "C1" ? "check-s" : ++attaches === 1 ? "broker-s" : "driver-s" }
-              : { echo: m.method };
-      queueMicrotask(() => deliver(JSON.stringify({ id: m.id, result })));
-      return true;
-    },
-    onMessage: (fn) => (deliver = fn),
-    onClose: () => {},
-    close: () => {},
-  };
-}
 
 /**
  * Two nodes and a real hub between them (its HTTP server, its relay), each node answering its lead calls through the

@@ -2,16 +2,15 @@
 // ⌘K finds pull requests: the bot on screen's, read when the palette opens, and in every bot those its agents opened;
 // a list that can't be read says so rather than that nothing matches.
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { AT, live, project, snapshot } from "../../src/data/fixtures.test-util";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
+import { domRoot } from "../dom.test-util";
 import { Palette } from "./Palette";
 import { PaletteHost } from "./PaletteHost";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "linux", fixture: null }));
 
 const PRS = {
@@ -26,8 +25,6 @@ const AGENT = { taskId: "T5", laneId: "T5", role: "implementer", projectTitle: "
 let answer: (outcome: unknown) => void = () => undefined;
 let asked: unknown[] = [];
 let send: Parameters<HubApi["subscribe"]>[0] = () => undefined;
-let host: HTMLDivElement;
-let root: Root;
 const hub: HubApi = {
   call: (tool, input) => {
     if (tool !== "pr_list") return Promise.resolve({ ok: true, output: {} } as never);
@@ -40,23 +37,21 @@ const hub: HubApi = {
   chat: () => Promise.resolve(),
 };
 
-beforeEach(() => {
-  asked = [];
-  window.location.hash = "#/project/devbox/storefront";
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
-});
-afterEach(() => {
-  act(() => root.unmount());
-  document.body.innerHTML = "";
+const dom = domRoot({
+  before: () => {
+    asked = [];
+    window.location.hash = "#/project/devbox/storefront";
+  },
+  after: () => {
+    document.body.innerHTML = "";
+  },
 });
 
 const open = async (query: string) => {
   const layer = createDataLayer(hub);
   const show = (palette: boolean) =>
     act(async () => {
-      root.render(
+      dom.root.render(
         <UiProvider>
           <DataProvider layer={layer}>
             <PaletteHost />

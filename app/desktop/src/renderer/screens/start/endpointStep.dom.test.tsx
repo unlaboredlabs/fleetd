@@ -11,7 +11,6 @@ import { modelDone, modelWhat } from "./model";
 import { StartPage } from "./StartPage";
 import { useStart } from "./state";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
   (globalThis as { fleetd?: unknown }).fleetd = { platform: "linux" };
 });

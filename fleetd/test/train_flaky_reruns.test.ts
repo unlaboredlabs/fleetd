@@ -3,7 +3,7 @@
 // 10 to 20 minutes) forgot the train had re-run it, and the train held every PR behind it for two hours.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import type { Train, TrainOptions } from "../src/hub/train/service.ts";
-import { Kit, REPO } from "./train_kit.ts";
+import { job as trainJob, Kit, REPO } from "./train_kit.ts";
 
 let kits: Kit[] = [];
 afterEach(() => {
@@ -15,16 +15,7 @@ setDefaultTimeout(30_000);
 const BEFORE = "2026-10-17T09:00:00Z";
 const QA = "qa (ubuntu-latest, 4/4)";
 
-/** A job `id` of workflow run `run`, done with `conclusion`. */
-const job = (id: number, run: number, name: string, conclusion: string) => ({
-  id,
-  name,
-  status: "completed",
-  conclusion,
-  started_at: BEFORE,
-  completed_at: BEFORE,
-  html_url: `https://github.com/${REPO}/actions/runs/${run}/job/${id}`,
-});
+const job = (id: number, run: number, name: string, conclusion: string) => trainJob(id, run, name, conclusion, BEFORE);
 
 /**
  * A Kit whose workspace restarts each time the train has asked GitHub for a re-run: the wait after it stops the train,

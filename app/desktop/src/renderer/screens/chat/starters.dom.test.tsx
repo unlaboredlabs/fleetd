@@ -14,7 +14,6 @@ import { domRoot, fakeHub, settle } from "../dom.test-util";
 import { ChatScreen } from "./ChatScreen";
 import { NO_REPO_STARTERS, STARTERS } from "./EmptyChat";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "linux", fixture: null }));
 
 const dom = domRoot({

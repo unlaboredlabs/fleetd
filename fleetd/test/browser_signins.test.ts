@@ -5,9 +5,9 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { forgetSignins, registerLeadCalls, signinsEpoch, signinsKept } from "../src/hub/browser/signins.ts";
 import { leadCalls, type LeadCaller } from "../src/hub/lead_calls/index.ts";
-import { ToolError } from "../src/shared/errors.ts";
 import { emptySignins, mergeSignins, type SavedCookie, type SavedSignins, TOMBSTONE_MS } from "../src/shared/signins.ts";
 import { vault } from "../src/hub/vault/index.ts";
+import { refusal as refused } from "./people-kit.ts";
 import { M, OTHER, PROJECT, type VaultHub, vaultHub } from "./vault-kit.ts";
 
 let k: VaultHub;
@@ -44,16 +44,6 @@ const put = async (set: SavedSignins, epoch = 0, caller: LeadCaller = lead) =>
   };
 const opened = (got: Got): SavedSignins => JSON.parse(k.open(got.sealed!));
 const stored = () => k.hub.db.all<{ sealed: Uint8Array | null; key_id: string | null; epoch: number; cookies: number }>("SELECT sealed, key_id, epoch, cookies FROM browser_signins");
-const refused = async (p: Promise<unknown>) => {
-  try {
-    await p;
-  } catch (e) {
-    if (e instanceof ToolError) return e;
-    throw e;
-  }
-  throw new Error("expected a refusal");
-};
-
 test("a save goes in sealed under the vault's key, and comes back sealed to the asking machine, for its bot alone", async () => {
   const first = await get();
   expect(first).toEqual({ sealTo: Buffer.from(k.hubPub()).toString("base64"), epoch: 0 });

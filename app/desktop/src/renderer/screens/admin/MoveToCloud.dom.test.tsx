@@ -2,8 +2,7 @@
 // Move to the cloud's row, sheet and banner (MoveToCloud.tsx): the row only where a hub can move, the sheet's sign-in,
 // team and Move, a move that stops saying why and its one way forward, and a moved hub's banner with Undo.
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { HubMove } from "../../../shared/contracts";
 import type { HubFrame } from "../../../shared/hub";
 import type { MoveTarget } from "../../../shared/cloud";
@@ -12,18 +11,16 @@ import { createStore } from "zustand/vanilla";
 import type { HubSet, HubSetStore } from "../../src/data/hubs";
 import { DataProvider, HubScope, HubsProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
+import { domRoot, settle } from "../dom.test-util";
 import { resetCloud } from "../onboarding/cloud";
 import { MovedBanner, MoveSheet } from "./MoveToCloud";
 import { resetServes } from "./role";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
   (globalThis as { fleetd?: unknown }).fleetd = { platform: "linux" };
 });
 
 const AT = "2026-11-07T10:00:00.000Z";
-let host: HTMLDivElement;
-let root: Root;
 let calls: string[];
 let move: HubMove;
 let moved: Array<[string, string]>;
@@ -32,53 +29,48 @@ let targets: MoveTarget[];
 let signIns: number;
 let made: Array<[string, string]>;
 
-beforeEach(() => {
-  resetServes();
-  resetCloud();
-  calls = [];
-  moved = [];
-  available = true;
-  targets = [];
-  signIns = 0;
-  made = [];
-  move = { phase: "idle", machines: [{ machineId: "devbox", name: "devbox", state: "waiting" }] };
-  vi.stubGlobal("fleetd", {
-    platform: "linux",
-    fixture: null,
-    cloud: {
-      state: () => Promise.resolve({ available, email: null, domain: "fleetd.dev" }),
-      signIn: () => {
-        signIns++;
-        // The move's sign-in connects an empty team of the person's.
-        targets = [{ hub: "h2", name: "acme", address: "acme.fleetd.dev", bots: 0, people: 1, takes: "yes" }];
-        return Promise.resolve({ ok: true, arrival: { email: "sam@acme.example", invitations: [] } });
+const dom = domRoot({
+  before: () => {
+    resetServes();
+    resetCloud();
+    calls = [];
+    moved = [];
+    available = true;
+    targets = [];
+    signIns = 0;
+    made = [];
+    move = { phase: "idle", machines: [{ machineId: "devbox", name: "devbox", state: "waiting" }] };
+    vi.stubGlobal("fleetd", {
+      platform: "linux",
+      fixture: null,
+      cloud: {
+        state: () => Promise.resolve({ available, email: null, domain: "fleetd.dev" }),
+        signIn: () => {
+          signIns++;
+          // The move's sign-in connects an empty team of the person's.
+          targets = [{ hub: "h2", name: "acme", address: "acme.fleetd.dev", bots: 0, people: 1, takes: "yes" }];
+          return Promise.resolve({ ok: true, arrival: { email: "sam@acme.example", invitations: [] } });
+        },
+        finish: () => Promise.resolve({ ok: true, email: "sam@acme.example", teams: [{ name: "acme", ok: true }] }),
+        moveTargets: () => Promise.resolve(targets),
+        newWorkspace: (from: string, name: string) => {
+          made.push([from, name]);
+          return Promise.resolve({ ok: true, hub: "h9" });
+        },
+        move: (from: string, to: string) => {
+          moved.push([from, to]);
+          move = { ...move, phase: "failed", failure: { reason: "signed_out", message: "Your sign-in to fleetd cloud ended during the move.", fix: "Sign in again, then press Move." } };
+          return Promise.resolve({ ok: true });
+        },
+        cancel: () => Promise.resolve(),
       },
-      finish: () => Promise.resolve({ ok: true, email: "sam@acme.example", teams: [{ name: "acme", ok: true }] }),
-      moveTargets: () => Promise.resolve(targets),
-      newWorkspace: (from: string, name: string) => {
-        made.push([from, name]);
-        return Promise.resolve({ ok: true, hub: "h9" });
-      },
-      move: (from: string, to: string) => {
-        moved.push([from, to]);
-        move = { ...move, phase: "failed", failure: { reason: "signed_out", message: "Your sign-in to fleetd cloud ended during the move.", fix: "Sign in again, then press Move." } };
-        return Promise.resolve({ ok: true });
-      },
-      cancel: () => Promise.resolve(),
-    },
-  });
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
+    });
+  },
+  after: () => {
+    document.body.innerHTML = "";
+    vi.unstubAllGlobals();
+  },
 });
-afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
-  document.body.innerHTML = "";
-  vi.unstubAllGlobals();
-});
-
-const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
 
 /** `team`: the app holds the cloud workspace too (a second hub, `acme`), as after a move. */
 const render = async (node: React.ReactNode, team = false) => {
@@ -103,20 +95,17 @@ const render = async (node: React.ReactNode, team = false) => {
   const layer = createDataLayer(hub);
   const here = { id: layer.hub, label: "devbox", layer };
   const set: HubSetStore = Object.assign(createStore<HubSet>()(() => ({ hubs: [here, { id: "h2", label: "acme", cloud: true, layer }] })), { start: () => () => undefined });
-  await act(async () => {
-    root.render(
-      <UiProvider>
-        {team ? (
-          <HubsProvider hubs={set}>
-            <HubScope hub={here}>{node}</HubScope>
-          </HubsProvider>
-        ) : (
-          <DataProvider layer={layer}>{node}</DataProvider>
-        )}
-      </UiProvider>,
-    );
-    await Promise.resolve();
-  });
+  await dom.render(
+    <UiProvider>
+      {team ? (
+        <HubsProvider hubs={set}>
+          <HubScope hub={here}>{node}</HubScope>
+        </HubsProvider>
+      ) : (
+        <DataProvider layer={layer}>{node}</DataProvider>
+      )}
+    </UiProvider>,
+  );
   await act(async () => {
     listener({ t: "state", state: { phase: "live", hub: "devbox:4790", protocol: 1, version: "1" } });
     listener({ t: "snapshot", snapshot: { cursor: 1, attention: [], projects: [], machines: [] } } as unknown as HubFrame);
@@ -164,7 +153,7 @@ it("a moved hub's banner says the cloud workspace is the live one, and Remove ta
   const forgot: string[] = [];
   (window.fleetd as unknown as { hub: unknown }).hub = { forget: (id: string) => (forgot.push(id), Promise.resolve()) };
   await render(<MovedBanner />, true);
-  expect(host.querySelector("[data-banner='moved']")?.textContent).toContain(
+  expect(dom.host.querySelector("[data-banner='moved']")?.textContent).toContain(
     "This workspace moved to fleetd cloud: acme is the live one now. This copy is paused and only keeps Undo and its screen recordings.",
   );
   expect(button("Open acme")).toBeDefined();
@@ -179,6 +168,6 @@ it("a moved hub's banner says the cloud workspace is the live one, and Remove ta
 it("no Remove while the move isn't done, or with no cloud workspace in the app to go to", async () => {
   move = { phase: "done", team: "acme", machines: [], paused: { team: "acme", url: "https://acme.fleetd.dev", since: AT } };
   await render(<MovedBanner />);
-  expect(host.querySelector("[data-banner='moved']")?.textContent).toContain("only keeps Undo.");
+  expect(dom.host.querySelector("[data-banner='moved']")?.textContent).toContain("only keeps Undo.");
   expect(button("Remove…")).toBeUndefined();
 });

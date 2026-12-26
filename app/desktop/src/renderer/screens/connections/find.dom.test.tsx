@@ -2,16 +2,15 @@
 // The Connections window with many connected: its search field finds a row by two letters, Add has everything there is
 // to connect as its own page, and going back finds the list as it was left. Settings alone says where sign-ins return.
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { McpServer } from "../../../shared/contracts";
 import type { HubFrame } from "../../../shared/hub";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
+import { domRoot, settle } from "../dom.test-util";
 import { ConnectionsSheet } from "./ConnectionsSheet";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
   (globalThis as { fleetd?: unknown }).fleetd = { platform: "linux" };
 });
@@ -34,18 +33,16 @@ const google = server("google", {
 });
 const MANY = [google, ...["asana", "crm", "docs", "files", "linear", "mail", "sentry", "stripe", "tracker"].map((n) => server(n))];
 
-let root: Root;
 let saved: unknown[];
-beforeEach(() => {
-  root = createRoot(document.body.appendChild(document.createElement("div")));
-  saved = [];
-});
-afterEach(() => {
-  act(() => root.unmount());
-  document.body.innerHTML = "";
+const dom = domRoot({
+  before: () => {
+    saved = [];
+  },
+  after: () => {
+    document.body.innerHTML = "";
+  },
 });
 
-const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
 const render = async (team: McpServer[], inline = false) => {
   let listener: (frame: HubFrame) => void = () => undefined;
   const hub: HubApi = {
@@ -66,7 +63,7 @@ const render = async (team: McpServer[], inline = false) => {
     chat: () => Promise.resolve(),
   };
   act(() => {
-    root.render(<UiProvider><DataProvider layer={createDataLayer(hub)}><ConnectionsSheet inline={inline} onClose={() => undefined} /></DataProvider></UiProvider>);
+    dom.root.render(<UiProvider><DataProvider layer={createDataLayer(hub)}><ConnectionsSheet inline={inline} onClose={() => undefined} /></DataProvider></UiProvider>);
   });
   await act(async () => {
     listener({ t: "state", state: { phase: "live", hub: "devbox:4795", protocol: 1 } });

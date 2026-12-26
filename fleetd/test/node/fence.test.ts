@@ -10,7 +10,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "n
 import { join } from "node:path";
 import { HostLink, launch, readRegistration, stop } from "../../src/node/runner/host.ts";
 import { landlockAbi, SIGNAL_ABI } from "../../src/node/runner/host/fence.ts";
-import { tempHome } from "../helpers.ts";
+import { alive, tempHome, waitFor } from "../helpers.ts";
 
 setDefaultTimeout(60_000);
 const fenceable = process.platform === "linux" && landlockAbi() >= SIGNAL_ABI;
@@ -28,22 +28,7 @@ afterAll(async () => {
   home.done();
 });
 
-const alive = (pid: number) => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-};
-
-async function until(what: string, fn: () => boolean, ms = 20_000) {
-  const end = Date.now() + ms;
-  while (!fn()) {
-    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
-    await Bun.sleep(20);
-  }
-}
+const until = (what: string, fn: () => boolean, ms = 20_000) => waitFor(fn, ms, what, 20);
 
 /** A process outside every session, as the hub, the node or `systemd --user` is: a `sleep` this test owns. */
 function standIn(): number {

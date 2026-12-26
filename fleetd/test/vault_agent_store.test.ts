@@ -4,8 +4,8 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { leadCalls, type LeadCaller } from "../src/hub/lead_calls/index.ts";
 import { registerLeadCalls } from "../src/hub/vault/calls.ts";
 import { openSealed, publicKeyOf, seal } from "../src/shared/sealed_box.ts";
-import { ToolError } from "../src/shared/errors.ts";
 import { checkEnvName } from "../src/hub/vault/fields.ts";
+import { refusal as refused } from "./people-kit.ts";
 import { M, OTHER, PROJECT, type VaultHub, vaultHub } from "./vault-kit.ts";
 
 let k: VaultHub;
@@ -22,15 +22,6 @@ afterEach(() => k.done());
 const store = async (call: Record<string, unknown>, caller: LeadCaller = task) =>
   (await leadCalls(k.hub).handler("vault_store")!(caller, { op: "vault_store", ...call } as never)) as Record<string, unknown>;
 const sealed = (value: string | Uint8Array, to = k.hubPub()) => Buffer.from(seal(to, typeof value === "string" ? Buffer.from(value) : value)).toString("base64");
-const refused = async (p: Promise<unknown>) => {
-  try {
-    await p;
-  } catch (e) {
-    if (e instanceof ToolError) return e;
-    throw e;
-  }
-  throw new Error("expected a refusal");
-};
 const fp = (value: string) => new Bun.CryptoHasher("sha256").update(value).digest("hex").slice(0, 8);
 
 test("without sealed it answers the box key and stores nothing; sealed, a secret variable of the caller's bot", async () => {

@@ -10,7 +10,6 @@ import { heldOnReload } from "../../src/held";
 import { domRoot } from "../dom.test-util";
 import { useKeptAll } from "./kept";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "linux", fixture: null }));
 
 const dom = domRoot();

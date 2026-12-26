@@ -3,20 +3,19 @@
 // re-honors jump-to-message after sends, keeps hidden chats out of the palette command registry, never clears unread
 // nudges off-screen, and disconnects Top's IntersectionObserver while hidden so trimmed history is not re-fetched.
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { AT, live, project as baseProject, snapshot } from "../../src/data/fixtures.test-util";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
 import { AppFrame, TopBar } from "../../ui/layout/Layout";
 import { TooltipProvider } from "../../ui/primitives/Tooltip";
+import { domRoot } from "../dom.test-util";
 import { commandFor } from "../palette/registry";
 import { ChatScreen } from "./ChatScreen";
 import { placesNow } from "./keptPlace";
 import { LOOK_MS } from "./looked";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "darwin", fixture: null }));
 
 let autoIntersect = false;
@@ -56,34 +55,27 @@ class SilentResizeObserver {
 const proto = HTMLElement.prototype;
 const realRect = proto.getBoundingClientRect.bind(proto);
 
-let host: HTMLDivElement;
-let root: Root | undefined;
-
-beforeEach(() => {
-  autoIntersect = false;
-  window.localStorage.clear();
-  vi.stubGlobal("IntersectionObserver", ControllableIntersectionObserver);
-  vi.stubGlobal("ResizeObserver", SilentResizeObserver);
-  vi.spyOn(document, "hasFocus").mockReturnValue(true);
-  vi.spyOn(proto, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.getAttribute("role") === "list") return new DOMRect(0, 0, 400, 500);
-    if (this.dataset["index"] !== undefined) return new DOMRect(0, 0, 400, 40);
-    return realRect.call(this);
-  });
-  Object.defineProperty(proto, "clientHeight", { configurable: true, get: () => 500 });
-  Object.defineProperty(proto, "clientWidth", { configurable: true, get: () => 400 });
-  host = document.createElement("div");
-  document.body.appendChild(host);
-});
-
-afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
-  host.remove();
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-  vi.stubGlobal("fleetd", { platform: "darwin", fixture: null });
+const dom = domRoot({
+  before: () => {
+    autoIntersect = false;
+    window.localStorage.clear();
+    vi.stubGlobal("IntersectionObserver", ControllableIntersectionObserver);
+    vi.stubGlobal("ResizeObserver", SilentResizeObserver);
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    vi.spyOn(proto, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.getAttribute("role") === "list") return new DOMRect(0, 0, 400, 500);
+      if (this.dataset["index"] !== undefined) return new DOMRect(0, 0, 400, 40);
+      return realRect.call(this);
+    });
+    Object.defineProperty(proto, "clientHeight", { configurable: true, get: () => 500 });
+    Object.defineProperty(proto, "clientWidth", { configurable: true, get: () => 400 });
+  },
+  after: () => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    vi.stubGlobal("fleetd", { platform: "darwin", fixture: null });
+  },
 });
 
 const botA = { machineId: baseProject.machineId, projectId: baseProject.projectId };
@@ -153,10 +145,9 @@ it("keeps hidden pooled chats out of AttentionLine commands and prevents off-scr
   }
 
   vi.useFakeTimers();
-  root = createRoot(host);
   // Bot A is active; Bot B is mounted later as a hidden pooled chat.
   act(() => {
-    root?.render(
+    dom.root.render(
       <DataProvider layer={layer}>
         <TooltipProvider>
           <AppFrame topBar={<TopBar />}>
@@ -218,9 +209,8 @@ it("keeps a reading place the reader scrolled to, never one a resize left the ch
     focus: () => Promise.resolve(),
     chat: () => Promise.resolve(),
   });
-  root = createRoot(host);
   act(() => {
-    root?.render(
+    dom.root.render(
       <DataProvider layer={layer}>
         <TooltipProvider>
           <AppFrame topBar={<TopBar />}>
@@ -236,7 +226,7 @@ it("keeps a reading place the reader scrolled to, never one a resize left the ch
     layer.chat.open(projectKey(botA));
     await new Promise((r) => setTimeout(r, 30));
   });
-  const list = host.querySelector<HTMLElement>('[aria-label="Conversation with the bot"]');
+  const list = dom.host.querySelector<HTMLElement>('[aria-label="Conversation with the bot"]');
   if (!list) throw new Error("no conversation");
   expect(list.scrollHeight - list.scrollTop - view).toBe(0);
   const scrollTo = (top: number) =>

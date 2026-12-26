@@ -12,7 +12,7 @@ import { HostLink, launch, marker, readRegistration, shutdown, startOf } from ".
 import { commandsOf, killed, killedWords, noteFile, oomKills, tasksWords, watchMemory } from "../../src/node/runner/host/memory.ts";
 import { type Proc, statOf, table } from "../../src/node/runner/procs.ts";
 import { AGENTS_SLICE_ENV, current, memoryCap, type Scope, sessionCap, tasksMax } from "../../src/node/runner/scope.ts";
-import { tempHome } from "../helpers.ts";
+import { tempHome, waitFor } from "../helpers.ts";
 
 setDefaultTimeout(60_000);
 const GB = 1024 ** 3;
@@ -39,9 +39,7 @@ afterAll(async () => {
   home.done();
 });
 
-async function until(what: string, fn: () => boolean, ms = 30_000) {
-  for (const end = Date.now() + ms; !fn(); await Bun.sleep(20)) if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
-}
+const until = (what: string, fn: () => boolean, ms = 30_000) => waitFor(fn, ms, what, 20);
 
 /** The most copies the runaway makes of itself, whatever holds it back. */
 const DEPTH = 150;

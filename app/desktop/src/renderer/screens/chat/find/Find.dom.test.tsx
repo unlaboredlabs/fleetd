@@ -2,8 +2,7 @@
 // Find in a chat: asked on each key, with what the messages already here have shown before the hub answers; a search
 // that failed, or that doesn't cover the whole chat yet, says so rather than "No results".
 import { act, useRef, useState } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { ChatFindInput, ChatMessage } from "../../../../shared/contracts";
 import type { HubApi } from "../../../src/data/queries";
 import { createDataLayer } from "../../../src/data/queries";
@@ -12,11 +11,11 @@ import { AT, live, project, snapshot } from "../../../src/data/fixtures.test-uti
 import { DataProvider } from "../../../src/data/react";
 import { projectKey } from "../../../src/data/store";
 import { UiProvider } from "../../../ui";
+import { domRoot } from "../../dom.test-util";
 import { useShown, type ShownMark } from "../shown";
 import { runCommand } from "../../palette";
 import { Find } from "./Find";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "linux", fixture: null }));
 
 const msg = (seq: number, text: string): ChatMessage => ({ messageId: `m${String(seq)}`, projectRef: project, seq, author: "lead", text, attachments: [], createdAt: AT, state: "final" });
@@ -26,8 +25,6 @@ const FAILED = { ok: false, error: { code: "offline", message: "Not connected." 
 /** Each chat_find asked, and how to answer it. */
 let asked: { readonly input: ChatFindInput; readonly answer: (outcome: unknown) => Promise<void> }[] = [];
 let send: Parameters<HubApi["subscribe"]>[0] = () => undefined;
-let host: HTMLDivElement;
-let root: Root;
 const jumps: string[] = [];
 const WHO = { me: "p_1", people: [] };
 const hub: HubApi = {
@@ -43,16 +40,14 @@ const hub: HubApi = {
   chat: () => Promise.resolve(),
 };
 
-beforeEach(() => {
-  asked = [];
-  jumps.length = 0;
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
-});
-afterEach(() => {
-  act(() => root.unmount());
-  document.body.innerHTML = "";
+const dom = domRoot({
+  before: () => {
+    asked = [];
+    jumps.length = 0;
+  },
+  after: () => {
+    document.body.innerHTML = "";
+  },
 });
 
 const open = (messages: readonly ChatMessage[] = []) => {
@@ -63,7 +58,7 @@ const open = (messages: readonly ChatMessage[] = []) => {
     layer.store.setState({ chats: { [projectKey(project)]: { ...emptyChat, messages: [...messages] } } });
   });
   act(() =>
-    root.render(
+    dom.root.render(
       <UiProvider>
         <DataProvider layer={layer}>
           <Find project={project} bot="storefront" who={WHO} names={new Map()} focus={0} onJump={(id) => jumps.push(id)} onClose={() => undefined} />
@@ -72,7 +67,7 @@ const open = (messages: readonly ChatMessage[] = []) => {
     ),
   );
 };
-const field = () => host.querySelector("input") as HTMLInputElement;
+const field = () => dom.host.querySelector("input") as HTMLInputElement;
 const type = (text: string) =>
   act(() => {
     // React listens to the element's own setter.
@@ -80,7 +75,7 @@ const type = (text: string) =>
     field().dispatchEvent(new Event("input", { bubbles: true }));
   });
 const press = (key: string) => act(async () => (field().dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })), await Promise.resolve()));
-const rows = () => [...host.querySelectorAll("[role=option]")].map((r) => r.textContent);
+const rows = () => [...dom.host.querySelectorAll("[role=option]")].map((r) => r.textContent);
 const words = () => asked.map((a) => a.input.words);
 
 it("asks on the key itself, one search at a time and then only the newest", async () => {
@@ -102,23 +97,23 @@ it("shows what the messages here have at once, then the hub's answer", async () 
   open([msg(8, "Shipping is late"), msg(9, "Nothing here")]);
   type("shipping");
   expect(rows()).toEqual([expect.stringContaining("Shipping is late")]);
-  expect(host.querySelector("mark")?.textContent).toBe("Shipping");
+  expect(dom.host.querySelector("mark")?.textContent).toBe("Shipping");
   await asked[0]?.answer({ ok: true, output: { hits: [hit(8, "Shipping is late"), hit(2, "shipping, long ago")], more: false, count: 2 } });
   expect(rows()).toHaveLength(2);
-  expect(host.textContent).toMatch(/^2/u);
+  expect(dom.host.textContent).toMatch(/^2/u);
 });
 
 it("says a search failed, not that there are no results, and tries again", async () => {
   open();
   type("landlord");
   await asked[0]?.answer(FAILED);
-  expect(host.textContent).toContain("Couldn’t search the whole chat.");
-  expect(host.textContent).not.toContain("No results");
-  act(() => [...host.querySelectorAll("button")].find((b) => b.textContent === "Try again")?.click());
+  expect(dom.host.textContent).toContain("Couldn’t search the whole chat.");
+  expect(dom.host.textContent).not.toContain("No results");
+  act(() => [...dom.host.querySelectorAll("button")].find((b) => b.textContent === "Try again")?.click());
   expect(words()).toEqual(["landlord", "landlord"]);
   await asked[1]?.answer({ ok: true, output: { hits: [], more: false, count: 0 } });
-  expect(host.textContent).not.toContain("Couldn’t search");
-  expect(host.textContent).toContain("No results");
+  expect(dom.host.textContent).not.toContain("Couldn’t search");
+  expect(dom.host.textContent).toContain("No results");
 });
 
 it("keeps what the messages here have when the search failed, and asks again once the link is back", async () => {
@@ -126,7 +121,7 @@ it("keeps what the messages here have when the search failed, and asks again onc
   type("landlord");
   await asked[0]?.answer(FAILED);
   expect(rows()).toHaveLength(1);
-  expect(host.textContent).toContain("Couldn’t search the whole chat.");
+  expect(dom.host.textContent).toContain("Couldn’t search the whole chat.");
   act(() => send({ t: "state", state: { phase: "connecting", hub: "devbox:4710" } } as never));
   expect(asked).toHaveLength(1);
   act(() => {
@@ -140,8 +135,8 @@ it("says while the chat's older messages can't all be found yet", async () => {
   open();
   type("landlord");
   await asked[0]?.answer({ ok: true, output: { hits: [], more: false, count: 0, indexing: true } });
-  expect(host.textContent).toContain("Older messages are still being made searchable.");
-  expect(host.textContent).not.toContain("No results");
+  expect(dom.host.textContent).toContain("Older messages are still being made searchable.");
+  expect(dom.host.textContent).not.toContain("No results");
 });
 
 it("says so when the next page can't be read, and reads it on Try again", async () => {
@@ -159,15 +154,15 @@ it("says so when the next page can't be read, and reads it on Try again", async 
   await press("Enter");
   expect(asked[3]?.input.before).toBe("m8");
   await asked[3]?.answer(FAILED);
-  expect(host.textContent).toContain("Couldn’t search the whole chat.");
+  expect(dom.host.textContent).toContain("Couldn’t search the whole chat.");
   expect(jumps).toEqual(["m9", "m8"]);
   // The list's end, whose sight reads the next page, is out of view (nothing is laid out here): the button asks itself.
-  act(() => [...host.querySelectorAll("button")].find((b) => b.textContent === "Try again")?.click());
+  act(() => [...dom.host.querySelectorAll("button")].find((b) => b.textContent === "Try again")?.click());
   expect(asked).toHaveLength(5);
   expect(asked[4]?.input.before).toBe("m8");
   await asked[4]?.answer({ ok: true, output: { hits: [hit(1, "ship one")], more: false } });
   expect(rows()).toHaveLength(3);
-  expect(host.textContent).not.toContain("Couldn’t search");
+  expect(dom.host.textContent).not.toContain("Couldn’t search");
 });
 
 it("asks for the next page again once the link is back, with the list closed", async () => {
@@ -210,7 +205,7 @@ function FindInChat({ onClose }: { onClose: () => void }) {
 it("keeps the keys after the first Enter: Enter and ⌘G to the next hit, with Shift back, Escape closes", async () => {
   let closed = 0;
   act(() =>
-    root.render(
+    dom.root.render(
       <UiProvider>
         <DataProvider layer={createDataLayer(hub)}>
           <FindInChat onClose={() => closed++} />
@@ -229,7 +224,7 @@ it("keeps the keys after the first Enter: Enter and ⌘G to the next hit, with S
   await key("Enter", true);
   expect(jumps).toEqual(["m9", "m8", "m7", "m8"]);
   // From anywhere, the message among them.
-  (host.querySelector("[data-row]") as HTMLElement).focus();
+  (dom.host.querySelector("[data-row]") as HTMLElement).focus();
   act(() => void runCommand("chat.findNext"));
   act(() => void runCommand("chat.findPrevious"));
   expect(jumps.slice(4)).toEqual(["m7", "m8"]);

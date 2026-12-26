@@ -7,7 +7,7 @@ import { BULK_DEAD_MS, QUIET_DEAD_MS, QUIET_PROBE_MS, runNode, type LinkContext 
 import { loadOrCreateIdentity } from "../../src/node/identity.ts";
 import type { HubFrame } from "../../src/node/wire.ts";
 import { readUpgradeProof, UPGRADE_PROOF_HEADERS, verifyUpgradeProof } from "../../src/shared/upgrade_proof.ts";
-import { tempHome } from "../helpers.ts";
+import { tempHome, waitFor } from "../helpers.ts";
 
 type Conn = { frames: Record<string, any>[]; ws: Bun.ServerWebSocket<unknown> };
 
@@ -45,13 +45,7 @@ function fakeHub(opts: { refuse?: [number, string]; deflate?: boolean; machineId
   return { url: `http://127.0.0.1:${server.port}`, conns, upgrades, server };
 }
 
-const until = async (what: string, fn: () => boolean, ms = 5000) => {
-  const end = Date.now() + ms;
-  while (!fn()) {
-    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
-    await Bun.sleep(10);
-  }
-};
+const until = (what: string, fn: () => boolean, ms = 5000) => waitFor(fn, ms, what);
 
 const options = (hub: string, home: string, extra: Partial<Parameters<typeof runNode>[0]> = {}) => ({
   settings: { hub, machineId: "devbox", name: "devbox", nodeVersion: "0.0.0" },

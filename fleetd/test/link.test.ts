@@ -10,7 +10,7 @@ import { store } from "../src/hub/store/hub_store.ts";
 import { FakeNode, nodeKey } from "./fake-node.ts";
 import { NodeIdentity } from "../src/node/identity.ts";
 import { runNode, type LinkContext } from "../src/node/link/index.ts";
-import { deflateBomb, hubHome } from "./helpers.ts";
+import { deflateBomb, hubHome, waitFor } from "./helpers.ts";
 import { key, kit } from "./work-kit.ts";
 
 const home = hubHome();
@@ -35,13 +35,7 @@ async function linked(machineId: string, options: ConstructorParameters<typeof F
   return node;
 }
 
-async function until(check: () => boolean, ms = 3000) {
-  const end = Date.now() + ms;
-  while (!check()) {
-    if (Date.now() > end) throw new Error("timed out");
-    await Bun.sleep(5);
-  }
-}
+const until = (check: () => boolean, ms = 3000) => waitFor(check, ms, "condition", 5);
 
 test("a node that isn't enrolled is refused with the fix in the close reason", async () => {
   const node = new FakeNode(url, { machineId: "stranger" });

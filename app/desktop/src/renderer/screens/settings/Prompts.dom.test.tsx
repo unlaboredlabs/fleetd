@@ -10,7 +10,6 @@ import { domRoot, fakeHub, LIVE, settle } from "../dom.test-util";
 import type { PromptDetail } from "./contracts";
 import { Prompts } from "./Prompts";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
   (globalThis as { fleetd?: unknown }).fleetd = { platform: "linux" };
 });

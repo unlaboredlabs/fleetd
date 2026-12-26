@@ -14,6 +14,7 @@ import { FLEETD_PATH } from "../../src/sandbox/providers/recipe.ts";
 import { type Box } from "../../src/node/sandbox/box.ts";
 import { LeadRelay } from "../../src/node/lead/index.ts";
 import { Masker } from "../../src/node/mask.ts";
+import { waitFor } from "../helpers.ts";
 
 const MAIN = join(import.meta.dir, "../../src/main.ts");
 const root = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "fleetd-hosted-"));
@@ -66,9 +67,7 @@ async function world(id: ProviderId, o: { step?: Step; before?: (s: StandIn, nam
 }
 
 /** Resolves once `ok()` holds, failing after `ms`. */
-async function until(ok: () => boolean, ms = 10_000) {
-  for (const end = Date.now() + ms; !ok(); await Bun.sleep(10)) if (Date.now() > end) throw new Error("it never happened");
-}
+const until = (ok: () => boolean, ms = 10_000) => waitFor(ok, ms);
 /** A saved snapshot as another machine (or an older release) left it in the account. */
 const seed = (s: StandIn, name: string, at: string, status: "ready" | "saving" | "failed" = "ready") => s.saved!.set(name, { asked: status === "ready" ? 2 : 0, at, ...(status === "failed" ? { failed: true } : {}) });
 

@@ -1,7 +1,6 @@
 // @vitest-environment happy-dom
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectRef, ProjectSummary } from "../../../shared/contracts";
 import type { HubFrame } from "../../../shared/hub";
 import { createDataLayer, type DataLayer, type HubApi } from "../../src/data/queries";
@@ -9,6 +8,7 @@ import { DataProvider, hubKey, useDataLayer } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { preloadContextMenu } from "../../ui/primitives/ContextMenu";
 import { preloadToasts } from "../../ui/primitives/Toast";
+import { domRoot } from "../dom.test-util";
 import { useSidebarProjects } from "./data";
 import { Sidebar } from "./Sidebar";
 import { resetSidebarView } from "./sidebarLayout";
@@ -22,7 +22,6 @@ vi.hoisted(() => {
   };
 });
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const project = (title: string, at = "09:00"): ProjectSummary => ({
   machineId: "devbox",
@@ -35,8 +34,6 @@ const project = (title: string, at = "09:00"): ProjectSummary => ({
 const ref = (id: string): ProjectRef => ({ machineId: "devbox", projectId: id });
 const refs = (...ids: string[]) => ids.map(ref);
 
-let host: HTMLDivElement;
-let root: Root;
 let layer: DataLayer;
 let listener: (frame: HubFrame) => void;
 /** What the hub keeps. */
@@ -54,54 +51,49 @@ let api: HubApi;
 // The right-click menu and the toasts load on use: here, before a test opens one at once.
 beforeAll(() => Promise.all([preloadContextMenu(), preloadToasts()]));
 
-beforeEach(() => {
-  window.localStorage.clear();
-  window.localStorage.setItem("fleetd.sidebarLayout", "hubs");
-  resetSidebarView();
-  unread = undefined;
-  stored = [];
-  sets = [];
-  holdReads = false;
-  heldReads = [];
-  api = {
-    call: (tool, input) => {
-      // A row pressed reads its chat ahead (screens/chat/prefetch.ts): an empty chat, as a hub answers one.
-      if (tool === "chat_history") {
-        const { projectRef } = input as { projectRef: ProjectRef };
-        return Promise.resolve({ ok: true, output: { messages: [], moreBefore: false, moreAfter: false, state: { projectRef, needsYou: false, leadWorking: false, lastSeq: 0 } } });
-      }
-      if (tool === "chat_pins_get") {
-        const answer = unread === undefined ? { ok: true as const, output: { pins: stored, set: true } } : { ok: false as const, error: unread };
-        if (!holdReads) return Promise.resolve(answer);
-        return new Promise((done) => heldReads.push(() => done(answer)));
-      }
-      if (tool === "chat_pins_set") {
-        const order = (input as { pins: ProjectRef[] }).pins;
-        return new Promise((done) =>
-          sets.push({
-            order,
-            land: () => {
-              stored = order;
-              done({ ok: true, output: { pins: order } });
-            },
-          }),
-        );
-      }
-      return Promise.resolve({ ok: true, output: {} });
-    },
-    subscribe: (l) => ((listener = l), () => undefined),
-    resync: () => Promise.resolve(),
-    focus: () => Promise.resolve(),
-    chat: () => Promise.resolve(),
-  };
-  layer = createDataLayer(api);
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
-});
-afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
+const dom = domRoot({
+  before: () => {
+    window.localStorage.clear();
+    window.localStorage.setItem("fleetd.sidebarLayout", "hubs");
+    resetSidebarView();
+    unread = undefined;
+    stored = [];
+    sets = [];
+    holdReads = false;
+    heldReads = [];
+    api = {
+      call: (tool, input) => {
+        // A row pressed reads its chat ahead (screens/chat/prefetch.ts): an empty chat, as a hub answers one.
+        if (tool === "chat_history") {
+          const { projectRef } = input as { projectRef: ProjectRef };
+          return Promise.resolve({ ok: true, output: { messages: [], moreBefore: false, moreAfter: false, state: { projectRef, needsYou: false, leadWorking: false, lastSeq: 0 } } });
+        }
+        if (tool === "chat_pins_get") {
+          const answer = unread === undefined ? { ok: true as const, output: { pins: stored, set: true } } : { ok: false as const, error: unread };
+          if (!holdReads) return Promise.resolve(answer);
+          return new Promise((done) => heldReads.push(() => done(answer)));
+        }
+        if (tool === "chat_pins_set") {
+          const order = (input as { pins: ProjectRef[] }).pins;
+          return new Promise((done) =>
+            sets.push({
+              order,
+              land: () => {
+                stored = order;
+                done({ ok: true, output: { pins: order } });
+              },
+            }),
+          );
+        }
+        return Promise.resolve({ ok: true, output: {} });
+      },
+      subscribe: (l) => ((listener = l), () => undefined),
+      resync: () => Promise.resolve(),
+      focus: () => Promise.resolve(),
+      chat: () => Promise.resolve(),
+    };
+    layer = createDataLayer(api);
+  },
 });
 
 const settle = async () => {
@@ -125,7 +117,7 @@ function Bar() {
 
 const mountBar = async () => {
   act(() =>
-    root.render(
+    dom.root.render(
       <UiProvider>
         <DataProvider layer={layer}>
           <Bar />
@@ -139,10 +131,10 @@ const mountBar = async () => {
   });
   await settle();
 };
-const pinned = () => [...host.querySelectorAll("[class*=pinTitle]")].map((p) => p.textContent);
+const pinned = () => [...dom.host.querySelectorAll("[class*=pinTitle]")].map((p) => p.textContent);
 /** A row's menu, opened, and the item chosen. */
 const choose = async (title: string, item: string) => {
-  const row = [...host.querySelectorAll<HTMLElement>("[data-reorder-row] > button")].find((b) => b.querySelector("[class*=name], [class*=pinTitle]")?.textContent === title);
+  const row = [...dom.host.querySelectorAll<HTMLElement>("[data-reorder-row] > button")].find((b) => b.querySelector("[class*=name], [class*=pinTitle]")?.textContent === title);
   if (row === undefined) throw new Error(`no chat ${title}`);
   act(() => void row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 })));
   const found = [...document.querySelectorAll<HTMLElement>("[role='menuitem']")].find((i) => i.textContent === item);

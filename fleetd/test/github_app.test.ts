@@ -21,6 +21,7 @@ import { seenBy } from "../src/shared/repo_access.ts";
 import { loadOrCreateBoxKey, openSealed, publicKeyOf } from "../src/shared/sealed_box.ts";
 import type { Grant } from "../src/shared/contracts.ts";
 import { openHubDb, tempHome } from "./helpers.ts";
+import { adminCaller as admin, agentCaller as agent, deviceCaller as device, memberCaller as member, resetSeededPeople, seedPerson as person } from "./people-kit.ts";
 
 const KEY = readFileSync(join(import.meta.dir, "fixtures/app-test-key.pem"), "utf8");
 const CLIENT_SECRET = "client-secret-never-shown";
@@ -261,30 +262,6 @@ function lab(home = tempHome()): Lab {
   probes.runCmd = async () => ({ ran: false, error: "ENOENT" });
   return { hub, tools, clock, fake: gh.fake, home: home.dir };
 }
-
-let n = 0;
-function person(hub: Hub, name: string, role: string): string {
-  const id = `P${++n}`;
-  hub.db.conn.query("INSERT INTO people (person_id, name, role, created_ms) VALUES (?, ?, ?, ?)").run(id, name, role, n);
-  return id;
-}
-
-function device(hub: Hub, personId: string, role: Grant["role"]): Caller {
-  const grants: Grant[] = [{ role, machines: "*" }];
-  return {
-    keyId: `key_${personId}`,
-    name: "desk",
-    kind: "human",
-    prefix: "fld_aaaaaa",
-    grants,
-    createdAt: isoMs(0),
-    person: { personId, name: hub.db.conn.query<{ name: string }, [string]>("SELECT name FROM people WHERE person_id = ?").get(personId)!.name },
-  };
-}
-
-const admin = (hub: Hub) => device(hub, person(hub, "Owner", "owner"), "admin");
-const member = (hub: Hub) => device(hub, person(hub, "Bob", "member"), "operate");
-const agent: Caller = { keyId: "key_agent", name: "agent", prefix: "fld_bbbbbb", grants: [{ role: "admin", machines: "*" }], createdAt: isoMs(0) };
 
 async function call(l: Lab, caller: Caller, tool: string, input: unknown = {}): Promise<Record<string, any>> {
   const out = await l.tools.call(l.hub, caller, tool, input);
@@ -865,9 +842,7 @@ test("an ask the hub hands no token for, as the App reaches the repository no mo
   expect(await renewNow(l.hub, w, "devbox")).toEqual({ renewed: "no", problem: "GitHub no longer gives the workspace a token for this order's repository" });
 });
 
-beforeEach(() => {
-  n = 0;
-});
+beforeEach(resetSeededPeople);
 
 test("one trip: the manifest names a free name, sends GitHub's sign-in back with the install, and the code comes with no verifier", async () => {
   const l = lab();

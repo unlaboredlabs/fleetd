@@ -6,7 +6,6 @@ import { expect, it, vi } from "vitest";
 import type { HubRole } from "../../../shared/contracts";
 import { projectPage, projectSnapshot, SETTINGS } from "./projectPage.test-util";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
   (globalThis as { fleetd?: unknown }).fleetd = { platform: "linux" };
 });
