@@ -6,7 +6,7 @@
 // - every address the name resolves to must be a public one (`refused`), checked inside the connection's own lookup,
 //   so the connection goes to the address checked and the name is never resolved a second time;
 // - a redirect is followed only as asked (none, within the first origin, or anywhere), each hop checked again, at
-//   most 9, and a key or cookie never follows to another origin;
+//   most 9, and only a few plain headers (`TO_ANY_ORIGIN`) follow to another origin, never a key or cookie;
 // - the whole exchange has a deadline and the body a size cap;
 // - never the service's own public names (`<BASE_DOMAIN>` and every name under it, `fleetd.sh` and every name under
 //   it), on any hop: a request to them would come from the service itself, so a limit per address would count every
@@ -256,7 +256,8 @@ function once(seam: FetchSeam, hop: Hop, maxBytes: number, signal: AbortSignal, 
 }
 
 const REDIRECT = new Set([301, 302, 303, 307, 308]);
-const CREDENTIALS = new Set(["authorization", "cookie", "proxy-authorization"]);
+/** What a request keeps when a redirect takes it to another origin. Any other header may hold a key, whatever its name. */
+const TO_ANY_ORIGIN = new Set(["accept", "accept-encoding", "accept-language", "content-type", "user-agent"]);
 
 /**
  * Fetches a typed address under the rules at the top of this file; throws FetchRefused when they refuse it. It waits
@@ -324,7 +325,7 @@ async function fetchNow(service: Service, address: string, init: Guarded, stream
       const headers = Object.fromEntries(
         Object.entries(hop.headers).filter(([name]) => {
           const lower = name.toLowerCase();
-          if (next.origin !== hop.url.origin && CREDENTIALS.has(lower)) return false;
+          if (next.origin !== hop.url.origin && !TO_ANY_ORIGIN.has(lower)) return false;
           return !(toGet && (lower === "content-type" || lower === "content-length"));
         }),
       );
