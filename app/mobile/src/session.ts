@@ -5,7 +5,7 @@
 // sections.ts, reads.ts). A project's or
 // agent's live screen is watched one at a time: its frames go to the live view's listener alone (onFrame), never
 // through the state, which would draw the whole app again with each.
-import { botsOf, holdSends, isPendingRequest, loadRun, serves, standsBehind, PREVIEW_SIDE, readFile, readPreview, resetFlow, toResend, withBotOrders, type ApprovalDecision, type AttachmentGetOutput, type AttachmentRef, type BrowserFrame, type BrowserInput, type ChatHistoryOutput, type ChatMention, type ChatMentionInput, type ChatMessage, type ChatReplyTo, type ChatSend, type ScreenThumb, type FlowDeps, type HubError, type HubEvent, type HubState, type ProjectRef, type Read, type ToolInput, type ToolName, type TransferCall } from "./desktop";
+import { botsOf, holdSends, isPendingRequest, loadRun, serves, PREVIEW_SIDE, readFile, readPreview, resetFlow, toResend, withBotOrders, type ApprovalDecision, type AttachmentGetOutput, type AttachmentRef, type BrowserFrame, type BrowserInput, type ChatHistoryOutput, type ChatMention, type ChatMentionInput, type ChatMessage, type ChatReplyTo, type ChatSend, type ScreenThumb, type FlowDeps, type HubError, type HubEvent, type HubState, type ProjectRef, type Read, type ToolInput, type ToolName, type TransferCall } from "./desktop";
 import { screensOfAgents, type Navigation } from "./screen";
 import { HubClient, type HubFrame, type Transport, type Typed } from "./hub/client";
 import type { ChatChip } from "./desktop";
@@ -590,7 +590,7 @@ export class Session {
    * mentions; queued under its own id while there is no link, and sent when it comes back.
    */
   send(key: Key, text: string, extra: SendExtra = {}): void {
-    this.#sendNew(key, this.#newRow(key, text, extra));
+    this.#sendInOrder(key, this.#newRow(key, text, extra));
   }
 
   /**
@@ -608,7 +608,7 @@ export class Session {
     const held = this.#state.sends[key]?.find((r) => r.clientRequestId === clientRequestId);
     if (held?.uploading !== true) return;
     const { uploading: _, ...row } = held;
-    this.#sendNew(key, { ...row, attachments });
+    this.#sendInOrder(key, { ...row, attachments });
   }
 
   readonly #files = new Map<string, Promise<Typed<"attachment_get">>>();
@@ -802,7 +802,7 @@ export class Session {
   /** A failed or unanswered row, again under its own id: the hub keeps one message per id. */
   resend(key: Key, clientRequestId: string): void {
     const row = this.#state.sends[key]?.find((r) => r.clientRequestId === clientRequestId);
-    if (row !== undefined) void this.#send(key, { ...row, state: { t: "sending" } });
+    if (row !== undefined && row.state.t !== "sending") this.#sendInOrder(key, row);
   }
 
   /** A failed or unanswered row deleted: it never goes (one the hub had anyway comes back as its message). */
@@ -810,6 +810,7 @@ export class Session {
     this.#sendMentions.delete(clientRequestId);
     this.#optimisticMentions.delete(clientRequestId);
     this.#dispatch({ t: "discard", key, clientRequestId });
+    void this.#held.next(key);
   }
 
   /** A chat's screens, read again: as it opens, its live view opens, and one of them changes. */
@@ -908,14 +909,16 @@ export class Session {
     return r.ok;
   }
 
-  /** Those the hub refused for the moment, sent again by themselves (the desktop's data/chat.ts). */
-  readonly #held = holdSends({ rows: (key) => this.#state.sends[key] ?? [], send: (key, row) => this.#send(key, row) });
+  /** Each chat's messages on their way, one at a time, in the order they were written (the desktop's data/chat.ts). */
+  readonly #held = holdSends({
+    rows: (key) => this.#state.sends[key] ?? [],
+    put: (key, row) => this.#dispatch({ t: "send", key, row }),
+    send: (key, row) => this.#send(key, row),
+  });
 
-  /** A message just written goes now, or after those of its chat that wait. */
-  #sendNew(key: Key, row: ChatSend): void {
-    if (!standsBehind(this.#state.sends[key] ?? [], row.clientRequestId)) return void this.#send(key, row);
-    this.#dispatch({ t: "send", key, row: { ...row, state: { t: "waiting" } } });
-    this.#held.arm(key);
+  /** The message goes now, or after those of its chat before it. */
+  #sendInOrder(key: Key, row: ChatSend): void {
+    void this.#held.send(key, row, this.#state.hub.phase === "live");
   }
 
   async #send(key: Key, row: ChatSend): Promise<void> {
@@ -941,7 +944,6 @@ export class Session {
         : { t: "sent", key, clientRequestId: row.clientRequestId, result: r },
     );
     if (r.ok) this.#status.owe();
-    else this.#held.arm(key);
   }
 
   /**
@@ -1261,9 +1263,7 @@ export class Session {
       };
       if (openPage === undefined) background();
       else void openPage.finally(background);
-      for (const [key, rows] of Object.entries(this.#state.sends)) {
-        for (const row of toResend(rows)) void this.#send(key, { ...row, state: { t: "sending" } });
-      }
+      for (const [key, rows] of Object.entries(this.#state.sends)) this.#held.resend(key, toResend(rows));
       // Not before: which chats muted or marked unread on this phone are this hub's, its list says.
       if (!this.#registered) {
         this.#registered = true;

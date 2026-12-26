@@ -565,6 +565,54 @@ mod tests {
         }
     }
 
+    /// The hub runs a link's calls side by side: only one sent once the one before it is answered is sure to land after.
+    #[test]
+    fn messages_go_as_written_after_a_break() {
+        let dir = Temp::new("outbox-order");
+        let store = Store::open(dir.0.clone());
+        let bot = |id: &str| BotId {
+            machine: "devbox".into(),
+            project: id.into(),
+        };
+        let mut out = Outbox::default();
+        let put = |out: &mut Outbox, to: &str, id: &str| {
+            let say = Say {
+                text: id.into(),
+                ..Say::default()
+            };
+            out.put(&store, &bot(to), id.into(), say);
+        };
+        let next = |out: &mut Outbox| -> Vec<String> {
+            let id = |s| match s {
+                Step::Send(id, _) | Step::Put(id, ..) => id,
+            };
+            out.steps(&store).into_iter().map(id).collect()
+        };
+        put(&mut out, "website", "one");
+        assert_eq!(next(&mut out), ["one"]);
+        // The hub took it, and the link went with its answer.
+        let gone = CallError::new("disconnected", "Gone.".into());
+        assert!(out.refused(&store, "one", gone).is_none());
+        for id in ["two", "refused", "deleted", "three"] {
+            put(&mut out, "website", id);
+        }
+        put(&mut out, "docs", "elsewhere");
+        out.again();
+        assert_eq!(next(&mut out), ["one", "elsewhere"]);
+        put(&mut out, "website", "as it returns");
+        assert!(next(&mut out).is_empty(), "each waits for the one before");
+        out.arrived(&store, "one");
+        assert_eq!(next(&mut out), ["two"]);
+        out.arrived(&store, "two");
+        assert_eq!(next(&mut out), ["refused"]);
+        let no = CallError::new("invalid", "No.".into());
+        assert!(out.refused(&store, "refused", no).is_some());
+        out.drop(&store, "deleted");
+        assert_eq!(next(&mut out), ["three"]);
+        out.arrived(&store, "three");
+        assert_eq!(next(&mut out), ["as it returns"]);
+    }
+
     #[test]
     fn a_picked_model_keeps_its_place_behind_a_quote_and_an_emoji() {
         let dir = Temp::new("outbox-chips");

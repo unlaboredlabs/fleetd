@@ -272,6 +272,78 @@ describe("sending", () => {
     expect(items(layer)?.slice(-3)).toEqual([["m3", "sent"], ["m4", "sent"], ["m5", "sent"]]);
   });
 
+  /** The calls that have their answer, or never get one. */
+  const seen = new Set<unknown>();
+  /**
+   * The hub at its worst: it runs a connection's calls side by side, so of those out at once the last is stored first.
+   * One message per id, and `refuse` it won't take. What it stored, in its order.
+   */
+  const storeAll = async (fake: ReturnType<typeof fakeHub>, stored: string[] = [], refuse?: string) => {
+    for (let c = fake.of("chat_send").findLast((x) => !seen.has(x)); c !== undefined; c = fake.of("chat_send").findLast((x) => !seen.has(x))) {
+      seen.add(c);
+      const text = String(c.input["text"]);
+      if (text === refuse) c.answer(err("invalid"));
+      else {
+        if (!stored.includes(text)) stored.push(text);
+        const seq = 3 + stored.indexOf(text);
+        c.answer({ ok: true, output: { message: msg(seq, { author: "human", text, clientRequestId: `key_1:${String(c.input["clientRequestId"])}` }) } });
+      }
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    return stored;
+  };
+  const drop = (fake: ReturnType<typeof fakeHub>) => fake.send({ t: "state", state: { phase: "retrying", hub: "devbox:4710", reason: "closed", retryAt: 1 } });
+  const texts = (layer: Awaited<ReturnType<typeof connected>>["layer"]) => selectChat(KEY)(layer.store.getState())?.items.map((i) => i.text);
+
+  it("messages written while the link is away arrive as typed, one more on its return last, and a refused one holds up none", async () => {
+    vi.useFakeTimers();
+    const { fake, layer } = await connected();
+    const say = (text: string) => void layer.chat.send(KEY, { text }, text);
+    drop(fake);
+    for (const text of ["one", "two", "three", "deleted", "four"]) say(text);
+    layer.chat.discard(KEY, "deleted");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(items(layer)?.slice(-4).map(([, state]) => state)).toEqual(["queued", "queued", "queued", "queued"]);
+    // Sent with the link up and its snapshot not here yet, and just after it.
+    fake.send(live());
+    say("as it returns");
+    fake.send(snapshot(9));
+    say("after");
+    // Another chat waits for none of it.
+    void layer.chat.send("devbox/other", { text: "elsewhere" }, "x1");
+    expect(fake.of("chat_send").map((c) => c.input["text"])).toEqual(["one", "elsewhere"]);
+    seen.add(fake.of("chat_send")[1]);
+    expect(texts(layer)?.slice(-6)).toEqual(["one", "two", "three", "four", "as it returns", "after"]);
+    expect(await storeAll(fake, [], "two")).toEqual(["one", "three", "four", "as it returns", "after"]);
+    expect(items(layer)?.at(-1)).toEqual(["two", "failed"]);
+  });
+
+  it("an answer lost in a break: the message goes again under its id, before those written since, also when the link drops again", async () => {
+    vi.useFakeTimers();
+    const { fake, layer } = await connected();
+    void layer.chat.send(KEY, { text: "one" }, "c1");
+    void layer.chat.send(KEY, { text: "two" }, "c2");
+    // The hub took the first, and the link went with its answer.
+    seen.add(fake.of("chat_send")[0]);
+    drop(fake);
+    fake.of("chat_send")[0]?.answer(err("disconnected"));
+    await vi.advanceTimersByTimeAsync(0);
+    void layer.chat.send(KEY, { text: "three" }, "c3");
+    await vi.advanceTimersByTimeAsync(0);
+    fake.send(live());
+    fake.send(snapshot(9));
+    drop(fake);
+    fake.of("chat_send").at(-1)?.answer(err("disconnected"));
+    seen.add(fake.of("chat_send").at(-1));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(items(layer)?.slice(-3)).toEqual([["c1", "reconnecting"], ["c2", "queued"], ["c3", "queued"]]);
+    fake.send(live());
+    fake.send(snapshot(10));
+    expect(await storeAll(fake, ["one"])).toEqual(["one", "two", "three"]);
+    expect(sentIds(fake)).toEqual(["c1", "c1", "c1", "c2", "c3"]);
+    expect(items(layer)?.slice(-3)).toEqual([["m3", "sent"], ["m4", "sent"], ["m5", "sent"]]);
+  });
+
   it("a message still refused when its tries are used up says it wasn't sent, and Resend sends it", async () => {
     vi.useFakeTimers();
     const { fake, layer } = await connected();
