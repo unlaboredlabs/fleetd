@@ -137,8 +137,8 @@ export interface FactoryHub {
   readonly url: string;
   /** A new key; `human`: a person's device key, which /app takes. */
   readonly key: (opts: { readonly name: string; readonly role: "read" | "operate" | "admin"; readonly human?: boolean }) => Promise<string>;
-  /** A join code for a machine called `machineId`: what `fleetd node join --token` takes. */
-  readonly enrol: (machineId: string) => Promise<string>;
+  /** A join code for a machine called `machineId`: what `fleetd node join --token` takes. `mac`: one for the agents' Mac. */
+  readonly enrol: (machineId: string, mac?: boolean) => Promise<string>;
 }
 
 /**
@@ -173,8 +173,8 @@ export async function startHub(dir: string, host = "127.0.0.1", reusePort?: numb
       cli("hub", "key", "create", ...(human === true ? ["--human"] : []), "--name", name, "--role", role, "--machines", "*", "--out", out);
       return fs.readFileSync(out, "utf8").trim();
     },
-    enrol: async (machineId) => {
-      const token = /FLEETD_JOIN_CODE=(\S+)/u.exec(cli("pair", "--worker", machineId))?.[1];
+    enrol: async (machineId, mac = false) => {
+      const token = /FLEETD_JOIN_CODE=(\S+)/u.exec(cli("pair", "--worker", machineId, ...(mac ? ["--mac"] : [])))?.[1];
       check(token, "pair --worker printed an enrollment code");
       return token!;
     },
