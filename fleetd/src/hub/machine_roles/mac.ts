@@ -1,13 +1,17 @@
-// The agents' Mac (D298) as the hub sees it: the machine whose node lists
-// `agents_mac` (a tool, never a runner), the admin's "Agents may use this Mac" switch, and where agents' `mac` calls
+// The agents' Mac (D298) as the hub sees it: a machine whose node lists `agents_mac` (a tool, never a runner) and that
+// the workspace made its agents' Mac, the admin's "Agents may use this Mac" switch, and where agents' `mac` calls
 // go: `macFor`. Every project's agents may use it; projects never.
+//
+// The node's `agents_mac` says the machine can be the agents' Mac; the workspace says whether it is (link/server.ts
+// `welcome`): by a join code made for that while no other machine is it, or by an owner's or admin's word
+// (machine_roles_set with `macTool: true`). A machine that is stays it.
 //
 // A Mac that runs agents (its node lists `own_mac`) lends its own agents its tool too, and only them: an agent there
 // uses that Mac, whatever else joined; an agent on any other machine uses the agents' Mac, as before. So a workspace
 // whose only machine is a Mac gets simulators and Xcode builds with no second Mac, and no machine's agents reach
 // another's own Mac.
 import type { MacTool } from "../../shared/contracts.ts";
-import { CAP_MAC_TOOL, CAP_OWN_MAC } from "../../shared/screens_wire.ts";
+import { CAP_AGENTS_MAC, CAP_MAC_TOOL, CAP_OWN_MAC } from "../../shared/screens_wire.ts";
 import type { Hub } from "../api/hub.ts";
 import { link } from "../link/index.ts";
 import { store } from "../store/hub_store.ts";
@@ -16,8 +20,21 @@ import { settingsPath } from "../../shared/settings_path.ts";
 import { macLoginSummary } from "../outage/rules.ts";
 import { clipChars as clip } from "../../shared/text.ts";
 
-/** Whether `m` is the agents' Mac, by what its node last said at its hello. */
+/** Whether `m` is the agents' Mac, as the workspace keeps it. */
 export const isAgentsMac = (hub: Hub, m: string) => store(hub).machineGet(m)?.agentsMac === true;
+
+/** Whether a machine other than `m` is the workspace's agents' Mac. */
+export const anotherMac = (hub: Hub, m: string) => store(hub).machinesList().some((x) => x.machineId !== m && x.agentsMac === true);
+
+/** The machines whose linked node offers to be the agents' Mac (lists `agents_mac`) and that aren't it, by id. */
+export const offeringMac = (hub: Hub): string[] =>
+  store(hub)
+    .machinesList()
+    .filter((m) => m.agentsMac !== true && link(hub).can(m.machineId, CAP_AGENTS_MAC))
+    .map((m) => m.machineId);
+
+/** What a person or a bot is told of a machine whose node offers to be the agents' Mac while the workspace hasn't made it that. */
+export const offersMac = (m: string) => `${m} offers to be the agents' Mac and isn't yet: an owner or admin makes it that with machine_roles_set {"machineId": "${m}", "macTool": true}.`;
 
 /** The machine agents' `mac` calls go to: the online agents' Mac whose node lists `mac_tool`, while the switch is on. */
 export function macMachine(hub: Hub): string | undefined {

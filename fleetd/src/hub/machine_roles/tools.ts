@@ -8,11 +8,14 @@ import { leads } from "../leads/index.ts";
 import { readable, requireRole } from "../api/grants.ts";
 import type { Caller, Registry } from "../api/registry.ts";
 import { allows } from "../auth/index.ts";
+import { allowsEverywhere } from "../auth/allows.ts";
+import { link } from "../link/index.ts";
+import { CAP_AGENTS_MAC } from "../../shared/screens_wire.ts";
 import { bestWorker } from "../projects/discover.ts";
 import { slots } from "../slots/index.ts";
 import { store } from "../store/hub_store.ts";
 import { retentionOn } from "../browser/store.ts";
-import { isAgentsMac, tool } from "./mac.ts";
+import { anotherMac, isAgentsMac, offeringMac, offersMac, tool } from "./mac.ts";
 import { entry, rolesOn, runnerOn, runners, setRoles, setToolOn } from "./places.ts";
 import { register as registerScreens } from "./screens.ts";
 import { phoneOf, register as registerPhone } from "./iphone.ts";
@@ -40,12 +43,32 @@ function machineRoles(hub: Hub, caller: Caller) {
     .filter((r) => readable(caller, r.runner.machineId))
     .map((r) => forCaller(hub, caller, entry(r)));
   const best = bestWorker(hub);
+  const offers = offeringMac(hub).find((m) => readable(caller, m));
   return {
     machines,
     ...(best ? { best } : {}),
     retention: retentionOn(hub.db.conn),
-    ...(machines.length === 0 ? { next: "No computer has joined yet: add one with fleetd machine add, or run agents in hosted sandboxes by connecting a provider (sandbox_connect)." } : {}),
+    ...(machines.length === 0
+      ? { next: "No computer has joined yet: add one with fleetd machine add, or run agents in hosted sandboxes by connecting a provider (sandbox_connect)." }
+      : offers !== undefined
+        ? { next: offersMac(offers) }
+        : {}),
   };
+}
+
+/**
+ * Whether an owner's or admin's word makes `m` the agents' Mac (`machine_roles_set` with `macTool: true`): its node
+ * offers to be it, and no other machine of the workspace is. False when its node offers no such thing.
+ */
+function mayUseAsMac(hub: Hub, caller: Caller, m: string): boolean {
+  if (!link(hub).can(m, CAP_AGENTS_MAC)) return false;
+  if (!allowsEverywhere(caller, "admin")) {
+    throw new ToolError("forbidden", `Making ${m} the agents' Mac is for the workspace's owners and admins.`, "Ask an owner or admin of the workspace, or use an Admin key for all machines.");
+  }
+  if (anotherMac(hub, m)) {
+    throw new ToolError("invalid", `This workspace has an agents' Mac already, so ${m} doesn't become one.`, `Remove the old one first (${settingsPath()} › Machines › the Mac › Remove), then call this again.`);
+  }
+  return true;
 }
 
 function machineRolesSet(
@@ -65,7 +88,9 @@ function machineRolesSet(
   const m = input.machineId;
   requireRole(caller, "admin", m);
   if (!store(hub).machineGet(m)) throw new ToolError("not_found", `No machine ${m}.`, "machine_roles lists the machines.");
-  const agentsMac = isAgentsMac(hub, m);
+  // A machine whose node offers to be the agents' Mac becomes it here, by an owner's or admin's word.
+  const made = input.macTool === true && !isAgentsMac(hub, m) && mayUseAsMac(hub, caller, m);
+  const agentsMac = made || isAgentsMac(hub, m);
   if (input.macTool !== undefined && !agentsMac) {
     throw new ToolError(
       "invalid",
@@ -73,10 +98,11 @@ function machineRolesSet(
       `${settingsPath()} › Machines › Add machine › A Mac for agents joins one.`,
     );
   }
-  if (agentsMac && input.roles?.includes("agents")) {
+  // One whose node offers to be it is a tool as well, whether the workspace made it the agents' Mac or not.
+  if (input.roles?.includes("agents") && (agentsMac || link(hub).can(m, CAP_AGENTS_MAC))) {
     throw new ToolError(
       "invalid",
-      `${m} is the agents' Mac: a tool for agents on other machines, so it never runs agents or leads itself.`,
+      agentsMac ? `${m} is the agents' Mac: a tool for agents on other machines, so it never runs agents or leads itself.` : `${m} is set up as a Mac for agents' commands, so it never runs agents or leads itself.`,
       "Run agents on another machine; they use this Mac with `mac run` and `mac sim`.",
     );
   }
@@ -88,6 +114,10 @@ function machineRolesSet(
   }
   if (input.phone !== undefined && runnerOn(hub, m)?.runner.lendsSims !== true) {
     throw new ToolError("invalid", `${m} isn't a Mac that lends to agents, so it has no iPhone to lend.`, "plug the iPhone into the agents' Mac, or a Mac that runs agents");
+  }
+  if (made) {
+    const stored = store(hub).machineGet(m);
+    if (stored) store(hub).machineUpsert({ ...stored, agentsMac: true });
   }
   const [before, after] = hub.db.transaction((c) => {
     if (input.macTool !== undefined) setToolOn(c, input.macTool);
@@ -113,7 +143,9 @@ function machineRolesSet(
   const row = runnerOn(hub, m);
   if (!row) throw new ToolError("not_found", `No machine ${m}.`);
   let next: string | undefined;
-  if (before.agents && !after.agents) {
+  if (made) {
+    next = `${m} is the agents' Mac now: agents' mac commands run there.`;
+  } else if (before.agents && !after.agents) {
     void leads(hub).onMachineUnavailable(m).catch((error) => console.warn(`machine_roles: lead move off ${m} failed:`, error));
     next = `${m} takes no new agents: running agents finish their work, and leads running there carry on on another machine.`;
   } else if (!before.agents && after.agents) {

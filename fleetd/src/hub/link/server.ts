@@ -540,11 +540,12 @@ export class Link {
     if (hello.protocol !== PROTOCOL_VERSION) {
       throw new Refused(CLOSE.PROTOCOL_MISMATCH, protocolBehind(PROTOCOL_VERSION, hello.protocol));
     }
-    this.authenticate(state, hello);
-    this.welcome(ws, state, hello);
+    this.welcome(ws, state, hello, this.authenticate(state, hello));
   }
 
-  private authenticate(state: LinkSocket, hello: NodeHello): void {
+  /** Enrolls the node with its code, or holds its key against the enrolled one. Whether it enrolled with a code made
+   * for the agents' Mac. */
+  private authenticate(state: LinkSocket, hello: NodeHello): boolean {
     const { machineId } = hello;
     const nodes = this.hub.auth.nodes;
     // Checked before the token, so a bad signature cannot burn someone's enroll token.
@@ -560,7 +561,7 @@ export class Link {
           if (hello.name === machineId) hello.name = settled;
           hello.machineId = settled;
         }
-        return;
+        return nodes.madeForMac(hello.enrollToken);
       } catch (error) {
         if (error instanceof Unauthorized) throw new Refused(CLOSE.UNAUTHORIZED, error.reason());
         console.error("node link: enroll token check failed:", error);
@@ -588,9 +589,11 @@ export class Link {
         console.warn(`node link: could not record ${machineId}'s fingerprint:`, error);
       }
     }
+    return false;
   }
 
-  private welcome(ws: Socket, state: LinkSocket, hello: NodeHello): void {
+  /** `forMac`: the node enrolled just now, with a code an owner or admin made for the agents' Mac. */
+  private welcome(ws: Socket, state: LinkSocket, hello: NodeHello, forMac: boolean): void {
     const { machineId } = hello;
     const caps = hello.capabilities ?? [];
     const id = ++this.nextLinkId;
@@ -604,12 +607,17 @@ export class Link {
     state.id = id;
     if (previous) this.close(previous.ws, previous.state, CLOSE.REPLACED, "a newer link for this machine took over");
 
-    const agentsMac = caps.includes(CAP_AGENTS_MAC);
     const hubStore = store(this.hub);
     let lastSlept: Machine["lastSlept"];
     let claudeLogin: Machine["claudeLogin"];
+    // The capability says the node can be the agents' Mac; the workspace says whether it is. A machine that is stays it;
+    // one becomes it by joining with a code made for that while no other machine is, or by an admin's word
+    // (machine_roles_set), never by what its hello lists.
+    let agentsMac = false;
     try {
-      ({ lastSlept, claudeLogin } = hubStore.machineGet(machineId) ?? {});
+      const stored = hubStore.machineGet(machineId);
+      ({ lastSlept, claudeLogin } = stored ?? {});
+      agentsMac = caps.includes(CAP_AGENTS_MAC) && (stored?.agentsMac === true || (forMac && !hubStore.machinesList().some((m) => m.machineId !== machineId && m.agentsMac === true)));
     } catch {}
     // Keys in the Rust struct's order, absent ones left out, so rows read the same.
     const machine: Record<string, unknown> = {
@@ -656,7 +664,7 @@ export class Link {
       state.inflater = new Inflater(MAX_INFLATED);
     }
     state.detach = this.commands.attach(machineId, id, (frame) => this.write(ws, state, frame));
-    state.sessions = { linkId: id, send: (frame) => this.write(ws, state, frame) };
+    state.sessions = { linkId: id, send: (frame) => this.write(ws, state, frame), ...(caps.includes(CAP_AGENTS_MAC) ? { toolOnly: true } : {}) };
     try {
       executorsOf(this.hub).attach(machineId, state.sessions);
     } catch (error) {

@@ -13,7 +13,8 @@ import { ToolError } from "../../shared/errors.ts";
 import { CAP_ALLOWED_ONLY } from "../../shared/node_link.ts";
 import type { Hub } from "../api/hub.ts";
 import { requireRole } from "../api/grants.ts";
-import type { Registry } from "../api/registry.ts";
+import type { Caller, Registry } from "../api/registry.ts";
+import { allows } from "../auth/allows.ts";
 import { requireHuman, unknownProject } from "../leads/seams.ts";
 import { store } from "../store/hub_store.ts";
 import { ClaudeAccountStore, isRefusal, launchAccount } from "../claude_accounts/index.ts";
@@ -52,22 +53,27 @@ export const importPorts = (hub: Hub): { turn: Turn } => hub.area("memory_import
 export const exportPrompt = (hub: Hub) => prompts(hub.db).current().render("memory.export", {});
 
 /**
- * Where the turn runs: any live project of the hub, the first on a node that can hold the turn to no tools.
- * Refused on a hub with none, and while none is on such a node.
+ * Where the turn runs: any live project of the hub on a machine the caller operates, the first on a node that can hold
+ * the turn to no tools. Refused on a hub with none, for a caller who operates none of their machines, and while none
+ * is on such a node.
  */
-function place(hub: Hub): ProjectRef {
-  const live = store(hub)
+function place(hub: Hub, caller: Caller): ProjectRef {
+  const all = store(hub)
     .projectsShown()
     .filter((p) => p.archivedAt === undefined)
     .map((p) => ({ machineId: p.machineId, projectId: p.projectId }));
-  const first = live[0];
-  if (!first) {
+  if (!all[0]) {
     throw new ToolError(
       "invalid",
       "Import memory runs in one of your bots, and there is none yet.",
       NO_PROJECT_FIX,
       "no_project",
     );
+  }
+  const live = all.filter((r) => allows(caller, "operate", r.machineId));
+  const first = live[0];
+  if (!first) {
+    throw new ToolError("forbidden", "Import memory runs on a bot's machine, and you operate none of this workspace's.", "Ask an owner or admin for Operate on a bot's machine, then try again.");
   }
   const ports = refreshPorts(hub);
   const found = live.find((r) => ports.can(r.machineId, CAP_ALLOWED_ONLY));
@@ -88,8 +94,8 @@ export function importPrompts(hub: Hub, memory: string, text: string): [string, 
   return [rules, importMessage(memory, text, fence)];
 }
 
-/** The person's import of `text`: the turn, then its entries written to their memory. */
-export async function importMemory(hub: Hub, you: You, by: string, text: string, using: Turn = importPorts(hub).turn): Promise<MemoryImportOutput> {
+/** The person's import of `text` from `caller`, their device: the turn, then its entries written to their memory. */
+export async function importMemory(hub: Hub, you: You, caller: Caller, text: string, using: Turn = importPorts(hub).turn): Promise<MemoryImportOutput> {
   const memory = Memory.of(hub);
   const t = youTarget(you);
   if (!t) {
@@ -100,7 +106,7 @@ export async function importMemory(hub: Hub, you: You, by: string, text: string,
     );
   }
   const person = t.person;
-  const r = place(hub);
+  const r = place(hub, caller);
   const setup = new ClaudeAccountStore(hub.db).setup();
   const ports = refreshPorts(hub);
   const account = launchAccount(setup, person === undefined ? { hub: true } : { person }, r.machineId, () =>
@@ -137,7 +143,7 @@ export async function importMemory(hub: Hub, you: You, by: string, text: string,
   const entries = parse(reply);
   if (!entries) throw new ToolError("failed", "The model's answer couldn't be read as memory entries. Nothing was added.", "Try again.");
   const { added, skipped, chars: finalChars, cap } = write(hub, person, entries);
-  if (added.length > 0) changed(hub, undefined, undefined, by);
+  if (added.length > 0) changed(hub, undefined, undefined, caller.name);
   const full = skipped.filter((s) => s.why === "full").length;
   const next =
     added.length === 0 && full === 0
@@ -204,7 +210,7 @@ export function registerImportAndRefresh(tools: Registry): void {
         next: "Copy the prompt into your other assistant, then call again with its answer as text.",
       };
     }
-    return importMemory(hub, you, caller.name, text);
+    return importMemory(hub, you, caller, text);
   });
 
   tools.add("memory_refresh_run", async (hub, caller, input) => {

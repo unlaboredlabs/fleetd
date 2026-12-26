@@ -102,3 +102,59 @@ test("a lead unshares, shares with all, and is refused another bot's variable, i
   const task: LeadCaller = { ...lead(), agent: { kind: "task", taskId: "T7" } };
   expect((await refused(share({ name: "TOKEN", bots: ["Blog"] }, task))).code).toBe("forbidden");
 });
+
+test("a person shares a variable only with bots they operate; bots that have it keep it, and taking one away asks nothing more", async () => {
+  const FAR: ProjectRef = { machineId: "m2", projectId: "p9" };
+  const at = new Date(k.clock.now()).toISOString();
+  store(k.hub).machineUpsert({ machineId: "m2", name: "m2", nodeVersion: "1", status: "online", lastSeenAt: at, boxPubKey: k.node.pub } as never);
+  store(k.hub).projectsUpsertMany("m2", [{ ...FAR, title: "Far", workspaceRoot: "/srv/p9", lastActivityAt: at, threads: { failed: 0, idle: 0, running: 0, waiting: 0 } } as never]);
+  // Bo operates the variable's own machine alone.
+  const bo = k.device([{ role: "operate", machines: [M] }], k.member.personId, "bo-laptop");
+  const id = await save({ ...PROJECT, envName: "TOKEN", sealed: k.sealToHub({ value: VALUE }) });
+  const usedBy = () => k.v.store.get(id)!.meta.usedBy;
+  const set = (u: unknown, as = bo) => k.call(as, "vault_save", { itemId: id, usedBy: u });
+  const no = async (p: Promise<unknown>) => (({ code, message }) => [code, message])(await refused(p));
+  const far = ["forbidden", "You can't share TOKEN with Far: that needs Operate on its machine."];
+  const every = ["forbidden", "You can't share TOKEN with all bots: that needs Operate on every machine."];
+
+  // A bot on that machine, never one elsewhere, never every bot; alone or with another change.
+  await set([OTHER]);
+  expect(await no(set([OTHER, FAR]))).toEqual(far);
+  expect(await no(set("all"))).toEqual(every);
+  expect(await no(k.call(bo, "vault_save", { itemId: id, secret: true, usedBy: [OTHER, FAR] }))).toEqual(far);
+  expect(usedBy()).toEqual([OTHER]);
+  // A new variable saved with who uses it is refused whole.
+  const fresh = k.call(bo, "vault_save", { kind: "env", scope: "project", ...PROJECT, envName: "WIDE", sealed: k.sealToHub({ value: VALUE }), usedBy: "all" });
+  expect((await no(fresh))[0]).toBe("forbidden");
+  expect(k.v.store.select("env_name = 'WIDE'", [])).toEqual([]);
+
+  // What someone who operates both machines shared stays as Bo changes the rest, and Bo takes any of it away.
+  await set([FAR], k.ownerDevice);
+  await set([OTHER, FAR]);
+  expect(usedBy()).toEqual([OTHER, FAR]);
+  await set([FAR]);
+  await set([]);
+  expect(usedBy()).toBeUndefined();
+  // Out of every bot into the bots named: each had it already.
+  await set("all", k.ownerDevice);
+  await set([FAR]);
+  expect(usedBy()).toEqual([FAR]);
+  await set([]);
+
+  // The bot's lead shares its own variable with a bot on another machine and with every bot.
+  expect(await share({ name: "TOKEN", bots: ["Far"] })).toMatchObject({ usedBy: [FAR] });
+  expect(await share({ name: "TOKEN", bots: ["Far"], unshare: true })).toMatchObject({ usedBy: [] });
+  expect(await share({ name: "TOKEN", all: true })).toMatchObject({ usedBy: "all" });
+  expect(await share({ name: "TOKEN", all: true, unshare: true })).toMatchObject({ usedBy: [] });
+
+  // Undo of the lead's unshare gives the variable back to Far: a person's who operates Far's machine. Undo of its
+  // share takes it away, which asks nothing more.
+  const [shared, unshared] = lines(PROJECT).filter((d) => d.label?.endsWith("with Far"));
+  const undo = (as: typeof bo, messageId: unknown) => k.call(as, "project_setup_undo", { projectRef: PROJECT, messageId });
+  expect(await no(undo(bo, unshared!.setupId))).toEqual(far);
+  expect(usedBy()).toBeUndefined();
+  expect(await undo(k.ownerDevice, unshared!.setupId)).toEqual({ ok: true });
+  expect(usedBy()).toEqual([FAR]);
+  expect(await undo(bo, shared!.setupId)).toEqual({ ok: true });
+  expect(usedBy()).toBeUndefined();
+});

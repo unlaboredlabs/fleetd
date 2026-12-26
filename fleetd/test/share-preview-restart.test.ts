@@ -61,6 +61,8 @@ afterEach(async () => {
 
 function rig() {
   const k = testHub();
+  // The workspace's own box key, which a hub with a home keeps there.
+  k.hub.area("box_key", () => crypto.getRandomValues(new Uint8Array(32)));
   const home = tempHome();
   const hosts = join(home.dir, "hosts");
   const cwd = join(home.dir, "worktree");

@@ -124,7 +124,7 @@ export function mint(home: string | undefined, name: string | undefined, role: R
 export async function pairCommand(argv: string[]): Promise<CliResult> {
   const usage = (m: string) => err(2, `fleetd: ${m}\n\nusage:\n${PAIR_USAGE}`);
   const v = parse(argv, {
-    options: { name: "str", "no-qr": "bool", role: "str", worker: "str", "worker-codes": "bool", "worker-revoke": "str" },
+    options: { mac: "bool", name: "str", "no-qr": "bool", role: "str", worker: "str", "worker-codes": "bool", "worker-revoke": "str" },
     positionals: false,
   });
   if (v instanceof ArgError) return usage(v.message);
@@ -145,20 +145,22 @@ export async function pairCommand(argv: string[]): Promise<CliResult> {
   const machine = v.str("worker");
   if (machine !== undefined) {
     if (v.has("role") || v.flag("no-qr")) return usage("--worker joins a machine and takes no --role or --no-qr");
-    return attempt(() => workerCommand(undefined, machine));
+    return attempt(() => workerCommand(undefined, machine, v.flag("mac")));
   }
+  if (v.flag("mac")) return usage("--mac goes with --worker: the code is for the agents' Mac");
   const roleText = v.str("role");
   const role = roleText === undefined ? "admin" : roleText;
   if (role !== "read" && role !== "operate" && role !== "admin") return usage("--role must be read, operate or admin");
   return attempt(() => describe(mint(undefined, v.str("name"), role), !v.flag("no-qr")));
 }
 
-/** The line a new worker runs to join, with a one-time enroll code for `machine`. */
-export function workerCommand(home: string | undefined, machine: string): string {
+/** The line a new worker runs to join, with a one-time enroll code for `machine`. `mac`: the code and its line are for
+ * the agents' Mac. */
+export function workerCommand(home: string | undefined, machine: string, mac = false): string {
   if (!isMachineId(machine)) throw new Error(`'${machine}' is not a machine id ([a-z0-9-]{1,32})`);
   const dir = resolveHome(home);
-  const join = workerJoin(dir, machine, false, false);
-  let text = `On ${machine}, run:\n\n  ${join.line}\n\nThe code works once, until ${untilWords(join.expiresAt)}. ${machine} must reach the workspace at that address: the join sets up what its agents need.\n`;
+  const join = workerJoin(dir, machine, false, mac);
+  let text = `On ${machine}, run:\n\n  ${join.line}\n\nThe code works once, until ${untilWords(join.expiresAt)}. ${machine} must reach the workspace at that address: the join sets up ${mac ? "it as the agents' Mac" : "what its agents need"}.\n`;
   const note = workerReachNote(join.hub);
   if (note !== undefined) text += `\n${note}\n`;
   return text;
@@ -225,14 +227,15 @@ export function revokeWorkerCode(home: string | undefined, id: string): string {
 export type WorkerJoin = { hub: string; code: string; expiresAt: string; gitIdentity?: string; line: string };
 
 /** Mints the one-time code `fleetd pair --worker` prints, and the line that installs fleetd and joins with it. With no
- * `machine`, the computer that runs the line joins under its own name, made unique in the hub. */
+ * `machine`, the computer that runs the line joins under its own name, made unique in the hub. `mac`: the code and its
+ * line are for the agents' Mac. */
 export function workerJoin(home: string, machine: string | undefined, rejoin: boolean, mac: boolean): WorkerJoin {
   const setup = readSetup(home);
   const urls = localHubUrls(home);
   const db = openHub(home);
   let token;
   try {
-    token = createEnrollToken(db, machine);
+    token = createEnrollToken(db, machine, mac);
   } finally {
     db.conn.close();
   }

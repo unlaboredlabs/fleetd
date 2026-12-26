@@ -11,7 +11,7 @@ import { start } from "../src/hub/work/loops.ts";
 import { type WorkScope } from "../src/hub/work/store.ts";
 import { settle } from "../src/hub/work/tools.ts";
 import type { HubEventType, ProjectRef, Task, WorkClaimInput } from "../src/shared/contracts.ts";
-import { AT, key, kit } from "./work-kit.ts";
+import { AT, key, kit, project } from "./work-kit.ts";
 
 const REMOTE = "git@gitlab.example.com:acme/shop.git";
 const SHA = "0123456789abcdef0123456789abcdef01234567";
@@ -123,6 +123,30 @@ test("a call names a repo or a known bot; work_done ends the owner's claim and a
   expect([dropped.claim.state, dropped.claim.end.reason]).toEqual(["released", "done in another PR"]);
   expect(await k.refused(laptop, "work_done", { claimId: "C9", outcome: "dropped" })).toBe("not_found");
   expect((await eventsOf(k.hub, "work.ended")).length).toBe(2);
+});
+
+test("a person ends another key's claim only where they may operate; a claim of no bot's, only when that is everywhere", async () => {
+  const k = rig();
+  const far: ProjectRef = { machineId: "m2", projectId: "far" };
+  for (const r of [shopRef, far]) {
+    project(k.hub, r);
+    work(k.hub).bindProject(r, shop);
+  }
+  const [robot, ada] = [operate("robot"), operate("ada-desk", true)];
+  const cy: Caller = { ...operate("cy-desk", true), grants: [{ role: "operate", machines: ["devbox"] }, { role: "read", machines: ["m2"] }] };
+  const claimed = async (by: Caller, title: string, projectRef?: ProjectRef): Promise<string> =>
+    (await k.ok(by, "work_claim", { ...(projectRef ? { projectRef } : { repo: REMOTE }), title })).claim.claimId;
+  const [there, here, nowhere, own] = [await claimed(robot, "dark mode toggle", far), await claimed(robot, "search box", shopRef), await claimed(robot, "payment form"), await claimed(cy, "footer links")];
+  const done = async (by: Caller, claimId: string) => {
+    const out = await k.call(by, "work_done", { claimId, outcome: "dropped" });
+    return "error" in out ? (out.error.kind === "tool" ? [out.error.error.code, out.error.error.message, out.error.error.fix] : [out.error.kind]) : (out.output as { claim: { state: string } }).claim.state;
+  };
+  expect((await done(cy, there)).slice(0, 2)).toEqual(["forbidden", "This key has no operate grant on machine m2."]);
+  expect(await done(cy, nowhere)).toEqual(["forbidden", `${nowhere} is held by another key.`, "Only its owner, or a person's human key that may operate every machine, can end it."]);
+  expect([work(k.hub).get(there)?.state, work(k.hub).get(nowhere)?.state]).toEqual(["active", "active"]);
+  // Where they may operate, and their own; a person who may operate everywhere ends the others.
+  for (const id of [here, own]) expect(await done(cy, id)).toBe("released");
+  for (const id of [there, nowhere]) expect(await done(ada, id)).toBe("released");
 });
 
 test("a claim saved while another was checked refuses it", async () => {

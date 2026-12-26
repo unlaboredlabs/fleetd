@@ -72,8 +72,8 @@ export type ImportSummary = {
   tables: number;
   rows: number;
   files: { area: HubExportArea; files: number; bytes: number }[];
-  /** The machines to join again. */
-  machines: HubExportMachine[];
+  /** The machines to join again; `mac`: the file's agents' Mac, which a join code made for that brings back as it. */
+  machines: (HubExportMachine & { mac?: true })[];
   people: { personId: string; name: string; role: string }[];
   secrets: boolean;
   /** What the file held that wasn't loaded, a line each. */
@@ -130,6 +130,43 @@ function refillChatFind(conn: Database): void {
 type Loader = (row: HubExportRow) => (null | number | string | Uint8Array)[];
 
 const yieldTick = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+/**
+ * A machine as an import takes it, whatever the file says of it: its id and name as an offline machine, with no box
+ * key and no flag of its own (the agents' Mac, a runner, a Claude login). It joins again under its id, and its node's
+ * hello says the rest.
+ */
+export function joinsAgain(machineId: unknown, data: string): string {
+  let m: Record<string, unknown> | null;
+  try {
+    m = JSON.parse(data) as Record<string, unknown> | null;
+  } catch {
+    throw damaged("a row of machines doesn't read as a machine");
+  }
+  const text = (v: unknown, or: string) => (typeof v === "string" ? v : or);
+  const id = text(machineId, "");
+  return JSON.stringify({ machineId: id, name: text(m?.name, id), status: "offline", lastSeenAt: text(m?.lastSeenAt, new Date(0).toISOString()), nodeVersion: text(m?.nodeVersion, "") });
+}
+
+/** Whether the file's row of a machine says it was the workspace's agents' Mac: the code it joins again with is one made for that. */
+function wasMac(data: unknown): boolean {
+  try {
+    return typeof data === "string" && (JSON.parse(data) as { agentsMac?: unknown } | null)?.agentsMac === true;
+  } catch {
+    return false;
+  }
+}
+
+/** The loader of the machines table: each row as `joinsAgain` writes it, the file's agents' Mac noted in `macs`. */
+function machineLoader(t: HubExportTable, load: Loader, macs: Set<string>): Loader {
+  const [id, data] = [t.columns.indexOf("machine_id"), t.columns.indexOf("data")];
+  return (row) => {
+    const values = load(row);
+    if (wasMac(row.data)) macs.add(String(row.machine_id));
+    if (typeof values[data] === "string") values[data] = joinsAgain(values[id], values[data]);
+    return values;
+  };
+}
 
 /** How a row of `t` becomes the values to insert, its secrets sealed to the new hub's keys. */
 function loader(t: HubExportTable, key: Uint8Array | undefined, target: TargetKeys | undefined): Loader {
@@ -265,6 +302,8 @@ export async function importHub(o: ImportOptions): Promise<ImportSummary> {
     if (sameSchema) writeFileSync(stagePath, hub.conn.serialize(), { mode: 0o600 });
     const staged = new Database(stagePath, { create: true, strict: true });
     const loaded = new Map<string, number>();
+    // The machines the file says were its workspace's agents' Mac.
+    const macs = new Set<string>();
     let copied: { name: string; rows: number }[] = [];
     let people: { personId: string; name: string; role: string }[] = [];
     try {
@@ -310,7 +349,8 @@ export async function importHub(o: ImportOptions): Promise<ImportSummary> {
                 buf: new Array<null | number | string | Uint8Array>(batchSize * t.columns.length),
               }
             : undefined;
-        tables.set(t.name, { t, insert, ...(batchInsert ? { batchInsert } : {}), load: loader(t, key, target) });
+        const load = loader(t, key, target);
+        tables.set(t.name, { t, insert, ...(batchInsert ? { batchInsert } : {}), load: t.name === "machines" ? machineLoader(t, load, macs) : load });
         for (const p of t.parts) parts.set(p.path, { table: t.name, ...p });
       }
       const files = new Map(manifest.files.flatMap((a) => a.files.map((f) => [f.path, f] as const)));
@@ -469,7 +509,7 @@ export async function importHub(o: ImportOptions): Promise<ImportSummary> {
       tables: copied.length,
       rows: copied.reduce((sum, c) => sum + c.rows, 0),
       files: manifest.files.map((a) => ({ area: a.area, files: a.files.length, bytes: a.files.reduce((sum, f) => sum + f.bytes, 0) })),
-      machines: manifest.machines,
+      machines: manifest.machines.map((m) => ({ machineId: m.machineId, name: m.name, ...(macs.has(m.machineId) ? { mac: true as const } : {}) })),
       people,
       secrets: key !== undefined,
       skipped,

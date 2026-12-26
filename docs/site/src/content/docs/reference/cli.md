@@ -150,7 +150,7 @@ fleetd pair [--name <device>] [--role <read|operate|admin>] [--no-qr]
 Print the one command that connects another machine to this workspace to run agents, with a one-time code (good for 15 min).
 
 ```text
-fleetd pair --worker <machine-id>
+fleetd pair --worker <machine-id> [--mac]
 ```
 
 ### fleetd pair -\-worker-codes {#pair-worker-codes}

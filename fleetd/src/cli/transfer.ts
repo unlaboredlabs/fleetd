@@ -247,7 +247,7 @@ export async function importCommand(argv: string[]): Promise<CliResult> {
             "  Machines aren't carried. Join each one again under its id, so its bots find it: run this on",
             "  the workspace's machine, then the command it prints on that machine (with --rejoin when this",
             "  workspace answers at the old one's address).",
-            ...done.machines.map((m) => `    fleetd pair --worker ${m.machineId}${m.name && m.name !== m.machineId ? `    # ${m.name}` : ""}`),
+            ...done.machines.map((m) => `    fleetd pair --worker ${m.machineId}${m.mac ? " --mac" : ""}${m.name && m.name !== m.machineId ? `    # ${m.name}` : ""}`),
           ]
         : []),
       "  Keys and device sign-ins aren't carried. Sign in again with fleetd pair" + (others.length > 0 ? "; everyone else with an invite:" : "."),

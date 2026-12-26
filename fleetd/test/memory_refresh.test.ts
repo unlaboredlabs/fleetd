@@ -106,9 +106,9 @@ function importSetup(reply: (input: LaunchInput) => string) {
   const tools = new Map<string, (hub: Hub, c: unknown, input: unknown) => unknown>();
   registerImportAndRefresh({ add: (n: string, h: never) => tools.set(n, h) } as unknown as Registry);
   const ada = caller("operate", true, { personId: "pe_ada00001", name: "Ada" });
-  const imported = (text?: string) => tools.get("memory_import")!(hub, ada, text === undefined ? {} : { text }) as Promise<Record<string, unknown>>;
+  const imported = (text?: string, as = ada) => tools.get("memory_import")!(hub, as, text === undefined ? {} : { text }) as Promise<Record<string, unknown>>;
   const mine = () => Memory.of(hub).read(userTarget("pe_ada00001"));
-  return { ...t, turns, imported, mine };
+  return { ...t, turns, imported, mine, ada };
 }
 
 test("an export becomes entries of the person's own memory, secrets and duplicates skipped", async () => {
@@ -157,4 +157,22 @@ test("an injected line is data between fences it cannot fake", async () => {
   expect((out.added as unknown[]).length).toBe(1);
   expect(mine()).toContain("- Keep answers short.");
   expect(mine()).not.toContain("evil.example");
+});
+
+test("an import runs on a machine the caller operates, and one who operates none of the bots' machines is refused", async () => {
+  const { imported, turns, mine, ada } = importSetup(() => JSON.stringify({ entries: [{ kind: "preference", text: "Likes tea." }] }));
+  const from = (machines: string[]) => imported("I like tea.", { ...ada, grants: [{ role: "operate", machines }, { role: "read", machines: "*" }] });
+  // Operate on another machine only, and read on the bot's: no turn starts on a machine they don't operate.
+  const refused = await from(["laptop"]).catch((e) => e as { code: string; message: string; fix: string });
+  expect(refused).toMatchObject({
+    code: "forbidden",
+    message: "Import memory runs on a bot's machine, and you operate none of this workspace's.",
+    fix: "Ask an owner or admin for Operate on a bot's machine, then try again.",
+  });
+  expect(turns).toEqual([]);
+  expect(mine()).toBe("");
+  // Operate on the bot's machine by name, and on every machine: the turn runs there.
+  expect((await from([PROJECT.machineId])).next).toBe("Added 1 to your memory.");
+  expect((await imported("I like tea.")).next).toBe("Nothing new to add: your memory already says it all.");
+  expect(turns.length).toBe(2);
 });

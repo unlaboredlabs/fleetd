@@ -119,3 +119,26 @@ test("rotation rewraps every item under a new key, which then opens them alone",
   // The code saved before was the retired key's: it needs saving again.
   expect(status).toMatchObject({ keyId: "k2", keyMode: "file", recoverySaved: false, hubBoxKey: Buffer.from(k.hubPub()).toString("base64") });
 });
+
+test("an item's uses are shown where the key reads: those on its machines and those on none", async () => {
+  const desk = k.device([{ role: "operate", machines: [PROJECT.machineId] }], k.member.personId, "bo-desk");
+  const item = await save(k.ownerDevice, { kind: "login", label: "Shop", sites: ["shop.example"], sealed: k.sealToHub(LOGIN) });
+  for (const [machineId, projectId] of [[PROJECT.machineId, PROJECT.projectId], ["m2", "p9"]] as const) {
+    k.v.used({ atMs: k.clock.now(), itemId: item.itemId, action: "fill", outcome: "ok", machineId, projectId, data: {} });
+  }
+  type Entry = { itemId: string; action: string; machineId?: string };
+  const uses = (entries: Entry[]) => entries.filter((e) => e.itemId === item.itemId).map((e) => [e.action, e.machineId ?? null]);
+  const all = [["fill", "m2"], ["fill", PROJECT.machineId], ["create", null]];
+  const mine = [["fill", PROJECT.machineId], ["create", null]];
+  const got = (as: typeof desk) => k.call<{ activity: Entry[] }>(as, "vault_get", { itemId: item.itemId });
+  const audit = (as: typeof desk, input: Record<string, unknown> = {}) => k.call<{ entries: Entry[]; more: boolean }>(as, "vault_audit", input);
+  expect(uses((await got(desk)).activity)).toEqual(mine);
+  expect(uses((await audit(desk, { itemId: item.itemId })).entries)).toEqual(mine);
+  expect(uses((await audit(desk)).entries)).toEqual(mine);
+  // A page is of what the key reads, and says whether more follows.
+  expect(await audit(desk, { itemId: item.itemId, limit: 1 })).toMatchObject({ entries: [{ action: "fill", machineId: PROJECT.machineId }], more: true });
+  // A key that reads every machine sees them all.
+  expect(uses((await got(k.ownerDevice)).activity)).toEqual(all);
+  expect(uses((await audit(k.ownerDevice, { itemId: item.itemId })).entries)).toEqual(all);
+  expect(uses((await audit(k.ownerDevice)).entries)).toEqual(all);
+});

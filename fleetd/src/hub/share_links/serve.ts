@@ -2,7 +2,8 @@
 // every request whose Host is a preview's comes here and never to the workspace's own routes.
 //
 // The gate: a visitor needs the link's cookie, which only a one-time code at `/.fleetd/preview` sets, and a code only
-// a signed-in member's device gets (`share_link_open`). Each visit checks the link (open, the switch on) and the person
+// a signed-in member's device gets (`share_link_open`). The cookie is signed with a key made from the link's secret and
+// the workspace's own box key. Each visit checks the link (open, the switch on) and the person
 // (still a member). A visitor without the cookie gets a page that sends them to the fleetd app to sign in.
 //
 // The traffic: the workspace asks the link's machine to dial back (`preview_dial`, as a screen's relay asks its
@@ -10,9 +11,11 @@
 // `/preview/<token>`, a one-time token. Each link keeps a few such streams open for its HTTP requests (proxy.ts
 // Upstream), and each WebSocket (hot reload) gets one of its own.
 import type { Server } from "bun";
+import { createHmac } from "node:crypto";
 import { Duplex } from "node:stream";
 import type { Hub } from "../api/hub.ts";
 import { auditLog } from "../audit/store.ts";
+import { boxKey } from "../auth/box_key.ts";
 import type { RouteContext, Socket, SocketData, SocketHandler } from "../http/route.ts";
 import { link } from "../link/index.ts";
 import { people } from "../people/store.ts";
@@ -223,11 +226,11 @@ export async function servePreview(hub: Hub, req: Request, server: Server<Socket
     });
     return new Response(null, {
       status: 302,
-      headers: { location: safePath(url.searchParams.get("to")), "set-cookie": header(signCookie(l, person.personId, exp), exp, now, secure), "cache-control": "no-store" },
+      headers: { location: safePath(url.searchParams.get("to")), "set-cookie": header(signCookie(hub, l, person.personId, exp), exp, now, secure), "cache-control": "no-store" },
     });
   }
   const value = read(req.headers.get("cookie"), secure);
-  const pass = value === undefined ? undefined : verify(l.secret, name, value, now);
+  const pass = value === undefined ? undefined : verify(cookieKey(hub, l), name, value, now);
   if (!pass) return signIn(origin + url.pathname + url.search);
   const person = people(hub).get(pass.personId);
   if (!person || person.removedAt !== undefined) return notMember();
@@ -260,9 +263,11 @@ export async function servePreview(hub: Hub, req: Request, server: Server<Socket
   const answer = await upstreamOf(hub, l, origin).fetch(req);
   if (refreshDue(pass.expMs, now, l.expiresMs)) {
     const exp = cookieEnd(now, l.expiresMs);
-    answer.headers.append("set-cookie", header(signCookie(l, person.personId, exp), exp, now, secure));
+    answer.headers.append("set-cookie", header(signCookie(hub, l, person.personId, exp), exp, now, secure));
   }
   return answer;
 }
 
-const signCookie = (l: Held, personId: string, exp: number) => sign(l.secret, l.name, personId, exp);
+/** The cookie's key: made from the link's stored secret with the workspace's own key, kept in its home, so the row alone signs nothing. */
+const cookieKey = (hub: Hub, l: Held) => createHmac("sha256", boxKey(hub)).update(`fleetd share link cookie\0${l.secret}`).digest("base64url");
+const signCookie = (hub: Hub, l: Held, personId: string, exp: number) => sign(cookieKey(hub, l), l.name, personId, exp);

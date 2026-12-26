@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loginApprove, loginPoll, loginStart, logins, logout, MAX_PENDING_PER_ADDRESS } from "../src/hub/login/http.ts";
+import { loginApprove, loginPoll, loginStart, logins, logout, MAX_PENDING, MAX_PENDING_PER_ADDRESS } from "../src/hub/login/http.ts";
 import type { RouteContext } from "../src/hub/http/route.ts";
 import { loginCommand, logoutCommand, readSignIn, signInFile } from "../src/cli/login.ts";
 import { keyAndUrl, Refused } from "../src/cli/steer.ts";
@@ -149,6 +149,36 @@ test("one address keeps a few sign-ins waiting, its oldest making way: it can't 
   const theirs = await start("100.64.0.2");
   for (let i = 0; i < 10; i++) await start("100.64.0.1");
   expect(await poll(theirs)).toBe(200);
+});
+
+test("at the workspace's count of open sign-ins a start is still served: the oldest nobody allowed of the address with the most ends", () => {
+  const t = testHub({ host: "0.0.0.0" });
+  const all = logins(t.hub);
+  const now = () => t.clock.now();
+  const start = (ip: string) => {
+    t.clock.advance(1);
+    return all.start("laptop", now(), ip);
+  };
+  const open = (s: ReturnType<typeof start>) => s !== undefined && all.byDeviceCode(s.deviceCode, now()) !== undefined;
+  // One address holds its few, the oldest of all; the others hold two each, up to the count.
+  const most = Array.from({ length: MAX_PENDING_PER_ADDRESS }, () => start("100.64.0.1"));
+  const others: ReturnType<typeof start>[] = [];
+  for (let i = 0; all.pendingCount() < MAX_PENDING; i++) others.push(start(`100.64.1.${Math.floor(i / 2)}`));
+  expect(all.pendingCount()).toBe(MAX_PENDING);
+  // The second of the fullest address is allowed, and waits for its poll.
+  most[1]!.pending.answer = { allow: true, personId: "p1" as never, role: "admin" };
+
+  // A start from a new address takes the place of the fullest address's oldest; then of its next nobody allowed.
+  const [a, b] = [start("100.64.2.1"), start("100.64.2.2")];
+  expect([a, b].map(open)).toEqual([true, true]);
+  expect(most.map(open)).toEqual([false, true, false, true, true]);
+  expect(others.every(open)).toBe(true);
+  expect(all.pendingCount()).toBe(MAX_PENDING);
+
+  // Every open one allowed: none gives way, and a start waits.
+  for (const [, p] of (all as unknown as { byDevice: Map<string, { answer?: unknown }> }).byDevice) p.answer = { allow: true, personId: "p1", role: "admin" };
+  expect(start("100.64.2.3")).toBeUndefined();
+  expect(all.pendingCount()).toBe(MAX_PENDING);
 });
 
 test("--key-file wins over the sign-in, whose key goes to no other workspace", () => {
