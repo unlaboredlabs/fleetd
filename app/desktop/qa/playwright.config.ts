@@ -13,8 +13,6 @@ export default defineConfig({
   reporter: process.env.CI ? [["github"], ["list"]] : "list",
   projects: [
     { name: "screens", testMatch: ["screens.spec.ts", "platform.spec.ts", "asks.spec.ts"] },
-    // Not a check: the swipe's clips and frame timings, recorded on a Mac (swipeClip.spec.ts).
-    { name: "swipe-clip", testMatch: "swipeClip.spec.ts" },
     { name: "site", testMatch: "site.spec.ts" },
     { name: "showcase", testMatch: "showcase.spec.ts" },
   ],

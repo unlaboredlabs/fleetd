@@ -1,12 +1,12 @@
-// Connections (D653), as pure functions for both apps: what the sheet's Connected strip counts, the custom MCPs it
+// Connections (D653), as pure functions for both apps: the custom MCPs the sheet
 // lists (every server at no named entry's URL: the team's, and a bot's own), which bots use one in words, a Test's plain
 // result, a tailnet host (reached through the Tailscale connection with nothing extra), and the custom MCP form's draft
 // turned into the request main sends (mcp_server_set). A header's or variable's value is pasted in the form (main seals
 // it to the hub, which keeps it in the team vault) or a saved vault item; the hub seals it to the machines itself. Imports the hub's contract types and pure modules alone, so
 // the phone reads it as it is.
-import type { McpServer, McpServerSetInput, McpTestResult, McpValueSet, ProjectRef, TailnetState } from "../../../shared/contracts";
+import type { McpServer, McpServerSetInput, McpTestResult, McpValueSet, ProjectRef } from "../../../shared/contracts";
 import { onTailnet } from "../../../shared/claudeEndpoint";
-import { accountLabel, accountsOf, accountState, keptValue, NAMED, unnamed, type Named } from "../settings/namedServers";
+import { keptValue, unnamed } from "../settings/namedServers";
 
 /** A Test as the sheet keeps it: where it ran and what it found, or the call's own failure. */
 export type Tested = { readonly machineId: string; readonly result: McpTestResult } | { readonly error: string };
@@ -54,30 +54,6 @@ export const googleRows = (team: ReadonlyArray<McpServer>): McpServer[] => {
 
 /** What a connection is called: Google, or its address beside another account. */
 export const googleLabel = (server: McpServer, among: ReadonlyArray<McpServer>): string => (googleRows(among).length > 1 ? (server.oauth?.account ?? "Google") : "Google");
-
-export interface StripItem {
-  readonly key: string;
-  readonly label: string;
-  /** A named entry's mark; none for a custom MCP, shown by its initial. */
-  readonly named?: Named | undefined;
-  readonly tailscale?: true;
-  readonly google?: true;
-}
-
-/** What the Connected strip shows: each account of Google or a named service connected (two Notion accounts are two,
- * each by its name), Tailscale when it is, then the custom MCPs in use. */
-export const connectedOf = (team: ReadonlyArray<McpServer>, own: ReadonlyArray<McpServer>, tailnet: TailnetState | undefined): StripItem[] => [
-  ...team.filter((s) => s.provider !== undefined && accountState(s).kind === "connected").map((s) => ({ key: `google:${s.name}`, label: googleLabel(s, team), google: true as const })),
-  ...NAMED.flatMap((n) =>
-    accountsOf(n, team)
-      .filter((s) => accountState(s).kind === "connected")
-      .map((s) => ({ key: `${n.id}:${s.name}`, label: accountLabel(n, s, team), named: n })),
-  ),
-  ...(tailnet?.status === "connected" ? [{ key: "tailscale", label: "Tailscale", tailscale: true as const }] : []),
-  ...customOf(team, own)
-    .filter(usable)
-    .map((s) => ({ key: `${s.scope.kind === "global" ? "team" : s.scope.projectId}:${s.name}`, label: s.name })),
-];
 
 /** The initial a custom MCP shows in its tile: its name's first letter or digit. */
 export const initialOf = (name: string): string => (/[A-Za-z0-9]/u.exec(name)?.[0] ?? "?").toUpperCase();

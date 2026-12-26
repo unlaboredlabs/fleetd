@@ -3,7 +3,6 @@
 // button it has (Take over, Open, Watch, Replay, Ask again; the chat shows only one asking for you, screenRows.ts), and the pill
 // over the composer: the live screens in its strip, those asking for you first.
 // ScreenCard.tsx and ScreensPill.tsx draw them. Pure, so it is unit-tested.
-import { safeName } from "../../../shared/files";
 import { parseMs } from "../live/format";
 import { ASKED_AGAIN, durationOf, ENDED_ASKING, fmtDuration, isLive, nowLine, type BrowserSession } from "../sessions/model";
 
@@ -85,21 +84,3 @@ export const liveScreens = (sessions: readonly BrowserSession[]): readonly Brows
     .filter(isLive)
     .toSorted((a, b) => Number(b.state === "asking") - Number(a.state === "asking") || (parseMs(a.startedAt) ?? 0) - (parseMs(b.startedAt) ?? 0));
 
-/** How long a screen's machine keeps what its browser downloaded after it ends (node/browser/downloads.ts). */
-export const DOWNLOADS_KEPT_MS = 24 * 60 * 60_000;
-
-/**
- * An ended screen's downloads to offer: the ones the chat doesn't have yet (`inChat`, by name: the agent sent it, or a
- * person did), while its machine still keeps them. A file goes in the chat under the hub's safe form of its name, maybe
- * with an extension of its type after it ("report (1).pdf" is "report _1_.pdf"): a download is known by that.
- */
-export const unsent = <D extends { readonly name: string }>(downloads: readonly D[], inChat: readonly string[], x: Pick<BrowserSession, "endedAt">, now: number): readonly D[] => {
-  const ended = parseMs(x.endedAt);
-  if (ended !== undefined && now - ended >= DOWNLOADS_KEPT_MS) return [];
-  const there = new Set(inChat);
-  const sent = (name: string) => {
-    const kept = safeName(name);
-    return there.has(name) || there.has(kept) || inChat.some((n) => n.startsWith(`${kept}.`));
-  };
-  return downloads.filter((d) => !sent(d.name));
-};

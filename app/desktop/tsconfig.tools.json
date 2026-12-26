@@ -16,5 +16,5 @@
     "src/renderer/screens/time/types.ts", "src/renderer/screens/files/csv.ts", "src/renderer/screens/files/grid.ts", "src/renderer/screens/files/xlsx.ts", "src/renderer/screens/files/zip.ts", "src/renderer/ui/primitives/roles.ts", "src/renderer/screens/live/waits.ts",
     "src/renderer/screens/factory/model.ts", "src/renderer/screens/factory/trend.ts", "src/renderer/screens/train/fixture.ts",
     "src/renderer/screens/train/model.ts", "src/renderer/screens/projects/model.ts",
-    "src/renderer/screens/settings/approvedLog.ts", "src/renderer/screens/shell/hubSwipe.samples.ts"]
+    "src/renderer/screens/settings/approvedLog.ts"]
 }

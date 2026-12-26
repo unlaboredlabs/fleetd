@@ -1,4 +1,4 @@
-// What an ended screen's browser downloaded that the chat doesn't have yet, for the day its machine keeps the files:
+// What an ended screen's browser downloaded, for the day its machine keeps the files:
 // each with its name, its size and Send to chat, which posts it as the person's file (D805). On the screen's own page
 // (SessionView.tsx) only: the chat shows no ended screen (chat/screenRows.ts).
 import { FileText } from "lucide-react";
@@ -8,7 +8,7 @@ import { Button, Text, cx, toast } from "../../ui";
 import { useDataLayer, useToolQuery } from "../../src/data/react";
 import { fmtBytes } from "../chat/attachments";
 import { useNow } from "../live/clock";
-import { unsent } from "../chat/screens";
+import { parseMs } from "../live/format";
 import type { ProjectKey } from "../shell/routes";
 import type { BrowserSession } from "./model";
 import s from "./downloads.module.css";
@@ -20,15 +20,19 @@ const useDownloads = (project: ProjectKey, sessionId: string): readonly ScreenDo
   useToolQuery("browser_sessions", { projectRef: { machineId: project.machineId, projectId: project.projectId } }).data?.sessions.find((r) => r.sessionId === sessionId)?.downloads ??
   NO_DOWNLOADS;
 
-/** `inChat`: the files the chat has had since the screen opened, by name, when known; nothing drawn while none is left. */
-export function ScreenDownloads({ project, session: x, inChat = [], className }: { project: ProjectKey; session: BrowserSession; inChat?: readonly string[]; className?: string | undefined }) {
+/** How long a screen's machine keeps what its browser downloaded after it ends (node/browser/downloads.ts). */
+const DOWNLOADS_KEPT_MS = 24 * 60 * 60_000;
+
+/** Nothing is drawn when it downloaded nothing, or its machine keeps the files no longer. */
+export function ScreenDownloads({ project, session: x, className }: { project: ProjectKey; session: BrowserSession; className?: string | undefined }) {
   // Read when it draws: the day its machine keeps them is long, nothing ticks for it.
   const now = useNow(false);
-  const offered = unsent(useDownloads(project, x.id), inChat, x, now);
-  if (offered.length === 0) return null;
+  const ended = parseMs(x.endedAt);
+  const downloads = useDownloads(project, x.id);
+  if (downloads.length === 0 || (ended !== undefined && now - ended >= DOWNLOADS_KEPT_MS)) return null;
   return (
     <ul className={cx(s.downloads, className)} aria-label="Downloaded on this screen">
-      {offered.map((d) => (
+      {downloads.map((d) => (
         <DownloadRow key={d.name} sessionId={x.id} download={d} />
       ))}
     </ul>

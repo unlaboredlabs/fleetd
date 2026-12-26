@@ -148,7 +148,7 @@ export class Replay {
     private file: Uint8Array,
     private track: Track,
     private readonly surface: Pick<Surface, "draw">,
-    private readonly hooks: { onTime?: (ms: number) => void; onEnd?: () => void; onError?: (why: string) => void; onDraw?: (pts: number) => void } = {},
+    private readonly hooks: { onTime?: (ms: number) => void; onEnd?: () => void; onError?: (why: string) => void } = {},
     private readonly env: { make?: MakeDecoder; now?: () => number; frame?: (fn: () => void) => void } = {},
     private complete = true,
   ) {
@@ -338,7 +338,6 @@ export class Replay {
     this.onCanvas = p.timestamp;
     this.surface.draw(p as unknown as CanvasImageSource, p.displayWidth, p.displayHeight);
     p.close();
-    this.hooks.onDraw?.(p.timestamp / 1000);
   }
 
   private tick(): void {

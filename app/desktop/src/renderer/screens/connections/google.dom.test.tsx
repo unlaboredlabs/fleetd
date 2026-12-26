@@ -13,7 +13,7 @@ import { UiProvider } from "../../ui";
 import { ConnectionsSheet } from "./ConnectionsSheet";
 import { listed } from "./google";
 import { usesLine } from "./BotConnections";
-import { connectedOf, customOf } from "./model";
+import { customOf } from "./model";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
@@ -332,10 +332,8 @@ it("says on the row whose account it is, which apps weren't allowed, and when it
   expect(step()).toBe("connect");
 });
 
-it("counts Google once, never as a custom MCP, and lists names in a sentence", () => {
-  const server = google(signedIn);
-  expect(connectedOf([server], [], undefined).map((i) => i.label)).toEqual(["Google"]);
-  expect(customOf([server], [])).toEqual([]);
+it("never lists Google as a custom MCP, and lists names in a sentence", () => {
+  expect(customOf([google(signedIn)], [])).toEqual([]);
   expect(listed(["Drive"])).toBe("Drive");
   expect(listed(["Gmail", "Drive", "Docs"])).toBe("Gmail, Drive and Docs");
 });
@@ -482,13 +480,9 @@ it("offers a hub that keeps one account only to use another in its place, and se
   expect(connectInput).not.toHaveProperty("add");
 });
 
-it("names each of several accounts by its address in the strip and on a bot's page", () => {
+it("names each of several accounts by its address on a bot's page", () => {
   const bot = { machineId: "m1", projectId: "p1" };
   const elsewhere = [{ machineId: "m1", projectId: "p2" }];
-  expect(connectedOf([google(signedIn), work()], [], undefined)).toMatchObject([
-    { key: "google:google", label: "sam@example.com" },
-    { key: "google:google-2", label: "work@example.com" },
-  ]);
   expect(usesLine([google(signedIn), work()], bot)).toBe("sam@example.com, work@example.com");
   expect(usesLine([google(signedIn), work({}, { projects: elsewhere })], bot)).toBe("Google");
 });
