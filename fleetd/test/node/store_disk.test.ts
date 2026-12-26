@@ -5,6 +5,7 @@ import { Database } from "bun:sqlite";
 import { expect, jest, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { LeadRelay } from "../../src/node/lead/index.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
 import { NodeStore } from "../../src/node/sessions/store.ts";
 import type { RunInfo, SessionSummary, ThreadItem, ThreadMessage } from "../../src/node/sessions/types.ts";
@@ -437,6 +438,36 @@ test("a node answers for a session only its file has, and says nothing of a mess
     await service.store.flushed();
     expect(sent.some((frame) => frame.includes("m301"))).toBe(true);
     expect(service.store.misses).toBe(0);
+  } finally {
+    await service.shutdown();
+    home.done();
+  }
+});
+
+test("an agent's call goes behind the start of the turn it is made in while the disk is busy", async () => {
+  const home = tempHome();
+  const path = join(home.dir, "node", "sessions.sqlite");
+  const service = await SessionService.start(sessionConfig(home.dir));
+  const sent: string[] = [];
+  const send = (frame: { t: string; event?: unknown }) => void sent.push(frame.t === "machine_event" ? (frame.event as { type: string }).type : frame.t);
+  const relay = new LeadRelay();
+  relay.attach(service.behind((frame) => (send(frame), relay.resolve({ id: String(frame.id), result: "taken" }))), []);
+  service.attach(send);
+  const { ok } = hubCalls(() => service);
+  try {
+    await ok("subscribe");
+    while (!sent.includes("snapshot")) await turns(1);
+    sent.length = 0;
+    const free = holdFile(path);
+    service.store.commit(row("s1", { model: "claude-opus-5-5" }), [], false);
+    service.update("s1", (c) => void (c.runs.push({ ...run("r1", 1, "running"), queuedAt: at }), (c.announce = true)));
+    const answer = relay.call({ id: "c1", cwd: "/w", threadId: "s1", call: { op: "brief_create" } });
+    await turns();
+    const early = [...sent];
+    free();
+    expect(early).toEqual([]);
+    expect(await answer).toEqual({ id: "c1", result: "taken" });
+    expect(sent.slice(0, 2)).toEqual(["session_updated", "lead_call"]);
   } finally {
     await service.shutdown();
     home.done();

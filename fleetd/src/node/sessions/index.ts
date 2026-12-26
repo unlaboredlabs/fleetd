@@ -1276,6 +1276,12 @@ export class SessionService {
     };
   }
 
+  /** `send`, behind what these sessions tell the hub: it reads an agent's call against the turn it knows, and a turn's
+   * start waits for a busy disk (`attach`). At once while the disk takes nothing, so an agent still reaches the hub. */
+  behind(send: (frame: NodeFrame) => void): (frame: NodeFrame) => void {
+    return (frame) => (this.store.disk.refused ? send(frame) : this.store.saved(() => send(frame)));
+  }
+
   #machine(frame: MachineEventFrame): void {
     if (frame.event.type === "session_updated") this.#announced.set(frame.event.sessionId, Date.now());
     if (this.#reading) this.#reading.held.push(frame);
