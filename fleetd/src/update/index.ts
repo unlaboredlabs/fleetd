@@ -515,7 +515,7 @@ export function installedExe(): string {
   }
 }
 
-export { keepRunningBinary, runningBinary } from "./running.ts";
+export { keepRunningBinary, readRunningBinary, runningBinary } from "./running.ts";
 
 /** The file beside `path` that a new one is written to before it is renamed over `path`. */
 export const staging = (path: string) => join(dirname(path), `.${basename(path)}.new`);
@@ -523,6 +523,25 @@ export const staging = (path: string) => join(dirname(path), `.${basename(path)}
 /** Writes a sibling file and renames it over `path`; never writes into the old file. */
 export function replaceFile(path: string, bytes: Uint8Array | string): void {
   replaceWith(path, (fd) => void writeSync(fd, typeof bytes === "string" ? new TextEncoder().encode(bytes) : bytes));
+}
+
+/** `replaceFile` off the event loop: the disk holds it once this is done. */
+export async function replaceFileOff(path: string, bytes: Uint8Array | string): Promise<void> {
+  const tmp = staging(path);
+  try {
+    const out = await open(tmp, "w", 0o755);
+    try {
+      await out.writeFile(bytes);
+      await out.chmod(0o755);
+      await out.sync();
+    } finally {
+      await out.close();
+    }
+    await rename(tmp, path);
+  } catch (e) {
+    await rm(tmp, { force: true });
+    throw e;
+  }
 }
 
 /** `replaceFile` with a copy of the file at `from`. */

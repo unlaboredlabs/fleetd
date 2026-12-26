@@ -65,3 +65,19 @@ async function fetchedAtStart(): Promise<string[]> {
 test.skipIf(process.platform !== "linux" || process.arch !== "x64")("a node prepares the desktops' ffmpeg as it starts", async () => {
   expect(await fetchedAtStart()).toContainEqual(expect.stringContaining("ffmpeg"));
 });
+
+test("a node with a screen open stops at once: the screen's end waits for no link", async () => {
+  const home = scratch();
+  const child = Bun.spawn([process.execPath, "-e", `
+    globalThis.fetch = async () => { throw new Error("no downloads in tests"); };
+    const { startNode } = await import(${JSON.stringify(join(import.meta.dir, "../src/node/index.ts"))});
+    const running = await startNode(${JSON.stringify(join(home, "node"))}, { hub: "ws://127.0.0.1:1", machineId: "devbox", name: "devbox", enrolled: true });
+    let told = false;
+    // As a desktop's close tells the workspace, which the stop waits for.
+    void running.node.area("link").leadCall("browser_session", {}).then(() => { told = true; });
+    await running.stop();
+    process.exit(told ? 0 : 3);
+  `], { env: { HOME: home, TMPDIR: home, PATH: join(home, "none") }, stdout: "ignore", stderr: "pipe" });
+  const said = await new Response(child.stderr).text();
+  expect({ code: await child.exited, said }).toMatchObject({ code: 0 });
+});

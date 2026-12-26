@@ -22,10 +22,12 @@ import { loadOrCreateBoxKey, NodeBoxKey } from "../../src/node/identity.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
 import { Keeper } from "../../src/node/share/keep.ts";
 import { Storage } from "../../src/node/storage.ts";
+import { fetch as fetchBuild, stage } from "../../src/node/update/index.ts";
 import { uploads } from "../../src/node/uploads.ts";
 import { keptFile, keptText, readKept } from "../../src/shared/share_kept.ts";
 import { publicKeyOf } from "../../src/shared/sealed_box.ts";
 import { checkedTo, isBuild, sha256Hex } from "../../src/update/index.ts";
+import { Kept } from "../../src/update/running.ts";
 import { tempHome } from "../helpers.ts";
 import { ledgerOn } from "./ledger.ts";
 import { gitRepo, hubCalls, sealer, sessionConfig, syncedFirst, until } from "./session-kit.ts";
@@ -139,6 +141,30 @@ test("a build is fetched, kept and checked off the event loop", async () => {
   expect(is).toBe(true);
   expect(sha256Hex(readFileSync(to))).toBe(sums.get("fleetd-linux-x64")!);
   expect(fs.statSync(to).mode & 0o777).toBe(0o755);
+});
+
+test("an update keeps the running build and puts the new one in place off the event loop", async () => {
+  const { dir, done } = tempHome();
+  cleanups.push(done);
+  const [exe, home, asset] = [join(dir, "fleetd"), join(dir, "node"), "fleetd-linux-x64"];
+  const bytes = crypto.getRandomValues(new Uint8Array(60_000));
+  const update = { version: "1.1.0", channel: "edge", build: "1.1.0", sha256: { [asset]: sha256Hex(bytes) } };
+  const place = { home, exe, services: [{ name: "fleetd-node", unit: "node" }], running: "1.0.0", releaseBuild: true, flavour: "bun" as const, asset };
+  const feed = { signers: [], get: async () => bytes };
+  writeFileSync(exe, "the build that runs");
+  const runs = Kept.open(exe);
+  cleanups.push(() => runs.close());
+  const made = await onTheLoop(["node/update/index.ts", "update/index.ts", "update/running.ts"], async () => {
+    await fetchBuild(update, place, feed);
+    expect(existsSync(join(home, "update", "fleetd.next"))).toBe(true);
+    await stage(update, place, feed, () => runs.read());
+  });
+  // The kept checksums are a line of text; a leftover of the Rust build is only looked for.
+  expect(made.filter((m) => !["readFileSync in node/update/index.ts", "rmSync in update/index.ts"].includes(m))).toEqual([]);
+  expect(readFileSync(exe)).toEqual(Buffer.from(bytes));
+  expect(readFileSync(join(home, "update", "fleetd.prev"), "utf8")).toBe("the build that runs");
+  expect(fs.statSync(join(home, "update", "fleetd.prev")).mode & 0o777).toBe(0o755);
+  expect(fs.readdirSync(join(home, "update"))).toEqual(["fleetd.prev"]);
 });
 
 test("no agent's start changes a file on the event loop", async () => {

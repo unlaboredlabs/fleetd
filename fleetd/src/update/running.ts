@@ -1,6 +1,8 @@
 // This process's own binary, held from its start: what an
 // update keeps for a rollback. Its own module, with nothing else imported, so the CLI holds it before anything loads.
-import { closeSync, fstatSync, openSync, readFileSync, readSync } from "node:fs";
+import { closeSync, fstatSync, openSync, read, readFileSync, readSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { promisify } from "node:util";
 
 /** An open binary: its bytes stay readable after a new one is renamed over its path, as the old inode lives on. */
 export class Kept {
@@ -16,6 +18,17 @@ export class Kept {
       const n = readSync(this.fd, bytes, at, bytes.length - at, at);
       if (n === 0) throw new Error("the kept binary ended early");
       at += n;
+    }
+    return bytes;
+  }
+
+  /** `bytes` off the event loop: what memory let go of comes from the disk. */
+  async read(): Promise<Uint8Array> {
+    const bytes = new Uint8Array(fstatSync(this.fd).size);
+    for (let at = 0; at < bytes.length; ) {
+      const { bytesRead } = await promisify(read)(this.fd, bytes, at, bytes.length - at, at);
+      if (bytesRead === 0) throw new Error("the kept binary ended early");
+      at += bytesRead;
     }
     return bytes;
   }
@@ -43,4 +56,10 @@ export function runningBinary(): Uint8Array {
   if (running) return running.bytes();
   if (process.platform === "linux") return readFileSync("/proc/self/exe");
   throw new Error("this process's binary wasn't kept when it started");
+}
+
+/** `runningBinary` off the event loop, for the node, whose agents wait while it does anything else. */
+export async function readRunningBinary(): Promise<Uint8Array> {
+  if (running) return running.read();
+  return process.platform === "linux" ? readFile("/proc/self/exe") : runningBinary();
 }

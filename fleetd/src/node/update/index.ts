@@ -13,7 +13,8 @@
 //
 // The update may name a flavour (the Rust build's `rust` was the other, until Rust's removal): one other than this
 // build's is refused at the install stage, which the hub takes as final.
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { chmod, mkdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { UpdateStage } from "../../shared/contracts.ts";
 import { VERSION } from "../../shared/version.ts";
@@ -30,10 +31,10 @@ import {
   build,
   installedExe,
   isBuild,
-  replaceFile,
+  readRunningBinary,
   replaceFileFrom,
+  replaceFileOff,
   restore,
-  runningBinary,
   retireHelper,
   signersOf,
   type Feed,
@@ -81,10 +82,10 @@ const fetched = (p: Place) => join(dir(p), "fleetd.next");
 /** The checksums of the build `fetch` was asked for, read while the channel still offered it. */
 const keptSumsPath = (p: Place) => join(dir(p), "fleetd.next.sums.json");
 
-function keepSums(p: Place, to: string, s: Sums): void {
+async function keepSums(p: Place, to: string, s: Sums): Promise<void> {
   try {
-    mkdirSync(dir(p), { recursive: true });
-    replaceFile(keptSumsPath(p), JSON.stringify({ version: to, sums: Object.fromEntries(s), ...(s.pinned ? { pinned: true } : {}) }));
+    await mkdir(dir(p), { recursive: true });
+    await replaceFileOff(keptSumsPath(p), JSON.stringify({ version: to, sums: Object.fromEntries(s), ...(s.pinned ? { pinned: true } : {}) }));
   } catch (error) {
     throw new Failure("download", `couldn't keep the release's checksums: ${(error as Error).message}`);
   }
@@ -148,7 +149,7 @@ export function fetch(update: NodeUpdate, p: Place, feed: Feed, edge: Feed = fee
     // Nothing the update that follows could install.
     if (runs(update, p) || !p.releaseBuild || !p.services.some((s) => !isHubService(s))) return;
     const s = await sumsOf(update, feed, edge);
-    keepSums(p, to, s);
+    await keepSums(p, to, s);
     // This binary is the hub's too, which the hub puts in place itself.
     if (p.services.some(isHubService) || (await isBuild(p.exe, s, asset)) || (await isBuild(fetched(p), s, asset))) return;
     await checkedTo(feed, s, asset, fetched(p));
@@ -157,8 +158,9 @@ export function fetch(update: NodeUpdate, p: Place, feed: Feed, edge: Feed = fee
 
 export type Staged = { kind: "current" } | { kind: "restarting"; plan: Plan };
 
-/** Puts `update.version` in place, checked, keeping `previous` (the running binary) for a rollback. */
-export function stage(update: NodeUpdate, p: Place, feed: Feed, previous: () => Uint8Array, edge: Feed = feed): Promise<Staged> {
+/** Puts `update.version` in place, checked, keeping `previous` (the running binary) for a rollback. The builds are over
+ * a hundred MB each, so they are read and written off the event loop: the agents run on until the restart. */
+export function stage(update: NodeUpdate, p: Place, feed: Feed, previous: () => Uint8Array | Promise<Uint8Array>, edge: Feed = feed): Promise<Staged> {
   const to = update.version;
   let asset: string;
   try {
@@ -201,14 +203,14 @@ export function stage(update: NodeUpdate, p: Place, feed: Feed, previous: () => 
     const prev = join(dir(p), "fleetd.prev");
     let running: Uint8Array;
     try {
-      running = previous();
+      running = await previous();
     } catch (error) {
       throw new Failure("install", `couldn't keep the running binary for a rollback: ${(error as Error).message}; nothing was changed`);
     }
     if (inPlace) {
       try {
-        mkdirSync(dir(p), { recursive: true });
-        replaceFile(prev, running);
+        await mkdir(dir(p), { recursive: true });
+        await replaceFileOff(prev, running);
       } catch (error) {
         throw new Failure("install", `couldn't keep the running binary for a rollback: ${(error as Error).message}; nothing was changed`);
       }
@@ -220,17 +222,17 @@ export function stage(update: NodeUpdate, p: Place, feed: Feed, previous: () => 
       // A Rust session host an older build kept beside it is kept for a rollback only.
       retireHelper(p.exe, prev);
       try {
-        mkdirSync(dir(p), { recursive: true });
+        await mkdir(dir(p), { recursive: true });
         // A copy, never a hard link or a rename of the binary itself: macOS names a running program by its file, so
         // what still runs from it (a job on the Mac outlives an update) would ask for permissions as "fleetd.prev".
-        replaceFile(prev, running);
+        await replaceFileOff(prev, running);
       } catch (error) {
         throw new Failure("install", `couldn't keep the previous binary: ${errText(error)}; nothing was changed`);
       }
       try {
         // `nextPath` is already fsynced when fetched and deleted right after; rename directly on the same filesystem.
-        chmodSync(nextPath, 0o755);
-        renameSync(nextPath, p.exe);
+        await chmod(nextPath, 0o755);
+        await rename(nextPath, p.exe);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === "EXDEV") {
           try {
@@ -243,8 +245,8 @@ export function stage(update: NodeUpdate, p: Place, feed: Feed, previous: () => 
         }
       }
     }
-    rmSync(nextPath, { force: true });
-    rmSync(keptSumsPath(p), { force: true });
+    await rm(nextPath, { force: true });
+    await rm(keptSumsPath(p), { force: true });
     return {
       kind: "restarting",
       plan: {
@@ -289,9 +291,9 @@ export async function runFetch(update: NodeUpdate, home: string): Promise<void> 
 }
 
 /** The node action: stage the update, then start the watcher that restarts this node. */
-export async function run(update: NodeUpdate, home: string, opts: { place?: Place; feed?: Feed; previous?: () => Uint8Array; startWatcher?: (plan: Plan, path: string) => void } = {}): Promise<{ message: string; watch?: Watch }> {
+export async function run(update: NodeUpdate, home: string, opts: { place?: Place; feed?: Feed; previous?: () => Uint8Array | Promise<Uint8Array>; startWatcher?: (plan: Plan, path: string) => void } = {}): Promise<{ message: string; watch?: Watch }> {
   const p = opts.place ?? placeHere(home);
-  const staged = await stage(update, p, opts.feed ?? feedOf(update), opts.previous ?? runningBinary, opts.feed ?? edgeFeed());
+  const staged = await stage(update, p, opts.feed ?? feedOf(update), opts.previous ?? readRunningBinary, opts.feed ?? edgeFeed());
   if (staged.kind === "current") return { message: `already runs ${versionLabel(update.version)}` };
   const { plan } = staged;
   try {
