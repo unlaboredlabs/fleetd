@@ -2,7 +2,7 @@
 // session's host with its own launch, in a transient scope of its own (src/node/runner/scope.ts); `systemctl --user
 // restart` of the node leaves the host running, and the node that comes up re-adopts it. Without the scope the
 // restart kills the host, as it did before scopes. Skipped where no user systemd manager answers (most CI runners).
-import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { HostLink, launch, marker, readRegistration, shutdown, startOf } from "../../src/node/runner/host.ts";
@@ -186,7 +186,14 @@ test.skipIf(!scopes)("scope cleanup catches a fork while resolving spared groups
     return new Set([kept]);
   });
   try {
+    // Another session's scope is left alone; and `systemctl` is never waited for, which held the node's one thread up.
+    const asked = spyOn(Bun, "spawnSync");
+    killHostScope(group, `${session}-other`);
+    expect(startOf(worker.pid)).toBeDefined();
     killHostScope(group, session);
+    const waited = asked.mock.calls.length;
+    asked.mockRestore();
+    expect(waited).toBe(0);
     expect(late).toBeGreaterThan(1);
     await until("the worker and its late child to exit", () => startOf(worker.pid) === undefined && startOf(late) === undefined, 5_000);
     expect(startOf(kept)).toBeDefined();

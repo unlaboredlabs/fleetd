@@ -13,7 +13,7 @@
 import { AI_SETTINGS, GROK_SETTINGS } from "../../shared/settings_path.ts";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
-import { access, mkdir, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { mkdirPrivate, readConfig } from "../config.ts";
 import { Storage } from "../storage.ts";
@@ -39,7 +39,7 @@ import { Masking } from "./masking.ts";
 import type { Conversation } from "./scrub.ts";
 import { COPIED_ROLES, dropStaged, placeRestored, stagedPath, stagePiece, staged } from "./copy.ts";
 import { folderCopyOf, restoreFolderPiece } from "./folder_copy.ts";
-import { savedRequestMissing, takeSavedRequest } from "./saved_request.ts";
+import type { Saved } from "./saved_request.ts";
 import * as claude from "../runner/claude.ts";
 import * as grok from "../runner/grok_spec.ts";
 import * as grokInstall from "../runner/grok_install.ts";
@@ -675,7 +675,9 @@ export class SessionService {
   /** Sessions launched ahead (`SessionLaunch.ahead`) whose claude is still starting: a send meanwhile joins that start. */
   #ahead = new Set<string>();
   readonly #masking = new Masking();
-  /** The sessions whose conversations are being masked (`#scrubTranscript`). */
+  /** The same for claude's saved request (./saved_request.ts), so a start never waits for another session's masking. */
+  readonly #resuming = new Masking();
+  /** The sessions whose conversations are being changed (`#alone`). */
   readonly #scrubs = new Map<string, Promise<unknown>>();
   /** Launches under way, by session: a retry that comes while one fetches or makes its worktree shares its outcome. */
   #launching = new Map<string, { result: Promise<SessionOutput>; assignment?: string; from?: string }>();
@@ -712,8 +714,8 @@ export class SessionService {
   #retries = new Map<string, number>();
   /** Sends (including retries) not yet handed to a host. An older host exiting cannot close them. */
   #dispatching = new Set<string>();
-  /** Sessions whose skills folder is being written again for a message, until it is and each call that came meanwhile has
-   * had its turn (`#call`). */
+  /** Sessions whose skills folder is being written again, or conversation looked at (`#savedBefore`), for a message,
+   * until that is over and each call that came meanwhile has had its turn (`#call`). */
   #skillsUnder = new Map<string, Promise<void>>();
   /** Node retries waiting out their delay, by run: a new message to the session sends its retry at once (`#retryNow`). */
   #retryWaits = new Map<string, { sessionId: string; timer: ReturnType<typeof setTimeout>; fire: () => void }>();
@@ -751,12 +753,14 @@ export class SessionService {
       || !!this.store.session(id)?.local.monitors?.some(watch => watch.untilMs > this.#now())));
   }
 
-  #checking(row: SessionRow): boolean {
+  /** Whether a pre-push check still runs in its worktree. Off the event loop: each idle session is asked every minute,
+   * and memory has let go of these small files by then. */
+  async #checking(row: SessionRow): Promise<boolean> {
     if (!row.local.branch || !row.local.baseRef || row.local.hosted) return false;
-    const dir = setup.gitDir(row.local.cwd);
-    if (!dir || !existsSync(join(dir, CHECK_PID_FILE))) return false;
+    const dir = await setup.gitDirOff(row.local.cwd);
+    if (!dir || (await readFile(join(dir, CHECK_PID_FILE)).catch(() => undefined)) === undefined) return false;
     const live = this.#live.get(row.summary.sessionId);
-    return !!recordedCheck(dir, readPrePush(row.local.cwd), live?.pid ?? 0, live?.link.registration.marker ?? "");
+    return !!recordedCheck(dir, () => readPrePush(row.local.cwd), live?.pid ?? 0, live?.link.registration.marker ?? "");
   }
 
   async #writerBusy(row: SessionRow, ended = false): Promise<boolean> {
@@ -897,11 +901,12 @@ export class SessionService {
     if (this.#stopping || this.#now() < this.#nextCachePrune) return;
     this.#nextCachePrune = this.#now() + 6 * 3600_000;
     await this.storage.pruneBunCaches(async (ids) => {
-      await Promise.all(ids.map((id) => this.store.load(id)));
-      return this.#stopping || ids.some((id) => {
+      const checking = await Promise.all(ids.map(async (id) => {
+        await this.store.load(id);
         const row = this.store.session(id);
-        return !row || this.#storageBusy(id) || this.#checking(row);
-      });
+        return !row || this.#checking(row);
+      }));
+      return this.#stopping || checking.includes(true) || ids.some((id) => !this.store.session(id) || this.#storageBusy(id));
     });
   }
 
@@ -1460,13 +1465,18 @@ export class SessionService {
     const resume = call.op === "launch" ? c.workspace.fromSession : call.op === "send" || call.op === "changes" ? c.sessionId : undefined;
     // The agent reads the skills that come with a message, so it is taken once they are there. It is recorded only then:
     // one a stopping node hasn't recorded, the hub sends the next. Every call for the session keeps its place after it.
+    // The same while its conversation is looked at for the turn it starts.
+    const look = call.op === "send" ? this.#savedBefore(c.sessionId) : undefined;
+    if (look) this.#holdCalls(c.sessionId, look.then(() => {}));
     if (call.op === "send" && c.skills) this.#refreshSkills(c.sessionId, c.skills);
     const held = call.op === "launch" ? c.workspace.fromSession : c.sessionId;
     const skillsUnder = this.#skillsUnder.get(held);
+    let saved: Saved | undefined;
     if (skillsUnder) {
       // The next one's turn comes once this one is under way, as when each comes in a frame of its own.
       this.#holdCalls(held, skillsUnder.then(() => new Promise((next) => setImmediate(next))));
       await skillsUnder;
+      if (look) saved = await look;
       if (this.#stopping) throw new Refusal("runner_unavailable", "the node is stopping");
     }
     while (resume && this.#releasing.has(resume)) await this.#releasing.get(resume)!.catch(() => undefined);
@@ -1544,7 +1554,7 @@ export class SessionService {
             }
           }
           const accepted = await this.#beginRun(c.sessionId, c.runId, text, mode, c.steer, c.leadGroup, {
-            startRetry: c.startRetry, account, keyFallback: account && c.keyFallback,
+            startRetry: c.startRetry, account, keyFallback: account && c.keyFallback, saved,
           });
           const sendNow = answered && accepted.queued ? await Promise.race([answered, Bun.sleep(SEND_NOW_WAIT_MS).then(() => undefined)]) : undefined;
           return { kind: "sent", runId: c.runId, ...accepted, ...(sendNow ? { sendNow } : {}) } as SessionOutput;
@@ -2262,9 +2272,9 @@ export class SessionService {
   }
 
   async #beginRun(id: string, runId: string, text: string, mode: "plain" | "boundary" | "now", steer?: { id: string; riders?: string[] }, leadGroup?: string,
-    options: { startRetry?: true; account?: ClaudeAccount; keyFallback?: true } = {},
+    options: { startRetry?: true; account?: ClaudeAccount; keyFallback?: true; saved?: Saved } = {},
   ): Promise<{ queued: boolean; differentText?: true }> {
-    const { startRetry, account, keyFallback } = options;
+    const { startRetry, account, keyFallback, saved } = options;
     const freeing = this.#stopFreeing(this.store.session(id));
     if (freeing) await freeing;
     const session = this.store.session(id);
@@ -2322,7 +2332,7 @@ export class SessionService {
     }
     if (!recorded.queued) {
       if (moved) this.#closeForAccount(id);
-      this.#takeNewTools(id, runId);
+      this.#takeNewTools(id, runId, saved);
       this.#closeSignedOut(id);
     }
     // A run waiting out a node retry goes again now, ahead of this message, rather than hold it behind the wait.
@@ -2713,7 +2723,7 @@ export class SessionService {
     const connection = isConnectionModel(row.summary.model) ? row.local.connection : undefined;
     const offClaude = offClaudeModel(row.summary.model);
     const tools = toolsRole(row.local.role ?? "plain");
-    const fresh = !tools || this.#freshTools(id, row, offClaude, current);
+    const fresh = !tools || await this.#freshTools(id, row, offClaude, current);
     let resume = false;
     try {
       if (!offClaude) resume = state.startMode(row.local, claude.configDir(env), id, existsSync);
@@ -3784,7 +3794,7 @@ exec /bin/sh "$@"
     const held = typeof offset === "number" && typeof sha256 === "string" ? { offset, sha256 } : undefined;
     if (row.local.connection) return { kind: "session_copy", sessionId: id, projectId: row.summary.projectId, cwd: row.local.cwd, ...(await this.#opencodeCopy(row, held)) };
     if (offClaudeModel(row.summary.model)) throw notFound(`session ${id} runs on ${codex.codexModel(row.summary.model) !== undefined ? "OpenAI" : grok.grokModel(row.summary.model) ? "Grok Build" : "Antigravity"}, which keeps no Claude transcript`);
-    const copy = await this.#masking.run({
+    const { copy } = await this.#masking.run({
       copy: { sessionId: id, projectId: row.summary.projectId, cwd: row.local.cwd, configDir: row.local.configDir },
       held,
       secrets: this.#secrets(row),
@@ -3831,11 +3841,16 @@ exec /bin/sh "$@"
     };
     // As the session is now: once its claude has exited, its screens go and forget what was filled in.
     const now = first ? undefined : job();
-    const run = (this.#scrubs.get(id) ?? Promise.resolve()).then(async () => {
+    return this.#alone(id, async () => {
       await first?.();
       const todo = first ? job() : now;
       if (todo) await this.#masking.run(todo).catch(failed);
     });
+  }
+
+  /** Does `work` on the session's conversation once whatever is under way on it is over. */
+  #alone<T>(id: string, work: () => Promise<T>): Promise<T> {
+    const run = (this.#scrubs.get(id) ?? Promise.resolve()).then(work);
     const settled = run.catch(() => {}).finally(() => this.#scrubs.get(id) === settled && this.#scrubs.delete(id));
     this.#scrubs.set(id, settled);
     return run;
@@ -3937,35 +3952,21 @@ exec /bin/sh "$@"
    * Not a hosted session: its box goes with its claude, and a box is never started for this. Its new tools reach it
    * through tools/list_changed, a changed one at its box's next start. Nor one whose conversation doesn't hold claude's
    * saved request as expected: the resume takes that out (`#freshTools`), or claude would send its old tools again. */
-  #takeNewTools(id: string, runId: string): void {
-    const live = this.#live.get(id);
-    const row = this.store.session(id);
-    if (!live || live.closing || !row || hostedOf(row.local.hosted) !== undefined) return;
-    const tools = toolsRole(row.local.role ?? "plain");
-    const openai = codex.codexModel(row.summary.model) !== undefined;
-    // Let an adopted legacy host drain its running turn and Monitors. Switch at the first idle boundary,
-    // before delivering the next message, including a Codex host from before shells read the live variables.
-    const dir = join(this.home, "sessions", id);
-    const upgrade = openai && (!existsSync(join(dir, "codex.json")) || !existsSync(join(dir, ".zshenv")));
-    if (!tools && !upgrade) return;
-    // None: started by a node from before the marks, with tools unknown, so it starts again once.
-    let started = live.toolMarks ?? undefined;
-    if (live.toolMarks === undefined) try {
-      started = JSON.parse(readFileSync(join(dir, TOOLS_FILE), "utf8")) as Record<string, string>;
-    } catch {}
-    if (!upgrade && tools && started && !toolsChanged(started, toolMarks(tools))) return;
-    if ([...live.watching.values()].some((until) => until > this.#now())) return;
-    if ((row.local.monitors ?? []).some((m) => m.untilMs > this.#now())) return;
-    if (this.screens?.holdsScreen(id)) return;
-    // Said once per claude: a Claude Code that writes its conversation differently shows in the log, not as resumes that
-    // quietly stopped.
-    const file = claude.sessionFile(row.local.configDir, row.local.cwd, id);
-    const missing = file ? savedRequestMissing(file) : "it has no conversation file";
-    if (!openai && missing !== undefined) {
-      if (!live.declined)
-        console.warn(`${nowIso()} WARN a session's claude isn't resumed for fleetd's updated tools: its conversation doesn't hold claude's saved request as expected {"sessionId":"${id}","why":${JSON.stringify(missing)}}`);
-      live.declined = true;
-      return;
+  #takeNewTools(id: string, runId: string, saved: Saved | undefined): void {
+    const older = this.#olderTools(id);
+    if (!older) return;
+    const { live, openai } = older;
+    if (!openai) {
+      // Not looked at: they became older just now, and a later turn takes them.
+      if (!saved) return;
+      // Said once per claude: a Claude Code that writes its conversation differently shows in the log, not as resumes
+      // that quietly stopped.
+      if ("why" in saved) {
+        if (!live.declined)
+          console.warn(`${nowIso()} WARN a session's claude isn't resumed for fleetd's updated tools: its conversation doesn't hold claude's saved request as expected {"sessionId":"${id}","why":${JSON.stringify(saved.why)}}`);
+        live.declined = true;
+        return;
+      }
     }
     console.log(`${nowIso()} INFO resuming a session for fleetd's updated tools {"sessionId":"${id}"}`);
     this.update(id, (c) =>
@@ -3985,6 +3986,42 @@ exec /bin/sh "$@"
     live.link.send(shutdown(REAP_GRACE_MS));
   }
 
+  /** Whether the conversation of a session between turns, on older tools, holds claude's saved request as expected:
+   * looked at before the message that starts its next turn is taken (`#call`). None while an earlier call for the
+   * session waits: the message it waits behind had its own look. */
+  #savedBefore(id: string): Promise<Saved | undefined> | undefined {
+    if (this.#skillsUnder.has(id)) return;
+    const row = this.store.session(id);
+    if (!row || row.summary.activeRunId || this.#olderTools(id)?.openai !== false) return;
+    const file = claude.sessionFile(row.local.configDir, row.local.cwd, id);
+    return (file ? this.#resuming.run({ saved: file, take: false }).then((a) => a.saved) : Promise.resolve({ why: "it has no conversation file" }))
+      .catch((error) => ({ why: String(error) }));
+  }
+
+  /** The session's claude, when it runs on tools that changed since and can be closed for them now. */
+  #olderTools(id: string): { live: Live; openai: boolean } | undefined {
+    const live = this.#live.get(id);
+    const row = this.store.session(id);
+    if (!live || live.closing || !row || hostedOf(row.local.hosted) !== undefined) return;
+    const tools = toolsRole(row.local.role ?? "plain");
+    const openai = codex.codexModel(row.summary.model) !== undefined;
+    // Let an adopted legacy host drain its running turn and Monitors. Switch at the first idle boundary,
+    // before delivering the next message, including a Codex host from before shells read the live variables.
+    const dir = join(this.home, "sessions", id);
+    const upgrade = openai && (!existsSync(join(dir, "codex.json")) || !existsSync(join(dir, ".zshenv")));
+    if (!tools && !upgrade) return;
+    // None: started by a node from before the marks, with tools unknown, so it starts again once.
+    let started = live.toolMarks ?? undefined;
+    if (live.toolMarks === undefined) try {
+      started = JSON.parse(readFileSync(join(dir, TOOLS_FILE), "utf8")) as Record<string, string>;
+    } catch {}
+    if (!upgrade && tools && started && !toolsChanged(started, toolMarks(tools))) return;
+    if ([...live.watching.values()].some((until) => until > this.#now())) return;
+    if ((row.local.monitors ?? []).some((m) => m.untilMs > this.#now())) return;
+    if (this.screens?.holdsScreen(id)) return;
+    return { live, openai };
+  }
+
   /** Codex reads its shell policy only at launch. Its next start gets an agent home and live order variables. */
   #codexNeedsShellPolicy(id: string, row: SessionRow): boolean {
     if (!agentHomesHere() || hostedOf(row.local.hosted) !== undefined || codex.codexModel(row.summary.model) === undefined) return false;
@@ -4001,7 +4038,7 @@ exec /bin/sh "$@"
    * crash, a node restart, or for updated tools) sends the tools its conversation saved, unless claude's saved request
    * comes out of it first (./saved_request.ts), once no claude of the session runs; said in the log either way. A
    * hosted session's conversation is its box's, and an Antigravity one keeps none of claude's. */
-  #freshTools(id: string, row: SessionRow, agy: boolean, before: Live | undefined): boolean {
+  async #freshTools(id: string, row: SessionRow, agy: boolean, before: Live | undefined): Promise<boolean> {
     if (agy || hostedOf(row.local.hosted) !== undefined) return true;
     const file = claude.sessionFile(row.local.configDir, row.local.cwd, id);
     if (!file || !existsSync(file)) return true;
@@ -4009,12 +4046,12 @@ exec /bin/sh "$@"
     if (before && this.#live.get(id) === before) why = "its last claude hasn't exited";
     else {
       try {
-        const taken = takeSavedRequest(file);
-        if (taken !== undefined) {
-          console.log(`${nowIso()} INFO claude's saved request came out of a session's conversation before it resumes {"sessionId":"${id}","records":${taken}}`);
+        const saved = (await this.#alone(id, () => this.#resuming.run({ saved: file, take: true }))).saved!;
+        if ("taken" in saved) {
+          console.log(`${nowIso()} INFO claude's saved request came out of a session's conversation before it resumes {"sessionId":"${id}","records":${saved.taken}}`);
           return true;
         }
-        why = savedRequestMissing(file) ?? "it changed while it was read";
+        why = saved.why;
       } catch (error) {
         why = String(error);
       }
@@ -4032,12 +4069,12 @@ exec /bin/sh "$@"
         const row = this.store.session(id);
         if (!row || row.summary.activeRunId) return;
         const limitMs = state.idleReapLimitMs(this.config.idleReapMs, this.#idleReapMs, hostedOf(row.local.hosted) !== undefined, row.local.role);
-        if (Date.now() - live.lastActive < limitMs || this.#checking(row) || this.screens?.holdsScreen(id)) return;
+        if (Date.now() - live.lastActive < limitMs || this.screens?.holdsScreen(id)) return;
         if ([...live.watching.values()].some(until => until > this.#now())) return;
         return row;
       };
       const row = idle();
-      if (!row || await this.#writerBusy(row) || !idle()) continue;
+      if (!row || await this.#writerBusy(row) || await this.#checking(row) || !idle()) continue;
       console.log(`${nowIso()} INFO reaping an idle claude process {"sessionId":"${id}"}`);
       live.closing = true;
       live.link.send(shutdown(REAP_GRACE_MS));
@@ -4552,7 +4589,8 @@ exec /bin/sh "$@"
     // A run still in its worktree's setup: the setup ends, its command killed, and no claude starts for it.
     const settingUp = this.#cancelSetup(id, active.id);
     const live = this.#live.get(id);
-    if (!live) {
+    // One closed between turns never got the message, which waits for the next start (`#dispatch`): stopped, it never goes.
+    if (!live || live.between) {
       this.update(id, (c) => {
         const runs = this.#hostRuns(c, cause);
         this.#preserveQueuedRuns(id, { ...c, runs }, cause);
@@ -4585,12 +4623,13 @@ exec /bin/sh "$@"
     const live = this.#live.get(id);
     const row = this.store.session(id);
     if (!row) return { kind: "done" };
-    if (this.store.runs(id).some((r) => isActive(r.status))) return { kind: "done" };
+    const atWork = () => this.store.runs(id).some((r) => isActive(r.status));
+    if (atWork()) return { kind: "done" };
     if (live && [...live.watching.values()].some((until) => until > this.#now())) return { kind: "done" };
     if ((this.#session(id).local.monitors ?? []).some((m) => m.untilMs > this.#now())) return { kind: "done" };
-    if (this.screens?.holdsScreen(id) || this.#checking(row)) return { kind: "done" };
+    if (this.screens?.holdsScreen(id)) return { kind: "done" };
     const release = row.local.role === "worker" && row.local.branch && row.local.baseRef && !row.local.hosted && row.summary.worktreePath === row.local.cwd;
-    if (!release) return this.#stop(id, false, "its task ended");
+    if (!release) return (await this.#checking(row)) || atWork() ? { kind: "done" } : this.#stop(id, false, "its task ended");
     const pending = this.#releasing.get(id);
     if (pending) return pending;
     const stop = this.#stop(id, "release", "its task ended").finally(() => this.#releasing.delete(id));
@@ -4631,14 +4670,14 @@ exec /bin/sh "$@"
         if (local.role !== "worker" || !local.branch || !local.baseRef || local.hosted || local.superseded || summary.worktreePath !== local.cwd) continue;
         const { cwd, workspaceRoot } = local;
         const owner = scratchOwner(row);
-        const busy = () => this.#removing.has(owner) || this.storage.held(storageOwner(row)) || this.#storageBusy(owner) || this.#storageBusy(id) || this.#checking(row) || this.#hasSuccessor(row);
-        if (busy()) continue;
+        const busy = () => this.#removing.has(owner) || this.storage.held(storageOwner(row)) || this.#storageBusy(owner) || this.#storageBusy(id) || this.#hasSuccessor(row);
+        if (busy() || await this.#checking(row) || busy()) continue;
         const woken = new AbortController();
         const done = (async () => {
           if (await this.#writerBusy(row)) return;
           this.#looked.set(id, this.#now());
           await protectStorage(cwd, true);
-          if (busy()) return;
+          if (await this.#checking(row) || busy()) return;
           await worktree.freeOutputs(workspaceRoot, cwd, () => this.#outputsGone(id, row), woken.signal);
         })().catch((error) => console.info(`Storage kept ${cwd}: ${(error as Error).message}`));
         this.#freeing = { owner, woken, done };
@@ -4684,8 +4723,7 @@ exec /bin/sh "$@"
   async #stopSession(id: string, removeWorktree: boolean | "release", why: string, superseded: boolean, woken?: AbortSignal): Promise<SessionOutput> {
     // Removal is cleanup, not cancellation. A success tells the hub never to retry, so refuse before touching setup
     // or a pending recovery wake, and check again after waiting for the agent to exit.
-    const checkRemoval = () => {
-      if (!removeWorktree) return;
+    const refuse = (checking = false) => {
       woken?.throwIfAborted();
       const session = this.#session(id);
       if (this.storage.held(storageOwner(session))) throw invalid(`session ${id} is still in use`);
@@ -4697,18 +4735,26 @@ exec /bin/sh "$@"
       const shared = this.#takeovers.get(scratchOwner(session));
       if (shared?.some(other => other !== id && this.#usingScratch(other)))
         throw invalid(`session ${id} not removed: another session is still using its scratch directory`);
-      if (this.#checking(session)) throw invalid(`session ${id} not removed: a pre-push check is still running`);
+      if (checking) throw invalid(`session ${id} not removed: a pre-push check is still running`);
       if (this.#settingUp.has(id) || this.store.runs(id).some((r) => isActive(r.status)))
         throw invalid(`session ${id} not removed: it has an active run`);
       if (this.#held.includes(id)) throw invalid(`session ${id} not removed: a Monitor wake is pending`);
     };
-    checkRemoval();
+    const checkRemoval = async () => refuse(await this.#checking(this.#session(id)));
+    // A stop that removes nothing takes its place at once: what comes right behind it finds the agent closing.
+    if (removeWorktree) {
+      // What memory already refuses goes before the look at the disk: until this is over, nothing else starts there.
+      refuse();
+      const checking = await this.#checking(this.#session(id));
+      if (checking && removeWorktree === "release") return { kind: "done" };
+      refuse(checking);
+    }
     if (removeWorktree && this.#live.has(id)) {
       if (await this.#writerBusy(this.#session(id), removeWorktree === true)) {
         if (removeWorktree === "release") return { kind: "done" };
         throw invalid(`session ${id} not removed: a command is still using its home`);
       }
-      checkRemoval();
+      await checkRemoval();
     }
     // A stopped session (e.g. a moved task's stale thread stopped on reconnect) must never be woken by Monitor-lost recovery.
     this.#held = this.#held.filter((h) => h !== id);
@@ -4781,7 +4827,7 @@ exec /bin/sh "$@"
       if (removeWorktree === true && row.local.baseRef) throw invalid(`${row.local.cwd} not removed: a share link keeps its session's dev server running from it`);
       return { kind: "done" };
     }
-    checkRemoval();
+    if (removeWorktree) await checkRemoval();
     if (removeWorktree === "release") {
       const { workspaceRoot, cwd, branch } = row.local;
       if (branch && !this.#live.has(id)) {
@@ -4808,7 +4854,7 @@ exec /bin/sh "$@"
         },
         ...(woken ? { woken } : {}),
       };
-      checkRemoval();
+      await checkRemoval();
       let deleted = false;
       if (branch) {
         deleted = await worktree.remove(workspaceRoot, cwd, branch, baseRef, row.local.pushedHead, row.local.pushedBranch, (actual) => {
@@ -5304,6 +5350,7 @@ exec /bin/sh "$@"
 
   async #close(): Promise<void> {
     this.#masking.stop();
+    this.#resuming.stop();
     await changesMade();
     await this.storage.close();
     await this.store.close();

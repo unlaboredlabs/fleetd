@@ -3,8 +3,8 @@
 // credentials or an editor; git that talks to a remote never waits on ssh and is killed at its timeout. Every git runs
 // off the event loop: a worktree add that takes a minute under load never stalls the node's link or its sessions.
 import { spawn } from "node:child_process";
-import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
+import { access, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { storageAt } from "../storage.ts";
 import { inTurn } from "../util.ts";
@@ -162,22 +162,18 @@ export async function knownDefaultBranch(root: string): Promise<string | undefin
   return currentBranch(root);
 }
 
-/** The branch checked out at `path` when it is a worktree of `root` (`null`: detached); undefined when it isn't one. */
+/** The branch checked out at `path` when it is a worktree of `root` (`null`: detached); undefined when it isn't one.
+ * A repo has hundreds of worktrees, and each start and removal looks at them all: off the event loop. */
 async function worktreeBranch(root: string, path: string): Promise<string | null | undefined> {
   const list = await git(root, ["worktree", "list", "--porcelain"]);
-  const real = (p: string) => {
-    try {
-      return realpathSync(p);
-    } catch {
-      return p;
-    }
-  };
-  const want = real(path);
+  const real = (p: string) => realpath(p).catch(() => p);
+  const lines = [...list.split("\n"), ""];
+  const [want, ...paths] = await Promise.all([path, ...lines.filter((l) => l.startsWith("worktree ")).map((l) => l.slice(9))].map(real));
   let current: string | undefined;
   let found: string | null = null;
-  for (const line of [...list.split("\n"), ""]) {
+  for (const line of lines) {
     if (line.startsWith("worktree ")) {
-      current = real(line.slice(9));
+      current = paths.shift();
       found = null;
     } else if (line.startsWith("branch refs/heads/")) found = line.slice(18);
     else if (line === "" && current === want) return found;
@@ -200,13 +196,13 @@ const REMOVE = ["worktree", "remove", "--force", "--force"];
 export async function lock(root: string, path: string): Promise<void> {
   let admin: string;
   try {
-    const m = /^gitdir: (.+)$/m.exec(readFileSync(join(path, ".git"), "utf8"));
+    const m = /^gitdir: (.+)$/m.exec(await readFile(join(path, ".git"), "utf8"));
     if (!m) return;
     admin = resolve(path, m[1]!.trim());
   } catch {
     return;
   }
-  if (!existsSync(join(admin, "locked"))) await tryGit(root, ["worktree", "lock", "--reason", LOCK_REASON, path]);
+  if (!(await access(join(admin, "locked")).then(() => true, () => false))) await tryGit(root, ["worktree", "lock", "--reason", LOCK_REASON, path]);
 }
 
 const branchExists = async (root: string, branch: string) => (await tryGit(root, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])) !== undefined;

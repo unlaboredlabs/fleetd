@@ -6,7 +6,7 @@
 // same inputs, unless they wrote into the checkout, which an image doesn't hold.
 import { createHash } from "node:crypto";
 import { readFileSync, rmSync, statSync } from "node:fs";
-import { rm, writeFile } from "node:fs/promises";
+import { readFile, rm, stat, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import type { Place } from "../place/index.ts";
 import type { Env } from "../util.ts";
@@ -20,17 +20,31 @@ export { how, note, SETUP_TIMEOUT_SEC, timeoutOf, type FromImage, type Outcome, 
 
 const ok = (r: Ran) => r.exitCode === 0;
 
+/** Where the `.git` file of the linked worktree at `cwd` points. */
+function pointedTo(cwd: string, dotGit: string): string | undefined {
+  const target = dotGit
+    .split("\n")
+    .find((l) => l.startsWith("gitdir: "))
+    ?.slice(8)
+    .trim();
+  return target ? (isAbsolute(target) ? target : join(cwd, target)) : undefined;
+}
+
 /** The git directory of the worktree at `cwd`: `.git` itself, or where a linked worktree's `.git` file points. */
-export function gitDir(cwd: string): string | undefined {
+function gitDir(cwd: string): string | undefined {
   const dot = join(cwd, ".git");
   try {
-    if (statSync(dot).isDirectory()) return dot;
-    const target = readFileSync(dot, "utf8")
-      .split("\n")
-      .find((l) => l.startsWith("gitdir: "))
-      ?.slice(8)
-      .trim();
-    return target ? (isAbsolute(target) ? target : join(cwd, target)) : undefined;
+    return statSync(dot).isDirectory() ? dot : pointedTo(cwd, readFileSync(dot, "utf8"));
+  } catch {
+    return undefined;
+  }
+}
+
+/** `gitDir` off the event loop, for what asks it again and again. */
+export async function gitDirOff(cwd: string): Promise<string | undefined> {
+  const dot = join(cwd, ".git");
+  try {
+    return (await stat(dot)).isDirectory() ? dot : pointedTo(cwd, await readFile(dot, "utf8"));
   } catch {
     return undefined;
   }

@@ -688,12 +688,56 @@ test("the newest writer cannot release scratch still used by a live intermediate
   }
 });
 
+test("a stop refused because the writer works never gets in the way of that work", async () => {
+  const kit = await nodeKit();
+  try {
+    await kit.launch("first", "one");
+    await until("the first run", kit.done("first", "one"));
+    await kit.call("stop", { sessionId: "first", superseded: true });
+    await kit.call("launch", { sessionId: "next", projectId: "p1", runtimeMode: "full-access", role: "worker", prompt: "hang: working", runId: "two",
+      workspace: { type: "worktree", baseRef: "main", branch: "fleetd/T1-feature", fromSession: "first" } });
+    const run = (id: string) => kit.service.store.runs("next").find((r) => r.id === id);
+    await until("the takeover at work", () => run("two")?.status === "running");
+    const { cwd } = kit.service.store.session("next")!.local;
+    // The writer it took over from, let go late; then its own removal.
+    for (const [index, stop] of [{ sessionId: "first", idle: true }, { sessionId: "next", removeWorktree: true }].entries()) {
+      const stopped = kit.call("stop", stop);
+      // The next thing the node does, before any look at the disk is over.
+      await new Promise(process.nextTick);
+      expect(kit.service.gatedSession("next")).toBeDefined();
+      kit.service.storage.leaseCheckout(cwd, "mac:log");
+      kit.service.storage.release("mac:log");
+      expect((await kit.call("send", { sessionId: "next", runId: `steer-${index}`, text: "go on" })).result).toMatchObject({ ok: {} });
+      expect((await stopped).result).toMatchObject({ err: { code: "invalid" } });
+    }
+  } finally {
+    await kit.service.stopAll();
+    kit.home.done();
+  }
+});
+
 test.each(["timer", "idle", "remove"])("an attached worker MCP server does not block writer cleanup (%s)", async (mode) => {
   const kit = await nodeKit();
   const sessionId = "devbox-mcp";
+  // Each idle session is asked every minute whether its check still runs: never on the node's one thread.
+  const onThread: string[] = [];
+  const spies: { mockRestore(): void }[] = [];
   try {
     await kit.launch(sessionId, "one");
     await until("the writer with its MCP server", kit.done(sessionId, "one"));
+    const { cwd } = kit.service.store.session(sessionId)!.local;
+    // Its last check is over.
+    const ended = Bun.spawn(["true"]);
+    await ended.exited;
+    writeFileSync(join(git(cwd, "rev-parse", "--absolute-git-dir").stdout.trim(), CHECK_PID_FILE), `${ended.pid}\n`);
+    const slow = [join(cwd, ".git"), join(cwd, ".fleetd/pre-push.json")];
+    for (const name of ["readFileSync", "statSync", "existsSync"] as const) {
+      const real = fs[name] as (...args: unknown[]) => unknown;
+      spies.push(spyOn(fs as unknown as Record<string, (...args: unknown[]) => unknown>, name).mockImplementation((...args) => {
+        if (slow.includes(String(args[0]))) onThread.push(`${name} ${args[0]}`);
+        return real(...args);
+      }));
+    }
     expect(kit.service.store.session(sessionId)?.local.pid).toBeDefined();
     if (mode === "timer") {
       const clock = spyOn(Date, "now").mockReturnValue(Date.now() + 11 * 60_000);
@@ -709,7 +753,9 @@ test.each(["timer", "idle", "remove"])("an attached worker MCP server does not b
     }
     expect((await kit.call("stop", { sessionId, removeWorktree: true })).result).toEqual({ ok: { kind: "done" } });
     expect(existsSync(kit.scratch(sessionId))).toBe(false);
+    expect(onThread).toEqual([]);
   } finally {
+    for (const spy of spies) spy.mockRestore();
     await kit.service.stopAll();
     kit.home.done();
   }
