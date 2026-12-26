@@ -150,8 +150,6 @@ export interface ReviewGate {
   collecting?(change: Change): boolean;
   /** Final pre-merge check: the Change's current patch still passes all review council lanes. */
   gateReady?(change: Change): boolean;
-  /** Whether blocking findings (not a round-limit hold) currently hold the Change's patch waiting for a new head. */
-  blocked?(change: Change): boolean;
   /**
    * The lead enqueued the Change again while blocking findings hold its current patch, or after its reviewers stalled
    * without a verdict: a fresh full review starts, and this is the Change's note. Undefined when neither holds it.
