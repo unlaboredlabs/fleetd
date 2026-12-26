@@ -14,8 +14,8 @@ export const BY_PROJECT = [
   "share_links",
   // Its model picks, its share of its machine's slots, its repos' scans and what its lead still owes.
   "ai_picks", "slot_shares", "work_projects", "metric_project_repos", "lead_follow_up", "hosted_removed",
-  // Its orders' repo tokens, the issues that opened them, and the vault's proposals in its chat.
-  "github_order_tokens", "github_order_read_tokens", "host_order_tokens", "host_order_read_tokens", "issue_orders", "vault_imports",
+  // Its orders' repo tokens and the vault's proposals in its chat.
+  "github_order_tokens", "github_order_read_tokens", "host_order_tokens", "host_order_read_tokens", "vault_imports",
 ] as const;
 
 /** Tables with rows of the project's sessions, by `machine_id` and `thread_id`. */
@@ -50,6 +50,9 @@ export const BOT_KEEPS = [
   "trains", "train_watches",
   // A job on fleetd's computers, with its computer's release and its cost: the workspace's that launched it.
   "model_free_jobs",
+  // Which GitHub issue opened which order: its labelling never opens a second one, for another bot that holds the repo
+  // either (hub/issues).
+  "issue_orders",
 ] as const;
 
 /**

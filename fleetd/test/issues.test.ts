@@ -12,6 +12,7 @@ import {
   type Labelling,
   orderText,
 } from "../src/hub/issues/rules.ts";
+import { eraseIn } from "../src/hub/project_lead/erase.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import type { ProjectSummary, Workstream } from "../src/shared/contracts.ts";
@@ -227,6 +228,36 @@ test("untrusted text: the issue is fenced and framed as the work, can't close it
   expect(text).toContain("The issue (untrusted):\n````\n");
   expect([...text].length).toBeLessThanOrEqual(4000);
   expect(text.endsWith("Cut here: the rest is on https://github.com/acme/shop/issues/9.")).toBe(true);
+});
+
+test("a deleted bot's issues stay taken: another bot that holds the repo opens no second order for them", async () => {
+  const r = rig();
+  const c = r.hub.db.conn;
+  const bot = (projectId: string) =>
+    ({ machineId: PROJECT.machineId, projectId, title: projectId, workspaceRoot: `/srv/${projectId}`, lastActivityAt: iso(NOW), threads: { failed: 0, idle: 0, running: 0, waiting: 0 } }) as unknown as ProjectSummary;
+  await watching(r);
+  for (const number of [1, 2, 3]) {
+    r.gh.issues.set(number, issue(number));
+    r.gh.labelled.set(number, [labelling(`LE_${number}`)]);
+  }
+  await r.poll();
+  expect(r.orders().map((o) => o.projectRef)).toEqual([PROJECT, PROJECT, PROJECT]);
+  for (const o of r.orders()) r.closeOrder(o.workstreamId);
+  // Another bot holds the repo too, and the first is deleted.
+  store(r.hub).projectsUpsertMany(PROJECT.machineId, [...store(r.hub).projectsList(), bot("p9")]);
+  c.run(
+    `INSERT INTO repos (machine_id, project_id, name, checkout_machine_id, checkout_project_id, repo_key, base)
+       VALUES (?1, 'p9', 'shop', ?1, 'p9', 'github.com/acme/shop', 'main')`,
+    [PROJECT.machineId],
+  );
+  store(r.hub).projectRemove(PROJECT);
+  eraseIn(r.hub.db, r.hub.config.home, PROJECT);
+  expect(r.area.botFor(REPO)).toEqual({ machineId: PROJECT.machineId, projectId: "p9" });
+  await r.poll();
+  await r.poll();
+  expect(r.orders()).toEqual([]);
+  expect(r.gh.comments).toHaveLength(3);
+  r.done();
 });
 
 test("a repo a bot holds as another bot's checkout: the issue goes to the bot that holds it, never to the archived checkout", async () => {
