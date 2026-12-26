@@ -122,7 +122,7 @@ export type CreatedKey = { key: string; info: AgentKeyInfo };
 
 /**
  * A new key: a human key is `person`'s device, an agent key belongs to no one. `key` is its secret when the caller
- * made it (the web app's, from its session's secret: src/web); else a fresh one.
+ * made it (a web app's key, derived from its session's secret); else a fresh one.
  */
 export async function createKey(tx: Tx, now: number, spec: { name: string; grants: Grant[]; kind: "agent" | "human"; person?: PersonId; key?: string }): Promise<CreatedKey> {
   const key = spec.key ?? newKey();
