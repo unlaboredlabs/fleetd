@@ -310,10 +310,9 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
           resizing.current = false;
           const stays = followRef.current === true && instance.options.scrollEndThreshold >= 0 && !wasFarAway.current;
           apply(rw, rh, true);
-          if (stays) {
-            el.scrollTop = el.scrollHeight;
-            holdScroll(instance);
-          }
+          if (stays) el.scrollTop = el.scrollHeight;
+          // Growing the box can clamp el.scrollTop down without firing scroll, leaving scrollOffset stale.
+          holdScroll(instance);
         } else if (rectKey !== "") {
           lastViewportRects.set(rectKey, { width: rw, height: rh });
         }
@@ -696,10 +695,13 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
         const off = Math.abs((virtualizer.scrollOffset ?? 0) - target) >= 1 || Math.abs(el.scrollTop - target) >= 1;
         if (initial || off) {
           el.scrollTop = target;
-          scrolledWas.current = { top: target, height: Math.max(total, view), view };
-          if (Math.abs((virtualizer.scrollOffset ?? 0) - target) >= 1) holdScroll(virtualizer);
+          const actual = el.scrollTop;
+          scrolledWas.current = { top: actual, height: Math.max(total, view), view };
+          holdScroll(virtualizer);
+          checkFarAway.current(actual, Math.max(total, view), view);
+        } else {
+          checkFarAway.current(target, Math.max(total, view), view);
         }
-        checkFarAway.current(target, Math.max(total, view), view);
       } else if (initial) {
         el.scrollTop = el.scrollHeight;
         holdScroll(virtualizer);

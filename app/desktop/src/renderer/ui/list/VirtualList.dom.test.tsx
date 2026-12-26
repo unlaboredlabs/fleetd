@@ -117,3 +117,123 @@ it.each(["temporary width", "stale height on restore"])("keeps the newest messag
   expect(scroller.scrollHeight).toBe(bottom);
   expect(scroller.scrollTop + scroller.clientHeight).toBe(bottom);
 });
+
+it("syncs scrollOffset when a taller viewport clamps scrollTop on mount or resize", () => {
+  const observers = new Map<Element, ResizeObserverCallback>();
+  class TrackingResizeObserver {
+    private readonly cb: ResizeObserverCallback;
+    constructor(cb: ResizeObserverCallback) {
+      this.cb = cb;
+    }
+    observe(target: Element) {
+      observers.set(target, this.cb);
+    }
+    unobserve(target: Element) {
+      observers.delete(target);
+    }
+    disconnect() {
+      for (const [el, cb] of observers) if (cb === this.cb) observers.delete(el);
+    }
+  }
+  vi.stubGlobal("ResizeObserver", TrackingResizeObserver);
+  let viewportHeight = 200;
+  let scrollTopValue = 0;
+  const clampTop = (el: HTMLElement, next: number) => {
+    const inner = el.firstElementChild as HTMLElement | null;
+    const total = inner ? parseFloat(inner.style.height) || 0 : 0;
+    return Math.max(0, Math.min(next, Math.max(0, total - viewportHeight)));
+  };
+  rectSpy.mockImplementation(function (this: HTMLElement) {
+    const h = this.getAttribute("role") === "list" ? viewportHeight : heightOf(this);
+    return h ? new DOMRect(0, 0, 300, h) : realRect.call(this);
+  });
+  vi.spyOn(proto, "clientHeight", "get").mockImplementation(function (this: HTMLElement) {
+    return this.getAttribute("role") === "list" ? viewportHeight : heightOf(this);
+  });
+  vi.spyOn(proto, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) {
+    if (this.getAttribute("role") === "list") {
+      return Math.max(viewportHeight, parseFloat((this.firstElementChild as HTMLElement).style.height) || 0);
+    }
+    return heightOf(this);
+  });
+  const topDescriptor = Object.getOwnPropertyDescriptor(proto, "scrollTop");
+  Object.defineProperty(proto, "scrollTop", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return this.getAttribute("role") === "list" ? scrollTopValue : 0;
+    },
+    set(this: HTMLElement, next: number) {
+      if (this.getAttribute("role") === "list") scrollTopValue = clampTop(this, next);
+    },
+  });
+  const notifyResize = (el: Element, width: number, height: number) => {
+    const cb = observers.get(el);
+    if (!cb) throw new Error("Missing ResizeObserver for list");
+    act(() => {
+      cb([{ target: el, contentBoxSize: [{ inlineSize: width, blockSize: height }] } as unknown as ResizeObserverEntry], {} as ResizeObserver);
+    });
+  };
+  const items = Array.from({ length: 30 }, (_, i) => `item ${String(i)} tall`);
+  try {
+    // Seed lastViewportRects with the smaller 200 px viewport height.
+    act(() => {
+      root.render(
+        <VirtualList
+          aria-label="cached-resize-test"
+          items={items}
+          getKey={(_, i) => i}
+          estimateSize={20}
+          startAtEnd
+          followOutput
+          renderItem={(text) => <span>{text}</span>}
+        />,
+      );
+    });
+    const first = host.querySelector<HTMLElement>("[role=list]");
+    if (!first) throw new Error("Missing first list");
+    notifyResize(first, 300, 200);
+    act(() => root.render(null));
+
+    // Mount a fresh list after the window grew to 4000 px so scrollTop clamps to 0 on mount.
+    viewportHeight = 4000;
+    scrollTopValue = 0;
+    act(() => {
+      root.render(
+        <VirtualList
+          aria-label="cached-resize-test"
+          items={items}
+          getKey={(_, i) => i}
+          estimateSize={20}
+          startAtEnd
+          followOutput
+          renderItem={(text) => <span>{text}</span>}
+        />,
+      );
+    });
+    const second = host.querySelector<HTMLElement>("[role=list]");
+    if (!second) throw new Error("Missing second list");
+    // Even before ResizeObserver reports the new 4000 px height, clamping scrollTop to 0 must sync scrollOffset.
+    expect(second.textContent).toContain("item 0 tall");
+    notifyResize(second, 300, 4000);
+    expect(second.textContent).toContain("item 0 tall");
+    expect(second.textContent).toContain("item 29 tall");
+
+    // Shrink back, scroll up (away from end), then grow so scrollTop clamps without a native scroll event.
+    viewportHeight = 200;
+    notifyResize(second, 300, 200);
+    act(() => {
+      second.scrollTop = 800;
+      second.dispatchEvent(new Event("scroll"));
+    });
+    expect(second.textContent).not.toContain("item 0 tall");
+    viewportHeight = 4000;
+    scrollTopValue = clampTop(second, scrollTopValue);
+    notifyResize(second, 300, 4000);
+    expect(second.textContent).toContain("item 0 tall");
+    expect(second.textContent).toContain("item 29 tall");
+  } finally {
+    if (topDescriptor) Object.defineProperty(proto, "scrollTop", topDescriptor);
+    else delete (proto as { scrollTop?: number }).scrollTop;
+    vi.stubGlobal("ResizeObserver", SilentResizeObserver);
+  }
+});
