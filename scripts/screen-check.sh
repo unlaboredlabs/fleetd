@@ -58,6 +58,18 @@ fail() {
   sleep infinity
 }
 
+# Why what wrote the log `$1` stopped, for the window: a crash's own message (the last one, with its lines up to the
+# trace), as a trace ends in Node's version; else the log's last line.
+why() {
+  awk '
+    /^([A-Za-z]*(Error|Exception)|error)( \[[A-Z0-9_]+\])?: / { why = $0; more = 1; next }
+    /^    at |^$|^Node\.js v/ { more = 0 }
+    more { why = why "\n" $0 }
+    NF { last = $0 }
+    END { print substr(why == "" ? last : why, 1, 600) }
+  ' "$1"
+}
+
 field() { node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))[process.argv[2]] ?? ""))' "$DIR/lab/lab.json" "$1"; }
 
 # Runs in the window `start` opens.
@@ -69,7 +81,7 @@ run() {
     say "The app is built (1 of 3)."
   else
     say "Building the app (1 of 3)..."
-    build >>"$LOG" 2>&1 || fail "the build failed: $(tail -n 1 "$LOG")"
+    build >>"$LOG" 2>&1 || fail "the build failed: $(why "$LOG")"
   fi
 
   say "Starting a throwaway hub (2 of 3)..."
@@ -81,7 +93,7 @@ run() {
   watchdog "$lab" "$$"
   for _ in $(seq 240); do
     [[ -f $DIR/lab/lab.json ]] && break
-    kill -0 "$lab" 2>/dev/null || fail "the hub stopped: $(tail -n 1 "$LOG")"
+    kill -0 "$lab" 2>/dev/null || fail "the hub stopped: $(why "$LOG")"
     sleep 1
   done
   [[ -f $DIR/lab/lab.json ]] || fail "the hub wasn't ready after 4 minutes: $(tail -n 1 "$LOG")"
@@ -93,7 +105,7 @@ run() {
     "$REPO/app/desktop/node_modules/.bin/electron" --no-sandbox "$REPO/app/desktop" >>"$DIR/app.log" 2>&1 </dev/null &
   local app=$!
   sleep 5
-  kill -0 "$app" 2>/dev/null || fail "the app closed at once: $(tail -n 1 "$DIR/app.log")"
+  kill -0 "$app" 2>/dev/null || fail "the app closed at once: $(why "$DIR/app.log")"
   say "The app is open."
   wait "$app" || true
 }

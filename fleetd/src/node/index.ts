@@ -782,7 +782,7 @@ export async function startNode(
       // For the watcher of an update's restart: this build came up and its hub took it.
       void markUp(home, VERSION);
       for (const slept of wakes.take()) ctx.send({ t: "slept", ...slept });
-      const detachLead = relay.attach(ctx.send, ctx.hubCaps);
+      const detachLead = relay.attach(sessions.behind(ctx.send), ctx.hubCaps);
       const detachSessions = sessions.attach(ctx.send);
       return () => {
         link.linked(undefined);
