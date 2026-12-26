@@ -37,7 +37,7 @@ import { Block } from "./blocks/Block";
 import { answersOf, bubblesOf, isWide, quoteOf, unshownOnly, type Bubble } from "./bubbles";
 import { MessageReceipt, ReceiptMarkView } from "./Composer";
 import { shortClock } from "./format";
-import { ENTER_MS, type Arrival } from "./arrivals";
+import { ENTER_MS, type Arrival } from "../../../shared/arrivals";
 import { isBotRelay, isMineRow, viaOf, type Row } from "./model";
 import { Picture } from "./picture";
 import { plainText } from "../../../shared/plain";

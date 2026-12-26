@@ -1,5 +1,5 @@
-// Which messages of a chat enter with motion as they come in; the phone decides it with this file too.
-import type { ChatItem } from "../../src/data/chat";
+// Which messages of a chat enter with motion as they come in, shared by the desktop and the phone.
+import type { ChatItem } from "../renderer/src/data/chat";
 
 /**
  * A message's row, the same from your send to the hub's copy of it: by the clientRequestId it went under, else its

@@ -29,7 +29,7 @@ import { CONNECT_MODEL_FIX } from "./ConnectModel";
 import { EmptyChat } from "./EmptyChat";
 import { foldRuns, localIdOf } from "./systemLines";
 import { pageStorage, takePlace } from "./keptPlace";
-import { arrivalsOf, type Arrivals } from "./arrivals";
+import { arrivalsOf, type Arrivals } from "../../../shared/arrivals";
 import { heldLabel, isMine, prepareRows, rowIndexOf, type PreparedRows, type Row } from "./model";
 import { ChatComposer } from "./Composer";
 import { stopFailed } from "./composerModel";

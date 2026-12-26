@@ -159,17 +159,3 @@
   color: var(--text);
   font-weight: var(--weight-strong);
 }
-.separator {
-  flex: none;
-  background: var(--hairline);
-  border: none;
-  margin: 0;
-}
-.separator[data-orientation="horizontal"] {
-  height: 1px;
-  width: 100%;
-}
-.separator[data-orientation="vertical"] {
-  width: 1px;
-  align-self: stretch;
-}

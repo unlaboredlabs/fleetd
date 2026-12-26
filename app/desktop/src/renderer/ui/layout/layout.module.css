@@ -369,7 +369,6 @@
    page's own colour, blurred and saturated from what passes under it, under a tint a step off --bg; a hairline inside
    its edge, a brighter rim along its top and a soft lift under it make it a thing on the page rather than a pill
    painted on it. Never clipped: the bot in the title hops above its box. */
-.capsule,
 .frameTitle[data-glass] {
   display: flex;
   align-items: center;
@@ -455,23 +454,8 @@ button[aria-pressed="true"] > .pressChevron {
   }
 }
 
-/* A capsule's buttons are round at its ends, and quiet until pointed at. */
-.capsule > button {
-  height: calc(var(--top-bar-height) - 2 * var(--glass-inset) - 2 * var(--space-2));
-  min-width: calc(var(--top-bar-height) - 2 * var(--glass-inset) - 2 * var(--space-2));
-  border-radius: var(--radius-pill);
-  color: var(--text);
-}
-.capsule > button[aria-pressed="true"] {
-  background: var(--glass-pressed);
-}
-.capsule > button > svg {
-  width: 16px;
-  height: 16px;
-}
 /* Without backdrop blur (Reduce transparency), the glass is the page's own raised tone. */
 @media (prefers-reduced-transparency: reduce) {
-  .capsule,
   .frameTitle[data-glass] {
     background: var(--raised);
     backdrop-filter: none;
