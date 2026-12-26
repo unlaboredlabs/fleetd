@@ -5,7 +5,8 @@
 // files take the base's side, a migration the base already has is dropped, an early one gets a fresh UTC stamp, every
 // command runs, and the result is pushed to the PR as the train's own commit when it changed nothing else and running
 // the commands twice gives the same files. A conflict anywhere else, a command that fails or a tree that comes out
-// different each time goes back to the author.
+// different each time goes back to the author. So does a migration named as one the base took since the branch forked,
+// with other content (`AUTHORS`).
 // It runs in the background: the PR keeps its place in line meanwhile.
 import type { Change } from "../../shared/contracts.ts";
 import type { BranchUpdate, Pull } from "./github.ts";
@@ -25,6 +26,11 @@ const GIT_TIMEOUT_SEC = 300;
 const ENTRIES_MAX = 47;
 const SAID = "fleetd-regenerate: ";
 const REFUSED = 3;
+/**
+ * How the script's refusal of a migration begins that is named as one the base took, with other content: only its author
+ * can settle it, so the PR goes back even where it conflicts with nothing. Left in line, it would merge with both.
+ */
+const AUTHORS = "it adds ";
 
 /** `.fleetd/regenerate.json`. */
 export type Regenerate = { generated: string[]; run: string[]; migrations?: string; timeoutMinutes?: number };
@@ -491,7 +497,7 @@ async function regenerated(
       moved = (await hostApi(t, change.repo).pull(change.repo, change.prNumber)).head.sha.toLowerCase() !== change.headSha;
     } catch {}
     if (current && ours(current)) {
-      if (bounce && !moved) await t.needsRebase(current, `${why}, and the train could not regenerate its generated files: ${outcome.why}`);
+      if ((bounce || outcome.why.startsWith(AUTHORS)) && !moved) await t.needsRebase(current, `${why}, and the train could not regenerate its generated files: ${outcome.why}`);
       else
         t.update(current.changeId, undefined, (c) => {
           const { lastError: _, ...rest } = c;
