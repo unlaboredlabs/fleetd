@@ -18,26 +18,6 @@ export function accountWords(account: ClaudeAccount, people: ReadonlyArray<Perso
   return name === undefined ? "a person's subscription" : `${name}'s subscription`;
 }
 
-const capital = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
-
-/** The line for nothing to run on, the same on every provider's row. */
-export const NOT_CONNECTED = "Not connected.";
-
-/**
- * What some work runs on now, as one line: "Your subscription.", "Each machine's own Claude login.". `noMachine`: the
- * team has no machine of its own (a fleetd cloud team before its first computer), so a machine's login is nothing.
- */
-export function runsOnLine(runsOn: ClaudeRunsOn, people: ReadonlyArray<PersonRef>, me?: string, noMachine = false): string {
-  switch (runsOn.kind) {
-    case "machine_login":
-      return noMachine ? NOT_CONNECTED : "Each machine's own Claude login.";
-    case "account":
-      return `${capital(accountWords(runsOn.account, people, me))}.`;
-    case "refused":
-      return runsOn.message;
-  }
-}
-
 /** Someone's account in a list of everyone's: "Own subscription", "Workspace API key", "Nothing to run on". */
 export function theirRunsOn(runsOn: ClaudeRunsOn, noMachine = false): string {
   switch (runsOn.kind) {

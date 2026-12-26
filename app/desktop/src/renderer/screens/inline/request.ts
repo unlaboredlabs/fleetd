@@ -1,6 +1,6 @@
 // What the two inline chat items say, as pure functions: where a secret lands and whether it can be sealed now, the
 // exact command an approval runs, and the one result line under it.
-import type { ChatItem, CommandApprovalItem, GatedClass, GatedRunSpec, HumanRequest, Machine, SecretRequestItem, SignInField } from "../../../shared/contracts";
+import type { ChatItem, CommandApprovalItem, HumanRequest, Machine, SecretRequestItem, SignInField } from "../../../shared/contracts";
 import { shellWord } from "../../../shared/hidden";
 import type { HubError } from "../../../shared/hub";
 import { shortElapsed } from "../chat/format";
@@ -111,14 +111,6 @@ export { shellWord };
 /** The stored secret an entry reads, as a card names it: the bot's Vault variable by its own name, else the secret's key. */
 export const secretSource = (e: { secretKey: string; envName?: string }): string =>
   e.secretKey === "vault.env" && e.envName !== undefined ? e.envName : e.secretKey;
-
-/** The secrets a command is started with, by name: the variable and the stored secret it comes from, never a value. */
-export const secretEnvLines = (gated: GatedRunSpec): string[] =>
-  (gated.secretEnv ?? []).map((e) => `\`${e.name}\` gets the secret \`${secretSource(e)}\``);
-
-/** The class in plain words; every gated command raises the stakes, so it always has one. */
-export const classWords = (c: GatedClass): string =>
-  c === "irreversible" ? "Can't be undone" : c === "money" ? "Costs money" : "Uses a credential";
 
 export type Outcome = { readonly tone: "quiet" | "success" | "danger" | "warning"; readonly text: string };
 

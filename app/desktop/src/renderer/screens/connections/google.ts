@@ -1,8 +1,8 @@
 // The Google connections (Gmail, Calendar, Drive, Docs and Sheets) as pure functions and their words: each account is a
 // team server with a `provider`, which the hub reaches itself, so its row shows whose account it is, not a URL.
-import type { McpServer, ProjectRef } from "../../../shared/contracts";
+import type { McpServer } from "../../../shared/contracts";
 import { accountState } from "../settings/namedServers";
-import { onlyText, type Tested } from "./model";
+import { type Tested } from "./model";
 import { signInOutcome, type SignInMark } from "./signInModel";
 
 export const GOOGLE_APPS = "Gmail, Calendar, Drive, Docs, Sheets";
@@ -55,28 +55,6 @@ export const googleOutcome = (rows: ReadonlyArray<McpServer>, from: GoogleMark, 
 /** "Drive", "Drive and Docs", "Gmail, Drive and Docs". */
 export const listed = (names: ReadonlyArray<string>): string =>
   names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1) ?? ""}`;
-
-/** The row's word: where it stands, with why on hover. None before it connects. */
-export const googleWord = (
-  row: GoogleRow,
-  server: McpServer | undefined,
-  bots: ReadonlyArray<ProjectRef & { readonly title: string }>,
-): { text: string; tone: "quiet" | "warning"; hint?: string } | null => {
-  switch (row.kind) {
-    case "add":
-      return null;
-    case "signing":
-      return { text: "Signing in…", tone: "quiet" };
-    case "off":
-      return { text: "Off", tone: "quiet" };
-    case "reconnect":
-      return { text: "Sign in needed", tone: "warning", ...(row.problem === undefined ? {} : { hint: row.problem }) };
-    case "connected":
-      // With an app left unticked, the row's line says which instead.
-      if ((server?.oauth?.missing ?? []).length > 0) return null;
-      return { text: (server === undefined ? null : onlyText(server, bots)) ?? "Connected", tone: "quiet" };
-  }
-};
 
 /** A Test in one plain line: the hub asked for the account itself, on no machine. */
 export const googleTestLine = (t: Tested): { text: string; tone: "success" | "danger" } => {

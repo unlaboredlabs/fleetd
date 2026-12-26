@@ -171,19 +171,6 @@ export const previews = (): Previews => {
   return shared;
 };
 
-/**
- * Every kept preview gone, in every window of this browser or app: the web app's sign-out, which may reload the page
- * at once, so the database itself is deleted (the browser finishes that after the page goes).
- */
-export const clearPreviews = (idb: IDBFactory | undefined = runtimeIdb()): void => {
-  if (idb === undefined) return;
-  try {
-    idb.deleteDatabase(DB);
-  } catch {
-    // A browser that keeps no IndexedDB kept no previews.
-  }
-};
-
 /** A preview's key: the hub and person it was read as, then the file and the side. */
 export const previewKey = (scope: string, projectKey: string, attachmentId: string, side: number): string =>
   `${scope}\n${projectKey}\n${attachmentId}\n${String(side)}`;

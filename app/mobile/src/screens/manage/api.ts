@@ -194,12 +194,6 @@ export const restartLead = async (hub: Hub, p: ProjectRef): Promise<Result<null>
   return r.ok ? { ok: true, value: null } : r;
 };
 
-/** Forget Browser Sign-ins: the workspace drops the bot's saved sign-ins at once, with no machine online. */
-export const forgetSignins = async (hub: Hub, p: ProjectRef): Promise<Result<null>> => {
-  const r = await hub.call(PROJECT_TOOLS.signinsForget, ref(p));
-  return r.ok ? { ok: true, value: null } : r;
-};
-
 /** How its risky actions are approved, and the log of what ran without asking. */
 export const readApprovals = async (hub: Hub, p: ProjectRef): Promise<Result<ApprovalsOutput>> => {
   const read = await hub.call(PROJECT_TOOLS.approvals, { ...ref(p), limit: APPROVED_FIRST_PAGE });
@@ -248,27 +242,10 @@ export const setWhoMerges = async (hub: Hub, p: ProjectRef, merges: Merger): Pro
   return r.ok ? { ok: true, value: null } : r;
 };
 
-/** Its risk rules, as the hub keeps them (the defaults until a person edits them); an older hub's are none. */
-export const readRules = async (hub: Hub, p: ProjectRef): Promise<Result<RiskRules | undefined>> => {
-  const r = await hub.call("project_settings_get", { ...ref(p), ...QUICK });
-  return r.ok ? { ok: true, value: r.output.settings.mergeRules } : r;
-};
-
 /** How the train merges its PRs from now on: test, then merge, or merge, then verify. */
 export const setMergeMode = async (hub: Hub, p: ProjectRef, mergeMode: MergeMode): Promise<Result<null>> => {
   const r = await hub.call("project_settings_set", { ...ref(p), mergeMode });
   return r.ok ? { ok: true, value: null } : r;
-};
-
-/**
- * How it merges, as the hub reads it: the bases of its repos that require branches up to date, while it merges, then
- * verifies (an older hub's are none), and the other bots sharing its repo's train, with that train's mode.
- */
-export const readMergeFacts = async (hub: Hub, p: ProjectRef): Promise<Result<{ upToDate: UpToDateRule[]; shared?: MergeShared }>> => {
-  const r = await hub.call("project_settings_get", { ...ref(p), ...QUICK });
-  if (!r.ok) return r;
-  const { upToDate, mergeShared } = r.output.settings;
-  return { ok: true, value: { upToDate: upToDate ?? [], ...(mergeShared ? { shared: mergeShared } : {}) } };
 };
 
 /** Both WhoMerges' risk rules and merge train facts in a single project_settings_get call. */

@@ -198,9 +198,6 @@ export function changeLine(a: ProjectAgents, next: number): string {
   return `Up to ${next} at once. New agents wait while ${next} run.`;
 }
 
-/** What the lead hears about its own cap at 1: it works one agent at a time. */
-export const serialNote = (next: number): string | null => (next === 1 ? "One agent at a time: the lead works through its tasks in order." : null);
-
 /** The pause button's words, for `over` agents above the new max. */
 export const pauseLine = (over: number): string =>
   over === 1

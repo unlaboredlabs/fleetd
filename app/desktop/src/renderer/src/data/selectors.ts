@@ -186,14 +186,6 @@ export const selectMachines = memo(
       .sort((a, b) => a.machine.name.localeCompare(b.machine.name)),
 );
 
-/**
- * Bots are no longer tied to a machine, so removing a machine leaves no orphan bots behind.
- */
-export const selectOrphanProjects = memo(
-  (s) => [s.fresh],
-  (): readonly ProjectSummary[] => [],
-);
-
 export const selectProjects = memo(
   (s) => [known(s), s.projects],
   (isKnown, projects) => (isKnown ? Object.values(projects).sort((a, b) => a.title.localeCompare(b.title)) : undefined),

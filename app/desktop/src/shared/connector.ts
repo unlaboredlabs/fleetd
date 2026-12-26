@@ -159,8 +159,6 @@ export const readConnectorAnswer = (r: ConnectorRequest, json: unknown): Connect
 
 // ── Words ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-export const CONNECTOR_NAME = "Agent connector";
-export const CONNECTOR_LINE = "Let Claude, ChatGPT, Grok or your own agent send work to your bots and hear back.";
 
 export const accessWord = (a: ConnectorAccess): string => (a === "send" ? "Can send work" : "Read only");
 

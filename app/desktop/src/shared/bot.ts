@@ -24,7 +24,6 @@ import { BOT_COLORS, BOT_COLORS_WERE, BOT_SHAPES, type KnownBotColor, type Known
 
 /** What a bot shows, from the app's own words (projects/botState.ts). */
 export type BotState = "idle" | "thinking" | "working" | "needs" | "done" | "error" | "asleep" | "waking";
-export const BOT_STATES: readonly BotState[] = ["idle", "thinking", "working", "needs", "done", "error", "asleep", "waking"];
 
 /** What the app knows of a project, for its bot. */
 export interface BotIn {
@@ -110,7 +109,6 @@ export const botShapeLabel = (shape: BotShapeName): string => shape.charAt(0).to
  * halfway from its bounds' centre to its area's centroid, which sits low, so its weight lands on a row's centre line.
  * Its hops and slumps reach past the box, so whatever holds it never clips it. */
 export const CROP = { x: 10, y: 14.6, w: 80 } as const;
-export const VIEW_BOX = `${CROP.x} ${CROP.y} ${CROP.w} ${CROP.w}`;
 /** How far past its crop, in the drawing's units, whatever draws a bot leaves room on each side (the desktop's canvas,
  * the phone's Svg), so no body is ever clipped: Bunny's ears in a Needs-you hop reach about 23 above it, the most of
  * any shape in any state (bot.test.ts holds every body inside it). */
@@ -762,9 +760,6 @@ export const frameOf = (r: Rig): Frame => {
     dim: dimOf(r),
   };
 };
-
-/** "matrix(a b c d e f)", for an SVG attribute. */
-export const matrixAttr = (m: Matrix): string => `matrix(${m.map((v) => String(Math.round(v * 10000) / 10000)).join(" ")})`;
 
 /** How much a dimmed eye's fill gives up. */
 export const DIMMED = 0.14;

@@ -8,9 +8,3 @@ export function previewOf(address: string): { readonly name: string; readonly to
   return { name: m[1]!.toLowerCase(), to: to.startsWith("/") && !to.startsWith("//") ? to : "/" };
 }
 
-/** "until 4:30 PM", or "until Tue 4:30 PM" past today. */
-export function untilWords(at: string, now = Date.now()): string {
-  const d = new Date(at);
-  const time = d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
-  return new Date(now).toDateString() === d.toDateString() ? `until ${time}` : `until ${d.toLocaleDateString(undefined, { weekday: "short" })} ${time}`;
-}

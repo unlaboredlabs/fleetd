@@ -57,9 +57,6 @@ const MAX_BYTES = 200 * 1024 * 1024;
 /** The manifest's asset name for `contract`: what the cloud of that contract reads. */
 export const manifestName = (contract: string): string => `web-${contract}.json`;
 
-/** The build stamp index.html carries (`<meta name="fleetd-build">`): `<at>.<commit>`, which the page compares. */
-export const buildStamp = (payload: Pick<WebPayload, "at" | "commit">): string => `${String(payload.at)}.${payload.commit}`;
-
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 /** A payload's fields checked one by one; null for anything else. */

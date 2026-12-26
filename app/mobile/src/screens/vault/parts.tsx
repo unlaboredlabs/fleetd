@@ -5,14 +5,11 @@ import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import type { SFSymbol, AndroidSymbol } from "expo-symbols";
 import { useCallback, useEffect, useRef } from "react";
 import { StyleSheet, View } from "react-native";
-import type { ProjectRef } from "../../desktop";
 import type { VaultParams } from "../../hubContext";
 import type { Session } from "../../session";
-import type { State } from "../../store";
-import { refOf } from "../../store";
 import { useTheme } from "../../theme";
 import { Symbol } from "../manage/parts";
-import { touchesVault, type Whose } from "./api";
+import { touchesVault } from "./api";
 import type { VaultKind } from "./types";
 
 const GLYPH: Readonly<Record<VaultKind, readonly [SFSymbol, AndroidSymbol]>> = {
@@ -48,14 +45,6 @@ export const useVaultChanged = (session: Session, reload: () => void): void => {
 /** The Vault's screens' navigation, in either stack they sit in (Settings', a project's). */
 export const useVaultNav = () => useNavigation<NativeStackNavigationProp<VaultParams>>();
 export const useVaultRoute = <K extends keyof VaultParams>() => useRoute<RouteProp<VaultParams, K>>();
-
-/** Which list a screen shows: a project's variables when it was opened from one, else the team vault. */
-export const whoseOf = (state: State, key: string | undefined): { whose: Whose; project?: ProjectRef & { title: string } } => {
-  if (key === undefined) return { whose: { kind: "team" } };
-  const p = state.projects?.[key];
-  const ref = refOf(key);
-  return { whose: { kind: "project", project: ref }, project: { ...ref, title: p?.title ?? "This bot" } };
-};
 
 const styles = StyleSheet.create({
   tile: { alignItems: "center", justifyContent: "center" },

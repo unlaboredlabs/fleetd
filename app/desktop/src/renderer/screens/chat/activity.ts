@@ -6,7 +6,7 @@ import { doingWords, workedToward, type TurnSpan } from "../../../shared/turnWor
 import { leadLaneId, selectLeadWorking } from "../../src/data/selectors";
 import type { DataState, ProjectKey } from "../../src/data/store";
 
-export { doingWords, sentenceCase, turnLine, workedFor } from "../../../shared/turnWords";
+export { doingWords, sentenceCase, workedFor } from "../../../shared/turnWords";
 
 const ofProject = (ref: ProjectRef) => (e: HubEvent) => e.machineId === ref.machineId && e.projectId === ref.projectId;
 const idleAt = (ours: (e: HubEvent) => boolean) => (e: HubEvent) => isEvent(e, "chat.waiting") && ours(e) && eventData(e)?.leadWorking !== true;

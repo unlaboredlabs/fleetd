@@ -138,9 +138,6 @@ export const updateLine = (quiet: Quiet | null): MenuLine | null => {
   return quiet.kind === "failed" ? { ...line, aside: ASK } : null;
 };
 
-/** Whether a hub's lines offer its whole update (Update, Try again), which ends in this app's own restart. */
-export const offersWhole = (lines: readonly MenuLine[]): boolean => lines.some((l) => l.does?.to === "update" && l.does.act === "update");
-
 /**
  * Machines that need someone, for an admin: the one by name, opening its page, or how many. A member reads of them
  * only when none is online, since then nothing of theirs runs, in the Machines page's words: all offline, all degraded

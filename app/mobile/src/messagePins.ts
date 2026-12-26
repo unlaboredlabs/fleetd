@@ -33,8 +33,6 @@ export const capsuleOf = (pins: readonly ChatMessagePin[] | undefined): PinCapsu
 /** What VoiceOver says for the capsule. */
 export const capsuleLabel = (c: PinCapsule): string => (c.count === 1 ? `Pinned message: ${c.line}` : `${String(c.count)} pinned messages. Newest: ${c.line}`);
 
-export const isPinned = (pins: readonly ChatMessagePin[] | undefined, messageId: string): boolean => pins?.some((p) => p.messageId === messageId) === true;
-
 /** Who pinned it and when, under its line in the sheet: "Pinned by Ada · 9:41". */
 export const pinnedByLine = (pin: Pick<ChatMessagePin, "pinnedBy">, me: string | undefined, when: string): string =>
   `Pinned by ${pin.pinnedBy.personId === me ? "you" : pin.pinnedBy.name} at ${when}`;

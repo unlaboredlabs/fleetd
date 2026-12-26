@@ -32,7 +32,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { capsuleOf, findPinsShown } from "../messagePins";
 import { arrivalsOf, ENTER_MS, rowKeyOf, type Arrival, type Arrivals } from "../arrivals";
 import { agentName, answersOf, directReplyOf, farFailure, farOpening, farStep, isBotRelay, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, foldPictures, sentStrip, type Picture, cardOf, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, returnOffset, sameRow, seenSeq, selectThread, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, typedOffset, unmarked, viaNote, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
-import { archivedWords, deletedWords, isArchived, messagePlaceholder, chatItems, emptyChat, blockedStatus, holds, leadRun, onlyHello, leadStart, pickTransientStatus, replied, showBlock, stoppedOf, transientStatusExpiryMs, useOwnTurn, useWakeHold, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type TransientStatus, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem, type HumanRequest, type ProjectSummary, type SecretRequestItem, proposal, connectedLine, type Proposal } from "../desktop";
+import { archivedWords, deletedWords, isArchived, messagePlaceholder, chatItems, blockedStatus, holds, leadRun, onlyHello, leadStart, pickTransientStatus, replied, showBlock, stoppedOf, transientStatusExpiryMs, useOwnTurn, useWakeHold, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type TransientStatus, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem, type HumanRequest, type ProjectSummary, type SecretRequestItem, proposal, connectedLine, type Proposal } from "../desktop";
 import { shallowEqual, useHubMeta, useHubSelect, useSession, type RootParams } from "../hubContext";
 import { keptRunning } from "../machines";
 import { openPreview, type Stopped } from "../preview";
@@ -48,7 +48,7 @@ import { dispatchPrefs, getPrefs } from "../prefsStore";
 import type { DraftReply } from "../drafts";
 import { changeDraft } from "../draftsStore";
 import { askOf, chatScreens, inChat } from "../screen";
-import { openingChat, keyOf, refOf, type Key, type TurnWorked } from "../store";
+import { openingChat, keyOf, refOf, type Key } from "../store";
 import { bubbleMentionsOf, mentionedBotsOf, mentionOptionsOf, mentionsMe, mentionsSupported, toMentionInputs, toOptimisticMentions, type BubbleMention, type DraftMention, type MentionOption } from "../mentions";
 import { chipRanges, shiftSpans, type DraftChip } from "../modelChips";
 import { answerProblem, approvalOutcome, botCard, botItemNow, needsMe, waitsOnOther } from "../lists";
@@ -112,15 +112,6 @@ import { markFirstScreenPainted } from "../firstScreen";
 import { perfMark, perfOn } from "../openPerf";
 import { PrCard } from "./pr/PrCard";
 import { ReportBlock } from "../ui/report/ReportBlock";
-
-/**
- * On iOS the chat draws its own bar (ChatBar), its glass back button, title and Info floating over the thread, which
- * blurs away under them (iOS 26's scroll edge effect, EdgeEffect) as under the system's bars. The stack's bar stays hidden, as it is over the chats list: a bar the stack shows over a chat
- * and hides again on the way back didn't leave with the chat but stood over the list sliding in, then slid off late
- * (UIKit, iOS 26). Drawn in the screen, it goes with the chat, by the back button or a swipe from the edge.
- */
-export const chatOptions = (t: Palette): NativeStackNavigationOptions =>
-  Platform.OS === "ios" ? { headerShown: false } : { headerBackButtonDisplayMode: "minimal", headerTintColor: t.label, headerTitleAlign: "center", headerStyle: { backgroundColor: t.bg } };
 
 /** The bar's height under the status bar, and its glass buttons', as iOS 26's own (Messages' are 44). */
 const BAR = 54;
