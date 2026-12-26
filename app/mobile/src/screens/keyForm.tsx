@@ -1,19 +1,20 @@
 // The workspace's key for one provider (Claude.tsx, OpenAI.tsx, Google.tsx), as the desktop's Settings has it: the key in
 // a secure field, sealed here to each machine's box key before it leaves the phone, and its endpoint. Save tests it at
 // once where the screen has a test; Test and Remove once it is set.
+import { useNavigation, type NavigationProp } from "@react-navigation/native";
 import { getRandomBytes } from "expo-crypto";
 import { useState } from "react";
 import { StyleSheet, TextInput, View } from "react-native";
 import type { HubError } from "../desktop";
 import { keyRemoved } from "../../../desktop/src/shared/team";
 import { boxesOf, endpointOk, KEY_LATER, keyFailed, keyOf, sealEach } from "../claude";
-import { useHubSelect } from "../hubContext";
+import { useHubSelect, type SettingsParams } from "../hubContext";
 import { oursOnly } from "../machines";
+import { metrics } from "../metricsDevice";
 import { shape, space, type, useTheme } from "../theme";
 import { haptics } from "../ui/haptics";
 import { ListRow } from "../ui/List";
 import { confirmDestructive, errorWords } from "./manage/parts";
-import { useModelSetup } from "./useModelSetup";
 
 /** A Test is one tiny request to the provider from a machine; the hub waits for it. */
 export const TEST_MS = 120_000;
@@ -24,6 +25,16 @@ type Answer<T = unknown> = Promise<{ readonly ok: true; readonly output: T } | {
 type SavedKey = { readonly endpoint?: string } & NonNullable<Parameters<typeof keyFailed>[0]>;
 
 const trimmed = (shown: string): string | undefined => shown.trim() || undefined;
+
+export function useModelSetup() {
+  const navigation = useNavigation<NavigationProp<SettingsParams>>();
+  const fromSettings = navigation.getState().routes[0]?.name === "Settings";
+  const connected = () => {
+    metrics.did("account_connected");
+    if (!fromSettings && navigation.isFocused()) navigation.getParent()?.goBack();
+  };
+  return { fromSettings, connected };
+}
 
 export function useKeyForm(props: {
   company: Parameters<typeof keyRemoved>[0];

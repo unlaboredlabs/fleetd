@@ -3,10 +3,9 @@
 // event one-liners (fleetd's own messages among them), inline items, where you stopped reading, and the top of the
 // history. The live strip isn't a row: it floats over the composer (live/LiveStrip.tsx), and neither is what the lead
 // is doing, a line beside it (TurnLine.tsx), so nothing in the list moves for either.
-import type { ChatItem } from "../../src/data/chat";
+import { rowKeyOf, type ChatItem } from "../../src/data/chat";
 import type { ChatMentionOrigin, ChatMessage } from "../../src/data/chat-contract";
 import { askAnswer, bubblesOf, quoted, replyOf } from "./bubbles";
-import { rowKeyOf } from "../../src/data/arrivals";
 import { shortClock } from "./format";
 import { turnStamp } from "../../../shared/stamp";
 import { workedFor } from "../../../shared/turnWords";

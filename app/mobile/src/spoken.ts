@@ -109,7 +109,7 @@ const hostOf = (url: string): string => {
 const shortUrl = (url: string): string => url.replace(/^[a-z][\w+.-]*:\/\/(?:www\.)?/iu, "").replace(/\/$/u, "");
 
 /**
- * What VoiceOver says as replies come in while you look (arrivals.ts' entering, which holds only those): each new
+ * What VoiceOver says as replies come in while you look (arrivalsOf's entering, which holds only those): each new
  * one once its words are written, "Ada: its first line". Your own sends aren't said: you just sent them. `heard` holds
  * the arrivals said already, and takes the ones said now: a streamed reply enters as it starts, and is said once
  * written.

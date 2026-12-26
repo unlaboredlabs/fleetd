@@ -8,10 +8,9 @@ import { createPortal } from "react-dom";
 import { afterShown, Button, cx, holdScroll, preloadable, preloadWhenIdle, Text, VirtualList } from "../../ui";
 import { useData } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
-import type { ChatItem } from "../../src/data/chat";
+import type { Arrival, ChatItem } from "../../src/data/chat";
 
 import { shortClock } from "./format";
-import type { Arrival } from "../../src/data/arrivals";
 import { isBotRelay, isMineRow, latestLabel, newestKey, rowItems, type Row, type TopState } from "./model";
 import { replied as answeredIn } from "../../../shared/wake";
 import { useWakeHold } from "../../../shared/wakeHold";
