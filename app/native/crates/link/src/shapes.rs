@@ -50,7 +50,10 @@ wire! {
     StatusLine = "ChatStatusLine" { line "line": String }
 
     /// Why the wait for an answer ended without one.
-    WaitNotice = "ChatWaitNotice" { label "label": String, tone "tone": String, at "at": Time }
+    WaitNotice = "ChatWaitNotice" { label "label": String, tone "tone": String, at "at": Time, stop "stop": Option<StopIn> }
+
+    /// The bot's model account stops it: what to do, and the one person who can, for an account of their own.
+    StopIn = "ModelStop" { line "line": String, person "person": Option<String> }
 
     /// `chat.activity`: a short word under the bot's bubble.
     Said = "ChatActivityEventData" {
@@ -59,6 +62,7 @@ wire! {
         detail "detail": Option<String>,
         tone "tone": Option<String>,
         ends "endsWait": bool,
+        stop "stop": Option<StopIn>,
     }
 
     OpenIn = "ChatOpenItem" { message "messageId": String, kind "kind": String, asks "for": Option<String> }
@@ -79,6 +83,7 @@ wire! {
         over "waitEndedAt": Option<Time>,
         notice "waitEndedNotice": Option<WaitNotice>,
         order "orderWait": Option<String>,
+        to_merge "toMerge": Option<u32>,
     }
 
     ReplyTo = "ChatReplyTo" { message "messageId": String, part "part": u32 }

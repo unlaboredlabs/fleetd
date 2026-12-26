@@ -139,11 +139,17 @@ impl super::Part for State {
     }
 }
 
+/// A file that waits in the box, and how it looks when it is a picture.
+struct Held {
+    file: Upload,
+    picture: Option<rune::Image>,
+}
+
 /// What goes with the words of a draft.
 #[derive(Default)]
 struct With {
     reply: Option<Quote>,
-    files: Vec<Upload>,
+    files: Vec<Held>,
     /// Whom the draft names.
     mentions: Vec<Mention>,
     /// The models it picks.
@@ -538,11 +544,11 @@ fn take_back(s: &mut App, key: &str, tx: &mut Tx) {
     composer::typed(s);
     if let Some(with) = composer::with(s) {
         with.reply = m.reply_to;
-        with.files.extend(files);
         if lost {
             with.error = Some("Attach the files again: only the words were kept.".into());
         }
     }
+    composer::hold(s, files);
     tx.focus(composer::FIELD, false);
 }
 

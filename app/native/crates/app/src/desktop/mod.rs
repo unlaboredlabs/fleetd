@@ -14,7 +14,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use link::model::{BotId, Command, Conn, Event};
+use link::model::{BotId, Command, Conn, Event, SignInStep};
 use rune::{
     App, AppHandle, ColorScheme, KeyEvent, NetworkStatus, PowerEvent, Tx, WakeKey, WindowHandle,
 };
@@ -260,10 +260,23 @@ pub fn heard(s: &mut State, event: Event, tx: &mut Tx) {
             release(s, tx);
         }
         event => {
+            let back = back(&event);
             s.hear(event, tx);
             settle(s, tx);
+            if back && !desk(|d| d.focused) {
+                open();
+            }
         }
     }
+}
+
+/// Whether the browser is done with a sign-in: the person goes on in this window, which is behind the browser now.
+fn back(event: &Event) -> bool {
+    use SignInStep as S;
+    matches!(
+        event,
+        Event::SignIn(S::Arrived { .. } | S::Done { .. } | S::Failed(_))
+    )
 }
 
 /// Brings what the desktop shows in line with the state. Cheap when nothing changed: it runs on every frame.
@@ -414,6 +427,28 @@ fn now() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_window_comes_forward_when_the_browser_is_done() {
+        let waiting = SignInStep::Waiting {
+            url: "https://app.fleetd.dev".into(),
+        };
+        assert!(!back(&Event::SignIn(waiting)));
+        assert!(!back(&Event::SignIn(SignInStep::Cancelled)));
+        let email = || "ada@example.com".to_string();
+        let arrived = SignInStep::Arrived {
+            email: email(),
+            invitations: Vec::new(),
+            can_make: true,
+        };
+        assert!(back(&Event::SignIn(arrived)));
+        let done = SignInStep::Done {
+            email: email(),
+            teams: Vec::new(),
+            picked: None,
+        };
+        assert!(back(&Event::SignIn(done)));
+    }
 
     #[test]
     fn the_menu_is_set_again_once_the_window_is_up_on_a_mac() {

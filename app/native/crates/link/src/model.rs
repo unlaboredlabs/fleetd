@@ -94,6 +94,10 @@ pub struct Bot {
     /// Its agents at work, the lead not counted.
     pub agents: u32,
     pub needs_you: bool,
+    /// Changes ready for the person to merge.
+    pub merges: u32,
+    /// Its model account stops it, until a person acts.
+    pub stopped: bool,
     /// Something outside the work stops it (no model connected, a machine off).
     pub blocked: bool,
     pub unread: u32,
@@ -106,9 +110,9 @@ pub struct Bot {
 }
 
 impl Bot {
-    /// It wants the person, to answer it or to get it going again.
+    /// It wants the person: to answer it, to merge its work or to get it going again.
     pub fn waits(&self) -> bool {
-        self.needs_you || self.blocked
+        self.needs_you || self.merges > 0 || self.blocked
     }
 }
 
@@ -180,6 +184,16 @@ pub struct Notice {
     /// The hub's time of it. `live`: it came as it happened, else it was kept by the hub.
     pub at: i64,
     pub live: bool,
+    /// The bot's model account stops it, until a person acts.
+    pub stop: Option<Stop>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Stop {
+    /// What to do about it.
+    pub line: String,
+    /// The one person who can, by their id; none: any admin.
+    pub person: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

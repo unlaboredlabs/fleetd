@@ -3,7 +3,7 @@
 
 use link::calls::projects::{Act, Ask, Holds};
 use link::calls::repo::tilde;
-use link::model::{BotId, Trouble};
+use link::model::{Bot, BotId, Trouble};
 use rune::{Cx, El, TextEdit, Tx, col, text};
 
 use super::discovery::problem;
@@ -22,6 +22,21 @@ pub struct State {
     name: TextEdit,
     /// A folder's path on its way to the clipboard, which only a turn of the window reaches.
     copies: Option<String>,
+    /// Those put away in this window, each once: the list may still have one, and later it has no name for it.
+    away: Vec<Away>,
+}
+
+/// A bot that was put away. It leaves the list at once and comes back if the workspace says no.
+struct Away {
+    bot: Bot,
+    /// Its place among the others.
+    at: usize,
+    /// The list has it no more, whatever the workspace still sends.
+    hidden: bool,
+    /// The workspace's own list still has it.
+    listed: bool,
+    /// The workspace did it.
+    done: bool,
 }
 
 struct Dialogs {
@@ -62,6 +77,30 @@ pub(super) fn known(s: &App, bot: &BotId) -> Option<String> {
     let here = s.bots.iter().find(|b| b.id == *bot);
     here.map(|b| b.title.clone())
         .or_else(|| crate::screens::bots::title(s, bot))
+        .or_else(|| gone(s, bot).map(|it| it.bot.title.clone()))
+}
+
+fn gone<'a>(s: &'a App, bot: &BotId) -> Option<&'a Away> {
+    s.screens.newbot.manage.away.iter().find(|it| it.bot.id == *bot)
+}
+
+/// Whether it is on its way out and the workspace hasn't answered.
+pub(crate) fn leaving(s: &App, bot: &BotId) -> bool {
+    gone(s, bot).is_some_and(|it| it.hidden && !it.done)
+}
+
+/// The workspace's list, without those just put away: it hears of them a while later.
+pub(crate) fn listed(s: &mut App, mut bots: Vec<Bot>) -> Vec<Bot> {
+    for it in s.screens.newbot.manage.away.iter_mut().filter(|it| it.hidden) {
+        let still = bots.iter().position(|b| b.id == it.bot.id);
+        it.listed = still.is_some();
+        match still {
+            Some(at) => it.bot = bots.remove(at),
+            // From here on the list is right by itself.
+            None => it.hidden = !it.done,
+        }
+    }
+    bots
 }
 
 /// Asks for another name.
@@ -89,6 +128,42 @@ pub fn remove(s: &mut App, bot: &BotId) {
 pub fn archive(s: &mut App, bot: &BotId, away: bool) {
     s.menu = None;
     ask(s, Ask::Archive(bot.clone(), away));
+    if !away {
+        // The list has it again as soon as the workspace does.
+        if let Some(it) = s.screens.newbot.manage.away.iter_mut().find(|it| it.bot.id == *bot) {
+            it.hidden = false;
+        }
+        return;
+    }
+    let Some(at) = s.bots.iter().position(|b| b.id == *bot) else {
+        return;
+    };
+    let it = Away { bot: s.bots.remove(at), at, hidden: true, listed: true, done: false };
+    let mine = &mut s.screens.newbot.manage.away;
+    mine.retain(|it| it.bot.id != *bot);
+    mine.push(it);
+    if s.open.as_ref() == Some(bot) {
+        if s.bots.is_empty() {
+            s.open = None;
+            s.messages.clear();
+        }
+        s.next_chat();
+    }
+}
+
+/// The workspace answered: it stays away, or stands where it stood.
+fn settled(s: &mut App, bot: &BotId, away: bool) {
+    let Some(it) = s.screens.newbot.manage.away.iter_mut().find(|it| it.bot.id == *bot && it.hidden) else {
+        return;
+    };
+    (it.hidden, it.done) = (away, away);
+    if !away && it.listed {
+        let (bot, at) = (it.bot.clone(), it.at.min(s.bots.len()));
+        s.bots.insert(at, bot);
+        if s.open.is_none() {
+            s.next_chat();
+        }
+    }
 }
 
 /// The rows of a bot's menu, after its place in the list.
@@ -181,6 +256,9 @@ pub fn did(s: &mut App, bot: &BotId, act: Act, out: Result<(), Trouble>) {
         Act::Merges => {}
         Act::Archived | Act::Back => {
             let away = act == Act::Archived;
+            if away {
+                settled(s, bot, out.is_ok());
+            }
             s.toast = Some(match out {
                 Ok(()) if away => {
                     let more = "Its chat, memory and folder stay. Settings › Bots › Archived brings it back.";

@@ -1,7 +1,7 @@
 //! What stands beside the bot while a message of mine waits for its answer: what it does now, or in one plain line what
 //! holds it up. The rules are today's app's (`shared/wake.ts`, `shared/chatActivity.ts`).
 
-use link::calls::agents::Now;
+use link::calls::agents::{Now, StartFailed};
 use link::model::{Notice, Tone, Turn};
 use link::wire::Time;
 
@@ -37,12 +37,12 @@ impl Step {
         let a = &now.activity;
         let at = |t: Option<Time>| t.map(|t| t.0 - ahead);
         match (&*a.kind, &a.failed) {
-            ("starting", Some(why)) => Step::Failed {
+            ("starting", Some(why)) if !tries(a.started, why) => Step::Failed {
                 why: why.reason.clone(),
                 retry: at(why.retry),
                 free: at(why.free),
             },
-            ("starting", None) => Step::Starting(a.step.clone(), at(a.started)),
+            ("starting", _) => Step::Starting(a.step.clone(), at(a.started)),
             ("retrying", _) => {
                 let why = a.reason.clone().unwrap_or_default();
                 Step::Retrying(why, now.since.0 - ahead, at(a.retry))
@@ -52,6 +52,13 @@ impl Step {
             _ => panel::activity(a).map_or(Step::Working, |w| Step::Doing(panel::steps::plain(&w))),
         }
     }
+}
+
+/// Whether a start that failed goes again soon: a computer that couldn't be reached mostly can be the next time, so it
+/// still starts. One in line for a computer, or that no try of its own helps, says so at once.
+fn tries(began: Option<Time>, why: &StartFailed) -> bool {
+    let next = why.retry.zip(began).map(|(next, began)| next.0 - began.0);
+    why.free.is_none() && next.is_some_and(|after| after <= TRIES)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -80,6 +87,10 @@ pub(super) struct Facts<'a> {
     pub turn: Option<&'a Turn>,
     pub working: bool,
     pub step: Option<&'a Step>,
+    /// Its latest turn ended in a failure: the hub sees what to do about it, mostly with another model.
+    pub failed: bool,
+    /// Its first turn, and its computer still starts for it.
+    pub new: bool,
     /// My newest message has no answer yet, and when it came; none while it is on its way.
     pub waiting: bool,
     pub asked: Option<i64>,
@@ -95,9 +106,15 @@ pub(super) struct Facts<'a> {
 const SECOND: i64 = 1000;
 /// How long after a turn that said nothing the hub still asks the bot again.
 const AGAIN: i64 = 15 * SECOND;
+/// And after one that failed: it has been seen to take over half a minute to go on with another model.
+const RECOVERS: i64 = 60 * SECOND;
 /// Without a word for this long, the bot may be stuck.
 const STALE: i64 = 600 * SECOND;
 const SLOW: i64 = 30 * SECOND;
+/// How long a start's quick tries go on.
+const TRIES: i64 = 180 * SECOND;
+/// A next try further off than this is told by the clock.
+const MOMENT: i64 = 60 * SECOND;
 const RETRY_SAID: i64 = 20 * SECOND;
 const CONNECT: &str = "Connect a model to start";
 
@@ -165,8 +182,13 @@ impl Facts<'_> {
     }
 
     fn asks_again(&self) -> bool {
-        let ended = self.turn.and_then(|t| t.ended);
-        self.quiet_end() && !self.over() && ended.is_some_and(|e| self.now < e + AGAIN)
+        self.quiet_end() && !self.over() && self.gives_up().is_some_and(|at| self.now < at)
+    }
+
+    /// When a turn that ended without a word is no longer waited on.
+    fn gives_up(&self) -> Option<i64> {
+        let ended = self.turn.and_then(|t| t.ended)?;
+        Some(ended + if self.failed { RECOVERS } else { AGAIN })
     }
 
     /// My newest message still waits for an answer.
@@ -222,6 +244,7 @@ impl Facts<'_> {
                 Some(Step::Retrying(why, since, at)) => {
                     Wait::Working(Some((why.clone(), *since, *at)))
                 }
+                None if self.new => Wait::Waking(None, self.asked),
                 None | Some(Step::Thinking) => Wait::Thinking,
                 Some(_) => Wait::Working(None),
             });
@@ -246,21 +269,25 @@ impl Facts<'_> {
         let next = |since: i64| self.now + SECOND - (self.now - since).rem_euclid(SECOND);
         let of_words = match wait {
             Some(Wait::Waking(_, Some(since))) => Some((since + SLOW).max(next(*since))),
-            Some(Wait::Failed { retry: Some(at), .. }) if *at > self.now => Some(next(*at)),
+            Some(Wait::Failed { retry, free, .. }) => free.or(*retry).map(|at| if at - self.now > MOMENT { at - MOMENT } else { at }),
             Some(Wait::Working(Some((_, since, _)))) if self.now < since + RETRY_SAID => {
                 Some(since + RETRY_SAID)
             }
             Some(Wait::Working(Some((_, _, Some(at))))) => Some(*at),
             _ => None,
         };
-        let ended = self.turn.and_then(|t| t.ended).filter(|_| self.asks_again());
+        let ended = self.gives_up().filter(|_| self.asks_again());
         let asked = self.asked.filter(|_| self.waiting && !self.working);
-        let all = [of_words, ended.map(|e| e + AGAIN), asked.map(|a| a + STALE)];
+        let all = [of_words, ended, asked.map(|a| a + STALE)];
         all.into_iter().flatten().filter(|at| *at > self.now).min()
     }
 
     /// Whether the hub's short word stands now. `mine`: when the newest message came, `theirs`: the newest answer.
     pub fn notes(&self, n: &Notice, theirs: Option<i64>) -> bool {
+        // Nothing said since ends a stop: the hub takes it back when it is over.
+        if n.stop.is_some() {
+            return !self.working;
+        }
         let sending = self.waiting && self.asked.is_none();
         let later = |at: Option<i64>| at.is_some_and(|at| at > n.at);
         !(sending || later(self.asked) || later(theirs) || sticks(n) && self.working)
@@ -274,10 +301,11 @@ pub(super) fn sticks(n: &Notice) -> bool {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Act {
-    /// With the seconds until it is tried by itself.
-    Again(i64),
+    Again,
     Restart,
     Models,
+    /// Settings, to end what stops the bot.
+    Stop,
 }
 
 /// The words beside the bot.
@@ -323,12 +351,12 @@ pub(super) fn line(wait: &Wait, doing: Option<&str>, now: i64, h24: bool) -> Lin
     match wait {
         Wait::Waking(_, Some(since)) if now - since >= SLOW => Line {
             count: Some(waited(now - since)),
-            ..lit("Still starting up".into())
+            ..lit("Still starting".into())
         },
         Wait::Waking(step, _) => lit(match step.as_deref() {
             Some("files") => "Getting its files".into(),
             Some("session" | "message") => "Getting ready".into(),
-            _ => "Starting up".into(),
+            _ => "Starting…".into(),
         }),
         Wait::Failed { why, retry, free } => {
             let why = bare(why);
@@ -337,16 +365,21 @@ pub(super) fn line(wait: &Wait, doing: Option<&str>, now: i64, h24: bool) -> Lin
                 if why.starts_with("fleetd") { c.to_string() } else { c.to_uppercase().to_string() }
             });
             let first = first.unwrap_or_default();
-            let free = free.map_or(String::new(), |at| {
-                format!("; they start again at {}", words::clock(at, h24))
+            let why = if why.is_empty() { String::new() } else { format!(" {first}{}.", letters.as_str()) };
+            // In line for a computer, nothing failed. The time is the earliest: others in line go first.
+            if let Some(at) = *free {
+                let from = match at > now {
+                    true => format!(", at {} at the earliest", words::clock(at, h24)),
+                    false => String::new(),
+                };
+                let words = format!("Waiting for a computer.{why} It starts by itself once one is free{from}.");
+                return whole(words, Some(Act::Again));
+            }
+            let again = retry.map_or(String::new(), |at| match at - now > MOMENT {
+                true => format!(" It tries again by itself at {}.", words::clock(at, h24)),
+                false => " It tries again by itself in a moment.".into(),
             });
-            let words = if why.is_empty() {
-                "Couldn’t start.".into()
-            } else {
-                format!("Couldn’t start. {first}{}{free}.", letters.as_str())
-            };
-            let left = retry.map_or(0, |at| (at - now + SECOND - 1).div_euclid(SECOND).max(0));
-            whole(words, Some(Act::Again(left)))
+            whole(format!("Couldn’t start.{why}{again}"), Some(Act::Again))
         }
         Wait::Held(why) if why.starts_with(CONNECT) => {
             let own = *why == format!("{CONNECT}.");
@@ -397,7 +430,9 @@ pub(super) fn mood(wait: &Wait, stirred: bool) -> Mood {
             Mood::Idle
         }
         Wait::Waking(..) => Mood::Waking,
-        Wait::Failed { .. } => Mood::Error,
+        Wait::Failed { free: None, .. } => Mood::Error,
+        // In line for a computer.
+        Wait::Failed { .. } => Mood::Idle,
         Wait::Held(_) | Wait::Unstarted => Mood::Idle,
         Wait::Received | Wait::Thinking => Mood::Thinking,
         Wait::Working(_) | Wait::Writing(_) => Mood::Working,
@@ -448,6 +483,39 @@ mod tests {
     }
 
     #[test]
+    fn a_turn_that_failed_is_waited_on_until_another_model_has_it() {
+        let ended = Turn {
+            ended: Some(ASKED + 4 * SECOND),
+            ..Turn::default()
+        };
+        let mut f = Facts {
+            failed: true,
+            now: ASKED + 40 * SECOND,
+            ..asked(&ended)
+        };
+        assert_eq!(f.wait(), Some(Wait::Thinking));
+        assert_eq!(f.due(f.wait().as_ref()), Some(ASKED + 64 * SECOND));
+        f.now = ASKED + 64 * SECOND;
+        assert_eq!((f.wait(), f.waits()), (None, false), "nobody took it up");
+    }
+
+    #[test]
+    fn a_new_bot_starts_until_its_feed_says_more() {
+        let turn = Turn::default();
+        let f = Facts {
+            working: true,
+            new: true,
+            ..asked(&turn)
+        };
+        assert_eq!(says(&f).as_deref(), Some("Starting…"));
+        let thinks = Facts {
+            step: Some(&Step::Thinking),
+            ..f
+        };
+        assert_eq!(says(&thinks).as_deref(), Some("Thinking"));
+    }
+
+    #[test]
     fn long_without_a_word_offers_a_restart_only_where_the_hub_says_when_turns_end() {
         let turn = |said| Turn {
             said,
@@ -476,12 +544,12 @@ mod tests {
         assert_eq!(says(&f).as_deref(), Some("Getting its files"));
         assert_eq!(f.due(f.wait().as_ref()), Some(ASKED + SLOW));
         f.now = ASKED + 65 * SECOND;
-        assert_eq!(says(&f).as_deref(), Some("Still starting up 1m 05s"));
+        assert_eq!(says(&f).as_deref(), Some("Still starting 1m 05s"));
         assert_eq!(f.due(f.wait().as_ref()), Some(f.now + SECOND), "then each second");
     }
 
     #[test]
-    fn a_failed_start_counts_down_to_the_next_try_or_says_why_it_cannot() {
+    fn a_failed_start_says_when_it_is_tried_again_or_why_it_cannot() {
         let turn = Turn::default();
         let failed = |retry| Step::Failed {
             why: "no computer was free.".into(),
@@ -495,8 +563,8 @@ mod tests {
             ..asked(&turn)
         };
         let l = line(&f.wait().expect("a wait"), None, f.now, true);
-        assert_eq!(l.words, "Couldn’t start. No computer was free.");
-        assert_eq!(l.act, Some(Act::Again(4)));
+        assert_eq!(l.words, "Couldn’t start. No computer was free. It tries again by itself in a moment.");
+        assert_eq!(l.act, Some(Act::Again));
         let step = failed(None);
         let f = Facts {
             step: Some(&step),

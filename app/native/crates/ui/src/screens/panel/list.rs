@@ -16,7 +16,7 @@ use super::words::{self, Line, Tone};
 use crate::State as App;
 use crate::glyph::{Glyph, glyph};
 use crate::kit::{self, Kind, Menu, dot, empty, fold, group, item, note};
-use crate::screens::{Place, go};
+use crate::screens::{Place, go, stop, trouble};
 use crate::theme::{self, QUICK, Weight, radius};
 
 /// A line stays at least this long, s: most tool calls end sooner, and drawn as each came it would flicker.
@@ -454,7 +454,7 @@ fn toggle(name: &'static str) -> impl Fn(&mut App, &mut Tx) {
 }
 
 /// Rows to come: nothing in them moves.
-fn bones(look: &Look, busy: bool) -> El {
+fn bones(look: &Look) -> El {
     let bar = |w: f32| {
         el().h(12.0)
             .min_w_frac(w)
@@ -479,7 +479,7 @@ fn bones(look: &Look, busy: bool) -> El {
         .w_full()
         .role("status")
         .label("Loading agents")
-        .busy(busy)
+        .busy(true)
         .gap(16.0)
         .px(20.0)
         .py(8.0)
@@ -490,7 +490,7 @@ fn bones(look: &Look, busy: bool) -> El {
 pub fn above(s: &App, cx: &Cx<App>, look: &Look, known: bool) -> Option<El> {
     let live = matches!(s.conn, Conn::Live { .. });
     let failed = live && s.screens.panel.agents.failed;
-    if !failed && (live || !known) {
+    if !failed && !(known && trouble::lost(s, cx)) {
         return None;
     }
     let says = if failed { "Couldn’t read the agents" } else { "Not live: reconnecting" };
@@ -513,15 +513,36 @@ pub fn above(s: &App, cx: &Cx<App>, look: &Look, known: bool) -> Option<El> {
     )
 }
 
+/// That the bot does nothing until a person acts, and where.
+fn stopped(s: &App, cx: &Cx<App>, look: &Look, bot: &BotId) -> Option<El> {
+    let stop = stop::of(s, bot)?;
+    let words = text(format!("Stopped: {}", stop.line));
+    let words = words.font(theme::xs()).color(look.t.text).align(Align::Start).wrap().min_w(0.0);
+    Some(
+        row()
+            .key("panel.stopped")
+            .role("status")
+            .items_center()
+            .gap(10.0)
+            .min_h(32.0)
+            .px(20.0)
+            .child(row().size(16.0, 16.0).center().child(dot(look.t.warning, 6.0)))
+            .child(col().grow(1.0).min_w(0.0).items_start().child(words).children(stop::way(s, cx, "panel.stopped.open", stop))),
+    )
+}
+
 pub fn view(s: &App, cx: &mut Cx<App>, look: Look) -> El {
     let Some(bot) = &s.open else { return el() };
     let held = &s.screens.panel.agents;
     let known = held.know(bot);
-    let page = col().w_full().h_full().children(above(s, cx, &look, known));
+    let page = col().w_full().h_full().children(above(s, cx, &look, known)).children(stopped(s, cx, &look, bot));
     if !known {
-        let live = matches!(s.conn, Conn::Live { .. } | Conn::Starting);
-        if live {
-            return page.child(bones(&look, !held.failed));
+        // Bars that nothing is on its way for would read as loading that never ends.
+        if held.failed {
+            return page;
+        }
+        if !trouble::lost(s, cx) {
+            return page.child(bones(&look));
         }
         let words = text("Agents show once you’re connected.");
         let words = words.font(theme::md()).color(look.t.quiet).align(Align::Start);
@@ -536,7 +557,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, look: Look) -> El {
         let line = "The agents the lead starts show here as they work.";
         return page.child(empty(cx, title, line, Vec::new()));
     }
-    let timed = agents.iter().any(|a| line(s, &a.lane).since.is_some());
+    let timed = agents.iter().any(|a| line(s, &a.lane).timed());
     if (timed || !also.is_empty() || held.open.contains("bots")) && s.shell.now.is_none() {
         // "· 12 min" goes on.
         let now = cx.unix_ms();

@@ -4,16 +4,16 @@
 #   fleetd-native-<version>-<machine>.AppImage   one file that runs anywhere and updates itself
 #   fleetd-native-<version>-<machine>.deb        a package; its updates are the person's to install
 #
-# Needs mksquashfs and dpkg-deb. The AppImage is the pinned runtime with a squashfs behind it, which is all
-# appimagetool would do.
+# Needs mksquashfs, dpkg-deb and Debian's libxkbcommon-x11-0. The AppImage is the pinned runtime with a squashfs
+# behind it, which is all appimagetool would do.
 set -euo pipefail
 version="${1:?version}" out="$(cd "${2:?folder}" && pwd)"
 here="$(cd "$(dirname "$0")" && pwd)"
 machine="$(cat "$out/machine")"
 name="fleetd-native-$version-$machine"
 case "$machine" in
-  linux-x86_64) arch=amd64 runtime=x86_64 sum=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d ;;
-  linux-arm64) arch=arm64 runtime=aarch64 sum=00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444 ;;
+  linux-x86_64) arch=amd64 abi=x86-64 runtime=x86_64 sum=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d ;;
+  linux-arm64) arch=arm64 abi=AArch64 runtime=aarch64 sum=00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444 ;;
   *) echo "$machine isn't Linux" >&2; exit 1 ;;
 esac
 tmp="$(mktemp -d)"
@@ -45,6 +45,17 @@ CONTROL
 # The same input gives the same files.
 SOURCE_DATE_EPOCH=0 dpkg-deb --root-owner-group -Zxz -z9 --build "$root" "$out/$name.deb" > /dev/null
 rm -r "$root/DEBIAN"
+
+# The package names these for the system to install; the one file has nobody to ask (crates/app/src/keyboard.rs).
+for library in libxkbcommon.so.0 libxcb-xkb.so.1 libxkbcommon-x11.so.0; do
+  from="$(ldconfig -p | awk -v name="$library" -v abi="$abi" '$1 == name && index($0, abi) && !at { at = $NF } END { print at }')"
+  [ -n "$from" ] || { echo "$library isn't here: install libxkbcommon-x11-0" >&2; exit 1; }
+  install -Dm644 "$from" "$root/usr/lib/fleetd-native/$library"
+done
+for package in libxkbcommon0 libxcb-xkb1; do
+  printf '\n\n%s\n\n' "$package"
+  cat "/usr/share/doc/$package/copyright"
+done >> "$root/usr/share/doc/fleetd-native/copyright"
 
 got="${FLEETD_NATIVE_RUNTIME:-$out/runtime-$runtime}"
 if [ ! -f "$got" ]; then

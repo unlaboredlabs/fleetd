@@ -10,6 +10,7 @@ use crate::kit::{self, Kind};
 use crate::screens::settings::parts::{
     Leaf, Row, Tone, card, empty, entry, input, leaf, list, live, note, notice, plain_card, setting,
 };
+use crate::screens::trouble;
 use crate::screens::settings::{self, Page, admin, cloud};
 use crate::theme;
 
@@ -61,7 +62,7 @@ fn computers(s: &App, cx: &Cx<App>, all: &Status) -> Vec<El> {
         return vec![empty(cx, "No machines yet", add(s, cx))];
     }
     let mut out = Vec::new();
-    if !live(s) {
+    if trouble::lost(s, cx) {
         out.push(note(cx, "Not live: reconnecting"));
     }
     let rows: Vec<_> = all.into_iter().map(|m| computer(s, cx, m)).collect();

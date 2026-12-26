@@ -190,8 +190,9 @@ fn waiting(s: &State, now: i64, h24: bool) -> Option<Waiting> {
             });
         }
     }
-    // Only a page that isn't loaded can hold what it waits for.
-    (!import && s.screens.chat.heard && (s.more || whole > 0)).then(|| Waiting {
+    // Only a page that isn't loaded can hold what it waits for. A stop waits for no reply, and says itself what for.
+    let stopped = super::open_bot(s).is_some_and(|b| b.stopped);
+    (!import && !stopped && s.screens.chat.heard && (s.more || whole > 0)).then(|| Waiting {
         what: "a reply".into(),
         at: Vec::new(),
         questions: false,
@@ -343,12 +344,34 @@ fn here(s: &State) -> Option<(String, BotId)> {
     Some((s.workspace.clone(), s.open.clone()?))
 }
 
+/// Whether all of it is on show over the message box: a line that points to what you look at only asks twice.
+fn in_view(s: &State, cx: &rune::Cx<State>, at: &[String]) -> bool {
+    let list = format!("{LIST}.{}", s.open.as_ref().map(ToString::to_string).unwrap_or_default());
+    let (Some([_, y, _, h]), Some([_, dock])) = (cx.layout(&list), cx.layout_size(super::DOCK)) else {
+        return false;
+    };
+    let (top, end) = (y, y + h - dock);
+    let shows = |id: &String| {
+        let row = s.screens.chat.rows.iter().position(|r| {
+            matches!(*r, Row::Message { at, .. } | Row::Card(at) if s.messages.get(at).is_some_and(|m| m.id == *id))
+        });
+        // The view runs again as it comes and goes, not on every frame of a scroll.
+        row.and_then(|i| {
+            cx.window_layout_with(&super::row_key(s, i), move |[_, y, _, h]| {
+                (y + h).min(end) - y.max(top) >= h.min(end - top) / 2.0
+            })
+        })
+        .unwrap_or(false)
+    };
+    !at.is_empty() && at.iter().all(shows)
+}
+
 /// Over the message box, one at a time: what waits on you, else why the bot can't go on, else what there is to look at.
 pub(super) fn pill(s: &State, cx: &mut rune::Cx<State>, l: &Look) -> Option<El> {
     if let Some(waiting) = waiting(s, l.now, l.h24) {
         let hid = here(s).and_then(|chat| s.screens.chat.hidden.get(&chat));
         let hidden = waiting.questions && hid == waiting.at.first();
-        if !hidden {
+        if !hidden && !in_view(s, cx, &waiting.at) {
             return Some(waits(s, cx, l, waiting));
         }
     }

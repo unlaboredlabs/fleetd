@@ -59,6 +59,8 @@ wire! {
         /// How far a start is, since when, and what stopped it.
         step "step": Option<String>,
         started "startedAt": Option<Time>,
+        /// How long that takes most times, ms, as the hub measured it.
+        usual "usualMs": Option<f64>,
         failed "failed": Option<StartFailed>,
         retry "retryAt": Option<Time>,
         words "words": Option<u32>,

@@ -432,7 +432,7 @@ pub fn history(s: &App, cx: &mut Cx<App>) -> El {
     let dms = held(s).is_some_and(|h| h.feed.only == Some(Kind::Messages));
     page()
         .child(feed::head(s, cx, &look))
-        .children(parts::stale(s, &look))
+        .children(parts::stale(s, cx, &look))
         .child(match dms {
             true => letters::view(s, cx, look),
             false => feed::view(s, cx, look),

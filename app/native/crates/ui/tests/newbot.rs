@@ -362,6 +362,63 @@ fn an_archived_bot_comes_back_by_the_toast() {
     assert_eq!(w.asked(), [Ask::Archive(id("shop"), false)]);
 }
 
+fn put_away(out: Result<(), Trouble>) -> Heard {
+    Heard::Did {
+        bot: id("shop"),
+        act: Act::Archived,
+        out,
+    }
+}
+
+#[test]
+fn an_archived_bot_leaves_the_list_at_once() {
+    let mut w = Window::new(true);
+    w.rt.update(|s, _| s.open_chat(id("shop"), None));
+    w.pass();
+    // Its chat is open: its menu has no Open.
+    w.menu("shop", ARCHIVE - 1);
+    assert!(!w.sees("row.devbox/shop"), "before the workspace answered");
+    assert_eq!(w.rt.state.open, Some(id("docs")), "its chat goes with it");
+    // The workspace's list has it a while longer.
+    let both = || Event::Bots(vec![bot("shop", "Shop"), bot("docs", "Docs")]);
+    w.rt.update(|s, _| s.apply(both()));
+    w.pass();
+    assert!(!w.sees("row.devbox/shop"));
+    w.hear(put_away(Ok(())));
+    w.rt.update(|s, _| s.apply(both()));
+    w.rt.update(|s, _| s.apply(Event::Bots(vec![bot("docs", "Docs")])));
+    w.pass();
+    assert_eq!(w.toast(), "Shop archived");
+    // Back, by whoever did it.
+    w.press("toast.act");
+    w.rt.update(|s, _| s.apply(both()));
+    w.pass();
+    assert!(w.sees("row.devbox/shop"));
+}
+
+#[test]
+fn a_bot_that_could_not_be_archived_stands_where_it_stood() {
+    let mut w = Window::new(true);
+    w.menu("shop", ARCHIVE);
+    assert!(!w.sees("row.devbox/shop"));
+    w.hear(put_away(Err(trouble("devbox is offline."))));
+    assert_eq!(w.toast(), "Couldn’t archive Shop");
+    assert!(w.sees("row.devbox/shop"));
+    assert_eq!(w.rt.state.bots[0].id, id("shop"));
+}
+
+#[test]
+fn the_only_bot_leaves_no_chat_behind_and_brings_it_back() {
+    let mut w = Window::new(true);
+    w.rt.update(|s, _| s.apply(Event::Bots(vec![bot("shop", "Shop")])));
+    w.rt.update(|s, _| s.open_chat(id("shop"), None));
+    w.pass();
+    w.menu("shop", ARCHIVE - 1);
+    assert_eq!(w.rt.state.open, None);
+    w.hear(put_away(Err(trouble("devbox is offline."))));
+    assert_eq!(w.rt.state.open, Some(id("shop")));
+}
+
 #[test]
 fn a_path_is_copied_once_the_workspace_says_it() {
     let mut w = Window::new(true);

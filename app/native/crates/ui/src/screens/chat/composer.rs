@@ -3,14 +3,14 @@
 use std::path::PathBuf;
 
 use link::model::{Author, Bot, Command, Message, Quote, Say, Upload};
-use rune::{ClipboardContent, Cx, El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
+use rune::{ClipboardContent, Cx, El, Key, KeyEvent, ScrollSpec, SurfaceFit, TextEdit, Tx, col, el, row, text, text_input};
 
-use super::{Look, PAD, With, blocks, latest, names, slash, waiting};
+use super::{Held, Look, PAD, With, blocks, latest, names, slash, waiting};
 use crate::State;
 use crate::icons::{self, icon};
 use crate::kit::{chosen, icon_button};
 use crate::screens::panel;
-use crate::theme::{self, QUICK, radius};
+use crate::theme::{self, QUICK, Theme, radius};
 
 pub const FIELD: &str = "composer";
 /// Longer than this, pasted words go as a file.
@@ -59,6 +59,7 @@ fn post(s: &mut State, now: bool, tx: &mut Tx) {
     for chip in &mut chips {
         chip.at = chip.at.start - before..chip.at.end - before;
     }
+    let files = files.into_iter().map(|f| f.file).collect();
     let skills = names::skills(&s.screens.chat.names, &words);
     put(s, TextEdit::new(""));
     typed(s);
@@ -151,9 +152,18 @@ pub(super) fn read(s: &mut State, paths: &[PathBuf]) {
             },
         }
     }
+    hold(s, files);
+    if let Some(with) = with(s) {
+        with.error = error;
+    }
+}
+
+/// They go with the next message. A picture shows itself meanwhile.
+pub(super) fn hold(s: &mut State, files: Vec<Upload>) {
+    let seen = |f: &Upload| f.mime.starts_with("image/").then(|| s.screens.chat.pictures.small(&f.bytes));
+    let files: Vec<Held> = files.into_iter().map(|file| Held { picture: seen(&file), file }).collect();
     if let Some(with) = with(s) {
         with.files.extend(files);
-        with.error = error;
     }
 }
 
@@ -170,9 +180,7 @@ fn paste(s: &mut State, held: &ClipboardContent, _: &mut Tx) -> bool {
             mime: "image/png".into(),
             bytes: image.png().to_vec(),
         };
-        if let Some(with) = with(s) {
-            with.files.push(file);
-        }
+        hold(s, vec![file]);
         return true;
     }
     if held.text().len() > PASTE {
@@ -181,9 +189,7 @@ fn paste(s: &mut State, held: &ClipboardContent, _: &mut Tx) -> bool {
             mime: "text/plain".into(),
             bytes: held.text().as_bytes().to_vec(),
         };
-        if let Some(with) = with(s) {
-            with.files.push(file);
-        }
+        hold(s, vec![file]);
         return true;
     }
     false
@@ -196,6 +202,13 @@ pub(crate) fn pick(_: &mut State, tx: &mut Tx) {
             tx.focus(FIELD, false);
         }
     });
+}
+
+/// A picture that goes with the message: a square of it, as in today's app.
+fn thumb(t: &Theme, name: &str, picture: &rune::Image) -> El {
+    let el = row().size(48.0, 48.0).clip_rounded(radius::SM).border(1.0, t.hairline).fill(t.hover);
+    let el = el.role("img").label(name.to_string());
+    if picture.is_ready() { el.pixels_fit(picture.pixels(), SurfaceFit::Fill) } else { el }
 }
 
 /// What floats over the conversation's end: the band with its capsules, then the box.
@@ -357,6 +370,7 @@ fn field(s: &State, cx: &mut Cx<State>, bot: &Bot, l: &Look) -> El {
         box_ = box_.children(with.reply.as_ref().map(|q| answering(t, q)));
         if !with.files.is_empty() {
             let chips = with.files.iter().enumerate().map(|(i, f)| {
+                let (f, shown) = (&f.file, f.picture.as_ref());
                 let more = row()
                     .key(format!("unattach.{i}"))
                     .center()
@@ -374,7 +388,10 @@ fn field(s: &State, cx: &mut Cx<State>, bot: &Bot, l: &Look) -> El {
                         }
                     })
                     .child(icon(&icons::X, 12.0, t.quiet));
-                blocks::file_chip(t, &f.name, f.bytes.len() as u64).child(more)
+                match shown.filter(|p| p.error().is_none()) {
+                    Some(picture) => thumb(t, &f.name, picture).child(more.fill(t.raised).pin(Some(2.0), Some(2.0), None, None)),
+                    None => blocks::file_chip(t, &f.name, f.bytes.len() as u64).child(more),
+                }
             });
             box_ = box_.child(
                 row()

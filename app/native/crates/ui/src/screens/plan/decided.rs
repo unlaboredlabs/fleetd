@@ -274,7 +274,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, look: Look) -> El {
         .w_full()
         .h_full()
         .child(bar(s, &look, this, some))
-        .children(parts::stale(s, &look))
+        .children(parts::stale(s, cx, &look))
         .child(body)
 }
 
