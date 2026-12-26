@@ -490,12 +490,34 @@ export function followDrafts(drafts: Drafts, target: Pick<Window, "addEventListe
 }
 
 const all = new WeakMap<object, Drafts>();
-const flushes = new Set<() => void>();
+/** Each hub's drafts in this window, with its flush. */
+const held = new Map<Drafts, () => void>();
 
 /** Writes any unsaved words now: before the app restarts itself (an update). Quitting flushes on its own. */
 const flushDrafts = (): void => {
-  for (const flush of flushes) flush();
+  for (const flush of held.values()) flush();
 };
+
+/**
+ * A hub left the app (signed out of, removed, another paired in its place): the words and files kept for its projects
+ * go with it, from every box and from `storage`, whether a chat was opened or not. They are kept by project alone, so
+ * what stays is named: those of `stay`, the projects of the hubs still here.
+ */
+export function leaveDrafts(stay: ReadonlySet<string>, storage: Pick<Storage, "getItem" | "setItem" | "removeItem"> = window.localStorage, boxes: ReadonlyMap<Drafts, () => void> = held): void {
+  for (const [drafts, flush] of boxes) {
+    for (const key of new Set([...Object.keys(drafts.store.getState()), ...Object.keys(drafts.allTexts())])) if (!stay.has(key)) drafts.set(key, () => emptyDraft);
+    flush();
+  }
+  try {
+    const saved = Object.entries(readSaved(storage));
+    const kept = saved.filter(([key]) => stay.has(key));
+    if (kept.length === saved.length) return;
+    if (kept.length === 0) storage.removeItem(STORAGE_KEY);
+    else storage.setItem(STORAGE_KEY, JSON.stringify(Object.fromEntries(kept)));
+  } catch {
+    // Storage off: nothing is kept there.
+  }
+}
 
 if (typeof window !== "undefined") {
   window.addEventListener("pagehide", flushDrafts);
@@ -507,7 +529,7 @@ export function useDrafts(): Drafts {
   let d = all.get(layer);
   if (d === undefined) {
     d = createDrafts(layer, readSaved(window.localStorage));
-    flushes.add(persistDrafts(d, window.localStorage));
+    held.set(d, persistDrafts(d, window.localStorage));
     followDrafts(d, window);
     all.set(layer, d);
     const made = d;

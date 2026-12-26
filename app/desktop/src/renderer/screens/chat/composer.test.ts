@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { DataLayer } from "../../src/data/queries";
 import { checkMessage, MAX_CHARS } from "./composerModel";
-import { createDrafts, emptyDraft, followDrafts, persistDrafts, readSaved } from "./drafts";
+import { createDrafts, emptyDraft, followDrafts, leaveDrafts, persistDrafts, readSaved } from "./drafts";
 
 describe("a bot's draft", () => {
   const layer = (answer: () => Promise<unknown>) => ({ call: vi.fn(answer) as unknown as DataLayer["call"] });
@@ -90,6 +90,35 @@ describe("a draft after quitting", () => {
     d.set("devbox/api", () => emptyDraft);
     flush();
     expect(readSaved(storage)).toEqual({});
+  });
+
+  it("drops the words kept for a hub that left the app, typed in this window or only kept, and keeps those of the hubs still here", () => {
+    const storage = memory();
+    // Kept by an earlier run, for a project of the hub that leaves and one of a hub that stays; no chat opened since.
+    storage.kept.set("fleetd.drafts.v1", JSON.stringify({ "devbox/api": "for the first account’s bot", "laptop/notes": "stays" }));
+    leaveDrafts(new Set(["laptop/notes"]), storage, new Map());
+    expect(readSaved(storage)).toEqual({ "laptop/notes": "stays" });
+    // With chats open: words in the box, still being typed, and a file, on both hubs' drafts in the window.
+    const [a, b] = [createDrafts(layer, readSaved(storage)), createDrafts(layer, readSaved(storage))];
+    const boxes = new Map([a, b].map((d) => [d, persistDrafts(d, storage)]));
+    a.set("devbox/api", (x) => ({ ...x, text: "unsent" }));
+    a.set("devbox/web", () => ({ text: "", attached: [{ local: 0, name: "plan.pdf", bytes: 9 }] }));
+    a.type("devbox/api", "unsent, and more");
+    b.set("devbox/docs", (x) => ({ ...x, text: "kept by the other hub’s drafts" }));
+    for (const flush of boxes.values()) flush();
+    leaveDrafts(new Set(["laptop/notes"]), storage, boxes);
+    expect(readSaved(storage)).toEqual({ "laptop/notes": "stays" });
+    expect([a, b].map((d) => [d.store.getState(), d.allTexts()])).toEqual([
+      [{ "laptop/notes": { text: "stays", attached: [] } }, { "laptop/notes": "stays" }],
+      [{ "laptop/notes": { text: "stays", attached: [] } }, { "laptop/notes": "stays" }],
+    ]);
+    // Nothing of it comes back with the next keystroke anywhere, and the last hub leaving leaves nothing.
+    b.set("laptop/notes", (x) => ({ ...x, text: "stays, longer" }));
+    for (const flush of boxes.values()) flush();
+    expect(readSaved(storage)).toEqual({ "laptop/notes": "stays, longer" });
+    leaveDrafts(new Set(), storage, boxes);
+    expect(storage.kept.has("fleetd.drafts.v1")).toBe(false);
+    expect(a.get("laptop/notes")).toEqual(emptyDraft);
   });
 
   const bot = "devbox/api";
