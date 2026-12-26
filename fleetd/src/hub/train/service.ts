@@ -405,6 +405,11 @@ export class Train {
     this.stopped.abort();
   }
 
+  /** Waits for every regeneration started so far: tests. */
+  async regenerationsDone(): Promise<void> {
+    while (this.regenTasks.size > 0) await Promise.all([...this.regenTasks]);
+  }
+
   /** Follows `task.completed` and `project.removed`, and starts the loop of every known train. */
   start(): void {
     const from = this.host.eventsHead();
