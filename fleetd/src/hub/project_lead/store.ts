@@ -2,8 +2,7 @@
 // made it, when it was archived, its bot's color and shape, who merges its PRs, by which risk rules and how (its merge
 // mode), and the card it pays with. Every project is everyone's on its hub (D491): `only_me` and `owner_person` are no longer read.
 import type { Database } from "bun:sqlite";
-import { botLookOf, type BotColor, type BotShape, type Merger, type MergeMode, type PersonRef, type ProjectCreator, type Effort, type ReviewLevel, type RiskRules, type SecondOpinionPick, type ProjectRef, type ProjectRepo, type ProjectSite, type Timestamp } from "../../shared/contracts.ts";
-import { columnSpeed, speedFlags } from "../../shared/ai_models.ts";
+import { botLookOf, type BotColor, type BotShape, type Merger, type MergeMode, type PersonRef, type ProjectCreator, type ReviewLevel, type RiskRules, type ProjectRef, type ProjectRepo, type ProjectSite, type Timestamp } from "../../shared/contracts.ts";
 import { isoMs } from "../store/time.ts";
 import { DEFAULT_RISK_RULES } from "../train/merge_rules.ts";
 
@@ -184,28 +183,6 @@ export function setMergeMode(db: Database, r: ProjectRef, mode: MergeMode): void
     `INSERT INTO project_settings (machine_id, project_id, merge_mode) VALUES (?1, ?2, ?3)
          ON CONFLICT (machine_id, project_id) DO UPDATE SET merge_mode = excluded.merge_mode`,
   ).run(r.machineId, r.projectId, mode === "verify_after" ? "verify_after" : null);
-}
-
-/** A row's `review_level`: NULL is auto, the default for a bot made since the review level was a setting. */
-const levelOf = (v: string | null | undefined): ReviewLevel => (v === "standard" || v === "thorough" ? v : "auto");
-
-/** How deeply the train reviews the project's PRs: auto for a project with no row of its own, as a new one has none. */
-export function reviewLevelOf(db: Database, r: ProjectRef): ReviewLevel {
-  const row = db
-    .query<{ v: string | null }, [string, string]>("SELECT review_level AS v FROM project_settings WHERE machine_id = ? AND project_id = ?")
-    .get(r.machineId, r.projectId);
-  return levelOf(row?.v);
-}
-
-/** The model a person picked for the project's second opinion; undefined: fleetd picks it. */
-export function reviewSecondOf(db: Database, r: ProjectRef): SecondOpinionPick | undefined {
-  const row = db
-    .query<{ model: string | null; fast: number; effort: string | null }, [string, string]>(
-      "SELECT review_second_model AS model, review_second_fast AS fast, review_second_effort AS effort FROM project_settings WHERE machine_id = ? AND project_id = ?",
-    )
-    .get(r.machineId, r.projectId);
-  if (!row?.model) return undefined;
-  return { model: row.model, ...speedFlags(columnSpeed(row.fast)), reasoning: (row.effort ?? "high") as Effort };
 }
 
 /** Sets who merges the project's PRs; people, the default, is kept as none. */

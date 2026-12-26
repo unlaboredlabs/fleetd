@@ -1,6 +1,6 @@
 // SQLite storage for review council state (`review_councils`, `review_rounds`, `review_followups`).
 // Keeps round history, round-limit holds, review_choose decisions, follow-up task records,
-// and the latest `PrCouncil` snapshot so `pr_list`/`pr_get` serve one verdict fast and offline lab hubs can seed it.
+// and the latest `PrCouncil` snapshot so `pr_list`/`pr_get` serve one verdict fast.
 import { prUrl } from "../../shared/git_host.ts";
 import type { Database } from "bun:sqlite";
 import type { PrCouncil, ReviewChoice, TaskId } from "../../shared/contracts.ts";
@@ -118,30 +118,6 @@ export function setSnapshot(db: Database, changeId: string, council: PrCouncil, 
          snapshot = excluded.snapshot,
          updated_ms = excluded.updated_ms`,
   ).run(changeId, council.round, JSON.stringify(council), nowMs);
-}
-
-/** Writes or updates a full `PrCouncil` row on a Change (used by `scripts/phone-lab.sh` and tests to seed PRs). */
-export function putCouncilSnapshot(db: Database, changeId: string, council: PrCouncil, nowMs: number): void {
-  const clean = stripSize(council)!;
-  const needsYou =
-    clean.verdict === "needs-you" && clean.ask !== undefined
-      ? JSON.stringify({
-          limit: "rounds",
-          why: clean.ask.why,
-          patchId: "",
-          headSha: "",
-          atMs: nowMs,
-        } satisfies NeedsYouState)
-      : null;
-  db.query(
-    `INSERT INTO review_councils (change_id, extra_rounds, round, needs_you, snapshot, updated_ms)
-       VALUES (?1, 0, ?2, ?3, ?4, ?5)
-       ON CONFLICT (change_id) DO UPDATE SET
-         round = excluded.round,
-         needs_you = excluded.needs_you,
-         snapshot = excluded.snapshot,
-         updated_ms = excluded.updated_ms`,
-  ).run(changeId, clean.round, needsYou, JSON.stringify(clean), nowMs);
 }
 
 /** Sets or clears the `needs_you` state on a Change's council record. */

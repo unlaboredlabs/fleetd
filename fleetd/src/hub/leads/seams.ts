@@ -18,10 +18,6 @@ export type SendOpts = { mode?: "boundary" | "now"; steer?: string; riders?: str
 
 export type QueuePorts = {
   send(thread: { machineId: string; threadId: string }, message: string, clientRequestId: string, wakeId?: string, opts?: SendOpts): Promise<QueueSent>;
-  /** Drops a queued steer's write from the offline queue; false when it holds none. */
-  withdrawSteer(steerId: string): boolean;
-  /** Whether the offline queue still holds the steer's write. */
-  hasSteer(steerId: string): boolean;
   isConnected(machineId: string): boolean;
   /** Why the usage layer holds the thread's turns now (a paused login, a parked thread); undefined when it doesn't. */
   usageHold(thread: { machineId: string; threadId: string }): Promise<string | undefined> | string | undefined;
@@ -39,8 +35,6 @@ export const queuePorts = (hub: Hub) =>
       throw new ToolError("machine_offline", "The workspace's write queue isn't running.");
     },
     isConnected: () => false,
-    withdrawSteer: () => false,
-    hasSteer: () => false,
     usageHold: () => undefined,
     whenClear: () => new Promise<void>(() => {}),
   }));

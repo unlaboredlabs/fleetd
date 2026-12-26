@@ -8,15 +8,13 @@
 // - each connection to one of the box's TCP forwards, piped to the same port on this machine's 127.0.0.1;
 // - each connection to one of its relays (a guest address and port the node named), piped to the host and port the
 //   relay names, as this machine reaches it (a Claude gateway on its tailnet, say);
-// - each connection to the box's build-slot socket: a build of the box's that takes the machine's build slots here
-//   (`slots`: the node's is ../build_slots.ts slotChannel), so the box's builds queue with every other agent's.
 // - each dial the node opens (`dial`): a connection the guest makes from inside the box (a screen's, its port on the
 //   box's loopback), so it reaches what the box reaches and no more;
 // - in a hosted box, each connection to the team's tailnet and each lookup of a tailnet name its capture makes
 //   (./tailnet_box.ts), carried on to the team's gateway by the node (./tailnet.ts `tailnet`).
 // A channel to anywhere else is refused.
-// Box side (docs/CONTRIBUTING.md "The package"): sockets only, and what answers node.sock and build-slot connections
-// comes in as options, so a service with no node drives a box with it too.
+// Box side (docs/CONTRIBUTING.md "The package"): sockets only, and what answers node.sock connections
+// comes in as an option, so a service with no node drives a box with it too.
 import { connect } from "node:net";
 import { Duplex } from "node:stream";
 import type { ConfinedRun, RunOutcome } from "../cmd/run.ts";
@@ -52,9 +50,6 @@ export type BoxOptions = {
   /** Answers one connection to the box's node.sock as a call of `session`, the box's (the node's: ../lead/index.ts
    * leadChannel over its serveLeadSocket hooks). */
   lead: (session: string, toolServer?: true) => Duplex;
-  /** Where the guest listens for its builds' slots, and what answers one connection to it (the node's:
-   * ../build_slots.ts slotChannel of its home). */
-  slots?: { sock: string; channel: () => Duplex };
   /** How long a dropped link is dialled again before the guest counts as gone. */
   goneMs?: number;
   /** Whether the box still runs: a dropped link of a box that doesn't ends at once, with no redial. */
@@ -305,7 +300,6 @@ export class Box {
       this.#hostRuns = host !== null && typeof host === "object";
       this.#hostLines = this.#hostRuns && Number.isInteger(host?.lines) ? (host!.lines as number) : 0;
       await this.#request({ op: "listen", unix: this.o.nodeSock });
-      if (this.o.slots) await this.#request({ op: "listen", unix: this.o.slots.sock });
       for (const port of this.#tcp) await this.#request({ op: "listen", tcp: port });
       for (const r of this.#relays.values()) await this.#request(listenOf(r));
     } catch (error) {
@@ -324,7 +318,6 @@ export class Box {
     if (channel <= HOST || channel >= NODE_CHANNELS) return undefined;
     // The target alone says what a channel is; nothing in it names a session.
     if ("unix" in target && target.unix === this.o.nodeSock) return this.o.lead(this.o.session, target.toolServer === true ? true : undefined);
-    if ("unix" in target && this.o.slots && target.unix === this.o.slots.sock) return this.o.slots.channel();
     if ("tailnet" in target) return this.#tailnetDial(channel, target.tailnet);
     if ("tailnetDns" in target) return this.#tailnetDns(target.tailnetDns);
     if (!("tcp" in target)) return undefined;

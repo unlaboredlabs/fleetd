@@ -1,13 +1,7 @@
 // `fleetd build-slot <node home> <cargo's arguments>`: an agent's cargo build
 // takes one of the machine's build slots (a file under `<node home>/build-slots` it holds a flock on) while the real
 // cargo runs; with every slot in use it queues, first come first served. Every other cargo command runs at once.
-//
-// In a hosted box the node's home isn't there, and a flock there would be the box's alone. So a build in a box asks
-// the node for its slots instead, over the box's link
-// (`FLEETD_BUILD_SLOT_SOCK`, where the box's guest listens): the node takes them here, in the same queue as every
-// other agent's build, and holds them until the build's connection ends, however it ends (slotChannel).
 import { closeSync, mkdirSync, openSync, readSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, chmodSync } from "node:fs";
-import { connect } from "node:net";
 import { constants } from "node:os";
 import { join } from "node:path";
 import { lock, tryLock } from "./flock.ts";
@@ -23,8 +17,6 @@ const RUN_VALUES = ["-p", "--package", "--bin", "--example", "-F", "--features",
 
 export const dir = (home: string) => join(home, "build-slots");
 export const binDir = (home: string) => join(dir(home), "bin");
-/** A box's commands carry slotSock in it. */
-export const SLOT_SOCK_VAR = "FLEETD_BUILD_SLOT_SOCK";
 
 /** The slots `memTotal` bytes fit: one per 16 GB (as sold), at least one; unknown: 2. */
 export function slotsFit(memTotal: number | undefined): number {
@@ -360,40 +352,6 @@ export async function runInherited(bin: string, args: string[], env: Record<stri
   return code;
 }
 
-/** Asks the node at `sock` (a box's slotSock) for `need` slots: the connection to hold while the build runs, or
- * undefined for no turns. */
-async function askNode(sock: string, need: number, queued: (slots: number, ahead: number) => void): Promise<{ end: () => void } | undefined> {
-  return new Promise((resolve, reject) => {
-    const s = connect(sock);
-    let buf = "";
-    s.once("connect", () => s.write(`${JSON.stringify({ need })}\n`));
-    s.on("data", (chunk: Buffer) => {
-      buf += chunk.toString("utf8");
-      for (let nl = buf.indexOf("\n"); nl >= 0; nl = buf.indexOf("\n")) {
-        const line = buf.slice(0, nl);
-        buf = buf.slice(nl + 1);
-        let m: { queued?: number; slots?: number; go?: boolean; error?: string };
-        try {
-          m = JSON.parse(line);
-        } catch {
-          continue;
-        }
-        if (m.error !== undefined) {
-          s.destroy();
-          reject(new Error(m.error));
-        } else if (m.go) resolve({ end: () => s.end() });
-        else if (m.queued !== undefined) queued(m.slots ?? 0, m.queued);
-        else if (m.slots === 0) {
-          s.destroy();
-          resolve(undefined);
-        }
-      }
-    });
-    s.on("error", reject);
-    s.once("close", () => reject(new Error("the node ended the connection")));
-  });
-}
-
 export async function main(argv: string[]): Promise<number> {
   const [home, ...args] = argv;
   if (home === undefined) {
@@ -408,21 +366,6 @@ export async function main(argv: string[]): Promise<number> {
   const held = process.env[HELD] !== undefined;
   const build = !held && !compilesNothing(args) ? buildFirst(args) : undefined;
   const waits = !held && (build !== undefined || heavy(args));
-  // In a box: the machine's slots, through the node.
-  const sock = process.env[SLOT_SOCK_VAR];
-  if (waits && sock) {
-    let held: { end: () => void } | undefined;
-    try {
-      held = await askNode(sock, slotsTaken(args), (slots, n) => process.stderr.write(`${queuedLine(slots, n)}\n`));
-    } catch (error) {
-      process.stderr.write(`fleetd: build slots unavailable (${(error as Error).message}): building without waiting\n`);
-    }
-    if (!held) return runInherited(cargo, args, process.env);
-    const code = await runInherited(cargo, build ?? args, { ...process.env, [HELD]: "1" });
-    held.end();
-    if (build !== undefined && code === 0) return runInherited(cargo, args, process.env);
-    return code;
-  }
   const slots = waits ? slotsHere(home) : undefined;
   if (slots === undefined) return runInherited(cargo, args, process.env);
   let slot: number[] | undefined;

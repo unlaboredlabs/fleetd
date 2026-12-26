@@ -14,6 +14,7 @@ import { Hub, type Listen } from "../api/hub.ts";
 import { Registry } from "../api/registry.ts";
 import { serve, stop } from "../http/index.ts";
 import { link } from "../link/index.ts";
+import { parseListen } from "../pair/urls.ts";
 import { HubDb } from "../store/db.ts";
 import { MigrationFailed } from "../store/migrations.ts";
 import { tryLock } from "../../node/flock.ts";
@@ -22,17 +23,6 @@ import { people } from "../people/store.ts";
 import { WORKSPACE_USAGE } from "../../cli/usages.ts";
 
 export const DEFAULT_LISTEN: Listen = { host: "127.0.0.1", port: 4790 };
-
-/** `host:port`, `:port` or `port`; IPv6 hosts in brackets, as in `[::1]:4790`. */
-export function parseListen(value: string): Listen | undefined {
-  const colon = value.lastIndexOf(":");
-  const [rawHost, rawPort] = colon < 0 ? ["", value] : [value.slice(0, colon), value.slice(colon + 1)];
-  if (!/^\d+$/.test(rawPort)) return undefined;
-  const port = Number(rawPort);
-  if (port < 1 || port > 65535) return undefined;
-  const host = rawHost.startsWith("[") && rawHost.endsWith("]") ? rawHost.slice(1, -1) : rawHost;
-  return { host: host || DEFAULT_LISTEN.host, port };
-}
 
 export type HubOptions = { home?: string; listen: Listen };
 

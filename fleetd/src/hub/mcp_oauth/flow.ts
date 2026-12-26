@@ -1,6 +1,7 @@
 // MCP's OAuth sign-in as a client runs it, over the `Net` it is given (oauth.ts gives the hub's): discovery of a
 // server's authorization server, client registration, PKCE, the authorize URL, and the token and revoke calls.
 import { createHash, randomBytes } from "node:crypto";
+import { formEncode } from "../pair/urls.ts";
 
 export const TIMEOUT_MS = 20_000;
 export const PROTOCOL_VERSION = "2025-06-18";
@@ -412,13 +413,11 @@ export function authorizeUrl(endpoint: string, clientId: string, redirect: strin
   return url.toString();
 }
 
-/** RFC 6749 2.3.1: each part form-encoded before the basic pair. */
-const formEncode = (s: string) => new URLSearchParams({ x: s }).toString().slice(2);
-
 function withClient(client: Client, fields: [string, string][], headers: Headers): void {
   if (client.secret !== undefined && client.auth === "client_secret_post") {
     fields.push(["client_id", client.id], ["client_secret", client.secret]);
   } else if (client.secret !== undefined) {
+    // RFC 6749 2.3.1: each part form-encoded before the basic pair.
     headers.set("authorization", `Basic ${Buffer.from(`${formEncode(client.id)}:${formEncode(client.secret)}`).toString("base64")}`);
   } else {
     fields.push(["client_id", client.id]);
