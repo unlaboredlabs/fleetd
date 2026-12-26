@@ -8,7 +8,7 @@ import { FetchRefused, fetchSeam, guardedFetch, guardedPostStream, isPublicAddre
 /** Whose fetches these are: a team has at most FETCHES_PER_TEAM in flight per instance. */
 const T = "00000000-0000-4000-8000-00000000000a";
 
-type Seen = { method: string; path: string; authorization: string | null; body: string };
+type Seen = { method: string; path: string; authorization: string | null; headers: Headers; body: string };
 function server(answer: (request: Request, url: URL) => Response | Promise<Response>) {
   const seen: Seen[] = [];
   const s = Bun.serve({
@@ -16,7 +16,7 @@ function server(answer: (request: Request, url: URL) => Response | Promise<Respo
     port: 0,
     async fetch(request) {
       const url = new URL(request.url);
-      seen.push({ method: request.method, path: url.pathname, authorization: request.headers.get("authorization"), body: await request.text() });
+      seen.push({ method: request.method, path: url.pathname, authorization: request.headers.get("authorization"), headers: request.headers, body: await request.text() });
       return answer(request, url);
     },
   });
@@ -32,6 +32,8 @@ const main = server((_r, url) => {
       return Response.redirect(`${main.url}/hello`, 302);
     case "/away":
       return Response.redirect(`${other.url}/there`, 302);
+    case "/away-kept":
+      return Response.redirect(`${other.url}/there`, 307);
     case "/metadata":
       return Response.redirect("http://169.254.169.254/latest/meta-data/", 302);
     case "/loop":
@@ -152,6 +154,22 @@ test("redirects: the answer itself by default, followed within the origin or any
   expect(other.seen.at(-1)?.authorization).toBeNull();
   expect(await refusal(guardedFetch(service, `${main.url}/metadata`, { team: T, redirect: "any" }))).toBe("address");
   expect(await refusal(guardedFetch(service, `${main.url}/loop`, { team: T, redirect: "any" }))).toBe("redirect");
+});
+
+test("only plain headers follow a redirect to another origin, whatever a key's header is called; within the origin all do", async () => {
+  const service = allowed();
+  const plain = { Accept: "application/json", "accept-language": "en", "Content-Type": "text/plain", "User-Agent": "fleetd-test" };
+  const keys = { Authorization: "Bearer k", Cookie: "s=k", "Proxy-Authorization": "Basic k", "X-Api-Key": "k", "x-made-up": "k" };
+  const got = (headers: Headers | undefined, names: object) => Object.fromEntries(Object.keys(names).map((name) => [name, headers?.get(name) ?? null]));
+  const none = Object.fromEntries(Object.keys(keys).map((name) => [name, null]));
+  await guardedFetch(service, `${main.url}/away-kept`, { team: T, redirect: "any", method: "POST", body: "typed", headers: { ...plain, ...keys } });
+  expect(got(main.seen.at(-1)?.headers, keys)).toEqual(keys);
+  expect(other.seen.at(-1)).toMatchObject({ method: "POST", body: "typed" });
+  expect(got(other.seen.at(-1)?.headers, plain)).toEqual(plain);
+  expect(got(other.seen.at(-1)?.headers, keys)).toEqual(none);
+  await guardedFetch(service, `${main.url}/keep`, { team: T, redirect: "any", method: "POST", body: "typed", headers: { ...plain, ...keys } });
+  expect(main.seen.at(-1)?.path).toBe("/hello");
+  expect(got(main.seen.at(-1)?.headers, keys)).toEqual(keys);
 });
 
 test("the service's own names are refused at the first hop and at any redirect, whatever they resolve to; one named in reach passes", async () => {
