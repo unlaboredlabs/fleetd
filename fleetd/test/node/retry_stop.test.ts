@@ -129,11 +129,9 @@ async function lead(legacy = false, retryScheduleMs = [delay, delay], leadGroup?
     while (!disk.refused) await new Promise((resolve) => setImmediate(resolve));
     return async () => {
       outside((db) => db.run("DELETE FROM projects WHERE id = 'large'"));
-      // The writer tries again on a timer, which the fake clock holds too.
-      while (disk.refused) {
-        jest.advanceTimersByTime(250);
-        await new Promise((resolve) => setImmediate(resolve));
-      }
+      // The fake clock stays where it is: the writer's thread counts its next try from it but waits by the machine's own
+      // clock, so moved past the machine's uptime, minutes on a CI runner, that try never comes.
+      while (disk.refused) await new Promise((resolve) => setImmediate(resolve));
     };
   };
   /** The steps and messages kept, in the order they were stored. */
