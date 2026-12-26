@@ -2,7 +2,7 @@
 // identity.rs, the `crypto_box` crate) and browsers do with libsodium-wrappers: an ephemeral X25519 key, the nonce
 // BLAKE2b-24(ephemeral public ‖ recipient public), and XSalsa20-Poly1305 under HSalsa20 of the shared secret.
 // `ephemeral public (32) ‖ tag (16) ‖ ciphertext`. X25519 is node:crypto's; the rest is here, in plain TypeScript on
-// 32-bit integers and typed arrays (no BigInt), a few hundred MB/s: scripts/bench-sealed-box.ts times it beside libsodium.
+// 32-bit integers and typed arrays (no BigInt), a few hundred MB/s.
 import { createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, type KeyObject, timingSafeEqual } from "node:crypto";
 import { concat } from "./bytes.ts";
 
