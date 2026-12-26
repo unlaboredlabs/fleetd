@@ -415,14 +415,15 @@ export const readSaved = (storage: Pick<Storage, "getItem">): Record<string, Sav
   }
 };
 
-/** Keeps each project's words and uploaded files in `storage` as they change. Returns the flush, which writes a pending change now. */
-export function persistDrafts(drafts: Drafts, storage: Pick<Storage, "setItem" | "removeItem">): () => void {
+/**
+ * Keeps each project's words and uploaded files in `storage` as they change. Returns the flush, which writes a pending
+ * change now. A write changes only the projects that changed in this box since its last one: each hub in a window has
+ * a box of its own on the one key, and none writes over what another keeps there.
+ */
+export function persistDrafts(drafts: Drafts, storage: Pick<Storage, "getItem" | "setItem" | "removeItem">): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let lastChangeAt = 0;
-  let last = "";
-  const write = () => {
-    if (timer !== undefined) clearTimeout(timer);
-    timer = undefined;
+  const packed = (): Record<string, Saved> => {
     const texts: Record<string, Saved> = drafts.allTexts();
     for (const [key, draft] of Object.entries(drafts.store.getState())) {
       const files = savedFiles(draft.attached);
@@ -430,12 +431,25 @@ export function persistDrafts(drafts: Drafts, storage: Pick<Storage, "setItem" |
       if (draft.chips?.length || draft.attached.length > 0)
         texts[key] = { text: drafts.get(key).text, chips: [...(draft.chips ?? [])], ...(files.length > 0 ? { files } : {}), ...(missing.length > 0 ? { missing } : {}) };
     }
-    const json = JSON.stringify(texts);
-    if (json === last) return;
-    last = json;
+    return texts;
+  };
+  let last = packed();
+  const write = () => {
+    if (timer !== undefined) clearTimeout(timer);
+    timer = undefined;
+    const now = packed();
+    const changed = [...new Set([...Object.keys(last), ...Object.keys(now)])].filter((key) => JSON.stringify(last[key]) !== JSON.stringify(now[key]));
+    if (changed.length === 0) return;
+    last = now;
     try {
-      if (json === "{}") storage.removeItem(STORAGE_KEY);
-      else storage.setItem(STORAGE_KEY, json);
+      const next = new Map(Object.entries(readSaved(storage)));
+      for (const key of changed) {
+        const mine = now[key];
+        if (mine === undefined) next.delete(key);
+        else next.set(key, mine);
+      }
+      if (next.size === 0) storage.removeItem(STORAGE_KEY);
+      else storage.setItem(STORAGE_KEY, JSON.stringify(Object.fromEntries(next)));
     } catch {
       // Storage full or unavailable: the words still live for the window's life.
     }

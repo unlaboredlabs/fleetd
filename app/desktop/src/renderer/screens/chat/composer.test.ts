@@ -121,6 +121,37 @@ describe("a draft after quitting", () => {
     expect(a.get("laptop/notes")).toEqual(emptyDraft);
   });
 
+  it("keeps the words of a hub that stays when another leaves, whichever of their boxes opened first or wrote last", () => {
+    // Each hub's box in a window starts from the one key and writes to it: a box writes only what changed in it.
+    const storage = memory();
+    storage.kept.set("fleetd.drafts.v1", JSON.stringify({ "devbox/api": "kept for the hub that leaves" }));
+    const stays = createDrafts(layer, readSaved(storage));
+    const leaves = createDrafts(layer, readSaved(storage));
+    const boxes = new Map([stays, leaves].map((d) => [d, persistDrafts(d, storage)]));
+    stays.set("laptop/notes", (x) => ({ ...x, text: "stays" }));
+    for (const flush of boxes.values()) flush();
+    expect(readSaved(storage)).toEqual({ "devbox/api": "kept for the hub that leaves", "laptop/notes": "stays" });
+    // The leaving hub's box never held the other's words: its last write takes only its own away.
+    leaveDrafts(new Set(["laptop/notes"]), storage, boxes);
+    expect(readSaved(storage)).toEqual({ "laptop/notes": "stays" });
+    for (const flush of boxes.values()) flush();
+    expect(readSaved(storage)).toEqual({ "laptop/notes": "stays" });
+
+    // The other order, from nothing kept: the leaving hub's box opened first and is still being typed in.
+    const fresh = memory();
+    const [first, second] = [createDrafts(layer, readSaved(fresh)), createDrafts(layer, readSaved(fresh))];
+    const pair = new Map([first, second].map((d) => [d, persistDrafts(d, fresh)]));
+    second.set("laptop/notes", (x) => ({ ...x, text: "stays too" }));
+    for (const flush of pair.values()) flush();
+    first.set("devbox/api", (x) => ({ ...x, text: "typed a moment before signing out" }));
+    leaveDrafts(new Set(["laptop/notes"]), fresh, pair);
+    expect(readSaved(fresh)).toEqual({ "laptop/notes": "stays too" });
+    // And with no one leaving: typing in one hub's box leaves the other's words on the key.
+    first.set("devbox/web", (x) => ({ ...x, text: "more" }));
+    for (const flush of pair.values()) flush();
+    expect(readSaved(fresh)).toEqual({ "laptop/notes": "stays too", "devbox/web": "more" });
+  });
+
   const bot = "devbox/api";
   const ref = { attachmentId: "F1", name: "booking.png", mime: "image/png" as const, bytes: 1200 };
   const uploaded = { local: 0, name: ref.name, bytes: ref.bytes, upload: { ok: true as const, ref }, at: Date.now(), thumb: { src: "data:image/png;base64,AA==" } };
