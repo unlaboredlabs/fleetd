@@ -204,7 +204,7 @@ pub fn pressed(event: &KeyEvent, physical: Option<PhysicalKeyCode>) -> Option<&'
 fn sized(event: &KeyEvent) -> Option<Command> {
     let held = event.mods;
     // Elsewhere than on a Mac, `cmd` is Ctrl, and `ctrl` says so again.
-    let more = held.alt || held.ctrl != held.cmd && !cfg!(target_os = "macos");
+    let more = held.alt || (held.ctrl != held.cmd || held.logo) && !cfg!(target_os = "macos");
     if !held.cmd || more || cfg!(target_os = "macos") && held.ctrl {
         return None;
     }
