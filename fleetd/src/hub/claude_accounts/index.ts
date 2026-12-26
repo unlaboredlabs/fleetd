@@ -89,6 +89,8 @@ export class ClaudeAccountStore {
 
   /** The last Test of an account, by the key `thread_accounts` keeps (`hub`, `openai:hub`, a person's). */
   lastTest = (key: string): ClaudeTest | undefined => this.get<Held>(rowOf(key))?.lastTest ?? undefined;
+  /** Where an account is held, by the key `thread_accounts` keeps; undefined with no row. */
+  sealedOn = (key: string): ClaudeSealedOn[] | undefined => this.get<Held>(rowOf(key))?.sealedOn;
   /** What a run said of an account, kept as its last Test (hub/usage/last_test.ts). */
   noteTest(key: string, said: ClaudeTest): void {
     this.db.conn.query("UPDATE claude_accounts SET data = json_set(data, '$.lastTest', json(?)) WHERE account = ?").run(JSON.stringify(said), rowOf(key));

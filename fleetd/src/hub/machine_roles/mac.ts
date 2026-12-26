@@ -11,6 +11,7 @@
 // whose only machine is a Mac gets simulators and Xcode builds with no second Mac, and no machine's agents reach
 // another's own Mac.
 import type { MacTool } from "../../shared/contracts.ts";
+import { ToolError } from "../../shared/errors.ts";
 import { CAP_AGENTS_MAC, CAP_MAC_TOOL, CAP_OWN_MAC } from "../../shared/screens_wire.ts";
 import type { Hub } from "../api/hub.ts";
 import { link } from "../link/index.ts";
@@ -35,6 +36,16 @@ export const offeringMac = (hub: Hub): string[] =>
 
 /** What a person or a bot is told of a machine whose node offers to be the agents' Mac while the workspace hasn't made it that. */
 export const offersMac = (m: string) => `${m} offers to be the agents' Mac and isn't yet: an owner or admin makes it that with machine_roles_set {"machineId": "${m}", "macTool": true}.`;
+
+/** The refusal where the workspace has no agents' Mac to go to, with the Mac that offers to be it, if one does. */
+export function noMac(hub: Hub): ToolError {
+  const [offers] = offeringMac(hub);
+  return new ToolError(
+    "machine_offline",
+    "No agents' Mac is online: none joined this workspace, it's turned off, or it's waiting for its account to log in again after a restart.",
+    offers === undefined ? `do without the Mac and say so in your result; an admin connects one in ${settingsPath()} › Machines` : `do without the Mac and say so in your result. ${offersMac(offers)}`,
+  );
+}
 
 /** The machine agents' `mac` calls go to: the online agents' Mac whose node lists `mac_tool`, while the switch is on. */
 export function macMachine(hub: Hub): string | undefined {
