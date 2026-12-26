@@ -62,7 +62,7 @@ export function keyRefusal(row: { prefix: string; revoked_ms: unknown; person_re
  * The key as the hub applies it: a device never holds more than its person's role allows, so a member's device reads
  * (and acts) as operate even where its own grant says admin.
  */
-export function info(row: Omit<KeyRow, "person_removed">): AgentKeyInfo {
+export function info(row: Omit<KeyRow, "person_removed"> & { person_removed?: number | null }): AgentKeyInfo {
   const stored = JSON.parse(row.grants) as Grant[];
   const grants = row.person_id === null ? stored : capped(stored, roleCap(roleOf(row.person_role ?? "")));
   return {
