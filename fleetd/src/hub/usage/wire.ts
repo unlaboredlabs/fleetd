@@ -24,6 +24,7 @@ import { events, type WaitResult } from "../store/events.ts";
 import { parseMs } from "../store/time.ts";
 import { ENDED_STATES, TaskRecords } from "../tasks/records.ts";
 import { isCreditsGoneMessage } from "./classify.ts";
+import { heldOn } from "./ran_on.ts";
 import { type Reading, REPLAYED, Usage } from "./service.ts";
 import { loginKey, type Owner, type ThreadKey, type UsageState } from "./state.ts";
 
@@ -438,6 +439,7 @@ export const usage = (hub: Hub): Usage =>
           return task?.state === "queued" && !!task.parked && task.threadRef?.threadId === thread.threadId && task.threadRef.machineId === thread.machineId;
         },
         accountOf: (thread) => accountOf(h, thread),
+        heldOn: (key, machineId) => heldOn(h, key, machineId),
         allAccounts: () => {
           try {
             const keys = new ClaudeAccountStore(h.db).allThreadAccountKeys();

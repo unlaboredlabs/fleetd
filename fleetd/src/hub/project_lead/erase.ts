@@ -1,8 +1,9 @@
 // Deleting a project erases it (D287): `project_remove` of a project forgets it on its node, which also deletes its sessions, their transcripts and the attachments in its folder,
 // then `erase` deletes everything of it the hub keeps: its chat and the events that carried it, its approvals and
 // purchases (`requests`), asks and decisions, its orders and what they hold, its memory and skills, its attachments
-// and its screen recordings, and the time inspector's record of its sessions. Its agents' slots and its own max agents
-// go from the slot board, and its project.removed stays in the log for the open apps.
+// and its screen recordings, its variables, sign-ins and links, and the time inspector's record of its sessions. Its
+// agents' slots and its own max agents go from the slot board, and its project.removed stays in the log for the open
+// apps. Every table that names a bot is one the delete clears or one it keeps, named with why (erase_tables.ts).
 //
 // The delete is marked as asked for first (`project_erases`, `asked`): when its node removes the project but its answer
 // never reaches the hub, `run` finishes the erase once the hub's cache no longer has the project, at the node's
@@ -20,14 +21,18 @@ import { dropGone } from "../find/docs.ts";
 import { BOT_TABLES, forgetRemovedLeadWrites, MACHINE_TABLES, store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
 import { resetHours } from "../time/store.ts";
-import { aProject, BY_KEY, BY_PROJECT, BY_THREAD, hubWide } from "./erase_tables.ts";
+import { botGone } from "../vault/gone.ts";
+import { aProject, BY_KEY, BY_ORDER, BY_PROJECT, BY_THREAD, hubWide } from "./erase_tables.ts";
 
-export { aProject, BY_KEY, BY_PROJECT, BY_THREAD, hubWide } from "./erase_tables.ts";
+export { aProject, BOT_KEEPS, BY_KEY, BY_ORDER, BY_PROJECT, BY_THREAD, ERASED, hubWide } from "./erase_tables.ts";
 
 const projectKey = (r: ProjectRef) => `${r.machineId}/${r.projectId}`;
 
 /** The slot board, as the slots area keeps it (`hub.area("slots")`); absent until that area is ported (D355). */
 type Slots = { forgetProject(r: ProjectRef): void };
+
+/** The vault's delivery passes (vault/deliver.ts `deliveries`); absent until a first pass, and its sweep passes every machine. */
+type Passes = { reconcile(m: string): Promise<void> };
 
 /** What a delete asked for, kept with its mark so a delete a restart cut off picks up the same (projects/remove.ts). */
 export interface EraseAsk {
@@ -266,13 +271,24 @@ export function erase(hub: Hub, r: ProjectRef, removed?: string): void {
   aProject(r);
   // Its tasks' rows go below, so their slots are given back here, while the board still knows whose they are.
   hub.peek<Slots>("slots")?.forgetProject(r);
-  eraseIn(hub.db, hub.config.home, r, removed);
+  // Each machine where another bot holds one of its variables takes it back now, or at its next pass.
+  for (const m of erased(hub.db, hub.config.home, r, removed)) {
+    void hub
+      .peek<Passes>("vault.deliveries")
+      ?.reconcile(m)
+      .catch((error) => console.warn(`a deleted bot's variables weren't taken back from ${m} yet: ${(error as Error).message}`));
+  }
 }
 
 /** `erase` in the hub database `db` whose home is `home`: `fleetd machine remove` erases a machine's projects too. */
 export function eraseIn(db: HubDb, home: string, r: ProjectRef, removed?: string): void {
+  erased(db, home, r, removed);
+}
+
+/** `eraseIn`; the machines where another bot holds one of its variables, each owed a delivery pass that takes it back. */
+function erased(db: HubDb, home: string, r: ProjectRef, removed?: string): string[] {
   aProject(r);
-  const { recordings, blobs } = db.transaction((c) => rows(c, r, removed));
+  const { recordings, blobs, holding } = db.transaction((c) => rows(c, r, removed));
   // A hub with no home (an in-memory one) keeps no files: never a path relative to where it runs.
   if (home !== "") {
     for (const id of recordings) gone(join(home, "browser", id));
@@ -290,10 +306,14 @@ export function eraseIn(db: HubDb, home: string, r: ProjectRef, removed?: string
     gone(join(home, "bot-folders", r.machineId, projectDirName(r)));
   }
   db.conn.query("DELETE FROM project_erases WHERE machine_id = ? AND project_id = ?").run(r.machineId, r.projectId);
+  return holding;
 }
 
-/** Deletes the project's rows; the ids of its screen recordings and the files of its attachments, for their files. */
-function rows(c: Database, r: ProjectRef, removed?: string): { recordings: string[]; blobs: Set<string> } {
+/**
+ * Deletes the project's rows; the ids of its screen recordings and the files of its attachments, for their files, and
+ * the machines where another bot holds one of its variables (vault/gone.ts).
+ */
+function rows(c: Database, r: ProjectRef, removed?: string): { recordings: string[]; blobs: Set<string>; holding: string[] } {
   const [m, p, key] = [r.machineId, r.projectId, projectKey(r)];
   const strings = (sql: string, ...args: (string | number)[]) =>
     c
@@ -319,7 +339,7 @@ function rows(c: Database, r: ProjectRef, removed?: string): { recordings: strin
     strings("SELECT sha256 AS v FROM attachments WHERE project = ? OR workstream_id IN (SELECT value FROM json_each(?))", key, ordersJson),
   );
   c.query("DELETE FROM attachments WHERE project = ? OR workstream_id IN (SELECT value FROM json_each(?))").run(key, ordersJson);
-  for (const table of ["project_ask_orders", "order_env", "time_orders", "time_paths", "time_order_ci"]) {
+  for (const table of BY_ORDER) {
     c.query(`DELETE FROM ${table} WHERE workstream_id IN (SELECT value FROM json_each(?))`).run(ordersJson);
   }
   c.query(
@@ -357,6 +377,8 @@ function rows(c: Database, r: ProjectRef, removed?: string): { recordings: strin
   ).run(m, p);
   c.query("DELETE FROM project_checkouts WHERE bot_machine_id = ?1 AND bot_project_id = ?2").run(m, p);
   c.query("DELETE FROM lead_orphans WHERE bot_machine_id = ?1 AND bot_project_id = ?2").run(m, p);
+  // Its variables and its orders', with every other vault item of its own.
+  const holding = botGone(c, r);
   // The event log: its chat's messages ride in their events, under `data.projectRef`; the rest name it at the top.
   // Its project.removed stays: open apps read the log after it to drop the project (W465).
   c.query(
@@ -373,7 +395,7 @@ function rows(c: Database, r: ProjectRef, removed?: string): { recordings: strin
     `UPDATE events SET data = json_set(json_remove(data, '$.data'), '$.summary', ?3)
      WHERE type = 'project.removed' AND machine_id = ?1 AND json_extract(data, '$.projectId') = ?2`,
   ).run(m, p, removed ?? "A bot was removed");
-  return { recordings, blobs };
+  return { recordings, blobs, holding };
 }
 
 /** Removes a file or a folder; nothing there is no error, and what can't go is logged. */

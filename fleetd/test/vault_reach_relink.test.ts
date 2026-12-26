@@ -8,6 +8,8 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { NodePort } from "../src/hub/link/node_port.ts";
 import { nodePort } from "../src/hub/link/node_port.ts";
+import { erase } from "../src/hub/project_lead/erase.ts";
+import { store } from "../src/hub/store/hub_store.ts";
 import { type DeliveryPort, deliveries, envRows } from "../src/hub/vault/deliver.ts";
 import { takeIn } from "../src/hub/vault/loops.ts";
 import { dropCopies } from "../src/hub/vault/migrate.ts";
@@ -79,6 +81,21 @@ for (const kind of ["shared", "checkout"] as const) {
     });
   }
 }
+
+test("a deleted bot's variable leaves the file of a bot it reached whose computer was offline meanwhile, and that bot gets none of its own", async () => {
+  await save({ ...PROJECT, envName: NAME, sealed: k.sealToHub({ value: VALUE }), usedBy: [OTHER] });
+  await sync();
+  expect(projectVars(home, OTHER.projectId)).toEqual([[NAME, VALUE]]);
+  k.node.online = false;
+  store(k.hub).projectRemove(PROJECT);
+  erase(k.hub, PROJECT);
+  await sync();
+  expect(projectVars(home, OTHER.projectId)).toEqual([[NAME, VALUE]]);
+  k.node.online = true;
+  await link();
+  expect(own()).toEqual([]);
+  expect(projectVars(home, OTHER.projectId)).toEqual([]);
+});
 
 test("a bot's own secret its node holds is still taken in, beside another bot's of that name with another value", async () => {
   // Its node's file holds its own, with its own value, and the vault has delivered it none: its computer was away.

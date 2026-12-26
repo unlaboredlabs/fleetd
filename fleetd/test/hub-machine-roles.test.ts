@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { start as startBrowser } from "../src/hub/browser/loops.ts";
 import { start as startRoles } from "../src/hub/machine_roles/loops.ts";
 import { hashToken } from "../src/hub/machine_roles/relay.ts";
+import { store } from "../src/hub/store/hub_store.ts";
 import { addMachine, addProject, agent, testHub } from "./screens_helpers.ts";
 
 const S9 = "B99999999999999999999999999999999";
@@ -85,3 +86,24 @@ test("session_step goes to the runner of the agent's session hosted elsewhere, a
   expect(t.link.sent("box2").at(-1)).toEqual({ t: "session_step", hostKey: `H${"2".repeat(32)}`, item: step.item });
 });
 
+
+test("a whole-Mac session goes to the agents' Mac alone; with none, the refusal names a Mac that offers to be it", async () => {
+  setup();
+  for (const m of ["mini", "studio"]) {
+    addMachine(t.hub, m, { boxPubKey: KEY });
+    t.link.link(m, ["session_seal", "session_host", "agents_mac", "mac_tool"]);
+    t.link.deliver(m, load([{ host: "mac", ready: true, detail: "macOS 15" }]));
+  }
+  const ask = (extra: Record<string, unknown> = {}) => t.calls.call(agent("devbox", "p1", "T3"), start({ host: "mac", ...extra }));
+  const none = await ask();
+  expect(none.result).toBeUndefined();
+  expect(none.error).toMatchObject({ code: "machine_offline", message: expect.stringContaining("No agents' Mac is online") });
+  expect(none.error?.fix).toContain("mini offers to be the agents' Mac and isn't yet");
+  // The workspace makes one of them its agents' Mac: the session goes there, never to the other.
+  store(t.hub).machineUpsert({ ...store(t.hub).machineGet("studio")!, agentsMac: true });
+  expect((await ask()).result).toEqual({ runner: "studio", here: false, sealTo: KEY, relayOnly: true });
+  const other = await ask({ sealed: { runner: "mini", dataB64: "c2VhbGVk" } });
+  expect(other.error?.message).toBe("mini can't take this session any more.");
+  // A browser session is placed as before, the Mac's switch as it was.
+  expect((await t.calls.call(agent("devbox", "p1", "T3"), start())).result).toEqual({ runner: "box2", here: false, sealTo: KEY });
+});

@@ -24,6 +24,7 @@ import { store as hubStore } from "../store/hub_store.ts";
 import { parseMs } from "../store/time.ts";
 import { given } from "./deliver.ts";
 import { fingerprintOf } from "./fields.ts";
+import { GONE } from "./gone.ts";
 import { type ItemRow, vault, type Viewer } from "./index.ts";
 import { deleteItem, openRawToHub, openToHub, saveItem, sinkItem } from "./items.ts";
 import { namedOnly } from "./share.ts";
@@ -130,17 +131,33 @@ function sinkProject(hub: Hub, m: string, s: AdoptSink): ProjectRef | undefined 
 
 /**
  * Whether `name` in bot `r`'s file on `m`, with that fingerprint, is there because the vault put it there: another
- * bot's variable that reaches `r` with that value, or a delivery to that file on record. Not `r`'s own to take in.
+ * bot's variable that reaches `r` with that value, or a delivery to that file on record, one of a variable that went
+ * with its bot too (gone.ts: under its name, with that value or one the node never answered for). Not `r`'s own to
+ * take in.
  */
 function fromVault(hub: Hub, m: string, r: ProjectRef, name: string, fingerprint: string): boolean {
   if (given(hub, r).get(name)?.meta.fingerprint === fingerprint) return true;
   return (
     hub.db.conn
       .query(
-        `SELECT 1 FROM vault_deliveries d JOIN vault_items i ON i.item_id = d.item_id
-          WHERE d.machine_id = ? AND d.target = ? AND d.fingerprint = ? AND i.env_name = ?`,
+        `SELECT 1 FROM vault_deliveries d LEFT JOIN vault_items i ON i.item_id = d.item_id
+          WHERE d.machine_id = ?1 AND d.target = ?2
+            AND ((d.fingerprint = ?3 AND i.env_name = ?4)
+              OR (d.item_id = ?5 AND (d.fingerprint IS NULL OR instr(' ' || d.fingerprint || ' ', ' ' || ?3 || ' ') > 0)))`,
       )
-      .get(m, `project:${r.projectId}`, fingerprint, name) !== null
+      .get(m, `project:${r.projectId}`, fingerprint, name, GONE + name) !== null
+  );
+}
+
+/**
+ * Whether an order's variable on the node went with its bot (gone.ts): on record for the order under its name, with
+ * that value. Not the order's own to take in: the machine's pass takes it back.
+ */
+function wentWithItsBot(hub: Hub, m: string, target: string, name: string, fingerprint: string): boolean {
+  return (
+    hub.db.conn
+      .query("SELECT 1 FROM vault_deliveries WHERE machine_id = ?1 AND target = ?2 AND item_id = ?3 AND instr(' ' || fingerprint || ' ', ' ' || ?4 || ' ') > 0")
+      .get(m, target, GONE + name, fingerprint) !== null
   );
 }
 
@@ -231,6 +248,7 @@ export async function adopt(hub: Hub, m: string, ask?: () => Promise<Record<stri
           if (have.meta.fingerprint === x.fingerprint) held(hub, have, m, `order:${x.projectId}/${order}`, x.fingerprint);
           continue;
         }
+        if (wentWithItsBot(hub, m, `order:${x.projectId}/${order}`, x.name, x.fingerprint)) continue;
         const value = valueOf(hub, x.sealed, x.fingerprint);
         const row = saveItem(hub, v, { kind: "env", scope: "order", ...r, workstreamId: order, envName: x.name, secret: true, fields: { value }, source: { kind: "adopted", from: "order_env" }, held: true }, "adopt");
         held(hub, row, m, `order:${x.projectId}/${order}`, x.fingerprint);
