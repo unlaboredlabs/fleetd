@@ -32,7 +32,8 @@ const load: NodeLoad = {
 
 export async function sampleMac(hub: FactoryHub): Promise<WebSocket> {
   const machineId = "mac";
-  const enrollToken = await hub.enrol(machineId);
+  // The code says it's for the agents' Mac: a machine joins as that by its code, never by what its hello lists.
+  const enrollToken = await hub.enrol(machineId, true);
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const socket = new WebSocket(new URL("/node/link", hub.url.replace(/^http/u, "ws")));
   const send = (frame: object) => socket.send(JSON.stringify(frame));
