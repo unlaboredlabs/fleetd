@@ -4,7 +4,7 @@ import "../renderer/ui/tokens.css";
 import "../renderer/ui/base.css";
 import "../renderer/src/styles.css";
 import { followNewBuild } from "./build";
-import { clearWebCache, keepSession, keptSession } from "./cache";
+import { claimKept, clearAccount, clearSignedOut, keepSession, keptSession } from "./cache";
 import { clearEnded, endedEmail } from "./ended";
 import { DELETED_PARAM, followFreshBuild } from "./fresh";
 import type { GateView } from "./Gate";
@@ -108,7 +108,7 @@ const show = async (view: GateView) => {
       return null;
     },
     signOut: () => {
-      clearWebCache(window.localStorage);
+      clearAccount(window.localStorage);
       // Signed out on purpose: the welcome page says Sign in, not that a session ended, and names nobody.
       clearEnded(window.localStorage);
       void webCall(window.fetch.bind(window), "POST", "/web/sign-out").then(() => window.location.assign("/"));
@@ -116,7 +116,7 @@ const show = async (view: GateView) => {
     accountPreview: async () => (await import("./account")).readAccount(window.fetch.bind(window)),
     deleteAccount: async (email) => (await import("./account")).deleteWebAccount(window.fetch.bind(window), email),
     deleted: () => {
-      clearWebCache(window.localStorage);
+      clearAccount(window.localStorage);
       window.location.assign("/");
     },
   });
@@ -152,7 +152,10 @@ const bootKept = (): boolean => {
     const next = afterKeptStart(kept, read);
     if (next === "keep" && read.ok) keepSession(window.localStorage, read.session);
     else if (next === "fresh") {
-      if (!read.ok && read.signedOut === true) clearWebCache(window.localStorage);
+      // Before the page starts again: signed out, the kept chats go; another account's session, or a workspace gone
+      // from this one, and all that was kept goes, so no later page starts from it either.
+      if (read.ok) claimKept(window.localStorage, read.session.email, read.session.teams.map((t) => t.id));
+      else clearSignedOut(window.localStorage);
       window.sessionStorage.setItem(FRESH, freshMark(read));
       window.location.reload();
     }
@@ -174,7 +177,7 @@ const boot = async () => {
   const read = await readSession(window.fetch.bind(window));
   if (!read.ok) {
     // Signed out: what the last account's teams left in this browser goes too.
-    if (read.signedOut === true) clearWebCache(window.localStorage);
+    if (read.signedOut === true) clearSignedOut(window.localStorage);
     // Come by the site's Sign up or Sign in: straight on to WorkOS's form for it, not a welcome that asks again. Replaced,
     // so Back from that form goes back to the site, not here and forward again; the way back after it has no door.
     const { door, rest } = doorOf(here());
@@ -185,6 +188,8 @@ const boot = async () => {
     void show(read.signedOut === true ? { at: "signed-out", ...(justDeleted() ? { deleted: true as const } : {}) } : { at: "failed", failure: read.failure });
     return;
   }
+  // Whoever is signed in now, a gate may come first: what anyone else kept here is gone before it shows.
+  claimKept(window.localStorage, read.session.email, read.session.teams.map((t) => t.id));
   const session = withCarried(read.session, carried);
   carried = [];
   const said = removed.read(session);

@@ -6,6 +6,9 @@
 // still names this page's account: a tab whose account was signed out in another, or replaced by another account,
 // keeps nothing from then on.
 //
+// The same moments clear the rest of what the app keeps in this browser (clearAccount, clearSignedOut below): what
+// stays is named here, and every other key goes.
+//
 // Large per-team payloads (up to 2 MB each) live in IndexedDB (`fleetd-web-cache`) so reading or autosaving never
 // blocks the main thread or blows the 5 MB localStorage origin quota; only the tiny ownership index and kept session
 // stay in localStorage (under 1 KB) for synchronous boot and cross-tab ownership checks. When IndexedDB isn't
@@ -46,7 +49,6 @@ const hasIdbOpen = (idb: IDBFactory | undefined): idb is IDBFactory => idb !== u
 interface CacheDb {
   get(teamId: string): Promise<string | null>;
   put(teamId: string, text: string): Promise<void>;
-  remove(teamIds: readonly string[]): Promise<void>;
   close(): void;
 }
 
@@ -98,18 +100,6 @@ const openCacheDb = (idb: IDBFactory): CacheDb => {
     },
     // When already connected, begin the readwrite transaction synchronously so pagehide flushes commit before unload.
     put: (teamId, text) => (db !== null ? putOn(db, teamId, text) : connect().then((opened) => putOn(opened, teamId, text))),
-    remove: async (teamIds) => {
-      if (teamIds.length === 0) return;
-      const opened = await connect();
-      await new Promise<void>((resolve, reject) => {
-        const tx = opened.transaction(CACHE_STORE_NAME, "readwrite");
-        const store = tx.objectStore(CACHE_STORE_NAME);
-        for (const id of teamIds) store.delete(id);
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error ?? new Error("IndexedDB delete failed"));
-        tx.onabort = () => reject(tx.error ?? new Error("IndexedDB delete aborted"));
-      });
-    },
     close: () => {
       db?.close();
       db = null;
@@ -160,25 +150,167 @@ export const clearWebCache = (storage: CacheStorage, idb: IDBFactory | undefined
   if (seen !== undefined) storage.setItem(SEEN_KEY, seen);
 };
 
+/**
+ * What a sign-out leaves in this browser, by name (one ending in a dot names every key that starts with it): how the
+ * app looks on this computer and what it may send from it, nothing of an account or its chats. Every other key of
+ * localStorage and of the tab's sessionStorage goes, one added later too unless it is named here.
+ */
+const STAYS: readonly string[] = [
+  "fleetd.theme",
+  "fleetd.sidebar",
+  "fleetd.sidebar.width",
+  "fleetd.sidebarList",
+  "fleetd.panel",
+  "fleetd.panel.width",
+  "fleetd.notifications",
+  "fleetd.screens.view",
+  "fleetd.screenPerf",
+  // No to analytics and to replays: a no outlasts whoever said it.
+  "fleetd.analytics.off",
+  "fleetd.replays.stopped.",
+  // Whose chats were seen: owned marks only, ids, each person's own (shared/seenChats.ts).
+  SEEN_KEY,
+  // The page's own guard against loading a new build twice (fresh.ts).
+  "fleetd.web.freshLoad",
+];
+
+/**
+ * What waits for the same account while its session has ended (it lasts a week, and the page can't tell one that ran
+ * out from one ended elsewhere): the person's own words, choices and marks, never a message. Shown to nobody else:
+ * another account's sign-in clears them before the app starts. WAITING_KEY names the account they wait for; the
+ * cache's index goes, as at a sign-out, so a tab still open stops keeping at once.
+ */
+const WAITING_KEY = "fleetd.web.waits";
+const WAITS: readonly string[] = [
+  WAITING_KEY,
+  "fleetd.drafts.v1",
+  "fleetd.sidebarPins",
+  "fleetd.sidebarSections",
+  "fleetd.foldedSections",
+  "fleetd.web.teams",
+  "fleetd.web.ended",
+  "fleetd.lastChats",
+  "fleetd.lastProject",
+  "fleetd.seenActivity",
+  "fleetd.hiddenWaits",
+  "fleetd.checklistRemovals",
+  "fleetd.start.",
+  "fleetd.palette.use",
+  "fleetd.settings.kept",
+  "fleetd.factory.filters",
+  "fleetd.time.filters",
+  "fleetd.usage.days",
+  "fleetd.route.hub",
+  "fleetd.billing.paid.",
+];
+
+const named = (key: string, names: readonly string[]): boolean => names.some((name) => (name.endsWith(".") ? key.startsWith(name) : key === name));
+
+const runtimeTab = (): CacheStorage | undefined => {
+  try {
+    return (globalThis as { sessionStorage?: CacheStorage }).sessionStorage;
+  } catch {
+    return undefined;
+  }
+};
+
+/** The service worker's caches (public/sw.js): the app's own files, which name no one. */
+const APP_FILES = /^fleetd-(shell|assets)-v\d+$/u;
+
+/**
+ * Everything the app kept in this browser but what `names` lists: both storages, and behind them (they answer later,
+ * so the two databases of today are deleted at once, above) any other database and any cache but the app's files.
+ */
+const clearBut = (names: readonly string[], storage: CacheStorage, idb: IDBFactory | undefined, tab: CacheStorage | undefined): void => {
+  clearWebCache(storage, idb);
+  for (const kept of tab === undefined ? [storage] : [storage, tab]) {
+    try {
+      const keys = Array.from({ length: kept.length }, (_, i) => kept.key(i));
+      for (const key of keys) if (key !== null && !named(key, names)) kept.removeItem(key);
+    } catch {
+      // A storage that can't be read kept nothing.
+    }
+  }
+  const others = idb as { databases?: () => Promise<ReadonlyArray<{ readonly name?: string }>> } | undefined;
+  const files = (globalThis as { caches?: { keys(): Promise<readonly string[]>; delete(name: string): Promise<boolean> } }).caches;
+  try {
+    void others?.databases?.().then(
+      (all) => {
+        for (const { name } of all) if (name !== undefined && name !== CACHE_DB_NAME && name !== PREVIEWS_DB_NAME) deleteIdb(name, idb);
+      },
+      () => undefined,
+    );
+    void files?.keys().then(
+      (all) => {
+        for (const name of all) if (!APP_FILES.test(name)) void files.delete(name).catch(() => undefined);
+      },
+      () => undefined,
+    );
+  } catch {
+    // A browser without either kept nothing there.
+  }
+};
+
+/**
+ * Signed out here, the account or a workspace deleted, another account signed in, or a workspace the account no
+ * longer has: nothing of the account stays in this browser but what STAYS names.
+ */
+export const clearAccount = (storage: CacheStorage, idb: IDBFactory | undefined = runtimeIdb(), tab: CacheStorage | undefined = runtimeTab()): void =>
+  clearBut(STAYS, storage, idb, tab);
+
+/**
+ * The page found itself signed out, with no sign-out here: every kept chat goes, and what WAITS names stays under the
+ * account it was kept for. With no such account (signed out on purpose before, so anything left was written on the
+ * way out), all of it goes.
+ */
+export const clearSignedOut = (storage: CacheStorage, idb: IDBFactory | undefined = runtimeIdb(), tab: CacheStorage | undefined = runtimeTab()): void => {
+  const owner = readIndex(storage)?.owner ?? storage.getItem(WAITING_KEY);
+  if (owner === null) return clearAccount(storage, idb, tab);
+  clearBut([...STAYS, ...WAITS], storage, idb, tab);
+  try {
+    storage.setItem(WAITING_KEY, owner);
+  } catch {
+    clearAccount(storage, idb, tab);
+  }
+};
+
+/**
+ * The teams whose cache this browser kept for `email`, once a session says who is signed in and before anything kept
+ * is shown: kept for anyone else, for no one, or with a team the account no longer has, everything is cleared first.
+ */
+export const claimKept = (
+  storage: CacheStorage,
+  email: string,
+  teams: readonly string[],
+  idb: IDBFactory | undefined = runtimeIdb(),
+  tab: CacheStorage | undefined = runtimeTab(),
+): readonly string[] => {
+  const found = readIndex(storage);
+  if (found?.owner === email && found.teams.every((t) => teams.includes(t))) return found.teams;
+  // Back after a session that ended: what waited is theirs again.
+  if (found === null && storage.getItem(WAITING_KEY) === email) return [];
+  clearAccount(storage, idb, tab);
+  return [];
+};
+
 export interface WebCache {
   read(teamId: string): Promise<string | null>;
   write(teamId: string, text: string): Promise<void>;
-  /** Clears it, and keeps it clear for the rest of this page: a write on the way out (pagehide) is dropped. */
-  clear(): void;
+  /**
+   * Clears what the account kept here (clearAccount; `ended`: clearSignedOut), and keeps the cache clear for the rest
+   * of this page: a write on the way out (pagehide) is dropped.
+   */
+  clear(ended?: boolean): void;
 }
 
-/** The cache of `email`'s `teams`: another account's, and a team the account has left, are dropped first. */
+/** The cache of `email`'s `teams`: what another account kept here, or this one with a team it has left, is cleared first. */
 export const webCache = (
   storage: CacheStorage,
   email: string,
   teams: readonly string[],
   idb: IDBFactory | undefined = runtimeIdb(),
 ): WebCache => {
-  const found = readIndex(storage);
-  const dropped = found?.owner === email ? found.teams.filter((t) => !teams.includes(t)) : [];
-  if (found === null || found.owner !== email) clearWebCache(storage, idb);
-  else for (const team of dropped) storage.removeItem(itemKey(team));
-  const kept = (found?.owner === email ? found.teams : []).filter((t) => teams.includes(t));
+  const kept = claimKept(storage, email, teams, idb);
   let cleared = false;
   const nextIndex = JSON.stringify({ owner: email, teams: kept });
   if (storage.getItem(CACHE_INDEX_KEY) !== nextIndex) {
@@ -191,7 +323,6 @@ export const webCache = (
     }
   }
   const db = !cleared && hasIdbOpen(idb) ? openCacheDb(idb) : null;
-  if (db !== null && dropped.length > 0) void db.remove(dropped).catch(() => undefined);
 
   /** This page's account still owns the cache; once it doesn't (signed out, or another account here), never again. */
   const own = (): Index | null => {
@@ -272,12 +403,12 @@ export const webCache = (
         // Over the browser's quota: preserve the last committed snapshot rather than deleting it, and throw nothing.
       }
     },
-    clear: () => {
+    clear: (ended = false) => {
       cleared = true;
       prefetched.clear();
       lastWritten.clear();
       db?.close();
-      clearWebCache(storage, idb);
+      (ended ? clearSignedOut : clearAccount)(storage, idb);
     },
   };
 };
