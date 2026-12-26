@@ -5,6 +5,7 @@ import type { Duplex } from "node:stream";
 import type { BrowserControl, BrowserInput } from "../../shared/contracts.ts";
 import type { BrowserRtcFrame, BrowserRtcReport, BrowserWatchFrame } from "../../shared/screens_wire.ts";
 import type { ScreenBox } from "../place/box_chrome.ts";
+import { pack, recordReader } from "../rtc/records.ts";
 import { BOX_DIR } from "../sandbox/remote/bootstrap.ts";
 import type { Transport } from "./cdp.ts";
 import type { DriverPage } from "./guard.ts";
@@ -65,14 +66,6 @@ export type BrowserRtcLink = {
   drop(): void;
 };
 
-function pack(type: number, body: Buffer | Uint8Array): Buffer {
-  const out = Buffer.allocUnsafe(5 + body.length);
-  out.writeUInt32BE(1 + body.length, 0);
-  out[4] = type;
-  Buffer.from(body.buffer, body.byteOffset, body.byteLength).copy(out, 5);
-  return out;
-}
-
 const shq = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
 
 /** Starts `fleetd box-browser-rtc` in `box` and dials it; throws if the box doesn't support it. */
@@ -112,7 +105,6 @@ export async function startAndDialBrowserRtc(
   if (!sock) throw new Error(`box-browser-rtc didn't answer: ${(lastErr as Error | undefined)?.message ?? "timeout"}`);
 
   let open = true;
-  let buf: Buffer = Buffer.alloc(0);
   let onMsg: (text: string) => void = () => {};
   const closes: (() => void)[] = [];
   const ready = Promise.withResolvers<void>();
@@ -121,47 +113,37 @@ export async function startAndDialBrowserRtc(
   let driverAnswer: ((m: { port?: number; counts?: Record<string, number> } | undefined) => void) | undefined;
   sock.write(`${cookie}\n`);
 
-  sock.on("data", (chunk: Buffer) => {
-    buf = buf.length ? Buffer.concat([buf, chunk]) : chunk;
-    while (buf.length >= 4) {
-      const len = buf.readUInt32BE(0);
-      if (buf.length < 4 + len) break;
-      const body = buf.subarray(4, 4 + len);
-      buf = buf.subarray(4 + len);
-      if (body.length < 1) continue;
-      const type = body[0]!;
-      const payload = body.subarray(1);
-      if (type === 1) {
-        onMsg(payload.toString("utf8"));
-      } else if (type === 2) {
-        try {
-          const msg = JSON.parse(payload.toString("utf8")) as {
-            ready?: boolean;
-            can?: unknown;
-            rtc?: BrowserRtcReport;
-            input?: BrowserInput;
-            driver?: { port?: number; counts?: Record<string, number> };
-          } & DriverReport & { driverSealed?: boolean };
-          if (msg.ready) {
-            if (Array.isArray(msg.can) && msg.can.includes("driver")) canDrive = true;
-            ready.resolve();
-          }
-          if (msg.rtc) events.rtc(msg.rtc);
-          if (msg.input) events.input(msg.input);
-          if (msg.driver) driverAnswer?.(msg.driver);
-          if (msg.used || msg.take || msg.driverTargets || msg.driverPage || msg.driverSealed) {
-            events.driver?.({
-              ...(msg.driverSealed ? { sealed: true } : {}),
-              ...(msg.used ? { used: true } : {}),
-              ...(msg.take ? { take: true } : {}),
-              ...(msg.driverPage ? { driverPage: msg.driverPage } : {}),
-              ...(Array.isArray(msg.driverTargets) ? { driverTargets: msg.driverTargets } : {}),
-            });
-          }
-        } catch {}
-      }
+  sock.on("data", recordReader((type, payload) => {
+    if (type === 1) {
+      onMsg(payload.toString("utf8"));
+    } else if (type === 2) {
+      try {
+        const msg = JSON.parse(payload.toString("utf8")) as {
+          ready?: boolean;
+          can?: unknown;
+          rtc?: BrowserRtcReport;
+          input?: BrowserInput;
+          driver?: { port?: number; counts?: Record<string, number> };
+        } & DriverReport & { driverSealed?: boolean };
+        if (msg.ready) {
+          if (Array.isArray(msg.can) && msg.can.includes("driver")) canDrive = true;
+          ready.resolve();
+        }
+        if (msg.rtc) events.rtc(msg.rtc);
+        if (msg.input) events.input(msg.input);
+        if (msg.driver) driverAnswer?.(msg.driver);
+        if (msg.used || msg.take || msg.driverTargets || msg.driverPage || msg.driverSealed) {
+          events.driver?.({
+            ...(msg.driverSealed ? { sealed: true } : {}),
+            ...(msg.used ? { used: true } : {}),
+            ...(msg.take ? { take: true } : {}),
+            ...(msg.driverPage ? { driverPage: msg.driverPage } : {}),
+            ...(Array.isArray(msg.driverTargets) ? { driverTargets: msg.driverTargets } : {}),
+          });
+        }
+      } catch {}
     }
-  });
+  }));
 
   const onEnd = () => {
     ready.reject(new Error("box-browser-rtc closed before ready"));

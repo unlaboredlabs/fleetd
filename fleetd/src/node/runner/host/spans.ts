@@ -13,23 +13,9 @@ import { LEFTOVER, rank } from "../../../hub/time/model.ts";
 import { program } from "../../../hub/time/store.ts";
 import { headUtf16 } from "../../util.ts";
 import type { DecidedBy } from "./events.ts";
+import type { SpanWire } from "../../../hub/time/wire.ts";
 
-/** A span as the node sends it. */
-export type SpanWire = {
-  key: string;
-  kind: SpanKind;
-  sessionId: string;
-  runId?: string;
-  parent?: string;
-  startMs: number;
-  endMs: number;
-  exclMs?: number;
-  label?: string;
-  exitCode?: number;
-  outBytes?: number;
-  status: SpanStatus;
-  extra?: SpanExtra;
-};
+export type { SpanWire };
 
 /** A run with more spans than this keeps the first ones and reports the rest as one `gap`. */
 export const MAX_RUN_SPANS = 5000;

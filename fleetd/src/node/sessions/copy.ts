@@ -67,7 +67,7 @@ export const STAGED_KEPT_MS = 24 * 3_600_000;
 export const stagedPath = (home: string, sessionId: string) => join(home, "restore", `${sessionId}.jsonl`);
 
 /** The staged bytes at [offset, offset + length), or undefined when the file is shorter. */
-function stagedAt(path: string, offset: number, length: number): Buffer | undefined {
+export function stagedAt(path: string, offset: number, length: number): Buffer | undefined {
   let fd: number;
   try {
     fd = openSync(path, "r");

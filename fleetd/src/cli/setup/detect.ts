@@ -15,7 +15,7 @@ export function parseTailscaleStatus(json: string): Tailnet | undefined {
   } catch {
     return undefined;
   }
-  if (status?.BackendState !== "Running" || status.Self === undefined) return undefined;
+  if (status?.BackendState !== "Running" || !status.Self) return undefined;
   const dns = (node: any) => {
     const name = typeof node?.DNSName === "string" ? node.DNSName.replace(/\.+$/, "") : "";
     return name === "" ? undefined : name;
@@ -34,6 +34,7 @@ export function parseTailscaleStatus(json: string): Tailnet | undefined {
   return { ...(ipv4 ? { ipv4 } : {}), ...(self ? { dnsName: self } : {}), peers };
 }
 
+/** A Host line's hosts from an ssh_config: no patterns, no duplicates. */
 export function parseSshHosts(config: string): string[] {
   const hosts: string[] = [];
   for (const raw of config.split("\n")) {
@@ -48,6 +49,7 @@ export function parseSshHosts(config: string): string[] {
   return hosts;
 }
 
+/** The origin's URL in a git config, else the first remote's. */
 export function parseGitRemote(config: string): string | undefined {
   let section = "";
   let first: string | undefined;

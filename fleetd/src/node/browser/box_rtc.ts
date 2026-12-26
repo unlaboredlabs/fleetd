@@ -22,6 +22,7 @@ import { connect, createServer, type Socket } from "node:net";
 import type { BrowserControl, BrowserFrame, BrowserInput } from "../../shared/contracts.ts";
 import type { BrowserRtcFrame, BrowserRtcReport, BrowserWatchFrame } from "../../shared/screens_wire.ts";
 import type { Peers } from "../rtc/index.ts";
+import { pack, recordReader } from "../rtc/records.ts";
 import { attachBytes } from "../screen/live.ts";
 import type { BoxDriver, DriverOptions } from "./box_driver.ts";
 import { jpegSize } from "./fit.ts";
@@ -34,29 +35,6 @@ const BRIDGE_ID_START = 2_000_000_000;
 /** What this bridge understands beyond screens, told to the holder with `ready` (./box_rtc_link.ts). */
 const BRIDGE_CAN = ["driver", "pages"];
 const USAGE = "usage: fleetd box-browser-rtc --chrome-port P --port R --session ID (FLEETD_RTC_COOKIE)";
-
-function pack(type: number, body: Buffer | Uint8Array): Buffer {
-  const out = Buffer.allocUnsafe(5 + body.length);
-  out.writeUInt32BE(1 + body.length, 0);
-  out[4] = type;
-  Buffer.from(body.buffer, body.byteOffset, body.byteLength).copy(out, 5);
-  return out;
-}
-
-function readRecords(s: Socket, onRecord: (type: number, body: Buffer) => void): void {
-  let buf: Buffer = Buffer.alloc(0);
-  s.on("data", (chunk: Buffer) => {
-    buf = buf.length ? Buffer.concat([buf, chunk]) : chunk;
-    while (buf.length >= 4) {
-      const len = buf.readUInt32BE(0);
-      if (buf.length < 4 + len) break;
-      const body = buf.subarray(4, 4 + len);
-      buf = buf.subarray(4 + len);
-      if (body.length < 1) continue;
-      onRecord(body[0]!, body.subarray(1));
-    }
-  });
-}
 
 export type ServeOptions = {
   chromePort: number;
@@ -437,7 +415,7 @@ export async function serveBrowserRtc(o: ServeOptions): Promise<{ port: number; 
       }
       authed = true;
       s.removeAllListeners("data");
-      readRecords(s, onHolderRecord);
+      s.on("data", recordReader(onHolderRecord));
       connectChrome();
       if (rest.length) s.emit("data", rest);
     });
