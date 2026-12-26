@@ -147,15 +147,6 @@ export const Code = memo(function Code({ code, lang, title, wrap: initialWrap = 
   );
 });
 
-/** Inline machine text inside a sentence. */
-export function InlineCode({ children }: { children: ReactNode }) {
-  return (
-    <code className={s.inline} data-text="code">
-      {children}
-    </code>
-  );
-}
-
 /**
  * A lead's block that didn't show (it broke a limit, or this build can't draw it): its words as plain lines (a table's
  * rows, a question's choices, `blockText`), never its JSON; a small chip when it holds none (a preview, a file).

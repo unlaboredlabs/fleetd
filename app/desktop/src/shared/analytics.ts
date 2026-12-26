@@ -75,7 +75,7 @@ Geist-Medium-more Geist-Regular-basic Geist-Regular-latin Geist-Regular-more Gei
 Geist-SemiBold-latin Geist-SemiBold-more GeistMono-Regular-basic GeistMono-Regular-latin GeistMono-Regular-more
 GitHosts Github GithubMark GoogleSignIn Guide HandMarks HubPages
 HubStatus Hubs ImageStrip ImageViewer ImportMemory InlineChatItem Limits ListDetail Listen MacSetup MachinePage
-Mark Markdown.module MarkdownBody Members Memory Memory.module MentionLine MentionPicker MenuBar Misc.module ModelList ModelMenu
+Mark Markdown.module MarkdownBody Members Memory Memory.module MentionLine MentionPicker MenuBar Misc.module MissingBot ModelList ModelMenu
 Models MoveToCloud Name NewScreen NewWorkspace OnboardingScreen OnePassword Overlay.module Palette Palette.module
 PauseNotice People PersonalComputerLine PersonalComputerPermissions PhoneDialog PhonePane PictureChip Places PrCard PreviewCard PrDetail ProjectList ProjectPanel Projects
 Prompts Providers RecentSteps Remembered RemoveProjectDialog ReportBlock RestartLine ScreenCard Screens

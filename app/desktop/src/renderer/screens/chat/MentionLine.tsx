@@ -5,7 +5,7 @@ import { useDataIf } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
 import { Avatar, cx } from "../../ui";
 import { ProjectAvatar } from "../projects/ProjectAvatar";
-import { toHash } from "../shell/routes";
+import { useHref } from "../shell/navigation";
 import s from "./view.module.css";
 
 const MINI_AVATAR = 16;
@@ -20,7 +20,7 @@ export interface BotLinkTarget {
 function BotRefLink({ machineId, projectId, title, messageId }: BotLinkTarget) {
   const live = useDataIf((d) => d?.projects[projectKey({ machineId, projectId })]);
   const label = live?.title ?? title;
-  const href = toHash({ id: "project", project: { machineId, projectId }, message: messageId ?? null });
+  const href = useHref()({ id: "project", project: { machineId, projectId }, message: messageId ?? null });
   return (
     <a href={href} className={s.sentToBot} title={`Open ${label}`}>
       {live !== undefined ? <ProjectAvatar project={live} size={MINI_AVATAR} /> : <Avatar name={label} size={MINI_AVATAR} bot="idle" />}

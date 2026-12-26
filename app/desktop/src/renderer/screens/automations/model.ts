@@ -14,7 +14,7 @@ import type {
   ProjectRef,
 } from "../../../shared/contracts";
 import type { StatusTone } from "../../ui";
-import { toHash } from "../shell/routes";
+import type { Screen } from "../shell/routes";
 import { describeCron } from "./cron";
 import { clockFormat } from "../../../shared/clock";
 
@@ -165,10 +165,10 @@ export const runChip = (run: Pick<AutomationRun, "state">): { tone: StatusTone; 
 export const triggerWord = (t: AutomationTrigger): string => (TRIGGER_WORD as Record<string, string>)[t] ?? t;
 
 /** The order's own page: its timeline. */
-export const orderHref = (workstreamId: string): string => toHash({ id: "time", orderId: workstreamId });
+export const orderRoute = (workstreamId: string): Screen => ({ id: "time", orderId: workstreamId });
 
 /** A run's message in its bot's chat. */
-export const messageHref = (project: ProjectRef, messageId: string): string => toHash({ id: "project", project, message: messageId });
+export const messageRoute = (project: ProjectRef, messageId: string): Screen => ({ id: "project", project, message: messageId });
 
 /** "Mon 19 Oct, 09:00" or "Mon, Oct 19, 9:00 AM", in the app's zone and the person's own clock (shared/clock.ts). */
 export const when = (iso: string): string => clockFormat(undefined, { weekday: "short", day: "numeric", month: "short" }).format(new Date(iso));

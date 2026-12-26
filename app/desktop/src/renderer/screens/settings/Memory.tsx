@@ -21,7 +21,7 @@ import {
   fileName,
   lineMatches,
   memoryLines,
-  noteHref,
+  noteRoute,
   projectCapState,
   restoreLine,
   withLine,
@@ -29,6 +29,7 @@ import {
   type MemoryLine,
 } from "./memoryModel";
 import { RefreshedBody, RefreshedChanges, RememberedUndo, tidied } from "../chat/Remembered";
+import { useHref } from "../shell/navigation";
 import { sameProject } from "../shell/routes";
 import { useBotLocked } from "./botAdmin";
 import { ListDetail } from "./ListDetail";
@@ -915,12 +916,13 @@ function RecentChanges({ changes, onUndone }: { changes: ReadonlyArray<MemoryCha
 
 /** Where an entry came from: when and which bot remembered it, opening its Activity tab. */
 function Source({ note }: { note: MemoryNote }) {
+  const href = useHref();
   const bot = useProjects()?.find((p) => sameProject(p, note.projectRef));
   if (!bot) return null;
   const words = `Remembered by the lead · ${when(note.at)} in ${bot.title}`;
   return (
     <Tooltip content={words}>
-      <a className={m.source} href={noteHref(note)} aria-label={words}>
+      <a className={m.source} href={href(noteRoute(note))} aria-label={words}>
         <MessageSquareText aria-hidden />
       </a>
     </Tooltip>

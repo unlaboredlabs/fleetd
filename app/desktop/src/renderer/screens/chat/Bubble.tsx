@@ -27,7 +27,6 @@ import {
   Truncate,
   type MarkdownMention,
 } from "../../ui";
-import { toHash } from "../shell/routes";
 import { useBubbleActions } from "./actions";
 import { fmtBytes, imageFit, pngDensity } from "./attachments";
 import { FileCard } from "./blocks/FileCard";
@@ -47,6 +46,7 @@ import { markOf, useShown } from "./shown";
 import type { ProjectRef } from "./slots";
 import { Message } from "./text";
 import { LinkedReports } from "../artifacts/ArtifactCard";
+import { useHref } from "../shell/navigation";
 import s from "./view.module.css";
 
 const CLOCK_SPACE = [10, 22].map((hour) => clock(new Date(2000, 0, 1, hour))).join("\n");
@@ -366,6 +366,7 @@ export const MessageView = memo(function MessageView({ row: r, project, mineLate
   const sent = useMemo(() => sentStrip(i), [i]);
   const via = viaOf(i);
   const me = actions?.me;
+  const href = useHref();
   const markdownMentions = useMemo((): readonly MarkdownMention[] | undefined => {
     const list = i.mentions;
     if (list === undefined || list.length === 0) return undefined;
@@ -374,11 +375,11 @@ export const MessageView = memo(function MessageView({ row: r, project, mineLate
         ? {
             kind: "bot",
             name: m.title,
-            href: toHash({ id: "project", project: { machineId: m.machineId, projectId: m.projectId }, message: null }),
+            href: href({ id: "project", project: { machineId: m.machineId, projectId: m.projectId }, message: null }),
           }
         : { kind: "person", name: m.name, self: me !== undefined && m.personId === me },
     );
-  }, [i.mentions, me]);
+  }, [i.mentions, me, href]);
   const botMentions = useMemo(
     () => (i.message?.mentionFrom !== undefined ? [] : (i.mentions ?? []).filter((m): m is Extract<ChatMention, { kind: "bot" }> => m.kind === "bot")),
     [i.mentions, i.message?.mentionFrom],

@@ -19,8 +19,8 @@ import { isLive, type BrowserSession } from "../sessions/model";
 import { useSessions } from "../sessions/hub";
 import { useScreenFeed, useThumb } from "../sessions/feed";
 import { usePoster } from "../sessions/poster";
-import { navigate, useRoute } from "../shell/navigation";
-import { panelRoute, sameProject, toHash, type ProjectKey } from "../shell/routes";
+import { navigate, useHref, useRoute } from "../shell/navigation";
+import { panelRoute, sameProject, type ProjectKey } from "../shell/routes";
 import { cardView, isLeads, KIND_WORD } from "./screens";
 import g from "../inline/GoogleAsk.module.css";
 import s from "./screenCard.module.css";
@@ -53,6 +53,7 @@ export function ScreenCard({ project, sessionId }: { project: ProjectKey; sessio
   const owner = useData((d) => d.projects[projectKey(project)]);
   const bot = useBotTitle(project);
   const take = useTakeOver(x);
+  const href = useHref();
   const again = useAskAgain(x);
   const route = useRoute();
   const kept = useThumb(sessionId);
@@ -81,7 +82,7 @@ export function ScreenCard({ project, sessionId }: { project: ProjectKey; sessio
             )
           }
           bar={
-            <a className={s.open} href={toHash(sessionRoute(x))} aria-label={`${card.action === "replay" ? "Replay" : "Watch"} ${card.title}: ${card.line}`}>
+            <a className={s.open} href={href(sessionRoute(x))} aria-label={`${card.action === "replay" ? "Replay" : "Watch"} ${card.title}: ${card.line}`}>
               <span className={cx(s.picture, s.wide, phone && s.phone, thumb === undefined && s.blank, !live && s.ended)} data-kind={x.kind ?? "browser"}>
                 {thumb === undefined ? <KindIcon kind={x.kind} /> : <img src={thumb} alt="" draggable={false} />}
               </span>

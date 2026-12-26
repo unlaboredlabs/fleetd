@@ -4,7 +4,8 @@
 import { memo, useMemo } from "react";
 import { InlineCode, Markdown, RefMark, RefText, Text, type MarkdownMention, type TextProps } from "../../ui";
 import { refOf } from "../../../shared/refs";
-import { panelRoute, toHash, type ProjectKey } from "../shell/routes";
+import { useHref } from "../shell/navigation";
+import { panelRoute, type ProjectKey, type Screen } from "../shell/routes";
 import { artifactLinks } from "../artifacts/model";
 import { botNamed } from "../../../shared/artifactTarget";
 import type { ProjectSummary } from "../../../shared/contracts";
@@ -22,9 +23,11 @@ type Bots = Readonly<Record<string, ProjectSummary>> | undefined;
 const SOURCE_MAX = 2000;
 const sourceCache = new Map<string, string>();
 
-const source = (text: string, machineId: string | undefined, projectId: string | undefined, bots: Bots, simple = false): string => {
+const source = (text: string, machineId: string | undefined, projectId: string | undefined, bots: Bots, href: (screen: Screen) => string, simple = false): string => {
   const hasArtifact = text.includes("artifact:");
-  const cacheKey = hasArtifact ? undefined : `${simple ? "simple" : "full"}\0${machineId ?? ""}\0${projectId ?? ""}\0${text}`;
+  // The bot's own address says which bot and workspace the links in it open.
+  const bot = machineId === undefined || projectId === undefined ? "" : href({ id: "project", project: { machineId, projectId }, message: null });
+  const cacheKey = hasArtifact ? undefined : `${simple ? "simple" : "full"}\0${bot}\0${text}`;
   if (cacheKey !== undefined) {
     const hit = sourceCache.get(cacheKey);
     if (hit !== undefined) {
@@ -43,10 +46,10 @@ const source = (text: string, machineId: string | undefined, projectId: string |
     const linked = hasArtifact
       ? artifactLinks(md, (artifact, version, bot) => {
           const at = bot === undefined ? project : botNamed(bot, Object.values(bots ?? {}));
-          return at === undefined ? undefined : toHash(panelRoute({ machineId: at.machineId, projectId: at.projectId }, { tab: "artifacts", artifact, ...(version === undefined ? {} : { version }) }));
+          return at === undefined ? undefined : href(panelRoute({ machineId: at.machineId, projectId: at.projectId }, { tab: "artifacts", artifact, ...(version === undefined ? {} : { version }) }));
         })
       : md;
-    out = prLinks(linked, (pr) => toHash(panelRoute(project, { tab: "prs", pr })), simple);
+    out = prLinks(linked, (pr) => href(panelRoute(project, { tab: "prs", pr })), simple);
   }
   if (cacheKey !== undefined) {
     sourceCache.set(cacheKey, out);
@@ -84,8 +87,9 @@ export const Message = memo(function Message({
   // other bots would re-render every mounted bubble.
   const bots = useDataIf(text.includes("artifact:") ? selectBots : selectNoBots);
   const simple = useBubbleActions()?.simple;
+  const href = useHref();
   const md = useMemo(() => {
-    const format = (words: string) => source(words, machineId, projectId, bots, simple);
+    const format = (words: string) => source(words, machineId, projectId, bots, href, simple);
     if (!chipMessage) return { source: format(text) };
     const offset = chipMessage.text.length - text.length;
     let cursor = 0;
@@ -100,7 +104,7 @@ export const Message = memo(function Message({
       chips.push({ start, end: out.length });
     }
     return { source: out + format(text.slice(cursor)), chips };
-  }, [text, machineId, projectId, bots, chipMessage, simple]);
+  }, [text, machineId, projectId, bots, href, chipMessage, simple]);
   return <Markdown {...md} blocks={blocks} breaks mentions={mentions} />;
 });
 
@@ -110,7 +114,8 @@ export const InlineText = memo(function InlineText(props: { text: string; projec
   const { machineId, projectId } = project ?? {};
   const bots = useDataIf(text.includes("artifact:") ? selectBots : selectNoBots);
   const simple = useBubbleActions()?.simple;
-  const runs = useMemo(() => codeRuns(source(text, machineId, projectId, bots, simple)), [text, machineId, projectId, bots, simple]);
+  const href = useHref();
+  const runs = useMemo(() => codeRuns(source(text, machineId, projectId, bots, href, simple)), [text, machineId, projectId, bots, href, simple]);
   return (
     <Text {...style}>
       {runs.map((r, i) => {

@@ -1,9 +1,11 @@
 // Navigation is the hash (routes.ts). With several hubs a route names its hub (`?at=<id>`), and one that doesn't is
-// on the hub of the screen before it: a link a screen builds as `#/settings/agents` stays on that screen's hub. So
-// every screen keeps working on the hub it is on, and only what crosses hubs (the sidebar, notifications, Commands)
-// names one. With one hub, no route names it and the hashes are as they always were.
-import { useMemo, useSyncExternalStore } from "react";
+// on the hub of the screen before it in this tab: a move in place to `#/settings/agents` stays on that screen's hub.
+// A link can open in a new tab, which has no screen before it, so every link names its hub (useHref); an old one that
+// names none is on the hub that has its bot (botHub.ts). With one hub, no route names it and the hashes are as they
+// always were.
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { FIRST_HUB, type HubId } from "../../../shared/hubs";
+import { useLinkHub } from "../../src/data/react";
 import { onHub, parseHash, toHash, type Screen } from "./routes";
 
 /** A screen with its hub known. */
@@ -74,9 +76,34 @@ export const currentRoute = (): Routed => routed(parseHash(window.location.hash)
  */
 export const useNamesHub = (): boolean => useSyncExternalStore(subscribe, () => parseHash(screenHash()).at !== undefined);
 
+/** What says which hub the screen on show is on: its address, the tab (a screen before it named one), or nothing. */
+export type HubSaid = "address" | "tab" | null;
+
+/** Read as it renders, after setRouteHubs and useRoute: an address naming a hub since removed says nothing. */
+export const useHubSaid = (): HubSaid =>
+  useSyncExternalStore(subscribe, () => {
+    const at = parseHash(screenHash()).at;
+    return at !== undefined && hubs.includes(at) ? "address" : current !== null && hubs.includes(current) ? "tab" : null;
+  });
+
 /** The hash for `screen`: on the hub it names or the current one, said only when there are several. */
 export const hashFor = (screen: Screen): string => {
   return toHash(onHub(screen, hubs.length > 1 ? (screen.at ?? currentRoute().at) : undefined));
+};
+
+/**
+ * The address of every link on screen: it names the workspace the link is in, once there are several, so it opens the
+ * same bot in a new tab, which remembers no workspace of its own.
+ */
+export const useHref = (): ((screen: Screen) => string) => {
+  const at = useLinkHub();
+  return useCallback((screen) => toHash(onHub(screen, at)), [at]);
+};
+
+/** This window as it opens, with no workspace of its own yet: what a new tab is, for tests. */
+export const resetRouteHub = (): void => {
+  window.sessionStorage.removeItem(KEPT_HUB);
+  current = null;
 };
 
 /**

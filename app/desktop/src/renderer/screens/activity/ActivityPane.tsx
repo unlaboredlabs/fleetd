@@ -44,7 +44,8 @@ import { shortClock } from "../chat/format";
 import { RefreshedBody } from "../chat/Remembered";
 import { useNow } from "../live/clock";
 import { CallError } from "../../src/data/queries";
-import { panelRoute, toHash, type PanelView, type ProjectKey } from "../shell/routes";
+import { useHref } from "../shell/navigation";
+import { panelRoute, type PanelView, type ProjectKey } from "../shell/routes";
 import { useDecisionCount } from "../decisions/DecisionsPane";
 import { DmLog } from "../dms/DmLog";
 import { useDmsServed } from "../dms/hooks";
@@ -107,6 +108,7 @@ function Feed({ project, dms }: { project: ProjectKey; dms: boolean }) {
   const key = projectKey(project);
   const fresh = useData((st) => st.fresh);
   // A hub from before DMs has none to show, and no filter for them.
+  const href = useHref();
   const dmsServed = useDmsServed();
   const [chosen, setShown] = useState<Shown>(dms ? DMS : OPENS);
   const shown = dmsServed || chosen !== DMS ? chosen : OPENS;
@@ -190,7 +192,7 @@ function Feed({ project, dms }: { project: ProjectKey; dms: boolean }) {
   return (
     <div className={s.pane} data-screen={onDms ? "activity" : items === undefined && feed.error === null ? "activity.loading" : "activity"}>
       <div className={s.top}>
-        <a className={s.decisions} href={toHash(panelRoute(project, { tab: "decisions" }))} data-decisions="">
+        <a className={s.decisions} href={href(panelRoute(project, { tab: "decisions" }))} data-decisions="">
           <span>Decisions</span>
           {decided !== undefined && decided > 0 ? <span className={s.decisionsCount}>{decided}</span> : null}
           <ChevronRight aria-hidden size={12} />
@@ -396,6 +398,7 @@ const LineRow = memo(function LineRow({
   onUndone: (id: string) => void;
   onRefreshMemory: () => void;
 }) {
+  const href = useHref();
   const layer = useDataLayer();
   const [busy, setBusy] = useState(false);
   // Dropped held memory rules were never written to memory and have nothing to undo.
@@ -469,7 +472,7 @@ const LineRow = memo(function LineRow({
   // Its ids, if a person wants them, are in the tooltip: never in the row's words.
   if (line.link !== undefined) {
     return (
-      <a className={cx(className, s.link)} href={toHash(panelRoute(project, line.link))} title={line.ids} data-event={line.seq}>
+      <a className={cx(className, s.link)} href={href(panelRoute(project, line.link))} title={line.ids} data-event={line.seq}>
         {body}
       </a>
     );
