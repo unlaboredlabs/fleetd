@@ -688,6 +688,34 @@ test("the newest writer cannot release scratch still used by a live intermediate
   }
 });
 
+test("a stop refused because the writer works never gets in the way of that work", async () => {
+  const kit = await nodeKit();
+  try {
+    await kit.launch("first", "one");
+    await until("the first run", kit.done("first", "one"));
+    await kit.call("stop", { sessionId: "first", superseded: true });
+    await kit.call("launch", { sessionId: "next", projectId: "p1", runtimeMode: "full-access", role: "worker", prompt: "hang: working", runId: "two",
+      workspace: { type: "worktree", baseRef: "main", branch: "fleetd/T1-feature", fromSession: "first" } });
+    const run = (id: string) => kit.service.store.runs("next").find((r) => r.id === id);
+    await until("the takeover at work", () => run("two")?.status === "running");
+    const { cwd } = kit.service.store.session("next")!.local;
+    // The writer it took over from, let go late; then its own removal.
+    for (const [index, stop] of [{ sessionId: "first", idle: true }, { sessionId: "next", removeWorktree: true }].entries()) {
+      const stopped = kit.call("stop", stop);
+      // The next thing the node does, before any look at the disk is over.
+      await new Promise(process.nextTick);
+      expect(kit.service.gatedSession("next")).toBeDefined();
+      kit.service.storage.leaseCheckout(cwd, "mac:log");
+      kit.service.storage.release("mac:log");
+      expect((await kit.call("send", { sessionId: "next", runId: `steer-${index}`, text: "go on" })).result).toMatchObject({ ok: {} });
+      expect((await stopped).result).toMatchObject({ err: { code: "invalid" } });
+    }
+  } finally {
+    await kit.service.stopAll();
+    kit.home.done();
+  }
+});
+
 test.each(["timer", "idle", "remove"])("an attached worker MCP server does not block writer cleanup (%s)", async (mode) => {
   const kit = await nodeKit();
   const sessionId = "devbox-mcp";

@@ -4723,8 +4723,7 @@ exec /bin/sh "$@"
   async #stopSession(id: string, removeWorktree: boolean | "release", why: string, superseded: boolean, woken?: AbortSignal): Promise<SessionOutput> {
     // Removal is cleanup, not cancellation. A success tells the hub never to retry, so refuse before touching setup
     // or a pending recovery wake, and check again after waiting for the agent to exit.
-    const checkRemoval = async () => {
-      const checking = await this.#checking(this.#session(id));
+    const refuse = (checking = false) => {
       woken?.throwIfAborted();
       const session = this.#session(id);
       if (this.storage.held(storageOwner(session))) throw invalid(`session ${id} is still in use`);
@@ -4741,9 +4740,15 @@ exec /bin/sh "$@"
         throw invalid(`session ${id} not removed: it has an active run`);
       if (this.#held.includes(id)) throw invalid(`session ${id} not removed: a Monitor wake is pending`);
     };
-    if (removeWorktree === "release" && await this.#checking(this.#session(id))) return { kind: "done" };
+    const checkRemoval = async () => refuse(await this.#checking(this.#session(id)));
     // A stop that removes nothing takes its place at once: what comes right behind it finds the agent closing.
-    if (removeWorktree) await checkRemoval();
+    if (removeWorktree) {
+      // What memory already refuses goes before the look at the disk: until this is over, nothing else starts there.
+      refuse();
+      const checking = await this.#checking(this.#session(id));
+      if (checking && removeWorktree === "release") return { kind: "done" };
+      refuse(checking);
+    }
     if (removeWorktree && this.#live.has(id)) {
       if (await this.#writerBusy(this.#session(id), removeWorktree === true)) {
         if (removeWorktree === "release") return { kind: "done" };
