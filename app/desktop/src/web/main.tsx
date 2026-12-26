@@ -4,12 +4,12 @@ import "../renderer/ui/tokens.css";
 import "../renderer/ui/base.css";
 import "../renderer/src/styles.css";
 import { followNewBuild } from "./build";
-import { clearWebCache, keepSession, keptSession } from "./cache";
+import { claimKept, clearAccount, clearSignedOut, keepSession, keptSession } from "./cache";
 import { clearEnded, endedEmail } from "./ended";
 import { DELETED_PARAM, followFreshBuild } from "./fresh";
 import type { GateView } from "./Gate";
 import { followTouch } from "./touch";
-import { afterKeptStart, carriedRemovals, doorOf, freshMark, NOT_LISTED_YET, readSession, removedNotice, signInPath, untilListed, webCall, withCarried, type WebFailure, type WebSession } from "./session";
+import { afterKeptStart, carriedRemovals, doorOf, freshMark, markOf, NOT_LISTED_YET, readSession, removedNotice, signInPath, untilListed, webCall, withCarried, type WebFailure, type WebSession } from "./session";
 
 // Apply saved/system theme immediately so the first paint is already themed without importing React's ThemeProvider.
 const applyInitialTheme = (): void => {
@@ -108,7 +108,7 @@ const show = async (view: GateView) => {
       return null;
     },
     signOut: () => {
-      clearWebCache(window.localStorage);
+      clearAccount(window.localStorage);
       // Signed out on purpose: the welcome page says Sign in, not that a session ended, and names nobody.
       clearEnded(window.localStorage);
       void webCall(window.fetch.bind(window), "POST", "/web/sign-out").then(() => window.location.assign("/"));
@@ -116,7 +116,7 @@ const show = async (view: GateView) => {
     accountPreview: async () => (await import("./account")).readAccount(window.fetch.bind(window)),
     deleteAccount: async (email) => (await import("./account")).deleteWebAccount(window.fetch.bind(window), email),
     deleted: () => {
-      clearWebCache(window.localStorage);
+      clearAccount(window.localStorage);
       window.location.assign("/");
     },
   });
@@ -136,23 +136,27 @@ let carried: string[] = [];
 
 /**
  * A page opened again starts at once from the account this browser kept (cache.ts): the app shows the kept bot list
- * and chats, marked offline, while its sockets connect, and offline it opens all the same. The session is read behind
- * it; when it says something a gate must (signed out, another account, invitations, a removal), the page starts again
- * from the session.
+ * and chats, marked offline, while its sockets connect, and offline it opens all the same. Only while the browser
+ * still carries the sign-in the account was kept under (its cookie's word): one that ran out or was replaced while no
+ * page was open reads the session first, online or off. The session is read behind it; when it says something a gate
+ * must (signed out, another account, invitations, a removal), the page starts again from the session.
  */
 const bootKept = (): boolean => {
   const mark = window.sessionStorage.getItem(FRESH);
   const fresh = mark !== null;
   carried = carriedRemovals(mark);
   window.sessionStorage.removeItem(FRESH);
-  const kept = fresh ? null : keptSession(window.localStorage);
+  const kept = fresh ? null : keptSession(window.localStorage, markOf(document.cookie));
   if (kept === null) return false;
-  void start({ email: kept.email, teams: kept.teams, invitations: [], removed: [] });
+  void start({ email: kept.email, teams: kept.teams, invitations: [], removed: [], mark: kept.mark });
   void readSession(window.fetch.bind(window)).then((read) => {
     const next = afterKeptStart(kept, read);
     if (next === "keep" && read.ok) keepSession(window.localStorage, read.session);
     else if (next === "fresh") {
-      if (!read.ok && read.signedOut === true) clearWebCache(window.localStorage);
+      // Before the page starts again: signed out, the kept chats go; another account's session, or a workspace gone
+      // from this one, and all that was kept goes, so no later page starts from it either.
+      if (read.ok) claimKept(window.localStorage, read.session.email, read.session.teams.map((t) => t.id));
+      else clearSignedOut(window.localStorage);
       window.sessionStorage.setItem(FRESH, freshMark(read));
       window.location.reload();
     }
@@ -174,7 +178,7 @@ const boot = async () => {
   const read = await readSession(window.fetch.bind(window));
   if (!read.ok) {
     // Signed out: what the last account's teams left in this browser goes too.
-    if (read.signedOut === true) clearWebCache(window.localStorage);
+    if (read.signedOut === true) clearSignedOut(window.localStorage);
     // Come by the site's Sign up or Sign in: straight on to WorkOS's form for it, not a welcome that asks again. Replaced,
     // so Back from that form goes back to the site, not here and forward again; the way back after it has no door.
     const { door, rest } = doorOf(here());
@@ -185,6 +189,8 @@ const boot = async () => {
     void show(read.signedOut === true ? { at: "signed-out", ...(justDeleted() ? { deleted: true as const } : {}) } : { at: "failed", failure: read.failure });
     return;
   }
+  // Whoever is signed in now, a gate may come first: what anyone else kept here is gone before it shows.
+  claimKept(window.localStorage, read.session.email, read.session.teams.map((t) => t.id));
   const session = withCarried(read.session, carried);
   carried = [];
   const said = removed.read(session);

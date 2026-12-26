@@ -5,6 +5,7 @@ import type { Duplex } from "node:stream";
 import type { BrowserControl } from "../../shared/contracts.ts";
 import type { BrowserRtcFrame, BrowserRtcReport, BrowserWatchFrame } from "../../shared/screens_wire.ts";
 import type { AndroidBox, PartEvents, PartHandle, PartLink } from "../place/box_emulator.ts";
+import { pack, recordReader } from "../rtc/records.ts";
 import { BOX_DIR } from "../sandbox/remote/bootstrap.ts";
 
 export type RtcPartEvents = PartEvents & {
@@ -18,14 +19,6 @@ export type RtcPartLink = Pick<PartLink, "open" | "control" | "stop" | "want" | 
   closePeers(): void;
   record(on: boolean): void;
 };
-
-function pack(type: number, body: Buffer | Uint8Array): Buffer {
-  const out = Buffer.allocUnsafe(5 + body.length);
-  out.writeUInt32BE(1 + body.length, 0);
-  out[4] = type;
-  Buffer.from(body.buffer, body.byteOffset, body.byteLength).copy(out, 5);
-  return out;
-}
 
 const shq = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
 
@@ -65,39 +58,28 @@ export async function startAndDialRtc(
   if (!sock) throw new Error(`box-android-rtc didn't answer: ${(lastErr as Error | undefined)?.message ?? "timeout"}`);
 
   let open = true;
-  let buf: Buffer = Buffer.alloc(0);
   const ready = Promise.withResolvers<void>();
   sock.write(`${cookie}\n`);
 
-  sock.on("data", (chunk: Buffer) => {
-    buf = buf.length ? Buffer.concat([buf, chunk]) : chunk;
-    while (buf.length >= 4) {
-      const len = buf.readUInt32BE(0);
-      if (buf.length < 4 + len) break;
-      const body = buf.subarray(4, 4 + len);
-      buf = buf.subarray(4 + len);
-      if (body.length < 1) continue;
-      const type = body[0]!;
-      const payload = body.subarray(1);
-      if (type === 1 && payload.length > 4) {
-        events.frame(payload.readUInt32BE(0), new Uint8Array(payload.buffer, payload.byteOffset + 4, payload.byteLength - 4));
-      } else if (type === 2) {
-        events.note(payload.toString("utf8"));
-      } else if (type === 5 && payload.length > 9) {
-        const seq = payload.readUInt32BE(0);
-        const key = (payload[4]! & 1) === 1;
-        const w = payload.readUInt16BE(5);
-        const h = payload.readUInt16BE(7);
-        events.h264?.(seq, key, w, h, new Uint8Array(payload.buffer, payload.byteOffset + 9, payload.byteLength - 9));
-      } else if (type === 6) {
-        try {
-          const msg = JSON.parse(payload.toString("utf8")) as { ready?: boolean; rtc?: BrowserRtcReport };
-          if (msg.ready) ready.resolve();
-          if (msg.rtc) events.rtc(msg.rtc);
-        } catch {}
-      }
+  sock.on("data", recordReader((type, payload) => {
+    if (type === 1 && payload.length > 4) {
+      events.frame(payload.readUInt32BE(0), new Uint8Array(payload.buffer, payload.byteOffset + 4, payload.byteLength - 4));
+    } else if (type === 2) {
+      events.note(payload.toString("utf8"));
+    } else if (type === 5 && payload.length > 9) {
+      const seq = payload.readUInt32BE(0);
+      const key = (payload[4]! & 1) === 1;
+      const w = payload.readUInt16BE(5);
+      const h = payload.readUInt16BE(7);
+      events.h264?.(seq, key, w, h, new Uint8Array(payload.buffer, payload.byteOffset + 9, payload.byteLength - 9));
+    } else if (type === 6) {
+      try {
+        const msg = JSON.parse(payload.toString("utf8")) as { ready?: boolean; rtc?: BrowserRtcReport };
+        if (msg.ready) ready.resolve();
+        if (msg.rtc) events.rtc(msg.rtc);
+      } catch {}
     }
-  });
+  }));
 
   const onEnd = () => {
     ready.reject(new Error("box-android-rtc closed before ready"));

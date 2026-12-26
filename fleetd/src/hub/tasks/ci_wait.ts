@@ -51,6 +51,7 @@ import {
   waitNext,
   unreadLine,
 } from "./ci_rules.ts";
+import { runPool } from "../serve/every.ts";
 
 export {
   CLOSED,
@@ -192,18 +193,6 @@ function setErrors(db: Database, wait: WaitRow, errors: number): void {
 
 /** Bounded concurrency helper for deduplicated GitHub reads inside a single CI-wait pass. */
 const CI_READ_CONCURRENCY = 6;
-
-async function runPool<T>(items: readonly T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
-  if (items.length === 0) return;
-  let next = 0;
-  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (next < items.length) {
-      const i = next++;
-      await fn(items[i]!);
-    }
-  });
-  await Promise.all(workers);
-}
 
 type Settled<T> = { ok: true; value: T } | { ok: false; error: unknown };
 

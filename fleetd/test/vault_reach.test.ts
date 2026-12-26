@@ -10,7 +10,7 @@ import { registerLeadCalls } from "../src/hub/vault/calls.ts";
 import { deliveries, envRows, orderSet, projectSet, reaching } from "../src/hub/vault/deliver.ts";
 import { dropClosed } from "../src/hub/vault/loops.ts";
 import type { ChatActivityEventData, ProjectRef } from "../src/shared/contracts.ts";
-import { ToolError } from "../src/shared/errors.ts";
+import { refusal as refused } from "./people-kit.ts";
 import { M, OTHER, PROJECT, type VaultHub, vaultHub } from "./vault-kit.ts";
 import { workstream } from "./work-kit.ts";
 
@@ -50,16 +50,6 @@ const lines = (r: ProjectRef = PROJECT) =>
     .map((e) => (e.data as ChatActivityEventData).label);
 const audit = () => k.v.audit.list("1 = 1", [], undefined, 200);
 const audited = (itemId: string) => audit().filter((e) => e.itemId === itemId).map((e) => e.action);
-const refused = async (p: Promise<unknown>) => {
-  try {
-    await p;
-  } catch (e) {
-    if (e instanceof ToolError) return e;
-    throw e;
-  }
-  throw new Error("expected a refusal");
-};
-
 test("an agent of an order that doesn't name it starts without it, one that names it has it, and closing the order takes it back", async () => {
   const id = await secret("PROD_KEY", PROJECT, { reach: "orders" });
   await secret("CI_TOKEN");

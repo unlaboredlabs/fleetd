@@ -1,7 +1,8 @@
 // A page opened again starts from the account this browser kept (cache.ts), and its session read decides whether it
 // goes on (session.ts afterKeptStart).
 import { describe, expect, it, vi } from "vitest";
-import { clearWebCache, keepSession, keptSession, webCache, type CacheStorage } from "./cache";
+import { claimKept, clearAccount, clearSignedOut, clearWebCache, keepSession, keptSession, webCache, type CacheStorage, type KeptSession } from "./cache";
+import { markOf, readSession } from "./session";
 
 const memory = (): CacheStorage => {
   const kept = new Map<string, string>();
@@ -118,6 +119,42 @@ describe("the kept account", () => {
     expect(keptSession(storage)).toBeNull();
   });
 
+  it("is started from only while the browser carries the sign-in it was kept under", async () => {
+    const storage = memory();
+    const page = (session: KeptSession) => {
+      webCache(storage, session.email, ["t1"]);
+      keepSession(storage, session);
+    };
+    const cookies = (word: string) => `theme=dark; __Host-fleetd_web_mark=${word}`;
+    // The cloud said the sign-in's word with the session, as the browser's cookie has it.
+    const read = await readSession(() => Promise.resolve(Response.json({ ...LEA, mark: "word-of-leas-sign-in" })));
+    if (!read.ok) throw new Error("the session wasn't read");
+    page(read.session);
+    // Opened again, the same sign-in: at once from what was kept, and so every time after.
+    expect(keptSession(storage, markOf(cookies("word-of-leas-sign-in")))).toEqual({ ...LEA, mark: "word-of-leas-sign-in" });
+    expect(keptSession(storage, markOf("fleetd_web_mark=word-of-leas-sign-in"))).not.toBeNull();
+    // The sign-in ran out or was signed out of with no page open (its cookies went, on a computer online or off), or
+    // someone signed in since through the cloud's own page, Lea again or anyone: the session is read first.
+    expect(keptSession(storage, markOf("theme=dark"))).toBeNull();
+    expect(keptSession(storage, markOf(cookies("")))).toBeNull();
+    expect(keptSession(storage, markOf(cookies("word-of-sams-sign-in")))).toBeNull();
+    // Lea signed in again: the session read says the new word, the page keeps it, and the next start is at once again.
+    page({ ...LEA, mark: "word-of-leas-next-sign-in" });
+    expect(keptSession(storage, markOf(cookies("word-of-leas-next-sign-in")))).not.toBeNull();
+    expect(keptSession(storage, markOf(cookies("word-of-leas-sign-in")))).toBeNull();
+  });
+
+  it("starts as before with a cloud that sets no word, and reads the session first once when words begin", () => {
+    const storage = memory();
+    webCache(storage, LEA.email, ["t1"]);
+    keepSession(storage, LEA);
+    expect(keptSession(storage, markOf(""))).toEqual(LEA);
+    // Kept before there were words, and the browser has one now: once from the session, which keeps the word.
+    expect(keptSession(storage, markOf("__Host-fleetd_web_mark=first-word"))).toBeNull();
+    keepSession(storage, { ...LEA, mark: "first-word" });
+    expect(keptSession(storage, markOf("__Host-fleetd_web_mark=first-word"))).toEqual({ ...LEA, mark: "first-word" });
+  });
+
   it("keeps the teams' names and addresses, never more", () => {
     const storage = memory();
     webCache(storage, LEA.email, ["t1"]);
@@ -148,12 +185,81 @@ describe("the kept account", () => {
     const next = webCache(storage, LEA.email, ["t1", "t2"], idb.factory);
     expect(await next.read("t1")).toBe("new-big-payload");
 
-    // Leaving team t2 drops it from IndexedDB.
+    // Leaving team t2 clears what was kept, t1's too.
     await next.write("t2", "team-two");
+    const left = webCache(storage, LEA.email, ["t1"], idb.factory);
+    expect(idb.dbs.has("fleetd-web-cache")).toBe(false);
+    expect(await left.read("t1")).toBeNull();
+  });
+
+  it("found signed out, keeps a person's own words under their name and no chat; with no name on them, they go too", () => {
+    const storage = memory();
+    const tab = memory();
+    const idb = fakeIdb();
+    const fill = () => {
+      storage.setItem("fleetd.drafts.v1", "lea's unsent words");
+      storage.setItem("fleetd.sidebarLatest", "the last line of lea's chat");
+      storage.setItem("fleetd.start.3f2b", "{}");
+      storage.setItem("fleetd.replays.stopped.3f2b", "1");
+      storage.setItem("fleetd.theme", "dark");
+      storage.setItem("fleetd.kept.by.a.later.build", "lea's too");
+      tab.setItem("fleetd.route.hub", "3f2b");
+      tab.setItem("fleetd.kept.by.a.later.build", "lea's too");
+    };
+    const keys = (s: CacheStorage) => Array.from({ length: s.length }, (_, i) => s.key(i)).sort();
     webCache(storage, LEA.email, ["t1"], idb.factory);
-    await new Promise((r) => setTimeout(r, 0));
-    expect(idb.dbs.get("fleetd-web-cache")?.has("t2")).toBe(false);
-    expect(idb.dbs.get("fleetd-web-cache")?.has("t1")).toBe(true);
+    keepSession(storage, LEA);
+    fill();
+    clearSignedOut(storage, idb.factory, tab);
+    expect(keys(storage)).toEqual(["fleetd.drafts.v1", "fleetd.replays.stopped.3f2b", "fleetd.start.3f2b", "fleetd.theme", "fleetd.web.waits"]);
+    // Found again by the next page, or by another tab: the same.
+    clearSignedOut(storage, idb.factory, tab);
+    expect(storage.getItem("fleetd.drafts.v1")).toBe("lea's unsent words");
+    expect(keys(tab)).toEqual(["fleetd.route.hub"]);
+    expect(idb.deleted).toEqual(expect.arrayContaining(["fleetd-web-cache", "fleetd-previews"]));
+    // No page starts from the account it kept, and the same account's next sign-in clears nothing more.
+    expect(keptSession(storage)).toBeNull();
+    expect(claimKept(storage, LEA.email, ["t1"], idb.factory, tab)).toEqual([]);
+    expect(storage.getItem("fleetd.drafts.v1")).toBe("lea's unsent words");
+    // Signed out on purpose, and the page wrote on its way out: the next page finds it nobody's.
+    clearAccount(storage, idb.factory, tab);
+    fill();
+    clearSignedOut(storage, idb.factory, tab);
+    expect(keys(storage)).toEqual(["fleetd.replays.stopped.3f2b", "fleetd.theme"]);
+    expect(keys(tab)).toEqual([]);
+  });
+
+  it("clears what was kept for anyone but the account signed in, or with a team it no longer has", () => {
+    const storage = memory();
+    const idb = fakeIdb();
+    const kept = () => storage.getItem("fleetd.drafts.v1");
+    const lea = () => {
+      storage.setItem("fleetd.web.cache", JSON.stringify({ owner: LEA.email, teams: ["t1"] }));
+      storage.setItem("fleetd.drafts.v1", "lea's unsent words");
+    };
+    lea();
+    expect(claimKept(storage, LEA.email, ["t1", "t2"], idb.factory)).toEqual(["t1"]);
+    expect(kept()).not.toBeNull();
+    expect(claimKept(storage, "sam@example.com", ["t1"], idb.factory)).toEqual([]);
+    expect(kept()).toBeNull();
+    lea();
+    expect(claimKept(storage, LEA.email, ["t2"], idb.factory)).toEqual([]);
+    expect(kept()).toBeNull();
+    // After a session that ended, the account it waits for keeps it; anyone else's sign-in clears it.
+    lea();
+    clearSignedOut(storage, idb.factory);
+    claimKept(storage, "sam@example.com", [], idb.factory);
+    expect(kept()).toBeNull();
+  });
+
+  it("stops a tab still open from keeping its cache once another found the session ended", async () => {
+    const storage = memory();
+    const idb = fakeIdb();
+    const open = webCache(storage, LEA.email, ["t1"], idb.factory);
+    webCache(storage, LEA.email, ["t1"], idb.factory).clear(true);
+    await open.write("t1", "lea's chats, on the way out");
+    expect(idb.dbs.has("fleetd-web-cache")).toBe(false);
+    expect(keptSession(storage)).toBeNull();
   });
 
   it("never returns a stale IndexedDB read if another tab signed out mid-read, and deletes both DBs on clear", async () => {

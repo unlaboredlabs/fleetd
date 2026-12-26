@@ -11,7 +11,6 @@ import { button, click, domRoot, fakeHub, LIVE, settle } from "../dom.test-util"
 import { ScreenCard } from "./ScreenCard";
 import { chatScreens } from "./screenRows";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "darwin", fixture: null }));
 
 const root = domRoot({ after: () => { window.location.hash = ""; } });

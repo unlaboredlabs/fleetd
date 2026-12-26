@@ -154,12 +154,6 @@ export const leadWorking = (hub: Hub, r: ProjectRef) => {
   return thread !== undefined && midTurn(hub, thread);
 };
 
-/** Whether the project's lead's computer is asleep (a hosted lead's, as its thread last said), and so not mid-turn. */
-export const leadAsleep = (hub: Hub, r: ProjectRef) => {
-  const thread = leadThread(hub, r);
-  return thread !== undefined && store(hub).threadGet(thread)?.thread.asleep === true && !midTurn(hub, thread);
-};
-
 /**
  * When each lead's latest run ended, on the hub's own clock (when the hub appended its end), by thread: read once from
  * the log, then kept as ends are appended. Never the node's time, which may run behind the hub's: a quiet turn that
@@ -183,19 +177,6 @@ const leadEnds = (hub: Hub) => hub.area("chat_lead_ends", (h) => new LeadEnds(h)
 
 /** A lead with no turn end kept (none yet, no lead, or one past the log's retention): idle since before any message. */
 export const IDLE_SINCE_EVER = isoMs(0);
-
-/**
- * When the project's lead's latest turn ended, while it isn't mid-turn, on the hub's clock; IDLE_SINCE_EVER when none is
- * kept. The apps take a person's message from before it as one a turn had, answered or not, so the bot leaves the
- * reply's place; one after it, past ten minutes, as one the lead never started on.
- */
-export const leadIdleAt = (hub: Hub, r: ProjectRef): string | undefined => {
-  const thread = leadThread(hub, r);
-  if (thread === undefined) return IDLE_SINCE_EVER;
-  if (midTurn(hub, thread)) return undefined;
-  const ms = leadEnds(hub).of(r, thread);
-  return ms === undefined ? IDLE_SINCE_EVER : isoMs(ms);
-};
 
 type ChatStateBatch = ReturnType<ReturnType<typeof chat>["stateBatch"]>;
 

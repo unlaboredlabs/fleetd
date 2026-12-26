@@ -3,19 +3,18 @@
 // typed; a guide left half-way opens at the step that is left; Disconnect says what stops, then stays until the hub
 // says the app is gone; and neither a cloud workspace nor a hub from before these calls shows a card.
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { HostApp } from "../../../shared/contracts";
 import type { HubFrame } from "../../../shared/hub";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { ConnectionsSheet } from "../connections/ConnectionsSheet";
+import { domRoot, settle } from "../dom.test-util";
 import { AddProjectScreen } from "../projects/AddProjectScreen";
 import { openAddProject, setAdding } from "../projects/store";
 import { GitHosts } from "./GitHosts";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
   (globalThis as { fleetd?: unknown }).fleetd = { platform: "linux" };
 });
@@ -28,8 +27,6 @@ const setup = app({ state: "setup", installUrl: "https://cafe.example/apps/fleet
 const leaving = (said: string): HostApp => app({ state: "disconnecting", disconnect: { startedAt: AT, stillInstalled: true, machinesHolding: [], said } });
 const ORIGIN = app({ host: "origin", name: "Origin", appId: "app_2" });
 
-let host: HTMLDivElement;
-let root: Root;
 let opened: string[];
 let calls: { tool: string; input: unknown }[];
 let sealed: unknown[];
@@ -39,33 +36,29 @@ let no: Record<string, string>;
 /** What a fleetd cloud workspace says it leaves out. */
 let leftOut: string[] | undefined;
 
-beforeEach(() => {
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
-  [opened, calls, sealed, apps, answers, no] = [[], [], [], [], {}, {}];
-  leftOut = undefined;
-  (globalThis as { fleetd?: unknown }).fleetd = {
-    platform: "linux",
-    system: { hostName: () => Promise.resolve("devbox") },
-    openExternal: (url: string) => (opened.push(url), Promise.resolve({ ok: true })),
-    secret: {
-      hostAppKey: (_hub: string, request: { key: string }) => {
-        sealed.push(request);
-        if (request.key !== PEM) return Promise.resolve({ ok: false, error: { code: "invalid", message: "That isn't a private key file." } });
-        apps = [setup];
-        return Promise.resolve({ ok: true, output: { app: setup } });
+const dom = domRoot({
+  before: () => {
+    [opened, calls, sealed, apps, answers, no] = [[], [], [], [], {}, {}];
+    leftOut = undefined;
+    (globalThis as { fleetd?: unknown }).fleetd = {
+      platform: "linux",
+      system: { hostName: () => Promise.resolve("devbox") },
+      openExternal: (url: string) => (opened.push(url), Promise.resolve({ ok: true })),
+      secret: {
+        hostAppKey: (_hub: string, request: { key: string }) => {
+          sealed.push(request);
+          if (request.key !== PEM) return Promise.resolve({ ok: false, error: { code: "invalid", message: "That isn't a private key file." } });
+          apps = [setup];
+          return Promise.resolve({ ok: true, output: { app: setup } });
+        },
       },
-    },
-  };
-});
-afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
-  document.body.innerHTML = "";
+    };
+  },
+  after: () => {
+    document.body.innerHTML = "";
+  },
 });
 
-const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
 let layer: ReturnType<typeof createDataLayer>;
 let listener: (frame: HubFrame) => void = () => undefined;
 const render = async (view = <GitHosts />, hubName = "devbox:4795") => {
@@ -92,14 +85,11 @@ const render = async (view = <GitHosts />, hubName = "devbox:4795") => {
     chat: () => Promise.resolve(),
   };
   layer = createDataLayer(hub);
-  await act(async () => {
-    root.render(
-      <UiProvider>
-        <DataProvider layer={layer}>{view}</DataProvider>
-      </UiProvider>,
-    );
-    await Promise.resolve();
-  });
+  await dom.render(
+    <UiProvider>
+      <DataProvider layer={layer}>{view}</DataProvider>
+    </UiProvider>,
+  );
   const project = { machineId: "devbox", projectId: "shop", title: "Shop", repos: [{ name: "shop", repoKey: "git.cafe/acme/shop", isDefault: true }] };
   await act(async () => {
     listener({ t: "state", state: { phase: "live", hub: hubName, protocol: 1 } });
@@ -301,7 +291,7 @@ it("reads the connections again when New bot opens, and makes no bot for a mirro
   await render(<AddProjectScreen key="1" />);
   expect(listed()).toBe(false);
   // Another admin connects GitCafe, then disconnects it: neither sends an event.
-  const show = (key: string) => act(async () => (root.render(<UiProvider><DataProvider layer={layer}>{key === "" ? null : <AddProjectScreen key={key} />}</DataProvider></UiProvider>), Promise.resolve()));
+  const show = (key: string) => dom.render(<UiProvider><DataProvider layer={layer}>{key === "" ? null : <AddProjectScreen key={key} />}</DataProvider></UiProvider>);
   const reopen = async (key: string) => {
     await show("");
     await show(key);

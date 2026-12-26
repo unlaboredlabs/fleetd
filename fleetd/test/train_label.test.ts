@@ -4,7 +4,7 @@
 // label, from a fork, or as a draft, it stays off the train.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { LABEL_DONE_WHEN, TRAIN_LABEL } from "../src/hub/train/label.ts";
-import { Kit, REPO } from "./train_kit.ts";
+import { Kit, passes, REPO } from "./train_kit.ts";
 
 let kits: Kit[] = [];
 afterEach(() => {
@@ -28,13 +28,6 @@ async function kit(): Promise<Kit> {
 function openPr(k: Kit, n: number, branch: string, extra: Parameters<Kit["pr"]>[3] = {}): void {
   k.pr(n, branch, { [`${n}.md`]: `${n}\n` }, extra);
   k.host.tasks.delete(`T${n}`);
-}
-
-async function passes(k: Kit, n: number): Promise<void> {
-  for (let i = 0; i < n; i++) {
-    k.clock.ms += 61_000;
-    await k.train.step(REPO);
-  }
 }
 
 const changesOf = (k: Kit, n: number) => k.train.records.list({ repo: REPO, limit: 50 }).filter((c) => c.prNumber === n);

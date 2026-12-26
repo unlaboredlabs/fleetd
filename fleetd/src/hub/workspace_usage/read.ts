@@ -21,7 +21,7 @@ import type {
 } from "../../shared/contracts.ts";
 import { companyOf, shortName } from "../../shared/ai_models.ts";
 import { isConnectionModel } from "../../shared/connections.ts";
-import { apart, priceOf, valueUsd } from "../../shared/model_prices.ts";
+import { apart, valueUsd } from "../../shared/model_prices.ts";
 import { COMPANY_DISPLAY, familyOf } from "../reviews/second.ts";
 import { isoMs } from "../store/time.ts";
 import { addDays, dateText, dayStart, localDate, type LocalDate } from "../metrics/zone.ts";
@@ -190,10 +190,6 @@ export const KEY_FALLBACKS = 50;
 export const KEY_FALLBACK_DAYS = 30;
 
 const dayRange = (list: readonly number[]): [number, number] => (list.length === 0 ? [1, 0] : [list[0]!, list[list.length - 1]!]);
-
-export async function read(q: Read, i: Inputs): Promise<WorkspaceUsageOutput> {
-  return (await readWithFacts(q, i)).out;
-}
 
 const WEEK_MS = 7 * DAY_MS;
 
@@ -668,7 +664,6 @@ export function assemble(rows: Rows, i: Inputs, frame: Frame, review = reviewUsa
   };
 }
 
-const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0);
 const roundUsd = (v: number): number => Math.round(v * 1e6) / 1e6;
 
 /**
@@ -683,14 +678,6 @@ export function estimateReviewCostUsd(
 ): { costUsd: number; totalInputTokens: number } {
   const t = apart(familyOf(model), tokens);
   return { costUsd: roundUsd(valueUsd(model, t, { atMs }) ?? 0), totalInputTokens: t.input + t.cacheRead + t.cacheWrite };
-}
-
-/** A run on an added endpoint's model at the price it publishes (fleetd cloud reads it too); its `inputTokens` leave out cached ones, as Claude's. */
-export function endpointCostUsd(price: AiConnectionPrice | undefined, t: Parameters<typeof estimateReviewCostUsd>[1]): { costUsd: number; totalInputTokens: number } {
-  const totalInputTokens = t.inputTokens + t.cacheReadTokens + t.cacheWriteTokens;
-  if (price === undefined) return { costUsd: 0, totalInputTokens };
-  const cached = t.cacheReadTokens * (price.cacheRead ?? price.input) + t.cacheWriteTokens * (price.cacheWrite ?? price.input);
-  return { costUsd: roundUsd((t.inputTokens * price.input + cached + t.outputTokens * price.output) / 1_000_000), totalInputTokens };
 }
 
 /** How a review lane names a model whose endpoint is gone. */

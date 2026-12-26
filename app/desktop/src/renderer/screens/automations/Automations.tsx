@@ -7,7 +7,7 @@
 // own: added, they are the first rows of Automations.
 import { memo, useEffect, useState } from "react";
 import type { Automation, ProjectRef } from "../../../shared/contracts";
-import { Button, Dialog, Field, Input, Segmented, Switch, Text, Textarea, copyText, type TextTone } from "../../ui";
+import { Button, Field, Input, Segmented, Switch, Text, Textarea, copyText, type TextTone } from "../../ui";
 import { useToolQuery } from "../../src/data/react";
 import { parseScope, projectRefOf, type Scope } from "../settings/editor";
 import { errorText, useHubCall, useLive, useRefetch, useShown } from "../settings/hub";
@@ -36,14 +36,12 @@ import {
   type Draft,
 } from "./model";
 import s from "./automations.module.css";
-import { Runs } from "./Runs";
+import { EchoText, OpenedPart, READS, useAct, type Opened } from "./rowParts";
 import { isCheckIn, isWatcher } from "./watchModel";
 import { CheckInRow, useAddCheckIn } from "./CheckIn";
 import { isMail, MAIL_TITLE } from "./mailModel";
 import { MailEditor, MailRow } from "./NewMail";
 import { Watching } from "./Watching";
-
-const READS = ["automation_list", "automation_runs"] as const;
 
 export function Automations({ route }: { route: SettingsRoute }) {
   const live = useLive();
@@ -183,27 +181,8 @@ function WebhookUrl(props: { name: string; url: string; onDone: () => void }) {
 const Card = memo(function Card(props: { automation: Automation; locked: boolean; onEdit: () => void; onUrl: (u: { name: string; url: string }) => void }) {
   const a = props.automation;
   const hubCall = useHubCall();
-  const refetch = useRefetch();
-  const [busy, setBusy] = useState(false);
-  const [echo, setEcho] = useState<{ ok: boolean; text: string } | null>(null);
-  const [history, setHistory] = useState(false);
-  const [deleting, setDeleting] = useState(false);
-
-  const act = (work: () => Promise<string | null>) => {
-    setBusy(true);
-    setEcho(null);
-    work().then(
-      (done) => {
-        setBusy(false);
-        if (done) setEcho({ ok: true, text: done });
-        refetch([...READS]);
-      },
-      (e: unknown) => {
-        setBusy(false);
-        setEcho({ ok: false, text: errorText(e) });
-      },
-    );
-  };
+  const { busy, echo, act } = useAct();
+  const [opened, setOpened] = useState<Opened>(null);
 
   const last = a.lastRun;
   const running = last?.state === "running";
@@ -254,7 +233,7 @@ const Card = memo(function Card(props: { automation: Automation; locked: boolean
         >
           Run now
         </Button>
-        <Button variant="ghost" onClick={() => setHistory(true)}>
+        <Button variant="ghost" onClick={() => setOpened("runs")}>
           Runs
         </Button>
         {props.locked ? null : (
@@ -284,51 +263,22 @@ const Card = memo(function Card(props: { automation: Automation; locked: boolean
                     },
                   ]
                 : []),
-              { label: "Delete", onSelect: () => setDeleting(true), danger: true },
+              { label: "Delete", onSelect: () => setOpened("delete"), danger: true },
             ]}
           />
         )}
       </div>
       <div role="status">
-        {echo ? (
-          <Text size="xs" tone={echo.ok ? "quiet" : "danger"}>
-            {echo.text}
-          </Text>
-        ) : null}
+        <EchoText echo={echo} />
       </div>
-      {/* Its runs are a page of their own in the list's place (ListDetail.tsx). */}
-      {history ? (
-        <ListDetail
-          back="Automations"
-          onBack={() => setHistory(false)}
-          detail={{ title: `${a.name}: runs`, screen: "settings.automations.runs", children: <SettingsSection title="Run history"><Runs automationId={a.automationId} projectRef={a.projectRef} /></SettingsSection> }}
-        />
-      ) : null}
-      {deleting ? (
-        <Dialog
-          open
-          onOpenChange={(open) => !open && setDeleting(false)}
-          title={`Delete ${a.name}?`}
-          description="Its schedule and webhook stop, and its run history goes. Orders its runs opened stay."
-          footer={
-            <>
-              <Button onClick={() => setDeleting(false)}>Keep it</Button>
-              <Button
-                variant="danger"
-                onClick={() => {
-                  setDeleting(false);
-                  act(async () => {
-                    await hubCall("automation_delete", { automationId: a.automationId });
-                    return null;
-                  });
-                }}
-              >
-                Delete
-              </Button>
-            </>
-          }
-        />
-      ) : null}
+      <OpenedPart
+        automation={a}
+        opened={opened}
+        onClose={() => setOpened(null)}
+        act={act}
+        deleteTitle={`Delete ${a.name}?`}
+        deleteWords="Its schedule and webhook stop, and its run history goes. Orders its runs opened stay."
+      />
     </SettingsRow>
   );
 });

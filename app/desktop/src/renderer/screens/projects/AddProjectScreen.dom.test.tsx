@@ -1,33 +1,21 @@
 // @vitest-environment happy-dom
 // New bot says who gets the bot, once: everyone in the workspace. Alone in it, there is nobody to say it of.
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { live, snapshot } from "../../src/data/fixtures.test-util";
 import { UiProvider } from "../../ui";
+import { domRoot } from "../dom.test-util";
 import { AddProjectScreen } from "./AddProjectScreen";
 import { closeAddProject, openAddProject } from "./store";
 
 vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "linux", fixture: null, system: { hostName: () => Promise.resolve("devbox") } }));
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-let host: HTMLDivElement;
-let root: Root;
-
-beforeEach(() => {
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
-});
-afterEach(() => {
-  act(() => {
-    root.unmount();
-    closeAddProject();
-  });
-  host.remove();
+const dom = domRoot({
+  after: () => {
+    act(() => closeAddProject());
+  },
 });
 
 async function open(people: number) {
@@ -45,7 +33,7 @@ async function open(people: number) {
   };
   openAddProject();
   act(() => {
-    root.render(
+    dom.root.render(
       <UiProvider>
         <DataProvider layer={createDataLayer(hub)}>
           <AddProjectScreen />

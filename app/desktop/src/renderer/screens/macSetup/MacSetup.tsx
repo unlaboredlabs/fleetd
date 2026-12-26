@@ -10,22 +10,14 @@ import { Check } from "lucide-react";
 import { Button, Field, Input, StateGlyph, Text } from "../../ui";
 import { Mark } from "../onboarding/Mark";
 import { UpdateAppButton } from "../updates/UpdateAppButton";
+import { useNowEvery } from "../live/clock";
 import { digitsOf, initial, READ_EVERY_MS, reduce, setupRows, spaced, stepOf, STEPS, type RowAction, type RowState, type State } from "./model";
 import { HubBehindLine, MacStatus } from "./MacStatus";
 import s from "./macSetup.module.css";
 
-const useNow = (every: number): number => {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), every);
-    return () => window.clearInterval(timer);
-  }, [every]);
-  return now;
-};
-
 export function MacSetup() {
   const [state, dispatch] = useReducer(reduce, initial);
-  const now = useNow(1000);
+  const now = useNowEvery(1000);
 
   // Opened again: on where the setup stands, as main knows it (a join running, a node joined, a code spent).
   useEffect(() => {

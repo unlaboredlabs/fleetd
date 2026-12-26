@@ -12,7 +12,6 @@ import { UiProvider } from "../../ui";
 import { domRoot, fakeHub, type Call } from "../dom.test-util";
 import { AiPage } from "./Ai";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
   (globalThis as { fleetd?: unknown }).fleetd = { platform: "linux" };
 });

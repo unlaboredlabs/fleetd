@@ -6,41 +6,21 @@
 //    character keys, or unrecognized key strings — only where and raw character count — and failed
 //    writes never leak helper error echoes into Activity or unscrubbed lead errors.
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { Registry } from "../src/hub/api/registry.ts";
 import { chat } from "../src/hub/chat/index.ts";
-import { serve, stop } from "../src/hub/http/index.ts";
-import { leadCalls, type LeadCall } from "../src/hub/lead_calls/index.ts";
 import { bindInput } from "../src/hub/leads/inputs.ts";
-import { LeadRecords } from "../src/hub/leads/records.ts";
 import { removeFromWorkspace } from "../src/hub/people/leave.ts";
-import {
-  personalComputerLinkArea,
-  wirePersonalComputers,
-} from "../src/hub/personal_computers/index.ts";
-import { register as registerPersonalComputers } from "../src/hub/personal_computers/tools.ts";
-import { events } from "../src/hub/store/events.ts";
-import { store } from "../src/hub/store/hub_store.ts";
-import { PersonalComputerClient } from "../src/personal_computer/client.ts";
-import { generatePersonalComputerKey } from "../src/personal_computer/key.ts";
-import {
-  MacScreenController,
-  type MacScreenHelperRequest,
-  type MacScreenHelperResponse,
-  type MacScreenTransport,
-} from "../src/personal_computer/mac_screen.ts";
+import type { MacScreenHelperResponse } from "../src/personal_computer/mac_screen.ts";
 import type { PersonRef, ProjectRef } from "../src/shared/contracts.ts";
 import {
   pcCharCountLabel,
   pcSafeKeyForLog,
   pcScreenInputBannerSummary,
   pcScrubSensitiveError,
-  type PersonalComputerPlatform,
 } from "../src/shared/personal_computer.ts";
-import { caller, testHub } from "./hub-helpers.ts";
+import { waitFor as waitUntil } from "./helpers.ts";
+import { caller } from "./hub-helpers.ts";
 import { answering, nodeTurn } from "./lead-input.ts";
+import { setupPersonalComputerRig, StubMacTransport as SharedStubMacTransport } from "./personal-computer-kit.ts";
 
 const BOT: ProjectRef = { machineId: "devbox", projectId: "studio" };
 const THREAD = { machineId: BOT.machineId, threadId: "th-lead-screen-sec" };
@@ -62,170 +42,25 @@ afterEach(async () => {
   }
 });
 
-async function waitFor(cond: () => boolean, timeoutMs = 4000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (cond()) return;
-    await Bun.sleep(20);
-  }
-  throw new Error(`Timed out waiting after ${timeoutMs}ms`);
-}
-
-class StubMacTransport implements MacScreenTransport {
-  readonly requests: MacScreenHelperRequest[] = [];
-  releaseCalls: boolean[] = [];
-  closed = false;
-  handler: (req: MacScreenHelperRequest) => Promise<MacScreenHelperResponse> | MacScreenHelperResponse = (req) => ({
-    id: req.id,
-    ok: true,
-  });
-
-  async send(req: MacScreenHelperRequest): Promise<MacScreenHelperResponse> {
-    this.requests.push(req);
-    return await this.handler(req);
-  }
-
-  async releaseAndReset(inFlight: boolean): Promise<{ releasedButtons: number; releasedKeys: number }> {
-    this.releaseCalls.push(inFlight);
-    return { releasedButtons: 0, releasedKeys: 0 };
-  }
-
-  async close(): Promise<void> {
-    this.closed = true;
+const waitFor = (cond: () => boolean, timeoutMs = 4000) => waitUntil(cond, timeoutMs, "condition", 20);
+class StubMacTransport extends SharedStubMacTransport {
+  constructor() {
+    super({ releasedButtons: 0, releasedKeys: 0 });
   }
 }
 
-function setupRig() {
-  const th = testHub(Date.now());
-  const { hub } = th;
-  const tools = new Registry();
-  const root = mkdtempSync(join(tmpdir(), "fleetd-pc-mac-sec-test-"));
-  registerPersonalComputers(tools);
-  wirePersonalComputers(hub);
-
-  hub.db.conn
-    .query("INSERT OR REPLACE INTO people (person_id, name, role, created_ms) VALUES (?1, ?2, 'owner', 1), (?3, ?4, 'member', 2)")
-    .run(ALICE.personId, ALICE.name, BOB.personId, BOB.name);
-
-  store(hub).projectsUpsertMany(BOT.machineId, [
-    {
-      ...BOT,
-      title: "Studio Bot",
-      workspaceRoot: join(root, "workspace-studio"),
-      lastActivityAt: new Date(hub.clock.now()).toISOString(),
-      threads: { failed: 0, idle: 0, running: 0, waiting: 0 },
-    } as never,
-  ]);
-  new LeadRecords(hub.db).leadPut({
-    projectRef: BOT,
+const setupRig = () =>
+  setupPersonalComputerRig(cleanups, {
+    bot: BOT,
     threadId: THREAD.threadId,
-    sessionGeneration: 1,
-    startedAt: new Date(hub.clock.now()).toISOString(),
+    title: "Studio Bot",
+    workspaceName: "workspace-studio",
+    tempPrefix: "fleetd-pc-mac-sec-test-",
+    people: [
+      { person: ALICE, role: "owner" },
+      { person: BOB, role: "member" },
+    ],
   });
-
-  const server = serve(hub, tools, 0);
-  const hubUrl = `http://127.0.0.1:${server.port}`;
-
-  cleanups.push(async () => {
-    hub.shutdown.abort();
-    await stop(server);
-    th.done();
-    rmSync(root, { recursive: true, force: true });
-  });
-
-  const callTool = async <T,>(
-    c: ReturnType<typeof caller>,
-    name: string,
-    args: Record<string, unknown>,
-  ): Promise<T> => {
-    const out = await tools.call(hub, c, name, args);
-    if ("error" in out) throw new Error(`Tool ${name} failed: ${JSON.stringify(out.error)}`);
-    return out.output as T;
-  };
-
-  const enableComputer = async (person: PersonRef, name: string, platform: PersonalComputerPlatform) => {
-    const keys = generatePersonalComputerKey();
-    const res = await callTool<{
-      computer: { computerId: string; name: string; platform: PersonalComputerPlatform; online: boolean };
-    }>(caller("operate", true, person), "personal_computer_enable", {
-      name,
-      platform,
-      pubKey: keys.pubKey,
-    });
-    const homeDir = join(root, `home-${res.computer.computerId}`);
-    const dataDir = join(root, `data-${res.computer.computerId}`);
-    mkdirSync(homeDir, { recursive: true });
-    mkdirSync(dataDir, { recursive: true });
-    return { ...res.computer, ...keys, homeDir, dataDir };
-  };
-
-  const connectComputer = async (
-    comp: {
-      computerId: string;
-      name: string;
-      platform: PersonalComputerPlatform;
-      privateKeyB64: string;
-      pubKey: string;
-      homeDir: string;
-      dataDir: string;
-    },
-    transport?: StubMacTransport,
-  ) => {
-    const macScreen = transport
-      ? new MacScreenController({
-          platform: comp.platform,
-          computerName: comp.name,
-          transport,
-        })
-      : undefined;
-    const client = new PersonalComputerClient(
-      {
-        hubUrl,
-        computerId: comp.computerId,
-        name: comp.name,
-        platform: comp.platform,
-        dataDir: comp.dataDir,
-        privateKeyB64: comp.privateKeyB64,
-        pubKey: comp.pubKey,
-        parentPid: process.pid,
-      },
-      {
-        homeDir: comp.homeDir,
-        reconnectBaseMs: 50,
-        reconnectMaxMs: 200,
-        ...(macScreen ? { macScreen } : {}),
-      },
-    );
-    cleanups.push(async () => {
-      await client.shutdown(false);
-    });
-    client.start();
-    await waitFor(() => personalComputerLinkArea(hub).isOnline(comp.computerId));
-    return { client };
-  };
-
-  const callAsLead = async (
-    args: Record<string, unknown>,
-    threadId: string | null = THREAD.threadId,
-  ): Promise<{ id: string; result?: Record<string, unknown>; error?: { code: string; message: string } }> =>
-    (await leadCalls(hub).answer(BOT.machineId, {
-      id: crypto.randomUUID(),
-      cwd: join(root, "workspace-studio"),
-      ...(threadId !== null ? { threadId } : {}),
-      call: { op: "personal_computer", ...args } as LeadCall,
-    })) as { id: string; result?: Record<string, unknown>; error?: { code: string; message: string } };
-
-  const activityEntries = () =>
-    events(hub)
-      .page(0)
-      .events.filter((e) => e.type === "chat.activity" && e.projectId === BOT.projectId)
-      .map((e) => {
-        const data = (e.data ?? {}) as { label?: string; detail?: string };
-        return { label: data.label ?? "", detail: data.detail ?? "", summary: e.summary ?? "" };
-      });
-
-  return { hub, callTool, enableComputer, connectComputer, callAsLead, activityEntries };
-}
 
 describe("every screen action behind the same owner check", () => {
   test("each refused turn or caller reaches no screen program, for all four actions", async () => {

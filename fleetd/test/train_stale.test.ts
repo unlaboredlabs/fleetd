@@ -8,7 +8,7 @@ import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { ownCi } from "../src/hub/train/batch.ts";
-import { Kit, REPO } from "./train_kit.ts";
+import { job, Kit, REPO } from "./train_kit.ts";
 
 let kits: Kit[] = [];
 afterEach(() => {
@@ -28,14 +28,6 @@ const WAITS =
   "its own head's `qa (ubuntu-latest, 1/4)` stayed pending after its workflow run finished; the train re-ran that run and waits for the fresh result";
 
 /** A job `id` of workflow run `run`, done with `conclusion`. */
-const job = (id: number, run: number, name: string, conclusion: string) => ({
-  id,
-  name,
-  status: "completed",
-  conclusion,
-  html_url: `https://github.com/${REPO}/actions/runs/${run}/job/${id}`,
-});
-
 /** `runs` in place of the checks of their names in `shown`. */
 function show(shown: Run[], runs: Run[]): void {
   for (const r of runs) {

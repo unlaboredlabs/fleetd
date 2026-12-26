@@ -2,7 +2,7 @@
 // identity.rs, the `crypto_box` crate) and browsers do with libsodium-wrappers: an ephemeral X25519 key, the nonce
 // BLAKE2b-24(ephemeral public ‖ recipient public), and XSalsa20-Poly1305 under HSalsa20 of the shared secret.
 // `ephemeral public (32) ‖ tag (16) ‖ ciphertext`. X25519 is node:crypto's; the rest is here, in plain TypeScript on
-// 32-bit integers and typed arrays (no BigInt), a few hundred MB/s: scripts/bench-sealed-box.ts times it beside libsodium.
+// 32-bit integers and typed arrays (no BigInt), a few hundred MB/s.
 import { createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, type KeyObject, timingSafeEqual } from "node:crypto";
 
 /** PKCS #8 and SPKI DER prefixes for a bare 32-byte X25519 key (OID 1.3.101.110). */
@@ -12,6 +12,7 @@ const SPKI_X25519 = Uint8Array.from([0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0
 /** What sealing adds to the plaintext: the ephemeral public key and the tag. */
 export const SEAL_OVERHEAD = 48;
 
+/** As bytes.ts has it, kept here: a copy of tests/compare loads this file alone (areas.ts), so it imports only node:crypto. */
 function concat(...parts: Uint8Array[]): Uint8Array {
   const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
   let at = 0;

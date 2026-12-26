@@ -244,10 +244,6 @@ def run():
         deadline = min(deadline, time.monotonic() + (job["deadlineMs"] / 1000 - time.time()))
         if deadline <= time.monotonic():
             return result("timed_out", None, "")
-    if "supervise" in globals():
-        return supervise(job, deadline)
-    if "bench" in job:
-        raise ValueError()
     return steps(job, deadline, execute)
 
 

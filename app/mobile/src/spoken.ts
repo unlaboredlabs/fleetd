@@ -1,9 +1,8 @@
 // What VoiceOver says for a bubble, and what it can do there: Messages reads a bubble as "who, the words, when", and
 // lists a message's links among its actions. A bubble is one element (holding it is its menu), so its links and code
 // blocks, which a finger taps inside it, are actions too. Pure, so it is unit-tested.
-import { rowKeyOf, type Arrival } from "./arrivals";
 import { agentName } from "./chatView";
-import { repoText, marked, proposal, type ChatItem } from "./desktop";
+import { repoText, marked, proposal, rowKeyOf, type Arrival, type ChatItem } from "./desktop";
 import { parseMarkdown, plainText, type Block, type Inline } from "./markdown";
 
 const SPOKEN_CACHE_MAX = 256;
@@ -110,7 +109,7 @@ const hostOf = (url: string): string => {
 const shortUrl = (url: string): string => url.replace(/^[a-z][\w+.-]*:\/\/(?:www\.)?/iu, "").replace(/\/$/u, "");
 
 /**
- * What VoiceOver says as replies come in while you look (arrivals.ts' entering, which holds only those): each new
+ * What VoiceOver says as replies come in while you look (arrivalsOf's entering, which holds only those): each new
  * one once its words are written, "Ada: its first line". Your own sends aren't said: you just sent them. `heard` holds
  * the arrivals said already, and takes the ones said now: a streamed reply enters as it starts, and is said once
  * written.

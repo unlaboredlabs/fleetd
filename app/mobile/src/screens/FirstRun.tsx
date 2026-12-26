@@ -6,9 +6,8 @@
 // right under its row the same way while none is connected: Anthropic, OpenAI and Google side by side, each opening its
 // page; a bot opens +. Read again on coming back to the list and to the app, so a
 // step done in Settings or on the web shows ticked.
-import { useFocusEffect } from "@react-navigation/native";
 import * as Clipboard from "expo-clipboard";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { ActivityIndicator, AppState, Platform, ScrollView, Share, StyleSheet, Text, View } from "react-native";
 import type { AiChipCatalogOutput, AntigravityStatusOutput, ClaudeAccountsGetOutput, MachineJoinOutput, ModelAccountsGetOutput, OpenaiStatusOutput, TailnetState } from "../../../desktop/src/shared/contracts";
 import { readTeamBilling, sells } from "../billing";
@@ -21,7 +20,7 @@ import { Icon } from "../ui/Icon";
 import type { SettingsAt } from "../ui/pane";
 import { ListRow, ListSection } from "../ui/List";
 import { TailscaleRow } from "./Tailscale";
-import { errorWords, useRead } from "./manage/parts";
+import { errorWords, useOnReturn, useRead } from "./manage/parts";
 
 /** Where a step's row opens: Billing for fleetd's computers, a provider's page, a new bot. */
 export type FirstRunOpen = SettingsAt | "bot";
@@ -54,14 +53,8 @@ export function FirstRun({ open }: { open: (to: FirstRunOpen) => void }) {
     google.reload();
     catalog.reload();
   }, [billing.reload, claude.reload, openai.reload, openaiMine.reload, google.reload, catalog.reload]);
-  // Back from Settings: read again (the first focus is the mount's read).
-  const shown = useRef(false);
-  useFocusEffect(
-    useCallback(() => {
-      if (shown.current) reload();
-      shown.current = true;
-    }, [reload]),
-  );
+  // Back from Settings: read again.
+  useOnReturn(reload);
   useEffect(() => {
     const sub = AppState.addEventListener("change", (s) => {
       if (s === "active") reload();

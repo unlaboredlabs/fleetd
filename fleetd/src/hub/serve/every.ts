@@ -45,3 +45,15 @@ export async function keepRunning(what: string, signal: AbortSignal, pass: () =>
     }
   }
 }
+
+/** Runs `fn` on each of `items`, at most `limit` at once, until all are done or one throws. */
+export async function runPool<T>(items: readonly T[], limit: number, fn: (item: T, index: number) => Promise<void>): Promise<void> {
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const i = next++;
+      await fn(items[i]!, i);
+    }
+  });
+  await Promise.all(workers);
+}

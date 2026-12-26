@@ -4,7 +4,7 @@
 // the page that holds it, at that part.
 import { PROJECT_TABS } from "../../../shared/settingsPages";
 import { useRoute } from "../shell/navigation";
-import { isHubTab, parseHash, toHash, type Screen, type SettingsTab } from "../shell/routes";
+import { isHubTab, toHash, type Screen, type SettingsTab } from "../shell/routes";
 
 export { isHubTab };
 export type Tab = SettingsTab;
@@ -21,8 +21,6 @@ const settingsOf = (s: Screen): SettingsRoute =>
   s.id === "settings"
     ? { tab: s.tab, prompt: s.prompt ?? null, for: s.for ?? null, ...(s.machine === undefined ? {} : { machine: s.machine }) }
     : { tab: "general", prompt: null, for: null };
-
-export const parseRoute = (hash: string): SettingsRoute => settingsOf(parseHash(hash));
 
 export const useSettingsRoute = (): SettingsRoute => settingsOf(useRoute());
 

@@ -12,7 +12,7 @@ import { Proxy } from "../src/node/browser/proxy.ts";
 import { tempHome } from "./helpers.ts";
 import { HUB_CAP_BROWSER_GONE } from "../src/shared/node_link.ts";
 import type { LinkContext } from "../src/node/link/index.ts";
-import { testNode } from "./node_helpers.ts";
+import { fakeBrowser, testNode } from "./node_helpers.ts";
 
 const cleanups: (() => void | Promise<void>)[] = [];
 afterEach(async () => {
@@ -97,43 +97,6 @@ test("the proxy's URL is signed and survives a node restart on the same port", a
   expect((await fetch(http.replace(/\.[0-9a-f]+$/, ".00"), { headers: { upgrade: "websocket" } })).status).toBe(403);
   expect((await Bun.file(join(home.dir, "browser", "proxy.json")).stat()).mode & 0o777).toBe(0o600);
 });
-
-/** A browser that answers every command with its method, with one blank page by default. */
-function fakeBrowser(targetInfos = [{ targetId: "P1", type: "page", url: "about:blank" }]): Transport & {
-  got: Record<string, unknown>[];
-  emit: (method: string, params: Record<string, unknown>, sessionId?: string) => void;
-} {
-  let deliver: (text: string) => void = () => {};
-  const got: Record<string, unknown>[] = [];
-  return {
-    got,
-    emit: (method, params, sessionId) => deliver(JSON.stringify({ method, params, sessionId })),
-    send(text) {
-      const m = JSON.parse(text) as { id: number; method: string; params: { targetId?: string } };
-      got.push(m);
-      const result =
-        m.method === "Target.getTargets"
-          ? { targetInfos }
-          : m.method === "Target.createTarget"
-            ? { targetId: "C1" }
-            : m.method === "Target.attachToTarget"
-              ? {
-                  sessionId:
-                    m.params.targetId === "C1"
-                      ? "check-s"
-                      : m.params.targetId === "P1" && got.filter((g) => g.method === "Target.attachToTarget" && (g.params as { targetId?: string }).targetId === "P1").length === 1
-                        ? "broker-s"
-                        : "driver-s",
-                }
-              : { echo: m.method };
-      queueMicrotask(() => deliver(JSON.stringify({ id: m.id, result })));
-      return true;
-    },
-    onMessage: (fn) => (deliver = fn),
-    onClose: () => {},
-    close: () => {},
-  };
-}
 
 const site = { targetId: "P1", type: "page", url: "https://shop.test/" };
 const intercept = { targetId: "P2", type: "page", url: "chrome://signin-dice-web-intercept.top-chrome/chrome-signin" };

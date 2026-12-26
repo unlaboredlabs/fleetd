@@ -1,12 +1,11 @@
 // @vitest-environment happy-dom
 import { act, useRef } from "react";
-import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { domRoot } from "../dom.test-util";
 import { useDeviceGestures, type FrameInput } from "./deviceGestures";
 import { type Place } from "./DeviceStage";
 import type { Stage } from "./scene";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const pose = { panel: "screen", hinge: 180, roll: 0, laptop: false } as const;
 const place = { current: null as Place | null };
@@ -33,35 +32,30 @@ function View({ control, flatOnly }: { control: boolean; flatOnly: boolean }) {
   return <><div ref={box} {...handlers}><div ref={flat}><div /></div></div><button onClick={toggleInspect}>Inspect</button></>;
 }
 
+const dom = domRoot({
+  after: () => {
+    vi.useRealTimers();
+    vi.clearAllMocks();
+  },
+});
+
 function setup(flatOnly = false) {
-  const host = document.createElement("div");
-  if (flatOnly) document.body.append(host);
-  const root = createRoot(host);
-  const control = (on: boolean) => act(() => root.render(<View control={on} flatOnly={flatOnly} />));
+  const control = (on: boolean) => act(() => dom.root.render(<View control={on} flatOnly={flatOnly} />));
   control(true);
-  const box = host.firstElementChild as HTMLDivElement;
+  const box = dom.host.firstElementChild as HTMLDivElement;
   box.getBoundingClientRect = () => new DOMRect(0, 0, 200, 400);
   box.setPointerCapture = vi.fn();
   const pointer = (kind: string, x: number, id = 1, type = "mouse") => {
     box.dispatchEvent(new PointerEvent(`pointer${kind}`, { bubbles: true, clientX: x, clientY: 100, pointerId: id, pointerType: type }));
   };
-  const inspect = () => act(() => host.querySelector("button")?.click());
-  const close = () => act(() => {
-    root.unmount();
-    host.remove();
-  });
-  return { control, box, pointer, inspect, close };
+  const inspect = () => act(() => dom.host.querySelector("button")?.click());
+  return { control, box, pointer, inspect };
 }
-
-afterEach(() => {
-  vi.useRealTimers();
-  vi.clearAllMocks();
-});
 
 describe("phone inspection", () => {
 
   it("sends neither taps nor keys while inspecting, and never forwards a stale release after handback", () => {
-    const { box, pointer, inspect, control, close } = setup();
+    const { box, pointer, inspect, control } = setup();
     inspect();
     pointer("down", 100);
     pointer("move", 140);
@@ -78,6 +72,5 @@ describe("phone inspection", () => {
     control(true);
     pointer("up", 120);
     expect(input.onPointerUp).not.toHaveBeenCalled();
-    close();
   });
 });

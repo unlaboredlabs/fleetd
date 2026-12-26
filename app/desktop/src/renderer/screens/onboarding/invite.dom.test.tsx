@@ -2,16 +2,15 @@
 // An opened invite link: who sent it, to which workspace and as what, with Join alone, its address and code out of
 // sight. Joined, the screen goes, even where the first workspace's address is the one already open. A used one says so.
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { HubFrame } from "../../../shared/hub";
 import type { InviteLook, PairLook, PairOutcome } from "../../../shared/pairing";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
+import { domRoot, settle } from "../dom.test-util";
 import { OnboardingScreen } from "./OnboardingScreen";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const { pair, says } = vi.hoisted(() => {
   const says: { look: unknown } = { look: null };
@@ -36,10 +35,13 @@ const { pair, says } = vi.hoisted(() => {
 const LINK = "#/onboarding?hub=http%3A%2F%2F100.64.0.1%3A4790&code=ABCD-2345";
 const invite: InviteLook = { state: "open", person: "Max", role: "member", own: false, invitedBy: "Ada", workspace: "Lantern Workshop" };
 
-let host: HTMLDivElement;
-let root: Root;
-const settle = () => act(() => new Promise((r) => setTimeout(r, 0)));
-const button = (name: string) => [...host.querySelectorAll("button")].find((b) => b.textContent === name);
+const dom = domRoot({
+  before: () => {
+    pair.look.mockClear();
+    pair.redeem.mockClear();
+  },
+});
+const button = (name: string) => [...dom.host.querySelectorAll("button")].find((b) => b.textContent === name);
 
 const open = async (look: PairLook) => {
   says.look = look;
@@ -53,7 +55,7 @@ const open = async (look: PairLook) => {
     chat: () => Promise.resolve(),
   };
   act(() =>
-    root.render(
+    dom.root.render(
       <DataProvider layer={createDataLayer(hub)}>
         <UiProvider>
           <OnboardingScreen hub="http://100.64.0.1:4790" code="ABCD-2345" />
@@ -66,23 +68,11 @@ const open = async (look: PairLook) => {
   await settle();
 };
 
-beforeEach(() => {
-  pair.look.mockClear();
-  pair.redeem.mockClear();
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
-});
-afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
-});
-
 it("reads who invited them, to what and as what, with one button to join and no address or code in sight", async () => {
   await open({ kind: "invite", invite });
-  expect(host.querySelector("h1")?.textContent).toBe("Ada invited you to Lantern Workshop as a member");
-  expect(host.querySelectorAll("input")).toHaveLength(0);
-  expect(host.textContent).not.toMatch(/100\.64|ABCD/u);
+  expect(dom.host.querySelector("h1")?.textContent).toBe("Ada invited you to Lantern Workshop as a member");
+  expect(dom.host.querySelectorAll("input")).toHaveLength(0);
+  expect(dom.host.textContent).not.toMatch(/100\.64|ABCD/u);
   expect(pair.redeem).not.toHaveBeenCalled();
   act(() => button("Join")?.click());
   await settle();
@@ -92,8 +82,8 @@ it("reads who invited them, to what and as what, with one button to join and no 
 
 it("says a used invite is used, and whom to ask, with no way to join", async () => {
   await open({ kind: "invite", invite: { ...invite, state: "used" } });
-  expect(host.querySelector("h1")?.textContent).toBe("This invite was already used");
-  expect(host.textContent).toContain("Ask Ada for a new one.");
+  expect(dom.host.querySelector("h1")?.textContent).toBe("This invite was already used");
+  expect(dom.host.textContent).toContain("Ask Ada for a new one.");
   expect(button("Join")).toBeUndefined();
 });
 
@@ -104,12 +94,12 @@ it("used by the time they press Join, it says so then", async () => {
   act(() => button("Join")?.click());
   await settle();
   await settle();
-  expect(host.querySelector("h1")?.textContent).toBe("This invite was already used");
+  expect(dom.host.querySelector("h1")?.textContent).toBe("This invite was already used");
 });
 
 it("opens the workspace this app is already in", async () => {
   await open({ kind: "invite", invite, here: { id: "hub", label: "Lantern Workshop" } });
-  expect(host.querySelector("h1")?.textContent).toBe("You're already in Lantern Workshop");
+  expect(dom.host.querySelector("h1")?.textContent).toBe("You're already in Lantern Workshop");
   expect(button("Join")).toBeUndefined();
   act(() => button("Open Lantern Workshop")?.click());
   expect(window.location.hash).not.toContain("onboarding");
@@ -117,5 +107,5 @@ it("opens the workspace this app is already in", async () => {
 
 it("goes on to the connect form for a code that is no invite", async () => {
   await open({ kind: "code" });
-  expect(host.querySelectorAll("input").length).toBeGreaterThan(0);
+  expect(dom.host.querySelectorAll("input").length).toBeGreaterThan(0);
 });

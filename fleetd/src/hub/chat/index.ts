@@ -130,7 +130,6 @@ export {
   isChatVisible,
   isWaitingChatItem,
   jsTake,
-  needsYou,
   type NewMessage,
   nudgeWaiting,
   serialize,

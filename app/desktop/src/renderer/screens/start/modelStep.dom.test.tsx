@@ -11,7 +11,6 @@ import { click, domRoot, fakeHub, LIVE, settle, type Call } from "../dom.test-ut
 import { StartPage, type StartActions } from "./StartPage";
 import { SAMPLES, type SampleName } from "./samples";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
   (globalThis as { fleetd?: unknown }).fleetd = { platform: "linux" };
 });

@@ -14,6 +14,7 @@ import { type CmdOutput, type LaunchRequest, PortError, type TaskPorts, type Thr
 import type { SpawnAsk } from "../src/hub/tasks/resolve.ts";
 import type { KnownHubEventType, ProjectRef, ThreadRef, Workstream } from "../src/shared/contracts.ts";
 import type { SessionLaunch, WorktreeBase } from "../src/shared/sessions.ts";
+import { waitFor } from "./helpers.ts";
 import { kit, project, workstream } from "./work-kit.ts";
 
 export const P: ProjectRef = { machineId: "lab-a", projectId: "p1" };
@@ -218,10 +219,4 @@ export function tasksKit() {
 }
 
 /** Waits until `ok()` holds, polling; fails after `ms`. */
-export async function until(ok: () => boolean, ms = 2000): Promise<void> {
-  const end = Date.now() + ms;
-  while (!ok()) {
-    if (Date.now() > end) throw new Error("timed out waiting");
-    await Bun.sleep(5);
-  }
-}
+export const until = (ok: () => boolean, ms = 2000): Promise<void> => waitFor(ok, ms, "condition", 5);

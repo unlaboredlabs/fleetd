@@ -14,7 +14,6 @@ import { HubText } from "../projects/HubText";
 import { lineOf } from "../shell/latest";
 import { renderRef } from "./RefChip";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "darwin", fixture: null }));
 
 const root = domRoot();

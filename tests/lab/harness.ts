@@ -3,11 +3,11 @@
 // wait on hub events instead of sleeping. The lab itself never runs in CI; the factory lab (factory/), which does,
 // borrows its MCP, event and process helpers.
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import zlib from "node:zlib";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -41,9 +41,6 @@ export const fleetdCommand = (args: ReadonlyArray<string>): [string, Array<strin
   const bin = given.includes("/") ? path.resolve(given) : given;
   return /\.[cm]?[jt]s$/u.test(bin) ? [process.execPath, [bin, ...args]] : [bin, [...args]];
 };
-export const MODEL = "claude-opus-5-5";
-/** Mechanics scenarios' tasks run the medium profile: what they check doesn't depend on how well the model reasons. */
-export const MECHANICS = "medium" as const;
 
 // Texts the binary emits that scenarios match on; each mirrors a constant in fleetd/src.
 
@@ -52,7 +49,6 @@ export const MACHINES = [
   { id: "lab-a", repo: path.join(LAB, "repo-a") },
   { id: "lab-b", repo: path.join(LAB, "repo-b") },
 ] as const;
-export type LabMachine = (typeof MACHINES)[number]["id"];
 
 if (path.resolve(LAB).startsWith(path.join(os.homedir(), ".t3"))) throw new Error("refusing: lab dir is inside ~/.t3");
 if (path.resolve(LAB).startsWith(path.join(os.homedir(), ".fleetd"))) throw new Error("refusing: lab dir is inside ~/.fleetd");
@@ -98,7 +94,6 @@ export const claudeLoginEnv = (): Record<string, string> => {
 // a real machine. The real ~/.fleetd and ~/.claude are never touched.
 export const machineHome = (id: string) => path.join(RUN, `home-${id}`);
 export const nodeHome = (id: string) => path.join(machineHome(id), ".fleetd/node");
-export const nodeSock = (id: string) => path.join(nodeHome(id), "node.sock");
 export const claudeConfigDir = (id: string) => path.join(machineHome(id), ".claude");
 /** The files a machine's ~/.claude gets from the user's: the login material, never their hooks or plugins. */
 const LOGIN_FILES = ["settings.json", ".credentials.json"];
@@ -230,12 +225,6 @@ export const writeFleetdWrapper = () => {
   fs.writeFileSync(path.join(RUN, "bin", "fleetd"), `#!/bin/sh\nexec ${exec} "$@"\n`, { mode: 0o755 });
 };
 
-/** PATH without the directory that holds `claude`, for a machine whose claude is missing. */
-export const pathWithoutClaude = () => {
-  const real = execFileSync("sh", ["-c", "command -v claude"], { env: scrubbedEnv(), encoding: "utf8" }).trim();
-  return (process.env.PATH ?? "").split(":").filter((d) => d !== "" && path.resolve(d) !== path.dirname(real)).join(":");
-};
-
 /** The real claude binary on the user's PATH (for shims that hand over to it). */
 export const realClaude = () => execFileSync("sh", ["-c", "command -v claude"], { env: scrubbedEnv(), encoding: "utf8" }).trim();
 
@@ -295,54 +284,6 @@ export const descendants = (pid: number): Array<ProcInfo> => {
 
 /** True while a recorded process still runs: same pid and same start time. */
 export const stillRuns = (p: Pick<ProcInfo, "pid" | "startTime">) => procInfo(p.pid)?.startTime === p.startTime;
-
-/**
- * A thread's raw record on its machine, for checks the MCP tools cut short: the node's transcript of claude's stdout
- * (init tool lists, results) plus claude's own session file (every user message in full). Both JSON lines, so a
- * newline in a message reads as \n.
- */
-export const sessionText = (machineId: string, threadId: string): string => {
-  const parts: Array<string> = [];
-  const transcript = path.join(nodeHome(machineId), "transcripts", `${threadId}.jsonl`);
-  if (fs.existsSync(transcript)) parts.push(fs.readFileSync(transcript, "utf8"));
-  const projects = path.join(claudeConfigDir(machineId), "projects");
-  if (fs.existsSync(projects)) {
-    for (const dir of fs.readdirSync(projects)) {
-      const file = path.join(projects, dir, `${threadId}.jsonl`);
-      if (fs.existsSync(file)) parts.push(fs.readFileSync(file, "utf8"));
-    }
-  }
-  return parts.join("\n");
-};
-
-/**
- * The user messages claude recorded for a thread, in full and in order, from its own session file
- * (`~/.claude/projects/<cwd>/<session>.jsonl`). Tool results, which claude files as user turns too, are left out.
- */
-export const userMessages = (machineId: string, threadId: string): Array<string> => {
-  const projects = path.join(claudeConfigDir(machineId), "projects");
-  if (!fs.existsSync(projects)) return [];
-  const out: Array<string> = [];
-  for (const dir of fs.readdirSync(projects)) {
-    const file = path.join(projects, dir, `${threadId}.jsonl`);
-    if (!fs.existsSync(file)) continue;
-    for (const line of fs.readFileSync(file, "utf8").split("\n")) {
-      if (!line.startsWith("{")) continue;
-      const entry = JSON.parse(line) as Body;
-      if (entry.type !== "user" || entry.isMeta === true) continue;
-      const content = entry.message?.content as string | Array<Body> | undefined;
-      const text = typeof content === "string" ? content : (content ?? []).filter((c) => c.type === "text").map((c) => c.text as string).join("\n");
-      if (text !== "") out.push(text);
-    }
-  }
-  return out;
-};
-
-/** The tools claude reported at session start (`system/init`) for a thread, from its transcript. */
-export const initTools = (machineId: string, threadId: string): ReadonlyArray<string> | undefined => {
-  const tools = /"subtype":\s*"init".*?"tools":\s*(\[[^\]]*\])/u.exec(sessionText(machineId, threadId))?.[1];
-  return tools === undefined ? undefined : (JSON.parse(tools) as Array<string>);
-};
 
 const t0 = Date.now();
 export const log = (line: string) => process.stdout.write(`[${((Date.now() - t0) / 1000).toFixed(1).padStart(6)}s] ${line}\n`);
@@ -483,8 +424,6 @@ export const stopCli = async (name: string, signal: "SIGTERM" | "SIGKILL" = "SIG
   log(`stopped ${name} pid=${entry.child.pid} (${killed ? "SIGKILL after 10 s" : `${signal}, exited in ${Date.now() - startedMs} ms`})`);
 };
 
-export const isRunning = (name: string) => pidOf(name) !== undefined;
-
 export const stopAll = async () => {
   for (const name of [...new Set(started.map((s) => s.name))].toReversed()) await stopCli(name);
 };
@@ -597,42 +536,6 @@ export const waitEventWith =
     return { event, cursor };
   };
 
-/**
- * An order as a person gives one: a chat message to the project's lead (chat_send, a person's key), which opens the
- * order's workstream with its brief tool. Resolves with that workstream, the chat_send result, and the event cursor
- * from before the message.
- */
-export const chatOrder = async (
-  lab: Pick<Lab, "humanCall" | "check" | "waitEvent" | "cursor">,
-  projectRef: { readonly machineId: string; readonly projectId: string },
-  text: string,
-  ms = 240_000,
-) => {
-  const cursor = await lab.cursor();
-  const sent = await lab.humanCall("chat_send", { projectRef, text, clientRequestId: randomUUID() });
-  lab.check(!sent.isError, `chat_send: ${JSON.stringify(sent.body)}`);
-  const { event } = await lab.waitEvent("the lead opens the order's workstream (workstream.created)", ms, {
-    cursor,
-    types: ["workstream.created"],
-    match: (e) => e.machineId === projectRef.machineId && e.projectId === projectRef.projectId,
-  });
-  const workstreamId = (event.data?.workstreamId as string | undefined) ?? /\bW\d+\b/u.exec(String(event.summary))?.[0];
-  lab.check(workstreamId, `workstream.created names its workstream: ${JSON.stringify(event)}`);
-  return { workstreamId: workstreamId!, sent: sent.body, cursor };
-};
-
-/**
- * A workstream opened with its brief as its lead would (`brief` with `text`), for an order whose agents the harness sets
- * up itself. No lead turn: the opener already knows.
- */
-export const openWorkstream = (check: Lab["check"], lead: Lead, text: string, brief: Body = {}) => {
-  const full = { goal: text, why: "the lab scenario", pointers: [], constraints: [], doneWhen: ["the harness closes it"], ...brief };
-  const out = lead("brief", { text, brief: full });
-  const w = out.result?.workstreamId;
-  check(out.code === 0 && typeof w === "string", `brief with text: ${JSON.stringify(out)}`);
-  return w as string;
-};
-
 /** A lead tool's answer: code 0 ok, 2 invalid arguments, 3 refused by the hub, 4 the node or hub unreachable. */
 export type LeadOut = { readonly code: number; readonly text: string; readonly result?: Record<string, any> };
 export type Lead = (name: string, args: Record<string, unknown>) => LeadOut;
@@ -651,31 +554,28 @@ export const leadIn = (cwd: string, env: NodeJS.ProcessEnv): Lead => (name, args
   return { code: text.startsWith("Refused: ") ? 3 : text.startsWith("Invalid arguments") ? 2 : 4, text };
 };
 
-/**
- * Runs `prompt` in a fresh session of the project's lead, the way any session starts (there is no raw launch): the lead
- * (re)starts (a lead always runs high), its first turn (lead.start) ends, then `prompt` goes in as a person's chat message.
- * Resolves with the lead's thread and the event cursor from just before the message.
- */
-export const leadRun = async (
-  lab: Pick<Lab, "callTool" | "humanCall" | "check" | "waitEvent" | "cursor">,
-  machineId: string,
-  projectId: string,
-  prompt: string,
-) => {
-  const ref = { machineId, projectId };
-  const from = await lab.cursor();
-  let started = await lab.callTool("lead_start", { ...ref, fresh: true });
-  if (started.isError && started.body.code === "not_found") started = await lab.callTool("lead_start", ref);
-  lab.check(!started.isError, `lead (re)start on ${machineId}: ${JSON.stringify(started.body)}`);
-  const threadId = started.body.threadId as string;
-  await lab.waitEvent(`the lead's first turn on ${machineId} to end`, 240_000, {
-    cursor: from,
-    machineId,
-    types: ["thread.completed", "thread.failed", "thread.interrupted"],
-    match: (e) => e.threadId === threadId,
-  });
-  const cursor = await lab.cursor();
-  const sent = await lab.humanCall("chat_send", { projectRef: ref, text: prompt, clientRequestId: randomUUID() });
-  lab.check(!sent.isError && sent.body.leadWaiting === undefined, `chat_send on ${machineId}: ${JSON.stringify(sent.body)}`);
-  return { threadId, cursor };
+export type Rgb = readonly [number, number, number];
+
+/** A square PNG, a diagonal blend of two colours: a project picture with no file to ship. */
+export const picture = ([from, to]: readonly [Rgb, Rgb], size = 256): Buffer => {
+  const raw = Buffer.alloc((size * 3 + 1) * size);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const t = (x + y) / (2 * size - 2);
+      for (let c = 0; c < 3; c++) raw[y * (size * 3 + 1) + 1 + x * 3 + c] = Math.round(from[c]! + (to[c]! - from[c]!) * t);
+    }
+  }
+  const chunk = (type: string, data: Buffer) => {
+    const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
+    const out = Buffer.alloc(8 + data.length + 4);
+    out.writeUInt32BE(data.length, 0);
+    body.copy(out, 4);
+    out.writeUInt32BE(zlib.crc32(body), 8 + data.length);
+    return out;
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(size, 0);
+  header.writeUInt32BE(size, 4);
+  header.set([8, 2, 0, 0, 0], 8);
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", header), chunk("IDAT", zlib.deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
 };

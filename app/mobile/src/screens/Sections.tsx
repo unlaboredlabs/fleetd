@@ -9,6 +9,7 @@ import { AccessibilityInfo, ActionSheetIOS, Alert, Modal, Platform, Pressable, S
 import type { ChatRow } from "../lists";
 import { dispatchPrefs } from "../prefsStore";
 import type { HubOrigin } from "../prefs";
+import { moveSection, removeSection, renameSection, SECTIONS_MAX } from "../desktop";
 import {
   addSection,
   foldOf,
@@ -17,15 +18,11 @@ import {
   labelActions,
   labelWords,
   moveChat,
-  moveSection,
   nameProblem,
   newSectionId,
   ownSection,
-  removeSection,
-  renameSection,
   roomForSection,
   sectionChoices,
-  SECTIONS_MAX,
   type LabelAction,
   type Section,
   type SectionChoice,

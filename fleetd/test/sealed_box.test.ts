@@ -111,3 +111,8 @@ test("a box key file is made once, mode 0600, and read back", () => {
     home.done();
   }
 });
+
+test("the sealing file loads on its own: a copy of tests/compare takes it alone out of the fleetd package", () => {
+  const code = readFileSync(join(import.meta.dir, "../src/shared/sealed_box_core.ts"), "utf8");
+  expect(new Bun.Transpiler({ loader: "ts" }).scanImports(code).map((i) => i.path)).toEqual(["node:crypto"]);
+});

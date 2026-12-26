@@ -61,8 +61,6 @@ function short(label: string): string {
   return out;
 }
 
-const label = (row: Row) => row.label ?? "";
-
 function spansOf(rows: Row[], limit?: number): [number, number][] {
   const n = rows.length;
   if (n === 0) return [];

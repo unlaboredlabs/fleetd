@@ -63,10 +63,6 @@ export function claudeEndpoint(l: Pick<Launch, "env" | "args" | "cwd">): Endpoin
   return found;
 }
 
-/** Whether `e` was set by the session's own project (its worktree's .claude), not the machine: a failure to reach it is
- * that project's, not every agent's. */
-export const fromProject = (e: Endpoint, cwd: string) => e.source.startsWith(`${join(cwd, ".claude")}/`);
-
 const isLoopback = (host: string) => host === "localhost" || host === "::1" || (isIP(host) === 4 && host.startsWith("127."));
 
 /** The parts of `url` a box needs, or why it isn't one. */

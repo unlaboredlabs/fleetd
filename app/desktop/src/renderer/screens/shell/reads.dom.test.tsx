@@ -2,8 +2,7 @@
 // What you have seen in each chat, shared with your other devices through the hub, and the number it makes on the
 // app's icon (reads.ts). The hub here keeps the marks as the real one does: forward only.
 import { act, useEffect } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { ChatRead, ChatSection, HumanRequest, ProjectRef, ProjectSummary } from "../../../shared/contracts";
 import { UNSEEN_CASES } from "../../../shared/chatUnseenCases";
 import type { HubFrame } from "../../../shared/hub";
@@ -12,6 +11,7 @@ import { DataProvider } from "../../src/data/react";
 import type { ProjectChatState } from "../../src/data/chat-contract";
 import { resetSeen } from "../../src/data/seen";
 import { hideWait } from "../chat/hiddenWait";
+import { domRoot } from "../dom.test-util";
 import { useSidebarProjects } from "./data";
 import type { SidebarProject } from "./model";
 import { useIconCount } from "./reads";
@@ -21,7 +21,6 @@ import { HIDDEN_SECTION } from "./sidebarLayout";
 vi.hoisted(() => {
   (window as unknown as { fleetd: object }).fleetd = { platform: "linux", fixture: null, updates: { subscribe: () => () => undefined, state: () => new Promise(() => undefined) } };
 });
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const AT = "2026-10-26T09:00:00.000Z";
 const ME = { personId: "p_ada", name: "Ada" };
@@ -39,8 +38,6 @@ const chat = (id: string, lastSeq: number, more: Partial<ProjectChatState> = {})
 /** One whose lead asked something the person never answered. */
 const asked = (id: string, lastSeq: number) => chat(id, lastSeq, { needsYou: true });
 
-let host: HTMLDivElement;
-let root: Root;
 let layer: DataLayer;
 let api: HubApi;
 let listener: (frame: HubFrame) => void;
@@ -55,51 +52,50 @@ let seq: number;
 let focused: { mockReturnValue(on: boolean): unknown };
 let shown: { rows: readonly SidebarProject[] | undefined; count: number | undefined; counts: number[] };
 
-beforeEach(() => {
-  vi.useFakeTimers({ shouldAdvanceTime: true });
-  window.localStorage.clear();
-  resetSeen();
-  focused = vi.spyOn(document, "hasFocus").mockReturnValue(true);
-  window.dispatchEvent(new Event("focus"));
-  kept = new Map();
-  person = ME;
-  sent = [];
-  sections = [];
-  requests = [];
-  seq = 1;
-  shown = { rows: undefined, count: undefined, counts: [] };
-  const hub: HubApi = {
-    call: (tool, input) => {
-      const ok = (output: unknown) => Promise.resolve({ ok: true as const, output });
-      const reads = () => [...(kept ?? [])].map(([id, at]) => ({ projectRef: ref(id), seq: at }));
-      if (tool.startsWith("chat_reads_") && kept === undefined) return Promise.resolve({ ok: false, error: { code: "not_found", message: `No tool ${tool}.` } });
-      if (tool === "chat_reads_get") return ok({ reads: reads() });
-      if (tool === "chat_reads_set") {
-        const given = (input as { reads: ChatRead[] }).reads;
-        sent.push(given);
-        for (const r of given) kept?.set(r.projectRef.projectId, Math.max(kept.get(r.projectRef.projectId) ?? 0, r.seq));
-        return ok({ reads: reads().filter((r) => given.some((g) => g.projectRef.projectId === r.projectRef.projectId)) });
-      }
-      if (tool === "chat_sections_get") return ok({ sections });
-      if (tool === "requests_list") return ok({ requests });
-      if (tool === "hub_info") return ok({ me: person });
-      if (tool === "orders_board") return ok({ orders: [] });
-      return Promise.resolve({ ok: false, error: { code: "not_found", message: `${tool} isn't faked` } });
-    },
-    subscribe: (l) => ((listener = l), () => undefined),
-    resync: () => Promise.resolve(),
-    focus: () => Promise.resolve(),
-    chat: () => Promise.resolve(),
-  };
-  api = hub;
-  layer = createDataLayer(hub);
-  host = document.createElement("div");
-  root = createRoot(host);
-});
-afterEach(() => {
-  act(() => root.unmount());
-  vi.useRealTimers();
-  vi.restoreAllMocks();
+const dom = domRoot({
+  before: () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    window.localStorage.clear();
+    resetSeen();
+    focused = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    window.dispatchEvent(new Event("focus"));
+    kept = new Map();
+    person = ME;
+    sent = [];
+    sections = [];
+    requests = [];
+    seq = 1;
+    shown = { rows: undefined, count: undefined, counts: [] };
+    const hub: HubApi = {
+      call: (tool, input) => {
+        const ok = (output: unknown) => Promise.resolve({ ok: true as const, output });
+        const reads = () => [...(kept ?? [])].map(([id, at]) => ({ projectRef: ref(id), seq: at }));
+        if (tool.startsWith("chat_reads_") && kept === undefined) return Promise.resolve({ ok: false, error: { code: "not_found", message: `No tool ${tool}.` } });
+        if (tool === "chat_reads_get") return ok({ reads: reads() });
+        if (tool === "chat_reads_set") {
+          const given = (input as { reads: ChatRead[] }).reads;
+          sent.push(given);
+          for (const r of given) kept?.set(r.projectRef.projectId, Math.max(kept.get(r.projectRef.projectId) ?? 0, r.seq));
+          return ok({ reads: reads().filter((r) => given.some((g) => g.projectRef.projectId === r.projectRef.projectId)) });
+        }
+        if (tool === "chat_sections_get") return ok({ sections });
+        if (tool === "requests_list") return ok({ requests });
+        if (tool === "hub_info") return ok({ me: person });
+        if (tool === "orders_board") return ok({ orders: [] });
+        return Promise.resolve({ ok: false, error: { code: "not_found", message: `${tool} isn't faked` } });
+      },
+      subscribe: (l) => ((listener = l), () => undefined),
+      resync: () => Promise.resolve(),
+      focus: () => Promise.resolve(),
+      chat: () => Promise.resolve(),
+    };
+    api = hub;
+    layer = createDataLayer(hub);
+  },
+  after: () => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  },
 });
 
 const settle = async (ms = 200) => {
@@ -122,7 +118,7 @@ function Watch({ open }: { open: ProjectKey | null }) {
 const open = async (id: string | null) => {
   const key = id === null ? null : ref(id);
   act(() =>
-    root.render(
+    dom.root.render(
       <DataProvider layer={layer}>
         <Watch open={key} />
       </DataProvider>,
@@ -332,8 +328,7 @@ it("keeps each person's marks apart in one browser: none of the last one's are t
 
   // Bo signs in on the same browser, who had read less of the shop elsewhere and never opened the site.
   const signIn = async (who: typeof ME, marks: Map<string, number>, more: number) => {
-    act(() => root.unmount());
-    root = createRoot(host);
+    dom.remount();
     resetSeen();
     person = who;
     kept = marks;

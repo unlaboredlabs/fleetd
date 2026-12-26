@@ -126,6 +126,14 @@ const LEAVE_TIMEOUT_MS = 5_000;
 const typed = (r: Read): Typed<"attachment_get"> => (r.ok ? { ok: true, output: r.file } : { ok: false, error: { code: r.code, message: r.message } });
 /** The most screens' pictures kept. */
 const MAX_THUMBS = 40;
+/** What goes with a new message's words. */
+interface SendExtra {
+  readonly attachments?: readonly AttachmentRef[];
+  readonly replyTo?: ChatReplyTo | undefined;
+  readonly mentions?: readonly ChatMentionInput[] | undefined;
+  readonly optimisticMentions?: readonly ChatMention[] | undefined;
+  readonly chips?: readonly ChatChip[];
+}
 const randomId = (): string => `m${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
 
 export class Session {
@@ -560,25 +568,13 @@ export class Session {
     return this.#optimisticMentions.get(clientRequestId);
   }
 
-  /**
-   * A new message, with the files already uploaded (upload.ts), the bubble it replies to, and any structured `@`
-   * mentions; queued under its own id while there is no link, and sent when it comes back.
-   */
-  send(
-    key: Key,
-    text: string,
-    extra: {
-      readonly attachments?: readonly AttachmentRef[];
-      readonly replyTo?: ChatReplyTo | undefined;
-      readonly mentions?: readonly ChatMentionInput[] | undefined;
-      readonly optimisticMentions?: readonly ChatMention[] | undefined;
-      readonly chips?: readonly ChatChip[];
-    } = {},
-  ): void {
+  /** A new message's row, sending from now; its mentions are kept for the call and for its bubble. */
+  #newRow(key: Key, text: string, extra: SendExtra): ChatSend {
     const clientRequestId = this.#newId();
     if (extra.mentions !== undefined && extra.mentions.length > 0) this.#sendMentions.set(clientRequestId, extra.mentions);
     if (extra.optimisticMentions !== undefined && extra.optimisticMentions.length > 0) this.#optimisticMentions.set(clientRequestId, extra.optimisticMentions);
-    const row: ChatSend = {
+    perfMark("send", { key });
+    return {
       clientRequestId,
       text,
       attachments: extra.attachments ?? [],
@@ -587,39 +583,22 @@ export class Session {
       ...(extra.replyTo === undefined ? {} : { replyTo: extra.replyTo }),
       ...(extra.chips?.length ? { chips: extra.chips } : {}),
     };
-    perfMark("send", { key });
-    this.#sendNew(key, row);
+  }
+
+  /**
+   * A new message, with the files already uploaded (upload.ts), the bubble it replies to, and any structured `@`
+   * mentions; queued under its own id while there is no link, and sent when it comes back.
+   */
+  send(key: Key, text: string, extra: SendExtra = {}): void {
+    this.#sendNew(key, this.#newRow(key, text, extra));
   }
 
   /**
    * A new message sent while a file of it still uploads: shown at once as sending, with the files up so far, and sent
    * by `release` once the rest are (or taken back by `discard`). Its id.
    */
-  hold(
-    key: Key,
-    text: string,
-    extra: {
-      readonly attachments?: readonly AttachmentRef[];
-      readonly replyTo?: ChatReplyTo | undefined;
-      readonly mentions?: readonly ChatMentionInput[] | undefined;
-      readonly optimisticMentions?: readonly ChatMention[] | undefined;
-      readonly chips?: readonly ChatChip[];
-    } = {},
-  ): string {
-    const clientRequestId = this.#newId();
-    if (extra.mentions !== undefined && extra.mentions.length > 0) this.#sendMentions.set(clientRequestId, extra.mentions);
-    if (extra.optimisticMentions !== undefined && extra.optimisticMentions.length > 0) this.#optimisticMentions.set(clientRequestId, extra.optimisticMentions);
-    const row: ChatSend = {
-      clientRequestId,
-      text,
-      attachments: extra.attachments ?? [],
-      at: new Date(this.#now()).toISOString(),
-      state: { t: "sending" },
-      uploading: true,
-      ...(extra.replyTo === undefined ? {} : { replyTo: extra.replyTo }),
-      ...(extra.chips?.length ? { chips: extra.chips } : {}),
-    };
-    perfMark("send", { key });
+  hold(key: Key, text: string, extra: SendExtra = {}): string {
+    const row: ChatSend = { ...this.#newRow(key, text, extra), uploading: true };
     this.#dispatch({ t: "send", key, row });
     return row.clientRequestId;
   }

@@ -1,6 +1,8 @@
 // A registry entry and its derived parts.
 import type { Enforcement, Placeholder, PromptGroup, PromptKind, SafetyRule } from "../../shared/contracts.ts";
 import { ENTRIES } from "./registry.ts";
+import { codePointLength } from "../skills/frontmatter.ts";
+export { codePointLength };
 
 /** Which sessions pin an entry at their start; `none`: one-shot prompts. */
 export type Audience = "lead" | "task" | "any" | "none";
@@ -21,21 +23,6 @@ export type RegistryEntry = {
 const ENTRY_BY_ID = new Map<string, RegistryEntry>(ENTRIES.map((e) => [e.id, e]));
 const PLACEHOLDERS_CACHE = new WeakMap<RegistryEntry, readonly Placeholder[]>();
 const BUDGET_CACHE = new WeakMap<RegistryEntry, number>();
-
-/** Exact Unicode code-point count (same as `[...text].length`), without allocating an array. */
-export function codePointLength(text: string): number {
-  if (!/[\uD800-\uDFFF]/.test(text)) return text.length;
-  let count = 0;
-  for (let i = 0; i < text.length; i++) {
-    const c = text.charCodeAt(i);
-    if (c >= 0xd800 && c <= 0xdbff && i + 1 < text.length) {
-      const n = text.charCodeAt(i + 1);
-      if (n >= 0xdc00 && n <= 0xdfff) i++;
-    }
-    count++;
-  }
-  return count;
-}
 
 export const perProject = (e: RegistryEntry) => e.kind !== "oneshot";
 

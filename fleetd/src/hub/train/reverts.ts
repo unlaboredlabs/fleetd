@@ -66,7 +66,7 @@ export function details(restores: Restore[], base: string): string {
 }
 
 /** The PR's restores of files on `base`, kept to the commits it undoes, from GitHub. */
-export async function restores(host: HostApi, repo: string, base: string, head: string): Promise<Restore[]> {
+export async function restores(host: Pick<HostApi, "compare" | "history" | "commitFiles">, repo: string, base: string, head: string): Promise<Restore[]> {
   const compared = await host.compare(repo, base, head);
   const deleted = new Set<string>();
   const changed: [string, string][] = [];

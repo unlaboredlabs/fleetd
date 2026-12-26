@@ -17,7 +17,6 @@ import { button, click, domRoot, fakeHub, settle } from "../dom.test-util";
 import { resetReturn } from "../start/kept";
 import { tellGithubReturn } from "./stray";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const AT = "2026-12-20T10:00:00.000Z";
 const ok = { ok: true as const };
 vi.mock("../../ui/primitives/Toast", async (real) => ({ ...(await real<object>()), toast: vi.fn() }));

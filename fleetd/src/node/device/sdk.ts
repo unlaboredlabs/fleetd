@@ -15,7 +15,7 @@ import { writeAtomic } from "../secrets/files.ts";
 import { freePort, spawnEmulator, waitBooted } from "./emulator.ts";
 import { ADB_SERVER_PORT, AVD, AVD_CONFIG, CLIENT_PACKAGES, type Package, PACKAGES, PINS, type Sdk } from "./pins.ts";
 
-export { ADB_SERVER_PORT, AVD, AVD_CONFIG, CLIENT_PACKAGES, EMULATOR_PACKAGES, type Package, PACKAGES, packageUrls, PINS, SCRCPY_VERSION, type Sdk } from "./pins.ts";
+export { ADB_SERVER_PORT, AVD, AVD_CONFIG, CLIENT_PACKAGES, EMULATOR_PACKAGES, type Package, PACKAGES, PINS, SCRCPY_VERSION, type Sdk } from "./pins.ts";
 
 /** A cold boot of the image takes about 20 s on a KVM host; this allows a slow one. */
 const COLD_BOOT = 240_000;

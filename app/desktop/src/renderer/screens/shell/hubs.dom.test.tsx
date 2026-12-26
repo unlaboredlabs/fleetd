@@ -3,8 +3,7 @@
 // connection on its own row (one offline never blocks the other), the Dock badge over both, and a project opening on
 // its own hub, whose calls go to that hub only.
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { ChatHistoryInput } from "../../../shared/contracts";
 import type { HubFrame } from "../../../shared/hub";
 import type { HubEntry } from "../../../shared/hubs";
@@ -12,6 +11,7 @@ import { createHubSet } from "../../src/data/hubs";
 import { HubsProvider } from "../../src/data/react";
 import { AT, event, live, snapshot } from "../../src/data/fixtures.test-util";
 import { UiProvider } from "../../ui";
+import { domRoot, settle } from "../dom.test-util";
 import { closeConnections } from "../connections/state";
 import { closeAddProject } from "../projects/store";
 import { currentRoute, navigate } from "./navigation";
@@ -19,7 +19,6 @@ import { Shell } from "./Shell";
 import { resetHubSwipe } from "./hubSwipe";
 import { resetFolded, resetSidebarView, showHub } from "./sidebarLayout";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 interface FakeHub {
   send: (frame: HubFrame) => void;
@@ -142,16 +141,27 @@ const machineOnly = (machineId: string): HubFrame => {
   return { t: "snapshot", snapshot: { ...frame.snapshot, projects: [], chats: [] } };
 };
 
-let host: HTMLDivElement;
-let root: Root;
+const dom = domRoot({
+  before: () => {
+    window.location.hash = "#/";
+    window.localStorage.clear();
+    fake.hubs.clear();
+    fake.badge.length = 0;
+    fake.chats.length = 0;
+    resetSidebarView();
+    resetFolded();
+    resetHubSwipe();
+  },
+  after: () => {
+    // New bot's state outlives the window, as it does the dialog: the next test opens a fresh one.
+    act(() => closeAddProject());
+  },
+});
 
 const mount = async (entries: HubEntry[]) => {
   const set = createHubSet(window.fleetd, entries);
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
   await act(async () => {
-    root.render(
+    dom.root.render(
       <HubsProvider hubs={set}>
         <UiProvider>
           <Shell />
@@ -162,7 +172,6 @@ const mount = async (entries: HubEntry[]) => {
   });
 };
 
-const settle = () => act(() => new Promise((r) => setTimeout(r, 0)));
 /**
  * Settles until `done` holds, at most 2 s: for what the hub's answers decide, which the data layer hands the screens on
  * its next frame (queries.ts nextFrame, a frame or its 100 ms fallback), so no fixed number of ticks covers it on a busy
@@ -179,24 +188,7 @@ beforeAll(async () => {
   await import("../setup/FirstRun");
   await import("../start/StartScreen");
 });
-const rowNamed = (name: string) => [...host.querySelectorAll<HTMLButtonElement>("nav button, aside button, button")].find((b) => b.textContent.startsWith(name));
-
-beforeEach(() => {
-  window.location.hash = "#/";
-  window.localStorage.clear();
-  fake.hubs.clear();
-  fake.badge.length = 0;
-  fake.chats.length = 0;
-  resetSidebarView();
-  resetFolded();
-  resetHubSwipe();
-});
-afterEach(() => {
-  // New bot's state outlives the window, as it does the dialog: the next test opens a fresh one.
-  act(() => closeAddProject());
-  act(() => root.unmount());
-  host.remove();
-});
+const rowNamed = (name: string) => [...dom.host.querySelectorAll<HTMLButtonElement>("nav button, aside button, button")].find((b) => b.textContent.startsWith(name));
 
 // The file's first test loads the whole app: 3 to 4 s of the usual 5 on an idle machine, so it gets longer.
 it("opens a bot on its own hub, and that hub alone gets its calls", async () => {
@@ -220,7 +212,7 @@ it("opens a bot on its own hub, and that hub alone gets its calls", async () => 
   await act(() => import("../panel/panes"));
   await settle();
   await settle();
-  expect(host.querySelector('[data-screen="agents"]')).not.toBeNull();
+  expect(dom.host.querySelector('[data-screen="agents"]')).not.toBeNull();
   const before = hub("hub").calls.length;
   const acmeBefore = hub("a1b2").calls.length;
   act(() => showHub("a1b2"));
@@ -297,7 +289,7 @@ const open = async (hash: string) => {
 };
 
 describe("a bot the workspace doesn't list (W890)", () => {
-  const screenOf = () => host.querySelector<HTMLElement>("[data-screen^='chat'], [data-screen='home.empty'], [data-screen^='start.']")?.dataset["screen"] ?? null;
+  const screenOf = () => dom.host.querySelector<HTMLElement>("[data-screen^='chat'], [data-screen='home.empty'], [data-screen^='start.']")?.dataset["screen"] ?? null;
 
   it("never opens a workspace on a last chat kept on another workspace", async () => {
     // The last chat opened anywhere was Acme's billing; Studio has kept none of its own.
@@ -349,7 +341,7 @@ const pickAcme = async (acme: HubFrame) => {
   await settle();
   expect(hubPicker()?.textContent).toContain("Personal");
   await type("Name", "Garden notes");
-  const before = { dialog: dialog(), backdrop: dialog()?.previousElementSibling, field: nameField(), screen: host.querySelector("[data-screen='shell']") };
+  const before = { dialog: dialog(), backdrop: dialog()?.previousElementSibling, field: nameField(), screen: dom.host.querySelector("[data-screen='shell']") };
   // What leaves the page from here: a node the dialog, its backdrop or the app is made of, taken out to be made again.
   const removed: Node[] = [];
   const watch = new MutationObserver((records) => removed.push(...records.flatMap((r) => [...r.removedNodes])));
@@ -449,11 +441,10 @@ it("keeps a bot with no model quiet in the sidebar: its chat asks for one", asyn
       hub("hub").send(event(2, "chat.waiting", { projectRef: row.projectRef, lastSeq: 1, needsYou: false, leadWorking: false }));
     });
     await settle();
-    return host.innerHTML;
+    return dom.host.innerHTML;
   };
   expect(await shown()).toMatch(/Blocked/);
-  act(() => root.unmount());
-  host.remove();
+  dom.remount();
   expect(await shown("connect_model")).not.toMatch(/Blocked/);
 });
 
@@ -482,15 +473,15 @@ it.each(["latest", "linked", "other hub", "answer newer"])("hides only the dismi
     hub("hub").send(live());
     hub("hub").send(linked ? withTwo("devbox", "storefront", "billing") : project("devbox", "storefront"));
   });
-  const hide = () => host.querySelector<HTMLButtonElement>('[aria-label="Hide until there’s a new question"]');
-  const dot = () => host.querySelector('[data-want="you"]');
+  const hide = () => dom.host.querySelector<HTMLButtonElement>('[aria-label="Hide until there’s a new question"]');
+  const dot = () => dom.host.querySelector('[data-want="you"]');
   await until(() => !!hide());
   expect(hide()).not.toBeNull();
   expect(dot()).not.toBeNull();
   act(() => hide()?.click());
   expect(hide()).toBeNull();
   expect(dot()).toBeNull();
-  if (!linked) expect(host.querySelector('[data-screen="chat"]')?.textContent).toContain("Ship today?");
+  if (!linked) expect(dom.host.querySelector('[data-screen="chat"]')?.textContent).toContain("Ship today?");
   if (page === "other hub") {
     const messages = history(2).map((message) => ({ ...message, messageId: `other-${message.seq}`, text: "Acme progress." }));
     fake.of("a1b2").history = () => ({ messages, moreBefore: true, moreAfter: false, state: { ...state, lastSeq: 51 } });
@@ -500,7 +491,7 @@ it.each(["latest", "linked", "other hub", "answer newer"])("hides only the dismi
       showHub("a1b2");
     });
     await open("#/project/devbox/storefront?at=a1b2");
-    const loaded = () => host.querySelector('[data-screen="chat"]')?.textContent.includes("Acme progress.") === true;
+    const loaded = () => dom.host.querySelector('[data-screen="chat"]')?.textContent.includes("Acme progress.") === true;
     await until(loaded);
     expect(loaded()).toBe(true);
     expect(dot()).not.toBeNull();
@@ -618,10 +609,10 @@ it("opens Connections in one click from the sidebar's foot, lit while it is up, 
     hub("hub").send(project("devbox", "storefront"));
   });
   await settle();
-  const button = host.querySelector<HTMLButtonElement>("nav [data-opens='connections']");
+  const button = dom.host.querySelector<HTMLButtonElement>("nav [data-opens='connections']");
   expect(button?.textContent).toBe("Connections");
   expect(button?.getAttribute("aria-expanded")).toBe("false");
-  const you = host.querySelector<HTMLButtonElement>("nav [data-opens='you']");
+  const you = dom.host.querySelector<HTMLButtonElement>("nav [data-opens='you']");
   await act(async () => {
     you?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }));
     await Promise.resolve();
@@ -650,7 +641,7 @@ it("has one line to add a workspace while none is a cloud one, and it opens the 
   });
   await settle();
   await act(async () => {
-    host.querySelector("[data-opens='hubs']")?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }));
+    dom.host.querySelector("[data-opens='hubs']")?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }));
     await Promise.resolve();
   });
   const items = [...document.querySelectorAll<HTMLElement>("[role='menuitem']")].filter((i) => /workspace/iu.test(i.textContent));
@@ -674,7 +665,7 @@ it("lists each workspace as one row, with what is off with the one on show under
   });
   await settle();
   await act(async () => {
-    host.querySelector("[data-opens='hubs']")?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }));
+    dom.host.querySelector("[data-opens='hubs']")?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }));
     await Promise.resolve();
   });
   await until(() => document.querySelector("[data-line]") !== null);

@@ -123,26 +123,6 @@ export function backspaceMention(
   return { text: nextText, caret: hit.start, mentions: nextMentions };
 }
 
-export type TextSegment =
-  | { readonly kind: "text"; readonly text: string }
-  | { readonly kind: "mention"; readonly text: string; readonly mention: DraftMention };
-
-/** Splits composer draft text into plain text and mention spans for the inline chip mirror. */
-export function segmentsOf(text: string, mentions: readonly DraftMention[]): TextSegment[] {
-  if (mentions.length === 0) return text === "" ? [] : [{ kind: "text", text }];
-  const sorted = [...mentions].sort((a, b) => a.start - b.start);
-  const out: TextSegment[] = [];
-  let cursor = 0;
-  for (const m of sorted) {
-    if (m.start < cursor || m.end > text.length || m.start >= m.end) continue;
-    if (m.start > cursor) out.push({ kind: "text", text: text.slice(cursor, m.start) });
-    out.push({ kind: "mention", text: text.slice(m.start, m.end), mention: m });
-    cursor = m.end;
-  }
-  if (cursor < text.length) out.push({ kind: "text", text: text.slice(cursor) });
-  return out;
-}
-
 /** Deduplicated targets in order of appearance, capped to `CHAT_MENTIONS_MAX`, ready to serialize onto `chat_send`. */
 export function uniqueTargets(mentions: readonly DraftMention[]): MentionTarget[] {
   const seen = new Set<string>();

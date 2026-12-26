@@ -19,7 +19,6 @@ import {
   stillWaitingNow,
   taskLane,
 } from "../orders/index.ts";
-import { leadsList } from "../orders/sources.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
 import { TaskRecords } from "../tasks/records.ts";
@@ -64,12 +63,6 @@ export function endedTasks(hub: Hub, caller: Caller, project: ProjectRef | undef
     .flatMap((s) => tasksIn(hub, project, s, scan, since))
     .filter((t) => t.endedAt !== undefined && t.endedAt >= since && taskReadable(caller, t));
 }
-
-/** The readable projects that have a lead. */
-export const leadProjects = (hub: Hub, readable: Map<string, { r: ProjectRef }>) =>
-  leadsList(hub)
-    .map((l) => l.projectRef)
-    .filter((r) => readable.has(keyOf(r)));
 
 /** Every agent in scope as a row, sorted, and whether the list was cut to `max`. */
 export function rows(hub: Hub, caller: Caller, project: ProjectRef | undefined, endedSince: string | undefined, max: number): [AgentRow[], boolean] {

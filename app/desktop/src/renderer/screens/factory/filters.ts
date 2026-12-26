@@ -26,8 +26,6 @@ export interface Filters {
 
 export const DEFAULT_FILTERS: Filters = { range: "month", compare: false };
 
-const DAY = 86_400_000;
-
 /** Local midnight `days - 1` days before today: "last 7 days" is today and the six before it, whole days. */
 const daysBack = (days: number, nowMs: number): number => {
   const d = new Date(nowMs);
@@ -58,17 +56,6 @@ export const queryOf = (f: Filters, project: ProjectKey | null, nowMs: number, t
     compare: f.compare,
     ...(project === null ? {} : { projectRef: { machineId: project.machineId, projectId: project.projectId } }),
   };
-};
-
-/** A count's words for the range: "in 30 days", "in this range". */
-export const inRange = (f: Filters): string => (f.range === "custom" ? "in this range" : `in ${RANGE_DAYS[f.range]} days`);
-
-/** The previous period's name, for a tile's delta: "vs the 30 days before". */
-export const previousWords = (f: Filters, nowMs: number): string => {
-  // A preset is its whole days, today's part included; a custom range, the days it touches.
-  const [since, until] = period(f, nowMs);
-  const days = f.range === "custom" ? Math.max(1, Math.ceil(((until ?? nowMs) - since) / DAY)) : RANGE_DAYS[f.range];
-  return `vs the ${days === 1 ? "day" : `${days} days`} before`;
 };
 
 const STORAGE_KEY = "fleetd.factory.filters";

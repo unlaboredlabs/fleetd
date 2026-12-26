@@ -5,12 +5,8 @@ import type { AgentKeyInfo, HumanRequest, ProjectRef } from "../../shared/contra
 import { ToolError } from "../../shared/errors.ts";
 import { parseContractSink, secretEnvName } from "../approvals/sink.ts";
 import type { Binding } from "./crypto.ts";
-import { BRAND_NAMES, checkStoreName, type Meta, type SinkMeta, type Source, type VaultKind, type VaultScope } from "./fields.ts";
+import { checkStoreName, type Meta, type SinkMeta, type Source, type VaultKind, type VaultScope } from "./fields.ts";
 
-/** The app feature the hub announces once it has a vault: apps show their Vault screens only then. */
-export const FEATURE_VAULT = "vault";
-/** The app feature of a hub with one team vault: no person's own items (but those set aside), no sharing. */
-export const FEATURE_VAULT_TEAM = "vault_team";
 
 /** One row of `vault_items`, as read. */
 export type ItemRow = {
@@ -192,18 +188,3 @@ export function orderFromAnswer(answer: HumanRequest, row: ItemRow, order: strin
   return { kind: "env", scope: "order", machineId, projectId, workstreamId: order, envName: name, label: name, meta: row.meta };
 }
 
-/** One quiet line about an item, for lists and chat: "Visa ••4242", "amazon.com", "Berlin, DE". Never a value. */
-export function quietLine(kind: VaultKind, meta: Meta, envName?: string): string {
-  switch (kind) {
-    case "login":
-      return meta.sites?.[0] ?? "";
-    case "card":
-      return `${BRAND_NAMES[meta.brand ?? "other"]} ••${meta.last4 ?? ""}`;
-    case "address":
-      return meta.country ?? "";
-    case "env":
-      return `${envName ?? ""}${meta.secret ? " · secret" : ""}`;
-  }
-}
-
-export const isScope = (s: unknown): s is VaultScope => s === "person" || s === "project" || s === "order" || s === "hub";

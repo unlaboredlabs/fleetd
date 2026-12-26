@@ -14,6 +14,8 @@ import {
   type ThreadMessage,
 } from "../../shared/sessions.ts";
 import { isoMs } from "../auth/allows.ts";
+import { jsPrefix as jsTake } from "../../shared/text.ts";
+export { jsTake };
 
 /** A delta within this long keeps the thread "writing". */
 export const WRITING_FOR_MS = 3000;
@@ -23,17 +25,6 @@ const BUCKET_MS = SPARK_BUCKET_SECS * 1000;
 const CHARS_PER_TOKEN = 4;
 /** Complete messages kept since the run started. */
 const DONE_KEPT = 8;
-
-/** The first `max` UTF-16 units of `s`, never splitting a character (shell_mapper's `js_take`). */
-export function jsTake(s: string, max: number): string {
-  if (s.length <= max) return s;
-  let out = "";
-  for (const c of s) {
-    if (out.length + c.length > max) break;
-    out += c;
-  }
-  return out;
-}
 
 /** The assistant text streaming now: its message, its last TEXT_TAIL_CHARS, and how many characters came in all. */
 export class StreamText {

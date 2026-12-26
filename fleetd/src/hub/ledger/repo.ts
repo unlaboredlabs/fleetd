@@ -11,7 +11,6 @@ export {
   type Chain,
   type DecisionFilter,
   decisionN,
-  decisionStateText,
   ftsQuery,
   projectKey,
   type RecordInput,

@@ -3,36 +3,27 @@
 // from the sidebar (no worktrees given) it reads the bot's worktrees first, names any with uncommitted work, and keeps
 // Delete off while they can't be listed; opened from its settings (worktrees given) it reads nothing.
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { beforeAll, expect, it, vi } from "vitest";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { live, snapshot } from "../../src/data/fixtures.test-util";
 import { preloadDialog } from "../../ui/primitives/Dialog";
+import { domRoot } from "../dom.test-util";
 import { RemoveProjectDialog, type RemoveTarget } from "./RemoveProjectDialog";
 
 vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "linux", fixture: null }));
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-let host: HTMLDivElement;
-let root: Root;
 let calls: Array<{ tool: string; input: unknown }>;
 let people: number;
 
 // Radix's dialog loads on use: here, before a test opens one at once.
 beforeAll(preloadDialog);
 
-beforeEach(() => {
-  calls = [];
-  people = 1;
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
-});
-afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
+const dom = domRoot({
+  before: () => {
+    calls = [];
+    people = 1;
+  },
 });
 
 const STOREFRONT = { machineId: "devbox", projectId: "storefront", title: "storefront", path: "/srv/storefront" };
@@ -56,7 +47,7 @@ async function open(target: RemoveTarget, settings: unknown = settingsWith([])) 
     chat: () => Promise.resolve(),
   };
   act(() => {
-    root.render(
+    dom.root.render(
       <DataProvider layer={createDataLayer(hub)}>
         <RemoveProjectDialog project={target} onClose={() => undefined} />
       </DataProvider>,
@@ -76,8 +67,7 @@ const button = (label: string) => [...(dialog()?.querySelectorAll<HTMLButtonElem
 it("says everyone in the workspace loses it, where there is more than one person", async () => {
   await open(STOREFRONT);
   expect(dialog()?.textContent).toContain("storefront's chats, agents and settings are deleted");
-  act(() => root.unmount());
-  root = createRoot(host);
+  dom.remount();
   people = 3;
   await open(STOREFRONT);
   expect(dialog()?.textContent).toMatch(/Everyone in [^.]+ loses it: its chats, agents and settings are deleted/u);
@@ -110,7 +100,7 @@ it("opened again on the same bot, waits for a fresh read of its worktrees before
   const layer = createDataLayer(hub);
   const show = (target: RemoveTarget | null) =>
     act(() => {
-      root.render(
+      dom.root.render(
         <DataProvider layer={layer}>
           <RemoveProjectDialog project={target} onClose={() => undefined} />
         </DataProvider>,

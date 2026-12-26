@@ -51,6 +51,7 @@ import {
   type Here,
 } from "./model";
 import { GuideParts, RunOn } from "../setup/Guide";
+import { useNowEvery } from "../live/clock";
 import { Head } from "./Head";
 import { MacCode } from "./MacCode";
 import { toHash } from "../shell/routes";
@@ -589,16 +590,6 @@ function JoinHereRun(props: { join: JoinHere | null; onRetry: () => void; onBack
   );
 }
 
-/** A minute-grained clock, for a code's expiry: no ticking on screen. */
-const useNow = (): number => {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const id = window.setInterval(() => setNow(Date.now()), 15_000);
-    return () => window.clearInterval(id);
-  }, []);
-  return now;
-};
-
 /**
  * A fleetd cloud team's computer joined while its agents run on fleetd's computers only: one line and a button that
  * moves them to Your machines first. Joining never moves them by itself (the cloud keeps the pick, W791); nothing shows
@@ -665,7 +656,7 @@ function Line(props: { machineId: string | undefined; rejoin: boolean; mac?: boo
   const [baseline, setBaseline] = useState<string>();
   const [copied, setCopied] = useState<boolean>();
   const [wentOffline, setWentOffline] = useState(false);
-  const now = useNow();
+  const now = useNowEvery(15_000);
   const problem = machineIdProblem(name);
   const machineId = made?.join.machineId ?? name.trim();
   const online = useOnline(made === undefined ? undefined : machineId);

@@ -194,15 +194,6 @@ const rows = (c: Database, sql: string, ...params: (string | number)[]): Browser
     .all(...params)
     .map((r) => JSON.parse(r.data) as BrowserSession);
 
-/** A project's live sessions whose agent asked for a person and has no one yet. */
-export const waiting = (hub: Hub, r: ProjectRef) =>
-  rows(
-    hub.db.conn,
-    "SELECT data FROM browser_sessions WHERE machine_id = ?1 AND project_id = ?2 AND state = 'live'",
-    r.machineId,
-    r.projectId,
-  ).filter((s) => s.takeoverReason !== undefined);
-
 /** A project's sessions, newest first. */
 export const list = (hub: Hub, r: ProjectRef, limit: number, waitingFirst = false) =>
   rows(

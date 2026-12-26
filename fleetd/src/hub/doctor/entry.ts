@@ -2,12 +2,8 @@
 // account settings, for another repository that reports it too.
 import type { DoctorCheck, DoctorFix, DoctorStatus } from "../../shared/contracts.ts";
 import type { RunnerInfo } from "../../shared/sessions.ts";
-
-/** At most `max` characters, the last one an ellipsis when cut (hub/usage/time.rs `clip`). */
-export function clip(text: string, max: number): string {
-  const chars = [...text];
-  return chars.length > max ? `${chars.slice(0, Math.max(0, max - 1)).join("")}…` : text;
-}
+import { clipChars as clip } from "../../shared/text.ts";
+export { clip };
 
 export function manual(label: string, command?: string): DoctorFix {
   return { kind: "manual", label: clip(label, 200), ...(command === undefined ? {} : { command }) };

@@ -380,11 +380,6 @@ export function findRunPids(runId: string): number[] {
   return findTaggedPids(PC_RUN_ENV_KEY, runId).pids;
 }
 
-/** Finds every live PID carrying `FLEETD_PC_CLIENT_ID=<clientId>`. */
-export function findClientPids(clientId: string): number[] {
-  return findTaggedPids(PC_CLIENT_ENV_KEY, clientId).pids;
-}
-
 function isPidAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);

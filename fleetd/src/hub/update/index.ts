@@ -35,7 +35,7 @@ import {
   type UpdateState,
 } from "../../shared/contracts.ts";
 import type { Clock } from "../../shared/clock.ts";
-import { checkedTo, channelOf, type Channel, Failure, type Feed, FLAVOUR, type Flavour, isBuild, replaceFile, restore, type Sums, swap, retireHelper } from "../../update/index.ts";
+import { checkedTo, channelOf, type Channel, Failure, type Feed, FLAVOUR, type Flavour, isBuild, replaceFile, restore, swap, retireHelper } from "../../update/index.ts";
 import { bucketOf, choose, type Choice, type Picker, parseSpeed, readRollout, type Rollout, rolloutId, type Speed } from "../../update/rollout.ts";
 import { HEALTH_WAIT_SECS, type Plan, readVerdict, type Verdict, WATCH_MAX_MS } from "../../update/finish.ts";
 import type { Service } from "../../update/service.ts";
@@ -44,6 +44,7 @@ import { PROTOCOL as HOST_PROTOCOL } from "../../node/runner/host.ts";
 import { pause } from "../serve/every.ts";
 import { death } from "../leads/cut_off.ts";
 import { isoMs } from "../store/time.ts";
+import { jsPrefix as head } from "../../shared/text.ts";
 
 /**
  * How long a node waits by default for what its restart would cut off (a live session, a project mid-step, an approved
@@ -269,17 +270,6 @@ export type Refused = { kind: "not_wired" } | { kind: "nothing_to_retry" } | { k
 
 /** The part has its result. */
 export const settled = (s: UpdateState) => s !== "waiting" && s !== "downloading" && s !== "restarting";
-
-/** `head_text`: at most `max` UTF-16 units, never cut inside a pair. */
-function head(text: string, max: number): string {
-  if (text.length <= max) return text;
-  let out = "";
-  for (const c of text) {
-    if (out.length + c.length > max) break;
-    out += c;
-  }
-  return out;
-}
 
 const hhmm = (ms: number) => {
   const d = new Date(ms);
@@ -640,10 +630,6 @@ export class Updates {
     return "run" in started ? started.run : undefined;
   }
 
-  private hurried(): boolean {
-    return this.run?.now === true;
-  }
-
   setPorts(ports: UpdatePorts): void {
     this.ports_ = ports;
   }
@@ -706,12 +692,6 @@ export class Updates {
       this.going(run) &&
       run.parts.some((p) => p.part === "node" && p.machineId === machineId && !settled(p.state))
     );
-  }
-
-  /** For tests: `run` as an update this process drives now looks to the rest of the hub. */
-  driveForTest(run: UpdateRun): void {
-    this.run = run;
-    this.drives.add({ id: run.id, stop: new AbortController() });
   }
 
   ready(): string | undefined {

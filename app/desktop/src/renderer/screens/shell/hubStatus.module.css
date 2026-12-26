@@ -6,30 +6,6 @@
   flex-direction: column;
 }
 
-/*
- * A row: its mark centred under your picture (--you-col, the picture's width), its words in the name's column, and
- * what a click does at its end. Rows are told apart by space alone; the one under the pointer takes a rounded box.
- */
-.row {
-  display: flex;
-  align-items: center;
-  gap: var(--you-gap);
-  width: 100%;
-  min-height: 30px;
-  padding: 0 var(--space-2);
-  border: none;
-  border-radius: var(--radius-sm);
-  background: none;
-  color: var(--text);
-  font: inherit;
-  font-size: var(--text-md);
-  line-height: var(--leading-md);
-  text-align: left;
-}
-button.row:hover {
-  background: var(--hover);
-}
-
 .mark {
   flex: none;
   display: inline-grid;

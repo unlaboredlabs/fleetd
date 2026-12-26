@@ -6,8 +6,6 @@
 /** What a provider can run: agents, or a kind of agent screen. */
 export type Capability = "agents" | "browser" | "desktop" | "android" | "ios" | "mac";
 
-export const SCREEN_KINDS: ReadonlyArray<Capability> = ["browser", "desktop", "android", "ios", "mac"];
-
 export interface ProviderSpec {
   /** The hub's id for it: a sandbox provider's (`boat`). */
   readonly id: string;

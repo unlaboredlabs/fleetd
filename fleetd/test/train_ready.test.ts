@@ -3,7 +3,7 @@
 // in the bot's other repo: the ready pass took only the task's own branch and `<branch>-<n>`, so the PR sat open, with
 // no review and no train entry, until the lead enqueued it by hand.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
-import { Kit, REPO } from "./train_kit.ts";
+import { Kit, passes, REPO } from "./train_kit.ts";
 
 let kits: Kit[] = [];
 afterEach(() => {
@@ -30,13 +30,6 @@ function openPr(k: Kit, n: number, branch: string, extra: Parameters<Kit["pr"]>[
 }
 
 /** `n` passes of the train, a minute apart. */
-async function passes(k: Kit, n: number): Promise<void> {
-  for (let i = 0; i < n; i++) {
-    k.clock.ms += 61_000;
-    await k.train.step(REPO);
-  }
-}
-
 const changesOf = (k: Kit, n: number) => k.train.records.list({ repo: REPO, limit: 50 }).filter((c) => c.prNumber === n);
 
 test("a writer's PR from any branch of its own prefix goes on the train as its task's, once", async () => {

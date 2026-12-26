@@ -4,6 +4,8 @@ import type { PersonRef, ProjectRef, ScreenPr, ScreenStage, ScreenWait, SessionH
 import { HOST_NOUN, SCREEN_WAIT_MINUTES } from "../../shared/screens_wire.ts";
 import { isoMs } from "../auth/allows.ts";
 import { ready, type Runner } from "./placement.ts";
+import { clipChars as clip } from "../../shared/text.ts";
+export { clip };
 
 /** How long a start on another machine may take: its pool may have to launch a browser or boot a device. */
 export const START_WAIT = 90_000;
@@ -93,8 +95,6 @@ export const waitOf = (r: WaitRow): Wait => ({
   thread: r.thread_id ?? undefined,
   error: r.error ?? undefined,
 });
-
-export const clip = (text: string, max: number) => ([...text].length <= max ? text : `${[...text].slice(0, max - 1).join("")}…`);
 
 export function asWait(w: Wait, all: Wait[]): ScreenWait {
   let ahead = 0;

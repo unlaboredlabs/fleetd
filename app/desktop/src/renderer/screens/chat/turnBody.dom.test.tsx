@@ -10,7 +10,6 @@ import { DataProvider } from "../../src/data/react";
 import { domRoot, fakeHub, LIVE } from "../dom.test-util";
 import { TurnBody } from "./TurnBody";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "darwin", fixture: null }));
 
 const root = domRoot();

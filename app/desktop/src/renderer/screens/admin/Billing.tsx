@@ -120,11 +120,6 @@ const endPending = (hub: string): void => {
   }
 };
 
-/** For tests: read the address again. */
-export const resetBillingReturn = (): void => {
-  returned = undefined;
-};
-
 /** What buying for a business changes at Stripe's checkout. */
 export const BUSINESS_HINT = "Stripe's checkout asks for your VAT number, business name and address, for a reverse-charge invoice. When this is off, it asks only for your country and postcode.";
 

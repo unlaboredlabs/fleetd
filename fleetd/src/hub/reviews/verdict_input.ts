@@ -2,7 +2,6 @@
 import type { AiCompany, ProjectRef } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { onePrUrl } from "../../shared/git_host.ts";
-import type { BenchReport } from "../lead_calls/types.ts";
 
 /** How a reproduction proves a finding: the command run at the reviewed head, what it printed, and the test it ran. */
 export type Repro = { command: string; output: string; test?: string };
@@ -134,7 +133,7 @@ export function refusePlaceholder(v: ReviewVerdict): void {
 const headChars = (s: string, n: number) => ([...s].length > n ? `${[...s].slice(0, n).join("")}…` : s);
 
 /** Who is recording: the lead's project and its `by`, and the task when the call comes from a task's session. */
-export type VerdictCaller = { projectRef: ProjectRef; by: string; task?: string; threadId?: string; via?: string; benchReport?: BenchReport };
+export type VerdictCaller = { projectRef: ProjectRef; by: string; task?: string; threadId?: string; via?: string };
 
 /**
  * One key per PR however its URL is written: host and path, lowercased, `/pulls/` as `/pull/`, no trailing slash, and

@@ -14,7 +14,6 @@ import { BubbleActionsContext } from "./actions";
 import { Ask } from "./blocks/Ask";
 import { askAnswer, bubblesOf, isWide } from "./bubbles";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "darwin", fixture: null }));
 
 const root = domRoot({ after: closeConnections });

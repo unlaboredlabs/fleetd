@@ -1,6 +1,8 @@
 // A span as the time inspector stores it, without the database (store.ts writes and reads them): who it belongs to,
 // its label's program family and normal form, which spans a read covers, and how long they are kept.
 import type { SpanExtra, SpanKind, SpanStatus } from "../../shared/contracts.ts";
+import { jsPrefix as headUtf16 } from "../../shared/text.ts";
+export { headUtf16 };
 
 export const DEFAULT_RETENTION_DAYS = 30;
 /** Roll-ups and critical paths outlive spans: a few KB per day. */
@@ -70,18 +72,6 @@ export function program(command: string): string | undefined {
     }
     return first;
   }
-}
-
-/** `text` cut to at most `max` UTF-16 units, never splitting a character. */
-export function headUtf16(text: string, max: number): string {
-  let units = 0;
-  let out = "";
-  for (const ch of text) {
-    units += ch.length;
-    if (units > max) return out;
-    out += ch;
-  }
-  return text;
 }
 
 export const WITH_SUB = ["cargo", "git", "gh", "npm", "pnpm", "yarn", "go", "vp", "docker", "npx", "bun", "uv", "poetry"];

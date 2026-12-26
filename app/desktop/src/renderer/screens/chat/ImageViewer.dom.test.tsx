@@ -9,7 +9,6 @@ import { DataProvider } from "../../src/data/react";
 import { domRoot, fakeHub, LIVE, settle } from "../dom.test-util";
 import { ImageViewer } from "./ImageViewer";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "web", fixture: null }));
 
 const root = domRoot();

@@ -126,6 +126,3 @@ export function checkSkillMd(name: string, text: string): string | undefined {
   return undefined;
 }
 
-/** A new skill's SKILL.md, which the app's New starts from. */
-export const template = (name: string) =>
-  `---\nname: ${name}\ndescription: What this skill does, and when an agent should use it.\n---\n\n# ${name}\n\nSteps the agent follows, in order.\n`;

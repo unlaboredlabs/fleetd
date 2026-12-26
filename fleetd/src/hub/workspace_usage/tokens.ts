@@ -295,4 +295,3 @@ export function tallyTokens(
     })),
   };
 }
-export type TokenTally = ReturnType<typeof tallyTokens>;

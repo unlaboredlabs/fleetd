@@ -1,34 +1,30 @@
 // @vitest-environment happy-dom
 // A part's list shows the time the part counts: a command that ran partly beside another isn't listed whole there.
 import { act } from "react";
-import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
+import { domRoot } from "../dom.test-util";
 import { NO_NAMES } from "./format";
 import { LinkedSheet } from "./Sheets";
 import type { Span } from "./types";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
 // The list draws the rows that fit, and happy-dom lays nothing out.
-beforeEach(() => {
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(600);
+const dom = domRoot({
+  before: () => {
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(600);
+  },
+  after: () => vi.restoreAllMocks(),
 });
-afterEach(() => vi.restoreAllMocks());
 
 const build: Span = { id: 1, kind: "tool.bash", cat: "tools", lane: "thread:devbox/t", status: "ok", label: "bun build", startMs: 0, endMs: 60_000, exclMs: 30_000 };
 
 const listed = async (own: boolean) => {
-  const host = document.createElement("div");
-  document.body.append(host);
-  const root = createRoot(host);
   await act(async () => {
-    root.render(<LinkedSheet title="Running commands" answer={{ ok: true, value: [build] }} names={NO_NAMES} nowMs={60_000} own={own} onClose={() => undefined} onSpan={() => undefined} />);
+    dom.root.render(<LinkedSheet title="Running commands" answer={{ ok: true, value: [build] }} names={NO_NAMES} nowMs={60_000} own={own} onClose={() => undefined} onSpan={() => undefined} />);
     await Promise.resolve();
   });
   const text = [...document.querySelectorAll("button")].find((b) => b.textContent.includes("bun build"))?.textContent;
-  act(() => root.unmount());
-  host.remove();
+  dom.remount();
   return text;
 };
 

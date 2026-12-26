@@ -36,12 +36,6 @@ export type Host = { cpus: number; memGb?: number };
 /** Total memory in GB as the machine is sold: the kernel reports a little less than is installed. */
 const soldGb = (bytes: number) => Math.floor((bytes + GIB - 1) / GIB);
 
-/** The machine's CPUs and memory as `Auto.host` keeps them: fleetd cloud's, until its W760 pin move. */
-export const hostOf = (load: NodeLoad): Host => ({
-  cpus: load.cpus,
-  ...(load.memTotalBytes !== undefined && load.memTotalBytes !== null ? { memGb: soldGb(load.memTotalBytes) } : {}),
-});
-
 /** GB left for agents on a machine of `total` GB, after a quarter of it, 4 to 16 GB, for the OS and the human's apps. */
 function usableGb(total: number): number {
   const reserve = Math.min(Math.max(total / 4, 4), 16);

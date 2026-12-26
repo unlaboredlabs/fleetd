@@ -3,7 +3,7 @@
 // carried no "not closed" note for reconcile, and the writers' ready pass put the landed head on the train again.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import type { GhOut, GhRunner } from "../src/hub/train/gh.ts";
-import { httpError, Kit, REPO } from "./train_kit.ts";
+import { httpError, Kit, passes, REPO } from "./train_kit.ts";
 
 let kits: Kit[] = [];
 afterEach(() => {
@@ -47,13 +47,6 @@ async function batched(close: Close): Promise<Kit> {
 }
 
 /** `n` passes of the train, a minute apart, whether or not they take anything. */
-async function passes(k: Kit, n: number, train = k.train): Promise<void> {
-  for (let i = 0; i < n; i++) {
-    k.clock.ms += 61_000;
-    await train.step(REPO);
-  }
-}
-
 const landingComments = (k: Kit, n: number) => k.gh.pulls.get(n)!.comments.filter((c) => c.startsWith("Merged by the train in "));
 
 test("a hub gone between a member's landing comment and its close: the restarted train closes it and queues nothing", async () => {

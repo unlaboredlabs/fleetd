@@ -315,21 +315,6 @@ export const startNetem = async (opts: {
   };
 };
 
-/** One command to a CLI netem's control port; its JSON answer. */
-export const netemControl = (port: number, command: string) =>
-  new Promise<Record<string, unknown>>((resolve, reject) => {
-    const c = net.connect(port, "127.0.0.1", () => c.write(`${command}\n`));
-    let text = "";
-    c.on("data", (d) => {
-      text += d;
-      if (text.includes("\n")) {
-        c.end();
-        resolve(JSON.parse(text) as Record<string, unknown>);
-      }
-    });
-    c.on("error", reject);
-  });
-
 const cli = async (argv: Array<string>) => {
   const flags = new Map<string, string>();
   for (let i = 0; i < argv.length; i += 2) flags.set(argv[i]!.replace(/^--/u, ""), argv[i + 1] ?? "");

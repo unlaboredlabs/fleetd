@@ -3,14 +3,11 @@
 // the files sent in the chat: tapping one opens it in iOS's own previewer, as its bubble does; holding one opens an
 // earlier version of it, or removes it with them. The list reads again on
 // artifacts.changed and on a message in the chat, so a new one shows while it is open.
-import { useFocusEffect } from "@react-navigation/native";
-import { memo, useCallback, useEffect, useMemo, useRef } from "react";
+import { memo, useCallback, useMemo } from "react";
 import { ActivityIndicator, Alert, Pressable, RefreshControl, SectionList, StyleSheet, Text, View, type SectionListData, type SectionListRenderItemInfo } from "react-native";
 import { listTime, type Clock } from "../../chatView";
-import type { ProjectRef } from "../../desktop";
 import { glyphOf } from "../../desktop";
 import { useHubSelect, useSession, type ChatInfoProps } from "../../hubContext";
-import type { Session } from "../../session";
 import { shape, space, type, useTheme } from "../../theme";
 import { haptics } from "../../ui/haptics";
 import { Icon } from "../../ui/Icon";
@@ -19,9 +16,9 @@ import { GLYPHS } from "../../ui/Media";
 import { HoldMenu } from "../../ui/HoldMenu";
 import type { MenuItem } from "../../ui/Menu";
 import { EmptyState } from "../../ui/States";
-import { errorWords, Problem, Symbol, useRead } from "../manage/parts";
+import { errorWords, Problem, Symbol, useProjectRead } from "../manage/parts";
 import { useNow } from "../time";
-import { invalidateArtifacts, listArtifacts, peekArtifacts, removeChatFile, touchesArtifacts } from "./api";
+import { artifactsOf, listArtifacts, peekArtifacts, removeChatFile } from "./api";
 import { useOpenFile } from "./useOpenFile";
 import { earlierOf, fileLine, rowLine, type ArtifactFormat, type ChatFile } from "./model";
 
@@ -41,16 +38,13 @@ export function Artifacts({ navigation, route }: ChatInfoProps<"Artifacts">) {
   const session = useSession();
   const key = route.params.key;
   const p = useHubSelect((s) => s.projects?.[key]);
-  const list = useRead(
-    () => (p === undefined ? Promise.resolve(undefined) : listArtifacts(session, p)),
-    [session, p?.machineId, p?.projectId],
-    () => (p === undefined ? undefined : peekArtifacts(session, p)),
+  const list = useProjectRead(
+    p,
+    artifactsOf,
+    [],
+    (at) => listArtifacts(session, at),
+    (at) => peekArtifacts(session, at),
   );
-  useArtifactsChanged(session, p, list.reload);
-  const refresh = useCallback(() => {
-    if (p !== undefined) invalidateArtifacts(session, p);
-    list.reload();
-  }, [session, p, list.reload]);
   const r = list.value;
 
   const openArtifact = useCallback(
@@ -79,12 +73,12 @@ export function Artifacts({ navigation, route }: ChatInfoProps<"Artifacts">) {
                 return Alert.alert(`Couldn't remove ${file.name}`, errorWords(done.error));
               }
               haptics.success();
-              refresh();
+              list.refresh();
             }),
         },
       ]);
     },
-    [session, p, refresh],
+    [session, p, list.refresh],
   );
 
   const listSections = useMemo<readonly ArtifactSection[]>(() => {
@@ -151,7 +145,7 @@ export function Artifacts({ navigation, route }: ChatInfoProps<"Artifacts">) {
       windowSize={5}
       contentInsetAdjustmentBehavior="automatic"
       contentContainerStyle={{ paddingBottom: space.xxl }}
-      refreshControl={<RefreshControl refreshing={false} onRefresh={refresh} tintColor={t.secondary} />}
+      refreshControl={<RefreshControl refreshing={false} onRefresh={list.refresh} tintColor={t.secondary} />}
       ListHeaderComponent={
         r === undefined ? (
           <ActivityIndicator style={styles.loading} color={t.secondary} />
@@ -235,29 +229,6 @@ const FileRow = memo(function FileRow({ chatKey, file, now, onRemove }: { chatKe
     </HoldMenu>
   );
 });
-
-/** Reads again on an artifacts.changed for this chat, and on coming back to the screen (the first focus is the mount's read). */
-export const useArtifactsChanged = (session: Session, p: ProjectRef | undefined, reload: () => void): void => {
-  const machineId = p?.machineId;
-  const projectId = p?.projectId;
-  useEffect(() => {
-    if (machineId === undefined || projectId === undefined) return;
-    const ref = { machineId, projectId };
-    return session.onEvent((event) => {
-      if (touchesArtifacts(event, ref)) {
-        invalidateArtifacts(session, ref);
-        reload();
-      }
-    });
-  }, [session, machineId, projectId, reload]);
-  const shown = useRef(false);
-  useFocusEffect(
-    useCallback(() => {
-      if (shown.current) reload();
-      shown.current = true;
-    }, [reload]),
-  );
-};
 
 /** A format's tile, a list row's soft neutral one: a page of text for Markdown, a chart page for HTML. */
 export function ArtifactTile({ format, size = 29 }: { format: ArtifactFormat; size?: number }) {

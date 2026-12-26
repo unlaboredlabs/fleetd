@@ -3,11 +3,11 @@
 // out, a minute early, for ten minutes, and then New code; the cloud's refusal as written with Try again; the phone's name once it is in.
 // On a self-hosted hub the hub's pairing code, with how long it lasts. The link is never in the page's attributes.
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { AgentKeyInfo, PairCodeCreateOutput, PeopleListOutput } from "../../../shared/contracts";
 import type { PhoneLinkOutcome } from "../../../shared/cloud";
 import { UiProvider } from "../../ui";
+import { domRoot } from "../dom.test-util";
 import { PhoneDialog } from "./PhoneDialog";
 
 type Hub = { id: string; label: string; cloud?: true; codePaired?: true };
@@ -45,12 +45,26 @@ vi.stubGlobal("fleetd", {
 const device = (keyId: string, name: string): AgentKeyInfo => ({ keyId, name, kind: "human", createdAt: "2026-12-01T10:00:00.000Z", person: { personId: "p_me" } }) as unknown as AgentKeyInfo;
 const people = (devices: AgentKeyInfo[]): PeopleListOutput => ({ people: [], devices, invites: [], me: "p_me" });
 
-let host: HTMLDivElement;
-let root: Root;
 let closed = 0;
+const dom = domRoot({
+  before: () => {
+    vi.useFakeTimers({ now: NOW, toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+    minted.length = 0;
+    opened.length = 0;
+    world.paired.length = 0;
+    closed = 0;
+    world.hub = { id: "acme", label: "acme", cloud: true };
+    world.people = people([device("k_laptop", "Laptop")]);
+    let n = 0;
+    answer = () => ({ ok: true, link: `https://fleetd.sh/phone#${grant(++n)}`, expiresAt: new Date(Date.now() + 2 * 60_000).toISOString() });
+  },
+  after: () => {
+    vi.useRealTimers();
+  },
+});
 const render = () =>
   act(() =>
-    root.render(
+    dom.root.render(
       <UiProvider>
         <PhoneDialog open onClose={() => closed++} />
       </UiProvider>,
@@ -63,26 +77,6 @@ const settle = async () => {
 };
 const text = () => document.body.textContent;
 const button = (name: string) => [...document.querySelectorAll("button")].find((b) => b.textContent === name);
-
-beforeEach(() => {
-  vi.useFakeTimers({ now: NOW, toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
-  minted.length = 0;
-  opened.length = 0;
-  world.paired.length = 0;
-  closed = 0;
-  world.hub = { id: "acme", label: "acme", cloud: true };
-  world.people = people([device("k_laptop", "Laptop")]);
-  let n = 0;
-  answer = () => ({ ok: true, link: `https://fleetd.sh/phone#${grant(++n)}`, expiresAt: new Date(Date.now() + 2 * 60_000).toISOString() });
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
-});
-afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
-  vi.useRealTimers();
-});
 
 it("shows the cloud's link as a QR code, never in an attribute, and the iPhone app's button goes to the App Store", async () => {
   render();

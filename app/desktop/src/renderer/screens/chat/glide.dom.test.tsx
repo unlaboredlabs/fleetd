@@ -9,7 +9,6 @@ import type { Row } from "./model";
 import s from "./view.module.css";
 
 const root = domRoot({
-  before: () => vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true),
   after: () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();

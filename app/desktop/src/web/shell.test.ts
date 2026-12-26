@@ -44,6 +44,7 @@ const setup = (
   const opened: string[] = [];
   const saved: Array<{ name: string; blob: Blob }> = [];
   let blocked = false;
+  const leaving: Array<() => void> = [];
   const deps: WebDeps = {
     fetch: (path, init) => {
       calls.push({ path, init });
@@ -78,11 +79,14 @@ const setup = (
         return stored.size;
       },
     },
+    leaving: (run) => void leaving.push(run),
     platform: "darwin",
     version: "test",
   };
   const { api, hubs } = createWebShell(session, deps);
-  return { api, hubs, calls, sockets, went, opened, saved, stored, block: () => (blocked = true) };
+  /** The page goes (pagehide): what it was asked to run on its way out runs, in the order asked. */
+  const leave = () => leaving.forEach((run) => run());
+  return { api, hubs, calls, sockets, went, opened, saved, stored, leave, block: () => (blocked = true) };
 };
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -96,17 +100,88 @@ afterEach(() => {
 });
 
 describe("the web shell", () => {
-  it("drops a team's cache once the account has left it, and every one when another account signs in", async () => {
+  it("clears what was kept once the account has left a team, and when another account signs in", async () => {
     const stored = new Map<string, string>();
     const first = setup(undefined, SESSION, stored);
     await first.api.hub.cache.write(ACME, "acme's");
     await first.api.hub.cache.write("9a8b7c6d00004000", "side's");
     const left = setup(undefined, { ...SESSION, teams: SESSION.teams.slice(0, 1) }, stored);
-    expect(await left.api.hub.cache.read(ACME)).toBe("acme's");
+    expect(await left.api.hub.cache.read(ACME)).toBeNull();
     expect([...stored.values()]).not.toContain("side's");
+    await left.api.hub.cache.write(ACME, "acme's");
     const other = setup(undefined, { ...SESSION, email: "sam@example.com" }, stored);
     expect(await other.api.hub.cache.read(ACME)).toBeNull();
     expect([...stored.values()]).not.toContain("acme's");
+  });
+
+  /** What a page of Lea's keeps beside the cache: her unsent words, her chats' last lines, her own names, how it looks. */
+  const LEAS = {
+    "fleetd.drafts.v1": JSON.stringify({ "devbox/shop": { text: "lea's unsent words" } }),
+    "fleetd.sidebarLatest": JSON.stringify({ [ACME]: { "devbox/shop": "the last line of lea's chat" } }),
+    "fleetd.sidebarPins": JSON.stringify({ [ACME]: ["devbox/shop"] }),
+    "fleetd.web.teams": JSON.stringify({ [SESSION.teams[0]?.id ?? ""]: { label: "lea's own name" } }),
+    "fleetd.kept.by.a.later.build": "lea's too",
+    "fleetd.theme": "dark",
+    "fleetd.sidebar.width": "280",
+  };
+  const LOOKS = ["fleetd.sidebar.width", "fleetd.theme"];
+  const keptKeys = (stored: Map<string, string>) => [...stored.keys()].filter((k) => !k.startsWith("fleetd.web.cache")).sort();
+  /** Lea's page, open for a while: it has written what it keeps. */
+  const leasPage = (stored: Map<string, string>, answer?: Parameters<typeof setup>[0]) => {
+    const page = setup(answer, SESSION, stored);
+    for (const [key, value] of Object.entries(LEAS)) stored.set(key, value);
+    return page;
+  };
+
+  it("leaves nothing of the account at sign-out but how the app looks, whatever the page writes on its way out", async () => {
+    const stored = new Map<string, string>();
+    const t = leasPage(stored, () => new Response(null, { status: 204 }));
+    // A page of hers opened again keeps it: it is Lea's.
+    setup(undefined, SESSION, stored);
+    expect(keptKeys(stored)).toEqual(Object.keys(LEAS).sort());
+    await t.api.hub.cache.write(ACME, "acme's");
+    await t.api.cloud.signOut();
+    expect([...stored.keys()].sort()).toEqual(LOOKS);
+    expect(stored.get("fleetd.theme")).toBe("dark");
+    // The page is still there until the next one loads: the sidebar's timer and the composer write once more.
+    stored.set("fleetd.sidebarLatest", LEAS["fleetd.sidebarLatest"]);
+    stored.set("fleetd.drafts.v1", LEAS["fleetd.drafts.v1"]);
+    t.leave();
+    expect([...stored.keys()].sort()).toEqual(LOOKS);
+  });
+
+  it("shows a second person nothing the first kept here, in the same team and with no sign-out between them", async () => {
+    const stored = new Map<string, string>();
+    const lea = leasPage(stored);
+    await lea.api.hub.cache.write(ACME, "acme's");
+    // Sam's session replaces Lea's (signed in on the cloud's page): the app starts for Sam.
+    const sam = setup(undefined, { ...SESSION, email: "sam@example.com" }, stored);
+    expect(keptKeys(stored)).toEqual(LOOKS);
+    expect((await sam.api.hubs.list()).map((h) => h.label)).toEqual(["acme", "side"]);
+    expect(await sam.api.hub.cache.read(ACME)).toBeNull();
+  });
+
+  it("keeps a person's unsent words for them when their session ended by itself, and no chat; for anyone else they go", async () => {
+    const stored = new Map<string, string>();
+    const t = leasPage(stored, (path) => (path === "/web/session" ? new Response(null, { status: 401 }) : new Response(null, { status: 404 })));
+    await t.api.hub.cache.write(ACME, "acme's");
+    t.api.hub.subscribe(ACME, () => undefined);
+    // The cloud ended the session and closed the team's socket: the page asks, and finds itself signed out.
+    t.sockets[0]?.events.onClose(1006, "");
+    await vi.waitFor(() => expect(t.went).toEqual(["reload"]));
+    const waiting = ["fleetd.drafts.v1", "fleetd.sidebarPins", "fleetd.web.ended", "fleetd.web.teams", "fleetd.web.waits", ...LOOKS].sort();
+    expect(keptKeys(stored)).toEqual(waiting);
+    expect([...stored.values()].join()).not.toContain("acme's");
+    // On its way out the page writes the chats' last lines again: they don't stay.
+    stored.set("fleetd.sidebarLatest", LEAS["fleetd.sidebarLatest"]);
+    t.leave();
+    expect(keptKeys(stored)).toEqual(waiting);
+    // Lea signs back in: her words are there. Sam, had he signed in instead, finds none of it.
+    const again = new Map(stored);
+    setup(undefined, SESSION, again);
+    expect(again.get("fleetd.drafts.v1")).toBe(LEAS["fleetd.drafts.v1"]);
+    setup(undefined, { ...SESSION, email: "sam@example.com" }, stored);
+    expect(keptKeys(stored)).toEqual(LOOKS);
   });
 
   it("clears the cache at sign-out, and a write on the way out (pagehide) doesn't bring it back", async () => {

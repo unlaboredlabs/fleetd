@@ -71,7 +71,7 @@ export type ComputerStep =
   /** A hosted provider connected, its sandboxes not ready yet (the hub's runner coming up). */
   | { readonly at: "hosted_wait"; readonly provider: string }
   /** Not ready past the bounded wait (setup/hostedWait.ts): why in the hub's words, its fix, and Try again. */
-  | { readonly at: "hosted_failed"; readonly provider: string; readonly reason: string; readonly fix: string; readonly trying?: boolean }
+  | { readonly at: "hosted_failed"; readonly provider: string; readonly reason: string; readonly fix: string }
   /** Agents run in the provider's sandboxes once Claude reaches them; on a cloud team, fleetd's computers. */
   | { readonly at: "hosted"; readonly provider: string };
 
@@ -341,9 +341,6 @@ export const botOf = (view: StartView): "idle" | "thinking" | "working" | "done"
   }
   return view.github.at === "waiting" ? "thinking" : "idle";
 };
-
-/** A plan's price and what it includes, in a few words: "$20 a month · $30 of computer time". */
-export const planLine = (p: PlanChoice): string => `${dollars(p.priceCents)} a month · ${dollars(p.creditsCents)} of computer time`;
 
 /** Cents as whole dollars where they are whole: "$20", "$12.50". */
 export const dollars = (cents: number): string => `$${cents % 100 === 0 ? String(cents / 100) : (cents / 100).toFixed(2)}`;

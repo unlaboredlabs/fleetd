@@ -10,22 +10,19 @@ import { createHash } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { Registry } from "../src/hub/api/registry.ts";
 import { chat } from "../src/hub/chat/index.ts";
-import { serve, stop } from "../src/hub/http/index.ts";
-import { leadCalls, type LeadCall } from "../src/hub/lead_calls/index.ts";
-import { LeadRecords } from "../src/hub/leads/records.ts";
-import { personalComputerLinkArea, wirePersonalComputers } from "../src/hub/personal_computers/index.ts";
-import { register as registerPersonalComputers } from "../src/hub/personal_computers/tools.ts";
-import { store } from "../src/hub/store/hub_store.ts";
+import { stop } from "../src/hub/http/index.ts";
+import { personalComputerLinkArea } from "../src/hub/personal_computers/index.ts";
 import { PersonalComputerClient } from "../src/personal_computer/client.ts";
 import { killClientRuns, macOrphans, type MacProcess, runPersonalCommand } from "../src/personal_computer/exec.ts";
 import { generatePersonalComputerKey, readPendingRevokes } from "../src/personal_computer/key.ts";
 import { PC_REFUSE } from "../src/shared/personal_computer.ts";
 import type { PcAppToChild } from "../src/shared/personal_computer_link.ts";
 import type { PersonRef, ProjectRef } from "../src/shared/contracts.ts";
-import { caller, testHub } from "./hub-helpers.ts";
+import { alive as isAlive, waitFor as waitUntil } from "./helpers.ts";
+import { caller } from "./hub-helpers.ts";
 import { answering } from "./lead-input.ts";
+import { setupPersonalComputerRig } from "./personal-computer-kit.ts";
 
 const CHILD_SCRIPT = join(import.meta.dir, "../src/personal_computer/child.ts");
 const BOT: ProjectRef = { machineId: "devbox", projectId: "shop" };
@@ -40,102 +37,24 @@ afterEach(async () => {
   }
 });
 
-function isAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 1) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return (err as NodeJS.ErrnoException)?.code === "EPERM";
-  }
-}
-
-async function waitFor(cond: () => boolean, timeoutMs = 6000, label = "condition"): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (cond()) return;
-    await Bun.sleep(25);
-  }
-  throw new Error(`Timed out waiting for ${label} after ${timeoutMs}ms`);
-}
+const waitFor = (cond: () => boolean, timeoutMs = 6000, label = "condition") => waitUntil(cond, timeoutMs, label, 25);
 
 function setupHub() {
-  const th = testHub(Date.now());
-  const { hub } = th;
-  const tools = new Registry();
-  const root = mkdtempSync(join(tmpdir(), "fleetd-pc-child-test-"));
-  registerPersonalComputers(tools);
-  wirePersonalComputers(hub);
-
-  hub.db.conn
-    .query("INSERT OR REPLACE INTO people (person_id, name, role, created_ms) VALUES (?1, ?2, 'owner', 1)")
-    .run(ALICE.personId, ALICE.name);
-
-  store(hub).projectsUpsertMany(BOT.machineId, [
-    {
-      ...BOT,
-      title: "Shop Bot",
-      workspaceRoot: join(root, "workspace-shop"),
-      lastActivityAt: new Date(hub.clock.now()).toISOString(),
-      threads: { failed: 0, idle: 0, running: 0, waiting: 0 },
-    } as never,
-  ]);
-  new LeadRecords(hub.db).leadPut({
-    projectRef: BOT,
+  const rig = setupPersonalComputerRig(cleanups, {
+    bot: BOT,
     threadId: THREAD.threadId,
-    sessionGeneration: 1,
-    startedAt: new Date(hub.clock.now()).toISOString(),
+    title: "Shop Bot",
+    workspaceName: "workspace-shop",
+    tempPrefix: "fleetd-pc-child-test-",
+    people: [{ person: ALICE, role: "owner" }],
   });
-  const aliceMsg = chat(hub).add(BOT, { author: "human", person: ALICE, text: "Run on my machine", delivery: "turn" }).message;
-  answering(hub, BOT, aliceMsg);
-
-  const server = serve(hub, tools, 0);
-  const hubUrl = `http://127.0.0.1:${server.port}`;
-
-  cleanups.push(async () => {
-    hub.shutdown.abort();
-    await stop(server);
-    th.done();
-    rmSync(root, { recursive: true, force: true });
-  });
-
-  const callTool = async <T,>(
-    c: ReturnType<typeof caller>,
-    name: string,
-    args: Record<string, unknown>,
-  ): Promise<T> => {
-    const out = await tools.call(hub, c, name, args);
-    if ("error" in out) throw new Error(`Tool ${name} failed: ${JSON.stringify(out.error)}`);
-    return out.output as T;
+  const aliceMsg = chat(rig.hub).add(BOT, { author: "human", person: ALICE, text: "Run on my machine", delivery: "turn" }).message;
+  answering(rig.hub, BOT, aliceMsg);
+  return {
+    ...rig,
+    enableComputer: (name: string) => rig.enableComputer(ALICE, name, process.platform === "darwin" ? "macos" : "linux"),
+    callAsLead: (args: Record<string, unknown>) => rig.callAsLead(args),
   };
-
-  const enableComputer = async (name: string) => {
-    const keys = generatePersonalComputerKey();
-    const res = await callTool<{ computer: { computerId: string; name: string } }>(
-      caller("operate", true, ALICE),
-      "personal_computer_enable",
-      {
-        name,
-        platform: process.platform === "darwin" ? "macos" : "linux",
-        pubKey: keys.pubKey,
-      },
-    );
-    const dataDir = join(root, `data-${res.computer.computerId}`);
-    mkdirSync(dataDir, { recursive: true });
-    return { ...res.computer, ...keys, dataDir };
-  };
-
-  const callAsLead = async (
-    args: Record<string, unknown>,
-  ): Promise<{ id: string; result?: Record<string, unknown>; error?: { code: string; message: string } }> =>
-    (await leadCalls(hub).answer(BOT.machineId, {
-      id: crypto.randomUUID(),
-      cwd: join(root, "workspace-shop"),
-      threadId: THREAD.threadId,
-      call: { op: "personal_computer", ...args } as LeadCall,
-    })) as { id: string; result?: Record<string, unknown>; error?: { code: string; message: string } };
-
-  return { hub, tools, callTool, server, root, hubUrl, enableComputer, callAsLead };
 }
 
 describe("personal computer child process lifecycle", () => {

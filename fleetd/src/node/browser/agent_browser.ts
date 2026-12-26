@@ -8,7 +8,7 @@ import { basename, dirname, join } from "node:path";
 import { writeWrapper } from "../build_slots.ts";
 import { writeInto } from "../secrets/files.ts";
 import { pluginFiles } from "./agent_browser_plugin.ts";
-import { policy, sessionEnv, sessionLauncher, VERSION } from "./agent_browser_policy.ts";
+import { sessionEnv, sessionLauncher, VERSION } from "./agent_browser_policy.ts";
 import { npmEnv } from "./npm.ts";
 
 export { PLUGIN_MANIFEST, pluginFiles } from "./agent_browser_plugin.ts";
@@ -94,8 +94,6 @@ function makePlugin(skill: string, plugin: string): void {
 
 /** Where a session's policy file is. */
 export const policyPath = (home: string, thread: string) => join(home, "sessions", thread, "agent-browser-policy.json");
-
-export const writePolicy = (home: string, thread: string, credentials: boolean): Promise<void> => writePolicyText(home, thread, policy(credentials));
 
 /** Writes a session's policy file with `text` (`policy`'s). */
 export const writePolicyText = (home: string, thread: string, text: string): Promise<void> => writeInto(policyPath(home, thread), text);

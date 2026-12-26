@@ -22,6 +22,7 @@ import { returnState } from "../../shared/oauth_return.ts";
 import { isReturnPage, pageNames } from "./sign_ins.ts";
 import * as oauth from "./oauth.ts";
 import { type Client, clientOf, due, PENDING_MS, projectOfRow, type Record_, recordText, RETRY_MS, RETURN_MS, type Row, tidy } from "./record.ts";
+import { runPool } from "../serve/every.ts";
 
 export { type Client, type Pending, PENDING_MS, projectOfRow, type Record_, RENEW_TICK_MS, type Row } from "./record.ts";
 
@@ -278,19 +279,6 @@ export async function oneFor<T>(hub: Hub, name: string, f: () => Promise<T>): Pr
 }
 
 const RENEW_CONCURRENCY = 16;
-
-async function runPool<T>(items: readonly T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
-  if (items.length === 0) return;
-  let next = 0;
-  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (true) {
-      const i = next++;
-      if (i >= items.length) return;
-      await fn(items[i]!);
-    }
-  });
-  await Promise.all(workers);
-}
 
 type PushContext = {
   globalMachines?: string[];

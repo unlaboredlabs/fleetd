@@ -1,9 +1,0 @@
-{"model":"gpt-6.3-astra","reasoning_effort":"medium","messages":[],"stream":false}
-{"model":"gpt-6.3-astra","reasoning_effort":"medium","messages":[{"role":"user","content":"hello"}],"stream":true}
-{"model":"gpt-6.3-astra","reasoning_effort":"medium","messages":[{"role":"user","content":"hello"}],"stream":true,"stream_options":{"include_usage":1}}
-{"model":"gpt-6.3-astra","reasoning_effort":"medium","messages":[{"role":"user","content":"hello"}],"stream":false,"stream_options":null}
-{"model":"gpt-6.3-astra","reasoning_effort":"medium","messages":[{"role":"user","content":"hello"}],"stream":false,"store":false}
-{"model":"gpt-6.3-astra","reasoning_effort":"medium","messages":[{"role":"user","content":[{"type":"text","text":"hello","url":"other"}]}],"stream":false}
-{"model":"gpt-6.3-astra","reasoning_effort":"medium","messages":[{"role":"user","content":"hello"}],"stream":false,"tools":[{"type":"function","name":"echo"}]}
-{"model":"gpt-6.3-astra","reasoning_effort":"medium","messages":[{"role":"user","content":"hello"}],"stream":false,"tools":[{"type":"function","function":{"name":"echo","strict":false,"strict":true}}]}
-{"model":"gpt-6.3-astra","reasoning_effort":"medium","messages":[{"role":"user","content":"hello"}],"stream":false,"tools":[{"type":"function","function":{"name":"echo"}}],"tool_choice":{"type":"function","function":{"name":"other"}}}

@@ -1,10 +1,14 @@
-// The Vault in the person's words, with no UI, the same rules as the phone's (app/mobile/src/screens/vault/model.ts):
-// each kind's fields and checks (a card's number by Luhn and its brand, its expiry as MM/YY, a login's site cut from a
-// pasted address, a variable's name by the hub's rule), the one quiet line a row shows ("Visa ••4242", "amazon.com",
-// "Germany", "Secret"), which page lists an item, the filter and search, and an audit row in words. Values never come through here
+// The Vault in the person's words, with no UI, on the rules shared with the phone (shared/vaultRules.ts): each kind's
+// fields and checks (a card's brand, its expiry as MM/YY, a variable's name by the hub's rule), the one quiet line a row
+// shows ("Visa ••4242", "amazon.com", "Germany", "Secret"), which page lists an item, the filter and search, and an
+// audit row in words. Values never come through here
 // except as the person types them into a form; the lists hold metadata alone.
-import type { ProjectRef, VaultAuditEntry, VaultImportCard, VaultItemSummary, VaultKind, VaultListInput, VaultUsedBy } from "../../../shared/contracts";
+import type { ProjectRef, VaultAuditEntry, VaultItemSummary, VaultKind, VaultListInput } from "../../../shared/contracts";
+import * as rules from "../../../shared/vaultRules";
+import { ADDRESS_FIELDS, CARD_FIELDS, digits, expired, fieldsFor, groupNumber, isSecretEnv, listWords, luhn, reachOf, sameRef, shareable, sitesMeta, sitesOf, type Reach, type UsedBy } from "../../../shared/vaultRules";
 import { byteLength, nameProblem } from "./projectModel";
+
+export { givenTo, hasReach, importOutcome, isSecretEnv, reachLine, reachOf, reachSent, reachWords, REVEAL_MS, shareable, sitesMeta, usedByAfter, usedByOf } from "../../../shared/vaultRules";
 
 /** The hub's app feature that serves the vault: an older hub shows no Vault rows rather than a page that fails. */
 export const VAULT_FEATURE = "vault";
@@ -17,8 +21,6 @@ export const vaultServed = (features: readonly string[]): boolean => features.in
  */
 export const TEAM_FEATURE = "vault_team";
 export const teamServed = (features: readonly string[]): boolean => features.includes(TEAM_FEATURE);
-
-export const KINDS: readonly VaultKind[] = ["login", "card", "address", "env"];
 
 /**
  * What the person adds and sees: the hub's kinds, and a token (an API key, a bearer token), which the hub keeps as a
@@ -41,11 +43,8 @@ export const kindOf = (item: Pick<VaultItemSummary, "kind" | "meta">): ItemKind 
 
 /** A kind as a filter's word, a row in the + menu, and a form's title. */
 export const KIND_WORDS: Readonly<Record<string, { plural: string; one: string }>> = {
-  login: { plural: "Logins", one: "Login" },
+  ...rules.KIND_WORDS,
   token: { plural: "Tokens", one: "Token" },
-  card: { plural: "Cards", one: "Card" },
-  address: { plural: "Addresses", one: "Address" },
-  env: { plural: "Variables", one: "Variable" },
 };
 
 export const kindWords = (kind: ItemKind): { plural: string; one: string } => KIND_WORDS[kind] ?? { plural: "Items", one: "Item" };
@@ -95,24 +94,6 @@ export const pageKinds = (whose: Whose): ItemKind[] => (whose.kind === "project"
 
 // ——— Cards ———
 
-/** The digits of what was typed or pasted: spaces, dashes and dots dropped. */
-export const digits = (text: string): string => text.replace(/[^0-9]/gu, "");
-
-/** The Luhn check every card number passes. */
-export const luhn = (number: string): boolean => {
-  if (!/^[0-9]{12,19}$/u.test(number)) return false;
-  let sum = 0;
-  for (let i = 0; i < number.length; i++) {
-    let d = number.charCodeAt(number.length - 1 - i) - 48;
-    if (i % 2 === 1) {
-      d *= 2;
-      if (d > 9) d -= 9;
-    }
-    sum += d;
-  }
-  return sum % 10 === 0;
-};
-
 /** The hub's brand words (vault fields.ts BRAND_NAMES). */
 const BRAND_NAMES: Readonly<Record<string, string>> = {
   visa: "Visa",
@@ -139,20 +120,6 @@ export const brandOf = (number: string): string | undefined => {
 
 export const brandName = (brand: string | undefined): string => (brand === undefined ? "Card" : (BRAND_NAMES[brand] ?? "Card"));
 
-/** The number in groups as it's printed on the card: 4-6-5 for Amex, fours for the rest. */
-export const groupNumber = (number: string): string => {
-  const n = digits(number).slice(0, 19);
-  const sizes = brandOf(n) === "amex" ? [4, 6, 5] : [4, 4, 4, 4, 3];
-  const out: string[] = [];
-  let at = 0;
-  for (const size of sizes) {
-    if (at >= n.length) break;
-    out.push(n.slice(at, at + size));
-    at += size;
-  }
-  return out.join(" ");
-};
-
 /** "0428", "04/28", "4/2028" as month and four-digit year; undefined while it isn't one. */
 export const parseExpiry = (text: string): { month: string; year: string } | undefined => {
   const t = text.trim();
@@ -164,42 +131,7 @@ export const parseExpiry = (text: string): { month: string; year: string } | und
   return { month: String(month).padStart(2, "0"), year: year.length === 2 ? `20${year}` : year };
 };
 
-/** Whether a card that runs out at the end of `month`/`year` is past it at `now`. */
-export const expired = (month: string, year: string, now: Date): boolean => {
-  const y = Number(year.length === 2 ? `20${year}` : year);
-  const m = Number(month);
-  return y < now.getFullYear() || (y === now.getFullYear() && m < now.getMonth() + 1);
-};
-
 export const cvcOk = (cvc: string, brand: string | undefined): boolean => (brand === "amex" ? /^[0-9]{4}$/u : /^[0-9]{3,4}$/u).test(cvc);
-
-// ——— Logins and addresses ———
-
-/** A site as a host: a pasted address cut to its host, lowercased, with no `www.`; undefined when it isn't one. */
-export const hostOf = (text: string): string | undefined => {
-  let s = text.trim().toLowerCase();
-  if (s === "") return undefined;
-  s = s.replace(/^[a-z][a-z0-9+.-]*:\/\//u, "");
-  s = s.replace(/^[^@/]*@/u, "");
-  s = s.split(/[/?#]/u)[0] ?? "";
-  s = s.replace(/:\d+$/u, "").replace(/\.$/u, "").replace(/^www\./u, "");
-  // A site with no dot is refused by the hub (vault-design §4.1), so it is here too.
-  if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/u.test(s)) return undefined;
-  return s;
-};
-
-/** The sites typed in one field, one per line or comma: each cut to its host, each once. */
-export const sitesOf = (text: string): { sites: string[]; bad: string[] } => {
-  const sites: string[] = [];
-  const bad: string[] = [];
-  for (const part of text.split(/[\n,]/u)) {
-    if (part.trim() === "") continue;
-    const host = hostOf(part);
-    if (host === undefined) bad.push(part.trim());
-    else if (!sites.includes(host)) sites.push(host);
-  }
-  return { sites, bad };
-};
 
 // ——— Rows ———
 
@@ -214,12 +146,6 @@ export const countryName = (code: string): string => {
     return code;
   }
 };
-
-/** An item's sites, from its metadata. */
-export const sitesMeta = (item: Pick<VaultItemSummary, "meta">): string[] => item.meta.sites?.filter((x) => typeof x === "string") ?? [];
-
-/** Whether a variable is a secret one (masked, revealed behind the computer's check) or plain (shown as it is). */
-export const isSecretEnv = (item: Pick<VaultItemSummary, "kind" | "meta">): boolean => item.kind === "env" && item.meta.secret !== false;
 
 /** The one quiet line under a row's title, from its readable metadata alone. */
 export const rowLine = (item: Pick<VaultItemSummary, "kind" | "meta" | "value">): string => {
@@ -307,24 +233,8 @@ export const FIELDS: Readonly<Record<string, readonly FieldSpec[]>> = {
     { key: "totp", label: "Authenticator secret", masked: true },
     { key: "notes", label: "Notes", masked: true, multiline: true },
   ],
-  card: [
-    { key: "name", label: "Name on card", masked: false },
-    { key: "number", label: "Number", masked: true },
-    { key: "expiry", label: "Expires", masked: false },
-    { key: "cvc", label: "Security code", masked: true },
-  ],
-  address: [
-    { key: "name", label: "Full name", masked: false },
-    { key: "organization", label: "Company", masked: false },
-    { key: "line1", label: "Street", masked: false },
-    { key: "line2", label: "Apartment, suite", masked: false },
-    { key: "postalCode", label: "Postal code", masked: false },
-    { key: "city", label: "City", masked: false },
-    { key: "region", label: "State or region", masked: false },
-    { key: "country", label: "Country", masked: false },
-    { key: "phone", label: "Phone", masked: false },
-    { key: "email", label: "Email", masked: false },
-  ],
+  card: CARD_FIELDS,
+  address: [{ key: "name", label: "Full name", masked: false }, ...ADDRESS_FIELDS],
   env: [{ key: "value", label: "Value", masked: true, multiline: true }],
   token: [{ key: "password", label: "Token", masked: true }],
 };
@@ -333,9 +243,6 @@ export const fieldsOf = (kind: ItemKind): readonly FieldSpec[] => FIELDS[kind] ?
 
 /** The fields the hub keeps sealed for a kind: a card's expiry is its month and year. */
 export const sealedFields = (kind: ItemKind): string[] => (kind === "card" ? ["name", "number", "month", "year", "cvc"] : fieldsOf(kind).map((f) => f.key));
-
-/** Which sealed fields a shown field opens: a card's expiry is two. */
-export const fieldsFor = (kind: VaultKind, key: string): string[] => (kind === "card" && key === "expiry" ? ["month", "year"] : [key]);
 
 /** Which fields the item has, from its metadata (`fields`), when the hub says; else all of its kind's. */
 export const presentFields = (item: Pick<VaultItemSummary, "kind" | "meta">): FieldSpec[] => {
@@ -373,18 +280,8 @@ export interface Draft {
 
 export const emptyDraft = (kind: ItemKind): Draft => ({ kind, label: "", sites: "", envName: "", secret: true, reach: "all", fields: {}, cleared: [], plainBefore: false });
 
-/**
- * The fields an edit may clear, each a form field's key: the optional ones. A card's number and expiry, and an
- * address's street, city and country, are only ever replaced; a variable's value is typed again.
- */
-export const CLEARABLE: Readonly<Record<string, readonly string[]>> = {
-  login: ["username", "password", "totp", "notes"],
-  card: ["name", "cvc"],
-  address: ["name", "organization", "line2", "postalCode", "region", "phone", "email"],
-  env: [],
-  token: [],
-};
-
+const CLEARABLE: Readonly<Record<string, readonly string[]>> = rules.CLEARABLE;
+/** Whether an edit may clear the field: a token's never, as it is all a token has. */
 export const clearable = (kind: ItemKind, key: string): boolean => (CLEARABLE[kind] ?? []).includes(key);
 
 /** An item's form to edit: its label, sites and name as they are; its sealed fields empty, as they stay unless typed. */
@@ -507,31 +404,9 @@ export const check = (d: Draft, editing: boolean, now: Date): CheckResult => {
 /** The hub's longest label (vault fields.ts LABEL_MAX). */
 export const VAULT_LABEL_MAX = 120;
 
-/** How long a revealed value stays on screen, and the clipboard keeps a copied one (main/vault.ts empties it). */
-export const REVEAL_MS = 30_000;
-
 // ——— Activity ———
 
-const ACTION_WORDS: Readonly<Record<string, string>> = {
-  fill: "Filled",
-  inject: "Given to an agent",
-  deliver: "Sent to a machine",
-  reveal: "Shown",
-  create: "Added",
-  update: "Changed",
-  delete: "Deleted",
-  restore: "Restored",
-  share: "Shared",
-  unshare: "No longer shared",
-  kept_for_orders: "Kept for named orders",
-  for_every_agent: "Given to every agent",
-  named_for_order: "Named for an order",
-  import: "Imported from 1Password",
-  purchase: "Paid",
-  rotate: "Key rotated",
-  unlock: "Vault unlocked",
-  adopt: "Moved into the vault",
-};
+const DONE_WORDS: Readonly<Record<string, string>> = { ...rules.ACTION_WORDS, adopt: "Moved into the vault" };
 
 /** What was tried, for a row whose outcome says it was refused or failed: "Fill" beside "refused", not "Filled". */
 const TRIED_WORDS: Readonly<Record<string, string>> = {
@@ -569,7 +444,7 @@ export const auditLine = (e: VaultAuditEntry, names: VaultNames): { title: strin
   const action = named?.[1] ?? e.action;
   const outcome = e.outcome === "refused" || e.outcome === "failed" ? e.outcome : (named?.[2] as "refused" | "failed" | undefined);
   const plain = sentence(action.replace(/_/gu, " "));
-  const base = outcome === undefined ? (ACTION_WORDS[action] ?? plain) : (TRIED_WORDS[action] ?? plain);
+  const base = outcome === undefined ? (DONE_WORDS[action] ?? plain) : (TRIED_WORDS[action] ?? plain);
   const to = (e.action === "share" || e.action === "unshare") && data.to !== undefined ? targetsWords(data.to, names.project) : undefined;
   const what = to === undefined ? base : `${base} with ${to}`;
   const title = e.outcome === "pending" ? `${what}…` : what;
@@ -580,14 +455,6 @@ export const auditLine = (e: VaultAuditEntry, names: VaultNames): { title: strin
   const parts = [str(data.site), field, project, who, why];
   const detail = parts.filter((x) => x !== undefined && x !== "").join(" · ");
   return { title, outcome, detail: detail === "" ? undefined : detail };
-};
-
-/** How a lead's import proposal went, as the line its card leaves in the chat; undefined while it's open. */
-export const importOutcome = (card: Pick<VaultImportCard, "state" | "imported">): string | undefined => {
-  if (card.state === "open") return undefined;
-  if (card.state === "dismissed") return "Not imported";
-  const n = card.imported;
-  return n === undefined ? "Imported into the vault" : `Imported ${String(n)} ${n === 1 ? "item" : "items"} into the vault`;
 };
 
 /** The hub's reasons a vault call failed, in the person's words; undefined for any other. */
@@ -649,63 +516,9 @@ export const pasteFailed = (failed: ReadonlyArray<{ readonly name: string; reado
 
 // ——— Used by: which bots get a bot's variable (vault_share, D492's variables shared within the workspace) ———
 
-/** Whether a variable has a Used by: a bot's own variable, not an order's and not a request's file. */
-export const shareable = (item: Pick<VaultItemSummary, "kind" | "scope" | "meta" | "deletedMs">): boolean =>
-  item.kind === "env" && item.scope === "project" && item.meta.sink === undefined && item.deletedMs === undefined;
-
-// ——— Given to: which agents of a bot get its secret variable (vault_save's reach) ———
-
-/** Who gets a bot's secret variable: every agent of the bot, or only the agents of the orders that name it. */
-export type Reach = "all" | "orders";
-
-/** Whether a variable has a Given to: a bot's own secret variable. A plain one, an order's and a file's have none. */
-export const hasReach = (item: Pick<VaultItemSummary, "kind" | "scope" | "meta" | "deletedMs">): boolean => shareable(item) && isSecretEnv(item);
-
-export const reachOf = (item: Pick<VaultItemSummary, "meta">): Reach => (Array.isArray(item.meta.orders) ? "orders" : "all");
-
-/** Given to in two words, as a list's row says it. */
-export const reachWords = (reach: Reach): string => (reach === "orders" ? "Named orders only" : "Every agent");
-
-/** What the switch that sets it says it means, on or off. */
-export const reachLine = (reach: Reach): string =>
-  reach === "orders" ? "Only the agents of orders the bot's lead names it for get it. Until then, no agent has it." : "Every agent of this bot gets it.";
-
-/** What a save sends as a variable's Given to: nothing unless it changes. A plain one, shown in every list, is every agent's. */
-export const reachSent = (d: Pick<Draft, "secret" | "reach">, item: Pick<VaultItemSummary, "meta"> | undefined): Reach | undefined => {
-  const next: Reach = d.secret ? d.reach : "all";
-  return next === (item === undefined ? "all" : reachOf(item)) ? undefined : next;
-};
-
-/** Given to as a variable's own page says it: who gets it, and how many open orders name it now. */
-export const givenTo = (item: Pick<VaultItemSummary, "meta">): string => {
-  if (reachOf(item) === "all") return "Every agent of the bots that use it.";
-  const n = item.meta.orders?.length ?? 0;
-  return `Only the agents of orders that name it: ${n === 0 ? "none open now" : n === 1 ? "1 open now" : `${String(n)} open now`}.`;
-};
-
-/** A variable's Used by: its own bot only, every bot, or the bots it names. */
-export type UsedBy = "bot" | "all" | readonly ProjectRef[];
-
-export const usedByOf = (item: Pick<VaultItemSummary, "meta">): UsedBy => {
-  const u = item.meta.usedBy;
-  return u === "all" ? "all" : Array.isArray(u) && u.length > 0 ? u : "bot";
-};
-
-const sameRef = (a: ProjectRef, b: ProjectRef) => a.machineId === b.machineId && a.projectId === b.projectId;
-
 /** Used by in words: "This bot", "All bots", or the bots' names. */
 export const usedByWords = (u: UsedBy, name: (r: ProjectRef) => string): string =>
-  u === "bot" ? "This bot" : u === "all" ? "All bots" : list(u.map(name));
-
-const list = (xs: readonly string[]): string => (xs.length <= 1 ? (xs[0] ?? "") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1] ?? ""}`);
-
-/** What vault_save takes after a pick in the Used by menu: one of the three, or a bot ticked or unticked. */
-export const usedByAfter = (now: UsedBy, pick: "bot" | "all" | ProjectRef): VaultUsedBy => {
-  if (pick === "bot") return [];
-  if (pick === "all") return "all";
-  const named = now === "bot" || now === "all" ? [] : now;
-  return named.some((r) => sameRef(r, pick)) ? named.filter((r) => !sameRef(r, pick)) : [...named, pick];
-};
+  u === "bot" ? "This bot" : u === "all" ? "All bots" : listWords(u.map(name));
 
 /** On a bot's Vault page, a variable another bot shares with it: that bot. */
 export const sharedFrom = (whose: Whose, item: Pick<VaultItemSummary, "machineId" | "projectId" | "scope">): ProjectRef | undefined =>
@@ -717,7 +530,7 @@ export const sharedFrom = (whose: Whose, item: Pick<VaultItemSummary, "machineId
 export const targetsWords = (to: readonly string[], projectName: (machineId: string, projectId: string) => string | undefined): string =>
   to.includes("*")
     ? "all bots"
-    : list(
+    : listWords(
         to.map((t) => {
           const [m = "", p = ""] = t.split("/");
           return projectName(m, p) ?? SOME_BOT;

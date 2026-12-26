@@ -29,8 +29,6 @@ export const REMOVE_TIMEOUT_MS = 70_000;
 export const PATIENCE_MS = 120_000;
 /** The node's stop waits up to 25 s for claude to exit. */
 export const STOP_TIMEOUT_MS = 40_000;
-/** The node keeps the last 2000 characters of the assistant's text on the summary. */
-export const SUMMARY_TAIL_MAX = 2000;
 
 export function fromSessionError(machineId: MachineId, operation: NodeOperation, session: ThreadId | undefined, error: SessionError): ExecutorError {
   if (error.code === "not_found" && session !== undefined && operation !== "answer" && operation !== "launch") {

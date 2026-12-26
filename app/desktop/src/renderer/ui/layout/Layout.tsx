@@ -438,11 +438,6 @@ function TitleMenu({ menu, children }: { menu: { readonly items: () => ReactNode
   );
 }
 
-/** A glass capsule in the top row, floating over what scrolls under it: a few of a screen's controls, together. */
-export function Capsule({ children, className }: { children: ReactNode; className?: string | undefined }) {
-  return <span className={cx(s.capsule, className)}>{children}</span>;
-}
-
 /**
  * An empty or error state, the app's one layout for both, wherever it shows (a page, the panel, a pane): centred a
  * third of the way down, its mark (the list's own open ring on a tile unless given one, none for an error), one

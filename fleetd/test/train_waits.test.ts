@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Train } from "../src/hub/train/service.ts";
 import { watchMerge } from "../src/hub/train/watch.ts";
-import { git, Kit, PROJECT, REPO } from "./train_kit.ts";
+import { git, job as trainJob, Kit, PROJECT, REPO } from "./train_kit.ts";
 
 let kits: Kit[] = [];
 afterEach(() => {
@@ -19,16 +19,7 @@ const kit = () => {
 };
 const BEFORE = "2026-10-17T09:00:00Z";
 
-/** A job `id` of workflow run `run`, done with `conclusion`. */
-const job = (id: number, run: number, name: string, conclusion: string) => ({
-  id,
-  name,
-  status: "completed",
-  conclusion,
-  started_at: BEFORE,
-  completed_at: BEFORE,
-  html_url: `https://github.com/${REPO}/actions/runs/${run}/job/${id}`,
-});
+const job = (id: number, run: number, name: string, conclusion: string) => trainJob(id, run, name, conclusion, BEFORE);
 
 /** A check `id` of its own run, running while `conclusion` is undefined. */
 const run = (id: number, name: string, conclusion?: string) => ({

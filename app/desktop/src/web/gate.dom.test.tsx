@@ -9,7 +9,6 @@ import { Gate, type GateActions, type GateView } from "./Gate";
 import type { AccountPreviewOutcome, DeleteAccountOutcome } from "../shared/cloud";
 import { removedLine, type WebFailure } from "./session";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 let host: HTMLDivElement;
 let root: Root;

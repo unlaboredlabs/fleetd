@@ -23,6 +23,7 @@ import { store } from "../store/hub_store.ts";
 import { toolOptions } from "../tool_options/index.ts";
 import { accountFromKey, ClaudeAccountStore } from "./index.ts";
 import { CAP_CLAUDE_ACCOUNTS } from "./setup.ts";
+import { runPool } from "../serve/every.ts";
 
 const ready = (hub: Hub, m: string, cap: string) => linked(hub, m) && nodeCan(hub, m, cap);
 
@@ -51,19 +52,6 @@ type Held = {
 };
 
 const SPREAD_CONCURRENCY = 16;
-
-async function runPool<T>(items: T[], concurrency: number, fn: (item: T, index: number) => Promise<void>): Promise<void> {
-  if (items.length === 0) return;
-  let next = 0;
-  const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
-    for (;;) {
-      const i = next++;
-      if (i >= items.length) return;
-      await fn(items[i]!, i);
-    }
-  });
-  await Promise.all(workers);
-}
 
 /** Each secret the team keeps on machines, where it is held now. */
 function held(hub: Hub, s: ClaudeAccountStore, machines: Set<string>): Held[] {

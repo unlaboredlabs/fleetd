@@ -106,7 +106,6 @@
   outline: none;
   scroll-margin-top: var(--space-4);
 }
-.settingLabel,
 .stack {
   display: flex;
   flex-direction: column;
@@ -149,20 +148,10 @@
   justify-content: flex-end;
   gap: var(--space-2);
 }
-/* A field for a few digits. */
-.narrow {
-  width: 6rem;
-}
 .radios {
   flex-direction: row;
   flex-wrap: wrap;
   gap: var(--space-2) var(--space-4);
-}
-.hubLine {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-2);
-  min-width: 0;
 }
 /* A page's description, and its page-wide control beside it (People's plus): in line with the groups' words, close
    over the first. */
@@ -410,10 +399,6 @@
   opacity: 0.7;
 }
 
-.sidebarNote {
-  padding: 0 var(--space-2);
-}
-
 /* ---- Max agents: what a change did, with Undo ---- */
 .result {
   display: flex;
@@ -438,13 +423,6 @@
 .keyError {
   flex-basis: 100%;
   margin: 0;
-}
-/* A provider's state line with the one button that fixes it at its end, wrapping under the words when narrow. */
-.rowLine {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-1) var(--space-2);
 }
 /* A hosted sandbox provider's limit, "500 at once" at most. */
 .sandboxLimit {
@@ -471,17 +449,6 @@
   min-width: 0;
 }
 
-/* What a test found: one line per policy, the label in a column of its own. */
-.policy {
-  display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
-  column-gap: var(--space-3);
-  row-gap: 2px;
-  min-width: 0;
-}
-.policyRow {
-  display: contents;
-}
 /* A connect dialog's numbered steps. */
 .steps {
   display: flex;
@@ -499,11 +466,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* ---- A project's approvals: its three modes, one under another, and what ran without asking ---- */
-.modes {
-  flex-direction: column;
-  gap: var(--space-3);
-}
 /* Show all: the whole log in a bounded list that scrolls on its own, so the page around it keeps its length. */
 .logAll {
   display: flex;
@@ -531,14 +493,6 @@
   overflow-wrap: anywhere;
 }
 
-/* Why something is off and the command that fixes it, as one block under its row's title. */
-.fixBlock {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  min-width: 0;
-}
-
 /* A title with a quiet word beside it, on its line: a provider and what it can run. */
 .titleMeta {
   display: inline-flex;
@@ -547,13 +501,6 @@
   column-gap: var(--space-2);
 }
 
-/* A line of its own under a row's title (Claude's Runs on): its quiet name, then its control. */
-.subRow {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  margin-top: var(--space-2);
-}
 /* A connect form, opened in its row: its steps, its field, its buttons. */
 .connectForm {
   display: flex;
@@ -606,17 +553,6 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
-}
-
-/* Bot defaults' two profile picks: one width, so both rows' controls start on one edge. */
-.profilePick {
-  width: 280px;
-}
-
-/* General › Version's numbers: copyable, for support. */
-.versionNumber {
-  user-select: text;
-  -webkit-user-select: text;
 }
 
 /* A sign-in's wait for its link (SignInWait.tsx): a thin bar that moves with the time, and why it takes a moment. */

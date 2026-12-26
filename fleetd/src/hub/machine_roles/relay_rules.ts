@@ -4,8 +4,6 @@ import { sha256 } from "../auth/allows.ts";
 
 /** How long the runner's node has to connect its side of a channel. */
 export const DIAL_WAIT = 15_000;
-/** A full-page screenshot or a large DOM is several MB; as the node's own proxy allows. */
-export const MAX_MESSAGE = 128 << 20;
 /** The header of the relay's own refusal of a session that ended. */
 export const GONE_HEADER = "x-fleetd-relay-gone";
 

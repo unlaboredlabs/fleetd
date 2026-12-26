@@ -27,7 +27,7 @@ import type { Viewer } from "./item.ts";
 import { keyDir, VaultKeyError, VaultKeys, type Secrets } from "./keys.ts";
 import { type ItemRow, keyMissing, locked, VaultStore } from "./store.ts";
 
-export { FEATURE_VAULT, FEATURE_VAULT_TEAM, isScope, quietLine, type UseContext, type Viewer } from "./item.ts";
+export { type UseContext, type Viewer } from "./item.ts";
 export type { ItemRow } from "./store.ts";
 
 export type VaultOptions = { dir?: string; secrets?: Secrets; scryptN?: number };

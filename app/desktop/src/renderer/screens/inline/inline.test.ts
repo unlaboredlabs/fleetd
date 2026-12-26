@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { SecretRequestItem, SignInForm } from "../../../shared/contracts";
-import { approvalOutcome, authenticatorProblem, failureLine, secretOutcome, signInReady, signInSend } from "./request";
+import type { SecretRequestItem, SignInField, SignInForm } from "../../../shared/contracts";
+import { signInReady, signInSend, type SignInDraft } from "../../../shared/signInForm";
+import { approvalOutcome, authenticatorProblem, failureLine, secretOutcome } from "./request";
 
 describe("sign-in forms", () => {
   it("checks an authenticator secret as the workspace does: a site's base32 key or a QR code's otpauth://totp/ link", () => {
@@ -15,11 +16,12 @@ describe("sign-in forms", () => {
   });
   it("lets a secret stand in for a code, never a password, and saves a code's form only for its secret", () => {
     const KEY = "JBSWY3DPEHPK3PXP";
-    expect(signInReady(["otp"], {})).toBe(false);
-    expect(signInReady(["otp"], { totp: KEY })).toBe(true);
-    expect(signInReady(["otp"], { totp: "JBSW" })).toBe(false);
-    expect(signInReady(["username", "password"], { username: "a", totp: KEY })).toBe(false);
-    expect(signInReady(["username", "password"], { username: "a", password: "b", totp: KEY })).toBe(true);
+    const ready = (asks: SignInField[], d: SignInDraft) => signInReady(asks, d, authenticatorProblem(d.totp ?? ""));
+    expect(ready(["otp"], {})).toBe(false);
+    expect(ready(["otp"], { totp: KEY })).toBe(true);
+    expect(ready(["otp"], { totp: "JBSW" })).toBe(false);
+    expect(ready(["username", "password"], { username: "a", totp: KEY })).toBe(false);
+    expect(ready(["username", "password"], { username: "a", password: "b", totp: KEY })).toBe(true);
     expect(signInSend(["otp"], { otp: "123456" }, true, true)).toEqual({ values: { otp: "123456" }, save: false });
     expect(signInSend(["otp"], { totp: ` ${KEY} ` }, false, true)).toEqual({ values: { otp: "", totp: KEY }, save: true });
     expect(signInSend(["username", "password"], { username: "a", password: "b", totp: KEY }, false, false)).toEqual({ values: { username: "a", password: "b", totp: KEY }, save: false });

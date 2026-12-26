@@ -48,9 +48,6 @@ export const modelKey = (m: { model?: string; id?: string } & Sped): string => {
   return `${m.model ?? m.id ?? ""}${speed === undefined ? "" : `+${speed}`}`;
 };
 
-/** A pick's value in a picker. */
-export const pickKey = (p: AiPick): string => ("model" in p ? modelKey(p) : AUTO);
-
 /** An older hub's own entry for a pin's fast mode. */
 const fastEntry = (models: readonly AiModel[], p: { model: string } & Sped): AiModel | undefined =>
   p.fast === true ? models.find((m) => m.id === p.model && m.fast === true) : undefined;

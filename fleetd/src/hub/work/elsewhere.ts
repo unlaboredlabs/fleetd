@@ -70,9 +70,6 @@ function own(item: WorkItem, r: ProjectRef): boolean {
   return item.projectRef?.machineId === r.machineId && item.projectRef.projectId === r.projectId;
 }
 
-/** What the digest says of the lines it cut: they go from the end. */
-export const CUT_FIRST = "expired claims, then landings, are cut first";
-
 /**
  * The digest's Elsewhere lines, most important first, as the digest cuts from the end: a person's active claims, then
  * other active claims and other projects' writers and Changes (in the view's order), then landings outside the train

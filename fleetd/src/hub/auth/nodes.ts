@@ -88,10 +88,6 @@ export class NodeKeys {
     return row?.machine_id;
   }
 
-  revokeEnrollSecret(token: string): boolean {
-    return this.revokeEnrollToken(sha256(token).slice(0, ENROLL_CODE_ID_LEN)) !== undefined;
-  }
-
   /** Drops enroll codes used or expired more than SPENT_CODE_KEPT_MS ago; how many went. */
   pruneEnrollTokens(): number {
     return this.db.conn

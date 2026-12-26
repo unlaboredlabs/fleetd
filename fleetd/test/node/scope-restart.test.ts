@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { HostLink, launch, marker, readRegistration, shutdown, startOf } from "../../src/node/runner/host.ts";
 import { spareGroups, statOf } from "../../src/node/runner/procs.ts";
 import { AGENTS_SLICE_ENV, current, killHostScope, machineCores, scopePath, sliceCpuQuota } from "../../src/node/runner/scope.ts";
-import { tempHome } from "../helpers.ts";
+import { alive, tempHome, waitFor } from "../helpers.ts";
 
 setDefaultTimeout(120_000);
 const home = tempHome();
@@ -58,22 +58,7 @@ afterAll(() => {
 });
 
 /** Whether pid exists: EPERM is one this process may not signal, as a session's fence refuses a process outside it. */
-const alive = (pid: number) => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code === "EPERM";
-  }
-};
-
-async function until(what: string, fn: () => boolean, ms = 30_000) {
-  const end = Date.now() + ms;
-  while (!fn()) {
-    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
-    await Bun.sleep(50);
-  }
-}
+const until = (what: string, fn: () => boolean, ms = 30_000) => waitFor(fn, ms, what, 50);
 
 /** The session host: the fake one (fake-host.ts) as a binary of its own. */
 function hostBinary(): string {

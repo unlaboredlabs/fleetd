@@ -52,15 +52,6 @@ export const openFor = (hub: Hub, r: ProjectRef, recovered?: ReadonlySet<string>
   return open.filter((m) => recovered?.has(m.messageId) || (forLead(m) && !aside.has(m.messageId)));
 };
 
-/**
- * Re-checks a queued `unanswered` wake at delivery: its text, for the messages whose ask waits to reach the lead
- * (`queued`) that still have no lead answer covering them (chat `open`), or undefined when there are none or the lead is
- * already mid-turn (which will either answer them or end and check again). A message answered while the ask waited
- * drops out of its text. When dropped for a running turn, its messages are `deferred`, so if that turn also leaves them
- * open they're asked once. The wake marks them `asked` once its send takes them (leads/lead_wakes.ts).
- */
-export const dueAsk = (hub: Hub, r: ProjectRef, working = threadWorking(hub, r)): string | undefined => dueAskOf(hub, r, working)?.text;
-
 /** `dueAsk`, with the ids of the messages its text asks for. */
 export function dueAskOf(hub: Hub, r: ProjectRef, working = threadWorking(hub, r)): { text: string; ids: string[] } | undefined {
   const open = openFor(hub, r);

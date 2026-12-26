@@ -101,9 +101,7 @@ export const useRun = (hub = ""): UpdateRun | null => useSyncExternalStore(subsc
 export const useReady = (hub = ""): string | null => useSyncExternalStore(subscribe, () => slotOf(hub).ready);
 export const useAuto = (hub = ""): Auto | null => useSyncExternalStore(subscribe, () => slotOf(hub).auto);
 export const currentFlow = (hub = ""): Flow => slotOf(hub).flow;
-export const currentReady = (hub = ""): string | null => slotOf(hub).ready;
 export const currentRun = (hub = ""): UpdateRun | null => slotOf(hub).run;
-export const currentAuto = (hub = ""): Auto | null => slotOf(hub).auto;
 
 /** For tests: back to a window where nothing was pressed. */
 export const resetFlow = (): void => {

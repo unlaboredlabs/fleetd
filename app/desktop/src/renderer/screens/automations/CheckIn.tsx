@@ -4,16 +4,13 @@
 // went. The offers come in the chat, with buttons.
 import { useState } from "react";
 import type { Automation, ProjectRef } from "../../../shared/contracts";
-import { Text, Toggle } from "../../ui";
+import { Toggle } from "../../ui";
 import { errorText, useHubCall, useRefetch } from "../settings/hub";
 import { RowMenu, SettingsRow } from "../settings/parts";
 import settings from "../settings/settings.module.css";
 import { localZone, when } from "./model";
+import { EchoText, READS, useAct } from "./rowParts";
 import { CHECKIN_ABOUT, CHECKIN_TITLE, checkInInput, checkInLast } from "./watchModel";
-
-const READS = ["automation_list", "automation_runs"] as const;
-
-type Echo = { ok: boolean; text: string };
 
 /** Adds the check-in from New automation's menu; its failure, as one line under the section's rows. */
 export function useAddCheckIn(projectRef: ProjectRef | undefined) {
@@ -37,30 +34,13 @@ export function CheckInRow(props: { checkIn: Automation; locked: boolean }) {
   const a = props.checkIn;
   const on = !a.paused;
   const hubCall = useHubCall();
-  const refetch = useRefetch();
-  const [busy, setBusy] = useState(false);
-  const [echo, setEcho] = useState<Echo | null>(null);
-  const act = (work: () => Promise<Echo | null>) => {
-    setBusy(true);
-    setEcho(null);
-    work().then(
-      (done) => {
-        setBusy(false);
-        setEcho(done);
-        refetch([...READS]);
-      },
-      (e: unknown) => {
-        setBusy(false);
-        setEcho({ ok: false, text: errorText(e) });
-      },
-    );
-  };
+  const { busy, echo, act } = useAct();
   // Check in now: the same look as the day's, which posts an offer only when something waits.
   const now = () =>
     act(async () => {
       const out = await hubCall("automation_run", { automationId: a.automationId });
       return out.run.state === "running"
-        ? { ok: true, text: "Checking in. An offer comes in the chat only if something waits." }
+        ? "Checking in. An offer comes in the chat only if something waits."
         : { ok: false, text: `Not now: ${out.run.why ?? "skipped"}.` };
     });
   const tz = a.schedule?.tz.trim() ?? "";
@@ -115,11 +95,7 @@ export function CheckInRow(props: { checkIn: Automation; locked: boolean }) {
       }
     >
       <div role="status">
-        {echo ? (
-          <Text size="xs" tone={echo.ok ? "quiet" : "danger"}>
-            {echo.text}
-          </Text>
-        ) : null}
+        <EchoText echo={echo} />
       </div>
     </SettingsRow>
   );

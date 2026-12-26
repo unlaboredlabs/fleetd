@@ -1,5 +1,4 @@
-// The note a recovered task goes on with in its own thread (`task.recover`): Tasks sends it, and the private benchmark's
-// controller, which has no Tasks, sends the same one.
+// The note a recovered task goes on with in its own thread (`task.recover`).
 import type { TaskRecovery, ThreadRef } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { prompts } from "../prompts/store.ts";

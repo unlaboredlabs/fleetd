@@ -60,12 +60,3 @@ export function addPendingRevoke(dataDir: string, computerId: string): void {
   writePendingRevokes(dataDir, [...existing, computerId]);
 }
 
-/** Clears a pending offline revoke once the hub has confirmed it. */
-export function clearPendingRevoke(dataDir: string, computerId: string): void {
-  const existing = readPendingRevokes(dataDir);
-  if (!existing.includes(computerId)) return;
-  writePendingRevokes(
-    dataDir,
-    existing.filter((id) => id !== computerId),
-  );
-}

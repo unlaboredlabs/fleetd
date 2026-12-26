@@ -883,11 +883,6 @@ export async function remove(
   return { revoked, remoteOk };
 }
 
-/** Leads are no longer tied to a machine: removing a machine never blocks on running leads (they carry on elsewhere). */
-export function leadsOn(_hub: HubSide, _machineId: string): string | undefined {
-  return undefined;
-}
-
 /** How to bring a machine back instead of removing it. */
 export const repair = (machineId: string) =>
   `to repair ${machineId} instead, run fleetd pair --worker ${machineId} on the workspace's machine and the line it prints on ${machineId} with --rejoin`;

@@ -20,7 +20,6 @@ import { runOf } from "./run.ts";
 import { asFinding, openFindings, readRoster, scopedVerdict, type Run } from "./plan.ts";
 import { parsePrUrl, hostOf } from "../../shared/git_host.ts";
 import { ChangeRecords } from "../train/records.ts";
-import { type BenchTrain, offlineBench } from "../train/bench.ts";
 import { getCouncil } from "./council_store.ts";
 import { reviewPages, type PrReviews, type ReviewReadCall, type ReviewRound } from "./pages.ts";
 
@@ -32,16 +31,14 @@ export function reviewRead(hub: Hub, caller: LeadCaller, call: ReviewReadCall) {
   const task = caller.agent.kind === "task" ? caller.agent.taskId : undefined;
   const picked = typeof call.pr === "string" ? call.pr.trim() : undefined;
   // The PR list is paged; an old pending decision must still be readable by URL, number, or in the queue.
-  const bench = offlineBench(hub);
-  const parsed = picked && (bench?.privateGit ? bench.parsePrivatePr(picked) : parsePrUrl(`https://${prKey(picked)}`));
+  const parsed = picked && parsePrUrl(`https://${prKey(picked)}`);
   const number = parsed ? parsed.number : picked && /^#?\d+$/.test(picked) ? Number(picked.replace("#", "")) : undefined;
   const changes = Number.isSafeInteger(number) || (picked === undefined && !task)
     ? new ChangeRecords(hub.db).forReview(caller.projectRef, number, parsed ? parsed.repo : undefined)
     : projectChanges(hub, caller.projectRef);
-  const { prs: mine, reviewer } = callerPrs(hub, caller, task, picked !== undefined, changes);
-  let prs = bench?.privateGit ? mine.filter(pr => pr === bench.privatePr) : mine;
+  let { prs, reviewer } = callerPrs(hub, caller, task, picked !== undefined, changes);
   if (picked !== undefined) {
-    prs = prs.filter((pr) => (!bench?.privateGit || parsed || /^#?\d+$/.test(picked)) && names(picked, pr));
+    prs = prs.filter((pr) => names(picked, pr));
     if (prs.length === 0) {
       const whose = task !== undefined && reviewer ? `${task}'s` : "this bot's";
       throw new ToolError(
@@ -123,7 +120,7 @@ function callerPrs(hub: Hub, caller: LeadCaller, task: string | undefined, all: 
  * The PR's still-open blocking findings, for a message about it: each blocking verdict of its latest review, under its
  * reviewer and head. Empty when its latest review blocks nothing.
  */
-export function openBlocking(db: HubDb, pr: string, bench?: BenchTrain): string {
+export function openBlocking(db: HubDb, pr: string): string {
   const closed = (task: string) => {
     try {
       return db.conn.query("SELECT 1 FROM review_tasks WHERE task_id = ?1 AND role IN ('resolved', 'superseded')").get(task) !== null;
@@ -131,7 +128,7 @@ export function openBlocking(db: HubDb, pr: string, bench?: BenchTrain): string 
       return false;
     }
   };
-  const parsed = bench?.privateGit ? bench.parsePrivatePr(pr) : parsePrUrl(pr);
+  const parsed = parsePrUrl(pr);
   const change = parsed && new ChangeRecords(db).openFor(parsed.repo, parsed.number);
   const run = change && runOf(db.conn, change.changeId);
   const choice = change && getCouncil(db.conn, change.changeId)?.choice;

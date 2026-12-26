@@ -21,21 +21,6 @@
   padding: var(--space-2) var(--space-4);
   border-bottom: 1px solid var(--hairline);
 }
-.chip {
-  max-width: 240px;
-}
-/* In the button's words, so on their middle (half the x-height over the baseline), not sat on the baseline. */
-.chev {
-  width: 12px;
-  height: 12px;
-  flex: none;
-  vertical-align: middle;
-  color: var(--quiet);
-}
-.menu {
-  max-height: 360px;
-  overflow-y: auto;
-}
 .scroll {
   flex: 1 1 auto;
   min-height: 0;

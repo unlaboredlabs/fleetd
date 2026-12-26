@@ -415,14 +415,15 @@ export const readSaved = (storage: Pick<Storage, "getItem">): Record<string, Sav
   }
 };
 
-/** Keeps each project's words and uploaded files in `storage` as they change. Returns the flush, which writes a pending change now. */
-export function persistDrafts(drafts: Drafts, storage: Pick<Storage, "setItem" | "removeItem">): () => void {
+/**
+ * Keeps each project's words and uploaded files in `storage` as they change. Returns the flush, which writes a pending
+ * change now. A write changes only the projects that changed in this box since its last one: each hub in a window has
+ * a box of its own on the one key, and none writes over what another keeps there.
+ */
+export function persistDrafts(drafts: Drafts, storage: Pick<Storage, "getItem" | "setItem" | "removeItem">): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let lastChangeAt = 0;
-  let last = "";
-  const write = () => {
-    if (timer !== undefined) clearTimeout(timer);
-    timer = undefined;
+  const packed = (): Record<string, Saved> => {
     const texts: Record<string, Saved> = drafts.allTexts();
     for (const [key, draft] of Object.entries(drafts.store.getState())) {
       const files = savedFiles(draft.attached);
@@ -430,12 +431,25 @@ export function persistDrafts(drafts: Drafts, storage: Pick<Storage, "setItem" |
       if (draft.chips?.length || draft.attached.length > 0)
         texts[key] = { text: drafts.get(key).text, chips: [...(draft.chips ?? [])], ...(files.length > 0 ? { files } : {}), ...(missing.length > 0 ? { missing } : {}) };
     }
-    const json = JSON.stringify(texts);
-    if (json === last) return;
-    last = json;
+    return texts;
+  };
+  let last = packed();
+  const write = () => {
+    if (timer !== undefined) clearTimeout(timer);
+    timer = undefined;
+    const now = packed();
+    const changed = [...new Set([...Object.keys(last), ...Object.keys(now)])].filter((key) => JSON.stringify(last[key]) !== JSON.stringify(now[key]));
+    if (changed.length === 0) return;
+    last = now;
     try {
-      if (json === "{}") storage.removeItem(STORAGE_KEY);
-      else storage.setItem(STORAGE_KEY, json);
+      const next = new Map(Object.entries(readSaved(storage)));
+      for (const key of changed) {
+        const mine = now[key];
+        if (mine === undefined) next.delete(key);
+        else next.set(key, mine);
+      }
+      if (next.size === 0) storage.removeItem(STORAGE_KEY);
+      else storage.setItem(STORAGE_KEY, JSON.stringify(Object.fromEntries(next)));
     } catch {
       // Storage full or unavailable: the words still live for the window's life.
     }
@@ -490,12 +504,34 @@ export function followDrafts(drafts: Drafts, target: Pick<Window, "addEventListe
 }
 
 const all = new WeakMap<object, Drafts>();
-const flushes = new Set<() => void>();
+/** Each hub's drafts in this window, with its flush. */
+const held = new Map<Drafts, () => void>();
 
 /** Writes any unsaved words now: before the app restarts itself (an update). Quitting flushes on its own. */
 const flushDrafts = (): void => {
-  for (const flush of flushes) flush();
+  for (const flush of held.values()) flush();
 };
+
+/**
+ * A hub left the app (signed out of, removed, another paired in its place): the words and files kept for its projects
+ * go with it, from every box and from `storage`, whether a chat was opened or not. They are kept by project alone, so
+ * what stays is named: those of `stay`, the projects of the hubs still here.
+ */
+export function leaveDrafts(stay: ReadonlySet<string>, storage: Pick<Storage, "getItem" | "setItem" | "removeItem"> = window.localStorage, boxes: ReadonlyMap<Drafts, () => void> = held): void {
+  for (const [drafts, flush] of boxes) {
+    for (const key of new Set([...Object.keys(drafts.store.getState()), ...Object.keys(drafts.allTexts())])) if (!stay.has(key)) drafts.set(key, () => emptyDraft);
+    flush();
+  }
+  try {
+    const saved = Object.entries(readSaved(storage));
+    const kept = saved.filter(([key]) => stay.has(key));
+    if (kept.length === saved.length) return;
+    if (kept.length === 0) storage.removeItem(STORAGE_KEY);
+    else storage.setItem(STORAGE_KEY, JSON.stringify(Object.fromEntries(kept)));
+  } catch {
+    // Storage off: nothing is kept there.
+  }
+}
 
 if (typeof window !== "undefined") {
   window.addEventListener("pagehide", flushDrafts);
@@ -507,7 +543,7 @@ export function useDrafts(): Drafts {
   let d = all.get(layer);
   if (d === undefined) {
     d = createDrafts(layer, readSaved(window.localStorage));
-    flushes.add(persistDrafts(d, window.localStorage));
+    held.set(d, persistDrafts(d, window.localStorage));
     followDrafts(d, window);
     all.set(layer, d);
     const made = d;
@@ -515,13 +551,6 @@ export function useDrafts(): Drafts {
     holdOnReload(() => made.busy() || Object.values(made.store.getState()).some((x) => !x.attached.every(isUploaded)));
   }
   return d;
-}
-
-export function useDraft(key: string): [Draft, (next: (now: Draft) => Draft) => void, Drafts] {
-  const drafts = useDrafts();
-  const draft = useStore(drafts.store, (s) => s[key] ?? emptyDraft);
-  const set = useCallback((next: (now: Draft) => Draft) => drafts.set(key, next), [drafts, key]);
-  return [draft, set, drafts];
 }
 
 /**

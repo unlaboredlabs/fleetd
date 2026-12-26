@@ -348,14 +348,6 @@ export const modelKey = (id: string, speed?: Speed | boolean): string => {
   return s === undefined ? id : `${id}+${s}`;
 };
 
-/** A picker's key back to its model and speed; an id with no known speed after its `+` is all model. */
-export function fromModelKey(key: string): { model: string; speed?: Speed } {
-  if (isConnectionModel(key)) return { model: key };
-  const at = key.lastIndexOf("+");
-  const speed = key.slice(at + 1);
-  return at > 0 && (SPEEDS as readonly string[]).includes(speed) ? { model: key.slice(0, at), speed: speed as Speed } : { model: key };
-}
-
 const fromEntry = (e: Entry): AiCatalogModel => ({
   id: e.id,
   name: e.name,
@@ -700,16 +692,6 @@ export function autoModel(
   const found = [...top].sort((a, b) => newer(a.id, b.id))[0] ?? first;
   return { model: found.id, fast: false, effort: defaultEffortOf(found.id) };
 }
-
-/** What a resolved pick runs on: a pin's model, or Auto's. */
-export const runsOnPick = (
-  pick: AiPick,
-  companies: readonly AiCompany[],
-  refused?: ReadonlyMap<string, string>,
-  served?: ServedModels,
-  enabled?: ReadonlySet<string>,
-  custom?: readonly string[],
-): RunsOn => ("model" in pick ? pinned(pick) : autoModel(companies, refused, served, enabled, custom));
 
 /** As a ref the apps show (`autoLead`). */
 export const refOf = (on: RunsOn): AiModelRef => ({ model: on.model, ...speedFlags(speedOf(on)) });

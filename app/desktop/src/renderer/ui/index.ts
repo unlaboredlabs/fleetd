@@ -60,6 +60,5 @@ export {
   AppFrame,
   TopBar,
   FrameTitle,
-  Capsule,
   EmptyState,
 } from "./layout/Layout";

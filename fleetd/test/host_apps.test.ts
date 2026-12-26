@@ -24,6 +24,7 @@ import { LOGINS } from "../src/shared/git_login.ts";
 import { CAP_GIT_HOSTS } from "../src/shared/node_link.ts";
 import { openSealed, publicKeyOf, seal } from "../src/shared/sealed_box.ts";
 import { noSync, openHubDb, tempHome } from "./helpers.ts";
+import { adminCaller as admin, agentCaller as agent, deviceCaller as device, memberCaller as member, seedPerson as person } from "./people-kit.ts";
 
 const BOTH: readonly AppHost[] = ["gitcafe", "origin"];
 const MIN = 60_000;
@@ -473,27 +474,6 @@ function nowhere(w: World): void {
   expect(all).not.toContain("PRIVATE KEY");
   for (const k of [...Object.values(KEYS), ...Object.values(STRANGER)]) expect(all).not.toContain(k.pem.split("\n")[1]!);
 }
-
-let people = 0;
-function person(hub: Hub, name: string, role: string): string {
-  const id = `P${++people}`;
-  hub.db.conn.query("INSERT INTO people (person_id, name, role, created_ms) VALUES (?, ?, ?, ?)").run(id, name, role, people);
-  return id;
-}
-function device(hub: Hub, personId: string, role: Grant["role"]): Caller {
-  return {
-    keyId: `key_${personId}`,
-    name: "desk",
-    kind: "human",
-    prefix: "fld_aaaaaa",
-    grants: [{ role, machines: "*" }],
-    createdAt: isoMs(0),
-    person: { personId, name: hub.db.conn.query<{ name: string }, [string]>("SELECT name FROM people WHERE person_id = ?").get(personId)!.name },
-  };
-}
-const admin = (hub: Hub) => device(hub, person(hub, "Owner", "owner"), "admin");
-const member = (hub: Hub) => device(hub, person(hub, "Bob", "member"), "operate");
-const agent: Caller = { keyId: "key_agent", name: "agent", prefix: "fld_bbbbbb", grants: [{ role: "admin", machines: "*" }], createdAt: isoMs(0) };
 
 async function call(l: Lab, caller: Caller, tool: string, input: unknown = {}): Promise<Record<string, any>> {
   const out = await l.tools.call(l.hub, caller, tool, input);

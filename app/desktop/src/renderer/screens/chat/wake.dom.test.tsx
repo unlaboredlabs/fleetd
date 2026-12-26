@@ -12,7 +12,6 @@ import { loadStepWords } from "../../src/stepWords";
 import { domRoot, fakeHub, settle } from "../dom.test-util";
 import { preloadRecentSteps, WakeRow } from "./WakeRow";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "darwin", fixture: null }));
 
 const ASK = { messageId: "m1", projectRef: project, seq: 1, author: "human", state: "final", text: "Why is checkout slow on phones?", createdAt: AT };

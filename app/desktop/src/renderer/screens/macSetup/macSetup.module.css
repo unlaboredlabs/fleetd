@@ -162,11 +162,6 @@
   text-align: center;
 }
 
-.footnote {
-  display: block;
-  text-align: center;
-}
-
 .steps {
   display: flex;
   flex-direction: column;

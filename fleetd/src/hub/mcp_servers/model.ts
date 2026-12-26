@@ -245,22 +245,3 @@ export function connectedSplit(
   return { working, broken };
 }
 
-/**
- * The chat's line for the MCP servers a fresh lead session gets that its last one didn't (`newSince`). One whose last
- * Test failed (`failed`, by name: why) is never said to be connected: the line says it isn't working, why, and where to
- * fix it. Undefined with no names.
- */
-export function connectedLine(names: string[], failed: ReadonlyMap<string, string> = new Map()): string | undefined {
-  const working = names.filter((n) => !failed.has(n));
-  const last = working[working.length - 1];
-  const rest = working.slice(0, -1);
-  const ok = last === undefined ? [] : [rest.length === 0 ? `${last} is connected: I can use it now.` : `${rest.join(", ")} and ${last} are connected: I can use them now.`];
-  const broken = names
-    .filter((n) => failed.has(n))
-    .map((n) => {
-      const why = (failed.get(n) ?? "").trim().replace(/[.!?]+$/u, "");
-      return `${n} isn't working: its last Test failed (${why}). I can't use it until it's fixed in Connections and passes Test again.`;
-    });
-  const all = [...ok, ...broken];
-  return all.length === 0 ? undefined : all.join(" ");
-}

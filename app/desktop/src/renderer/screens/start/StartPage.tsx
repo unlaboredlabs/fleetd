@@ -483,8 +483,8 @@ function Place({ step, actions }: { step: ComputerStep; actions: StartActions })
           {step.fix}
         </Text>
         <div>
-          <Button variant="primary" disabled={step.trying === true} onClick={actions.onHostedRetry}>
-            {step.trying === true ? "Trying again…" : "Try again"}
+          <Button variant="primary" onClick={actions.onHostedRetry}>
+            Try again
           </Button>
         </div>
       </>

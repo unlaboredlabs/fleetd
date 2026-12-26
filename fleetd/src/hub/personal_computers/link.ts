@@ -25,7 +25,7 @@ import {
   revokePersonalComputer,
   touchPersonalComputerSeen,
 } from "./store.ts";
-import { emitPersonalComputerChanged, runtimeHooks } from "./tools.ts";
+import { emitPersonalComputerChanged } from "./tools.ts";
 
 const HELLO_TIMEOUT_MS = 10_000;
 const STOP_TIMEOUT_MS = 5_000;
@@ -149,11 +149,6 @@ export class PersonalComputerLink {
   isOnline(computerId: string): boolean {
     const entry = this.live.get(computerId);
     return entry !== undefined && entry.state.phase === "linked" && !entry.state.revoked;
-  }
-
-  linkEpoch(computerId: string): number | undefined {
-    const entry = this.live.get(computerId);
-    return entry && entry.state.phase === "linked" && !entry.state.revoked ? entry.epoch : undefined;
   }
 
   liveState(computerId: string): { online: boolean; active?: PersonalComputerActive } {

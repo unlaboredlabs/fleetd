@@ -300,34 +300,20 @@ if [ -n "$run_fleetd" ]; then
   beside fleetd in_fleetd ./node_modules/.bin/tsc-rs -p tsconfig.json
   beside fleetd in_fleetd ./node_modules/.bin/tsc -p tsconfig.json --incremental --tsBuildInfoFile "$tsbuildinfo"
   settle
-  # These trials start hundreds of Git processes. On four cores the controller misses its three-second
-  # frame wait when other files keep filling the pool during its last test. Run the trials together, then
-  # refill the workers for the rest. Keep Bun's own file discovery for a full run.
   workers=$(in_fleetd bun scripts/run_tests.ts workers "$tmp/stat") || workers=1
   echo "==> fleetd: $workers test files at once"
   bun_test() { in_fleetd bun scripts/run_tests.ts run "$tmp/late" "$@"; }
-  trial_files=(./test/bench_control.test.ts ./test/bench_witness/trial.test.ts ./test/offline_bench_train_private.test.ts)
-  trials=()
-  rest=()
+  # Slowest first, so no long one is left to run alone at the end. The files named are the ones to run; none: all of them.
+  # SQLite's temp files (a big sort's spill) in /var/tmp, on the machine's disk: never /tmp, which may be held in memory.
+  all_tests() { SQLITE_TMPDIR=${SQLITE_TMPDIR:-/var/tmp} bun_test --parallel="$workers" --timings=test/timings.json "$@"; }
+  picked_tests() { all_tests "${fleetd_tests[@]}"; }
   if [ "${fleetd_tests[*]}" = all ]; then
-    trials=("${trial_files[@]}")
-    for file in "${trials[@]}"; do rest+=("--path-ignore-patterns=${file#./}"); done
+    step fleetd all_tests
   elif [ ${#fleetd_tests[@]} -eq 0 ]; then
     echo "==> fleetd: no test reaches the change (scripts/check.sh fleetd runs them all)"
   else
     echo "==> fleetd: the ${#fleetd_tests[@]} test files nearest the change; CI runs $fleetd_left more it reaches (scripts/check.sh fleetd runs every test here)"
-    for file in "${fleetd_tests[@]}"; do
-      if [[ " ${trial_files[*]} " == *" $file "* ]]; then trials+=("$file"); else rest+=("$file"); fi
-    done
-  fi
-  # SQLite's temp files (a big sort's spill) in /var/tmp, on the machine's disk: never /tmp, which may be held in memory.
-  if [ ${#trials[@]} -gt 0 ]; then
-    SQLITE_TMPDIR=${SQLITE_TMPDIR:-/var/tmp} step fleetd bun_test --parallel="$workers" "${trials[@]}"
-  fi
-  if [ ${#rest[@]} -gt 0 ]; then
-    # Slowest first, so no long one is left to run alone at the end.
-    picked_tests() { bun_test --parallel="$workers" --timings=test/timings.json "${rest[@]}"; }
-    SQLITE_TMPDIR=${SQLITE_TMPDIR:-/var/tmp} step fleetd picked_tests
+    step fleetd picked_tests
   fi
 fi
 
