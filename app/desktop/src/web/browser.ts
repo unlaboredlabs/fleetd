@@ -99,6 +99,7 @@ export const browserDeps = (version: string): WebDeps => ({
   },
   random: (bytes) => crypto.getRandomValues(new Uint8Array(bytes)),
   storage: window.localStorage,
+  leaving: (run) => window.addEventListener("pagehide", run),
   platform: platformOf((navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform ?? navigator.platform),
   version,
 });
