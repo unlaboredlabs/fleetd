@@ -73,10 +73,12 @@ describe("the phone's orders board and Status", () => {
     ["task.started", { taskId: "T1", workstreamId: "W1" }, A, ["board ada"]],
     ["task.running", { taskId: "T1", workstreamId: "W1" }, A, ["board ada"]],
     // The machine an agent ran on need not be its bot's.
-    ["task.completed", { taskId: "T2", workstreamId: "W2" }, { machineId: "elsewhere" }, ["board bo"]],
+    // And a blocked bot's agents say it may be blocked no more.
+    ["task.completed", { taskId: "T2", workstreamId: "W2" }, { machineId: "elsewhere" }, ["board bo", "status all"]],
+    ["task.started", { taskId: "T2", workstreamId: "W2" }, B, ["board bo", "status all"]],
     ["task.failed", { taskId: "T1", workstreamId: "W1" }, A, ["board ada"]],
     ["task.cancelled", { taskId: "T1", workstreamId: "W1" }, A, ["board ada"]],
-    ["task.started", { taskId: "T8", workstreamId: "W8" }, {}, ["board all"]],
+    ["task.started", { taskId: "T8", workstreamId: "W8" }, {}, ["board all", "status all"]],
     ["machine.offline", {}, { machineId: "m1" }, ["status all"]],
     ["machine.online", {}, { machineId: "m1" }, ["status all"]],
     ["usage.breaker", {}, A, ["status all"]],
@@ -108,11 +110,22 @@ describe("the phone's orders board and Status", () => {
     p.session.stop();
   });
 
+  it("clears a bot's block once an agent of its starts, though its lead stays idle", async () => {
+    const p = await open();
+    p.event("machine.online", {}, { machineId: "m1" });
+    await p.answer("status_get", { rows: [{ ...row(A, "This workspace has no plan or credits"), blockedFix: "billing" }, row(B)] });
+    expect(p.session.state.blocks?.["m1/ada"]?.fix).toBe("billing");
+    p.event("task.started", { taskId: "T1", workstreamId: "W1" }, A);
+    await p.answer("status_get", { rows: [row(A), row(B)] });
+    expect(p.session.state.blocks).toEqual({});
+    p.session.stop();
+  });
+
   it("asks once more for all that changed while a read was on its way, never twice at once", async () => {
     const p = await open();
     for (let i = 0; i < 20; i++) p.event("task.running", { taskId: "T1", workstreamId: "W1" }, A);
     p.event("task.running", { taskId: "T2", workstreamId: "W2" }, B);
-    expect(p.asked()).toEqual(["board ada"]);
+    expect(p.asked()).toEqual(["board ada", "status all"]);
     await p.answer("orders_board", { orders: [order("W1", A)] }, A);
     expect(p.asked()).toEqual(["board ada", "board bo"]);
     await p.answer("orders_board", { orders: [order("W1", A)] }, A);
@@ -124,7 +137,7 @@ describe("the phone's orders board and Status", () => {
   it("reads them all when more than three bots changed, or a bot's own read is refused", async () => {
     const p = await open();
     for (const ref of [A, B, C, D, E]) p.event("workstream.created", { workstreamId: `W-${ref.projectId}` }, ref);
-    expect(p.asked()).toEqual(["board ada"]);
+    expect(p.asked()).toEqual(["board ada", "status all"]);
     await p.answer("orders_board", { orders: [] }, A);
     expect(p.asked()).toEqual(["board all"]);
     await p.answer("orders_board", { orders: ORDERS });

@@ -7,7 +7,7 @@ import { previewOf } from "./chatView";
 import { sealKey } from "./claude";
 import { botStage, cardOpen, chatItems, emptyChat, googleAsk, hasHidden, blockedStatus, isArchived, isChatVisible, leadLaneId, leadStart, notSent, QUESTIONS_DISMISS, questionsWait, rowSay, shellWord, stoppedOf, tilde, type BotStage, type Chat, type ChatItem, type ChatMessage, type CommandApprovalItem, type GoogleAsk, type HubError, type HumanRequest, type LeadStart, type ModelStop, type PersonRef, type ProjectChatState, type ProjectSummary, type Proposal, waitsOnYou, type Block, type RowLine, type Waiting } from "./desktop";
 import { unreadCount, type Prefs } from "./prefs";
-import { keyOf, refOf, newerCopy, sameJson, sayable, type Key, type State } from "./store";
+import { keyOf, newerCopy, sameJson, sayable, type Key, type State } from "./store";
 
 let lastStarts: Readonly<Record<string, LeadStart>> = {};
 /** Where each lead's start stands, by lane: the same object until one changes, as the lanes say more many times a second. */
@@ -102,13 +102,7 @@ export const waitsOnMe = (chat: ProjectChatState | undefined, me: string | undef
 /** Where a stop ends when it isn't on this app's Connect a model, which takes only the workspace's keys: a person's own sign-in. */
 export const endsElsewhere = (stop: ModelStop): string | undefined => (stop.person === undefined ? undefined : "Sign in again in fleetd on a computer.");
 
-type WaitState = Pick<State, "chatStates"> & Partial<Pick<State, "requests" | "me" | "admin" | "blocks" | "billingHeld" | "machines">>;
-
-/** What blocks a bot, as Status said it; a billing hold is over from the moment its lead is seen to start. */
-const blockIn = (s: Partial<Pick<State, "blocks" | "billingHeld">>, key: Key): Block | undefined => {
-  const block = s.blocks?.[key];
-  return block?.fix === "billing" && s.billingHeld?.[leadLaneId(refOf(key))] === undefined ? undefined : block;
-};
+type WaitState = Pick<State, "chatStates"> & Partial<Pick<State, "requests" | "me" | "admin" | "blocks" | "machines">>;
 
 /** Whether some secret has no field on the phone: neither the workspace nor its machine gives a key to seal it with. */
 const onDesktop = (r: HumanRequest, machines: State["machines"] = []): boolean => r.secureInput?.signIn === undefined && (r.secret === undefined || sealKey(r.secret, machines) === undefined);
@@ -126,7 +120,7 @@ export const waitingOn = (s: WaitState, key: Key, open = s.requests?.filter((r) 
     requests: open,
     elsewhere: (r) => onDesktop(r, s.machines),
     toMerge: chat?.toMerge,
-    block: blockIn(s, key),
+    block: s.blocks?.[key],
     admin: s.admin === true,
   });
 };
@@ -293,7 +287,7 @@ export const lists = (s: Pick<State, "projects" | "chatStates" | "requests" | "b
         project,
         archived: isArchived(project),
         waiting: waitingAs(waitingOn(s, key, open)),
-        block: blockIn(s, key),
+        block: s.blocks?.[key],
         stopped: stoppedOf(chat)?.line,
         status: (blocked ? blockedStatus(held) : undefined) ?? chat?.status?.line,
         working: !blocked && chat?.leadWorking === true,

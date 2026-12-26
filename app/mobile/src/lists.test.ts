@@ -448,6 +448,21 @@ describe("chatList indexing and preview cache", () => {
     expect(row("connect_model", true)).toEqual([undefined, { text: "" }]);
   });
 
+  it("says what blocks a bot behind its question once that is put away", () => {
+    const projectRef = { machineId: "m1", projectId: "shop" };
+    const chat = { projectRef, lastSeq: 1, leadWorking: false, needsYou: true } as unknown as ProjectChatState;
+    const asks = reduce({ ...initial({ phase: "live", hub: "http://devbox:4790", protocol: 1 }), admin: true, requests: [], projects: { "m1/shop": proj("shop", "Shop") }, chatStates: { "m1/shop": chat } }, {
+      t: "status", rows: [{ projectRef, title: "Shop", asOf: AT, agentsRunning: 0, state: "waiting_on_you", blockedFix: "billing", blockedReason: "This workspace has no plan or credits" }] as never,
+    });
+    const row = (state: typeof asks) => {
+      const [r] = chatList(state, noPrefs, "all", []) ?? [];
+      return r && [rowDot(r), rowLine(r)];
+    };
+    expect(row(asks)).toEqual(["needsYou", { text: "Waiting for your reply", tone: "want" }]);
+    const away = { ...asks, chatStates: { "m1/shop": { ...chat, needsYou: false } } };
+    expect(row(away)).toEqual(["needsYou", { lead: "Blocked:", text: "This workspace has no plan or credits", tone: "want" }]);
+  });
+
   it("sends only a workspace key's stop to this app's own page of keys: a person's sign-in is renewed on a computer", () => {
     const stop = { why: "signed_out" as const, provider: "claude", line: "Claude sign-in ended" };
     expect(endsElsewhere(stop)).toBeUndefined();

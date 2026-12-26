@@ -462,6 +462,16 @@ const withLiveHolds = (held: State["billingHeld"], live: State["leadActivity"]):
   return next;
 };
 
+/** The blocks without the billing one of a bot whose lead is seen to start: that is over before Status is read again. */
+const withLiveBlocks = (blocks: Readonly<Record<Key, Block>>, live: State["leadActivity"]): Readonly<Record<Key, Block>> => {
+  let next = blocks;
+  for (const [key, block] of Object.entries(blocks)) {
+    const activity = block.fix === "billing" ? live[leadLaneId(refOf(key))] : undefined;
+    if (activity !== undefined && leadRun(true, activity) !== "blocked") next = without(next, key);
+  }
+  return next;
+};
+
 export const reduce = (s: State, a: Action): State => {
   switch (a.t) {
     case "frame":
@@ -561,16 +571,17 @@ export const reduce = (s: State, a: Action): State => {
     case "status": {
       const blocked = Object.fromEntries(a.rows.filter((r) => r.state === "blocked").map((r) => [keyOf(r.projectRef), r.blockedReason ?? ""]));
       const holds: Record<string, Activity> = {};
-      const blocks: Record<Key, Block> = {};
+      const said: Record<Key, Block> = {};
       for (const row of a.rows) {
         const block = blockOf(row);
         // The same object while it says the same, so its row draws nothing again.
-        if (block !== undefined) blocks[keyOf(row.projectRef)] = sameJson(block, s.blocks?.[keyOf(row.projectRef)]) ? s.blocks![keyOf(row.projectRef)]! : block;
+        if (block !== undefined) said[keyOf(row.projectRef)] = sameJson(block, s.blocks?.[keyOf(row.projectRef)]) ? s.blocks![keyOf(row.projectRef)]! : block;
         if (row.state !== "blocked" || row.blockedFix !== "billing") continue;
         const reason = row.blockedReason ?? "";
         holds[leadLaneId(row.projectRef)] = { kind: "starting", text: reason, failed: { reason } };
       }
       const billingHeld = withLiveHolds(holds, s.leadActivity) ?? holds;
+      const blocks = withLiveBlocks(said, s.leadActivity);
       const moved = Object.fromEntries(a.rows.filter((r) => r.leadMoved === true).map((r) => [keyOf(r.projectRef), true as const]));
       const usagePaused = Object.fromEntries(a.rows.flatMap((r) => (r.state === "blocked" && r.usagePausedOn !== undefined ? [[keyOf(r.projectRef), r.usagePausedOn] as const] : [])));
       return sameJson(blocked, s.blocked) && sameJson(blocks, s.blocks) && sameJson(billingHeld, s.billingHeld ?? {}) && sameJson(moved, s.moved) && sameJson(usagePaused, s.usagePaused) ? s : { ...s, blocked, blocks, billingHeld, moved, usagePaused };
@@ -688,7 +699,7 @@ const applyFrame = (s: State, frame: HubFrame, nowMs: number): State => {
           else since[lane.laneId] = ms;
         }
       }
-      return { ...s, leadActivity: next, leadActivitySince: since, billingHeld: withLiveHolds(s.billingHeld, next), skewMs };
+      return { ...s, leadActivity: next, leadActivitySince: since, billingHeld: withLiveHolds(s.billingHeld, next), ...(s.blocks === undefined ? {} : { blocks: withLiveBlocks(s.blocks, next) }), skewMs };
     }
     case "browser_frame":
     case "screen_thumb":
