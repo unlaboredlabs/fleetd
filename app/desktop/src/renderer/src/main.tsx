@@ -8,6 +8,7 @@ import { Boundary, reportError } from "./Boundary";
 import { followClock } from "../../shared/clock";
 import { FIRST_HUB } from "../../shared/hubs";
 import { createHubSet } from "./data/hubs";
+import { leaveDrafts } from "../screens/chat/drafts";
 import { HubsProvider } from "./data/react";
 import "./styles.css";
 // Every page answers whether it holds what a reload would lose, from its first paint (the quiet install asks).
@@ -51,7 +52,7 @@ window.addEventListener("unhandledrejection", (e) => reportError("Unhandled reje
 // top-level await, which would split its modules into many chunks to load before the first paint). Should it ever say
 // none, the first hub stands in until the set's own list() answers.
 const initial = window.fleetd.hubs.initial;
-const hubs = createHubSet(window.fleetd, initial.length > 0 ? initial : [{ id: FIRST_HUB, label: "" }]);
+const hubs = createHubSet(window.fleetd, initial.length > 0 ? initial : [{ id: FIRST_HUB, label: "" }], undefined, leaveDrafts);
 const first = hubs.getState().hubs[0]?.layer;
 // Settings' palette commands, a chunk of their own: loaded once the first chat has shown so they never share its first load.
 const settingsCommands = () => void import("../screens/settings/commands").then((m) => first !== undefined && m.registerSettingsCommands(first));
