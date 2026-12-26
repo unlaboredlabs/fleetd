@@ -14,6 +14,9 @@ export function leadMovedPrompt(opts: { noRepo?: boolean } = {}): string {
   return "You moved to another computer, with a fresh clone of the bot's repos and this conversation as it was. Unpushed edits, local tools and files outside the repos stayed on the previous computer. If the move cut off your last reply, answer the message it was for.";
 }
 
+/** The line a lead's first turn after it moved opens with (kept for backwards compatibility with earlier cloud code). */
+export const movedLine = (_machine?: string) => leadMovedPrompt();
+
 /** @deprecated Moves emit transient Activity (`LEAD_MOVED_ACTIVITY`), not fixed chat lines. */
 export const movedChat = (_machine?: string) => LEAD_MOVED_ACTIVITY;
 

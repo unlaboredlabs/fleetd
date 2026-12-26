@@ -55,6 +55,8 @@ export const ACP_ENV = "FLEETD_ACP";
  * host with no D-Bus session) does so anyway; this asks it outright. */
 export const FILE_STORAGE: [string, string] = ["AGY_ACP_FORCE_FILE_STORAGE", "1"];
 
+/** The agy fleetd was tested with (what a box pins). */
+export const TESTED = "1.6.4";
 
 /** A profile's model that runs any model Antigravity offers (hub/projects/profiles.ts ANTIGRAVITY_MODELS lists the
  * Gemini ones): `antigravity/claude-opus-5-5`. */
