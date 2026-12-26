@@ -50,19 +50,7 @@
 [data-sheet="settings"] [data-screen^="settings.ai"] div:has(> h2) + button {
   margin-right: -8px;
 }
-/* A built-in provider's account, on its own page: its menu at the end of its first line, and its accounts under it to
-   the card's own edge, their words and buttons in line with the rest. */
-[data-paged] > div:has(> [aria-haspopup="menu"]) {
-  position: absolute;
-  top: calc(6px + (var(--leading-md) - var(--control)) / 2);
-  right: -7px;
-}
-[data-paged]:has(> div > [aria-haspopup="menu"]) {
-  grid-template-columns: minmax(0, 1fr);
-}
-[data-paged]:has(> div > [aria-haspopup="menu"]) > div > div:first-child {
-  padding-right: var(--control);
-}
+/* A built-in provider's accounts under its paged row reach to the card's edge (grid layout in groups.module.css). */
 [data-paged] li {
   margin-right: -10px;
   padding-inline: 0;

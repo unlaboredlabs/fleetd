@@ -513,3 +513,26 @@ it("says each person's work waits for their own sign-in before the workspace's C
   await pick(row("claude").querySelector<HTMLElement>("[aria-haspopup='menu']") as HTMLElement, "Remove the API key");
   expect(document.body.textContent).toContain("Each person's work on Claude then runs on their own Claude sign-in, and waits until they have one.");
 });
+
+it("says a failed API key test once per provider, never again in its hint, while keeping passing tests in the hint", async () => {
+  const err = "This key is out of credit: Anthropic said “Credit balance is too low”.";
+  const failedKey = { ...KEYED, lastTest: { at: AT, machineId: "devbox", ok: false, error: err } };
+  claude = { ...claude, hubApi: failedKey };
+  google = { ...google, teamKey: failedKey };
+  openai = { ...openai, teamKey: failedKey };
+  xai = { ...xai, teamKey: failedKey };
+  await render();
+  for (const company of ["claude", "google", "openai", "xai"]) {
+    const text = row(company).textContent;
+    expect(text.split(err).length - 1).toBe(1);
+    const hint = row(company).querySelector("[data-hint]")?.textContent ?? "";
+    expect(hint).toContain("Stored encrypted on devbox.");
+    expect(hint).not.toContain("Failed on");
+    expect(hint).not.toContain(err);
+  }
+  const passedKey = { ...KEYED, lastTest: { at: AT, machineId: "devbox", ok: true } };
+  claude = { ...claude, hubApi: passedKey };
+  dom.remount();
+  await render();
+  expect(row("claude").querySelector("[data-hint]")?.textContent).toContain("Worked on devbox");
+});
