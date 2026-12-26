@@ -23,6 +23,7 @@ import { SessionService } from "../../src/node/sessions/index.ts";
 import { Keeper } from "../../src/node/share/keep.ts";
 import { Storage } from "../../src/node/storage.ts";
 import { uploads } from "../../src/node/uploads.ts";
+import { keptFile, keptText, readKept } from "../../src/shared/share_kept.ts";
 import { publicKeyOf } from "../../src/shared/sealed_box.ts";
 import { checkedTo, isBuild, sha256Hex } from "../../src/update/index.ts";
 import { tempHome } from "../helpers.ts";
@@ -245,9 +246,17 @@ test("what the node looks at every few seconds and every minute, it looks at off
   if (linux) writeFileSync(join(run, "owner.json"), JSON.stringify({ ...ownerOf(process.pid)!, boot: "an earlier one" }));
   const hub = async (_thread: string, _cwd: string, _op: string, args: Record<string, unknown>) => ({ bytes: Number(args.offset ?? 0) + Buffer.from(String(args.dataB64 ?? ""), "base64").length });
   const keeper = new Keeper(join(home, "hosts"), { now: Date.now, boxed: () => false });
+  // A port whose server fleetd started, one whose server isn't found yet, and one whose link ended.
+  const kept = (session: string) => keptFile(join(home, "hosts", session));
+  const untilMs = Date.now() + 60_000;
+  const server = Bun.spawn(["sleep", "60"], { detached: true, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+  cleanups.push(() => server.kill("SIGKILL"));
+  const { pid } = server;
+  writeFileSync(kept("s1"), keptText([{ port: 4173, untilMs, group: { pid, pgid: pid }, owned: true }, { port: 4174, untilMs }]));
+  writeFileSync(kept("s2"), keptText([{ port: 4175, untilMs: 1 }]));
   const made = await onTheLoop(undefined, async () => {
     await keeper.tick();
-    await keeper.sync([]);
+    await keeper.sync([4173, 4174].map((port) => ({ thread: "s1", port, untilMs: untilMs + 1 })));
     expect(await uploads(home)).toBe(2);
     await new DiskRecordings(join(home, "browser", "recordings"), hub, () => undefined, [1280, 800]).sweep([], Date.now());
     await new DiskDesktopRecordings(join(home, "desktop", "recordings"), hub, () => undefined).sweep([], Date.now());
@@ -257,5 +266,7 @@ test("what the node looks at every few seconds and every minute, it looks at off
   await storage.close();
   db.close();
   expect(made).toEqual([]);
+  expect(readKept(readFileSync(kept("s1"), "utf8"))).toMatchObject([{ port: 4173, untilMs: untilMs + 1, owned: true, group: { pid } }, { port: 4174, untilMs: untilMs + 1 }]);
+  expect(existsSync(kept("s2"))).toBe(false);
   for (const dir of [...waiting, old, ...(linux ? [run] : [])]) expect([dir, existsSync(dir)]).toEqual([dir, false]);
 });

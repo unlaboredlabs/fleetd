@@ -6,15 +6,17 @@
 // session's kept file as fleetd's own (`owned`), so every sweep spares it while its link is open, and the keeper
 // (./keep.ts) stops that group, and only that group, once the link ends, the session still running or not.
 import { spawn } from "node:child_process";
-import { closeSync, existsSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, openSync, writeFileSync } from "node:fs";
+import { readFile, rm } from "node:fs/promises";
 import net from "node:net";
 import { join } from "node:path";
-import { keptFile, keptText, readKept } from "../../shared/share_kept.ts";
+import { keptFile, type KeptPort, keptText, readKept } from "../../shared/share_kept.ts";
 import { homeVars } from "../agent_home.ts";
 import { agentScoreLine } from "../oom.ts";
 import { boxOf } from "../place/index.ts";
 import { statOf } from "../runner/procs.ts";
 import { current, hostScope, spawnScoped } from "../runner/scope.ts";
+import { inOrder, writeFresh } from "../secrets/files.ts";
 import { nowIso } from "../util.ts";
 
 /** How long a start waits for its port to answer before it says it doesn't yet. */
@@ -85,15 +87,28 @@ function baseEnv(): Record<string, string> {
 /** Where a started server's output goes: beside the session's kept file. */
 export const serveLog = (hosts: string, thread: string, port: number) => join(hosts, `${thread}.port-${port}.log`);
 
+/** The ports a kept file names; none where there is no file. */
+export const keptIn = (file: string): Promise<KeptPort[]> => readFile(file, "utf8").then(readKept, () => []);
+
+/** Makes a kept file say what `change` makes of the ports it names now, one change at a time and off the event loop. */
+export const changeKept = (file: string, change: (is: KeptPort[]) => KeptPort[]): Promise<void> =>
+  inOrder(`the ports of ${file}`, async () => {
+    const is = await keptIn(file);
+    const before = keptText(is);
+    const now = change(is);
+    if (!now.length) await rm(file, { force: true });
+    // No sessions' folder: nothing to keep it for.
+    else if (keptText(now) !== before) await writeFresh(file, keptText(now)).catch((e: NodeJS.ErrnoException) => e.code === "ENOENT" || Promise.reject(e));
+  });
+
 /** Records the group fleetd started for `port` in `thread`'s kept file, as fleetd's own, until `untilMs`. */
-export function recordOwned(hosts: string, thread: string, port: number, untilMs: number, pid: number): void {
-  const file = keptFile(join(hosts, thread));
-  let ports = existsSync(file) ? readKept(readFileSync(file, "utf8")) : [];
+export async function recordOwned(hosts: string, thread: string, port: number, untilMs: number, pid: number): Promise<void> {
   const st = statOf(pid);
   const group = { pid, pgid: st?.pgid ?? pid, ...(st?.start !== undefined ? { start: st.start } : {}) };
-  const until = ports.find((p) => p.port === port)?.untilMs ?? untilMs;
-  ports = [...ports.filter((p) => p.port !== port), { port, untilMs: until, group, owned: true }];
-  writeFileSync(file, keptText(ports), { mode: 0o600 });
+  await changeKept(keptFile(join(hosts, thread)), (is) => {
+    const until = is.find((p) => p.port === port)?.untilMs ?? untilMs;
+    return [...is.filter((p) => p.port !== port), { port, untilMs: until, group, owned: true }];
+  });
 }
 
 /** Checks `c.port`, and when it doesn't answer and `c.start` asks, starts `c.command` in `c.cwd` and waits for it. */
@@ -116,7 +131,7 @@ export async function serve(hosts: string, c: ServeCall, waitMs = ANSWER_WAIT_MS
     child.unref();
     const pid = child.pid;
     if (pid === undefined) return { answering: false, log, why: "The command didn't start." };
-    recordOwned(hosts, c.thread, c.port, c.untilMs ?? Date.now() + ANSWER_WAIT_MS, pid);
+    await recordOwned(hosts, c.thread, c.port, c.untilMs ?? Date.now() + ANSWER_WAIT_MS, pid);
     console.log(`${nowIso()} INFO fleetd started a shared port's server {"sessionId":"${c.thread}","port":${c.port},"pid":${pid}}`);
   } finally {
     closeSync(fd);

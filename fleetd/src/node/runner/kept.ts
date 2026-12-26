@@ -9,7 +9,7 @@ import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { keptFile, readKept, type KeptGroup } from "../../shared/share_kept.ts";
 import { SESSION_MARKER } from "./host/reaper.ts";
-import { readRegistration } from "./host.ts";
+import { readRegistration, type Registration } from "./host.ts";
 import { argsAndEnv, descendants, markerSession, spareGroups, statOf, table } from "./procs.ts";
 
 const linux = process.platform === "linux";
@@ -131,9 +131,9 @@ export function serves(root: number): boolean {
   return server(root);
 }
 
-/** The groups never kept for `dir`'s session: its claude's and its host's, whose sparing would keep the agent itself. */
-export function neverKept(dir: string): Set<number> {
-  const r = readRegistration(dir);
+/** The groups never kept for the session registered as `r`: its claude's and its host's, whose sparing would keep the
+ * agent itself. */
+export function neverKept(r: Registration | undefined): Set<number> {
   const own = statOf(process.pid)?.pgid;
   return new Set([r?.pid, r?.hostPid, own, 0, 1].filter((n): n is number => n !== undefined));
 }
@@ -151,7 +151,7 @@ export function keptGroups(sources: KeptSource[], now = Date.now()): Set<number>
     }
     const ports = readKept(text).filter((p) => p.untilMs > now);
     if (!ports.length) continue;
-    const never = neverKept(s.dir);
+    const never = neverKept(readRegistration(s.dir));
     let own: number[] | undefined;
     for (const p of ports) {
       if (p.group) {

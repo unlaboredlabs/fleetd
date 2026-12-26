@@ -3,7 +3,7 @@
 // ends and the preview still opens; the server dies, `share_link_open` says the preview stopped instead of opening a
 // dead page, and a person's Restart runs the command again; the order closes, and fleetd stops that server, and only it.
 // The workspace is the hub's own code, the devbox the node's (node/share serve.ts, keep.ts, and the dial-back).
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import type { Server } from "bun";
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -120,15 +120,47 @@ test("a server fleetd started stays kept while the workspace's lists overtake ea
     return { pid: child.pid, link: { thread: THREAD, port, untilMs: t.clock.now() + 60_000 } };
   }) as [{ pid: number; link: KeptLink }, { pid: number; link: KeptLink }];
   const starts = ({ pid, link }: typeof first) => recordOwned(t.hosts, THREAD, link.port, link.untilMs, pid);
-  starts(first);
+  await starts(first);
   const older = t.keeper.sync([]);
   const newer = t.keeper.sync([first.link, second.link]);
   // Recorded between the look into the sessions' folder and what is made of it.
-  starts(second);
-  await Promise.all([older, newer]);
+  await Promise.all([older, newer, starts(second)]);
   for (const { pid, link } of [first, second]) {
     const kept = recorded(link.port)!;
     expect(kept).toMatchObject({ untilMs: link.untilMs, owned: true, group: { pid } });
+    expect(groupAlive(kept.group!)).toBe(true);
+  }
+});
+
+test("a list overtaken while it stops a server leaves the newer one's ports alone", async () => {
+  const server = (script: string) => {
+    const child = Bun.spawn(["sh", "-c", script], { detached: true, stdin: "ignore", stdout: "pipe", stderr: "ignore" });
+    started.push(child.pid);
+    return child;
+  };
+  const slow = server("trap '' TERM; echo up; while :; do sleep 0.05; done");
+  await slow.stdout.getReader().read();
+  const [other, again] = [server("exec sleep 60"), server("exec sleep 60")];
+  const link = (port: number): KeptLink => ({ thread: THREAD, port, untilMs: t.clock.now() + 60_000 });
+  const record = (port: number, pid: number) => recordOwned(t.hosts, THREAD, port, link(port).untilMs, pid);
+  await record(4173, slow.pid);
+  await record(4174, other.pid);
+  const stopping = Promise.withResolvers<void>();
+  const said = spyOn(console, "log").mockImplementation((line: string) => void (line.includes(`"pgid":${slow.pid}`) && stopping.resolve()));
+  try {
+    // The older list ends both links, and is still stopping the first server as that one is started again.
+    const older = t.keeper.sync([]);
+    await stopping.promise;
+    await record(4173, again.pid);
+    await t.keeper.sync([link(4173), link(4174)]);
+    process.kill(-slow.pid, "SIGKILL");
+    await older;
+  } finally {
+    said.mockRestore();
+  }
+  for (const [port, { pid }] of [[4173, again], [4174, other]] as const) {
+    const kept = recorded(port)!;
+    expect(kept).toMatchObject({ owned: true, group: { pid } });
     expect(groupAlive(kept.group!)).toBe(true);
   }
 });

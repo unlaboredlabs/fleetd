@@ -6,13 +6,14 @@
 // no longer names, or whose link's end passed, is let go: while the session still runs, its own end takes the server as
 // before; once it has ended, the node stops the group (SIGTERM, then SIGKILL). A machine that shuts down stops it with
 // everything else. A session in a hosted box has no process here: whoever drives the box keeps its server.
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { keptFile, keptText, readKept, type KeptGroup, type KeptLink, type KeptPort } from "../../shared/share_kept.ts";
 import { nowIso } from "../util.ts";
-import { hostAlive, readRegistration } from "../runner/host.ts";
+import { hostAlive, type Registration } from "../runner/host.ts";
 import { groupAlive, keptSourcesOff, listeners, neverKept, sessionOf, type KeptSource } from "../runner/kept.ts";
 import { descendants, statOf, table } from "../runner/procs.ts";
+import { changeKept, keptIn } from "./serve.ts";
 
 /** How often the ports are looked at: ended links' servers stop, groups not found yet are looked for. */
 export const TICK_MS = 5_000;
@@ -52,26 +53,43 @@ export class Keeper {
       const dir = join(this.hosts, session);
       sources.set(session, { session, dir, file: keptFile(dir) });
     }
+    const overtaken = () => this.#newest !== links;
     for (const s of sources.values()) {
-      if (this.#newest !== links) return;
-      const had = this.#read(s);
-      const now = (want.get(s.session) ?? []).map((l): KeptPort => {
-        const old = had.find((p) => p.port === l.port);
-        return { port: l.port, untilMs: l.untilMs, ...(old?.group ? { group: old.group, ...(old.owned ? { owned: true } : {}) } : {}) };
+      const listed = want.get(s.session) ?? [];
+      const names = (p: KeptPort) => listed.some((l) => l.port === p.port);
+      const had = await keptIn(s.file);
+      for (const p of had.filter((p) => !names(p))) {
+        const host = await registrationOf(s.dir);
+        if (overtaken()) return;
+        await this.#letGo(s, p, host);
+      }
+      await changeKept(s.file, (is) => {
+        if (overtaken()) return is;
+        const now = listed.map((l): KeptPort => {
+          const old = is.find((p) => p.port === l.port);
+          return { port: l.port, untilMs: l.untilMs, ...(old?.group ? { group: old.group, ...(old.owned ? { owned: true } : {}) } : {}) };
+        });
+        // One fleetd started since (./serve.ts `recordOwned`) is for the next list to say.
+        const since = is.filter((p) => !names(p) && p.owned && !had.some((h) => h.group?.pid === p.group?.pid));
+        return [...now, ...since];
       });
-      for (const p of had) if (!now.some((n) => n.port === p.port)) await this.#letGo(s, p);
-      if (!now.length || keptText(now) !== keptText(had)) this.#write(s, now);
     }
-    await this.tick();
+    if (!overtaken()) await this.tick();
   }
 
   /** Lets go of the ports whose link ended, and looks for the groups of the rest not found yet. */
   async tick(): Promise<void> {
     const now = this.deps.now();
     for (const s of await keptSourcesOff(this.hosts)) {
-      const ports = this.#read(s);
-      const open = ports.filter((p) => p.untilMs > now);
-      for (const p of ports) if (p.untilMs <= now) await this.#letGo(s, p);
+      const ports = await keptIn(s.file);
+      const was = new Map(ports.map((p) => [keptText([p]), p]));
+      const open: KeptPort[] = [];
+      for (const p of ports) {
+        const host = p.untilMs > now ? undefined : await registrationOf(s.dir);
+        // One listed again since the file was read stays.
+        if (p.untilMs > now || this.#newest?.some((l) => l.thread === s.session && l.port === p.port && l.untilMs > now)) open.push(p);
+        else await this.#letGo(s, p, host);
+      }
       let changed = open.length !== ports.length;
       for (const p of open) {
         if (p.group && groupAlive(p.group)) continue;
@@ -84,25 +102,31 @@ export class Keeper {
         const key = `${s.session} ${p.port}`;
         if (now - (this.#tried.get(key) ?? -Infinity) < FIND_AGAIN_MS || this.deps.boxed(s.session)) continue;
         this.#tried.set(key, now);
-        const group = findGroup(s, p.port);
+        const group = findGroup(s, p.port, await registrationOf(s.dir));
         if (group) {
           p.group = group;
           changed = true;
           console.log(`${nowIso()} INFO a shared port's dev server is kept past its session {"sessionId":"${s.session}","port":${p.port},"pgid":${group.pgid}}`);
         }
       }
-      if (changed) this.#write(s, open);
+      if (!changed) continue;
+      // A port something else changed meanwhile stays as that made it.
+      await changeKept(s.file, (is) =>
+        is.flatMap((q) => {
+          const p = was.get(keptText([q]));
+          return !p ? [q] : open.includes(p) ? [p] : [];
+        }),
+      );
     }
   }
 
   /** `p` is no longer kept: its server stops once its session has ended; while the session runs, its end takes it. One
    * fleetd started itself (`owned`: no session's child) stops at once, by its recorded group only. */
-  async #letGo(s: KeptSource, p: KeptPort): Promise<void> {
+  async #letGo(s: KeptSource, p: KeptPort, r: Registration | undefined): Promise<void> {
     this.#tried.delete(`${s.session} ${p.port}`);
     const owned = p.owned && p.group && groupAlive(p.group) ? p.group : undefined;
-    const r = readRegistration(s.dir);
     if (!owned && r && hostAlive(r)) return;
-    const g = owned ?? (p.group && groupAlive(p.group) ? p.group : this.deps.boxed(s.session) ? undefined : findGroup(s, p.port));
+    const g = owned ?? (p.group && groupAlive(p.group) ? p.group : this.deps.boxed(s.session) ? undefined : findGroup(s, p.port, r));
     if (!g) return;
     const under = this.#stopping.get(g.pgid);
     if (under) return under;
@@ -110,37 +134,22 @@ export class Keeper {
     this.#stopping.set(g.pgid, run);
     await run;
   }
-
-  #read(s: KeptSource): KeptPort[] {
-    try {
-      return readKept(readFileSync(s.file, "utf8"));
-    } catch {
-      return [];
-    }
-  }
-
-  #write(s: KeptSource, ports: KeptPort[]): void {
-    if (!ports.length) {
-      rmSync(s.file, { force: true });
-      return;
-    }
-    if (!existsSync(this.hosts)) return;
-    writeFileSync(s.file, keptText(ports), { mode: 0o600 });
-  }
 }
 
+/** `readRegistration` (../runner/host.ts), off the event loop. */
+const registrationOf = (dir: string): Promise<Registration | undefined> =>
+  readFile(join(dir, "host.json"), "utf8").then((text) => JSON.parse(text) as Registration).catch(() => undefined);
+
 /** The group listening on `port` that session `s` started, if one does: on Linux a listener carrying the session's
- * marker, on macOS (no environment to read) one under the session's host while it runs. Never claude's or the host's own. */
-export function findGroup(s: KeptSource, port: number): KeptGroup | undefined {
+ * marker, on macOS (no environment to read) one under the session's host while it runs. Never claude's or the host's own
+ * (`r`: the session's registration). */
+export function findGroup(s: KeptSource, port: number, r: Registration | undefined): KeptGroup | undefined {
   const procs = table();
   let own: number[];
   if (linux) own = procs.filter((p) => !p.zombie && sessionOf(p.pid) === s.session).map((p) => p.pid);
-  else {
-    const r = readRegistration(s.dir);
-    own = r && hostAlive(r) ? descendants(procs, r.hostPid).map((p) => p.pid) : [];
-  }
+  else own = r && hostAlive(r) ? descendants(procs, r.hostPid).map((p) => p.pid) : [];
   if (!own.length) return undefined;
-  const never = neverKept(s.dir);
+  const never = neverKept(r);
   for (const pid of listeners(port, linux ? own : undefined)) {
     if (!own.includes(pid)) continue;
     const st = statOf(pid);
