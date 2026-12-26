@@ -54,6 +54,14 @@ impl State {
         }
     }
 
+    /// The version a restart brings.
+    pub fn ready(&self) -> Option<&str> {
+        match &self.step {
+            Step::Ready(version) => Some(version),
+            _ => None,
+        }
+    }
+
     /// What there is to say, and the button under it.
     fn words(&self) -> (String, Option<(&'static str, Ask)>) {
         let check = Some(("Check for updates", Ask::Check));

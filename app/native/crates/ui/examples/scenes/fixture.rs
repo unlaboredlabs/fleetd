@@ -408,6 +408,11 @@ pub const ALL: &[crate::Scene] = &[
         });
     }),
     ("typical", |s| *s = load("typical", "storefront")),
+    // Four bots wait on someone, as on a morning.
+    ("needs", |s| {
+        *s = load("typical", "storefront");
+        s.bots.iter_mut().take(4).for_each(|b| b.needs_you = true);
+    }),
     ("long", |s| *s = load("chat-long", "storefront")),
     // `bench/answers.ts` writes it.
     ("answers", |s| {

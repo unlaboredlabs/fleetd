@@ -65,6 +65,24 @@ const STEP: f64 = 1.0 / 120.0;
 pub const LARGE: f64 = 80.0;
 const SMALL: f64 = 44.0;
 
+/// How long one in a list moves with its bot's news, and what it takes to come to rest after it.
+const NEWS: f64 = 8.0;
+const REST: f64 = 1.5;
+
+/// One turn of what a mood does over and over: from which second of its loops, and for how long.
+fn once(mood: Mood) -> (f64, f64) {
+    match mood {
+        // One hop: the crouch before it, and the landing.
+        Mood::Needs => (2.9, 1.95),
+        Mood::Working => (0.0, 4.4),
+        Mood::Thinking => (0.0, 3.8),
+        Mood::Done => (0.0, 5.0),
+        // The sigh.
+        Mood::Error => (3.0, 3.0),
+        Mood::Idle | Mood::Asleep | Mood::Waking => (0.0, 4.4),
+    }
+}
+
 /// The part of the 100 box a face shows.
 pub const CROP: [f64; 3] = [10.0, 14.6, 80.0];
 
@@ -298,6 +316,8 @@ pub struct Rig {
     glance_end: f64,
     next_glance: f64,
     awake: f64,
+    /// Until when it does what its mood does. Then it keeps the pose, which says the mood by itself.
+    stirs: f64,
     since: f64,
     eye_k: f64,
     gap_k: f64,
@@ -332,6 +352,7 @@ impl Rig {
             glance_end: -1.0,
             next_glance: 0.0,
             awake: -1.0,
+            stirs: -1.0,
             since: -1.0,
             eye_k: 1.0 + 0.2 * o,
             gap_k: 1.0 + 0.05 * o,
@@ -344,6 +365,9 @@ impl Rig {
         rig.next_blink = 1.0 + rig.random.next() * 2.0;
         rig.next_glance = 2.5 + rig.random.next() * 3.0;
         rig.x = rig.target(&pose_of(mood), false);
+        if mood != Mood::Idle {
+            rig.stir(NEWS);
+        }
         rig
     }
 
@@ -373,7 +397,17 @@ impl Rig {
 
     /// It moves now, or is about to.
     pub fn awake(&self, calm: bool) -> bool {
-        self.t < self.awake || (!calm && (self.solo || self.mood != Mood::Idle))
+        self.t < self.awake || (!calm && self.solo)
+    }
+
+    fn stir(&mut self, seconds: f64) {
+        self.stirs = self.t + seconds;
+        self.awake = self.stirs + REST;
+    }
+
+    /// A large one always does, an idle one whenever it is awake.
+    fn stirring(&self) -> bool {
+        self.solo || self.mood == Mood::Idle || self.t < self.stirs
     }
 
     /// Only the targets change, and the body takes a nudge.
@@ -383,9 +417,14 @@ impl Rig {
         }
         self.mood = mood;
         self.since = self.t;
-        self.awake = self.t + if calm { 0.6 } else { 2.5 };
         if calm {
+            self.awake = self.t + 0.6;
             return;
+        }
+        if mood == Mood::Idle {
+            self.awake = self.t + 2.5;
+        } else {
+            self.stir(NEWS);
         }
         for (i, k) in pose_of(mood).kick.iter().enumerate() {
             self.v[i] += k * if i == LIFT { self.body } else { 1.0 };
@@ -393,8 +432,18 @@ impl Rig {
         self.next_blink = self.next_blink.min(self.t + 0.8 + self.random.next() * 1.6);
     }
 
-    /// Its turn among a list's idle bots: a blink, a glance, or two blinks.
-    pub fn moment(&mut self) {
+    /// Its turn among a list's resting bots: what its mood does, once; for an idle one a blink, a glance or two blinks.
+    /// Says for how long the others leave it at that: a hop is seen from afar, and one after another costs a picture each
+    /// frame.
+    pub fn moment(&mut self) -> f64 {
+        if self.mood != Mood::Idle {
+            let (from, seconds) = once(self.mood);
+            // It is at rest: its loops can begin anywhere.
+            self.phase = from - self.t;
+            self.next_blink = self.t + self.random.next() * seconds;
+            self.stir(seconds);
+            return seconds + 2.0 * REST;
+        }
         let p = self.random.next();
         let t = self.t + 0.02;
         if p < 0.55 {
@@ -414,6 +463,7 @@ impl Rig {
             self.blink(t + 1.1);
             self.awake = t + 2.3;
         }
+        0.0
     }
 
     fn look_aside(&mut self, t: f64, tall: f64, least: f64, more: f64) {
@@ -436,12 +486,13 @@ impl Rig {
 
     fn step(&mut self, m: &Pose, calm: bool) {
         self.t += STEP;
+        let stirs = self.stirring();
         for i in 0..self.amp.len() {
             if calm {
                 (self.amp[i], self.amp_v[i]) = (0.0, 0.0);
             } else {
-                self.amp_v[i] +=
-                    (AMP.0 * (m.loops[i] - self.amp[i]) - AMP.1 * self.amp_v[i]) * STEP;
+                let to = if stirs { m.loops[i] } else { 0.0 };
+                self.amp_v[i] += (AMP.0 * (to - self.amp[i]) - AMP.1 * self.amp_v[i]) * STEP;
                 self.amp[i] += self.amp_v[i] * STEP;
             }
         }
@@ -464,7 +515,7 @@ impl Rig {
         let open = 1.0 - (self.x[UP] + 0.03).max(self.x[LOW]);
         if let Some((least, most)) = m.blink
             && !calm
-            && (self.solo || self.mood != Mood::Idle)
+            && (self.solo || stirs && self.mood != Mood::Idle)
             && self.t >= self.next_blink
         {
             if open > 0.55 {
@@ -575,6 +626,40 @@ mod tests {
     fn a_bot_lives_on_its_own_from_80_points_on() {
         for (size, solo) in [(20.0, false), (64.0, false), (80.0, true)] {
             assert_eq!(Rig::new(Mood::Idle, size, 1).solo, solo, "{size}");
+        }
+    }
+
+    /// Every mood is still told by its pose at rest, and moves again when its turn comes.
+    #[test]
+    fn a_small_one_rests_in_its_moods_pose_and_does_what_it_does_in_its_turn() {
+        for mood in [
+            Mood::Needs,
+            Mood::Working,
+            Mood::Thinking,
+            Mood::Done,
+            Mood::Error,
+        ] {
+            let mut rig = Rig::new(Mood::Idle, 24.0, 7);
+            rig.turn(mood, false);
+            let most = |rig: &mut Rig, seconds: f64| {
+                let still = pose_of(mood).pose;
+                (0..(seconds * 60.0) as usize).fold(0.0_f64, |most, _| {
+                    rig.advance(1.0 / 60.0, false);
+                    let off = (0..11).map(|i| (rig.x[i] - still[i]).abs());
+                    most.max(off.fold(0.0, f64::max))
+                })
+            };
+            assert!(most(&mut rig, NEWS) > 0.5, "{mood:?} moves with the news");
+            most(&mut rig, REST);
+            assert!(!rig.awake(false), "{mood:?} rests");
+            assert!(most(&mut rig, 5.0) < 0.05, "{mood:?} is still, in its pose");
+            rig.moment();
+            assert!(
+                rig.awake(false) && most(&mut rig, once(mood).1) > 0.5,
+                "{mood:?} has its turn"
+            );
+            most(&mut rig, REST + 0.1);
+            assert!(!rig.awake(false), "{mood:?} rests again");
         }
     }
 }

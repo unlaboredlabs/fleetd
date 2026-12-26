@@ -12,16 +12,17 @@ mod program;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use link::model::{BotId, Command, Conn, Event, SignInStep};
+use link::model::{BotId, Command, Event, SignInStep};
 use rune::{
     App, AppHandle, ColorScheme, KeyEvent, NetworkStatus, PowerEvent, Tx, WakeKey, WindowHandle,
 };
-use rune_notify::Identity;
+use rune_notify::{Identity, Notification, Permission};
 use ui::State;
 use ui::commands;
-use ui::screens::settings;
+use ui::screens::settings::{self, banners, banners::Banners};
 
 use crate::{crash, dirs};
 use notify::Change;
@@ -44,13 +45,14 @@ struct Desk {
     /// How the sidebar stands, as saved.
     shell: String,
     look: ColorScheme,
+    /// The least size the window was given.
+    least: (f32, f32),
     menu: Option<menu::Now>,
     badge: u32,
     seen: Option<(BotId, u64)>,
     notices: notify::Notices,
     /// The end of quiet hours a thread waits for.
     alarm: i64,
-    asked: bool,
     presence: presence::Presence,
     place: place::Place,
     /// When it last moved, until that is saved.
@@ -79,6 +81,9 @@ impl Desk {
         }
     }
 }
+
+/// For what the system says on a thread of its own.
+static APP: OnceLock<AppHandle<State>> = OnceLock::new();
 
 thread_local! {
     static DESK: RefCell<Desk> = RefCell::default();
@@ -133,10 +138,14 @@ pub fn restore(s: &mut State) {
 
 pub fn add(app: App<State>) -> App<State> {
     commands::by_program(program::run);
-    settings::test_by(|| rune_notify::post(&notify::test()));
+    banners::by_program(banners::Program {
+        test: |s| post(s, &notify::test()),
+        allow,
+    });
     let _ = rune_notify::register(&Identity::new(crate::APP_ID, "fleetd native"));
     let handle = app.handle();
     desk(|d| d.app = Some(handle.clone()));
+    let _ = APP.set(handle.clone());
     // Before the app runs, or the Mac loses the click that started it.
     rune_notify::on_click(move |click| {
         let lead = notify::lead(&click);
@@ -165,6 +174,12 @@ pub fn add(app: App<State>) -> App<State> {
                 d.focused = focused;
                 d.presence.focused(focused, tx);
             });
+            if focused {
+                // They may come from its settings.
+                rune_notify::permission(learn);
+            } else {
+                banners::away(s);
+            }
             settle(s, tx);
         })
         .on_open_url(|s, url, _| {
@@ -213,6 +228,7 @@ pub fn ready(window: &WindowHandle) {
         d.app.clone()
     });
     rune_notify::prepare();
+    rune_notify::permission(learn);
     if let Some(app) = app {
         app.update(|s, tx| settle(s, tx));
     }
@@ -262,6 +278,9 @@ pub fn heard(s: &mut State, event: Event, tx: &mut Tx) {
         event => {
             let back = back(&event);
             s.hear(event, tx);
+            if !desk(|d| d.focused) {
+                banners::away(s);
+            }
             settle(s, tx);
             if back && !desk(|d| d.focused) {
                 open();
@@ -280,7 +299,15 @@ fn back(event: &Event) -> bool {
 }
 
 /// Brings what the desktop shows in line with the state. Cheap when nothing changed: it runs on every frame.
-fn settle(s: &State, _tx: &mut Tx) {
+fn settle(s: &State, tx: &mut Tx) {
+    // The main window's, as only that one comes here.
+    let least = s.shell.least();
+    if desk(|d| std::mem::replace(&mut d.least, least)) != least {
+        tx.set_window_size_limits(Some(least), None);
+        if let Some(size) = desk(|d| d.place.narrower(least.0)) {
+            tx.resize_window_instant(size);
+        }
+    }
     let looking = desk(|d| d.focused);
     desk(|d| {
         if d.drafts != s.drafts {
@@ -337,14 +364,6 @@ fn settle(s: &State, _tx: &mut Tx) {
     if desk(|d| std::mem::replace(&mut d.badge, badge)) != badge {
         show_badge(badge);
     }
-
-    // The Mac asks the person once whether we may notify: when there is something to be told about.
-    if MAC
-        && matches!(s.conn, Conn::Live { .. })
-        && !desk(|d| std::mem::replace(&mut d.asked, true))
-    {
-        rune_notify::request_permission(|_| {});
-    }
 }
 
 fn show_badge(count: u32) {
@@ -360,7 +379,7 @@ fn show_badge(count: u32) {
 }
 
 /// Shows what quiet hours held once they are over, and waits for that when they aren't.
-fn release(s: &State, tx: &mut Tx) {
+fn release(s: &mut State, tx: &mut Tx) {
     let now = now();
     let change = desk(|d| d.notices.release(s, d.focused, now));
     tell(s, change);
@@ -384,12 +403,48 @@ fn release(s: &State, tx: &mut Tx) {
     }
 }
 
-fn tell(s: &State, change: Change) {
+fn tell(s: &mut State, change: Change) {
     if !change.remove.is_empty() {
         remove(&change.remove);
     }
     for (id, alert) in &change.post {
-        rune_notify::post(&notify::notification(s, id, alert));
+        post(s, &notify::notification(s, id, alert));
+    }
+    if !change.post.is_empty() {
+        banners::missed(s);
+    }
+}
+
+/// The Mac asks the person with the first one, if they weren't asked before.
+fn post(s: &State, it: &Notification) -> bool {
+    let took = rune_notify::post(it);
+    if s.shell.banners == Banners::Unasked {
+        rune_notify::request_permission(learn);
+    }
+    took
+}
+
+/// Has the system ask. It asks once: after a no, only its settings change that.
+fn allow(s: &mut State) {
+    if s.shell.banners != Banners::Off {
+        rune_notify::request_permission(learn);
+    } else if let Err(e) = rune_notify::open_settings() {
+        crash::log::note(&format!("the notification settings: {e}"));
+    }
+}
+
+/// What the system says of our notifications, on whatever thread it says it. Elsewhere than on a Mac nobody asks, and
+/// a desktop that shows none has no page to send the person to.
+fn learn(permission: Permission) {
+    let banners = match permission {
+        _ if !MAC => return,
+        Permission::NotDetermined => Banners::Unasked,
+        Permission::Denied => Banners::Off,
+        it if it.is_allowed() => Banners::On,
+        _ => Banners::Unknown,
+    };
+    if let Some(app) = APP.get() {
+        app.update(move |s, _| banners::learn(s, banners));
     }
 }
 

@@ -44,6 +44,13 @@ pub fn open(app: App<State>, was: Option<Place>) -> App<State> {
 }
 
 impl Place {
+    /// The size it needs to be `width` points wide, where it is narrower than that.
+    pub fn narrower(&self, width: f32) -> Option<(f32, f32)> {
+        let points = |side: u32| (f64::from(side) / self.scale) as f32;
+        let ordinary = self.scale > 0.0 && !self.maximized && !self.full_screen;
+        (ordinary && points(self.size.0) < width).then(|| (width, points(self.size.1)))
+    }
+
     /// The window as it is now; a maximized or minimized one keeps the ordinary place from before.
     pub fn moved(&mut self, now: &WindowPlacement) {
         if now.minimized {
@@ -125,6 +132,10 @@ mod tests {
         assert_eq!(back, place);
         assert_eq!((back.at, back.size), ((-1200, 40), (1180, 780)));
         assert!(back.maximized && !back.full_screen);
+        assert_eq!(back.narrower(1350.0), None, "nothing to widen");
+        place.moved(&ordinary);
+        assert_eq!(place.narrower(944.0), None);
+        assert_eq!(place.narrower(1350.0), Some((1350.0, 624.0)));
     }
 
     #[test]
