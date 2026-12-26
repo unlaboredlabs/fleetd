@@ -24,10 +24,6 @@ export interface DiagramLayoutOptions {
   /** An edge label's box. */
   readonly labelSize: (text: string) => Size;
   readonly rankGap?: number;
-  readonly orderGap?: number;
-  readonly bandGap?: number;
-  /** Room above a labelled band for its label. */
-  readonly bandLabel?: number;
 }
 
 export interface PlacedNode {
@@ -258,9 +254,10 @@ function rounded(points: readonly Point[], r: number): string {
 export function layoutDiagram(d: ReportDiagram, o: DiagramLayoutOptions): DiagramLayout {
   const right = o.direction === "right";
   const rankGap = o.rankGap ?? (right ? 48 : 40);
-  const orderGap = o.orderGap ?? 16;
-  const bandGap = o.bandGap ?? 32;
-  const bandLabel = o.bandLabel ?? 24;
+  const orderGap = 16;
+  const bandGap = 32;
+  /** Room above a labelled band for its label. */
+  const bandLabel = 24;
   const n = d.nodes.length;
   const idx = new Map(d.nodes.map((node, i) => [node.id, i]));
   const pairs = d.edges.map((e): [number, number] => [idx.get(e.from) ?? 0, idx.get(e.to) ?? 0]);

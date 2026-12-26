@@ -4,18 +4,17 @@
 // names, never on whichever hub some other screen had open. An old Administration link still lands on its hub. With
 // one hub, none of it shows.
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { HubFrame } from "../../../shared/hub";
 import type { HubEntry } from "../../../shared/hubs";
 import { createHubSet } from "../../src/data/hubs";
 import { HubsProvider } from "../../src/data/react";
 import { AT, snapshot } from "../../src/data/fixtures.test-util";
 import { UiProvider } from "../../ui";
+import { domRoot, settle } from "../dom.test-util";
 import { Shell } from "../shell/Shell";
 import { SettingsSheet } from "../shell/screens";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const fake = vi.hoisted(() => {
   const hubs = new Map<string, { listeners: Set<(frame: unknown) => void>; calls: Array<{ tool: string; input: unknown }> }>();
@@ -123,26 +122,27 @@ const up = (id: string, url: string) => {
   });
 };
 
-let host: HTMLDivElement;
-let root: Root;
-
-const settle = () => act(() => new Promise((r) => setTimeout(r, 0)));
+const dom = domRoot({
+  before: () => {
+    window.location.hash = "#/";
+    window.localStorage.clear();
+    fake.hubs.clear();
+    fake.roles.clear();
+    fake.old.clear();
+    fake.billing.clear();
+    fake.roles.set("hub", "owner").set("a1b2", "admin").set("c3d4", "member");
+  },
+});
 
 const mount = async (entries: HubEntry[]) => {
   const set = createHubSet(window.fleetd, entries);
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
-  await act(async () => {
-    root.render(
-      <HubsProvider hubs={set}>
-        <UiProvider>
-          <Shell />
-        </UiProvider>
-      </HubsProvider>,
-    );
-    await Promise.resolve();
-  });
+  await dom.render(
+    <HubsProvider hubs={set}>
+      <UiProvider>
+        <Shell />
+      </UiProvider>
+    </HubsProvider>,
+  );
   act(() => {
     up("hub", "http://devbox:4790");
     up("a1b2", "https://hub.acme.example");
@@ -167,9 +167,9 @@ const go = async (hash: string) => {
   await settle();
   await settle();
   // Settings loads its sheet on demand: the first time, past a few ticks.
-  if (hash.startsWith("#/settings")) await vi.waitFor(() => expect(host.querySelector("[data-screen^='settings']")).not.toBeNull());
+  if (hash.startsWith("#/settings")) await vi.waitFor(() => expect(dom.host.querySelector("[data-screen^='settings']")).not.toBeNull());
 };
-const button = (name: string) => [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === name || b.getAttribute("aria-label") === name);
+const button = (name: string) => [...dom.host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === name || b.getAttribute("aria-label") === name);
 /** Opens People's invite form, if it isn't open already. */
 const openInvite = async () => {
   const open = button("Invite someone");
@@ -184,20 +184,6 @@ const THREE: HubEntry[] = [
   { id: "c3d4", label: "Club" },
 ];
 
-beforeEach(() => {
-  window.location.hash = "#/";
-  window.localStorage.clear();
-  fake.hubs.clear();
-  fake.roles.clear();
-  fake.old.clear();
-  fake.billing.clear();
-  fake.roles.set("hub", "owner").set("a1b2", "admin").set("c3d4", "member");
-});
-afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
-});
-
 // The file's first test loads the whole app: 3 to 4 s of the usual 5 on an idle machine, so it gets longer.
 it("creates the invite on the hub it names, saying which, never on another", async () => {
   await mount(THREE);
@@ -208,8 +194,8 @@ it("creates the invite on the hub it names, saying which, never on another", asy
   const create = button("Create invite link to Acme");
   expect(create).toBeDefined();
   // What the picked role may do is read on the form, not only while the mouse is on its menu.
-  expect(host.querySelector("form")?.textContent).toContain("Works in every bot, but can't change workspace-wide settings.");
-  const input = host.querySelector<HTMLInputElement>("form input");
+  expect(dom.host.querySelector("form")?.textContent).toContain("Works in every bot, but can't change workspace-wide settings.");
+  const input = dom.host.querySelector<HTMLInputElement>("form input");
   if (input === null) throw new Error("no name field");
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, "Eve Park");
@@ -235,6 +221,6 @@ it("settles with hubs from before hub_info: the Hub group shows once, and nobody
   for (let i = 0; i < 5; i++) await settle();
   expect(calls("hub", "hub_info").length).toBe(asked);
   expect(asked).toBeLessThan(10);
-  const groups = [...host.querySelectorAll("nav[aria-label='Settings'] button")].map((item) => item.textContent);
+  const groups = [...dom.host.querySelectorAll("nav[aria-label='Settings'] button")].map((item) => item.textContent);
   expect(groups).toContain("People");
 });

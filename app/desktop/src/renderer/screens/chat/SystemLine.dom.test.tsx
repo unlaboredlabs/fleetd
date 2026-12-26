@@ -5,7 +5,6 @@ import { AT, project } from "../../src/data/fixtures.test-util";
 import { button, click, domRoot } from "../dom.test-util";
 import { EventBody, SystemLine } from "./SystemLine";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const retry = vi.hoisted(() => Promise.withResolvers<undefined>());
 vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "darwin", fixture: null }));
 vi.mock("./EventBody", () => { throw new TypeError("Failed to fetch dynamically imported module"); });

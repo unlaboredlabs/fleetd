@@ -1,4 +1,5 @@
 import { cloneUrl } from "../../shared/git_host.ts";
+import { fence } from "../automations/model.ts";
 // Issues are orders, without the database or GitHub (index.ts has them): what a labelling of an issue decides, the
 // order's text, the two comments, the `Fixes` line its PR carries, and a GitHub `issues` webhook read into the same
 // events the self-hosted hub's poll makes, so fleetd's cloud (which GitHub sends webhooks) decides the same way.
@@ -131,17 +132,6 @@ const takeChars = (s: string, n: number) => [...s].slice(0, n).join("");
 
 /** One line: control characters and line breaks become spaces. */
 const oneLine = (s: string) => s.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
-
-/** The markdown fence that no run of backticks inside `body` closes. */
-function fence(body: string): string {
-  let longest = 0;
-  let run = 0;
-  for (const c of body) {
-    run = c === "`" ? run + 1 : 0;
-    longest = Math.max(longest, run);
-  }
-  return "`".repeat(Math.max(longest + 1, 3));
-}
 
 /**
  * The order an issue opens: the issue as its title, where it came from, the rule for its text, the `Fixes` line its

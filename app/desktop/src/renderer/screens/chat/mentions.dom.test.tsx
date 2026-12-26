@@ -1,52 +1,45 @@
 // @vitest-environment happy-dom
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { beforeAll, expect, it, vi } from "vitest";
 import type { ChatMessage, ChatSendInput } from "../../src/data/chat-contract";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { AT, live, project, snapshot } from "../../src/data/fixtures.test-util";
 import { TooltipProvider } from "../../ui/primitives/Tooltip";
+import { domRoot } from "../dom.test-util";
 import { ChatScreen } from "./ChatScreen";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "darwin", fixture: null }));
 
 const isList = (el: Element): boolean => el.getAttribute("role") === "list";
 const proto = HTMLElement.prototype;
 
-let host: HTMLDivElement;
-let root: Root | undefined;
-
 beforeAll(async () => {
   await Promise.all([import("../../ui/markdown/MarkdownBody"), import("./MentionPicker"), import("./MentionLine"), import("./BotRelay")]);
 });
-beforeEach(() => {
-  window.localStorage.clear();
-  vi.stubGlobal(
-    "IntersectionObserver",
-    class {
-      observe() {}
-      disconnect() {}
-    },
-  );
-  Object.defineProperty(proto, "clientHeight", {
-    configurable: true,
-    get: function (this: HTMLElement) {
-      return isList(this) ? 2000 : this.dataset["index"] !== undefined ? 60 : 0;
-    },
-  });
-  Object.defineProperty(proto, "clientWidth", { configurable: true, get: () => 600 });
-  host = document.createElement("div");
-  document.body.appendChild(host);
-});
-afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
-  host.remove();
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-  vi.stubGlobal("fleetd", { platform: "darwin", fixture: null });
+const dom = domRoot({
+  before: () => {
+    window.localStorage.clear();
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    Object.defineProperty(proto, "clientHeight", {
+      configurable: true,
+      get: function (this: HTMLElement) {
+        return isList(this) ? 2000 : this.dataset["index"] !== undefined ? 60 : 0;
+      },
+    });
+    Object.defineProperty(proto, "clientWidth", { configurable: true, get: () => 600 });
+  },
+  after: () => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    vi.stubGlobal("fleetd", { platform: "darwin", fixture: null });
+  },
 });
 
 const SAM = { personId: "P1", name: "Sam Ortiz" };
@@ -122,9 +115,8 @@ it("restores structured mentions and inline chips when clicking Edit on a refuse
   };
 
   const layer = createDataLayer(hub);
-  root = createRoot(host);
   act(() => {
-    root?.render(
+    dom.root.render(
       <DataProvider layer={layer}>
         <TooltipProvider>
           <ChatScreen project={project} />
@@ -138,12 +130,12 @@ it("restores structured mentions and inline chips when clicking Edit on a refuse
     sendFrame(snapshot(1));
     layer.chat.open("devbox/storefront");
   });
-  await vi.waitFor(() => expect(host.querySelector("[data-composer] textarea")).not.toBeNull());
+  await vi.waitFor(() => expect(dom.host.querySelector("[data-composer] textarea")).not.toBeNull());
 
-  const box = host.querySelector<HTMLTextAreaElement>("[data-composer] textarea");
+  const box = dom.host.querySelector<HTMLTextAreaElement>("[data-composer] textarea");
   if (box === null) throw new Error("expected composer textarea");
   act(() => setBoxValue(box, "@bi"));
-  await vi.waitFor(() => expect(host.querySelectorAll("[data-mention-option]").length).toBe(1));
+  await vi.waitFor(() => expect(dom.host.querySelectorAll("[data-mention-option]").length).toBe(1));
   act(() => {
     box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
   });
@@ -152,14 +144,14 @@ it("restores structured mentions and inline chips when clicking Edit on a refuse
     box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
   });
   // First send is refused: receipt offers Edit.
-  await vi.waitFor(() => expect(host.querySelector('[data-receipt="failed"]')).not.toBeNull());
-  const editBtn = [...host.querySelectorAll<HTMLButtonElement>('[data-receipt="failed"] button')].find((b) => b.textContent === "Edit");
+  await vi.waitFor(() => expect(dom.host.querySelector('[data-receipt="failed"]')).not.toBeNull());
+  const editBtn = [...dom.host.querySelectorAll<HTMLButtonElement>('[data-receipt="failed"] button')].find((b) => b.textContent === "Edit");
   if (editBtn === undefined) throw new Error("expected Edit button on failed receipt");
   act(() => editBtn.click());
 
   // Words AND inline mention chip are restored, and re-sending preserves structured `mentions`.
   expect(box.value).toBe("@Billing please deploy");
-  expect(host.querySelector('[data-composer-mention="bot"]')?.textContent).toBe("@Billing");
+  expect(dom.host.querySelector('[data-composer-mention="bot"]')?.textContent).toBe("@Billing");
   act(() => {
     box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
   });
@@ -188,10 +180,9 @@ it("reads who @ can name as the box gets the focus, so the first @ lists them wi
   };
   const layer = createDataLayer(hub);
   const settled = () => act(() => new Promise<void>((r) => { setTimeout(r, 20); }));
-  root = createRoot(host);
-  act(() => root?.render(<DataProvider layer={layer}><TooltipProvider><ChatScreen project={project} /></TooltipProvider></DataProvider>));
+  act(() => dom.root.render(<DataProvider layer={layer}><TooltipProvider><ChatScreen project={project} /></TooltipProvider></DataProvider>));
   await settled();
-  const box = host.querySelector("textarea");
+  const box = dom.host.querySelector("textarea");
   if (box === null) throw new Error("no box");
   // Focused as the chat opened, before the connection was up: nothing to ask yet.
   act(() => box.focus());

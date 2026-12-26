@@ -13,7 +13,6 @@ import { useMoving } from "../train/MergingNow";
 import { DiffPane } from "./DiffPane";
 import { when } from "./words";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "darwin", fixture: null }));
 
 const REPO = "acme/storefront";

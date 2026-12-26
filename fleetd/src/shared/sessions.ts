@@ -195,8 +195,6 @@ export type SessionRole = "plain" | "lead" | "worker" | "assistant";
 /** Hub -> node: start a session and its first run. Idempotent on `sessionId`. */
 export type SessionLaunch = {
   gitTools?: GitTools;
-  task?: { taskId: string; attempt: number; parentTaskId?: string };
-  benchAdvance?: { sessionId: string; published: string; head: string; commit?: string };
   leadGroup?: string;
   sessionId: ThreadId;
   projectId: ProjectId;
@@ -363,7 +361,6 @@ export type SessionCall =
   | ({ op: "launch" } & SessionLaunch)
   | {
       op: "send";
-      taskAttempt?: number;
       sessionId: ThreadId;
       runId: string;
       text: string;
@@ -672,8 +669,6 @@ export type SessionOutput =
   | ({ kind: "session_copy" } & SessionCopy)
   | ({ kind: "folder_copy" } & FolderCopy);
 
-export type SessionOutputKind = SessionOutput["kind"];
-
 /**
  * `session_copy`'s answer: the masked bytes of the session's transcript from `offset` (0 when the copy held is no longer
  * its start: replace it) to `offset` plus the piece's length, `size` the masked text's length now, `sha256` the hash of
@@ -716,8 +711,6 @@ export type CloneProgressFrame = { addId: string; phase: ClonePhase; percent?: n
  */
 export type WindowEntry = ThreadItem | ({ kind: "message" } & ThreadMessage);
 
-export const isWindowItem = (entry: WindowEntry): entry is ThreadItem => typeof entry.kind === "object";
-
 /** sessions.rs `SessionResult`, externally tagged. */
 export type SessionResult = { ok: SessionOutput } | { err: SessionError };
 
@@ -744,8 +737,6 @@ export type FailureClass =
   /** The person's own sign-in the session ran on is no longer on its machine, and the workspace's key isn't theirs to
    * go on on there (SessionLaunch.keyFallback): it goes on once a sign-in or the key is back. */
   | "signed_out"
-  /** The benchmark's runner answers no more model calls: this attempt used up its failed tries. */
-  | "tries_spent"
   | "other";
 
 /** What a node retry sends, with `--resume`, so the agent picks the turn back up. */

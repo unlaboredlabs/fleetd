@@ -53,5 +53,3 @@ export async function call(client: McpClient, tool: string, input: unknown): Pro
   return result.body;
 }
 
-/** Drops the `undefined` fields of an input object, as serde's `json!` would keep them as `null`. */
-export const input = (o: Record<string, unknown>) => o;

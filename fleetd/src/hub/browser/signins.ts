@@ -28,8 +28,6 @@ import { hubSealTo } from "../vault/aliases.ts";
 import { vault } from "../vault/index.ts";
 import { openToHub } from "../vault/items.ts";
 
-export const OPS = ["browser_signins_get", "browser_signins_put"] as const;
-
 /** What a bot's sealed set is bound to: a blob moved to another bot's row never opens. */
 const signinsBinding = (r: ProjectRef, version: number): Binding => ({
   itemId: "signins",

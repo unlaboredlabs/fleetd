@@ -16,7 +16,7 @@ import { dirname } from "node:path";
 import { keepManagerCommand } from "../../update/service.ts";
 import type { HostCheck, MacHealth, NodeDisk, NodeLoad, NodeManager, NodeProbe, NodeRoot, ScreenHealth } from "../../shared/node_link.ts";
 import type { RunnerInfo, WorktreeBase } from "../../shared/sessions.ts";
-import { doctorAlert, fetchFailedText, fixLabel, start } from "./base.ts";
+import { doctorAlert, fetchFailedText, fixLabel, start } from "../tasks/base.ts";
 import { addCommand, type HubSetup, type MachineSetup, restartCommand } from "./config.ts";
 import { clip, machineEntry, manual, placed, settingsFile } from "./entry.ts";
 import { guide } from "./guide.ts";

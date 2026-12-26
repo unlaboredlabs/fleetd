@@ -13,6 +13,7 @@ import { link } from "../link/index.ts";
 import { appWs } from "./app.ts";
 import type { AppConn } from "./app_seam.ts";
 import { liveSessions } from "./store.ts";
+import { pause as sleep } from "../serve/every.ts";
 
 /** How long a round waits for a screen's frame before it gives that screen up until the next. */
 const FRAME_WAIT = 5_000;
@@ -35,10 +36,6 @@ export class Thumbs {
     this.viewers.add(fn);
     this.shown?.();
     return { now: [...this.kept.values()], stop: () => this.viewers.delete(fn) };
-  }
-
-  viewerCount(): number {
-    return this.viewers.size;
   }
 
   /** Resolves once some app shows the page. */
@@ -71,9 +68,6 @@ export class Thumbs {
     for (const id of this.kept.keys()) if (!live.has(id)) this.kept.delete(id);
   }
 
-  keptOf(id: string): Picture | undefined {
-    return this.kept.get(id);
-  }
 }
 
 /** A frame made small: at most THUMB_SIDE a side, as a JPEG. undefined for one that doesn't decode. */
@@ -180,17 +174,3 @@ export async function run(hub: Hub, thumbs: Thumbs): Promise<void> {
 
 export const aborted = (signal: AbortSignal) =>
   new Promise<void>((resolve) => (signal.aborted ? resolve() : signal.addEventListener("abort", () => resolve(), { once: true })));
-
-/** Sleeps `ms`, or less when `signal` aborts first. */
-export function sleep(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    if (signal.aborted) return resolve();
-    const timer = setTimeout(done, ms);
-    function done() {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", done);
-      resolve();
-    }
-    signal.addEventListener("abort", done, { once: true });
-  });
-}

@@ -214,7 +214,7 @@ export function githubPrLink(url: string): { repo: string; number: number } | un
   return pr && hostOf(pr.repo).id === "github" ? pr : undefined;
 }
 
-/** A display label also used for private benchmark PRs. Never authorizes a URL. */
+/** A display label. Never authorizes a URL. */
 export function prLabel(url: string): string {
   const number = /\/pull\/([0-9]+)$/.exec(url)?.[1];
   return number === undefined ? `PR ${url}` : `PR #${number}`;

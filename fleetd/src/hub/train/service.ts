@@ -22,7 +22,6 @@ import { type HostApi, hostApi, hostReaders, supported } from "./host_api.ts";
 import { awaitsHostChecks, holdsForRules, mergeRefused, namesBase, noBatches, parentFirst, provesApproval, readsMergeBack, rebasesWithGit, UNEXPECTED_LANDING } from "./host_rules.ts";
 import { limitNote, limitText } from "./budget.ts";
 import type { GhRunner } from "./gh.ts";
-import type { BenchTrain } from "./bench.ts";
 import type { TrainHost } from "./host.ts";
 import { decide, type MergeDecision, type MergeFile } from "./merge_rules.ts";
 import { ciState, GithubSync, type MainCi, mergesOwn, prRunEvents } from "./main_ci.ts";
@@ -126,7 +125,6 @@ export {
   PIPELINE_DEPTH,
   REMOVED_PROJECT,
   RESOLVED,
-  RESTARTED,
   REVIEW_WAIT_MS,
   timedOut,
 } from "./notes.ts";
@@ -152,8 +150,6 @@ export interface ReviewGate {
   collecting?(change: Change): boolean;
   /** Final pre-merge check: the Change's current patch still passes all review council lanes. */
   gateReady?(change: Change): boolean;
-  /** Whether blocking findings (not a round-limit hold) currently hold the Change's patch waiting for a new head. */
-  blocked?(change: Change): boolean;
   /**
    * The lead enqueued the Change again while blocking findings hold its current patch, or after its reviewers stalled
    * without a verdict: a fresh full review starts, and this is the Change's note. Undefined when neither holds it.
@@ -170,7 +166,6 @@ export const NO_GATE: ReviewGate = {
 };
 
 export type TrainOptions = {
-  bench?: BenchTrain;
   /** Between idle passes, and the longest wait between reads while the train holds a Change. */
   pollIntervalMs: number;
   /** How long a head's CI may run, from when its first check started. */
@@ -402,8 +397,7 @@ export class Train {
     this.sync = new GithubSync(this.records);
     // A regeneration running when the hub stopped stopped with it: it is tried again.
     this.records.endWaitsIn(WAIT_REGEN, REGEN_RUNNING);
-    this.github = hostReaders(options.bench?.reader ?? gh, this.options.fresh, () => this.clock.now(), this.options.sleep).github;
-    options.bench?.attach(this);
+    this.github = hostReaders(gh, this.options.fresh, () => this.clock.now(), this.options.sleep).github;
   }
 
   /** Stops the follower and every repo loop. */
@@ -878,7 +872,7 @@ export class Train {
   private async tellAuthorWith(change: Change, problem: string, details: string): Promise<void> {
     change = this.withWriter(change);
     const set = this.promptSet(change);
-    const open = openBlocking(this.records.db, change.prUrl, this.options.bench);
+    const open = openBlocking(this.records.db, change.prUrl);
     const all = [details.trim(), open].filter((d) => d !== "").join("\n\n");
     const text = fixYourPr(set, change, problem, all);
     if (change.taskId !== undefined) {
@@ -924,7 +918,6 @@ export class Train {
 
   /** Whether the Change's head puts files back to older versions of its base's: a short why and the details. */
   private async undoesBase(change: Change): Promise<[string, string] | undefined> {
-    if (this.options.bench?.privateGit && change.prNumber > 1) return undefined;
     try {
       const pull = await hostApi(this, change.repo).pull(change.repo, change.prNumber);
       if (reverts.deliberate(`${pull.title}\n${pull.body ?? ""}`)) return undefined;
@@ -1811,7 +1804,6 @@ export class Train {
    * commits or PR heads. False when CI exists or when any of those can't be read.
    */
   async repoWithoutCi(repo: string, base: string, branch = "fleetd/branch"): Promise<boolean> {
-    if (this.options.bench) return true;
     try {
       const ci = await this.ciConfig(repo, base);
       if (!ci.requiredComplete || ci.requiredChecks.some((c) => c !== TRAIN_CONTEXT)) return false;
@@ -1910,7 +1902,6 @@ export class Train {
 
   /** Why PRs into `base` merge one at a time, never in a batch; undefined where they may batch. */
   async oneAtATime(repo: string, base: string): Promise<string | undefined> {
-    if (this.options.bench?.privateGit) return "Private Bench permits only a single reviewed PR";
     const host = noBatches(repo);
     if (host !== undefined) return host;
     const rules = await this.rules(repo, base);
@@ -2228,8 +2219,7 @@ export class Train {
     // Where a push drops a person's approval, GitHub merges the base into the branch instead: none of its commits change.
     // So it does where GitHub can't rebase the branch (merge commits in it).
     const rules = await this.rules(repo, base);
-    const update = this.options.bench ? await this.options.bench.currentBase(change) :
-      tested ? "current" : rebasesWithGit(repo) ? await updateWithGit(this, rebasing, pull) : supported(await hostApi(this, repo).updateBranch(repo, change.prNumber, !(rules.approval && rules.dismissStale) && pull.rebaseable !== false), "bring a PR's branch up to date");
+    const update = tested ? "current" : rebasesWithGit(repo) ? await updateWithGit(this, rebasing, pull) : supported(await hostApi(this, repo).updateBranch(repo, change.prNumber, !(rules.approval && rules.dismissStale) && pull.rebaseable !== false), "bring a PR's branch up to date");
     if (typeof update === "object") return this.cantRebase(rebasing, update.why);
     this.records.endWait(change.changeId, WAIT_REBASE);
     let rebased: Pull;
@@ -2287,7 +2277,6 @@ export class Train {
     // A PR no CI runs on goes on its review alone. One whose checks exist but haven't started waits for them, its
     // writer told after `checksStartWaitMs` (`unstartedChecks`).
     const without = await this.goneChecks(inCi, base, true);
-    if (this.options.bench?.privateGit && !without) throw new Error("Private Bench requires verified absence of CI");
     const outcome: CiOutcome = without
       ? { kind: "none", gone: without }
       : ((await this.watchCi(inCi, repo, headSha, base, lone, noted, undefined, stack)) ?? { kind: "timeout", stall: { kind: "unsettled" } });
@@ -2371,9 +2360,7 @@ export class Train {
     }
     const said = () => (gone?.length ? goneText(gone) : undefined);
     const passed = () => (gone ? `reviewed; ${said() ?? "no CI runs on it"}` : "CI green");
-    const post = async () => {
-      if (!this.options.bench) await hostApi(this, repo).postTrainStatus(repo, headSha, `${inCi.changeId}: rebased onto ${base}, ${passed()}`);
-    };
+    const post = () => hostApi(this, repo).postTrainStatus(repo, headSha, `${inCi.changeId}: rebased onto ${base}, ${passed()}`);
     await post();
     const method = (await this.rules(repo, base)).method;
     // The squash message GitHub would write by the repo's settings, with the Change's trailer added. A merge commit
@@ -2881,7 +2868,6 @@ export class Train {
       return this.warnHourly([`train: open PRs of ${repo} not read`], ghMessage(error), `train: open PRs of ${repo} not read: ${ghMessage(error)}`);
     }
     for (const pull of pulls.filter((p) => !p.draft)) {
-      this.options.bench?.match(repo, pull.number, pull.head.sha);
       const writer = writers.find(([, taskId, branch]) => writersBranch(taskId, branch, pull.head.ref));
       if (!writer) {
         if (byLabel && trainLabelled(pull.labels) && !this.host.handoffBranch?.(projectRef, repo, pull.head.ref)) await this.labelReady(repo, projectRef, pull);
@@ -2895,7 +2881,7 @@ export class Train {
       const key = `${repo}\u0000${pull.number}\u0000${pull.head.sha.toLowerCase()}`;
       if (this.readyHeads.has(key)) continue;
       this.readyHeads.add(key);
-      const prUrl = this.options.bench?.privatePr ?? buildPrUrl(repo, pull.number);
+      const prUrl = buildPrUrl(repo, pull.number);
       try {
         const change = await sliceReady(this, writer[0], writer[1], prUrl);
         console.info(`train: a writer's ready PR is a slice: ${change.changeId} ${prUrl}`);
@@ -3133,7 +3119,7 @@ export class Train {
 
   private async stepInner(repo: string): Promise<boolean> {
     const train = this.records.train(repo);
-    if (!train || this.options.bench?.awaitingGrade) return false;
+    if (!train) return false;
     // A workspace that moved to the cloud runs its trains there: this one never acts on GitHub again (a moved hub
     // kept taking `fleetd:next` off PRs the cloud's train had labelled).
     const moved = this.host.moved?.();
@@ -3333,8 +3319,6 @@ export class Train {
 
   /** The PR `url` names, on GitHub or another host fleetd is connected to. */
   parsePr(url: string) {
-    const bench = this.options.bench;
-    if (bench?.privateGit) return bench.parsePrivatePr(url);
     const pr = parsePrUrl(url) ?? parseAnyPr(url);
     return pr && this.connectedTo(pr.repo) ? pr : undefined;
   }
@@ -3352,12 +3336,6 @@ export class Train {
   /** `enqueue`, for a task's result when `result`: a PR that already merged is a quiet `MERGED` error. */
   private async enqueueFrom(projectRef: ProjectRef, input: EnqueueCall, result: boolean): Promise<Change> {
     const parsed = this.parsePr(input.prUrl);
-    const target = this.options.bench?.privateGit;
-    if (target && (!parsed || !sameRef(projectRef, target.project) || input.after?.length ||
-        (input.workstreamId !== undefined && input.workstreamId !== target.order) || !input.taskId ||
-        target.branch !== `fleetd/${input.taskId}-bench` || this.host.task(input.taskId)?.workstreamId !== target.order)) {
-      throw err("invalid", "Unbound private Bench PR.", "Use the verified publication for this trial.");
-    }
     const elsewhere = parsed ? undefined : parseAnyPr(input.prUrl);
     if (elsewhere) {
       const { name } = hostOf(elsewhere.repo);
@@ -3366,7 +3344,7 @@ export class Train {
     if (!parsed) throw err("invalid", `${input.prUrl} is not a github.com pull request URL.`, `Pass ${githubPrExample}.`);
     const repo = parsed.repo.toLowerCase();
     const prNumber = parsed.number;
-    const prUrl = target ? input.prUrl : buildPrUrl(repo, prNumber);
+    const prUrl = buildPrUrl(repo, prNumber);
     const repos = this.host.githubRepos(projectRef);
     // Only a project with several repos is held to them.
     if (repos.length >= 2 && !repos.some(([r]) => r === repo)) {

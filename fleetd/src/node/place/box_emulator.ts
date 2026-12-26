@@ -231,10 +231,6 @@ export function toolsScript(): string {
   return `${lines.join("\n")}\n`;
 }
 
-/** Fetches the tools alone (toolsScript), for a box whose claude should have agent-device's skill and wrapper from its
- * start, before any session boots the emulator. */
-export const toolsIn = (box: Pick<Box, "run">) => sh(box, toolsScript(), 900).then(() => undefined);
-
 /**
  * What an agent's own box needs when its emulator runs in another box (../device/devices.ts DeviceHost `agentBox`):
  * the tools (toolsScript) and adb (the SDK's platform-tools alone, no emulator or image), whose server is the other

@@ -10,7 +10,7 @@
 //
 // A screen hosted here for another machine takes `device` steps (work.ts): the hub's install of a PR's build into a
 // person's screen, each step opened by session routing from what the hub sealed with the screen's relay key.
-import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { AndroidHealth, BrowserControl, BrowserControlTo, BrowserInput, BrowserSessionState } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
@@ -102,11 +102,6 @@ export function health(home: string, kvmCheck: KvmCheck = kvm): AndroidHealth | 
     return of("unavailable", `Installing the Android emulator failed: ${state.failed}. The next android session_start tries again.`);
   }
   return of("wanted", "KVM works; the Android emulator installs when an agent first asks for an Android screen.");
-}
-
-/** What the node lists at its link's hello for android sessions. */
-export function capabilities(home: string, kvmCheck: KvmCheck = kvm): string[] {
-  return health(home, kvmCheck)?.state === "ready" ? [CAP_SESSION_ANDROID] : [];
 }
 
 type Install = { at: "ready"; pool: Pool } | { at: "wanted" } | { at: "installing" } | { at: "missing"; why: string };

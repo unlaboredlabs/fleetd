@@ -62,10 +62,6 @@ const recentTasks = new WeakMap<
   { project: ProjectRef; version: string; rows: Task[]; tasksById: Map<string, Task>; tasksByBranch: Map<string, Task> }
 >();
 
-export function listTasks(hub: Hub, project: ProjectRef): Task[] {
-  return listTasksWithMaps(hub, project).rows;
-}
-
 export function listTasksCtx(hub: Hub, project: ProjectRef): RowCtx {
   const { tasksById, tasksByBranch } = listTasksWithMaps(hub, project);
   return { tasksById, tasksByBranch, queues: new Map(), holds: new Map(), recovery: new Map(), councils: new Map() };

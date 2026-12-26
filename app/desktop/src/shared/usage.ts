@@ -101,9 +101,6 @@ export const change = (now: number | undefined, before: number | undefined, bett
   return { text: `${d > 0 ? "↑" : "↓"} ${size}`, tone };
 };
 
-/** "↑ 12% against the 30 days before", "up from 1 in the 30 days before". */
-export const against = (c: Change, days: Period): string => `${c.text} ${c.plain === true ? "in" : "against"} ${before(days)}`;
-
 /** A column of the charts: one day, or one week of days from the period's first. */
 export interface Column {
   readonly from: string;
@@ -240,9 +237,6 @@ export const seriesOf = (models: readonly WorkspaceUsageModel[], held: Map<strin
 
 /** Whether the answer is a fleetd cloud team's, with time on fleetd's computers and what it cost. */
 export const onCloud = (u: Pick<WorkspaceUsageOutput, "total" | "currency">): boolean => u.currency !== undefined && u.total.spendCents !== undefined;
-
-/** Its share of the largest, 0 to 1, for a row's bar. */
-export const share = (v: number, max: number): number => (max <= 0 ? 0 : Math.min(1, Math.max(0, v / max)));
 
 /**
  * A row with nothing in the period: listed quiet, after those that did something. On the cloud, time on fleetd's

@@ -147,238 +147,181 @@ function sha256File(path: string): string {
 
 const VALID_B64 = /^[A-Za-z0-9+/]*={0,2}$/;
 
+/** What differs between the files fetched in pieces: where each piece comes from, where it is kept, and the words. */
+type Pieces = {
+  ask: (offset: number) => Call;
+  /** Its name when the answer gives none, or none a file can have. */
+  fallback: string;
+  dir: string;
+  /** The folder's and the file's permissions; none: the system's own. */
+  modes?: { dir: number; file: number };
+  maxBytes: number;
+  /** How a failure starts: before the file's name is known, once it is, and when the disk refuses. */
+  unnamed: string;
+  named: (name: string) => string;
+  disk: (name: string) => string;
+  badData: string;
+  badSize: (raw: unknown) => string;
+  returned: string;
+  changed: string;
+};
+
 /**
- * `attachment_read`: the file, a piece at a time, saved in this session's own TMPDIR, which is where the agent runs
- * (a worktree, a hosted box), and out of its worktree, so git never sees it. Verifies the written size (and SHA-256
- * when the workspace reports it) on disk before moving it into place and reporting success.
+ * Fetches a file a piece at a time into `dir`. Verifies the written size (and SHA-256 when the workspace reports it)
+ * on disk before moving it into place. A ToolResult says why it couldn't.
  */
-export async function saveAttachment(call: Call, deps: LeadDeps): Promise<ToolResult> {
-  const id = String(call.attachmentId);
+async function fetchPieces(p: Pieces, deps: LeadDeps): Promise<{ file: string; name: string; size: number; first: unknown } | ToolResult> {
   let file: string | undefined;
   let part: string | undefined;
   let name = "";
   let size = 0;
+  let first: unknown;
   let expectedSha: string | undefined;
-  const fail = (why: string): ToolResult => {
+  const drop = (answer: ToolResult): ToolResult => {
     if (part !== undefined) rmSync(part, { force: true });
-    return errorResult(why);
+    return answer;
   };
+  const fail = (start: string, why: string) => drop(errorResult(`${start}: ${why}.`));
   let written = 0;
   for (let offset = 0; file === undefined || offset < size; ) {
     let answer: Record<string, unknown>;
     try {
-      answer = await sendCall({ op: "attachment_read", attachmentId: id, offset, length: ATTACHMENT_PIECE }, deps);
+      answer = await sendCall(p.ask(offset), deps);
     } catch (unreachable) {
-      if (part !== undefined) rmSync(part, { force: true });
-      return unreachableResult(unreachable);
+      return drop(unreachableResult(unreachable));
     }
-    if (!("result" in answer)) {
-      if (part !== undefined) rmSync(part, { force: true });
-      return toolResult(answer);
-    }
+    if (!("result" in answer)) return drop(toolResult(answer));
     const result = answer.result;
     const rawB64 = at(result, "dataB64");
     if (typeof rawB64 !== "string" || rawB64.length % 4 !== 0 || !VALID_B64.test(rawB64)) {
-      return fail(`${id} not saved: workspace sent invalid attachment data at offset ${offset}.`);
+      return fail(p.unnamed, `workspace sent ${p.badData} at offset ${offset}`);
     }
     const returnedOffset = at(result, "offset");
     if (typeof returnedOffset === "number" && returnedOffset !== offset) {
-      return fail(`${id} not saved: workspace returned offset ${returnedOffset}, expected ${offset}.`);
+      return fail(p.unnamed, `workspace returned offset ${returnedOffset}, expected ${offset}`);
     }
     const piece = Buffer.from(rawB64, "base64");
     const rawBytes = at(result, "bytes");
     const rawSha = at(result, "sha256");
-    if (file === undefined) {
-      name = String(at(result, "name") ?? id);
-      if (typeof rawBytes !== "number" || !Number.isSafeInteger(rawBytes) || rawBytes < 0) {
-        return fail(`${id} (${name}) not saved: workspace did not report a valid file size.`);
+    const isFirst = file === undefined;
+    if (isFirst) {
+      first = result;
+      name = String(at(result, "name") ?? p.fallback);
+      if (typeof rawBytes !== "number" || !Number.isSafeInteger(rawBytes) || rawBytes < 0 || rawBytes > p.maxBytes) {
+        return fail(p.named(name), p.badSize(rawBytes));
       }
       size = rawBytes;
       if (typeof rawSha === "string" && rawSha !== "") expectedSha = rawSha.toLowerCase();
-      if (piece.length === 0 && size > 0) {
-        return fail(`${id} (${name}) not saved: workspace returned 0 of ${size} bytes.`);
-      }
-      if (piece.length > size) {
-        return fail(`${id} (${name}) not saved: workspace returned ${piece.length} bytes, more than the recorded ${size} bytes.`);
-      }
-      try {
-        const dir = join(deps.tmp ?? tmpdir(), "fleetd-attachments", id);
-        mkdirSync(dir, { recursive: true });
-        // The hub's names are safe ones already; this keeps the file in its folder whatever it says.
-        file = join(dir, name.replace(/[/\\\0]/g, "_").replace(/^\.+/, "") || id);
-        part = `${file}.${randomUUID()}.part`;
-        writeFileSync(part, piece);
-      } catch (error) {
-        return fail(`${id} not saved: ${osError(error)}.`);
-      }
+      if (piece.length === 0 && size > 0) return fail(p.named(name), `${p.returned} 0 of ${size} bytes`);
     } else {
       if (typeof rawBytes === "number" && rawBytes !== size) {
-        return fail(`${id} (${name}) not saved: file size changed while reading (${size} -> ${rawBytes} bytes).`);
+        return fail(p.named(name), `file size changed while reading (${size} -> ${rawBytes} bytes)`);
       }
       if (typeof rawSha === "string" && rawSha !== "" && expectedSha !== undefined && rawSha.toLowerCase() !== expectedSha) {
-        return fail(`${id} (${name}) not saved: file hash changed while reading.`);
+        return fail(p.named(name), p.changed);
       }
       if (piece.length === 0) {
-        return fail(`${id} (${name}) not saved: workspace returned ${written} of ${size} bytes (stopped early at offset ${offset}).`);
+        return fail(p.named(name), `${p.returned} ${written} of ${size} bytes (stopped early at offset ${offset})`);
       }
-      if (written + piece.length > size) {
-        return fail(`${id} (${name}) not saved: workspace returned ${written + piece.length} bytes, more than the recorded ${size} bytes.`);
-      }
-      try {
-        appendFileSync(part!, piece);
-      } catch (error) {
-        return fail(`${id} not saved: ${osError(error)}.`);
-      }
+    }
+    if (written + piece.length > size) {
+      return fail(p.named(name), `${p.returned} ${written + piece.length} bytes, more than the recorded ${size} bytes`);
+    }
+    try {
+      if (isFirst) {
+        mkdirSync(p.dir, { recursive: true, mode: p.modes?.dir });
+        // The hub's names are safe ones already; this keeps the file in its folder whatever it says.
+        file = join(p.dir, name.replace(/[/\\\0]/g, "_").replace(/^\.+/, "") || p.fallback);
+        part = `${file}.${randomUUID()}.part`;
+        writeFileSync(part, piece, { mode: p.modes?.file });
+      } else appendFileSync(part!, piece);
+    } catch (error) {
+      return fail(p.disk(name), osError(error));
     }
     written += piece.length;
     offset += piece.length;
     if (size === 0) break;
   }
-  if (file === undefined || part === undefined) {
-    return fail(`${id} not saved: workspace returned no file data.`);
-  }
   try {
-    const onDisk = statSync(part).size;
-    if (onDisk !== size) {
-      return fail(`${id} (${name}) not saved: file on disk is ${onDisk} bytes, expected ${size} bytes.`);
-    }
+    const onDisk = statSync(part!).size;
+    if (onDisk !== size) return fail(p.named(name), `file on disk is ${onDisk} bytes, expected ${size} bytes`);
     if (expectedSha !== undefined) {
-      const actualSha = sha256File(part);
-      if (actualSha !== expectedSha) {
-        return fail(`${id} (${name}) not saved: SHA-256 mismatch (expected ${expectedSha}, got ${actualSha}).`);
-      }
+      const actualSha = sha256File(part!);
+      if (actualSha !== expectedSha) return fail(p.named(name), `SHA-256 mismatch (expected ${expectedSha}, got ${actualSha})`);
     }
-    renameSync(part, file);
+    renameSync(part!, file!);
   } catch (error) {
-    return fail(`${id} not saved: ${osError(error)}.`);
+    return fail(p.disk(name), osError(error));
   }
+  return { file: file!, name, size, first };
+}
+
+/**
+ * `attachment_read`: the file, a piece at a time, saved in this session's own TMPDIR, which is where the agent runs
+ * (a worktree, a hosted box), and out of its worktree, so git never sees it.
+ */
+export async function saveAttachment(call: Call, deps: LeadDeps): Promise<ToolResult> {
+  const id = String(call.attachmentId);
+  const saved = await fetchPieces(
+    {
+      ask: (offset) => ({ op: "attachment_read", attachmentId: id, offset, length: ATTACHMENT_PIECE }),
+      fallback: id,
+      dir: join(deps.tmp ?? tmpdir(), "fleetd-attachments", id),
+      maxBytes: Number.MAX_SAFE_INTEGER,
+      unnamed: `${id} not saved`,
+      named: (name) => `${id} (${name}) not saved`,
+      disk: () => `${id} not saved`,
+      badData: "invalid attachment data",
+      badSize: () => "workspace did not report a valid file size",
+      returned: "workspace returned",
+      changed: "file hash changed while reading",
+    },
+    deps,
+  );
+  if ("content" in saved) return saved;
   const open = process.env.FLEETD_CODEX_MCP === "1" ? "open images with view_image and other files with a suitable shell tool" : "open it with Read";
-  return { content: [{ type: "text", text: `Saved ${id} (${name}, ${size} bytes) at ${file}: ${open}.` }], isError: false };
+  return { content: [{ type: "text", text: `Saved ${id} (${saved.name}, ${saved.size} bytes) at ${saved.file}: ${open}.` }], isError: false };
 }
 
 /**
  * `personal_computer` `fetch_file`: streams a file from the owner's personal computer a chunk at a time into this
- * session's TMPDIR, verifies its byte length and SHA-256 on disk, and returns the local path for Read or chat_file.
+ * session's TMPDIR, and returns the local path for Read or chat_file.
  */
 export async function savePersonalFile(call: Call, deps: LeadDeps): Promise<ToolResult> {
-  const remotePath = typeof call.path === "string" ? call.path : "";
-  if (!remotePath) return errorResult("Give `path` for fetch_file.");
+  const path = typeof call.path === "string" ? call.path : "";
+  if (!path) return errorResult("Give `path` for fetch_file.");
   const computer = typeof call.computer === "string" ? call.computer : undefined;
-  let file: string | undefined;
-  let part: string | undefined;
-  let name = "";
-  let computerName = "";
-  let size = 0;
-  let expectedSha: string | undefined;
-  const fail = (why: string): ToolResult => {
-    if (part !== undefined) rmSync(part, { force: true });
-    return errorResult(why);
-  };
-  let written = 0;
   const transferId = randomUUID();
-  for (let offset = 0; file === undefined || offset < size; ) {
-    let answer: Record<string, unknown>;
-    try {
-      answer = await sendCall(
-        {
-          op: "personal_computer",
-          action: "fetch_file",
-          ...(computer !== undefined ? { computer } : {}),
-          path: remotePath,
-          offset,
-          length: PC_FETCH_CHUNK_BYTES,
-          transferId,
-        },
-        deps,
-      );
-    } catch (unreachable) {
-      if (part !== undefined) rmSync(part, { force: true });
-      return unreachableResult(unreachable);
-    }
-    if (!("result" in answer)) {
-      if (part !== undefined) rmSync(part, { force: true });
-      return toolResult(answer);
-    }
-    const result = answer.result;
-    const rawB64 = at(result, "dataB64");
-    if (typeof rawB64 !== "string" || rawB64.length % 4 !== 0 || !VALID_B64.test(rawB64)) {
-      return fail(`File not fetched: workspace sent invalid file data at offset ${offset}.`);
-    }
-    const returnedOffset = at(result, "offset");
-    if (typeof returnedOffset === "number" && returnedOffset !== offset) {
-      return fail(`File not fetched: workspace returned offset ${returnedOffset}, expected ${offset}.`);
-    }
-    const piece = Buffer.from(rawB64, "base64");
-    const rawBytes = at(result, "bytes");
-    const rawSha = at(result, "sha256");
-    if (file === undefined) {
-      name = String(at(result, "name") ?? "file");
-      computerName = String(at(result, "computer") ?? computer ?? "personal computer");
-      if (typeof rawBytes !== "number" || !Number.isSafeInteger(rawBytes) || rawBytes < 0 || rawBytes > PC_FETCH_FILE_BYTES) {
-        return fail(`${name} not fetched: invalid file size (${String(rawBytes)}).`);
-      }
-      size = rawBytes;
-      if (typeof rawSha === "string" && rawSha !== "") expectedSha = rawSha.toLowerCase();
-      if (piece.length === 0 && size > 0) {
-        return fail(`${name} not fetched: returned 0 of ${size} bytes.`);
-      }
-      if (piece.length > size) {
-        return fail(`${name} not fetched: returned ${piece.length} bytes, more than the recorded ${size} bytes.`);
-      }
-      try {
-        const dir = join(deps.tmp ?? tmpdir(), "fleetd-personal-files", randomUUID());
-        mkdirSync(dir, { recursive: true, mode: 0o700 });
-        const safeName = name.replace(/[/\\\0]/g, "_").replace(/^\.+/, "") || "file";
-        file = join(dir, safeName);
-        part = `${file}.${randomUUID()}.part`;
-        writeFileSync(part, piece, { mode: 0o600 });
-      } catch (error) {
-        return fail(`${name} not fetched: ${osError(error)}.`);
-      }
-    } else {
-      if (typeof rawBytes === "number" && rawBytes !== size) {
-        return fail(`${name} not fetched: file size changed while reading (${size} -> ${rawBytes} bytes).`);
-      }
-      if (typeof rawSha === "string" && rawSha !== "" && expectedSha !== undefined && rawSha.toLowerCase() !== expectedSha) {
-        return fail(`${name} not fetched: file changed while reading.`);
-      }
-      if (piece.length === 0) {
-        return fail(`${name} not fetched: returned ${written} of ${size} bytes (stopped early at offset ${offset}).`);
-      }
-      if (written + piece.length > size) {
-        return fail(`${name} not fetched: returned ${written + piece.length} bytes, more than the recorded ${size} bytes.`);
-      }
-      try {
-        appendFileSync(part!, piece);
-      } catch (error) {
-        return fail(`${name} not fetched: ${osError(error)}.`);
-      }
-    }
-    written += piece.length;
-    offset += piece.length;
-    if (size === 0) break;
-  }
-  if (file === undefined || part === undefined) {
-    return fail("File not fetched: workspace returned no file data.");
-  }
-  try {
-    const onDisk = statSync(part).size;
-    if (onDisk !== size) {
-      return fail(`${name} not fetched: file on disk is ${onDisk} bytes, expected ${size} bytes.`);
-    }
-    if (expectedSha !== undefined) {
-      const actualSha = sha256File(part);
-      if (actualSha !== expectedSha) {
-        return fail(`${name} not fetched: SHA-256 mismatch (expected ${expectedSha}, got ${actualSha}).`);
-      }
-    }
-    renameSync(part, file);
-  } catch (error) {
-    return fail(`${name} not fetched: ${osError(error)}.`);
-  }
+  const saved = await fetchPieces(
+    {
+      ask: (offset) => ({
+        op: "personal_computer",
+        action: "fetch_file",
+        ...(computer !== undefined ? { computer } : {}),
+        path,
+        offset,
+        length: PC_FETCH_CHUNK_BYTES,
+        transferId,
+      }),
+      fallback: "file",
+      dir: join(deps.tmp ?? tmpdir(), "fleetd-personal-files", randomUUID()),
+      modes: { dir: 0o700, file: 0o600 },
+      maxBytes: PC_FETCH_FILE_BYTES,
+      unnamed: "File not fetched",
+      named: (name) => `${name} not fetched`,
+      disk: (name) => `${name} not fetched`,
+      badData: "invalid file data",
+      badSize: (raw) => `invalid file size (${String(raw)})`,
+      returned: "returned",
+      changed: "file changed while reading",
+    },
+    deps,
+  );
+  if ("content" in saved) return saved;
+  const from = String(at(saved.first, "computer") ?? computer ?? "personal computer");
   const open = process.env.FLEETD_CODEX_MCP === "1" ? "open images with view_image, share in chat with chat_file, or inspect with shell tools" : "open it with Read or share it in chat with chat_file";
   return {
-    content: [{ type: "text", text: `Fetched ${name} (${size} bytes) from ${computerName} to ${file}: ${open}.` }],
+    content: [{ type: "text", text: `Fetched ${saved.name} (${saved.size} bytes) from ${from} to ${saved.file}: ${open}.` }],
     isError: false,
   };
 }

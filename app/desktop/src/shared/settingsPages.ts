@@ -28,9 +28,6 @@ export const allBotsPath = (): string => ["Settings", "Bots", BOT_DEFAULTS].join
 /** Move to the cloud (a self-hosted workspace's), at Machines' foot. */
 export const MOVE_TO_CLOUD = "Move to the cloud";
 
-/** The parts of Account a path may name. */
-export const ACCOUNT_ROWS = ["Name", "fleetd account", "GitHub", "1Password", "Workspaces", "Your devices", "Open on your phone"] as const;
-
 /** The admins' group of Settings as a hub's people see it: Workspace, self-hosted or on the cloud (fleetd's
  * shared/settings_path.ts says the same). `cloud` stays for the callers that once told the two apart. */
 export const adminGroup = (_cloud: boolean): string => "Workspace";

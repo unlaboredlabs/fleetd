@@ -33,7 +33,7 @@ const messageN = (id: string) => (/^M[0-9]+$/.test(id) ? Number(id.slice(1)) : u
 const hhmm = (ms: number) => isoMs(ms).slice(11, 16);
 const sameRef = (a: ProjectRef, b: ProjectRef) => a.machineId === b.machineId && a.projectId === b.projectId;
 
-function oneLine(text: string, max: number): string {
+export function oneLine(text: string, max: number): string {
   const flat = text.split(/\s+/u).filter(Boolean).join(" ");
   return [...flat].length > max ? `${jsTake(flat, max - 1)}…` : flat;
 }

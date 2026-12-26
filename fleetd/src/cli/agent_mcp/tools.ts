@@ -98,16 +98,6 @@ export const snapshotHash = (snapshot: Snapshot) => createHash("sha256").update(
 /** The server's name in a session's `--mcp-config`; claude shows its tools as `mcp__fleetd__<name>`. */
 export const SERVER_NAME = "fleetd";
 
-/** What a person must do before a tool's call takes effect, by tool; a tool missing here needs nothing. */
-export const HUMAN: Record<string, string> = {
-  request_secret: "The human enters the value in chat; you see only its fingerprint.",
-  gated_task_run: "A human approves the exact command, computer and folder in chat.",
-  gated_run: "A human approves the exact command in chat before the node runs it.",
-  request_secure_input: "The person enters the value in a sealed field; a 1Password field fills with no ask.",
-  request_sign_in: "The person signs in through a secure form in chat; a login in the vault fills with no ask.",
-  vault_import_propose: "The person taps Import on the card in chat.",
-};
-
 export const toolsFor = (role: Role) => SNAPSHOT.tools.filter((t) => (role === "lead" ? t.lead : t.worker));
 
 /** The `tools/list` answer for `role`. */

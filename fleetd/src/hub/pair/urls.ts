@@ -4,20 +4,9 @@ import { createSocket } from "node:dgram";
 import { readFileSync } from "node:fs";
 import { isIP } from "node:net";
 import { join } from "node:path";
-import type { Hub } from "../api/hub.ts";
+import type { Hub, Listen } from "../api/hub.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
-
-/** `url::form_urlencoded::byte_serialize`: space as `+`, `*-._` and alphanumerics kept, the rest `%XX`. */
-export function formEncode(text: string): string {
-  let out = "";
-  for (const byte of Buffer.from(text, "utf8")) {
-    const c = String.fromCharCode(byte);
-    if (/[A-Za-z0-9*\-._]/.test(c)) out += c;
-    else if (c === " ") out += "+";
-    else out += `%${byte.toString(16).toUpperCase().padStart(2, "0")}`;
-  }
-  return out;
-}
+import { formEncode } from "../../shared/text.ts";
 
 /** `fleetd://pair?hub=<hub, URL-encoded>&code=<code>`. */
 export const deepLink = (hub: string, code: string) => `fleetd://pair?hub=${formEncode(hub)}&code=${code}`;
@@ -77,7 +66,7 @@ export const loopbackOnlyFix = (device: string, then: string) =>
 export const phoneLoopbackFix = () => loopbackOnlyFix("your phone", "pair the phone again");
 
 /** Tailscale's CGNAT range, 100.64.0.0/10. */
-const isTailnet = (ip: string) => {
+export const isTailnet = (ip: string) => {
   const [a = 0, b = 0] = v4(ip);
   return a === 100 && b >= 64 && b < 128;
 };
@@ -174,8 +163,8 @@ function lanIp(): Promise<string | undefined> {
   });
 }
 
-/** `host:port` as `fleetd init` saves it (serve's `parseListen`; not imported, as serve imports the routes). */
-function parseListen(value: string): { host: string; port: number } | undefined {
+/** `host:port`, `:port` or `port`; IPv6 hosts in brackets, as in `[::1]:4790`. */
+export function parseListen(value: string): Listen | undefined {
   const colon = value.lastIndexOf(":");
   const [rawHost, rawPort] = colon < 0 ? ["", value] : [value.slice(0, colon), value.slice(colon + 1)];
   if (!/^\d+$/.test(rawPort)) return undefined;

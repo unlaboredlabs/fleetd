@@ -8,6 +8,7 @@ import { start as startVault } from "../src/hub/vault/loops.ts";
 import { totpCode } from "../src/hub/vault/fields.ts";
 import { ToolError } from "../src/shared/errors.ts";
 import { seal } from "../src/shared/sealed_box.ts";
+import { refusal as refused } from "./people-kit.ts";
 import { browserSession, M, PROJECT, type VaultHub, vaultHub } from "./vault-kit.ts";
 
 let k: VaultHub;
@@ -56,16 +57,6 @@ const open = async (input: Record<string, unknown>, sessionId = S, caller: LeadC
 const submit = (requestId: string, fields: Record<string, string>, save = true) =>
   k.call<{ fingerprint: string; next: string }>(k.ownerDevice, "secret_submit", { requestId, sealed: b64(seal(k.hubPub(), Buffer.from(JSON.stringify(fields)))), save });
 const logins = () => k.v.store.select("kind = 'login'", []);
-const refused = async (p: Promise<unknown>) => {
-  try {
-    await p;
-  } catch (e) {
-    if (e instanceof ToolError || (e as { message?: string }).message) return e as Error;
-    throw e;
-  }
-  throw new Error("expected a refusal");
-};
-
 test("no vault login: the form opens as a request sealed to the hub's key, once per session and fields", async () => {
   const opened = await open({ username: "#email", password: "#pw" });
   expect(opened.vault).toBeUndefined();

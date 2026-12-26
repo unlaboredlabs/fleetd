@@ -57,13 +57,6 @@ export const emptySignins = (): SavedSignins => ({ v: SIGNINS_VERSION, cookies: 
 export const cookieKey = (c: { name: string; domain: string; path: string; partitionKey?: unknown }) =>
   JSON.stringify([c.name, c.domain, c.path, c.partitionKey ?? null]);
 
-/** Whether a cookie is the same as another in all it holds (not when it was seen). */
-export const sameCookie = (a: SavedCookie, b: SavedCookie) => {
-  const { at: _a, ...x } = a;
-  const { at: _b, ...y } = b;
-  return JSON.stringify(x, Object.keys(x).sort()) === JSON.stringify(y, Object.keys(y).sort());
-};
-
 const str = (v: unknown): v is string => typeof v === "string";
 const num = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 

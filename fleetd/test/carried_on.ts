@@ -1,5 +1,5 @@
 // How ordinary fleetd carries on a failed turn in its own thread: the waits and the words. carried_on.test.ts holds the
-// hub's own tasks to them, bench_control.test.ts the private benchmark's controller.
+// hub's own tasks to them.
 import type { RunFailure } from "../src/shared/sessions.ts";
 
 /** What each turn that is carried on did last. */

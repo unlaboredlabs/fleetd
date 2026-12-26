@@ -3,7 +3,7 @@
 // editor (SkillEdit.tsx). What the person may do follows what it is (skillsModel offers): a hub-wide or installed
 // skill is only turned off here, and one in the project's folder is only read.
 import { StackActions } from "@react-navigation/native";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { ActivityIndicator, Alert, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
 import { shallowEqual, useHubSelect, useSession, type ChatInfoProps } from "../../hubContext";
 import { shape, space, type, useTheme } from "../../theme";
@@ -12,9 +12,9 @@ import { ListRow, ListSection } from "../../ui/List";
 import { Markdown } from "../../ui/Markdown";
 import { EmptyState } from "../../ui/States";
 import { useNow } from "../time";
-import { confirmDestructive, errorWords, Problem, useRead } from "./parts";
-import { SkillTile, useSkillsChanged } from "./Skills";
-import { deleteSkill, invalidateSkills, peekSkillView, readSkillView, turnSkillOff } from "./skillsApi";
+import { confirmDestructive, errorWords, Problem, useProjectRead } from "./parts";
+import { SkillTile } from "./Skills";
+import { deleteSkill, peekSkillView, readSkillView, skillsOf, turnSkillOff } from "./skillsApi";
 import { isOff, kindOf, offers, rowLine, sourceLine, splitSkill } from "./skillsModel";
 
 export function Skill({ navigation, route }: ChatInfoProps<"Skill">) {
@@ -25,16 +25,13 @@ export function Skill({ navigation, route }: ChatInfoProps<"Skill">) {
   const slice = useHubSelect((s) => ({ p: s.projects?.[key], meName: s.meName, live: s.hub.phase === "live" }), shallowEqual);
   const p = slice?.p;
   const meName = slice?.meName;
-  const read = useRead(
-    () => (p === undefined ? Promise.resolve(undefined) : readSkillView(session, p, origin, name)),
-    [session, p?.machineId, p?.projectId, origin, name],
-    () => (p === undefined ? undefined : peekSkillView(session, p, origin, name)),
+  const read = useProjectRead(
+    p,
+    skillsOf,
+    [origin, name],
+    (at) => readSkillView(session, at, origin, name),
+    (at) => peekSkillView(session, at, origin, name),
   );
-  useSkillsChanged(session, p, read.reload);
-  const refresh = useCallback(() => {
-    if (p !== undefined) invalidateSkills(session, p);
-    read.reload();
-  }, [session, p, read.reload]);
   const [busy, setBusy] = useState<"off" | "delete" | null>(null);
   // The switch moves at once; the read after the hub's answer settles it.
   const [offNow, setOffNow] = useState<boolean | null>(null);
@@ -115,7 +112,7 @@ export function Skill({ navigation, route }: ChatInfoProps<"Skill">) {
       style={{ backgroundColor: t.grouped }}
       contentInsetAdjustmentBehavior="automatic"
       contentContainerStyle={{ paddingBottom: space.xxl }}
-      refreshControl={<RefreshControl refreshing={false} onRefresh={refresh} tintColor={t.secondary} />}
+      refreshControl={<RefreshControl refreshing={false} onRefresh={read.refresh} tintColor={t.secondary} />}
     >
       <View style={[styles.hero, off && styles.dim]}>
         <SkillTile kind={kindOf(s)} size={56} />

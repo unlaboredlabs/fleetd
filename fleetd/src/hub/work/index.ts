@@ -232,12 +232,6 @@ export class Work {
     if (failure) failure.failing = false;
   }
 
-  /** Why the scanner last failed to read the project's base, while it does. */
-  scanFailure(project: ProjectRef): string | undefined {
-    const failure = this.scanFailures.get(refKey(project));
-    return failure?.failing ? failure.why : undefined;
-  }
-
   /** What a poll found of git on `machine` reaching GitHub. True when that flipped since the last poll that found out. */
   githubReached(machine: MachineId, reached: boolean): boolean {
     if (reached) return this.down.delete(machine);
@@ -384,20 +378,6 @@ export class Work {
     });
     if (done) this.announceEnd(done);
     return done;
-  }
-
-  /** Releases every active claim the owner key holds: what happens when the key is revoked. */
-  releaseOwner(keyId: string, reason: string): Claim[] {
-    const now = this.now();
-    const released = this.db.transaction((c) =>
-      store.activeOfOwner(c, keyId).map((claim) => {
-        const out = ended(claim, "released", now, reason);
-        store.putClaim(c, out);
-        return out;
-      }),
-    );
-    for (const claim of released) this.announceEnd(claim);
-    return released;
   }
 
   /** Expires every active claim not renewed in time; the sweep's check. Returns how many. */

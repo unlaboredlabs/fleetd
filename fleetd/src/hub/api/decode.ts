@@ -303,24 +303,11 @@ function integer(s: Schema): Decoder {
   };
 }
 
-/** Whether the contract has an input for `tool`. */
-export const hasInput = (tool: string) => `${tool}.input` in TOOLS;
-
 /** `input` decoded against `tool`'s contract (absent is `{}`); throws a DecodeError with serde's detail. */
 export function decodeInput(tool: string, input: unknown): unknown {
   const schema = TOOLS[`${tool}.input`];
   if (!schema) return input ?? {};
-  const decoded = decoder(schema)(input ?? {});
-  if (tool === "job_run" && input && typeof input === "object" && "bench" in input) {
-    const request = decoded as { bench?: unknown; attemptRef?: string };
-    if (!request.bench || !Bun.deepEquals(request.bench, input.bench, true)) return fail("Invalid Bench manifest.");
-    if (!request.attemptRef) return fail("Bench jobs require attemptRef.");
-    request.bench = structuredClone(input.bench);
-  }
-  if (tool === "job_show" && input && typeof input === "object" && "benchAfter" in input && input.benchAfter == null) {
-    return fail("Invalid Bench cursor.");
-  }
-  return decoded;
+  return decoder(schema)(input ?? {});
 }
 
 /** `output` decoded against `tool`'s answer in the contract; throws a DecodeError with serde's detail. */
@@ -331,9 +318,10 @@ export function decodeOutput(tool: string, output: unknown): unknown {
 
 /** A node's lead call decoded against `LeadCall` (an internally tagged enum on `op`); throws a DecodeError. */
 export function decodeLeadCall(call: unknown): unknown {
+  // The enum doesn't name them, so they would be dropped, and a sealed benchmark's job run as an ordinary one.
   if (call && typeof call === "object" && "op" in call && (call.op === "job_run" || call.op === "job_show") &&
       ("bench" in call || "benchAfter" in call)) {
-    return fail("Bench jobs require a hosted workspace tool call.");
+    return fail("Bench jobs are gone. Run an ordinary job, without bench or benchAfter.");
   }
   // Legacy calls discard unnamed fields. Never silently turn a misplaced target into a local command.
   if (call && typeof call === "object" && "op" in call && call.op === "gated_run" &&

@@ -13,6 +13,8 @@ import {
 } from "../../../shared/contracts.ts";
 import { isoMs } from "../../auth/index.ts";
 import type { StreamText } from "../../executor/activity.ts";
+import { jsSuffix as tailUnits } from "../../../shared/text.ts";
+export { tailUnits };
 
 /** The hub keeps an encoded frame under this; lanes that don't fit go in the next tick. */
 export const LIVE_MAX_FRAME_BYTES = 16 * 1024;
@@ -29,20 +31,6 @@ export type TickInput = {
   machines?: MachineLive[];
   slots?: SlotState;
 };
-
-/** The last `max` UTF-16 units of `s`, never splitting a character. */
-export function tailUnits(s: string, max: number): string {
-  if (s.length <= max) return s;
-  const chars = [...s];
-  let units = 0;
-  let start = chars.length;
-  for (let i = chars.length - 1; i >= 0; i--) {
-    units += (chars[i] as string).length;
-    if (units > max) break;
-    start = i;
-  }
-  return chars.slice(start).join("");
-}
 
 const sizeOf = (v: unknown) => Buffer.byteLength(JSON.stringify(v));
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);

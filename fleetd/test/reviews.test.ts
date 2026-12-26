@@ -5,7 +5,6 @@ import { reviewPrompt } from "../src/hub/reviews/rules.ts";
 import { withReviews } from "../src/hub/reviews/service.ts";
 import { renderTaskPrompt } from "../src/hub/tasks/render.ts";
 import type { TaskPorts } from "../src/hub/tasks/ports.ts";
-import { BenchTrain } from "../src/hub/train/bench.ts";
 import type { Task } from "../src/shared/contracts.ts";
 import { tasksKit } from "./tasks-kit.ts";
 import { Kit, PROJECT, WS } from "./train_kit.ts";
@@ -179,18 +178,6 @@ test("review prompt switches to no-CI test rules only when no CI runs, keeping t
     );
     expect(customDelta).toContain("Custom delta.");
     expect(customDelta).toContain("No CI runs on this pull request, so also search for and run existing tests that depend on what changed since");
-  }
-
-  // Offline Bench has no remote: its later rounds are never told to fetch.
-  {
-    const { k } = lab();
-    k.pr(26, "fleetd/T26-bench", { "e.ts": "export const e = 5;\n" });
-    const c = await k.enqueue(26);
-    const bench = { match: () => undefined, base: "b".repeat(40) } as unknown as BenchTrain;
-    const prompt = BenchTrain.prototype.review.call(bench, c, reviewPrompt(defaults, c, "a".repeat(40), "", undefined, { noCi: true }));
-    expect(prompt).toContain("git range-diff");
-    expect(prompt).not.toContain("git fetch");
-    expect(prompt).not.toContain("gh pr diff");
   }
 
   // 3. CI can't be read (rules or workflows unreadable): never treated as no-CI; today's text stays to the letter.

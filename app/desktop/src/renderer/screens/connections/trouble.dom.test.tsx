@@ -3,16 +3,15 @@
 // the server is saved again, one asked of a server that is off, Google's kept one after the window reopens, and a
 // service that couldn't be saved beside its tile.
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { McpServer, McpTestResult } from "../../../shared/contracts";
 import type { HubFrame } from "../../../shared/hub";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
+import { domRoot, settle } from "../dom.test-util";
 import { ConnectionsSheet } from "./ConnectionsSheet";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
   (globalThis as { fleetd?: unknown }).fleetd = { platform: "linux" };
 });
@@ -30,36 +29,34 @@ const server = (name: string, more: Partial<McpServer> = {}): McpServer => ({
   ...more,
 });
 
-let root: Root;
 let team: McpServer[];
 let finds: McpTestResult;
 let refuses: string | null;
 let saves: number;
 
-beforeEach(() => {
-  root = createRoot(document.body.appendChild(document.createElement("div")));
-  [team, finds, refuses, saves] = [[], { error: "The server answered 502" }, null, 0];
-  (globalThis as { fleetd?: unknown }).fleetd = {
-    platform: "linux",
-    secret: {
-      // A save dates the server anew and drops its failed Test, as the hub does (hub/mcp_servers/tools.ts).
-      mcpServer: (_hub: string, input: { name: string; transport: McpServer["transport"] }) => {
-        saves += 1;
-        if (refuses !== null) return Promise.resolve({ ok: false, error: { code: "invalid", message: refuses, fix: "Remove one first." } });
-        const { testFailed: _gone, ...was } = team.find((s) => s.name === input.name) ?? server(input.name);
-        const saved: McpServer = { ...was, transport: input.transport, updatedAt: LATER };
-        team = [...team.filter((s) => s.name !== input.name), saved];
-        return Promise.resolve({ ok: true, output: { server: saved } });
+const dom = domRoot({
+  before: () => {
+    [team, finds, refuses, saves] = [[], { error: "The server answered 502" }, null, 0];
+    (globalThis as { fleetd?: unknown }).fleetd = {
+      platform: "linux",
+      secret: {
+        // A save dates the server anew and drops its failed Test, as the hub does (hub/mcp_servers/tools.ts).
+        mcpServer: (_hub: string, input: { name: string; transport: McpServer["transport"] }) => {
+          saves += 1;
+          if (refuses !== null) return Promise.resolve({ ok: false, error: { code: "invalid", message: refuses, fix: "Remove one first." } });
+          const { testFailed: _gone, ...was } = team.find((s) => s.name === input.name) ?? server(input.name);
+          const saved: McpServer = { ...was, transport: input.transport, updatedAt: LATER };
+          team = [...team.filter((s) => s.name !== input.name), saved];
+          return Promise.resolve({ ok: true, output: { server: saved } });
+        },
       },
-    },
-  };
-});
-afterEach(() => {
-  act(() => root.unmount());
-  document.body.innerHTML = "";
+    };
+  },
+  after: () => {
+    document.body.innerHTML = "";
+  },
 });
 
-const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
 const render = async (connect?: "notion") => {
   let listener: (frame: HubFrame) => void = () => undefined;
   const hub: HubApi = {
@@ -80,7 +77,7 @@ const render = async (connect?: "notion") => {
     chat: () => Promise.resolve(),
   };
   act(() => {
-    root.render(<UiProvider><DataProvider layer={createDataLayer(hub)}><ConnectionsSheet connect={connect} onClose={() => undefined} /></DataProvider></UiProvider>);
+    dom.root.render(<UiProvider><DataProvider layer={createDataLayer(hub)}><ConnectionsSheet connect={connect} onClose={() => undefined} /></DataProvider></UiProvider>);
   });
   await act(async () => {
     listener({ t: "state", state: { phase: "live", hub: "devbox:4795", protocol: 1 } });

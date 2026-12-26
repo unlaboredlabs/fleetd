@@ -88,12 +88,6 @@ export const refOf = (text: string): RefKind | undefined => {
 const MENTION = /\[((?:\\[\\[\]]|[^\\[\]\n])*)\]\(person:[\w-]*\)/gu;
 const unescaped = (name: string) => name.replace(/\\([\\[\]])/gu, "$1");
 
-/** The person's mention `text` starts with: their name, and how long the mention is. */
-export const mentionAt = (text: string): { name: string; length: number } | undefined => {
-  const m = new RegExp(`^${MENTION.source}`, "u").exec(text);
-  return m === null ? undefined : { name: unescaped(m[1] ?? ""), length: m[0].length };
-};
-
 /**
  * `text` as runs of words and ids, in order; text with no id is one run, itself. A person's mention is in the words as
  * their name.
@@ -143,5 +137,3 @@ export function splitRefs(text: string, context?: RefContext): Array<string | Re
 /** `text`'s words as the apps read them: each person's mention as their name, ids as written. */
 export const shownWords = (text: string): string => splitRefs(text).map((r) => (typeof r === "string" ? r : r.id)).join("");
 
-/** Whether `text` holds an id the apps would show as a chip. */
-export const hasRefs = (text: string): boolean => splitRefs(text).some((r) => typeof r !== "string");

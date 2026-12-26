@@ -13,7 +13,7 @@
 // sections are pure, so they are unit-tested. A hidden bot (W1358) is in Hidden, one of the person's sections like the
 // others (so it goes with them to each of their devices) that is drawn last, under its own label, folded until they
 // open it; it has no rename, no move and no remove, and goes with its last bot. A chat's hold menu hides or unhides it.
-import type { ChatSection, HubError, ToolInput } from "./desktop";
+import { SECTION_NAME_MAX, SECTIONS_MAX, type ChatSection, type HubError, type ToolInput } from "./desktop";
 import type { Typed } from "./hub/client";
 import { rowNeedsMe, type ChatRow } from "./lists";
 import { keyOf, refOf, type Key } from "./store";
@@ -44,10 +44,6 @@ export const hiddenLast = (sections: readonly Section[]): readonly Section[] => 
   return hidden === undefined || sections.at(-1) === hidden ? sections : [...sections.filter((s) => s !== hidden), hidden];
 };
 
-/** The hub's limits (chat_sections_set), checked here first so what it would refuse never leaves the prompt. */
-export const SECTION_NAME_MAX = 40;
-export const SECTIONS_MAX = 50;
-
 /** A new section's id: the hub keeps it as sent. */
 export const newSectionId = (): string => `s${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
 
@@ -76,28 +72,6 @@ export const addSection = (sections: readonly Section[], id: string, name: strin
 
 /** Whether one more section fits once `key` has left its own: the hub keeps up to SECTIONS_MAX. */
 export const roomForSection = (sections: readonly Section[], key: Key): boolean => kept(without(sections, key)).length < SECTIONS_MAX;
-
-export const renameSection = (sections: readonly Section[], id: string, name: string): readonly Section[] =>
-  sections.some((s) => s.id === id && s.name !== name.trim()) ? sections.map((s) => (s.id === id ? { ...s, name: name.trim() } : s)) : sections;
-
-/** Without the section: its chats are in none, back on top of the list. */
-export const removeSection = (sections: readonly Section[], id: string): readonly Section[] => sections.filter((s) => s.id !== id);
-
-/**
- * The section moved one place up (-1) or down (1) among those on show (`shown`, their ids in order): past the next one
- * the person sees, and any between that have no chat on show (all pinned or archived), so a move always shows.
- */
-export const moveSection = (sections: readonly Section[], id: string, by: -1 | 1, shown: readonly string[]): readonly Section[] => {
-  const section = sections.find((s) => s.id === id);
-  const at = shown.indexOf(id);
-  const past = at === -1 ? undefined : shown[at + by];
-  const to = sections.findIndex((s) => s.id === past);
-  if (section === undefined || to === -1) return sections;
-  const next = sections.filter((s) => s.id !== id);
-  // Without it, the ones after it are one place up: `to` is before the one passed going up, after it going down.
-  next.splice(to, 0, section);
-  return next;
-};
 
 /** Why the hub would refuse `name` for a section (`except`: the one being renamed), in words for the person. */
 export const nameProblem = (sections: readonly Section[], name: string, except?: string): string | undefined => {

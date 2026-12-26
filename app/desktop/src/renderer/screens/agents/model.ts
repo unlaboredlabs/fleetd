@@ -1,7 +1,7 @@
 // What the panel's agents show, as plain view data: one project's agents in one flat list, the other projects' under
 // their names, each agent's state and where its work is, one line per step of an agent's work, and the work elsewhere
 // on the project's repo. Pure, so it is unit-tested.
-import type { AgentRow, ChangeState, ClaimOwner, LaneStatus, RecentLanding, WorkItem, WorkListOutput, WorkStep } from "../../../shared/contracts";
+import type { AgentRow, ChangeState, ClaimOwner, LaneStatus, WorkItem, WorkListOutput, WorkStep } from "../../../shared/contracts";
 import type { LiveAgent } from "../../src/data/selectors";
 import { projectKey, type ProjectKey } from "../../src/data/store";
 import { parseMs } from "../live/format";
@@ -243,52 +243,8 @@ export const nextExpiry = (out: WorkListAnswer, nowMs: number): number | undefin
   return at.length === 0 ? undefined : Math.min(...at);
 };
 
-/** How it landed, for a person: "pushed straight to main", "PR #57 merged outside fleetd". */
-export const landedHow = (landing: RecentLanding, base: string): string => {
-  if (landing.route === "direct_push") return `pushed straight to ${base}`;
-  if (landing.route === "pr_outside") return landing.pr === undefined ? "merged outside fleetd" : `PR ${landing.pr} merged outside fleetd`;
-  return "merged by the merge train";
-};
-
-const landingRow = (landing: RecentLanding, base: string, nowMs: number): ElsewhereRow => {
-  const by = landing.authorEmail === undefined ? "" : ` by ${landing.authorEmail}`;
-  const at = parseMs(landing.at);
-  const when = at === undefined ? "" : ` · ${agoText(nowMs - at)}`;
-  const covers = landing.covers.length === 0 ? "" : ` · covers ${landing.covers.join(", ")}`;
-  return {
-    id: `landing:${landing.sha}`,
-    tag: landing.route === "direct_push" ? "Pushed" : "Merged",
-    title: landing.subject === "" ? "A commit with no subject" : landing.subject,
-    meta: `${landedHow(landing, base)}${by}${when}${covers}`,
-    dim: false,
-    sha: landing.sha,
-  };
-};
-
 /** work_list as any hub answers it: one from before recentLandings sends none, and claims without expiresAt. */
 export type WorkListAnswer = Omit<WorkListOutput, "recentLandings"> & { readonly recentLandings?: WorkListOutput["recentLandings"] };
-
-/**
- * The Elsewhere group under a project's agents, from work_list on its repo and base: a person's active claims first,
- * then other claims and other projects' agents and PRs (the hub's order, newest first), then what landed outside the
- * train (newest first), and expired claims last. Not the project's own work.
- */
-export const elsewhere = (
-  out: WorkListAnswer,
-  project: ProjectKey,
-  nowMs: number,
-  titleOf: (key: ProjectKey) => string | undefined = () => undefined,
-): readonly ElsewhereRow[] => {
-  const items = out.items.filter((i) => !isOwn(i, project));
-  const person = items.filter((i) => i.kind === "claim" && !isExpired(i) && i.owner?.kind === "human_session");
-  const others = items.filter((i) => !isExpired(i) && !person.includes(i));
-  return [
-    ...person.map((i) => claimRow(i, nowMs, titleOf)),
-    ...others.map((i) => (i.kind === "claim" ? claimRow(i, nowMs, titleOf) : workRow(i, titleOf))),
-    ...(out.recentLandings ?? []).filter((l) => l.route !== "train").map((l) => landingRow(l, out.scope.base, nowMs)),
-    ...items.filter(isExpired).map((i) => claimRow(i, nowMs, titleOf)),
-  ];
-};
 
 /** A change still in flight: not refused, merged or closed. */
 const LIVE_CHANGE = new Set(["queued", "reviewing", "ready", "rebasing", "ci", "merging", "needs_rebase", "ci_failed"]);

@@ -1,16 +1,15 @@
 // @vitest-environment happy-dom
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { CloudState, FinishOutcome, SignInOutcome } from "../../../shared/cloud";
 import type { HubFrame } from "../../../shared/hub";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
+import { domRoot, settle } from "../dom.test-util";
 import { resetCloud } from "./cloud";
 import { OnboardingScreen } from "./OnboardingScreen";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const { cloud } = vi.hoisted(() => {
   const cloud = {
@@ -47,15 +46,20 @@ const { cloud } = vi.hoisted(() => {
   return { cloud };
 });
 
-let host: HTMLDivElement;
-let root: Root;
 let send: Parameters<HubApi["subscribe"]>[0] = () => undefined;
 const calls: Array<{ tool: string; input: unknown }> = [];
 
+const dom = domRoot({
+  before: () => {
+    resetCloud();
+    cloud.available = true;
+    calls.length = 0;
+    for (const f of [cloud.signIn, cloud.cancel, cloud.connectComputer, cloud.finish, cloud.notMe]) f.mockClear();
+    window.location.hash = "#/onboarding";
+  },
+});
+
 const mount = async (screen: React.ReactNode, first: HubFrame) => {
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
   const hub: HubApi = {
     call: (tool, input) => {
       calls.push({ tool, input });
@@ -70,7 +74,7 @@ const mount = async (screen: React.ReactNode, first: HubFrame) => {
     chat: () => Promise.resolve(),
   };
   act(() => {
-    root.render(
+    dom.root.render(
       <DataProvider layer={createDataLayer(hub)}>
         <UiProvider>{screen}</UiProvider>
       </DataProvider>,
@@ -83,26 +87,13 @@ const mount = async (screen: React.ReactNode, first: HubFrame) => {
   await settle();
 };
 
-beforeEach(() => {
-  resetCloud();
-  cloud.available = true;
-  calls.length = 0;
-  for (const f of [cloud.signIn, cloud.cancel, cloud.connectComputer, cloud.finish, cloud.notMe]) f.mockClear();
-  window.location.hash = "#/onboarding";
-});
-afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
-});
-
-const settle = () => act(() => new Promise((r) => setTimeout(r, 0)));
-const button = (name: string | RegExp) => [...host.querySelectorAll("button")].find((b) => (typeof name === "string" ? b.textContent === name : name.test(b.textContent)));
+const button = (name: string | RegExp) => [...dom.host.querySelectorAll("button")].find((b) => (typeof name === "string" ? b.textContent === name : name.test(b.textContent)));
 const click = (name: string | RegExp) => {
   const found = button(name);
   if (!found) throw new Error(`no ${String(name)} button`);
   act(() => found.click());
 };
-const screen = () => host.querySelector("[data-screen]")?.getAttribute("data-screen");
+const screen = () => dom.host.querySelector("[data-screen]")?.getAttribute("data-screen");
 
 const unpaired: HubFrame = { t: "state", state: { phase: "unpaired" } };
 
@@ -125,10 +116,10 @@ it("asks about each invitation before anything connects: Join and Not now, then 
     ],
   });
   expect(screen()).toBe("onboarding.invited");
-  expect(host.querySelector("h1")?.textContent).toBe("eve@other.example invited you to acme");
-  expect(host.textContent).toContain("You'd join as an admin. Join only if you know who sent it.");
+  expect(dom.host.querySelector("h1")?.textContent).toBe("eve@other.example invited you to acme");
+  expect(dom.host.textContent).toContain("You'd join as an admin. Join only if you know who sent it.");
   click("Not now");
-  expect(host.querySelector("h1")?.textContent).toBe("kai@example.com invited you to side");
+  expect(dom.host.querySelector("h1")?.textContent).toBe("kai@example.com invited you to side");
   expect(cloud.finish).not.toHaveBeenCalled();
   click("Join");
   await settle();
@@ -147,7 +138,7 @@ const escape = () => act(() => void window.dispatchEvent(new KeyboardEvent("keyd
 it("adds a workspace from the first screen's two ways in, Sign in among them", async () => {
   await adding();
   expect(screen()).toBe("onboarding.ways");
-  expect(host.querySelector("h1")?.textContent).toBe("Add a workspace");
+  expect(dom.host.querySelector("h1")?.textContent).toBe("Add a workspace");
   click("Sign in");
   expect(cloud.signIn).toHaveBeenCalledTimes(1);
   escape();
@@ -172,6 +163,6 @@ it("offers two ways in on a Mac too, none of them for its agents", async () => {
   (window.fleetd as { platform: string }).platform = "darwin";
   await mount(<OnboardingScreen />, unpaired);
   expect(screen()).toBe("onboarding.ways");
-  expect(host.textContent).not.toContain("for agents");
+  expect(dom.host.textContent).not.toContain("for agents");
   (window.fleetd as { platform: string }).platform = "linux";
 });

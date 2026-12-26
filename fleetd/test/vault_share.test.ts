@@ -11,7 +11,7 @@ import { store } from "../src/hub/store/hub_store.ts";
 import { registerLeadCalls } from "../src/hub/vault/calls.ts";
 import { deliveries } from "../src/hub/vault/deliver.ts";
 import type { ChatActivityEventData, ProjectRef } from "../src/shared/contracts.ts";
-import { ToolError } from "../src/shared/errors.ts";
+import { refusal as refused } from "./people-kit.ts";
 import { M, OTHER, PROJECT, type VaultHub, vaultHub } from "./vault-kit.ts";
 
 const DOCS: ProjectRef = { machineId: M, projectId: "p3" };
@@ -46,16 +46,6 @@ const lines = (r: ProjectRef) =>
     .events.filter((e) => e.machineId === r.machineId && e.projectId === r.projectId)
     .map((e) => e.data as ChatActivityEventData)
     .filter((d) => d.setupId !== undefined);
-const refused = async (p: Promise<unknown>) => {
-  try {
-    await p;
-  } catch (e) {
-    if (e instanceof ToolError) return e;
-    throw e;
-  }
-  throw new Error("expected a refusal");
-};
-
 test("a bot that isn't the workspace's, or an order's variable, is refused", async () => {
   const id = await save({ ...PROJECT, envName: "TOKEN", sealed: k.sealToHub({ value: VALUE }) });
   const e = await refused(k.call(k.ownerDevice, "vault_save", { itemId: id, usedBy: [{ machineId: "elsewhere", projectId: "x" }] }));

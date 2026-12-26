@@ -98,25 +98,3 @@
   font-size: var(--text-xs);
   line-height: var(--leading-xs);
 }
-
-.frame {
-  position: relative;
-  min-width: 0;
-}
-.toggle {
-  display: flex;
-  justify-content: flex-end;
-  margin-bottom: var(--space-1);
-}
-.raw {
-  margin: 0;
-  padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-md);
-  background: var(--inset);
-  border: 1px solid var(--hairline);
-  font-family: var(--font-mono);
-  font-size: var(--text-sm);
-  line-height: var(--leading-sm);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}

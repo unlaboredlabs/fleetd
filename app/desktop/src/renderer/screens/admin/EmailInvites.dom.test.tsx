@@ -5,8 +5,7 @@
 // invite link, nothing of email, and the cloud never asked. The page's calls go to main as the preload sends them
 // (window.fleetd.cloud); main's side against the stand-in team is src/main/cloud/invites.test.ts.
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { beforeAll, expect, it, vi } from "vitest";
 import type { InviteRequest } from "../../../shared/cloud";
 import type { AccountsInvite, HubInfoOutput, PeopleListOutput, Person } from "../../../shared/contracts";
 import type { HubFrame } from "../../../shared/hub";
@@ -14,11 +13,11 @@ import type { PairFailure } from "../../../shared/pairing";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider, HubScope, useDataLayer } from "../../src/data/react";
 import { UiProvider } from "../../ui";
+import { domRoot, settle } from "../dom.test-util";
 import { preloadSettingsTab, SettingsScreen } from "../settings/SettingsScreen";
 
 beforeAll(() => preloadSettingsTab("hub.people"));
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
   (globalThis as { fleetd?: unknown }).fleetd = { platform: "linux" };
 });
@@ -31,8 +30,6 @@ const bob = person("p_cccccccc", "Bob Okafor", "member");
 const people: PeopleListOutput = { people: [sam, alice, bob], devices: [], invites: [], me: sam.personId };
 const dayAhead = () => new Date(Date.now() + 6.5 * 86_400_000).toISOString();
 
-let host: HTMLDivElement;
-let root: Root;
 /** What the page asked main for, in order. */
 let asked: string[];
 /** The team's open invites, as the stand-in keeps them. */
@@ -42,50 +39,45 @@ let refuse: PairFailure | null;
 /** The team's answer to the next revoke: the invite was used or gone meanwhile. */
 let gone: boolean;
 
-beforeEach(() => {
-  asked = [];
-  invites = [{ inviteId: "inv_aaaaaaaaaa", email: "dana@example.com", role: "member", createdAt: AT, expiresAt: dayAhead() }];
-  refuse = null;
-  gone = false;
-  vi.stubGlobal("fleetd", {
-    platform: "linux",
-    fixture: null,
-    copy: () => Promise.resolve(),
-    updates: { subscribe: () => () => undefined, state: () => new Promise(() => undefined) },
-    cloud: {
-      invites: (hub: string) => {
-        asked.push(`invites ${hub}`);
-        return Promise.resolve({ ok: true, invites: [...invites] });
+const dom = domRoot({
+  before: () => {
+    asked = [];
+    invites = [{ inviteId: "inv_aaaaaaaaaa", email: "dana@example.com", role: "member", createdAt: AT, expiresAt: dayAhead() }];
+    refuse = null;
+    gone = false;
+    vi.stubGlobal("fleetd", {
+      platform: "linux",
+      fixture: null,
+      copy: () => Promise.resolve(),
+      updates: { subscribe: () => () => undefined, state: () => new Promise(() => undefined) },
+      cloud: {
+        invites: (hub: string) => {
+          asked.push(`invites ${hub}`);
+          return Promise.resolve({ ok: true, invites: [...invites] });
+        },
+        invite: (hub: string, request: InviteRequest) => {
+          asked.push(`invite ${hub} ${request.email} ${request.role}`);
+          if (refuse !== null) return Promise.resolve({ ok: false, failure: refuse });
+          const invite = { inviteId: "inv_bbbbbbbbbb", email: request.email.toLowerCase(), role: request.role, createdAt: AT, expiresAt: dayAhead() };
+          invites = [invite, ...invites];
+          return Promise.resolve({ ok: true, invite });
+        },
+        revokeInvite: (hub: string, inviteId: string) => {
+          asked.push(`revoke ${hub} ${inviteId}`);
+          invites = invites.filter((i) => i.inviteId !== inviteId);
+          if (gone) return Promise.resolve({ ok: false, failure: { code: "not_found", message: `No open invite ${inviteId}.`, fix: "List the open invites to see which are left." } });
+          return Promise.resolve({ ok: true });
+        },
       },
-      invite: (hub: string, request: InviteRequest) => {
-        asked.push(`invite ${hub} ${request.email} ${request.role}`);
-        if (refuse !== null) return Promise.resolve({ ok: false, failure: refuse });
-        const invite = { inviteId: "inv_bbbbbbbbbb", email: request.email.toLowerCase(), role: request.role, createdAt: AT, expiresAt: dayAhead() };
-        invites = [invite, ...invites];
-        return Promise.resolve({ ok: true, invite });
-      },
-      revokeInvite: (hub: string, inviteId: string) => {
-        asked.push(`revoke ${hub} ${inviteId}`);
-        invites = invites.filter((i) => i.inviteId !== inviteId);
-        if (gone) return Promise.resolve({ ok: false, failure: { code: "not_found", message: `No open invite ${inviteId}.`, fix: "List the open invites to see which are left." } });
-        return Promise.resolve({ ok: true });
-      },
-    },
-  });
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
-  window.location.hash = "#/settings/hub/people";
+    });
+    window.location.hash = "#/settings/hub/people";
+  },
+  after: () => {
+    document.body.innerHTML = "";
+    vi.unstubAllGlobals();
+    window.location.hash = "";
+  },
 });
-afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
-  document.body.innerHTML = "";
-  vi.unstubAllGlobals();
-  window.location.hash = "";
-});
-
-const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
 
 /** The one hub, a cloud team's (`cloud`) or a self-hosted one, as `me`. */
 function Team({ cloud }: { cloud: boolean }) {
@@ -120,16 +112,13 @@ const render = async (me: Person, cloud: boolean, list: () => PeopleListOutput =
     focus: () => Promise.resolve(),
     chat: () => Promise.resolve(),
   };
-  await act(async () => {
-    root.render(
-      <UiProvider>
-        <DataProvider layer={createDataLayer(hub)}>
-          <Team cloud={cloud} />
-        </DataProvider>
-      </UiProvider>,
-    );
-    await Promise.resolve();
-  });
+  await dom.render(
+    <UiProvider>
+      <DataProvider layer={createDataLayer(hub)}>
+        <Team cloud={cloud} />
+      </DataProvider>
+    </UiProvider>,
+  );
   await act(async () => {
     listener({ t: "state", state: { phase: "live", hub: "https://acme.fleetd.dev", protocol: 1 } });
     listener({ t: "snapshot", snapshot: { cursor: 1, attention: [], machines: [], projects: [] } });
@@ -137,12 +126,12 @@ const render = async (me: Person, cloud: boolean, list: () => PeopleListOutput =
   });
   for (let i = 0; i < 4; i++) await settle();
 };
-const has = (text: string) => [...host.querySelectorAll("button")].some((x) => x.textContent.trim() === text || x.getAttribute("aria-label") === text);
-const row = (name: string) => host.querySelector<HTMLElement>(`[role='listitem'][aria-label='${name}']`);
+const has = (text: string) => [...dom.host.querySelectorAll("button")].some((x) => x.textContent.trim() === text || x.getAttribute("aria-label") === text);
+const row = (name: string) => dom.host.querySelector<HTMLElement>(`[role='listitem'][aria-label='${name}']`);
 
 it("shows a member of a cloud team neither the field nor the invites, and never asks the team", async () => {
   await render(bob, true);
-  expect(host.querySelector("[data-screen='settings.hub.members']")).not.toBeNull();
+  expect(dom.host.querySelector("[data-screen='settings.hub.members']")).not.toBeNull();
   expect(has("Invite by email")).toBe(false);
   expect(row("dana@example.com")).toBeNull();
   expect(asked).toEqual([]);

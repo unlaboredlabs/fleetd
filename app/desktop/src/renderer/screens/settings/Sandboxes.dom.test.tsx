@@ -15,7 +15,6 @@ import { UiProvider } from "../../ui";
 import { ProvidersGroup, WhatRunsWhere } from "./Places";
 import { domRoot, settle } from "../dom.test-util";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
   (globalThis as { fleetd?: unknown }).fleetd = { platform: "linux" };
 });

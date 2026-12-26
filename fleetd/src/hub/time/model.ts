@@ -1,7 +1,6 @@
 // The in-memory shapes the pure parts of the time area read: stored spans as
 // rows, and what a critical path walk needs about an order.
-import type { Category, SpanExtra, SpanKind, SpanStatus } from "../../shared/contracts.ts";
-import { categoryOf } from "./kinds.ts";
+import type { SpanExtra, SpanKind, SpanStatus } from "../../shared/contracts.ts";
 
 /** A stored span. Open spans are cut at the query's `until` by the loader, so `endMs` is always set. */
 export type Row = {
@@ -31,7 +30,6 @@ export type Row = {
   extra: SpanExtra;
 };
 
-export const rowCat = (r: Row): Category => categoryOf(r.kind);
 export const dur = (r: Row) => Math.max(r.endMs - r.startMs, 0);
 
 /** Which span owns an instant its lane shares with another span. */

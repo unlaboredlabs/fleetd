@@ -34,6 +34,7 @@ import { ExecutorError, executors, READ_TIMEOUT_MS, STOP_TIMEOUT_MS } from "../e
 import {
   launch as executorLaunch,
   missingRuntime,
+  send as executorSend,
   sendBrief,
   sendWith,
   startedRun as executorStartedRun,
@@ -43,7 +44,6 @@ import { pendingQuestionText } from "../executor/thread_view.ts";
 import { stepOf } from "../agents/paging.ts";
 import { accessFor, deliverAtLaunch, refusal as githubRefusal } from "../github_app/sessions.ts";
 import { deliverAtLaunch as hostTokenAtLaunch } from "../host_tokens/index.ts";
-import { offlineBench } from "../train/bench.ts";
 import { doneWhenText } from "../leads/digest.ts";
 import { noteResult } from "../leads/owed.ts";
 import { decisions } from "../ledger/decisions.ts";
@@ -165,11 +165,11 @@ export interface TaskPorts {
   caughtUp(machineId: MachineId): { atMs: number; head: number } | undefined;
   /** The thread, and where its worktree's branch started when it has one. Throws a PortError. */
   launch(machineId: MachineId, request: LaunchRequest): Promise<{ threadId: string; base?: WorktreeBase }>;
-  send(thread: ThreadRef, message: string, clientRequestId: string, taskAttempt?: number): Promise<void>;
+  send(thread: ThreadRef, message: string, clientRequestId: string): Promise<void>;
   /** `send` that waits at most 15 s for the node, never two minutes: for a send made under the tasks lock. */
   sendBrief(thread: ThreadRef, message: string, clientRequestId: string): Promise<void>;
   /** A send as a steer's run: at the turn's boundary, with its id and riders. */
-  sendSteer(thread: ThreadRef, message: string, clientRequestId: string, steer: HeldSteer, taskAttempt?: number): Promise<void>;
+  sendSteer(thread: ThreadRef, message: string, clientRequestId: string, steer: HeldSteer): Promise<void>;
   /** What the node rebuilt the thread's worktree from the last time it was gone, and when. */
   recreatedFrom(thread: ThreadRef): Rebuilt | undefined;
   /** The run the thread is on, not a send queued behind it; undefined when unknown. */
@@ -332,22 +332,12 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
         const setup = build !== undefined ? { ...repoSetup, commands: [...(repoSetup?.commands ?? []), build] } : repoSetup;
         // The checkout it runs in, where its order's GitHub token goes.
         const on: ProjectRef = { machineId: m, projectId: request.projectId };
-        const bench = offlineBench(hub);
-        if (bench) {
-          if (!request.orderId || request.screens) throw new PortError(false, "Offline Bench requires a trial-local task");
-          bench.dispatch(request.projectRef, request.orderId, on);
-          if (bench.privateGit && request.kind === "review" && !assigned) throw new PortError(false, "Missing private review assignment.");
-          if (bench.privateGit && request.kind === "write" && request.worktree?.branch !== bench.privateGit.branch) {
-            throw new PortError(false, "Unbound private writer branch.");
-          }
-        }
         let prompt = request.prompt;
         let workspace: SessionWorkspace | undefined;
         const w = request.worktree;
         if (w) {
           // The head the merge train has for the PR: a node with that commit asks no remote.
           workspace = workspaceOf(w, (pr) => {
-            if (bench?.privateGit) return bench.privateReviewHead(request.reviewTask ?? "", pr);
             const parsed = parsePrUrl(pr);
             return parsed ? changeRecords(hub).openFor(parsed.repo, parsed.number)?.headSha : undefined;
           });
@@ -400,7 +390,7 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
             console.warn(`git hosts: no token for the order's agents (${request.orderId}): ${why}`);
           }
         }
-        const onepassword = bench ? undefined : onepasswordForTask(hub.db, request.orderId, m);
+        const onepassword = onepasswordForTask(hub.db, request.orderId, m);
         return executorLaunch(
           hub,
           m,
@@ -417,7 +407,6 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
             ...(workspace ? { workspace } : {}),
             usageProjectRef: request.projectRef,
             ...(request.gitTools ? { gitTools: request.gitTools } : {}),
-            ...(request.task ? { task: request.task } : {}),
             role: "worker",
             ...(request.chip ? { chip: request.chip } : {}),
             ...(request.steer ? { steer: request.steer } : {}),
@@ -438,10 +427,10 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
           },
         );
       }),
-    send: (thread, message, id, taskAttempt) => call(async () => void (await sendWith(hub, thread, message, id, { taskAttempt }))),
+    send: (thread, message, id) => call(async () => void (await executorSend(hub, thread, message, id))),
     sendBrief: (thread, message, id) => call(async () => void (await sendBrief(hub, thread, message, id))),
-    sendSteer: (thread, message, id, steer, taskAttempt) =>
-      call(async () => void (await sendWith(hub, thread, message, id, { mode: "boundary", steer: steer.id, riders: steer.riders, taskAttempt }))),
+    sendSteer: (thread, message, id, steer) =>
+      call(async () => void (await sendWith(hub, thread, message, id, { mode: "boundary", steer: steer.id, riders: steer.riders }))),
     recreatedFrom: (thread) => ex().tracked(thread)?.recreatedFrom,
     startedRun: (thread) => executorStartedRun(hub, thread),
     stop: (thread, opts) =>
@@ -499,7 +488,6 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
       }
     },
     branchPr: async (remote, branch, taskId, confirmed) => {
-      if (offlineBench(hub)?.privateGit) throw { kind: "no_reader" } satisfies BranchPrError;
       const parsed = parseRepo(remote);
       const repo = parsed && hostOf(parsed).id !== "github" ? parsed : githubRepo(remote);
       if (repo === undefined) throw { kind: "no_reader" } satisfies BranchPrError;
@@ -541,7 +529,6 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
     },
     prEntering: (prUrl) => hooks().train?.entering?.(prUrl) ?? false,
     repoWithoutCi: async (r, repoId, baseBranch, branch) => {
-      if (offlineBench(hub)) return true;
       const repo = agentRepo(repos.of(hub.db.conn, r), { projectRef: r, repoId });
       if (!repo) return false;
       return (await hooks().train?.repoWithoutCi?.(repo, baseBranch, branch)) ?? false;
@@ -582,10 +569,6 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
     checkReviewResume: (task, thread) => {
       if (!ex().isConnected(thread.machineId)) throw PortError.offline(thread.machineId);
       const slot = assignedReviewer(hub, { reviewTask: task.taskId, profile: task.profile ?? "" });
-      const bench = offlineBench(hub);
-      if (bench?.privateGit && (!slot || bench.privateReviewHead(task.taskId, task.pr ?? "") !== slot.headSha)) {
-        throw new PortError(false, "Missing private review assignment.");
-      }
       if (slot && !link(hub).can(thread.machineId, CAP_EXACT_REVIEW)) {
         throw new PortError(false, "Update the node before resuming the assigned review.");
       }
@@ -631,7 +614,6 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
       return refused ? [refused.message, refused.fix] : undefined;
     },
     githubRefusal: (r, order, kind, repo) => {
-      if (offlineBench(hub)?.privateGit) return undefined;
       const refused = githubRefusal(hub, r, order, kind, repo);
       return refused ? [refused.message, refused.fix] : undefined;
     },

@@ -7,13 +7,13 @@ import type { Hub } from "../api/hub.ts";
 import { appWs } from "../app_ws/index.ts";
 import { appBound, bindApp, rtcRelinked, rtcReport } from "./app.ts";
 import { gone, registerLeadCalls } from "./calls.ts";
-import { registerLeadCalls as registerPurchases } from "./purchases.ts";
 import { registerLeadCalls as registerSignins } from "./signins.ts";
 import { live } from "./live.ts";
 import { events } from "../store/events.ts";
 import { link } from "../link/index.ts";
 import { endOutlived, prune, relinkBrowserPolicies, sweepLost, tellNodes, type Told } from "./store.ts";
-import { run as runThumbs, sleep } from "./thumbs.ts";
+import { run as runThumbs } from "./thumbs.ts";
+import { pause as sleep } from "../serve/every.ts";
 
 export function start(hub: Hub): void {
   const nodes = link(hub);
@@ -34,7 +34,6 @@ export function start(hub: Hub): void {
   });
   if (!appBound(hub)) bindApp(hub, appWs(hub));
   registerLeadCalls(hub);
-  registerPurchases(hub);
   registerSignins(hub);
   void runEndOutlived(hub);
   void runPrune(hub);

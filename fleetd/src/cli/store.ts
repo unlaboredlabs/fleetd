@@ -2,47 +2,24 @@
 // (hub/auth), people and invites (hub/people, hub/pair), the events those changes announce (hub/store/event_log) and
 // the claims a revoked key releases (hub/work). Ported from those Rust modules as the CLI calls them, row for row.
 import type { Database } from "bun:sqlite";
-import type { Grant, KnownHubEventType, Role } from "../shared/contracts.ts";
+import type { AgentKeyInfo, Grant, KnownHubEventType, Role } from "../shared/contracts.ts";
 import { dirname, join } from "node:path";
 import { databaseTrouble } from "../hub/backup/trouble.ts";
-import { NAMELESS } from "../hub/auth/node_rules.ts";
+import { isoMs, sha256 } from "../hub/auth/allows.ts";
+import { info, KEY_PREFIX, type KeyRow as StoredKeyRow, shownPrefix } from "../hub/auth/key_rules.ts";
+import { base32, ENROLL_CODE_ID_LEN, ENROLL_PREFIX, ENROLL_TTL_MS, NAMELESS, secret } from "../hub/auth/node_rules.ts";
+import { cleanName, OWNER_FALLBACK, roleOf } from "../hub/people/roles.ts";
+import { trim } from "../hub/store/new_event.ts";
 import { HOSTED_ID, hostedIdRefused } from "../hub/hosted_gone/rules.ts";
 import { AuditLog } from "../hub/audit/store.ts";
 import { HubDb } from "../hub/store/db.ts";
 import { isLiveHubHome, refuseLiveHubWrite } from "./common.ts";
 import { localWorkspace } from "./login.ts";
 
-const BASE32 = "abcdefghijklmnopqrstuvwxyz234567";
-const KEY_PREFIX = "fld_";
-const ENROLL_PREFIX = "fle_";
-const ENROLL_TTL_MS = 15 * 60_000;
-export const ENROLL_CODE_ID_LEN = 12;
+export { cleanName, ENROLL_CODE_ID_LEN };
 const RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
-const MAX_SUMMARY = 200;
-const MAX_DATA_BYTES = 2048;
 
 export const randomBytes = (n: number) => crypto.getRandomValues(new Uint8Array(n));
-
-export function base32(bytes: Uint8Array): string {
-  let out = "";
-  let buffer = 0;
-  let bits = 0;
-  for (const byte of bytes) {
-    buffer = ((buffer << 8) | byte) >>> 0;
-    bits += 8;
-    while (bits >= 5) {
-      out += BASE32[(buffer >>> (bits - 5)) & 31];
-      bits -= 5;
-    }
-    buffer &= (1 << bits) - 1;
-  }
-  if (bits > 0) out += BASE32[(buffer << (5 - bits)) & 31];
-  return out;
-}
-
-export const secret = (prefix: string) => `${prefix}${base32(randomBytes(32))}`;
-export const sha256 = (text: string) => new Bun.CryptoHasher("sha256").update(text).digest("hex");
-export const isoMs = (ms: number) => new Date(ms).toISOString();
 
 /** The hub home's database, opened beside a running hub. Inside an agent's session the live hub's opens read-only:
  * the CLI only reads it there (common `isLiveHubHome`). */
@@ -74,59 +51,12 @@ export function writable(db: HubDb, what: string) {
 
 // ---- keys ----
 
-export type KeyInfo = {
-  keyId: string;
-  name: string;
-  kind?: "human";
-  prefix: string;
-  grants: Grant[];
-  createdAt: string;
-  lastUsedAt?: string;
-  revokedAt?: string;
-  person?: { personId: string; name: string };
-};
+export type KeyInfo = AgentKeyInfo;
+type KeyRow = Omit<StoredKeyRow, "person_removed">;
 
 const KEY_COLUMNS = `k.key_id, k.name, k.kind, k.prefix, k.grants, k.created_ms, k.last_used_ms, k.revoked_ms,
   p.person_id, p.name AS person_name, p.role AS person_role`;
 const KEY_FROM = "agent_keys k LEFT JOIN people p ON p.person_id = k.person_id";
-
-type KeyRow = {
-  key_id: string;
-  name: string;
-  kind: string;
-  prefix: string;
-  grants: string;
-  created_ms: number;
-  last_used_ms: number | null;
-  revoked_ms: number | null;
-  person_id: string | null;
-  person_name: string | null;
-  person_role: string | null;
-};
-
-const RANK: Record<Role, number> = { read: 0, operate: 1, admin: 2 };
-
-function keyInfo(row: KeyRow): KeyInfo {
-  let grants = JSON.parse(row.grants) as Grant[];
-  if (row.person_id !== null) {
-    // A device never holds more than its person's role allows (people `capped`, `role_cap`).
-    const cap: Role = row.person_role === "owner" || row.person_role === "admin" ? "admin" : "operate";
-    grants = grants.map((g) => ({ role: RANK[g.role] <= RANK[cap] ? g.role : cap, machines: g.machines }));
-  }
-  return {
-    keyId: row.key_id,
-    name: row.name,
-    ...(row.kind === "human" ? { kind: "human" as const } : {}),
-    prefix: row.prefix,
-    grants,
-    createdAt: isoMs(row.created_ms),
-    ...(row.last_used_ms === null ? {} : { lastUsedAt: isoMs(row.last_used_ms) }),
-    ...(row.revoked_ms === null ? {} : { revokedAt: isoMs(row.revoked_ms) }),
-    ...(row.person_id === null
-      ? {}
-      : { person: { personId: row.person_id, name: cleanName(row.person_name ?? "") ?? "Owner" } }),
-  };
-}
 
 /** `grants` as serde writes them: `[{"role":"admin","machines":"*"}]`. */
 const grantsJson = (grants: Grant[]) => JSON.stringify(grants.map((g) => ({ role: g.role, machines: g.machines })));
@@ -149,20 +79,20 @@ export function createKey(
       `INSERT INTO agent_keys (key_id, hash, prefix, name, grants, created_ms, kind, person_id)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     )
-    .run(keyId, sha256(key), key.slice(0, KEY_PREFIX.length + 6), name, grantsJson(grants), now, kind, personId);
+    .run(keyId, sha256(key), shownPrefix(key), name, grantsJson(grants), now, kind, personId);
   return { info: getKey(db, keyId)!, key };
 }
 
 export function getKey(db: HubDb, keyId: string): KeyInfo | undefined {
   const row = db.conn.query<KeyRow, [string]>(`SELECT ${KEY_COLUMNS} FROM ${KEY_FROM} WHERE k.key_id = ?`).get(keyId);
-  return row ? keyInfo(row) : undefined;
+  return row ? info(row) : undefined;
 }
 
 export function listKeys(db: HubDb): KeyInfo[] {
   return db.conn
     .query<KeyRow, []>(`SELECT ${KEY_COLUMNS} FROM ${KEY_FROM} ORDER BY k.created_ms, k.key_id`)
     .all()
-    .map(keyInfo);
+    .map(info);
 }
 
 /** Revokes a key. Throws when there is no key. */
@@ -243,20 +173,12 @@ export function revokeEnrollToken(db: HubDb, id: string): string | undefined {
 export type HubRole = "owner" | "admin" | "member";
 export type Person = { personId: string; name: string; role: HubRole; createdAt: string; removedAt?: string };
 
-/** Trimmed, control characters dropped, at most 80 characters; undefined when nothing is left. */
-export function cleanName(name: string): string | undefined {
-  // Rust's char::is_control is the Cc category.
-  const kept = [...name.trim()].filter((c) => !/\p{Cc}/u.test(c)).slice(0, 80).join("").trim();
-  return kept === "" || /[\r\n]/.test(kept) ? undefined : kept;
-}
-
-const roleOf = (text: string): HubRole => (text === "owner" || text === "admin" ? text : "member");
 const PEOPLE_COLUMNS = "person_id, name, role, created_ms, removed_ms";
 type PersonRow = { person_id: string; name: string; role: string; created_ms: number; removed_ms: number | null };
 const person = (r: PersonRow): Person => ({
   personId: r.person_id,
-  name: cleanName(r.name) ?? "Owner",
-  role: roleOf(r.role),
+  name: cleanName(r.name) ?? OWNER_FALLBACK,
+  role: roleOf(r.role) as HubRole,
   createdAt: isoMs(r.created_ms),
   ...(r.removed_ms === null ? {} : { removedAt: isoMs(r.removed_ms) }),
 });
@@ -452,30 +374,9 @@ export function appendEvent(
   writable(db, "Writing to the workspace's event log");
   const now = Date.now();
   db.conn.query("DELETE FROM events WHERE created_ms < ?").run(now - RETENTION_MS);
-  let summary = event.summary;
-  if (summary.length > MAX_SUMMARY) {
-    let units = 0;
-    let cut = "";
-    for (const c of summary) {
-      units += c.length;
-      if (units >= MAX_SUMMARY) break;
-      cut += c;
-    }
-    summary = `${cut}…`;
-  }
-  let data = event.data;
-  if (data !== undefined && Buffer.byteLength(JSON.stringify(data)) > MAX_DATA_BYTES) data = { truncated: true };
-  const stored = {
-    at: isoMs(now),
-    type: event.type,
-    ...(event.machineId === undefined ? {} : { machineId: event.machineId }),
-    ...(event.projectId === undefined ? {} : { projectId: event.projectId }),
-    summary,
-    ...(data === undefined ? {} : { data }),
-  };
   db.conn
     .query("INSERT INTO events (created_ms, type, machine_id, data) VALUES (?, ?, ?, ?)")
-    .run(now, event.type, event.machineId ?? null, JSON.stringify(stored));
+    .run(now, event.type, event.machineId ?? null, JSON.stringify(trim({ at: isoMs(now), ...event })));
 }
 
 /** `people.changed` (hub/people/tools `announce`). */

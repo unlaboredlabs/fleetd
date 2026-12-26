@@ -2,6 +2,7 @@
 // bytes fit which type, the extension a name gets, and text kept as UTF-8. The text conversion runs on chunks, so a
 // 25 MiB CSV is re-encoded on its way to disk rather than held whole.
 import type { AttachmentMime, KnownAttachmentMime } from "../../shared/contracts.ts";
+import { concat } from "../../shared/bytes.ts";
 
 export const KNOWN: readonly KnownAttachmentMime[] = [
   "image/png",
@@ -213,18 +214,6 @@ export async function* reencode(plan: TextPlan, chunks: Chunks): AsyncIterable<U
   if (rest) yield encoder.encode(rest);
 }
 
-/** A whole file's text as the hub keeps it; undefined when it isn't text. */
-export async function utf8Text(bytes: Uint8Array): Promise<string | undefined> {
-  const chunks: Chunks = async function* () {
-    yield bytes;
-  };
-  const plan = await textPlan("text/plain", chunks);
-  if (plan === "raw") return undefined;
-  const out: Uint8Array[] = [];
-  for await (const piece of reencode(plan, chunks)) out.push(piece);
-  return new TextDecoder().decode(concat(...out));
-}
-
 /** Windows-1252's printable marks at 0x80 to 0x9F; its five unassigned bytes stay as Latin-1's controls. */
 const HIGH = [
   "€", "\u0081", "‚", "ƒ", "„", "…", "†", "‡", "ˆ", "‰", "Š", "‹", "Œ", "\u008D", "Ž", "\u008F",
@@ -247,16 +236,6 @@ function cp1252(bytes: Uint8Array): Uint8Array {
       out.set(c, at);
       at += c.length;
     }
-  }
-  return out;
-}
-
-export function concat(...parts: Uint8Array[]): Uint8Array {
-  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-  let at = 0;
-  for (const p of parts) {
-    out.set(p, at);
-    at += p.length;
   }
   return out;
 }

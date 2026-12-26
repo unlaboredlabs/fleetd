@@ -15,8 +15,8 @@ const allowed = new Map<string, number>([
   // GitHub App installation, account examples and API endpoint
   ["desktop/renderer/screens/github/AdminGithub.tsx", 1], ["desktop/renderer/screens/github/words.ts", 1], ["fleetd/cli/github_app.ts", 2],
   ["fleetd/hub/mcp/descriptions.ts", 1], ["fleetd/hub/train/gh_api.ts", 1],
-  // GitHub skills and the benchmark mirror
-  ["fleetd/hub/skills/source.ts", 4], ["fleetd/hub/train/bench_store.ts", 2], ["fleetd/hub/train/bench_mirror.ts", 1],
+  // GitHub skills
+  ["fleetd/hub/skills/source.ts", 4],
 ]);
 
 test("bot repo addresses live in shared/git_host.ts", () => {

@@ -46,8 +46,10 @@ import {
   type PersonalComputerPlatform,
 } from "../src/shared/personal_computer.ts";
 import type { PersonRef, ProjectRef } from "../src/shared/contracts.ts";
-import { caller, testHub } from "./hub-helpers.ts";
+import { caller } from "./hub-helpers.ts";
 import { answering, nodeTurn } from "./lead-input.ts";
+import { waitFor as waitUntil } from "./helpers.ts";
+import { setupPersonalComputerRig } from "./personal-computer-kit.ts";
 
 const BOT: ProjectRef = { machineId: "devbox", projectId: "shop" };
 const THREAD = { machineId: BOT.machineId, threadId: "th-lead" };
@@ -63,129 +65,23 @@ afterEach(async () => {
   }
 });
 
-async function waitFor(cond: () => boolean, timeoutMs = 4000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (cond()) return;
-    await Bun.sleep(20);
-  }
-  throw new Error(`Timed out waiting after ${timeoutMs}ms`);
-}
+const waitFor = (cond: () => boolean, timeoutMs = 4000) => waitUntil(cond, timeoutMs, "condition", 20);
 
 function setupRig() {
-  const th = testHub(Date.now());
-  const { hub } = th;
-  const tools = new Registry();
-  const root = mkdtempSync(join(tmpdir(), "fleetd-pc-test-"));
-  registerPersonalComputers(tools);
-  wirePersonalComputers(hub);
-
-  // Add Alice (owner) and Bob (member) to the workspace.
-  hub.db.conn
-    .query("INSERT OR REPLACE INTO people (person_id, name, role, created_ms) VALUES (?1, ?2, 'owner', 1), (?3, ?4, 'member', 2)")
-    .run(ALICE.personId, ALICE.name, BOB.personId, BOB.name);
-
-  store(hub).projectsUpsertMany(BOT.machineId, [
-    {
-      ...BOT,
-      title: "Shop Bot",
-      workspaceRoot: join(root, "workspace-shop"),
-      lastActivityAt: new Date(hub.clock.now()).toISOString(),
-      threads: { failed: 0, idle: 0, running: 0, waiting: 0 },
-    } as never,
-  ]);
-  new LeadRecords(hub.db).leadPut({
-    projectRef: BOT,
+  const rig = setupPersonalComputerRig(cleanups, {
+    bot: BOT,
     threadId: THREAD.threadId,
-    sessionGeneration: 1,
-    startedAt: new Date(hub.clock.now()).toISOString(),
+    title: "Shop Bot",
+    workspaceName: "workspace-shop",
+    tempPrefix: "fleetd-pc-test-",
+    people: [
+      { person: ALICE, role: "owner" },
+      { person: BOB, role: "member" },
+    ],
   });
-
-  const server = serve(hub, tools, 0);
-  const hubUrl = `http://127.0.0.1:${server.port}`;
-
-  cleanups.push(async () => {
-    hub.shutdown.abort();
-    await stop(server);
-    th.done();
-    rmSync(root, { recursive: true, force: true });
-  });
-
-  const callTool = async <T,>(
-    c: ReturnType<typeof caller>,
-    name: string,
-    args: Record<string, unknown>,
-  ): Promise<T> => {
-    const out = await tools.call(hub, c, name, args);
-    if ("error" in out) throw new Error(`Tool ${name} failed: ${JSON.stringify(out.error)}`);
-    return out.output as T;
-  };
-
-  const enableComputer = async (person: PersonRef, name: string, platform: PersonalComputerPlatform = "linux") => {
-    const keys = generatePersonalComputerKey();
-    const res = await callTool<{
-      computer: { computerId: string; name: string; platform: PersonalComputerPlatform; online: boolean };
-    }>(caller("operate", true, person), "personal_computer_enable", {
-      name,
-      platform,
-      pubKey: keys.pubKey,
-    });
-    const homeDir = join(root, `home-${res.computer.computerId}`);
-    const dataDir = join(root, `data-${res.computer.computerId}`);
-    mkdirSync(homeDir, { recursive: true });
-    mkdirSync(dataDir, { recursive: true });
-    return { ...res.computer, ...keys, homeDir, dataDir };
-  };
-
-  const connectComputer = async (
-    comp: { computerId: string; name: string; platform: PersonalComputerPlatform; privateKeyB64: string; pubKey: string; homeDir: string; dataDir: string },
-  ) => {
-    const client = new PersonalComputerClient(
-      {
-        hubUrl,
-        computerId: comp.computerId,
-        name: comp.name,
-        platform: comp.platform,
-        dataDir: comp.dataDir,
-        privateKeyB64: comp.privateKeyB64,
-        pubKey: comp.pubKey,
-        parentPid: process.pid,
-      },
-      { homeDir: comp.homeDir, reconnectBaseMs: 50, reconnectMaxMs: 200 },
-    );
-    cleanups.push(async () => {
-      await client.shutdown(false);
-    });
-    client.start();
-    await waitFor(() => personalComputerLinkArea(hub).isOnline(comp.computerId));
-    return client;
-  };
-
-  const callAsLead = async (
-    args: Record<string, unknown>,
-    threadId: string | null = THREAD.threadId,
-  ): Promise<{ id: string; result?: Record<string, unknown>; error?: { code: string; message: string } }> =>
-    (await leadCalls(hub).answer(BOT.machineId, {
-      id: crypto.randomUUID(),
-      cwd: join(root, "workspace-shop"),
-      ...(threadId !== null ? { threadId } : {}),
-      call: { op: "personal_computer", ...args } as LeadCall,
-    })) as { id: string; result?: Record<string, unknown>; error?: { code: string; message: string } };
-
-  const setChatTurn = (...messages: ReturnType<typeof chat>["add"] extends (...a: never[]) => infer R ? R extends { message: infer M } ? M[] : never : never) => {
-    answering(hub, BOT, ...messages);
-  };
-
   return {
-    hub,
-    tools,
-    callTool,
-    root,
-    hubUrl,
-    enableComputer,
-    connectComputer,
-    callAsLead,
-    setChatTurn,
+    ...rig,
+    connectComputer: async (comp: Parameters<typeof rig.connectComputer>[0]) => (await rig.connectComputer(comp)).client,
   };
 }
 

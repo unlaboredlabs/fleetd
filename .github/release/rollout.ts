@@ -422,12 +422,7 @@ async function ghAsync(args: string[]): Promise<string> {
   return r.stdout;
 }
 
-/** A JSON file on the edge release (`none` while there is none). */
-function readJson<T>(name: string, parse: (text: string) => T, none: T): T {
-  const dry = dryWritten.get(name);
-  if (dry !== undefined) return parse(dry);
-  const dir = mkdtempSync(join(process.env.RUNNER_TEMP ?? tmpdir(), "rollout-"));
-  const r = runGh(["release", "download", TAG, "-p", name, "-D", dir, "--clobber"]);
+function parseDownloadedJson<T>(name: string, dir: string, r: { status: number | null; stderr: string }, parse: (text: string) => T, none: T): T {
   if (r.status !== 0 || !existsSync(join(dir, name))) {
     if (/no assets match|not found/i.test(r.stderr)) return none;
     throw new Error(`couldn't read ${name}: ${r.stderr.trim()}`);
@@ -435,16 +430,19 @@ function readJson<T>(name: string, parse: (text: string) => T, none: T): T {
   return parse(readFileSync(join(dir, name), "utf8"));
 }
 
+/** A JSON file on the edge release (`none` while there is none). */
+function readJson<T>(name: string, parse: (text: string) => T, none: T): T {
+  const dry = dryWritten.get(name);
+  if (dry !== undefined) return parse(dry);
+  const dir = mkdtempSync(join(process.env.RUNNER_TEMP ?? tmpdir(), "rollout-"));
+  return parseDownloadedJson(name, dir, runGh(["release", "download", TAG, "-p", name, "-D", dir, "--clobber"]), parse, none);
+}
+
 async function readJsonAsync<T>(name: string, parse: (text: string) => T, none: T): Promise<T> {
   const dry = dryWritten.get(name);
   if (dry !== undefined) return parse(dry);
   const dir = mkdtempSync(join(process.env.RUNNER_TEMP ?? tmpdir(), "rollout-"));
-  const r = await runGhAsync(["release", "download", TAG, "-p", name, "-D", dir, "--clobber"]);
-  if (r.status !== 0 || !existsSync(join(dir, name))) {
-    if (/no assets match|not found/i.test(r.stderr)) return none;
-    throw new Error(`couldn't read ${name}: ${r.stderr.trim()}`);
-  }
-  return parse(readFileSync(join(dir, name), "utf8"));
+  return parseDownloadedJson(name, dir, await runGhAsync(["release", "download", TAG, "-p", name, "-D", dir, "--clobber"]), parse, none);
 }
 
 const ROLLOUT_SIGNED = "rollout.signed";

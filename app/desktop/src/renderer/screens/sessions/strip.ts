@@ -39,12 +39,6 @@ export const appearanceWord = (appearance: string | undefined): string => (appea
 /** What pressing the appearance control sets: the other one. */
 export const otherAppearance = (appearance: string | undefined): "light" | "dark" => (appearance === "dark" ? "light" : "dark");
 
-/** A foldable's state in words: "half_open" is "Half open". */
-export const foldWord = (state: string): string => {
-  const words = state.replace(/[_-]+/gu, " ").trim();
-  return words === "" ? state : words.charAt(0).toUpperCase() + words.slice(1);
-};
-
 /** Places a location can be set to in one press. */
 export const PLACES: readonly { readonly name: string; readonly at: string }[] = [
   { name: "Cupertino", at: "37.3349,-122.0090" },

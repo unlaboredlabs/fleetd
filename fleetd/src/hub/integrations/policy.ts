@@ -12,6 +12,8 @@ import type { McpOauth, McpServer, ToolAction, ToolPolicy, ToolPreview } from ".
 import { redact } from "../../shared/redact.ts";
 import { type AskingServer, PENDING_INPUT_MAX } from "../../shared/sessions.ts";
 import { GOOGLE_TOOLS, googleAction, googleAsks, googlePolicy } from "../google/tools.ts";
+import { ellipsize as clipUtf16 } from "../../shared/text.ts";
+export { clipUtf16 };
 
 export type Never = "money" | "trading" | "accounts" | "credential";
 export type Rule = { read: true } | { ask: ToolAction } | { blocked: Never };
@@ -204,11 +206,6 @@ function guessWords(w: string[]): ToolAction {
   return "write";
 }
 
-/** What an unknown tool would do, from its name. */
-export function guess(tool: string): ToolAction {
-  return guessWords(words(tool));
-}
-
 const WHO = set("user users member members channel channels team teams group groups contact contacts customer customers client clients person people everyone all to");
 const MAKES = set("create make place submit new add write schedule");
 const CARRIES = set("process execute capture confirm approve complete authorize initiate refund");
@@ -357,11 +354,6 @@ function evalRule(readTools: string[], tool: string, input: unknown): RuleOutcom
   }
   const innerAct = innerW !== undefined ? guessWords(innerW) : undefined;
   return { rule: { ask: innerAct !== undefined && innerAct !== "write" ? innerAct : guessWords(w) } };
-}
-
-/** The rule for one call. */
-export function rule(readTools: string[], tool: string, input: unknown): Rule {
-  return evalRule(readTools, tool, input).rule;
 }
 
 /** A tool's policy by its name alone, as the connect screen lists it. */
@@ -590,17 +582,6 @@ export function runsUnasked(toolName: string, input: unknown, asking: AskingServ
   if (input === undefined || (JSON.stringify(input)?.length ?? Infinity) > PENDING_INPUT_MAX) return false;
   const said = verdict(toolName, input, asking, true);
   return said !== undefined && "allow" in said;
-}
-
-/** `text` cut to `max` UTF-16 units, ending in `…` when cut. */
-export function clipUtf16(text: string, max: number): string {
-  if (text.length <= max) return text;
-  let out = "";
-  for (const c of text) {
-    if (out.length + c.length > Math.max(0, max - 1)) break;
-    out += c;
-  }
-  return `${out}…`;
 }
 
 function previewWithText(server: string, tool: string, act: ToolAction, inputText: string): ToolPreview | undefined {

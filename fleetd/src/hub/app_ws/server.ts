@@ -3,8 +3,7 @@
 // connection's key through the same registry, grants and limits as /mcp, and `presence`, recorded and never
 // answered. The other client messages (`chat`, `live`, `browser_*`, `screen_thumbs`) are their areas', through `on`.
 //
-// `hub.area("app_ws")` is the seam (D346): `on(type, fn(conn, msg))`, `sendTo(conn, msg)`, `broadcast(msg)`,
-// `onClose(conn, fn)`.
+// `hub.area("app_ws")` is the seam (D346): `on(type, fn(conn, msg))`, `sendTo(conn, msg)`, `onClose(conn, fn)`.
 //
 // The event stream is pushed, not polled: each appended event is serialized once and written to every streaming
 // connection that may read it. A connection that falls behind (more than MAX_QUEUED_BYTES unsent) leaves the push and
@@ -238,7 +237,6 @@ export const appWs = (hub: Hub) => hub.area("app_ws", (h) => new AppWs(h));
 export class AppWs {
   private readonly conns = new Set<AppConn>();
   private readonly handlers = new Map<string, MessageHandler>();
-  private readonly pongHooks = new Set<(conn: AppConn, data: Buffer) => void>();
   private unsubscribe: (() => void) | undefined;
   private generation = 0;
   timings = { keepaliveMs: KEEPALIVE_MS, recheckMs: KEY_RECHECK_MS };
@@ -282,22 +280,10 @@ export class AppWs {
     return true;
   }
 
-  /** Sends `msg` to every authed connection, serialized once. */
-  broadcast(msg: unknown): void {
-    const text = typeof msg === "string" ? msg : JSON.stringify(msg);
-    for (const conn of this.conns) if (conn.caller) this.sendTo(conn, text);
-  }
-
   /** Calls `fn` once when `conn` ends (any way); returns the unregister. */
   onClose(conn: AppConn, fn: () => void): () => void {
     conn.closeHooks.add(fn);
     return () => conn.closeHooks.delete(fn);
-  }
-
-  /** Hears each pong a connection's client sends. */
-  onPong(fn: (conn: AppConn, data: Buffer) => void): () => void {
-    this.pongHooks.add(fn);
-    return () => this.pongHooks.delete(fn);
   }
 
   /** Sends one frame that the client asked for: waits for room rather than closing a slow connection. */
@@ -322,10 +308,6 @@ export class AppWs {
       message: (ws: ServerWebSocket<SocketData>, message: string | Buffer) => this.message(ws.data.state as AppConn, message),
       close: (ws: ServerWebSocket<SocketData>) => this.closed(ws.data.state as AppConn),
       drain: (ws: ServerWebSocket<SocketData>) => this.drain(ws.data.state as AppConn),
-      pong: (ws: ServerWebSocket<SocketData>, data: Buffer) => {
-        const conn = ws.data.state as AppConn;
-        for (const fn of this.pongHooks) fn(conn, data);
-      },
     };
   }
 

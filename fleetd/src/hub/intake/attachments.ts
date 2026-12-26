@@ -53,9 +53,10 @@ import { logRead, mayRead } from "../projects/across.ts";
 import { events } from "../store/events.ts";
 import { store as hubStore } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
-import { type Chunks, concat, DOCX, fits, isImage, kind, mimeOf, named, PPTX, reencode, TEXT_HEAD, textPlan, XLSX } from "./mime.ts";
+import { type Chunks, DOCX, fits, isImage, kind, mimeOf, named, PPTX, reencode, TEXT_HEAD, textPlan, XLSX } from "./mime.ts";
 import { officeText } from "./office.ts";
 import { previewsOf, shrink, SIZE_HEAD, sizeOf, TURNS } from "./preview.ts";
+import { concat } from "../../shared/bytes.ts";
 
 /** The preview of file `sha256` at `side` made before, if any; its type is in its first bytes. */
 async function keptPreview(root: string, sha256: string, side: number): Promise<{ bytes: Uint8Array; mime: KnownAttachmentMime } | undefined> {

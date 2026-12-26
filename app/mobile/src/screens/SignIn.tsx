@@ -9,7 +9,7 @@ import { getRandomBytes } from "expo-crypto";
 import { type ComponentRef, useEffect, useRef, useState } from "react";
 import { Alert, Keyboard, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View, type TextInputProps } from "react-native";
 import { boxesOf, sealEach, sealKey } from "../claude";
-import { CONNECT_NOTE, PICK_NOTE, SERVICE_ACCOUNTS, loginPicker, type PickedSignIn, type SecretRequestItem, type SignInField, type SignInPicker, unquoted } from "../desktop";
+import { codeOnly, CONNECT_NOTE, PICK_NOTE, SERVICE_ACCOUNTS, loginPicker, type PickedSignIn, type SecretRequestItem, type SignInDraft, type SignInField, type SignInPicker, signInAsks, signInReady, signInSend, unquoted } from "../desktop";
 import { shallowEqual, useHubSelect, useSession } from "../hubContext";
 import { shape, space, type, useTheme } from "../theme";
 import { Button } from "../ui/Button";
@@ -23,7 +23,7 @@ import { ListRow, ListSection } from "../ui/List";
 import { SheetRoom } from "../ui/StripRoom";
 import { useTypedCard } from "../ui/typing";
 import { errorWords } from "./manage/parts";
-import { codeOnly, halfTyped, SIGN_IN_NOT_TAKEN, type SignInDraft, signInAsks, signInOutcome, signInReady, signInSend, skipShown, withdrawnOutcome } from "./signInModel";
+import { halfTyped, SIGN_IN_NOT_TAKEN, signInOutcome, skipShown, withdrawnOutcome } from "./signInModel";
 import { totpKeyProblem } from "./vault/totp";
 import { sealToHub } from "./vault/api";
 
@@ -256,8 +256,8 @@ function SignInSheet(props: {
   const [save, setSave] = useState(true);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | undefined>(undefined);
-  const ready = signInReady(props.asks, values);
   const secretProblem = totpKeyProblem(values.totp ?? "");
+  const ready = signInReady(props.asks, values, secretProblem);
   const inputs = useRef(new Map<SignInField | "totp", ComponentRef<typeof TextInput>>());
   // iOS offers to save a password into the person's own keychain when a sheet goes with one typed in it: the fields
   // are emptied on the native side first, and the sheet closes a moment after, whether it was sent or cancelled.

@@ -43,11 +43,6 @@ export const planTerms = (offer: BillingState["plans"][number], currency: string
 export const planChoice = (offer: BillingState["plans"][number], currency: string): string =>
   `${money(offer.priceCents, currency)} a month` + (offer.agentsAtOnce === undefined ? "" : ` · ${offer.agentsAtOnce} agents at once`);
 
-/** A plan offered, as a choice reads: "Team · $50 a month, $60 of computer time (1,000 hours on the smallest computer),
- * 100 agents at once". */
-export const offerWord = (offer: BillingState["plans"][number], currency: string, rates: BillingState["rates"] = []): string =>
-  `${offer.name} · ${planTerms(offer, currency, rates)}`;
-
 /** A size's rate: "$0.06 an hour". */
 export const rateWord = (centsPerHour: number, currency: string): string => `${money(centsPerHour, currency)} an hour`;
 

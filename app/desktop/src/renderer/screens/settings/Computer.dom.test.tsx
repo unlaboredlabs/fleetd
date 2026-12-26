@@ -11,7 +11,6 @@ import { button, click, domRoot, fakeHub, LIVE, settle } from "../dom.test-util"
 import { RepoComputer } from "./Computer";
 import { SETTINGS } from "./projectPage.test-util";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
   (globalThis as { fleetd?: unknown }).fleetd = { platform: "linux" };
 });

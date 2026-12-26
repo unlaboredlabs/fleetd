@@ -42,7 +42,6 @@ export type LaunchInput = {
 };
 
 export type LaunchOptions = {
-  task?: SessionLaunch["task"];
   chip?: ModelChip;
   /** A lead launch takes its model and speed from the same snapshot as its prompt, even across a profile edit. */
   leadChoice?: Chosen;
@@ -134,7 +133,6 @@ export function launchCall(m: MachineId, input: LaunchInput, options: LaunchOpti
   const helperModel = model !== undefined && companyOf(model) === "claude" ? model : undefined;
   const call: SessionLaunch = {
     sessionId,
-    ...(options.task ? { task: options.task } : {}),
     ...(input.leadGroup ? { leadGroup: input.leadGroup } : {}),
     projectId: input.projectId,
     title,

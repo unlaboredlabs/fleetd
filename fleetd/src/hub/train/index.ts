@@ -7,8 +7,7 @@ import { githubApps } from "../github_app/index.ts";
 import { prompts } from "../prompts/store.ts";
 import { type Reviews, withReviews } from "../reviews/service.ts";
 import { HubHost } from "./hub_host.ts";
-import { offlineBench } from "./bench.ts";
-import { ChangeRecords, type ListFilter, type TrainRow } from "./records.ts";
+import { ChangeRecords, type ListFilter } from "./records.ts";
 import { fresh } from "./seams.ts";
 import { Train } from "./service.ts";
 
@@ -20,8 +19,7 @@ export type TrainArea = { train: Train; reviews: Reviews; host: HubHost };
 export const trainArea = (hub: Hub): TrainArea =>
   hub.area("merge_train", (h) => {
     const host = new HubHost(h);
-    const bench = offlineBench(h);
-    const train = new Train(host, h.clock, h.db, bench?.reader ?? new AppGh(githubApps(h)), { fresh: fresh(h), bench });
+    const train = new Train(host, h.clock, h.db, new AppGh(githubApps(h)), { fresh: fresh(h) });
     train.prompts = prompts(h.db);
     const reviews = withReviews(train, host);
     h.shutdown.signal.addEventListener(
@@ -43,8 +41,5 @@ export function trainChanges(hub: Hub, filter: ListFilter): Change[] {
   const records = changeRecords(hub);
   return records.positioned(records.list(filter));
 }
-
-/** The repo's train: the project it runs in and its watch window (`records().train(repo)`). */
-export const trainOf = (hub: Hub, repo: string): TrainRow | undefined => changeRecords(hub).train(repo);
 
 export { trainDigest, trainUnlanded } from "./digest.ts";

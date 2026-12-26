@@ -15,7 +15,7 @@ import { installWrapper, setDir } from "../src/node/device/ios/wrapper.ts";
 import { reserveMacBoot, reserveMacDisk } from "../src/node/mac_tool/disk.ts";
 import { FLOOR, Host } from "../src/node/mac_tool/host.ts";
 import { host, startSims, stop } from "../src/node/mac_tool/index.ts";
-import { tempHome } from "./helpers.ts";
+import { tempHome, waitFor } from "./helpers.ts";
 import { testNode } from "./node_helpers.ts";
 
 const cleanups: (() => void | Promise<void>)[] = [];
@@ -24,13 +24,7 @@ afterEach(async () => {
 });
 
 /** Waits for `what`; the bound only keeps a broken pool from hanging the run. */
-const until = async (what: () => boolean, why = "the pool") => {
-  const deadline = Date.now() + 30_000;
-  while (!what()) {
-    if (Date.now() > deadline) throw new Error(`${why} never got there`);
-    await Bun.sleep(10);
-  }
-};
+const until = (what: () => boolean, why = "the pool") => waitFor(what, 30_000, why);
 
 const IPHONE: Kind = {
   deviceType: "com.apple.CoreSimulator.SimDeviceType.iPhone-17",

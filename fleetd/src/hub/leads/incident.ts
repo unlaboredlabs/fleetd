@@ -149,11 +149,6 @@ export function incidentStalls(db: HubDb, open: readonly Workstream[], requests:
   return out.sort((a, b) => a.sinceMs - b.sinceMs);
 }
 
-/** The stall key the order's lead was last woken for. */
-export function wokenFor(db: HubDb, workstreamId: string): string | undefined {
-  return db.all<{ k: string | null }>("SELECT incident_woken AS k FROM workstreams WHERE n = ?", [workstreamNumber(workstreamId)])[0]?.k ?? undefined;
-}
-
 /** Records `key` as woken for, unless it already was: whether this call claimed it. */
 export function claimWake(db: HubDb, workstreamId: string, key: string): boolean {
   const res = db.conn

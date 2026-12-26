@@ -82,17 +82,6 @@ export function span(t: ChartTouch): Span {
     : { start: t.atMs - Math.max(t.creditMs, 0), end: t.atMs, source };
 }
 
-/** Spans cut to `[since, until)`; those left empty go. */
-export function clip(spans: Iterable<Span>, since: number, until: number): Span[] {
-  const out: Span[] = [];
-  for (const s of spans) {
-    const start = Math.max(s.start, since);
-    const end = Math.min(s.end, until);
-    if (end > start) out.push({ start, end, source: s.source });
-  }
-  return out;
-}
-
 /** One touch's interval with its recorded time and input order, for indexed window queries. */
 export type IndexedSpan = Span & { atMs: number; seq: number };
 /** A maximal bridged session cluster of non-empty spans, separated from neighbors by >= BRIDGE_MS. */
@@ -472,8 +461,6 @@ export function sessionsMs(spans: Span[], bridgeMs: number): number {
   }
   return sum;
 }
-
-export const total = (pieces: Span[]) => pieces.reduce((sum, p) => sum + (p.end - p.start), 0);
 
 /** The estimate and the low bound over the same spans. */
 export type Minutes = { totalMs: number; lowMs: number };

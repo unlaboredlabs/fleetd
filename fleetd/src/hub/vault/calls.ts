@@ -26,8 +26,6 @@ import { type ItemRow, type UseContext, vault } from "./index.ts";
 
 export { FILLS_PER_HOST_HOUR, FILLS_PER_ITEM_HOUR, onSite, resolve, SHARED_HOSTING } from "./fill.ts";
 
-export const OPS = ["vault_fill", "vault_filled", "vault_items", "vault_store", "vault_share"] as const;
-
 /** Refusals of one session within ten minutes that put a line in the project's chat. */
 const REFUSALS_LINE = 3;
 /** A purchase's window: an address fills at its shop within it. */

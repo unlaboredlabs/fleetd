@@ -152,3 +152,23 @@ export async function refusal(promise: Promise<unknown>): Promise<() => void> {
     if (error) throw error;
   };
 }
+
+/** Polls `check` every `intervalMs` until it returns true, or throws after `ms`. */
+export async function waitFor(check: () => boolean, ms: number, what = "condition", intervalMs = 10): Promise<void> {
+  const end = performance.now() + ms;
+  while (!check()) {
+    if (performance.now() > end) throw new Error(`timed out waiting for ${what}`);
+    await Bun.sleep(intervalMs);
+  }
+}
+
+/** Whether `pid` exists as a live process (`EPERM` counts as alive). */
+export function alive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 1) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "EPERM";
+  }
+}

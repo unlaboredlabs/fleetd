@@ -87,23 +87,5 @@ export const workedFor = (ms: number): string => {
   return `${String(Math.floor(s / 3600))}h ${String(Math.floor((s % 3600) / 60))}m`;
 };
 
-/**
- * The quiet line after the lead's reply. While its turn runs: how long it has worked, counting up, then what it does
- * ("Working for 1m 12s" and "planning · started 3 agents"). Once the turn is over: "Worked for 3m 40s". Undefined when
- * there is nothing to say. The count is apart from the words, so a screen reader isn't told every second.
- */
-export const turnLine = (
-  turn: { readonly since?: number | undefined; readonly until?: number | undefined },
-  doing: string | undefined,
-  nowMs: number,
-): { readonly count?: string; readonly words?: string } | undefined => {
-  const { since, until } = turn;
-  if (doing === undefined) return since !== undefined && until !== undefined ? { words: `Worked for ${workedFor(until - since)}` } : undefined;
-  if (since === undefined || until !== undefined) return { words: doing };
-  const count = `Working for ${workedFor(nowMs - since)}`;
-  // "working" is all the hub said: the count says it already.
-  return doing === "working" ? { count } : { count, words: doing };
-};
-
 /** "thinking" as a line's first word: "Thinking". */
 export const sentenceCase = (words: string): string => words.charAt(0).toUpperCase() + words.slice(1);

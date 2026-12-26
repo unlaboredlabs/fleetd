@@ -6,6 +6,7 @@ import { parseMs } from "../store/time.ts";
 import { WAITING_FOR_RUNNERS } from "./next_rules.ts";
 import { approvalNote, NEEDS_YOU_PREFIX, ROUND_LIMIT_PREFIX, BACK_IDLE_MS, BLOCKED_PREFIX, HELD, LEFT_OUT, PASSED_WAITING, peopleNote, timedOut, WHO_MERGES_SETTING } from "./notes.ts";
 import { DRAFT, isDraft } from "./states.ts";
+import { charLine as oneLine } from "../../shared/text.ts";
 
 export type TrainFacts = {
   trains: TrainState[];
@@ -26,12 +27,6 @@ export const PEOPLE_MERGE_LINE =
 
 
 const PARKED = ["needs_rebase", "ci_failed"];
-
-function oneLine(text: string, max: number): string {
-  const flat = text.split(/\s+/).filter(Boolean).join(" ");
-  const chars = [...flat];
-  return chars.length > max ? `${chars.slice(0, max - 1).join("")}…` : flat;
-}
 
 const shortSha = (sha: string | undefined) => (sha !== undefined ? ` as ${sha.slice(0, 12)}` : "");
 const pr = (c: Change) => `${c.repo}#${c.prNumber}`;

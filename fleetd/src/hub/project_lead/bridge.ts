@@ -19,6 +19,8 @@ import { workstreamGet, workstreamsList } from "../orders/workstreams.ts";
 import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { heldLine, PAIR_RUNAWAY, RETRY_MS } from "./asks.ts";
+import { clip } from "../status/groups.ts";
+export { clip };
 
 export { leadFooter, PAIR_RUNAWAY, RETRY_MS } from "./asks.ts";
 
@@ -80,18 +82,6 @@ export const found: Found = {};
 
 const refOf = (p: { machineId: string; projectId: string }): ProjectRef => ({ machineId: p.machineId, projectId: p.projectId });
 const same = (a: ProjectRef, b: ProjectRef) => a.machineId === b.machineId && a.projectId === b.projectId;
-
-/** `status::rows::clip`: one line, cut to `max` UTF-16 units with "…". */
-export function clip(s: string, max: number): string {
-  const line = s.replace(/[\r\n]/g, " ");
-  if (line.length <= max) return line;
-  let out = "";
-  for (const c of line) {
-    if (out.length + c.length + 1 > max) break;
-    out += c;
-  }
-  return `${out}…`;
-}
 
 /** Whether the hub has project `r`; an archived one only with `archived`. */
 export function isProject(db: Database, r: ProjectRef, archived: boolean): boolean {

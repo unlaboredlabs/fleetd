@@ -1,12 +1,6 @@
 // Text helpers approvals shares with the rest of its area (approvals'
 // `shown_argv`).
-
-/** At most `max` characters (code points), the last one "…" when cut. */
-export function clip(text: string, max: number): string {
-  const chars = [...text];
-  if (chars.length <= max) return text;
-  return `${chars.slice(0, Math.max(0, max - 1)).join("")}…`;
-}
+export { clipChars as clip } from "../../shared/text.ts";
 
 const PLAIN_WORD = /^[\p{L}\p{M}\p{N}\p{Pc}./:=@%+-]+$/u;
 

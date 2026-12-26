@@ -1,9 +1,8 @@
 // Pure rules for `@mentions` in chat, without the hub or database (mentions.ts and fleetd-cloud share them):
 // deduplicating targets, extracting teammates to notify, and wording the notification summary and excerpt.
 import type { ChatMention, ChatMentionInput, PersonId } from "../../shared/contracts.ts";
+import { charLine } from "../../shared/text.ts";
 
-/** At most this many `@mentions` on one chat message (ChatSendInput.mentions / ChatMessage.mentions). */
-export const CHAT_MENTIONS_MAX = 20;
 /** Max length of the one-line excerpt carried in `chat.mention` event data. */
 export const MENTION_EXCERPT_MAX = 240;
 /** Max length of the one-line excerpt in `chat.mention`'s event summary. */
@@ -41,12 +40,7 @@ export function mentionNotifyPeople(mentions: readonly ChatMention[], writerPers
 }
 
 /** One-line excerpt cut cleanly by Unicode scalar values, with "…" when cut. */
-export function mentionExcerpt(text: string, max = MENTION_EXCERPT_MAX): string {
-  const flat = text.split(/\s+/u).filter((w) => w !== "").join(" ");
-  const chars = [...flat];
-  if (chars.length <= max) return flat;
-  return `${chars.slice(0, Math.max(0, max - 1)).join("")}…`;
-}
+export const mentionExcerpt = (text: string, max = MENTION_EXCERPT_MAX) => charLine(text, max);
 
 /** Plain summary for a `chat.mention` event and push body: `"Ada mentioned you: …"` or `"Ada mentioned you"`. */
 export function mentionSummary(byName: string, text: string, max = MENTION_SUMMARY_TEXT_MAX): string {

@@ -3,18 +3,17 @@
 // press asks the workspace (pr_merge) and it reads as merging. Whoever may not merge it gets the way to it on GitHub, a
 // refusal says why, and only who is really at work on it shows as such.
 import { act, type ReactNode } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { beforeAll, expect, it, vi } from "vitest";
 import type { AgentRow, PrGetOutput, PrRow } from "../../../shared/contracts";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { live, snapshot } from "../../src/data/fixtures.test-util";
 import { TooltipProvider } from "../../ui/primitives/Tooltip";
 import { preloadToasts, Toaster } from "../../ui/primitives/Toast";
+import { domRoot, settle } from "../dom.test-util";
 import { PrCard } from "../chat/blocks/PrCard";
 import { PrDetail } from "./PrDetail";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const REPO = "acme/shop";
 const url = `https://github.com/${REPO}/pull/31`;
@@ -34,8 +33,6 @@ const row = (queue: PrRow["queue"]): PrRow => ({
   ...(queue === undefined ? {} : { queue }),
 });
 
-let host: HTMLDivElement;
-let root: Root;
 let calls: { tool: string; input: unknown }[];
 let opened: string[];
 let queue: PrRow["queue"];
@@ -43,24 +40,20 @@ let refuse: { message: string; fix: string } | undefined;
 let agents: readonly AgentRow[];
 
 beforeAll(async () => { await preloadToasts(); });
-beforeEach(() => {
-  calls = [];
-  opened = [];
-  queue = READY;
-  refuse = undefined;
-  agents = [];
-  vi.stubGlobal("fleetd", { openExternal: (u: string) => (opened.push(u), Promise.resolve({ ok: true })), app: { logError: () => Promise.resolve() } });
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
+const dom = domRoot({
+  before: () => {
+    calls = [];
+    opened = [];
+    queue = READY;
+    refuse = undefined;
+    agents = [];
+    vi.stubGlobal("fleetd", { openExternal: (u: string) => (opened.push(u), Promise.resolve({ ok: true })), app: { logError: () => Promise.resolve() } });
+  },
+  after: () => {
+    document.body.innerHTML = "";
+    vi.unstubAllGlobals();
+  },
 });
-afterEach(() => {
-  act(() => root.unmount());
-  document.body.innerHTML = "";
-  vi.unstubAllGlobals();
-});
-
-const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
 
 const render = async (ui: ReactNode) => {
   let listener: Parameters<HubApi["subscribe"]>[0] = () => undefined;
@@ -82,7 +75,7 @@ const render = async (ui: ReactNode) => {
     chat: () => Promise.resolve(),
   };
   act(() =>
-    root.render(
+    dom.root.render(
       <DataProvider layer={createDataLayer(hub)}>
         <TooltipProvider>
           <Toaster>{ui}</Toaster>
@@ -99,7 +92,7 @@ const render = async (ui: ReactNode) => {
 
 const detail = () => <PrDetail repo={REPO} number={31} row={undefined} nowMs={Date.parse("2026-12-24T10:06:00.000Z")} tab="overview" onTab={() => undefined} onBack={() => undefined} githubSaid={false} />;
 const card = () => <PrCard pr={{ kind: "pr", v: 1, repo: REPO, number: 31 } as never} />;
-const button = (name: string) => Array.from(host.querySelectorAll("button")).find((b) => b.textContent === name);
+const button = (name: string) => Array.from(dom.host.querySelectorAll("button")).find((b) => b.textContent === name);
 const click = async (name: string) => {
   const b = button(name);
   if (b === undefined) throw new Error(`No button: ${name}`);
@@ -113,7 +106,7 @@ it.each([["its page", detail], ["its card in the chat", card]] as const)("one pr
   await click("Merge");
   expect(merges()).toEqual([{ repo: REPO, number: 31 }]);
   expect(button("Merge")).toBeUndefined();
-  expect(host.textContent.toLowerCase()).toContain("merging");
+  expect(dom.host.textContent.toLowerCase()).toContain("merging");
 });
 
 it("says why it wasn't merged, and offers it again", async () => {
@@ -140,7 +133,7 @@ it.each([
 
 it("says nothing about rules when people simply merge this bot's work", async () => {
   await render(detail());
-  expect(host.textContent).not.toContain("Who merges");
+  expect(dom.host.textContent).not.toContain("Who merges");
 });
 
 it("shows at work only who is: no reviewer once it is approved, no one who ended their turn", async () => {
@@ -156,11 +149,11 @@ it("shows at work only who is: no reviewer once it is approved, no one who ended
   });
   agents = [agent(1, { role: "reviewer" }), agent(2, { status: "idle" })];
   await render(detail());
-  expect(host.textContent).not.toContain("At work on it now");
-  act(() => root.render(null));
+  expect(dom.host.textContent).not.toContain("At work on it now");
+  act(() => dom.root.render(null));
   agents = [...agents, agent(3, {})];
   await render(detail());
-  expect(host.textContent).toContain("At work on it now");
-  expect(host.textContent).toContain("Agent 3");
-  expect(host.textContent).not.toContain("Agent 1");
+  expect(dom.host.textContent).toContain("At work on it now");
+  expect(dom.host.textContent).toContain("Agent 3");
+  expect(dom.host.textContent).not.toContain("Agent 1");
 });

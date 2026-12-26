@@ -12,7 +12,6 @@ export * from "./codex_release.ts";
 export { endpointProblem } from "../../shared/model_endpoint.ts";
 
 type Env = Record<string, string>;
-export const RUNNER = "codex";
 export const SPEC_ENV = "FLEETD_CODEX";
 export const HOME_ENV = "CODEX_HOME";
 export const AUTH_ENV = "FLEETD_CODEX_API_KEY";

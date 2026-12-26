@@ -13,7 +13,6 @@ import { Setups } from "./Setups";
 /** The hub live, saying it serves the setups. */
 const SERVES = { t: "state", state: { phase: "live", hub: "devbox:4710", protocol: 1, features: ["ai_setups"] } } as const;
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
   (globalThis as { fleetd?: unknown }).fleetd = { platform: "linux" };
 });

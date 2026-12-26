@@ -11,11 +11,10 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import zlib from "node:zlib";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import { callToolWith, check, descendants, fleetdCommand, ok } from "./harness.ts";
+import { callToolWith, check, descendants, fleetdCommand, ok, picture, type Rgb } from "./harness.ts";
 import { seedReviewExamples } from "./factory/reviewExamples.ts";
 import { seedFactoryOutput } from "./factory/outputExamples.ts";
 import { seedAgentMessages } from "./factory/agentMessages.ts";
@@ -23,8 +22,6 @@ import { type Factory, MACHINE, withFactory } from "./factory/kit.ts";
 
 const [runDir, host] = process.argv.slice(2);
 if (runDir === undefined || host === undefined) throw new Error("usage: node phoneLab.ts <run dir> <host>");
-
-type Rgb = readonly [number, number, number];
 
 function screenRules(dir: string, ref: Factory["ref"]) {
   const prompts = path.join(dir, "hub/prompts");
@@ -281,30 +278,6 @@ const seedQueue = (f: Parameters<Parameters<typeof withFactory>[1]>[0], workstre
   }
   ok("inventory's Shipping queue seeded with 2 synthetic PRs (acme/inventory #21, #22)");
   ok("inventory: #23 in review, its finished reviewer in History, #24 merged in a batch");
-};
-
-/** A square PNG, a diagonal blend of two colours: a project picture with no file to ship. */
-const picture = ([from, to]: readonly [Rgb, Rgb], size = 256) => {
-  const raw = Buffer.alloc((size * 3 + 1) * size);
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const t = (x + y) / (2 * size - 2);
-      for (let c = 0; c < 3; c++) raw[y * (size * 3 + 1) + 1 + x * 3 + c] = Math.round(from[c]! + (to[c]! - from[c]!) * t);
-    }
-  }
-  const chunk = (type: string, data: Buffer) => {
-    const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
-    const out = Buffer.alloc(8 + data.length + 4);
-    out.writeUInt32BE(data.length, 0);
-    body.copy(out, 4);
-    out.writeUInt32BE(zlib.crc32(body), 8 + data.length);
-    return out;
-  };
-  const header = Buffer.alloc(13);
-  header.writeUInt32BE(size, 0);
-  header.writeUInt32BE(size, 4);
-  header.set([8, 2, 0, 0, 0], 8);
-  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", header), chunk("IDAT", zlib.deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
 };
 
 function personKey(dir: string) {

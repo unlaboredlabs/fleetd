@@ -2,6 +2,7 @@
 // watch read out of it. Pure: the hub and fleetd's cloud both take deliveries through here. The body is content from
 // outside; whoever keeps something of it keeps ids, sender and subject, never the text.
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { clipChars } from "../../shared/text.ts";
 
 /** The trigger a watch is, and the two events a watch's address takes. */
 export const MAIL_TRIGGER = "GOOGLESUPER_NEW_MESSAGE";
@@ -31,8 +32,7 @@ const str = (v: unknown): string | undefined => (typeof v === "string" && v !== 
 /** Text from a mail as one line: no breaks, no control or direction marks, at most `max` characters. */
 export function mailLine(v: unknown, max = 300): string {
   const flat = String(v ?? "").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ").replace(/\s+/g, " ").trim();
-  const chars = [...flat];
-  return chars.length > max ? `${chars.slice(0, max - 1).join("")}…` : flat;
+  return clipChars(flat, max);
 }
 
 const ID = /^[A-Za-z0-9_-]{1,64}$/;

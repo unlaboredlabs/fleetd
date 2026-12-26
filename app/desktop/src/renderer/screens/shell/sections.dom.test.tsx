@@ -1,7 +1,6 @@
 // @vitest-environment happy-dom
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { ChatSection, ProjectRef, ProjectSummary } from "../../../shared/contracts";
 import type { HubFrame } from "../../../shared/hub";
 import { createDataLayer, type DataLayer, type HubApi } from "../../src/data/queries";
@@ -9,6 +8,7 @@ import { DataProvider, useDataLayer } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { preloadContextMenu } from "../../ui/primitives/ContextMenu";
 import { preloadToasts } from "../../ui/primitives/Toast";
+import { domRoot } from "../dom.test-util";
 import { useSidebarProjects } from "./data";
 import { Sidebar } from "./Sidebar";
 import { resetFolded, resetSidebarView } from "./sidebarLayout";
@@ -22,7 +22,6 @@ vi.hoisted(() => {
   };
 });
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const project = (title: string, at = "09:00"): ProjectSummary => ({
   machineId: "devbox",
@@ -36,8 +35,6 @@ const ref = (id: string): ProjectRef => ({ machineId: "devbox", projectId: id })
 const section = (id: string, name: string, ...chats: string[]): ChatSection => ({ id, name, chats: chats.map(ref) });
 const said = (sections: readonly ChatSection[]) => sections.map((s) => `${s.name}: ${s.chats.map((c) => c.projectId).join(" ")}`);
 
-let host: HTMLDivElement;
-let root: Root;
 let layer: DataLayer;
 let listener: (frame: HubFrame) => void;
 /** What the hub keeps: your pins and your sections. */
@@ -54,49 +51,46 @@ let unread: { code: string; message: string } | undefined;
 // The right-click menu and the toasts load on use: here, before a test opens one at once.
 beforeAll(() => Promise.all([preloadContextMenu(), preloadToasts()]));
 
-beforeEach(() => {
-  window.localStorage.clear();
-  resetSidebarView();
-  resetFolded();
-  pins = [];
-  stored = [];
-  sets = [];
-  refuse = undefined;
-  reading = Promise.resolve();
-  unread = undefined;
-  const hub: HubApi = {
-    call: (tool, input) => {
-      // A row pressed reads its chat ahead (screens/chat/prefetch.ts): an empty chat, as a hub answers one.
-      if (tool === "chat_history") {
-        const { projectRef } = input as { projectRef: ProjectRef };
-        return Promise.resolve({ ok: true, output: { messages: [], moreBefore: false, moreAfter: false, state: { projectRef, needsYou: false, leadWorking: false, lastSeq: 0 } } });
-      }
-      if (tool === "chat_pins_get") return Promise.resolve({ ok: true, output: { pins, set: true } });
-      if (tool === "chat_sections_get") return reading.then(() => (unread === undefined ? { ok: true, output: { sections: stored } } : { ok: false, error: unread }));
-      if (tool === "chat_sections_set") {
-        const { sections } = input as { sections: ChatSection[] };
-        sets.push(sections);
-        if (refuse !== undefined) return Promise.resolve({ ok: false, error: refuse });
-        stored = sections;
-        return Promise.resolve({ ok: true, output: { sections } });
-      }
-      return Promise.resolve({ ok: true, output: {} });
-    },
-    subscribe: (l) => ((listener = l), () => undefined),
-    resync: () => Promise.resolve(),
-    focus: () => Promise.resolve(),
-    chat: () => Promise.resolve(),
-  };
-  layer = createDataLayer(hub);
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
-});
-afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
-  // A test's measured layout (getBoundingClientRect) goes with it, whether it passed or not.
-  vi.restoreAllMocks();
+const dom = domRoot({
+  before: () => {
+    window.localStorage.clear();
+    resetSidebarView();
+    resetFolded();
+    pins = [];
+    stored = [];
+    sets = [];
+    refuse = undefined;
+    reading = Promise.resolve();
+    unread = undefined;
+    const hub: HubApi = {
+      call: (tool, input) => {
+        // A row pressed reads its chat ahead (screens/chat/prefetch.ts): an empty chat, as a hub answers one.
+        if (tool === "chat_history") {
+          const { projectRef } = input as { projectRef: ProjectRef };
+          return Promise.resolve({ ok: true, output: { messages: [], moreBefore: false, moreAfter: false, state: { projectRef, needsYou: false, leadWorking: false, lastSeq: 0 } } });
+        }
+        if (tool === "chat_pins_get") return Promise.resolve({ ok: true, output: { pins, set: true } });
+        if (tool === "chat_sections_get") return reading.then(() => (unread === undefined ? { ok: true, output: { sections: stored } } : { ok: false, error: unread }));
+        if (tool === "chat_sections_set") {
+          const { sections } = input as { sections: ChatSection[] };
+          sets.push(sections);
+          if (refuse !== undefined) return Promise.resolve({ ok: false, error: refuse });
+          stored = sections;
+          return Promise.resolve({ ok: true, output: { sections } });
+        }
+        return Promise.resolve({ ok: true, output: {} });
+      },
+      subscribe: (l) => ((listener = l), () => undefined),
+      resync: () => Promise.resolve(),
+      focus: () => Promise.resolve(),
+      chat: () => Promise.resolve(),
+    };
+    layer = createDataLayer(hub);
+  },
+  after: () => {
+    // A test's measured layout (getBoundingClientRect) goes with it, whether it passed or not.
+    vi.restoreAllMocks();
+  },
 });
 
 const settle = async (ms = 0) => {
@@ -124,7 +118,7 @@ const PROJECTS = [project("api", "09:01"), project("web", "09:02"), project("gar
 
 const mount = async (jumpHints = false, projects = PROJECTS) => {
   act(() =>
-    root.render(
+    dom.root.render(
       <UiProvider>
         <DataProvider layer={layer}>
           <Bar jumpHints={jumpHints} />
@@ -139,13 +133,13 @@ const mount = async (jumpHints = false, projects = PROJECTS) => {
   await settle();
 };
 const row = (title: string): HTMLElement => {
-  const found = [...host.querySelectorAll<HTMLElement>("[data-reorder-row] > button")].find((b) => b.querySelector("[class*=name], [class*=pinTitle]")?.textContent === title);
+  const found = [...dom.host.querySelectorAll<HTMLElement>("[data-reorder-row] > button")].find((b) => b.querySelector("[class*=name], [class*=pinTitle]")?.textContent === title);
   if (found === undefined) throw new Error(`no chat ${title}`);
   return found;
 };
 /** The list under the pins, top to bottom: a chat's name, a label in brackets. */
 const lines = () =>
-  [...host.querySelectorAll<HTMLElement>("[class*=rows] > [data-reorder-row]")].map((el) => {
+  [...dom.host.querySelectorAll<HTMLElement>("[class*=rows] > [data-reorder-row]")].map((el) => {
     const head = el.querySelector("[data-section-label]");
     return head === null ? (el.querySelector("[class*=name]")?.textContent ?? "") : `[${head.textContent}]`;
   });

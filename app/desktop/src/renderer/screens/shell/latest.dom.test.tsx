@@ -13,7 +13,6 @@ import { domRoot, fakeHub, settle } from "../dom.test-util";
 import { latestOf, linesOf, readAll, useFollowLatest } from "./latest";
 import { toSidebar } from "./model";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 markShown();
 

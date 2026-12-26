@@ -404,7 +404,6 @@ class Live {
   #endedToldMs = 0;
   readonly #nodeSocket: string | undefined;
   readonly #taskMonitors: boolean;
-  readonly #bench: boolean;
   readonly #writer: boolean;
   readonly #sessionStartHead: string | undefined;
   #claudeWatches = new Map<string, number>();
@@ -431,8 +430,7 @@ class Live {
     this.#allowed = sessionCgroups(new Set([sessionId]));
     this.#nodeSocket = env.FLEETD_THREAD_ID === sessionId ? env.FLEETD_NODE_SOCK : undefined;
     this.#taskMonitors = env.FLEETD_TASK_MONITORS === "1";
-    this.#bench = env.FLEETD_BENCH_GATE === "1";
-    this.#writer = !this.#bench && isWriterSession(cwd, env);
+    this.#writer = isWriterSession(cwd, env);
     this.#sessionStartHead = this.#writer ? gitHead(cwd) : undefined;
     track(this.pid);
     child.on("error", (e) => warn(`claude: ${e.message}`));
@@ -564,7 +562,7 @@ class Live {
       if (socket && await dispatchMonitor(this.sessionId, this.cwd, wake, text,
         (frame) => sendToNode(socket, { t: "lead_call", ...frame }, 35_000, 2_000), this.#taskMonitors ? current : undefined)) return;
       this.#pendingWakes.delete(seq);
-      if (this.#taskMonitors || this.#bench || !current()) return;
+      if (this.#taskMonitors || !current()) return;
       this.#command({ Send: { run_id: `${this.sessionId}-monitor-${wake}`, text, mode: "plain" } });
     });
   }
@@ -796,7 +794,7 @@ class Live {
 
     this.#releaseServers();
     const found = this.#inspectUnpushed();
-    if (this.#ranShell && !this.#bench && !this.monitors.hasActive() && found?.kind !== "running_check") this.#watchDetached(body.run_id);
+    if (this.#ranShell && !this.monitors.hasActive() && found?.kind !== "running_check") this.#watchDetached(body.run_id);
     if (!found || this.#hasActiveWatch(Date.now())) {
       this.#queue.push(event);
       return;

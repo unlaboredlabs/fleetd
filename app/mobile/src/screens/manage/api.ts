@@ -14,7 +14,69 @@ export type Hub = Pick<Session, "call">;
 
 export type Result<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: HubError };
 
-const ref = (p: ProjectRef): ProjectRef => ({ machineId: p.machineId, projectId: p.projectId });
+export const ref = (p: ProjectRef): ProjectRef => ({ machineId: p.machineId, projectId: p.projectId });
+export const sameProject = (a: ProjectRef | undefined, b: ProjectRef): boolean => a?.machineId === b.machineId && a.projectId === b.projectId;
+
+// What a project's Skills, Artifacts and Watching screens last read, kept a moment for each hub so going between a list
+// and what is in it doesn't ask again: one kind of read (a list, or an item at a version), dropped as a whole for a project.
+const TTL_MS = 15_000;
+
+interface Reads<R> {
+  readonly done: Map<string, { readonly value: R; readonly at: number }>;
+  readonly pending: Map<string, Promise<R>>;
+}
+
+export class ProjectReads<R extends { readonly ok: boolean }> {
+  readonly #byHub = new WeakMap<Hub, Reads<R>>();
+  /** The version an item's newest read holds. */
+  readonly #newest: (value: R) => number | undefined;
+
+  constructor(newest: (value: R) => number | undefined = () => undefined) {
+    this.#newest = newest;
+  }
+
+  #key(p: ProjectRef, item = "", version?: number): string {
+    return `${p.machineId}/${p.projectId}\0${item}\0${version === undefined ? "cur" : String(version)}`;
+  }
+
+  /** What was read less than 15 s ago. A version by its number never changes, so it stays; one that is the newest may be kept as that. */
+  peek(hub: Hub, p: ProjectRef, item?: string, version?: number): R | undefined {
+    const done = this.#byHub.get(hub)?.done;
+    if (version !== undefined) {
+      const hit = done?.get(this.#key(p, item, version));
+      if (hit !== undefined) return hit.value;
+    }
+    const cur = done?.get(this.#key(p, item));
+    if (cur === undefined || Date.now() - cur.at >= TTL_MS) return undefined;
+    return version === undefined || this.#newest(cur.value) === version ? cur.value : undefined;
+  }
+
+  /** What is kept, else what `ask` answers, asked once for everyone who wants it meanwhile. `force`: asked in any case. */
+  read(hub: Hub, p: ProjectRef, ask: () => Promise<R>, { item, version, force = false }: { item?: string; version?: number | undefined; force?: boolean } = {}): Promise<R> {
+    const kept = this.peek(hub, p, item, version);
+    if (kept !== undefined && !force) return Promise.resolve(kept);
+    const reads = this.#byHub.get(hub) ?? { done: new Map(), pending: new Map() };
+    this.#byHub.set(hub, reads);
+    const key = this.#key(p, item, version);
+    const inflight = reads.pending.get(key);
+    if (inflight !== undefined && !force) return inflight;
+    const run: Promise<R> = ask().then((value) => {
+      // A read still out when its project was dropped was asked before what changed: its answer isn't kept.
+      if (reads.pending.get(key) !== run) return value;
+      reads.pending.delete(key);
+      if (value.ok) reads.done.set(key, { value, at: Date.now() });
+      return value;
+    });
+    reads.pending.set(key, run);
+    return run;
+  }
+
+  drop(hub: Hub, p: ProjectRef): void {
+    const reads = this.#byHub.get(hub);
+    const prefix = `${p.machineId}/${p.projectId}\0`;
+    for (const map of [reads?.done, reads?.pending]) for (const key of map?.keys() ?? []) if (key.startsWith(prefix)) map?.delete(key);
+  }
+}
 
 /** The hub gives the node 70 s to stop a project's processes, end its previews and browser, then remove it. */
 export const REMOVE_MS = 80_000;
@@ -194,12 +256,6 @@ export const restartLead = async (hub: Hub, p: ProjectRef): Promise<Result<null>
   return r.ok ? { ok: true, value: null } : r;
 };
 
-/** Forget Browser Sign-ins: the workspace drops the bot's saved sign-ins at once, with no machine online. */
-export const forgetSignins = async (hub: Hub, p: ProjectRef): Promise<Result<null>> => {
-  const r = await hub.call(PROJECT_TOOLS.signinsForget, ref(p));
-  return r.ok ? { ok: true, value: null } : r;
-};
-
 /** How its risky actions are approved, and the log of what ran without asking. */
 export const readApprovals = async (hub: Hub, p: ProjectRef): Promise<Result<ApprovalsOutput>> => {
   const read = await hub.call(PROJECT_TOOLS.approvals, { ...ref(p), limit: APPROVED_FIRST_PAGE });
@@ -248,27 +304,10 @@ export const setWhoMerges = async (hub: Hub, p: ProjectRef, merges: Merger): Pro
   return r.ok ? { ok: true, value: null } : r;
 };
 
-/** Its risk rules, as the hub keeps them (the defaults until a person edits them); an older hub's are none. */
-export const readRules = async (hub: Hub, p: ProjectRef): Promise<Result<RiskRules | undefined>> => {
-  const r = await hub.call("project_settings_get", { ...ref(p), ...QUICK });
-  return r.ok ? { ok: true, value: r.output.settings.mergeRules } : r;
-};
-
 /** How the train merges its PRs from now on: test, then merge, or merge, then verify. */
 export const setMergeMode = async (hub: Hub, p: ProjectRef, mergeMode: MergeMode): Promise<Result<null>> => {
   const r = await hub.call("project_settings_set", { ...ref(p), mergeMode });
   return r.ok ? { ok: true, value: null } : r;
-};
-
-/**
- * How it merges, as the hub reads it: the bases of its repos that require branches up to date, while it merges, then
- * verifies (an older hub's are none), and the other bots sharing its repo's train, with that train's mode.
- */
-export const readMergeFacts = async (hub: Hub, p: ProjectRef): Promise<Result<{ upToDate: UpToDateRule[]; shared?: MergeShared }>> => {
-  const r = await hub.call("project_settings_get", { ...ref(p), ...QUICK });
-  if (!r.ok) return r;
-  const { upToDate, mergeShared } = r.output.settings;
-  return { ok: true, value: { upToDate: upToDate ?? [], ...(mergeShared ? { shared: mergeShared } : {}) } };
 };
 
 /** Both WhoMerges' risk rules and merge train facts in a single project_settings_get call. */
@@ -285,57 +324,18 @@ export const readMergeSettings = async (
 const callAutomationList = (hub: Hub, p: ProjectRef) => hub.call("automation_list", { projectRef: ref(p) });
 export type AutomationListResult = Awaited<ReturnType<typeof callAutomationList>>;
 
-const AUTOMATIONS_TTL_MS = 15_000;
-const automationsCache = new WeakMap<Hub, Map<string, { value: AutomationListResult; at: number }>>();
-const automationsInFlight = new WeakMap<Hub, Map<string, Promise<AutomationListResult>>>();
-const autoKey = (p: ProjectRef): string => `${p.machineId}/${p.projectId}`;
+const automations = new ProjectReads<AutomationListResult>();
 
-export const peekAutomations = (hub: Hub, p: ProjectRef): AutomationListResult | undefined => {
-  const hit = automationsCache.get(hub)?.get(autoKey(p));
-  if (hit === undefined || Date.now() - hit.at > AUTOMATIONS_TTL_MS) return undefined;
-  return hit.value;
-};
+export const peekAutomations = (hub: Hub, p: ProjectRef): AutomationListResult | undefined => automations.peek(hub, p);
 
 /** An event after which this bot's automations read again; one that names no bot is any bot's. */
 export const touchesAutomations = (event: HubEvent, p: ProjectRef): boolean =>
   event.type.startsWith("automation.") && (event.projectId === undefined || (event.projectId === p.projectId && event.machineId === p.machineId));
 
-export const invalidateAutomations = (hub: Hub, p: ProjectRef): void => {
-  automationsCache.get(hub)?.delete(autoKey(p));
-  // A read still out was asked before what changed: its answer is neither joined nor kept.
-  automationsInFlight.get(hub)?.delete(autoKey(p));
-};
+export const invalidateAutomations = (hub: Hub, p: ProjectRef): void => automations.drop(hub, p);
 
 /** Cached + deduplicated automation_list shared by Watching, Watcher, CheckIn and SimpleInfo. */
-export const readAutomations = (hub: Hub, p: ProjectRef, force = false): Promise<AutomationListResult> => {
-  const k = autoKey(p);
-  if (!force) {
-    const cached = peekAutomations(hub, p);
-    if (cached !== undefined) return Promise.resolve(cached);
-    const pending = automationsInFlight.get(hub)?.get(k);
-    if (pending !== undefined) return pending;
-  }
-  const inflight = automationsInFlight.get(hub) ?? new Map<string, Promise<AutomationListResult>>();
-  automationsInFlight.set(hub, inflight);
-  const req: Promise<AutomationListResult> = callAutomationList(hub, p).then((r) => {
-    if (inflight.get(k) !== req) return r;
-    inflight.delete(k);
-    if (r.ok) {
-      let map = automationsCache.get(hub);
-      if (map === undefined) {
-        map = new Map();
-        automationsCache.set(hub, map);
-      }
-      map.set(k, { value: r, at: Date.now() });
-    }
-    return r;
-  });
-  inflight.set(k, req);
-  return req;
-};
-
-
-
+export const readAutomations = (hub: Hub, p: ProjectRef, force = false): Promise<AutomationListResult> => automations.read(hub, p, () => callAutomationList(hub, p), { force });
 
 /** Turns off "require branches to be up to date" on `repo`'s main, and nothing else of its rules (an admin's). */
 export const turnOffUpToDate = async (hub: Hub, p: ProjectRef, repo: string): Promise<Result<null>> => {

@@ -11,7 +11,7 @@ import { ExecutorError, executors, READ_TIMEOUT_MS } from "../executor/index.ts"
 import type { SessionRules } from "../executor/sessions.ts";
 import { parsePolicy, POLICY_FILE_PATH, POLICY_TTL_MS, type PolicyFile } from "./file.ts";
 
-export { DEFAULT_BRANCH_PREFIX, isBranchPrefix, parsePolicy, POLICY_FILE_PATH, POLICY_TTL_MS, type PolicyFile } from "./file.ts";
+export { isBranchPrefix, parsePolicy, POLICY_FILE_PATH, POLICY_TTL_MS, type PolicyFile } from "./file.ts";
 
 /** Why a policy file wasn't read: the machine has no such project (cached), or anything else (not cached). */
 export class ReadFailure extends Error {

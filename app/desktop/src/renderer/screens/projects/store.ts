@@ -12,7 +12,6 @@ import { botName, busy, createStep, hubMessages, failedLine, initialCreate, ownR
 import { navigate } from "../shell/navigation";
 import { addSource, machineIdFromHost, omit, tilde } from "./source";
 import { settingsPath } from "../../../shared/settingsPages";
-import { machineLabel } from "../../../shared/providers";
 
 export interface Note {
   readonly text: string;
@@ -59,9 +58,6 @@ const CALL_MS = 120_000;
 // The data layer (E1) is the one source of hub data; the flow reads its store and never subscribes to main.
 let layer: DataLayer | undefined;
 const hubState = (): DataState | undefined => layer?.store.getState();
-
-/** A machine's name from the store, else its id. */
-export const machineName = (id: string): string => machineLabel(hubState()?.machines ?? {}, id);
 
 /** Stops waiting for the bot just made to be listed. */
 let stopWaiting: (() => void) | undefined;
@@ -248,21 +244,6 @@ export const setAdding = (adding: string | null): void => set({ ...omit(ui, "not
 export const addRepo = (r: RepoDraft): void => set({ ...omit(ui, "note", "refused"), repos: withRepo(ui.repos, r), adding: null });
 
 export const removeRepo = (key: string): void => set({ ...omit(ui, "note", "refused"), repos: ui.repos.filter((r) => repoKey(r) !== key) });
-
-/**
- * Another machine for the bot. The folders listed are on the one it was on (`from`), so they come out, and a line
- * says which; a GitHub repo clones onto whichever machine it is.
- */
-export const pickMachine = (machine: string, from?: string): void => {
-  const moved = from !== undefined && from !== machine ? ui.repos.flatMap((r) => (r.kind === "folder" ? [r.path] : [])) : [];
-  if (moved.length === 0) {
-    set({ ...omit(ui, "refused"), machine });
-    return;
-  }
-  const paths = moved.map(tilde).join(", ");
-  const note = { text: `Took out ${paths}: ${moved.length === 1 ? "a folder" : "folders"} on ${machineName(from ?? "")}, not ${machineName(machine)}.`, problem: true };
-  set({ ...omit(ui, "refused"), machine, repos: ui.repos.filter((r) => r.kind !== "folder"), note });
-};
 
 /** Another hub (`hub`): the machine picked was the old hub's, and so was each folder, which comes out (`from`, `to`: their names). */
 export const pickHub = (hub: string, from: string, to: string): void => {

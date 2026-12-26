@@ -71,16 +71,6 @@ function gitSync(cwd: string, args: string[], input?: string): string | undefine
   }
 }
 
-/** Whether `env` carries fleetd's pre-push gate (set on every writer worktree locally and in hosted boxes). */
-export function hasPushGate(env: Record<string, string | undefined>): boolean {
-  if (env[WRITER_ENV] === "1") return true;
-  const suffix = `/${GATE_DIR}/config`;
-  for (const [key, value] of Object.entries(env)) {
-    if (key.startsWith("GIT_CONFIG_VALUE_") && typeof value === "string" && value.endsWith(suffix)) return true;
-  }
-  return false;
-}
-
 /** Whether this session-host runs a writer worktree. Non-writer sessions (leads, readers, reviewers, plain chats) return
  * false immediately without spawning git. */
 export function isWriterSession(cwd: string, env: Record<string, string | undefined>): boolean {

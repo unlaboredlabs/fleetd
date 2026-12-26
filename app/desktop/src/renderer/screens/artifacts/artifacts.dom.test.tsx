@@ -3,8 +3,7 @@
 // with its versions, an HTML one in a sandboxed frame main serves (never srcdoc, never same-origin), the chat's card,
 // and a link in chat text that opens the right one.
 import { act, type ReactNode } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { beforeAll, expect, it, vi } from "vitest";
 import type { ArtifactSummary, ArtifactVersion, ChatFile, FleetStatus } from "../../../shared/contracts";
 import type { HubFrame } from "../../../shared/hub";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
@@ -13,10 +12,10 @@ import { AT, live } from "../../src/data/fixtures.test-util";
 import { heldOnReload } from "../../src/held";
 import { UiProvider } from "../../ui";
 import { FileCard } from "../chat/blocks/FileCard";
+import { domRoot } from "../dom.test-util";
 import { forgetViews } from "../panel/Sections";
 import { ArtifactsTabView } from "./ArtifactsPane";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const FRAME = "fleetd-artifact://0123456789abcdef0123456789abcdef/";
 const framed: string[] = [];
 const opened: string[] = [];
@@ -83,25 +82,20 @@ beforeAll(async () => {
   await import("../../ui/markdown/MarkdownBody");
 });
 
-let host: HTMLDivElement;
-let root: Root;
-beforeEach(() => {
-  forgetViews();
-  framed.length = 0;
-  opened.length = 0;
-  removed.length = 0;
-  saved.length = 0;
-  files = FILES;
-  list = LIST;
-  window.location.hash = "";
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
-});
-afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
-  document.body.innerHTML = "";
+const dom = domRoot({
+  before: () => {
+    forgetViews();
+    framed.length = 0;
+    opened.length = 0;
+    removed.length = 0;
+    saved.length = 0;
+    files = FILES;
+    list = LIST;
+    window.location.hash = "";
+  },
+  after: () => {
+    document.body.innerHTML = "";
+  },
 });
 
 const SHEET = { name: "who owes.csv", mime: "text/csv", bytes: 24, at: AT } as const;
@@ -151,7 +145,7 @@ const mount = async (ui: ReactNode, features: string[] = ["artifacts"]) => {
   };
   const layer = createDataLayer(hub);
   act(() => {
-    root.render(
+    dom.root.render(
       <UiProvider>
         <DataProvider layer={layer}>{ui}</DataProvider>
       </UiProvider>,
@@ -167,16 +161,16 @@ const view = (artifact: string | null, version?: number) => <ArtifactsTabView pr
 
 it("renders a Markdown report in the app's style, raw HTML dropped, with every version to pick", async () => {
   await mount(view("dependency-sweep"));
-  expect(host.querySelector("[data-screen=artifact]")).not.toBeNull();
-  expect(host.querySelector("h1")?.textContent).toBe("Sweep");
-  expect(host.querySelector("strong")?.textContent).toBe("current");
-  expect(host.querySelector("script")).toBeNull();
-  expect(host.querySelector("[aria-label=Version]")?.textContent).toContain("Version 2 (newest)");
-  expect([...host.querySelectorAll("button")].some((b) => b.textContent === "Show the newest")).toBe(false);
+  expect(dom.host.querySelector("[data-screen=artifact]")).not.toBeNull();
+  expect(dom.host.querySelector("h1")?.textContent).toBe("Sweep");
+  expect(dom.host.querySelector("strong")?.textContent).toBe("current");
+  expect(dom.host.querySelector("script")).toBeNull();
+  expect(dom.host.querySelector("[aria-label=Version]")?.textContent).toContain("Version 2 (newest)");
+  expect([...dom.host.querySelectorAll("button")].some((b) => b.textContent === "Show the newest")).toBe(false);
 });
 
 const press = async (label: string) => {
-  const button = [...host.querySelectorAll("button")].find((b) => b.textContent === label);
+  const button = [...dom.host.querySelectorAll("button")].find((b) => b.textContent === label);
   if (button === undefined) throw new Error(`no ${label}`);
   act(() => button.click());
   // The download's code loads when it is first asked for: on a busy machine that takes more than a moment.
@@ -194,7 +188,7 @@ it("downloads the report as drawn, and the version in view", async () => {
 
 it("downloads an HTML report as its own page, with no word of its format in the header", async () => {
   await mount(view("build-times"));
-  expect(host.querySelector("header")?.textContent).toBe("Build timesDownload");
+  expect(dom.host.querySelector("header")?.textContent).toBe("Build timesDownload");
   await press("Download");
   expect(saved[0]?.kind).toBe("page");
   expect(saved[0]?.html).toContain("<svg id=c></svg>");
@@ -202,14 +196,14 @@ it("downloads an HTML report as its own page, with no word of its format in the 
 
 it("frames an HTML report at main's sandboxed address: scripts only, never same-origin or srcdoc", async () => {
   await mount(view("build-times"));
-  expect(host.querySelector("[data-screen='artifact.html']")).not.toBeNull();
-  const frame = host.querySelector("iframe");
+  expect(dom.host.querySelector("[data-screen='artifact.html']")).not.toBeNull();
+  const frame = dom.host.querySelector("iframe");
   expect(framed).toEqual([CONTENT["build-times@1"]]);
   expect(frame?.getAttribute("src")).toBe(FRAME);
   expect(frame?.getAttribute("sandbox")).toBe("allow-scripts");
   expect(frame?.hasAttribute("srcdoc")).toBe(false);
   // The page's own script never runs in the app's document.
-  expect(host.querySelector("svg#c")).toBeNull();
+  expect(dom.host.querySelector("svg#c")).toBeNull();
 });
 
 const FEATURES = ["artifacts", "file_versions"];
@@ -225,21 +219,21 @@ const click = async (label: string) => {
 it("lists a corrected file once, and removes it with its earlier versions once asked", async () => {
   files = [CORRECTED, ...FILES];
   await mount(view(null), FEATURES);
-  expect(host.querySelectorAll("[data-file='who owes.csv']")).toHaveLength(1);
+  expect(dom.host.querySelectorAll("[data-file='who owes.csv']")).toHaveLength(1);
   await click("Remove who owes.csv");
   expect(removed).toEqual([]);
   expect(document.querySelector("[role=dialog]")?.textContent).toContain("with its earlier versions");
   await click("Remove");
   expect(removed).toEqual(["F12"]);
-  expect(host.querySelector("[data-file='who owes.csv']")).toBeNull();
-  expect(host.querySelector("[data-file='itinerary.pdf']")).not.toBeNull();
+  expect(dom.host.querySelector("[data-file='who owes.csv']")).toBeNull();
+  expect(dom.host.querySelector("[data-file='itinerary.pdf']")).not.toBeNull();
 });
 
 it("opens an earlier version of a file as one, with the newest a press away", async () => {
   files = [CORRECTED];
   await mount(file("F9"), FEATURES);
-  expect(host.textContent).toContain("£21");
-  expect(host.querySelector("[aria-label=Version]")?.textContent).toContain("Version 1");
+  expect(dom.host.textContent).toContain("£21");
+  expect(dom.host.querySelector("[aria-label=Version]")?.textContent).toContain("Version 1");
   await click("Show the newest");
   expect(window.location.hash).toContain("F12");
 });
@@ -248,7 +242,7 @@ it("says on each of a corrected file's cards in the chat which version it is, an
   files = [CORRECTED, ...FILES];
   const card = (attachmentId: string, name: string) => <FileCard project={SHOP} file={{ attachmentId, name, mime: "text/csv", bytes: 38 }} />;
   const cards = [card("F9", "who owes.csv"), card("F12", "who owes.csv"), card(FILES[0]?.attachmentId ?? "", "itinerary.pdf")].map((c, n) => <div key={n}>{c}</div>);
-  const said = () => [...host.querySelectorAll("[data-block=file] [aria-live]")].map((x) => x.textContent.split(" · ").slice(2));
+  const said = () => [...dom.host.querySelectorAll("[data-block=file] [aria-live]")].map((x) => x.textContent.split(" · ").slice(2));
   await mount(<>{cards}</>, FEATURES);
   expect(said()).toEqual([["Version 1"], ["Version 2"], []]);
 });
@@ -261,7 +255,7 @@ it("offers neither on a hub that keeps no versions", async () => {
 
 it("saves the file an HTML report made, from its own frame with its key alone", async () => {
   await mount(view("build-times"));
-  const source = host.querySelector("iframe")?.contentWindow as Window;
+  const source = dom.host.querySelector("iframe")?.contentWindow as Window;
   const tell = (name: string, file: Blob | string, key = "k1", from: Window = source) =>
     act(async () => {
       window.dispatchEvent(new MessageEvent("message", { data: { fleetdArtifactSave: { name, file }, key }, source: from }));
@@ -278,7 +272,7 @@ it("holds an update's restart while an HTML report is read, and once something i
   vi.useFakeTimers({ toFake: ["Date"] });
   try {
     await mount(view("build-times"));
-    const source = host.querySelector("iframe")?.contentWindow as Window;
+    const source = dom.host.querySelector("iframe")?.contentWindow as Window;
     const tell = (fleetdArtifactUsed: string, key = "k1") => act(() => void window.dispatchEvent(new MessageEvent("message", { data: { fleetdArtifactUsed, key }, source })));
     tell("entered", "the page's guess");
     expect(heldOnReload(), "another key").toBe(false);

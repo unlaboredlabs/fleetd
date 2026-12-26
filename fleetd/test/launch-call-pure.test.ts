@@ -19,8 +19,6 @@ test("a launch's call names its session and run from the request, so a retry is 
   expect(call.exactReview).toBeUndefined();
   expect(call.steer).toBeUndefined();
   const steer = { id: "S2", riders: ["S1"] };
-  const task = { taskId: "child", attempt: 2, parentTaskId: "parent" };
-  expect(launchCall("devbox", input, { task }, got).task).toEqual(task);
   expect(launchCall("m1", input, { steer }, got)).toMatchObject({ sessionId: call.sessionId, runId: call.runId, steer });
   expect(launchCall("m1", input, { exactReview: true, model: ["chosen", "high"] }, got)).toMatchObject({ exactReview: true, model: "chosen", effort: "high" });
   expect(call.allowedTools).toEqual(["Bash"]);

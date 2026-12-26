@@ -71,7 +71,7 @@ export function registerLeadCalls(hub: Hub): void {
   calls.register("change_enqueue", (caller, call) => changeEnqueue(hub, caller, call));
   calls.register("review_verdict", (caller, call) =>
     leadReviewVerdict(hub, { projectRef: caller.projectRef, by: caller.by, threadId: caller.threadId, via: caller.via,
-      benchReport: caller.benchReport, ...(caller.agent.kind === "task" ? { task: caller.agent.taskId } : {}) }, call),
+      ...(caller.agent.kind === "task" ? { task: caller.agent.taskId } : {}) }, call),
   );
   calls.register("review_read", (caller, call) => reviewRead(hub, caller, call));
   calls.register("review_plan", (caller, call) => {

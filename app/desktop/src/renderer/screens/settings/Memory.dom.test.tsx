@@ -16,7 +16,6 @@ import { DetailHost } from "./ListDetail";
 import { YourMemory } from "./Memory";
 import { domRoot } from "../dom.test-util";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "linux", fixture: null }));
 
 const dom = domRoot();

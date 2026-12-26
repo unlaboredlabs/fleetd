@@ -14,7 +14,7 @@ import { start as startDevices } from "../src/node/device/index.ts";
 import { markers, PINS, sdkAt } from "../src/node/device/sdk.ts";
 import { recordingsDir } from "../src/node/device/session.ts";
 import { AGENTS_SLICE, current as currentScope, type Scope } from "../src/node/runner/scope.ts";
-import { tempHome } from "./helpers.ts";
+import { tempHome, waitFor } from "./helpers.ts";
 import { testNode } from "./node_helpers.ts";
 
 const cleanups: (() => void | Promise<void>)[] = [];
@@ -22,13 +22,7 @@ afterEach(async () => {
   for (const fn of cleanups.splice(0).reverse()) await fn();
 });
 
-const until = async (what: () => boolean, ms = 5_000) => {
-  const deadline = Date.now() + ms;
-  while (!what()) {
-    if (Date.now() > deadline) throw new Error("timed out");
-    await Bun.sleep(10);
-  }
-};
+const until = (what: () => boolean, ms = 5_000) => waitFor(what, ms);
 
 /** A minimal JPEG: SOI, an APP0 segment, SOF0 with height 1280 and width 576, then EOI. */
 const JPEG = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x00, 0x00, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x05, 0x00, 0x02, 0x40, 0x01, 0x01, 0x11, 0x00, 0xff, 0xd9]);

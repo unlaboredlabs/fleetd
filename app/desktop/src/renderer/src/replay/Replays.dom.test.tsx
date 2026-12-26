@@ -10,7 +10,6 @@ import { DataProvider } from "../data/react";
 import { Replays, useReplays } from "./Replays";
 import type { ReplayScreen } from "./recorder";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const stop = vi.fn();
 const recordScreen = vi.hoisted(() => vi.fn());
 vi.mock("./recorder", () => ({ recordScreen }));

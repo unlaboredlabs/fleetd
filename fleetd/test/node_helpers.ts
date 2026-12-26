@@ -1,6 +1,7 @@
 // A node for the screens' tests: the node core's real `Node` (src/node/api.ts) on a fresh home under $TMPDIR, its
 // lead relay and link stood in by the test, which answers its lead calls and delivers the hub's frames.
 import { Node } from "../src/node/api.ts";
+import type { Transport } from "../src/node/browser/cdp.ts";
 import type { LeadRelay } from "../src/node/lead/index.ts";
 import type { LinkContext } from "../src/node/link/index.ts";
 import { tempHome } from "./helpers.ts";
@@ -60,5 +61,42 @@ export function testNode(machineId = "devbox", config: Record<string, unknown> =
       },
     },
     done: home.done,
+  };
+}
+
+/** A browser that answers every command with its method, with one blank page by default. */
+export function fakeBrowser(targetInfos = [{ targetId: "P1", type: "page", url: "about:blank" }]): Transport & {
+  got: Record<string, unknown>[];
+  emit: (method: string, params: Record<string, unknown>, sessionId?: string) => void;
+} {
+  let deliver: (text: string) => void = () => {};
+  const got: Record<string, unknown>[] = [];
+  return {
+    got,
+    emit: (method, params, sessionId) => deliver(JSON.stringify({ method, params, sessionId })),
+    send(text) {
+      const m = JSON.parse(text) as { id: number; method: string; params?: { targetId?: string } };
+      got.push(m);
+      const result =
+        m.method === "Target.getTargets"
+          ? { targetInfos }
+          : m.method === "Target.createTarget"
+            ? { targetId: "C1" }
+            : m.method === "Target.attachToTarget"
+              ? {
+                  sessionId:
+                    m.params?.targetId === "C1"
+                      ? "check-s"
+                      : m.params?.targetId === "P1" && got.filter((g) => g.method === "Target.attachToTarget" && (g.params as { targetId?: string } | undefined)?.targetId === "P1").length === 1
+                        ? "broker-s"
+                        : "driver-s",
+                }
+              : { echo: m.method };
+      queueMicrotask(() => deliver(JSON.stringify({ id: m.id, result })));
+      return true;
+    },
+    onMessage: (fn) => (deliver = fn),
+    onClose: () => {},
+    close: () => {},
   };
 }

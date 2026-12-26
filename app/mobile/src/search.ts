@@ -88,20 +88,6 @@ const cutSnippet = (plain: string, folded: string, needle: string, queryLen: num
   return { snippet, marks: [[start, start + queryLen]] };
 };
 
-/**
- * A message's words around `query`, or undefined when it doesn't say it. `blocks`: a lead's or agent's words, whose
- * fleetd-block fences never show as their JSON; a person's are the code they wrote.
- */
-export const snippetOf = (text: string, query: string, blocks: boolean): { snippet: string; marks: Marks } | undefined => {
-  if (query === "") return undefined;
-  const needle = fold(query);
-  if (!blocks || !text.includes("fleetd-block")) {
-    if (!couldMatch(fold(text), needle)) return undefined;
-  }
-  const plain = previewText(text, { blocks });
-  return cutSnippet(plain, fold(plain), needle, query.length);
-};
-
 /** Insert `hit` into a newest-first array capped at MAX_HITS; returns the updated cutoff timestamp when full. */
 const insertHit = (hits: MessageHit[], hit: MessageHit): string | undefined => {
   let lo = 0;

@@ -7,27 +7,6 @@ import type { Outcome } from "./request";
 
 export { answerWords, blockedWords, confirmStep } from "../../../shared/toolCall";
 
-/** The kicker over the card's title: "Sends · MCP server". */
-export const actionWords = (action: ToolAction): string =>
-  action === "send"
-    ? "Sends"
-    : action === "delete"
-      ? "Deletes"
-      : action === "share"
-        ? "Shares"
-        : action === "spend"
-          ? "Spends money"
-          : action === "confirm"
-            ? "Confirms"
-            : "Changes";
-
-/** Where the act happens, after the kicker's verb: a final click is on a site; anything else, an MCP server. */
-export const actionPlace = (p: ToolPreview): string => (p.action === "confirm" ? "on a site" : "MCP server");
-
-/** The one amber or red word, for what needs a second look. */
-export const actionWarning = (action: ToolAction): { readonly text: string; readonly tone: "danger" | "warning" } | undefined =>
-  action === "delete" ? { text: "Can't be undone", tone: "danger" } : action === "spend" ? { text: "Costs money", tone: "danger" } : action === "share" ? { text: "Gives access", tone: "warning" } : undefined;
-
 /** A delete or a spend asks once more in the card before it runs. */
 export const previewNeedsConfirm = (p: ToolPreview): boolean => p.action === "delete" || p.action === "spend";
 

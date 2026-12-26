@@ -11,7 +11,8 @@ import { homeDir, isMachineId, mkdirPrivate, q, readSetup, resolveHome, writePri
 export { q };
 import { type CliResult, err, ok } from "./result.ts";
 import { localWorkspace } from "./login.ts";
-import { DEFAULT_LISTEN, parseListen, runningListen } from "./setup/shared.ts";
+import { DEFAULT_LISTEN, runningListen } from "./setup/shared.ts";
+import { deepLink, hubUrls, isLoopback, isTailnet, isUnspecified, parseListen, phoneUrl } from "../hub/pair/urls.ts";
 import { relocated } from "../shared/home.ts";
 import {
   createEnrollToken,
@@ -27,14 +28,6 @@ import { terminalQr } from "./qr.ts";
 import { PAIR_USAGE } from "./usages.ts";
 import { settingsPath } from "../shared/settings_path.ts";
 export { PAIR_USAGE };
-
-/** `fleetd://pair?hub=<hub>&code=<code>`, the hub form-urlencoded. */
-export function deepLink(hub: string, code: string): string {
-  const enc = encodeURIComponent(hub)
-    .replace(/[!'()~]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
-    .replace(/%20/g, "+");
-  return `fleetd://pair?hub=${enc}&code=${code}`;
-}
 
 /** `$XDG_CONFIG_HOME/fleetd/app-pair.json`; a relocated fleetd dir holds it instead. */
 export function appPairFile(): string {
@@ -64,81 +57,10 @@ export function localHubUrls(home: string): string[] {
   const listenText = setup?.listen ?? running ?? DEFAULT_LISTEN;
   const parsed = parseListen(listenText);
   if (!parsed) throw new Error(`the workspace's listen address '${listenText}' is not host:port`);
-  const [host, port] = parsed;
+  const { host, port } = parsed;
   const everywhere = host === "0.0.0.0" || host === "::";
   const configured = setup?.url !== undefined && !setup.url.includes("0.0.0.0") && !setup.url.includes("[::]") ? setup.url : undefined;
   return hubUrls(host, port, configured, everywhere ? tailnetIp() : undefined, everywhere ? lanIp() : undefined);
-}
-
-const isLoopback = (ip: string) => /^127\./.test(ip) || ip === "::1";
-const isUnspecified = (ip: string) => ip === "0.0.0.0" || ip === "::";
-const isTailnet = (ip: string) => {
-  const m = /^100\.(\d+)\./.exec(ip);
-  return m !== null && Number(m[1]) >= 64 && Number(m[1]) < 128;
-};
-const isPrivate4 = (ip: string) => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)/.test(ip);
-const v6Head = (ip: string) => ip.toLowerCase().split(":").slice(0, 3);
-const isTailnet6 = (ip: string) => {
-  const [a, b, c] = v6Head(ip).map((h) => parseInt(h || "0", 16));
-  return a === 0xfd7a && b === 0x115c && c === 0xa1e0;
-};
-const isLocal6 = (ip: string) => {
-  const a = parseInt(v6Head(ip)[0] || "0", 16);
-  return (a & 0xfe00) === 0xfc00 || (a & 0xffc0) === 0xfe80;
-};
-
-function rankIp(ip: string): number {
-  if (isLoopback(ip)) return 3;
-  if (isIP(ip) === 4) return isTailnet(ip) ? 0 : isPrivate4(ip) ? 2 : 1;
-  return isTailnet6(ip) ? 0 : isLocal6(ip) ? 2 : 1;
-}
-
-/** `url`'s host, without its port or IPv6 brackets. */
-export function urlHost(url: string): string {
-  const scheme = url.indexOf("://");
-  let host = (scheme < 0 ? url : url.slice(scheme + 3)).split(/[/?#]/)[0] ?? "";
-  const at = host.lastIndexOf("@");
-  if (at >= 0) host = host.slice(at + 1);
-  const colon = host.lastIndexOf(":");
-  if (colon >= 0 && /^[0-9]*$/.test(host.slice(colon + 1))) host = host.slice(0, colon);
-  return host.replace(/^\[+|\]+$/g, "");
-}
-
-function rankUrl(url: string): number {
-  const host = urlHost(url);
-  if (isIP(host)) return rankIp(host);
-  if (host.endsWith(".ts.net")) return 0;
-  return host === "localhost" ? 3 : 1;
-}
-
-/** Best first: tailnet, other names, LAN, loopback. */
-export function hubUrls(listenHost: string, port: number, configured?: string, tailnet?: string, lan?: string): string[] {
-  const url = (ip: string) => (isIP(ip) === 6 ? `http://[${ip}]:${port}` : `http://${ip}:${port}`);
-  const candidates: [number, string][] = [];
-  if (configured !== undefined) candidates.push([rankUrl(configured), configured.replace(/\/+$/, "")]);
-  const host = listenHost.replace(/^[[\]]+|[[\]]+$/g, "");
-  if (isIP(host) && isUnspecified(host)) {
-    for (const ip of [tailnet, lan]) if (ip !== undefined) candidates.push([rankIp(ip), url(ip)]);
-    candidates.push([3, url("127.0.0.1")]);
-  } else if (isIP(host)) candidates.push([rankIp(host), url(host)]);
-  else candidates.push([1, `http://${listenHost}:${port}`]);
-  // A stable sort by rank.
-  candidates.sort((a, b) => a[0] - b[0]);
-  const urls: string[] = [];
-  for (const [, u] of candidates) if (!urls.includes(u)) urls.push(u);
-  return urls;
-}
-
-/** The first of `urls` a phone can reach: none on loopback or the every-interface address. */
-export function phoneUrl(urls: string[]): string | undefined {
-  return urls
-    .map((u) => u.trim())
-    .find((u) => {
-      const host = urlHost(u).toLowerCase();
-      if (host === "") return false;
-      if (isIP(host)) return !isLoopback(host) && !isUnspecified(host);
-      return host !== "localhost" && !host.endsWith(".localhost");
-    });
 }
 
 /** Why a worker told to reach the hub at `hub` can join only from the hub's own computer; undefined when another can. */

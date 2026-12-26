@@ -8,7 +8,8 @@ import { APP_MARGIN_MS, kept as githubKept } from "../src/hub/github_app/session
 import { cloneToken, cut, deliverAtLaunch, deliverOn, hostTokens, kept, renew, sealedFor, start } from "../src/hub/host_tokens/index.ts";
 import { link as linkOf } from "../src/hub/link/index.ts";
 import { HubHost } from "../src/hub/train/hub_host.ts";
-import { marginMs, mint, Shared, type TokenAsk, type TokenSource } from "../src/hub/host_tokens/rules.ts";
+import { OrderTokens } from "../src/hub/host_tokens/order_tokens.ts";
+import { marginMs, mint, scrubbed, Shared, type TokenAsk, type TokenSource } from "../src/hub/host_tokens/rules.ts";
 import { cloneToken as projectCloneToken } from "../src/hub/projects/discover.ts";
 import { SYSTEM_ORDER_VARS } from "../src/hub/vault/migrate.ts";
 import { HOSTS } from "../src/shared/git_host.ts";
@@ -446,4 +447,45 @@ test("the merge train's git on a machine gets the bot's token for the repo's hos
   hostTokens(l.hub).shared.clear();
   expect(await said(host.nodeRun(r, "/w", ["git", "push"], 5, login))).toContain("GitCafe is down");
   expect(runs).toHaveLength(3);
+});
+
+test("the records every host's tokens share: apart by access and table, and a trouble is logged once until it changes", () => {
+  const { hub } = lab();
+  const warned = new Map<string, string>();
+  const github = new OrderTokens<{ person?: string }>({
+    tables: { write: "github_order_tokens", read: "github_order_read_tokens" },
+    column: "person_id",
+    toRow: (k) => k.person ?? null,
+    fromRow: (person) => (person === null ? {} : { person }),
+    name: "github",
+    why: scrubbed,
+    warned: () => warned,
+  });
+  const r = { machineId: "devbox", projectId: "p1" };
+  const write = { r, order: "W1", checkout: r, access: "write" as const, repoId: "R1", person: "ada", expiresMs: 10, marginMs: 5, blocked: false };
+  const { repoId: _, person: __, ...read } = { ...write, access: "read" as const, blocked: true };
+  const elsewhere = { ...write, order: "W2", checkout: { machineId: "laptop", projectId: "p1" } };
+  for (const k of [read, write, elsewhere]) github.keep(hub, k);
+  expect(github.kept(hub)).toEqual([write, read, elsewhere]);
+  expect(github.kept(hub, "devbox")).toEqual([write, read]);
+  expect(github.kept(hub, "laptop", "W1")).toEqual([]);
+  expect(kept(hub)).toEqual([]);
+  github.keep(hub, { ...write, expiresMs: 20 });
+  expect(github.keptAt(hub, write)).toEqual({ ...write, expiresMs: 20 });
+
+  const lines = () => printed.splice(0);
+  github.warnOnce(hub, write, "not renewed", "gct_minted00000001 refused");
+  github.warnOnce(hub, write, "not renewed", "gct_minted00000001 refused");
+  github.warnOnce(hub, read, "not renewed", "offline");
+  expect(lines()).toEqual(["github: not renewed: gct_… refused (order W1)", "github: not renewed: offline (order W1)"]);
+  github.warnOnce(hub, write, "not renewed", undefined);
+  github.warnOnce(hub, write, "not renewed", "offline");
+  expect(lines()).toEqual(["github: not renewed: offline (order W1)"]);
+  // Forgetting one leaves the order's other token and what was logged of it.
+  github.forget(hub, write);
+  expect(github.kept(hub)).toEqual([read, elsewhere]);
+  github.warnOnce(hub, read, "not renewed", "offline");
+  expect(lines()).toEqual([]);
+  github.warnOnce(hub, write, "not renewed", "offline");
+  expect(lines()).toHaveLength(1);
 });

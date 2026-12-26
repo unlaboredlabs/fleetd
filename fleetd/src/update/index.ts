@@ -33,12 +33,6 @@ export const REPO = "unlaboredlabs/fleetd";
 
 export type Channel = "edge" | "stable";
 
-export function parseChannel(name: string): Channel {
-  if (name === "edge" || name === "nightly") return "edge";
-  if (name === "stable" || name === "latest") return "stable";
-  throw new Error(`unknown channel ${JSON.stringify(name)}: use edge or stable`);
-}
-
 /** Edge builds stay on edge and tagged builds on stable; until the first tag, local builds follow edge. */
 export const channelOf = (version: string, releaseBuild: boolean): Channel => (edgeStamp(version) || !releaseBuild ? "edge" : "stable");
 
@@ -366,11 +360,6 @@ export async function verified(feed: Feed, s: Sums, name: string): Promise<Uint8
   return bytes;
 }
 
-/** The newest build's `name` straight into `path`: it lands only when it matches; otherwise `path` is as it was. */
-export async function verifiedTo(feed: Feed, name: string, path: string): Promise<void> {
-  return checkedTo(feed, (await build(feed)).sums, name, path);
-}
-
 /** `verifiedTo` against sums already read. */
 export async function checkedTo(feed: Feed, s: Sums, name: string, path: string): Promise<void> {
   if (!s.has(name)) throw notInRelease(name);
@@ -478,11 +467,6 @@ export type Flavour = "rust" | "bun";
 
 /** The flavour this build is. */
 export const FLAVOUR: Flavour = "bun";
-
-export function parseFlavour(name: string): Flavour {
-  if (name === "rust" || name === "bun") return name;
-  throw new Error(`unknown flavour ${JSON.stringify(name)}: use rust or bun`);
-}
 
 /** This platform's CLI asset: `fleetd-bun-<os>-<arch>`, this flavour's. */
 export const cliAsset = (): string => assetOf(FLAVOUR);

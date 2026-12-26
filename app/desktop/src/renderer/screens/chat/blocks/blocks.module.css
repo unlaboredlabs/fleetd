@@ -154,11 +154,6 @@
 .fact[data-failed] {
   color: var(--danger);
 }
-.stat {
-  display: inline-flex;
-  gap: var(--space-2);
-  font-size: var(--text-xs);
-}
 .add {
   color: var(--success);
   font-variant-numeric: tabular-nums;

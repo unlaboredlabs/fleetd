@@ -19,7 +19,7 @@ import { events } from "../src/hub/store/events.ts";
 import { readySource, readyText } from "../src/hub/train/ready_text.ts";
 import type { Change, ProjectRef } from "../src/shared/contracts.ts";
 import { caller, PROJECT as BOT, testHub } from "./hub-helpers.ts";
-import { git, Kit, REPO } from "./train_kit.ts";
+import { git, Kit, passes, REPO } from "./train_kit.ts";
 
 setDefaultTimeout(30_000);
 const DANA = { personId: "P2", name: "Dana" };
@@ -45,12 +45,6 @@ function peopleKit() {
 const merges = (k: Kit) => k.gh.log.filter((l) => l.startsWith("merge #"));
 const mergedEvents = (k: Kit) => k.host.events.filter((e) => e.eventType === "pr.merged").map((e) => e.data as { askedBy?: unknown });
 
-async function passes(k: Kit, n: number): Promise<void> {
-  for (let i = 0; i < n; i++) {
-    k.clock.ms += 61_000;
-    await k.train.step(REPO);
-  }
-}
 const refusal = (run: () => unknown): string => {
   try {
     run();

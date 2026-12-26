@@ -3,6 +3,7 @@
 import { readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { fleetdDir } from "../../shared/home.ts";
+import { parseListen as parse } from "../../hub/pair/urls.ts";
 import { homeDir } from "../common.ts";
 import { SETUP_USAGE } from "../usages.ts";
 export { SETUP_USAGE };
@@ -25,15 +26,10 @@ export function release(): string[] {
   return lines;
 }
 
-/** `host:port`, `:port` or `port`; IPv6 hosts in brackets. */
+/** The host and port of `host:port`, `:port` or `port`. */
 export function parseListen(value: string): [string, number] | undefined {
-  const colon = value.lastIndexOf(":");
-  const [rawHost, rawPort] = colon < 0 ? ["", value] : [value.slice(0, colon), value.slice(colon + 1)];
-  if (!/^[0-9]+$/.test(rawPort)) return undefined;
-  const port = Number(rawPort);
-  if (port < 1 || port > 65535) return undefined;
-  const host = rawHost.startsWith("[") && rawHost.endsWith("]") ? rawHost.slice(1, -1) : rawHost;
-  return [host || "127.0.0.1", port];
+  const listen = parse(value);
+  return listen && [listen.host, listen.port];
 }
 
 export type Probe = "hub" | "other" | "free";

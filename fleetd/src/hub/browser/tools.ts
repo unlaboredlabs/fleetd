@@ -7,7 +7,7 @@ import { ToolError } from "../../shared/errors.ts";
 import { CAP_BROWSER_RTC } from "../../shared/node_link.ts";
 import { CAP_BROWSER, RECORDING_FILES, RECORDING_PART_BYTES, type RecordingFileName } from "../../shared/screens_wire.ts";
 import type { Hub } from "../api/hub.ts";
-import { isHuman, REPAIR_FIX, requireRole } from "../api/grants.ts";
+import { isHuman, requireRole } from "../api/grants.ts";
 import type { Caller, Registry } from "../api/registry.ts";
 import { allows, isoMs } from "../auth/index.ts";
 import { runnerOf } from "../machine_roles/places.ts";
@@ -19,8 +19,9 @@ import { steerTasks } from "../steer/index.ts";
 import { store } from "../store/hub_store.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import { announce, closesAtOn, get, heldUntil, list, liveSessions, filePath, markAskedAgain, retentionOn, setRetention } from "./store.ts";
-import { settingsPath } from "../../shared/settings_path.ts";
 import { browserDownloadSend } from "./downloads.ts";
+import { adminEverywhereFix, allowsEverywhere, unknownMachine, unknownProject } from "../api/refusals.ts";
+export { adminEverywhereFix, allowsEverywhere, unknownMachine, unknownProject };
 
 /** How long browser_control waits for the node to say it acted. */
 const CONTROL_WAIT = 5_000;
@@ -40,31 +41,6 @@ export const person = (caller: Caller) => `human:${caller.name}`;
 
 const notFound = (id: string) =>
   new ToolError("not_found", `No screen ${id}.`, "Call browser_sessions for the bot's screens.");
-
-export const unknownProject = (r: { machineId: string; projectId: string }) =>
-  new ToolError(
-    "not_found",
-    `No bot ${r.projectId} on ${r.machineId}.`,
-    `Call project_get with machineId ${r.machineId} and no projectId.`,
-    undefined,
-    "It was removed, or its machine was: the list of bots has the ones that are left.",
-  );
-
-export const unknownMachine = (m: string) =>
-  new ToolError(
-    "not_found",
-    `No machine ${m}.`,
-    "Call fleetd_status to list machines.",
-    undefined,
-    `This workspace has no machine by that id: ${settingsPath()} › Machines lists the ones it has, or ask the workspace admin.`,
-  );
-
-/** Some grant on every machine gives at least `role` (api/grants.rs `allows_everywhere`). */
-export const allowsEverywhere = (caller: Caller, role: "read" | "operate" | "admin") =>
-  caller.grants.some((g) => g.machines === "*" && allows({ ...caller, grants: [g] }, role));
-
-export const adminEverywhereFix = (caller: Caller) =>
-  isHuman(caller) ? REPAIR_FIX : "Use an Admin key for all machines (`--machines '*'`).";
 
 async function browserControl(hub: Hub, caller: Caller, input: { sessionId: string; control: BrowserControlTo }) {
   const id = input.sessionId;

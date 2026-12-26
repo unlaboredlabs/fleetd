@@ -265,20 +265,6 @@ export class NodeCommands {
     return this.runAction(machineId, "fetch", { update });
   }
 
-  /** `session_host` -> `session_host_result`: one of an agent's session calls, answered by the runner's node. */
-  hostSession(
-    machineId: string,
-    input: { hostKey: unknown; frame: unknown; sealed?: string; project?: string },
-    waitSec: number,
-  ) {
-    return this.request(machineId, { ...input, t: "session_host" }, { waitSec });
-  }
-
-  /** `mac_call` -> `mac_result`: one sealed step of an agent's for the agents' Mac. */
-  macCall(machineId: string, caller: unknown, sealed: string, waitSec: number) {
-    return this.request(machineId, { t: "mac_call", caller, sealed }, { waitSec });
-  }
-
   /** `session_call` -> `session_reply`: `call` is the SessionCall (`{ op, … }`); the reply's `result` is `{ ok } | { err }`. */
   sessionCall(machineId: string, call: { op: string } & Record<string, unknown>, waitSec = SESSION_CALL_WAIT_SEC) {
     return this.request(machineId, { t: "session_call", call }, { waitSec });

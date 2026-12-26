@@ -524,12 +524,6 @@ export class Relay {
     return relay;
   }
 
-  /** For tests: the per-address limit. */
-  withSourceLimit(perMin: number): this {
-    this.sources = new Window(perMin);
-    return this;
-  }
-
   admits(headers: Headers): boolean {
     if (this.keyDigest === undefined) return true;
     const auth = headers.get("authorization") ?? "";

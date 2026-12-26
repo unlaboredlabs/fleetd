@@ -60,6 +60,16 @@ const reader = (stepMs: number | undefined): (() => number) => {
  */
 export const useNow = (running: boolean, stepMs?: number): number => useSyncExternalStore(running ? subscribe : noop, reader(stepMs));
 
+/** Local epoch ms, read again every `ms` for as long as it is on screen, whether or not the window can be seen. */
+export const useNowEvery = (ms: number): number => {
+  const [at, setAt] = useState(() => Date.now());
+  useEffect(() => {
+    const id = window.setInterval(() => setAt(Date.now()), ms);
+    return () => window.clearInterval(id);
+  }, [ms]);
+  return at;
+};
+
 /**
  * Shared IntersectionObserver pool keyed by scroll root (`[role=list]`, or viewport when outside a list), so hundreds
  * of chat images and deferred cards share one observer instead of creating one per row.

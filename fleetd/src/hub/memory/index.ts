@@ -589,19 +589,6 @@ export class Memory {
     this.put(target, existing + block, true);
   }
 
-  /** Copies the shared `user.md` to `owner`'s own memory, once per hub. */
-  migrateShared(owner: PersonId): boolean {
-    this.root();
-    if (this.db.all<{ done: number }>("SELECT EXISTS (SELECT 1 FROM memory_settings WHERE key = ?1) AS done", [MIGRATED_KEY])[0]?.done) {
-      return false;
-    }
-    const shared = this.read(userTarget());
-    const mine = userTarget(owner);
-    const copied = shared.trim() !== "" && this.read(mine).trim() === "";
-    if (copied) writeAtomic(this.path(mine) as string, shared);
-    this.db.conn.query("INSERT INTO memory_settings (key, value) VALUES (?1, 1) ON CONFLICT (key) DO NOTHING").run(MIGRATED_KEY);
-    return copied;
-  }
 }
 
 /** The hub's people still on it, oldest first (people/mod.rs `active`). */

@@ -4,6 +4,10 @@
 // file's own imports and mocks.
 import { beforeAll } from "vitest";
 
+if (typeof document !== "undefined") {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+}
+
 beforeAll(async () => {
   if (typeof document === "undefined") return;
   const [dialog, toast, menu] = await Promise.all([import("./primitives/Dialog"), import("./primitives/Toast"), import("./primitives/ContextMenu")]);

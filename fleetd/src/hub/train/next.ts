@@ -8,7 +8,7 @@
 // them. A PR stacked on a writer's open PR gets that PR in its `after` by itself (`stack`); one based on a branch that
 // landed goes into that branch's base (restack.ts).
 import { prUrl } from "../../shared/git_host.ts";
-import type { Change, ChangeState, ProjectRef } from "../../shared/contracts.ts";
+import type { Change, ChangeState } from "../../shared/contracts.ts";
 import { prNote } from "./events.ts";
 import { type CheckRun, GhError, jobOf, NEXT_LABEL, type Pull, workflowRun } from "./github.ts";
 import { hostApi, supported } from "./host_api.ts";
@@ -33,7 +33,6 @@ import {
   loopsBackVia,
   mergeAfter,
   noRerun,
-  queued,
   type Reran,
   RERUN_BACKOFF_MS,
   RERUN_TRIES,
@@ -93,7 +92,6 @@ const labelWorked = (t: Train, repo: string) => t.nextLabels.warned.delete(repo)
 
 /** Creates the repo's label and reads the PRs that carry it, once per repo. */
 async function labelsKnown(t: Train, repo: string): Promise<boolean> {
-  if (t.options.bench) return false;
   if (t.nextLabels.known.has(repo)) return true;
   try {
     await hostApi(t, repo).createLabel(repo, NEXT_LABEL, LABEL_COLOR, LABEL_ABOUT);

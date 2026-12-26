@@ -14,6 +14,7 @@ import type { BrowserControl, BrowserFrame, BrowserInput } from "../../shared/co
 import type { BrowserRtcFrame, BrowserRtcReport, BrowserWatchFrame } from "../../shared/screens_wire.ts";
 import { jpegSize } from "../browser/fit.ts";
 import { Peers } from "../rtc/index.ts";
+import { pack, recordReader } from "../rtc/records.ts";
 import { attachBytes } from "../screen/live.ts";
 import { deviceInput } from "./live.ts";
 import { messages } from "./scrcpy_wire.ts";
@@ -21,29 +22,6 @@ import { messages } from "./scrcpy_wire.ts";
 const WAIT_MS = 30_000;
 const BACKLOG = 2 * 1024 * 1024;
 const USAGE = "usage: fleetd box-android-rtc --part-port P --port R --session ID (FLEETD_PART_TOKEN, FLEETD_RTC_COOKIE)";
-
-function pack(type: number, body: Buffer | Uint8Array): Buffer {
-  const out = Buffer.allocUnsafe(5 + body.length);
-  out.writeUInt32BE(1 + body.length, 0);
-  out[4] = type;
-  Buffer.from(body.buffer, body.byteOffset, body.byteLength).copy(out, 5);
-  return out;
-}
-
-function readRecords(s: Socket, onRecord: (type: number, body: Buffer) => void): void {
-  let buf: Buffer = Buffer.alloc(0);
-  s.on("data", (chunk: Buffer) => {
-    buf = buf.length ? Buffer.concat([buf, chunk]) : chunk;
-    while (buf.length >= 4) {
-      const len = buf.readUInt32BE(0);
-      if (buf.length < 4 + len) break;
-      const body = buf.subarray(4, 4 + len);
-      buf = buf.subarray(4 + len);
-      if (body.length < 1) continue;
-      onRecord(body[0]!, body.subarray(1));
-    }
-  });
-}
 
 export type ServeOptions = {
   partPort: number;
@@ -200,7 +178,7 @@ export async function serveAndroidRtc(o: ServeOptions): Promise<{ port: number; 
         p.write(`${o.partToken}\n`);
         sendHolder(6, Buffer.from(JSON.stringify({ ready: true }), "utf8"));
       });
-      readRecords(p, (type, body) => {
+      p.on("data", recordReader((type, body) => {
         if (type === 1 && body.length > 4) {
           const seq = body.readUInt32BE(0);
           const jpeg = new Uint8Array(body.buffer, body.byteOffset + 4, body.byteLength - 4);
@@ -252,23 +230,12 @@ export async function serveAndroidRtc(o: ServeOptions): Promise<{ port: number; 
           return;
         }
         sendHolder(type, body);
-      });
+      }));
       p.on("close", finish);
       p.on("error", finish);
     };
 
-    let recBuf: Buffer = Buffer.alloc(0);
-    const feedHolder = (chunk: Buffer) => {
-      recBuf = recBuf.length ? Buffer.concat([recBuf, chunk]) : chunk;
-      while (recBuf.length >= 4) {
-        const len = recBuf.readUInt32BE(0);
-        if (recBuf.length < 4 + len) break;
-        const body = recBuf.subarray(4, 4 + len);
-        recBuf = recBuf.subarray(4 + len);
-        if (body.length < 1) continue;
-        onHolderRecord(body[0]!, body.subarray(1));
-      }
-    };
+    const feedHolder = recordReader(onHolderRecord);
 
     s.on("data", (chunk: Buffer) => {
       if (authed) return feedHolder(chunk);

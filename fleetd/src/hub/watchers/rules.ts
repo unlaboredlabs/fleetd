@@ -4,6 +4,7 @@
 import type { AutomationRun, AutomationUsage, AutomationWatch, KnownWatchEvery, KnownWatchKind } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { isoMs, parseMs } from "../store/time.ts";
+import { charLine } from "../../shared/text.ts";
 
 export const WATCH_KINDS: readonly KnownWatchKind[] = ["main_ci", "deploys", "other", "checkin"];
 export const PRESETS: readonly KnownWatchKind[] = ["main_ci", "deploys"];
@@ -72,11 +73,7 @@ const step = (now: number, at: string | null | undefined) => {
   return ms === undefined ? 0 : Math.floor(Math.max(0, now - ms) / SLOW_STEP_MS);
 };
 
-const oneLine = (s: string | undefined, max: number) => {
-  const flat = (s ?? "").split(/\s+/).filter(Boolean).join(" ");
-  const chars = [...flat];
-  return chars.length > max ? `${chars.slice(0, max - 1).join("")}…` : flat;
-};
+const oneLine = (s: string | undefined, max: number) => charLine(s ?? "", max);
 
 /** Main's CI: the default branch's head, every check run and commit status on it. */
 export function mainCi(repo: string, branch: string, head: Head, checks: Check[], statuses: Status[], now: number): Evidence {

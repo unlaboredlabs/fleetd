@@ -5,6 +5,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import * as files from "node:fs/promises";
 import { join } from "node:path";
+import { statOf } from "../../src/node/runner/procs.ts";
 import type { SessionConfig, SessionService } from "../../src/node/sessions/index.ts";
 
 /** A node in `home`/node over the fake host (fake-host.sh), with claude's env file in `home`; `more` overrides. */
@@ -84,3 +85,6 @@ export const untilTruthy = async <T>(what: string, fn: () => T | undefined | fal
     await Bun.sleep(20);
   }
 };
+
+/** Whether `pid` is live and not a zombie according to `/proc`. */
+export const procAlive = (pid: number): boolean => statOf(pid)?.zombie === false;

@@ -11,7 +11,7 @@
 // pushed screen, a sheet) stay iOS's.
 import { useEffect, useSyncExternalStore } from "react";
 import { AccessibilityInfo } from "react-native";
-import { cancelAnimation, Easing, FadeOut, LinearTransition, makeMutable, withDelay, withRepeat, withSpring, withTiming, type EntryAnimationsValues, type ExitAnimationsValues, type SharedValue } from "react-native-reanimated";
+import { cancelAnimation, Easing, LinearTransition, makeMutable, withDelay, withRepeat, withSpring, withTiming, type EntryAnimationsValues, type ExitAnimationsValues, type SharedValue } from "react-native-reanimated";
 import { GLIDE, type Spring } from "../glide";
 import { BEAT_MS, LOOP_BEATS } from "../glyph";
 
@@ -131,9 +131,6 @@ export const swapInAfter = (reduce: boolean) => (_: EntryAnimationsValues) => {
 };
 /** How long the leaving words stay in the tree: their rise out and a frame or two. */
 export const SWAP_LEAVE_MS = dur.swap / 2 + 50;
-
-/** A row leaving: one quick fade where it stood. */
-export const rowOut = FadeOut.duration(dur.quick).easing(ease.snap);
 
 /** Rows that move (a pin, a new message that lifts a chat to the top) slide to their places. */
 export const rowMove = LinearTransition.duration(dur.base).easing(ease.snap);

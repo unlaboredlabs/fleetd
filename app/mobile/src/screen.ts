@@ -447,9 +447,6 @@ export class FramePacer<T> {
 
 // ---- New Screen: a screen of the person's own, for a project ----
 
-/** The hub feature that says it opens people's screens (`screen_open`): without it, New Screen isn't offered. */
-export const NEW_SCREEN = "screen_open";
-
 /** A person's wait for a screen of their own (browser_sessions' `waits`, the hub's ScreenWait), as New Screen follows it. */
 export interface Wait {
   readonly waitId: string;

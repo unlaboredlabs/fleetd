@@ -517,13 +517,6 @@ export function useDrafts(): Drafts {
   return d;
 }
 
-export function useDraft(key: string): [Draft, (next: (now: Draft) => Draft) => void, Drafts] {
-  const drafts = useDrafts();
-  const draft = useStore(drafts.store, (s) => s[key] ?? emptyDraft);
-  const set = useCallback((next: (now: Draft) => Draft) => drafts.set(key, next), [drafts, key]);
-  return [draft, set, drafts];
-}
-
 /**
  * The slice of a project's draft that affects the composer's rendered React tree. During plain prose typing (no `@`,
  * no `$`, no mentions, no error, and sendability unchanged), every field stays identical so `ChatComposer` skips

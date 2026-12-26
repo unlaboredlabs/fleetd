@@ -13,7 +13,6 @@ import type { GitTools } from "../../shared/git_agent.ts";
 import type { SessionConnection } from "../../shared/connections.ts";
 import type { AskingServer } from "../../shared/sessions.ts";
 import type { Plan } from "../worktree/setup.ts";
-import type { BenchState } from "./bench.ts";
 import { Disk } from "./disk.ts";
 import { ASKED_NOW, IN_MEMORY, type Kept, reads, SCHEMA, SHOWN_MESSAGES, SPANS_KEPT, TURN_HISTORY, UNSETTLED, type Value, type Write } from "./disk-ops.ts";
 import type { Track } from "./steers.ts";
@@ -40,7 +39,8 @@ const PRUNED_AT_ONCE = 25;
  * this port doesn't use (an MCP role, skills, a Claude account) are kept as the Rust node wrote them. */
 export type SessionLocal = {
   gitTools?: GitTools;
-  bench?: BenchState;
+  /** Written by the node's benchmark, which is gone: a row that has it is an ordinary session's. */
+  bench?: unknown;
   cwd: string;
   addDirs: string[];
   configDir: string;
@@ -135,7 +135,7 @@ const eventJson = (event: MachineEvent) => JSON.stringify(event);
 /** The ids of a loaded session's messages and steps that are only in the file. */
 type Older = { messages: Set<string>; items: Set<string> };
 
-/** Where the clean-up of folders (../storage.ts) and the checkouts still to verify (./bench.ts) keep their records. */
+/** Where the clean-up of folders (../storage.ts) keeps its records. */
 export type Ledger = {
   query: Database["query"];
   run(sql: string, params?: Value[]): unknown;

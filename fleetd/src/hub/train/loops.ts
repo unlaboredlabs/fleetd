@@ -48,16 +48,11 @@ export function start(hub: Hub): void {
         },
       },
     },
-    reviews: { isReviewer: (taskId: string) => reviews.isReviewer(taskId), openBlocking: (pr: string) => openBlocking(hub.db, pr, train.options.bench) },
+    reviews: { isReviewer: (taskId: string) => reviews.isReviewer(taskId), openBlocking: (pr: string) => openBlocking(hub.db, pr) },
   } satisfies Pick<TaskHooks, "train" | "reviews">);
   // The head a review task reviewed when its verdict doesn't say: the head recorded when the task was spawned,
   // falling back to its patch's newest head (pre-migration rows), else its PR's head now.
   reviewedHeads(hub).of = async (task) => {
-    const bench = train.options.bench;
-    if (bench?.privateGit) {
-      bench.dispatch(task.projectRef, task.workstreamId, task.projectRef);
-      return bench.privateReviewHead(task.taskId, task.pr ?? "");
-    }
     const direct = hub.db.conn
       .query<{ head_sha: string | null }, [string]>("SELECT head_sha FROM review_tasks WHERE task_id = ?1")
       .get(task.taskId);
@@ -85,7 +80,6 @@ export function start(hub: Hub): void {
   // A writer's `gh pr create` (any command of a write task that prints a PR URL) starts the train's ready pass at once,
   // so the slice is queued and reviewed while the writer works on (calls.rs `watch_writer_prs`).
   executorHooks(hub).onPrFound((thread) => {
-    if (train.options.bench?.privateGit) return;
     const row = hub.db.conn
       .query<{ data: string }, [string, string]>("SELECT data FROM tasks WHERE machine_id = ? AND thread_id = ?")
       .get(thread.machineId, thread.threadId);

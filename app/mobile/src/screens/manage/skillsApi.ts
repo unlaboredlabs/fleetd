@@ -3,124 +3,54 @@
 // (skill_set), a restore (skill_revert), Turn Off (skill_off) and Delete (skill_delete). Every write fires
 // skills.changed, which the screens read again on.
 import type { HubError, HubEvent, ProjectRef, SkillOrigin } from "../../desktop";
-import type { Hub, Result } from "./api";
+import { keyOf } from "../../projectKey";
+import { ProjectReads, ref, sameProject, type Hub, type Result } from "./api";
 import type { Skill, SkillRead } from "./skillsModel";
 
 // skill_revert and skill_off, and skill_get's `version`, aren't in the generated contracts yet (D261): called untyped.
 type Untyped = (tool: string, input: unknown, timeoutMs?: number) => Promise<{ readonly ok: true; readonly output: unknown } | { readonly ok: false; readonly error: HubError }>;
 const untyped = (hub: Hub): Untyped => hub.call.bind(hub) as unknown as Untyped;
 
-const ref = (p: ProjectRef): ProjectRef => ({ machineId: p.machineId, projectId: p.projectId });
-const pkey = (p: ProjectRef): string => `${p.machineId}/${p.projectId}`;
-const skey = (p: ProjectRef, origin: SkillOrigin, name: string, version?: number): string =>
-  `${pkey(p)}\0${origin}\0${name}\0${version === undefined ? "cur" : String(version)}`;
-
-const SKILLS_TTL_MS = 15_000;
-
-interface CacheEntry<T> {
-  readonly value: Result<T>;
-  readonly at: number;
-}
-
-interface HubSkillsCache {
-  readonly list: Map<string, CacheEntry<readonly Skill[]>>;
-  readonly listPending: Map<string, Promise<Result<readonly Skill[]>>>;
-  readonly unavailable: Map<string, string>;
-  readonly skill: Map<string, CacheEntry<SkillRead>>;
-  readonly skillPending: Map<string, Promise<Result<SkillRead>>>;
-}
-
-const cacheByHub = new WeakMap<Hub, HubSkillsCache>();
-const cacheOf = (hub: Hub): HubSkillsCache => {
-  let c = cacheByHub.get(hub);
-  if (c === undefined) {
-    c = { list: new Map(), listPending: new Map(), unavailable: new Map(), skill: new Map(), skillPending: new Map() };
-    cacheByHub.set(hub, c);
-  }
-  return c;
-};
+const lists = new ProjectReads<Result<readonly Skill[]>>();
+const items = new ProjectReads<Result<SkillRead>>((r) => (r.ok ? r.value.versions[0]?.version : undefined));
+/** Why a hub's project's repo skills are missing or old, by project. */
+const unavailable = new WeakMap<Hub, Map<string, string>>();
+const itemKey = (origin: SkillOrigin, name: string): string => `${origin}\0${name}`;
 
 /** Drops cached skill lists and reads for a project (after a mutation, skills.changed event, or manual refresh). */
 export const invalidateSkills = (hub: Hub, p: ProjectRef): void => {
-  const c = cacheByHub.get(hub);
-  if (c === undefined) return;
-  const k = pkey(p);
-  c.list.delete(k);
-  c.listPending.delete(k);
-  const prefix = `${k}\0`;
-  for (const key of c.skill.keys()) if (key.startsWith(prefix)) c.skill.delete(key);
-  for (const key of c.skillPending.keys()) if (key.startsWith(prefix)) c.skillPending.delete(key);
+  lists.drop(hub, p);
+  items.drop(hub, p);
 };
 
-export const peekSkills = (hub: Hub, p: ProjectRef): Result<readonly Skill[]> | undefined => {
-  const hit = cacheByHub.get(hub)?.list.get(pkey(p));
-  return hit !== undefined && Date.now() - hit.at < SKILLS_TTL_MS ? hit.value : undefined;
-};
+export const peekSkills = (hub: Hub, p: ProjectRef): Result<readonly Skill[]> | undefined => lists.peek(hub, p);
 
 /** Why the repo's skills are missing or may be old (its computer is off, the last look failed), as the last list said. */
-export const skillsUnavailable = (hub: Hub, p: ProjectRef): string | undefined => cacheByHub.get(hub)?.unavailable.get(pkey(p));
+export const skillsUnavailable = (hub: Hub, p: ProjectRef): string | undefined => unavailable.get(hub)?.get(keyOf(p));
 
-export const listSkills = (hub: Hub, p: ProjectRef): Promise<Result<readonly Skill[]>> => {
-  const c = cacheOf(hub);
-  const k = pkey(p);
-  const hit = c.list.get(k);
-  if (hit !== undefined && Date.now() - hit.at < SKILLS_TTL_MS) return Promise.resolve(hit.value);
-  const inflight = c.listPending.get(k);
-  if (inflight !== undefined) return inflight;
-  const run = hub
-    .call("skills_list", { projectRef: ref(p) })
-    .then((r): Result<readonly Skill[]> => {
-      const res: Result<readonly Skill[]> = r.ok ? { ok: true, value: r.output.skills as readonly Skill[] } : r;
-      if (res.ok) c.list.set(k, { value: res, at: Date.now() });
-      if (r.ok) {
-        if (r.output.repoUnavailable) c.unavailable.set(k, r.output.repoUnavailable);
-        else c.unavailable.delete(k);
-      }
-      return res;
-    })
-    .finally(() => {
-      if (c.listPending.get(k) === run) c.listPending.delete(k);
-    });
-  c.listPending.set(k, run);
-  return run;
-};
+export const listSkills = (hub: Hub, p: ProjectRef): Promise<Result<readonly Skill[]>> =>
+  lists.read(hub, p, async () => {
+    const r = await hub.call("skills_list", { projectRef: ref(p) });
+    if (!r.ok) return r;
+    const why = unavailable.get(hub) ?? new Map<string, string>();
+    unavailable.set(hub, why);
+    if (r.output.repoUnavailable) why.set(keyOf(p), r.output.repoUnavailable);
+    else why.delete(keyOf(p));
+    return { ok: true, value: r.output.skills as readonly Skill[] };
+  });
 
-export const peekSkill = (hub: Hub, p: ProjectRef, origin: SkillOrigin, name: string, version?: number): Result<SkillRead> | undefined => {
-  const c = cacheByHub.get(hub);
-  if (c === undefined) return undefined;
-  const hit = c.skill.get(skey(p, origin, name, version));
-  if (hit !== undefined && (version !== undefined || Date.now() - hit.at < SKILLS_TTL_MS)) return hit.value;
-  // If requesting the current version explicitly by number, check the current entry too.
-  if (version !== undefined) {
-    const cur = c.skill.get(skey(p, origin, name));
-    if (cur !== undefined && cur.value.ok && Date.now() - cur.at < SKILLS_TTL_MS && cur.value.value.versions[0]?.version === version) {
-      return cur.value;
-    }
-  }
-  return undefined;
-};
+export const peekSkill = (hub: Hub, p: ProjectRef, origin: SkillOrigin, name: string, version?: number): Result<SkillRead> | undefined =>
+  items.peek(hub, p, itemKey(origin, name), version);
 
 /** A skill, its versions and the current text; with `version`, that version's text instead. */
 export const readSkill = (hub: Hub, p: ProjectRef, origin: SkillOrigin, name: string, version?: number): Promise<Result<SkillRead>> => {
-  const cached = peekSkill(hub, p, origin, name, version);
-  if (cached !== undefined) return Promise.resolve(cached);
-  const c = cacheOf(hub);
-  const k = skey(p, origin, name, version);
-  const inflight = c.skillPending.get(k);
-  if (inflight !== undefined) return inflight;
-  const run = untyped(hub)("skill_get", { origin, projectRef: ref(p), name, ...(version === undefined ? {} : { version }) })
-    .then((r): Result<SkillRead> => {
-      if (!r.ok) return r;
-      const out = r.output as Partial<SkillRead> & Pick<SkillRead, "skill" | "text">;
-      const res: Result<SkillRead> = { ok: true, value: { skill: out.skill, text: out.text, versions: out.versions ?? [] } };
-      c.skill.set(k, { value: res, at: Date.now() });
-      return res;
-    })
-    .finally(() => {
-      if (c.skillPending.get(k) === run) c.skillPending.delete(k);
-    });
-  c.skillPending.set(k, run);
-  return run;
+  const ask = async (): Promise<Result<SkillRead>> => {
+    const r = await untyped(hub)("skill_get", { origin, projectRef: ref(p), name, ...(version === undefined ? {} : { version }) });
+    if (!r.ok) return r;
+    const out = r.output as Partial<SkillRead> & Pick<SkillRead, "skill" | "text">;
+    return { ok: true, value: { skill: out.skill, text: out.text, versions: out.versions ?? [] } };
+  };
+  return items.read(hub, p, ask, { item: itemKey(origin, name), version });
 };
 
 const mergeSkillRow = (got: SkillRead, listed: readonly Skill[] | undefined): SkillRead => {
@@ -227,5 +157,8 @@ export const touchesSkills = (event: HubEvent, p: ProjectRef): boolean => {
   if (event.type !== "skills.changed") return false;
   const data = event.data as { scope?: string; projectRef?: ProjectRef } | undefined;
   if (data?.scope === "global") return true;
-  return data?.projectRef === undefined || (data.projectRef.machineId === p.machineId && data.projectRef.projectId === p.projectId);
+  return data?.projectRef === undefined || sameProject(data.projectRef, p);
 };
+
+/** What useProjectRead needs of the project's skills. */
+export const skillsOf = { touches: touchesSkills, invalidate: invalidateSkills };

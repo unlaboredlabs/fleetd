@@ -240,10 +240,13 @@ export {
 } from "../../desktop/src/renderer/screens/automations/watchModel";
 export { linesOf, mergesOf, newBotHost, newBotMerges, NEW_BOT_MERGES_SWITCH, newBotMergesWhat, RULES_CHANGED, RULES_WORDS, rulesText, WHO_MERGES, whoMergesWords } from "../../desktop/src/renderer/screens/settings/whoMergesModel";
 export { MERGE_MODE_WORDS, MERGE_MODES, mergeLimits, mergeModeOf, sharedText, upToDateText } from "../../desktop/src/renderer/screens/settings/mergeModeModel";
-export { cardLabel, cardOptions, NO_CARD, PAYMENTS_HELP, purchaseLine, purchaseState } from "../../desktop/src/renderer/screens/projects/payments";
+export { cardLabel, cardOptions, NO_CARD, PAYMENTS_HELP, purchaseLine, purchaseState, totalWords } from "../../desktop/src/renderer/screens/projects/payments";
 export { addPage as addApprovedPage, FIRST_PAGE as APPROVED_FIRST_PAGE, fold as foldApproved, hasMore as moreApproved, PAGE as APPROVED_PAGE, SHOWN as APPROVED_SHOWN, showAllWord, timesWord, type LogRow as ApprovedRow, type Pages as ApprovedPages } from "../../desktop/src/renderer/screens/settings/approvedLog";
+export { codeOnly, signInAsks, signInReady, signInSend, type SignInDraft } from "../../desktop/src/shared/signInForm";
+export { moveSection, removeSection, renameSection, SECTION_NAME_MAX, SECTIONS_MAX } from "../../desktop/src/shared/sectionList";
+export { ARTIFACT_CSP as DESKTOP_ARTIFACT_CSP } from "../../desktop/src/shared/artifactPage";
 export { mergeLines } from "../../desktop/src/shared/mergeLines";
-export { diffLines, type DiffLine, type Piece as DiffPiece } from "../../desktop/src/renderer/screens/settings/diff";
+export { diffChunks, diffLines, type DiffChunk, type DiffLine, type Piece as DiffPiece } from "../../desktop/src/renderer/screens/settings/diff";
 export { versionLabel, type UpdatesState } from "../../desktop/src/shared/updates";
 export { askSheet, firstOf, googleAsk, person, textStart, type AskLine, type AskPiece, type AskSheet, type GoogleAsk } from "../../desktop/src/shared/googleAsk";
 export { answerWords, blockedWords, confirmStep, readCall } from "../../desktop/src/shared/toolCall";
@@ -328,11 +331,11 @@ export {
   type OffReason,
   type ScreenKind,
 } from "../../desktop/src/renderer/screens/sessions/pickScreen";
-export { appearanceWord, CONTROL_WORD, foldWord, latLon, otherAppearance, PLACES, POSTURE, railOf, shotName, stripOf, TEXT_SIZES, textSizeWord, type StripControl } from "../../desktop/src/renderer/screens/sessions/strip";
+export { appearanceWord, CONTROL_WORD, latLon, otherAppearance, PLACES, POSTURE, railOf, shotName, stripOf, TEXT_SIZES, textSizeWord, type StripControl } from "../../desktop/src/renderer/screens/sessions/strip";
 export { bodyOf, flatOf, poseOf, type Body, type Pose } from "../../desktop/src/renderer/screens/sessions/deviceModel";
 export { FrameCounts, GRAPH_H, GRAPH_W, graphOf, groupsOf, HISTORY, verdictOf, type Group, type GraphSecond, type PerfNow, type Row, type Verdict, type ViewerSecond } from "../../desktop/src/renderer/screens/sessions/perfModel";
 export { moveOf, turnBetween } from "../../desktop/src/renderer/screens/sessions/turn";
-export { against, before, change, count, hours, idle, money, ticks, wait } from "../../desktop/src/shared/usage";
+export { before, change, count, hours, idle, money, ticks, wait } from "../../desktop/src/shared/usage";
 export { checksWord, findingsWord, reviewerWords, reviewsShort, reviewsWord, stat, stateLine, verdictWord } from "../../desktop/src/renderer/screens/prs/words";
 export {
   choiceWords,

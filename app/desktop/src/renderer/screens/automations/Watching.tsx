@@ -4,18 +4,16 @@
 // now, edits how often, shows its runs, and deletes it. Watchers think with the bot's Agents pick (Settings › AI).
 import { memo, useState } from "react";
 import type { Automation, AutomationWatch, KnownWatchEvery, KnownWatchKind, ProjectRef, WatchKind } from "../../../shared/contracts";
-import { Button, Dialog, Field, Input, Segmented, Text, Toggle } from "../../ui";
+import { Button, Field, Input, Segmented, Text } from "../../ui";
 import { errorText, useHubCall, useRefetch } from "../settings/hub";
 import { ListDetail } from "../settings/ListDetail";
-import { AddButton, GroupNote, RowMenu, SettingsRow, SettingsSection } from "../settings/parts";
+import { AddButton, GroupNote, SettingsSection } from "../settings/parts";
 import { BOT_ADMIN_ONLY, useBotLocked } from "../settings/botAdmin";
 import settings from "../settings/settings.module.css";
 import { localZone } from "./model";
-import { Runs } from "./Runs";
+import { LookRow, READS } from "./rowParts";
 import s from "./automations.module.css";
 import { EVERY_OPTIONS, kindLabel, offered, SENTENCE_MAX, sentenceProblem, watchersAbout, watcherInput, watchLine } from "./watchModel";
-
-const READS = ["automation_list", "automation_runs"] as const;
 
 export function Watching(props: { projectRef: ProjectRef; watchers: Automation[]; watchable: WatchKind[] | undefined }) {
   const [editing, setEditing] = useState<string | null>(null);
@@ -60,119 +58,23 @@ export function Watching(props: { projectRef: ProjectRef; watchers: Automation[]
   );
 }
 
-/** One watcher: its name, its line, its switch and menu; its runs as a page of their own when opened. */
+/** One watcher: its name, its line, its switch and menu. */
 const Row = memo(function Row(props: { watcher: Automation; locked: boolean; onEdit: () => void }) {
   const a = props.watcher;
-  const hubCall = useHubCall();
-  const refetch = useRefetch();
-  const [busy, setBusy] = useState(false);
-  const [echo, setEcho] = useState<{ ok: boolean; text: string } | null>(null);
-  const [history, setHistory] = useState(false);
-  const [deleting, setDeleting] = useState(false);
-  const act = (work: () => Promise<string | null>) => {
-    setBusy(true);
-    setEcho(null);
-    work().then(
-      (done) => {
-        setBusy(false);
-        if (done) setEcho({ ok: true, text: done });
-        refetch([...READS]);
-      },
-      (e: unknown) => {
-        setBusy(false);
-        setEcho({ ok: false, text: errorText(e) });
-      },
-    );
-  };
-  const looking = a.lastRun?.state === "running";
   return (
-    <SettingsRow
-      title={
-        <>
-          {a.name}
-          {looking ? (
-            <Text size="sm" tone="accent" className={s.state}>
-              Looking
-            </Text>
-          ) : null}
-        </>
-      }
-      label={a.name}
+    <LookRow
+      automation={a}
+      locked={props.locked}
+      onEdit={props.onEdit}
+      runningWord="Looking"
       data={{ "data-watcher": a.automationId }}
       line={watchLine(a)}
-      control={
-        <div className={settings.actions}>
-          <Toggle
-            aria-label={`Watch ${a.name}`}
-            checked={!a.paused}
-            disabled={busy || props.locked}
-            onCheckedChange={(on) =>
-              act(async () => {
-                await hubCall("automation_pause", { automationId: a.automationId, paused: !on });
-                return null;
-              })
-            }
-          />
-          <RowMenu
-            label={a.name}
-            disabled={busy}
-            items={[
-              {
-                label: "Look now",
-                onSelect: () =>
-                  act(async () => {
-                    const out = await hubCall("automation_run", { automationId: a.automationId });
-                    return out.run.state === "running" ? "Looking. It speaks in the chat only if something is off." : `Not now: ${out.run.why ?? "skipped"}.`;
-                  }),
-              },
-              ...(props.locked ? [] : [{ label: "Edit", onSelect: props.onEdit }]),
-              { label: "Runs", onSelect: () => setHistory(true) },
-              ...(props.locked ? [] : [{ label: "Delete", onSelect: () => setDeleting(true), danger: true }]),
-            ]}
-          />
-        </div>
-      }
-    >
-      {echo ? (
-        <div role="status">
-          <Text size="xs" tone={echo.ok ? "quiet" : "danger"}>
-            {echo.text}
-          </Text>
-        </div>
-      ) : null}
-      {history ? (
-        <ListDetail
-          back="Automations"
-          onBack={() => setHistory(false)}
-          detail={{ title: `${a.name}: runs`, screen: "settings.automations.runs", children: <SettingsSection title="Run history"><Runs automationId={a.automationId} projectRef={a.projectRef} /></SettingsSection> }}
-        />
-      ) : null}
-      {deleting ? (
-        <Dialog
-          open
-          onOpenChange={(open) => !open && setDeleting(false)}
-          title={`Stop watching ${a.name}?`}
-          description="It stops looking, and its run history goes. What it said in the chat stays."
-          footer={
-            <>
-              <Button onClick={() => setDeleting(false)}>Keep it</Button>
-              <Button
-                variant="danger"
-                onClick={() => {
-                  setDeleting(false);
-                  act(async () => {
-                    await hubCall("automation_delete", { automationId: a.automationId });
-                    return null;
-                  });
-                }}
-              >
-                Delete
-              </Button>
-            </>
-          }
-        />
-      ) : null}
-    </SettingsRow>
+      switchLabel={`Watch ${a.name}`}
+      looks
+      lookingWords="Looking. It speaks in the chat only if something is off."
+      deleteTitle={`Stop watching ${a.name}?`}
+      deleteWords="It stops looking, and its run history goes. What it said in the chat stays."
+    />
   );
 });
 

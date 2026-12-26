@@ -1,5 +1,5 @@
 // Shared types and plain-language copy for macOS personal-computer screen & app control:
-// the two TCC permissions walkthrough (Accessibility, Screen Recording) and the active sign
+// the two TCC permissions walkthrough (Accessibility, Screen Recording) and the menu bar's title,
 // distinguishing background app control from pointer & keyboard fallback.
 
 export type MacPersonalPermissionKind = "accessibility" | "screen_recording";
@@ -27,29 +27,6 @@ export interface MacPersonalPermissionPrompt {
 }
 
 export type PersonalComputerInputMode = "command" | "screen" | "pointer_keys";
-
-export interface PersonalComputerBannerInfo {
-  readonly bot: string;
-  readonly summary: string;
-  readonly inputMode: PersonalComputerInputMode;
-}
-
-export interface PersonalComputerBannerCopy {
-  readonly lead: string;
-  readonly detail: string;
-  readonly pointerKeys: boolean;
-  readonly stopLabel: string;
-}
-
-export function personalComputerBannerCopy(info: PersonalComputerBannerInfo): PersonalComputerBannerCopy {
-  const pointerKeys = info.inputMode === "pointer_keys";
-  return {
-    lead: pointerKeys ? `${info.bot} is using your pointer and keyboard` : `${info.bot} is using this computer`,
-    detail: info.summary,
-    pointerKeys,
-    stopLabel: "Stop",
-  };
-}
 
 export function personalComputerMenuBarTitle(bot: string, inputMode: PersonalComputerInputMode): string {
   return inputMode === "pointer_keys" ? ` ${bot} · Pointer & keys` : ` ${bot}`;
