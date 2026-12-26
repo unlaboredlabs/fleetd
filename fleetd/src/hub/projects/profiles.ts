@@ -75,8 +75,6 @@ const openaiModels = (): ProfileModel[] => OPENAI_MODELS.map(([id, name]) => ({ 
 export const runsOnLabel = (c: { model?: string | undefined; effort?: string | undefined; fast?: boolean | undefined; ultrafast?: boolean | undefined }): string =>
   c.model === undefined ? "its default model" : `${shortName(c.model, speedOf(c))}${c.effort === undefined ? "" : `, ${c.effort} reasoning`}`;
 
-/** The models Claude Code offers fast mode on (shared/ai_models.ts lists each model's speeds). */
-export const FAST_MODELS = ["claude-opus-5-5", "claude-opus-5", "claude-opus-4-8"];
 /** Whether `model` has a Fast speed: Claude Code's fast mode, OpenAI's Fast. */
 export const hasFast = (model: string) => speedsOf(model).includes("fast");
 

@@ -84,15 +84,6 @@ export function writeHealth(home: string, h: MacHealth): void {
  * for one by the node as it runs now. */
 export const checkedFile = (home: string) => join(home, "mac-health.checked");
 
-/** When the node at `home` last ran every check (ms since the epoch); undefined before its first. */
-export function lastFullCheck(home: string): number | undefined {
-  try {
-    return statSync(checkedFile(home)).mtimeMs;
-  } catch {
-    return undefined;
-  }
-}
-
 /** The node's last checks at `home`, and when it wrote them (ms since the epoch); undefined before its first. */
 export function readHealth(home: string): { health: MacHealth; writtenMs: number } | undefined {
   try {

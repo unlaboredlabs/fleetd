@@ -4,6 +4,7 @@ import { live } from "../src/hub/browser/live.ts";
 import { endOutlived, get, OUTLIVED_NOTE, save } from "../src/hub/browser/store.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import { registerLeadCalls as registerRoutes } from "../src/hub/machine_roles/calls.ts";
+import { start as startPurchases } from "../src/hub/project_lead/purchases.ts";
 import { TURN_WAIT_MS } from "../src/hub/machine_roles/places.ts";
 import { events } from "../src/hub/store/events.ts";
 import { start as startRoles } from "../src/hub/machine_roles/loops.ts";
@@ -17,6 +18,7 @@ afterEach(() => t?.done());
 function setup() {
   t = testHub();
   startBrowser(t.hub);
+  startPurchases(t.hub);
   startRoles(t.hub);
   addMachine(t.hub, "devbox");
   addProject(t.hub, "devbox", "p1");
@@ -131,36 +133,6 @@ test("a person's input goes to the node only while they drive", async () => {
   await t.app.deliver(as(socket, person), { t: "browser_input", session: S1, input });
   expect(t.link.sent("devbox").at(-1)).toEqual({ t: "browser_input", sessionId: S1, input });
   expect(live(t.hub).lastInput(S1)).toBe(t.clock.now());
-});
-
-test("a bot's lead pays at a checkout: never a trading site, only with its card, once, and the chat says so", async () => {
-  setup();
-  t.hub.db.conn
-    .query("INSERT INTO project_settings (machine_id, project_id, card_ref) VALUES ('devbox', 'p1', 'op://Personal/Visa/number')")
-    .run();
-  const lead = agent("devbox", "p1");
-  const open = (domain: string) => ({
-    op: "purchase_open",
-    sessionId: S1,
-    page: `https://${domain}/checkout`,
-    purchase: { shop: { domain, name: "A shop" }, total: { amount: "12.50", currency: "EUR" }, items: [{ name: "Coffee" }] },
-  });
-  expect((await t.calls.call(lead, open("www.coinbase.com"))).error).toMatchObject({ code: "forbidden", message: expect.stringContaining("never trades") });
-  expect((await t.calls.call(agent("devbox", "p1", "T3"), open("shop.example"))).error?.code).toBe("forbidden");
-  expect((await t.calls.call(lead, { ...open("shop.example"), sessionId: "nope" })).error?.code).toBe("invalid");
-  // A node that fills without asking (D310): approved as it opens.
-  t.link.link("devbox", ["browser", "no_ask_fill"]);
-  const opened = (await t.calls.call(lead, open("shop.example"))).result as { requestId: string; state: string; next: string };
-  expect(opened).toMatchObject({ state: "approved", next: expect.stringContaining("purchase_fill") });
-  const claimed = (await t.calls.call(lead, { op: "purchase_claim", requestId: opened.requestId, sessionId: S1 })).result;
-  expect(claimed).toEqual({ requestId: opened.requestId, domain: "shop.example", card: "op://Personal/Visa/number" });
-  // Filled once: a second claim is refused.
-  expect((await t.calls.call(lead, { op: "purchase_claim", requestId: opened.requestId, sessionId: S1 })).error?.code).toBe("forbidden");
-  const filled = await t.calls.call(lead, { op: "purchase_filled", requestId: opened.requestId, ok: true, typed: true, message: "card filled" });
-  expect(filled.error).toBeUndefined();
-  const acts = events(t.hub).page(0).events.filter((e) => e.type === "chat.activity").map((e) => (e.data as { label: string }).label);
-  expect(acts.some((x) => x.startsWith("Paid 12.50 EUR at A shop with"))).toBe(true);
-  expect(t.hub.db.all<{ data: string }>("SELECT data FROM chat_messages").filter((r) => JSON.parse(r.data).author === "system")).toEqual([]);
 });
 
 test("a lead's secure input waits for the person, and only its asking session claims it", async () => {

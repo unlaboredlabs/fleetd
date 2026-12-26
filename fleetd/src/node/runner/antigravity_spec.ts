@@ -55,7 +55,6 @@ export const ACP_ENV = "FLEETD_ACP";
  * host with no D-Bus session) does so anyway; this asks it outright. */
 export const FILE_STORAGE: [string, string] = ["AGY_ACP_FORCE_FILE_STORAGE", "1"];
 
-export const RUNNER = "antigravity";
 /** The agy fleetd was tested with (what a box pins). */
 export const TESTED = "1.6.4";
 

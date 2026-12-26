@@ -3,7 +3,7 @@
 // root and no package manager. Its node, npm and npx are linked into fleetd's bin, which is first on the PATH fleetd's
 // node runs agents with (cli/setup/machine_plan.ts), so the person's own PATH is left alone.
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fleetdDir } from "../../shared/home.ts";
 import { NODE_VERSION } from "../agents_mac/tools.ts";
@@ -35,18 +35,6 @@ export const nodeMajorOf = (printed: string) => {
   const m = /^v(\d+)\./.exec(printed.trim());
   return m ? Number(m[1]) : undefined;
 };
-
-/** The Node.js fleetd installed, when it is in place at the pinned version. */
-export function ownNode(fleetd = fleetdDir()): string | undefined {
-  const { dir, bin } = nodeDirs(fleetd);
-  try {
-    if (readFileSync(join(dir, "VERSION"), "utf8").trim() !== NODE_VERSION) return undefined;
-  } catch {
-    return undefined;
-  }
-  const node = join(bin, "node");
-  return existsSync(node) ? node : undefined;
-}
 
 /** This process's environment with fleetd's own bin first on PATH: where npm and npx are run from. */
 export function toolEnv(fleetd = fleetdDir()): Record<string, string | undefined> {

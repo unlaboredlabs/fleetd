@@ -962,7 +962,3 @@ export function cdpInput(input: BrowserInput, scaleX: number, scaleY: number): [
   }
 }
 
-/** The ref an `agent-browser` command names an element by (`@e3`), if any. */
-export function elementRef(command: string): string | undefined {
-  return command.split(/[\s"']/).find((w) => /^@e\d+$/.test(w));
-}

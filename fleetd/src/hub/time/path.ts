@@ -4,6 +4,7 @@ import type { Category, CategoryMs, CriticalPath, PathSegment, SpanKind } from "
 import { type Claim, tile } from "../../shared/tiles.ts";
 import { CATEGORIES, categoryOf, kindCode, pathRank } from "./kinds.ts";
 import { isDetail, type PathInput, rank, type Row } from "./model.ts";
+import { jsPrefix as clip } from "../../shared/text.ts";
 
 /** The most segments a path returns; the totals still cover every one. */
 export const MAX_SEGMENTS = 400;
@@ -26,18 +27,6 @@ function lanePieces(rows: Row[]): Piece[] {
     const kind: SpanKind = row.kind === "run" ? "runner.other" : row.kind;
     return [{ start: base + t.start, end: base + t.end, spanId: row.id, kind, cat: categoryOf(kind), ...(row.label === undefined ? {} : { label: row.label }) }];
   });
-}
-
-/** `s` cut to at most `max` UTF-16 units. */
-function clip(s: string, max: number): string {
-  let n = 0;
-  let out = "";
-  for (const ch of s) {
-    n += ch.length;
-    if (n > max) break;
-    out += ch;
-  }
-  return out;
 }
 
 const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);

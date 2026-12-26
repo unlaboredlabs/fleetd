@@ -14,6 +14,7 @@ import { store } from "../store/hub_store.ts";
 import { toolOn } from "./places.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
 import { macLoginSummary } from "../outage/rules.ts";
+import { clipChars as clip } from "../../shared/text.ts";
 
 /** Whether `m` is the agents' Mac, by what its node last said at its hello. */
 export const isAgentsMac = (hub: Hub, m: string) => store(hub).machineGet(m)?.agentsMac === true;
@@ -42,8 +43,6 @@ export function macFor(hub: Hub, origin: string): { machineId: string; here: boo
   const mac = macMachine(hub);
   return mac === undefined ? undefined : { machineId: mac, here: false };
 }
-
-const clip = (text: string, max: number) => ([...text].length <= max ? text : `${[...text].slice(0, max - 1).join("")}…`);
 
 /** The agents' Mac's tool for Settings › Hub › Machines; undefined on any other machine. */
 export function tool(hub: Hub, m: string): MacTool | undefined {

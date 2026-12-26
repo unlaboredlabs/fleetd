@@ -33,13 +33,6 @@ const NEEDS = ["Xvfb", "openbox", "socat"];
 /** Where a box's display is, for a new holder to reach it again (`BoxDisplay.reattach`). */
 export type DisplayHandle = { dir: string; name: string; port: number; cookie: Uint8Array };
 
-/** Why the box can't run a display, in plain words, or undefined when it can: the programs it lacks. */
-export async function missingIn(box: ScreenBox): Promise<string | undefined> {
-  const said = await sh(box, `for p in ${NEEDS.join(" ")}; do command -v "$p" >/dev/null 2>&1 || echo "$p"; done; true`);
-  const lacks = said.split("\n").map((l) => l.trim()).filter((l) => NEEDS.includes(l));
-  return lacks.length ? `the agent's box has no ${lacks.join(", ")}, which a desktop needs there` : undefined;
-}
-
 /**
  * A Linux desktop in the box: an Xvfb of its own with a random MIT cookie and openbox on it, its socket reached
  * through socat on the box's loopback. Apps the agent launches run in the box as its user, in its files, each in a

@@ -170,11 +170,6 @@ export class StreamMapper {
     this.#lastCall = lastCall;
   }
 
-  /** claude's latest model call, as far as this mapper saw. */
-  lastCall(): ModelCall | undefined {
-    return this.#lastCall;
-  }
-
   /** A send between turns that compacts first: the cache lapsed and the context is worth it. Never a slash command's. */
   #coldDue(text: string, now: Now | undefined): boolean {
     const cold = this.coldCompact;

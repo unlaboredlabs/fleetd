@@ -4,6 +4,7 @@
 // `ephemeral public (32) ‖ tag (16) ‖ ciphertext`. X25519 is node:crypto's; the rest is here, in plain TypeScript on
 // 32-bit integers and typed arrays (no BigInt), a few hundred MB/s: scripts/bench-sealed-box.ts times it beside libsodium.
 import { createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, type KeyObject, timingSafeEqual } from "node:crypto";
+import { concat } from "./bytes.ts";
 
 /** PKCS #8 and SPKI DER prefixes for a bare 32-byte X25519 key (OID 1.3.101.110). */
 const PKCS8_X25519 = Uint8Array.from([0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x6e, 0x04, 0x22, 0x04, 0x20]);
@@ -11,16 +12,6 @@ const SPKI_X25519 = Uint8Array.from([0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0
 
 /** What sealing adds to the plaintext: the ephemeral public key and the tag. */
 export const SEAL_OVERHEAD = 48;
-
-function concat(...parts: Uint8Array[]): Uint8Array {
-  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-  let at = 0;
-  for (const p of parts) {
-    out.set(p, at);
-    at += p.length;
-  }
-  return out;
-}
 
 function privateKey(secret: Uint8Array): KeyObject {
   if (secret.length !== 32) throw new Error("an X25519 secret key is 32 bytes");

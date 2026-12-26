@@ -3,7 +3,6 @@
 import { ToolError } from "../../shared/errors.ts";
 
 export const POLICY_FILE_PATH = ".fleetd/policy.yaml";
-export const DEFAULT_BRANCH_PREFIX = "fleetd/";
 export const POLICY_TTL_MS = 60_000;
 const EXAMPLE = 'tools:\n  deny: ["Bash(git push:*)"]';
 

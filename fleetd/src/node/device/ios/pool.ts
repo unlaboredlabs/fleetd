@@ -973,11 +973,6 @@ export class Pool {
     return this.warmClones.length;
   }
 
-  /** The warm clones' kind keys, in the order they were booted. */
-  warmKinds(): string[] {
-    return this.warmClones.map((l) => l.kind);
-  }
-
   /** How many boots are under way now, those being shed counted until their simulators are down. */
   booting(): number {
     return [...this.jobs].filter((j) => !j.down).length;

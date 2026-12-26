@@ -12,7 +12,7 @@ import { type RouteContext, type Socket, type SocketHandler, type Route, upgrade
 import { newRelayToken, type Place, placeByRelay } from "./places.ts";
 import { DIAL_WAIT, GONE_HEADER, goneProof, hashToken, isToken } from "./relay_rules.ts";
 
-export { DIAL_WAIT, GONE_HEADER, goneProof, hashToken, isToken, MAX_MESSAGE } from "./relay_rules.ts";
+export { DIAL_WAIT, GONE_HEADER, goneProof, hashToken, isToken } from "./relay_rules.ts";
 
 /** One side of a channel: the other, once both are there, and what came before the other did. */
 type Side = { peer: Socket | undefined; early: (string | Buffer)[]; closed: boolean };

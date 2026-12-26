@@ -14,8 +14,6 @@ import type { AiCompany } from "./contracts.ts";
 import type { Speed } from "./ai_models.ts";
 import { isConnectionModel } from "./connections.ts";
 
-export const PRICES_READ = "2026-12-23";
-
 /** A run's tokens, each kind apart: `input` is what no cache served, so the four never overlap. */
 export type TokenCounts = { input: number; cacheRead: number; cacheWrite: number; output: number };
 

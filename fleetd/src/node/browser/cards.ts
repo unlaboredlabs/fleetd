@@ -1,5 +1,5 @@
 // A project's purchases in its browser (D265; the hub's side is
-// hub/browser/purchases.ts).
+// hub/project_lead/purchases.ts).
 // - `purchaseRequest`: on the checkout page, the node checks the page is on the shop's domain and opens the purchase
 //   on the hub, which asks the person (or, from D310 on, records it approved). The session waits for them without
 //   idling out.

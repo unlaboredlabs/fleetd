@@ -1,6 +1,6 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { buildCouncil, toStoredFinding } from "../src/hub/reviews/council_view.ts";
-import { putCouncilSnapshot } from "../src/hub/reviews/council_store.ts";
+import { setNeedsYou, setSnapshot } from "../src/hub/reviews/council_store.ts";
 import { withReviews } from "../src/hub/reviews/service.ts";
 import type { ReviewFinding } from "../src/hub/reviews/verdict_input.ts";
 import { Registry } from "../src/hub/api/registry.ts";
@@ -45,7 +45,7 @@ test("a lead call from no session answers no review, whatever the choice", () =>
   }
 });
 
-test("review_choose MCP tool & lead call + PrRow.council on pr_list/pr_get + putCouncilSnapshot", async () => {
+test("review_choose MCP tool & lead call + PrRow.council on pr_list/pr_get", async () => {
   const k = new Kit();
   kits.push(k);
   const hub = new Hub({ home: k.dir, listen: { host: "127.0.0.1", port: 0 } }, k.db, k.clock);
@@ -120,7 +120,7 @@ test("review_choose MCP tool & lead call + PrRow.council on pr_list/pr_get + put
     updatedAt: AT,
   } as unknown as Change);
 
-  // Seed a needs-you council snapshot via putCouncilSnapshot (same helper phone-lab.sh uses).
+  // Seed a needs-you council snapshot with its hold.
   const seeded = buildCouncil({
     round: 3,
     extraRounds: 0,
@@ -157,7 +157,11 @@ test("review_choose MCP tool & lead call + PrRow.council on pr_list/pr_get + put
     repo: REPO,
     headSha: SHA,
   });
-  putCouncilSnapshot(hub.db.conn, change.changeId, seeded, k.clock.ms);
+  const seed = () => {
+    setSnapshot(hub.db.conn, change.changeId, seeded, k.clock.ms);
+    setNeedsYou(hub.db.conn, change.changeId, { limit: "rounds", why: seeded.ask!.why, patchId: "", headSha: "", atMs: k.clock.ms }, k.clock.ms);
+  };
+  seed();
 
   // pr_list and pr_get both expose PrRow.council with proof.url, path/line, queue.heldFor: "review", and ask choices.
   const listed = (await tools.call(hub, caller("read", true), "pr_list", { projectRef: PROJECT })) as {
@@ -226,7 +230,7 @@ test("review_choose MCP tool & lead call + PrRow.council on pr_list/pr_get + put
   expect((await reviews.again(k.train.records.get(change.changeId)!)).kind).not.toBe("ready");
 
   // Legacy views without a complete review cannot be used to approve the current head.
-  putCouncilSnapshot(hub.db.conn, change.changeId, seeded, k.clock.ms);
+  seed();
   const humanMerge = await tools.call(hub, caller("operate", true), "review_choose", { repo: REPO, number: 7, choice: "merge" });
   expect("error" in humanMerge).toBe(true);
 });

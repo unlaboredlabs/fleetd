@@ -9,7 +9,6 @@ import { unknownProject } from "../api/refusals.ts";
 import type { Caller, Registry } from "../api/registry.ts";
 import { allows } from "../auth/index.ts";
 import { interruptNow, stop } from "../executor/projects.ts";
-import { anyMerged } from "../orders/sources.ts";
 import { workstreamGet } from "../orders/workstreams.ts";
 import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";

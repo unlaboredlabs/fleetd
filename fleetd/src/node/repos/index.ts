@@ -3,6 +3,7 @@
 import { type Dirent, existsSync, readFileSync, readdirSync } from "node:fs";
 import { readFile, readdir, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
+import { parseGitRemote } from "../../cli/setup/detect.ts";
 import { defaultBranch, git as runGit, hasHead } from "../worktree/index.ts";
 
 const MAX_REPOS = 200;
@@ -49,25 +50,6 @@ export async function cloneRoot(home: string): Promise<string> {
 }
 /** Where a new project's folder goes by default. */
 export const projectsRoot = (home: string) => join(home, "fleetd", "projects");
-
-/** The origin's URL in a git config, else the first remote's. */
-export function parseGitRemote(config: string): string | undefined {
-  let section = "";
-  let first: string | undefined;
-  for (const raw of config.split("\n")) {
-    const line = raw.trim();
-    if (line.startsWith("[")) {
-      section = line;
-      continue;
-    }
-    const eq = line.indexOf("=");
-    if (eq < 0 || line.slice(0, eq).trim() !== "url" || !section.startsWith("[remote ")) continue;
-    const url = line.slice(eq + 1).trim();
-    if (section === '[remote "origin"]') return url;
-    first ??= url;
-  }
-  return first;
-}
 
 export type Repo = { path: string; remote?: string };
 

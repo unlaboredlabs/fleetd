@@ -588,18 +588,4 @@ export const TaskRecords = {
     }
     return counts;
   },
-
-  /** Every thread a task of the project ran in, earlier ones included, so thread lists can leave them out. */
-  threadIds(db: Database, r: ProjectRef): Set<string> {
-    return new Set(
-      db
-        .query<{ thread_id: string }, [string, string]>(
-          `SELECT thread_id FROM tasks WHERE machine_id = ?1 AND project_id = ?2 AND thread_id IS NOT NULL
-             UNION SELECT p.thread_id FROM tasks t JOIN task_threads p ON p.n = t.n
-               WHERE t.machine_id = ?1 AND t.project_id = ?2`,
-        )
-        .all(r.machineId, r.projectId)
-        .map((row) => row.thread_id),
-    );
-  },
 };

@@ -119,11 +119,6 @@ export function applyMacDisk(checks: HostCheck[], freeBytes: number, floor = MAC
 
 const last = new Map<string, { at: number; checks: { before: HostCheck[]; after: HostCheck[] } }>();
 
-/** Drops what was read, so the next heartbeat reads the machine again. */
-export function forget(home: string): void {
-  last.delete(home);
-}
-
 /** This node's own lines, read at most every few minutes: those before the desktop's, and the Mac's after it. */
 export function lines(
   home: string,

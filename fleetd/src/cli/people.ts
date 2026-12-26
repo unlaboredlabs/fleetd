@@ -7,7 +7,8 @@ import { systemClock } from "../shared/clock.ts";
 import { ArgError, parse, type Parsed } from "./args.ts";
 import { resolveHome } from "./common.ts";
 import { localWorkspace, signedInKey } from "./login.ts";
-import { deepLink, localHubUrls, loopbackOnlyFix, phoneUrl } from "./pair.ts";
+import { localHubUrls, loopbackOnlyFix } from "./pair.ts";
+import { deepLink, phoneUrl } from "../hub/pair/urls.ts";
 import { type CliResult, err, ok } from "./result.ts";
 import {
   announcePeople,

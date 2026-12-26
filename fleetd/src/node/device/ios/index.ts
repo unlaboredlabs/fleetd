@@ -126,11 +126,6 @@ export function healthFrom(
   return of("preparing", `Xcode with ${x.ok}; the node makes its golden iOS simulator next.`, undefined, true);
 }
 
-export function health(home: string, config: IosConfig): IosHealth | undefined {
-  if (config.enabled === false || !supported()) return undefined;
-  return healthFrom(config, findGolden(home, config.deviceType), readState(home))?.health;
-}
-
 /** A start's error, said for the agents' Mac's `mac sim start`. */
 function simWords(e: ToolError): ToolError {
   if (e.message.includes("isn't set up")) {
@@ -388,16 +383,6 @@ export class Simulators {
       "This Mac is still making its golden iOS simulator (a boot to settle, then agent-device's runner built with xcodebuild).",
       "try session_start again in a few minutes, or carry on without it",
     );
-  }
-
-  /** A booted clone from the warm pool for `mac sim start`, and its device and runtime's names. */
-  lend(): [Lent, string] {
-    const taken = this.lendOrWait();
-    if ("waiting" in taken) {
-      this.refill();
-      throw simWaiting(taken.waiting);
-    }
-    return taken.lent;
   }
 
   /** `lend`, or with none warm yet about how long until one is. */

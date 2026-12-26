@@ -6,6 +6,7 @@
 // written once the next comes (its duration is the gap to it); `end` writes the last. A file cut short (the node
 // stopped) plays up to its last whole fragment, and the next node goes on writing into it (`resumeAt`).
 import { closeSync, openSync, readSync, fstatSync } from "node:fs";
+import { concat } from "../../shared/bytes.ts";
 
 /** One frame: an access unit in Annex B (parameter sets first on a keyframe), when it was made (ms from the screen's
  * start), and the picture's size. */
@@ -123,7 +124,7 @@ export function initSegment(size: [number, number], sps: Uint8Array): Uint8Array
   const mvhd = full("mvhd", 0, 0, u32(0), u32(0), u32(TIMESCALE), u32(0), u32(0x00010000), u16(0x0100), zeros(10), ...MATRIX, zeros(24), u32(2));
   const mvex = box("mvex", full("trex", 0, 0, u32(1), u32(1), u32(0), u32(0), u32(0)));
   const ftyp = box("ftyp", enc.encode("iso6"), u32(0), enc.encode("iso6"), enc.encode("iso5"), enc.encode("mp41"));
-  return concat([ftyp, box("moov", mvhd, box("trak", tkhd, mdia), mvex)]);
+  return concat(ftyp, box("moov", mvhd, box("trak", tkhd, mdia), mvex));
 }
 
 /** One frame's fragment: moof (its sequence number, start, duration, size and whether it is a keyframe) and mdat. */
@@ -134,17 +135,7 @@ export function fragment(sequence: number, startMs: number, durationMs: number, 
   const traf = (offset: number) => box("traf", full("tfhd", 0, 0x020000, u32(1)), full("tfdt", 1, 0, u64(startMs)), trun(offset));
   const moofOf = (offset: number) => box("moof", full("mfhd", 0, 0, u32(sequence)), traf(offset));
   const size = moofOf(0).length;
-  return concat([moofOf(size + 8), box("mdat", sample)]);
-}
-
-function concat(parts: Uint8Array[]): Uint8Array {
-  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-  let at = 0;
-  for (const p of parts) {
-    out.set(p, at);
-    at += p.length;
-  }
-  return out;
+  return concat(moofOf(size + 8), box("mdat", sample));
 }
 
 /** Where a file this writer made ends: whether it has its init segment, and its last fragment's sequence number and

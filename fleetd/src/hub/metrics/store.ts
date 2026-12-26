@@ -331,23 +331,6 @@ export function upsertTouch(c: Database, t: TouchRow): void {
   );
 }
 
-type TouchSql = {
-  src: string;
-  src_key: string;
-  kind: string;
-  at_ms: number;
-  credit_ms: number;
-  end_ms: number | null;
-  machine_id: string | null;
-  project_id: string | null;
-  repo: string | null;
-  workstream_id: string | null;
-  pr_number: number | null;
-  key_id: string | null;
-  estimated: number;
-  outside: number;
-};
-
 /** Touches recorded in `[since, until)`, optionally on a project or any of its repos, oldest first. */
 export function touchesSql(sinceMs: number, untilMs: number, scope?: { project: ProjectRef; repos: string[] }, format: "rows" | "chart" = "rows"): [string, (number | string)[]] {
   const chart = format === "chart";
@@ -358,31 +341,6 @@ export function touchesSql(sinceMs: number, untilMs: number, scope?: { project: 
     chart ? `SELECT '[' || COALESCE(group_concat(packed), '') || ']' AS j FROM (${rows})` : rows,
     scope ? [sinceMs, untilMs, scope.project.machineId, scope.project.projectId, JSON.stringify(scope.repos)] : [sinceMs, untilMs],
   ];
-}
-
-export function touchOf(r: TouchSql): TouchRow {
-  const t: TouchRow = {
-    src: r.src,
-    srcKey: r.src_key,
-    kind: r.kind,
-    atMs: r.at_ms,
-    creditMs: r.credit_ms,
-    estimated: r.estimated !== 0,
-    outside: r.outside !== 0,
-  };
-  if (r.end_ms !== null) t.endMs = r.end_ms;
-  if (r.machine_id !== null) t.machineId = r.machine_id;
-  if (r.project_id !== null) t.projectId = r.project_id;
-  if (r.repo !== null) t.repo = r.repo;
-  if (r.workstream_id !== null) t.workstreamId = r.workstream_id;
-  if (r.pr_number !== null) t.prNumber = r.pr_number;
-  if (r.key_id !== null) t.keyId = r.key_id;
-  return t;
-}
-
-export function touches(c: Database, sinceMs: number, untilMs: number): TouchRow[] {
-  const [sql, params] = touchesSql(sinceMs, untilMs);
-  return c.query<TouchSql, (number | string)[]>(sql).all(...params).map(touchOf);
 }
 
 /** The person's own git host logins and emails, lowercased. */

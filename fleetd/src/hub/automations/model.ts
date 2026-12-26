@@ -141,7 +141,7 @@ export function why(text: string): string {
 }
 
 /** The markdown fence that no run of backticks inside `body` closes. */
-function fence(body: string): string {
+export function fence(body: string): string {
   let longest = 0;
   let run = 0;
   for (const c of body) {

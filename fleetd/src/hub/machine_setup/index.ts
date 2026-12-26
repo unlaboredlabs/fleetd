@@ -7,6 +7,7 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { MachineAddRun, MachineAddState, SetupStep } from "../../shared/contracts.ts";
+import { parseSshHosts, parseTailscaleStatus } from "../../cli/setup/detect.ts";
 import { currentExe } from "../../cli/setup/shared.ts";
 import { type Begin, type Builds, execute, type HubSide, type Peer, prepare, type Progress, type Resolved, releases, type Runner, ssh, Stop, tail } from "../../cli/setup/machine.ts";
 import type { Hub } from "../api/hub.ts";
@@ -44,40 +45,6 @@ export interface SetupPorts {
   antigravityStatus(hub: Hub, machine: string): Promise<{ checked: boolean; signedIn?: string } | undefined>;
 }
 
-/** A Host line's hosts from an ssh_config (detect.rs `parse_ssh_hosts`): no patterns, no duplicates. */
-export function parseSshHosts(config: string): string[] {
-  const hosts: string[] = [];
-  for (const raw of config.split("\n")) {
-    const line = raw.trim();
-    const m = /^(\S+?)(?:[\s=]+)(.*)$/.exec(line);
-    if (!m || m[1]!.toLowerCase() !== "host") continue;
-    for (const h of m[2]!.split(/\s+/)) {
-      const host = h.replace(/^"+|"+$/g, "");
-      if (host !== "" && !/[*?!]/.test(host) && !hosts.includes(host)) hosts.push(host);
-    }
-  }
-  return hosts;
-}
-
-/** `tailscale status --json`'s online Linux and macOS peers (detect.rs `parse_tailscale_status`). */
-export function parseTailscalePeers(json: string): Peer[] | undefined {
-  let status: Record<string, unknown>;
-  try {
-    status = JSON.parse(json) as Record<string, unknown>;
-  } catch {
-    return undefined;
-  }
-  if (status.BackendState !== "Running" || !status.Self) return undefined;
-  const peers: Peer[] = [];
-  for (const peer of Object.values((status.Peer ?? {}) as Record<string, Record<string, unknown>>)) {
-    if (peer.Online !== true || (peer.OS !== "linux" && peer.OS !== "macOS")) continue;
-    const dnsName = typeof peer.DNSName === "string" ? peer.DNSName.replace(/\.+$/, "") : "";
-    if (dnsName === "") continue;
-    peers.push({ name: dnsName.split(".")[0]!, dnsName });
-  }
-  return peers.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-}
-
 /** The real ones: ssh, the running fleetd, ~/.ssh/config and `tailscale status`. */
 export const realPorts: SetupPorts = {
   runner: () => ssh,
@@ -92,7 +59,7 @@ export const realPorts: SetupPorts = {
     try {
       const p = Bun.spawn(["tailscale", "status", "--json"], { stdout: "pipe", stderr: "ignore" });
       const out = await new Response(p.stdout).text();
-      if ((await p.exited) === 0) peers = parseTailscalePeers(out) ?? [];
+      if ((await p.exited) === 0) peers = parseTailscaleStatus(out)?.peers ?? [];
     } catch {}
     return [sshHosts, peers];
   },

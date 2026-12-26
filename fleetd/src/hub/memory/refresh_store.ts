@@ -3,6 +3,7 @@
 import type { MemoryRefreshRun, ProjectRef, RememberedItem } from "../../shared/contracts.ts";
 import type { HubDb } from "../store/db.ts";
 import { type You, youOf } from "./index.ts";
+import { parseOr } from "./tidy_store.ts";
 
 export { listed, REFRESHED_LISTED } from "./refresh_rules.ts";
 
@@ -33,15 +34,6 @@ type RunRow = {
   items: string;
   skipped_ms: number | null;
   last_run: string | null;
-};
-
-const parseOr = <T>(text: string | null, fallback: T): T => {
-  if (text === null) return fallback;
-  try {
-    return JSON.parse(text) as T;
-  } catch {
-    return fallback;
-  }
 };
 
 export function getRun(db: HubDb, r: ProjectRef): Run {

@@ -14,9 +14,6 @@ import { isHuman } from "./grants.ts";
 import type { Hub } from "./hub.ts";
 import type { Caller } from "./registry.ts";
 
-/** What the apps show members in place of these settings' controls. */
-export const BOT_ADMIN_ONLY = "Only admins can change this.";
-
 /** The settings the rule guards. */
 export type BotSetting = "approvals" | "merges" | "max_agents" | "card" | "automations" | "models" | "remove";
 

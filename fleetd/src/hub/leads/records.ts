@@ -4,7 +4,7 @@ import type { Database } from "bun:sqlite";
 import type { ProjectRef, Workstream } from "../../shared/contracts.ts";
 import { workstreamsList } from "../orders/workstreams.ts";
 import type { HubDb } from "../store/db.ts";
-import { encodeWorkstream, type NewWorkstream, type StoredLead, threadMachineOf, threadOf, type WorkstreamFilter } from "./stored.ts";
+import { encodeWorkstream, type NewWorkstream, type StoredLead, type WorkstreamFilter } from "./stored.ts";
 
 export { encodeWorkstream, isClosed, type NewWorkstream, type StoredLead, threadMachineOf, threadOf, type WorkstreamFilter } from "./stored.ts";
 
@@ -246,8 +246,4 @@ export class LeadRecords {
     return this.workstreamGet(id)?.projectRef;
   }
 
-  /** A project's open workstreams' ids, newest first. */
-  openIn(r: ProjectRef, limit: number): string[] {
-    return this.workstreamsList({ projectRef: r, state: "open", limit }).map((w) => w.workstreamId);
-  }
 }

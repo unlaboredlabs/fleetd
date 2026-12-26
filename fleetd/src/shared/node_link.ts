@@ -3,7 +3,7 @@
 // session frames (session_call, session_reply, machine_event, thread_event, clone_progress) are src/shared/sessions.ts's.
 // Fields are camelCase on the wire unless a type says otherwise.
 import type { HubToNodeTag, NodeToHubTag } from "./wire_tags.ts";
-import type { HubChannel, NodeSandboxTrouble, PhoneCheck, PhoneConnection, SleptSpan, Timestamp } from "./contracts.ts";
+import type { HubChannel, NodeSandboxTrouble, PhoneCheck, PhoneConnection, Timestamp } from "./contracts.ts";
 
 /** Any frame, by its tag: the JSON object as it travels. The typed frames below narrow the ones the link reads. */
 export type NodeFrame<T extends NodeToHubTag = NodeToHubTag> = { t: T } & Record<string, unknown>;
@@ -93,7 +93,6 @@ export const CAP_BROWSER = "browser";
 export const CAP_BROWSER_RTC = "browser_rtc";
 export const CAP_SESSION_ANDROID = "session_android";
 export const CAP_SESSION_IOS = "session_ios";
-export const CAP_SESSION_DESKTOP = "session_linux_desktop";
 export const CAP_SELF_UPDATE = "self_update";
 export const CAP_CLAUDE_INSTALL = "claude_install";
 export const CAP_CLAUDE_LOGIN = "claude_login";
@@ -181,7 +180,6 @@ export const CAP_PROJECT_SIGNINS = "project_signins";
 export const CAP_ONE_LEAD_MODE = "one_lead_mode";
 export const CAP_MAC_TOOL = "mac_tool";
 export const CAP_AGENTS_MAC = "agents_mac";
-export const CAP_OWN_MAC = "own_mac";
 export const CAP_LINK_DEFLATE = "link_deflate";
 export const CAP_GATED_TASK_RUN = "gated_task_run";
 export const CAP_MACHINE_RUN = "machine_run";
@@ -252,9 +250,6 @@ export type NodeHello = {
   machineFingerprint?: string;
 };
 
-/** The hub's first frame: the node signs `nonce`. */
-export type HubChallenge = { nonce: string };
-
 /** `machineId`: the id the hub links the node as, which a code minted for no machine settles (a hub before it sends
  * none). */
 /** A model company whose agent program a machine runs: Claude Code, Google's Antigravity, OpenAI's Codex. */
@@ -281,21 +276,6 @@ export function joinUsesOf(v: unknown): JoinUses | undefined {
   if (!Array.isArray(models) || !models.every((m) => typeof m === "string") || typeof gh !== "boolean") return undefined;
   return { models: models as string[], gh, ...(claudeLogin === true ? { claudeLogin } : {}) };
 }
-export type HubWelcome = {
-  hubId: string;
-  protocol: number;
-  nonce?: string;
-  capabilities?: string[];
-  machineId?: string;
-  /** In the welcome of a link that carried an enroll code: what the joining machine sets up. */
-  uses?: JoinUses;
-  /** True when anyone in the workspace has a personal computer, switched on or off again, so leads see `personal_computer`. */
-  personalComputers?: boolean;
-};
-
-/** Both directions every 15 s; `load`, `steps` and `busy` are node -> hub only, `bulk` hub -> node only, right before
- * a frame of that many bytes (LINK_BULK_BYTES). */
-export type Heartbeat = { at: Timestamp; load?: NodeLoad; steps?: unknown[]; busy?: NodeBusy; bulk?: number };
 
 /** What keeps a machine busy, as its node counts it at each heartbeat. */
 export type NodeBusy = { threads: number; screens: number; uploads: number; hosted: number };
@@ -558,9 +538,6 @@ export type NodeAction = {
   enabled?: boolean;
 };
 
-/** How long a `hold` lasts unless the hub asks again. */
-export const HOLD_LEASE_SECS = 60;
-
 /**
  * Whether systemd starts the user's service manager, which runs the hub and the node, again by itself: linger starts it
  * at boot and keeps it after a logout, and `Restart=always` on `user@<uid>.service` starts it again after it stops.
@@ -605,36 +582,6 @@ export type SpansFrame = { fromRid: number; toRid: number; spans: unknown[] };
 /** Hub -> node: rows up to `upto` are stored; with `rewind`, send again from `upto`. */
 export type SpansAck = { upto: number; rewind?: boolean };
 
-/** Hub -> node: the screen `sessionId` of the ended agent session `threadId` ends too. */
-export type SessionEndFrame = { threadId: string; sessionId: string };
-
-/** The frames this file types, by tag; the rest are `NodeFrame`/`HubFrame`. */
-export type NodeToHubFrames = {
-  hello: NodeHello;
-  hb: Heartbeat;
-  cmd_result: CmdResult;
-  machine_result: MachineResult;
-  secret_result: SecretResult;
-  gated_result: GatedResult;
-  node_action_result: NodeActionResult;
-  slept: SleptSpan;
-  spans: SpansFrame;
-};
-export type HubToNodeFrames = {
-  challenge: HubChallenge;
-  welcome: HubWelcome;
-  hb: Heartbeat;
-  cmd_check: CmdCheck;
-  machine_run: MachineRun;
-  secret_deliver: SecretDeliver;
-  gated_run: GatedRun;
-  gated_task_target: GatedTaskTarget;
-  gated_task_run: GatedTaskRun;
-  gated_resume: GatedResume;
-  node_action: NodeAction;
-  spans_ack: SpansAck;
-  session_end: SessionEndFrame;
-};
 
 /** The reply each request frame expects, by the request's tag. */
 export const REPLY_OF = {

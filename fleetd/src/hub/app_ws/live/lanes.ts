@@ -4,7 +4,6 @@
 import type {
   ActivityNow,
   LaneStatus,
-  LeadState,
   LiveLane,
   MachineLive,
   ProjectRef,
@@ -22,6 +21,7 @@ import { executors } from "../../executor/index.ts";
 import { leads } from "../../leads/index.ts";
 import { threadOf } from "../../leads/stored.ts";
 import { link } from "../../link/server.ts";
+import { leadLaneStatus, taskLaneStatus } from "../../orders/phase.ts";
 import { workstreamGet } from "../../orders/workstreams.ts";
 import { state as slotState } from "../../slots/index.ts";
 import { store } from "../../store/hub_store.ts";
@@ -42,56 +42,6 @@ const ORDER_TASKS = 200;
 const tasksList = (hub: Hub, filter: TaskFilter): Task[] => TaskRecords.list(hub.db.conn, filter);
 const taskGet = (hub: Hub, taskId: string): Task | undefined =>
   /^T[1-9][0-9]*$/.test(taskId) ? TaskRecords.get(hub.db.conn, taskId)?.task : undefined;
-
-/** phase.rs `task_lane_status`. */
-export function taskLaneStatus(task: Task, threadStatus: string | undefined): LaneStatus {
-  switch (task.state) {
-    case "queued":
-      return "queued";
-    case "done":
-      return "done";
-    case "failed":
-      return "failed";
-    case "cancelled":
-      return "cancelled";
-    case "idle":
-      return task.parked ? "parked" : "idle";
-    default:
-      if (task.parked) return "parked";
-      if (!task.threadRef) return "starting";
-      switch (threadStatus) {
-        case "waiting":
-          return "waiting";
-        case "running":
-          return "working";
-        case "idle":
-        case "completed":
-          return "idle";
-        case "failed":
-        case "interrupted":
-          return "stalled";
-        default:
-          return "starting";
-      }
-  }
-}
-
-/** phase.rs `lead_lane_status`. */
-export function leadLaneStatus(state: LeadState, parked: boolean, threadStatus: string | undefined): LaneStatus {
-  if (parked) return "parked";
-  switch (state) {
-    case "starting":
-      return "starting";
-    case "stalled":
-      return "stalled";
-    case "stopped":
-      return "cancelled";
-    default:
-      if (threadStatus === "waiting") return "waiting";
-      if (threadStatus === "running" || state === "working") return "working";
-      return "idle";
-  }
-}
 
 /**
  * A lane parked at a usage limit, as a retry: its class ("usage_limit", "rate_limit") and when fleetd tries it again

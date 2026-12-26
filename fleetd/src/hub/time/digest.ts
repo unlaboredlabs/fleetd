@@ -98,9 +98,6 @@ export function fold(a: Seq, b: Seq): Seq {
   };
 }
 
-/** The runs of `REPEATED` or more in a folded thread. */
-export const runsOf = (s: Seq): Run[] => (s.one ? repeated(s.first) : [...repeated(s.first), ...s.done, ...repeated(s.last)]);
-
 /** The digest of `rows`. */
 export function digestOf(rows: Row[]): Digest {
   const d = emptyDigest();
@@ -266,12 +263,3 @@ export function addWire(
   }
 }
 
-/**
- * Adds an encoded digest's sums and rows to `into` (its kinds unless `kinds` is false), as `addDigest(into,
- * decode(text))` would without building its maps first: a month holds 100k labels. Returns its threads.
- */
-export function addEncoded(into: Digest, text: string, kinds = true): Map<string, Seq> {
-  const out = new Map<string, Seq>();
-  addWire(into, decodeWire(text), kinds, { onSeq: (t, s) => out.set(t, s) });
-  return out;
-}

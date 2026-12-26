@@ -30,7 +30,7 @@ import { isProject } from "../project_lead/bridge.ts";
 import { store } from "../store/hub_store.ts";
 import { buildPersonalComputerTurnContext, personalComputerTurnOwner } from "./auth.ts";
 import { PcLinkError, personalComputerLinkArea } from "./link.ts";
-import { getPersonalComputer, listAllEnabled, listEnabledForPerson, listSwitchedOff, toWireComputer } from "./store.ts";
+import { getPersonalComputer, listAllEnabled, listEnabledForPerson, listSwitchedOff, type StoredPersonalComputer, toWireComputer } from "./store.ts";
 
 const mask = new Masker();
 const MAX_BG_JOBS = 128;
@@ -165,26 +165,21 @@ function pruneJobs(hub: Hub, jobs: Map<string, BgJob>): void {
   }
 }
 
-function recheckBeforeStart(
-  hub: Hub,
-  caller: LeadCaller,
-  expectedOwnerPersonId: string,
-  computerId: string,
-): void {
-  // 1. Owner still active in workspace.
+/** The owner is still in the workspace and the switch is still on; the stored computer. */
+function recheckOwnerAndSwitch(hub: Hub, expectedOwnerPersonId: string, computerId: string): StoredPersonalComputer {
   const owner = getOn(hub.db.conn, expectedOwnerPersonId);
   if (!owner || owner.removedAt !== undefined) {
     throw new ToolError("forbidden", PC_REFUSE.removedPerson);
   }
-  // 2. Switch still on and owned by the same person.
   const stored = getPersonalComputer(hub.db.conn, computerId);
   if (!stored || stored.revokedAt !== undefined) {
     throw new ToolError("forbidden", PC_REFUSE.switchOff);
   }
-  if (stored.personId !== expectedOwnerPersonId) {
-    throw new ToolError("forbidden", PC_REFUSE.notOwner);
-  }
-  // 3. Turn still belongs to the same person.
+  return stored;
+}
+
+/** The turn still belongs to the same person: a teammate may have steered or joined while a call was in flight. */
+function recheckTurn(hub: Hub, caller: LeadCaller, expectedOwnerPersonId: string): void {
   const turn = personalComputerTurnOwner(hub, caller);
   if (!turn.ok) {
     throw new ToolError("forbidden", turn.message);
@@ -192,7 +187,19 @@ function recheckBeforeStart(
   if (turn.personId !== expectedOwnerPersonId) {
     throw new ToolError("forbidden", PC_REFUSE.notOwner);
   }
-  // 4. Computer still online.
+}
+
+function recheckBeforeStart(
+  hub: Hub,
+  caller: LeadCaller,
+  expectedOwnerPersonId: string,
+  computerId: string,
+): void {
+  const stored = recheckOwnerAndSwitch(hub, expectedOwnerPersonId, computerId);
+  if (stored.personId !== expectedOwnerPersonId) {
+    throw new ToolError("forbidden", PC_REFUSE.notOwner);
+  }
+  recheckTurn(hub, caller, expectedOwnerPersonId);
   if (!personalComputerLinkArea(hub).isOnline(computerId)) {
     throw new ToolError("machine_offline", PC_REFUSE.offline(stored.name));
   }
@@ -205,24 +212,8 @@ function recheckBeforeDelivery(
   computerId: string,
   checkTurn = true,
 ): void {
-  const owner = getOn(hub.db.conn, expectedOwnerPersonId);
-  if (!owner || owner.removedAt !== undefined) {
-    throw new ToolError("forbidden", PC_REFUSE.removedPerson);
-  }
-  const stored = getPersonalComputer(hub.db.conn, computerId);
-  if (!stored || stored.revokedAt !== undefined) {
-    throw new ToolError("forbidden", PC_REFUSE.switchOff);
-  }
-  if (checkTurn) {
-    // Recheck the turn before handing back a result: a teammate may have steered or joined while the call was in flight.
-    const turn = personalComputerTurnOwner(hub, caller);
-    if (!turn.ok) {
-      throw new ToolError("forbidden", turn.message);
-    }
-    if (turn.personId !== expectedOwnerPersonId) {
-      throw new ToolError("forbidden", PC_REFUSE.notOwner);
-    }
-  }
+  recheckOwnerAndSwitch(hub, expectedOwnerPersonId, computerId);
+  if (checkTurn) recheckTurn(hub, caller, expectedOwnerPersonId);
 }
 
 function mapLinkError(error: unknown, fallbackName: string): ToolError {
@@ -233,6 +224,15 @@ function mapLinkError(error: unknown, fallbackName: string): ToolError {
     return new ToolError("machine_offline", error.message || PC_REFUSE.lost);
   }
   return new ToolError("machine_offline", `${fallbackName}: ${PC_REFUSE.lost}`);
+}
+
+/** The activity of a call that ended before its own end was logged. */
+function unloggedEnd(mapped: ToolError, replyReceived: boolean, otherwise: string): string {
+  if (mapped.code !== "forbidden") return otherwise;
+  if (mapped.message === PC_REFUSE.switchOff) {
+    return replyReceived ? "finished, output withheld (switch off)" : "stopped (switch off)";
+  }
+  return replyReceived ? "finished, output withheld" : "refused";
 }
 
 export async function personalComputerCall(
@@ -315,6 +315,22 @@ export async function personalComputerCall(
     };
   }
 
+  // Selects the computer from all enabled workspace computers (enforcing owner-only + distinguishing teammate's computer).
+  const selectTarget = (wanted: string | undefined) => {
+    const allEnabled = listAllEnabled(hub.db.conn).map((c) => ({
+      computerId: c.computerId,
+      personId: c.personId,
+      name: c.name,
+      platform: c.platform,
+      online: pcLink.isOnline(c.computerId),
+    }));
+    const selected = selectPersonalComputer(ownerPersonId, wanted, allEnabled, { switchedOff: listSwitchedOff(hub.db.conn, ownerPersonId) });
+    if (!selected.ok) {
+      throw new ToolError(selected.code, selected.message);
+    }
+    return selected.computer;
+  };
+
   if (parsed.action === "stop") {
     if (parsed.handle !== undefined) {
       const job = jobs.get(parsed.handle);
@@ -326,37 +342,16 @@ export async function personalComputerCall(
       chat(hub).activity(bot, pcActivity(job.computerName, pcActionSummary("stop", parsed.handle.slice(0, 8)), stopped ? "stopped" : "already ended"));
       return { handle: parsed.handle, computerId: job.computerId, stopped };
     }
-    const allEnabled = listAllEnabled(hub.db.conn).map((c) => ({
-      computerId: c.computerId,
-      personId: c.personId,
-      name: c.name,
-      platform: c.platform,
-      online: pcLink.isOnline(c.computerId),
-    }));
-    const selected = selectPersonalComputer(ownerPersonId, parsed.computer, allEnabled, { switchedOff: listSwitchedOff(hub.db.conn, ownerPersonId) });
-    if (!selected.ok) {
-      throw new ToolError(selected.code, selected.message);
-    }
-    const target = selected.computer;
+    const target = selectTarget(parsed.computer);
     recheckBeforeStart(hub, caller, ownerPersonId, target.computerId);
     const stopped = await pcLink.stopWork(target.computerId, undefined, false);
     chat(hub).activity(bot, pcActivity(target.name, pcActionSummary("stop", ""), stopped ? "stopped" : "idle"));
     return { computerId: target.computerId, stopped };
   }
 
-  // Select target computer from all enabled workspace computers (enforcing owner-only + distinguishing teammate's computer).
-  const allEnabled = listAllEnabled(hub.db.conn).map((c) => ({
-    computerId: c.computerId,
-    personId: c.personId,
-    name: c.name,
-    platform: c.platform,
-    online: pcLink.isOnline(c.computerId),
-  }));
-  const selected = selectPersonalComputer(ownerPersonId, parsed.computer, allEnabled, { switchedOff: listSwitchedOff(hub.db.conn, ownerPersonId) });
-  if (!selected.ok) {
-    throw new ToolError(selected.code, selected.message);
-  }
-  const target = selected.computer;
+  const target = selectTarget(parsed.computer);
+  /** Which computer it was, as every result names it. */
+  const used = { computerId: target.computerId, computerName: target.name, platform: target.platform };
 
   // Check #2 (right before starting execution): switch still on, owner still in workspace, turn still theirs, online.
   recheckBeforeStart(hub, caller, ownerPersonId, target.computerId);
@@ -469,9 +464,7 @@ export async function personalComputerCall(
         logActivity("stopped by person");
         loggedEnd = true;
         return {
-          computerId: target.computerId,
-          computerName: target.name,
-          platform: target.platform,
+          ...used,
           stoppedByPerson: true,
           notice: PC_REFUSE.stoppedByPerson,
         };
@@ -480,9 +473,7 @@ export async function personalComputerCall(
         logActivity("stopped by lead");
         loggedEnd = true;
         return {
-          computerId: target.computerId,
-          computerName: target.name,
-          platform: target.platform,
+          ...used,
           stoppedByLead: true,
           notice: PC_REFUSE.stoppedByLead,
         };
@@ -517,9 +508,7 @@ export async function personalComputerCall(
         );
         loggedEnd = true;
         return {
-          computerId: target.computerId,
-          computerName: target.name,
-          platform: target.platform,
+          ...used,
           ...(reply.jpegB64 !== undefined ? { jpegB64: reply.jpegB64 } : {}),
           ...(reply.width !== undefined ? { width: reply.width } : {}),
           ...(reply.height !== undefined ? { height: reply.height } : {}),
@@ -541,9 +530,7 @@ export async function personalComputerCall(
         );
         loggedEnd = true;
         return {
-          computerId: target.computerId,
-          computerName: target.name,
-          platform: target.platform,
+          ...used,
           ...(reply.snapshotId !== undefined ? { snapshotId: reply.snapshotId } : {}),
           ...(reply.app !== undefined ? { app: reply.app } : {}),
           ...(reply.bundleId !== undefined ? { bundleId: reply.bundleId } : {}),
@@ -560,9 +547,7 @@ export async function personalComputerCall(
         logActivity(reply.background === true ? `${parsed.act} (background)` : parsed.act);
         loggedEnd = true;
         return {
-          computerId: target.computerId,
-          computerName: target.name,
-          platform: target.platform,
+          ...used,
           ok: true,
           ref: reply.ref ?? parsed.ref,
           act: reply.act ?? parsed.act,
@@ -579,9 +564,7 @@ export async function personalComputerCall(
         logActivity(reply.held === true ? `${parsed.inputKind} (held)` : parsed.inputKind);
         loggedEnd = true;
         return {
-          computerId: target.computerId,
-          computerName: target.name,
-          platform: target.platform,
+          ...used,
           ok: true,
           inputKind: reply.inputKind ?? parsed.inputKind,
           ...(reply.held === true ? { held: true } : {}),
@@ -591,15 +574,7 @@ export async function personalComputerCall(
       throw new ToolError("failed", `Unexpected response from ${target.name}.`);
     } catch (error) {
       const mapped = mapLinkError(error, target.name);
-      if (!loggedEnd) {
-        if (mapped.code === "forbidden" && mapped.message === PC_REFUSE.switchOff) {
-          logActivity(replyReceived ? "finished, output withheld (switch off)" : "stopped (switch off)");
-        } else if (mapped.code === "forbidden") {
-          logActivity(replyReceived ? "finished, output withheld" : "refused");
-        } else {
-          logActivity("result lost");
-        }
-      }
+      if (!loggedEnd) logActivity(unloggedEnd(mapped, replyReceived, "result lost"));
       throw mapped;
     }
   }
@@ -645,9 +620,7 @@ export async function personalComputerCall(
             job.output = undefined;
           }
           return {
-            computerId: target.computerId,
-            computerName: target.name,
-            platform: target.platform,
+            ...used,
             stoppedByPerson: true,
             notice: PC_REFUSE.stoppedByPerson,
           };
@@ -665,9 +638,7 @@ export async function personalComputerCall(
         loggedEnd = true;
         if (job) job.output = output;
         return {
-          computerId: target.computerId,
-          computerName: target.name,
-          platform: target.platform,
+          ...used,
           ...output,
         };
       } catch (error) {
@@ -678,23 +649,13 @@ export async function personalComputerCall(
         if (job?.stoppedByPerson) {
           if (!loggedEnd) logActivity("stopped by person");
           return {
-            computerId: target.computerId,
-            computerName: target.name,
-            platform: target.platform,
+            ...used,
             stoppedByPerson: true,
             notice: PC_REFUSE.stoppedByPerson,
           };
         }
         const mapped = mapLinkError(error, target.name);
-        if (!loggedEnd) {
-          if (mapped.code === "forbidden" && mapped.message === PC_REFUSE.switchOff) {
-            logActivity(replyReceived ? "finished, output withheld (switch off)" : "stopped (switch off)");
-          } else if (mapped.code === "forbidden") {
-            logActivity(replyReceived ? "finished, output withheld" : "refused");
-          } else {
-            logActivity("result lost");
-          }
-        }
+        if (!loggedEnd) logActivity(unloggedEnd(mapped, replyReceived, "result lost"));
         throw mapped;
       }
     };
@@ -726,7 +687,7 @@ export async function personalComputerCall(
         job.running = false;
         job.expires = hub.clock.now() + PC_RESULT_KEEP_MS;
       });
-    return { handle: runId, running: true, computerId: target.computerId, computerName: target.name, platform: target.platform };
+    return { handle: runId, running: true, ...used };
   }
 
   if (parsed.action === "read_file") {
@@ -779,15 +740,7 @@ export async function personalComputerCall(
       return { computerId: target.computerId, computerName: target.name, path: parsed.path, ...formatted };
     } catch (error) {
       const mapped = mapLinkError(error, target.name);
-      if (!loggedEnd) {
-        if (mapped.code === "forbidden" && mapped.message === PC_REFUSE.switchOff) {
-          logActivity(replyReceived ? "finished, output withheld (switch off)" : "stopped (switch off)");
-        } else if (mapped.code === "forbidden") {
-          logActivity(replyReceived ? "finished, output withheld" : "refused");
-        } else {
-          logActivity("failed");
-        }
-      }
+      if (!loggedEnd) logActivity(unloggedEnd(mapped, replyReceived, "failed"));
       throw mapped;
     }
   }
@@ -828,15 +781,7 @@ export async function personalComputerCall(
       };
     } catch (error) {
       const mapped = mapLinkError(error, target.name);
-      if (!loggedEnd) {
-        if (mapped.code === "forbidden" && mapped.message === PC_REFUSE.switchOff) {
-          logActivity(replyReceived ? "finished, output withheld (switch off)" : "stopped (switch off)");
-        } else if (mapped.code === "forbidden") {
-          logActivity(replyReceived ? "finished, output withheld" : "refused");
-        } else {
-          logActivity("failed");
-        }
-      }
+      if (!loggedEnd) logActivity(unloggedEnd(mapped, replyReceived, "failed"));
       throw mapped;
     }
   }
@@ -903,15 +848,7 @@ export async function personalComputerCall(
     };
   } catch (error) {
     const mapped = mapLinkError(error, target.name);
-    if (!loggedFetchEnd) {
-      if (mapped.code === "forbidden" && mapped.message === PC_REFUSE.switchOff) {
-        logFetchActivity(fetchReplyReceived ? "finished, output withheld (switch off)" : "stopped (switch off)");
-      } else if (mapped.code === "forbidden") {
-        logFetchActivity(fetchReplyReceived ? "finished, output withheld" : "refused");
-      } else {
-        logFetchActivity("failed");
-      }
-    }
+    if (!loggedFetchEnd) logFetchActivity(unloggedEnd(mapped, fetchReplyReceived, "failed"));
     throw mapped;
   }
 }

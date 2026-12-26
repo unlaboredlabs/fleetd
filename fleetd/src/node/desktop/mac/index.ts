@@ -105,9 +105,6 @@ export function needs(call: DesktopCall): { needs: Needs; target?: Target } {
   }
 }
 
-/** Whether a `desktop` action only reads the screen, so any session may take it. */
-export const observes = (call: DesktopCall) => needs(call).needs === "read";
-
 /** An app as claims know it: every name it goes by, in lower case (the one the agent gave, and where agent-desktop
  * lists it running, its display name and bundle id), so a claim made by name before the app ran still matches it by
  * bundle id once it runs; and the name the agent gave, for messages. */

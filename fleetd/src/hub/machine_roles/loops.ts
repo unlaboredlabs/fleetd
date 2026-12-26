@@ -2,7 +2,7 @@
 // and the hosted callers (calls.rs), the agents' Mac's `mac_where` and `mac_send` (hub/mac_tool), and the loops
 // `run_prune` and `screens::run`. Each loop stops on `hub.shutdown`.
 import type { Hub } from "../api/hub.ts";
-import { sleep } from "../browser/thumbs.ts";
+import { pause as sleep } from "../serve/every.ts";
 import { registerLeadCalls as registerMac } from "../mac_tool/index.ts";
 import { registerLeadCalls } from "./calls.ts";
 import { machineRoles, prune } from "./places.ts";

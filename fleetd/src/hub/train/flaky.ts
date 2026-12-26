@@ -25,11 +25,6 @@ export type Flaky = { check: string; test?: string };
 /** The most failing tests `failedTests` names. */
 const TESTS_MAX = 20;
 
-/** The first failing test a job's log names (cargo, nextest, Go, pytest, Bun, vitest, jest, Playwright); undefined for none. */
-export function failedTest(log: string): string | undefined {
-  return failedTests(log)[0];
-}
-
 /** Every failing test a job's log names, in order, each once, at most `TESTS_MAX`. */
 export function failedTests(log: string): string[] {
   const out: string[] = [];

@@ -375,18 +375,6 @@ export class HubStore {
     return this.decodeAll<Machine>("SELECT data FROM machines ORDER BY machine_id");
   }
 
-  /** The titles of the projects whose lead currently runs on `machineId`, by title. */
-  machineLeadProjects(machineId: MachineId): string[] {
-    return this.conn
-      .query<{ title: string }, [string]>(
-        `SELECT coalesce(json_extract(p.data, '$.title'), l.project_id) AS title FROM leads l
-                     LEFT JOIN projects p ON p.machine_id = l.machine_id AND p.project_id = l.project_id
-                     WHERE coalesce(l.thread_machine, l.machine_id) = ? ORDER BY title`,
-      )
-      .all(machineId)
-      .map((r) => r.title);
-  }
-
   /** Sets the status and `lastSeenAt = at`. A no-op for an unknown machine. */
   machineSetStatus(machineId: MachineId, status: MachineStatus, at: Timestamp): void {
     this.db.transaction((conn) => {

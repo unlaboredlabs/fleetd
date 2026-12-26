@@ -20,6 +20,8 @@ import { publicName } from "../../shared/public_name.ts";
 import { holdsToken, redact } from "../../shared/redact.ts";
 import { visit } from "./site_visit.ts";
 import { siteOf } from "./sites.ts";
+import { clipChars as clip } from "../../shared/text.ts";
+export { clip };
 
 /** More recipients than this in one send asks. */
 export const BULK = 10;
@@ -105,11 +107,6 @@ const standingSource = (s: Standing) => `person (automation "${s.automation.repl
 const bytes = (s: string) => Buffer.byteLength(s, "utf8");
 /** `chars().count()`. */
 const chars = (s: string) => [...s].length;
-/** usage/time.rs `clip`: at most `max` characters, the last one `…` when cut. */
-export function clip(text: string, max: number): string {
-  const c = [...text];
-  return c.length > max ? `${c.slice(0, Math.max(0, max - 1)).join("")}…` : text;
-}
 /** `str::lines`: split on `\n`, a trailing `\r` dropped, no last empty line after a final `\n`. */
 export function lines(text: string): string[] {
   if (text === "") return [];

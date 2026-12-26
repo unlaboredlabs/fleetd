@@ -56,8 +56,6 @@ export const PACKAGES: Package[] = [
   },
 ];
 
-export const packageUrls = () => PACKAGES.map((p) => p.url);
-
 /** The virtual device's settings: a 720×1600 phone, small enough to stream and record cheaply. */
 export const AVD_CONFIG = `avd.ini.encoding=UTF-8
 abi.type=x86_64

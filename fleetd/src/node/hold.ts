@@ -2,54 +2,15 @@
 // file, `<node home>/update/hold`, naming when it ends (epoch ms); `hold.update` beside it notes an update's (an older
 // node's `hold.screens`, for a screen-settings restart, is cleared with it). Every session's PreToolUse hook waits while it lasts (`fleetd update-hold`), each waiting call marked
 // held (`update/held/<tool_use_id>`). A hold lasts HOLD_LEASE_SECS past the last ask, so one nobody renews lets go.
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 
-export const HOLD_LEASE_SECS = 60;
 const HOOK_POLL_MS = 1000;
 
 export const holdPath = (home: string) => join(home, "update", "hold");
 const heldDir = (hold: string) => join(dirname(hold), "held");
 /** The dir a tool call waiting on the hold marks itself held in. */
 export const heldDirOf = (home: string) => heldDir(holdPath(home));
-const updateMark = (home: string) => join(dirname(holdPath(home)), "hold.update");
-const screensMark = (home: string) => join(dirname(holdPath(home)), "hold.screens");
-
-/** Writes a file whole beside `path` (`.name.new`), then renames it over `path`. */
-function replaceFile(path: string, text: string) {
-  const staging = join(dirname(path), `.${basename(path)}.new`);
-  writeFileSync(staging, text);
-  renameSync(staging, path);
-}
-
-function holdUntil(home: string): number {
-  const path = holdPath(home);
-  mkdirSync(heldDir(path), { recursive: true });
-  const until = Date.now() + HOLD_LEASE_SECS * 1000;
-  replaceFile(path, String(until));
-  return until;
-}
-
-/** Holds the node's agents for HOLD_LEASE_SECS from now, for an update. */
-export function hold(home: string) {
-  replaceFile(updateMark(home), String(holdUntil(home)));
-}
-
-/** The tool calls waiting on the hold now. */
-export function held(home: string): Set<string> {
-  try {
-    return new Set(readdirSync(heldDir(holdPath(home))));
-  } catch {
-    return new Set();
-  }
-}
-
-/** Ends the hold: every call waiting on it starts. */
-export function clear(home: string) {
-  const path = holdPath(home);
-  for (const f of [path, screensMark(home), updateMark(home)]) rmSync(f, { force: true });
-  emptyHeld(home);
-}
 
 /** The held marks go, `update/held/` itself stays. */
 export function emptyHeld(home: string) {
@@ -67,14 +28,6 @@ function until(path: string): number | undefined {
   } catch {
     return undefined;
   }
-}
-
-const quote = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
-
-/** The PreToolUse hook every session gets: free while there is no hold, `fleetd update-hold` while there is. */
-export function hookCommand(exe: string, home: string): string {
-  const h = quote(holdPath(home));
-  return `test -e ${h} || exit 0; exec ${quote(exe)} update-hold ${h}`;
 }
 
 /** What `tool_use_id` may be to name a file. */

@@ -3,12 +3,9 @@
 import {
   appendFileSync,
   chmodSync,
-  closeSync,
   mkdirSync,
-  openSync,
   readdirSync,
   readFileSync,
-  readSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -28,6 +25,7 @@ import {
 } from "../../shared/folder_copy.ts";
 import type { FolderCopy } from "../../shared/sessions.ts";
 import { mkdirPrivate } from "../config.ts";
+import { stagedAt } from "./copy.ts";
 
 /** How long an incomplete staged folder archive is kept before sweeping. */
 export const FOLDER_STAGED_KEPT_MS = 24 * 3_600_000;
@@ -104,22 +102,6 @@ export async function folderCopyOf(
     dataB64: piece.end > piece.offset ? Buffer.from(archive.subarray(piece.offset, piece.end)).toString("base64") : "",
     more: piece.more,
   };
-}
-
-function stagedAt(path: string, offset: number, length: number): Buffer | undefined {
-  let fd: number;
-  try {
-    fd = openSync(path, "r");
-  } catch {
-    return undefined;
-  }
-  try {
-    const out = Buffer.alloc(length);
-    const read = readSync(fd, out, 0, length, offset);
-    return read === length ? out : undefined;
-  } finally {
-    closeSync(fd);
-  }
 }
 
 const fileSize = (path: string) => {

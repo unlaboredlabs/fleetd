@@ -30,7 +30,7 @@ import { store } from "../store/hub_store.ts";
 import { isoMs, nowMs, parseMs } from "../store/time.ts";
 import { requestId } from "../tasks/launch.ts";
 import { TaskRecords } from "../tasks/records.ts";
-import { askAnswered, onSteer } from "./dm.ts";
+import { askAnswered, oneLine, onSteer } from "./dm.ts";
 import * as steers from "./store.ts";
 
 export const STEER_TEXT_MAX = 20_000;
@@ -158,11 +158,6 @@ export function resolveSteer(hub: Hub, by: By, target: SteerTarget): Resolved {
     thread = { machineId: r.machineId, threadId: sessionId };
   }
   return { projectRef: r, workstreamId: task.workstreamId, title: order.title, task, thread };
-}
-
-function oneLine(text: string, max: number): string {
-  const flat = text.split(/\s+/u).filter(Boolean).join(" ");
-  return [...flat].length > max ? `${jsTake(flat, max - 1)}…` : flat;
 }
 
 function references(refs: string[], attached: string[]): string {

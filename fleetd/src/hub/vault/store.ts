@@ -83,11 +83,6 @@ export class VaultStore {
       .map(rowOf);
   }
 
-  /** The project's own items (project and order scope), live. */
-  ofProject(r: ProjectRef): ItemRow[] {
-    return this.select("machine_id = ? AND project_id = ? AND scope IN ('project', 'order')", [r.machineId, r.projectId]);
-  }
-
   /** How many live items count against the team vault's or a project's limit. */
   count(of: "team" | ProjectRef): number {
     const q =
@@ -264,15 +259,6 @@ export class VaultStore {
       const row = this.db.query<{ check_blob: Uint8Array }, [string]>("SELECT check_blob FROM vault_keys WHERE key_id = ?").get(k.id);
       return { id: k.id, ok: row ? checkOpens(k.key, k.id, new Uint8Array(row.check_blob)) : true };
     });
-  }
-
-  /** The recorded key `key` opens the check blob of; undefined for none. */
-  keyIdFor(key: Uint8Array): { id: string; created: number } | undefined {
-    const rows = this.db
-      .query<{ key_id: string; created_ms: number; check_blob: Uint8Array }, []>("SELECT key_id, created_ms, check_blob FROM vault_keys")
-      .all();
-    const hit = rows.find((r) => checkOpens(key, r.key_id, new Uint8Array(r.check_blob)));
-    return hit ? { id: hit.key_id, created: hit.created_ms } : undefined;
   }
 
   /**
