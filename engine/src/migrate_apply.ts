@@ -1,6 +1,5 @@
 // Applying migrations, given as a list: what the `migrate` subcommand runs (./migrate.ts, with the binary's own) and
-// what a restore of a backup runs with a checkout's migrations folder, with no packages installed: so this file reaches
-// only bun and node:.
+// what a restore of a backup runs with a checkout's migrations folder. It imports only bun and node:.
 import { createHash, createHmac, pbkdf2Sync, randomBytes } from "node:crypto";
 import { SQL } from "bun";
 
