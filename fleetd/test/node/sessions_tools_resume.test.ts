@@ -102,3 +102,30 @@ test("after an update changes a tool it has, the next turn resumes it once, and 
   expect(pid()).toBe(after);
   expect(resumes()).toHaveLength(1);
 });
+
+test("a stop sent while the conversation is looked at for a message comes after that message", async () => {
+  let turns = 0;
+  /** A message on older tools, then `op` before the look for it is over. */
+  const overtaken = async (text: string, op: string, args: Record<string, unknown>) => {
+    const first = `s${++turns}`;
+    await send(first, first);
+    await done(first);
+    await changesMade();
+    writeFileSync(marksFile(), JSON.stringify({ ...toolMarks("lead"), checklist: "the older checklist" }));
+    // Looked at, and left as it is: its claude stays, so the stop is quick.
+    putTranscript("{}\n");
+    const runId = `${first}-next`;
+    const turn = send(runId, text);
+    await ok(op, { sessionId: ID, ...args });
+    await turn;
+    return runId;
+  };
+  const stopped = await overtaken("hang: one", "interrupt", { reason: "stopped by the person" });
+  expect(run(stopped)?.status).toBe("interrupted");
+  // The session's task ended: its claude goes only when it has nothing to do.
+  const idle = await overtaken("two", "stop", { idle: true });
+  await done(idle);
+  expect(said("ok: two")).toBe(1);
+  const cancelled = await overtaken("hang: three", "stop", { removeWorktree: false });
+  expect(run(cancelled)?.endedAt).toBeString();
+});

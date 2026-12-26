@@ -677,8 +677,6 @@ export class SessionService {
   readonly #masking = new Masking();
   /** The same for claude's saved request (./saved_request.ts), so a start never waits for another session's masking. */
   readonly #resuming = new Masking();
-  /** Looks at a conversation under way before its next turn (`#savedBefore`). */
-  readonly #looks = new Map<string, Promise<Saved | undefined>>();
   /** The sessions whose conversations are being changed (`#alone`). */
   readonly #scrubs = new Map<string, Promise<unknown>>();
   /** Launches under way, by session: a retry that comes while one fetches or makes its worktree shares its outcome. */
@@ -716,8 +714,8 @@ export class SessionService {
   #retries = new Map<string, number>();
   /** Sends (including retries) not yet handed to a host. An older host exiting cannot close them. */
   #dispatching = new Set<string>();
-  /** Sessions whose skills folder is being written again for a message, until it is and each call that came meanwhile has
-   * had its turn (`#call`). */
+  /** Sessions whose skills folder is being written again, or conversation looked at (`#savedBefore`), for a message,
+   * until that is over and each call that came meanwhile has had its turn (`#call`). */
   #skillsUnder = new Map<string, Promise<void>>();
   /** Node retries waiting out their delay, by run: a new message to the session sends its retry at once (`#retryNow`). */
   #retryWaits = new Map<string, { sessionId: string; timer: ReturnType<typeof setTimeout>; fire: () => void }>();
@@ -1464,13 +1462,18 @@ export class SessionService {
     const resume = call.op === "launch" ? c.workspace.fromSession : call.op === "send" || call.op === "changes" ? c.sessionId : undefined;
     // The agent reads the skills that come with a message, so it is taken once they are there. It is recorded only then:
     // one a stopping node hasn't recorded, the hub sends the next. Every call for the session keeps its place after it.
+    // The same while its conversation is looked at for the turn it starts.
+    const look = call.op === "send" ? this.#savedBefore(c.sessionId) : undefined;
+    if (look) this.#holdCalls(c.sessionId, look.then(() => {}));
     if (call.op === "send" && c.skills) this.#refreshSkills(c.sessionId, c.skills);
     const held = call.op === "launch" ? c.workspace.fromSession : c.sessionId;
     const skillsUnder = this.#skillsUnder.get(held);
+    let saved: Saved | undefined;
     if (skillsUnder) {
       // The next one's turn comes once this one is under way, as when each comes in a frame of its own.
       this.#holdCalls(held, skillsUnder.then(() => new Promise((next) => setImmediate(next))));
       await skillsUnder;
+      if (look) saved = await look;
       if (this.#stopping) throw new Refusal("runner_unavailable", "the node is stopping");
     }
     while (resume && this.#releasing.has(resume)) await this.#releasing.get(resume)!.catch(() => undefined);
@@ -1548,7 +1551,7 @@ export class SessionService {
             }
           }
           const accepted = await this.#beginRun(c.sessionId, c.runId, text, mode, c.steer, c.leadGroup, {
-            startRetry: c.startRetry, account, keyFallback: account && c.keyFallback,
+            startRetry: c.startRetry, account, keyFallback: account && c.keyFallback, saved,
           });
           const sendNow = answered && accepted.queued ? await Promise.race([answered, Bun.sleep(SEND_NOW_WAIT_MS).then(() => undefined)]) : undefined;
           return { kind: "sent", runId: c.runId, ...accepted, ...(sendNow ? { sendNow } : {}) } as SessionOutput;
@@ -2266,11 +2269,9 @@ export class SessionService {
   }
 
   async #beginRun(id: string, runId: string, text: string, mode: "plain" | "boundary" | "now", steer?: { id: string; riders?: string[] }, leadGroup?: string,
-    options: { startRetry?: true; account?: ClaudeAccount; keyFallback?: true } = {},
+    options: { startRetry?: true; account?: ClaudeAccount; keyFallback?: true; saved?: Saved } = {},
   ): Promise<{ queued: boolean; differentText?: true }> {
-    const { startRetry, account, keyFallback } = options;
-    const look = this.#savedBefore(id);
-    const saved = look && await look;
+    const { startRetry, account, keyFallback, saved } = options;
     const freeing = this.#stopFreeing(this.store.session(id));
     if (freeing) await freeing;
     const session = this.store.session(id);
@@ -3983,19 +3984,15 @@ exec /bin/sh "$@"
   }
 
   /** Whether the conversation of a session between turns, on older tools, holds claude's saved request as expected:
-   * looked at before the turn that comes is recorded. One that comes meanwhile waits for the same look, so they stay in
-   * order. */
+   * looked at before the message that starts its next turn is taken (`#call`). None while an earlier call for the
+   * session waits: the message it waits behind had its own look. */
   #savedBefore(id: string): Promise<Saved | undefined> | undefined {
-    const under = this.#looks.get(id);
-    if (under) return under;
+    if (this.#skillsUnder.has(id)) return;
     const row = this.store.session(id);
     if (!row || row.summary.activeRunId || this.#olderTools(id)?.openai !== false) return;
     const file = claude.sessionFile(row.local.configDir, row.local.cwd, id);
-    const look = (file ? this.#resuming.run({ saved: file, take: false }).then((a) => a.saved) : Promise.resolve({ why: "it has no conversation file" }))
-      .catch((error) => ({ why: String(error) }))
-      .finally(() => this.#looks.delete(id));
-    this.#looks.set(id, look);
-    return look;
+    return (file ? this.#resuming.run({ saved: file, take: false }).then((a) => a.saved) : Promise.resolve({ why: "it has no conversation file" }))
+      .catch((error) => ({ why: String(error) }));
   }
 
   /** The session's claude, when it runs on tools that changed since and can be closed for them now. */
