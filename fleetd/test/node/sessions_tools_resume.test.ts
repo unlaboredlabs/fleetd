@@ -1,8 +1,9 @@
 // A session's claude keeps the definition of each fleetd tool it started with, whatever a later tools/list says. After
 // an update changes one, the session's next turn resumes it first, once, with a line in its steps; a message sent
 // during that resume lands once. A tool that is only new reaches it through tools/list_changed, with no resume.
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
+import * as fs from "node:fs";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { toolMarks } from "../../src/cli/agent_mcp/tools.ts";
@@ -61,15 +62,31 @@ test("after an update changes a tool it has, the next turn resumes it once, and 
   writeFileSync(marksFile(), JSON.stringify({ ...toolMarks("lead"), checklist: "the older checklist" }));
   putTranscript(TRANSCRIPT);
   const before = pid();
+  // A conversation can be hundreds of MB: going through it on the node's one thread held up every agent of the machine.
+  const onThread: string[] = [];
+  const file = transcript();
+  const spies = (["readFileSync", "writeFileSync", "renameSync"] as const).map((name) => {
+    const real = fs[name] as (...args: unknown[]) => unknown;
+    return spyOn(fs as unknown as Record<string, (...args: unknown[]) => unknown>, name).mockImplementation((...args) => {
+      if (String(args[0]).startsWith(file)) onThread.push(name);
+      return real(...args);
+    });
+  });
   const turn = send("r4", "four");
+  // Sent while the conversation is looked at for the turn before.
+  const next = send("r4b", "four and a half");
   await until("the resume's step", () => resumes().length === 1);
   // Sent while the old claude is closing and the new one starts.
   await send("r5", "five");
-  await turn;
+  await Promise.all([turn, next]);
   await done("r4");
+  await done("r4b");
   await done("r5");
+  for (const spy of spies) spy.mockRestore();
+  expect(onThread).toEqual([]);
+  expect(["r4", "r4b", "r5"].map((r) => run(r)!.ordinal)).toEqual([2, 3, 4]);
   expect(pid()).not.toBe(before);
-  expect([said("four"), said("ok: four"), said("five"), said("ok: five")]).toEqual([1, 1, 1, 1]);
+  expect(["four", "ok: four", "four and a half", "ok: four and a half", "five", "ok: five"].map(said)).toEqual([1, 1, 1, 1, 1, 1]);
   expect(resumes()).toHaveLength(1);
   expect(resumes()[0]!.runId).toBe("r4");
   await changesMade();

@@ -39,7 +39,7 @@ import { Masking } from "./masking.ts";
 import type { Conversation } from "./scrub.ts";
 import { COPIED_ROLES, dropStaged, placeRestored, stagedPath, stagePiece, staged } from "./copy.ts";
 import { folderCopyOf, restoreFolderPiece } from "./folder_copy.ts";
-import { savedRequestMissing, takeSavedRequest } from "./saved_request.ts";
+import type { Saved } from "./saved_request.ts";
 import * as claude from "../runner/claude.ts";
 import * as grok from "../runner/grok_spec.ts";
 import * as grokInstall from "../runner/grok_install.ts";
@@ -675,7 +675,11 @@ export class SessionService {
   /** Sessions launched ahead (`SessionLaunch.ahead`) whose claude is still starting: a send meanwhile joins that start. */
   #ahead = new Set<string>();
   readonly #masking = new Masking();
-  /** The sessions whose conversations are being masked (`#scrubTranscript`). */
+  /** The same for claude's saved request (./saved_request.ts), so a start never waits for another session's masking. */
+  readonly #resuming = new Masking();
+  /** Looks at a conversation under way before its next turn (`#savedBefore`). */
+  readonly #looks = new Map<string, Promise<Saved | undefined>>();
+  /** The sessions whose conversations are being changed (`#alone`). */
   readonly #scrubs = new Map<string, Promise<unknown>>();
   /** Launches under way, by session: a retry that comes while one fetches or makes its worktree shares its outcome. */
   #launching = new Map<string, { result: Promise<SessionOutput>; assignment?: string; from?: string }>();
@@ -2265,6 +2269,8 @@ export class SessionService {
     options: { startRetry?: true; account?: ClaudeAccount; keyFallback?: true } = {},
   ): Promise<{ queued: boolean; differentText?: true }> {
     const { startRetry, account, keyFallback } = options;
+    const look = this.#savedBefore(id);
+    const saved = look && await look;
     const freeing = this.#stopFreeing(this.store.session(id));
     if (freeing) await freeing;
     const session = this.store.session(id);
@@ -2322,7 +2328,7 @@ export class SessionService {
     }
     if (!recorded.queued) {
       if (moved) this.#closeForAccount(id);
-      this.#takeNewTools(id, runId);
+      this.#takeNewTools(id, runId, saved);
       this.#closeSignedOut(id);
     }
     // A run waiting out a node retry goes again now, ahead of this message, rather than hold it behind the wait.
@@ -2713,7 +2719,7 @@ export class SessionService {
     const connection = isConnectionModel(row.summary.model) ? row.local.connection : undefined;
     const offClaude = offClaudeModel(row.summary.model);
     const tools = toolsRole(row.local.role ?? "plain");
-    const fresh = !tools || this.#freshTools(id, row, offClaude, current);
+    const fresh = !tools || await this.#freshTools(id, row, offClaude, current);
     let resume = false;
     try {
       if (!offClaude) resume = state.startMode(row.local, claude.configDir(env), id, existsSync);
@@ -3784,7 +3790,7 @@ exec /bin/sh "$@"
     const held = typeof offset === "number" && typeof sha256 === "string" ? { offset, sha256 } : undefined;
     if (row.local.connection) return { kind: "session_copy", sessionId: id, projectId: row.summary.projectId, cwd: row.local.cwd, ...(await this.#opencodeCopy(row, held)) };
     if (offClaudeModel(row.summary.model)) throw notFound(`session ${id} runs on ${codex.codexModel(row.summary.model) !== undefined ? "OpenAI" : grok.grokModel(row.summary.model) ? "Grok Build" : "Antigravity"}, which keeps no Claude transcript`);
-    const copy = await this.#masking.run({
+    const { copy } = await this.#masking.run({
       copy: { sessionId: id, projectId: row.summary.projectId, cwd: row.local.cwd, configDir: row.local.configDir },
       held,
       secrets: this.#secrets(row),
@@ -3831,11 +3837,16 @@ exec /bin/sh "$@"
     };
     // As the session is now: once its claude has exited, its screens go and forget what was filled in.
     const now = first ? undefined : job();
-    const run = (this.#scrubs.get(id) ?? Promise.resolve()).then(async () => {
+    return this.#alone(id, async () => {
       await first?.();
       const todo = first ? job() : now;
       if (todo) await this.#masking.run(todo).catch(failed);
     });
+  }
+
+  /** Does `work` on the session's conversation once whatever is under way on it is over. */
+  #alone<T>(id: string, work: () => Promise<T>): Promise<T> {
+    const run = (this.#scrubs.get(id) ?? Promise.resolve()).then(work);
     const settled = run.catch(() => {}).finally(() => this.#scrubs.get(id) === settled && this.#scrubs.delete(id));
     this.#scrubs.set(id, settled);
     return run;
@@ -3937,35 +3948,21 @@ exec /bin/sh "$@"
    * Not a hosted session: its box goes with its claude, and a box is never started for this. Its new tools reach it
    * through tools/list_changed, a changed one at its box's next start. Nor one whose conversation doesn't hold claude's
    * saved request as expected: the resume takes that out (`#freshTools`), or claude would send its old tools again. */
-  #takeNewTools(id: string, runId: string): void {
-    const live = this.#live.get(id);
-    const row = this.store.session(id);
-    if (!live || live.closing || !row || hostedOf(row.local.hosted) !== undefined) return;
-    const tools = toolsRole(row.local.role ?? "plain");
-    const openai = codex.codexModel(row.summary.model) !== undefined;
-    // Let an adopted legacy host drain its running turn and Monitors. Switch at the first idle boundary,
-    // before delivering the next message, including a Codex host from before shells read the live variables.
-    const dir = join(this.home, "sessions", id);
-    const upgrade = openai && (!existsSync(join(dir, "codex.json")) || !existsSync(join(dir, ".zshenv")));
-    if (!tools && !upgrade) return;
-    // None: started by a node from before the marks, with tools unknown, so it starts again once.
-    let started = live.toolMarks ?? undefined;
-    if (live.toolMarks === undefined) try {
-      started = JSON.parse(readFileSync(join(dir, TOOLS_FILE), "utf8")) as Record<string, string>;
-    } catch {}
-    if (!upgrade && tools && started && !toolsChanged(started, toolMarks(tools))) return;
-    if ([...live.watching.values()].some((until) => until > this.#now())) return;
-    if ((row.local.monitors ?? []).some((m) => m.untilMs > this.#now())) return;
-    if (this.screens?.holdsScreen(id)) return;
-    // Said once per claude: a Claude Code that writes its conversation differently shows in the log, not as resumes that
-    // quietly stopped.
-    const file = claude.sessionFile(row.local.configDir, row.local.cwd, id);
-    const missing = file ? savedRequestMissing(file) : "it has no conversation file";
-    if (!openai && missing !== undefined) {
-      if (!live.declined)
-        console.warn(`${nowIso()} WARN a session's claude isn't resumed for fleetd's updated tools: its conversation doesn't hold claude's saved request as expected {"sessionId":"${id}","why":${JSON.stringify(missing)}}`);
-      live.declined = true;
-      return;
+  #takeNewTools(id: string, runId: string, saved: Saved | undefined): void {
+    const older = this.#olderTools(id);
+    if (!older) return;
+    const { live, openai } = older;
+    if (!openai) {
+      // Not looked at: they became older just now, and a later turn takes them.
+      if (!saved) return;
+      // Said once per claude: a Claude Code that writes its conversation differently shows in the log, not as resumes
+      // that quietly stopped.
+      if ("why" in saved) {
+        if (!live.declined)
+          console.warn(`${nowIso()} WARN a session's claude isn't resumed for fleetd's updated tools: its conversation doesn't hold claude's saved request as expected {"sessionId":"${id}","why":${JSON.stringify(saved.why)}}`);
+        live.declined = true;
+        return;
+      }
     }
     console.log(`${nowIso()} INFO resuming a session for fleetd's updated tools {"sessionId":"${id}"}`);
     this.update(id, (c) =>
@@ -3985,6 +3982,46 @@ exec /bin/sh "$@"
     live.link.send(shutdown(REAP_GRACE_MS));
   }
 
+  /** Whether the conversation of a session between turns, on older tools, holds claude's saved request as expected:
+   * looked at before the turn that comes is recorded. One that comes meanwhile waits for the same look, so they stay in
+   * order. */
+  #savedBefore(id: string): Promise<Saved | undefined> | undefined {
+    const under = this.#looks.get(id);
+    if (under) return under;
+    const row = this.store.session(id);
+    if (!row || row.summary.activeRunId || this.#olderTools(id)?.openai !== false) return;
+    const file = claude.sessionFile(row.local.configDir, row.local.cwd, id);
+    const look = (file ? this.#resuming.run({ saved: file, take: false }).then((a) => a.saved) : Promise.resolve({ why: "it has no conversation file" }))
+      .catch((error) => ({ why: String(error) }))
+      .finally(() => this.#looks.delete(id));
+    this.#looks.set(id, look);
+    return look;
+  }
+
+  /** The session's claude, when it runs on tools that changed since and can be closed for them now. */
+  #olderTools(id: string): { live: Live; openai: boolean } | undefined {
+    const live = this.#live.get(id);
+    const row = this.store.session(id);
+    if (!live || live.closing || !row || hostedOf(row.local.hosted) !== undefined) return;
+    const tools = toolsRole(row.local.role ?? "plain");
+    const openai = codex.codexModel(row.summary.model) !== undefined;
+    // Let an adopted legacy host drain its running turn and Monitors. Switch at the first idle boundary,
+    // before delivering the next message, including a Codex host from before shells read the live variables.
+    const dir = join(this.home, "sessions", id);
+    const upgrade = openai && (!existsSync(join(dir, "codex.json")) || !existsSync(join(dir, ".zshenv")));
+    if (!tools && !upgrade) return;
+    // None: started by a node from before the marks, with tools unknown, so it starts again once.
+    let started = live.toolMarks ?? undefined;
+    if (live.toolMarks === undefined) try {
+      started = JSON.parse(readFileSync(join(dir, TOOLS_FILE), "utf8")) as Record<string, string>;
+    } catch {}
+    if (!upgrade && tools && started && !toolsChanged(started, toolMarks(tools))) return;
+    if ([...live.watching.values()].some((until) => until > this.#now())) return;
+    if ((row.local.monitors ?? []).some((m) => m.untilMs > this.#now())) return;
+    if (this.screens?.holdsScreen(id)) return;
+    return { live, openai };
+  }
+
   /** Codex reads its shell policy only at launch. Its next start gets an agent home and live order variables. */
   #codexNeedsShellPolicy(id: string, row: SessionRow): boolean {
     if (!agentHomesHere() || hostedOf(row.local.hosted) !== undefined || codex.codexModel(row.summary.model) === undefined) return false;
@@ -4001,7 +4038,7 @@ exec /bin/sh "$@"
    * crash, a node restart, or for updated tools) sends the tools its conversation saved, unless claude's saved request
    * comes out of it first (./saved_request.ts), once no claude of the session runs; said in the log either way. A
    * hosted session's conversation is its box's, and an Antigravity one keeps none of claude's. */
-  #freshTools(id: string, row: SessionRow, agy: boolean, before: Live | undefined): boolean {
+  async #freshTools(id: string, row: SessionRow, agy: boolean, before: Live | undefined): Promise<boolean> {
     if (agy || hostedOf(row.local.hosted) !== undefined) return true;
     const file = claude.sessionFile(row.local.configDir, row.local.cwd, id);
     if (!file || !existsSync(file)) return true;
@@ -4009,12 +4046,12 @@ exec /bin/sh "$@"
     if (before && this.#live.get(id) === before) why = "its last claude hasn't exited";
     else {
       try {
-        const taken = takeSavedRequest(file);
-        if (taken !== undefined) {
-          console.log(`${nowIso()} INFO claude's saved request came out of a session's conversation before it resumes {"sessionId":"${id}","records":${taken}}`);
+        const saved = (await this.#alone(id, () => this.#resuming.run({ saved: file, take: true }))).saved!;
+        if ("taken" in saved) {
+          console.log(`${nowIso()} INFO claude's saved request came out of a session's conversation before it resumes {"sessionId":"${id}","records":${saved.taken}}`);
           return true;
         }
-        why = savedRequestMissing(file) ?? "it changed while it was read";
+        why = saved.why;
       } catch (error) {
         why = String(error);
       }
@@ -5304,6 +5341,7 @@ exec /bin/sh "$@"
 
   async #close(): Promise<void> {
     this.#masking.stop();
+    this.#resuming.stop();
     await changesMade();
     await this.storage.close();
     await this.store.close();

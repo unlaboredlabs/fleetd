@@ -1,7 +1,6 @@
 // Masking a long conversation reads, searches and writes hundreds of MB: on the node's own thread every session waited
 // for it, up to seconds after one of them ended. A thread of its own does it (./mask-worker.ts), started with the first.
-import type { SessionCopy } from "../../shared/sessions.ts";
-import type { MaskJob, MaskReply } from "./mask-worker.ts";
+import type { Answer, MaskJob, MaskReply, SavedJob } from "./mask-worker.ts";
 
 /** As ./disk.ts finds its own. */
 const WORKER = Bun.main.startsWith("/$bunfs/") ? "./src/node/sessions/mask-worker.ts" : new URL("./mask-worker.ts", import.meta.url).href;
@@ -9,10 +8,9 @@ const WORKER = Bun.main.startsWith("/$bunfs/") ? "./src/node/sessions/mask-worke
 export class Masking {
   #worker: Worker | undefined;
   #last = 0;
-  readonly #asked = new Map<number, { resolve: (copy: SessionCopy | undefined) => void; reject: (error: Error) => void }>();
+  readonly #asked = new Map<number, { resolve: (answer: Answer) => void; reject: (error: Error) => void }>();
 
-  /** Does `job`; a copy's answer is the copy. */
-  run(job: MaskJob): Promise<SessionCopy | undefined> {
+  run(job: MaskJob | SavedJob): Promise<Answer> {
     return new Promise((resolve, reject) => {
       const worker = (this.#worker ??= this.#start());
       worker.ref();
@@ -24,7 +22,7 @@ export class Masking {
   stop(why = "the node is stopping"): void {
     this.#worker?.terminate();
     this.#worker = undefined;
-    for (const { reject } of this.#asked.values()) reject(new Error(`a conversation was not masked: ${why}`));
+    for (const { reject } of this.#asked.values()) reject(new Error(`a conversation was not gone through: ${why}`));
     this.#asked.clear();
   }
 
@@ -35,7 +33,7 @@ export class Masking {
       this.#asked.delete(data.id);
       if (!this.#asked.size) worker.unref();
       if ("error" in data) asked?.reject(new Error(data.error));
-      else asked?.resolve(data.copy);
+      else asked?.resolve(data);
     };
     worker.onerror = (event) => this.stop(event.message);
     return worker;
