@@ -48,7 +48,7 @@ export function BotMenu({ p, sections, locked, change, onOpen, onPin, onUnpin, o
       {marks && lastSeq > 0 ? (
         <ContextMenuItem onSelect={() => void markUnread(layer, routeOf(p), lastSeq, !p.unread).then(failed("Couldn’t mark that chat"))}>{p.unread ? "Mark as read" : "Mark as unread"}</ContextMenuItem>
       ) : null}
-      {dismisses && p.want?.word === "reply" && questionsWait(chat, me) ? (
+      {dismisses && p.want?.kind === "reply" && questionsWait(chat, me) ? (
         <ContextMenuItem onSelect={() => void layer.call("chat_ask_dismiss", { projectRef: routeOf(p), through: lastSeq }).then((out) => failed("Couldn’t dismiss its questions")(out.ok ? undefined : out.error.message))}>
           Dismiss questions
         </ContextMenuItem>

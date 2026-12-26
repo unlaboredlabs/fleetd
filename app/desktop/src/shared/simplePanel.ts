@@ -2,7 +2,7 @@ import { questionParts } from "./chatQuestions";
 import { cardOpen } from "./chatUnseen";
 import { clock } from "./clock";
 import { type ConnectAsk, connectAsk } from "./contracts/connectAsk";
-import type { Automation, ChatHistoryInput, ChatHistoryOutput, ChatMessage, OrderCard, ProjectChatState, ProjectRef, TodoItem } from "./contracts";
+import type { Automation, ChatHistoryInput, ChatHistoryOutput, ChatMessage, OrderCard, PrRow, ProjectChatState, ProjectRef, TodoItem } from "./contracts";
 import { plainText } from "./plain";
 
 /** What its page says with nothing on it: things any new bot can do, a repo or none. */
@@ -132,6 +132,9 @@ export function requestsForMe(state: ProjectChatState | undefined, messages: rea
   }
   return [...lines.values(), ...questions];
 }
+
+/** The changes the chat's "A change to merge" counts: open, and waiting only for this person to merge them. */
+export const yoursToMerge = (prs: readonly PrRow[] | undefined): PrRow[] => (prs ?? []).filter((pr) => pr.state === "open" && pr.queue?.canMerge === true);
 
 const dayOf = (d: Date, timeZone?: string): number => {
   let y = 0;

@@ -5,9 +5,9 @@
 // unit-tested.
 import { previewOf } from "./chatView";
 import { sealKey } from "./claude";
-import { botStage, cardOpen, chatItems, emptyChat, googleAsk, hasHidden, blockedStatus, isArchived, isChatVisible, leadLaneId, leadStart, notSent, QUESTIONS_DISMISS, questionsWait, requestWhat, rowSay, shellWord, stoppedOf, tilde, type BotStage, type Chat, type ChatItem, type ChatMessage, type CommandApprovalItem, type GoogleAsk, type HubError, type HumanRequest, type LeadStart, type ModelStop, type PersonRef, type ProjectChatState, type ProjectSummary, type Proposal, type RowLine, type Waiting } from "./desktop";
+import { botStage, cardOpen, chatItems, emptyChat, googleAsk, hasHidden, blockedStatus, isArchived, isChatVisible, leadLaneId, leadStart, notSent, QUESTIONS_DISMISS, questionsWait, rowSay, shellWord, stoppedOf, tilde, type BotStage, type Chat, type ChatItem, type ChatMessage, type CommandApprovalItem, type GoogleAsk, type HubError, type HumanRequest, type LeadStart, type ModelStop, type PersonRef, type ProjectChatState, type ProjectSummary, type Proposal, waitsOnYou, type Block, type RowLine, type Waiting } from "./desktop";
 import { unreadCount, type Prefs } from "./prefs";
-import { keyOf, newerCopy, sameJson, sayable, type Key, type State } from "./store";
+import { keyOf, refOf, newerCopy, sameJson, sayable, type Key, type State } from "./store";
 
 let lastStarts: Readonly<Record<string, LeadStart>> = {};
 /** Where each lead's start stands, by lane: the same object until one changes, as the lanes say more many times a second. */
@@ -31,6 +31,7 @@ export const chatsState = (state: State, searching: boolean) => ({
   projects: state.projects,
   chatStates: state.chatStates,
   billingHeld: state.billingHeld,
+  blocks: state.blocks,
   starts: startsOf(state.leadActivity),
   machines: state.machines,
   requests: state.requests,
@@ -49,10 +50,10 @@ export interface Row {
   readonly project: ProjectSummary;
   /** Archived, and shown only while a card of its waits, or under Archived. */
   readonly archived: boolean;
-  /** Why it wants you, in a few words; undefined when it doesn't. */
-  readonly want: string | undefined;
-  /** What waits on you, for the row's line (shared/rowLine.ts); undefined when nothing does. */
+  /** What waits on you in it (shared/rowLine.ts waitsOnYou, the desktop's rule too); undefined when nothing does. */
   readonly waiting: Waiting | undefined;
+  /** What blocks it from outside its work, whoever can fix it. */
+  readonly block?: Block | undefined;
   /** The lead's own line on where things stand (the chat state's `status`), while no one wrote since. */
   readonly status: string | undefined;
   readonly working: boolean;
@@ -82,8 +83,6 @@ export interface Lists {
   readonly archived: readonly Row[];
 }
 
-const plural = (n: number, one: string, many: string): string => `${String(n)} ${n === 1 ? one : many}`;
-
 /**
  * Whether a request waits on you (`me`, hub_info's): it says no one in particular (`for`), or you, or who you are isn't
  * known yet. A teammate's shows in the chat, but marks only their phone.
@@ -103,85 +102,72 @@ export const waitsOnMe = (chat: ProjectChatState | undefined, me: string | undef
 /** Where a stop ends when it isn't on this app's Connect a model, which takes only the workspace's keys: a person's own sign-in. */
 export const endsElsewhere = (stop: ModelStop): string | undefined => (stop.person === undefined ? undefined : "Sign in again in fleetd on a computer.");
 
-/**
- * Whether a chat waits on you, the one answer for all that says so: its row's place, line and dot, the Needs You filter
- * and its count, the chat's header, the bot and its page. A request open for you counts from the moment it is known,
- * before the chat's own state says so.
- */
-export const needsMe = (s: Pick<State, "chatStates"> & Partial<Pick<State, "requests" | "me">>, key: Key): boolean =>
-  waitsOnMe(s.chatStates[key], s.me) || (s.requests?.some((r) => r.state === "open" && keyOf(r.projectRef) === key && mine(r, s.me)) ?? false);
+type WaitState = Pick<State, "chatStates"> & Partial<Pick<State, "requests" | "me" | "admin" | "blocks" | "billingHeld" | "machines">>;
 
-/** The same for a row, whose `want` was made by that rule. */
-export const rowNeedsMe = (r: Pick<Row, "want">): boolean => r.want !== undefined;
-
-/** A row's one dot, by the desktop's rule: amber while it needs you, over the quiet one for what you haven't read. */
-export const rowDot = (r: Pick<ChatRow, "want" | "unread" | "markedUnread" | "muted">): "needsYou" | "unread" | "muted" | undefined =>
-  rowNeedsMe(r) ? "needsYou" : r.unread > 0 || r.markedUnread ? (r.muted ? "muted" : "unread") : undefined;
-
-interface OpenBucket {
-  readonly approvals: HumanRequest[];
-  readonly signIns: HumanRequest[];
-  readonly secrets: HumanRequest[];
-}
-
-/** Single-pass O(R) index of open requests addressed to `me`, grouped by project key (replaces 5xP linear scans). */
-const indexOpenRequests = (requests: readonly HumanRequest[] | undefined, me: string | undefined): Map<Key, OpenBucket> => {
-  const map = new Map<Key, OpenBucket>();
-  if (requests === undefined || requests.length === 0) return map;
-  for (let i = 0; i < requests.length; i++) {
-    const r = requests[i]!;
-    if (r.state !== "open" || !mine(r, me)) continue;
-    const key = keyOf(r.projectRef);
-    let bucket = map.get(key);
-    if (bucket === undefined) {
-      bucket = { approvals: [], signIns: [], secrets: [] };
-      map.set(key, bucket);
-    }
-    if (r.kind === "approval") bucket.approvals.push(r);
-    if (r.secureInput?.signIn !== undefined) bucket.signIns.push(r);
-    else if (r.kind === "secret") bucket.secrets.push(r);
-  }
-  return map;
+/** What blocks a bot, as Status said it; a billing hold is over from the moment its lead is seen to start. */
+const blockIn = (s: Partial<Pick<State, "blocks" | "billingHeld">>, key: Key): Block | undefined => {
+  const block = s.blocks?.[key];
+  return block?.fix === "billing" && s.billingHeld?.[leadLaneId(refOf(key))] === undefined ? undefined : block;
 };
 
 /** Whether some secret has no field on the phone: neither the workspace nor its machine gives a key to seal it with. */
-const onDesktop = (secrets: readonly HumanRequest[], machines: State["machines"] = []): boolean => secrets.some((r) => r.secret === undefined || sealKey(r.secret, machines) === undefined);
+const onDesktop = (r: HumanRequest, machines: State["machines"] = []): boolean => r.secureInput?.signIn === undefined && (r.secret === undefined || sealKey(r.secret, machines) === undefined);
 
-const wantFromBucket = (bucket: OpenBucket | undefined, needsYou: boolean, stopped: string | undefined, machines: State["machines"] | undefined): string | undefined => {
-  if (needsYou && stopped !== undefined) return `Stopped: ${stopped}`;
-  const approvals = bucket?.approvals.length ?? 0;
-  if (approvals > 0) return `${plural(approvals, "approval", "approvals")} waiting`;
-  const signIns = bucket?.signIns.length ?? 0;
-  if (signIns > 0) return `${plural(signIns, "sign-in", "sign-ins")} to fill in`;
-  const secrets = bucket?.secrets ?? [];
-  if (secrets.length > 0) return `${plural(secrets.length, "secret", "secrets")} to enter${onDesktop(secrets, machines) ? " on the desktop" : ""}`;
-  return needsYou ? "Waiting for your reply" : undefined;
+/**
+ * What waits on you in a chat, the one answer for all that says so: its row's place, line and dot, the Needs You filter
+ * and its count, the chat's header, the bot and its page. A request open for you counts from the moment it is known,
+ * before the chat's own state says so. `open`: the chat's open requests for you, where the caller has them.
+ */
+export const waitingOn = (s: WaitState, key: Key, open = s.requests?.filter((r) => r.state === "open" && keyOf(r.projectRef) === key && mine(r, s.me))): Waiting | undefined => {
+  const chat = s.chatStates[key];
+  return waitsOnYou({
+    needsYou: waitsOnMe(chat, s.me),
+    stopped: stoppedOf(chat)?.line,
+    requests: open,
+    elsewhere: (r) => onDesktop(r, s.machines),
+    toMerge: chat?.toMerge,
+    block: blockIn(s, key),
+    admin: s.admin === true,
+  });
+};
+
+/** Whether a chat waits on you for its own work, which the chat and its page say: what blocks it from outside has words of its own there. */
+export const needsMe = (s: WaitState, key: Key): boolean => {
+  const waiting = waitingOn(s, key);
+  return waiting !== undefined && waiting.kind !== "blocked";
+};
+
+export const rowNeedsMe = (r: Pick<Row, "waiting">): boolean => r.waiting !== undefined;
+
+/** A row's one dot, by the desktop's rule: amber while it needs you, over the quiet one for what you haven't read. */
+export const rowDot = (r: Pick<ChatRow, "waiting" | "unread" | "markedUnread" | "muted">): "needsYou" | "unread" | "muted" | undefined =>
+  rowNeedsMe(r) ? "needsYou" : r.unread > 0 || r.markedUnread ? (r.muted ? "muted" : "unread") : undefined;
+
+/** Single-pass O(R) index of open requests addressed to `me`, grouped by project key (replaces 5xP linear scans). */
+const indexOpenRequests = (requests: readonly HumanRequest[] | undefined, me: string | undefined): Map<Key, HumanRequest[]> => {
+  const map = new Map<Key, HumanRequest[]>();
+  for (const r of requests ?? []) {
+    if (r.state !== "open" || !mine(r, me)) continue;
+    const key = keyOf(r.projectRef);
+    const open = map.get(key);
+    if (open === undefined) map.set(key, [r]);
+    else open.push(r);
+  }
+  return map;
 };
 
 /** Each Waiting made once per what it says, so a row that says the same is the same (sameChatRow); a few hundred at
  * most, the oldest let go first. */
 const waitings = new Map<string, Waiting>();
 const WAITINGS_MAX = 200;
-const waitingAs = (w: Waiting): Waiting => {
+const waitingAs = (w: Waiting | undefined): Waiting | undefined => {
+  if (w === undefined) return undefined;
   const k = `${w.kind}|${String(w.count)}|${w.elsewhere === true ? "d" : ""}|${w.what ?? ""}`;
   const known = waitings.get(k);
   if (known !== undefined) return known;
   if (waitings.size >= WAITINGS_MAX) waitings.delete(waitings.keys().next().value as string);
   waitings.set(k, w);
   return w;
-};
-
-/** What waits on you in a chat, as its row's line says it: the same order as wantFromBucket. */
-const waitingFromBucket = (bucket: OpenBucket | undefined, needsYou: boolean, stopped: string | undefined, machines: State["machines"] | undefined): Waiting | undefined => {
-  const first = (rs: readonly HumanRequest[], kind: Waiting["kind"], elsewhere = false): Waiting =>
-    waitingAs({ kind, count: rs.length, what: rs[0] === undefined ? undefined : requestWhat(rs[0]), ...(elsewhere ? { elsewhere } : {}) });
-  if (needsYou && stopped !== undefined) return waitingAs({ kind: "stopped", count: 1, what: stopped });
-  if (bucket !== undefined) {
-    if (bucket.approvals.length > 0) return first(bucket.approvals, "approve");
-    if (bucket.signIns.length > 0) return first(bucket.signIns, "signIn");
-    if (bucket.secrets.length > 0) return first(bucket.secrets, "secret", onDesktop(bucket.secrets, machines));
-  }
-  return needsYou ? waitingAs({ kind: "reply", count: 1 }) : undefined;
 };
 
 /**
@@ -293,29 +279,27 @@ const wroteAt = (s: Partial<Pick<State, "chats" | "latest">> & Pick<State, "chat
 const byRecent = (a: Row, b: Row): number => b.at.localeCompare(a.at) || a.project.title.localeCompare(b.project.title) || a.key.localeCompare(b.key);
 
 /** Undefined until the projects loaded: not "no projects". The chats read so far give the rows' previews. */
-export const lists = (s: Pick<State, "projects" | "chatStates" | "requests" | "billingHeld"> & Partial<Pick<State, "chats" | "sends" | "latest" | "me" | "running" | "machines">> & { readonly starts?: typeof lastStarts }): Lists | undefined => {
+export const lists = (s: Pick<State, "projects" | "chatStates" | "requests" | "billingHeld"> & Partial<Pick<State, "chats" | "sends" | "latest" | "me" | "running" | "machines" | "admin" | "blocks">> & { readonly starts?: typeof lastStarts }): Lists | undefined => {
   if (s.projects === undefined) return undefined;
-  const openByKey = indexOpenRequests(s.requests, s.me);
+  const openByKey = s.requests === undefined ? undefined : indexOpenRequests(s.requests, s.me);
   const rows = Object.entries(s.projects)
     .map(([key, project]): Row => {
       const chat = s.chatStates[key];
       const held = s.billingHeld?.[leadLaneId(project)];
       const blocked = chat?.leadWorking === true && held !== undefined;
-      const bucket = openByKey.get(key);
-      const needsMe = waitsOnMe(chat, s.me);
-      const stopped = stoppedOf(chat)?.line;
+      const open = openByKey === undefined ? undefined : (openByKey.get(key) ?? []);
       return {
         key,
         project,
         archived: isArchived(project),
-        want: wantFromBucket(bucket, needsMe, stopped, s.machines),
-        waiting: waitingFromBucket(bucket, needsMe, stopped, s.machines),
-        stopped,
+        waiting: waitingAs(waitingOn(s, key, open)),
+        block: blockIn(s, key),
+        stopped: stoppedOf(chat)?.line,
         status: (blocked ? blockedStatus(held) : undefined) ?? chat?.status?.line,
         working: !blocked && chat?.leadWorking === true,
         start: !blocked && chat?.leadWorking === true ? s.starts?.[leadLaneId(project)] : undefined,
         notSent: notSent(s.sends?.[key]),
-        approvals: bucket?.approvals.length ?? 0,
+        approvals: open?.filter((r) => r.kind === "approval").length ?? 0,
         preview: previewFor(s, key),
         running: s.running?.[key] ?? 0,
         empty: (s.chats?.[key]?.messages.length ?? s.latest?.[key]?.length) === 0,
@@ -338,10 +322,11 @@ export const lists = (s: Pick<State, "projects" | "chatStates" | "requests" | "b
  * wasn't sent, else where its lead's start stands, else "Working…" while its lead works, else its lead's status line, else its newest message, else how many of its agents work, else Idle. Empty, its
  * place held, only while its newest messages aren't read yet.
  */
-export const rowLine = (row: Pick<Row, "preview" | "working" | "waiting" | "status" | "empty"> & Partial<Pick<Row, "running" | "start" | "notSent" | "stopped">>): RowLine =>
+export const rowLine = (row: Pick<Row, "preview" | "working" | "waiting" | "status" | "empty"> & Partial<Pick<Row, "running" | "start" | "notSent" | "stopped" | "block">>): RowLine =>
   rowSay({
     stopped: row.stopped,
     waiting: row.waiting,
+    block: row.block,
     notSent: row.notSent,
     start: row.start,
     leadWorking: row.working,
@@ -378,8 +363,8 @@ export const sameChatRow = (a: ChatRow, b: ChatRow): boolean =>
   (a.key === b.key &&
     a.project === b.project &&
     a.archived === b.archived &&
-    a.want === b.want &&
     a.waiting === b.waiting &&
+    a.block === b.block &&
     a.stopped === b.stopped &&
     a.status === b.status &&
     a.working === b.working &&

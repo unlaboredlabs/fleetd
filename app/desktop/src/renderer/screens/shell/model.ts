@@ -4,24 +4,14 @@ import { WAKE_QUIET_MS, type HubState } from "../../../shared/hub";
 import { RESTART_HOLD_MS } from "../../src/data/store";
 import type { ProjectRow } from "../../src/data/selectors";
 import type { ProjectKey } from "./routes";
-import { requestWhat, rowLine, type RowLine, type Waiting } from "../../../shared/rowLine";
-
-/** Why a project wants you: its model's account to put right, a secret to enter, a command to approve, a reply, a change to merge, or something outside the work. */
-export type WantWord = "secret" | "approve" | "reply" | "merge" | "blocked" | "stopped";
-
-export interface Want {
-  /** Undefined while the lead waits on you but the open requests haven't loaded yet: the dot alone, no guess. */
-  readonly word: WantWord | undefined;
-  /** How many of that kind wait: secrets, approvals or changes to merge; 1 otherwise. */
-  readonly count: number;
-  /** What waits, for the row's line (shared/rowLine.ts). */
-  readonly waiting: Waiting;
-}
+import { rowLine, waitsOnYou, type Asked, type Block, type RowLine, type Waiting } from "../../../shared/rowLine";
 
 /** A project row with the sidebar's two marks. */
 export interface SidebarProject extends ProjectRow {
-  /** Why it wants you now; undefined when it doesn't. */
-  readonly want: Want | undefined;
+  /** What waits on you in it (shared/rowLine.ts waitsOnYou); undefined when nothing does. */
+  readonly want: Waiting | undefined;
+  /** What blocks it from outside its work, whoever can fix it. */
+  readonly block: Block | undefined;
   /** The lead's chat has a message newer than the one you last saw there, or you marked it unread. */
   readonly unread: boolean;
   /** Its newest line (latest.ts): "You: ship it", "Asks for your approval"; empty while unknown or there is none. */
@@ -37,16 +27,10 @@ export interface SidebarProject extends ProjectRow {
 }
 
 /** The parts of an open request (requests_list) the marks count. */
-export interface RequestIn {
+export interface RequestIn extends Asked {
   readonly projectRef: ProjectKey;
   readonly kind: "secret" | "approval";
   readonly state: string;
-  /** Its one line on why the lead needs it. */
-  readonly text?: string | undefined;
-  /** A command's: why it runs, in the lead's words, which the row says over `text`. */
-  readonly gated?: { readonly reason?: string | undefined } | undefined;
-  /** A field or a sign-in the person fills in: its label and site, which the row says over `text`. */
-  readonly secureInput?: { readonly label: string; readonly site: { readonly name: string }; readonly signIn?: unknown } | undefined;
   /** The person it waits on (requests_list's `for`); absent: anyone. */
   readonly for?: { readonly personId: string } | undefined;
 }
@@ -56,8 +40,10 @@ export interface MarksIn {
   readonly hiddenReplies?: ReadonlySet<string>;
   /** The hub's requests; undefined until read. Only open ones count. */
   readonly requests?: ReadonlyArray<RequestIn> | undefined;
-  /** Status's blocked projects (status_get rows), by "machineId/projectId", with why. */
-  readonly blocked?: ReadonlyMap<string, string | undefined> | undefined;
+  /** Status's blocked projects (status_get rows), by "machineId/projectId". */
+  readonly blocked?: ReadonlyMap<string, Block> | undefined;
+  /** This person is an owner or admin, who can fix what blocks a bot. */
+  readonly admin?: boolean | undefined;
   /** The chat seq last seen per "machineId/projectId" (data/seen.ts). */
   readonly seen?: Readonly<Record<string, number>> | undefined;
   /** The chats you marked unread by hand, by "machineId/projectId". */
@@ -78,35 +64,18 @@ export interface MarksIn {
   readonly sections?: ReadonlyArray<{ readonly id: string; readonly chats: ReadonlyArray<ProjectKey> }> | undefined;
 }
 
-/** The most pressing reason first: a stop holds everything; a secret or an approval blocks a run now; a reply, then a change to merge, then a block outside the work. */
-const wantOf = ({ key, needsYou, stopped, toMerge }: ProjectRow, marks: MarksIn): Want | undefined => {
-  if (stopped !== undefined && needsYou) return { word: "stopped", count: 1, waiting: { kind: "stopped", count: 1, what: stopped } };
+const wantOf = ({ key, needsYou, stopped, toMerge }: ProjectRow, marks: MarksIn): Waiting | undefined => {
   // A teammate's card shows in the chat, but marks only their sidebar.
   const mine = (r: RequestIn) => r.for === undefined || marks.me === undefined || r.for.personId === marks.me;
-  const open = marks.requests?.filter((r) => r.state === "open" && projectId(r.projectRef) === key && mine(r));
-  const secrets = open?.filter((r) => r.kind === "secret") ?? [];
-  const approvals = open?.filter((r) => r.kind === "approval") ?? [];
-  const what = (rs: readonly RequestIn[]) => (rs[0] === undefined ? undefined : requestWhat(rs[0]));
-  if (secrets.length > 0) {
-    // A sign-in form says its site; any other secret what it is for.
-    const signIn = secrets.every((r) => r.secureInput?.signIn !== undefined);
-    return { word: "secret", count: secrets.length, waiting: { kind: signIn ? "signIn" : "secret", count: secrets.length, what: what(secrets) } };
-  }
-  if (approvals.length > 0) {
-    return { word: "approve", count: approvals.length, waiting: { kind: "approve", count: approvals.length, what: what(approvals) } };
-  }
-  if (needsYou && !marks.hiddenReplies?.has(key)) {
-    return marks.requests === undefined
-      ? { word: undefined, count: 1, waiting: { kind: "unknown", count: 1 } }
-      : { word: "reply", count: 1, waiting: { kind: "reply", count: 1 } };
-  }
-  if (toMerge !== undefined && toMerge > 0) return { word: "merge", count: toMerge, waiting: { kind: "merge", count: toMerge } };
-  if (marks.blocked?.has(key) === true) {
-    const why = marks.blocked.get(key);
-    const said = why === undefined || why === "" ? undefined : why;
-    return { word: "blocked", count: 1, waiting: { kind: "blocked", count: 1, what: said } };
-  }
-  return undefined;
+  return waitsOnYou({
+    needsYou,
+    hidden: marks.hiddenReplies?.has(key),
+    stopped,
+    requests: marks.requests?.filter((r) => r.state === "open" && projectId(r.projectRef) === key && mine(r)),
+    toMerge,
+    block: marks.blocked?.get(key),
+    admin: marks.admin === true,
+  });
 };
 
 /** Undefined until the projects loaded (startup, and after every link drop): not "no projects". */
@@ -124,13 +93,14 @@ export const toSidebar = (rows: ReadonlyArray<ProjectRow> | undefined, marks: Ma
     const name = by === undefined ? "" : (marks.names?.get(by.id) ?? by.name);
     const who = by === undefined || latest?.text === "" ? "" : by.id === "" || by.id === marks.me || name === "" ? "You: " : `${name.split(/\s+/u)[0] ?? name}: `;
     const want = wantOf(r, marks);
+    const block = marks.blocked?.get(r.key);
     const other = latest?.waitsOn !== undefined && marks.me !== undefined && latest.waitsOn.id !== marks.me ? latest.waitsOn : undefined;
     const line = other !== undefined ? `Waiting on ${marks.names?.get(other.id) ?? other.name}` : `${who}${latest?.text ?? ""}`;
     // "No messages yet" only for a chat known to hold none; one not read yet (offline, the first moment) holds its line's
     // place, empty, rather than say Idle and change as it is read.
     const newest = line !== "" ? line : r.lastSeq === 0 ? "No messages yet" : latest === undefined ? undefined : "";
-    const say = rowLine({ stopped: r.stopped, waiting: want?.waiting, notSent: r.notSent, start: r.start, leadWorking: r.leadWorking, status: r.status, newest, running: r.running });
-    return { ...r, want, unread, line, say, at, pinned: marks.pins?.includes(r.key) === true, section: section.get(r.key) };
+    const say = rowLine({ stopped: r.stopped, waiting: want, block, notSent: r.notSent, start: r.start, leadWorking: r.leadWorking, status: r.status, newest, running: r.running });
+    return { ...r, want, block, unread, line, say, at, pinned: marks.pins?.includes(r.key) === true, section: section.get(r.key) };
   });
 };
 

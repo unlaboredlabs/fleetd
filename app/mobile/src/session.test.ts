@@ -99,7 +99,9 @@ describe("Session", () => {
       if (!row) throw new Error("missing chat");
       return [rowLine(row).text, row.working, leadRun(state.chatStates[KEY]?.leadWorking === true, leadActivityOf(state, KEY)), botOf(state, KEY), chatWakeIn(state, KEY)?.phase];
     };
-    const held = ["Blocked", false, "blocked", "idle", "held"];
+    const held = [blocked.blockedReason, false, "blocked", "idle", "held"];
+    // Known from its failed start alone, before Status says why.
+    const unsaid = ["Blocked", ...held.slice(1)];
     const active = ["Working…", true, "working", "working", "thinking"];
     expect(shown()).toEqual(held);
     session.openChat(KEY);
@@ -125,11 +127,11 @@ describe("Session", () => {
     live({ kind: "starting", text: "Starting", failed: { reason: "Connect a model to start." } });
     expect(shown()[0]).not.toBe("Blocked");
     live({ kind: "starting", text: "Starting", failed: { reason: blocked.blockedReason } });
-    expect(shown()).toEqual(held);
+    expect(shown()).toEqual(unsaid);
     session.leaveChat(KEY);
-    expect(shown()).toEqual(held);
+    expect(shown()).toEqual(unsaid);
     live({ kind: "thinking" });
-    expect(shown()).toEqual(held);
+    expect(shown()).toEqual(unsaid);
     hub.link.frame({ t: "event", seq: 3, at: AT, type: "lead.started", data: { projectRef: REF } });
     await status(false);
     expect(shown()).toEqual(active);

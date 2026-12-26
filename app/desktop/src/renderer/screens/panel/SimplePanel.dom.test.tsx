@@ -13,11 +13,12 @@ import { SimplePanel } from "./SimplePanel";
 vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "linux", fixture: null }));
 const dom = domRoot();
 
-const show = async (items: unknown[], automations: unknown[], more: { state?: object; orders?: unknown[]; waiting?: unknown[]; admin?: boolean; features?: string[]; calls?: Call[] } = {}) => {
+const show = async (items: unknown[], automations: unknown[], more: { prs?: unknown[]; state?: object; orders?: unknown[]; waiting?: unknown[]; admin?: boolean; features?: string[]; calls?: Call[] } = {}) => {
   const state = { projectRef: project, lastSeq: 0, needsYou: false, leadWorking: false, ...more.state };
   const answers: Record<string, unknown> = {
     orders_board: { orders: more.orders ?? [] },
     chat_history: { messages: more.waiting ?? [], moreBefore: false, moreAfter: false, state },
+    pr_list: { prs: more.prs ?? [] },
     checklist_get: { projectRef: project, items, updatedAt: AT },
     automation_list: { automations },
     hub_info: { version: "0.9.0", protocol: 1, busy: [], admin: more.admin ?? false, people: 3, me: { personId: "p_me", name: "Sam", role: more.admin ? "owner" : "member", createdAt: AT } },
@@ -139,4 +140,20 @@ it("dismisses a question the bot asked in its own words, on a hub that can", asy
   act(() => [...dom.host.querySelectorAll<HTMLElement>("section button")].at(-1)?.click());
   await settle();
   expect(calls.filter((c) => c.tool === "chat_ask_dismiss").map((c) => c.input)).toEqual([{ projectRef: project, messageId: "M1", part: 0 }]);
+});
+
+it("lists a change only this person may merge under what needs them, with a way to open it and none to put it away", async () => {
+  const calls: Call[] = [];
+  const pr = (number: number, more: object) => ({ repo: "acme/shop", number, title: `Change ${String(number)}`, state: "open", url: `https://github.com/acme/shop/pull/${String(number)}`, author: { name: "Fleetd" }, review: {}, createdAt: AT, updatedAt: AT, ...more });
+  await show([], [], { calls, features: ["questions_dismiss"], state: { toMerge: 1 }, prs: [pr(7, { queue: { state: "ready", canMerge: true } }), pr(8, { queue: { state: "waiting" } }), pr(6, { state: "merged", queue: { state: "ready", canMerge: true } })] });
+  const [first] = dom.host.querySelectorAll("section");
+  expect(first?.textContent).toBe("Needs youA change to mergeChange 7Open change ");
+  act(() => first?.querySelector("button")?.click());
+  expect(window.location.hash).toContain("acme/shop");
+  expect(window.location.hash).toContain("7");
+  // Nothing asked of GitHub while no change waits.
+  calls.length = 0;
+  await show([], [], { calls });
+  expect(calls.some((c) => c.tool === "pr_list")).toBe(false);
+  expect(dom.host.textContent).not.toContain("A change to merge");
 });

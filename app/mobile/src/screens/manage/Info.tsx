@@ -17,10 +17,10 @@ import { findPinsShown } from "../../messagePins";
 import { DaySheet, FindView, useChatFind } from "./ChatFind";
 import { returnToChat } from "./returnToChat";
 import { listTime } from "../../chatView";
-import { BOT_ADMIN_ONLY, isArchived, mergesOf, repoText, stoppedOf, type ProjectSummary, type TodoItem } from "../../desktop";
+import { BOT_ADMIN_ONLY, isArchived, mergesOf, repoText, stoppedOf, TO_MERGE, yoursToMerge, type ProjectSummary, type TodoItem } from "../../desktop";
 import { everyoneIn } from "../../../../desktop/src/shared/pairing";
 import { heldForMe, heldValue } from "../../botMemory";
-import { mine, needsMe } from "../../lists";
+import { mine, waitingOn } from "../../lists";
 import { keyOf } from "../../projectKey";
 import { shallowEqual, useHubMeta, useHubSelect, useSession, type ChatInfoProps } from "../../hubContext";
 import { space, type, useTheme } from "../../theme";
@@ -178,6 +178,7 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
       machines: s.machines,
       hub: s.hub,
       openItems: s.chatStates[key]?.openItems,
+      toMerge: s.chatStates[key]?.toMerge,
       requests: s.requests,
       orders: s.orders,
       me: s.me,
@@ -209,7 +210,7 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
   const info = useInfo(
     key,
     (part) => (p.simpleMode ? Promise.resolve({}) : readInfo(session, p, Date.now(), { skills: false, dms }, part)),
-    [session, key, dms, live, status, p.simpleMode],
+    [session, key, dms, live, status, p.simpleMode, slice?.toMerge],
   );
   // Back from a screen it pushed: read again unless just read.
   const { reload } = info;
@@ -224,7 +225,9 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
     () => (requests ?? []).filter((request) => request.state === "open" && keyOf(request.projectRef) === key && mine(request, me)),
     [requests, key, me],
   );
-  const waits = useHubSelect((s) => needsMe(s, key));
+  const kind = useHubSelect((s) => waitingOn(s, key)?.kind);
+  // What waits in the chat itself: a change to merge has a line of its own, which opens it, and a block isn't the chat's.
+  const waits = kind !== undefined && kind !== "merge" && kind !== "blocked";
   const memory = (
     <ListRow
       title="Memory"
@@ -305,7 +308,8 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
   const days = useMemo(() => mergesByDay(v?.prs ?? [], now.nowMs), [v?.prs, now.nowMs]);
   const landed = useMemo(() => merges(v?.prs ?? []), [v?.prs]);
   const list = useMemo(() => checklist(v?.checklist ?? [], v?.checklistTruncated), [v?.checklist, v?.checklistTruncated]);
-  const changes = useMemo(() => openChanges(v?.prs ?? []), [v?.prs]);
+  const merging = useMemo(() => ((slice?.toMerge ?? 0) > 0 ? yoursToMerge(v?.prs) : []), [slice?.toMerge, v?.prs]);
+  const changes = useMemo(() => openChanges((v?.prs ?? []).filter((pr) => !merging.includes(pr))), [v?.prs, merging]);
 
   const editIcon = useCallback(() => {
     haptics.tap();
@@ -369,7 +373,7 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
     >
       <Hero project={p} state={botState} stopped={stop?.line} glance={glance} days={days} onBot={editable ? editIcon : undefined} />
 
-      {waits || heldCount > 0 || attention.length > 0 ? (
+      {waits || merging.length > 0 || heldCount > 0 || attention.length > 0 ? (
         <ListSection header="Needs attention" plain>
           {stop !== undefined && canEnd && pending.length === 0 ? (
             <View style={styles.item}><OpenModels stop={stop} /></View>
@@ -380,6 +384,9 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
               onPress={() => navigation.navigate(...returnToChat(key, pending[0] === undefined ? {} : { requestId: pending[0].requestId }))}
             />
           ) : null}
+          {merging.map(({ repo, number, title }) => (
+            <ListRow key={`${repo}#${String(number)}`} title={TO_MERGE} detail={title} onPress={() => navigation.navigate("Pr", { key, repo, number, title })} />
+          ))}
           {heldCount > 0 ? memory : null}
           {attention.map(agentRow)}
         </ListSection>

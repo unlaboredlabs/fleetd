@@ -215,14 +215,27 @@ describe("sending", () => {
     const { fake, layer } = await connected();
     const state = (seq: number, patch: object) => fake.send(chatEvent(seq, "chat.waiting", { projectRef: ref, needsYou: false, leadWorking: false, lastSeq: 2, ...patch }));
     state(9, { toMerge: 1 });
-    expect(row(layer)?.want?.word).toBe("merge");
+    expect(row(layer)?.want?.kind).toBe("merge");
     expect(line(layer)).toBe("A change to merge");
     state(10, { toMerge: 2 });
     expect(line(layer)).toBe("2 changes to merge");
     state(11, { toMerge: 2, needsYou: true });
-    expect(row(layer)?.want?.word).toBe("reply");
+    expect(row(layer)?.want?.kind).toBe("reply");
     state(12, {});
     expect(row(layer)?.want).toBeUndefined();
+  });
+
+  it("a blocked bot's dot is lit only for who can put it right; a usage limit, and a member's row, say it in grey", async () => {
+    const { fake, layer } = await connected();
+    fake.send(chatEvent(9, "chat.waiting", { projectRef: ref, needsYou: false, leadWorking: false, lastSeq: 2 }));
+    const shown = (fix: string | undefined, admin: boolean) => {
+      const p = toSidebar(selectShownProjects(layer.store.getState()), { requests: [], admin, blocked: new Map([[KEY, { why: "devbox is offline", fix }]]) })?.find((x) => x.key === KEY);
+      return [p?.want?.kind, p?.say];
+    };
+    const say = { lead: "Blocked:", text: "devbox is offline" };
+    expect(shown("open_machine", true)).toEqual(["blocked", { ...say, tone: "want" }]);
+    expect(shown("open_machine", false)).toEqual([undefined, say]);
+    expect(shown("resume", true)).toEqual([undefined, say]);
   });
 
   it("a bot stopped until a person acts says why in its row, over all else; its dot is lit only for those who can end it", async () => {
@@ -231,7 +244,7 @@ describe("sending", () => {
     const state = (seq: number, patch: object) => fake.send(chatEvent(seq, "chat.waiting", { projectRef: ref, needsYou: false, leadWorking: false, lastSeq: 2, ...patch }));
     const waitEndedNotice = { label: "The Claude key is out of credit.", tone: "danger", at: "2026-10-19T10:00:00.000Z", stop };
     state(9, { needsYou: true, toMerge: 1, waitEndedNotice });
-    expect(row(layer)?.want?.word).toBe("stopped");
+    expect(row(layer)?.want?.kind).toBe("stopped");
     expect(row(layer)?.say).toMatchObject({ lead: "Stopped:", text: stop.line });
     // A member can't fix the workspace's key: they read it, with no dot.
     state(10, { waitEndedNotice });
