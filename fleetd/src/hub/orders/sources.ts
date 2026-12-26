@@ -1,11 +1,11 @@
 // What the orders board, order_get and agents read of other areas: leads (`leads(hub)`, `leadProfile`), the merge
-// train's changes (`trainChanges`, `trainOf`) and open requests (`openRequests`), from the modules that keep them.
+// train's changes (`trainChanges`) and open requests (`openRequests`), from the modules that keep them.
 import type { Change, HumanRequest, Lead, ProjectRef, ThreadRef } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { openRequests as approvalsOpen } from "../approvals/index.ts";
 import { leadProfile as leadsProfile, leads } from "../leads/index.ts";
 import { threadOf } from "../leads/stored.ts";
-import { changeRecords, type ListFilter, trainChanges as changes, trainOf } from "../train/index.ts";
+import { changeRecords, type ListFilter, trainChanges as changes } from "../train/index.ts";
 
 export { leadState } from "../leads/index.ts";
 
@@ -26,9 +26,6 @@ export const leadProfile = (hub: Hub, r: ProjectRef): string | undefined => lead
 
 /** The train's changes, newest first. */
 export const trainChanges = (hub: Hub, filter: ListFilter): Change[] => changes(hub, filter);
-
-/** Whether the repo has a train. */
-export const hasTrain = (hub: Hub, repo: string): boolean => trainOf(hub, repo) !== undefined;
 
 /** Whether a PR of the order merged (train/records.rs `any_merged`). */
 export const anyMerged = (hub: Hub, r: ProjectRef, workstreamId: string): boolean => changeRecords(hub).anyMerged(r, workstreamId);

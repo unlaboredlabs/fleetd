@@ -10,12 +10,11 @@ import { jobs } from "./index.ts";
 export function register(tools: Registry): void {
   tools.add("job_run", async (hub, caller, input) => {
     requireRole(caller, "operate", input.projectRef.machineId);
-    if (input.bench !== undefined) throw new ToolError("invalid", "Bench jobs require a hosted workspace.");
     return { job: await jobs(hub).run(input.projectRef, input) };
   });
   tools.add("job_show", (hub, caller, input) => {
     requireRole(caller, "read", input.projectRef.machineId);
-    if (input.benchAfter !== undefined) throw new ToolError("invalid", "Bench journals require a hosted workspace.");
+    if (input.benchAfter !== undefined) throw new ToolError("invalid", "Bench jobs are gone. Look the job up without benchAfter.");
     return { job: jobs(hub).show(input.projectRef, "jobId" in input ? input.jobId : undefined, "attemptRef" in input ? input.attemptRef : undefined) };
   });
   tools.add("job_list", (hub, caller, { projectRef }) => {

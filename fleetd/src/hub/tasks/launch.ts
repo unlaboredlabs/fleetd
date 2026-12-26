@@ -45,7 +45,6 @@ export function portError(error: unknown): PortError {
 
 /** A task's thread launch (runtime mode full-access). */
 export type LaunchRequest = {
-  task?: SessionLaunch["task"];
   gitTools?: SessionLaunch["gitTools"];
   chip?: ModelChip;
   steer?: SteerTag;

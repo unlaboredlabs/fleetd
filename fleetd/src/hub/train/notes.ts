@@ -33,8 +33,6 @@ export const CI_SUPERSEDED = "a push to the PR replaced the head its CI ran on; 
 export const CI_CANCELLED = "its CI timed out, then was cancelled, and re-running it didn't finish it";
 export const RESOLVED =
   "enqueued again while its review's findings blocked it: the reviewers recheck all open claims";
-export const RESTARTED =
-  "enqueued again after its reviewers ended without a verdict: the reviewers recheck all open claims";
 export const CI_FINISHED_LATE = "CI finished after the timeout; back in the queue";
 /** A head whose CI timed out, found to be one no CI runs on (D642): nothing was ever going to report. */
 export const NO_CI_REQUEUED = "no CI runs on it, so nothing was ever going to report: back in the queue, it merges on its review alone";

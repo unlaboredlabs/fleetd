@@ -4,7 +4,7 @@
 import { ioMessage } from "../cli/common.ts";
 import { refreshOwnUnit } from "../cli/setup/units.ts";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CAP } from "./wire.ts";
 import { hostToken } from "./actions/calls.ts";
@@ -39,7 +39,6 @@ import { keepIn } from "./runner/kept.ts";
 import { pinSelf } from "./self_exe.ts";
 import { checkSecretSink, deliverSecret, type SecretsContext } from "./secrets/index.ts";
 import { configFor, runnerEnv, SessionService } from "./sessions/index.ts";
-import { benchConfig } from "./sessions/bench.ts";
 import { RealClaude, turnAutoupdaterOff } from "./runner/install.ts";
 import { AGY_LOGINS, LOGINS } from "./runner/login.ts";
 import * as antigravity from "./runner/antigravity.ts";
@@ -68,16 +67,6 @@ import { uploads } from "./uploads.ts";
 import { settingsPath } from "../shared/settings_path.ts";
 import { machineCommand, machineFailure } from "./cmd/machine.ts";
 import type { MachineRun } from "../shared/node_link.ts";
-
-export const NODE_USAGE = `  node join --workspace <url> (--token <token> | --token-file <file|->) --machine <id>
-            [--home <dir>] [--enroll-only] [--claude-config-dir <dir>]
-             enroll this machine with the workspace, then keep its link up (node home default ~/.fleetd/node);
-             --token-file - reads the token from stdin; --enroll-only exits once the workspace has accepted this
-             node; sessions use your own claude setup (~/.claude) unless --claude-config-dir names a
-             dedicated one
-  node run [--home <dir>]
-             keep the link up for a machine that has joined
-`;
 
 /** What the hub's runner answers a command the hub asks it to run on its machine. */
 const runnerNoCommands = (): string =>
@@ -153,53 +142,6 @@ export function machineFingerprint(): string | undefined {
     } catch {}
   }
   return undefined;
-}
-
-type Flags = Record<string, string | true>;
-function parseFlags(argv: string[], known: Set<string>): Flags | string {
-  const flags: Flags = {};
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i]!;
-    if (!arg.startsWith("--")) return `unexpected argument '${arg}'`;
-    const name = arg.slice(2);
-    if (!known.has(name)) return `unknown option '${arg}'`;
-    if (["enroll-only", "mac"].includes(name)) flags[name] = true;
-    else {
-      const value = argv[++i];
-      if (value === undefined) return `option '${arg} <value>' argument missing`;
-      flags[name] = value;
-    }
-  }
-  return flags;
-}
-
-export async function nodeCommand(argv: string[]): Promise<number> {
-  const [sub, ...rest] = argv;
-  const fail = (message: string) => (process.stderr.write(`fleetd: ${message}\n`), 1);
-  if (sub === "join") {
-    const flags = parseFlags(rest, new Set(["hub", "token", "token-file", "machine", "home", "enroll-only", "claude-config-dir", "mac"]));
-    if (typeof flags === "string") return fail(flags);
-    let token = typeof flags.token === "string" ? flags.token : undefined;
-    if (typeof flags["token-file"] === "string")
-      token = (flags["token-file"] === "-" ? await new Response(Bun.stdin.stream()).text() : readFileSync(flags["token-file"], "utf8")).trim();
-    if (typeof flags.hub !== "string" || !token || typeof flags.machine !== "string")
-      return fail("node join needs --workspace, --token (or --token-file) and --machine");
-    return join_({
-      hub: flags.hub,
-      token,
-      machine: flags.machine,
-      home: typeof flags.home === "string" ? flags.home : undefined,
-      enrollOnly: flags["enroll-only"] === true,
-      claudeConfigDir: typeof flags["claude-config-dir"] === "string" ? flags["claude-config-dir"] : undefined,
-      mac: flags.mac === true,
-    });
-  }
-  if (sub === "run") {
-    const flags = parseFlags(rest, new Set(["home"]));
-    if (typeof flags === "string") return fail(flags);
-    return run({ home: typeof flags.home === "string" ? flags.home : undefined });
-  }
-  return fail(`unknown command 'node ${sub ?? ""}'.\nusage:\n${NODE_USAGE}`);
 }
 
 /** `mac`: `--mac`, the agents' Mac (agents_mac), its own screen on. */
@@ -494,24 +436,17 @@ export async function startNode(
   const fleetd = pinSelf(home);
   // The hub's runner reads no claude.env of the machine it runs on: its agents run on the team's Claude account.
   const sessionConfig = configFor(home, config.runner ? home : fleetdDir(), fleetd, boxKey);
-  const bench = benchConfig();
-  if (bench) sessionConfig.bench = bench;
-  if (bench?.offlineSocket && (config.runner || process.platform !== "linux" || enrollToken)) {
-    throw new Error("Offline Bench needs a fresh, pre-enrolled Linux node");
-  }
   // Its sessions' claude is the one their boxes' template installs.
   if (config.runner) sessionConfig.claudeBin = BOX_CLAUDE.path;
   // Hosted boxes too: the sessions re-adopt theirs as they start (node/place/hosted.ts).
-  if (!bench?.offlineSocket && process.platform === "linux" && !isAgentsMac(config)) {
+  if (process.platform === "linux" && !isAgentsMac(config)) {
     setBoxes(o.boxes?.(home, config.machineId, boxKey) ?? new Boxes(home, config.machineId, boxKey));
   }
   // The team's tailnet, through the hub's Tailscale route, for those boxes and for a tailnet MCP server when this
   // machine isn't on the tailnet itself (actions/mcp_tailnet.ts): off until the hub says it is on.
-  if (!bench?.offlineSocket) {
-    setNodeTailnet(new NodeTailnet(config.hub, config.machineId, identity));
-    if (process.platform === "darwin" && isAgentsMac(config) && existsSync(TAILSCALE_APP)) setLocalTailscale(macTailscale(config.hub));
-    await startMcpTailnet();
-  }
+  setNodeTailnet(new NodeTailnet(config.hub, config.machineId, identity));
+  if (process.platform === "darwin" && isAgentsMac(config) && existsSync(TAILSCALE_APP)) setLocalTailscale(macTailscale(config.hub));
+  await startMcpTailnet();
   // Before the sessions' sweeps of what a node before this one left: a dev server a share link keeps stays (share/keep.ts).
   keepIn(join(home, "hosts"));
   const sessions = await SessionService.start(sessionConfig);
@@ -550,7 +485,6 @@ export async function startNode(
     desktopStart: (thread: string) => sessions.desktopStart(thread),
     secretsFor: (thread: string) => sessions.secretsFor(thread),
     hasProject: (projectId: string) => sessions.store.project(projectId) !== undefined,
-    offlineBench: sessions.offlineBench,
   }));
   if (process.platform === "darwin" && isAgentsMac(config)) syncIdleSaver(home, config);
   registerAreas(node);
@@ -564,7 +498,7 @@ export async function startNode(
   // Playwright's Chrome and agent-browser, installed in the background where they are missing (Rust Broker::start).
   // The hub's runner wants agent-browser for its agents and ffmpeg for their recordings too; it launches no Chrome.
   // No switch turns browsers off (an older node.json's `browser.enabled` is ignored).
-  if (!sessions.offlineBench && !isAgentsMac(config)) broker(node).prepare();
+  if (!isAgentsMac(config)) broker(node).prepare();
   // A hosted agent's browser runs in its box (place/box_screens.ts), on the box's network and files.
   broker(node).boxed = (thread) => {
     const b = boxOf(thread);
@@ -595,8 +529,7 @@ export async function startNode(
         }
       : {}),
   };
-  const stopSocket = sessions.offlineBench ? () => {} : await serveLeadSocket(leadSocketPath(home), leadHooks);
-  if (sessions.offlineBench) sessions.config.benchHooks = leadHooks;
+  const stopSocket = await serveLeadSocket(leadSocketPath(home), leadHooks);
   // A hosted box's node.sock calls are answered as this machine's own are, as the box's session.
   boxes()?.wire({ lead: leadHooks });
   // Where each live session runs: the hub's slot board counts hosted boxes, held or idle, by it.
@@ -634,7 +567,6 @@ export async function startNode(
   const logFailed = (what: string) => (error: unknown) => console.warn(`${new Date().toISOString()} WARN ${what} failed: ${String((error as Error)?.message ?? error)}`);
 
   const handle = (frame: HubFrame, ctx: LinkContext): void => {
-    if (sessions.offlineBench && !["session_call", "lead_result", "spans_ack"].includes(frame.t)) return;
     const refused = relay.toolOnly ? refusedOnMac(frame) : undefined;
     if (refused) return ctx.send(refused);
     // An idle session's row is in the file only: brought in before what asks for it, in the order asked.

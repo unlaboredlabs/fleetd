@@ -43,16 +43,12 @@ test("a container sees only the session's own worktree, read-only", () => {
 
 /** What a node fetches as it starts, with every download refused: a process of its own, as a node is, with nothing on
  * its PATH and its home and the user's in a scratch folder. */
-async function fetchedAtStart(privateBench: boolean): Promise<string[]> {
+async function fetchedAtStart(): Promise<string[]> {
   const home = scratch();
   const empty = join(home, "bin");
   mkdirSync(empty);
   const src = join(import.meta.dir, "../src/node");
   const child = Bun.spawn([process.execPath, "-e", `
-    import { mock } from "bun:test";
-    const bench = await import(${JSON.stringify(join(src, "sessions/bench.ts"))});
-    mock.module(${JSON.stringify(join(src, "sessions/bench.ts"))}, () => ({ ...bench, benchConfig: () => (${privateBench}
-      ? { profile: bench.PRIVATE_GIT, offlineSocket: "/nonexistent/gate.sock", projects: new Map(), exchange: async () => ({ ok: true }) } : undefined) }));
     const fetched = [];
     globalThis.fetch = async (url) => { fetched.push(String(url)); throw new Error("no downloads in tests"); };
     const { startNode } = await import(${JSON.stringify(join(src, "index.ts"))});
@@ -66,8 +62,6 @@ async function fetchedAtStart(privateBench: boolean): Promise<string[]> {
   return await Bun.file(join(home, "fetched")).json();
 }
 
-test.skipIf(process.platform !== "linux" || process.arch !== "x64")("a private benchmark's node fetches nothing as it starts; another prepares the desktops' ffmpeg", async () => {
-  const [bench, ordinary] = await Promise.all([fetchedAtStart(true), fetchedAtStart(false)]);
-  expect(bench).toEqual([]);
-  expect(ordinary).toContainEqual(expect.stringContaining("ffmpeg"));
+test.skipIf(process.platform !== "linux" || process.arch !== "x64")("a node prepares the desktops' ffmpeg as it starts", async () => {
+  expect(await fetchedAtStart()).toContainEqual(expect.stringContaining("ffmpeg"));
 });

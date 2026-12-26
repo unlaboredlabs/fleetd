@@ -74,7 +74,7 @@ test("a partner that cannot start wakes the lead while the integration owner run
   hub.db.conn.query("INSERT INTO project_env VALUES (?,?, 'SPEED_SPLIT_WORK','plain','1',NULL,1,?)").run(P.machineId, P.projectId, AT);
   const launch = ports.launch;
   ports.launch = async (machine, request) => {
-    if (request.task?.taskId === "T2") throw new PortError(false, "worktree failed");
+    if (request.worktree?.branch?.startsWith("fleetd/T2-")) throw new PortError(false, "worktree failed");
     return launch(machine, request);
   };
   const owner = await spawn("Client", "write", { paths: input.paths, split: input.split });

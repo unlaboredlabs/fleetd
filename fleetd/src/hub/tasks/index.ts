@@ -36,7 +36,6 @@ import { bindReviewers, orderChips, requireChip } from "../leads/chips.ts";
 import { RESUME_REFUSED, signedOutRefusal, type WorktreeBase } from "../../shared/sessions.ts";
 import { jsPrefix } from "../../shared/text.ts";
 import type { Hub } from "../api/hub.ts";
-import { benchBranch, offlineBench } from "../train/bench.ts";
 import { approvals } from "../approvals/index.ts";
 import { chat } from "../chat/index.ts";
 import { profiles } from "../projects/profiles.ts";
@@ -65,7 +64,7 @@ import * as baseOf from "./base.ts";
 import { Breakers, type Opened, type Paused, QUIET_MS, WINDOW_MS } from "./breaker.ts";
 import * as duplicates from "./duplicates.ts";
 import { Lock, Notify } from "./lock.ts";
-import { type BranchPrError, holdsPr, ORIGIN_TIMEOUT_SEC, PR_ACTIONS, PR_LOOKUP_GIVE_UP_MS, PR_LOOKUP_TIMEOUT_MS, privateTaskPr, shortRemote, taskPrUrl } from "./pr.ts";
+import { type BranchPrError, holdsPr, ORIGIN_TIMEOUT_SEC, PR_ACTIONS, PR_LOOKUP_GIVE_UP_MS, PR_LOOKUP_TIMEOUT_MS, shortRemote, taskPrUrl } from "./pr.ts";
 import { decideAnnounceOnly, isAnnounceOnly, MAX_ANNOUNCE_CONTINUES } from "./announce.ts";
 import { decideUnarmedWait, isUnarmedWait, MAX_UNARMED_WAIT_CONTINUES } from "./waiting.ts";
 import { openCiWaits } from "./ci_wait.ts";
@@ -93,7 +92,6 @@ import {
   briefText,
   GITHUB_BACK,
   GITHUB_DOWN,
-  oneLine,
   renderTaskPrompt,
   resultText,
   runsOn as runsOnLine,
@@ -555,7 +553,7 @@ export class Tasks {
     if (task.helperOf !== undefined && baseBranch === undefined) {
       throw new StartError(false, `a helper needs a worktree of its own: update ${checkout.machineId}, or ${workspaceRoot} has no commits yet`);
     }
-    const branch = write ? offlineBench(this.hub) ? benchBranch(task.taskId) : branchFor(policy.branchPrefix, task.taskId, task.title) : undefined;
+    const branch = write ? branchFor(policy.branchPrefix, task.taskId, task.title) : undefined;
     const elsewhere = write ? this.elsewhereFor(task) : [];
     const set = prompts(this.hub.db).current(r);
     const canAskLead = task.helperOf === undefined && task.screens === undefined;
@@ -563,9 +561,8 @@ export class Tasks {
     // A check on screens reads its order's steps, hidden ones too, and nothing else of it: no brief.
     const git = gitTools(this.reposOf(r), task);
     const noCi = write && baseBranch !== undefined
-      ? offlineBench(this.hub) !== undefined ||
-        (this.ports.repoWithoutCi !== undefined &&
-          (await within(BIND_WAIT_MS, this.ports.repoWithoutCi(r, task.repoId, baseBranch, branch).catch(() => false))) === true)
+      ? this.ports.repoWithoutCi !== undefined &&
+        (await within(BIND_WAIT_MS, this.ports.repoWithoutCi(r, task.repoId, baseBranch, branch).catch(() => false))) === true
       : false;
     const rendered = task.screens
       ? { first: `${task.prompt}\n\n${stepsPart(proofSteps(this.hub, task.workstreamId))}`, system: memory.text }
@@ -584,17 +581,11 @@ export class Tasks {
           ...(write && task.helperOf === undefined && cheapHelpersOn(this.db, r) ? { helpers: true } : {}),
           ...(noCi ? { noCi: true } : {}),
         });
-    if (offlineBench(this.hub)) {
-      const bench = "\n## Offline Bench\nUse the pinned local checkout. No GitHub, remote Git, web or external tools. These transport rules replace all instructions to fetch, push, open PRs, use CI or post externally. Keep all required local checks. A writer ends each ready turn with one clean local commit on the assigned tip; protected control publishes it and repairs to the same PR. No stacking or rewriting history.";
-      rendered.system += bench;
-      if (memory.personal) memory.personal.trailing += bench.length;
-    }
     let prompt = rendered.first;
     if (handoff !== undefined) prompt = `${prompt}\n\n${handoff}`;
     const from = handoff !== undefined && task.threadRef?.machineId === checkout.machineId ? task.threadRef?.threadId : undefined;
     const chip = TaskRecords.modelChip(this.db, task.taskId);
     const { threadId, base } = await this.ports.launch(checkout.machineId, {
-      task: { taskId: task.taskId, attempt: task.attempt, ...(task.helperOf ? { parentTaskId: task.helperOf } : {}) },
       ...(chip ? { chip } : {}),
       projectId: checkout.projectId,
       projectRef: r,
@@ -1098,8 +1089,8 @@ export class Tasks {
           ? COMPACT
           : pending(start.recovering && task.recovery ? recoverNote(this.hub, thread, recoverFields(task.recovery, did)) : undefined);
         if (!start.compact && !stored.monitorRunId) steer = this.ports.takeHeld(task.taskId, thread, id, message);
-        if (steer) await this.ports.sendSteer(thread, message, id, steer, task.attempt);
-        else await this.ports.send(thread, message, id, task.attempt);
+        if (steer) await this.ports.sendSteer(thread, message, id, steer);
+        else await this.ports.send(thread, message, id);
         // The node runs a send under the run id its request id gives.
         this.continuing.set(task.taskId, [sendRunId(thread, id), this.now()]);
         started = { thread };
@@ -1871,11 +1862,6 @@ export class Tasks {
 
   /** A writer's PR, or undefined when the node or the host couldn't say yet. */
   private async lookUpPr(task: Task): Promise<Lookup | undefined> {
-    const bench = offlineBench(this.hub);
-    if (bench?.privateGit) {
-      const pr = privateTaskPr(bench, task);
-      return pr ? { pr } : {};
-    }
     const texts: string[] = [];
     if (task.threadRef) {
       const actions = (await within(PR_LOOKUP_TIMEOUT_MS, this.ports.actionTexts(task.threadRef, PR_ACTIONS))) ?? [];
@@ -3082,11 +3068,6 @@ export class Tasks {
   /** The task's whole final result, when its `result.tail` cuts it. */
   fullResult(taskId: TaskId): string | undefined {
     return TaskRecords.fullResult(this.db, taskId);
-  }
-
-  /** The task whose agent runs in `thread`, if one does. */
-  taskOfThread(thread: ThreadRef): Task | undefined {
-    return TaskRecords.byThread(this.db, thread)?.task;
   }
 
   /** A task's agent asks its lead (`ask_lead`): the lead is woken with the question; `message_agent` answers. */

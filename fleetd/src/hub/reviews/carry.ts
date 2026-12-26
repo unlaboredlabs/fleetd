@@ -26,7 +26,3 @@ export const carries = (outcome: Rebase) => outcome.kind === "unchanged";
 
 /** The conflicting files as `review_rebases.files` keeps them: one a line. */
 export const filesOf = (outcome: Rebase) => (outcome.kind === "conflicts" ? outcome.files.join("\n") : "");
-
-/** An outcome as `review_rebases` keeps it, read back. */
-export const outcomeOfRow = (outcome: string, files: string): Rebase =>
-  outcome === "unchanged" ? { kind: "unchanged" } : outcome === "conflicts" ? { kind: "conflicts", files: files.split("\n").filter(Boolean) } : { kind: "changed" };

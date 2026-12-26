@@ -7,7 +7,6 @@ import { repoKeyOf, repoOfKey } from "../../shared/git_host.ts";
 import type { AiModel, Brief, Change, KnownHubEventType, Merger, MergeMode, ProjectRef, RiskRules, Task, UserStep, Workstream } from "../../shared/contracts.ts";
 import { CAP_COMMIT_DIFF } from "../../shared/node_link.ts";
 import type { Hub } from "../api/hub.ts";
-import { offlineBench } from "./bench.ts";
 import { leadWakes, trainLine } from "../api/leads.ts";
 import type { ReviewLimitNotice } from "../api/lead_lines.ts";
 import { chat } from "../chat/index.ts";
@@ -372,7 +371,6 @@ export class HubHost implements TrainHost {
   }
 
   offeredModels(_r?: ProjectRef, workstreamId?: string): AiModel[] {
-    if (offlineBench(this.hub)?.privateGit) return [{ id: "gpt-6.3-astra", name: "Astra", company: "openai", efforts: ["medium"], defaultEffort: "medium" }];
     const all = offered(this.hub);
     if (workstreamId === undefined) return all;
     return all.filter((m) => orderRefusal(this.hub.db, m.id, workstreamId) === undefined);
@@ -470,8 +468,6 @@ export class HubHost implements TrainHost {
   }
 
   githubRepos(r: ProjectRef): [string, ProjectRef][] {
-    const target = offlineBench(this.hub)?.privateGit;
-    if (target) return seams.sameRef(r, target.project) ? [[target.slug, target.project]] : [];
     try {
       return seams
         .reposOf(this.hub.db.conn, r)
@@ -486,8 +482,6 @@ export class HubHost implements TrainHost {
   }
 
   repoProjects(repo: string): ProjectRef[] {
-    const target = offlineBench(this.hub)?.privateGit;
-    if (target) return repo === target.slug ? [target.project] : [];
     try {
       const seen = new Set<string>();
       return seams
@@ -506,13 +500,11 @@ export class HubHost implements TrainHost {
   }
 
   landingsWatched(repo: string, base: string): boolean {
-    if (offlineBench(this.hub)?.privateGit) return false;
     return this.hub.peek<WorkPort>("work")?.watches({ repoKey: repoKeyOf(repo), base }) ?? false;
   }
 
   /** The machine of a repo's checkout, by name, ready to be asked; throws why it can't be. */
   private checkoutMachine(checkout: ProjectRef): string {
-    if (offlineBench(this.hub)) throw new Error("Offline Bench: the train cannot run node commands");
     const m = checkout.machineId;
     const name = seams.machine(this.hub.db.conn, m)?.name ?? m;
     if (seams.link(this.hub).linkId(m) === undefined) throw new Error(`${name}, where the repo's checkout is, is offline`);

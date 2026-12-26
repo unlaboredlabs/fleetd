@@ -3,7 +3,7 @@
 // remote. A URL is never taken for being the last one in the text. Also the remote forms of fleetd-contracts'
 // projects.rs (`short_remote`, `github_repo`) that the lookup reads.
 import { hostOf, onePrUrl, parsePrUrl, parseRepo, prUrl, repoKeyOf, shortRemote } from "../../shared/git_host.ts";
-import type { ProjectRef, ProjectRepo, Task } from "../../shared/contracts.ts";
+import type { ProjectRepo } from "../../shared/contracts.ts";
 import { rateLimited } from "../train/budget.ts";
 import { prUrls } from "./render.ts";
 
@@ -72,19 +72,6 @@ export function taskPrUrl(host: string | undefined | Error, remote: string | und
   if (remote === undefined) return undefined;
   const url = prUrls(texts).findLast((url) => onRemote(url, remote));
   return url === undefined ? undefined : onePrUrl(url);
-}
-
-type PrivatePublication = {
-  privateGit: { order: string; project: ProjectRef; branch: string } | undefined;
-  privatePr: string | undefined;
-};
-
-export function privateTaskPr(bench: PrivatePublication, task: Pick<Task, "kind" | "projectRef" | "workstreamId" | "taskId" | "branch">) {
-  const target = bench.privateGit;
-  if (target && task.kind === "write" && task.workstreamId === target.order && task.projectRef.machineId === target.project.machineId &&
-      task.projectRef.projectId === target.project.projectId && task.branch === target.branch && target.branch === `fleetd/${task.taskId}-bench`) {
-    return bench.privatePr;
-  }
 }
 
 /** A host's non-2xx answer to a branch's PR lookup: a 5xx, a rate limit or no status is worth asking again. */

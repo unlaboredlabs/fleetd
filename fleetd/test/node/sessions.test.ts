@@ -166,6 +166,25 @@ test("a prompt under full access is answered by the node; one under approval wai
   expect(summary("s3")?.pendingPermission).toBeUndefined();
 });
 
+test("a session an older node ran for the benchmark that is gone is read and carries on as an ordinary one", async () => {
+  const sessionId = "devbox-old-bench";
+  await ok("launch", { sessionId, projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, runId: "first", prompt: "hello" });
+  await until("the first turn", () => summary(sessionId)?.latestRun?.status === "completed");
+  const bench = { generation: "g1", task: { taskId: "T1", attempt: 2 }, ready: true };
+  const row = service.store.session(sessionId)!;
+  row.local.bench = bench;
+  service.store.commit(row, [], false);
+  await service.shutdown();
+  service = await SessionService.start(config());
+  service.attach((frame) => frames.push(frame));
+  await ok("subscribe", { caughtUp: true });
+  expect(service.store.session(sessionId)?.local.bench).toEqual(bench);
+  await ok("send", { sessionId, runId: "second", text: "carry on" });
+  await until("the second turn", () => summary(sessionId)?.latestRun?.id === "second" && summary(sessionId)?.latestRun?.status === "completed");
+  expect(summary(sessionId)?.latestAssistantTail).toBe("ok: carry on");
+  await ok("stop", { sessionId });
+});
+
 for (const relay of [false, true, "upgrade"]) test(`an adopted legacy Codex host separates a boundary send in both directions (relay: ${relay})`, async () => {
   const sessionId = `devbox-legacy-${relay}`;
   await ok("project_upsert", { projectId: "p1", title: "demo", workspaceRoot: repo });

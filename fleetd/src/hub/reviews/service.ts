@@ -35,7 +35,7 @@ import { assignMustFixIds, buildCouncil, followupTitle, toStoredFinding, type St
 import { getCouncil, listFollowups, listRounds, putRound, recordChoice, type RecordedChoice, recordFollowup, reviewCommentUrl, setNeedsYou, setSnapshot } from "./council_store.ts";
 import { prKey, type ReviewVerdict } from "./verdict_input.ts";
 
-export { carries, carryOutcome, filesOf, outcomeOfRow, type Rebased } from "./carry.ts";
+export { carries, carryOutcome, filesOf, type Rebased } from "./carry.ts";
 
 /** Recorded as the spawner of review tasks and the sender of findings. */
 export const REVIEWS_BY = "hub:reviews";
@@ -44,9 +44,6 @@ export const BLOCKED = "waiting for a new head: ";
 const NO_WRITER = "No writer for this PR. Choose fix to take responsibility for arranging the fix, or request an independent recheck.";
 const LANDED_MAX = 100;
 const OUT_OF_CREDIT = /credit balance is too low|out of credits?\b|no credits? left|insufficient[_ ]quota|exceeded your current quota|billing_hard_limit|spend_limit|HTTP 402/iu;
-
-/** Hard round limit before stopping and asking via `needs-you` (`review_choose`). */
-export const CAP_ROUNDS = MAX_ROUNDS;
 
 export const FOLLOWED = ["review.verdict", "task.completed", "task.failed", "task.cancelled"];
 
@@ -155,7 +152,6 @@ export class Reviews implements ReviewGate {
 
   /** Reads people's reviews on every train's PRs that are due, and acts on what each read found. */
   async peoplePass(): Promise<void> {
-    if (this.train.options.bench) return;
     for (const t of this.train.records.trains()) {
       if (!(await this.people.read(t.repo, FRESH_MS))) continue;
       for (const change of this.train.records.inTrain(t.repo, WATCHED)) {
@@ -203,7 +199,6 @@ export class Reviews implements ReviewGate {
   }
 
   private async unlessHeld(change: Change, v: Verdict): Promise<Verdict> {
-    if (this.train.options.bench) return this.unlessScreens(change, v);
     await this.people.read(change.repo, FRESH_MS);
     const open = this.people.open(change.prUrl);
     if (open.length === 0) return this.unlessScreens(change, v);
@@ -346,7 +341,6 @@ export class Reviews implements ReviewGate {
   }
 
   private async carry(change: Change, run: Run): Promise<boolean> {
-    if (this.train.options.bench) return false;
     if (!run.settled || !this.approved({ ...change, patchId: run.patchId, headSha: run.headSha }, run) || openFindings(run).length) return false;
     if (run.headSha === change.headSha) return false;
     let compared;
@@ -522,8 +516,7 @@ export class Reviews implements ReviewGate {
       earlierMustFixes: run.earlier.map(f => `${f.id}: ${findingText(asFinding(f), undefined)}`).join("\n"),
       noCi,
     }) + (run.reason ? `\nReassess the open findings independently. The lead asks: ${run.reason}` : "");
-    const normal = run.candidate ? candidatePrompt(instructions, run.headSha, run.candidate) : instructions;
-    const prompt = this.train.options.bench?.review(change, normal) ?? normal;
+    const prompt = run.candidate ? candidatePrompt(instructions, run.headSha, run.candidate) : instructions;
     await Promise.all(fresh.map(async slot => {
       const company = companyOf(slot.model);
       const bind = (id: string) => {
@@ -572,7 +565,7 @@ export class Reviews implements ReviewGate {
       for (const id of retired) this.db.query("UPDATE review_tasks SET role = 'superseded' WHERE task_id = ?").run(id);
       this.save(change, run);
     })();
-    if (!this.train.options.bench) this.posting = this.posting.then(() => hostApi(this.train, change.repo).commentOnce(change.repo, change.prNumber, notices.join("\n")))
+    this.posting = this.posting.then(() => hostApi(this.train, change.repo).commentOnce(change.repo, change.prNumber, notices.join("\n")))
       .catch(error => console.warn(`reviews: substitution not posted: ${error}`));
     await this.retire(change, run);
     return true;
@@ -589,7 +582,7 @@ export class Reviews implements ReviewGate {
       const verdict: ReviewVerdict = JSON.parse(row.data);
       if (!Array.isArray(verdict.findings)) continue;
       const notes = await unchangedFindings(verdict.findings, run.previous, run.headSha,
-        (path, sha) => this.train.options.bench?.reviewFile(sha, path) ?? hostApi(this.train, change.repo).reviewFile(change.repo, path, sha));
+        (path, sha) => hostApi(this.train, change.repo).reviewFile(change.repo, path, sha));
       slot.scope = { reportId: row.n, notes };
       updated = true;
       if (!notes.length) continue;
@@ -643,18 +636,8 @@ export class Reviews implements ReviewGate {
     return verdict;
   }
 
-  private async reports(change: Change, run: Run, slots = run.slots) {
-    const reports: LaneVerdict[] = [];
-    for (const slot of slots) {
-      const verdict = this.report(run, slot);
-      if (!verdict) continue;
-      if (this.train.options.bench) {
-        const blocked = verdict.findings.some(f => f.severity === "blocking" && !f.outOfScope) || verdict.resolved?.some(a => a.status === "open");
-        await this.train.options.bench.acceptReview(change, verdict.taskId, slot.reportId!, !!blocked);
-      }
-      reports.push(verdict);
-    }
-    return reports;
+  private reports(run: Run, slots = run.slots): LaneVerdict[] {
+    return slots.map(slot => this.report(run, slot)).filter(verdict => verdict !== undefined);
   }
 
   /** Dispatch off the review lock. A cold lead may need a machine; other PRs must not wait for it.
@@ -699,9 +682,9 @@ export class Reviews implements ReviewGate {
     if (change.lastError?.startsWith(NEEDS_YOU_PREFIX)) this.note(change.changeId, "Review in progress.");
   }
 
-  private async refreshFailure(change: Change, run: Run) {
+  private refreshFailure(change: Change, run: Run) {
     if (run.pending?.kind !== "failure" || !run.slots.some(slot => slot.waiting)) return;
-    await this.reports(change, run, run.slots.filter(slot => slot.waiting));
+    this.reports(run, run.slots.filter(slot => slot.waiting));
     const why = failureWhy(run);
     if (why !== run.pending.why) {
       this.notified.delete(change.changeId);
@@ -801,7 +784,7 @@ export class Reviews implements ReviewGate {
       const { action, groups, reason } = input;
       let next = run;
       const stopped: string[] = [];
-      await this.refreshFailure(change, run);
+      this.refreshFailure(change, run);
       if (pending !== run.pending) {
         this.train.kick(change.repo);
         throw new ToolError("invalid", "This request is no longer open. Read review_read again.");
@@ -1024,7 +1007,7 @@ export class Reviews implements ReviewGate {
       const screens = await this.screens.hold(change);
       if (waiting) run.candidate.waitingSince ??= this.nowMs();
       if (screens === "wait" || (waiting && this.nowMs() - run.candidate.waitingSince! < this.train.options.ciTimeoutMs)) {
-        if (open.length) await this.preview(change, run, await this.reports(change, run));
+        if (open.length) await this.preview(change, run, this.reports(run));
         this.save(change, run);
         return;
       }
@@ -1159,11 +1142,11 @@ export class Reviews implements ReviewGate {
     if (!this.current(change)) return { kind: "pending" };
     change = this.withWriter(change, run);
     this.retryLegacyRefusals(change, run);
-    await this.refreshFailure(change, run);
+    this.refreshFailure(change, run);
     if (run.pending?.kind === "failure") await this.substitute(change, run);
     if (!this.current(change)) return { kind: "pending" };
     if (run.candidate && run.pending?.kind === "failure") {
-      await this.preview(change, run, await this.reports(change, run));
+      await this.preview(change, run, this.reports(run));
       if (!this.current(change)) return { kind: "pending" };
       this.save(change, run);
     }
@@ -1173,12 +1156,12 @@ export class Reviews implements ReviewGate {
       else {
         await this.startSlots(change, run);
         if (!this.current(change)) return { kind: "pending" };
-        let reports = await this.reports(change, run);
+        let reports = this.reports(run);
         while (await this.substitute(change, run)) {
           if (!this.current(change)) return { kind: "pending" };
           await this.startSlots(change, run);
           if (!this.current(change)) return { kind: "pending" };
-          reports = await this.reports(change, run);
+          reports = this.reports(run);
         }
         if (run.candidate && reports.length && reports.length < run.slots.length) {
           await this.preview(change, run, reports);
@@ -1418,7 +1401,6 @@ export class Reviews implements ReviewGate {
   }
 
   private postText(change: Change, sha: string, blocking: number, nonBlocking: number, summary: string): void {
-    if (this.train.options.bench) return;
     this.posting = this.posting.then(async () => {
       try {
         await postVerdict(hostApi(this.train, change.repo), this.db, change, { sha, blocking, nonBlocking, summary });
