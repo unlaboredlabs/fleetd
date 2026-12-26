@@ -2,6 +2,8 @@
 // `words` reads into terms, how text folds for matching (SQLite's unicode61 tokenizer with remove_diacritics 2),
 // what a message holds for `has`, and a hit's one line with its marks.
 import type { AttachmentRef, ChatFindHas } from "../../shared/contracts.ts";
+import { clipChars as cut } from "../../shared/text.ts";
+export { cut };
 
 /** The hits a page holds unless told, and at most. */
 export const FIND_LIMIT = 20;
@@ -150,12 +152,6 @@ export function marksOf(text: string, terms: Term[]): [number, number][] {
 export function firstLine(m: { text: string; attachments?: AttachmentRef[] }): string {
   const line = shownText(m.text).split("\n").map((l) => l.trim()).find((l) => l !== "") ?? m.attachments?.[0]?.name ?? "";
   return cut(line, LINE_CHARS);
-}
-
-/** `text` at most `max` characters (code points), `…` in place of the rest. */
-export function cut(text: string, max: number): string {
-  const chars = [...text];
-  return chars.length <= max ? text : `${chars.slice(0, max - 1).join("")}…`;
 }
 
 /**

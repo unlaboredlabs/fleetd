@@ -2,6 +2,7 @@
 // bytes fit which type, the extension a name gets, and text kept as UTF-8. The text conversion runs on chunks, so a
 // 25 MiB CSV is re-encoded on its way to disk rather than held whole.
 import type { AttachmentMime, KnownAttachmentMime } from "../../shared/contracts.ts";
+import { concat } from "../../shared/bytes.ts";
 
 export const KNOWN: readonly KnownAttachmentMime[] = [
   "image/png",
@@ -235,16 +236,6 @@ function cp1252(bytes: Uint8Array): Uint8Array {
       out.set(c, at);
       at += c.length;
     }
-  }
-  return out;
-}
-
-export function concat(...parts: Uint8Array[]): Uint8Array {
-  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-  let at = 0;
-  for (const p of parts) {
-    out.set(p, at);
-    at += p.length;
   }
   return out;
 }

@@ -12,6 +12,8 @@ import type { McpOauth, McpServer, ToolAction, ToolPolicy, ToolPreview } from ".
 import { redact } from "../../shared/redact.ts";
 import { type AskingServer, PENDING_INPUT_MAX } from "../../shared/sessions.ts";
 import { GOOGLE_TOOLS, googleAction, googleAsks, googlePolicy } from "../google/tools.ts";
+import { ellipsize as clipUtf16 } from "../../shared/text.ts";
+export { clipUtf16 };
 
 export type Never = "money" | "trading" | "accounts" | "credential";
 export type Rule = { read: true } | { ask: ToolAction } | { blocked: Never };
@@ -580,17 +582,6 @@ export function runsUnasked(toolName: string, input: unknown, asking: AskingServ
   if (input === undefined || (JSON.stringify(input)?.length ?? Infinity) > PENDING_INPUT_MAX) return false;
   const said = verdict(toolName, input, asking, true);
   return said !== undefined && "allow" in said;
-}
-
-/** `text` cut to `max` UTF-16 units, ending in `…` when cut. */
-export function clipUtf16(text: string, max: number): string {
-  if (text.length <= max) return text;
-  let out = "";
-  for (const c of text) {
-    if (out.length + c.length > Math.max(0, max - 1)) break;
-    out += c;
-  }
-  return `${out}…`;
 }
 
 function previewWithText(server: string, tool: string, act: ToolAction, inputText: string): ToolPreview | undefined {

@@ -33,7 +33,7 @@ import { seal } from "../../shared/sealed_box.ts";
 import { store } from "../store/hub_store.ts";
 import { changeControl, unknownMachine, unknownProject } from "../browser/tools.ts";
 import { get } from "../browser/store.ts";
-import { sleep } from "../browser/thumbs.ts";
+import { pause as sleep } from "../serve/every.ts";
 import { type Build, builds, type Found, openDone, PIECE, sealCall } from "./builds.ts";
 import { cancel, hostSession } from "./calls.ts";
 import { isAgentsMac } from "./mac.ts";

@@ -44,6 +44,7 @@ import { PROTOCOL as HOST_PROTOCOL } from "../../node/runner/host.ts";
 import { pause } from "../serve/every.ts";
 import { death } from "../leads/cut_off.ts";
 import { isoMs } from "../store/time.ts";
+import { jsPrefix as head } from "../../shared/text.ts";
 
 /**
  * How long a node waits by default for what its restart would cut off (a live session, a project mid-step, an approved
@@ -269,17 +270,6 @@ export type Refused = { kind: "not_wired" } | { kind: "nothing_to_retry" } | { k
 
 /** The part has its result. */
 export const settled = (s: UpdateState) => s !== "waiting" && s !== "downloading" && s !== "restarting";
-
-/** `head_text`: at most `max` UTF-16 units, never cut inside a pair. */
-function head(text: string, max: number): string {
-  if (text.length <= max) return text;
-  let out = "";
-  for (const c of text) {
-    if (out.length + c.length > max) break;
-    out += c;
-  }
-  return out;
-}
 
 const hhmm = (ms: number) => {
   const d = new Date(ms);

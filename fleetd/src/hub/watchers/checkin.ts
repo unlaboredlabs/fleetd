@@ -8,6 +8,7 @@
 import type { AutomationWatch } from "../../shared/contracts.ts";
 import { isoMs, parseMs } from "../store/time.ts";
 import type { Evidence } from "./rules.ts";
+import { charLine as oneLine } from "../../shared/text.ts";
 
 export const CHECKIN = "checkin";
 /** The check-in's one frequency: daily, at 09:00 in its zone (`EVERY_CRON.day`). */
@@ -46,11 +47,6 @@ const PROMISE =
 
 /** Whether a lead message promises a later step. */
 export const promises = (text: string) => PROMISE.test(text);
-
-const oneLine = (s: string, max: number) => {
-  const chars = [...s.split(/\s+/).filter(Boolean).join(" ")];
-  return chars.length > max ? `${chars.slice(0, max - 1).join("")}…` : chars.join("");
-};
 
 /** "Tue 24 Nov, 2 d ago": a fact's time as the session reads it. */
 function ago(now: number, at: string): string {

@@ -10,17 +10,13 @@ import { type Ended, renderEvent } from "../leads/events.ts";
 import { stepsLines } from "../leads/steps_text.ts";
 import type { PromptSet } from "../prompts/set.ts";
 import { line as baseLine } from "./base.ts";
+import { oneLine } from "../../shared/text.ts";
+export { oneLine };
 
 export { writerBase } from "../../shared/lean_writer.ts";
 
 export const TAIL_MAX = 2000;
 const REFS = "Refs: ";
-
-/** The text on one line, whitespace runs one space; cut to `max` units with "…" last. */
-export function oneLine(text: string, max: number): string {
-  const flat = text.split(/\s+/).filter(Boolean).join(" ");
-  return flat.length > max ? `${jsPrefix(flat, max - 1)}…` : flat;
-}
 
 const PR_URL = /https?:\/\/[^\s"'<>()]+?\/(?:pull|pulls|pull-requests|pullrequest|merge_requests)\/[0-9]+/g;
 

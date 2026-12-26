@@ -12,7 +12,8 @@ import { live } from "./live.ts";
 import { events } from "../store/events.ts";
 import { link } from "../link/index.ts";
 import { endOutlived, prune, relinkBrowserPolicies, sweepLost, tellNodes, type Told } from "./store.ts";
-import { run as runThumbs, sleep } from "./thumbs.ts";
+import { run as runThumbs } from "./thumbs.ts";
+import { pause as sleep } from "../serve/every.ts";
 
 export function start(hub: Hub): void {
   const nodes = link(hub);

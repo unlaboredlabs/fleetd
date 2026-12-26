@@ -4,6 +4,7 @@
 // the Mac's key holding the step, when it was made, a nonce the Mac takes only once and a fresh key for the answer,
 // so only the agent's node opens what comes back. A step or an answer may carry raw bytes after its JSON (a piece of
 // a file), so large pushes and pulls go without base64.
+import { concat } from "../../shared/bytes.ts";
 import { seal, secretbox, secretboxOpen } from "../../shared/sealed_box_core.ts";
 import type { ScreenControl } from "../../shared/contracts.ts";
 import type { McpToolError } from "../../shared/screens_wire.ts";
@@ -67,12 +68,6 @@ export type Envelope = { thread: string; atMs: number; nonce: string; answerKey:
 export type Answer = { done?: Done; error?: McpToolError };
 
 const encoder = new TextEncoder();
-const concat = (a: Uint8Array, b: Uint8Array) => {
-  const out = new Uint8Array(a.length + b.length);
-  out.set(a);
-  out.set(b, a.length);
-  return out;
-};
 
 /** A step and the raw bytes after its JSON, sealed to the Mac's raw X25519 key `to`, base64. */
 export function sealStep(to: Uint8Array, envelope: Envelope, raw: Uint8Array = new Uint8Array()): string {

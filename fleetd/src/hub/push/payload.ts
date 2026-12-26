@@ -4,6 +4,8 @@
 import type { ChatMessage, HubEvent, HumanRequest, PersonId, ProjectRef, PushNotify, PushPlatform } from "../../shared/contracts.ts";
 import { shownArgv } from "../approvals/text.ts";
 import { asksQuestion } from "../chat/rules.ts";
+import { charLine as cut } from "../../shared/text.ts";
+export { cut };
 
 /** The longest body before the payload is cut to PUSH_PAYLOAD_MAX. */
 const BODY_MAX = 1000;
@@ -100,14 +102,6 @@ function payloadText(p: PushPayload): string {
   const out: Record<string, unknown> = {};
   for (const k of order) if (p[k] !== undefined) out[k] = p[k];
   return JSON.stringify(out);
-}
-
-/** `text` on one line, at most `max` characters with "…" when cut. */
-export function cut(text: string, max: number): string {
-  const flat = text.split(/\s+/u).filter((w) => w !== "").join(" ");
-  const chars = [...flat];
-  if (chars.length <= max) return flat;
-  return `${chars.slice(0, Math.max(0, max - 1)).join("")}…`;
 }
 
 /**

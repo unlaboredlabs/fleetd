@@ -20,6 +20,8 @@ import { isProvider, type Limit, NAMES, ORDER, NO_ACCOUNT_HOSTED, RUNNER_ID, tro
 import type { Size } from "../../sandbox/providers/common.ts";
 import { type Auto, UNMEASURED, UNMEASURED_WHY } from "./sizing.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
+import { clipChars as clip } from "../../shared/text.ts";
+export { clip };
 
 /** Fallback reservation while no heartbeat has confirmed a start's worktree has grown. */
 export const SETTLE_MS = 10 * 60 * 1000;
@@ -1077,12 +1079,6 @@ export class Board {
 
 /** The longest a machine's `why` goes to the apps: past it, it is cut with an ellipsis, never dropped. */
 export const WHY_MAX = 1000;
-
-/** `text`, or its first `max - 1` characters and an ellipsis. */
-export function clip(text: string, max: number): string {
-  const chars = [...text];
-  return chars.length > max ? `${chars.slice(0, Math.max(0, max - 1)).join("")}…` : text;
-}
 
 /** A provider's name where a person reads it; one this build doesn't know, by its id. */
 const nameOf = (p: string): string => NAMES[p as keyof typeof NAMES] ?? p;

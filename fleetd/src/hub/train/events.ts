@@ -1,13 +1,8 @@
 // The lead's lines about PRs (its `Pr*` events): what the train and the
 // review gate wake a lead with.
 import { prLabel } from "../../shared/git_host.ts";
-import { clip } from "./text.ts";
-
-/** `text` on one line, whitespace runs as one space, at most `max` UTF-16 units with "…" when cut. */
-export function oneLine(text: string, max: number): string {
-  const flat = text.split(/\s+/).filter(Boolean).join(" ");
-  return flat.length > max ? `${clip(flat, max - 1)}…` : flat;
-}
+import { oneLine } from "../../shared/text.ts";
+export { oneLine };
 
 export { prLabel };
 

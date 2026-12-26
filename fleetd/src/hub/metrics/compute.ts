@@ -21,6 +21,8 @@ import { isoMs, parseMs } from "../store/time.ts";
 import * as human from "./human.ts";
 import { type ChartTouch, type MergeRow, SKIPPED } from "./rows.ts";
 import { addDays, dateText, dayStart, type LocalDate, localDate } from "./zone.ts";
+import { jsPrefix as headUtf16 } from "../../shared/text.ts";
+export { headUtf16 };
 
 /** The day list's bound: a range is clamped to this many calendar days in its zone. */
 export const MAX_DAYS = 400;
@@ -646,19 +648,6 @@ export function isRemoteRepo(repo: string): boolean {
   if (remoteRepoCache.size >= 512) remoteRepoCache.clear();
   remoteRepoCache.set(repo, ok);
   return ok;
-}
-
-/** At most `max` UTF-16 units, never inside a character (node/util.rs head_utf16). */
-export function headUtf16(text: string, max: number): string {
-  if (text.length <= max) return text;
-  let units = 0;
-  let out = "";
-  for (const ch of text) {
-    units += ch.length;
-    if (units > max) return out;
-    out += ch;
-  }
-  return text;
 }
 
 /** A Line<1, max>: one line, 1..=max UTF-16 units. */

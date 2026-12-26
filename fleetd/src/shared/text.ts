@@ -16,6 +16,15 @@ export function ellipsize(text: string, max: number): string {
 /** The text on one line, its whitespace runs one space, cut to `max`. */
 export const oneLine = (text: string, max: number) => ellipsize(text.split(/\s+/).filter(Boolean).join(" "), max);
 
+/** `text` cut to `max` characters (code points), the last one "…". */
+export function clipChars(text: string, max: number): string {
+  const chars = [...text];
+  return chars.length > max ? `${chars.slice(0, Math.max(0, max - 1)).join("")}…` : text;
+}
+
+/** The text on one line, as `oneLine`, cut to `max` characters (code points). */
+export const charLine = (text: string, max: number) => clipChars(text.split(/\s+/).filter(Boolean).join(" "), max);
+
 /** `"text"`, on one line and at most 300 units, as lead event lines quote it. */
 export const quote = (text: string) => `"${oneLine(text, 300)}"`;
 

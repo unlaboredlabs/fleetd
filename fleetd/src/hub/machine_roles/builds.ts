@@ -11,6 +11,7 @@ import { AppGh } from "../github_app/gh.ts";
 import { githubApps } from "../github_app/index.ts";
 import type { GhRunner } from "../train/gh.ts";
 import { type Build, FILE_MAX, type Found, namedFor, noun } from "./device_steps.ts";
+import { clipChars as clip } from "../../shared/text.ts";
 
 export { type Build, FILE_MAX, type Found, namedFor, noun, openDone, PIECE, sealCall } from "./device_steps.ts";
 
@@ -32,8 +33,6 @@ function theFile(dir: string, kind: SessionKind): string | undefined {
   }
   return found.sort()[0];
 }
-
-const clip = (s: string, max: number) => ([...s].length <= max ? s : `${[...s].slice(0, max - 1).join("")}…`);
 
 export class Builds {
   constructor(

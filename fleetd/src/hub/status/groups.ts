@@ -21,6 +21,7 @@ import { taskProgress } from "../orders/cards.ts";
 import { tasksVersion } from "../store/table_version.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import { isoMs, parseMs } from "../store/time.ts";
+import { ellipsize } from "../../shared/text.ts";
 
 export const WINDOW_MS = 7 * 24 * 3_600_000;
 export const STATUS_ITEMS_PER_GROUP = 8;
@@ -28,16 +29,7 @@ const TASK_SCAN = 500;
 const ENDED_SCAN = 100;
 
 /** One line of at most `max` UTF-16 units, with "…" when cut (rows.rs `clip`). */
-export function clip(s: string, max: number): string {
-  const oneLine = s.replace(/[\r\n]/g, " ");
-  if (oneLine.length <= max) return oneLine;
-  let out = "";
-  for (const ch of oneLine) {
-    if (out.length + ch.length + 1 > max) break;
-    out += ch;
-  }
-  return `${out}…`;
-}
+export const clip = (s: string, max: number) => ellipsize(s.replace(/[\r\n]/g, " "), max);
 
 /** A Line: never empty. */
 export const line = (s: string, max: number) => {

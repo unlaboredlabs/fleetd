@@ -13,6 +13,7 @@ import { link } from "../link/index.ts";
 import { appWs } from "./app.ts";
 import type { AppConn } from "./app_seam.ts";
 import { liveSessions } from "./store.ts";
+import { pause as sleep } from "../serve/every.ts";
 
 /** How long a round waits for a screen's frame before it gives that screen up until the next. */
 const FRAME_WAIT = 5_000;
@@ -173,17 +174,3 @@ export async function run(hub: Hub, thumbs: Thumbs): Promise<void> {
 
 export const aborted = (signal: AbortSignal) =>
   new Promise<void>((resolve) => (signal.aborted ? resolve() : signal.addEventListener("abort", () => resolve(), { once: true })));
-
-/** Sleeps `ms`, or less when `signal` aborts first. */
-export function sleep(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    if (signal.aborted) return resolve();
-    const timer = setTimeout(done, ms);
-    function done() {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", done);
-      resolve();
-    }
-    signal.addEventListener("abort", done, { once: true });
-  });
-}

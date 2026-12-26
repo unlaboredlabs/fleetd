@@ -16,19 +16,9 @@ import { taskHooks } from "./ports.ts";
 import { KeptSteps } from "./steps_kept.ts";
 import { clockTime } from "./sweep.ts";
 import { run as worktrees } from "./worktrees.ts";
+import { pause } from "../serve/every.ts";
 
-const sleep = (hub: Hub) => (ms: number) =>
-  new Promise<void>((resolve) => {
-    const signal = hub.shutdown.signal;
-    if (signal.aborted) return resolve();
-    const timer = setTimeout(done, ms);
-    function done() {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", done);
-      resolve();
-    }
-    signal.addEventListener("abort", done, { once: true });
-  });
+const sleep = (hub: Hub) => (ms: number) => pause(ms, hub.shutdown.signal);
 
 /**
  * Starts this module's loops (Rust: tasks.run, tasks::ci_wait::run, tasks::worktrees::run), each stopping on `hub.shutdown`, and wires what

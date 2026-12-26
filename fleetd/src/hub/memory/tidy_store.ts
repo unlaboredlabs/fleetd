@@ -59,7 +59,7 @@ type Row = {
   line: string | null;
 };
 
-const parseOr = <T>(text: string | null, fallback: T): T => {
+export const parseOr = <T>(text: string | null, fallback: T): T => {
   if (text === null) return fallback;
   try {
     return JSON.parse(text) as T;

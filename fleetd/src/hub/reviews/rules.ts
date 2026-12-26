@@ -3,6 +3,8 @@ import { hostOf } from "../../shared/git_host.ts";
 import { gitReviewPrompt } from "./candidate.ts";
 import type { Change, Decision } from "../../shared/contracts.ts";
 import { fixYourPr, type PromptSetLike } from "../train/prompts.ts";
+import { charLine as oneLine } from "../../shared/text.ts";
+export { oneLine };
 
 /** What a revert the merge train opened reverts (`ChangeRecords.revertIn`): its reviewers judge it by that. */
 export type RevertOf = { culpritSha: string; check: string; redSha: string };
@@ -115,9 +117,3 @@ export function reviewTitle(prTitle: string | undefined, prNumber: number): stri
   return plain ? oneLine(`Checking: ${plain}`, 80) : `Checking PR #${prNumber}`;
 }
 
-/** One line, at most `max` characters. */
-export function oneLine(text: string, max: number): string {
-  const flat = text.split(/\s+/).filter(Boolean).join(" ");
-  const chars = [...flat];
-  return chars.length > max ? `${chars.slice(0, max - 1).join("")}…` : flat;
-}

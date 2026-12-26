@@ -5,6 +5,7 @@ import { ToolError } from "../../shared/errors.ts";
 import { allows } from "../auth/allows.ts";
 import { isHuman, REPAIR_FIX } from "./grants.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
+export { jsPrefix as clip } from "../../shared/text.ts";
 
 /** How much one tool result may carry. */
 export const LIMITS = {
@@ -76,14 +77,3 @@ export function cap<T>(items: T[], max: number): { items: T[]; truncated?: true 
   return items.length > max ? { items: items.slice(0, max), truncated: true } : { items };
 }
 
-/** `text` cut to at most `max` UTF-16 units, never inside a character. */
-export function clip(text: string, max: number): string {
-  let units = 0;
-  let out = "";
-  for (const c of text) {
-    units += c.length;
-    if (units > max) return out;
-    out += c;
-  }
-  return text;
-}
