@@ -29,6 +29,7 @@ use crate::words;
 /// A list of the hub's: what was last read stays while it can't be read again.
 struct Read<T> {
     list: Option<(BotId, Vec<T>)>,
+    /// The workspace couldn't give it. Without a connection it wasn't asked, and will be.
     failed: bool,
 }
 
@@ -40,7 +41,7 @@ impl<T> Default for Read<T> {
 
 impl<T> Read<T> {
     fn hear(&mut self, bot: BotId, got: Result<Vec<T>, CallError>) {
-        self.failed = got.is_err();
+        self.failed = got.as_ref().is_err_and(|e| !e.unheard());
         match got {
             Ok(list) => self.list = Some((bot, list)),
             Err(_) => self.list = self.list.take().filter(|(of, _)| *of == bot),
@@ -185,10 +186,10 @@ pub fn coming(s: &mut App, bot: BotId, got: Result<Vec<Automation>, CallError>) 
 }
 
 /// The bot's orders came, or couldn't.
-pub fn orders(s: &mut App, bot: BotId, got: Option<&[Order]>) {
+pub fn orders(s: &mut App, bot: BotId, got: Result<&[Order], CallError>) {
     let mine = &mut s.screens.panel.simple.orders;
-    mine.failed = got.is_none();
-    if let Some(all) = got {
+    mine.failed = got.as_ref().is_err_and(|e| !e.unheard());
+    if let Ok(all) = got {
         let open = all.iter().filter(|o| o.state == "open");
         mine.list = Some((bot, open.map(|o| (o.id.clone(), o.title.clone())).collect()));
     }

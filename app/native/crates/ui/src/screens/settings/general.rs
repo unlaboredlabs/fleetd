@@ -120,7 +120,7 @@ fn notifications(s: &App, cx: &Cx<App>) -> Card {
         let says = match sent {
             false => "This system doesn’t show notifications.",
             true if cfg!(target_os = "macos") => {
-                "Sent. Nothing showed? Allow fleetd in System Settings, Notifications."
+                "Sent. Nothing showed? Allow fleetd native in System Settings, Notifications."
             }
             true => "Sent. Nothing showed? Check your desktop's notification settings.",
         };

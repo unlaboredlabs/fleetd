@@ -68,6 +68,11 @@ impl CallError {
             ..Self::new("offline", "Not connected to the workspace.".into())
         }
     }
+
+    /// The workspace never got to it: what was only read is read again once the link is back.
+    pub fn unheard(&self) -> bool {
+        matches!(&*self.code, "offline" | "disconnected")
+    }
 }
 
 /// What the owner's own jobs ask of the connection.
