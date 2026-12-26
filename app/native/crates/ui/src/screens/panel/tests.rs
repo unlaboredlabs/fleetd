@@ -170,6 +170,22 @@ fn who_waits_on_the_person_is_first() {
 }
 
 #[test]
+fn agents_asked_for_before_the_link_was_up_didnt_fail() {
+    let (mut rt, _sent) = window((1400.0, 900.0));
+    let bars = |rt: &Runtime<App>| rt.elements().iter().any(|e| e.label.as_deref() == Some("Loading agents"));
+    for code in ["offline", "disconnected"] {
+        hear(&mut rt, Heard::NoAgents(Some(bot()), refused(code)));
+        pass(&mut rt, 1.0, 1.5);
+        assert!(!says(&rt, "Couldn’t read the agents") && bars(&rt), "{code}");
+    }
+    // What the hub refused is said, and stays so while the link is away.
+    hear(&mut rt, Heard::NoAgents(Some(bot()), refused("internal")));
+    hear(&mut rt, Heard::NoAgents(Some(bot()), refused("offline")));
+    pass(&mut rt, 2.0, 2.5);
+    assert!(says(&rt, "Couldn’t read the agents") && !bars(&rt));
+}
+
+#[test]
 fn a_busy_bots_list_makes_only_what_is_in_sight() {
     let (mut rt, _sent) = window((1400.0, 900.0));
     let one = |i: u32| agent("shop", &format!("n{i}"), "One of many", "working", i % 60);

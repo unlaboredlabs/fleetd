@@ -243,7 +243,8 @@ pub(crate) fn heard(s: &mut App, heard: Heard) {
             mine.agents.hear(of, rows);
             mine.fresh = true;
         }
-        Heard::NoAgents(..) => mine.agents.failed = true,
+        // One that never reached the hub is read again once connected.
+        Heard::NoAgents(_, why) => mine.agents.failed |= !why.unheard(),
         // One that can't be read is as good as none: the agents are what the tab is for.
         Heard::Also(bot, Ok(items)) => {
             mine.agents.also.insert(bot, items);
