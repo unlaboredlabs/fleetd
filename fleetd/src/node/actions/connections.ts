@@ -31,7 +31,7 @@ export function connectionKey(home: string, id: string): ConnectionKey | undefin
   return held?.endpoint === undefined ? undefined : { value: held.value, endpoint: held.endpoint };
 }
 
-export function applyConnectionKey(home: string, id: string, set: { sealed?: string; endpoint: string } | undefined, boxKey: NodeBoxKey | undefined): string | undefined {
+export async function applyConnectionKey(home: string, id: string, set: { sealed?: string; endpoint: string } | undefined, boxKey: NodeBoxKey | undefined): Promise<string | undefined> {
   const problem = set === undefined ? undefined : (addressProblem(set.endpoint) ?? (set.sealed === undefined ? undefined : keyProblem(opened(set.sealed, connectionShown(id), boxKey))));
   if (problem !== undefined) throw new Error(problem);
   return applySecret(fileOf(home, id), connectionShown(id), set, boxKey);

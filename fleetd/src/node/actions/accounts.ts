@@ -6,13 +6,13 @@
 // A session launched on an account reads it at each start of its claude (`envFor`): its variables replace every
 // credential and gateway of the machine's own setup (ACCOUNT_CLEARS), and its value is masked in all the session's
 // reports. One whose account is gone fails to start rather than fall back to the machine's login.
-import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import type { AiCompany, ClaudeAccount } from "../../shared/contracts.ts";
 import { seal } from "../../shared/sealed_box.ts";
 import type { ApiModel, ClaudeSecretSet } from "../../shared/sessions.ts";
-import { mkdirPrivate } from "../config.ts";
 import type { NodeBoxKey } from "../identity.ts";
 import { Masker } from "../mask.ts";
 import { endpointProblem, tlsMismatch } from "../../shared/model_endpoint.ts";
@@ -22,10 +22,10 @@ import { DEFAULT_ENDPOINT as OPENAI_API, ENDPOINT_ENV as OPENAI_ENDPOINT_ENV, KE
 import { AUTO_MEMORY_OFF_ENV, AUTO_MEMORY_OFF_SETTINGS, FLEETD_ENV_SOURCE } from "../runner/claude.ts";
 import type { Fetcher } from "../sandbox/tailnet_fetch.ts";
 import type { Vars } from "../secrets/env.ts";
-import { fingerprintOf, writeAtomic } from "../secrets/files.ts";
+import { fingerprintOf, inOrder, writeKept } from "../secrets/files.ts";
 import { accountFromKey, accountKey } from "../../shared/account_key.ts";
 import type { Env } from "../util.ts";
-import { hasControl, ioWhy, openB64, readIfThere, removeIfThere, utf8 } from "./refusal.ts";
+import { hasControl, ioWhy, openB64, readIfThere, utf8 } from "./refusal.ts";
 
 const DIR = "claude-accounts";
 /** A key or token is one line; anything longer is no credential. */
@@ -70,52 +70,44 @@ export function readSecret(file: string, what: string): AccountFile | undefined 
 
 /** Saves the account's secret (a new value, or a new endpoint for the one held), or forgets it with no `set`. The
  * fingerprint of the value held afterwards; none once forgotten. */
-export function applyAccount(home: string, account: ClaudeAccount, set: ClaudeSecretSet | undefined, boxKey: NodeBoxKey | undefined): string | undefined {
+export async function applyAccount(home: string, account: ClaudeAccount, set: ClaudeSecretSet | undefined, boxKey: NodeBoxKey | undefined): Promise<string | undefined> {
   if (set?.endpoint !== undefined && account.kind !== "hub") throw new Error("only the workspace's API key takes an endpoint");
   return applySecret(path(home, account), shown(account), set, boxKey);
 }
 
-/** applyAccount for any one secret kept in its own file (`file`), named `what` in errors: the team's Gemini key too. */
-export function applySecret(file: string, what: string, set: ClaudeSecretSet | undefined, boxKey: NodeBoxKey | undefined): string | undefined {
-  if (!set) {
-    try {
-      removeIfThere(() => rmSync(file));
-    } catch (error) {
-      throw new Error(`cannot remove ${what}: ${ioWhy(error)}`);
+/** applyAccount for any one secret kept in its own file (`file`), named `what` in errors: the team's Gemini key too. Off
+ * the event loop, a file's changes in the order they came: the workspace sends every one again at each link. */
+export const applySecret = (file: string, what: string, set: ClaudeSecretSet | undefined, boxKey: NodeBoxKey | undefined): Promise<string | undefined> =>
+  inOrder(`secret ${file}`, async () => {
+    if (!set) {
+      await rm(file, { force: true }).catch((error) => {
+        throw new Error(`cannot remove ${what}: ${ioWhy(error)}`);
+      });
+      return undefined;
     }
-    return undefined;
-  }
-  let value: string;
-  if (set.sealed === undefined) {
-    const held = readSecret(file, what);
-    if (!held) throw new Error(`this machine holds no ${what}: seal it again`);
-    value = held.value;
-  } else value = opened(set.sealed, what, boxKey);
-  return writeSecret(file, what, { value, ...(set.endpoint !== undefined ? { endpoint: set.endpoint } : {}) });
-}
+    let value: string;
+    if (set.sealed === undefined) {
+      const held = readSecret(file, what);
+      if (!held) throw new Error(`this machine holds no ${what}: seal it again`);
+      value = held.value;
+    } else value = opened(set.sealed, what, boxKey);
+    return writeSecret(file, what, { value, ...(set.endpoint !== undefined ? { endpoint: set.endpoint } : {}) });
+  });
 
 /** A person's subscription made on this machine (Sign in with Claude, ./claude_signin.ts), kept as a sealed one is.
  * Its fingerprint. */
-export const saveSubscription = (home: string, key: string, token: string): string => {
+export const saveSubscription = async (home: string, key: string, token: string): Promise<string> => {
   const account = accountFromKey(key);
   if (account?.kind !== "person") throw new Error("Invalid subscription account.");
-  return writeSecret(path(home, account), shown(account), { value: token });
+  const file = path(home, account);
+  return inOrder(`secret ${file}`, () => writeSecret(file, shown(account), { value: token }));
 };
 
-function writeSecret(file: string, what: string, saved: AccountFile): string {
-  try {
-    mkdirPrivate(dirname(file));
-  } catch (error) {
-    throw new Error(`cannot make ${dirname(file)}: ${ioWhy(error)}`);
-  }
-  const bytes = Buffer.from(JSON.stringify(saved));
-  try {
-    writeAtomic(file, bytes);
-  } catch (error) {
+/** Keeps a secret in its file; its fingerprint. */
+export async function writeSecret(file: string, what: string, saved: AccountFile): Promise<string> {
+  await writeKept(file, JSON.stringify(saved)).catch((error) => {
     throw new Error(`cannot write ${what}: ${ioWhy(error)}`);
-  } finally {
-    bytes.fill(0);
-  }
+  });
   return fingerprintOf(saved.value);
 }
 
@@ -532,7 +524,7 @@ export function tried(exitedOk: boolean, stdout: string, stderr: string): void {
 const GEMINI_FILE = "gemini-key.json";
 const GEMINI_SHOWN = "the team's Gemini API key";
 
-export const applyGeminiKey = (home: string, set: ClaudeSecretSet | undefined, boxKey: NodeBoxKey | undefined): string | undefined =>
+export const applyGeminiKey = (home: string, set: ClaudeSecretSet | undefined, boxKey: NodeBoxKey | undefined): Promise<string | undefined> =>
   applySecret(join(home, GEMINI_FILE), GEMINI_SHOWN, set, boxKey);
 
 /** The team's Gemini key this node holds; undefined for none. */
@@ -584,7 +576,7 @@ const OPENAI_SHOWN = "the workspace's OpenAI API key";
 const XAI_FILE = "xai-key.json";
 const XAI_SHOWN = "the workspace's xAI API key";
 
-export function applyXaiKey(home: string, set: ClaudeSecretSet | undefined, boxKey: NodeBoxKey | undefined): string | undefined {
+export async function applyXaiKey(home: string, set: ClaudeSecretSet | undefined, boxKey: NodeBoxKey | undefined): Promise<string | undefined> {
   checkEndpoint(set?.endpoint, "xAI");
   return applySecret(join(home, XAI_FILE), XAI_SHOWN, set, boxKey);
 }
@@ -600,7 +592,7 @@ function openaiFile(home: string) {
   return file;
 }
 
-export function applyOpenaiKey(home: string, set: ClaudeSecretSet | undefined, boxKey: NodeBoxKey | undefined): string | undefined {
+export async function applyOpenaiKey(home: string, set: ClaudeSecretSet | undefined, boxKey: NodeBoxKey | undefined): Promise<string | undefined> {
   checkEndpoint(set?.endpoint);
   return applySecret(join(home, OPENAI_FILE), OPENAI_SHOWN, set, boxKey);
 }

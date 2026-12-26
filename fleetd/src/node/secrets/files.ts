@@ -40,12 +40,21 @@ export const writeSynced = (target: string, bytes: Uint8Array | string, mode = 0
   inOrder(target, () => replaceOff(target, bytes, mode, true));
 
 /** `writeFresh`, unless the file already says the same: a change to a bot's variables looks at every session's. */
-export const writeChanged = (target: string, text: string): Promise<void> =>
+export const writeChanged = (target: string, text: string): Promise<void> => inOrder(target, () => unlessSame(target, text, false));
+
+/** `writeSynced`, its folder made, unless the file already says the same: a key or sign-in, which the workspace hands
+ * a machine again each time it links. */
+export const writeKept = (target: string, text: string): Promise<void> =>
   inOrder(target, async () => {
-    const info = await lstat(target).catch(() => undefined);
-    if (info?.isFile() && (info.mode & 0o777) === 0o600 && (await readFile(target, "utf8")) === text) return;
-    await replaceOff(target, text, 0o600, false);
+    await mkdir(dirname(target), { recursive: true, mode: 0o700 });
+    await unlessSame(target, text, true);
   });
+
+async function unlessSame(target: string, text: string, synced: boolean): Promise<void> {
+  const info = await lstat(target).catch(() => undefined);
+  if (info?.isFile() && (info.mode & 0o777) === 0o600 && (await readFile(target, "utf8")) === text) return;
+  await replaceOff(target, text, 0o600, synced);
+}
 
 async function replaceOff(target: string, bytes: Uint8Array | string, mode: number, synced: boolean): Promise<void> {
   const tmp = beside(target);

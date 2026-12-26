@@ -18,7 +18,7 @@ import { sdkAt } from "../../src/node/device/sdk.ts";
 import { MacClient, worktreeOf } from "../../src/node/mac_tool/client.ts";
 import { Host } from "../../src/node/mac_tool/host.ts";
 import { forwarderDir, installForwarder, installShim, refreshForwarders } from "../../src/node/mac_tool/shim.ts";
-import { NodeBoxKey } from "../../src/node/identity.ts";
+import { loadOrCreateBoxKey, NodeBoxKey } from "../../src/node/identity.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
 import { Keeper } from "../../src/node/share/keep.ts";
 import { Storage } from "../../src/node/storage.ts";
@@ -28,7 +28,7 @@ import { publicKeyOf } from "../../src/shared/sealed_box.ts";
 import { checkedTo, isBuild, sha256Hex } from "../../src/update/index.ts";
 import { tempHome } from "../helpers.ts";
 import { ledgerOn } from "./ledger.ts";
-import { gitRepo, hubCalls, sessionConfig, syncedFirst, until } from "./session-kit.ts";
+import { gitRepo, hubCalls, sealer, sessionConfig, syncedFirst, until } from "./session-kit.ts";
 
 const cleanups: (() => void)[] = [];
 afterEach(() => cleanups.splice(0).reverse().forEach((fn) => fn()));
@@ -179,6 +179,56 @@ test("no agent's start changes a file on the event loop", async () => {
     await service.stopAll();
   }
 }, 30_000);
+
+// On the devbox the link came back at a busy moment, and writing these one after another held the node up for 2.8 s.
+test("the keys and sign-ins the workspace hands a machine at each link are kept off the event loop, and only once", async () => {
+  const { dir, done } = tempHome();
+  const home = join(dir, "node");
+  mkdirSync(home);
+  const boxKey = loadOrCreateBoxKey(home);
+  const sealed = sealer(boxKey);
+  const service = await SessionService.start(sessionConfig(dir, { boxKey }));
+  cleanups.push(done);
+  const { ok } = hubCalls(() => service);
+  const person = "p_aaaaaaaa";
+  const chatgpt = { version: 1, access_token: "made-up", refresh_token: "made-up-refresh", id_token: "made-up", expires_at_ms: Date.now() + 3_600_000, account_id: "acct-1" };
+  const grok = { "https://auth.x.ai::made-up": { key: "made-up", refresh_token: "made-up-refresh", expires_at: new Date(Date.now() + 3_600_000).toISOString() } };
+  const key = (name: string) => ({ sealed: sealed(`made-up-${name}`) });
+  const link = async () => {
+    await ok("tool_options", { tools: [{ tool: "codex", flags: [], variables: ["SHOP_REGION"] }] });
+    await ok("tool_variable", { tool: "codex", name: "SHOP_REGION", set: key("region") });
+    await ok("claude_account_secret", { account: { kind: "hub" }, set: key("claude") });
+    await ok("claude_account_secret", { account: { kind: "person", personId: person }, set: key("claude-person") });
+    for (const op of ["gemini_key", "openai_key", "xai_key"]) await ok(op, { set: key(op) });
+    await ok("connection_key", { connectionId: "abcd1234", set: { ...key("endpoint"), endpoint: "https://models.example/v1" } });
+    await ok("onepassword_token", { personId: person, ...key("onepassword") });
+    await ok("model_signin_secret", { provider: "openai", personId: person, set: { sealed: sealed(JSON.stringify(chatgpt)) } });
+    await ok("model_signin_secret", { provider: "xai", personId: person, set: { sealed: sealed(JSON.stringify(grok)) } });
+  };
+  const writers = ["node/secrets/files.ts", "node/config.ts", ...["accounts", "connections", "model_signin", "onepassword", "tool_options"].map((f) => `node/actions/${f}.ts`)];
+  const files = () => fs.readdirSync(home, { recursive: true, withFileTypes: true }).filter((f) => f.isFile() && /^(claude-accounts|gemini-key|openai-key|xai-key|connections|onepassword-tokens|model-accounts|tool-options)/.test(join(f.parentPath, f.name).slice(home.length + 1))).map((f) => join(f.parentPath, f.name)).sort();
+  try {
+    const first = syncedFirst();
+    const made = await onTheLoop(writers, link);
+    expect(made.filter((m) => !/^(readFileSync|readdirSync|openSync\(r\)) /.test(m))).toEqual([]);
+    // Each on the disk before the workspace hears that it is kept.
+    expect(first.done().sort()).toEqual(files());
+    expect(files()).toHaveLength(12);
+    for (const file of files()) expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+    const renamed: string[] = [];
+    const again = syncedFirst((target) => renamed.push(target));
+    await link();
+    again.done();
+    expect(renamed).toEqual([]);
+    // The last one sent is the one kept, though none waits for the one before.
+    await Promise.all([ok("gemini_key", { set: key("second") }), ok("gemini_key"), ok("gemini_key", { set: key("third") })]);
+    expect(JSON.parse(readFileSync(join(home, "gemini-key.json"), "utf8")).value).toBe("made-up-third");
+    await Promise.all([ok("onepassword_token", { personId: person, ...key("other") }), ok("onepassword_token", { personId: person })]);
+    expect(existsSync(join(home, "onepassword-tokens", `${person}.json`))).toBe(false);
+  } finally {
+    await service.stopAll();
+  }
+});
 
 test("a browser session keeps its recording, downloads and policy off the event loop", async () => {
   const { dir: home, done } = tempHome();

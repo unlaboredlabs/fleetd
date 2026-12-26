@@ -104,11 +104,11 @@ test("concurrent renewals spend one grant; an offline holder takes the new copy 
   for (const result of results) expect(result).toEqual({ fingerprint, expiresAtMs: expires, renewed: true });
   expect(asks).toEqual([["https://auth.openai.com/oauth/token", "error", expect.objectContaining({ grant_type: "refresh_token", refresh_token: grant(2).refresh_token })]]);
   expect(readdirSync(join(b.home, "model-accounts", "openai"))).toEqual([person]);
-  expect(applySignin(a.home, "openai", person, resealSignin(b.home, "openai", person, a.box.publicKey()), a.box)).toBe(fingerprint);
-  expect(applySignin(a.home, "openai", person, resealTo(old, a.box.publicKey(), "old"), a.box)).toBe(fingerprint);
+  expect(await applySignin(a.home, "openai", person, resealSignin(b.home, "openai", person, a.box.publicKey()), a.box)).toBe(fingerprint);
+  expect(await applySignin(a.home, "openai", person, resealTo(old, a.box.publicKey(), "old"), a.box)).toBe(fingerprint);
   expect(chatgptTokens(a.held()).accessToken).toBe(token(3));
   const other = signin(4, Date.now() + day, "acct-2");
-  expect(applySignin(a.home, "openai", person, resealTo(other, a.box.publicKey(), "new"), a.box)).toBe(fingerprintOf(grant(4).refresh_token));
+  expect(await applySignin(a.home, "openai", person, resealTo(other, a.box.publicKey(), "new"), a.box)).toBe(fingerprintOf(grant(4).refresh_token));
   expect(chatgptTokens(a.held()).chatgptAccountId).toBe("acct-2");
 });
 
@@ -121,11 +121,11 @@ test("logout or a new sign-in during renewal wins, and provider refusals never e
   expect(c.held()).toBe(prior);
   const changed = renew(async () => Response.json(grant(7)));
   const newer = signin(8, expires);
-  applySignin(c.home, "openai", person, resealTo(newer, c.box.publicKey(), "new"), c.box);
+  await applySignin(c.home, "openai", person, resealTo(newer, c.box.publicKey(), "new"), c.box);
   expect((await changed).fingerprint).toBe(fingerprintOf(grant(8).refresh_token));
   expect(c.held()).toBe(newer);
   const running = renew(async () => Response.json(grant(9)));
-  applySignin(c.home, "openai", person, undefined, undefined);
+  await applySignin(c.home, "openai", person, undefined, undefined);
   expect(await running).toEqual({});
   expect(signinOf(c.home, "openai", person)).toBeUndefined();
   await expect(renewSignin(c.home, {}, "google", person, true)).rejects.toThrow("the workspace does not renew google sign-ins");
