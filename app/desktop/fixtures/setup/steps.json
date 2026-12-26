@@ -394,7 +394,7 @@
             {
               "command": true,
               "label": "In Terminal or over SSH as the signed-in user",
-              "note": "Or on the workspace's machine: fleetd pair --worker mac, then add --mac to the line it prints.",
+              "note": "Or on the workspace's machine: fleetd pair --worker mac --mac prints this line with its code.",
               "value": "curl -fsSL https://fleetd.sh | FLEETD_JOIN_CODE=<code> sh -s -- --join http://devbox:4790 --machine-id mac --mac"
             }
           ]

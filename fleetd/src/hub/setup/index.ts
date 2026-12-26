@@ -326,7 +326,7 @@ export function guides(hub: string, version = VERSION): HubSetupStep[] {
               command(
                 "In Terminal or over SSH as the signed-in user",
                 `curl -fsSL https://fleetd.sh | FLEETD_JOIN_CODE=<code> sh -s -- --join ${base} --machine-id mac${macFlags(version)}`,
-                `Or on the workspace's machine: fleetd pair --worker mac, then add${macFlags(version)} to the line it prints.`,
+                "Or on the workspace's machine: fleetd pair --worker mac --mac prints this line with its code.",
               ),
             ],
           ),

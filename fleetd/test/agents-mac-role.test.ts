@@ -8,6 +8,7 @@ import { serve, stop } from "../src/hub/http/index.ts";
 import { leadCalls, type LeadCaller } from "../src/hub/lead_calls/index.ts";
 import { macMachine } from "../src/hub/machine_roles/mac.ts";
 import { registerLeadCalls } from "../src/hub/mac_tool/index.ts";
+import { guides } from "../src/hub/setup/index.ts";
 import { HubDb } from "../src/hub/store/db.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
@@ -118,6 +119,8 @@ test("a join line for the agents' Mac carries a code made for it; any other line
       db.close();
     }
     expect([mac.line, worker.line].map((line) => / --mac( |$)/.test(line))).toEqual([true, false]);
+    // The setup guide names that command for the workspace's machine.
+    expect(JSON.stringify(guides("http://devbox:4790", "0.0.0"))).toContain("fleetd pair --worker mac --mac prints this line with its code.");
   } finally {
     home.done();
   }
