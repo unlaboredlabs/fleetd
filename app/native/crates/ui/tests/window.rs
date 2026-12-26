@@ -146,14 +146,18 @@ fn nothing_on_the_page_moves_under_settings() {
     let mut rt = window(s);
     rt.window_focus(true);
     let mut now = 1.0;
-    // How soon it wants to wake again, once all motion is over.
+    // How soon it wants to wake again, once all motion is over: the soonest of half a second.
     let mut rests = |rt: &mut Runtime<State>| {
-        for _ in 0..90 {
+        let mut soonest = f64::MAX;
+        for frame in 0..90 {
             now += 1.0 / 60.0;
             rt.update_if(|s, tx| ui::poll(s, now, tx));
             rt.frame(now);
+            if let Some(due) = rt.wake_deadline().filter(|_| frame >= 60) {
+                soonest = soonest.min(due - now);
+            }
         }
-        rt.wake_deadline().map_or(f64::MAX, |due| due - now)
+        soonest
     };
     assert!(rests(&mut rt) < 1.0);
     rt.update(|s, tx| {

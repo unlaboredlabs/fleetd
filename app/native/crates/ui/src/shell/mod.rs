@@ -15,6 +15,7 @@ use rune::{ColorScheme, Cx, El, Mods, TextEdit, Tx, col, el, row};
 
 use crate::State;
 use crate::screens::palette::Uses;
+use crate::screens::settings::banners::Banners;
 use crate::screens::{self, Screen};
 use crate::theme;
 pub(crate) use list::{bot_menu_under, mood};
@@ -33,6 +34,10 @@ pub struct Shell {
     pub folded: BTreeMap<String, bool>,
     /// Light, dark, or the system's.
     pub look: ColorScheme,
+    /// How large everything is, of `SIZES`.
+    pub size: f32,
+    /// Whether the system shows this app's notifications.
+    pub banners: Banners,
     /// What was run from the palette: the most used comes first.
     pub uses: Uses,
     /// What a part keeps for its next start, as text under its own name.
@@ -60,6 +65,12 @@ const NARROW: f32 = 1000.0;
 const NARROWEST: f32 = 208.0;
 const WIDEST: f32 = 400.0;
 
+/// Today's (its main/textSize.ts): from where a Mac's lights still clear the first row's button, to where a window still
+/// fits a laptop.
+const SIZES: [f32; 5] = [0.9, 1.0, 1.1, 1.25, 1.5];
+/// The narrowest and lowest a window goes at the plain size.
+pub const LEAST: (f32, f32) = (900.0, 560.0);
+
 impl Default for Shell {
     fn default() -> Self {
         Shell {
@@ -71,6 +82,8 @@ impl Default for Shell {
             compact: false,
             folded: BTreeMap::new(),
             look: ColorScheme::System,
+            size: 1.0,
+            banners: Banners::default(),
             uses: Uses::new(),
             kept: BTreeMap::new(),
             now: None,
@@ -125,6 +138,28 @@ impl Shell {
         self.kept.insert(name.into(), text.into());
     }
 
+    /// One size up or down; the last one stays.
+    pub(crate) fn step(&mut self, up: bool) {
+        let next = |size: &&f32| {
+            if up {
+                **size > self.size
+            } else {
+                **size < self.size
+            }
+        };
+        let found = if up {
+            SIZES.iter().find(next)
+        } else {
+            SIZES.iter().rev().find(next)
+        };
+        self.size = *found.unwrap_or(&self.size);
+    }
+
+    /// The least the window may be at this size: never so narrow that the page has less room than at the plain one.
+    pub fn least(&self) -> (f32, f32) {
+        ((LEAST.0 * self.size).round(), LEAST.1)
+    }
+
     pub fn is_folded(&self, section: &str) -> bool {
         self.folded
             .get(section)
@@ -152,6 +187,7 @@ impl Shell {
             .bool("closed", self.away)
             .bool("byName", self.by_name)
             .bool("compact", self.compact)
+            .num("textSize", (self.size * 100.0).round() as u64)
             .str(
                 "look",
                 match self.look {
@@ -190,6 +226,11 @@ impl Shell {
         self.away = yes("closed");
         self.by_name = yes("byName");
         self.compact = yes("compact");
+        let size = saved.get("textSize").and_then(Json::f64).unwrap_or(100.0) as f32 / 100.0;
+        self.size = SIZES
+            .into_iter()
+            .find(|it| (it - size).abs() < 0.01)
+            .unwrap_or(1.0);
         self.look = match saved.get("look").and_then(Json::str).as_deref() {
             Some("light") => ColorScheme::Light,
             Some("dark") => ColorScheme::Dark,
@@ -320,9 +361,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_text_grows_and_shrinks_by_todays_steps() {
+        let mut shell = Shell::default();
+        let mut steps = |up: bool| {
+            let mut step = || {
+                shell.step(up);
+                shell.size
+            };
+            [step(), step(), step(), step()]
+        };
+        assert_eq!(steps(true), [1.1, 1.25, 1.5, 1.5]);
+        assert_eq!(steps(false), [1.25, 1.1, 1.0, 0.9]);
+        assert_eq!(steps(false), [0.9; 4]);
+        shell.size = 1.5;
+        assert_eq!(shell.least(), (1350.0, 560.0));
+    }
+
+    #[test]
     fn a_sidebar_comes_back_as_it_was_left() {
         let mut left = Shell::default();
         (left.width, left.compact, left.look) = (300.0, true, ColorScheme::Dark);
+        left.step(true);
+        left.step(true);
         left.fold("one");
         left.uses.insert("bot:devbox/a".into(), (3, 7));
         left.keep("panel", r#"{"tab":"plan"}"#);
@@ -330,6 +390,7 @@ mod tests {
         back.restore("nothing a sidebar wrote");
         back.restore(&left.saved());
         assert_eq!(back.saved(), left.saved());
+        assert_eq!(back.size, 1.25);
         assert_eq!(back.kept("panel"), Some(r#"{"tab":"plan"}"#));
         assert!(back.is_folded("one") && back.is_folded(HIDDEN));
     }

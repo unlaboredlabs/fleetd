@@ -601,6 +601,65 @@ fn a_test_notification_says_what_became_of_it() {
     assert!(w.there("notifications.sent"));
 }
 
+#[test]
+fn notifications_that_would_not_show_say_so_and_how_to_change_it() {
+    use super::banners::{self, Banners};
+    banners::by_program(banners::Program {
+        test: |_| true,
+        allow: |_| (),
+    });
+    let mut w = window(Page::General, of(true));
+    let mut learn = |banners| {
+        banners::learn(&mut w.rt.state, banners);
+        w.redrawn();
+        [
+            w.there("banners.unasked") || w.there("banners.off"),
+            w.shown("Turn on"),
+            w.shown("Open System Settings"),
+        ]
+    };
+    assert_eq!(learn(Banners::Unknown), [false; 3]);
+    assert_eq!(learn(Banners::Unasked), [true, true, false]);
+    assert_eq!(learn(Banners::Off), [true, false, true]);
+    assert_eq!(learn(Banners::On), [false; 3]);
+    banners::learn(&mut w.rt.state, Banners::Off);
+    w.click("notifications.test");
+    assert!(w.shown("Nothing showed: notifications from fleetd native are off."));
+}
+
+#[test]
+fn the_window_says_once_why_macos_is_about_to_ask_and_once_that_it_shows_nothing() {
+    use super::banners::{Banners, away, learn, missed};
+    use crate::kit::Toast;
+    let mut w = window(Page::General, of(true));
+    let s = &mut w.rt.state;
+    let says = |s: &App| s.toast.as_ref().map(|it| it.title().to_owned());
+    learn(s, Banners::Unasked);
+    away(s);
+    assert_eq!(says(s), None, "no bot works yet");
+    s.bots[0].working = true;
+    s.toast = Some(Toast::new("Saved", ""));
+    away(s);
+    assert_eq!(says(s).as_deref(), Some("Saved"), "it waits its turn");
+    s.toast = None;
+    away(s);
+    assert_eq!(says(s).as_deref(), Some("Notify you when a bot is done?"));
+    missed(s);
+    learn(s, Banners::On);
+    assert_eq!(says(s), None, "answered");
+    learn(s, Banners::Unasked);
+    away(s);
+    assert_eq!(says(s), None, "said before");
+
+    learn(s, Banners::Off);
+    assert_eq!(says(s), None, "nothing was missed yet");
+    missed(s);
+    assert_eq!(says(s).as_deref(), Some("Notifications are off"));
+    s.toast = None;
+    missed(s);
+    assert_eq!(says(s), None);
+}
+
 /// Account, as Sam sees it: what it sends is in `sent`.
 struct Account {
     w: Window,

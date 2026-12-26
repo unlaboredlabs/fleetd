@@ -146,7 +146,7 @@ fn a_new_bot_says_what_it_does_until_it_answers() {
     w.lead("working", Some(&step("box")));
     w.pass(5);
     w.lead("working", None);
-    w.pass(12);
+    w.pass(8);
     assert_eq!(
         w.says("Starting…"),
         (true, true),
@@ -256,4 +256,40 @@ fn a_bot_its_account_stops_says_so_in_its_chat_and_beside_it() {
     w.pass(8);
     assert!(w.says("Claude signed the account out.").1);
     assert!(!w.says("Open AI & models").1);
+}
+
+/// A long word on what holds the bot up stays in the chat's column, while the bot works on and once it stopped.
+#[test]
+fn a_long_word_on_trouble_ends_where_the_chat_does() {
+    let label =
+        "Fable 5.2 ran out of capacity. The agent switched to Gemini 4 Neon at medium effort.";
+    for working in [true, false] {
+        let turn = |notice| Turn {
+            said: true,
+            began: Some(ASKED),
+            ended: (!working).then_some(ASKED + SECOND),
+            over: (!working).then_some(ASKED + SECOND),
+            notice,
+            ..Turn::default()
+        };
+        let mut w = Window::new(working, turn(None), Bot::default());
+        w.pass(6);
+        let notice = Notice {
+            label: label.into(),
+            tone: Tone::Warning,
+            ends: !working,
+            at: ASKED + 6 * SECOND,
+            ..Notice::default()
+        };
+        w.is(working, turn(Some(notice)), Bot::default());
+        w.pass(8);
+        let mine = w.rt.presented("say.m1.0").expect("my message").0;
+        let all = w.rt.elements();
+        let word = all.iter().find(|e| e.text.as_deref() == Some(label));
+        let word = word.expect("the word").rect;
+        assert!(
+            word[0] + word[2] <= mine[0] + mine[2] + 0.5,
+            "{working}: {word:?} {mine:?}"
+        );
+    }
 }

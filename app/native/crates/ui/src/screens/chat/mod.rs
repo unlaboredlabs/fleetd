@@ -1059,13 +1059,14 @@ fn nothing_yet(s: &App, bot: &Bot, l: &Look, _: &mut Cx<App>) -> El {
     )
 }
 
-/// What scrolls away under the top bar fades into it.
+/// What scrolls away under the top bar fades into it, and is gone before the window's edge: the end of a message left
+/// a thin line there.
 fn top_shade(t: &'static Theme) -> El {
-    el().absolute(0.0, 0.0)
-        .w_full()
-        .h(TOP + 8.0)
-        .inert()
-        .gradient(t.bg, t.bg.alpha(0.0))
+    let fade = |h: f32, from: f32, to: f32| el().w_full().h(h).gradient(t.bg.alpha(from), t.bg.alpha(to));
+    let edge = el().w_full().h(8.0).fill(t.bg);
+    // Today's fade, which has its middle at 65 %.
+    let all = col().absolute(0.0, 0.0).w_full().inert().child(edge);
+    all.child(fade(26.0, 1.0, 0.5)).child(fade(TOP - 34.0, 0.5, 0.0))
 }
 
 fn top(s: &App, cx: &mut Cx<App>, bot: &Bot, l: &Look) -> El {

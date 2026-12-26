@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 pub const MAC: bool = cfg!(target_os = "macos");
 /// The app inside a macOS download, and the program inside an app.
-const BUNDLE: &str = "fleetd native.app";
+pub const BUNDLE: &str = "fleetd native.app";
 const PROGRAM: &str = "Contents/MacOS/fleetd-native";
 
 /// This build's line in the feed.
@@ -27,12 +27,16 @@ pub enum Here {
     Fixed(&'static str),
 }
 
+/// The Mac app a program is in.
+pub fn bundle(exe: &Path) -> Option<PathBuf> {
+    let app = |p: &&Path| p.extension().is_some_and(|e| e == "app");
+    exe.ancestors().find(app).map(Path::to_owned)
+}
+
 pub fn here() -> Here {
     let exe = std::env::current_exe().unwrap_or_default();
     let app = if MAC {
-        exe.ancestors()
-            .find(|p| p.extension().is_some_and(|e| e == "app"))
-            .map(Path::to_owned)
+        bundle(&exe)
     } else {
         // A program started from another AppImage inherits that one's names.
         let inside = std::env::var_os("APPDIR").is_some_and(|dir| exe.starts_with(dir));
@@ -188,7 +192,7 @@ fn team(app: &Path) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn run(command: &mut Command) -> io::Result<()> {
+pub fn run(command: &mut Command) -> io::Result<()> {
     let ended = command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -243,7 +247,7 @@ pub fn open(app: &Path, args: &[OsString], vars: &[(&str, &Path)]) -> io::Result
 }
 
 /// Outlives whoever started it, and knows nothing of the AppImage that one ran from.
-fn fresh(command: &mut Command) {
+pub fn fresh(command: &mut Command) {
     use std::os::unix::process::CommandExt as _;
     for name in ["APPIMAGE", "APPDIR", "ARGV0", "OWD"] {
         command.env_remove(name);

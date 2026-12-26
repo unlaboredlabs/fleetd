@@ -23,6 +23,7 @@
 //! 7. Scenes go in `examples/scenes/settings.rs`, on made-up data: loading, empty, a failure, offline, a long list.
 
 mod account;
+pub mod banners;
 mod devices;
 mod frame;
 mod general;
@@ -38,7 +39,7 @@ use link::calls::settings::{About, Ask, Heard};
 use link::model::{Bot, BotId, Event};
 use rune::{Cx, El, TextEdit, Tx};
 
-pub use general::{presence, tells, test_by};
+pub use general::{presence, tells};
 pub use pages::{Page, admin, cloud};
 
 use self::pages::{At, Hit};
