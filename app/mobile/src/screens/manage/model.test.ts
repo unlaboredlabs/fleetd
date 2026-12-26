@@ -77,6 +77,12 @@ describe("Delete", () => {
     expect(deleteWords(project(), settings()).message).not.toContain("Everyone");
   });
 
+  it("says that the variables it shares with other bots go with it, on a machine of one's own and on fleetd's computers", () => {
+    for (const machineId of ["devbox", "hosted"]) {
+      expect(deleteWords(project({ machineId }), settings({ machineId })).message).toContain("Any variables it shares with other bots go with it.");
+    }
+  });
+
   it("enables the delete only once its name is typed exactly", () => {
     expect(deleteConfirmed("", "storefront")).toBe(false);
     expect(deleteConfirmed("store", "storefront")).toBe(false);

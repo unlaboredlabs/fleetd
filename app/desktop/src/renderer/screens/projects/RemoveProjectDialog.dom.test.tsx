@@ -73,6 +73,11 @@ it("says everyone in the workspace loses it, where there is more than one person
   expect(dialog()?.textContent).toMatch(/Everyone in [^.]+ loses it: its chats, agents and settings are deleted/u);
 });
 
+it("says the variables it shares with other bots go with it", async () => {
+  await open(STOREFRONT);
+  expect(dialog()?.textContent).toContain("Any variables it shares with other bots go with it.");
+});
+
 it("read from the sidebar, it names a working copy with uncommitted work before Delete", async () => {
   await open(STOREFRONT, settingsWith([{ path: "/w/a", branch: "fleetd/T1-fix", uncommitted: true }, { path: "/w/b", uncommitted: false }]));
   expect(dialog()?.textContent).toContain("This working copy has changes that were never committed");
