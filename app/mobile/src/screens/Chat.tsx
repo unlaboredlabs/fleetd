@@ -31,7 +31,7 @@ import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { capsuleOf, findPinsShown } from "../messagePins";
 import { agentName, answersOf, directReplyOf, farFailure, farOpening, farStep, isBotRelay, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, foldPictures, sentStrip, type Picture, cardOf, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, returnOffset, sameRow, seenSeq, selectThread, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, typedOffset, unmarked, viaNote, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
-import { archivedWords, arrivalsOf, deletedWords, ENTER_MS, isArchived, messagePlaceholder, chatItems, blockedStatus, holds, leadRun, onlyHello, leadStart, pickTransientStatus, replied, rowKeyOf, showBlock, stoppedOf, transientStatusExpiryMs, useOwnTurn, useWakeHold, type Arrival, type Arrivals, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type TransientStatus, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem, type HumanRequest, type ProjectSummary, type SecretRequestItem, proposal, connectedLine, type Proposal } from "../desktop";
+import { archivedWords, arrivalsOf, deletedWords, ENTER_MS, isArchived, messagePlaceholder, chatItems, blockedStatus, holds, leadRun, onlyHello, leadStart, pickTransientStatus, replied, rowKeyOf, showBlock, stoppedOf, transientStatusExpiryMs, useOwnTurn, useWakeHold, type Arrival, type Arrivals, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type TransientStatus, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem, type HumanRequest, type ProjectSummary, type SecretRequestItem, proposal, connectedLine, type Proposal, QUESTIONS_DISMISS } from "../desktop";
 import { shallowEqual, useHubMeta, useHubSelect, useSession, type RootParams } from "../hubContext";
 import { keptRunning } from "../machines";
 import { openPreview, type Stopped } from "../preview";
@@ -159,6 +159,8 @@ interface ThreadActions {
   readonly openMemory: () => void;
   /** Pin or Unpin on a bubble, for everyone in the chat; undefined on a hub that doesn't keep pins. */
   readonly pin: ((messageId: string, on: boolean) => void) | undefined;
+  /** Puts away what the lead asked in its own words, answering nothing; undefined where nothing can: a hub from before it could, or a chat nobody can write to. */
+  readonly dismiss: ((messageId: string, part: number) => void) | undefined;
   /** Opens another bot's chat (optionally at a specific message), e.g. from a `@bot` chip or cross-bot link. */
   readonly openBot: (key: Key, messageId?: string) => void;
   /** Stable mention tap handler passed into React.memo(Markdown) so bubbles never lose memoization. */
@@ -238,6 +240,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   const capsule = useMemo(() => capsuleOf(pins), [pins]);
   const pinned = useMemo(() => new Set((pins ?? []).map((p) => p.messageId)), [pins]);
   const canPin = findPinsShown(hub);
+  const canDismiss = hub.phase === "live" && hub.features?.includes(QUESTIONS_DISMISS) === true;
   const [pinsOpen, setPinsOpen] = useState(false);
   const run = leadRun(chatState?.leadWorking === true, slice?.leadActivity);
   const working = run === "working";
@@ -315,7 +318,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   if (asking.length > 0) setAsked(new Set([...asked, ...asking.map(askOf)]));
   const screenTimes = useMemo(() => (win !== undefined ? [] : chatScreens(screens, asked)), [screens, asked, win]);
   const thread = useMemo(() => selectThread(worked, unreadFrom, me, screenTimes, chat.hasOlder), [worked, unreadFrom, me, screenTimes, chat.hasOlder]);
-  const { newestFirst, openAsks, arrivalItems, linksReports } = useMemo(() => thread(items), [items, thread]);
+  const { newestFirst, openAsks, openWords, arrivalItems, linksReports } = useMemo(() => thread(items), [items, thread]);
   // A bot someone else deleted keeps its chat open, under its name, until you go back: the composer's place says who.
   const deletedBy = slice?.deletedBy;
   const lastTitle = useRef("Chat");
@@ -868,6 +871,15 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
         const key = now.current.chatKey;
         navigation.navigate("ChatInfo", { state: { index: 1, routes: [{ name: "Info", params: { key } }, { name: "Memory", params: { key } }] } });
       },
+      dismiss:
+        canDismiss && !putAway
+          ? (messageId, part) =>
+              void session.call("chat_ask_dismiss", { projectRef: refOf(now.current.chatKey), messageId, part }).then((r) => {
+                if (r.ok) return haptics.success();
+                haptics.warning();
+                Alert.alert("Couldn’t dismiss that question", errorWords(r.error));
+              })
+          : undefined,
       pin: canPin
         ? (messageId, on) => {
             haptics.tap();
@@ -905,7 +917,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
         }
       },
     }),
-    [navigation, session, canPin, putAway],
+    [navigation, session, canPin, canDismiss, putAway],
   );
   const simpleMode = project?.simpleMode === true;
   // The reply streaming in is measured, to know when its first line reaches the bar.
@@ -925,6 +937,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
         simple={simpleMode}
         me={me}
         canAnswer={row.t === "item" ? openAsks.get(row.item.id) : undefined}
+        asks={row.t === "item" ? openWords.get(row.item.id) : undefined}
         actions={actions}
         lit={row.t === "item" && row.item.message?.messageId !== undefined && row.item.message.messageId === lit}
         pinned={row.t === "item" && row.item.message !== undefined && pinned.has(row.item.message.messageId)}
@@ -934,7 +947,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
         onLayout={at === streamAt ? measureStream : row.t === "item" && hitId !== undefined && row.item.message?.messageId === hitId ? measureHit : undefined}
       />
     ),
-    [chatKey, title, project, simpleMode, me, openAsks, actions, lit, pinned, entering, reduce, streamAt, measureStream, hitId, measureHit, markUnread],
+    [chatKey, title, project, simpleMode, me, openAsks, openWords, actions, lit, pinned, entering, reduce, streamAt, measureStream, hitId, measureHit, markUnread],
   );
 
   // Bots and teammates who can be `@mentioned` in this chat, read when the hub serves `chat_mentions` and refreshed
@@ -1399,6 +1412,8 @@ interface RowProps {
   readonly simple: boolean;
   readonly me: string | undefined;
   readonly canAnswer: ReadonlySet<number> | undefined;
+  /** The parts that ask in the lead's own words and still wait: their menu dismisses them. */
+  readonly asks: ReadonlySet<number> | undefined;
   readonly actions: ThreadActions;
   readonly lit: boolean;
   /** Pinned for the chat: its menu says Unpin. */
@@ -1413,7 +1428,7 @@ interface RowProps {
 
 /** Draws again only when its own row changed: the thread's rows are made anew with each streamed word. */
 const sameProps = (a: RowProps, b: RowProps): boolean =>
-  a.chatKey === b.chatKey && a.title === b.title && a.project === b.project && a.simple === b.simple && a.me === b.me && a.canAnswer === b.canAnswer && a.actions === b.actions && a.lit === b.lit && a.pinned === b.pinned && a.enter === b.enter && a.reduce === b.reduce && a.onLayout === b.onLayout && a.mark === b.mark && sameRow(a.row, b.row);
+  a.chatKey === b.chatKey && a.title === b.title && a.project === b.project && a.simple === b.simple && a.me === b.me && a.canAnswer === b.canAnswer && a.asks === b.asks && a.actions === b.actions && a.lit === b.lit && a.pinned === b.pinned && a.enter === b.enter && a.reduce === b.reduce && a.onLayout === b.onLayout && a.mark === b.mark && sameRow(a.row, b.row);
 
 /** Time header row: the only row that subscribes to the minute clock ("Today" -> "Yesterday"). */
 function TimeRow({ at }: { at: string }) {
@@ -1429,7 +1444,7 @@ function TimeRow({ at }: { at: string }) {
   );
 }
 
-const RowView = memo(function RowView({ row, chatKey, title, project, simple, me, canAnswer, actions, lit, pinned, enter, reduce, onLayout, mark }: RowProps) {
+const RowView = memo(function RowView({ row, chatKey, title, project, simple, me, canAnswer, asks, actions, lit, pinned, enter, reduce, onLayout, mark }: RowProps) {
   const t = useTheme();
   // Entering only as it mounts soon after it came: a row scrolled back to later shows still.
   const [motion] = useState(() => (enter !== undefined && Date.now() - enter.at < ENTER_MS ? enter : undefined));
@@ -1477,7 +1492,7 @@ const RowView = memo(function RowView({ row, chatKey, title, project, simple, me
     );
   }
   const headed = row.head === true;
-  const item = <ItemView item={row.item} side={row.side} first={row.first} headed={headed} chatKey={chatKey} title={title} simple={simple} me={me} canAnswer={canAnswer} actions={actions} pinned={pinned} />;
+  const item = <ItemView item={row.item} side={row.side} first={row.first} headed={headed} chatKey={chatKey} title={title} simple={simple} me={me} canAnswer={canAnswer} asks={asks} actions={actions} pinned={pinned} />;
   const body =
     row.side === "center" ? (
       item
@@ -1671,6 +1686,7 @@ function ItemView({
   simple,
   me,
   canAnswer,
+  asks,
   actions,
   pinned,
 }: {
@@ -1684,6 +1700,7 @@ function ItemView({
   simple: boolean;
   me: string | undefined;
   canAnswer: ReadonlySet<number> | undefined;
+  asks: ReadonlySet<number> | undefined;
   actions: ThreadActions;
   pinned: boolean;
 }) {
@@ -1842,7 +1859,7 @@ function ItemView({
             chatKey={chatKey}
             actions={actions}
             target={messageId === undefined ? undefined : { id: messageId, part, who }}
-            more={more}
+            more={messageId !== undefined && asks?.has(part) ? dismissAction(actions, messageId, part, more) : more}
             fit
             when={when}
             said={said}
@@ -2457,6 +2474,12 @@ function BubbleView({
 const moreActions = (actions: ThreadActions, messageId: string, pinned: boolean): readonly MenuItem[] | undefined => {
   const pin = actions.pin;
   return pin === undefined ? undefined : [{ label: pinned ? "Unpin" : "Pin", icon: pinned ? "unpin" : "pin", onPress: () => pin(messageId, !pinned) }];
+};
+
+/** The menu of a bubble that asks in the lead's own words and still waits: Dismiss Question, then the rest. */
+const dismissAction = (actions: ThreadActions, messageId: string, part: number, more: readonly MenuItem[] | undefined): readonly MenuItem[] | undefined => {
+  const { dismiss } = actions;
+  return dismiss === undefined ? more : [{ label: "Dismiss Question", icon: "close", onPress: () => dismiss(messageId, part) }, ...(more ?? [])];
 };
 
 function Event({ text, icon }: { text: string; icon?: "approvals" | "lock" }) {

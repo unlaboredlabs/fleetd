@@ -137,7 +137,10 @@ const choose = async (title: string, item: string) => {
   const row = [...dom.host.querySelectorAll<HTMLElement>("[data-reorder-row] > button")].find((b) => b.querySelector("[class*=name], [class*=pinTitle]")?.textContent === title);
   if (row === undefined) throw new Error(`no chat ${title}`);
   act(() => void row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 })));
-  const found = [...document.querySelectorAll<HTMLElement>("[role='menuitem']")].find((i) => i.textContent === item);
+  // The menu's items are a chunk of their own (BotMenu.tsx), which may still be on its way.
+  const find = () => [...document.querySelectorAll<HTMLElement>("[role='menuitem']")].find((i) => i.textContent === item);
+  for (let i = 0; i < 50 && find() === undefined; i++) await settle();
+  const found = find();
   if (found === undefined) throw new Error(`no ${item} for ${title}`);
   act(() => found.click());
   await settle();

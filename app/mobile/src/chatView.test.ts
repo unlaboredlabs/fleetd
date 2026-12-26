@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { chatStarters, bubbles, cardOf, isPutAway, openAskParts, previewOf, returnOffset, selectThread, threadRows, typedOffset, withScreens } from "./chatView";
+import { chatStarters, bubbles, cardOf, isPutAway, openAskParts, openWordParts, previewOf, returnOffset, selectThread, threadRows, typedOffset, withScreens } from "./chatView";
 import { chatItems, emptyChat, type ChatItem, type ChatMessage, type ProjectSummary } from "./desktop";
 import { parseReportBlock } from "./report";
 
@@ -38,6 +38,26 @@ it.each(["10:01", "10:03"])("updates the streaming reply without losing a change
   expect(check([dismissed, longer]).openAsks.size).toBe(0);
   const final = [dismissed, { ...longer, state: "sent" as const }];
   expect(check(final).arrivalItems).toBe(final);
+});
+
+it("finds what the lead asked in its own words and still waits for, as the hub counts it", () => {
+  const says = (seq: number, text: string, more: Partial<ChatMessage> = {}): ChatMessage => ({
+    messageId: `m${String(seq)}`, projectRef: { machineId: "devbox", projectId: "shop" }, seq, author: "lead", text, state: "final", createdAt: `2026-12-24T10:0${String(seq)}:00Z`, ...more,
+  });
+  const open = (...messages: ChatMessage[]) => [...openWordParts(chatItems({ ...emptyChat, messages }, []))].flatMap(([id, parts]) => (parts.size === 0 ? [] : [[id, [...parts]]]));
+  const hello = says(1, "What shall we build?");
+  const text = "The draft is ready.\n\nWhich day suits you?";
+  const parts = [{ start: 0, end: 19 }, { start: 21, end: text.length, reply: "ask" as const }];
+  const asked = says(2, text, { parts });
+  const human = (more: Partial<ChatMessage> = {}) => says(3, "Friday", { author: "human", ...more });
+  expect(open(hello)).toEqual([]);
+  expect(open(hello, asked)).toEqual([["m2", [1]]]);
+  expect(open(hello, { ...asked, parts: [parts[0]!, { ...parts[1]!, reply: "info" }] })).toEqual([]);
+  expect(open(hello, asked, human())).toEqual([]);
+  expect(open(hello, asked, human({ replyTo: { messageId: "m2", part: 1 } }))).toEqual([]);
+  expect(open(hello, asked, human({ replyTo: { messageId: "m1", part: 0 } }))).toEqual([["m2", [1]]]);
+  // A card has its own button.
+  expect(open(hello, says(2, "Which?", { parts: [{ start: 0, end: 6, block: { v: 1, kind: "ask", question: "Which?", options: ["Yes", "No"] } }] }))).toEqual([]);
 });
 
 it("shows a chart in the chat as the reports draw it, with every name, and its title in the chats list", () => {

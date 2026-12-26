@@ -298,6 +298,7 @@ import m294 from "../hub/store/migrations/202612250130_invite_workspace.sql" wit
 import m295 from "../hub/store/migrations/202612250800_train_fix_order_healed.sql" with { type: "text" };
 import m296 from "../hub/store/migrations/202612251700_new_mail.sql" with { type: "text" };
 import m297 from "../hub/store/migrations/202612261349_enroll_mac.sql" with { type: "text" };
+import m298 from "../hub/store/migrations/202612261815_chat_unread.sql" with { type: "text" };
 
 export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "0001_initial", sql: m0 },
@@ -598,4 +599,5 @@ export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "202612250800_train_fix_order_healed", sql: m295 },
   { name: "202612251700_new_mail", sql: m296 },
   { name: "202612261349_enroll_mac", sql: m297 },
+  { name: "202612261815_chat_unread", sql: m298 },
 ];

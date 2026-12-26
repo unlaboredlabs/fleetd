@@ -223,7 +223,7 @@ export class Session {
     this.#sections = new Sections((tool, input) => this.#client.call(tool, input), options.sections ?? memorySections(), (words) => {
       for (const listener of this.#sectionsRefusedListeners) listener(words);
     });
-    this.#reads = new Reads((tool, input) => this.#client.call(tool, input), options.reads ?? memoryReads(), () => Object.fromEntries(Object.entries(this.#state.chatStates).map(([key, c]) => [key, c.lastSeq])));
+    this.#reads = new Reads((tool, input) => this.#client.call(tool, input), options.reads ?? memoryReads(), () => Object.fromEntries(Object.entries(this.#state.chatStates).map(([key, c]) => [key, c.lastSeq])), () => (this.#state.hub.phase === "live" ? this.#state.hub.features : undefined));
   }
 
   get state(): State {

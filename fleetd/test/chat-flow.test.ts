@@ -407,6 +407,74 @@ test("only a human can dismiss a card and a sibling stays open", async () => {
   done();
 });
 
+test("a question the lead asked in plain words can be dismissed: the dot goes out, and the lead hears it once", async () => {
+  const { call, hub, done } = withFlow();
+  try {
+    const wakes: { text?: string }[] = [];
+    leads(hub).wakes.trigger = (_, trigger) => { wakes.push(trigger as { text?: string }); };
+    chat(hub).add(PROJECT, { author: "human", text: "Get the build green" });
+    const { message } = chat(hub).add(PROJECT, { author: "lead", text: "The build is green.\n\nShall I ship it tonight?" });
+    const input = { projectRef: PROJECT, messageId: message.messageId, part: 1 };
+    expect(chatState(hub, PROJECT).needsYou).toBe(true);
+    // Its first part asks nothing, so there is nothing of it to dismiss.
+    await call(human, "chat_ask_dismiss", { ...input, part: 0 });
+    expect(chatState(hub, PROJECT).needsYou).toBe(true);
+    expect(await call(human, "chat_ask_dismiss", input)).toEqual({ ok: true });
+    // Again, from a device that hadn't heard yet: no error, and nothing more to the lead.
+    expect(await call(human, "chat_ask_dismiss", input)).toEqual({ ok: true });
+    expect(chatState(hub, PROJECT).needsYou).toBe(false);
+    const history = await call(human, "chat_history", { projectRef: PROJECT });
+    // Its words stay, no answer is written for the person, and an app from before this reads it as asking nothing.
+    expect(history.messages).toHaveLength(2);
+    expect(history.messages[1]).toMatchObject({ text: message.text, parts: [{}, { reply: "info" }] });
+    expect((await call(human, "chat_history", { projectRef: PROJECT, waiting: true })).messages).toEqual([]);
+    expect(wakes).toHaveLength(1);
+    expect(wakes[0]?.text).toContain("dismissed without an answer");
+    expect(wakes[0]?.text).toContain("Shall I ship it tonight?");
+    expect(wakes[0]?.text).not.toContain("The build is green");
+  } finally {
+    done();
+  }
+});
+
+test("dismissing a chat's questions puts away what the person saw, never an approval or a question that came since", async () => {
+  const { call, hub, done } = withFlow();
+  try {
+    const wakes: { text?: string }[] = [];
+    leads(hub).wakes.trigger = (_, trigger) => { wakes.push(trigger as { text?: string }); };
+    const c = chat(hub);
+    const lead = (text: string) => c.add(PROJECT, { author: "lead", text }).message;
+    c.add(PROJECT, { author: "human", text: "Set it up" });
+    lead("Which region?");
+    const both = lead([askCard("First?"), askCard("Second?")].join("\n\n"));
+    c.add(PROJECT, { author: "human", text: "Yes", replyTo: { messageId: both.messageId, part: 0 } });
+    const seen = lead("Shall I also rename it?").seq;
+    const later = lead("Who signs it off?");
+    const item = { kind: "command_approval", requestId: "R1", state: "open", command: "ls", reason: "to look" };
+    const { messageId } = c.item(PROJECT, item as never);
+
+    await expect(call(caller("operate"), "chat_ask_dismiss", { projectRef: PROJECT, through: seen })).rejects.toThrow();
+    await expect(call(human, "chat_ask_dismiss", { projectRef: PROJECT })).rejects.toThrow();
+    expect(await call(human, "chat_ask_dismiss", { projectRef: PROJECT, through: seen })).toEqual({ ok: true });
+    // Answered before, it keeps its answer rather than reading as dismissed.
+    expect(c.byId(both.messageId)?.parts?.map((p) => p.dismissed === true)).toEqual([false, true]);
+    expect((await call(human, "chat_history", { projectRef: PROJECT, waiting: true })).messages.map((m: { messageId: string }) => m.messageId)).toEqual([later.messageId, messageId]);
+    expect(wakes).toHaveLength(1);
+    for (const asked of ["Which region?", "Second?", "Shall I also rename it?"]) expect(wakes[0]?.text).toContain(asked);
+    for (const not of ["First?", "Who signs it off?"]) expect(wakes[0]?.text).not.toContain(not);
+
+    await call(human, "chat_ask_dismiss", { projectRef: PROJECT, through: later.seq });
+    // Pressed again with only the approval left: it says so, rather than that it cleared the dot.
+    await expect(call(human, "chat_ask_dismiss", { projectRef: PROJECT, through: later.seq })).rejects.toThrow("Open the chat to see it");
+    expect(wakes).toHaveLength(2);
+    // The approval is still open, and still lights the dot.
+    expect(chatState(hub, PROJECT)).toMatchObject({ needsYou: true, openItems: [{ messageId, kind: "command_approval" }] });
+    expect(c.byId(messageId)?.item).toMatchObject({ state: "open" });
+  } finally {
+    done();
+  }
+});
+
 test("only the first tap replies to the newest check-in, not another lead message", async () => {
   const { hub, call, done } = withFlow();
   try {

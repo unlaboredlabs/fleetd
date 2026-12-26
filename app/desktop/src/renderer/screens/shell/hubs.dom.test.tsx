@@ -26,8 +26,8 @@ interface FakeHub {
 }
 
 const fake = vi.hoisted(() => {
-  // `discover`, `add`, `sections`, `reads` and `status`: what project_discover, project_add, chat_sections_get, chat_reads_get and status_get answer, when a test sets them.
-  const hubs = new Map<string, { listeners: Set<(frame: unknown) => void>; calls: Array<{ tool: string; input: unknown }>; discover?: unknown; add?: unknown; sections?: unknown; reads?: unknown; status?: unknown; history?: (input: ChatHistoryInput) => unknown }>();
+  // `discover`, `add`, `sections`, `reads` and `status`: what project_discover, project_add, chat_sections_get, chat_reads_get, requests_list and status_get answer, when a test sets them.
+  const hubs = new Map<string, { listeners: Set<(frame: unknown) => void>; calls: Array<{ tool: string; input: unknown }>; discover?: unknown; add?: unknown; sections?: unknown; reads?: unknown; requests?: unknown; status?: unknown; history?: (input: ChatHistoryInput) => unknown }>();
   const badge: number[] = [];
   // The chat each hub streams, as the page last asked (hub.chat): a project, or null for none.
   const chats: Array<[string, unknown]> = [];
@@ -75,6 +75,8 @@ const fake = vi.hoisted(() => {
         if (tool === "status_get" && status !== undefined) return Promise.resolve({ ok: true, output: status });
         const sections = of(id).sections;
         if (tool === "chat_sections_get" && sections !== undefined) return Promise.resolve({ ok: true, output: { sections } });
+        const requests = of(id).requests;
+        if (tool === "requests_list" && requests !== undefined) return Promise.resolve({ ok: true, output: { requests } });
         const reads = of(id).reads;
         if (tool === "chat_reads_get" && reads !== undefined) return Promise.resolve({ ok: true, output: { reads } });
         if (tool === "chat_reads_set" && reads !== undefined) return Promise.resolve({ ok: true, output: { reads: (input as { reads: unknown }).reads } });
@@ -473,7 +475,7 @@ it.each(["latest", "linked", "other hub", "answer newer"])("hides only the dismi
     hub("hub").send(live());
     hub("hub").send(linked ? withTwo("devbox", "storefront", "billing") : project("devbox", "storefront"));
   });
-  const hide = () => dom.host.querySelector<HTMLButtonElement>('[aria-label="Hide until there’s a new question"]');
+  const hide = () => dom.host.querySelector<HTMLButtonElement>('[aria-label="Dismiss"]');
   const dot = () => dom.host.querySelector('[data-want="you"]');
   await until(() => !!hide());
   expect(hide()).not.toBeNull();
@@ -677,4 +679,32 @@ it("lists each workspace as one row, with what is off with the one on show under
   expect(rows.findIndex((r) => r.dataset["line"] === "machines")).toBe(3);
   // Another's says so as a dot at its row's end.
   expect(rows[1]?.querySelector("[role='img']")?.getAttribute("aria-label")).toContain("Acme");
+});
+
+it("dismisses the questions of another hub's bot from its row, and marks it unread, on that hub", async () => {
+  fake.of("a1b2").requests = [];
+  await mount([
+    { id: "hub", label: "Personal" },
+    { id: "a1b2", label: "Acme" },
+  ]);
+  act(() => {
+    hub("hub").send(live());
+    hub("hub").send(project("devbox", "storefront"));
+    hub("a1b2").send(live(["questions_dismiss", "chat_unread"]));
+    hub("a1b2").send(project("laptop", "billing"));
+  });
+  await act(() => import("./BotMenu"));
+  await until(() => rowNamed("billing") !== undefined);
+  const item = (text: string) => [...document.querySelectorAll<HTMLElement>("[role='menuitem']")].find((i) => i.textContent === text);
+  const asked = (id: string) => hub(id).calls.filter((c) => c.tool === "chat_ask_dismiss" || (c.tool === "chat_reads_set" && JSON.stringify(c.input).includes("unread"))).map((c) => c.input);
+  const wanted = ["Mark as unread", "Dismiss questions"];
+  for (const [n, text] of wanted.entries()) {
+    act(() => void rowNamed("billing")?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 })));
+    await until(() => item(text) !== undefined);
+    act(() => item(text)?.click());
+    await until(() => item(text) === undefined && asked("a1b2").length > n);
+  }
+  const projectRef = { machineId: "laptop", projectId: "billing" };
+  expect(asked("a1b2")).toEqual([{ reads: [{ projectRef, seq: 1, unread: true }] }, { projectRef, through: 1 }]);
+  expect(asked("hub")).toEqual([]);
 });

@@ -2,7 +2,7 @@
 // are cards (a pull request, a checklist, a table, a chart, an ask with its buttons, a file, a share link's preview; a diff or clip is for the desktop,
 // said in words). Messages from one side in a burst group, tight; a time line goes over a group once time passed;
 // and the desktop's turn line shows while the lead works. Pure, so it is unit-tested.
-import { botLine, connectAsk, type ConnectAsk, CONNECTS, isArchived, emptyChat, holds, openWindow, pageWindow, proposal, windowJoins, workedFor, type Chat, type ChatHistoryOutput, type ChatItem, type ChatMessage, type ChatWindow, type HubError, type ProjectSummary } from "./desktop";
+import { botLine, connectAsk, type ConnectAsk, CONNECTS, isArchived, emptyChat, greeting, holds, openWindow, pageWindow, proposal, questionParts, windowJoins, workedFor, type Chat, type ChatHistoryOutput, type ChatItem, type ChatMessage, type ChatWindow, type HubError, type ProjectSummary } from "./desktop";
 import { fenceView, parseMarkdown, previewText, UNSHOWN } from "./markdown";
 import { keyOf } from "./projectKey";
 
@@ -44,7 +44,10 @@ const BLOCK_WORDS: Readonly<Record<string, string>> = {
 
 export const bubbles = (item: Pick<ChatItem, "text" | "message">): readonly Bubble[] => partBubbles(item).map((b) => b.bubble);
 
-export function openAskParts(items: readonly ChatItem[]): ReadonlyMap<string, ReadonlySet<number>> {
+type OpenParts = ReadonlyMap<string, ReadonlySet<number>>;
+
+/** The parts of the lead's messages that still wait for an answer, by message, of those `asks` names in each. */
+const openParts = (items: readonly ChatItem[], asks: (message: ChatMessage) => readonly number[]): OpenParts => {
   const open = new Map<string, Set<number>>();
   const owners = new Map<string, string>();
   for (const item of items) {
@@ -55,18 +58,25 @@ export function openAskParts(items: readonly ChatItem[]): ReadonlyMap<string, Re
       else for (const id of open.keys()) {
         if (!owners.has(id) || owners.get(id) === item.message?.person?.personId) open.delete(id);
       }
-    } else if (item.author === "lead") {
-      item.message?.parts?.forEach((part, index) => {
-        if (part.block?.kind !== "ask" || part.dismissed) return;
-        if (item.message?.for) owners.set(item.id, item.message.for.personId);
-        const parts = open.get(item.id) ?? new Set<number>();
-        parts.add(index);
-        open.set(item.id, parts);
-      });
+    } else if (item.author === "lead" && item.message !== undefined) {
+      const parts = asks(item.message);
+      if (parts.length === 0) continue;
+      if (item.message.for) owners.set(item.id, item.message.for.personId);
+      open.set(item.id, new Set(parts));
     }
   }
   return open;
-}
+};
+
+/** The cards that still take an answer. */
+export const openAskParts = (items: readonly ChatItem[]): OpenParts =>
+  openParts(items, (m) => (m.parts ?? []).flatMap((part, index) => (part.block?.kind === "ask" && !part.dismissed ? [index] : [])));
+
+/** What the lead asked in its own words and still waits for, as the hub counts it (rules.ts unanswered). */
+export const openWordParts = (items: readonly ChatItem[]): OpenParts => {
+  const hello = greeting(items.flatMap((item) => item.message ?? []));
+  return openParts(items, (m) => (m.messageId === hello || m.state !== "final" || m.history !== undefined || m.item !== undefined || m.vaultImport !== undefined ? [] : questionParts(m.text, m.parts).flatMap(({ part }) => (m.parts?.[part]?.block === undefined ? [part] : []))));
+};
 
 /** A message's bubbles, each with the part it came from. */
 export const partBubbles = (item: Pick<ChatItem, "text" | "message">): ReadonlyArray<{ readonly bubble: Bubble; readonly part: number }> => {
@@ -634,7 +644,8 @@ export function selectThread(
   let arrivalItems: readonly ChatItem[] = [];
   let earlierReport = false;
   let newestFirst: ThreadRow[] = [];
-  let openAsks: ReturnType<typeof openAskParts> = new Map();
+  let openAsks: OpenParts = new Map();
+  let openWords: OpenParts = new Map();
   return (items: readonly ChatItem[]) => {
     const index = newestFirst.findIndex((row) => row.t !== "screen");
     const newest = newestFirst[index];
@@ -649,10 +660,11 @@ export function selectThread(
     } else {
       newestFirst = withScreens(threadRows(items, worked, readSeq, {}, me), screens, hasOlder).reverse();
       openAsks = openAskParts(items);
+      openWords = openWordParts(items);
       earlierReport = items.some((item, index) => index < items.length - 1 && linksReport(item));
       arrivalItems = items;
     }
-    return { newestFirst, openAsks, arrivalItems, linksReports: earlierReport || (last !== undefined && linksReport(last)) };
+    return { newestFirst, openAsks, openWords, arrivalItems, linksReports: earlierReport || (last !== undefined && linksReport(last)) };
   };
 }
 

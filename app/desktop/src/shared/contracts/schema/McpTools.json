@@ -5449,6 +5449,7 @@
       "x-open": true
     },
     "ChatAskDismissInput": {
+      "description": "One question (`messageId` and `part`), or every one that waits on the caller up to `through`. Approvals and secrets stay.",
       "properties": {
         "messageId": {
           "$ref": "defs.json#/$defs/ChatMessageId"
@@ -5460,9 +5461,15 @@
         },
         "projectRef": {
           "$ref": "defs.json#/$defs/ProjectRef"
+        },
+        "through": {
+          "description": "The newest message `seq` the person has: a question that came since stays.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
         }
       },
-      "required": ["projectRef", "messageId", "part"],
+      "required": ["projectRef"],
       "type": "object"
     },
     "ChatAskDismissOutput": {
@@ -6042,6 +6049,10 @@
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer"
+        },
+        "unread": {
+          "description": "They marked it unread by hand. A set that moves `seq` forward without it clears it.",
+          "type": "boolean"
         }
       },
       "required": [

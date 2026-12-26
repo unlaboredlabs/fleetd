@@ -61,12 +61,12 @@ export type Registered =
 
 /**
  * What the hub counts this phone's icon by that only the phone knows (push_badge, push_device_register): of the hub's
- * own chats (`listed`), those muted here, whose new messages don't count, and those marked unread by hand, which do. An
- * older hub leaves it unread and counts as it did.
+ * own chats (`listed`), those muted here, whose new messages don't count, and those marked unread by hand that it
+ * doesn't keep itself yet, which do. An older hub leaves it unread and counts as it did.
  */
-export const chatsFor = (prefs: Pick<Prefs, "muted" | "unread">, listed: (key: Key) => boolean): PushChats => ({
+export const chatsFor = (prefs: Pick<Prefs, "muted" | "unread" | "unreadPending">, listed: (key: Key) => boolean): PushChats => ({
   muted: prefs.muted.filter(listed).map(refOf),
-  unread: prefs.unread.filter(listed).map(refOf),
+  unread: prefs.unread.filter((key) => prefs.unreadPending.includes(key) && listed(key)).map(refOf),
 });
 
 /** Registers {platform, token, public key, name, its switches, its muted and unread chats} with the hub; the same token again updates its device. */

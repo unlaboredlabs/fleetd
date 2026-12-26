@@ -182,8 +182,10 @@ export function personRemovedWake(fromName: string, toName: string, count: numbe
   return `- ${oneLine(fromName)} was removed from the workspace, so ${what} waiting on them now waits on ${oneLine(toName)}. Let ${oneLine(toName)} know briefly in your own words.`;
 }
 
-export function dismissedAskWake(question: string): string {
-  return `This card was dismissed without an answer — take it as "not now". Don't wait for it, treat it as approval, retry what it asked for, or post the same card again unless the person brings it up again.\n${quoted(question)}`;
+/** Wake line once a person dismissed what the lead asked, a card or its own words. */
+export function dismissedAskWake(...asked: string[]): string {
+  const [these, it] = asked.length === 1 ? ["This question was", "it"] : ["These questions were", "them"];
+  return `${these} dismissed without an answer — take ${it} as "not now". Don't wait for ${it}, treat ${it} as approval, retry what ${asked.length === 1 ? "it" : "they"} asked for, or ask again or post the same card again unless the person brings ${it} up again.\n${asked.map(quoted).join("\n\n")}`;
 }
 
 /** Wake line once a service the chat's Connect button asked for is connected. */

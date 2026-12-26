@@ -12,6 +12,8 @@ import { closeConnections, useConnectionsOpen } from "../connections/state";
 import { button, click, domRoot, fakeHub } from "../dom.test-util";
 import { BubbleActionsContext } from "./actions";
 import { Ask } from "./blocks/Ask";
+// Its button is a chunk of its own: there already, so the test doesn't race it.
+import "./blocks/ConnectAction";
 import { askAnswer, bubblesOf, isWide } from "./bubbles";
 
 vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "darwin", fixture: null }));

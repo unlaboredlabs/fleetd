@@ -6,6 +6,7 @@ import { requireRole } from "../api/grants.ts";
 import { DecodeError, decodeInput } from "../api/decode.ts";
 import type { Registry } from "../api/registry.ts";
 import { requireHuman } from "../leads/seams.ts";
+import { me } from "../sidebar_order/store.ts";
 import { store } from "../store/hub_store.ts";
 import { parseMs } from "../store/time.ts";
 import { chatStop, ensure, projectStop, send, startNow, state } from "./flow.ts";
@@ -21,14 +22,30 @@ export function register(tools: Registry): void {
 
   tools.add("chat_ask_dismiss", (hub, caller, input) => {
     requireHuman(caller, "chat_ask_dismiss");
-    const { projectRef, messageId, part } = input;
+    const { projectRef, messageId, part, through } = input;
     requireRole(caller, "operate", projectRef.machineId);
+    if (messageId === undefined || part === undefined) {
+      if (through === undefined || messageId !== undefined || part !== undefined) {
+        throw new ToolError("invalid", "Give messageId and part for one question, or through for every question up to it.");
+      }
+      const person = me(hub, caller);
+      if (chat(hub).dismissQuestions(projectRef, through, person)) state(hub, projectRef);
+      else {
+        // What still waits is no question they had: say so, rather than that the chat is done with.
+        const { needsYou, needsYouFor } = chat(hub).state(projectRef, false);
+        if (needsYou && (needsYouFor === undefined || person === undefined || needsYouFor.includes(person))) {
+          throw new ToolError("invalid", "What waits there can’t be dismissed from the list. Open the chat to see it.");
+        }
+      }
+      return { ok: true };
+    }
     const message = chat(hub).byId(messageId);
     if (!message || message.projectRef.machineId !== projectRef.machineId || message.projectRef.projectId !== projectRef.projectId) {
       throw new ToolError("not_found", `No message ${messageId} in this chat.`);
     }
-    if (message.author !== "lead" || message.state !== "final" || message.history || message.parts?.[part]?.block?.kind !== "ask") {
-      throw new ToolError("invalid", "Pick a question card from this chat.");
+    // One that asks nothing any more (dismissed on another device a moment ago) is no mistake: there is nothing left to do.
+    if (message.author !== "lead" || message.state !== "final" || message.history || part >= (message.parts?.length ?? 1)) {
+      throw new ToolError("invalid", "Pick a question from this chat.");
     }
     if (chat(hub).dismissAsk(message, part)) state(hub, projectRef);
     return { ok: true };

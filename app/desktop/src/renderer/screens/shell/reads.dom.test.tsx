@@ -13,6 +13,7 @@ import { resetSeen } from "../../src/data/seen";
 import { hideWait } from "../chat/hiddenWait";
 import { domRoot } from "../dom.test-util";
 import { useSidebarProjects } from "./data";
+import { HandMarks, markUnread } from "./HandMarks";
 import type { SidebarProject } from "./model";
 import { useIconCount } from "./reads";
 import type { ProjectKey } from "./routes";
@@ -45,6 +46,10 @@ let listener: (frame: HubFrame) => void;
 let kept: Map<string, number> | undefined;
 /** Who the hub says this app acts as. */
 let person: typeof ME;
+/** The bots it keeps marked unread by hand. */
+let flagged: Set<string>;
+/** The questions dismissed on it. */
+let dismissals: unknown[];
 let sent: ChatRead[][];
 let sections: ChatSection[];
 let requests: Partial<HumanRequest>[];
@@ -61,6 +66,8 @@ const dom = domRoot({
     window.dispatchEvent(new Event("focus"));
     kept = new Map();
     person = ME;
+    flagged = new Set();
+    dismissals = [];
     sent = [];
     sections = [];
     requests = [];
@@ -69,14 +76,24 @@ const dom = domRoot({
     const hub: HubApi = {
       call: (tool, input) => {
         const ok = (output: unknown) => Promise.resolve({ ok: true as const, output });
-        const reads = () => [...(kept ?? [])].map(([id, at]) => ({ projectRef: ref(id), seq: at }));
+        const reads = () => [...(kept ?? [])].map(([id, at]) => ({ projectRef: ref(id), seq: at, ...(flagged.has(id) ? { unread: true } : {}) }));
         if (tool.startsWith("chat_reads_") && kept === undefined) return Promise.resolve({ ok: false, error: { code: "not_found", message: `No tool ${tool}.` } });
         if (tool === "chat_reads_get") return ok({ reads: reads() });
         if (tool === "chat_reads_set") {
           const given = (input as { reads: ChatRead[] }).reads;
           sent.push(given);
-          for (const r of given) kept?.set(r.projectRef.projectId, Math.max(kept.get(r.projectRef.projectId) ?? 0, r.seq));
+          for (const r of given) {
+            const id = r.projectRef.projectId;
+            if (r.seq > (kept?.get(id) ?? -1)) flagged.delete(id);
+            if (r.unread === true) flagged.add(id);
+            if (r.unread === false) flagged.delete(id);
+            kept?.set(id, Math.max(kept.get(id) ?? 0, r.seq));
+          }
           return ok({ reads: reads().filter((r) => given.some((g) => g.projectRef.projectId === r.projectRef.projectId)) });
+        }
+        if (tool === "chat_ask_dismiss") {
+          dismissals.push(input);
+          return ok({ ok: true });
         }
         if (tool === "chat_sections_get") return ok({ sections });
         if (tool === "requests_list") return ok({ requests });
@@ -113,7 +130,7 @@ function Watch({ open }: { open: ProjectKey | null }) {
   const rows = useSidebarProjects(open);
   const count = useIconCount(open);
   useEffect(() => show(rows, count));
-  return null;
+  return <HandMarks open={open} />;
 }
 const open = async (id: string | null) => {
   const key = id === null ? null : ref(id);
@@ -126,11 +143,11 @@ const open = async (id: string | null) => {
   );
   await settle();
 };
-const start = async (projects: ProjectSummary[], chats: ProjectChatState[], on: string | null = null) => {
+const start = async (projects: ProjectSummary[], chats: ProjectChatState[], on: string | null = null, features: string[] = []) => {
   await open(on);
   act(() => {
-    listener({ t: "state", state: { phase: "live", hub: "devbox:4710", protocol: 1 } });
-    listener({ t: "snapshot", snapshot: { cursor: 1, attention: [], machines: [], projects, chats } });
+    listener({ t: "state", state: { phase: "live", hub: "devbox:4710", protocol: 1, features } });
+    listener({ t: "snapshot", snapshot: { cursor: seq, attention: [], machines: [], projects, chats } });
   });
   await settle();
 };
@@ -289,6 +306,88 @@ it("lowers the number when a new question is hidden with the ×", async () => {
   act(() => hideWait("devbox/shop", "m2", 2));
   await open(null);
   expect(shown.count).toBe(0);
+});
+
+it("dismisses on every device a question put away with the ×, those hidden before it could too, and leaves an older hub's here alone", async () => {
+  // Hidden on this computer before the update: the phone's dot still says it.
+  hideWait("devbox/site", "m2", 2);
+  await start([project("shop"), project("site")], [asked("shop", 2), asked("site", 2)], null, ["questions_dismiss"]);
+  expect(dismissals).toEqual([{ projectRef: ref("site"), through: 2 }]);
+  act(() => hideWait("devbox/shop", "m2", 2));
+  await settle();
+  expect(dismissals).toEqual([{ projectRef: ref("site"), through: 2 }, { projectRef: ref("shop"), through: 2 }]);
+  // The hub says neither waits: nothing is left to hide here, and nothing goes up again.
+  await happens("chat.waiting", "shop", chat("shop", 2));
+  await happens("chat.waiting", "site", chat("site", 2));
+  expect(window.localStorage.getItem("fleetd.hiddenWaits")).toBe("{}");
+  expect(dismissals.length).toBe(2);
+
+  // Offline as it is pressed: it goes up once the hub is back.
+  await happens("chat.waiting", "shop", asked("shop", 4));
+  act(() => listener({ t: "state", state: { phase: "retrying", hub: "devbox:4710", reason: "offline", retryAt: 1 } }));
+  act(() => hideWait("devbox/shop", "m4", 4));
+  await settle();
+  expect(dismissals.length).toBe(2);
+  await start([project("shop")], [asked("shop", 4)], null, ["questions_dismiss"]);
+  expect(dismissals.at(-1)).toEqual({ projectRef: ref("shop"), through: 4 });
+
+  dismissals = [];
+  await start([project("shop")], [asked("shop", 4)]);
+  expect(dismissals).toEqual([]);
+});
+
+it("shows a chat marked unread on another device as unread, the open one too, until it is opened or written in", async () => {
+  kept = new Map([["shop", 1], ["site", 1]]);
+  await start([project("shop"), project("site")], [chat("shop", 1), chat("site", 1)], "site", ["chat_unread"]);
+  const elsewhere = async (id: string) => {
+    flagged.add(id);
+    await happens("chat.reads", id, { personId: ME.personId });
+  };
+  await elsewhere("shop");
+  await elsewhere("site");
+  expect(unread()).toEqual(["shop", "site"]);
+  expect(shown.count).toBe(2);
+  expect(sent).toEqual([]);
+  await open("shop");
+  expect(unread()).toEqual(["site"]);
+  expect(sent).toEqual([[{ projectRef: ref("shop"), seq: 1, unread: false }]]);
+  // Written in from the phone: the hub reads it by that, and says so only in the message.
+  flagged.delete("site");
+  kept.set("site", 2);
+  await says("site", 2, "human", ME);
+  expect(unread()).toEqual([]);
+  expect(shown.count).toBe(0);
+  // Back at the window, the chat that was open on it is read.
+  focused.mockReturnValue(false);
+  act(() => void window.dispatchEvent(new Event("blur")));
+  await settle();
+  await elsewhere("shop");
+  expect(unread()).toEqual(["shop"]);
+  focused.mockReturnValue(true);
+  act(() => void window.dispatchEvent(new Event("focus")));
+  await settle();
+  expect(unread()).toEqual([]);
+  expect([...flagged]).toEqual([]);
+});
+
+it("marks a chat unread here at once, for every device, and read again", async () => {
+  kept = new Map([["shop", 3]]);
+  await start([project("shop")], [chat("shop", 3)], null, ["chat_unread"]);
+  let done: Promise<unknown> = Promise.resolve();
+  await act(async () => {
+    done = markUnread(layer, ref("shop"), 3, true);
+    await Promise.resolve();
+  });
+  await done;
+  await settle();
+  expect(unread()).toEqual(["shop"]);
+  expect([...flagged]).toEqual(["shop"]);
+  await act(async () => {
+    await markUnread(layer, ref("shop"), 3, false);
+  });
+  await settle();
+  expect(unread()).toEqual([]);
+  expect([...flagged]).toEqual([]);
 });
 
 it("lists an archived bot while a card in it waits on you, with its mark, as the number counts it", async () => {

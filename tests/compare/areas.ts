@@ -306,10 +306,12 @@ const REFUSALS: Readonly<Record<string, readonly [codes: ReadonlyArray<string>, 
 /**
  * Writes that take more than ids, which made-up text can't stand in for: each is given the ids the team's reads turn
  * up (the seeds' first) and the rest here. vault_reveal reveals the vault_save seed's login's `password`, which holds
- * its mark, sealed to a reply key: any 32 bytes, as an X25519 public key is.
+ * its mark, sealed to a reply key: any 32 bytes, as an X25519 public key is. chat_ask_dismiss puts away a chat's
+ * questions up to a message, as one question's message is no id a read hands over as its own.
  */
 const BESIDE_IDS: Readonly<Record<string, () => Record<string, unknown>>> = {
   vault_reveal: () => ({ fields: ["password"], replyKey: randomBytes(32).toString("base64") }),
+  chat_ask_dismiss: () => ({ through: 1 }),
 };
 
 /**

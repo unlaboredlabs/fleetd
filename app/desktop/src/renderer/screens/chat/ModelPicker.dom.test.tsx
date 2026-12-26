@@ -8,6 +8,8 @@ import { createDataLayer } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { domRoot, fakeHub, settle } from "../dom.test-util";
+// Its list is a chunk of its own: there already, as it is once the app has shown.
+import "./ModelList";
 import { useModelPicker } from "./ModelPicker";
 
 vi.hoisted(() => {

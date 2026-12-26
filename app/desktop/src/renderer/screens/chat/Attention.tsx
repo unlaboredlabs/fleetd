@@ -7,8 +7,8 @@
 // look at, which the lead flagged (a showcase, something to try, a risk) or an agent suggested trying: how many, the
 // oldest one's reason, Show, which goes to it and counts as seeing it, and Dismiss. A red main, which stops nothing,
 // is the island's (Island.tsx). One row with no dot: the words truncate, and Show, Dismiss or Resume stays.
-// Questions (not an approval or a secret, which the lead can't go on without) have an × that hides them from the bar
-// until the lead asks again; the chat remembers it (hiddenWait).
+// Questions (not an approval or a secret, which the lead can't go on without) have an × that dismisses them, on each of
+// your devices (hiddenWait); on a hub from before it could, it hides them here until the lead asks again.
 import { X } from "lucide-react";
 import { Button, cx, Text, Tooltip } from "../../ui";
 import { useCommands } from "../palette";
@@ -55,7 +55,7 @@ export function AttentionLine({
   /** Show the oldest one, and Dismiss it. */
   onLook?: (() => void) | undefined;
   onDismiss?: (() => void) | undefined;
-  /** Hides the questions it waits on until the lead asks again; only for questions. */
+  /** Dismisses the questions it waits on, or hides them here until the lead asks again on a hub that can't; only for questions. */
   onHide?: (() => void) | undefined;
 }) {
   const canShow = waiting !== undefined && waiting.targets.length > 0;
@@ -147,8 +147,8 @@ export function AttentionLine({
         </Button>
       ) : null}
       {waiting.question !== undefined && onHide !== undefined ? (
-        <Tooltip content="Hide until there’s a new question">
-          <Button variant="quiet" iconOnly round className={s.attentionHide} aria-label="Hide until there’s a new question" onClick={onHide}>
+        <Tooltip content="Dismiss">
+          <Button variant="quiet" iconOnly round className={s.attentionHide} aria-label="Dismiss" onClick={onHide}>
             <X />
           </Button>
         </Tooltip>

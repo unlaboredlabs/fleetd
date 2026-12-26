@@ -19,7 +19,7 @@ import { usePersonNames } from "../admin/names";
 import { useHubRole } from "../admin/role";
 import { useFollowLatest, useLatest } from "./latest";
 import { arranged, usePins } from "./pins";
-import { useChatReads } from "./reads";
+import { useChatReads, useMarkedUnread } from "./reads";
 import { useSections } from "./sections";
 
 const OPEN_REQUESTS = { state: "open", limit: 100 } as const;
@@ -41,6 +41,7 @@ export const useSidebarProjects = (open: ProjectKey | null): ReadonlyArray<Sideb
   const lastAt = useMemo(() => Object.fromEntries(Object.entries(chats).map(([k, c]) => [k, c.lastMessageAt])), [chats]);
   const openKey = open === null ? null : projectId(open);
   const seen = useChatReads(rows, openKey);
+  const unread = useMarkedUnread();
   // A bot with no model connected isn't blocked: its chat asks for one, and its row stays quiet.
   const blocked = useMemo(
     () => (status === undefined ? undefined : new Map(status.filter((r) => r.state === "blocked" && r.blockedFix !== "connect_model").map((r) => [projectId(r.projectRef), r.blockedReason]))),
@@ -78,7 +79,7 @@ export const useSidebarProjects = (open: ProjectKey | null): ReadonlyArray<Sideb
   }, [hiddenReplies, chats, hidden, hub]);
   const names = usePersonNames();
   return useMemo(() => {
-    const shown = toSidebar(rows, { requests, blocked, seen, open, latest, lastAt, pins, sections, me, names, hiddenReplies });
+    const shown = toSidebar(rows, { requests, blocked, seen, unread, open, latest, lastAt, pins, sections, me, names, hiddenReplies });
     return shown === undefined
       ? undefined
       : arranged(
@@ -87,6 +88,6 @@ export const useSidebarProjects = (open: ProjectKey | null): ReadonlyArray<Sideb
           undefined,
           sections?.map((s) => s.id),
         );
-  }, [rows, requests, blocked, seen, open, latest, lastAt, pins, sections, me, names, hiddenReplies, chats]);
+  }, [rows, requests, blocked, seen, unread, open, latest, lastAt, pins, sections, me, names, hiddenReplies, chats]);
 };
 

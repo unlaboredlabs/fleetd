@@ -167,6 +167,62 @@ test("a mark moves forward only, never past the chat, and the person's other dev
   expect(await marks(other)).toEqual([]);
 });
 
+test("a chat marked unread by hand is unread on each of the person's devices until it is opened on one", async () => {
+  const { hub, call, owner, bots, says, read, number, phone, laptop, device, bo } = setup();
+  const [shop] = bots("shop") as [ProjectRef];
+  for (let i = 0; i < 3; i++) says(shop, "Done.");
+  await read(phone, [shop, 3]);
+  const set = async (caller: typeof phone, seq: number, unread?: boolean) =>
+    (await call<{ reads: ChatRead[] }>(caller, "chat_reads_set", { reads: [{ projectRef: shop, seq, ...(unread === undefined ? {} : { unread }) }] })).reads[0];
+  const kept = async (caller: typeof phone) => (await call<{ reads: ChatRead[] }>(caller, "chat_reads_get")).reads;
+  const heard = () => eventsOf(hub, "chat.reads").length;
+
+  expect(await set(phone, 3, true)).toEqual({ projectRef: shop, seq: 3, unread: true });
+  expect(await kept(laptop)).toEqual([{ projectRef: shop, seq: 3, unread: true }]);
+  expect(await number()).toBe(1);
+  expect(await kept(device(undefined, bo.personId, "bo"))).toEqual([]);
+  expect(heard()).toBe(2);
+  // Said again, or an app from before this sending the mark it has: nothing changes.
+  await set(phone, 3, true);
+  expect(await set(laptop, 3)).toEqual({ projectRef: shop, seq: 3, unread: true });
+  expect(heard()).toBe(2);
+  // Opened on the laptop.
+  expect(await set(laptop, 3, false)).toEqual({ projectRef: shop, seq: 3 });
+  expect(await number()).toBe(0);
+  expect(heard()).toBe(3);
+
+  // Read on from an older app, or written in: read.
+  await set(phone, 3, true);
+  says(shop, "One more.");
+  expect(await set(laptop, 4)).toEqual({ projectRef: shop, seq: 4 });
+  await set(phone, 4, true);
+  chat(hub).add(shop, { author: "human", text: "Good", person: owner });
+  expect(await kept(phone)).toEqual([{ projectRef: shop, seq: 5 }]);
+  // A phone back from being offline, whose mark is from before the chat was read on elsewhere.
+  expect(await set(phone, 3, true)).toEqual({ projectRef: shop, seq: 5 });
+});
+
+test("a chat's questions dismissed by one person stay for the teammate they were asked", async () => {
+  const { hub, call, owner, bo, bots, phone, device } = setup();
+  const [shop] = bots("shop") as [ProjectRef];
+  chat(hub).add(shop, { author: "human", text: "Hi", person: owner });
+  const ask = (text: string, whose?: PersonRef) => chat(hub).add(shop, { author: "lead", text, ...(whose ? { for: whose } : {}) }).message;
+  ask("Ada, which one?", owner);
+  ask("Bo, which one?", bo);
+  const last = ask("Shall I go on?");
+  const state = () => chat(hub).state(shop, false);
+  await call(phone, "chat_ask_dismiss", { projectRef: shop, through: last.seq });
+  expect(state()).toMatchObject({ needsYou: true, needsYouFor: [bo.personId] });
+  await call(device(undefined, bo.personId, "bo"), "chat_ask_dismiss", { projectRef: shop, through: last.seq });
+  expect(state().needsYou).toBe(false);
+  // One asked of someone since removed waits on anyone, so anyone may put it away.
+  const old = ask("Bo, still there?", bo);
+  hub.db.conn.run("UPDATE people SET removed_ms = 5 WHERE person_id = ?", [bo.personId]);
+  expect(state()).toMatchObject({ needsYou: true });
+  await call(phone, "chat_ask_dismiss", { projectRef: shop, through: old.seq });
+  expect(state().needsYou).toBe(false);
+});
+
 test("a key with no person has no marks, and a mark goes with its bot", async () => {
   const { hub, bots, says, read, marks, phone, agent, call } = setup();
   const [shop] = bots("shop") as [ProjectRef];

@@ -426,6 +426,23 @@ describe("chatList indexing and preview cache", () => {
     expect(needsMe(state, "m1/shop")).toBe(false);
   });
 
+  it("offers to dismiss a bot's questions only where they alone light its dot, and the hub can", () => {
+    const row = (chat: Partial<ProjectChatState>, features = ["questions_dismiss"]) => chatList({
+      ...initial({ phase: "live", hub: "http://devbox:4790", protocol: 1, features }),
+      me: "p-me",
+      projects: { "m1/shop": proj("shop", "Shop") },
+      chatStates: { "m1/shop": { projectRef: { machineId: "m1", projectId: "shop" }, lastSeq: 1, leadWorking: false, needsYou: true, ...chat } },
+    }, noPrefs, "all", [])?.[0]?.questions;
+    const stop = { why: "credit" as const, provider: "Claude", line: "Claude key is out of credit" };
+    expect(row({})).toBe(true);
+    expect(row({ needsYouFor: ["p-me"] })).toBe(true);
+    expect(row({}, [])).toBe(false);
+    expect(row({ needsYou: false })).toBe(false);
+    expect(row({ needsYouFor: ["p-max"] })).toBe(false);
+    expect(row({ openItems: [{ kind: "secret", messageId: "m1" }] as unknown as NonNullable<ProjectChatState["openItems"]> })).toBe(false);
+    expect(row({ waitEndedNotice: { at: AT, label: "Stopped.", tone: "danger", stop } })).toBe(false);
+  });
+
   it("says a secret is entered on the desktop only where the hub gives no key to seal it with here", () => {
     const row = (sealTo?: string) =>
       chatList({

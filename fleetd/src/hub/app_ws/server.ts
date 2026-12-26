@@ -86,6 +86,10 @@ export const APP_FEATURES = [
   "workspace_find",
   // Files keep versions, and attachment_remove takes one out.
   "file_versions",
+  // chat_ask_dismiss takes a question in the lead's own words, and every one a person has in a chat at once (`through`).
+  "questions_dismiss",
+  // chat_reads_set keeps a chat marked unread by hand, on each of the person's devices.
+  "chat_unread",
 ] as const;
 export const APP_DEFLATE = "deflate";
 /** The upgrade's `auth`: the key as `Authorization: Bearer`, the features comma-separated in this header. */

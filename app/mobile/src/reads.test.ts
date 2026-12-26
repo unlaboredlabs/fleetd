@@ -69,27 +69,33 @@ const flush = async () => {
 };
 
 /** The phone on a hub with these bots, once the hub said who the person is and answered for their marks. */
-const open = async (bots: readonly Bot[], prefs: ReturnType<typeof phonePrefs>, onHub: Readonly<Record<string, number>> | "from before the marks" = {}, reads = prefs.store) => {
+const open = async (bots: readonly Bot[], prefs: ReturnType<typeof phonePrefs>, onHub: Readonly<Record<string, number>> | "from before the marks" = {}, reads = prefs.store, features?: string[]) => {
   const hub = fakeHub();
   const session = new Session({ hub: "http://devbox:4790", key: "key_abc", transport: hub.transport, reads });
   session.start();
-  hub.ready();
+  hub.ready(features);
+  /** The chats the hub keeps marked unread by hand, where it does. */
+  const byHand = new Set<string>();
   const marks = new Map(Object.entries(onHub === "from before the marks" ? {} : onHub));
   const snapshot = (now: readonly Bot[]) => hub.link.frame({ t: "snapshot", cursor: 1, projects: now.map(project), tasks: [], chats: now.map(chat) });
   const answerReads = async () => {
     if (onHub === "from before the marks") hub.fail("chat_reads_get", "not_found", "no such tool");
-    else hub.answer("chat_reads_get", { reads: [...marks].map(([id, seq]) => ({ projectRef: ref(id), seq })) });
+    else hub.answer("chat_reads_get", { reads: [...marks].map(([id, seq]) => ({ projectRef: ref(id), seq, ...(byHand.has(id) ? { unread: true } : {}) })) });
     await flush();
   };
   hub.answer("hub_info", { me: { personId: ME, name: "Ada" }, admin: false });
   snapshot(bots);
   await flush();
   await answerReads();
-  const sets = () => hub.links.flatMap((l) => l.sent).filter((m) => m.t === "call" && m.tool === "chat_reads_set") as Array<{ input: { reads: Array<{ projectRef: { projectId: string }; seq: number }> } }>;
+  const sets = () => hub.links.flatMap((l) => l.sent).filter((m) => m.t === "call" && m.tool === "chat_reads_set") as Array<{ input: { reads: Array<{ projectRef: { projectId: string }; seq: number; unread?: boolean }> } }>;
   /** The hub takes the newest chat_reads_set, forward only. */
   const take = async () => {
     const { reads } = sets().at(-1)!.input;
-    for (const r of reads) marks.set(r.projectRef.projectId, Math.max(r.seq, marks.get(r.projectRef.projectId) ?? -1));
+    for (const { projectRef: { projectId: id }, seq, unread } of reads) {
+      if (unread ?? (byHand.has(id) && seq <= (marks.get(id) ?? -1))) byHand.add(id);
+      else byHand.delete(id);
+      marks.set(id, Math.max(seq, marks.get(id) ?? -1));
+    }
     hub.answer("chat_reads_set", { reads: reads.map((r) => ({ projectRef: r.projectRef, seq: marks.get(r.projectRef.projectId)! })) });
     await flush();
   };
@@ -101,10 +107,15 @@ const open = async (bots: readonly Bot[], prefs: ReturnType<typeof phonePrefs>, 
     return Object.entries(session.state.chatStates).filter(([k, c]) => {
       const id = c.projectRef.projectId;
       const quiet = session.state.projects?.[k]?.archivedAt !== undefined || hidden.includes(id) || has(said.muted, id);
-      return countsOnIcon(c, { me: ME, seen: marks.get(id), quiet, markedUnread: has(said.unread, id) });
+      return countsOnIcon(c, { me: ME, seen: marks.get(id), quiet, markedUnread: byHand.has(id) || has(said.unread, id) });
     }).length;
   };
-  return { hub, session, marks, sets, take, rows, number, snapshot, answerReads };
+  /** Another device of theirs moved a mark: the hub says so, and answers with what it holds. */
+  const elsewhere = async () => {
+    hub.link.frame({ t: "event", seq: ++events, at: AT, type: "chat.reads", data: { personId: ME } });
+    await answerReads();
+  };
+  return { hub, session, marks, byHand, sets, take, rows, number, snapshot, answerReads, elsewhere };
 };
 
 const message = (id: string, seq: number, extra: Partial<ChatMessage> = {}): ChatMessage => ({ messageId: `m_${id}_${String(seq)}`, projectRef: ref(id), seq, author: "lead", text: "Done.", state: "final", createdAt: AT, ...extra });
@@ -122,7 +133,7 @@ describe("the shared cases", () => {
   const of = (pick: (c: UnseenCase) => boolean | undefined) => cases.flatMap((c, i) => (pick(c) === true ? [key(id(i))] : []));
 
   it("each add one to the icon or not, and the list marks each that does", async () => {
-    const prefs = phonePrefs({ muted: of((c) => c.muted), unread: of((c) => c.markedUnread) });
+    const prefs = phonePrefs({ muted: of((c) => c.muted), unread: of((c) => c.markedUnread), unreadPending: of((c) => c.markedUnread) });
     // What was seen, half of it known to the hub alone and half to this phone alone: the two meet.
     const seen = cases.flatMap((c, i) => (seenOf(c) === undefined ? [] : [[i, seenOf(c)!] as const]));
     for (const [i, seq] of seen) if (i % 2 === 1) prefs.dispatch({ t: "reads", marks: { [key(id(i))]: seq } });
@@ -177,11 +188,10 @@ describe("read marks", () => {
   });
 
   it("take over what another device read, never moving back, and leave a chat marked unread by hand so", async () => {
-    const prefs = phonePrefs({ read: { [key("ada")]: 1, [key("shop")]: 4 }, unread: [key("ada")] });
+    const prefs = phonePrefs({ read: { [key("ada")]: 1, [key("shop")]: 4 }, unread: [key("ada")], unreadPending: [key("ada")] });
     const phone = await open([{ id: "ada", lastSeq: 3 }, { id: "shop", lastSeq: 4 }], prefs, { ada: 1, shop: 4 });
     phone.marks.set("ada", 3).set("shop", 2);
-    phone.hub.link.frame({ t: "event", seq: ++events, at: AT, type: "chat.reads", data: { personId: ME } });
-    await phone.answerReads();
+    await phone.elsewhere();
     expect(prefs.get().read).toEqual({ [key("ada")]: 3, [key("shop")]: 4 });
     expect(phone.rows().map((r) => [r.key, r.unread, r.markedUnread])).toEqual(expect.arrayContaining([[key("ada"), 0, true], [key("shop"), 0, false]]));
     // The phone's number says so too, until it is opened here.
@@ -238,6 +248,102 @@ describe("read marks", () => {
   });
 });
 
+describe("a chat marked unread by hand", () => {
+  const bots: readonly Bot[] = [{ id: "ada", lastSeq: 3 }, { id: "shop", lastSeq: 4 }];
+  const all = { ada: 3, shop: 4 };
+  const start = (prefs: ReturnType<typeof phonePrefs>) => open(bots, prefs, all, prefs.store, ["chat_unread"]);
+  const marked = (phone: Awaited<ReturnType<typeof start>>) => phone.rows().filter((r) => r.markedUnread).map((r) => r.key);
+
+  it("here is so on every device, until it is opened on this one or another", async () => {
+    const prefs = phonePrefs();
+    const phone = await start(prefs);
+    prefs.dispatch({ t: "unread", key: key("ada") });
+    expect(marked(phone)).toEqual([key("ada")]);
+    // Before the hub has it, the phone says so for its icon; after, the hub counts it itself.
+    expect(chatsFor(prefs.get(), () => true).unread).toEqual([ref("ada")]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(phone.sets().at(-1)?.input.reads).toEqual([{ projectRef: ref("ada"), seq: 3, unread: true }]);
+    await phone.take();
+    expect([...phone.byHand]).toEqual(["ada"]);
+    expect(chatsFor(prefs.get(), () => true).unread).toEqual([]);
+    expect(phone.number()).toBe(1);
+
+    prefs.dispatch({ t: "read", key: key("ada"), seq: 3 });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(phone.sets().at(-1)?.input.reads).toEqual([{ projectRef: ref("ada"), seq: 3, unread: false }]);
+    await phone.take();
+    expect([phone.byHand.size, phone.number()]).toEqual([0, 0]);
+
+    phone.byHand.add("shop");
+    await phone.elsewhere();
+    expect(marked(phone)).toEqual([key("shop")]);
+    phone.byHand.clear();
+    await phone.elsewhere();
+    expect(marked(phone)).toEqual([]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(phone.sets()).toHaveLength(2);
+  });
+
+  it("offline goes up once back, and isn't undone by what the hub said before it had it", async () => {
+    const prefs = phonePrefs();
+    const phone = await start(prefs);
+    phone.hub.link.close(1006);
+    prefs.dispatch({ t: "unread", key: key("ada") });
+    await vi.advanceTimersByTimeAsync(5_000);
+    phone.hub.ready(["chat_unread"]);
+    phone.snapshot(bots);
+    await flush();
+    await phone.answerReads();
+    expect(marked(phone)).toEqual([key("ada")]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await phone.take();
+    expect([...phone.byHand]).toEqual(["ada"]);
+  });
+
+  it("while this phone was away, on another device, is so once back, and so is one opened there", async () => {
+    const prefs = phonePrefs();
+    const phone = await start(prefs);
+    phone.byHand.add("ada");
+    await phone.elsewhere();
+    phone.hub.link.close(1006);
+    phone.byHand.delete("ada");
+    phone.byHand.add("shop");
+    await vi.advanceTimersByTimeAsync(5_000);
+    phone.hub.ready(["chat_unread"]);
+    phone.snapshot(bots);
+    await flush();
+    await phone.answerReads();
+    expect(marked(phone)).toEqual([key("shop")]);
+  });
+
+  it("by an older build goes up after the update, and stays on the phone with an older hub", async () => {
+    const before = parsePrefs({ readOwner: "", read: { [key("ada")]: 3, [key("shop")]: 4 }, unread: [key("ada")] });
+    const updated = await start(phonePrefs(before));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(updated.sets().at(-1)?.input.reads).toEqual([{ projectRef: ref("ada"), seq: 3, unread: true }]);
+
+    const prefs = phonePrefs(before);
+    const old = await open(bots, prefs, all);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(old.sets()).toEqual([]);
+    await old.elsewhere();
+    expect(old.rows().filter((r) => r.markedUnread).map((r) => r.key)).toEqual([key("ada")]);
+    expect(chatsFor(prefs.get(), () => true).unread).toEqual([ref("ada")]);
+  });
+
+  it("is read once this person writes in it on another device", async () => {
+    const prefs = phonePrefs();
+    const phone = await start(prefs);
+    phone.byHand.add("ada");
+    await phone.elsewhere();
+    phone.hub.link.frame(says(message("ada", 4, { author: "human", person: { personId: ME, name: "Ada" } })));
+    phone.byHand.clear();
+    phone.marks.set("ada", 4);
+    await phone.answerReads();
+    expect(marked(phone)).toEqual([]);
+  });
+});
+
 it("starts the count after anyone's own message only while it isn't known who the person is", () => {
   const read = { ...noPrefs, read: { [key("ada")]: 1 } };
   const bob = message("ada", 2, { author: "human", person: { personId: "pr_bob", name: "Bob" } });
@@ -247,7 +353,7 @@ it("starts the count after anyone's own message only while it isn't known who th
 
 it("the phone registers once the hub's list came, with its muted and unread chats of that hub and no other hub's", async () => {
   const hub = fakeHub();
-  const prefs = { ...noPrefs, muted: [key("ada"), "elsewhere/secret"], unread: ["elsewhere/plan", key("shop")] };
+  const prefs = { ...noPrefs, muted: [key("ada"), "elsewhere/secret"], unread: ["elsewhere/plan", key("shop")], unreadPending: ["elsewhere/plan", key("shop")] };
   const push: PushDeps = {
     platform: "ios",
     deviceName: "Ada's iPhone",
@@ -319,7 +425,7 @@ it("read marks stay with the sign-in they were made on: another person on this p
   // Ada again: what was read before is still read.
   prefs.dispatch({ t: "readAs", owner: ada });
   expect(prefs.get().read).toEqual({ [key("shop")]: 9 });
-  expect(prefs.get().kept).toEqual({ [bo]: { read: { [key("shop")]: 4 }, muted: [], unread: [] } });
+  expect(prefs.get().kept).toEqual({ [bo]: { read: { [key("shop")]: 4 }, muted: [], unread: [], unreadPending: [] } });
   first.session.stop();
   second.session.stop();
 });

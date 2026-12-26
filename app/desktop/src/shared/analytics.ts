@@ -73,9 +73,9 @@ ColorPick ConnectAction ConnectionsSheet ContextMenuPanel DeleteAccountDialog De
 EventBody Exact FactoryScreen FilterBar Find FirstRun FleetCap Gate Geist-Medium-basic Geist-Medium-latin
 Geist-Medium-more Geist-Regular-basic Geist-Regular-latin Geist-Regular-more Geist-SemiBold-basic
 Geist-SemiBold-latin Geist-SemiBold-more GeistMono-Regular-basic GeistMono-Regular-latin GeistMono-Regular-more
-GitHosts Github GithubMark GoogleSignIn Guide HubPages
+GitHosts Github GithubMark GoogleSignIn Guide HandMarks HubPages
 HubStatus Hubs ImageStrip ImageViewer ImportMemory InlineChatItem Limits ListDetail Listen MacSetup MachinePage
-Mark Markdown.module MarkdownBody Members Memory Memory.module MentionLine MentionPicker MenuBar Misc.module ModelMenu
+Mark Markdown.module MarkdownBody Members Memory Memory.module MentionLine MentionPicker MenuBar Misc.module ModelList ModelMenu
 Models MoveToCloud Name NewScreen NewWorkspace OnboardingScreen OnePassword Overlay.module Palette Palette.module
 PauseNotice People PersonalComputerLine PersonalComputerPermissions PhoneDialog PhonePane PictureChip Places PrCard PreviewCard PrDetail ProjectList ProjectPanel Projects
 Prompts Providers RecentSteps Remembered RemoveProjectDialog ReportBlock RestartLine ScreenCard Screens
@@ -93,7 +93,7 @@ libsodium-wrappers live lock machineText mail main map-pin markdown marked messa
 navigation onboarding.module oneAtATime overlays page palette panes parts payments pdf phone phoneLink pickScreen picture pin plug preload-helper
 profiles projectModel projects projects.module prose provided providers python queries reach react Replays recorder removal reopen
 reportPage reveal role rolldown-runtime route routes rust scene screens search secret sessions.module settings.module settingsPages
-setupsRead shell shellscript shortcuts sidebarLayout signInPicker signin skillsModel sliders-horizontal source
+setupsRead shell shellscript shortcuts sidebarLayout signInPicker signin simplePanel skillsModel sliders-horizontal source
 spec sql start start.module startLeft state stepWords steps store stray stream strip timing toml toolOptions transfer trash triangle-alert
 tsx typescript ui under undo-2 updates useHostApps usePeople vault vaultModel vaultParts view.module viewer.module waits
 wake web when whoMergesModel windows words workspaces yaml yourWork YouRows
