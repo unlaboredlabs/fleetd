@@ -318,6 +318,11 @@ export function decodeOutput(tool: string, output: unknown): unknown {
 
 /** A node's lead call decoded against `LeadCall` (an internally tagged enum on `op`); throws a DecodeError. */
 export function decodeLeadCall(call: unknown): unknown {
+  // The enum doesn't name them, so they would be dropped, and a sealed benchmark's job run as an ordinary one.
+  if (call && typeof call === "object" && "op" in call && (call.op === "job_run" || call.op === "job_show") &&
+      ("bench" in call || "benchAfter" in call)) {
+    return fail("Bench jobs are gone. Run an ordinary job, without bench or benchAfter.");
+  }
   // Legacy calls discard unnamed fields. Never silently turn a misplaced target into a local command.
   if (call && typeof call === "object" && "op" in call && call.op === "gated_run" &&
       ["taskId", "targetTaskId", "machineId", "target", "taskGated"].some((key) => Object.hasOwn(call, key))) {

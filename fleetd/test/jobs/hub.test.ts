@@ -135,6 +135,8 @@ test("a sealed benchmark's job is refused, never run as an ordinary one", async 
   jobs(hub).install(port);
   await expect(call(memberDevice, "job_run", request)).rejects.toThrow("Bench jobs are gone");
   await expect(jobs(hub).run(PROJECT, request)).rejects.toThrow("Bench jobs are gone");
+  expect(() => decodeLeadCall({ op: "job_run", ...spec, bench })).toThrow("Bench jobs are gone");
+  expect(() => decodeLeadCall({ op: "job_show", jobId: "job", benchAfter: 0 })).toThrow("Bench jobs are gone");
   expect(received).toEqual([]);
   expect(jobs(hub).list(PROJECT)).toEqual([]);
 });
