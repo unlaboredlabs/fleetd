@@ -19,11 +19,7 @@ export function Mark({ entry }: { entry: Named }) {
 }
 
 export function GithubLogo() {
-  return (
-    <span className={c.mark} data-mark="github">
-      <GithubMark />
-    </span>
-  );
+  return <GithubMark className={c.mark} data-mark="github" />;
 }
 
 export function GoogleMark() {

@@ -268,8 +268,9 @@ test("every tab of a bot's panel can be read on a phone", async () => {
   const { page, settled, close } = await launch("found-club");
   try {
     await settled();
-    // As the web app is laid out for a finger (src/web/touch.ts): the tools beside the tabs are as wide as one.
-    await page.evaluate(() => Object.assign(document.documentElement.dataset, { phone: "", touch: "" }));
+    // As the web app is laid out for a finger (src/web/main.tsx, src/web/touch.ts): no Mac window buttons, and the
+    // tools beside the tabs are as wide as a finger.
+    await page.evaluate(() => Object.assign(document.documentElement.dataset, { shell: "web", phone: "", touch: "" }));
     await page.addStyleTag({ path: path.join(import.meta.dirname, "..", "src", "web", "touch.css") });
     for (const width of [393, 375, 360]) {
       await page.setViewportSize({ width, height: 852 });
