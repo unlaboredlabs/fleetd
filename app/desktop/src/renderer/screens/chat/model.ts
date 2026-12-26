@@ -6,7 +6,7 @@
 import type { ChatItem } from "../../src/data/chat";
 import type { ChatMentionOrigin, ChatMessage } from "../../src/data/chat-contract";
 import { askAnswer, bubblesOf, quoted, replyOf } from "./bubbles";
-import { rowKeyOf } from "../../../shared/arrivals";
+import { rowKeyOf } from "../../src/data/arrivals";
 import { shortClock } from "./format";
 import { turnStamp } from "../../../shared/stamp";
 import { workedFor } from "../../../shared/turnWords";
