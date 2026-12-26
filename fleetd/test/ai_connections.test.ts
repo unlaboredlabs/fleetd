@@ -62,7 +62,7 @@ type Machine = { home: string; box: NodeBoxKey; up: boolean; runs: boolean };
 async function answer(m: Machine, call: Record<string, any>): Promise<Record<string, unknown>> {
   switch (call.op) {
     case "connection_key": {
-      const fingerprint = applyConnectionKey(m.home, call.connectionId, call.set, m.box);
+      const fingerprint = await applyConnectionKey(m.home, call.connectionId, call.set, m.box);
       return { kind: "connection_key_saved", ...(fingerprint ? { fingerprint } : {}) };
     }
     case "connection_key_reseal": {
@@ -144,9 +144,9 @@ test("a key under four characters is saved nowhere, at the Test or at the machin
   expect((await k.get()).connections).toEqual([]);
   const { home, box } = k.machines.get("lab-a")!;
   const set = (value: string) => ({ sealed: k.sealed(value)[0]!.sealed, endpoint: s.address });
-  expect(() => applyConnectionKey(home, "abcd1234", set("Q7!"), box)).toThrow("An endpoint's key has at least 4 characters");
+  await expect(applyConnectionKey(home, "abcd1234", set("Q7!"), box)).rejects.toThrow("An endpoint's key has at least 4 characters");
   expect(connectionKey(home, "abcd1234")).toBeUndefined();
-  applyConnectionKey(home, "abcd1234", set("Q7!z"), box);
+  await applyConnectionKey(home, "abcd1234", set("Q7!z"), box);
   expect(connectionKey(home, "abcd1234")?.value).toBe("Q7!z");
 });
 

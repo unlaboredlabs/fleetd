@@ -43,11 +43,11 @@ const starts = (m: Machine): Start => async (_tool, _program, _env, flags, varia
 async function answer(m: Machine, call: Record<string, any>): Promise<Record<string, unknown>> {
   switch (call.op) {
     case "tool_options":
-      applyToolOptions(m.home, call.tools);
+      await applyToolOptions(m.home, call.tools);
       return { kind: "tool_options_saved" };
     case "tool_variable": {
       if (call.set && !m.keeps(call.name)) throw new Error("the disk is full");
-      const fingerprint = applyToolVariable(m.home, call.tool, call.name, call.set, m.box);
+      const fingerprint = await applyToolVariable(m.home, call.tool, call.name, call.set, m.box);
       return { kind: "tool_variable_saved", ...(fingerprint ? { fingerprint } : {}) };
     }
     case "tool_variable_reseal": {
@@ -256,7 +256,7 @@ test("a machine that was away gets them as it links and forgets what was removed
   expect((await k.of("codex")).variables).toEqual([{ name: "SHOP_REGION" }]);
   expect(await k.session("lab-c")).toMatchObject({ flags: [["--color", "never"]], variables: [["SHOP_REGION", SECRET]] });
   // A value a machine lost is brought to it again.
-  applyToolVariable(b.home, "codex", "SHOP_REGION", undefined, b.box);
+  await applyToolVariable(b.home, "codex", "SHOP_REGION", undefined, b.box);
   expect((await k.session("lab-b")).start!.missing).toEqual(["SHOP_REGION"]);
   await spread(k.hub);
   expect(values(k, "codex", "SHOP_REGION")).toEqual([SECRET, SECRET, SECRET]);

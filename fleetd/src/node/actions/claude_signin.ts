@@ -85,5 +85,5 @@ export async function claudeSignin(
   const token = tokenIn(output);
   output = "";
   if (token === undefined) throw new Error(`claude setup-token ended without a token: ${AGAIN}`);
-  return { fingerprint: saveSubscription(home, personId, token) };
+  return { fingerprint: await saveSubscription(home, personId, token) };
 }

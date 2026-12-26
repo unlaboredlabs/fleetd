@@ -130,9 +130,9 @@ async function silentHint(url: string): Promise<string | undefined> {
 const NO_TOKEN = "this machine holds no 1Password token of yours: save it again while it is online";
 
 /** Any failure as an `invalid` refusal, as the Rust node's `map_err(invalid)`. */
-function asInvalid<T>(fn: () => T): T {
+async function asInvalid<T>(fn: () => T | Promise<T>): Promise<T> {
   try {
-    return fn();
+    return await fn();
   } catch (error) {
     if (error instanceof CallRefusal) throw error;
     throw invalid((error as Error).message);
@@ -201,7 +201,7 @@ export async function nodeCall(ctx: CallContext, call: Extract<SessionCall, { op
     case "mcp_secrets": {
       if (call.scope.kind === "project") ctx.projectRoot(call.scope.projectId);
       const { scope, server } = call;
-      return { kind: "mcp_secrets", secrets: asInvalid(() => applySecrets(home, scope, server, call.set ?? [], call.keep ?? [], ctx.boxKey)) };
+      return { kind: "mcp_secrets", secrets: await asInvalid(() => applySecrets(home, scope, server, call.set ?? [], call.keep ?? [], ctx.boxKey)) };
     }
     case "mcp_test": {
       const env = ctx.runnerEnv();
@@ -224,52 +224,52 @@ export async function nodeCall(ctx: CallContext, call: Extract<SessionCall, { op
       }
     }
     case "claude_account_secret": {
-      const fingerprint = asInvalid(() => applyAccount(home, call.account, call.set, ctx.boxKey));
+      const fingerprint = await asInvalid(() => applyAccount(home, call.account, call.set, ctx.boxKey));
       await ctx.accountChanged?.().catch(() => {});
       return { kind: "claude_account_saved", ...(fingerprint ? { fingerprint } : {}) };
     }
     case "gemini_key": {
-      const fingerprint = asInvalid(() => applyGeminiKey(home, call.set, ctx.boxKey));
+      const fingerprint = await asInvalid(() => applyGeminiKey(home, call.set, ctx.boxKey));
       return { kind: "gemini_key_saved", ...(fingerprint ? { fingerprint } : {}) };
     }
     case "openai_key": {
-      const fingerprint = asInvalid(() => applyOpenaiKey(home, call.set, ctx.boxKey));
+      const fingerprint = await asInvalid(() => applyOpenaiKey(home, call.set, ctx.boxKey));
       return { kind: "openai_key_saved", ...(fingerprint ? { fingerprint } : {}) };
     }
     case "openai_key_reseal": {
-      const sealed = asInvalid(() => resealTo(openaiKey(home), call.to, "the workspace's OpenAI key"));
+      const sealed = await asInvalid(() => resealTo(openaiKey(home), call.to, "the workspace's OpenAI key"));
       return { kind: "secret_resealed", ...(sealed ? { sealed } : {}) };
     }
     case "xai_key": {
-      const fingerprint = asInvalid(() => applyXaiKey(home, call.set, ctx.boxKey));
+      const fingerprint = await asInvalid(() => applyXaiKey(home, call.set, ctx.boxKey));
       return { kind: "xai_key_saved", ...(fingerprint ? { fingerprint } : {}) };
     }
     case "xai_key_reseal": {
-      const sealed = asInvalid(() => resealTo(keyFileOf(home, "xai")?.value, call.to, "the workspace's xAI key"));
+      const sealed = await asInvalid(() => resealTo(keyFileOf(home, "xai")?.value, call.to, "the workspace's xAI key"));
       return { kind: "secret_resealed", ...(sealed ? { sealed } : {}) };
     }
     case "connection_key": {
-      const fingerprint = asInvalid(() => applyConnectionKey(home, call.connectionId, call.set, ctx.boxKey));
+      const fingerprint = await asInvalid(() => applyConnectionKey(home, call.connectionId, call.set, ctx.boxKey));
       return { kind: "connection_key_saved", ...(fingerprint ? { fingerprint } : {}) };
     }
     case "connection_key_reseal": {
-      const sealed = asInvalid(() => resealTo(connectionKey(home, call.connectionId)?.value, call.to, connectionShown(call.connectionId)));
+      const sealed = await asInvalid(() => resealTo(connectionKey(home, call.connectionId)?.value, call.to, connectionShown(call.connectionId)));
       return { kind: "secret_resealed", ...(sealed ? { sealed } : {}) };
     }
     case "connection_probe": {
-      const key = asInvalid(() => (call.trial ? opened(call.trial.sealed, "the endpoint's key", ctx.boxKey) : call.connectionId === undefined ? undefined : connectionKey(home, call.connectionId)?.value));
+      const key = await asInvalid(() => (call.trial ? opened(call.trial.sealed, "the endpoint's key", ctx.boxKey) : call.connectionId === undefined ? undefined : connectionKey(home, call.connectionId)?.value));
       return { kind: "connection_probed", ...(await testConnection(call.address, key, call.model)) };
     }
     case "tool_options": {
-      asInvalid(() => applyToolOptions(home, call.tools));
+      await asInvalid(() => applyToolOptions(home, call.tools));
       return { kind: "tool_options_saved" };
     }
     case "tool_variable": {
-      const fingerprint = asInvalid(() => applyToolVariable(home, call.tool, call.name, call.set, ctx.boxKey));
+      const fingerprint = await asInvalid(() => applyToolVariable(home, call.tool, call.name, call.set, ctx.boxKey));
       return { kind: "tool_variable_saved", ...(fingerprint ? { fingerprint } : {}) };
     }
     case "tool_variable_reseal": {
-      const sealed = asInvalid(() => resealTo(toolVariable(home, call.tool, call.name), call.to, toolVariableShown(call.tool, call.name)));
+      const sealed = await asInvalid(() => resealTo(toolVariable(home, call.tool, call.name), call.to, toolVariableShown(call.tool, call.name)));
       return { kind: "secret_resealed", ...(sealed ? { sealed } : {}) };
     }
     case "tool_try": {
@@ -290,15 +290,15 @@ export async function nodeCall(ctx: CallContext, call: Extract<SessionCall, { op
       }
     }
     case "claude_account_reseal": {
-      const sealed = asInvalid(() => resealAccount(home, call.account, call.to));
+      const sealed = await asInvalid(() => resealAccount(home, call.account, call.to));
       return { kind: "claude_account_resealed", ...(sealed ? { sealed } : {}) };
     }
     case "gemini_key_reseal": {
-      const sealed = asInvalid(() => resealTo(geminiKey(home), call.to, "the team's Gemini key"));
+      const sealed = await asInvalid(() => resealTo(geminiKey(home), call.to, "the team's Gemini key"));
       return { kind: "secret_resealed", ...(sealed ? { sealed } : {}) };
     }
     case "onepassword_token_reseal": {
-      const sealed = asInvalid(() => resealTo(readToken(home, call.personId), call.to, "the 1Password token"));
+      const sealed = await asInvalid(() => resealTo(readToken(home, call.personId), call.to, "the 1Password token"));
       return { kind: "secret_resealed", ...(sealed ? { sealed } : {}) };
     }
     case "model_signin": {
@@ -322,11 +322,11 @@ export async function nodeCall(ctx: CallContext, call: Extract<SessionCall, { op
       return { kind: "claude_signin", ...out };
     }
     case "model_signin_secret": {
-      const fingerprint = asInvalid(() => applySignin(home, call.provider, call.personId, call.set?.sealed, ctx.boxKey));
+      const fingerprint = await asInvalid(() => applySignin(home, call.provider, call.personId, call.set?.sealed, ctx.boxKey));
       return { kind: "model_signin_saved", ...(fingerprint ? { fingerprint } : {}) };
     }
     case "model_signin_reseal": {
-      const sealed = asInvalid(() => resealSignin(home, call.provider, call.personId, call.to));
+      const sealed = await asInvalid(() => resealSignin(home, call.provider, call.personId, call.to));
       return { kind: "secret_resealed", ...(sealed ? { sealed } : {}) };
     }
     case "model_signin_renew": {
@@ -382,7 +382,7 @@ export async function nodeCall(ctx: CallContext, call: Extract<SessionCall, { op
       }
     }
     case "onepassword_token": {
-      const fingerprint = asInvalid(() => applyToken(home, call.personId, call.sealed, ctx.boxKey));
+      const fingerprint = await asInvalid(() => applyToken(home, call.personId, call.sealed, ctx.boxKey));
       return { kind: "onepassword_saved", ...(fingerprint ? { fingerprint } : {}) };
     }
     case "onepassword_test": {
@@ -414,7 +414,7 @@ export async function nodeCall(ctx: CallContext, call: Extract<SessionCall, { op
       } catch {
         roots = [homeDir()];
       }
-      const held = asInvalid(() => adopt({ home, roots, machineId: "" }, call.to));
+      const held = await asInvalid(() => adopt({ home, roots, machineId: "" }, call.to));
       return { kind: "vault_adopted", ...held };
     }
     case "vault_import_search": {

@@ -10,8 +10,8 @@ const bin = join(home, "agy");
 writeFileSync(bin, `#!/bin/sh\nexec '${process.execPath}' '${join(import.meta.dir, "fake-agy.ts")}' "$@"\n`);
 chmodSync(bin, 0o755);
 process.env.FLEETD_AGY_BIN = bin;
-afterAll(() => {
-  applySignin(home, "google", "p_aaaaaaaa", undefined, undefined);
+afterAll(async () => {
+  await applySignin(home, "google", "p_aaaaaaaa", undefined, undefined);
   delete process.env.FLEETD_AGY_BIN;
   rmSync(home, { recursive: true, force: true });
 });

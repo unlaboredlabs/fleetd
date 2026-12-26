@@ -6,15 +6,15 @@
 // updated is asked again. What it no longer takes is left out, the session starts without it, and its summary says what
 // was left out, for people to see. So a wrong flag or variable never stops a bot.
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
-import { rm } from "node:fs/promises";
+import { existsSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { ToolOptions, ToolOptionsAsk, ToolOptionsCall, ToolOptionsStart, ToolOptionsTold, ToolProof } from "../../shared/tool_options.ts";
 import { codingToolName, type CodingToolId, flagName, flagsProblem, isCodingTool, secretValue, type ToolFlag, variableProblem } from "../../shared/tool_options.ts";
 import { mkdirPrivate } from "../config.ts";
 import type { NodeBoxKey } from "../identity.ts";
 import { launchOf, programOf, type Start, startOnce, type Variables } from "../runner/tool_start.ts";
-import { fingerprintOf, writeAtomic, writeFresh } from "../secrets/files.ts";
+import { fingerprintOf, inOrder, writeAtomic, writeFresh, writeKept } from "../secrets/files.ts";
 import { type Env, nowIso } from "../util.ts";
 import { applySecret, opened, readSecret } from "./accounts.ts";
 
@@ -26,6 +26,9 @@ const AT_ONCE = 4;
 const SIFT_MS = 60_000;
 /** What was refused is asked again after a day: a machine out of memory refuses too. */
 const ASK_AGAIN_MS = 24 * 3_600_000;
+
+/** What the options' and the values' changes are in order under: forgetting a value never takes one that came after. */
+const changes = (home: string) => `options ${join(home, DIR)}`;
 
 /** What errors call a variable's value. */
 export const toolVariableShown = (tool: CodingToolId, name: string) => `value of ${codingToolName(tool)}'s ${name}`;
@@ -39,10 +42,11 @@ function fileOf(home: string, tool: CodingToolId, name: string): string {
 
 export const toolVariable = (home: string, tool: CodingToolId, name: string): string | undefined => readSecret(fileOf(home, tool, name), toolVariableShown(tool, name))?.value;
 
-export function applyToolVariable(home: string, tool: CodingToolId, name: string, set: { sealed?: string } | undefined, boxKey: NodeBoxKey | undefined): string | undefined {
+export async function applyToolVariable(home: string, tool: CodingToolId, name: string, set: { sealed?: string } | undefined, boxKey: NodeBoxKey | undefined): Promise<string | undefined> {
   const problem = set === undefined ? undefined : variableProblem(name);
   if (problem !== undefined) throw new Error(problem.text);
-  return applySecret(fileOf(home, tool, name), toolVariableShown(tool, name), set, boxKey);
+  const file = fileOf(home, tool, name);
+  return inOrder(changes(home), () => applySecret(file, toolVariableShown(tool, name), set, boxKey));
 }
 
 const parsed = <T>(file: string): T | undefined => {
@@ -55,18 +59,18 @@ const parsed = <T>(file: string): T | undefined => {
 const saved = (home: string): ToolOptions[] => parsed<{ tools: ToolOptions[] }>(join(home, DIR, STATE))?.tools ?? [];
 
 /** Keeps `tools` as every tool's options, and forgets the values of the variables they no longer name: also those
- * removed while this machine was away. */
-export function applyToolOptions(home: string, tools: ToolOptions[]): void {
-  const dir = join(home, DIR);
-  if (tools.length === 0 && !existsSync(dir)) return;
-  mkdirPrivate(dir);
-  writeAtomic(join(dir, STATE), `${JSON.stringify({ tools })}\n`);
-  for (const tool of readdirSync(dir, { withFileTypes: true })) {
-    if (!tool.isDirectory()) continue;
-    const kept = new Set(tools.find((t) => t.tool === tool.name)?.variables.map(fileName));
-    for (const file of readdirSync(join(dir, tool.name))) if (!kept.has(file) && !file.startsWith(".")) rmSync(join(dir, tool.name, file), { force: true });
-  }
-}
+ * removed while this machine was away. Off the event loop: the workspace sends them again at each link. */
+export const applyToolOptions = (home: string, tools: ToolOptions[]): Promise<void> =>
+  inOrder(changes(home), async () => {
+    const dir = join(home, DIR);
+    if (tools.length === 0 && !existsSync(dir)) return;
+    await writeKept(join(dir, STATE), `${JSON.stringify({ tools })}\n`);
+    for (const tool of await readdir(dir, { withFileTypes: true })) {
+      if (!tool.isDirectory()) continue;
+      const kept = new Set(tools.find((t) => t.tool === tool.name)?.variables.map(fileName));
+      for (const file of await readdir(join(dir, tool.name))) if (!kept.has(file) && !file.startsWith(".")) await rm(join(dir, tool.name, file), { force: true });
+    }
+  });
 
 type Options = { flags: ToolFlag[]; variables: Variables };
 const namesOf = (flags: readonly ToolFlag[]) => flags.map(([word]) => flagName(word!));

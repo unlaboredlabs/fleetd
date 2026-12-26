@@ -128,7 +128,7 @@ for (const kind of ["chat", "responses", "messages"] as const)
     const end = endpoint(kind, (a) =>
       a.text.includes("STOP-ME") ? "hang" : a.text.includes("STEER-1") ? { text: "Turned." } : a.text.includes("Wait.") ? { tool: "shell", input: { command: "sleep 1; echo slept", description: "Wait" } } : a.results ? { text: `Done with ${KEY}.` } : { tool: "shell", input: { command: "echo hello", description: "Say" } },
     );
-    devbox.key(end.url);
+    await devbox.key(end.url);
     expect((await devbox.launch(id, devbox.connection(kind, end.url), "Begin.")).result).toMatchObject({ ok: { kind: "launched" } });
     const first = await devbox.ended(id, 1);
     expect(first).toMatchObject({ status: "completed", usage: { inputTokens: 1600, outputTokens: 40, cacheReadInputTokens: 400 } });
@@ -162,7 +162,7 @@ test("a steer during the lead's final answer keeps both unmarked replies in chat
   const id = "lead-finishing";
   const first = Promise.withResolvers<Reply>();
   const end = endpoint("chat", (_, n) => n === 1 ? first.promise : { text: "Second answer." });
-  devbox.key(end.url);
+  await devbox.key(end.url);
   const group = { leadGroup: "ada" };
   await devbox.launch(id, devbox.connection("chat", end.url), "[m1] First question", group);
   await until("first question reached the model", () => end.asked.length === 1);
@@ -179,7 +179,7 @@ test("a steer during the lead's final answer keeps both unmarked replies in chat
 
 test("killed with its host in the middle of a tool call, an agent goes on in the same conversation with the next message", async () => {
   const end = endpoint("chat", (a) => (a.text.includes("Go on.") ? { text: "Went on." } : { tool: "shell", input: { command: "echo begun > begun; sleep 60", description: "Wait" } }));
-  devbox.key(end.url);
+  await devbox.key(end.url);
   expect((await devbox.launch("killed", devbox.connection("chat", end.url), "Begin.", { role: "worker" })).result).toMatchObject({ ok: {} });
   await until("the command runs", () => existsSync(join(devbox.repo, "begun")));
   const host = readRegistration(join(devbox.dir, "node/hosts/killed"))!;
@@ -194,7 +194,7 @@ test("killed with its host in the middle of a tool call, an agent goes on in the
 test("a node's update ends the hosts whose relay took a finished answer for a dropped one, and their work goes on in the same conversation", async () => {
   const updated = await machine("updated");
   const end = endpoint("chat", (a) => ({ text: a.text.includes("Go on.") ? "Went on." : "Noted." }));
-  updated.key(end.url);
+  await updated.key(end.url);
   const registration = (id: string) => join(updated.dir, "node/hosts", id, "host.json");
   for (const id of ["before", "since"]) {
     await updated.launch(id, updated.connection("chat", end.url), "The code is heron.");
@@ -222,7 +222,7 @@ test("a node's update ends the hosts whose relay took a finished answer for a dr
 
 test("a conversation OpenCode no longer has goes on in a new one with what was said, and the chat says so", async () => {
   const end = endpoint("chat", (a) => ({ text: a.text.includes("Which code?") ? "Heron." : "Noted." }));
-  devbox.key(end.url);
+  await devbox.key(end.url);
   await devbox.launch("lost", devbox.connection("chat", end.url), "The code is heron.");
   expect(await devbox.ended("lost", 1)).toMatchObject({ status: "completed" });
   const host = readRegistration(join(devbox.dir, "node/hosts/lost"))!;
@@ -239,7 +239,7 @@ test("a conversation OpenCode no longer has goes on in a new one with what was s
 
 test("a lead's conversation goes on on another computer, in its folder there, without the bot's values", async () => {
   const end = endpoint("chat", (a) => (a.text.includes("Which code?") ? { text: "Heron." } : a.results ? { text: "Noted." } : { tool: "shell", input: { command: "echo $DEPLOY_TOKEN; pwd", description: "Say" } }));
-  for (const m of [devbox, laptop]) m.key(end.url);
+  for (const m of [devbox, laptop]) await m.key(end.url);
   await devbox.launch("moving", devbox.connection("chat", end.url), "The code is heron.");
   expect(await devbox.ended("moving", 1)).toMatchObject({ status: "completed" });
 
@@ -283,7 +283,7 @@ test("a limit, a wrong key, a model that's gone and a dead address each end the 
     model: { status: 404, body: { error: { message: "No endpoints found for maker/model-1." } } },
   };
   const end = endpoint("chat", (a) => said[Object.keys(said).filter((k) => a.text.includes(`try ${k}`)).at(-1)!] ?? { text: "Fine." });
-  devbox.key(end.url);
+  await devbox.key(end.url);
   const connection = devbox.connection("chat", end.url);
   await Promise.all(
     Object.entries({
@@ -302,11 +302,11 @@ test("a limit, a wrong key, a model that's gone and a dead address each end the 
   );
   const gone = fakeEndpoint("chat", () => ({ text: "hi" }));
   gone.stop();
-  devbox.key(gone.url);
+  await devbox.key(gone.url);
   await devbox.launch("dead", devbox.connection("chat", gone.url), "try", { role: "worker" });
   expect(await devbox.ended("dead", 1)).toMatchObject({ status: "failed", failure: { class: "network", message: expect.stringContaining(`Can't reach ${new URL(gone.url).host}`) } });
   // A cloud team's linked machine: the launch's own word keeps the calls off this machine's network.
-  devbox.key(end.url);
+  await devbox.key(end.url);
   await devbox.launch("private", { ...devbox.connection("chat", end.url), reach: "public" }, "try private", { role: "worker" });
   const refused = await devbox.ended("private", 1);
   expect(refused).toMatchObject({ status: "failed", failure: { class: "network", message: expect.stringContaining("leads to a private address") } });

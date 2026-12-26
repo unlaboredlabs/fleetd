@@ -57,17 +57,17 @@ afterAll(() => {
   home.done();
 });
 
-test("a value is kept for this machine alone, goes on to another sealed, and goes when it is no longer named", () => {
-  expect(variable("codex", "HTTPS_PROXY")).toMatch(/^[0-9a-f]{8}$/);
-  variable("codex", "https_proxy", "another-made-up-word");
-  applyToolOptions(node, [{ tool: "codex", flags: [], variables: ["HTTPS_PROXY", "https_proxy"] }]);
+test("a value is kept for this machine alone, goes on to another sealed, and goes when it is no longer named", async () => {
+  expect(await variable("codex", "HTTPS_PROXY")).toMatch(/^[0-9a-f]{8}$/);
+  await variable("codex", "https_proxy", "another-made-up-word");
+  await applyToolOptions(node, [{ tool: "codex", flags: [], variables: ["HTTPS_PROXY", "https_proxy"] }]);
   expect([toolVariable(node, "codex", "HTTPS_PROXY"), toolVariable(node, "codex", "https_proxy"), toolVariable(node, "claude", "HTTPS_PROXY")]).toEqual([SECRET, "another-made-up-word", undefined]);
   // Removed while this machine was away: the next word on the whole tells it.
-  applyToolOptions(node, [{ tool: "codex", flags: [], variables: ["https_proxy"] }]);
+  await applyToolOptions(node, [{ tool: "codex", flags: [], variables: ["https_proxy"] }]);
   expect(toolVariable(node, "codex", "HTTPS_PROXY")).toBeUndefined();
-  applyToolOptions(node, []);
+  await applyToolOptions(node, []);
   expect(readdirSync(node, { recursive: true, withFileTypes: true }).filter((f) => f.isFile() && readFileSync(join(f.parentPath, f.name), "utf8").includes("made-up"))).toEqual([]);
-  expect(() => variable("codex", "OPENAI_API_KEY")).toThrow("Keys, sign-ins and addresses are set in AI & models");
+  await expect(variable("codex", "OPENAI_API_KEY")).rejects.toThrow("Keys, sign-ins and addresses are set in AI & models");
 });
 
 test("each tool starts once with them as it does for work, and says in its own words what it refuses", async () => {
@@ -107,7 +107,7 @@ test("a save tries them with one start, on the value typed or the one held", asy
   expect(await attempt([["--fancy"]], [{ name: "FANCY", sealed: seal(SECRET) }])).toEqual({});
   expect(toolVariable(node, "claude", "FANCY")).toBeUndefined();
   await expect(attempt([], [{ name: "FANCY" }])).rejects.toThrow("this machine doesn't hold the value of Claude Code's FANCY");
-  variable("claude", "FANCY");
+  await variable("claude", "FANCY");
   expect(await attempt([], [{ name: "FANCY" }])).toEqual({});
   update("--fancy");
   expect(await attempt([["--fancy"]])).toEqual({ failure: "error: unknown option '--fancy'" });
@@ -117,9 +117,9 @@ test("a save tries them with one start, on the value typed or the one held", asy
 });
 
 test("a start proves them once for a program, and an updated tool drops only what it refuses", async () => {
-  variable("codex", "FANCY");
-  variable("codex", "PLAIN");
-  applyToolOptions(node, [{ tool: "codex", flags: [["--search"], ["--fancy", "3"]], variables: ["FANCY", "PLAIN", "GONE"] }]);
+  await variable("codex", "FANCY");
+  await variable("codex", "PLAIN");
+  await applyToolOptions(node, [{ tool: "codex", flags: [["--search"], ["--fancy", "3"]], variables: ["FANCY", "PLAIN", "GONE"] }]);
   const all = await given("codex");
   expect(all).toMatchObject({ flags: [["--search"], ["--fancy", "3"]], variables: [["FANCY", SECRET], ["PLAIN", SECRET]], start: { tool: "codex", dropped: [], missing: ["GONE"] } });
   expect(starts()).toHaveLength(1);
@@ -139,8 +139,8 @@ test("a start proves them once for a program, and an updated tool drops only wha
 });
 
 test("two flags it takes alone and not together go, the variables stay; a tool that is broken itself blames neither", async () => {
-  variable("grok", "FANCY");
-  applyToolOptions(node, [{ tool: "grok", flags: [["--one"], ["--two"]], variables: ["FANCY"] }]);
+  await variable("grok", "FANCY");
+  await applyToolOptions(node, [{ tool: "grok", flags: [["--one"], ["--two"]], variables: ["FANCY"] }]);
   const both: Start = async (_tool, _program, _env, flags) => (flags.length === 2 ? "error: --one can't go with --two" : undefined);
   expect(await given("grok", both)).toMatchObject({ flags: [], variables: [["FANCY", SECRET]], start: { dropped: ["--one", "--two"] } });
   update();
@@ -149,7 +149,7 @@ test("two flags it takes alone and not together go, the variables stay; a tool t
 });
 
 test("a flag that became fleetd's own is left out, and options that can't be read never stop a start", async () => {
-  applyToolOptions(node, [{ tool: "claude", flags: [["--model", "x"], ["--fancy"]], variables: ["HOME"] }]);
+  await applyToolOptions(node, [{ tool: "claude", flags: [["--model", "x"], ["--fancy"]], variables: ["HOME"] }]);
   expect(await given("claude")).toMatchObject({ flags: [["--fancy"]], variables: [], start: { dropped: ["--model", "HOME"] } });
   writeFileSync(join(node, "tool-options/state.json"), "{");
   expect(await given("claude")).toEqual({ flags: [], variables: [] });
@@ -216,7 +216,7 @@ test("a session works on them, shows no value, and goes on without the flag its 
   const { ok } = hubCalls(() => service);
   const end = fakeEndpoint("chat", (a) => (a.results ? { text: `It said ${SECRET}.` } : { tool: "bash", input: { command: 'echo "note $TEAM_NOTE in $TEAM_REGION"', description: "Say" } }));
   try {
-    applyConnectionKey(node, "abcdefgh", { sealed: seal("sk-made-up-key-3f9a1c77"), endpoint: end.url }, boxKey);
+    await applyConnectionKey(node, "abcdefgh", { sealed: seal("sk-made-up-key-3f9a1c77"), endpoint: end.url }, boxKey);
     await ok("project_upsert", { projectId: "p1", title: "demo", workspaceRoot: join(dir, "repo") });
     await ok("tool_variable", { tool: "opencode", name: "TEAM_NOTE", set: { sealed: seal(SECRET) } });
     await ok("tool_variable", { tool: "opencode", name: "TEAM_REGION", set: { sealed: seal("us-east-1") } });

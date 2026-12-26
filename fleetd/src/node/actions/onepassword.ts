@@ -8,15 +8,16 @@
 // OP_SERVICE_ACCOUNT_TOKEN when its project and order have none of their own (`fallback`). It never reaches an
 // environment.
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { rm } from "node:fs/promises";
+import { join } from "node:path";
 import { TOKEN_ENV } from "../browser/logins.ts";
 import { npmEnv } from "../browser/npm.ts";
-import { mkdirPrivate } from "../config.ts";
 import type { NodeBoxKey } from "../identity.ts";
 import type { Vars } from "../secrets/env.ts";
-import { fingerprintOf, writeAtomic } from "../secrets/files.ts";
+import { inOrder } from "../secrets/files.ts";
+import { writeSecret } from "./accounts.ts";
 import { answerOf, HELPER, type HelperAnswer, HelperAsks, type HelperRequest, requestLine, SDK_PACKAGE, SDK_VERSION, tokenLine } from "./onepassword_helper.ts";
-import { hasControl, ioWhy, openB64, readIfThere, removeIfThere, utf8 } from "./refusal.ts";
+import { hasControl, ioWhy, openB64, readIfThere, utf8 } from "./refusal.ts";
 
 export { HELPER, OnePasswordError, type Overview, type ReadItem, SDK_VERSION } from "./onepassword_helper.ts";
 export { importedFields, importKind } from "./onepassword_fields.ts";
@@ -48,15 +49,14 @@ export function readToken(home: string, person: string): string | undefined {
   }
 }
 
-/** Saves the person's token, or forgets it with no `sealed`. The fingerprint of the token held afterwards. */
-export function applyToken(home: string, person: string, sealed: string | undefined, boxKey: NodeBoxKey | undefined): string | undefined {
+/** Saves the person's token, or forgets it with no `sealed`, off the event loop: the workspace sends it again at each
+ * link. The fingerprint of the token held afterwards. */
+export async function applyToken(home: string, person: string, sealed: string | undefined, boxKey: NodeBoxKey | undefined): Promise<string | undefined> {
   const file = tokenPath(home, person);
   if (sealed === undefined) {
-    try {
-      removeIfThere(() => rmSync(file));
-    } catch (error) {
+    await inOrder(`secret ${file}`, () => rm(file, { force: true })).catch((error) => {
       throw new Error(`cannot remove ${person}'s 1Password token: ${ioWhy(error)}`);
-    }
+    });
     return undefined;
   }
   if (!boxKey) throw new Error("this node takes no secrets: it has no box key");
@@ -67,20 +67,7 @@ export function applyToken(home: string, person: string, sealed: string | undefi
   if (text === undefined) throw new Error("the 1Password token is not UTF-8 text");
   const value = text.trim();
   if (!value || Buffer.byteLength(value) > VALUE_MAX || hasControl(value)) throw new Error("the 1Password token is not one line of at most 4 KiB");
-  try {
-    mkdirPrivate(dirname(file));
-  } catch (error) {
-    throw new Error(`cannot make ${dirname(file)}: ${ioWhy(error)}`);
-  }
-  const bytes = Buffer.from(JSON.stringify({ value }));
-  try {
-    writeAtomic(file, bytes);
-  } catch (error) {
-    throw new Error(`cannot write ${person}'s 1Password token: ${ioWhy(error)}`);
-  } finally {
-    bytes.fill(0);
-  }
-  return fingerprintOf(value);
+  return inOrder(`secret ${file}`, () => writeSecret(file, `${person}'s 1Password token`, { value }));
 }
 
 /** The person's token as OP_SERVICE_ACCOUNT_TOKEN, for a session whose project and order (`secrets`) have none: the

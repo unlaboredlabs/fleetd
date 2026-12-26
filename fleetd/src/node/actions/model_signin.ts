@@ -1,7 +1,8 @@
 // Per-person sign-ins live only in <node home>/model-accounts/<provider>/<person id>/.
 // The workspace renews ChatGPT on one machine and reseals it to the others; Codex sessions
 // receive only the current access token (runner/codex_auth.ts). Google uses its own home.
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { mkdirPrivate } from "../config.ts";
 import type { NodeBoxKey } from "../identity.ts";
@@ -10,7 +11,7 @@ import * as codex from "../runner/codex_auth.ts";
 import * as grok from "../runner/grok_spec.ts";
 import { cancelGrok, grokLogin, renewGrok } from "../runner/grok_login.ts";
 import { Logins } from "../runner/login.ts";
-import { fingerprintOf, writeAtomic } from "../secrets/files.ts";
+import { fingerprintOf, inOrder, writeKept } from "../secrets/files.ts";
 import type { Env } from "../util.ts";
 import type { Fetcher } from "../sandbox/tailnet_fetch.ts";
 import { opened, resealTo } from "./accounts.ts";
@@ -42,9 +43,10 @@ function readSignin(dir: string): string | undefined {
   return providerOfDir(dir) === "xai" ? grok.signinText(text) : text || undefined;
 }
 
-function saveSignin(dir: string, text: string): void {
-  writeAtomic(signinFile(dir), text);
-  if (providerOfDir(dir) === "xai") writeAtomic(join(dir, grok.ACCESS_FILE), grok.signinAccess(text));
+/** Under `inOrder(dir)`, as every change of the folder's sign-in: what it was decided on is still held as it is kept. */
+async function saveSignin(dir: string, text: string): Promise<void> {
+  await writeKept(signinFile(dir), text);
+  if (providerOfDir(dir) === "xai") await writeKept(join(dir, grok.ACCESS_FILE), grok.signinAccess(text));
 }
 
 /** What tells one sign-in from another: its refresh token. agy keeps it across the access tokens it refreshes; ChatGPT
@@ -91,7 +93,7 @@ export async function modelSignin(
   if (provider === "xai") {
     const result = await grokLogin(dir, env, code);
     if ("loginUrl" in result) return result;
-    saveSignin(dir, result.text);
+    await inOrder(dir, () => saveSignin(dir, result.text));
     return { signedIn: "Grok Build", fingerprint: signinFingerprint(result.text, provider) };
   }
   if (provider === "openai") return chatgptSignin(dir, code, fetcher);
@@ -127,8 +129,10 @@ async function chatgptSignin(dir: string, code: string | undefined, fetcher: Fet
   login.finishing = true;
   try {
     const text = await codex.finishChatgptLogin(login, code, fetcher);
-    if (pending.get(dir) !== login) throw invalid("That ChatGPT sign-in was cancelled.");
-    writeAtomic(signinFile(dir), text);
+    await inOrder(dir, async () => {
+      if (pending.get(dir) !== login) throw invalid("That ChatGPT sign-in was cancelled.");
+      await saveSignin(dir, text);
+    });
     return { signedIn: codex.planOf(text), fingerprint: signinFingerprint(text, "openai") };
   } finally {
     if (pending.get(dir) === login) pending.delete(dir);
@@ -136,25 +140,27 @@ async function chatgptSignin(dir: string, code: string | undefined, fetcher: Fet
 }
 
 /** `model_signin_secret`: the sign-in another machine sealed here, kept in the person's folder; forgotten without
- * `sealed`. Its fingerprint afterwards; none once forgotten. */
-export function applySignin(home: string, provider: string, personId: string, sealed: string | undefined, boxKey: NodeBoxKey | undefined): string | undefined {
+ * `sealed`. Its fingerprint afterwards; none once forgotten. Off the event loop: the workspace sends it again at each
+ * link. */
+export async function applySignin(home: string, provider: string, personId: string, sealed: string | undefined, boxKey: NodeBoxKey | undefined): Promise<string | undefined> {
   const dir = personDir(home, provider, personId);
   if (sealed === undefined) {
     if (provider === "xai") cancelGrok(dir);
     pending.delete(dir);
     logins.get(`${provider}/${personId}`)?.end();
-    rmSync(dir, { recursive: true, force: true });
+    await inOrder(dir, () => rm(dir, { recursive: true, force: true }));
     return undefined;
   }
   const text = opened(sealed, shown(personId, provider), boxKey, provider === "google" ? undefined : 64);
   const fingerprint = signinFingerprint(text, provider);
   if (fingerprint === undefined) throw invalid(`${shown(personId, provider)} is not one ${provider === "xai" ? "Grok Build" : provider === "openai" ? "Codex" : "agy"} keeps`);
-  // An older copy of the ChatGPT sign-in held here never replaces the newer: its renewal token may be spent already.
-  const held = provider === "openai" ? readSignin(dir) : undefined;
-  if (held !== undefined && newer(held, text)) return signinFingerprint(held, provider);
-  mkdirPrivate(join(signinFile(dir), ".."));
-  saveSignin(dir, text);
-  return fingerprint;
+  return inOrder(dir, async () => {
+    // An older copy of the ChatGPT sign-in held here never replaces the newer: its renewal token may be spent already.
+    const held = provider === "openai" ? readSignin(dir) : undefined;
+    if (held !== undefined && newer(held, text)) return signinFingerprint(held, provider);
+    await saveSignin(dir, text);
+    return fingerprint;
+  });
 }
 
 /** Whether ChatGPT sign-in `a` is the same account's as `b`, renewed later. */
@@ -171,20 +177,22 @@ export async function renewSignin(home: string, env: Env, provider: string, pers
   const state = (t: string | undefined): State => t === undefined ? {} : {
     fingerprint: signinFingerprint(t, provider), expiresAtMs: provider === "xai" ? grok.signinExpiresAt(t) ?? 0 : codex.expiresAt(t),
   };
-  const text = readSignin(dir);
+  const text = await inOrder(dir, async () => readSignin(dir));
   if (text === undefined || !signinFingerprint(text, provider)) return {};
   // A restarted hub may ask for the outcome while the earlier exchange is still in flight.
   const running = renewals.get(dir);
   if (running) return running;
   if (!renew) return state(text);
   const refresh = provider === "xai" ? renewGrok(dir, env, text) : codex.refreshChatgpt(text, fetcher);
-  const exchange = refresh.then((renewed): State => {
-    // Sign-out, a replacement sign-in, or a newer copy arriving during the exchange wins.
-    const current = readSignin(dir);
-    if (current !== text || renewed === text) return state(current);
-    saveSignin(dir, renewed);
-    return { ...state(renewed), renewed: true };
-  });
+  const exchange = refresh.then((renewed) =>
+    inOrder(dir, async (): Promise<State> => {
+      // Sign-out, a replacement sign-in, or a newer copy arriving during the exchange wins.
+      const current = readSignin(dir);
+      if (current !== text || renewed === text) return state(current);
+      await saveSignin(dir, renewed);
+      return { ...state(renewed), renewed: true };
+    }),
+  );
   renewals.set(dir, exchange);
   try {
     return await exchange;

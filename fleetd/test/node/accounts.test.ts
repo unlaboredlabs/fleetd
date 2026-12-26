@@ -422,9 +422,9 @@ test("an OpenAI key whose account has no credit fails its Test, though OpenAI li
   const dir = tempHome();
   try {
     const endpoint = `http://127.0.0.1:${api.port}`;
-    applyOpenaiKey(dir.dir, { sealed: sealed("sk-oa-broke"), endpoint }, boxKey);
+    await applyOpenaiKey(dir.dir, { sealed: sealed("sk-oa-broke"), endpoint }, boxKey);
     await expect(tryOpenaiKey(dir.dir)).rejects.toThrow(OPENAI_NO_CREDIT);
-    applyOpenaiKey(dir.dir, { sealed: sealed("sk-oa-good"), endpoint }, boxKey);
+    await applyOpenaiKey(dir.dir, { sealed: sealed("sk-oa-good"), endpoint }, boxKey);
     await tryOpenaiKey(dir.dir);
     expect(calls).toBe(2);
   } finally {
@@ -440,8 +440,8 @@ test("the OpenAI key's network endpoint is validated on save and use; removal cl
     const bad = "http://public.example/v1";
     const privateBase = "http://100.64.1.7:8080/v1";
     const key = "sk-oa-ephemeral";
-    applyOpenaiKey(dir.dir, { sealed: sealed(key), endpoint: privateBase }, boxKey);
-    expect(() => applyOpenaiKey(dir.dir, { endpoint: bad }, boxKey)).toThrow("own network");
+    await applyOpenaiKey(dir.dir, { sealed: sealed(key), endpoint: privateBase }, boxKey);
+    await expect(applyOpenaiKey(dir.dir, { endpoint: bad }, boxKey)).rejects.toThrow("own network");
     expect(openaiVars(dir.dir)).toEqual([["OPENAI_API_KEY", key], ["OPENAI_BASE_URL", privateBase]]);
     const urls: string[] = [];
     await tryOpenaiKey(dir.dir, async (url, init) => {
@@ -453,7 +453,7 @@ test("the OpenAI key's network endpoint is validated on save and use; removal cl
     expect(urls).toEqual([`${privateBase}/models`, `${privateBase}/responses`]);
     writeFileSync(join(dir.dir, "openai-key.json"), JSON.stringify({ value: key, endpoint: bad }));
     expect(() => openaiVars(dir.dir)).toThrow("own network");
-    applyOpenaiKey(dir.dir, undefined, boxKey);
+    await applyOpenaiKey(dir.dir, undefined, boxKey);
     expect(openaiVars(dir.dir)).toEqual([]);
   } finally {
     dir.done();
