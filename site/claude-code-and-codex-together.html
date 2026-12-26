@@ -1,0 +1,233 @@
+<!doctype html>
+<!-- fleetd.sh/claude-code-and-codex-together: an answer page (page.css; site/README.md, "A page that answers a search").
+     Its search: using Claude Code and Codex together. The commands are from the pages linked under Sources; the options of
+     `codex review`, `codex --worktree` and `claude -p` were also checked in each tool's own help. -->
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#121212">
+<script>
+// Light or Dark, as on home.html: kept under the docs' starlight-theme key, Dark unless it says "light".
+(function(){
+  var KEY="starlight-theme",root=document.documentElement;
+  var get=function(){try{return localStorage.getItem(KEY)==="light"?"light":"dark"}catch(e){return "dark"}};
+  var apply=function(){
+    var t=get();
+    root.dataset.theme=t;
+    document.querySelector('meta[name="theme-color"]').setAttribute("content",t==="light"?"#f4f4f1":"#121212");
+    document.querySelectorAll("source[data-light]").forEach(function(el){el.setAttribute("media",t==="light"?"all":"not all")});
+  };
+  window.fleetdTheme={get:get,apply:apply,set:function(t){try{localStorage.setItem(KEY,t)}catch(e){}apply()}};
+  apply();
+})();
+</script>
+<title>How to use Claude Code and Codex together · fleetd</title>
+<meta name="description" content="Let Claude Code write a change and Codex review it, or the other way round. The commands for both, the shared rules file, and what a real review caught.">
+<link rel="canonical" href="https://fleetd.sh/claude-code-and-codex-together">
+<meta property="og:title" content="How to use Claude Code and Codex together">
+<meta property="og:description" content="Let Claude Code write a change and Codex review it, or the other way round. The commands for both, the shared rules file, and what a real review caught.">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="fleetd">
+<meta property="og:url" content="https://fleetd.sh/claude-code-and-codex-together">
+<meta property="og:image" content="https://fleetd.sh/card.jpg">
+<meta property="og:image:width" content="2400">
+<meta property="og:image:height" content="1260">
+<meta property="og:image:alt" content="fleetd’s bot beside the headline “Software factories, reinvented as fast as the models improve.” with Download for Mac and the install line, curl -fsSL https://fleetd.sh | sh.">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"Article","headline":"How to use Claude Code and Codex together","url":"https://fleetd.sh/claude-code-and-codex-together","datePublished":"2026-12-24","dateModified":"2026-12-24","image":"https://fleetd.sh/card.jpg","author":{"@type":"Organization","name":"fleetd","url":"https://fleetd.sh/"},"publisher":{"@type":"Organization","@id":"https://fleetd.sh/#org","name":"fleetd","url":"https://fleetd.sh/"}}
+</script>
+<link rel="icon" href="/favicon.ico" sizes="48x48">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="preload" href="/fonts/geist-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/page.css">
+<script src="/page.js" defer></script>
+</head>
+<body>
+
+<header class="w top">
+  <a class="mark" href="/">fleetd</a>
+  <nav class="nav" aria-label="Site">
+    <a href="/pricing">Pricing</a>
+    <a class="docs" href="/docs">Docs</a>
+    <a class="gh" href="https://github.com/unlaboredlabs/fleetd">GitHub</a>
+    <a class="in" href="https://app.fleetd.dev/?sign-in">Sign in</a>
+    <a class="up" href="https://app.fleetd.dev/?sign-up">Sign up</a>
+  </nav>
+</header>
+
+<main>
+<section class="w ask" aria-labelledby="h">
+  <h1 id="h">How to use Claude Code and Codex together</h1>
+  <p class="answer">Let one write the change and the other review it. When Claude Code has finished on a branch, run <code>codex review --base main</code> in the same folder, and give what it finds back to Claude.</p>
+  <p class="answer">You can also stay inside Claude Code and use OpenAI’s own plugin, or swap the two around.</p>
+  <p class="when">Updated <time datetime="2026-12-24">24 December 2026</time>. Checked that day against both companies’ docs, for Claude Code 2.1.332 and Codex 0.178.0.</p>
+</section>
+
+<section class="w sec" aria-labelledby="codex">
+  <h2 id="codex">Claude Code writes, Codex reviews</h2>
+  <div>
+    <p>Ask Claude Code to commit its work on a branch. Then, in the same folder:</p>
+    <div class="code"><pre>codex review --base main</pre></div>
+    <p>Codex reads the difference between your branch and <code>main</code> and reports what it finds. For work you haven’t committed yet, use this instead:</p>
+    <div class="code"><pre>codex review --uncommitted</pre></div>
+    <p>Paste the findings into Claude Code and ask it to confirm each one before it changes anything. A reviewer can be wrong, and the agent that wrote the code can often tell.</p>
+  </div>
+</section>
+
+<section class="w sec" aria-labelledby="plugin">
+  <h2 id="plugin">Do it without leaving Claude Code</h2>
+  <div>
+    <p>OpenAI publishes a Codex plugin for Claude Code. Enter these two in Claude Code:</p>
+    <div class="code"><pre>/plugin marketplace add openai/codex-plugin-cc</pre></div>
+    <div class="code"><pre>/plugin install codex@openai-codex</pre></div>
+    <p>Then enter <code>/reload-plugins</code>, and <code>/codex:setup</code>, which checks that Codex is installed and signed in.</p>
+    <p>From then on, a review is one command:</p>
+    <div class="code"><pre>/codex:review --base main</pre></div>
+    <ul class="points">
+      <li><b><code>/codex:adversarial-review</code></b> questions the approach as well as the code. You can add what to look at, such as “look for race conditions”.</li>
+      <li><b><code>/codex:rescue</code></b> gives Codex a task to do itself, such as a bug Claude is stuck on.</li>
+      <li><b>Leave the review gate off to begin with.</b> It makes Codex check Claude’s work each time Claude stops, and OpenAI warns that the two can go back and forth and use up your limits quickly.</li>
+    </ul>
+    <p>The plugin needs Node.js 18.18 or later, and a ChatGPT plan or an OpenAI API key. The free ChatGPT plan works too.</p>
+  </div>
+</section>
+
+<section class="w sec" aria-labelledby="claude">
+  <h2 id="claude">Codex writes, Claude Code reviews</h2>
+  <div>
+    <p>Commit what Codex wrote on a branch, then hand the difference to Claude Code:</p>
+    <div class="code"><pre>git diff main...HEAD | claude -p "List only the real bugs in this diff"</pre></div>
+    <p><code>-p</code> prints the answer and exits, so this works in a script too.</p>
+  </div>
+</section>
+
+<section class="w sec" aria-labelledby="both">
+  <h2 id="both">Both write at the same time</h2>
+  <div>
+    <p>Give them separate tasks, and give each its own git worktree so they don’t edit the same files. Each tool can make one for itself. Run these in two terminals:</p>
+    <div class="code"><pre>claude --worktree saved-cart</pre></div>
+    <div class="code"><pre>codex --worktree</pre></div>
+    <p>Then let each review the other’s branch. <a href="/run-multiple-claude-code-agents">Running multiple Claude Code agents</a> explains worktrees and how to merge several branches safely.</p>
+  </div>
+</section>
+
+<section class="w sec" aria-labelledby="rules">
+  <h2 id="rules">Give both the same project rules</h2>
+  <div>
+    <p>Codex reads <code>AGENTS.md</code>. Claude Code reads it too, as long as there is no <code>CLAUDE.md</code> or <code>CLAUDE.local.md</code> in that folder or above it.</p>
+    <p>If you already have a <code>CLAUDE.md</code>, move the shared rules to <code>AGENTS.md</code> and put this line at the top of <code>CLAUDE.md</code>:</p>
+    <div class="code"><pre>@AGENTS.md</pre></div>
+    <p>Below it, keep only what is meant for Claude.</p>
+  </div>
+</section>
+
+<section class="w sec" aria-labelledby="real">
+  <h2 id="real">What a second model caught in our code</h2>
+  <div>
+    <p>On 22 December 2026, Claude Opus 5.6 wrote a change to fleetd that lets agents delete their own build folders when a Mac’s disk is nearly full. GPT-6.3 Astra reviewed it and sent it back three times. Among what it found:</p>
+    <ul class="points">
+      <li><b>It could erase someone’s Xcode archives.</b> On an agent’s first job, a folder that looked like the agent’s own became a link to the Mac user’s real one.</li>
+      <li><b>It could delete in the wrong folder</b> if the Mac’s login script changed folders first.</li>
+      <li><b><code>rm -rf ./</code> would have deleted the whole checkout,</b> with any unsaved work. The normal <code>rm</code> refuses to do that.</li>
+    </ul>
+    <p>The fourth version had no blocking problems and merged, half an hour after the pull request was opened. One change doesn’t show that either model is the better writer or reviewer. It shows what a second look is for.</p>
+    <a class="more" href="https://github.com/unlaboredlabs/fleetd/pull/3176">Pull request #3176 on GitHub</a>
+  </div>
+</section>
+
+<section class="w sec" aria-labelledby="plan">
+  <h2 id="plan">What to plan for</h2>
+  <div>
+    <ul class="points">
+      <li><b>Two plans, two limits.</b> Claude Code uses your Claude plan and Codex uses your ChatGPT plan. A review counts toward the plan of the tool that does it.</li>
+      <li><b>Ask only for real bugs.</b> Without that, a review can fill up with style remarks, and the writer will spend its time on them.</li>
+      <li><b>Decide when to stop.</b> If a third review still finds serious problems, read the change yourself. The task may be too large or unclear.</li>
+      <li><b>Run your tests as well.</b> A review reads the code, and it doesn’t replace running it.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="w sec" aria-labelledby="lead">
+  <div>
+    <h2 id="lead">Let a lead agent pass the work between them</h2>
+    <p>fleetd is an open source app that runs Claude Code and Codex on your own machine, from one chat.</p>
+    <a class="more" href="/docs/merge-train#review-level">How fleetd reviews</a>
+  </div>
+  <div>
+    <figure class="shot">
+      <picture>
+        <source data-light srcset="/showcase-ask-light-small.jpg 1400w, /showcase-ask-light.jpg 2800w" sizes="(min-width: 1001px) 60vw, 100vw" media="not all">
+        <img src="/showcase-ask-dark.jpg" srcset="/showcase-ask-dark-small.jpg 1400w, /showcase-ask-dark.jpg 2800w" sizes="(min-width: 1001px) 60vw, 100vw" width="2800" height="1800" loading="lazy" decoding="async" alt="A chat in the fleetd app, on sample data. You asked to let shoppers save their cart and pick it up on the web or the iPhone app. The lead answers that it is on it in three parts, each with its own writer and a reviewer for each pull request. The panel beside the chat lists the ten agents at work: Claude writes, and GPT reviews.">
+      </picture>
+    </figure>
+    <ul class="points">
+      <li><b>You say who does what in the chat,</b> such as “write with Claude and have Codex review”. The lead keeps to it, or picks for you.</li>
+      <li><b>Findings go back to the writer by themselves,</b> and the new version is reviewed again. There’s nothing to paste.</li>
+      <li><b>It uses the Claude and ChatGPT plans you have.</b> fleetd is free on your own machines.</li>
+    </ul>
+    <p>For an occasional second opinion, OpenAI’s plugin is all you need. fleetd is for when this happens on every change.</p>
+  </div>
+</section>
+
+<section class="w sec" aria-labelledby="qa">
+  <h2 id="qa">Questions</h2>
+  <div class="qa">
+    <div><h3>Do I need to pay for both?</h3><p>You need Claude Code on a paid Claude plan or an API key. Codex also works with the free ChatGPT plan, within its limits.</p></div>
+    <div><h3>Which one should write?</h3><p>Start with the one you know better. What matters for the review is that the other one does it.</p></div>
+    <div><h3>Can I move a conversation from Claude Code to Codex?</h3><p>Yes. With the plugin, <code>/codex:transfer</code> starts a Codex session from your Claude Code conversation and prints the command that opens it.</p></div>
+    <div><h3>Can they work in the same folder?</h3><p>Yes, if only one of them edits at a time. A review only reads, so it can run where the work was done.</p></div>
+  </div>
+</section>
+
+<section class="w sec" aria-labelledby="src">
+  <h2 id="src">Sources</h2>
+  <ul class="src">
+    <li><a href="https://learn.chatgpt.com/docs/developer-commands?surface=cli">Codex commands</a> and <a href="https://learn.chatgpt.com/docs/agent-configuration/agents-md.md">AGENTS.md</a>, OpenAI docs</li>
+    <li><a href="https://github.com/openai/codex-plugin-cc">Codex plugin for Claude Code</a>, OpenAI</li>
+    <li><a href="https://code.claude.com/docs/en/headless">Run Claude Code from scripts</a>, <a href="https://code.claude.com/docs/en/worktrees">worktrees</a> and <a href="https://code.claude.com/docs/en/memory">CLAUDE.md and AGENTS.md</a>, Claude Code docs</li>
+    <li><a href="https://github.com/unlaboredlabs/fleetd/pull/3176">Pull request #3176</a> in fleetd’s repo. The earlier reviews are under “edited” on fleetd’s comment</li>
+    <li><a href="/docs/merge-train">Merge train</a> and <a href="/docs/models">Models and agent limits</a>, fleetd docs</li>
+    <li>All read on 24 December 2026.</li>
+  </ul>
+</section>
+
+<section class="w end" aria-labelledby="get">
+  <h2 id="get">Have every change read by a second model</h2>
+  <p>fleetd is free on your own machines, open source under the MIT license, and needs no fleetd account.</p>
+  <div class="get">
+    <a class="dl" href="/download/mac">Download for Mac</a>
+    <div class="code" data-copy="Copy the install command"><pre>curl -fsSL https://fleetd.sh | sh</pre></div>
+  </div>
+  <p class="facts">The command adds the CLI on macOS and Linux (x64, arm64). <a href="/docs/quick-start">Quick start</a> · <a href="/pricing">Pricing</a></p>
+</section>
+</main>
+
+<footer class="w foot">
+  <div class="fine">
+    <span>fleetd · MIT · Written in TypeScript, on Bun.</span>
+    <nav aria-label="Legal and support">
+      <a href="/terms">Terms</a>
+      <a href="/privacy">Privacy</a>
+      <a href="/refunds">Refunds</a>
+      <a href="/imprint">Imprint</a>
+      <a href="/support">Support</a>
+      <a href="/security">Security</a>
+      <a href="/subprocessors">Subprocessors</a>
+      <a href="https://status.fleetd.dev">Status</a>
+    </nav>
+  </div>
+  <nav aria-label="Footer">
+    <a href="/pricing">Pricing</a>
+    <a href="/docs">Docs</a>
+    <a href="https://github.com/unlaboredlabs/fleetd">GitHub</a>
+    <a href="/fleetd.txt" type="text/plain">Plain text</a>
+    <button class="theme" type="button" id="theme" aria-label="Light theme" title="Light theme"><svg class="i-moon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 9.6A5.6 5.6 0 0 1 6.4 2.8a5.6 5.6 0 1 0 6.8 6.8z"/></svg><svg class="i-sun" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="2.8"/><path d="M8 1.5v1.3M8 13.2v1.3M1.5 8h1.3M13.2 8h1.3M3.4 3.4l.9.9M11.7 11.7l.9.9M3.4 12.6l.9-.9M11.7 4.3l.9-.9"/></svg></button>
+  </nav>
+</footer>
+<script src="/visit.js" defer></script>
+</body>
+</html>

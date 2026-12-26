@@ -91,9 +91,10 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:1;font-size:clamp(38px,5.1
 code{font-family:var(--mono);font-variant-ligatures:none;letter-spacing:0}
 p code,li code,td code{font-size:.89em;color:var(--ink)}
 
-/* Commands and files to copy: home.html's install command, as a block. A copy button is added to each by page.js. */
-.code{position:relative;margin-top:18px;border-radius:12px;background:var(--well);box-shadow:inset 0 0 0 1px var(--well-ring),var(--well-lift)}
-.code pre{overflow-x:auto;padding:15px 52px 15px 18px;font:400 14px/1.7 var(--mono);font-variant-ligatures:none;letter-spacing:0;color:var(--ink);scrollbar-width:none}
+/* Commands and files to copy: home.html's install command, as a block. A copy button is added to each by page.js; a
+   line too long for the block ends, and scrolls, before it. */
+.code{position:relative;margin-top:18px;padding-right:44px;border-radius:12px;background:var(--well);box-shadow:inset 0 0 0 1px var(--well-ring),var(--well-lift)}
+.code pre{overflow-x:auto;padding:15px 8px 15px 18px;font:400 14px/1.7 var(--mono);font-variant-ligatures:none;letter-spacing:0;color:var(--ink);scrollbar-width:none}
 .code pre::-webkit-scrollbar{display:none}
 .code+.small{margin-top:10px}
 
@@ -141,7 +142,7 @@ p code,li code,td code{font-size:.89em;color:var(--ink)}
 .dl{display:inline-flex;align-items:center;flex:none;height:42px;padding:0 18px;border-radius:12px;background:var(--ink);color:var(--paper);font-size:15px;font-weight:500;letter-spacing:-.012em;text-decoration:none;white-space:nowrap}
 .dl:hover{opacity:.88}
 .get .code{margin:0;max-width:100%}
-.get .code pre{padding:9px 50px 9px 16px}
+.get .code pre{padding:9px 6px 9px 16px}
 .end .facts{margin-top:12px;font-size:13px;line-height:1.5;letter-spacing:0;color:var(--grey);max-width:none}
 
 .copy{position:absolute;top:5px;right:5px;display:grid;place-items:center;width:32px;height:32px;padding:0;border:0;border-radius:8px;background:var(--well);color:var(--faint);cursor:pointer}
@@ -179,8 +180,8 @@ p code,li code,td code{font-size:.89em;color:var(--ink)}
   .grid,.grid tbody,.grid tr,.grid th,.grid td{display:block}
   .grid tr+tr{margin-top:26px}
   .grid tbody th,.wide .grid tbody th{width:auto;padding:0;font-size:18px;letter-spacing:-.02em}
-  .grid td{display:grid;grid-template-columns:6.2em minmax(0,1fr);gap:12px;padding:7px 0 0;font-size:15px}
-  .grid td::before{content:attr(data-label);font-size:13px;line-height:21px;color:var(--faint)}
+  .grid td{position:relative;padding:7px 0 0 calc(6.2em + 12px);font-size:15px}
+  .grid td::before{content:attr(data-label);position:absolute;left:0;font-size:13px;line-height:21px;color:var(--faint)}
 }
 /* The narrowest phones: Docs stays in the footer. */
 @media (max-width:400px){

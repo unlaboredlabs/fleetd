@@ -1,0 +1,241 @@
+<!doctype html>
+<!-- fleetd.sh/claude-code-mac-mini: an answer page (page.css; site/README.md, "A page that answers a search").
+     Its search: running Claude Code on a Mac mini day and night. Each fact about Claude Code and macOS is from the page
+     linked under Sources. -->
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#121212">
+<script>
+// Light or Dark, as on home.html: kept under the docs' starlight-theme key, Dark unless it says "light".
+(function(){
+  var KEY="starlight-theme",root=document.documentElement;
+  var get=function(){try{return localStorage.getItem(KEY)==="light"?"light":"dark"}catch(e){return "dark"}};
+  var apply=function(){
+    var t=get();
+    root.dataset.theme=t;
+    document.querySelector('meta[name="theme-color"]').setAttribute("content",t==="light"?"#f4f4f1":"#121212");
+    document.querySelectorAll("source[data-light]").forEach(function(el){el.setAttribute("media",t==="light"?"all":"not all")});
+  };
+  window.fleetdTheme={get:get,apply:apply,set:function(t){try{localStorage.setItem(KEY,t)}catch(e){}apply()}};
+  apply();
+})();
+</script>
+<title>How to run Claude Code on a Mac mini 24/7 · fleetd</title>
+<meta name="description" content="Keep the Mac awake, start Claude Code in tmux and reach it from your phone. Plus what happens overnight when your usage runs out or the Mac restarts.">
+<link rel="canonical" href="https://fleetd.sh/claude-code-mac-mini">
+<meta property="og:title" content="How to run Claude Code on a Mac mini 24/7">
+<meta property="og:description" content="Keep the Mac awake, start Claude Code in tmux and reach it from your phone. Plus what happens overnight when your usage runs out or the Mac restarts.">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="fleetd">
+<meta property="og:url" content="https://fleetd.sh/claude-code-mac-mini">
+<meta property="og:image" content="https://fleetd.sh/card.jpg">
+<meta property="og:image:width" content="2400">
+<meta property="og:image:height" content="1260">
+<meta property="og:image:alt" content="fleetd’s bot beside the headline “Software factories, reinvented as fast as the models improve.” with Download for Mac and the install line, curl -fsSL https://fleetd.sh | sh.">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"Article","headline":"How to run Claude Code on a Mac mini 24/7","url":"https://fleetd.sh/claude-code-mac-mini","datePublished":"2026-12-24","dateModified":"2026-12-24","image":"https://fleetd.sh/card.jpg","author":{"@type":"Organization","name":"fleetd","url":"https://fleetd.sh/"},"publisher":{"@type":"Organization","@id":"https://fleetd.sh/#org","name":"fleetd","url":"https://fleetd.sh/"}}
+</script>
+<link rel="icon" href="/favicon.ico" sizes="48x48">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="preload" href="/fonts/geist-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/page.css">
+<script src="/page.js" defer></script>
+</head>
+<body>
+
+<header class="w top">
+  <a class="mark" href="/">fleetd</a>
+  <nav class="nav" aria-label="Site">
+    <a href="/pricing">Pricing</a>
+    <a class="docs" href="/docs">Docs</a>
+    <a class="gh" href="https://github.com/unlaboredlabs/fleetd">GitHub</a>
+    <a class="in" href="https://app.fleetd.dev/?sign-in">Sign in</a>
+    <a class="up" href="https://app.fleetd.dev/?sign-up">Sign up</a>
+  </nav>
+</header>
+
+<main>
+<section class="w ask" aria-labelledby="h">
+  <h1 id="h">How to run Claude Code on a Mac mini 24/7</h1>
+  <p class="answer">Turn off sleep, start Claude Code inside <code>tmux</code> so it keeps running when you disconnect, and use Remote Control to reach it from your phone.</p>
+  <p class="answer">Plan for the usage limit too. A session you leave open carries on by itself after the limit resets. A background session waits for a message from you.</p>
+  <p class="when">Updated <time datetime="2026-12-24">24 December 2026</time>. Checked that day against Anthropic’s and Apple’s docs, for Claude Code 2.1.332.</p>
+</section>
+
+<section class="w sec" aria-labelledby="awake">
+  <h2 id="awake">Keep the Mac awake</h2>
+  <div>
+    <p>In <b>System Settings › Energy</b>, turn on <b>Prevent automatic sleeping when the display is off</b>, and have the Mac start up again after a power failure. The display itself can turn off.</p>
+    <p>Or do both in Terminal:</p>
+    <div class="code"><pre>sudo pmset -a sleep 0
+sudo pmset -a autorestart 1</pre></div>
+    <p>To check, look for <code>sleep</code> and <code>autorestart</code> in the list this prints:</p>
+    <div class="code"><pre>pmset -g</pre></div>
+  </div>
+</section>
+
+<section class="w sec" aria-labelledby="ssh">
+  <h2 id="ssh">Start Claude Code so it stays running</h2>
+  <div>
+    <p>Turn on <b>Remote Login</b> in <b>System Settings › General › Sharing</b>. From another computer, connect with your account name on the Mac and the Mac’s name:</p>
+    <div class="code"><pre>ssh you@mac-mini.local</pre></div>
+    <p>Claude Code stops when its terminal closes, so start it inside <code>tmux</code>, which keeps the terminal open on the Mac. Homebrew installs it with <code>brew install tmux</code>.</p>
+    <div class="code"><pre>tmux new -s claude</pre></div>
+    <p>Go to your repo in there and start <code>claude</code> as usual. Press Control-B, then D, to leave it running. To come back to it later:</p>
+    <div class="code"><pre>tmux attach -t claude</pre></div>
+  </div>
+</section>
+
+<section class="w sec" aria-labelledby="phone">
+  <h2 id="phone">Reach it from your phone</h2>
+  <div>
+    <p>Remote Control lets you start and steer sessions on the Mac from the Claude app or claude.ai. Run it in <code>tmux</code> as well, in your repo:</p>
+    <div class="code"><pre>claude remote-control --spawn worktree</pre></div>
+    <p>With <code>--spawn worktree</code>, each session you start gets its own copy of the files. If you haven’t used Claude Code in this repo before, run <code>claude</code> there once first and accept its trust question.</p>
+    <ul class="points">
+      <li><b>It needs a Claude subscription.</b> An API key doesn’t work here.</li>
+      <li><b>It stops if the network is gone for about 10 minutes.</b> Start it again in the same folder within about four hours, and it brings back the sessions it was running.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="w sec wide" aria-labelledby="limit">
+  <h2 id="limit">What happens overnight</h2>
+  <p>Your plan’s usage can run out, and the Mac can restart. What happens next depends on how you started Claude Code.</p>
+  <div>
+    <table class="grid">
+      <thead><tr><th scope="col">Started with</th><th scope="col">When usage runs out</th><th scope="col">After a restart</th></tr></thead>
+      <tbody>
+        <tr><th scope="row"><code>claude</code>, left open</th><td data-label="Limit">It waits and carries on after the reset, up to three times in a row. It doesn’t if the reset is more than 24 hours away.</td><td data-label="Restart">Run <code>claude --continue</code> in the same folder to pick up the conversation.</td></tr>
+        <tr><th scope="row">Remote Control</th><td data-label="Limit">It doesn’t wait by itself. Someone at its terminal can enter <code>/rate-limit-options</code> and choose to wait.</td><td data-label="Restart">Run <code>claude remote-control</code> in the same folder. Within about four hours, it brings its sessions back.</td></tr>
+        <tr><th scope="row"><code>claude --bg</code> or <code>claude agents</code></th><td data-label="Limit">It stops, and the option to wait isn’t offered. Send it a message after the reset.</td><td data-label="Restart">It shows as failed. Reply to it and it carries on from the saved conversation.</td></tr>
+        <tr><th scope="row"><code>claude -p</code></th><td data-label="Limit">It stops, unless you set it to wait as shown below.</td><td data-label="Restart">Run it again.</td></tr>
+        <tr class="us"><th scope="row">fleetd</th><td class="us" data-label="Limit">Its agents pause, and go on by themselves at the reset.</td><td class="us" data-label="Restart">fleetd starts again once its account on the Mac is signed in.</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="w sec" aria-labelledby="script">
+  <h2 id="script">Make a scheduled task wait too</h2>
+  <div>
+    <p>If you start Claude Code from a script, set <code>CLAUDE_CODE_RETRY_WATCHDOG</code>. A request that hits your plan’s limit then waits for the reset and tries again:</p>
+    <div class="code"><pre>CLAUDE_CODE_RETRY_WATCHDOG=1 claude -p "Run the tests and fix them"</pre></div>
+    <p>There is no limit on that wait, so a weekly limit can hold the script for days. To skip a wait of more than six hours, set this too. It is in milliseconds:</p>
+    <div class="code"><pre>CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS=21600000</pre></div>
+  </div>
+</section>
+
+<section class="w sec" aria-labelledby="stuck">
+  <h2 id="stuck">What else stops it</h2>
+  <div>
+    <ul class="points">
+      <li><b>A question nobody answers.</b> Claude Code still asks for permission as usual, so a task can wait all night on one prompt. Before you leave, <a href="https://code.claude.com/docs/en/permissions">allow the commands</a> it will need, such as your tests.</li>
+      <li><b>A locked disk after a restart.</b> With FileVault on, nothing starts until someone unlocks the Mac. On Apple silicon with macOS 26 or later you can do that over SSH, if Remote Login is on. On an older Mac you need to be there.</li>
+      <li><b>A login that ends.</b> <code>claude auth status --text</code> shows when yours does. Using Claude Code doesn’t extend it, so sign in again with <code>/login</code> before that date.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="w sec" aria-labelledby="sim">
+  <h2 id="sim">Test iPhone apps on the same Mac</h2>
+  <div>
+    <p>This is what a Mac can do that a Linux server can’t. Install Xcode from the App Store, open it once, and get an iOS simulator:</p>
+    <div class="code"><pre>xcodebuild -downloadPlatform iOS</pre></div>
+    <p>Give each agent its own simulator. Two agents that tap in the same one get in each other’s way.</p>
+  </div>
+</section>
+
+<section class="w sec" aria-labelledby="safe">
+  <h2 id="safe">Give it an account of its own</h2>
+  <div>
+    <p>Claude Code acts as the Mac account it runs in, and can read what that account can read. On a Mac you also use yourself, make a separate standard user for it in <b>System Settings › Users &amp; Groups</b>, and sign in to Claude and GitHub there.</p>
+    <p>Don’t open the Mac to the internet to reach it from outside. Remote Control needs no open port, and a private network such as Tailscale covers SSH.</p>
+  </div>
+</section>
+
+<section class="w sec" aria-labelledby="lead">
+  <div>
+    <h2 id="lead">Run a whole team of agents on it</h2>
+    <p>fleetd is an open source app that turns the Mac mini into a place where many agents work, and you talk to one lead agent from your computer or iPhone.</p>
+    <a class="more" href="/docs/agents-mac#one-mac">Agents and simulators on one Mac</a>
+  </div>
+  <div>
+    <figure class="shot">
+      <picture>
+        <source data-light srcset="/showcase-phone-light-small.jpg 1400w, /showcase-phone-light.jpg 2800w" sizes="(min-width: 1001px) 60vw, 100vw" media="not all">
+        <img src="/showcase-phone-dark.jpg" srcset="/showcase-phone-dark-small.jpg 1400w, /showcase-phone-dark.jpg 2800w" sizes="(min-width: 1001px) 60vw, 100vw" width="2800" height="1800" loading="lazy" decoding="async" alt="The fleetd app, on sample data. An agent is testing a shop’s iPhone app in a simulator, and the simulator’s screen shows a sign-in code being entered. A bar above it says you’re in control, with a button to hand the screen back to the agent.">
+      </picture>
+    </figure>
+    <ul class="points">
+      <li><b>It carries on after a usage limit</b> without anyone at the Mac.</li>
+      <li><b>Each agent gets its own iOS simulator.</b> You can watch it, and take over when a sign-in needs you. By default two run at once.</li>
+      <li><b>Every change is reviewed</b> by another agent before it merges. You merge, or you let fleetd do it.</li>
+      <li><b>It keeps the Mac awake while agents work.</b> Turn off sleep as above for the time in between.</li>
+    </ul>
+    <p>For one session at a time, <code>tmux</code> and Remote Control are enough.</p>
+  </div>
+</section>
+
+<section class="w sec" aria-labelledby="qa">
+  <h2 id="qa">Questions</h2>
+  <div class="qa">
+    <div><h3>Do I need a Mac mini for this?</h3><p>Only for iPhone and Mac apps. For anything else, a Linux machine that stays on works as well.</p></div>
+    <div><h3>How powerful should it be?</h3><p>The model runs at Anthropic, so the Mac only has to handle your builds and tests. fleetd starts from one agent for each CPU core and 2 GB of memory.</p></div>
+    <div><h3>Does it need a display?</h3><p>Not for Claude Code over SSH. For Mac windows, permission prompts and first setup, use Apple’s Screen Sharing from another Mac.</p></div>
+    <div><h3>Will it use more of my plan?</h3><p>Yes, if it works more hours. Your plan’s limits stay the same, and <a href="/run-multiple-claude-code-agents#plan">several agents at once</a> reach them sooner.</p></div>
+  </div>
+</section>
+
+<section class="w sec" aria-labelledby="src">
+  <h2 id="src">Sources</h2>
+  <ul class="src">
+    <li><a href="https://code.claude.com/docs/en/interactive-mode#wait-for-a-usage-limit-to-reset">Wait for a usage limit to reset</a>, <a href="https://code.claude.com/docs/en/errors#tune-retry-behavior">retry settings</a>, <a href="https://code.claude.com/docs/en/remote-control">Remote Control</a>, <a href="https://code.claude.com/docs/en/agent-view">agent view</a> and <a href="https://code.claude.com/docs/en/authentication">authentication</a>, Claude Code docs</li>
+    <li><a href="https://support.apple.com/guide/mac-help/change-energy-settings-mchlp1168/27/mac/27">Change Energy settings</a> and <a href="https://support.apple.com/guide/mac-help/allow-a-remote-computer-to-access-your-mac-mchlp1066/mac">Remote Login</a>, Apple’s Mac guide, and <a href="https://keith.github.io/xcode-man-pages/pmset.1.html">the pmset manual</a></li>
+    <li><a href="https://support.apple.com/en-ie/guide/security-pdf/sec8447f5049/web">Managing FileVault</a>, Apple Platform Security</li>
+    <li><a href="/docs/machines#usage-pause">Machines</a> and <a href="/docs/agents-mac">The agents’ Mac</a>, fleetd docs</li>
+    <li>All read on 24 December 2026.</li>
+  </ul>
+</section>
+
+<section class="w end" aria-labelledby="get">
+  <h2 id="get">Put your Mac mini to work</h2>
+  <p>fleetd is free on your own machines, open source under the MIT license, and needs no fleetd account.</p>
+  <div class="get">
+    <a class="dl" href="/download/mac">Download for Mac</a>
+    <div class="code" data-copy="Copy the install command"><pre>curl -fsSL https://fleetd.sh | sh</pre></div>
+  </div>
+  <p class="facts">The command adds the CLI on macOS and Linux (x64, arm64). <a href="/docs/quick-start">Quick start</a> · <a href="/pricing">Pricing</a></p>
+</section>
+</main>
+
+<footer class="w foot">
+  <div class="fine">
+    <span>fleetd · MIT · Written in TypeScript, on Bun.</span>
+    <nav aria-label="Legal and support">
+      <a href="/terms">Terms</a>
+      <a href="/privacy">Privacy</a>
+      <a href="/refunds">Refunds</a>
+      <a href="/imprint">Imprint</a>
+      <a href="/support">Support</a>
+      <a href="/security">Security</a>
+      <a href="/subprocessors">Subprocessors</a>
+      <a href="https://status.fleetd.dev">Status</a>
+    </nav>
+  </div>
+  <nav aria-label="Footer">
+    <a href="/pricing">Pricing</a>
+    <a href="/docs">Docs</a>
+    <a href="https://github.com/unlaboredlabs/fleetd">GitHub</a>
+    <a href="/fleetd.txt" type="text/plain">Plain text</a>
+    <button class="theme" type="button" id="theme" aria-label="Light theme" title="Light theme"><svg class="i-moon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 9.6A5.6 5.6 0 0 1 6.4 2.8a5.6 5.6 0 1 0 6.8 6.8z"/></svg><svg class="i-sun" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="2.8"/><path d="M8 1.5v1.3M8 13.2v1.3M1.5 8h1.3M13.2 8h1.3M3.4 3.4l.9.9M11.7 11.7l.9.9M3.4 12.6l.9-.9M11.7 4.3l.9-.9"/></svg></button>
+  </nav>
+</footer>
+<script src="/visit.js" defer></script>
+</body>
+</html>

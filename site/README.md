@@ -156,8 +156,8 @@ A comparison, a use case or a guide that answers one search is a page of its own
    description, canonical and og tags, the JSON-LD and its dates.
 2. Make the one `h1` the search in plain words, and answer it whole in the `.answer` lines under it. Then a `.sec` per
    question, using the parts there are: `.points`, `.code`, `.tree`, `.grid` in a `.sec.wide` (each cell's `data-label`
-   is its column's name on a phone), `.qa`, and a `.shot` from the `showcase-*` stills. End with `.src` and `.end`.
-   Add no styles for one page alone.
+   is its column's name on a phone), `.qa`, and a `.shot` of the app: `showcase-ask-*`,
+   `-phone-*` or `-answers-*` (below). End with `.src` and `.end`. Add no styles for one page alone.
 3. Read every fact on its own source that day, link it under Sources and put the date under the answer. Say what fleetd
    doesn't do, and who another product suits better.
 4. Link to it from `home.html` or another page where a reader would want it. The build adds it to the sitemap. Check it at
@@ -187,6 +187,10 @@ fixture, `showcase-<still>-<theme>.jpg` at 2x with a `-small` twin at 1x, in `li
 | still | section | shows |
 |---|---|---|
 | `relay` | Agents message each other, in the open | storefront's chat: you ask for Apple Pay, its lead texts billing's lead and billing answers, each text one small centred "Message to/from" line (`showcase-relay`, "showcase still relay") |
+
+The pages that answer a search have three stills of the whole window, named and sized the same way: `ask` (the lead has
+split a request between its writers, Claude writes and GPT reviews), `phone` (an iPhone simulator's sign-in, taken over)
+and `answers` (a morning of short asks, twelve agents at work). `-g "showcase still (ask|phone|answers)"` takes them.
 
 "What is a software factory?", under the hero, plays one request whole: what you ask, how the lead splits it, three
 agents' work open at the same time (a change to the code, a browser, an iPhone), the review's finding fixed, each pull

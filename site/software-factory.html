@@ -1,0 +1,211 @@
+<!doctype html>
+<!-- fleetd.sh/software-factory: an answer page (page.css; site/README.md, "A page that answers a search").
+     Its search: what a software factory is, answered by following one public pull request from request to merge. Each time
+     and finding is on that pull request; the review's first round is in its comment's edit history. -->
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#121212">
+<script>
+// Light or Dark, as on home.html: kept under the docs' starlight-theme key, Dark unless it says "light".
+(function(){
+  var KEY="starlight-theme",root=document.documentElement;
+  var get=function(){try{return localStorage.getItem(KEY)==="light"?"light":"dark"}catch(e){return "dark"}};
+  var apply=function(){
+    var t=get();
+    root.dataset.theme=t;
+    document.querySelector('meta[name="theme-color"]').setAttribute("content",t==="light"?"#f4f4f1":"#121212");
+    document.querySelectorAll("source[data-light]").forEach(function(el){el.setAttribute("media",t==="light"?"all":"not all")});
+  };
+  window.fleetdTheme={get:get,apply:apply,set:function(t){try{localStorage.setItem(KEY,t)}catch(e){}apply()}};
+  apply();
+})();
+</script>
+<title>What is an AI software factory? One real change, step by step · fleetd</title>
+<meta name="description" content="An AI software factory is a system of coding agents that turns a request into a tested change. Follow one real pull request, with the mistake its review caught.">
+<link rel="canonical" href="https://fleetd.sh/software-factory">
+<meta property="og:title" content="What is an AI software factory? One real change, step by step">
+<meta property="og:description" content="An AI software factory is a system of coding agents that turns a request into a tested change. Follow one real pull request, with the mistake its review caught.">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="fleetd">
+<meta property="og:url" content="https://fleetd.sh/software-factory">
+<meta property="og:image" content="https://fleetd.sh/card.jpg">
+<meta property="og:image:width" content="2400">
+<meta property="og:image:height" content="1260">
+<meta property="og:image:alt" content="fleetd’s bot beside the headline “Software factories, reinvented as fast as the models improve.” with Download for Mac and the install line, curl -fsSL https://fleetd.sh | sh.">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"Article","headline":"What is an AI software factory? One real change, step by step","url":"https://fleetd.sh/software-factory","datePublished":"2026-12-24","dateModified":"2026-12-24","image":"https://fleetd.sh/card.jpg","author":{"@type":"Organization","name":"fleetd","url":"https://fleetd.sh/"},"publisher":{"@type":"Organization","@id":"https://fleetd.sh/#org","name":"fleetd","url":"https://fleetd.sh/"}}
+</script>
+<link rel="icon" href="/favicon.ico" sizes="48x48">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="preload" href="/fonts/geist-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/page.css">
+<script src="/page.js" defer></script>
+</head>
+<body>
+
+<header class="w top">
+  <a class="mark" href="/">fleetd</a>
+  <nav class="nav" aria-label="Site">
+    <a href="/pricing">Pricing</a>
+    <a class="docs" href="/docs">Docs</a>
+    <a class="gh" href="https://github.com/unlaboredlabs/fleetd">GitHub</a>
+    <a class="in" href="https://app.fleetd.dev/?sign-in">Sign in</a>
+    <a class="up" href="https://app.fleetd.dev/?sign-up">Sign up</a>
+  </nav>
+</header>
+
+<main>
+<section class="w ask" aria-labelledby="h">
+  <h1 id="h">What is an AI software factory?</h1>
+  <p class="answer">It is a system of AI coding agents that takes a request and returns a finished change to your software. You say what you want. Agents write it, other agents review it, and your tests run before it merges.</p>
+  <p class="answer">Below is one real change going through a factory, including the mistake its reviewer caught.</p>
+  <p class="when">Updated <time datetime="2026-12-24">24 December 2026</time>. Every step is public on GitHub.</p>
+</section>
+
+<section class="w sec" aria-labelledby="ask">
+  <h2 id="ask">The request</h2>
+  <div>
+    <p>fleetd is an open source software factory, and we build it with itself. Its agents can use your Google Calendar, and the app shows you a card to approve before one of them moves an event.</p>
+    <p>That card had a bug. If an agent moved a meeting from 10:00–11:00 to start at 10:30, the card said it would end at 11:00. Google keeps the meeting an hour long, so it would really end at 11:30. The request was to show the right time.</p>
+    <a class="more" href="https://github.com/unlaboredlabs/fleetd/pull/3261">Pull request #3261 on GitHub</a>
+  </div>
+</section>
+
+<section class="w sec wide" aria-labelledby="steps">
+  <h2 id="steps">What happened to it</h2>
+  <p>All on 23 December 2026, in UTC. Nobody had to pass the work from one step to the next.</p>
+  <div>
+    <table class="grid">
+      <thead><tr><th scope="col">Step</th><th scope="col">What happened</th><th scope="col">Time</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Write</th><td data-label="What">An agent fixed the card and wrote tests that failed before the fix and passed after it. It also looked at the card in the built app.</td><td data-label="Time">First commit 17:41</td></tr>
+        <tr><th scope="row">Propose</th><td data-label="What">It opened a pull request that says what changes, how it was tested, and what it couldn’t test.</td><td data-label="Time">18:09</td></tr>
+        <tr><th scope="row">Review</th><td data-label="What">A different agent, on GPT-6.3 Astra, read the code and found one problem that had to be fixed first.</td><td data-label="Time">18:12</td></tr>
+        <tr><th scope="row">Fix</th><td data-label="What">The problem went back to the agent that wrote the change, and it pushed a correction.</td><td data-label="Time">18:13</td></tr>
+        <tr><th scope="row">Review again</th><td data-label="What">The new version was reviewed and had no blocking problems.</td><td data-label="Time">18:20</td></tr>
+        <tr><th scope="row">Test</th><td data-label="What">The change was brought up to date with the main branch, and the repo’s own checks ran on the result.</td><td data-label="Time">From 18:21</td></tr>
+        <tr><th scope="row">Merge</th><td data-label="What">The checks passed, and fleetd merged it.</td><td data-label="Time">18:25</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="w sec" aria-labelledby="caught">
+  <h2 id="caught">The mistake the review caught</h2>
+  <div>
+    <p>The first version fixed the end time, and its tests passed. The reviewer tried a case those tests didn’t have: moving an event away from Sunday 31 October 2027 in London, the night the clocks go back.</p>
+    <p>On that night 01:30 happens twice, so the code couldn’t be sure when the event would end. It left out the end time, as it should. It also left out the old date, so the person approving the card could no longer see which day they were moving.</p>
+    <p>The reviewer sent back the lines at fault and a command that shows the problem. The second version keeps the old date.</p>
+    <p>That is the reason for a separate reviewer. An agent that checks its own work tends to test the cases it already thought of.</p>
+  </div>
+</section>
+
+<section class="w sec" aria-labelledby="need">
+  <h2 id="need">What every software factory needs</h2>
+  <div>
+    <p>You can build one from scripts or use a product. Either way it needs these parts:</p>
+    <ul class="points">
+      <li><b>Someone to split up the work.</b> A large request becomes several small changes, each with a clear end. In fleetd, a lead agent does this.</li>
+      <li><b>A separate copy of the code for each agent,</b> so they can work at the same time. <a href="/run-multiple-claude-code-agents">Git worktrees</a> do this.</li>
+      <li><b>A reviewer that didn’t write the change.</b> It can be <a href="/claude-code-and-codex-together">a different model</a> too.</li>
+      <li><b>Tests you trust.</b> A factory is only as careful as the checks a change has to pass. If your tests are thin, start there.</li>
+      <li><b>One way into the main branch.</b> Changes that each pass alone can still break together, so they are tested on top of each other before they merge.</li>
+      <li><b>A way back.</b> When something does break, the bad change is found and undone.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="w sec" aria-labelledby="people">
+  <h2 id="people">What people still do</h2>
+  <div>
+    <p>People decide what to build, answer the questions only they can answer, and judge whether the result is right. They also decide how much may happen without them.</p>
+    <p>Some teams read every change before it merges. Others let changes through once review and tests pass, and look at the result. You may see these called a light factory and a dark factory, after the manufacturing plants that run with the lights off because nobody is inside.</p>
+    <p>The change above merged without waiting for a person, because we turned that on for our repo. In a new fleetd project, you merge each change yourself until you decide otherwise. You can also let only some through, such as docs and tests.</p>
+    <a class="more" href="/docs/merge-train#who-merges">Who merges, in the fleetd docs</a>
+  </div>
+</section>
+
+<section class="w sec" aria-labelledby="fleetd">
+  <div>
+    <h2 id="fleetd">The same thing for your code</h2>
+    <p>In fleetd you write to a lead agent in one chat, and it runs the steps above.</p>
+    <a class="more" href="/#fac">See a request with three agents</a>
+  </div>
+  <div>
+    <figure class="shot">
+      <picture>
+        <source data-light srcset="/showcase-answers-light-small.jpg 1400w, /showcase-answers-light.jpg 2800w" sizes="(min-width: 1001px) 60vw, 100vw" media="not all">
+        <img src="/showcase-answers-dark.jpg" srcset="/showcase-answers-dark-small.jpg 1400w, /showcase-answers-dark.jpg 2800w" sizes="(min-width: 1001px) 60vw, 100vw" width="2800" height="1800" loading="lazy" decoding="async" alt="A chat in the fleetd app, on sample data. You asked to let shoppers filter search by price, and the lead answered that pull request #229 adds the filter and is in review. The panel beside the chat lists the twelve agents at work, each with its model and what it is doing now.">
+      </picture>
+    </figure>
+    <ul class="points">
+      <li><b>It runs on your own Mac or Linux machine,</b> with the Claude, ChatGPT or Google plan you already have.</li>
+      <li><b>It works with your GitHub repo as it is.</b> Agents open normal pull requests, and your existing checks decide what passes.</li>
+      <li><b>It isn’t for every project.</b> For one change at a time, a single coding agent and your own review are simpler.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="w sec" aria-labelledby="qa">
+  <h2 id="qa">Questions</h2>
+  <div class="qa">
+    <div><h3>How is it different from a coding agent?</h3><p>A coding agent does one task and hands it to you. A factory also splits up the work, reviews it, tests it and gets it merged.</p></div>
+    <div><h3>How is it different from CI/CD?</h3><p>CI/CD tests and ships code that already exists. A factory writes the code too, and uses your CI to decide what is good enough.</p></div>
+    <div><h3>Is the term new?</h3><p>No. R. W. Bemer suggested a software factory in 1968, and in 1969 Hitachi was the first company to call a software organization a factory. Those were people with shared tools. AI agents that write the code are the new part.</p></div>
+    <div><h3>Does review catch everything?</h3><p>No. The bug on this page came from an earlier change that had passed review the same day. That is why tests and a way to undo a merge matter as much.</p></div>
+  </div>
+</section>
+
+<section class="w sec" aria-labelledby="src">
+  <h2 id="src">Sources</h2>
+  <ul class="src">
+    <li><a href="https://github.com/unlaboredlabs/fleetd/pull/3261">Show the correct end time and quoted email on Google approval cards</a>, pull request #3261. The first review is under “edited” on fleetd’s comment</li>
+    <li><a href="https://github.com/unlaboredlabs/fleetd/pull/3215">The earlier change the bug came from</a>, pull request #3215</li>
+    <li><a href="https://www.sonarsource.com/resources/library/what-is-an-agentic-software-factory/">What is an agentic software factory?</a>, Sonar, 2 November 2026, on light and dark factories</li>
+    <li><a href="https://www.cin.ufpe.br/~in953/lectures/papers/Software_Factories_17.pdf">Software Factories</a>, Aaen, Bøtcher and Mathiassen, on Bemer and Hitachi</li>
+    <li><a href="/docs/how-fleetd-works">How fleetd works</a> and <a href="/docs/merge-train">Merge train</a>, fleetd docs</li>
+    <li>All read on 24 December 2026.</li>
+  </ul>
+</section>
+
+<section class="w end" aria-labelledby="get">
+  <h2 id="get">Give it one real request</h2>
+  <p>fleetd is free on your own machines, open source under the MIT license, and needs no fleetd account.</p>
+  <div class="get">
+    <a class="dl" href="/download/mac">Download for Mac</a>
+    <div class="code" data-copy="Copy the install command"><pre>curl -fsSL https://fleetd.sh | sh</pre></div>
+  </div>
+  <p class="facts">The command adds the CLI on macOS and Linux (x64, arm64). <a href="/docs/quick-start">Quick start</a> · <a href="/pricing">Pricing</a></p>
+</section>
+</main>
+
+<footer class="w foot">
+  <div class="fine">
+    <span>fleetd · MIT · Written in TypeScript, on Bun.</span>
+    <nav aria-label="Legal and support">
+      <a href="/terms">Terms</a>
+      <a href="/privacy">Privacy</a>
+      <a href="/refunds">Refunds</a>
+      <a href="/imprint">Imprint</a>
+      <a href="/support">Support</a>
+      <a href="/security">Security</a>
+      <a href="/subprocessors">Subprocessors</a>
+      <a href="https://status.fleetd.dev">Status</a>
+    </nav>
+  </div>
+  <nav aria-label="Footer">
+    <a href="/pricing">Pricing</a>
+    <a href="/docs">Docs</a>
+    <a href="https://github.com/unlaboredlabs/fleetd">GitHub</a>
+    <a href="/fleetd.txt" type="text/plain">Plain text</a>
+    <button class="theme" type="button" id="theme" aria-label="Light theme" title="Light theme"><svg class="i-moon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 9.6A5.6 5.6 0 0 1 6.4 2.8a5.6 5.6 0 1 0 6.8 6.8z"/></svg><svg class="i-sun" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="2.8"/><path d="M8 1.5v1.3M8 13.2v1.3M1.5 8h1.3M13.2 8h1.3M3.4 3.4l.9.9M11.7 11.7l.9.9M3.4 12.6l.9-.9M11.7 4.3l.9-.9"/></svg></button>
+  </nav>
+</footer>
+<script src="/visit.js" defer></script>
+</body>
+</html>
