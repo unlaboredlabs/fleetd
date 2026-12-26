@@ -4586,7 +4586,8 @@ exec /bin/sh "$@"
     // A run still in its worktree's setup: the setup ends, its command killed, and no claude starts for it.
     const settingUp = this.#cancelSetup(id, active.id);
     const live = this.#live.get(id);
-    if (!live) {
+    // One closed between turns never got the message, which waits for the next start (`#dispatch`): stopped, it never goes.
+    if (!live || live.between) {
       this.update(id, (c) => {
         const runs = this.#hostRuns(c, cause);
         this.#preserveQueuedRuns(id, { ...c, runs }, cause);

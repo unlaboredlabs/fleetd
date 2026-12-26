@@ -105,15 +105,15 @@ test("after an update changes a tool it has, the next turn resumes it once, and 
 
 test("a stop sent while the conversation is looked at for a message comes after that message", async () => {
   let turns = 0;
-  /** A message on older tools, then `op` before the look for it is over. */
-  const overtaken = async (text: string, op: string, args: Record<string, unknown>) => {
+  /** A message on older tools, then `op` before the look for it is over. Its claude stays, unless `conversation` holds
+   * a saved request to take out. */
+  const overtaken = async (text: string, op: string, args: Record<string, unknown>, conversation = "{}\n") => {
     const first = `s${++turns}`;
     await send(first, first);
     await done(first);
     await changesMade();
     writeFileSync(marksFile(), JSON.stringify({ ...toolMarks("lead"), checklist: "the older checklist" }));
-    // Looked at, and left as it is: its claude stays, so the stop is quick.
-    putTranscript("{}\n");
+    putTranscript(conversation);
     const runId = `${first}-next`;
     const turn = send(runId, text);
     await ok(op, { sessionId: ID, ...args });
@@ -122,6 +122,12 @@ test("a stop sent while the conversation is looked at for a message comes after 
   };
   const stopped = await overtaken("hang: one", "interrupt", { reason: "stopped by the person" });
   expect(run(stopped)?.status).toBe("interrupted");
+  // The message waits for the claude that takes the new tools: stopped before, it never goes to it.
+  const had = resumes().length;
+  const closing = await overtaken("hang: one and a half", "interrupt", { reason: "stopped by the person" }, TRANSCRIPT);
+  expect(resumes()).toHaveLength(had + 1);
+  expect(run(closing)).toMatchObject({ status: "interrupted" });
+  expect(run(closing)!.startedAt).toBeUndefined();
   // The session's task ended: its claude goes only when it has nothing to do.
   const idle = await overtaken("two", "stop", { idle: true });
   await done(idle);
