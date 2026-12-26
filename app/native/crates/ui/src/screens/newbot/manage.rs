@@ -156,7 +156,8 @@ fn settled(s: &mut App, bot: &BotId, away: bool) {
     let Some(it) = s.screens.newbot.manage.away.iter_mut().find(|it| it.bot.id == *bot && it.hidden) else {
         return;
     };
-    (it.hidden, it.done) = (away, away);
+    // A list that lost it already is right by itself.
+    (it.hidden, it.done) = (away && it.listed, away);
     if !away && it.listed {
         let (bot, at) = (it.bot.clone(), it.at.min(s.bots.len()));
         s.bots.insert(at, bot);

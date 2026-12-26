@@ -256,7 +256,7 @@ pub(super) fn look(s: &mut App) -> bool {
     }
 
     b.second = ms.div_euclid(1000);
-    let counts = matches!(b.wait, Some(Wait::Waking(..)));
+    let counts = matches!(b.wait, Some(Wait::Waking(..) | Wait::Failed { .. }));
     let is = (b.hold, b.wait.clone(), b.doing.clone(), b.notice.clone());
     b.changed |= is != was.0 || b.stirred != was.1 || (counts && b.second != was.2);
     b.due = due.into_iter().reduce(f64::min);

@@ -678,8 +678,9 @@ impl Space {
                 if said.ends {
                     turn.over = turn.over.max(Some(at));
                 }
-                // A stop is the chat state's to say: it knows when it is over.
-                if said.stop.is_none() {
+                // A stop is the chat state's to say, and stands until that says it is over.
+                let stopped = turn.notice.as_ref().is_some_and(|n| n.stop.is_some());
+                if said.stop.is_none() && !stopped {
                     turn.notice = Some(Notice {
                         label: said.label,
                         detail: said.detail.unwrap_or_default(),
@@ -2128,6 +2129,35 @@ mod tests {
             });
             assert_eq!(turns.unwrap()[0].1.fix.as_deref(), Some(fix));
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_stop_stands_through_other_words_until_the_chat_is_over_it() {
+        let (mut space, _, dir) = heard("stop");
+        let bot = r#""projectRef":{"machineId":"devbox","projectId":"website"}"#;
+        let mut hear = |kind: &str, at: &str, data: &str| {
+            let json = format!(
+                r#"{{"type":"{kind}","at":"2026-12-25T10:00:{at}.000Z","data":{{{bot},{data}}}}}"#
+            );
+            space.event(&mut Io::default(), Json::parse_str(&json).unwrap());
+            let notice = space.turns.values().next().and_then(|t| t.notice.as_ref());
+            notice.map(|n| (n.label.clone(), n.stop.is_some()))
+        };
+        let state = r#""lastSeq":1,"leadWorking":false,"needsYou":false,"openItems":[],"nudges":[],"leadAsleep":false"#;
+        let stop = r#""waitEndedNotice":{"label":"No credit left","tone":"danger","at":"2026-12-25T10:00:00Z","stop":{"line":"Add credit to go on"}}"#;
+        let stopped = Some(("No credit left".into(), true));
+        assert_eq!(
+            hear("chat.waiting", "01", &format!("{state},{stop}")),
+            stopped
+        );
+        let word = r#""label":"GitHub is back","tone":"quiet","endsWait":false"#;
+        assert_eq!(hear("chat.activity", "02", word), stopped);
+        assert_eq!(hear("chat.waiting", "03", state), None);
+        assert_eq!(
+            hear("chat.activity", "04", word),
+            Some(("GitHub is back".into(), false))
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

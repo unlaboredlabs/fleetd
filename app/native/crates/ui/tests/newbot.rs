@@ -397,6 +397,18 @@ fn an_archived_bot_leaves_the_list_at_once() {
 }
 
 #[test]
+fn a_bot_brought_back_elsewhere_shows_though_the_list_lost_it_before_the_answer() {
+    let mut w = Window::new(true);
+    w.menu("shop", ARCHIVE);
+    w.rt.update(|s, _| s.apply(Event::Bots(vec![bot("docs", "Docs")])));
+    w.hear(put_away(Ok(())));
+    assert!(!w.sees("row.devbox/shop"));
+    w.rt.update(|s, _| s.apply(Event::Bots(vec![bot("shop", "Shop"), bot("docs", "Docs")])));
+    w.pass();
+    assert!(w.sees("row.devbox/shop"));
+}
+
+#[test]
 fn a_bot_that_could_not_be_archived_stands_where_it_stood() {
     let mut w = Window::new(true);
     w.menu("shop", ARCHIVE);

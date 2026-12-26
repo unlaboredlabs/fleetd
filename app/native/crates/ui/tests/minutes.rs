@@ -178,6 +178,33 @@ fn a_new_bot_says_what_it_does_until_it_answers() {
     assert!(!w.says("Thinking").1, "nor waited on for ever");
 }
 
+/// Nothing but the clock moves here: the words follow it.
+#[test]
+fn a_start_that_failed_says_when_it_is_about_to_go_again() {
+    let failed = |more: &str| {
+        format!(
+            r#"{{"kind":"starting","startedAt":"2026-10-19T12:00:01.000Z","failed":{{"reason":"The host is full",{more}}}}}"#
+        )
+    };
+    let start = |more: &str| {
+        let mut w = Window::new(true, Turn::default(), Bot::default());
+        w.lead("working", Some(&failed(more)));
+        w.pass(5);
+        w
+    };
+    let mut w = start(r#""retryAt":"2026-10-19T12:10:00.000Z""#);
+    assert!(w.says("It tries again by itself at").1);
+    w.pass(545);
+    assert!(w.says("It tries again by itself in a moment.").1);
+
+    let line = r#""retryAt":"2026-10-19T12:20:00.000Z","freeAt":"2026-10-19T12:10:00.000Z""#;
+    let mut w = start(line);
+    assert!(w.says("at the earliest").1);
+    w.pass(545);
+    w.pass(605);
+    assert!(w.says("once one is free.").1);
+}
+
 #[test]
 fn a_change_to_merge_waits_on_the_person() {
     let merge = Bot {
