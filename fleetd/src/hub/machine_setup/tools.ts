@@ -9,6 +9,7 @@ import { workerJoin, workerReachNote } from "../../cli/pair.ts";
 import * as machine from "../../cli/setup/machine.ts";
 import { type AddArgs, type Found, type HubSide, type Progress, type Resolved, Stop } from "../../cli/setup/machine.ts";
 import { isHuman, readable } from "../api/grants.ts";
+import { anotherMac } from "../machine_roles/mac.ts";
 import { rolesOn } from "../machine_roles/places.ts";
 import { accounts } from "../claude_accounts/tools.ts";
 import type { Hub } from "../api/hub.ts";
@@ -136,6 +137,10 @@ export function register(tools: Registry): void {
     let next = mac
       ? `Paste the line in Terminal on ${on}, logged in at its screen (an admin's account is fine): it installs fleetd and joins as the agents' Mac${as}. The code works once, until ${join.expiresAt}; the Mac must reach the workspace at ${join.hub}, and needs no claude.`
       : `Run the line on ${on}: it installs fleetd and joins${as}. The code works once, until ${join.expiresAt}; the machine needs claude and must reach the workspace at ${join.hub}.`;
+    // One agents' Mac: a second joins as a machine that offers to be it (link/server.ts `welcome`).
+    if (mac && anotherMac(hub, input.machineId ?? "")) {
+      next += " The workspace has an agents' Mac already, so this one joins without that role: remove the old one, then machine_roles_set with macTool: true makes this one it.";
+    }
     const note = workerReachNote(join.hub);
     if (note !== undefined) next += ` ${note}`;
     return {

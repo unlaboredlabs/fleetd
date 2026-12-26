@@ -9,6 +9,7 @@ import { approvals } from "../approvals/index.ts";
 import { parseContractSink } from "../approvals/sink.ts";
 import { unknownProject } from "../api/refusals.ts";
 import { allows } from "../auth/index.ts";
+import { allowsEverywhere } from "../auth/allows.ts";
 import { boxKey } from "../auth/box_key.ts";
 import { workstreamGet } from "../orders/workstreams.ts";
 import { ENV_TOTAL_MAX_BYTES, envTotalOver, PROJECT_ENV_MAX } from "../projects/settings.ts";
@@ -199,6 +200,7 @@ export function saveItem(hub: Hub, v: Viewer, s: SaveSpec, action: "create" | "u
     const row = vt.visible(v, s.itemId);
     if (sharing && !shareable(row)) throw notShareable();
     if (!vt.canEdit(v, row)) throw new ToolError("forbidden", `You can't change ${row.label}.`, "Ask its creator or an admin.");
+    if (sharing) checkTargets(hub, v, row.label, { machineId: row.machineId!, projectId: row.projectId! }, usedByOf(row.meta), s.usedBy!);
     // A closed order's variable is here only as the bot's kept answer to a key (loops.ts `dropClosed`): changed, it
     // would be no answer any more and go with the next sweep, so the change is refused instead of saved and lost.
     if (!v.system && row.scope === "order" && workstreamGet(hub.db.conn, row.workstreamId ?? "")?.state !== "open") {
@@ -271,6 +273,7 @@ export function saveItem(hub: Hub, v: Viewer, s: SaveSpec, action: "create" | "u
   const label = s.sink ? checkLabel(s.sink.envName ?? s.sink.secretKey ?? s.sink.path) : kind === "env" ? s.envName! : checkLabel(s.label);
   const draft: ItemDraft = { kind, ...scope, ...(kind === "env" ? { envName: s.envName! } : {}), label, meta };
   if (kind === "env") checkEnvLimits(hub, draft, meta.bytes ?? 0);
+  if (sharing) checkTargets(hub, v, label, { machineId: scope.machineId!, projectId: scope.projectId! }, [], s.usedBy!);
   const cap = scope.machineId ? vt.store.count({ machineId: scope.machineId, projectId: scope.projectId! }) : vt.store.count("team");
   if (cap >= ITEMS_MAX) throw new ToolError("invalid", `At most ${ITEMS_MAX} items fit here.`, "Delete some first.");
   const saved = vt.store.insert(draft, secret, by(v), now);
@@ -450,6 +453,26 @@ export type ShareBy = { viewer?: Viewer; by?: string; personId?: string; taskId?
 const targetsOf = (u: UsedBy) => (u === "all" ? ["*"] : u.map(refKey));
 
 /**
+ * Whether `owner`'s variable `label`, used by `was`, may come to be used by `next`: every bot named is one of the
+ * workspace's, and a person (`v`) gives it only to bots they operate: each bot it didn't reach before on a machine
+ * they operate, every bot with Operate on every machine. A bot that has it keeps it and taking one away asks nothing
+ * more; a lead's call names no person's device, and is its bot's own.
+ */
+function checkTargets(hub: Hub, v: Viewer | undefined, label: string, owner: ProjectRef, was: UsedBy, next: UsedBy): void {
+  if (next !== "all") for (const r of next) if (!hubStore(hub).projectGet(r)) throw unknownProject(r);
+  const usedBy = cleanUsedBy(next, owner);
+  if (!v || usedBy === undefined || was === "all") return;
+  if (usedBy === "all") {
+    if (allowsEverywhere(v.caller, "operate")) return;
+    throw new ToolError("forbidden", `You can't share ${label} with all bots: that needs Operate on every machine.`, "Name the bots you operate, or ask an owner or admin of the workspace.");
+  }
+  const closed = usedBy.find((r) => !was.some((x) => refKey(x) === refKey(r)) && !allows(v.caller, "operate", r.machineId));
+  if (closed) {
+    throw new ToolError("forbidden", `You can't share ${label} with ${hubStore(hub).projectGet(closed)?.title ?? closed.projectId}: that needs Operate on its machine.`, "Ask someone who operates that bot.");
+  }
+}
+
+/**
  * Sets which bots use a bot's own variable (share.ts): `next` "all", the bots it names, or [] for its own bot only.
  * Checks every named bot is one of the workspace's, writes the metadata alone (the value stays sealed as it was), one
  * `share` row for the bots it gained and one `unshare` row for those it lost, and delivers to every machine concerned.
@@ -459,8 +482,8 @@ export function setUsedBy(hub: Hub, row: ItemRow, next: UsedBy, who: ShareBy): {
   const vt = vault(hub);
   if (!shareable(row)) throw new ToolError("invalid", `${row.label} isn't a bot's own variable: only those are shared with other bots.`);
   const owner = { machineId: row.machineId!, projectId: row.projectId! };
-  if (next !== "all") for (const r of next) if (!hubStore(hub).projectGet(r)) throw unknownProject(r);
   const was = usedByOf(row.meta);
+  checkTargets(hub, who.viewer, row.label, owner, was, next);
   const usedBy = cleanUsedBy(next, owner);
   const before = new Set(targetsOf(was));
   const after_ = new Set(targetsOf(usedBy ?? []));

@@ -9,6 +9,7 @@ import type { Hub } from "../api/hub.ts";
 import { unknownProject } from "../api/refusals.ts";
 import type { Caller, Registry } from "../api/registry.ts";
 import { allows } from "../auth/index.ts";
+import { allowsEverywhere } from "../auth/allows.ts";
 import { boxKey } from "../auth/box_key.ts";
 import { store as hubStore } from "../store/hub_store.ts";
 import { deliveries, reaching, sharedVars } from "./deliver.ts";
@@ -23,6 +24,13 @@ import { type Reach, shadowed, sharedLayer, type UsedBy } from "./share.ts";
 export const REVEALS_PER_HOUR = 30;
 
 const b64 = (b: Uint8Array) => Buffer.from(b).toString("base64");
+
+/** `where` and its values kept to the uses the key may read: those on a machine it reads, and those on none. */
+function uses(caller: Caller, where: string, params: (string | number)[]): [string, (string | number)[]] {
+  if (allowsEverywhere(caller, "read")) return [where, params];
+  const machines = [...new Set(caller.grants.flatMap((g) => (g.machines === "*" ? [] : g.machines)))].filter((m) => allows(caller, "read", m));
+  return [`(${where}) AND (machine_id IS NULL OR machine_id IN (SELECT value FROM json_each(?)))`, [...params, JSON.stringify(machines)]];
+}
 
 function person(hub: Hub, caller: Caller): Viewer {
   if (!isHuman(caller)) {
@@ -116,7 +124,7 @@ export function register(tools: Registry): void {
     } catch {
       row = vt.visible(v, input.itemId, true);
     }
-    const activity = vt.audit.list("item_id = ?", [row.itemId], undefined, 20);
+    const activity = vt.audit.list(...uses(caller, "item_id = ?", [row.itemId]), undefined, 20);
     return { item: summary(hub, v, row), activity } as never;
   });
 
@@ -266,7 +274,7 @@ export function register(tools: Registry): void {
       where = "item_id IN (SELECT item_id FROM vault_items WHERE scope = 'hub' OR (scope = 'person' AND person_id = ?))";
       params = [v.person ?? ""];
     }
-    const entries = vt.audit.list(where, params, input.before, limit + 1);
+    const entries = vt.audit.list(...uses(caller, where, params), input.before, limit + 1);
     return { entries: entries.slice(0, limit), more: entries.length > limit } as never;
   });
 

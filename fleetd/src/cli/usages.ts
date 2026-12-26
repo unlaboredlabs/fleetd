@@ -49,10 +49,11 @@ export const PAIR_USAGE = `  pair [--name <device>] [--role <read|operate|admin>
              and a QR code for the phone app to scan (--no-qr leaves it out); the desktop app on this
              machine connects by itself. The device gets --role on every machine (default admin,
              which can change the workspace's settings)
-  pair --worker <machine-id>
+  pair --worker <machine-id> [--mac]
              print the one command that connects another machine to this workspace to run agents,
              with a one-time code (good for 15 min): for a machine the workspace can't reach over
-             SSH. A new code replaces that machine's earlier one, so only the newest works
+             SSH. A new code replaces that machine's earlier one, so only the newest works. --mac:
+             the command and its code join the agents' Mac
   pair --worker-codes
              list the join codes that still work, the agents' Mac's 6-digit setup code among
              them: each one's id, machine, when it was made and until when it works, never the

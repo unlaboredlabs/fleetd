@@ -134,6 +134,9 @@ test("an admin's Mac code trades once at /pair/mac for an enroll token, and refu
   const body = (await res.json()) as { machineId: string; token: string; existing: boolean; version: string };
   expect(body.machineId).toBe("mac");
   expect(body.token).toStartWith("fle_");
+  // The join code it gets is one made for the agents' Mac.
+  expect(hub.auth.nodes.madeForMac(body.token)).toBe(true);
+  expect(hub.auth.nodes.madeForMac(hub.auth.nodes.createEnrollToken("builder", "test").token)).toBe(false);
   expect(body.existing).toBe(false);
   expect(await call(admin, "mac_code_status", { code: out.code })).toEqual({ state: "used" });
   expect((await refusal(call(device([{ role: "operate", machines: "*" }]), "mac_code_create", {}))).code).toBe("forbidden");

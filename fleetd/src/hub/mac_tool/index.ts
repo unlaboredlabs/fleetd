@@ -23,7 +23,7 @@ import { sweep } from "../sweep/index.ts";
 import { tasks as taskService } from "../tasks/index.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import { request } from "../machine_roles/calls.ts";
-import { macFor } from "../machine_roles/mac.ts";
+import { isAgentsMac, macFor, offeringMac, offersMac } from "../machine_roles/mac.ts";
 import { newKey, rolesOn, simPlace } from "../machine_roles/places.ts";
 import { CAP_AGENTS_MAC, CAP_OWN_MAC } from "../../shared/screens_wire.ts";
 import { link } from "../link/index.ts";
@@ -40,7 +40,7 @@ export function registerLeadCalls(hub: Hub): void {
   // A Mac hears how many simulators it runs at once as it links, before any agent asks it for one.
   link(hub).onLinked(({ machineId }) => {
     if (link(hub).can(machineId, CAP_OWN_MAC) || link(hub).can(machineId, CAP_AGENTS_MAC)) tellSims(hub, machineId);
-    if (link(hub).can(machineId, CAP_AGENTS_MAC)) {
+    if (isAgentsMac(hub, machineId)) {
       void tellEnded(hub, machineId).catch((error) => console.warn(`Mac cleanup on link failed: ${String(error)}`));
     } else void settleRemoval(hub, machineId);
   });
@@ -113,10 +113,11 @@ function callerOf(caller: LeadCaller): void {
 function theMac(hub: Hub, caller: LeadCaller): { machineId: string; here: boolean; key: string | undefined } {
   const mac = macFor(hub, caller.projectRef.machineId);
   if (!mac) {
+    const [offers] = offeringMac(hub);
     throw new ToolError(
       "machine_offline",
       "No agents' Mac is online: none joined this workspace, it's turned off, or it's waiting for its account to log in again after a restart.",
-      `do without the Mac and say so in your result; an admin connects one in ${settingsPath()} › Machines`,
+      offers === undefined ? `do without the Mac and say so in your result; an admin connects one in ${settingsPath()} › Machines` : `do without the Mac and say so in your result. ${offersMac(offers)}`,
     );
   }
   return { ...mac, key: store(hub).machineGet(mac.machineId)?.boxPubKey };

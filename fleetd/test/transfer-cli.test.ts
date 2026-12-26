@@ -3,12 +3,15 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { workerCommand } from "../src/cli/pair.ts";
 import { exportCommand, importCommand, PASSPHRASE_ENV } from "../src/cli/transfer.ts";
 import { people } from "../src/hub/people/store.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { loadOrCreateBoxKey, publicKeyOf, seal } from "../src/shared/sealed_box.ts";
 import type { ProjectRef, ProjectSummary } from "../src/shared/contracts.ts";
-import { checkExport } from "../src/hub/transfer/import.ts";
+import { HubDb } from "../src/hub/store/db.ts";
+import { TransferError } from "../src/hub/transfer/format.ts";
+import { checkExport, joinsAgain } from "../src/hub/transfer/import.ts";
 import { KDF_N } from "../src/hub/transfer/seal.ts";
 import { AT, exportOf, open, type Opened, PASS, place, type Place, rewritten, stateOf } from "./transfer-kit.ts";
 
@@ -121,6 +124,55 @@ describe("fleetd export, then fleetd import", () => {
     expect(used.stderr).toStartWith("fleetd: This workspace already has data");
 
     expect(stateOf(to)).toEqual(before);
+  });
+
+  test("a machine comes in as one to join again, whatever its row said; the file's agents' Mac is named with the join that makes its code", async () => {
+    const from = await source();
+    const machines = store(from.k.hub);
+    const key = Buffer.from(publicKeyOf(loadOrCreateBoxKey(from.p.home))).toString("base64");
+    machines.machineUpsert({ machineId: M, name: "Dev box", nodeVersion: "1", status: "online", lastSeenAt: ISO, tags: ["gpu"], runner: true, claudeLogin: { loggedIn: true } } as never, "node-pub-key");
+    machines.machineUpsert({ machineId: "studio", name: "Studio", nodeVersion: "2", status: "online", lastSeenAt: ISO, agentsMac: true, boxPubKey: key } as never, "mac-pub-key");
+    await exportOf(from.p);
+    const to = await fresh();
+    process.env[PASSPHRASE_ENV] = PASS;
+    const done = await importCommand([from.p.file, "--home", to.home]);
+    expect(done.code, done.stderr).toBe(0);
+    const lines = done.stdout.split("\n").filter((l) => l.includes("fleetd pair --worker"));
+    expect(lines).toEqual(["    fleetd pair --worker devbox    # Dev box", "    fleetd pair --worker studio --mac    # Studio"]);
+
+    // Each row: its id and name, offline, with no key and nothing else its row said. The bot keeps its machine.
+    const read = () => {
+      const db = HubDb.openReadonly(to.home);
+      try {
+        return {
+          machines: db.all<{ data: string }>("SELECT data FROM machines ORDER BY machine_id").map((m) => JSON.parse(m.data)),
+          keys: db.all("SELECT * FROM node_keys"),
+          codes: db.all("SELECT machine_id, mac FROM enroll_tokens ORDER BY machine_id"),
+          bots: db.all<{ machine_id: string }>("SELECT machine_id FROM projects").map((x) => x.machine_id),
+        };
+      } finally {
+        db.close();
+      }
+    };
+    expect(read()).toEqual({
+      machines: [
+        { machineId: M, name: "Dev box", status: "offline", lastSeenAt: ISO, nodeVersion: "1" },
+        { machineId: "studio", name: "Studio", status: "offline", lastSeenAt: ISO, nodeVersion: "2" },
+      ],
+      keys: [],
+      codes: [],
+      bots: [M],
+    });
+    // The line the import names for the Mac makes a code for the agents' Mac; the other machine's is an ordinary one.
+    const forMac = (text: string) => / --mac( |\n)/.test(text);
+    expect([forMac(workerCommand(to.home, "studio", true)), forMac(workerCommand(to.home, M))]).toEqual([true, false]);
+    expect(read().codes).toEqual([{ machine_id: M, mac: 0 }, { machine_id: "studio", mac: 1 }]);
+
+    // A row that says more, or less, than an export writes.
+    expect(JSON.parse(joinsAgain("m1", JSON.stringify({ machineId: "other", name: 7, status: "online", boxPubKey: key, agentsMac: true, runner: true })))).toEqual({
+      machineId: "m1", name: "m1", status: "offline", lastSeenAt: new Date(0).toISOString(), nodeVersion: "",
+    });
+    expect(() => joinsAgain("m1", "{")).toThrow(TransferError);
   });
 
   test("import waits for the workspace to be stopped: one that has the database open is refused", async () => {

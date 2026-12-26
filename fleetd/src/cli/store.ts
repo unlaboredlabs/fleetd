@@ -119,8 +119,10 @@ export function keyWorks(db: HubDb, key: string): boolean {
 // ---- enroll codes ----
 
 /** One-time, valid for 15 minutes; it replaces the machine's open one. With no machine, it enrolls a node under the
- * name it asks for, made unique (hub/auth/nodes.ts), and replaces none. Never one for HOSTED_ID, which no computer takes. */
-export function createEnrollToken(db: HubDb, machineId: string | undefined): { token: string; expiresAt: string } {
+ * name it asks for, made unique (hub/auth/nodes.ts), and replaces none. Never one for HOSTED_ID, which no computer takes.
+ * `mac`: an owner or admin made it for the agents' Mac (the workspace's machine_join), the one kind a machine joins as
+ * that with. */
+export function createEnrollToken(db: HubDb, machineId: string | undefined, mac = false): { token: string; expiresAt: string } {
   if (machineId === HOSTED_ID) throw new Error(hostedIdRefused("nothing joins as it."));
   writable(db, "Making an enroll code");
   const now = Date.now();
@@ -135,6 +137,7 @@ export function createEnrollToken(db: HubDb, machineId: string | undefined): { t
       machineId ?? NAMELESS,
       expires,
     );
+    if (mac) c.query("UPDATE enroll_tokens SET mac = 1 WHERE hash = ?").run(sha256(token));
   });
   return { token, expiresAt: isoMs(expires) };
 }

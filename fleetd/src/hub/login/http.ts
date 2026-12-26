@@ -35,8 +35,12 @@ export const LOGIN_TTL_MS = 10 * 60_000;
 export const POLL_INTERVAL_SEC = 2;
 /** Starts per address per minute. */
 const MAX_STARTS = 10;
-/** Sign-ins open at once, from everyone together. */
-const MAX_PENDING = 200;
+/**
+ * Sign-ins open at once, from everyone together. At it, a start ends the oldest sign-in nobody allowed yet of the
+ * address with the most of them open, and takes its place: whoever holds the most gives way first, and a start from
+ * any other address is still served. Only when every open one is allowed and waits for its poll does a start wait.
+ */
+export const MAX_PENDING = 200;
 /**
  * Sign-ins one address keeps open at once. A sign-in waits ten minutes and a start takes no key, so without this two
  * addresses starting as fast as they may held all MAX_PENDING and nobody else could sign in. Past it, the address's
@@ -97,7 +101,16 @@ export class Logins {
     // Oldest first, as a Map keeps them: the address's own make way before the workspace's count is looked at.
     const theirs = [...this.byDevice.values()].filter((p) => p.from === from);
     for (const old of theirs.slice(0, Math.max(0, theirs.length - (MAX_PENDING_PER_ADDRESS - 1)))) this.close(old);
-    if (this.byDevice.size >= MAX_PENDING) return undefined;
+    if (this.byDevice.size >= MAX_PENDING) {
+      const waiting = [...this.byDevice.values()].filter((p) => p.answer?.allow !== true);
+      const held = new Map<string, number>();
+      for (const p of waiting) held.set(p.from, (held.get(p.from) ?? 0) + 1);
+      // Oldest first again: of the addresses that hold the most, the one whose first is oldest gives that one up.
+      let first: Pending | undefined;
+      for (const p of waiting) if (first === undefined || held.get(p.from)! > held.get(first.from)!) first = p;
+      if (first === undefined) return undefined;
+      this.close(first);
+    }
     const deviceCode = secret("");
     const token = secret("");
     const pending: Pending = {

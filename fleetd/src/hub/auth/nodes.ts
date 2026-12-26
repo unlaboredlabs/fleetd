@@ -39,13 +39,14 @@ export class NodeKeys {
 
   /** One-time, valid for 15 minutes; replaces the machine's open one. With no machine, it enrolls a node under the
    * name it asks for, made unique (freeId), and replaces none. `by` names the caller in the hub log. Never one for
-   * HOSTED_ID, which no computer takes. */
-  createEnrollToken(machineId: string | undefined, by: string): EnrollToken {
+   * HOSTED_ID, which no computer takes. `mac`: an owner or admin made it for the agents' Mac, the one kind a machine
+   * joins as that with. */
+  createEnrollToken(machineId: string | undefined, by: string, mac = false): EnrollToken {
     if (machineId === HOSTED_ID) throw new Error(hostedIdRefused("nothing joins as it."));
-    return this.mint(machineId, machineId ?? NAMELESS, by);
+    return this.mint(machineId, machineId ?? NAMELESS, by, mac);
   }
 
-  private mint(machineId: string | undefined, row: string, by: string): EnrollToken {
+  private mint(machineId: string | undefined, row: string, by: string, mac: boolean): EnrollToken {
     const now = this.clock.now();
     const expires = now + ENROLL_TTL_MS;
     const token = secret(ENROLL_PREFIX);
@@ -54,7 +55,7 @@ export class NodeKeys {
         machineId === undefined
           ? { changes: 0 }
           : conn.query("DELETE FROM enroll_tokens WHERE machine_id = ? AND used_ms IS NULL AND expires_ms > ?").run(row, now);
-      conn.query("INSERT INTO enroll_tokens (hash, machine_id, expires_ms) VALUES (?, ?, ?)").run(sha256(token), row, expires);
+      conn.query("INSERT INTO enroll_tokens (hash, machine_id, expires_ms, mac) VALUES (?, ?, ?, ?)").run(sha256(token), row, expires, mac ? 1 : 0);
       return changes;
     });
     // Never the code: its id is what `fleetd pair --worker-codes` lists.
@@ -151,6 +152,11 @@ export class NodeKeys {
     this.consumeEnrollToken(token, machineId, pubKey);
     if (fingerprint !== undefined) this.setNodeFingerprint(machineId, fingerprint);
     return machineId;
+  }
+
+  /** Whether `token`, spent or open, is a code an owner or admin made for the agents' Mac. */
+  madeForMac(token: string): boolean {
+    return this.db.conn.query("SELECT 1 FROM enroll_tokens WHERE hash = ? AND mac = 1").get(sha256(token)) !== null;
   }
 
   /** Whether `token` was minted with no machine: a spent one too, so its refusal says it was used. */

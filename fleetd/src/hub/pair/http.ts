@@ -261,7 +261,8 @@ export const macPair: Route = async (req, { hub, ip: peer }) => {
   const machine = redeemed.machine;
   try {
     const existing = store(hub).machineGet(machine) !== undefined;
-    const token = hub.auth.nodes.createEnrollToken(machine, "POST /pair/mac (the agents' Mac's setup code)");
+    // Made for the agents' Mac: its setup code was an owner's or admin's (mac_code_create).
+    const token = hub.auth.nodes.createEnrollToken(machine, "POST /pair/mac (the agents' Mac's setup code)", true);
     console.info(`the agents' Mac ${machine} traded its setup code`);
     return json({
       hubUrl: hubUrl(hub, req.headers.get("host")),

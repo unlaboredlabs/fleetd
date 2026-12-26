@@ -64,8 +64,11 @@ export type NodeToHubSession =
   | ({ t: "thread_event" } & ThreadEventFrame)
   | ({ t: "clone_progress" } & CloneProgressFrame);
 
-/** A sender over one welcomed node link, which the link builds per socket. `linkId` tells a newer link from the one it replaced. */
-export type NodeSessions = { linkId: number; send(frame: HubToNodeSession): boolean | void };
+/**
+ * A sender over one welcomed node link, which the link builds per socket. `linkId` tells a newer link from the one it
+ * replaced. `toolOnly`: its node is set up as the agents' Mac, which hosts no session.
+ */
+export type NodeSessions = { linkId: number; send(frame: HubToNodeSession): boolean | void; toolOnly?: boolean };
 
 export {
   backoffMs,
@@ -255,7 +258,7 @@ export class Executors {
     this.dropPending(slot);
     const stop = new AbortController();
     slot.stop = stop;
-    void this.supervise(machineId, slot, sessions.linkId, stop.signal);
+    void this.supervise(machineId, slot, sessions.linkId, stop.signal, sessions.toolOnly === true);
   }
 
   /** Drops the link. The machine's shell state is kept, so a later attach resumes from its cursor. */
@@ -494,7 +497,7 @@ export class Executors {
   }
 
   /** One link's lifetime: subscribe after the stored cursor, then apply the machine stream until detached. */
-  private async supervise(machineId: MachineId, slot: Slot, linkId: number, signal: AbortSignal): Promise<void> {
+  private async supervise(machineId: MachineId, slot: Slot, linkId: number, signal: AbortSignal, toolOnly: boolean): Promise<void> {
     if (slot.applying) await slot.applying;
     if (signal.aborted) return;
     const cursor = store(this.hub).cursorGet(machineId);
@@ -502,8 +505,8 @@ export class Executors {
     // starts from a snapshot; it is diffed against the stored summaries, so nothing is missed.
     const after = slot.shell.complete && cursor !== undefined ? Math.max(0, cursor) : undefined;
     const baseline = cursor === undefined;
-    // The agents' Mac hosts no session and refuses a subscription: its link is live once it is up.
-    const toolOnly = store(this.hub).machineGet(machineId)?.agentsMac === true;
+    // A node set up as the agents' Mac (`toolOnly`) hosts no session and refuses a subscription, whether or not the
+    // workspace uses it as that yet: its link is live once it is up.
     // Before the node's sessions are read (its cut-off runs resume from them) and before any send: the node holds the
     // wakes it found at its start for this subscribe.
     if (!toolOnly && this.sinks.beforeSubscribe) {

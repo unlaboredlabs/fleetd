@@ -9,6 +9,7 @@ import { serve, stop } from "../src/hub/http/index.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import type { SocketData } from "../src/hub/http/route.ts";
 import { people } from "../src/hub/people/store.ts";
+import { sign } from "../src/hub/share_links/cookie.ts";
 import { start } from "../src/hub/share_links/loops.ts";
 import { keptOn } from "../src/hub/share_links/kept.ts";
 import { shareLinks } from "../src/hub/share_links/store.ts";
@@ -67,6 +68,8 @@ afterEach(async () => {
 
 function rig() {
   const k = testHub();
+  // The workspace's own box key, which a hub with a home keeps there.
+  k.hub.area("box_key", () => crypto.getRandomValues(new Uint8Array(32)));
   const fake = k.hub.area("link", () => new FakeLink() as never) as unknown as FakeLink;
   addMachine(k.hub, "devbox");
   fake.link("devbox", []);
@@ -118,6 +121,15 @@ test("reconnect keeps only this machine's active agent ports", () => {
     .map((link) => ({ thread: link.threadId!, port: link.port, untilMs: common.expiresMs })));
   links.set("enabled", "0");
   expect(keptOn(t.hub, "devbox")).toEqual([]);
+});
+
+test("the link's stored secret alone signs no cookie: its key is made with the workspace's own", async () => {
+  const { link } = await agentShares();
+  const row = t.hub.db.conn.query<{ secret: string }, [string]>("SELECT secret FROM share_links WHERE name = ?").get(link.name)!;
+  const bare = `fleetd_preview=${sign(row.secret, link.name, t.bob.personId, t.hub.clock.now() + 3600_000)}`;
+  expect((await at(link, "/", { cookie: bare })).status).toBe(401);
+  // The cookie the workspace gave opens the link.
+  expect((await at(link, "/", { cookie: await signIn(link) })).status).toBe(200);
 });
 
 test("an agent's link opens for a signed-in member, HTTP and hot reload alike", async () => {

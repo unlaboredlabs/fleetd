@@ -18,7 +18,7 @@ import { ToolError } from "../../shared/errors.ts";
 import { isHuman, readable, requireRole } from "../api/grants.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Caller, Registry } from "../api/registry.ts";
-import { cap, unknownProject } from "../api/refusals.ts";
+import { allowsEverywhere, cap, unknownProject } from "../api/refusals.ts";
 import { store as hubStore } from "../store/hub_store.ts";
 import { bindWith, type NodeGit, nodeGit, within } from "./bind.ts";
 import { matcherKeys, matcherScope, matchesIn } from "./check.ts";
@@ -43,8 +43,11 @@ export function register(tools: Registry): void {
     const claim = work(hub).get(id);
     if (!claim) throw notFound();
     if (claim.projectRef && (!readable(caller, claim.projectRef.machineId))) throw notFound();
-    if (claim.owner.keyId !== caller.keyId && !isHuman(caller)) {
-      throw new ToolError("forbidden", `${id} is held by another key.`, "Only its owner, or a person's human key, can end it.");
+    if (claim.owner.keyId !== caller.keyId) {
+      if (!isHuman(caller)) throw new ToolError("forbidden", `${id} is held by another key.`, "Only its owner, or a person's human key, can end it.");
+      // Another key's claim is ended where the person may operate: its bot's machine, or every machine for a claim of no bot's.
+      if (claim.projectRef) requireRole(caller, "operate", claim.projectRef.machineId);
+      else if (!allowsEverywhere(caller, "operate")) throw new ToolError("forbidden", `${id} is held by another key.`, "Only its owner, or a person's human key that may operate every machine, can end it.");
     }
     if (claim.state !== "active") {
       throw new ToolError("invalid", `${id} has already ended: ${claim.state}.`, "Nothing to do; work_claim makes a new one.");
