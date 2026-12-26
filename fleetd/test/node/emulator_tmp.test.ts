@@ -53,14 +53,14 @@ test("a child that outlives its emulator keeps the folder until the group is gon
   const ready = fifo(home);
   // Like qemu under the emulator's launcher: a child in its process group, here one that lets go of the pipes.
   writeFileSync(sdk.emulator, `#!/bin/sh\n: > "$ANDROID_TMP/emulator-Ch1ld0"\nsleep 60 >/dev/null 2>&1 &\necho > '${ready}'\nexit 0\n`);
-  const emulator = spawnEmulator(sdk, 5562, true, kvm);
+  const emulator = await spawnEmulator(sdk, 5562, true, kvm);
   cleanups.push(() => killGroup(emulator.pid));
   readFileSync(ready);
   expect(await emulator.exited).toBe("exited with code 0");
   const dir = emulator.run!.dir;
   expect(readdirSync(dir).sort()).toEqual(["emulator-Ch1ld0", "owner.json"]);
   // Nor does the node's sweep take it while the child runs.
-  expect(sweepRuns(sdk)).toBe(0);
+  expect(await sweepRuns(sdk)).toBe(0);
   expect(existsSync(dir)).toBe(true);
 });
 
@@ -102,25 +102,25 @@ function missingGroup(): never {
   throw Object.assign(new Error("no such group"), { code: "ESRCH" });
 }
 
-test("hidepid=2 can hide a running sg kvm emulator: only ESRCH for the group permits cleanup", () => {
+test("hidepid=2 can hide a running sg kvm emulator: only ESRCH for the group permits cleanup", async () => {
   const { home, sdk } = fakeSdk();
   const proc = fakeProc(home, {});
   const dir = run(sdk, "5554-000000000200", { pid: 200 });
   const probes: number[][] = [];
-  expect(sweepRuns(sdk, proc, (pid, signal) => {
+  expect(await sweepRuns(sdk, proc, (pid, signal) => {
     probes.push([pid, signal]);
     return true;
   })).toBe(0);
   expect(probes).toEqual([[-200, 0]]);
-  expect(sweepRuns(sdk, proc, () => {
+  expect(await sweepRuns(sdk, proc, () => {
     throw Object.assign(new Error("permission denied"), { code: "EPERM" });
   })).toBe(0);
   expect(readFileSync(join(dir, "emulator-Ab12Cd"), "utf8")).toBe("x");
-  expect(sweepRuns(sdk, proc, missingGroup)).toBe(1);
+  expect(await sweepRuns(sdk, proc, missingGroup)).toBe(1);
   expect(existsSync(dir)).toBe(false);
 });
 
-test("a sweep removes a folder only with its record and proof that its process group is gone", () => {
+test("a sweep removes a folder only with its record and proof that its process group is gone", async () => {
   const { home, sdk, older } = fakeSdk();
   const proc = fakeProc(home, {
     100: ["S", 100, 500], // the emulator, running
@@ -145,18 +145,18 @@ test("a sweep removes a folder only with its record and proof that its process g
     rebooted: run(sdk, "5572-000000000100", { pid: 100, boot: "an-earlier-boot" }),
   };
 
-  expect(sweepRuns(sdk, proc, missingGroup)).toBe(Object.keys(go).length);
+  expect(await sweepRuns(sdk, proc, missingGroup)).toBe(Object.keys(go).length);
   for (const [why, dir] of Object.entries(keep)) expect([why, existsSync(dir)]).toEqual([why, true]);
   for (const [why, dir] of Object.entries(go)) expect([why, existsSync(dir)]).toEqual([why, false]);
   expect(readFileSync(older, "utf8")).toBe("an older node's");
 });
 
-test("every folder stays when /proc can't be read in full", () => {
+test("every folder stays when /proc can't be read in full", async () => {
   const { home, sdk } = fakeSdk();
   const dir = run(sdk, "5554-000000000200", { pid: 200 });
   // A process whose stat can't be read might be in the group.
-  expect(sweepRuns(sdk, fakeProc(home, { 201: "unreadable" }), missingGroup)).toBe(0);
+  expect(await sweepRuns(sdk, fakeProc(home, { 201: "unreadable" }), missingGroup)).toBe(0);
   // No /proc at all: neither the boot nor the namespace can be told.
-  expect(sweepRuns(sdk, join(home, "no-proc"), missingGroup)).toBe(0);
+  expect(await sweepRuns(sdk, join(home, "no-proc"), missingGroup)).toBe(0);
   expect(readdirSync(dir).sort()).toEqual(["emulator-Ab12Cd", "owner.json"]);
 });

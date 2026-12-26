@@ -92,11 +92,27 @@ const add = (id: string): void => {
   if (set instanceof HTMLTemplateElement) document.head.append(set.content.cloneNode(true));
 };
 
-/** The account kept in this browser (cache.ts keepSession), or null. */
+/** The word of the sign-in this browser carries, from its cookies: session.ts's markOf (first.test.ts keeps them equal). */
+export const carriedMark = (cookies: string): string | undefined => /(?:^|;)\s*(?:__Host-)?fleetd_web_mark\s*=\s*([^;]*?)\s*(?:;|$)/u.exec(cookies)?.[1] || undefined;
+
+/**
+ * The kept account `raw` (cache.ts keepSession), while the browser still carries the sign-in it was kept under, or
+ * null: cache.ts's keptSession rule, so this script and main.tsx start from the same thing.
+ */
+export const keptUnder = (raw: string | null, cookies: string): unknown => {
+  try {
+    const account: unknown = raw === null ? null : JSON.parse(raw);
+    if (typeof account !== "object" || account === null) return null;
+    const mark = (account as { mark?: unknown }).mark;
+    return (typeof mark === "string" ? mark : undefined) === carriedMark(cookies) ? account : null;
+  } catch {
+    return null;
+  }
+};
+
 const kept = (): unknown => {
   try {
-    const raw = window.localStorage.getItem(KEPT_SESSION_KEY);
-    return raw === null ? null : (JSON.parse(raw) as unknown);
+    return keptUnder(window.localStorage.getItem(KEPT_SESSION_KEY), document.cookie);
   } catch {
     return null;
   }

@@ -346,7 +346,7 @@ async function snapshot(sdk: Sdk, kvmCheck: KvmCheck): Promise<void> {
   if (port === undefined) throw new Error("no free emulator port");
   const serial = `emulator-${port}`;
   const scope = await currentScope().catch(() => undefined);
-  const emulator = spawnEmulator(sdk, port, false, kvmCheck, scope);
+  const emulator = await spawnEmulator(sdk, port, false, kvmCheck, scope);
   try {
     await waitBooted(sdk, serial, emulator, COLD_BOOT);
   } catch (e) {

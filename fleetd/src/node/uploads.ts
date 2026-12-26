@@ -1,5 +1,5 @@
 // The recordings a node still owes the hub: the heartbeat's `busy.uploads`.
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { UPLOAD_BUSY_SECS } from "../shared/node_link.ts";
 
@@ -11,32 +11,27 @@ const recordingRoots = (home: string) => [
   join(home, "desktop", "recordings"),
 ];
 
-/** Recordings that ended within UPLOAD_BUSY_SECS and haven't reached the hub yet (the heartbeat's `busy.uploads`). */
-export function uploads(home: string, now = Date.now()): number {
+/** Recordings that ended within UPLOAD_BUSY_SECS and haven't reached the hub yet (the heartbeat's `busy.uploads`).
+ * Off the event loop: what memory let go of comes from the disk again, which takes seconds while it is busy. */
+export async function uploads(home: string, now = Date.now()): Promise<number> {
   const within = UPLOAD_BUSY_SECS * 1000;
   let n = 0;
   for (const root of recordingRoots(home)) {
     let names: string[];
     try {
-      names = readdirSync(root);
+      names = await readdir(root);
     } catch {
       continue;
     }
     for (const name of names) {
       const dir = join(root, name);
       try {
-        if (!(JSON.parse(readFileSync(join(dir, "session.json"), "utf8")) as { endedAt?: string }).endedAt) continue;
+        if (!(JSON.parse(await readFile(join(dir, "session.json"), "utf8")) as { endedAt?: string }).endedAt) continue;
       } catch {
         continue;
       }
-      const changed = [dir, join(dir, "session.json")].some((p) => {
-        try {
-          return now - statSync(p).mtimeMs < within;
-        } catch {
-          return false;
-        }
-      });
-      if (changed) n++;
+      const changed = async (path: string) => now - ((await stat(path).catch(() => undefined))?.mtimeMs ?? -Infinity) < within;
+      if ((await changed(dir)) || (await changed(join(dir, "session.json")))) n++;
     }
   }
   return n;

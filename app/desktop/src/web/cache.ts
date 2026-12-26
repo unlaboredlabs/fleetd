@@ -415,11 +415,13 @@ export const webCache = (
 
 /**
  * The account a page opened again starts from, before its session is read (main.tsx): the email and the teams' ids,
- * names and addresses, nothing more. Kept with the cache, under its owner, and gone with it at sign-out.
+ * names and addresses, and the word of the sign-in it was read under (session.ts markOf), nothing more. Kept with the
+ * cache, under its owner, and gone with it at sign-out.
  */
 export interface KeptSession {
   readonly email: string;
   readonly teams: ReadonlyArray<{ readonly id: string; readonly name: string; readonly url: string }>;
+  readonly mark?: string | undefined;
 }
 const SESSION_KEY = `${PREFIX}.session`;
 
@@ -427,7 +429,7 @@ export const keepSession = (storage: CacheStorage, session: KeptSession): void =
   const index = readIndex(storage);
   // Only for the account the cache is kept for (webCache wrote the index as the app started).
   if (index?.owner !== session.email) return;
-  const next = JSON.stringify({ email: session.email, teams: session.teams.map(({ id, name, url }) => ({ id, name, url })) });
+  const next = JSON.stringify({ email: session.email, teams: session.teams.map(({ id, name, url }) => ({ id, name, url })), ...(session.mark === undefined ? {} : { mark: session.mark }) });
   if (storage.getItem(SESSION_KEY) === next) return;
   try {
     storage.setItem(SESSION_KEY, next);
@@ -436,15 +438,21 @@ export const keepSession = (storage: CacheStorage, session: KeptSession): void =
   }
 };
 
-/** The kept account, while the cache is still its own; null otherwise (none, another account's, unreadable). */
-export const keptSession = (storage: CacheStorage): KeptSession | null => {
+/**
+ * The kept account, while the cache is still its own and this browser still carries the sign-in it was read under
+ * (`carried`, its cookie's word): null otherwise (none, another account's, unreadable; the sign-in run out or signed
+ * out of, or another one since, whoever's). With no word on either side, a cloud that sets none, the cache's owner
+ * alone decides.
+ */
+export const keptSession = (storage: CacheStorage, carried?: string): KeptSession | null => {
   try {
     const raw: unknown = JSON.parse(storage.getItem(SESSION_KEY) ?? "null");
     if (raw === null || typeof raw !== "object") return null;
-    const { email, teams } = raw as { email?: unknown; teams?: unknown };
+    const { email, teams, mark } = raw as { email?: unknown; teams?: unknown; mark?: unknown };
     if (typeof email !== "string" || !Array.isArray(teams) || teams.length === 0 || readIndex(storage)?.owner !== email) return null;
+    if ((typeof mark === "string" ? mark : undefined) !== carried) return null;
     const ok = teams.every((t: unknown) => typeof t === "object" && t !== null && ["id", "name", "url"].every((k) => typeof (t as Record<string, unknown>)[k] === "string"));
-    return ok ? { email, teams: teams as KeptSession["teams"] } : null;
+    return ok ? { email, teams: teams as KeptSession["teams"], ...(carried === undefined ? {} : { mark: carried }) } : null;
   } catch {
     return null;
   }
