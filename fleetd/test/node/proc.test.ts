@@ -9,8 +9,8 @@ import { HostMonitors } from "../../src/node/runner/host/monitor.ts";
 import { statOf } from "../../src/node/runner/procs.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
 import { killOrphans, killRecorded } from "../../src/node/sessions/proc.ts";
-import { tempHome } from "../helpers.ts";
-import { sessionConfig } from "./session-kit.ts";
+import { tempHome, waitFor } from "../helpers.ts";
+import { procAlive as alive, sessionConfig } from "./session-kit.ts";
 
 setDefaultTimeout(30_000);
 const linux = process.platform === "linux";
@@ -29,18 +29,10 @@ async function leftover(env: Record<string, string>, before: string, args: strin
   let out = "";
   while (!out.includes("\n")) out += new TextDecoder().decode((await reader.read()).value);
   const sleep = Number(out.trim());
-  const until = Date.now() + 10_000;
-  while (Bun.spawnSync(["cat", `/proc/${sleep}/comm`]).stdout.toString().trim() !== "sleep") {
-    if (Date.now() > until) throw new Error("the sleep never started");
-    await Bun.sleep(10);
-  }
+  await waitFor(() => Bun.spawnSync(["cat", `/proc/${sleep}/comm`]).stdout.toString().trim() === "sleep", 10_000, "the sleep to start");
   return { child, sleep };
 }
 
-const alive = (pid: number) => {
-  const p = statOf(pid);
-  return p !== undefined && !p.zombie;
-};
 const goneSoon = async (pids: number[]) => {
   const until = Date.now() + 5_000;
   while (pids.some(alive) && Date.now() < until) await Bun.sleep(20);

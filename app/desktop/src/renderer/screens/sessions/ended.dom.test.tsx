@@ -10,7 +10,6 @@ import { UiProvider } from "../../ui";
 import { domRoot, fakeHub, settle } from "../dom.test-util";
 import { SessionView } from "./SessionView";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const done = () => Promise.resolve();
 vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "linux", fixture: null }));
 const dom = domRoot({ before: () => vi.stubGlobal("fleetd", { platform: "linux", fixture: null, hub: { watch: done, input: done } }) });

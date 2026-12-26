@@ -12,6 +12,7 @@ import { mask, place, snapshot } from "../../src/node/runner/opencode_db.ts";
 import * as oc from "../../src/node/runner/opencode_spec.ts";
 import type { SessionConnection } from "../../src/shared/connections.ts";
 import { type Asked, type EndpointKind, fakeEndpoint, type Reply } from "./fake-endpoint.ts";
+import { waitFor } from "../helpers.ts";
 
 const bin = process.env.OPENCODE_TEST_BIN;
 const live = test.skipIf(!bin);
@@ -35,13 +36,7 @@ const summary = (text: string) => `## Objective\n- ${text}\n\n## Important Detai
 const KINDS: EndpointKind[] = ["chat", "responses", "messages"];
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
 
-async function until(check: () => boolean, what: string, ms = 20_000): Promise<void> {
-  const deadline = performance.now() + ms;
-  while (!check()) {
-    if (performance.now() > deadline) throw new Error(`timed out: ${what}`);
-    await Bun.sleep(5);
-  }
-}
+const until = (check: () => boolean, what: string, ms = 20_000) => waitFor(check, ms, what, 5);
 
 type Over = Partial<Parameters<typeof oc.spec>[0]> & { model?: Partial<SessionConnection["model"]>; address?: string };
 let n = 0;

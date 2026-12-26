@@ -35,6 +35,7 @@ import { inMachineWords } from "../src/shared/sandbox.ts";
 import { GATEWAY_LEADS, gatewayLead, gatewayRuns } from "./gateway-lead-kit.ts";
 import { tempHome } from "./helpers.ts";
 import { PROJECT, testHub } from "./hub-helpers.ts";
+import { refusal as refused } from "./people-kit.ts";
 
 class Fake {
   db = HubDb.memory();
@@ -124,15 +125,6 @@ const migration = (): GatedRunInput => ({
   timeoutSec: 600,
 });
 const SEALED = Buffer.alloc(60, 7).toString("base64");
-
-async function refused(p: Promise<unknown>): Promise<{ code: string; message: string; fix?: string }> {
-  try {
-    await p;
-  } catch (e) {
-    return e as never;
-  }
-  throw new Error("expected a refusal");
-}
 
 test("deny never runs the command", async () => {
   const fake = new Fake();

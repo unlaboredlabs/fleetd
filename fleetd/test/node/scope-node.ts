@@ -6,6 +6,7 @@ import { renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { HostLink, launch, readRegistration } from "../../src/node/runner/host.ts";
 import { current } from "../../src/node/runner/scope.ts";
+import { alive } from "../helpers.ts";
 
 const [dir = "", mode = "", exe = ""] = process.argv.slice(2);
 if (mode === "detach") {
@@ -14,14 +15,6 @@ if (mode === "detach") {
   process.exit(0);
 }
 const hostDir = join(dir, "host");
-const alive = (pid: number) => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-};
 /** Writes <dir>/<name> whole: the test reads it as soon as it exists. */
 const note = (name: string, pid: number) => {
   writeFileSync(join(dir, `${name}.tmp`), String(pid));

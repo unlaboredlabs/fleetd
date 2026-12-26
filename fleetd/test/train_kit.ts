@@ -1197,3 +1197,21 @@ export class Kit {
     return git(this.origin, ["log", "--format=%s", "main"]).split("\n");
   }
 }
+
+/** Steps `train` `n` times on `REPO`, advancing the kit's clock 61 s each pass. */
+export async function passes(k: Kit, n: number, train = k.train): Promise<void> {
+  for (let i = 0; i < n; i++) {
+    k.clock.ms += 61_000;
+    await train.step(REPO);
+  }
+}
+
+/** A workflow job check run on `REPO` under Actions run `run`; running when `conclusion` is undefined. */
+export const job = (id: number, run: number, name: string, conclusion?: string, at?: string) => ({
+  id,
+  name,
+  status: conclusion === undefined ? "in_progress" : "completed",
+  conclusion: conclusion ?? null,
+  ...(at !== undefined ? { started_at: at, completed_at: conclusion === undefined ? null : at } : {}),
+  html_url: `https://github.com/${REPO}/actions/runs/${run}/job/${id}`,
+});

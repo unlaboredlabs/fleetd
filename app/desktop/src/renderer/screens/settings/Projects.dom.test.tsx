@@ -13,7 +13,6 @@ import { chooseFromAdd } from "./rowMenu.testing";
 import { PROJECT_TOOLS } from "../projects/model";
 import { domRoot, settle } from "../dom.test-util";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 // Settings search reads the platform when it loads, before any test runs.
 vi.hoisted(() => {
   (globalThis as { fleetd?: unknown }).fleetd = { platform: "linux" };

@@ -6,8 +6,7 @@
 // them shows neither. People: each person's spend this month, and Spend limit… sets theirs. A bot's settings: its
 // limit for an admin, nothing for a member. Account: a member's own limit, and no line without one.
 import { act, type ReactNode } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { BILLING_SAMPLES } from "../../../shared/billing.samples";
 import { readBilling, type BillingState, type LimitOf } from "../../../shared/billing";
 import type { SigninChange, SigninState } from "../../../shared/signin";
@@ -15,12 +14,12 @@ import type { HubFrame } from "../../../shared/hub";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider, HubScope, useDataLayer } from "../../src/data/react";
 import { UiProvider } from "../../ui";
+import { click, domRoot, settle } from "../dom.test-util";
 import { chooseFromRow } from "../settings/rowMenu.testing";
 import { BotLimitSetting } from "./Limits";
 import { People } from "./People";
 import { Signin } from "./Signin";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
   (globalThis as { fleetd?: unknown }).fleetd = { platform: "linux" };
 });
@@ -36,59 +35,52 @@ const read = (sample: unknown): BillingState => {
   return b;
 };
 
-let host: HTMLDivElement;
-let root: Root;
 let billing: BillingState;
 let signin: SigninState;
 let asked: { signin: SigninChange[]; domain: number; limits: Array<{ of: LimitOf; cents: number | null }>; warnings: boolean[]; signinReads: number };
 
-beforeEach(() => {
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
-  billing = read(BILLING_SAMPLES.warned);
-  signin = { require: "google", domainJoin: true, domains: [{ domain: "acme.com", state: "verified" }, { domain: "acme.io", state: "pending" }] };
-  asked = { signin: [], domain: 0, limits: [], warnings: [], signinReads: 0 };
-  (globalThis as { fleetd?: unknown }).fleetd = {
-    platform: "linux",
-    cloud: {
-      billing: () => Promise.resolve({ ok: true, billing }),
-      billingWarnings: (_hub: string, on: boolean) => {
-        asked.warnings.push(on);
-        if (billing.warnings !== null) billing = { ...billing, warnings: { ...billing.warnings, on } };
-        return Promise.resolve({ ok: true, on });
+const dom = domRoot({
+  before: () => {
+    billing = read(BILLING_SAMPLES.warned);
+    signin = { require: "google", domainJoin: true, domains: [{ domain: "acme.com", state: "verified" }, { domain: "acme.io", state: "pending" }] };
+    asked = { signin: [], domain: 0, limits: [], warnings: [], signinReads: 0 };
+    (globalThis as { fleetd?: unknown }).fleetd = {
+      platform: "linux",
+      cloud: {
+        billing: () => Promise.resolve({ ok: true, billing }),
+        billingWarnings: (_hub: string, on: boolean) => {
+          asked.warnings.push(on);
+          if (billing.warnings !== null) billing = { ...billing, warnings: { ...billing.warnings, on } };
+          return Promise.resolve({ ok: true, on });
+        },
+        billingLimit: (_hub: string, of: LimitOf, cents: number | null) => {
+          asked.limits.push({ of, cents });
+          return Promise.resolve({ ok: true, limit: { limitCents: cents, spentCents: 0, stopped: false } });
+        },
+        signin: () => {
+          asked.signinReads++;
+          return Promise.resolve({ ok: true, signin });
+        },
+        signinSet: (_hub: string, change: SigninChange) => {
+          asked.signin.push(change);
+          if (change.domainJoin === true && !signin.domains.some((d) => d.state === "verified")) {
+            return Promise.resolve({ ok: false, failure: { code: "no_domain", message: "Verify an email domain first." } });
+          }
+          signin = { ...signin, ...change };
+          return Promise.resolve({ ok: true, signin });
+        },
+        signinDomain: () => {
+          asked.domain++;
+          return Promise.resolve({ ok: true });
+        },
       },
-      billingLimit: (_hub: string, of: LimitOf, cents: number | null) => {
-        asked.limits.push({ of, cents });
-        return Promise.resolve({ ok: true, limit: { limitCents: cents, spentCents: 0, stopped: false } });
-      },
-      signin: () => {
-        asked.signinReads++;
-        return Promise.resolve({ ok: true, signin });
-      },
-      signinSet: (_hub: string, change: SigninChange) => {
-        asked.signin.push(change);
-        if (change.domainJoin === true && !signin.domains.some((d) => d.state === "verified")) {
-          return Promise.resolve({ ok: false, failure: { code: "no_domain", message: "Verify an email domain first." } });
-        }
-        signin = { ...signin, ...change };
-        return Promise.resolve({ ok: true, signin });
-      },
-      signinDomain: () => {
-        asked.domain++;
-        return Promise.resolve({ ok: true });
-      },
-    },
-  };
+    };
+  },
+  after: () => {
+    document.body.innerHTML = "";
+    window.location.hash = "";
+  },
 });
-afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
-  document.body.innerHTML = "";
-  window.location.hash = "";
-});
-
-const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
 
 function Scoped({ cloud, children }: { cloud: boolean; children: ReactNode }) {
   const layer = useDataLayer();
@@ -109,30 +101,19 @@ const render = async (page: ReactNode, me: { personId: string; name: string; rol
     focus: () => Promise.resolve(),
     chat: () => Promise.resolve(),
   };
-  await act(async () => {
-    root.render(
-      <UiProvider>
-        <DataProvider layer={createDataLayer(hub)}>
-          <Scoped cloud={cloud}>{page}</Scoped>
-        </DataProvider>
-      </UiProvider>,
-    );
-    await Promise.resolve();
-  });
+  await dom.render(
+    <UiProvider>
+      <DataProvider layer={createDataLayer(hub)}>
+        <Scoped cloud={cloud}>{page}</Scoped>
+      </DataProvider>
+    </UiProvider>,
+  );
   await act(async () => {
     listener({ t: "state", state: { phase: "live", hub: "acme.fleetd.dev", protocol: 1 } });
     listener({ t: "snapshot", snapshot: { cursor: 1, attention: [], machines: [], projects: [], chats: [] } });
     await new Promise((r) => setTimeout(r, 0));
   });
   await settle();
-  await settle();
-};
-
-const click = async (el: HTMLElement) => {
-  await act(async () => {
-    el.click();
-    await Promise.resolve();
-  });
   await settle();
 };
 
@@ -143,7 +124,7 @@ const button = (name: string) => {
 };
 
 const pick = async (label: string, option: string) => {
-  const trigger = host.querySelector<HTMLElement>(`[role='combobox'][aria-label='${label}']`);
+  const trigger = dom.host.querySelector<HTMLElement>(`[role='combobox'][aria-label='${label}']`);
   if (trigger === null) throw new Error(`no picker ${label}`);
   await act(async () => {
     trigger.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }));
@@ -163,26 +144,26 @@ const type = async (input: HTMLInputElement, text: string) => {
   });
 };
 
-const toggle = (data: string) => host.querySelector<HTMLElement>(`[${data}] button[role='switch']`);
+const toggle = (data: string) => dom.host.querySelector<HTMLElement>(`[${data}] button[role='switch']`);
 
 it("shows the workspace's sign-in to an owner, and changes the method and the domain join", async () => {
   await render(<Signin />);
-  expect(host.querySelector("[data-screen='settings.hub.signin']")).not.toBeNull();
-  expect(host.querySelector("[data-require='google']")).not.toBeNull();
-  expect(host.textContent).toContain("Owners are let in however they sign in, so nobody gets locked out.");
-  expect(host.textContent).toContain("A change applies from each person's next sign-in; anyone already signed in stays signed in.");
-  expect(host.querySelector("[data-domain='verified']")?.textContent).toContain("acme.com");
-  expect(host.querySelector("[data-domain='pending']")?.textContent).toContain("Waiting for its DNS record");
-  expect(host.textContent).toContain("People with @acme.com join automatically");
+  expect(dom.host.querySelector("[data-screen='settings.hub.signin']")).not.toBeNull();
+  expect(dom.host.querySelector("[data-require='google']")).not.toBeNull();
+  expect(dom.host.textContent).toContain("Owners are let in however they sign in, so nobody gets locked out.");
+  expect(dom.host.textContent).toContain("A change applies from each person's next sign-in; anyone already signed in stays signed in.");
+  expect(dom.host.querySelector("[data-domain='verified']")?.textContent).toContain("acme.com");
+  expect(dom.host.querySelector("[data-domain='pending']")?.textContent).toContain("Waiting for its DNS record");
+  expect(dom.host.textContent).toContain("People with @acme.com join automatically");
   await pick("Sign in with", "Any method");
   expect(asked.signin).toEqual([{ require: null }]);
-  expect(host.querySelector("[data-require='any']")).not.toBeNull();
+  expect(dom.host.querySelector("[data-require='any']")).not.toBeNull();
   const join = toggle("data-domain-join");
   if (join === null) throw new Error("no join switch");
   await click(join);
   expect(asked.signin).toEqual([{ require: null }, { domainJoin: false }]);
   // One Manage domains for the section, none on a domain's row.
-  expect(host.querySelector("[data-domain='verified'] button")).toBeNull();
+  expect(dom.host.querySelector("[data-domain='verified'] button")).toBeNull();
   await click(button("Manage domains"));
   expect(asked.domain).toBe(1);
 });
@@ -190,9 +171,9 @@ it("shows the workspace's sign-in to an owner, and changes the method and the do
 it("keeps joining by domain off until a domain is verified, with Add domain", async () => {
   signin = { require: null, domainJoin: false, domains: [] };
   await render(<Signin />);
-  expect(host.querySelector("[data-domain='none']")?.textContent).toContain("None yet");
-  expect(host.textContent).toContain("Join by email domain");
-  expect(host.textContent).toContain("Needs a verified email domain.");
+  expect(dom.host.querySelector("[data-domain='none']")?.textContent).toContain("None yet");
+  expect(dom.host.textContent).toContain("Join by email domain");
+  expect(dom.host.textContent).toContain("Needs a verified email domain.");
   expect(toggle("data-domain-join")?.hasAttribute("disabled")).toBe(true);
   await click(button("Add domain"));
   expect(asked.domain).toBe(1);
@@ -201,9 +182,9 @@ it("keeps joining by domain off until a domain is verified, with Add domain", as
 it("says each person's spend on People, and sets a limit from their row", async () => {
   window.location.hash = "#/settings/hub/people";
   await render(<People me={sam} />);
-  expect(host.querySelector("[data-spend='none']")?.textContent).toContain("spent $14.40 this month");
-  expect(host.querySelector("[data-spend='2500']")?.textContent).toContain("spent $6.80 of $25 this month");
-  expect(host.textContent).toContain("Reached their spend limit.");
+  expect(dom.host.querySelector("[data-spend='none']")?.textContent).toContain("spent $14.40 this month");
+  expect(dom.host.querySelector("[data-spend='2500']")?.textContent).toContain("spent $6.80 of $25 this month");
+  expect(dom.host.textContent).toContain("Reached their spend limit.");
   await chooseFromRow("Alice Chen", "Spend limit…");
   await settle();
   const field = document.querySelector<HTMLInputElement>("input[aria-label='Monthly limit']");
@@ -220,20 +201,18 @@ it("says each person's spend on People, and sets a limit from their row", async 
 
 it("gives an admin a bot's limit in its settings, and a member nothing", async () => {
   await render(<BotLimitSetting projectId="storefront" administers />);
-  const row = host.querySelector<HTMLElement>("[data-limit='4000']");
+  const row = dom.host.querySelector<HTMLElement>("[data-limit='4000']");
   expect(row?.textContent).toContain("$18.70 of $40 this month");
   const field = row?.querySelector<HTMLInputElement>("input");
   if (field === undefined || field === null) throw new Error("no limit field");
   await type(field, "60");
   await click(button("Save"));
   expect(asked.limits).toEqual([{ of: { projectId: "storefront" }, cents: 60_00 }]);
-  act(() => root.unmount());
-  root = createRoot(host);
+  dom.remount();
   await render(<BotLimitSetting projectId="storefront" administers={false} />, bob);
-  expect(host.querySelector("[data-limit]")).toBeNull();
+  expect(dom.host.querySelector("[data-limit]")).toBeNull();
   // A bot on the workspace's own machines has no limit to set.
-  act(() => root.unmount());
-  root = createRoot(host);
+  dom.remount();
   await render(<BotLimitSetting projectId="laptop-bot" administers />);
-  expect(host.querySelector("[data-limit]")).toBeNull();
+  expect(dom.host.querySelector("[data-limit]")).toBeNull();
 });

@@ -3,7 +3,7 @@
 // restart; and the train kept waiting on it after the PR was closed.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import type { TrainOptions } from "../src/hub/train/service.ts";
-import { Kit, REPO } from "./train_kit.ts";
+import { job as trainJob, Kit, REPO } from "./train_kit.ts";
 
 let kits: Kit[] = [];
 afterEach(() => {
@@ -29,15 +29,7 @@ const kit = (hook?: (k: Kit) => void) => {
 };
 
 /** A job `id` of workflow run `run`, done with `conclusion`, or running while it is undefined. */
-const job = (id: number, run: number, name: string, conclusion?: string) => ({
-  id,
-  name,
-  status: conclusion === undefined ? "in_progress" : "completed",
-  conclusion: conclusion ?? null,
-  started_at: BEFORE,
-  completed_at: conclusion === undefined ? null : BEFORE,
-  html_url: `https://github.com/${REPO}/actions/runs/${run}/job/${id}`,
-});
+const job = (id: number, run: number, name: string, conclusion?: string) => trainJob(id, run, name, conclusion, BEFORE);
 
 test("a red manual run of the workflow whose pull_request run never started is the PR's CI: it goes back at once", async () => {
   const k = kit();

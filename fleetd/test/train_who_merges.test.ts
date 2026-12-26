@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { DEFAULT_RISK_RULES } from "../src/hub/train/merge_rules.ts";
 import { HELD, PEOPLE } from "../src/hub/train/notes.ts";
 import type { ProjectRef } from "../src/shared/contracts.ts";
-import { git, Kit, REPO } from "./train_kit.ts";
+import { git, Kit, passes, REPO } from "./train_kit.ts";
 
 let kits: Kit[] = [];
 afterEach(() => {
@@ -23,14 +23,6 @@ const peopleKit = () => {
 
 const merges = (k: Kit) => k.gh.log.filter((l) => l.startsWith("merge #"));
 const wakesWith = (k: Kit, words: string) => k.host.wakes.filter((w) => w.includes(words));
-
-/** `n` passes of the train a minute apart, whether it takes anything or not. */
-async function passes(k: Kit, n: number): Promise<void> {
-  for (let i = 0; i < n; i++) {
-    k.clock.ms += 61_000;
-    await k.train.step(REPO);
-  }
-}
 
 test("where people merge, a PR with no label is reviewed, never merged, and the lead hears once per reviewed green patch", async () => {
   const k = peopleKit();

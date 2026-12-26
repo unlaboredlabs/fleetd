@@ -8,7 +8,6 @@ import { click, domRoot, settle } from "../dom.test-util";
 import { toHash } from "../shell/routes";
 import { Requests } from "./Requests";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const dom = domRoot();
 

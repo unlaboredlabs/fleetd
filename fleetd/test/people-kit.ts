@@ -61,3 +61,38 @@ export const eventsOf = (hub: Hub, type: string) =>
   hub.db
     .all<{ data: string }>("SELECT data FROM events WHERE type = ? ORDER BY seq", [type])
     .map((r) => JSON.parse(r.data) as { summary: string; data?: Record<string, unknown> });
+
+let seededPeople = 0;
+export const resetSeededPeople = () => {
+  seededPeople = 0;
+};
+
+/** Inserts a person row into `hub` and returns its id. */
+export function seedPerson(hub: Hub, name: string, role: string): string {
+  const id = `P${++seededPeople}`;
+  hub.db.conn.query("INSERT INTO people (person_id, name, role, created_ms) VALUES (?, ?, ?, ?)").run(id, name, role, seededPeople);
+  return id;
+}
+
+/** A human caller for an inserted `personId` with `role` across all machines. */
+export function deviceCaller(hub: Hub, personId: string, role: Grant["role"]): Caller {
+  return {
+    keyId: `key_${personId}`,
+    name: "desk",
+    kind: "human",
+    prefix: "fld_aaaaaa",
+    grants: [{ role, machines: "*" }],
+    createdAt: new Date(0).toISOString(),
+    person: { personId, name: hub.db.conn.query<{ name: string }, [string]>("SELECT name FROM people WHERE person_id = ?").get(personId)!.name },
+  };
+}
+
+export const adminCaller = (hub: Hub) => deviceCaller(hub, seedPerson(hub, "Owner", "owner"), "admin");
+export const memberCaller = (hub: Hub) => deviceCaller(hub, seedPerson(hub, "Bob", "member"), "operate");
+export const agentCaller: Caller = {
+  keyId: "key_agent",
+  name: "agent",
+  prefix: "fld_bbbbbb",
+  grants: [{ role: "admin", machines: "*" }],
+  createdAt: new Date(0).toISOString(),
+};

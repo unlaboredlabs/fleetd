@@ -6,7 +6,6 @@ import { AppAnalytics, useAnalytics } from "./analytics";
 import type { HubView } from "./data/hubs";
 import { createDataLayer } from "./data/queries";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const dom = domRoot();
 afterEach(() => {
   localStorage.clear();

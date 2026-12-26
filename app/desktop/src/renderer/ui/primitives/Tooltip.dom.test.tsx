@@ -4,7 +4,6 @@ import { expect, it } from "vitest";
 import { domRoot } from "../../screens/dom.test-util";
 import { Tooltip } from "./Tooltip";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const dom = domRoot();
 const press = (key: string) => act(() => void document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })));
 const gear = () => dom.host.querySelector("button");

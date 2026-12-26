@@ -12,7 +12,6 @@ import { DetailHost } from "../ListDetail";
 import { optionsFor, searchSettings } from "../search";
 import { ToolOptions } from "./ToolOptions";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
   (globalThis as { fleetd?: unknown }).fleetd = { platform: "linux" };
 });

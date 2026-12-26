@@ -3,8 +3,7 @@
 // and reviews still shown, Remove priority sends it back, and a refusal (anyone but a person) leaves it as it was and
 // says why.
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { beforeAll, expect, it, vi } from "vitest";
 import type { PrGetOutput, PrRow, ReviewAssignment } from "../../../shared/contracts";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
@@ -12,9 +11,9 @@ import { live, snapshot } from "../../src/data/fixtures.test-util";
 import { TooltipProvider } from "../../ui/primitives/Tooltip";
 import { preloadDialog } from "../../ui/primitives/Dialog";
 import { preloadToasts, Toaster } from "../../ui/primitives/Toast";
+import { domRoot, settle } from "../dom.test-util";
 import { PrDetail } from "./PrDetail";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const REPO = "acme/storefront";
 const QUEUE: NonNullable<PrRow["queue"]> = { changeId: "X233", state: "queued", position: 2, length: 3 };
@@ -33,30 +32,23 @@ const ROW: PrRow = {
   queue: QUEUE,
 };
 
-let host: HTMLDivElement;
-let root: Root;
 let calls: { tool: string; input: unknown }[];
 let urgent: boolean;
 let refuse: { message: string; fix?: string } | undefined;
 
 beforeAll(async () => { await Promise.all([preloadToasts(), preloadDialog()]); });
-beforeEach(() => {
-  calls = [];
-  urgent = false;
-  refuse = undefined;
-  vi.stubGlobal("fleetd", { openExternal: () => Promise.resolve({ ok: true }), app: { logError: () => Promise.resolve() } });
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
+const dom = domRoot({
+  before: () => {
+    calls = [];
+    urgent = false;
+    refuse = undefined;
+    vi.stubGlobal("fleetd", { openExternal: () => Promise.resolve({ ok: true }), app: { logError: () => Promise.resolve() } });
+  },
+  after: () => {
+    document.body.innerHTML = "";
+    vi.unstubAllGlobals();
+  },
 });
-afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
-  document.body.innerHTML = "";
-  vi.unstubAllGlobals();
-});
-
-const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
 
 const got = (): PrGetOutput => ({
   pr: { ...ROW, ...(urgent ? { urgent: true, queue: { ...QUEUE, position: 0 } } : {}) },
@@ -90,7 +82,7 @@ const render = async (detail: () => PrGetOutput = got, amend?: () => void) => {
     chat: () => Promise.resolve(),
   };
   act(() =>
-    root.render(
+    dom.root.render(
       <DataProvider layer={createDataLayer(hub)}>
         <TooltipProvider>
           <Toaster>
@@ -122,7 +114,7 @@ it.each([
   ["open", "dismissed", { github: "approved" }, "Approved on GitHub"],
 ] as const)("shows the GitHub review after a rebase: %s, %s with %j", async (state, verdict, decision, expected) => {
   const approval = { login: "dana", verdict: "approved", at: ROW.updatedAt, text: "", current: true };
-  const summary = () => host.querySelector('[aria-label="Summary"]')?.textContent;
+  const summary = () => dom.host.querySelector('[aria-label="Summary"]')?.textContent;
   await render(() => ({
     ...got(), headSha: "a".repeat(40), reviews: [approval],
     pr: { ...ROW, review: { state: "approved", done: 1, needed: 1 }, council: {
@@ -131,7 +123,7 @@ it.each([
     } },
   }));
   expect(summary()).toContain("Approved");
-  act(() => root.render(null));
+  act(() => dom.root.render(null));
   await render(() => ({
     ...got(), headSha: "b".repeat(40), reviews: [{ ...approval, verdict, current: false }],
     pr: { ...ROW, state, queue: state === "merged" ? { ...QUEUE, state } : QUEUE, review: { state: "pending", done: 0, needed: 0, ...decision } },
@@ -177,10 +169,10 @@ it("discards edits on cancel and confirms only the exact reviewers for this PR a
   expect(calls.filter((call) => call.tool === "review_amend").map((call) => call.input)).toEqual([
     { repo: REPO, number: 233, revision: "first", headSha: assignment.headSha, reviewers, confirm: true },
   ]);
-  expect(host.textContent).not.toContain("private/archived");
-  expect(host.textContent).toContain("Astra · high");
-  expect(host.textContent).toContain("Retry charges twice.");
-  expect(host.textContent).toContain("Checks");
+  expect(dom.host.textContent).not.toContain("private/archived");
+  expect(dom.host.textContent).toContain("Astra · high");
+  expect(dom.host.textContent).toContain("Retry charges twice.");
+  expect(dom.host.textContent).toContain("Checks");
 });
 
 it("keeps and adds reviewers without reasoning controls at their default effort", async () => {

@@ -4,16 +4,15 @@
 // keeps its page. It revalidates workspace_usage on remount so live usage.now counters never stay stale for 60s.
 import { notifyManager } from "@tanstack/react-query";
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { WorkspaceUsageOutput, WorkspaceUsageTokens } from "../../../shared/contracts";
 import { live, snapshot } from "../../src/data/fixtures.test-util";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { TooltipProvider } from "../../ui/primitives/Tooltip";
+import { domRoot, settle } from "../dom.test-util";
 import { Usage } from "./Usage";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 // What a query learns reaches the page in the same turn as its answer. By default the library tells it on a
 // `setTimeout(0)` of its own, set just after the one `settle` waits on: when a millisecond passed between the two, the
@@ -93,27 +92,18 @@ const withTokens = (days: number): WorkspaceUsageOutput => {
   };
 };
 
-let host: HTMLDivElement;
-let root: Root | undefined;
-
-beforeEach(() => {
-  window.localStorage.clear();
-  vi.stubGlobal("fleetd", { platform: "linux", fixture: null });
-  // Charts draw to the width they are given; this DOM lays nothing out.
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
-  host = document.createElement("div");
-  document.body.appendChild(host);
+const dom = domRoot({
+  before: () => {
+    window.localStorage.clear();
+    vi.stubGlobal("fleetd", { platform: "linux", fixture: null });
+    // Charts draw to the width they are given; this DOM lays nothing out.
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
+  },
+  after: () => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  },
 });
-
-afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
-  host.remove();
-  vi.unstubAllGlobals();
-  vi.restoreAllMocks();
-});
-
-const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
 
 it("revalidates workspace_usage on remount so live usage.now counts update immediately", async () => {
   const usageCalls: number[] = [];
@@ -138,9 +128,8 @@ it("revalidates workspace_usage on remount so live usage.now counts update immed
   };
   const layer = createDataLayer(hub);
   const renderUsage = () => {
-    root = createRoot(host);
     act(() => {
-      root?.render(
+      dom.root.render(
         <DataProvider layer={layer}>
           <TooltipProvider>
             <Usage />
@@ -159,18 +148,17 @@ it("revalidates workspace_usage on remount so live usage.now counts update immed
 
   // Only the active 30d window is fetched on mount (no sibling prefetch).
   expect(usageCalls).toEqual([30]);
-  expect(host.textContent).toContain("1 agent running now");
+  expect(dom.host.textContent).toContain("1 agent running now");
 
   // Unmount, change live running count, and remount: workspace_usage must refetch immediately.
-  act(() => root?.unmount());
-  root = undefined;
+  dom.remount();
   running = 0;
   renderUsage();
   await settle();
   await settle();
 
   expect(usageCalls).toEqual([30, 30]);
-  expect(host.textContent).not.toContain("1 agent running now");
+  expect(dom.host.textContent).not.toContain("1 agent running now");
 });
 
 /** The page over `answer`, its data in; `ask` answers a period's call. */
@@ -187,9 +175,9 @@ const open = async (ask: (days: number) => Promise<WorkspaceUsageOutput>) => {
     chat: () => Promise.resolve(),
   };
   const layer = createDataLayer(hub);
-  root = createRoot(host);
+  dom.remount();
   act(() => {
-    root?.render(
+    dom.root.render(
       <DataProvider layer={layer}>
         <TooltipProvider>
           <Usage />
@@ -205,29 +193,29 @@ const open = async (ask: (days: number) => Promise<WorkspaceUsageOutput>) => {
   await settle();
 };
 const button = (name: string) => {
-  const found = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent.startsWith(name));
+  const found = [...dom.host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent.startsWith(name));
   if (found === undefined) throw new Error(`no button ${name}`);
   return found;
 };
 /** Points at a chart's nth column. */
 const point = (chart: string, n: number) => {
-  for (const svg of host.querySelectorAll("svg[role='img']")) act(() => void svg.dispatchEvent(new MouseEvent("pointerout", { bubbles: true })));
-  const hits = host.querySelectorAll(`svg[aria-label='${chart}'] > rect:not([class*='slotOn'])`);
+  for (const svg of dom.host.querySelectorAll("svg[role='img']")) act(() => void svg.dispatchEvent(new MouseEvent("pointerout", { bubbles: true })));
+  const hits = dom.host.querySelectorAll(`svg[aria-label='${chart}'] > rect:not([class*='slotOn'])`);
   act(() => void hits[n]?.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, clientX: 40, clientY: 40 })));
 };
-const card = () => [...host.querySelectorAll("[role='tooltip'] tr")].map((r) => [...r.querySelectorAll("th, td")].map((c) => c.textContent));
+const card = () => [...dom.host.querySelectorAll("[role='tooltip'] tr")].map((r) => [...r.querySelectorAll("th, td")].map((c) => c.textContent));
 /** The table on show, a line per row. */
-const rows = (label: string) => [...host.querySelectorAll(`table[aria-label='${label}'] tbody tr`)].map((r) => [...r.querySelectorAll("th, td")].map((c) => c.textContent));
+const rows = (label: string) => [...dom.host.querySelectorAll(`table[aria-label='${label}'] tbody tr`)].map((r) => [...r.querySelectorAll("th, td")].map((c) => c.textContent));
 
 it("says how many runs never told their tokens in full", async () => {
   await open((days) => Promise.resolve({ ...withTokens(days), missingTokenRuns: 1_204 }));
-  expect(host.querySelector("section[aria-label='Token value']")?.textContent).toContain("1,204 runs without full token figures");
+  expect(dom.host.querySelector("section[aria-label='Token value']")?.textContent).toContain("1,204 runs without full token figures");
 });
 
 it("leads with Token value and tokens, and splits them by model, kind of work, bot and person", async () => {
   await open((days) => Promise.resolve(withTokens(days)));
-  const lead = host.querySelector("section[aria-label='Token value']");
-  expect(lead).toBe(host.querySelector("section"));
+  const lead = dom.host.querySelector("section[aria-label='Token value']");
+  expect(lead).toBe(dom.host.querySelector("section"));
   expect(lead?.textContent).toContain("$80.00↑ 100%");
   expect(lead?.textContent).toContain("At API prices, not a bill");
   expect(lead?.textContent).toContain("9M↑ 100%");
@@ -255,17 +243,17 @@ it("leads with Token value and tokens, and splits them by model, kind of work, b
 it("keeps Cloud spend apart: its own section and chart, and a column of its own beside Token value", async () => {
   await open((days) => Promise.resolve(withTokens(days)));
   act(() => button("By person").click());
-  const heads = [...host.querySelectorAll("table[aria-label='By person'] thead th")].map((h) => h.textContent);
+  const heads = [...dom.host.querySelectorAll("table[aria-label='By person'] thead th")].map((h) => h.textContent);
   expect(heads).toEqual(["By person", "Token value", "Messages", "Orders", "Merged", "Approvals", "Cloud spend"]);
   expect(rows("By person")).toEqual([
     [expect.stringContaining("Maya"), "63%$50.005M", "3", "1", "1", "1", "$10.001h"],
     ["No oneAutomations, lead chats", "38%$30.004M", "3", "1", "1", "1", "$2.341h"],
   ]);
-  const text = host.textContent;
+  const text = dom.host.textContent;
   expect(text).toContain("Real money, from your credits$12.34↑ 100%");
   // Never one sum of the two.
   expect(text).not.toContain("$92.34");
-  expect(host.querySelectorAll("[aria-label='Cloud spend over time']")).toHaveLength(1);
+  expect(dom.host.querySelectorAll("[aria-label='Cloud spend over time']")).toHaveLength(1);
   // The models' chart draws only Token value; a day's card says that and the tokens, for all models and for each.
   point("Token value per day, by model", 0);
   expect(card()).toEqual([
@@ -294,9 +282,9 @@ it("says nothing of Cloud spend on a self-hosted workspace", async () => {
     }),
   );
   act(() => button("By person").click());
-  expect(host.textContent).toContain("$80.00");
-  expect(host.textContent).toContain("Agent hours per day");
-  expect(host.textContent).not.toMatch(/cloud spend|real money|fleetd's computers/iu);
+  expect(dom.host.textContent).toContain("$80.00");
+  expect(dom.host.textContent).toContain("Agent hours per day");
+  expect(dom.host.textContent).not.toMatch(/cloud spend|real money|fleetd's computers/iu);
 });
 
 it("keeps the old figures while another period is read", async () => {
@@ -304,16 +292,16 @@ it("keeps the old figures while another period is read", async () => {
   await open((days) => (days === 30 ? Promise.resolve(withTokens(30)) : new Promise((r) => (answer = r))));
   act(() => button("7 days").click());
   await settle();
-  expect(host.textContent).toContain("$80.00");
-  expect(host.querySelector("[aria-label='Reading usage']")).toBeNull();
+  expect(dom.host.textContent).toContain("$80.00");
+  expect(dom.host.querySelector("[aria-label='Reading usage']")).toBeNull();
   const week = withTokens(7);
   await act(async () => {
     answer({ ...week, total: { ...week.total, tokens: sum(1_000_000, 7) } });
     await Promise.resolve();
   });
   await settle();
-  expect(host.textContent).toContain("$7.00");
-  expect(host.textContent).not.toContain("$80.00");
+  expect(dom.host.textContent).toContain("$7.00");
+  expect(dom.host.textContent).not.toContain("$80.00");
 });
 
 it("shows an older workspace, which has no token figures, everything it counts", async () => {
@@ -323,11 +311,11 @@ it("shows an older workspace, which has no token figures, everything it counts",
     bots: [{ name: "storefront", counts: counts(2) }],
     review: { runs: 4, agentMs: 3_600_000, costUsd: 1.5, lanes: [{ company: "openai", companyName: "OpenAI", model: "gpt-6.3-astra", modelName: "GPT-6.3 Astra", runs: 4, agentMs: 3_600_000, inputTokens: 1_000_000, outputTokens: 10_000, costUsd: 1.5 }] },
   }));
-  expect(host.querySelector("section[aria-label='Token value']")).toBeNull();
+  expect(dom.host.querySelector("section[aria-label='Token value']")).toBeNull();
   expect(rows("People")).toHaveLength(1);
   expect(rows("Bots")).toHaveLength(1);
   expect(rows("Reviews")).toEqual([["GPT-6.3 Astra", "4", "1h", "1M", "$1.50"]]);
-  expect(host.textContent).toContain("Orders started");
+  expect(dom.host.textContent).toContain("Orders started");
 });
 
 it("says from which day the API keys' part counts, where the period starts before it", async () => {
@@ -335,7 +323,7 @@ it("says from which day the API keys' part counts, where the period starts befor
     const usage = withTokens(days);
     return Promise.resolve({ ...usage, billedSince: new Date(Date.parse(usage.since) + 36 * 3_600_000).toISOString() });
   });
-  expect(host.querySelector("section[aria-label='Token value']")?.textContent).toMatch(/On your API keys\$20\.00Billed by the providers since [A-Z][a-z]{2} \d/u);
+  expect(dom.host.querySelector("section[aria-label='Token value']")?.textContent).toMatch(/On your API keys\$20\.00Billed by the providers since [A-Z][a-z]{2} \d/u);
 });
 
 it("lists every review apart when the token totals lack some, and never adds them to it", async () => {
@@ -344,13 +332,13 @@ it("lists every review apart when the token totals lack some, and never adds the
   let earlierRuns: number | undefined = 7;
   await open((days) => Promise.resolve({ ...withTokens(days), review: { ...review, ...(earlierRuns === undefined ? {} : { earlierRuns }) } }));
   expect(rows("Reviews")).toEqual([["GPT-6.3 Astra", "9", "1h", "7M", "$70.00"]]);
-  expect(host.textContent).toContain("All reviews");
-  expect(host.querySelector("section[aria-label='Token value']")?.textContent).toContain("$80.00");
+  expect(dom.host.textContent).toContain("All reviews");
+  expect(dom.host.querySelector("section[aria-label='Token value']")?.textContent).toContain("$80.00");
   // All of them counted: By kind of work has them, however many still run.
   earlierRuns = undefined;
   act(() => button("7 days").click());
   await settle();
-  expect(host.querySelector("table[aria-label='Reviews']")).toBeNull();
+  expect(dom.host.querySelector("table[aria-label='Reviews']")).toBeNull();
 });
 
 it("keeps pull request reviews' own figures where By kind of work counts screen checks with them", async () => {
@@ -377,7 +365,6 @@ it("sizes the splits by tokens when nothing that ran has a known price, and comp
   }
   expect(button("Token value").textContent).toContain("No price");
   expect(button("Token value").textContent).not.toContain("↓");
-  act(() => root?.unmount());
   // Nor against a period before whose value isn't known.
   await open(() => Promise.resolve({ ...usage, total: { ...counts(1), tokens: sum(1_000, 4) }, previous: { ...counts(1), tokens: own.tokens } }));
   expect(button("Token value").textContent).toContain("$4.00");
@@ -391,10 +378,7 @@ it("says Cost unknown for reviews whose endpoint gives no price or cost, and mar
   const lane = (model: string, more: object = {}) => ({ company: "@a1b2c3d4", companyName: "Acme", model, modelName: bareName(model), runs: 2, agentMs: 60_000, inputTokens: 100, outputTokens: 10, costUsd: 0, noPrice: true as const, ...more });
   const shows = async (lanes: ReturnType<typeof lane>[], costUsd: number) => {
     await open((days) => Promise.resolve({ ...usageFor(days, 0), review: { runs: 4, agentMs: 60_000, costUsd, lanes } }));
-    const text = host.querySelector("section[aria-label='Reviews']")?.textContent ?? "";
-    act(() => root?.unmount());
-    root = undefined;
-    return text;
+    return dom.host.querySelector("section[aria-label='Reviews']")?.textContent ?? "";
   };
   // One without a name shows its ID's last part, and the whole ID beside another that ends the same.
   const free = await shows([lane(endpointIds[0])], 0);
@@ -433,13 +417,13 @@ it("says the token history is being added up, never a part of it, and asks again
       asked += 1;
       return Promise.resolve(pending ? { ...usageFor(days, 0), tokensPending: true } : withTokens(days));
     });
-    expect(host.textContent).toContain("Adding up your token history");
-    expect(host.textContent).toContain("Orders started");
-    expect(host.querySelector("table[aria-label='By model']")).toBeNull();
+    expect(dom.host.textContent).toContain("Adding up your token history");
+    expect(dom.host.textContent).toContain("Orders started");
+    expect(dom.host.querySelector("table[aria-label='By model']")).toBeNull();
     pending = false;
     await pass(5_100);
-    expect(host.textContent).not.toContain("Adding up your token history");
-    expect(host.textContent).toContain("$80");
+    expect(dom.host.textContent).not.toContain("Adding up your token history");
+    expect(dom.host.textContent).toContain("$80");
     const settled = asked;
     await pass(20_000);
     expect(asked).toBe(settled);

@@ -51,19 +51,21 @@ export function fakeHub(answer: (tool: string, input: unknown) => ReturnType<Raw
  * A root for each test, in a host on the page: `before` runs once it is made, `after` once it is unmounted and its
  * host gone, so a test file's own setup goes in them rather than in hooks of its own (which would run in another order).
  */
-export function domRoot(hooks: { before?: () => void; after?: () => void } = {}) {
+export function domRoot(hooks: { before?: () => unknown; after?: () => unknown } = {}) {
   let host: HTMLDivElement | undefined;
   let root: Root | undefined;
   beforeEach(() => {
     host = document.createElement("div");
     document.body.appendChild(host);
     root = createRoot(host);
-    hooks.before?.();
+    const out = hooks.before?.();
+    if (out instanceof Promise) return out.then(() => undefined);
   });
   afterEach(() => {
     act(() => root?.unmount());
     host?.remove();
-    hooks.after?.();
+    const out = hooks.after?.();
+    if (out instanceof Promise) return out.then(() => undefined);
   });
   const made = () => {
     if (root === undefined || host === undefined) throw new Error("no root outside a test");

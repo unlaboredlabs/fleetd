@@ -7,7 +7,6 @@ import { UiProvider } from "../../ui";
 import { click, domRoot, settle } from "../dom.test-util";
 import { FIRST_ROWS, MERGE_VIRTUAL_OVER, MergeList } from "./MergeList";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const dom = domRoot();
 afterEach(() => {

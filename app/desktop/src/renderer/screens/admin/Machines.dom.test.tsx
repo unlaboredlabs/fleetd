@@ -5,19 +5,18 @@
 // checks, a row each with its one fix, Claude's login from the app, its code going to the hub once, its role, screens
 // and max agents, and Remove (asked first, then gone).
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { DoctorCheck, Machine, MachineHost, MachineRolesEntry, ProjectSummary } from "../../../shared/contracts";
 import type { HubFrame } from "../../../shared/hub";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
+import { click, domRoot, settle } from "../dom.test-util";
 import { MachineList } from "./MachineList";
 import { MachinePage } from "./MachinePage";
 import { MacChecklist } from "./MacChecklist";
 import { resetServes } from "./role";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
   (globalThis as { fleetd?: unknown }).fleetd = { platform: "linux" };
 });
@@ -65,8 +64,6 @@ const ROLES: MachineRolesEntry[] = [
 const LOGIN_URL = "https://claude.ai/oauth/authorize?code=true&client_id=9d1c&state=s1";
 const AGY_URL = "https://accounts.google.com/o/oauth2/auth?state=g1";
 
-let host: HTMLDivElement;
-let root: Root;
 let calls: Array<{ tool: string; input: unknown; timeoutMs?: number | undefined }>;
 let checks: DoctorCheck[];
 /** hub_info's `leftOut`, as fleetd cloud answers it; undefined, as a self-run hub leaves it out. */
@@ -79,36 +76,31 @@ const MACHINES = [machine("devbox"), machine("builder-1"), machine("laptop", "of
 let machines: Machine[];
 let hosts: MachineHost[];
 
-beforeEach(() => {
-  resetServes();
-  calls = [];
-  leftOut = undefined;
-  checks = LOGGED_OUT;
-  machines = MACHINES;
-  hosts = HOSTS;
-  opened = [];
-  vi.stubGlobal("fleetd", {
-    platform: "linux",
-    fixture: null,
-    copy: () => Promise.resolve(),
-    hub: { input: vi.fn().mockResolvedValue(undefined) },
-    openExternal: (url: string) => (opened.push(url), Promise.resolve({ ok: true })),
-    // Repair opens in Add machine, which asks what this computer is.
-    system: { hostName: () => Promise.resolve("desk") },
-    machines: { thisComputer: () => new Promise(() => undefined), joinHereState: () => new Promise(() => undefined), onJoinHere: () => () => undefined },
-  });
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
+const dom = domRoot({
+  before: () => {
+    resetServes();
+    calls = [];
+    leftOut = undefined;
+    checks = LOGGED_OUT;
+    machines = MACHINES;
+    hosts = HOSTS;
+    opened = [];
+    vi.stubGlobal("fleetd", {
+      platform: "linux",
+      fixture: null,
+      copy: () => Promise.resolve(),
+      hub: { input: vi.fn().mockResolvedValue(undefined) },
+      openExternal: (url: string) => (opened.push(url), Promise.resolve({ ok: true })),
+      // Repair opens in Add machine, which asks what this computer is.
+      system: { hostName: () => Promise.resolve("desk") },
+      machines: { thisComputer: () => new Promise(() => undefined), joinHereState: () => new Promise(() => undefined), onJoinHere: () => () => undefined },
+    });
+  },
+  after: () => {
+    document.body.innerHTML = "";
+    vi.unstubAllGlobals();
+  },
 });
-afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
-  document.body.innerHTML = "";
-  vi.unstubAllGlobals();
-});
-
-const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
 
 const render = async (ui: React.ReactNode, projects: ProjectSummary[] = []) => {
   let listener: (frame: HubFrame) => void = () => undefined;
@@ -175,14 +167,11 @@ const render = async (ui: React.ReactNode, projects: ProjectSummary[] = []) => {
     focus: () => Promise.resolve(),
     chat: () => Promise.resolve(),
   };
-  await act(async () => {
-    root.render(
-      <UiProvider>
-        <DataProvider layer={createDataLayer(hub)}>{ui}</DataProvider>
-      </UiProvider>,
-    );
-    await Promise.resolve();
-  });
+  await dom.render(
+    <UiProvider>
+      <DataProvider layer={createDataLayer(hub)}>{ui}</DataProvider>
+    </UiProvider>,
+  );
   await act(async () => {
     listener({ t: "state", state: { phase: "live", hub: "devbox:4790", protocol: 1 } });
     listener({ t: "snapshot", snapshot: { cursor: 1, attention: [], machines, projects } });
@@ -198,13 +187,6 @@ const button = (text: string) => {
   if (b === undefined) throw new Error(`no button "${text}" in: ${document.body.textContent}`);
   return b;
 };
-const click = async (b: HTMLElement) => {
-  await act(async () => {
-    b.click();
-    await Promise.resolve();
-  });
-  await settle();
-};
 
 it("opens a person’s Mac screen at the exact notifications pane without running a machine-supplied command", async () => {
   const input = vi.spyOn(window.fleetd.hub, "input");
@@ -214,7 +196,7 @@ it("opens a person’s Mac screen at the exact notifications pane without runnin
   ]);
   act(() => frame({ t: "state", state: { phase: "live", hub: "devbox:4790", protocol: 1, features: ["screen_open"] } }));
   await settle();
-  expect(host.textContent).toContain("recorded view");
+  expect(dom.host.textContent).toContain("recorded view");
   await click(button("Open on Mac"));
   expect(calls.find((call) => call.tool === "screen_open")?.input).toEqual({ projectRef, machineId: "laptop", kind: "mac", wait: false });
   expect(input).toHaveBeenCalledWith(expect.anything(), "screen1", { kind: "navigate", url: "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=sh.fleetd.app" });
@@ -228,10 +210,10 @@ it("says plainly what removing a machine that runs leads stops, and removes it o
   const said = document.querySelector("[role='dialog'] [role='alert']")?.textContent;
   // The hub's message, as it refused: its fix is an agent's, and the tool and flag to force it never reach the person.
   expect(said).toBe("devbox still runs the leads of app and site. Removing it anyway deletes those bots, with their chats and history.");
-  expect(host.textContent).not.toContain("Removed devbox.");
+  expect(dom.host.textContent).not.toContain("Removed devbox.");
   await click(button("Remove anyway"));
   expect(calls.filter((c) => c.tool === "machine_remove").map((c) => c.input)).toEqual([{ machineId: "devbox" }, { machineId: "devbox", force: true }]);
-  expect(host.textContent).toContain("Removed devbox.");
+  expect(dom.host.textContent).toContain("Removed devbox.");
 });
 
 it("says in the list and on its page that a machine's disk has no room for new agents, and nothing once it has", async () => {
@@ -253,11 +235,11 @@ it("says in the list and on its page that a machine's disk has no room for new a
   );
   act(() => frame(share(0)));
   await settle();
-  expect(host.textContent).toContain("2 agents · No disk room");
-  expect(host.textContent).toContain("Its disk has no room for new agents. They start on builder-1 again once it has more free space.");
+  expect(dom.host.textContent).toContain("2 agents · No disk room");
+  expect(dom.host.textContent).toContain("Its disk has no room for new agents. They start on builder-1 again once it has more free space.");
   act(() => frame(share(3)));
   await settle();
-  expect(host.textContent).toContain("2 agents");
-  expect(host.textContent).not.toContain("No disk room");
-  expect(host.textContent).not.toContain("no room for new agents");
+  expect(dom.host.textContent).toContain("2 agents");
+  expect(dom.host.textContent).not.toContain("No disk room");
+  expect(dom.host.textContent).not.toContain("no room for new agents");
 });

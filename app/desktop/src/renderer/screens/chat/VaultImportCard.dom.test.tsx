@@ -10,7 +10,6 @@ import { UiProvider } from "../../ui";
 import { VaultImportCardView } from "./VaultImportCard";
 import { domRoot } from "../dom.test-util";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
   (globalThis as { fleetd?: unknown }).fleetd = { platform: "linux" };
 });

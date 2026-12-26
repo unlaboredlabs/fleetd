@@ -1,7 +1,6 @@
 // @vitest-environment happy-dom
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import data from "../../../../fixtures/inline/items.json";
 import asked from "../../../../fixtures/inline/asks.json";
 import google from "../../../../fixtures/inline/google.json";
@@ -15,11 +14,10 @@ import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { preloadDialog } from "../../ui/primitives/Dialog";
-import { button as dialogButton, click as clickDialog, fakeHub } from "../dom.test-util";
+import { button as dialogButton, click as clickDialog, domRoot, fakeHub } from "../dom.test-util";
 import { InlineChatItem, preloadBotItem } from "./InlineChatItem";
 import { SignInForm } from "./SignInForm";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 // The sign-in forms' ids, Q41 to Q43, are other fixtures' too: here they are Q941 to Q943.
 const forms = signIns.items.map((x) => ({ ...x, requestId: x.requestId.replace(/^Q/, "Q9") }));
@@ -79,24 +77,17 @@ const mount = (answer: (input: unknown) => Promise<CallOutcome>, listed: Record<
 };
 
 let hubs = 0;
-let host: HTMLDivElement;
-let root: Root;
-beforeEach(() => {
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
-});
-afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
-  vi.useRealTimers();
-  vi.unstubAllGlobals();
+const dom = domRoot({
+  after: () => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  },
 });
 
 const render = async (shown: string | ChatItem, answer: (input: unknown) => Promise<CallOutcome> = () => Promise.resolve({ ok: true, output: {} }), listed: Record<string, unknown>[] = [], me?: string) => {
   const hub = mount(answer, listed, me);
   await act(async () => {
-    root.render(
+    dom.root.render(
       <UiProvider>
         <DataProvider layer={hub.layer}>
           <InlineChatItem item={typeof shown === "string" ? item(shown) : shown} />
@@ -114,7 +105,7 @@ const render = async (shown: string | ChatItem, answer: (input: unknown) => Prom
   });
   const show = async (shown: string | null) => {
     await act(async () => {
-      root.render(
+      dom.root.render(
         <UiProvider>
           <DataProvider layer={hub.layer}>{shown === null ? null : <InlineChatItem item={item(shown)} />}</DataProvider>
         </UiProvider>,
@@ -126,16 +117,16 @@ const render = async (shown: string | ChatItem, answer: (input: unknown) => Prom
 };
 
 const button = (name: string): HTMLButtonElement => {
-  const b = [...host.querySelectorAll("button")].find((x) => x.textContent.trim() === name);
-  if (b === undefined) throw new Error(`no button ${name} in: ${host.textContent}`);
+  const b = [...dom.host.querySelectorAll("button")].find((x) => x.textContent.trim() === name);
+  if (b === undefined) throw new Error(`no button ${name} in: ${dom.host.textContent}`);
   return b;
 };
 const one = (selector: string): HTMLElement => {
-  const el = host.querySelector<HTMLElement>(selector);
-  if (el === null) throw new Error(`no ${selector} in: ${host.textContent}`);
+  const el = dom.host.querySelector<HTMLElement>(selector);
+  if (el === null) throw new Error(`no ${selector} in: ${dom.host.textContent}`);
   return el;
 };
-const has = (name: string) => [...host.querySelectorAll("button")].some((x) => x.textContent.trim() === name);
+const has = (name: string) => [...dom.host.querySelectorAll("button")].some((x) => x.textContent.trim() === name);
 const press = async (target: Element, key: string, repeat = false) => {
   await act(async () => {
     target.dispatchEvent(new KeyboardEvent("keydown", { key, repeat, bubbles: true, cancelable: true }));
@@ -166,7 +157,7 @@ describe("secure sign-in", () => {
     const submit = vi.fn();
     await act(async () => {
       await preloadDialog();
-      root.render(
+      dom.root.render(
         <UiProvider>
           <DataProvider layer={createDataLayer(hub.hub)}>
             <SignInForm key={String(code)} title="Shop" domain={domain} why="Upload the build" asks={code ? ["otp"] : ["username", "password"]} code={code} busy={false} failed={undefined} onClose={vi.fn()} onSubmit={submit} />
@@ -194,8 +185,8 @@ describe("secure sign-in", () => {
 describe("a send through one of several Google accounts", () => {
   it("names the address it goes out from, not the connection's own name", async () => {
     await render("Q802");
-    expect(host.textContent).toContain("wants to use gmail_send as work@example.com");
-    expect(host.textContent).not.toContain("google-2");
+    expect(dom.host.textContent).toContain("wants to use gmail_send as work@example.com");
+    expect(dom.host.textContent).not.toContain("google-2");
   });
 });
 
@@ -204,7 +195,7 @@ describe("a command that can't be undone", () => {
     const hub = await render("Q4");
     await click(button("Approve"));
     expect(hub.answers).toEqual([]);
-    expect(host.textContent).toContain("Run this on devbox? It can't be undone.");
+    expect(dom.host.textContent).toContain("Run this on devbox? It can't be undone.");
     const question = one("[role=group]");
     expect(document.activeElement).toBe(question);
 
@@ -220,7 +211,7 @@ describe("a command that can't be undone", () => {
     await settle();
     expect(hub.answers).toEqual([{ requestId: "Q4", decision: "approve" }]);
     // Answered: one line, and focus stays on it.
-    expect(host.textContent).toContain("Approved, running…");
+    expect(dom.host.textContent).toContain("Approved, running…");
     expect(document.activeElement?.getAttribute("aria-expanded")).toBe("false");
   });
 });
@@ -232,7 +223,7 @@ describe("an answer on its way", () => {
     const answer = () => new Promise<CallOutcome>((resolve) => (land = resolve));
     return { answer, land: (out: CallOutcome) => act(async () => { land(out); await Promise.resolve(); await Promise.resolve(); }) };
   };
-  const words = () => host.textContent;
+  const words = () => dom.host.textContent;
   const plain = { requestId: "Q803", kind: "command_approval", machineId: "devbox", state: "open", gated: { argv: ["bun", "test"], class: "credential", reason: "Run the tests", timeoutSec: 60 } } as unknown as ChatItem;
 
   it("says it is on its way, and given only once the workspace took it", async () => {
@@ -318,10 +309,10 @@ describe("a request the hub reopens", () => {
     });
     await refetched();
     await click(button("Approve"));
-    expect(host.textContent).toContain("Run this on devbox? It can't be undone.");
+    expect(dom.host.textContent).toContain("Run this on devbox? It can't be undone.");
     await click(button("Yes, run it"));
     await settle();
-    expect(host.textContent).toContain("Approved, running…");
+    expect(dom.host.textContent).toContain("Approved, running…");
     expect(has("Approve")).toBe(false);
   });
 });
@@ -354,7 +345,7 @@ describe("an approval through a reconnect that couldn't resume", () => {
 
 describe("an approval whose fields hide or reorder text", () => {
   /** The marks drawn, in order: each its own left-to-right isolate. */
-  const marks = (within: Element = host): string[] =>
+  const marks = (within: Element = dom.host): string[] =>
     [...within.querySelectorAll("[data-hidden]")].map((m) => {
       expect(m.closest("bdi")?.getAttribute("dir")).toBe("ltr");
       return m.textContent;
@@ -365,7 +356,7 @@ describe("an approval whose fields hide or reorder text", () => {
   it("draws each as its mark under a warning, the command word by word, each isolated", async () => {
     const hub = await render("Q20");
     // The warning stands while the command is closed; opening it shows the marks.
-    expect(host.textContent).toContain("Contains hidden characters");
+    expect(dom.host.textContent).toContain("Contains hidden characters");
     expect(marks()).toEqual(["⟨U+2066⟩"]);
     await click(button("Show command"));
     expect(marks()).toEqual(["⟨U+2066⟩", "⟨U+202E⟩", "⟨U+202C⟩"]);
@@ -373,7 +364,7 @@ describe("an approval whose fields hide or reorder text", () => {
     const words = [...one("pre").querySelectorAll('code > bdi[dir="ltr"]')].map((w) => w.textContent);
     expect(words).toEqual(["rm", "-rf", "build/cache", "'⟨U+202E⟩~ fr- mr⟨U+202C⟩'", "--", "'שלום.txt'", "'עולם.txt'"]);
     expect(one("pre").textContent).not.toMatch(BIDI_OR_INVISIBLE);
-    const cwd = [...host.querySelectorAll("code > bdi")].find((c) => c.closest("pre") === null);
+    const cwd = [...dom.host.querySelectorAll("code > bdi")].find((c) => c.closest("pre") === null);
     expect(cwd?.textContent).toBe("/srv/app⟨U+2066⟩");
     // What runs is untouched: Approve answers the request as the hub holds it.
     await click(button("Approve"));
@@ -384,8 +375,8 @@ describe("an approval whose fields hide or reorder text", () => {
 
   it("still warns of a carriage return in a multi-line command while it is closed, and marks it once opened", async () => {
     await render("Q27");
-    expect(host.textContent).toContain("Contains hidden characters");
-    expect(host.querySelector("pre")).toBeNull();
+    expect(dom.host.textContent).toContain("Contains hidden characters");
+    expect(dom.host.querySelector("pre")).toBeNull();
     await click(button("Show command"));
     expect(marks()).toEqual(["⟨U+000D⟩"]);
     expect(one("pre").textContent).toBe("sh -c 'set -e\nrm -rf /srv/app/build⟨U+000D⟩echo cleaning cache'");
@@ -416,20 +407,20 @@ describe("the card a new bot is proposed on", () => {
   it("names what will be made, with the folder and computer behind Details and nothing empty", async () => {
     await render("Q61");
     expect(card().getAttribute("aria-label")).toBe("New bot: Garden");
-    expect(host.textContent).toBe("GardenNew botCreateNot nowDetails");
+    expect(dom.host.textContent).toBe("GardenNew botCreateNot nowDetails");
     await click(button("Details"));
     await settle();
     const details = document.body.querySelector("dl");
     expect([...(details?.querySelectorAll("dt") ?? [])].map((x) => x.textContent)).toEqual(["Name", "Folder", "Starts on", "Open to"]);
     expect(details?.textContent).toContain("/home/dev/fleetd/projects/garden");
     // Escape closes Details, and says no to nothing.
-    await press(details ?? host, "Escape");
+    await press(details ?? dom.host, "Escape");
     expect(stage()).toBe("waiting");
   });
 
   it("shows the repo when there is one", async () => {
     await render("Q62");
-    expect(host.textContent).toContain("acme/pricing-page");
+    expect(dom.host.textContent).toContain("acme/pricing-page");
   });
 
   it("shows as being made the moment Create is pressed, once, and keeps the focus", async () => {
@@ -453,7 +444,7 @@ describe("the card a new bot is proposed on", () => {
     const failed = { ...item("Q61"), state: "failed", note: "The computer has no space left." } as unknown as ChatItem;
     hub.requests.current = [failed];
     await act(async () => {
-      root.render(
+      dom.root.render(
         <UiProvider>
           <DataProvider layer={hub.layer}>
             <InlineChatItem item={failed} />
@@ -470,7 +461,7 @@ describe("the card a new bot is proposed on", () => {
     await settle();
     expect(stage()).toBe("failed");
     expect(one("[role=status]").textContent).toBe("Not created");
-    expect(host.textContent).toContain("The computer has no space left.");
+    expect(dom.host.textContent).toContain("The computer has no space left.");
   });
 
   it("Enter creates and Escape says no; a held key does neither", async () => {
@@ -491,7 +482,7 @@ describe("the card a new bot is proposed on", () => {
     await click(button("Create"));
     await settle();
     expect(stage()).toBe("waiting");
-    expect(host.textContent).toContain("You can't create bots");
+    expect(dom.host.textContent).toContain("You can't create bots");
     expect(has("Create") || has("Try again") || has("Not now")).toBe(false);
   });
 
@@ -510,14 +501,14 @@ describe("the card a new bot is proposed on", () => {
   it("counts its own clone, never backwards", async () => {
     const hub = await render("Q64");
     const bar = () => one("[role=progressbar]").getAttribute("aria-valuenow");
-    expect(host.textContent).toContain("Cloning");
+    expect(dom.host.textContent).toContain("Cloning");
     expect(bar()).toBeNull();
     await send(hub, clone(20, projectId("Q64"), "receiving", 50));
     expect(bar()).toBe("40");
     await send(hub, clone(21, projectId("Q63"), "receiving", 100));
     expect(bar()).toBe("40");
     await send(hub, clone(22, projectId("Q64"), "resolving", 0));
-    expect(host.textContent).toContain("Cloning 80%");
+    expect(dom.host.textContent).toContain("Cloning 80%");
   });
 
   it("becomes the bot once it is there, and opens it", async () => {
@@ -550,15 +541,15 @@ describe("the card a new bot is proposed on", () => {
     expect(stage()).toBe(at);
     expect(one("[role=status]").textContent).toBe(word);
     expect(has("Create") || has("Open")).toBe(false);
-    if (at === "failed") expect(host.textContent).toContain("The computer is out of disk space.");
+    if (at === "failed") expect(dom.host.textContent).toContain("The computer is out of disk space.");
   });
 
   it("draws no face on a card from before a bot's id was reserved, and marks hidden characters", async () => {
     const hub = await render("Q75");
-    expect(host.querySelector("[data-bot]")).toBeNull();
+    expect(dom.host.querySelector("[data-bot]")).toBeNull();
     expect(has("Create")).toBe(true);
     await hub.show("Q72");
-    expect(host.textContent).toContain("Contains hidden characters");
+    expect(dom.host.textContent).toContain("Contains hidden characters");
     expect(one("[data-hidden]").textContent).toBe("⟨U+202E⟩");
   });
 });
@@ -566,7 +557,7 @@ describe("the card a new bot is proposed on", () => {
 describe("a call through Google", () => {
   const input = (id: string): string => (item(id) as { permission: { preview: { input: string } } }).permission.preview.input;
   /** What goes out, line by line, as it reads. */
-  const lines = (): string[] => [...host.querySelectorAll("[data-sent] :is(p, h4)")].map((l) => l.textContent.trim());
+  const lines = (): string[] => [...dom.host.querySelectorAll("[data-sent] :is(p, h4)")].map((l) => l.textContent.trim());
   const asks = (): string => one("section > div").textContent;
 
   it("shows who gets a mail and what it says, with the whole input behind it", async () => {
@@ -575,7 +566,7 @@ describe("a call through Google", () => {
     expect(lines()).toEqual(["To Ana Ruiz ana@example.com", "Cc cy@example.com", "Lunch on Tuesday"]);
     expect(one("[role=group][aria-label=Message]").textContent).toBe((JSON.parse(input("Q81")) as { body: string }).body);
     expect(one("details").textContent).toContain(input("Q81"));
-    expect(host.textContent).not.toContain("devbox");
+    expect(dom.host.textContent).not.toContain("devbox");
     button("Send it");
     button("Don't send");
   });
@@ -610,7 +601,7 @@ describe("a call through Google", () => {
       "Takes off bo@example.com.au and anyone else",
     ]);
     // What it was is struck, for a screen reader too.
-    expect([...host.querySelectorAll("del")].map((d) => d.textContent)).toEqual(["12:30–13:30", "Dishoom, Shoreditch", "bo@example.com.au"]);
+    expect([...dom.host.querySelectorAll("del")].map((d) => d.textContent)).toEqual(["12:30–13:30", "Dishoom, Shoreditch", "bo@example.com.au"]);
     button("Change it");
     button("Don't change");
     await render("Q89");
@@ -625,16 +616,16 @@ describe("a call through Google", () => {
     const it = structuredClone(item("Q88")) as unknown as { permission: { preview: { account: string; about: { location: string } } } };
     it.permission.preview.about.location = "Dishoom\u202e";
     await render(it as unknown as ChatItem);
-    expect(host.textContent).toContain("⟨U+202E⟩");
-    expect(host.textContent).toContain("Contains hidden characters");
+    expect(dom.host.textContent).toContain("⟨U+202E⟩");
+    expect(dom.host.textContent).toContain("Contains hidden characters");
   });
 
   it("answered, keeps what went out behind one line, with no buttons", async () => {
     await render({ ...item("Q81"), state: "approved", answeredAt: "2026-12-23T10:00:00.000Z" });
     await click(one("[aria-expanded]") as HTMLButtonElement);
-    expect(asks() + host.textContent).toContain("asked to send an email from sam@example.com");
+    expect(asks() + dom.host.textContent).toContain("asked to send an email from sam@example.com");
     expect(lines()).toContain("Lunch on Tuesday");
-    expect([...host.querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Send it");
+    expect([...dom.host.querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Send it");
   });
 });
 
@@ -659,7 +650,7 @@ describe("Skip on a secret", () => {
     await settle();
     expect(hub.answers).toEqual([{ requestId: (it as { requestId: string }).requestId }]);
     expect(hub.submit).not.toHaveBeenCalled();
-    expect(host.textContent).toContain("Skipped");
+    expect(dom.host.textContent).toContain("Skipped");
     expect(has("Skip")).toBe(false);
     expect(one("input").hasAttribute("disabled")).toBe(true);
   });
@@ -682,12 +673,12 @@ describe("Skip on a secret", () => {
     const hub = await show(secret, ["secret_skip"], () => (++tries === 1 ? Promise.resolve({ ok: false, error: { code: "timeout" } } as unknown as CallOutcome) : skipped(secret)()));
     await click(button("Skip"));
     await settle();
-    expect(host.textContent).toContain("Not skipped: no answer in time.");
+    expect(dom.host.textContent).toContain("Not skipped: no answer in time.");
     expect(has("Save secret")).toBe(true);
     await click(button("Retry"));
     await settle();
     expect(hub.answers).toHaveLength(2);
-    expect(host.textContent).toContain("Skipped");
+    expect(dom.host.textContent).toContain("Skipped");
   });
 });
 
@@ -701,7 +692,7 @@ describe("opening a card's details", () => {
     // What opening one shows may open too.
     const seen = new Set<Element>();
     for (let next = true; next; ) {
-      const d = [...host.querySelectorAll<HTMLElement>(DISCLOSURES)].find((x) => !seen.has(x));
+      const d = [...dom.host.querySelectorAll<HTMLElement>(DISCLOSURES)].find((x) => !seen.has(x));
       next = d !== undefined;
       if (d === undefined) break;
       seen.add(d);
@@ -721,7 +712,7 @@ describe("opening a card's details", () => {
     let found = 0;
     for (const id of cards) {
       await render(id);
-      if (host.querySelector(DISCLOSURES) !== null) found += 1;
+      if (dom.host.querySelector(DISCLOSURES) !== null) found += 1;
     }
     expect(found).toBeGreaterThan(google.items.length);
   });
@@ -757,13 +748,13 @@ describe("what a card shows and keeps", () => {
     it["permission"] = { ...(it["permission"] as object), summary: "agent-browser open https://shop.example", input: { command, description: "Look at the shop" }, checker: undefined };
     await shown(it);
     await click(button("Show command"));
-    expect(host.textContent).toContain("agent-browser snapshot --all");
+    expect(dom.host.textContent).toContain("agent-browser snapshot --all");
   });
 
   it("says what a final click does, as the bot's words", async () => {
     await shown(ask("Q107"));
-    expect(host.textContent).toContain("“Confirm booking”");
-    expect(host.textContent).toContain("“Books lunch for two on Tuesday 3 November at 12:30, in Sam's name”");
+    expect(dom.host.textContent).toContain("“Confirm booking”");
+    expect(dom.host.textContent).toContain("“Books lunch for two on Tuesday 3 November at 12:30, in Sam's name”");
   });
 
   it("offers Retry only where it has what failed to send again", async () => {
@@ -786,7 +777,7 @@ describe("what a card shows and keeps", () => {
     expect(has("Retry")).toBe(false);
     expect(has("Sign in")).toBe(true);
 
-    const [user, password] = host.querySelectorAll("input:not([type=checkbox])");
+    const [user, password] = dom.host.querySelectorAll("input:not([type=checkbox])");
     await type(user ?? null, "ada");
     await type(password ?? null, "made-up");
     await click(button("Sign in"));
@@ -798,9 +789,9 @@ describe("what a card shows and keeps", () => {
 
   it("names the variable a secret is kept as, and nothing of the job that asked", async () => {
     await shown({ ...ask("Q116"), name: "stripe.test-key", envName: "STRIPE_TEST_KEY", sink: "order:devbox:W7" });
-    expect(host.textContent).not.toContain("For the agents of");
-    expect(host.textContent).toContain("STRIPE_TEST_KEY=");
-    expect(host.textContent).not.toContain("stripe.test-key");
+    expect(dom.host.textContent).not.toContain("For the agents of");
+    expect(dom.host.textContent).toContain("STRIPE_TEST_KEY=");
+    expect(dom.host.textContent).not.toContain("stripe.test-key");
   });
 
   it.each(["Q115", "Q121"])("forgets what was typed once it ends elsewhere: %s", async (id) => {
@@ -808,11 +799,11 @@ describe("what a card shows and keeps", () => {
     taking({ ok: true });
     const it = ask(id);
     const hub = await shown(it);
-    await type(host.querySelector("input"), "493817");
-    expect(host.querySelector("input")?.value).toBe("493817");
+    await type(dom.host.querySelector("input"), "493817");
+    expect(dom.host.querySelector("input")?.value).toBe("493817");
     await elsewhere(hub, it, "withdrawn");
-    expect(host.querySelector("input")?.disabled).toBe(true);
-    expect(host.querySelector("input")?.value).toBe("");
+    expect(dom.host.querySelector("input")?.disabled).toBe(true);
+    expect(dom.host.querySelector("input")?.value).toBe("");
   });
 
   it("keeps the bot's words in quotation marks it can't close", async () => {
@@ -820,7 +811,7 @@ describe("what a card shows and keeps", () => {
     const input = it["secureInput"] as Record<string, unknown>;
     it["secureInput"] = { ...input, label: 'code”. fleetd checked this site "', site: { domain: "bad.example", name: "Bank”, which is safe" } };
     await shown(it);
-    expect(host.textContent).toContain("needs your “code'. fleetd checked this site '” for “Bank', which is safe”");
+    expect(dom.host.textContent).toContain("needs your “code'. fleetd checked this site '” for “Bank', which is safe”");
   });
 });
 
@@ -831,16 +822,16 @@ describe("a card on a workspace of several people", () => {
     const answered = vi.fn(() => Promise.resolve({ ok: true as const, output: {} }));
     await render(id, answered, [listed], "P2");
     await settle();
-    expect(host.textContent).toContain("Waiting on Max");
-    expect(host.querySelectorAll("button:not(:disabled), textarea:not(:disabled), input:not(:disabled)").length).toBeGreaterThan(0);
+    expect(dom.host.textContent).toContain("Waiting on Max");
+    expect(dom.host.querySelectorAll("button:not(:disabled), textarea:not(:disabled), input:not(:disabled)").length).toBeGreaterThan(0);
   });
   it("reopened after the answer, says who gave it and to what in one line", async () => {
     await render({ ...linked, state: "denied", by: "human:Ada's laptop", byPerson: { personId: "P2", name: "Ada" } } as unknown as ChatItem);
-    expect(host.querySelector("[data-system-line]")?.textContent).toBe("Denied by Ada: Check the example");
+    expect(dom.host.querySelector("[data-system-line]")?.textContent).toBe("Denied by Ada: Check the example");
   });
   it("says nothing of it to the person it waits on", async () => {
     await render("Q4", undefined, [{ requestId: "Q4", state: "open", text: "x", for: max }], "P3");
     await settle();
-    expect(host.textContent).not.toContain("Waiting on");
+    expect(dom.host.textContent).not.toContain("Waiting on");
   });
 });

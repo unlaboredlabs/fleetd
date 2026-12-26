@@ -17,7 +17,6 @@ import { PersonalComputerLine } from "../shell/PersonalComputerLine";
 import { General } from "./General";
 import { optionsFor } from "./search";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
   (globalThis as { fleetd?: unknown }).fleetd = { platform: "darwin" };
 });

@@ -10,7 +10,7 @@ import { SessionService } from "../../src/node/sessions/index.ts";
 import { keptFile, keptText } from "../../src/shared/share_kept.ts";
 import { notEnrolledReason, removedReason } from "../../src/shared/node_link.ts";
 import { tempHome } from "../helpers.ts";
-import { gitRepo, hubCalls, sessionConfig, until } from "./session-kit.ts";
+import { gitRepo, hubCalls, procAlive as alive, sessionConfig, until } from "./session-kit.ts";
 
 const cleanups: (() => void | Promise<void>)[] = [];
 afterEach(async () => {
@@ -19,10 +19,6 @@ afterEach(async () => {
 
 // Reads other processes' environments, which only Linux allows.
 const onLinux = test.skipIf(process.platform !== "linux");
-const alive = (pid: number) => {
-  const p = statOf(pid);
-  return p !== undefined && !p.zombie;
-};
 
 /** A workspace that answers each hello with the next of `answers` (a refusal's reason, or a welcome), then the last. */
 function workspace(answers: (string | "welcome")[]) {

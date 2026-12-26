@@ -11,20 +11,14 @@ import { heldPath, MacSims } from "../src/node/device/ios/sims.ts";
 import { stopLegacyVideo } from "../src/node/device/ios/sim_screen.ts";
 import { installWrapper, setDir } from "../src/node/device/ios/wrapper.ts";
 import { Host, jobEnv } from "../src/node/mac_tool/host.ts";
-import { tempHome } from "./helpers.ts";
+import { tempHome, waitFor } from "./helpers.ts";
 
 const cleanups: (() => void | Promise<void>)[] = [];
 afterEach(async () => {
   for (const fn of cleanups.splice(0).reverse()) await fn();
 });
 
-const until = async (what: () => boolean, ms = 5_000) => {
-  const deadline = Date.now() + ms;
-  while (!what()) {
-    if (Date.now() > deadline) throw new Error("timed out");
-    await Bun.sleep(10);
-  }
-};
+const until = (what: () => boolean, ms = 5_000) => waitFor(what, ms);
 
 const RUNTIMES = JSON.stringify({
   runtimes: [

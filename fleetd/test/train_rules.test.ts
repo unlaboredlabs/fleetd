@@ -1,6 +1,6 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { APPROVAL } from "../src/hub/train/person.ts";
-import { Kit, REPO } from "./train_kit.ts";
+import { Kit, passes, REPO } from "./train_kit.ts";
 
 let kits: Kit[] = [];
 afterEach(() => {
@@ -42,13 +42,6 @@ test("a batch member sent back to review while the batch's CI runs does not land
 });
 
 /** `n` passes of the train a minute apart, whether it takes anything or not. */
-async function passes(k: Kit, n: number): Promise<void> {
-  for (let i = 0; i < n; i++) {
-    k.clock.ms += 61_000;
-    await k.train.step(REPO);
-  }
-}
-
 const mergeCalls = (k: Kit) => k.gh.calls.filter((c) => c.some((a) => a.endsWith("/merge")));
 
 // One at a time where approvals are required.

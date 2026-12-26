@@ -10,7 +10,6 @@ import { createDataLayer, type HubApi } from "./queries";
 import { DataProvider, useActable, useData, useNotLive, useToolQuery } from "./react";
 import { selectProjectWork } from "./selectors";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const BOARD = {} as const;
 const REQUESTS = { limit: 100 } as const;

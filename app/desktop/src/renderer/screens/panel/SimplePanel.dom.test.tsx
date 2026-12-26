@@ -10,7 +10,6 @@ import { UiProvider } from "../../ui";
 import { domRoot, fakeHub, settle } from "../dom.test-util";
 import { SimplePanel } from "./SimplePanel";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "linux", fixture: null }));
 const dom = domRoot();
 

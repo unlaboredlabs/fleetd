@@ -10,19 +10,14 @@ import { marker } from "../../src/node/runner/host.ts";
 import { type AcpSpec, SUBAGENT_TEXT } from "../../src/node/runner/host/acp.ts";
 import type { RunnerEvent } from "../../src/node/runner/host/events.ts";
 import { ACP_ENV, startSession, type Session } from "../../src/node/runner/host/session.ts";
+import { waitFor } from "../helpers.ts";
 
 const FAKE = join(import.meta.dir, "fake-agy.ts");
 const root = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "fleetd-agy-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 let n = 0;
 
-async function until(check: () => boolean, what: string, ms = 10_000): Promise<void> {
-  const deadline = Date.now() + ms;
-  while (!check()) {
-    if (Date.now() > deadline) throw new Error(`timed out: ${what}`);
-    await Bun.sleep(5);
-  }
-}
+const until = (check: () => boolean, what: string, ms = 10_000) => waitFor(check, ms, what, 5);
 
 /** One session of the stand-in agent, driven as the host drives it. */
 class Run {

@@ -1,5 +1,5 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
-import { Kit, REPO } from "./train_kit.ts";
+import { job, Kit, REPO } from "./train_kit.ts";
 
 let kits: Kit[] = [];
 afterEach(() => {
@@ -17,15 +17,6 @@ const kit = () => {
 /** The test #1979 added, which failed in the train, passed on its re-run, merged, and then failed on main. */
 const NEW_TEST = "a long whitespace run after a key's header or line is matched in linear time, and the key still hidden";
 const OLD_TEST = "a session keeps its scratch dir through a node restart";
-
-/** A job `id` of workflow run `run`, done with `conclusion`. */
-const job = (id: number, run: number, name: string, conclusion: string) => ({
-  id,
-  name,
-  status: "completed",
-  conclusion,
-  html_url: `https://github.com/${REPO}/actions/runs/${run}/job/${id}`,
-});
 
 /** `fleetd`'s failed log as GitHub serves it: a coloured step header, then Bun's own lines. */
 const bunLog = (failing: string) =>

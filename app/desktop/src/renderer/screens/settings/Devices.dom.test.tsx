@@ -17,7 +17,6 @@ import { click, domRoot, settle } from "../dom.test-util";
 
 beforeAll(() => preloadSettingsTab("hubs"));
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
   (globalThis as { fleetd?: unknown }).fleetd = { platform: "linux" };
 });

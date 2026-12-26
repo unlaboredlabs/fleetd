@@ -3,33 +3,23 @@
 // right-click menu) and clears the done ones, each gone at once with Undo, and the hub hears only once Undo is gone:
 // never while the pointer is on the toast, and at the next launch if the app quit first.
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { ChecklistRemoveInput, ProjectAsk, TodoItem } from "../../../shared/contracts";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { AT, live, project, snapshot } from "../../src/data/fixtures.test-util";
 import { UiProvider } from "../../ui";
+import { domRoot } from "../dom.test-util";
 import { ChecklistPane } from "./ChecklistPane";
 import { flush, sendKept } from "./removal";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "linux", fixture: null }));
 
 const todo = (id: number, state: TodoItem["state"], text: string): TodoItem => ({ id, text, state, updatedAt: AT });
 
-let host: HTMLDivElement;
-let root: Root;
-beforeEach(() => {
-  window.localStorage.clear();
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
-});
-afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
-  vi.useRealTimers();
+const dom = domRoot({
+  before: () => window.localStorage.clear(),
+  after: () => vi.useRealTimers(),
 });
 
 const settle = async () => {
@@ -60,7 +50,7 @@ async function mount(items: TodoItem[], { asks = [], at, offline = false, trunca
   const layer = createDataLayer(api);
   launch?.(layer);
   const show = (open: boolean) => act(() => {
-    root.render(
+    dom.root.render(
       <UiProvider>
         <DataProvider layer={layer}>
           {open && <ChecklistPane project={project} at={at ?? null} />}
@@ -79,12 +69,12 @@ async function mount(items: TodoItem[], { asks = [], at, offline = false, trunca
   if (offline) return { hub, connect, show, send: (f: Parameters<typeof send>[0]) => act(() => send(f)) };
   await connect();
   // Done unfolded, so its rows are on screen.
-  const fold = [...host.querySelectorAll("button")].find((b) => b.textContent.startsWith("Done"));
+  const fold = [...dom.host.querySelectorAll("button")].find((b) => b.textContent.startsWith("Done"));
   if (fold?.getAttribute("aria-expanded") === "false") act(() => fold.click());
   return { hub, connect, show, send: (f: Parameters<typeof send>[0]) => act(() => send(f)) };
 }
 
-const rows = () => [...host.querySelectorAll<HTMLElement>("[data-item]")].map((r) => r.dataset["item"]);
+const rows = () => [...dom.host.querySelectorAll<HTMLElement>("[data-item]")].map((r) => r.dataset["item"]);
 const button = (name: string): HTMLButtonElement | undefined =>
   [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === name || b.getAttribute("aria-label") === name);
 const click = async (name: string) => {
@@ -104,23 +94,23 @@ const LIST = [todo(1, "done", "Receipts"), todo(2, "doing", "Dark mode"), todo(3
 it("rechecks a cached doing item on reopen when a closed order's Monitor expires without a checklist event", async () => {
   const link = { workstreamId: "W1" };
   const { hub, show } = await mount([{ ...todo(1, "doing", "Report"), link }]);
-  expect(host.textContent).toContain("Doing");
+  expect(dom.host.textContent).toContain("Doing");
   show(false);
   show(true);
   await settle();
-  expect(host.textContent).toContain("Doing");
+  expect(dom.host.textContent).toContain("Doing");
   show(false);
   hub.items = [{ ...todo(1, "todo", "Verify: Report"), link }];
   show(true);
   await settle();
-  expect(host.textContent).toContain("Verify: Report");
+  expect(dom.host.textContent).toContain("Verify: Report");
   expect(hub.removes).toEqual([]);
 });
 
 it("marks a partial history instead of counting it as the whole plan and clears only the done items shown", async () => {
   const { hub } = await mount(LIST, { truncated: true });
-  expect(host.textContent).toContain("Older completions are kept");
-  expect(host.querySelector('[role="progressbar"]')).toBeNull();
+  expect(dom.host.textContent).toContain("Older completions are kept");
+  expect(dom.host.querySelector('[role="progressbar"]')).toBeNull();
   await click("Clear shown done items");
   await undoGone();
   expect(hub.removes).toEqual([{ projectRef: project, ids: [1, 4] }]);
@@ -142,8 +132,7 @@ it("keeps a removal until the hub has it, so one the app quit within its Undo go
 
   // The app quits within a removal's Undo, as an earlier run left it: the next launch sends it once connected.
   window.localStorage.setItem("fleetd.checklistRemovals", JSON.stringify([{ projectRef: project, ids: [3] }]));
-  act(() => root.unmount());
-  root = createRoot(host);
+  dom.remount();
   const next = await mount(LIST, { offline: true, launch: (layer) => sendKept(() => layer) });
   await settle();
   expect(next.hub.removes).toEqual([]);
@@ -197,7 +186,7 @@ const asked = (n: number, orders: ProjectAsk["orders"]): ProjectAsk => ({ at: `2
 const order = (workstreamId: string, state: "open" | "done" | "stopped", title: string) => ({ workstreamId, state, title });
 const OPEN = order("W9", "open", "Export the November orders");
 const OVER = [asked(6, []), asked(5, [order("W5", "done", "Match the refunds")]), asked(4, []), asked(1, [order("W1", "stopped", "Old report")])];
-const section = () => host.querySelector('section[aria-label="Asked of other bots"]');
+const section = () => dom.host.querySelector('section[aria-label="Asked of other bots"]');
 
 it("lists what other bots still have open, once each and by its order's title, never the lead's note", async () => {
   await mount(LIST, { asks: [asked(7, [OPEN]), ...OVER.slice(0, 3), asked(3, [OPEN]), ...OVER.slice(3)] });
@@ -212,8 +201,7 @@ it("lists what other bots still have open, once each and by its order's title, n
 it("has no section for other bots when nothing there is open, at its own link too", async () => {
   await mount(LIST, { asks: OVER });
   expect(section()).toBeNull();
-  act(() => root.unmount());
-  root = createRoot(host);
+  dom.remount();
   await mount(LIST, { asks: OVER, at: "asked" });
   expect(section()).toBeNull();
   expect(rows()).toHaveLength(4);
@@ -221,7 +209,7 @@ it("has no section for other bots when nothing there is open, at its own link to
 
 it("fills its bar by what is done alone, so one item just started leaves it empty", async () => {
   await mount([todo(1, "doing", "Report")]);
-  const bar = host.querySelector("[role='progressbar']");
+  const bar = dom.host.querySelector("[role='progressbar']");
   expect(bar?.getAttribute("aria-valuetext")).toBe("0 of 1 done");
   expect([...(bar?.children ?? [])].map((x) => (x as HTMLElement).style.width)).toEqual(["0%"]);
 });
