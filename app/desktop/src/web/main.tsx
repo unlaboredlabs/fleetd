@@ -9,7 +9,7 @@ import { clearEnded, endedEmail } from "./ended";
 import { DELETED_PARAM, followFreshBuild } from "./fresh";
 import type { GateView } from "./Gate";
 import { followTouch } from "./touch";
-import { afterKeptStart, carriedRemovals, doorOf, freshMark, NOT_LISTED_YET, readSession, removedNotice, signInPath, untilListed, webCall, withCarried, type WebFailure, type WebSession } from "./session";
+import { afterKeptStart, carriedRemovals, doorOf, freshMark, markOf, NOT_LISTED_YET, readSession, removedNotice, signInPath, untilListed, webCall, withCarried, type WebFailure, type WebSession } from "./session";
 
 // Apply saved/system theme immediately so the first paint is already themed without importing React's ThemeProvider.
 const applyInitialTheme = (): void => {
@@ -136,18 +136,19 @@ let carried: string[] = [];
 
 /**
  * A page opened again starts at once from the account this browser kept (cache.ts): the app shows the kept bot list
- * and chats, marked offline, while its sockets connect, and offline it opens all the same. The session is read behind
- * it; when it says something a gate must (signed out, another account, invitations, a removal), the page starts again
- * from the session.
+ * and chats, marked offline, while its sockets connect, and offline it opens all the same. Only while the browser
+ * still carries the sign-in the account was kept under (its cookie's word): one that ran out or was replaced while no
+ * page was open reads the session first, online or off. The session is read behind it; when it says something a gate
+ * must (signed out, another account, invitations, a removal), the page starts again from the session.
  */
 const bootKept = (): boolean => {
   const mark = window.sessionStorage.getItem(FRESH);
   const fresh = mark !== null;
   carried = carriedRemovals(mark);
   window.sessionStorage.removeItem(FRESH);
-  const kept = fresh ? null : keptSession(window.localStorage);
+  const kept = fresh ? null : keptSession(window.localStorage, markOf(document.cookie));
   if (kept === null) return false;
-  void start({ email: kept.email, teams: kept.teams, invitations: [], removed: [] });
+  void start({ email: kept.email, teams: kept.teams, invitations: [], removed: [], mark: kept.mark });
   void readSession(window.fetch.bind(window)).then((read) => {
     const next = afterKeptStart(kept, read);
     if (next === "keep" && read.ok) keepSession(window.localStorage, read.session);
