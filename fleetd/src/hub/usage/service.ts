@@ -196,7 +196,8 @@ export class Usage {
     }
   }
 
-  private accountOfEvent(event: HubEvent, replayAccounts?: Map<string, string>): string | undefined {
+  /** The account the event counts for (./ran_on.ts): none is the machine's own login, `null` no login at all. */
+  private accountOfEvent(event: HubEvent, replayAccounts?: Map<string, string>): string | undefined | null {
     if (event.machineId === undefined || event.threadId === undefined) return undefined;
     const machineId = event.machineId;
     const data = event.data as { usageAccount?: unknown; model?: unknown } | undefined;
@@ -209,6 +210,7 @@ export class Usage {
 
   private apply(event: HubEvent, replayAccounts?: Map<string, string>): void {
     const account = this.accountOfEvent(event, replayAccounts);
+    if (account === null) return;
     const owner =
       event.type === "thread.usage_limited" &&
       event.machineId !== undefined &&
@@ -312,6 +314,7 @@ export class Usage {
 
   private onLive(event: HubEvent, replayAccounts?: Map<string, string>): Promise<void> | void {
     const account = this.accountOfEvent(event, replayAccounts);
+    if (account === null) return;
     const lifted = this.state.liftedBy(event, account);
     this.apply(event, replayAccounts);
     if (lifted) return this.resumeThreads(lifted.machineId, lifted.threads, lifted.breakerCleared, "turn").then(() => {});

@@ -6,11 +6,11 @@ import type { Hub } from "../api/hub.ts";
 import { ClaudeAccountStore } from "../claude_accounts/index.ts";
 import { ModelAccountStore, providerFor } from "../model_accounts/index.ts";
 
-/** `named`: the account the event names; `recorded`: the one on record; `held`: whether an account's row says the
- * event's machine holds it. */
-export function ranOn(named: unknown, recorded: string | undefined, held: (key: string) => boolean): string | undefined {
+/** `named`: the account the event names; `recorded`: the one on record (none: the machine's own login); `held`: whether
+ * an account's row says the event's machine holds it. `null`: the event counts for none. */
+export function ranOn(named: unknown, recorded: string | undefined, held: (key: string) => boolean): string | undefined | null {
   if (typeof named !== "string" || named === recorded) return recorded;
-  return held(named) ? named : undefined;
+  return held(named) ? named : null;
 }
 
 /** Whether the row of the account `key` (thread_accounts') says `machineId` holds it. A machine's own login and an

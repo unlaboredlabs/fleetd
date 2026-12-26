@@ -193,15 +193,18 @@ for (const provider of ["claude", "openai"]) test(`${provider}: a limit and a co
   const accounts = new ClaudeAccountStore(hub.db);
   accounts.setThreadAccountKey("lab", "one", key(own));
   const lastTest = (person: string) => (claude ? accounts.subscription(person) : new ModelAccountStore(hub.db, providerFor(provider)!).subscription(person))?.lastTest;
-  const said = async (type: "thread.usage_limited" | "thread.completed", named?: string) => {
+  const said = async (type: "thread.usage_limited" | "thread.completed", named?: string, threadId = "one") => {
     const data = { ...(named === undefined ? {} : { usageAccount: named }), ...(type === "thread.completed" ? {} : { usageClass: "usage_limit", resumeAt: "2026-11-08T11:00:00.000Z" }) };
-    noteRun(hub, events(hub).append({ machineId: "lab", threadId: "one", at, type, summary: "", data }));
+    noteRun(hub, events(hub).append({ machineId: "lab", threadId, at, type, summary: "", data }));
     await meter.drain();
   };
 
   // An account held on another machine alone: what lab says of it counts for no account.
   await said("thread.usage_limited", key(elsewhere));
   expect([elsewhere, own].map((person) => meter.limited(key(person)))).toEqual([undefined, undefined]);
+  // Nor for lab's own login, from a second thread either.
+  await said("thread.usage_limited", key(elsewhere), "two");
+  expect(meter.gate("lab")).toBeUndefined();
   await said("thread.completed", key(elsewhere));
   expect(lastTest(elsewhere)).toEqual(refused);
   expect(lastTest(own)).toEqual(refused);

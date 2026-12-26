@@ -22,7 +22,7 @@ function saidOf(hub: Hub, event: HubEvent): { key: string; error?: string } | un
     const { machineId, threadId } = event;
     if (typeof data.usageAccount !== "string" || machineId === undefined || threadId === undefined) return undefined;
     const key = ranOn(data.usageAccount, runningLogin(hub, { machineId, threadId }).account, (named) => heldOn(hub, named, machineId));
-    return key === undefined ? undefined : { key };
+    return key == null ? undefined : { key };
   }
   const key = accountOfData(data);
   if (key === undefined) return undefined;
