@@ -77,6 +77,17 @@ test("the node never forwards a hosted spawn to a hub that would drop placement"
   expect((await relay.call(sized)).result).toEqual(sized.call);
   expect((await relay.call(fresh)).result).toEqual(fresh.call);
 });
+
+test("a node that stops waits for no link: a call that waited for one, and any after it, is answered at once", async () => {
+  const relay = new LeadRelay();
+  relay.attach(() => {}, [])();
+  const frame = { id: "end", cwd: "/work/app", call: { op: "browser_session" } };
+  const waiting = relay.call(frame);
+  relay.stop();
+  expect((await waiting).error?.code).toBe("machine_offline");
+  expect((await relay.call(frame)).error?.code).toBe("machine_offline");
+}, 2_000);
+
 const answer = (cwd: string, call: Record<string, unknown>, threadId?: string, machineId = "devbox") =>
   calls.answer(machineId, { id: "c1", cwd, call: call as never, ...(threadId === undefined ? {} : { threadId }) });
 const error = (frame: LeadResultFrame) => ("error" in frame ? frame.error : undefined);

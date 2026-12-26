@@ -82,6 +82,7 @@ export class LeadRelay {
   #linkedWaiters: (() => void)[] = [];
   /** When the hub link last dropped (performance.now()). */
   #dropped: number | undefined;
+  #stopped = false;
   /** Holds the node's agents between steps (`fleetd update` ahead of the node's restart). */
   hold: (() => number) | undefined;
   /** The agents' Mac: no lead call leaves it. */
@@ -102,6 +103,12 @@ export class LeadRelay {
     };
   }
 
+  /** The node is stopping: its link doesn't come back, so no call waits for it, now or from here on. */
+  stop(): void {
+    this.#stopped = true;
+    for (const w of this.#linkedWaiters.splice(0)) w();
+  }
+
   hubCan(capability: string): boolean {
     return this.#hubCaps.includes(capability);
   }
@@ -120,7 +127,7 @@ export class LeadRelay {
    * sends it again; a caller that does (`resent`) is sent on only to a hub that answers a repeated `callId` once. */
   async call(frame: LeadCallFrame, waitMs = ANSWER_TIMEOUT_MS): Promise<LeadResultFrame> {
     const callerId = frame.id;
-    if (!this.#send) {
+    if (!this.#send && !this.#stopped) {
       const restarting = this.#dropped !== undefined && performance.now() - this.#dropped < RECENT_DROP_MS;
       await new Promise<void>((resolve) => {
         const timer = setTimeout(resolve, restarting ? RELINK_WAIT_MS : LINK_WAIT_MS);

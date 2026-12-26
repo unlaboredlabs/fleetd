@@ -823,6 +823,9 @@ export async function startNode(
   const stop = async () => {
     shutdown.abort();
     stopSocket();
+    // Each screen still open tells the workspace it ended, which its recording does again after the restart. One of them
+    // waited for the link, 30 s, with every agent of the machine waiting for the next node.
+    relay.stop();
     await stopAreas(node);
     await sessions.shutdown();
   };
