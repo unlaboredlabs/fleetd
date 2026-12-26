@@ -71,10 +71,8 @@ impl Pictures {
             self.ready.insert(attachment, Err(()));
             return;
         }
-        let waker = self.waker.clone();
         let mut cache = self.cache.borrow_mut();
-        let cache = cache
-            .get_or_insert_with(|| ImageCache::new(waker.unwrap_or_else(|| std::sync::Arc::new(|| {}))));
+        let cache = cache.get_or_insert_with(|| self.fresh());
         if is_portrait(&attachment) {
             let image = cache.load_scaled(bytes, 64.0, 2.0);
             self.ready.insert(attachment, Ok(image));
@@ -85,6 +83,15 @@ impl Pictures {
         let image = files::decoded(cache, bytes.clone(), 480.0);
         self.whole.insert(attachment.clone(), bytes);
         self.ready.insert(attachment, Ok(image));
+    }
+
+    fn fresh(&self) -> ImageCache {
+        ImageCache::new(self.waker.clone().unwrap_or_else(|| Arc::new(|| {})))
+    }
+
+    /// One that isn't sent yet, for the box.
+    pub(super) fn small(&self, bytes: &[u8]) -> rune::Image {
+        self.cache.borrow_mut().get_or_insert_with(|| self.fresh()).load_scaled(bytes.to_vec(), 96.0, 2.0)
     }
 
     /// Its file as it came, unless it isn't here.

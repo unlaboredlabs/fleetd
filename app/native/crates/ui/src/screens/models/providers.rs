@@ -206,7 +206,9 @@ impl<'a> Facts<'a> {
         if !self.testing {
             let failed =
                 |t: Option<&Test>| t.filter(|t| !t.ok).map(|t| danger(words::test(t, now(cx))));
-            out.extend(failed(self.plan().and_then(|p| p.test.as_ref())));
+            let more = me.and_then(|m| m.accounts.as_ref()).into_iter().flatten();
+            let own = self.plan().into_iter().map(|p| p.test.as_ref()).chain(more.map(|a| a.test.as_ref()));
+            out.extend(failed(own.flatten().find(|t| !t.ok)));
             out.extend(failed(
                 self.key.filter(|_| admin(s)).and_then(|k| k.test.as_ref()),
             ));

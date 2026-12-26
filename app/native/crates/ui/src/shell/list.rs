@@ -13,7 +13,8 @@ use crate::State;
 use crate::face::{self, Look, Mood};
 use crate::icons::{self, icon};
 use crate::kit::{Item, Menu, dot, item, submenu};
-use crate::screens::{Screen, chat};
+use crate::screens::Screen;
+use crate::screens::chat::{self, beside};
 use crate::theme::{self, TRAVEL, Theme, Weight, radius};
 use crate::words;
 
@@ -34,6 +35,11 @@ impl Hash for Input<'_> {
         let Input(s, flags, day) = self;
         let shell = &s.shell;
         (&s.bots, &s.sections, &s.open, flags, day).hash(h);
+        let open = s
+            .open
+            .as_ref()
+            .and_then(|id| s.bots.iter().find(|b| b.id == *id));
+        open.and_then(|b| beside::start(s, b)).hash(h);
         (s.screen == Screen::Chat, shell.width.to_bits()).hash(h);
         (
             shell.by_name,
@@ -208,8 +214,8 @@ fn grab(
 
 pub(crate) fn mood(b: &Bot) -> Mood {
     match b {
-        _ if b.needs_you => Mood::Needs,
-        _ if b.blocked => Mood::Error,
+        _ if b.needs_you || b.merges > 0 => Mood::Needs,
+        _ if b.blocked || b.stopped => Mood::Error,
         _ if b.working || b.agents > 0 => Mood::Working,
         _ if b.unread > 0 => Mood::Done,
         _ => Mood::Idle,
@@ -233,6 +239,13 @@ fn mark(l: &Drawn, d: Dot, size: f32) -> Option<El> {
     }
 }
 
+/// Its line, but for the bold words before it. One at work says first where its computer's start stands.
+fn line<'a>(s: &State, b: &'a Bot) -> &'a str {
+    let works = b.preview_lead.is_empty() && b.preview == link::row::WORKING;
+    let start = beside::start(s, b).filter(|_| works);
+    start.unwrap_or(&b.preview)
+}
+
 /// What a row says to someone who hears it: its mark, its line, its time.
 fn said(l: &Drawn, b: &Bot) -> String {
     let mut parts = Vec::new();
@@ -243,7 +256,7 @@ fn said(l: &Drawn, b: &Bot) -> String {
         Dot::None => {}
     }
     parts.push(
-        format!("{} {}", b.preview_lead, b.preview)
+        format!("{} {}", b.preview_lead, line(l.s, b))
             .trim()
             .to_string(),
     );
@@ -352,7 +365,7 @@ fn bot_row(l: &Drawn, b: &Bot, number: Option<usize>, p: &Placed) -> El {
             theme::body().medium()
         };
         let line = if b.preview_lead.is_empty() {
-            text(b.preview.clone())
+            text(line(s, b).to_string())
         } else {
             let lead = b.preview_lead.len();
             rich(

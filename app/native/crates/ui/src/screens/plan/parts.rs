@@ -14,7 +14,7 @@ use super::pages::Older;
 use crate::State as App;
 use crate::icons::{self, icon};
 use crate::kit::{self, Button, Item, Kind, Menu, dot, item};
-use crate::screens::{Place, go};
+use crate::screens::{Place, go, trouble};
 use crate::theme::{self, TRAVEL, Theme, Weight, radius};
 use crate::words;
 
@@ -589,8 +589,8 @@ pub fn page_note(cx: &Cx<App>, look: &Look, words: &str, retry: Option<&str>) ->
 }
 
 /// Over what was read before, while nothing new can come.
-pub fn stale(s: &App, look: &Look) -> Option<El> {
-    (!live(s)).then(|| {
+pub fn stale(s: &App, cx: &Cx<App>, look: &Look) -> Option<El> {
+    trouble::lost(s, cx).then(|| {
         row()
             .key("plan.stale")
             .role("status")

@@ -386,7 +386,7 @@ fn work(s: &App, cx: &mut Cx<App>, look: Look, page: &Page, agent: &Agent) -> El
     let (lane, bot) = (&agent.lane, &agent.of.bot);
     let off = list::offline(s, lane);
     let line = list::line(s, lane);
-    if line.since.is_some() && s.shell.now.is_none() {
+    if line.timed() && s.shell.now.is_none() {
         let now = cx.unix_ms();
         cx.wake_at_unix((now / 60_000 + 1) * 60_000);
     }

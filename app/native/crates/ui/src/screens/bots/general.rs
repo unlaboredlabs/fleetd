@@ -239,7 +239,9 @@ fn foot(s: &App, cx: &mut Cx<App>, bot: &Bot) -> El {
         None => {
             let of = id.clone();
             let press = move |s: &mut App| manage::archive(s, &of, true);
-            let button = kit::button(cx, "archive", "Archive", Kind::Secondary, press).disabled(!live(s));
+            let going = manage::leaving(s, &id);
+            let word = if going { "Archiving…" } else { "Archive" };
+            let button = kit::button(cx, "archive", word, Kind::Secondary, press).busy(going).disabled(!live(s));
             setting(cx, "Archive bot").control(button).hint(
                 "Takes it out of the sidebar and stops its lead. Its chat, memory, folder and settings stay, and it \
                  comes back as it was.",

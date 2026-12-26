@@ -35,6 +35,8 @@ pub struct Line {
     pub since: Option<i64>,
     /// It waits for a job of its own.
     pub own: bool,
+    /// Its computer starts: since when, and how long that takes most times, ms.
+    pub start: Option<(i64, Option<i64>)>,
 }
 
 impl Line {
@@ -46,11 +48,15 @@ impl Line {
             thinking: false,
             since: None,
             own: false,
+            start: None,
         }
     }
 
     /// As it reads at `now`: a wait says how long it has lasted.
     pub fn at(mut self, now: i64) -> Line {
+        if let Some(wait) = self.start.and_then(|(since, usual)| start_wait(now - since, usual)) {
+            self.words = format!("{} · {wait}", self.words);
+        }
         if let Some(since) = self.since {
             let waited = now - since;
             self.words = format!("{} · {}", self.words, waited_words(waited));
@@ -59,6 +65,11 @@ impl Line {
             }
         }
         self
+    }
+
+    /// Its words change with time alone.
+    pub fn timed(&self) -> bool {
+        self.since.is_some() || self.start.is_some()
     }
 
     /// Words and machine text in one, for a tooltip or someone who hears it.
@@ -160,7 +171,13 @@ pub fn describe(lane: &Lane, offline: bool) -> Line {
                 "thinking" => thinking(),
                 "writing" => Line::new("writing", Loud),
                 "compacting" => Line::new("tidying its notes to make room", Quiet),
-                "starting" => Line::new(text(&act.text), Quiet),
+                "starting" => {
+                    let mut line = Line::new(lower_first(&text(&act.text)), Quiet);
+                    // A try that failed says why and when it goes again, which is no usual start.
+                    let began = act.started.filter(|_| act.failed.is_none());
+                    line.start = began.map(|at| (at.0, act.usual.map(|ms| ms as i64)));
+                    line
+                }
                 "retrying" => {
                     let [n, of] = [act.attempt, act.of].map(Option::unwrap_or_default);
                     let why = text(&act.reason);
@@ -425,6 +442,24 @@ pub(crate) fn queued_words(reason: Option<&str>) -> (String, bool) {
         return calm(format!("waiting for disk space on {name}"));
     }
     calm(format!("waiting to start: {}", plainly(reason)))
+}
+
+/// How long a computer's start takes, as today's app says it (shared/startWait.ts). With no measured time none is
+/// promised, only the time so far.
+fn start_wait(ms: i64, usual: Option<i64>) -> Option<String> {
+    let far = (ms >= 60_000).then(|| format!("{} min so far", ms / 60_000));
+    let Some(usual) = usual.filter(|u| *u > 0) else {
+        return far;
+    };
+    if ms > (usual * 3 / 2).max(usual + 15_000) {
+        return Some(far.map_or("longer than usual".into(), |far| format!("longer than usual, {far}")));
+    }
+    let about = match usual {
+        ..57_500 => format!("{} seconds", ((usual + 2_500) / 5_000 * 5).max(5)),
+        57_500..90_000 => "1 minute".into(),
+        _ => format!("{} minutes", (usual + 30_000) / 60_000),
+    };
+    Some(format!("usually about {about}"))
 }
 
 /// "under a minute", "6 min", "1 h 12 min", "3 d 4 h".
@@ -1100,6 +1135,33 @@ mod tests {
             let name = format!("{} {} {}", r[0].raw(), r[1].raw(), r[2].raw());
             (name, ours, (text(r[3]), text(r[4]), text(r[5])))
         }));
+    }
+
+    #[test]
+    fn a_start_says_how_long_it_usually_takes() {
+        let act = |more: &str| {
+            let raw = format!(
+                r#"{{"laneId":"a","title":"x","role":"implementer","status":"starting","live":{{"laneId":"a",
+                "status":"starting","activity":{{"since":"1970-01-01T00:00:00.000Z","activity":{{"kind":"starting",
+                "text":"Starting its computer","startedAt":"1970-01-01T00:00:00.000Z"{more}}}}}}}}}"#
+            );
+            let lane = Lane::wire(Json::parse_str(&raw).unwrap()).unwrap();
+            move |at| describe(&lane, false).at(at).words
+        };
+        let usual = act(r#","usualMs":21000"#);
+        assert_eq!(usual(4_000), "starting its computer · usually about 20 seconds");
+        assert_eq!(usual(40_000), "starting its computer · longer than usual");
+        assert_eq!(usual(130_000), "starting its computer · longer than usual, 2 min so far");
+        let first = act("");
+        assert_eq!(first(4_000), "starting its computer");
+        assert_eq!(first(70_000), "starting its computer · 1 min so far");
+        let failed = act(r#","usualMs":21000,"failed":{"reason":"No room"}"#);
+        assert_eq!(failed(4_000), "starting its computer");
+        let about = |usual| start_wait(0, Some(usual)).unwrap();
+        assert_eq!(
+            [1_000, 57_400, 57_500, 89_999, 90_000, 200_000].map(about),
+            ["5 seconds", "55 seconds", "1 minute", "1 minute", "2 minutes", "3 minutes"].map(|a| format!("usually about {a}"))
+        );
     }
 
     #[test]

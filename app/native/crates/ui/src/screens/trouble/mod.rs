@@ -22,6 +22,9 @@ const UPDATE_MS: i64 = 30_000;
 const OUTAGE_MS: i64 = 120_000;
 /// Most connections are up sooner than this; a page would only flash.
 const FLASH_MS: i64 = 400;
+/// Out of reach for this long, the line above the bots says what to check, too.
+const CHECK_MS: i64 = 30_000;
+const RECONNECTING: &str = "Reconnecting. Your work carries on.";
 
 /// The last failure of the workspace on show, held while the next attempt runs, so its words don't flash.
 struct Failure {
@@ -252,6 +255,34 @@ fn seconds(cx: &Cx<App>, at: Option<i64>) -> Option<i64> {
     Some(n)
 }
 
+impl State {
+    /// When this stretch without a link has lasted long enough to be told.
+    fn told_from(&self) -> i64 {
+        self.since
+            + match self.restart {
+                None => BLIP_MS,
+                Some(Restart::Plain) => RESTART_MS,
+                Some(Restart::Update) => UPDATE_MS,
+            }
+    }
+}
+
+/// What a list shows is from before, and has been for long enough to say so: not at every start, nor at a short drop.
+pub fn lost(s: &App, cx: &Cx<App>) -> bool {
+    match s.conn {
+        Conn::Starting | Conn::Live { .. } => false,
+        Conn::Connecting { .. } | Conn::Offline { .. } => {
+            let from = s.screens.trouble.told_from();
+            let told = cx.unix_ms() >= from;
+            if !told {
+                cx.wake_at_unix(from);
+            }
+            told
+        }
+        Conn::SignedOut { .. } | Conn::Refused { .. } => true,
+    }
+}
+
 /// The line above the bots while the workspace is out of reach: what they show is from before. None says nothing,
 /// a planned restart or a short drop included.
 pub fn banner(s: &App, cx: &Cx<App>) -> Option<El> {
@@ -262,12 +293,7 @@ pub fn banner(s: &App, cx: &Cx<App>) -> Option<El> {
         _ => return None,
     };
     let now = cx.unix_ms();
-    let from = mine.since
-        + match mine.restart {
-            None => BLIP_MS,
-            Some(Restart::Plain) => RESTART_MS,
-            Some(Restart::Update) => UPDATE_MS,
-        };
+    let from = mine.told_from();
     if now < from {
         cx.wake_at_unix(from);
         return None;
@@ -279,7 +305,8 @@ pub fn banner(s: &App, cx: &Cx<App>) -> Option<El> {
     if calm {
         cx.wake_at_unix(outage);
     }
-    let color = if calm { t.quiet } else { t.warning };
+    let cloud = mine.last.as_ref().is_some_and(|f| f.cloud);
+    let color = if calm || cloud { t.quiet } else { t.warning };
     let line = |words: String| {
         text(words)
             .font(theme::md().features("'tnum' 1"))
@@ -300,31 +327,39 @@ pub fn banner(s: &App, cx: &Cx<App>) -> Option<El> {
         return Some(bar.child(line(format!("Connecting to {}…", explain::host(&mine.hub)))));
     };
     let words = explain::explain(&mine.hub, failure.cloud, &failure.cause);
-    let offline = if mine.reached {
+    // Out of fleetd cloud's reach the bots work on: it says only so.
+    let short = if failure.cloud {
+        RECONNECTING.into()
+    } else if mine.reached {
         format!("Offline, {}.", as_of(mine.since, now))
     } else {
         "Offline.".into()
     };
-    let when = match seconds(cx, retry_at) {
-        None | Some(0) => "Reconnecting…".into(),
-        Some(n) => format!("Trying again in {n} s."),
-    };
-    let reason = explain::sentence(&words.reason);
-    Some(
-        bar.child(
-            row()
-                .w_full()
-                .center_y()
-                .gap(12.0)
-                .child(line(format!("{offline} {reason} {when}")))
-                .child(
-                    kit::button(cx, "banner.retry", "Retry now", Kind::Secondary, retry)
-                        .disabled(retry_at.is_none())
-                        .build(),
-                ),
-        )
-        .child(parts::prose(t, &words.fix, t.quiet).font(theme::xs())),
-    )
+    // What to do comes once it lasts.
+    let check = mine.since + CHECK_MS;
+    let long = now >= check;
+    if !long {
+        cx.wake_at_unix(check);
+    }
+    let small = |words: &str| parts::prose(t, words, t.quiet).font(theme::xs().features("'tnum' 1"));
+    let reason = (!failure.cloud).then(|| {
+        let when = match seconds(cx, retry_at) {
+            None | Some(0) => "Reconnecting…".into(),
+            Some(n) => format!("Trying again in {n} s."),
+        };
+        small(&format!("{} {when}", explain::sentence(&words.reason)))
+    });
+    let top = row()
+        .w_full()
+        .center_y()
+        .gap(12.0)
+        .child(line(short))
+        .child(
+            kit::button(cx, "banner.retry", "Retry now", Kind::Secondary, retry)
+                .disabled(retry_at.is_none())
+                .build(),
+        );
+    Some(bar.child(top).children(reason).children(long.then(|| small(&words.fix))))
 }
 
 /// "as of 09:02"; with the day when that wasn't today.
@@ -346,5 +381,54 @@ fn as_of(at: i64, now: i64) -> String {
         ];
         let month = MONTHS.get(t.month as usize - 1).unwrap_or(&"");
         format!("as of {} {month} {time}", t.day)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use link::model::{Bot, BotId};
+    use rune::{Env, Runtime};
+
+    use super::*;
+
+    /// The window's words, `ms` after the link was lost, or is first made when it never was there.
+    fn shows(cloud: bool, reached: bool, ms: i64) -> Vec<String> {
+        let mut s = App::default();
+        let hub = || "http://devbox:4790".to_string();
+        if reached {
+            s.apply(Event::Conn(Conn::Live { hub: hub(), protocol: PROTOCOL }));
+        }
+        s.apply(Event::Bots(vec![Bot { id: BotId::default(), title: "Shop".into(), ..Bot::default() }]));
+        s.apply(Event::Conn(match reached {
+            true => Conn::Offline { hub: hub(), cloud, cause: Cause::default(), retry_at: crate::now() + 5_000 },
+            false => Conn::Connecting { hub: hub(), attempt: 0 },
+        }));
+        s.screens.trouble.since = crate::now() - ms;
+        let mut rt = Runtime::new(s, crate::view, (1000.0, 700.0), Env::new(false, 1.0));
+        rt.frame(0.0);
+        rt.frame(1.0);
+        rt.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| e.text).collect()
+    }
+
+    fn has(all: &[String], words: &str) -> bool {
+        all.iter().any(|w| w.contains(words))
+    }
+
+    #[test]
+    fn a_start_and_a_short_drop_say_nothing() {
+        for reached in [false, true] {
+            let early = shows(true, reached, 1_000);
+            assert!(!has(&early, "econnecting") && !has(&early, "Not live"), "{early:?}");
+        }
+        assert!(has(&shows(true, true, 4_000), RECONNECTING));
+    }
+
+    #[test]
+    fn the_line_above_the_bots_is_short_until_it_lasts() {
+        let soon = shows(true, true, 4_000);
+        assert!(has(&soon, RECONNECTING) && !has(&soon, "Check this computer"), "{soon:?}");
+        assert!(has(&shows(true, true, 31_000), "Check this computer"));
+        let own = shows(false, true, 4_000);
+        assert!(has(&own, "Offline, as of") && has(&own, "Trying again in"), "{own:?}");
     }
 }

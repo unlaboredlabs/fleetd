@@ -172,13 +172,16 @@ fn a_question_hidden_in_one_chat_is_not_in_another() {
     let mut at = 0.0;
     let mut open = |rt: &mut Runtime<State>, workspace: &str, project: &str| {
         let asks = Message { id: "m12".into(), seq: 12, author: Author::Lead, text: "Ship it?".into(), ..Message::default() };
+        // Far above what is on show: a question in view needs no line to it.
+        let after = (13..60).map(|seq| Message { id: format!("m{seq}"), seq, author: Author::Lead, text: "On it.".into(), ..Message::default() });
+        let messages = [asks].into_iter().chain(after).collect();
         let all = [workspace].map(|id| Workspace { id: id.into(), ..Workspace::default() });
         let bots = ["shop", "site"].map(|p| Bot { id: bot(p), needs_you: true, ..Bot::default() });
         rt.update(|s, _| {
             s.apply(Event::Workspaces { all: all.into(), current: workspace.into(), me: Default::default() });
             s.apply(Event::Bots(bots.into()));
             s.apply(Event::Opened(bot(project)));
-            s.apply(Event::Page { bot: bot(project), messages: vec![asks], more: false });
+            s.apply(Event::Page { bot: bot(project), messages, more: false });
         });
         for _ in 0..4 {
             at += 0.25;
@@ -192,6 +195,37 @@ fn a_question_hidden_in_one_chat_is_not_in_another() {
     assert!(open(&mut rt, "one", "site").is_some());
     assert!(open(&mut rt, "one", "shop").is_none(), "hidden until there is a new one");
     assert!(open(&mut rt, "two", "shop").is_some());
+}
+
+/// The line goes while its question is on show over the box, and is there again once that is scrolled away.
+#[test]
+fn what_is_in_view_has_no_line_that_points_to_it() {
+    use link::model::{Author, Bot};
+    use rune::{Env, Runtime};
+    let bot = BotId { machine: "devbox".into(), project: "shop".into() };
+    let say = |seq: u64, text: &str| Message { id: format!("m{seq}"), seq, author: Author::Lead, text: text.into(), ..Message::default() };
+    let mut rt = Runtime::new(State::default(), crate::view, (1000.0, 700.0), Env::new(false, 1.0));
+    let mut at = 0.0;
+    let mut line = |rt: &mut Runtime<State>, to: &str| {
+        rt.update(|s, tx| {
+            s.screens.chat.goto = Some(to.into());
+            super::goto(s, tx);
+        });
+        for _ in 0..8 {
+            at += 0.25;
+            rt.frame(at);
+        }
+        rt.presented("waiting").is_some()
+    };
+    rt.update(|s, _| {
+        s.apply(Event::Bots(vec![Bot { id: bot.clone(), needs_you: true, ..Bot::default() }]));
+        s.apply(Event::Opened(bot.clone()));
+        let messages = (1..60).map(|seq| say(seq, if seq == 59 { "Ship it?" } else { "On it." })).collect();
+        s.apply(Event::Page { bot: bot.clone(), messages, more: false });
+    });
+    assert!(!line(&mut rt, "m59"), "it is the newest message, in view");
+    assert!(line(&mut rt, "m1"), "scrolled away");
+    assert!(!line(&mut rt, "m59"), "back in view");
 }
 
 /// The hub takes an import's words for a question, and says so of its bot; what waits is the card, in its message.

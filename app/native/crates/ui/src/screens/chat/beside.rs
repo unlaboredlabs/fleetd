@@ -4,7 +4,8 @@
 
 use std::borrow::Cow;
 
-use link::model::{Author, Command, Conn, Message, Notice, Tone};
+use link::calls::agents::Status;
+use link::model::{Author, Bot, Command, Conn, Message, Notice, Tone};
 use rune::{El, Spring, Transition, Tx, col, row, text};
 
 use super::steps::{self, Steps};
@@ -13,6 +14,7 @@ use super::{App, Look, bubble, open_bot};
 use crate::face::Mood;
 use crate::kit::light;
 use crate::screens::part::{Place, go};
+use crate::screens::stop;
 use crate::theme;
 use crate::wake::TURN;
 
@@ -118,10 +120,21 @@ fn facts(s: &App) -> Facts<'_> {
     let mine = newest.filter(|m| person(m));
     let asked = s.messages.iter().rev().find(|m| person(m));
     let held = turn.and_then(|t| t.held.as_ref());
+    let lane = bot.and_then(|b| s.screens.panel.lead(&b.id));
+    // The hub says 0 for a bot no turn of which has ended. Its feed is silent for seconds between a start's steps, so it
+    // starts until the last of them has been told.
+    let first = turn.is_some_and(|t| t.ended == Some(0));
+    let starts = match &s.screens.chat.beside.wait {
+        None | Some(Wait::Received) => true,
+        Some(Wait::Waking(step, _)) => !matches!(step.as_deref(), Some("session" | "message")),
+        _ => false,
+    };
     Facts {
         turn,
         working: fresh && bot.is_some_and(|b| b.working),
         step: s.screens.chat.beside.step.as_ref(),
+        failed: lane.is_some_and(|l| l.status == Status::Stalled),
+        new: first && starts,
         waiting: fresh && mine.is_some(),
         asked: asked.filter(|m| m.seq != 0).map(|m| m.at),
         machine: mine.and_then(|m| m.waits.as_deref()),
@@ -140,6 +153,20 @@ pub(crate) fn fed(s: &mut App) {
     if s.screens.chat.beside.step != step {
         s.screens.chat.beside.step = step;
         super::refresh(s);
+    }
+}
+
+/// Where the start of a bot at work stands, for its line in the list: known of the open one alone.
+pub(crate) fn start(s: &App, bot: &Bot) -> Option<&'static str> {
+    if !bot.working || s.open.as_ref() != Some(&bot.id) {
+        return None;
+    }
+    let b = &s.screens.chat.beside;
+    match (&b.step, &b.wait) {
+        (Some(Step::Starting(..)), _) | (None, Some(Wait::Waking(..))) => Some("Starting…"),
+        (Some(Step::Failed { free: Some(_), .. }), _) => Some("Waiting for a computer"),
+        (Some(Step::Failed { .. }), _) => Some("Couldn’t start"),
+        _ => None,
     }
 }
 
@@ -315,7 +342,7 @@ pub(super) fn view(s: &App, l: &Look) -> El {
     // On its own it takes the bot's whole place; while the bot works it stands for the step.
     let note = b.notice.as_ref();
     let (line, mood) = match (live, note) {
-        (Some(wait), note) => {
+        (Some(wait), note) if note.is_none_or(|n| n.stop.is_none()) => {
             if !matches!(b.hold, Hold::Shown(_)) {
                 return place.a11y_hidden();
             }
@@ -327,17 +354,19 @@ pub(super) fn view(s: &App, l: &Look) -> El {
             }
             (line, turn::mood(wait, b.stirred))
         }
-        (None, Some(n)) => {
+        // A bot that stopped says so in place of a wait, too: nothing comes until somebody ends it.
+        (_, Some(n)) => {
             let line = Line {
                 words: n.label.clone(),
                 name: format!("note.{}", n.at),
                 whole: true,
                 tone: n.tone,
+                act: n.stop.as_ref().filter(|stop| stop::ends(s, stop)).map(|_| Act::Stop),
                 ..Line::default()
             };
             (line, if n.tone == Tone::Danger { Mood::Error } else { Mood::Idle })
         }
-        (None, None) => return place.a11y_hidden(),
+        (_, None) => return place.a11y_hidden(),
     };
     let bot = open_bot(s);
     // The face comes softly into the room that was kept for it.
@@ -400,12 +429,13 @@ fn said(b: &Beside, line: &Line, l: &Look) -> El {
 fn action(b: &Beside, act: &Act, l: &Look) -> El {
     let t = l.t;
     let label = match act {
-        Act::Again(0) => "Try again".into(),
-        Act::Again(left) => format!("Try again · {left}s"),
+        Act::Again => "Try again".into(),
         Act::Restart => "Restart bot".into(),
         Act::Models => "Connect".to_string(),
+        Act::Stop => stop::OPEN.into(),
     };
     let models = *act == Act::Models;
+    let stop = *act == Act::Stop;
     let restart = *act == Act::Restart;
     let font = theme::md().features("'tnum' 1");
     text(label.clone())
@@ -416,6 +446,9 @@ fn action(b: &Beside, act: &Act, l: &Look) -> El {
         .label(label)
         .disabled(b.busy)
         .on_press(move |s: &mut App, tx: &mut Tx| {
+            if stop {
+                return stop::open(s, tx);
+            }
             if models {
                 return go(s, Place::Settings(Default::default()), tx);
             }

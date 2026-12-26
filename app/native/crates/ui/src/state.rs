@@ -77,6 +77,21 @@ impl State {
         crate::screens::bot(self);
     }
 
+    /// Another chat, in the place of one that is gone from the list.
+    pub(crate) fn next_chat(&mut self) {
+        let shown = crate::shell::order::shown(self);
+        let first = shown.first().copied().or(self.bots.first());
+        let first = first.map(|b| b.id.clone());
+        let listed = self.bots.iter().any(|b| Some(&b.id) == self.open.as_ref());
+        if let Some(bot) = first.filter(|_| !listed) {
+            // Nobody asked for it.
+            let hail = self.open.is_none();
+            self.show(bot.clone());
+            self.screens.chat.hail = hail;
+            self.send(Command::Open(bot));
+        }
+    }
+
     pub fn apply(&mut self, event: Event) {
         crate::screens::signin::heard(self, &event);
         crate::screens::trouble::heard(self, &event);
@@ -111,26 +126,14 @@ impl State {
                 crate::screens::chat::beside::asked(self, result);
             }
             Event::Bots(bots) => {
-                self.bots = bots;
+                self.bots = crate::screens::newbot::manage::listed(self, bots);
                 self.known = true;
                 let worn: Vec<_> = self.bots.iter().map(|b| b.picture.clone()).collect();
                 worn.into_iter().for_each(|p| self.meet(p));
                 crate::screens::chat::refresh(self);
             }
             Event::Opened(bot) if self.open.as_ref() != Some(&bot) => self.show(bot),
-            Event::NoChat => {
-                let shown = crate::shell::order::shown(self);
-                let first = shown.first().copied().or(self.bots.first());
-                let first = first.map(|b| b.id.clone());
-                let listed = self.bots.iter().any(|b| Some(&b.id) == self.open.as_ref());
-                if let Some(bot) = first.filter(|_| !listed) {
-                    // In the place of one that is gone, nobody asked for it.
-                    let hail = self.open.is_none();
-                    self.show(bot.clone());
-                    self.screens.chat.hail = hail;
-                    self.send(Command::Open(bot));
-                }
-            }
+            Event::NoChat => self.next_chat(),
             Event::Page {
                 bot,
                 messages,

@@ -1207,3 +1207,37 @@ fn a_press_beside_the_words_is_in_the_field() {
         );
     }
 }
+
+#[test]
+fn a_picture_shows_itself_before_it_goes() {
+    let (mut rt, sent) = chat(Vec::new());
+    let picture = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/page.jpg");
+    let other = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/handbook.pdf");
+    press(&mut rt, "composer");
+    rt.paste_content(
+        rune::ClipboardContent::default().with_files(vec![picture.into(), other.into()]),
+    );
+    rt.frame(0.1);
+    let shown = |rt: &Runtime<State>| {
+        let all = rt.elements();
+        let square = all
+            .iter()
+            .find(|e| e.label.as_deref() == Some("page.jpg"))
+            .map(|e| (e.rect[2], e.rect[3]));
+        (
+            square,
+            all.iter().any(|e| e.text.as_deref() == Some("page.jpg")),
+            all.iter()
+                .any(|e| e.text.as_deref() == Some("handbook.pdf")),
+        )
+    };
+    assert_eq!(shown(&rt), (Some((48.0, 48.0)), false, true));
+    press(&mut rt, "unattach.0");
+    assert_eq!(shown(&rt), (None, false, true));
+    press(&mut rt, "send");
+    let said = sent.try_iter().find_map(|c| match c {
+        Command::Send { say, .. } => Some(say),
+        _ => None,
+    });
+    assert_eq!(said.expect("it went").files.len(), 1);
+}

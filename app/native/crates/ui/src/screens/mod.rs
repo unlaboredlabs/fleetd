@@ -10,6 +10,7 @@ use crate::commands::{Command, On};
 pub mod cards;
 pub mod palette;
 mod part;
+pub mod stop;
 
 pub use part::{Act, Offer, Part, Place, go};
 

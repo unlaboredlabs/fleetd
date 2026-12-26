@@ -180,7 +180,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, look: Look) -> El {
     col()
         .w_full()
         .h_full()
-        .children(parts::stale(s, &look))
+        .children(parts::stale(s, cx, &look))
         .child(body)
 }
 

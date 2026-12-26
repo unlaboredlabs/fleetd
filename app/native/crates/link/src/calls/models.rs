@@ -9,7 +9,7 @@ use super::{Desk, Reading};
 use crate::conn::{CALL_TIMEOUT, CallError};
 use crate::json::{Json, Obj};
 use crate::model::{BotId, Trouble};
-use crate::shapes::PersonRef;
+use crate::shapes::{PersonRef, StopIn};
 use crate::wire::{Shape, Time, Wire};
 use crate::{names, wire};
 
@@ -276,6 +276,8 @@ wire! {
         until "until": Option<Time>,
         check "checkAt": Option<Time>,
         message "message": Option<String>,
+        /// No limit that resets: only a person ends it.
+        stop "stop": Option<StopIn>,
     }
 
     Available = "AiModelsGetOutput" { can_edit "canEdit": bool, companies "companies": Vec<Offers>, next "next": Option<String> }
@@ -826,6 +828,11 @@ fn names_models(read: &Read) -> bool {
     matches!(read, Read::Picks(_) | Read::Catalog | Read::Available)
 }
 
+/// What a limit, or the end of one, changes.
+fn stands(read: &Read) -> bool {
+    matches!(read, Read::Accounts(_) | Read::Status(_) | Read::Usage)
+}
+
 /// What a company connected, or signed out, changes: its models come and go everywhere.
 fn names_accounts(read: &Read) -> bool {
     let accounts = matches!(read, Read::Accounts(_) | Read::Status(_) | Read::Usage);
@@ -949,10 +956,8 @@ impl super::Area for Area {
                 self.again(desk, names_models);
             }
             "people.changed" => self.again(desk, |r| matches!(r, Accounts(_))),
-            "thread.usage_limited" => self.again(desk, |r| matches!(r, Accounts(_) | Usage)),
-            _ if kind.starts_with("usage.") => {
-                self.again(desk, |r| matches!(r, Accounts(_) | Usage));
-            }
+            "thread.usage_limited" => self.again(desk, stands),
+            _ if kind.starts_with("usage.") => self.again(desk, stands),
             // A lead that fails after it started says so with no event of its own; a turn that completes clears it.
             "thread.failed" | "thread.completed" => {
                 let bot = bot();

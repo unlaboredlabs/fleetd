@@ -22,7 +22,7 @@ use crate::kit::Selects as _;
 use crate::kit::{self, Kind, Toast, dot};
 use crate::screens::chat::{blocks, bubble, waiting};
 use crate::screens::settings::{self, Page};
-use crate::screens::{Place, files, go, sessions};
+use crate::screens::{Place, files, go, sessions, stop};
 use crate::theme::{self, QUICK, Weight, radius};
 use crate::words;
 
@@ -451,7 +451,8 @@ fn screen(look: &Look, bot: &BotId, x: &Session) -> El {
         .child(row().gap(4.0).items_center().child(quiet(look, "Open screen")).child(icon(&icons::ARROW_UP_RIGHT, 15.0, t.quiet)))
 }
 
-fn working(look: &Look, id: &str, name: &str) -> El {
+fn working(look: &Look, id: &str, name: &str, paused: bool) -> El {
+    let (glyph, color) = if paused { (&icons::CIRCLE_PAUSE, look.t.quiet) } else { (&icons::CIRCLE_DASHED, look.t.success) };
     row()
         .key(format!("simple.{id}"))
         .role("listitem")
@@ -460,7 +461,7 @@ fn working(look: &Look, id: &str, name: &str) -> El {
         .gap(12.0)
         .py(8.0)
         .items_start()
-        .child(icon(&icons::CIRCLE_DASHED, 17.0, look.t.success).mt(3.0))
+        .child(icon(glyph, 17.0, color).mt(3.0))
         .child(body(look, name, theme::body()).grow(1.0).shrink())
 }
 
@@ -561,18 +562,28 @@ pub fn view(s: &App, cx: &mut Cx<App>, look: Look, width: f32) -> El {
     }
     let section = |key: &str| col().key(format!("simple.{key}")).w_full().items_start();
     let mut first = true;
-    let count = asks.len() + screens.len();
-    if count > 0 {
-        let sending = s.messages.iter().any(|m| m.mine && m.seq == 0 && m.failed.is_none());
-        let words = if count > 1 { format!("Needs you ({count})") } else { "Needs you".into() };
-        let head = row()
+    let stop = stop::of(s, bot);
+    let wants = |words: String| {
+        row()
             .role("heading")
             .label(words.clone())
             .items_center()
             .gap(8.0)
             .mb(8.0)
             .child(dot(t.warning, 8.0))
-            .child(text(words).font(theme::md().strong().lh(20.7)).color(t.warning));
+            .child(text(words).font(theme::md().strong().lh(20.7)).color(t.warning))
+    };
+    if let Some(stop) = stop {
+        let line = title(&look, stop.line.clone()).mt(4.0);
+        let way = stop::way(s, cx, "simple.stopped.open", stop).map(|el| el.h(28.0));
+        all.push(section("stopped").role("status").child(wants("Stopped".into())).child(line).children(way));
+        first = false;
+    }
+    let count = asks.len() + screens.len();
+    if count > 0 {
+        let sending = s.messages.iter().any(|m| m.mine && m.seq == 0 && m.failed.is_none());
+        let words = if count > 1 { format!("Needs you ({count})") } else { "Needs you".into() };
+        let head = wants(words);
         let asks = asks.into_iter().map(|r| request(s, &look, bot, r, !live || sending));
         let screens = screens.into_iter().map(|x| screen(&look, bot, x));
         let rows = asks.chain(screens).enumerate().map(|(i, el)| el.mt(if i == 0 { 4.0 } else { 24.0 }));
@@ -580,8 +591,9 @@ pub fn view(s: &App, cx: &mut Cx<App>, look: Look, width: f32) -> El {
         first = false;
     }
     if let Some(orders) = orders.filter(|o| !o.is_empty()) {
-        let rows = orders.iter().map(|(id, name)| working(&look, id, name));
-        all.push(section("orders").child(heading(&look, first, "In progress")).children(rows));
+        let rows = orders.iter().map(|(id, name)| working(&look, id, name, stop.is_some()));
+        let words = if stop.is_some() { "Paused" } else { "In progress" };
+        all.push(section("orders").child(heading(&look, first, words)).children(rows));
         first = false;
     }
     let next = upcoming(coming.unwrap_or_default());

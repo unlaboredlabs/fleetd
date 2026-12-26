@@ -102,15 +102,14 @@ fn stronger(a: Dot, b: Dot) -> Dot {
     }
 }
 
-/// The ones that wait on the person first, then the newest; or by name. While the pointer is over the list its rows
+/// The newest first, as in today's app; or by name. While the pointer is over the list its rows
 /// stay where they were, one from elsewhere after them, so that none moves away under a press.
 fn sort(shell: &Shell, rows: &mut [(&Bot, &str)]) {
     if shell.by_name {
         rows.sort_by_cached_key(|(b, _)| (b.title.to_lowercase(), b.id.clone()));
     } else {
         rows.sort_by(|(a, _), (b, _)| {
-            (b.waits().cmp(&a.waits()))
-                .then(b.at.cmp(&a.at))
+            (b.at.cmp(&a.at))
                 .then_with(|| a.title.cmp(&b.title))
                 .then_with(|| a.id.cmp(&b.id))
         });
@@ -173,7 +172,7 @@ mod tests {
     }
 
     #[test]
-    fn pins_then_who_waits_then_the_newest_then_each_section() {
+    fn pins_then_the_newest_then_each_section() {
         let mut s = State {
             bots: vec![
                 bot("a", 1),
@@ -186,12 +185,15 @@ mod tests {
         };
         assert_eq!(said(&s), "b d c e a");
         s.bots[4].blocked = true;
-        assert_eq!(said(&s), "e b d c a");
-        s.bots[4].blocked = false;
         s.bots[0].needs_you = true;
+        assert_eq!(
+            said(&s),
+            "b d c e a",
+            "one that waits on you keeps its place"
+        );
         s.bots[2].pin = Some(1);
         s.bots[3].pin = Some(0);
-        assert_eq!(said(&s), "^d ^c a b e");
+        assert_eq!(said(&s), "^d ^c b e a");
         let section = |id: &str, name: &str, bots: &[&str]| Section {
             id: id.into(),
             name: name.into(),

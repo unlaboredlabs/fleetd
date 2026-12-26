@@ -6,6 +6,9 @@ use crate::model::{Bot, BotId};
 use crate::shapes::{ChatState, MessageIn, ProjectIn, Request, State, Who};
 use crate::wire;
 
+/// A bot at work whose newest line says no more.
+pub const WORKING: &str = "Working…";
+
 wire! {
     /// A chat's newest line, without who wrote it.
     Latest = "" {
@@ -41,6 +44,10 @@ wire! {
         seen "seen": Option<u64>,
         running "running": u32,
         blocked "blocked": Option<String>,
+        /// Changes ready for this team to merge; a row kept by an earlier version says nothing of them.
+        to_merge "toMerge": Option<u32>,
+        /// Its model account stops it: what to do about it.
+        stopped "stopped": Option<String>,
         latest "latest": Option<Latest>,
     }
 }
@@ -67,6 +74,8 @@ impl Row {
             seen: None,
             running: 0,
             blocked: None,
+            to_merge: None,
+            stopped: None,
             latest: None,
         }
     }
@@ -86,6 +95,8 @@ impl Row {
         self.needs_you = c.needs_you;
         self.needs = c.needs;
         self.status = c.status.map(|s| s.line).filter(|s| !s.is_empty());
+        self.to_merge = c.to_merge;
+        self.stopped = c.notice.and_then(|n| n.stop).map(|s| s.line);
     }
 
     pub fn json(&self) -> String {
@@ -107,6 +118,8 @@ impl Row {
             .maybe(self.status.as_deref(), |o, v| o.str("status", v))
             .maybe(self.seen, |o, v| o.num("seen", v))
             .maybe(self.blocked.as_deref(), |o, v| o.str("blocked", v))
+            .num("toMerge", self.to_merge.unwrap_or(0).into())
+            .maybe(self.stopped.as_deref(), |o, v| o.str("stopped", v))
             .raw("working", "false")
             .raw("running", "0")
             .maybe(self.latest.as_ref(), |o, l| {
@@ -147,7 +160,13 @@ impl Row {
                 .needs
                 .as_ref()
                 .is_none_or(|ids| me.is_none_or(|me| ids.iter().any(|id| id == me)));
-        let wants = want(&open).or_else(|| {
+        let stopped = || {
+            self.stopped
+                .as_ref()
+                .map(|line| ("Stopped:".into(), line.clone()))
+        };
+        let mine = stopped().filter(|_| needs_reply).or_else(|| want(&open));
+        let wants = mine.or_else(|| {
             needs_reply.then(|| {
                 let words = if requests.is_some() {
                     "Waiting for your reply"
@@ -158,8 +177,16 @@ impl Row {
             })
         });
         let needs_you = wants.is_some();
+        let merges = match self.to_merge.unwrap_or(0) {
+            0 => None,
+            1 => Some((String::new(), "A change to merge".into())),
+            n => Some((String::new(), format!("{n} changes to merge"))),
+        };
         let blocked = self.blocked.as_deref().map(first_line);
-        let (lead, text) = wants
+        // Stopped by what somebody else has to do, it says so in place of what it wants from this person.
+        let (lead, text) = stopped()
+            .or(wants)
+            .or(merges)
             .or_else(|| {
                 blocked.map(|why| match why {
                     "" => (String::new(), "Blocked".into()),
@@ -179,6 +206,8 @@ impl Row {
             working: self.working,
             agents: self.running,
             needs_you,
+            merges: self.to_merge.unwrap_or(0),
+            stopped: self.stopped.is_some(),
             blocked: blocked.is_some(),
             unread: self.seen.is_some_and(|seen| self.last_seq > seen) as u32,
             preview: text,
@@ -200,7 +229,7 @@ impl Row {
     /// The line of a bot nothing waits on.
     fn line(&self, people: &impl People) -> String {
         if self.working {
-            return "Working…".into();
+            return WORKING.into();
         }
         if let Some(status) = &self.status {
             return status.clone();
@@ -405,6 +434,45 @@ mod tests {
             r#""kind":"secret","text":"","secureInput":{"label":"L","site":{"name":"Visa"},"signIn":{}}"#,
         ));
         assert_eq!(said(&row, Some(&open)), one("Sign in:", "Visa"));
+    }
+
+    #[test]
+    fn a_change_to_merge_waits_and_a_stopped_bot_says_what_to_do() {
+        let state = |more: &str| {
+            let json = format!(
+                r#"{{"projectRef":{{"machineId":"m","projectId":"p"}},"lastSeq":7,"needsYou":false{more}}}"#
+            );
+            ChatState::wire(Json::parse_str(&json).unwrap()).unwrap()
+        };
+        let mut row = row();
+        row.latest = Some(lineless(7));
+        row.chat(state(r#","toMerge":1"#));
+        let bot = row.show(&Nobody, None, None);
+        assert_eq!((bot.waits(), &*bot.preview), (true, "A change to merge"));
+        row.chat(state(r#","toMerge":3"#));
+        assert_eq!(said(&row, None).1, "3 changes to merge");
+        row.blocked = Some("No machine".into());
+        assert_eq!(said(&row, None).1, "3 changes to merge");
+        row.blocked = None;
+
+        let stop = r#""waitEndedNotice":{"label":"No credit left","tone":"danger","at":"2026-12-25T10:00:00Z","stop":{"line":"Add credit to go on"}}"#;
+        row.chat(state(&format!(",{stop}")));
+        let bot = row.show(&Nobody, None, None);
+        assert_eq!(
+            (&*bot.preview_lead, &*bot.preview),
+            ("Stopped:", "Add credit to go on")
+        );
+        assert!(!bot.waits() && bot.stopped, "somebody else has to end it");
+        let back = Row::wire(Json::parse_str(&row.json()).unwrap()).unwrap();
+        assert_eq!(back.stopped, row.stopped);
+        row.needs_you = true;
+        assert!(row.show(&Nobody, None, None).needs_you);
+        row.chat(state(""));
+        assert_eq!(
+            said(&row, None),
+            (String::new(), "2 agents working".into()),
+            "it goes on"
+        );
     }
 
     #[test]

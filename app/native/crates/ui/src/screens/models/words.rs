@@ -476,7 +476,8 @@ pub fn pauses(usage: &[Paused], now: Now) -> Vec<(String, String)> {
     let mut all = Vec::new();
     for m in usage {
         for a in m.accounts.iter().filter(|a| a.of.workspace()) {
-            if a.breaker.state != BreakerState::Open {
+            // One only a person can end is no pause: the key's failed test says it, and Resume would only fail again.
+            if a.breaker.state != BreakerState::Open || a.breaker.stop.is_some() {
                 continue;
             }
             let until = a.breaker.until.or(a.breaker.check);

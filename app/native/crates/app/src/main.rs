@@ -1,7 +1,8 @@
 //! The program: windows, menus, wiring. Each other concern is a file of its own, with one line in `main`.
 
-// Four files may: the handler that writes down a crash in a driver or a system library (crash/signal.rs), and the three
-// that ask a Mac for a finger (touch_id.rs), for a decoder (films.rs) and for a web view (report.rs).
+// Five files may: the handler that writes down a crash in a driver or a system library (crash/signal.rs), the one that
+// opens Linux's keyboard libraries (keyboard.rs), and the three that ask a Mac for a finger (touch_id.rs), for a decoder
+// (films.rs) and for a web view (report.rs).
 #![deny(unsafe_code)]
 
 mod crash;
@@ -9,6 +10,8 @@ mod desktop;
 mod dirs;
 #[cfg(target_os = "macos")]
 mod films;
+#[cfg(target_os = "linux")]
+mod keyboard;
 #[cfg(target_os = "macos")]
 mod report;
 #[cfg(target_os = "macos")]
@@ -43,6 +46,8 @@ fn main() {
         return;
     }
     rune::fast_exit(last);
+    #[cfg(target_os = "linux")]
+    keyboard::prepare();
     // Made before the first frame, so a screen can already ask; the link takes what waits once it runs.
     let (tell, commands) = channel();
     let mut commands = Some(commands);

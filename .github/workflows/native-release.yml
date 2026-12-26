@@ -67,7 +67,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
       - run: rustup toolchain install
       - if: runner.os == 'Linux'
-        run: sudo apt-get update -q && sudo apt-get install -qy squashfs-tools
+        run: sudo apt-get update -q && sudo apt-get install -qy squashfs-tools libxkbcommon-x11-0
       # Rune, with our changes on it: its licence is read there.
       - run: ./rune.sh
       - run: release/licences.py ${{ matrix.target }} > "$RUNNER_TEMP/licences.txt"

@@ -4,7 +4,6 @@
 use std::time::Duration;
 
 use link::calls::pulls::{Pull, Row};
-use link::model::Conn;
 use rune::{
     Cx, El, GrowthSpec, Key, PointerPress, ScrollSpec, Side, Tx, col, el, row, text,
 };
@@ -16,6 +15,7 @@ use crate::State as App;
 use crate::glyph::{Glyph, glyph};
 use crate::icons::{self, icon};
 use crate::kit::{self, Button, Kind, Menu, button, dot, item};
+use crate::screens::trouble;
 use crate::theme::{self, QUICK, Theme, Weight, radius};
 
 const LIST: &str = "pulls";
@@ -25,14 +25,14 @@ const REST: Duration = Duration::from_millis(80);
 pub fn view(s: &App, cx: &Cx<App>, look: Look) -> El {
     let t = look.t;
     let p = &s.screens.pulls;
-    let live = matches!(s.conn, Conn::Live { .. });
+    let lost = trouble::lost(s, cx);
     let page = col().w_full().h_full();
     let held = s.open.as_ref().and_then(|b| p.bots.get(b));
     let Some(held) = held.filter(|h| h.read) else {
-        return page.child(if live {
-            skeleton(t)
-        } else {
+        return page.child(if lost {
             quiet(t, "Pull requests show once you’re connected.")
+        } else {
+            skeleton(t)
         });
     };
     if held.failed.is_some() && held.rows.is_empty() {
@@ -50,7 +50,7 @@ pub fn view(s: &App, cx: &Cx<App>, look: Look) -> El {
             .child(text(words.to_string()).font(theme::xs()).color(t.text))
     };
     let page = page
-        .children((!live).then(|| line("Not live: reconnecting").role("status")))
+        .children(lost.then(|| line("Not live: reconnecting").role("status")))
         .children(host(held, cx))
         .children(held.train_failed.then(|| {
             let again = button(cx, "pulls.train.retry", "Retry", Kind::Quiet, retry);
