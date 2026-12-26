@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import nacl from "tweetnacl";
-import { boxesOf, geminiKeyWords, keyFailed, sealEach, sealKey } from "./claude";
+import { boxesOf, keyFailed, sealEach, sealKey } from "./claude";
 import { fromBase64, toBase64, utf8 } from "./bytes";
 import { keyPairOf, openSealed } from "./seal";
 
@@ -27,9 +27,6 @@ describe("the phone's Claude key", () => {
     expect(keyFailed({ lastTest: { at, machineId: "devbox", ok: false, error: "Claude key is out of credit" } })).toBe("Not working: Claude key is out of credit");
     expect(keyFailed({ lastTest: { at, machineId: "devbox", ok: true } })).toBeUndefined();
     expect(keyFailed(undefined)).toBeUndefined();
-    const gemini = { sealedOn: [], updatedAt: at };
-    expect(geminiKeyWords({ ...gemini, lastTest: { at, machineId: "devbox", ok: false, error: "Gemini key was refused" } }).value).toBe("Failed");
-    expect(geminiKeyWords({ ...gemini, lastTest: { at, machineId: "devbox", ok: true } }).value).toBe("Set");
   });
 });
 

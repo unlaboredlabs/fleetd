@@ -397,10 +397,9 @@ export function TurnSteps({ route }: ChatInfoProps<"TurnSteps">) {
   );
 }
 
-/** Try again: the start's waiting try goes now. A tap that started nothing says why beside it (tryAgainNote). */
-function TryAgain({ chatKey }: { chatKey: Key }) {
+/** Something to tap beside the line, and what it came to under it. */
+function Act({ label, busyLabel = label, hears, run }: { label: string; busyLabel?: string; hears?: string; run: () => Promise<string | undefined> }) {
   const t = useTheme();
-  const session = useSession();
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string>();
   // VoiceOver hears it as Android's live region does.
@@ -409,19 +408,20 @@ function TryAgain({ chatKey }: { chatKey: Key }) {
     <>
       <Pressable
         accessibilityRole="button"
+        accessibilityLabel={hears}
         disabled={busy}
         hitSlop={space.sm}
         onPress={() => {
           haptics.tap();
           setBusy(true);
           setNote(undefined);
-          void tryAgainNow(() => session.call("chat_start_now", { projectRef: refOf(chatKey) })).then((said) => {
+          void run().then((said) => {
             setNote(said);
             setBusy(false);
           });
         }}
       >
-        <Text style={[type.subhead, styles.act, { color: busy ? t.secondary : t.label }]}>Try again</Text>
+        <Text style={[type.subhead, styles.act, { color: busy ? t.secondary : t.label }]}>{busy ? busyLabel : label}</Text>
       </Pressable>
       {note === undefined ? null : (
         <Text style={[type.subhead, { color: t.secondary }]} accessibilityLiveRegion="polite">
@@ -432,38 +432,16 @@ function TryAgain({ chatKey }: { chatKey: Key }) {
   );
 }
 
+/** Try again: the start's waiting try goes now. A tap that started nothing says why beside it (tryAgainNote). */
+function TryAgain({ chatKey }: { chatKey: Key }) {
+  const session = useSession();
+  return <Act label="Try again" run={() => tryAgainNow(() => session.call("chat_start_now", { projectRef: refOf(chatKey) }))} />;
+}
+
 /** Restart Lead, beside a start that never came, and what it came to. */
 function RestartLead({ chatKey }: { chatKey: Key }) {
-  const t = useTheme();
   const session = useSession();
-  const [busy, setBusy] = useState(false);
-  const [note, setNote] = useState<string>();
-  useAnnounceChange(note);
-  return (
-    <>
-      <Pressable
-        accessibilityRole="button"
-        disabled={busy}
-        hitSlop={space.sm}
-        onPress={() => {
-          haptics.tap();
-          setBusy(true);
-          setNote(undefined);
-          void restartLead(session, refOf(chatKey)).then((r) => {
-            setNote(restartNote(r));
-            setBusy(false);
-          });
-        }}
-      >
-        <Text style={[type.subhead, styles.act, { color: busy ? t.secondary : t.label }]}>Restart Bot</Text>
-      </Pressable>
-      {note === undefined ? null : (
-        <Text style={[type.subhead, { color: t.secondary }]} accessibilityLiveRegion="polite">
-          {note}
-        </Text>
-      )}
-    </>
-  );
+  return <Act label="Restart Bot" run={async () => restartNote(await restartLead(session, refOf(chatKey)))} />;
 }
 
 /**
@@ -471,38 +449,16 @@ function RestartLead({ chatKey }: { chatKey: Key }) {
  * outcome in one line under it: how many paused agents were sent "continue", or a refusal in the hub's own words.
  */
 function ResumeUsage({ machineId }: { machineId: string }) {
-  const t = useTheme();
   const session = useSession();
   const foundName = useHubSelect((s) => s.machines.find((m) => m.machineId === machineId)?.name);
   const name = machineId === RUNNER_ID ? FLEETD_COMPUTERS : (foundName ?? machineId);
-  const [busy, setBusy] = useState(false);
-  const [note, setNote] = useState<string>();
-  useAnnounceChange(note);
   return (
-    <>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={`Resume ${name}: end its pause for usage limits now`}
-        disabled={busy}
-        hitSlop={space.sm}
-        onPress={() => {
-          haptics.tap();
-          setBusy(true);
-          setNote(undefined);
-          void session.call("usage_resume", { machineId }).then((r) => {
-            setNote(resumeNote(name, r));
-            setBusy(false);
-          });
-        }}
-      >
-        <Text style={[type.subhead, styles.act, { color: busy ? t.secondary : t.label }]}>{busy ? "Resuming…" : "Resume"}</Text>
-      </Pressable>
-      {note === undefined ? null : (
-        <Text style={[type.subhead, { color: t.secondary }]} accessibilityLiveRegion="polite">
-          {note}
-        </Text>
-      )}
-    </>
+    <Act
+      label="Resume"
+      busyLabel="Resuming…"
+      hears={`Resume ${name}: end its pause for usage limits now`}
+      run={async () => resumeNote(name, await session.call("usage_resume", { machineId }))}
+    />
   );
 }
 
