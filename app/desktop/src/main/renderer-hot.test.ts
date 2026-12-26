@@ -21,10 +21,17 @@ const RUNNING: Running = { version: "0.9.232+20261209.2fe7855", contract: CONTRA
  * A signed bundle of `version` whose page says `text`, as the release publishes it; a sequenced one (format 2) with
  * `generation`.
  */
-const bundle = (version: string, text: string, contract = CONTRACT, seq?: { generation: number; electron?: string }) => {
+const bundle = (
+  version: string,
+  text: string,
+  contract = CONTRACT,
+  seq?: { generation: number; electron?: string },
+  extra: ReadonlyArray<readonly [string, Uint8Array]> = [],
+) => {
   const entries = [
     ["index.html", Buffer.from(`<html>${text}</html>`)],
     [`assets/index-${sha256(text).slice(0, 8)}.js`, Buffer.from(`render(${JSON.stringify(text)})`)],
+    ...extra,
   ] as const;
   const archive = pack(entries);
   const payload: Payload = {
@@ -170,6 +177,16 @@ describe("renderer hot updates", () => {
     t.feed.rollout = { builds: [{ appVersion: b.payload.version, pulledAt: "2026-12-09T16:30:00Z" }] };
     await hot.check();
     expect(hot.version()).toBeNull();
+  });
+
+  it("serves an svg asset from a bundle with image/svg+xml", async () => {
+    const t = setup();
+    const { hot } = t.open();
+    const b = bundle("0.9.233+20261209.abcdef0", "svg", CONTRACT, undefined, [["assets/antigravity-12345678.svg", Buffer.from("<svg/>")]]);
+    t.publish(b);
+    await hot.check();
+    const response = await hot.serve("app://fleetd/assets/antigravity-12345678.svg");
+    expect(response?.headers.get("content-type")).toBe("image/svg+xml");
   });
 });
 
