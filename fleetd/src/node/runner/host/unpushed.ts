@@ -173,14 +173,15 @@ export function cmdlineMatchesCheck(args: string[], checkCmd: string, waitCmd?: 
   return false;
 }
 
-function isLiveCheckPid(pid: number, marker: string, prePush: PrePushConfig | undefined): boolean {
+function isLiveCheckPid(pid: number, marker: string, prePush: () => PrePushConfig | undefined): boolean {
   if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) return false;
   if (process.platform === "linux") {
     const st = statOf(pid);
     if (!st || st.zombie) return false;
     if (procHasMarker(pid, marker)) return true;
     const args = procCmdline(pid);
-    if (prePush?.check && cmdlineMatchesCheck(args, prePush.check, prePush.wait)) return true;
+    const declared = prePush();
+    if (declared?.check && cmdlineMatchesCheck(args, declared.check, declared.wait)) return true;
     const joined = args.join(" ");
     return joined.includes("check.sh") || joined.includes("fleetd-heavy") || joined.includes("fleetd-check-slot");
   }
@@ -192,9 +193,10 @@ function isLiveCheckPid(pid: number, marker: string, prePush: PrePushConfig | un
   }
 }
 
+/** The check whose pid is recorded in `gitDir`, while it runs; `prePush` is asked for only then. */
 export function recordedCheck(
   gitDir: string,
-  prePush: PrePushConfig | undefined,
+  prePush: () => PrePushConfig | undefined,
   sessionPid: number,
   marker: string,
 ): RunningCheck | undefined {
@@ -203,7 +205,8 @@ export function recordedCheck(
     try {
       const pid = Number.parseInt(readFileSync(pidPath, "utf8").trim(), 10);
       if (pid !== sessionPid && isLiveCheckPid(pid, marker, prePush)) {
-        if (prePush?.wait) return { kind: "wait_cmd", pid, command: prePush.wait };
+        const wait = prePush()?.wait;
+        if (wait) return { kind: "wait_cmd", pid, command: wait };
         return { kind: "pids", pids: [pid] };
       }
     } catch {}
@@ -219,7 +222,7 @@ export function findRunningCheck(
   sessionPid: number,
   marker: string,
 ): RunningCheck | undefined {
-  const recorded = recordedCheck(gitDir, prePush, sessionPid, marker);
+  const recorded = recordedCheck(gitDir, () => prePush, sessionPid, marker);
   if (recorded) return recorded;
   if (prePush?.check && process.platform === "linux") {
     const found: number[] = [];

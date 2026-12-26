@@ -691,9 +691,25 @@ test("the newest writer cannot release scratch still used by a live intermediate
 test.each(["timer", "idle", "remove"])("an attached worker MCP server does not block writer cleanup (%s)", async (mode) => {
   const kit = await nodeKit();
   const sessionId = "devbox-mcp";
+  // Each idle session is asked every minute whether its check still runs: never on the node's one thread.
+  const onThread: string[] = [];
+  const spies: { mockRestore(): void }[] = [];
   try {
     await kit.launch(sessionId, "one");
     await until("the writer with its MCP server", kit.done(sessionId, "one"));
+    const { cwd } = kit.service.store.session(sessionId)!.local;
+    // Its last check is over.
+    const ended = Bun.spawn(["true"]);
+    await ended.exited;
+    writeFileSync(join(git(cwd, "rev-parse", "--absolute-git-dir").stdout.trim(), CHECK_PID_FILE), `${ended.pid}\n`);
+    const slow = [join(cwd, ".git"), join(cwd, ".fleetd/pre-push.json")];
+    for (const name of ["readFileSync", "statSync", "existsSync"] as const) {
+      const real = fs[name] as (...args: unknown[]) => unknown;
+      spies.push(spyOn(fs as unknown as Record<string, (...args: unknown[]) => unknown>, name).mockImplementation((...args) => {
+        if (slow.includes(String(args[0]))) onThread.push(`${name} ${args[0]}`);
+        return real(...args);
+      }));
+    }
     expect(kit.service.store.session(sessionId)?.local.pid).toBeDefined();
     if (mode === "timer") {
       const clock = spyOn(Date, "now").mockReturnValue(Date.now() + 11 * 60_000);
@@ -709,7 +725,9 @@ test.each(["timer", "idle", "remove"])("an attached worker MCP server does not b
     }
     expect((await kit.call("stop", { sessionId, removeWorktree: true })).result).toEqual({ ok: { kind: "done" } });
     expect(existsSync(kit.scratch(sessionId))).toBe(false);
+    expect(onThread).toEqual([]);
   } finally {
+    for (const spy of spies) spy.mockRestore();
     await kit.service.stopAll();
     kit.home.done();
   }
