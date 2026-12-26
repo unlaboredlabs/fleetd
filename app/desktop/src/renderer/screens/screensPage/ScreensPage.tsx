@@ -11,14 +11,14 @@ import { useState, type ReactNode } from "react";
 import { Button, EmptyState, FrameTitle, Text, Truncate } from "../../ui";
 import { useData, useDataLayer } from "../../src/data/react";
 import { useNow } from "../live/clock";
-import { navigate } from "../shell/navigation";
+import { navigate, useHref } from "../shell/navigation";
 import type { ProjectKey } from "../shell/routes";
 import { setControl } from "../sessions/live";
 import { SessionView } from "../sessions/SessionView";
 import { isLive } from "../sessions/model";
 import { NEW_SCREEN, openNewScreen } from "../sessions/NewScreen";
 import { placeLine, split, useScreens, useThumbFeed, type PageScreen } from "./data";
-import { Doing, Meta, openHref, openRoute, Thumb } from "./parts";
+import { Doing, Meta, openRoute, Thumb } from "./parts";
 import s from "./page.module.css";
 
 export function ScreensPage({ open }: { open: { project: ProjectKey; session: string } | null }) {
@@ -118,14 +118,15 @@ function Group({ title, count, tone, children }: { title: string; count: number;
 
 /** One that asks for you: its picture at a size to read, why it asks, and Take over beside it, which takes control and opens it. */
 function AskingRow({ screen: p, now }: { screen: PageScreen; now: number }) {
+  const href = useHref();
   const layer = useDataLayer();
   return (
     <div className={s.asking} data-state={p.x.state}>
-      <a className={s.askingPic} href={openHref(p)} aria-label={`Open ${p.x.purpose}`}>
+      <a className={s.askingPic} href={href(openRoute(p))} aria-label={`Open ${p.x.purpose}`}>
         <Thumb screen={p} />
       </a>
       <div className={s.askingText}>
-        <a className={s.titleLink} href={openHref(p)}>
+        <a className={s.titleLink} href={href(openRoute(p))}>
           <Truncate size="md" strong expand="none">
             {p.x.purpose}
           </Truncate>
@@ -156,8 +157,9 @@ function AskingRow({ screen: p, now }: { screen: PageScreen; now: number }) {
 
 /** A live one: whose it is and where it runs over its picture; what it is for, its state and who has it, and what its agent did last. */
 function Tile({ screen: p, now }: { screen: PageScreen; now: number }) {
+  const href = useHref();
   return (
-    <a className={s.tile} href={openHref(p)} data-state={p.x.state}>
+    <a className={s.tile} href={href(openRoute(p))} data-state={p.x.state}>
       <span className={s.label}>
         <Text size="xs" tone="quiet">
           {p.project.title}
@@ -208,8 +210,9 @@ function Recent({ recent, now }: { recent: readonly PageScreen[]; now: number })
 
 /** An ended one, as a row: what it was for, then how it ended, who, where and when. */
 function RecentRow({ screen: p, now }: { screen: PageScreen; now: number }) {
+  const href = useHref();
   return (
-    <a className={s.recentRow} href={openHref(p)} data-state={p.x.state}>
+    <a className={s.recentRow} href={href(openRoute(p))} data-state={p.x.state}>
       <Thumb screen={p} className={s.small} />
       <span className={s.recentText}>
         <Truncate size="md" expand="none" className={s.purposeEnded}>

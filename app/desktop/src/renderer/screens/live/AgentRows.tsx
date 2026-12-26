@@ -9,15 +9,14 @@ import { useDataIf } from "../../src/data/react";
 import { StateGlyph, Text, Tooltip, cx, type GlyphState } from "../../ui";
 import { phaseOf } from "../../../shared/glyph";
 import { ranName, wholeId } from "../../../shared/modelLabel";
-import { panelRoute, toHash } from "../shell/routes";
+import { useHref } from "../shell/navigation";
+import { panelRoute } from "../shell/routes";
 import { useNow } from "./clock";
 import { useSteadyLine } from "./parts";
 import { AgentMark, PixelStrip } from "./PixelStrip";
 import { SPARK_COLS, sparkAt, type AgentGroup, type ProjectRef, type Strip, type StripAgent, stripPrs } from "./strip";
 import { waitedWords } from "./waits";
 import s from "./live.module.css";
-
-const agentHref = (project: ProjectRef, laneId: string | null): string => toHash(panelRoute(project, { tab: "agents", agent: laneId }));
 
 const GROUP_WORD: Readonly<Record<AgentGroup, string>> = { attention: "Needs attention", working: "Working", waiting: "Waiting" };
 
@@ -40,6 +39,8 @@ export const glyphOf = (a: StripAgent, thinking: boolean): GlyphState =>
 
 /** The agents a row each, opened in the island's card: the PRs they are on, a way to the panel's list, and the rows. */
 export function Lanes({ id, project, strip, onOpened }: { id: string; project: ProjectRef; strip: Strip; onOpened: () => void }) {
+  const href = useHref();
+  const agentHref = (laneId: string | null) => href(panelRoute(project, { tab: "agents", agent: laneId }));
   const prs = stripPrs(strip.prs);
   const groups = (["attention", "working", "waiting"] as const).map((g) => [g, strip.lanes.filter((a) => a.group === g)] as const).filter(([, l]) => l.length > 0);
   const skew = useDataIf((d) => d?.live.skewMs ?? 0);
@@ -52,16 +53,15 @@ export function Lanes({ id, project, strip, onOpened }: { id: string; project: P
             ? "Agents"
             : prs.map((part, i) => {
                 if (typeof part === "string") return <Fragment key={i}>{part}</Fragment>;
-                const href = toHash(panelRoute(project, { tab: "prs", pr: { repo: null, number: part } }));
                 return (
-                  <a key={i} className={s.pr} href={href} onClick={onOpened}>
+                  <a key={i} className={s.pr} href={href(panelRoute(project, { tab: "prs", pr: { repo: null, number: part } }))} onClick={onOpened}>
                     #{part}
                   </a>
                 );
               })}
         </Text>
         <Tooltip content="Open the agents list in the panel">
-          <a className={s.all} href={agentHref(project, null)} onClick={onOpened}>
+          <a className={s.all} href={agentHref(null)} onClick={onOpened}>
             All agents
           </a>
         </Tooltip>
@@ -70,13 +70,13 @@ export function Lanes({ id, project, strip, onOpened }: { id: string; project: P
         {groups.map(([g, list]) => (
           <Group key={g} label={GROUP_WORD[g]} count={list.length}>
             {list.map((a) => (
-              <LaneRow key={a.laneId} a={a} now={now} href={agentHref(project, a.laneId)} onOpened={onOpened} />
+              <LaneRow key={a.laneId} a={a} now={now} href={agentHref(a.laneId)} onOpened={onOpened} />
             ))}
           </Group>
         ))}
         {strip.more > 0 ? (
           <Tooltip content="The board lists only so many: the panel's agents list has them all">
-            <a className={s.more} href={agentHref(project, null)} onClick={onOpened}>
+            <a className={s.more} href={agentHref(null)} onClick={onOpened}>
               {strip.more} more {strip.more === 1 ? "agent" : "agents"}
             </a>
           </Tooltip>

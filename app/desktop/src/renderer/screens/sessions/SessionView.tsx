@@ -23,8 +23,8 @@ import { ProfilePill } from "../agents/parts";
 import { useCommands } from "../palette";
 import { useNow } from "../live/clock";
 import { MiddleCut } from "../live/parts";
-import { navigate } from "../shell/navigation";
-import { listView, panelRoute, toHash, type ProjectKey } from "../shell/routes";
+import { navigate, useHref } from "../shell/navigation";
+import { listView, panelRoute, type ProjectKey } from "../shell/routes";
 import {
   actionLine,
   ASKED_AGAIN,
@@ -146,7 +146,7 @@ function PhoneWindow({ session, windowed }: { session: BrowserSession; windowed:
 function Head({ session: x, windowed, back, controls }: { session: BrowserSession; windowed: boolean; back: (() => void) | undefined; controls?: ReactNode }) {
   const now = useNow(isLive(x));
   const simple = useData((d) => d.projects[projectKey(x.projectRef)]?.simpleMode === true);
-  const agent = toHash(panelRoute(x.projectRef, { tab: "agents", agent: x.agent.laneId }));
+  const agent = useHref()(panelRoute(x.projectRef, { tab: "agents", agent: x.agent.laneId }));
   const filled = x.credentialsFilled === undefined ? "" : ` · ${String(x.credentialsFilled)} ${x.credentialsFilled === 1 ? "login" : "logins"} filled from 1Password`;
   const who =
     x.agent.role === undefined ? (

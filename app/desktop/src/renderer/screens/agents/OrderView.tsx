@@ -7,7 +7,8 @@ import { CallError } from "../../src/data/queries";
 import { useToolQuery } from "../../src/data/react";
 import { settled } from "../../src/data/store";
 import { EmptyState, Text, Truncate } from "../../ui";
-import { panelRoute, toHash, type ProjectKey } from "../shell/routes";
+import { useHref } from "../shell/navigation";
+import { panelRoute, type ProjectKey } from "../shell/routes";
 import { STATE_WORD } from "./model";
 import s from "./agents.module.css";
 
@@ -28,6 +29,7 @@ export const isOrderId = (id: string): boolean => /^W[1-9]\d*$/u.test(id);
 
 export function OrderView({ project, workstreamId }: { project: ProjectKey; workstreamId: string }) {
   const read = useToolQuery("order_get", { workstreamId });
+  const href = useHref();
   const out = read.data;
   if (out === undefined) {
     const gone = read.error instanceof CallError && read.error.error.code === "not_found";
@@ -46,7 +48,7 @@ export function OrderView({ project, workstreamId }: { project: ProjectKey; work
   const all = [...card.lanes, ...out.doneLanes].filter((l) => l.role !== "lead" && !seen.has(l.laneId) && Boolean(seen.add(l.laneId)));
   const working = all.filter((l) => !settled(l.status));
   const finished = all.filter((l) => settled(l.status));
-  const href = (l: AgentLane) => toHash(panelRoute(project, { tab: "agents", agent: l.taskId ?? l.laneId }));
+  const laneHref = (l: AgentLane) => href(panelRoute(project, { tab: "agents", agent: l.taskId ?? l.laneId }));
   const lanes = (title: string, list: readonly AgentLane[]) =>
     list.length === 0 ? null : (
       <div className={s.orderGroup}>
@@ -56,7 +58,7 @@ export function OrderView({ project, workstreamId }: { project: ProjectKey; work
         <ul className={s.orderList}>
           {list.map((l) => (
             <li key={l.laneId}>
-              <a className={s.orderRow} href={href(l)}>
+              <a className={s.orderRow} href={laneHref(l)}>
                 <Truncate size="sm" expand="none">
                   {l.title}
                 </Truncate>
@@ -105,7 +107,7 @@ export function OrderView({ project, workstreamId }: { project: ProjectKey; work
             <ul className={s.orderList}>
               {card.prs.map((pr) => (
                 <li key={`${pr.repo}#${String(pr.number)}`}>
-                  <a className={s.orderRow} href={toHash(panelRoute(project, { tab: "prs", pr: { repo: pr.repo, number: pr.number } }))}>
+                  <a className={s.orderRow} href={href(panelRoute(project, { tab: "prs", pr: { repo: pr.repo, number: pr.number } }))}>
                     <Text size="sm">{`PR #${String(pr.number)}`}</Text>
                     <Text size="xs" tone="quiet">
                       {repoText(pr.repo)}

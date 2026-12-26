@@ -11,7 +11,8 @@ import type { ProjectRef } from "../../../shared/contracts";
 import type { PrRow } from "../../../shared/contracts";
 import { Button, ContextMenu, ContextMenuCopy, ContextMenuItem, ContextMenuSeparator, Dot, Text, Tooltip, Truncate, VirtualList, cx, useArrivals, useArrived, useLeavers } from "../../ui";
 import { FoldLine, GroupLabel, ListNote, PanelEmpty, useFold } from "../panel/folds";
-import { panelRoute, toHash } from "../shell/routes";
+import { useHref } from "../shell/navigation";
+import { panelRoute, type Screen } from "../shell/routes";
 import { MergingNow, type MovingNow } from "../train/MergingNow";
 import { usePrAhead } from "./ahead";
 import { ChecksMark, HintText } from "./Bits";
@@ -23,8 +24,8 @@ import s from "./prs.module.css";
 const itemKey = (it: Item): string =>
   it.kind === "pr" ? `${it.row.repo}#${it.row.number}` : it.kind === "moving" ? `moving:${it.moving.prs.map((p) => p.changeId).join()}` : it.kind === "group" ? `group:${it.label}` : it.kind;
 
-export const prHref = (project: ProjectRef, row: Pick<PrRow, "repo" | "number">): string =>
-  toHash(panelRoute(project, { tab: "prs", pr: { repo: row.repo, number: row.number } }));
+export const prRoute = (project: ProjectRef, row: Pick<PrRow, "repo" | "number">): Screen =>
+  panelRoute(project, { tab: "prs", pr: { repo: row.repo, number: row.number } });
 
 /** Older PRs past these: read them, while it reads, and why the last read failed. */
 export interface More {
@@ -149,7 +150,7 @@ function LoadMore({ more }: { more: More }) {
 
 function Row({ row, project, nowMs, changes }: { row: PrRow; project: ProjectRef; nowMs: number; changes: boolean }) {
   const ahead = usePrAhead(row, changes);
-  const href = prHref(project, row);
+  const href = useHref()(prRoute(project, row));
   const branch = row.branch;
   const fresh = useArrived(`prs:${project.machineId}/${project.projectId}`, `${row.repo}#${row.number}`);
   const menu = () => (

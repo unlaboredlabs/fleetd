@@ -14,7 +14,8 @@ import { AskedRows, useAskedWork } from "../asked/AskedRows";
 import { openAsks } from "../asked/askedModel";
 import { FoldLine, GroupLabel, ListNote, PanelEmpty, useFold } from "../panel/folds";
 import { RefChip } from "../refs/RefChip";
-import { panelRoute, toHash, type ProjectKey } from "../shell/routes";
+import { useHref } from "../shell/navigation";
+import { panelRoute, type ProjectKey } from "../shell/routes";
 import { groupItems, openItems, progressOf, prOf, type ChecklistGroup } from "./model";
 import { removeItems, useShown } from "./removal";
 import s from "./checklist.module.css";
@@ -212,14 +213,15 @@ function Rows({ group, project, onDelete }: { group: ChecklistGroup; project: Pr
 }
 
 const Row = memo(function Row({ item, project, onDelete }: { item: TodoItem; project: ProjectKey; onDelete: (item: TodoItem) => void }) {
+  const href = useHref();
   const { icon: Icon, word } = MARK[item.state];
   const pr = item.link?.pr === undefined ? null : prOf(item.link.pr);
   const taskId = item.link?.taskId;
   // Its right-click menu opens what it links to, then Delete.
   const menu = () => (
     <>
-      {taskId !== undefined ? <ContextMenuItem onSelect={() => (window.location.hash = toHash(panelRoute(project, { tab: "agents", agent: taskId })))}>Open agent</ContextMenuItem> : null}
-      {pr !== null ? <ContextMenuItem onSelect={() => (window.location.hash = toHash(panelRoute(project, { tab: "prs", pr })))}>{`Open PR #${String(pr.number)}`}</ContextMenuItem> : null}
+      {taskId !== undefined ? <ContextMenuItem onSelect={() => (window.location.hash = href(panelRoute(project, { tab: "agents", agent: taskId })))}>Open agent</ContextMenuItem> : null}
+      {pr !== null ? <ContextMenuItem onSelect={() => (window.location.hash = href(panelRoute(project, { tab: "prs", pr })))}>{`Open PR #${String(pr.number)}`}</ContextMenuItem> : null}
       {pr !== null || taskId !== undefined ? <ContextMenuSeparator /> : null}
       <ContextMenuItem icon={<Trash2 />} danger onSelect={() => onDelete(item)}>
         Delete
@@ -242,7 +244,7 @@ const Row = memo(function Row({ item, project, onDelete }: { item: TodoItem; pro
                 </span>
               ) : null}
               {pr !== null ? (
-                <a className={s.link} href={toHash(panelRoute(project, { tab: "prs", pr }))}>
+                <a className={s.link} href={href(panelRoute(project, { tab: "prs", pr }))}>
                   PR #{pr.number}
                 </a>
               ) : null}

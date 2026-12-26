@@ -27,6 +27,16 @@ export default defineConfig(
     files: ["src/renderer/**/*.{ts,tsx}"],
     extends: [reactHooks.configs.flat["recommended-latest"]],
     languageOptions: { globals: globals.browser },
+    rules: {
+      // An address built by toHash names no workspace, so in a new tab it opens the first one's bots.
+      "no-restricted-syntax": [
+        "error",
+        ...["JSXAttribute[name.name='href']", "Property[key.name='href']", "VariableDeclarator[id.name='href']"].map((link) => ({
+          selector: `${link} CallExpression[callee.name='toHash']`,
+          message: "Build a link's address with useHref (screens/shell/navigation.ts), which names its workspace.",
+        })),
+      ],
+    },
   },
   {
     files: ["src/main/**/*.ts", "src/preload/**/*.ts", "*.config.ts", "qa/**/*.{ts,js}", "fixtures/**/*.ts", "perf/**/*.{ts,mjs}"],

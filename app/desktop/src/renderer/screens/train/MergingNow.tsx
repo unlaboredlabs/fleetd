@@ -9,7 +9,8 @@ import { useToolQueries, useToolQuery } from "../../src/data/react";
 import { StateGlyph, Text, Tooltip, Truncate, useBeatRef, type GlyphState } from "../../ui";
 import { usePrAhead } from "../prs/ahead";
 import { when } from "../prs/words";
-import { panelRoute, toHash } from "../shell/routes";
+import { useHref } from "../shell/navigation";
+import { panelRoute, type Screen } from "../shell/routes";
 import { changesOf, checkLines, lineReads, movingNow, stageLine, stageWord, type Moving, type TrainPr } from "./model";
 import s from "./train.module.css";
 
@@ -50,8 +51,8 @@ export const useMoving = (project: ProjectRef, prs: readonly PrRow[] | undefined
 
 const whenAt = (iso: string, nowMs: number | undefined): string => when(iso, nowMs ?? Date.parse(iso));
 
-const prHref = (project: ProjectRef, pr: Pick<TrainPr, "repo" | "number">): string =>
-  toHash(panelRoute(project, { tab: "prs", pr: { repo: pr.repo, number: pr.number } }));
+const prRoute = (project: ProjectRef, pr: Pick<TrainPr, "repo" | "number">): Screen =>
+  panelRoute(project, { tab: "prs", pr: { repo: pr.repo, number: pr.number } });
 
 /** A check's state as a glyph (StateGlyph): a running one is the only one that moves. */
 const CHECK_GLYPH = { failed: "failed", working: "working", done: "done", idle: "queued" } as const satisfies Record<string, GlyphState>;
@@ -59,9 +60,10 @@ const CHECK_GLYPH = { failed: "failed", working: "working", done: "done", idle: 
 /** One PR the train is merging: opens it, read ahead as the list's own rows are. */
 function MovingRow({ pr, project, changes }: { pr: TrainPr; project: ProjectRef; changes: boolean }) {
   const ahead = usePrAhead(pr, changes);
+  const href = useHref();
   return (
     <Tooltip content={shortRef(pr.repo, `#${pr.number}`)} side="left">
-      <a className={s.row} href={prHref(project, pr)} data-pr={pr.number} {...ahead}>
+      <a className={s.row} href={href(prRoute(project, pr))} data-pr={pr.number} {...ahead}>
         <Truncate lines={2} expand="none">
           {pr.title}
         </Truncate>

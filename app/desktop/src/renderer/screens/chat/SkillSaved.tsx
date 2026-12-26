@@ -3,12 +3,13 @@
 // where the person reads, edits or reverts it. Nothing to approve.
 import type { SkillSaved } from "../../../shared/contracts";
 import { Text } from "../../ui";
-import { panelRoute, toHash } from "../shell/routes";
+import { useHref } from "../shell/navigation";
+import { panelRoute } from "../shell/routes";
 import type { ProjectRef } from "./slots";
 import s from "./view.module.css";
 
 export function SkillSavedLine({ project, saved }: { project: ProjectRef; saved: SkillSaved }) {
-  const href = toHash(panelRoute({ machineId: project.machineId, projectId: project.projectId }, { tab: "skills", skill: saved.name }));
+  const href = useHref()(panelRoute({ machineId: project.machineId, projectId: project.projectId }, { tab: "skills", skill: saved.name }));
   return (
     <Text size="sm" tone="inherit" data-skill-saved={saved.name}>
       {saved.installed !== undefined ? "Installed the skill " : saved.created ? "Saved a new skill, " : "Updated the skill "}

@@ -24,8 +24,8 @@ import { FEATURE, useScreenWaits, useSessions } from "../sessions/hub";
 import { isLive, sessionGroups, type BrowserSession, type ScreenWaiting } from "../sessions/model";
 import { NewScreenButton } from "../sessions/NewScreen";
 import { SessionRow, WaitRow } from "../sessions/SessionRows";
-import { navigate } from "../shell/navigation";
-import { panelRoute, toHash, type ProjectKey } from "../shell/routes";
+import { navigate, useHref } from "../shell/navigation";
+import { panelRoute, type ProjectKey } from "../shell/routes";
 import { AgentWork } from "./AgentWork";
 import { isOrderId, OrderView } from "./OrderView";
 import { agentDetail, alsoOnRepo, nextExpiry, otherProjects, projectList, type ElsewhereRow, type GroupLine } from "./model";
@@ -311,7 +311,7 @@ function ElsewhereRowView({ row }: { row: ElsewhereRow }) {
  */
 export const AgentRowLink = memo(function AgentRowLink({ agent }: { agent: LiveAgent }) {
   const { row } = agent;
-  const href = toHash(panelRoute(row.projectRef, { tab: "agents", agent: row.laneId }));
+  const href = useHref()(panelRoute(row.projectRef, { tab: "agents", agent: row.laneId }));
   return (
     <ContextMenu menu={() => <AgentMenu row={row} href={href} />}>
       <AgentRow agent={agent} href={href} />

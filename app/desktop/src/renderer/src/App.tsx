@@ -1,5 +1,8 @@
 import { lazy, Suspense, useSyncExternalStore } from "react";
+import { FIRST_HUB } from "../../shared/hubs";
 import { renderRef } from "../screens/refs/RefChip";
+import { useBotPlace } from "../screens/shell/botHub";
+import { MissingBot } from "../screens/shell/MissingBot";
 import { Shell } from "../screens/shell/Shell";
 import { parseHash } from "../screens/shell/routes";
 import { RefsContext } from "../ui";
@@ -43,6 +46,8 @@ export const App = () => (
 const Windows = () => {
   const hubs = useHubs();
   const own = useOwnWindow();
+  const named = hubs.find((h) => h.id === opened.at);
+  const place = useBotPlace(hubs, opened, hubs[0]?.id ?? FIRST_HUB, opened.id === "session" && named === undefined ? null : "address");
   if (own === "menubar") {
     return (
       <Suspense fallback={<div aria-busy="true" />}>
@@ -58,8 +63,9 @@ const Windows = () => {
     );
   }
   if (opened.id !== "session") return <Shell />;
-  // The session's hub, as its route names it (absent: the first).
-  const hub = hubs.find((h) => h.id === opened.at) ?? hubs[0];
+  if (typeof place === "string") return <MissingBot looking={place === "looking"} alone />;
+  // The session's hub, as its route names it; one that names none (an old link) is on the hub that has its bot.
+  const hub = named ?? hubs.find((h) => h.id === place?.at) ?? hubs[0];
   return hub === undefined ? null : (
     <HubScope key={hub.id} hub={hub}>
       <Suspense fallback={<div aria-busy="true" />}>

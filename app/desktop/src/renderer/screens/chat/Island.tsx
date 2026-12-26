@@ -15,7 +15,8 @@ import { projectKey } from "../../src/data/store";
 import { useDmTotal } from "../dms/hooks";
 import { countWords } from "../dms/count";
 import { HubText } from "../projects/HubText";
-import { panelRoute, toHash } from "../shell/routes";
+import { useHref } from "../shell/navigation";
+import { panelRoute } from "../shell/routes";
 import { agentNow, AgentMark, middleEllipsis, selectStrip, stripHeadline, type Strip, useNow } from "../live";
 import { leadDoing, sentenceCase } from "./activity";
 import type { ProjectRef } from "./slots";
@@ -230,6 +231,7 @@ export function Fleet({ strip }: { strip: Strip }) {
  * capsule like the island, centred over it, not a card as wide as the composer around one line.
  */
 function Card({ id, project, strip, warning, dms, onClose }: { id: string; project: ProjectRef; strip: Strip | undefined; warning: string | undefined; dms: string | undefined; onClose: () => void }) {
+  const href = useHref();
   const only = strip === undefined && warning === undefined;
   return (
     <div id={id} className={s.card} data-island-card="" data-only={only ? "" : undefined}>
@@ -247,7 +249,7 @@ function Card({ id, project, strip, warning, dms, onClose }: { id: string; proje
         </Suspense>
       )}
       {dms === undefined ? null : (
-        <a className={s.dms} href={toHash(panelRoute(project, { tab: "activity", dms: true }))} onClick={onClose}>
+        <a className={s.dms} href={href(panelRoute(project, { tab: "activity", dms: true }))} onClick={onClose}>
           {dms}
         </a>
       )}

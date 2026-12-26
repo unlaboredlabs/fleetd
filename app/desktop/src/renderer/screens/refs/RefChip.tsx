@@ -7,8 +7,8 @@ import { useData, useHasData, useToolQuery } from "../../src/data/react";
 import { selectAgentMaps, selectAgentOrderMap } from "../../src/data/selectors";
 import { ContextMenu, ContextMenuCopy, ContextMenuItem, ContextMenuSeparator, cx, Tooltip, type RenderRef } from "../../ui";
 import { REF_NOUN, type Ref } from "../../../shared/refs";
-import { useRoute } from "../shell/navigation";
-import { panelRoute, toHash, type PanelView, type ProjectKey } from "../shell/routes";
+import { useHref, useRoute } from "../shell/navigation";
+import { panelRoute, type PanelView, type ProjectKey } from "../shell/routes";
 import { NAMES_FEATURE, useName } from "./names";
 import s from "./refs.module.css";
 
@@ -142,7 +142,8 @@ function ChipView({ of: r, inRow = false, title, named, where }: RefChipProps & 
   const view = viewOf(r);
   // A gone agent's or order's view has nothing on it: the chip only names it then.
   const opens = view !== undefined && where !== undefined && (name !== undefined || r.kind === "decision");
-  const href = opens ? toHash(panelRoute(where, view)) : undefined;
+  const link = useHref();
+  const href = opens ? link(panelRoute(where, view)) : undefined;
   const label = name ?? r.id;
   const className = cx(s.chip, name === undefined && s.word);
   const tip = `${REF_NOUN[r.kind]} ${r.id}`;
