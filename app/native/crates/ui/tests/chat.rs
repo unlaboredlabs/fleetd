@@ -1123,10 +1123,87 @@ fn a_long_text_scrolls_in_the_composer() {
     let text = (1..=40).map(|i| format!("line {i}\n")).collect::<String>();
     rt.paste_content(rune::ClipboardContent::new(text));
     let (port, field) = lines(&mut rt);
-    assert_eq!((port[3], field[3]), (240.0, 820.0));
+    assert_eq!((port[3], field[3]), (252.0, 832.0));
     let end = |[_, y, _, h]: [f32; 4]| y + h;
-    assert_eq!(end(field), end(port), "the caret's line is in view");
+    assert_eq!(end(field) - 6.0, end(port), "the caret's line is in view");
     rt.wheel(port[0] + 9.0, port[1] + 9.0, 5_000.0);
     let (port, field) = lines(&mut rt);
     assert_eq!(field[1], port[1], "its first line");
+}
+
+/// Whoever sends a message writes the next without a click in the field.
+#[test]
+fn the_field_is_still_yours_after_sending() {
+    let (mut rt, sent) = window(Message::default());
+    let press = |rt: &mut Runtime<State>, key| {
+        rt.key(KeyEvent {
+            key,
+            mods: Mods::default(),
+        });
+        rt.frame(0.1);
+    };
+    rt.update(|_, tx| tx.focus("composer", false));
+    rt.frame(0.1);
+    for words in ["one", "two"] {
+        rt.ime(rune::Ime::Commit(words.into()));
+        rt.frame(0.1);
+        press(&mut rt, Key::Enter);
+        let said = sent.try_iter().find_map(|c| match c {
+            Command::Send { say, .. } => Some(say.text),
+            _ => None,
+        });
+        assert_eq!(said.as_deref(), Some(words));
+        assert_eq!(focused(&rt).as_deref(), Some("composer"));
+    }
+    // Up brings the last one back, to be written on.
+    press(&mut rt, Key::Up);
+    rt.ime(rune::Ime::Commit(" more".into()));
+    press(&mut rt, Key::Enter);
+    let more = |c| matches!(c, Command::Send { say, .. } if say.text == "two more");
+    assert!(sent.try_iter().any(more));
+}
+
+#[test]
+fn a_click_on_send_leaves_the_field_yours() {
+    let (mut rt, sent) = window(Message::default());
+    press(&mut rt, "composer");
+    for words in ["one", "two"] {
+        rt.ime(rune::Ime::Commit(words.into()));
+        rt.frame(1.2);
+        press(&mut rt, "send");
+        let went = |c| matches!(c, Command::Send { say, .. } if say.text == words);
+        assert!(sent.try_iter().any(went), "{words}");
+        assert_eq!(focused(&rt).as_deref(), Some("composer"));
+    }
+}
+
+#[test]
+fn a_file_window_that_cant_open_says_so() {
+    let (mut rt, _sent) = window(Message::default());
+    press(&mut rt, "attach");
+    rt.refuse_file_dialog("no portal answers");
+    rt.frame(1.2);
+    let toast = rt.state.toast.as_ref().map(|t| t.title().to_string());
+    assert_eq!(toast.as_deref(), Some("Couldn’t open the file window"));
+}
+
+/// The whole height of the box is the field, not only the line of text in its middle.
+#[test]
+fn a_press_beside_the_words_is_in_the_field() {
+    let (mut rt, _sent) = window(Message::default());
+    let [_, top, _, tall] = rt.presented("attach").expect("the paperclip").0;
+    let [x, _, w, _] = rt.presented("composer").expect("the field").0;
+    for y in [top + 2.0, top + tall - 2.0] {
+        rt.update(|_, tx| tx.focus("attach", false));
+        rt.frame(1.2);
+        assert_ne!(focused(&rt).as_deref(), Some("composer"));
+        rt.pointer_down(x + w / 2.0, y);
+        rt.pointer_up(x + w / 2.0, y);
+        rt.frame(1.3);
+        assert_eq!(
+            focused(&rt).as_deref(),
+            Some("composer"),
+            "at {y} of {top}+{tall}"
+        );
+    }
 }

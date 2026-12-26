@@ -21,7 +21,7 @@ use super::settings::{self, Page};
 use super::{Part, Place};
 use crate::State as App;
 use crate::commands::{Command, On};
-use crate::kit::Toast;
+use crate::kit::{Toast, chosen};
 
 const NAME_MOST: usize = 80;
 
@@ -310,7 +310,7 @@ fn browse(_: &mut App, tx: &mut Tx) {
         ..Default::default()
     };
     tx.open_folder(options, |s: &mut App, picked, tx| {
-        let Ok(Some(path)) = picked else {
+        let Some(path) = chosen(s, picked) else {
             return;
         };
         let here = s.screens.newbot.this_one().map(|m| m.id.clone());

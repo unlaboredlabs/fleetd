@@ -128,7 +128,7 @@ fn choose(_: &mut App, tx: &mut Tx) {
     let kinds = ["png", "jpg", "jpeg", "webp"].map(String::from).to_vec();
     let options = rune::FileDialogOptions { filters: vec![("Images".into(), kinds)], ..Default::default() };
     tx.open_files(options, |s: &mut App, got, _| {
-        if let Ok(Some(paths)) = got
+        if let Some(paths) = kit::chosen(s, got)
             && let Some(path) = paths.first()
         {
             take(s, path);
