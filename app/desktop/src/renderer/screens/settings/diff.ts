@@ -118,3 +118,28 @@ function shared(pieces: ReadonlyArray<Piece>): number {
   const same = pieces.reduce((n, p) => n + (p.op === "same" ? p.text.length : 0), 0);
   return total === 0 ? 0 : same / total;
 }
+
+export type DiffChunk = { readonly t: "line"; readonly line: DiffLine; readonly ix: number } | { readonly t: "fold"; readonly from: number; readonly count: number };
+
+/** `before` → `after` as shown: the changed lines, `context` unchanged ones around them, and each longer unchanged run
+ * folded to one row until it is in `open` (by its first line). */
+export function diffChunks(before: string, after: string, open: ReadonlySet<number>, context: number): DiffChunk[] {
+  const d = diffLines(before, after);
+  const near = d.map((_, ix) => d.slice(Math.max(0, ix - context), ix + context + 1).some((l) => l.op !== "same"));
+  const out: DiffChunk[] = [];
+  let ix = 0;
+  while (ix < d.length) {
+    if (near[ix] === true) {
+      out.push({ t: "line", line: d[ix] as DiffLine, ix });
+      ix++;
+      continue;
+    }
+    let end = ix;
+    while (end < d.length && near[end] !== true) end++;
+    if (open.has(ix) || end - ix < 3) {
+      for (let k = ix; k < end; k++) out.push({ t: "line", line: d[k] as DiffLine, ix: k });
+    } else out.push({ t: "fold", from: ix, count: end - ix });
+    ix = end;
+  }
+  return out;
+}

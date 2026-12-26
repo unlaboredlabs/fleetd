@@ -5,7 +5,7 @@
 import { memo, useCallback, useMemo, useState } from "react";
 import { ActivityIndicator, Alert, FlatList, Pressable, ScrollView, StyleSheet, Text, View, type ListRenderItemInfo } from "react-native";
 import { fullTime } from "../../chatView";
-import type { DiffLine, DiffPiece } from "../../desktop";
+import { diffChunks, type DiffChunk, type DiffLine, type DiffPiece } from "../../desktop";
 import { shallowEqual, useHubSelect, useSession, type ChatInfoProps } from "../../hubContext";
 import { mono, type Palette, shape, space, type, useTheme } from "../../theme";
 import { Button } from "../../ui/Button";
@@ -15,7 +15,7 @@ import { EmptyState } from "../../ui/States";
 import { useNow } from "../time";
 import { errorWords, Note, Problem, useRead } from "./parts";
 import { peekSkillVersionPair, readSkillVersionPair, restoreSkill } from "./skillsApi";
-import { diffChunks, diffSummary, offers, whoOf, type DiffChunk } from "./skillsModel";
+import { diffSummary, offers, whoOf } from "./skillsModel";
 
 export function SkillVersion({ navigation, route }: ChatInfoProps<"SkillVersion">) {
   const t = useTheme();
@@ -38,7 +38,7 @@ export function SkillVersion({ navigation, route }: ChatInfoProps<"SkillVersion"
   const after = pair?.after;
   const before = pair?.before;
 
-  const chunks = useMemo(() => (after === undefined ? [] : diffChunks(before ?? "", after.text, open)), [before, after?.text, open]);
+  const chunks = useMemo(() => (after === undefined ? [] : diffChunks(before ?? "", after.text, open, DIFF_CONTEXT)), [before, after?.text, open]);
   const summary = useMemo(() => (after === undefined ? "" : before === undefined ? "Its first version" : diffSummary(before, after.text)), [before, after?.text]);
   const c = useMemo(() => tones(t), [t.dark]);
 
@@ -140,6 +140,9 @@ export function SkillVersion({ navigation, route }: ChatInfoProps<"SkillVersion"
     />
   );
 }
+
+/** Unchanged lines kept around a change; a longer unchanged run folds to one row that opens it. */
+const DIFF_CONTEXT = 2;
 
 const chunkKey = (c: DiffChunk): string => (c.t === "fold" ? `fold${String(c.from)}` : String(c.ix));
 

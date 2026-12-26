@@ -9,7 +9,8 @@ import { useData, useDataLayer } from "../../src/data/react";
 import { Button, Checkbox, cx, Dialog, Field, InlineCode, Input, SecretInput, Text } from "../../ui";
 import { boxesOf } from "../settings/claudeModel";
 import { Exact, marks } from "./Exact";
-import { authenticatorProblem, signInReady, signInSend, type SignInDraft } from "./request";
+import { authenticatorProblem } from "./request";
+import { signInReady, signInSend, type SignInDraft } from "../../../shared/signInForm";
 import s from "./InlineChatItem.module.css";
 
 const FIELD_WORDS: Record<SignInField, string> = { username: "Email or username", password: "Password", otp: "Code" };
@@ -36,8 +37,8 @@ export function SignInForm(props: {
   const [values, setValues] = useState<SignInDraft>({});
   const [shown, setShown] = useState(false);
   const [save, setSave] = useState(true);
-  const ready = picker?.step === "code" ? !!values.otp?.trim() : signInReady(props.asks, values);
   const secretProblem = authenticatorProblem(values.totp ?? "");
+  const ready = picker?.step === "code" ? !!values.otp?.trim() : signInReady(props.asks, values, secretProblem);
   const submitPicked = (picked: PickedSignIn) => {
     setImported(true);
     props.onSubmit(picked, false);

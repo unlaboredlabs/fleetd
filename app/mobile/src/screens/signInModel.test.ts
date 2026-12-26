@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { loginPicker, type SignInPicker } from "../desktop";
-import { halfTyped, SIGN_IN_NOT_TAKEN, signInAsks, signInOutcome, signInReady, signInSend, skipShown, withdrawnOutcome } from "./signInModel";
+import { loginPicker, signInAsks, signInReady, signInSend, type SignInDraft, type SignInField, type SignInPicker } from "../desktop";
+import { halfTyped, SIGN_IN_NOT_TAKEN, signInOutcome, skipShown, withdrawnOutcome } from "./signInModel";
+import { totpKeyProblem } from "./vault/totp";
 
 describe("a sign-in form", () => {
   it("only asks for a code with its selector, including on the later page", () => {
@@ -35,11 +36,12 @@ describe("a sign-in form", () => {
 
   it("lets an authenticator secret stand in for a code, never a password, and saves a code's form only for its secret", () => {
     const KEY = "JBSWY3DPEHPK3PXP";
-    expect(signInReady(["otp"], {})).toBe(false);
-    expect(signInReady(["otp"], { totp: KEY })).toBe(true);
-    expect(signInReady(["otp"], { totp: "JBSW" })).toBe(false);
-    expect(signInReady(["otp"], { totp: `otpauth://totp/Shop:ada?secret=${KEY}&digits=8&period=60` })).toBe(true);
-    expect(signInReady(["username", "password"], { username: "a", totp: KEY })).toBe(false);
+    const ready = (asks: SignInField[], d: SignInDraft) => signInReady(asks, d, totpKeyProblem(d.totp ?? ""));
+    expect(ready(["otp"], {})).toBe(false);
+    expect(ready(["otp"], { totp: KEY })).toBe(true);
+    expect(ready(["otp"], { totp: "JBSW" })).toBe(false);
+    expect(ready(["otp"], { totp: `otpauth://totp/Shop:ada?secret=${KEY}&digits=8&period=60` })).toBe(true);
+    expect(ready(["username", "password"], { username: "a", totp: KEY })).toBe(false);
     expect(signInSend(["otp"], { otp: "123456" }, true, true)).toEqual({ values: { otp: "123456" }, save: false });
     expect(signInSend(["otp"], { totp: ` ${KEY} ` }, false, true)).toEqual({ values: { otp: "", totp: KEY }, save: true });
     expect(signInSend(["username", "password"], { username: "a", password: "b", totp: KEY }, false, false)).toEqual({ values: { username: "a", password: "b", totp: KEY }, save: false });

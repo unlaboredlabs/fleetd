@@ -9,7 +9,7 @@ import { Fragment, type ReactNode, useEffect, useRef } from "react";
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useHubSelect, type ChatInfoProps, type RootParams } from "../hubContext";
 import { listTime } from "../chatView";
-import { answerWords, blockedWords, type CommandApprovalItem, confirmStep, HIDDEN_WARNING, type HubError, type HumanRequest, unquoted } from "../desktop";
+import { answerWords, blockedWords, type CommandApprovalItem, confirmStep, HIDDEN_WARNING, type HubError, type HumanRequest, totalWords, unquoted } from "../desktop";
 import { answerProblem, approvalOutcome, approvalView, fieldCopy, moreWords, type ApprovalField } from "../lists";
 import { mono, shape, space, type, useTheme } from "../theme";
 import { useAnnounce, useAnnounceChange } from "../ui/announce";
@@ -21,14 +21,6 @@ import { Icon, type IconName } from "../ui/Icon";
 import { Answers, AskHead, AskSheet, CallSheet, Fact, Mono, More, Name, Quote, Said, styles as ask, Title, WithCode, type Sign } from "./AskSheet";
 import { GoogleAskHead, GoogleAskSheet } from "./GoogleAsk";
 import { useNow } from "./time";
-
-const money = (t: { readonly amount: string; readonly currency: string }): string => {
-  try {
-    return new Intl.NumberFormat(undefined, { style: "currency", currency: t.currency }).format(Number(t.amount));
-  } catch {
-    return `${t.amount} ${t.currency}`;
-  }
-};
 
 const described = (input: unknown): string | undefined => {
   const text = typeof input === "object" && input !== null ? (input as Record<string, unknown>)["description"] : undefined;
@@ -96,7 +88,7 @@ const about = (r: HumanRequest): { readonly wants: ReactNode; readonly sign?: Si
     };
   }
   if (purchase !== undefined) {
-    const total = money(purchase.total);
+    const total = totalWords(purchase.total);
     return {
       wants: <>wants to pay <Quote text={purchase.shop.name} /> on <Name text={purchase.shop.domain} /></>,
       sign: "money",
@@ -107,7 +99,7 @@ const about = (r: HumanRequest): { readonly wants: ReactNode; readonly sign?: Si
             <Fact key={i}>
               {one.quantity === undefined || one.quantity === 1 ? null : `${String(one.quantity)} × `}
               <Exact text={one.name} />
-              {one.amount === undefined ? null : `, ${money({ amount: one.amount, currency: purchase.total.currency })}`}
+              {one.amount === undefined ? null : `, ${totalWords({ amount: one.amount, currency: purchase.total.currency })}`}
             </Fact>
           ))}
           {purchase.card.label === undefined ? null : <Fact>Paid with <Exact text={purchase.card.label} /></Fact>}

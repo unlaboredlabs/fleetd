@@ -21,7 +21,8 @@ export interface FilterBarProps {
 
 const ALL = "*";
 
-function Chip({ label, disabled, children }: { label: string; disabled?: boolean; children: ReactNode }) {
+/** One filter: a button that says what it is set to and opens its choices; the Factory's filter row has them too. */
+export function Chip({ label, disabled, children }: { label: string; disabled?: boolean; children: ReactNode }) {
   return (
     <Menu>
       <MenuTrigger asChild disabled={disabled === true}>

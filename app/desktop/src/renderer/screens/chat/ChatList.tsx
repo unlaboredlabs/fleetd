@@ -11,7 +11,8 @@ import { projectKey } from "../../src/data/store";
 import type { ChatItem } from "../../src/data/chat";
 
 import { shortClock } from "./format";
-import { isBotRelay, isMineRow, latestLabel, newestKey, rowItems, type Arrival, type Row, type TopState } from "./model";
+import type { Arrival } from "./arrivals";
+import { isBotRelay, isMineRow, latestLabel, newestKey, rowItems, type Row, type TopState } from "./model";
 import { replied as answeredIn } from "../../../shared/wake";
 import { useWakeHold } from "../../../shared/wakeHold";
 import { useChatWake, useTransientStatus } from "./wake";

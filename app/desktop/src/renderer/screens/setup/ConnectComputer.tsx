@@ -14,19 +14,10 @@ import { useProviderRows } from "../settings/Providers";
 import { navigate } from "../shell/navigation";
 import { untilLine } from "../addMachine/model";
 import { errorText, useHubCall, useRefetch } from "../settings/hub";
+import { useNowEvery } from "../live/clock";
 import { hostedProblem, runnerNeedsClaude, useWaitedOut, type RunnerState } from "./hostedWait";
 import s from "./connectComputer.module.css";
 import { onWeb } from "../../src/web";
-
-/** Now, and again every 15 s, for the line's expiry. */
-const useNow = (): number => {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const id = window.setInterval(() => setNow(Date.now()), 15_000);
-    return () => window.clearInterval(id);
-  }, []);
-  return now;
-};
 
 /** Each hub's machines when its Where agents run opened, kept across a remount: what joins (a computer, the hub's
  * runner) comes with a resync, whose fresh snapshot mounts the home again. Dropped once the person moves on. */
@@ -139,7 +130,7 @@ function Connect() {
   const hosted = useProviderRows(["agents"]);
   const [way, setWay] = useState<"computer" | "hosted">("computer");
   const call = useHubCall();
-  const now = useNow();
+  const now = useNowEvery(15_000);
   const [join, setJoin] = useState<MachineJoinOutput | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [here, setHere] = useState<ConnectComputerOutcome | "opening" | null>(null);

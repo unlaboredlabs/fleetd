@@ -2,7 +2,7 @@
 // saved itself) come first, then the installed ones, then any its folder has; each row says who changed it last and
 // when, or when it was last used. A skill's view reads its SKILL.md without the frontmatter, its history each version
 // with who, when and why, and a version's change from the one before as the desktop's prose diff, folded around it.
-import { diffLines, type DiffLine, type SkillOrigin, type SkillSummary } from "../../desktop";
+import { diffLines, type SkillOrigin, type SkillSummary } from "../../desktop";
 
 // The hub's skill versions (D261), as fleetd-contracts has them: copied until the generated contracts carry them.
 /** One version of a hub-kept skill's SKILL.md: its lead's save, a person's edit or restore, an install. */
@@ -139,34 +139,6 @@ export const sourceLine = (s: Skill, title: string, versions: number): string =>
   const kind = kindOf(s);
   const where = kind === "own" ? `Made by ${title}` : s.install !== undefined ? `Installed from ${s.install.source}` : kind === "installed" ? "Workspace-wide" : (s.path ?? "In its folder");
   return versions > 1 ? `${where}, ${String(versions)} versions` : where;
-};
-
-export type DiffChunk = { readonly t: "line"; readonly line: DiffLine; readonly ix: number } | { readonly t: "fold"; readonly from: number; readonly count: number };
-
-/** Unchanged lines kept around a change; a longer unchanged run folds to one row that opens it. */
-const DIFF_CONTEXT = 2;
-
-/** A version's change from the one before: the changed lines, a little around them, the rest folded. */
-export const diffChunks = (before: string, after: string, open: ReadonlySet<number>): DiffChunk[] => {
-  const d = diffLines(before, after);
-  const near = d.map((_, ix) => d.slice(Math.max(0, ix - DIFF_CONTEXT), ix + DIFF_CONTEXT + 1).some((l) => l.op !== "same"));
-  const out: DiffChunk[] = [];
-  let ix = 0;
-  while (ix < d.length) {
-    const line = d[ix];
-    if (line === undefined) break;
-    if (near[ix] === true) {
-      out.push({ t: "line", line, ix });
-      ix++;
-      continue;
-    }
-    let end = ix;
-    while (end < d.length && near[end] !== true) end++;
-    if (open.has(ix) || end - ix < 3) for (let k = ix; k < end; k++) out.push({ t: "line", line: d[k] as DiffLine, ix: k });
-    else out.push({ t: "fold", from: ix, count: end - ix });
-    ix = end;
-  }
-  return out;
 };
 
 /** "3 lines added, 1 removed", or that nothing changed (a restore of the same text). */

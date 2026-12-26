@@ -4,6 +4,7 @@
 import { Plus } from "lucide-react";
 import type { ChatSection, ProjectRef } from "../../../shared/contracts";
 import { RUNNER_ID } from "../../../shared/providers";
+import { SECTIONS_MAX } from "../../../shared/sectionList";
 import { useDataLayer } from "../../src/data/react";
 import { ContextMenuCopy, ContextMenuItem, ContextMenuRadioGroup, ContextMenuRadioItem, ContextMenuSeparator, ContextMenuSub, toast } from "../../ui";
 import type { ProjectTarget } from "../projects/actions";
@@ -11,7 +12,7 @@ import { isArchived } from "../projects/model";
 import type { RemoveTarget } from "../projects/RemoveProjectDialog";
 import { projectId as idOf, routeOf } from "./model";
 import type { Naming } from "./SectionLabel";
-import { hideChat, isHidden, moveChat, ownSection, roomForSection, sectionOf, SECTIONS_MAX } from "./sections";
+import { hideChat, isHidden, moveChat, ownSection, roomForSection, sectionOf } from "./sections";
 import type { Placed } from "./Shell";
 
 interface BotMenuProps {

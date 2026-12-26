@@ -22,15 +22,17 @@ import { machineLabel } from "../../../shared/providers";
 import { useOther, WaitsOn } from "./waitsOn";
 import { GoogleAskDetail, GoogleAskHead } from "./GoogleAskDetail";
 import { Ask, Decide, Quote, Said, Title, Toggle, type Sign } from "./Ask";
+import { codeOnly, signInAsks, signInReady, signInSend, type SignInDraft } from "../../../shared/signInForm";
 import { readCall, type CallView } from "../../../shared/toolCall";
+import { totalWords } from "../projects/payments";
 import a from "./Ask.module.css";
 import g from "./GoogleAsk.module.css";
 import {
   approvalOffline,
   approvalOutcome,
   approvalTitle,
+  authenticatorProblem,
   siteWords,
-  codeOnly,
   failureLine,
   needsConfirm,
   offlineLine,
@@ -40,10 +42,6 @@ import {
   secretTitle,
   shellLine,
   shellWord,
-  signInAsks,
-  signInReady,
-  signInSend,
-  type SignInDraft,
   withRequest,
   type Action,
   type Outcome,
@@ -516,7 +514,7 @@ function SignInItem({ item, input, signIn, read, asker, face }: { item: SecretRe
       return { ok: true, sent: { state: "stored", fingerprint: out.fingerprint } };
     });
   };
-  const ready = signInReady(asks, values);
+  const ready = signInReady(asks, values, authenticatorProblem(values.totp ?? ""));
   const send = (): void => {
     if (!ready) return;
     const out = signInSend(asks, values, keep, code);
@@ -747,14 +745,6 @@ function CallSheet({ call: c }: { call: CallView }) {
   );
 }
 
-const money = (t: { readonly amount: string; readonly currency: string }): string => {
-  try {
-    return new Intl.NumberFormat(undefined, { style: "currency", currency: t.currency }).format(Number(t.amount));
-  } catch {
-    return `${t.amount} ${t.currency}`;
-  }
-};
-
 /** Tools that change one file: the file is what the card is about. */
 const FILE_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
 
@@ -793,7 +783,7 @@ function ApprovalItem({ item, read, asker, face }: { item: CommandApprovalItem; 
     : site !== undefined
       ? siteWords
       : purchase !== undefined
-        ? { yes: `Pay ${money(purchase.total)}`, no: "Don't pay" }
+        ? { yes: `Pay ${totalWords(purchase.total)}`, no: "Don't pay" }
         : ask ?? (preview === undefined ? { yes: item.note === undefined ? "Approve" : "Approve again", no: "Deny" } : answerWords(preview.action));
   const confirm = useRef<HTMLDivElement>(null);
   const approveButton = useRef<HTMLButtonElement>(null);
@@ -927,7 +917,7 @@ function ApprovalItem({ item, read, asker, face }: { item: CommandApprovalItem; 
         sign: "money",
         sheet: (
           <>
-            <Title sum>{money(purchase.total)}</Title>
+            <Title sum>{totalWords(purchase.total)}</Title>
             <div className={a.items}>
               {purchase.items.map((one, i) => (
                 <p key={i}>
@@ -935,7 +925,7 @@ function ApprovalItem({ item, read, asker, face }: { item: CommandApprovalItem; 
                     {one.quantity === undefined || one.quantity === 1 ? null : `${String(one.quantity)} × `}
                     <Exact text={one.name} />
                   </span>
-                  {one.amount === undefined ? null : <span>{money({ amount: one.amount, currency: purchase.total.currency })}</span>}
+                  {one.amount === undefined ? null : <span>{totalWords({ amount: one.amount, currency: purchase.total.currency })}</span>}
                 </p>
               ))}
             </div>
