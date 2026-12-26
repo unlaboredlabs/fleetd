@@ -18,4 +18,7 @@ curl -fsSL https://fleetd.sh | sh
 
 The installer starts `fleetd init`. Connect a model with your own subscription or API key and connect GitHub for pull requests.
 
-[Install](https://fleetd.sh/docs/install) · [Quick start](https://fleetd.sh/docs/quick-start) · [Docs](https://fleetd.sh/docs) · [Contributing](docs/CONTRIBUTING.md) · MIT
+[Install](https://fleetd.sh/docs/install) · [Quick start](https://fleetd.sh/docs/quick-start) · [Docs](https://fleetd.sh/docs) · [Contributing](docs/CONTRIBUTING.md)
+
+License: [MIT](LICENSE), except the [`engine/`](engine/) folder, which is under the [Functional Source License](engine/LICENSE)
+(FSL-1.1-MIT) and becomes MIT two years after each version.

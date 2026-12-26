@@ -11,6 +11,8 @@ test("every module the package exports is pure, through all it imports", () => {
   const impure: string[] = [];
   const scans = new Map<string, ReturnType<typeof scan>>();
   for (const { name, path } of exported()) {
+    // The engine is a service with a database, checked by its own job (engine/README.md).
+    if (path.startsWith("engine/")) continue;
     // A pattern exports data: the contracts' JSON Schemas.
     if (path.includes("*")) {
       expect(path).toEndWith(".json");

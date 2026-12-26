@@ -4,6 +4,8 @@
 # always runs it. HEAD^1 is the base for a PR's merge commit (the train's batch PR included); a manual run from a branch
 # compares with its merge base on main. No base to compare with runs it.
 #
+# More paths may be given: the `fleetd engine` job adds engine/, which no other job reads.
+#
 # The paths: everything its steps read. Add one here when a test starts reading a file outside them
 # (fleetd/test/ci_scope.test.ts fails until it is).
 set -euo pipefail
@@ -69,6 +71,7 @@ paths=(
   # Which flags and variables a coding tool may be given, which the apps, the hub and the machines read alike.
   app/desktop/src/shared/toolOptions.ts
 )
+paths+=("$@")
 
 run=true
 if [ "$GITHUB_EVENT_NAME" != push ] && [ "$GITHUB_REF" != refs/heads/main ]; then
