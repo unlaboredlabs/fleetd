@@ -208,14 +208,23 @@ export async function setView(app: ElectronApplication, page: Page, size: SizeNa
       const area = screen.getDisplayMatching(win.getBounds()).workAreaSize;
       const [frameW = 0, frameH = 0] = win.getSize();
       const [contentW = 0, contentH = 0] = win.getContentSize();
-      win.setContentSize(Math.min(v.width, area.width - (frameW - contentW)), Math.min(v.height, area.height - (frameH - contentH)));
-      // macOS applies a frame change asynchronously (and may still clamp it): wait until the size stops changing.
-      let last = win.getContentSize().join("x");
-      for (let i = 0; i < 25; i++) {
-        await new Promise((tick) => setTimeout(tick, 20));
-        const now = win.getContentSize().join("x");
-        if (now === last) break;
-        last = now;
+      const targetW = Math.min(v.width, area.width - (frameW - contentW));
+      const targetH = Math.min(v.height, area.height - (frameH - contentH));
+      if (contentW !== targetW || contentH !== targetH) {
+        const before = `${contentW}x${contentH}`;
+        const target = `${targetW}x${targetH}`;
+        win.setContentSize(targetW, targetH);
+        // macOS applies a frame change asynchronously (and may still clamp it): wait until it moves (or reaches the
+        // target) and then holds still.
+        let last = win.getContentSize().join("x");
+        let still = 0;
+        for (let i = 0; i < 25; i++) {
+          await new Promise((tick) => setTimeout(tick, 20));
+          const now = win.getContentSize().join("x");
+          if (now === last && (now === target || now !== before || ++still >= 3)) break;
+          if (now !== last) still = 0;
+          last = now;
+        }
       }
     },
     { width, height, theme },
@@ -248,7 +257,7 @@ async function applyView(page: Page) {
 // later). It settles too when the page is at its size but resized since it last settled: on macOS the override can
 // come back by itself a frame after the knock, with the rows not yet moved. Run before checking and before every
 // screenshot, so both see the size that was asked for, laid out. Says whether it settled.
-async function holdView(page: Page): Promise<boolean> {
+export async function holdView(page: Page): Promise<boolean> {
   const view = views.get(page);
   if (!view) return false;
   // The page itself waits, and looks before it checks the time: a renderer that stalls (a busy runner) looks again when
