@@ -41,7 +41,7 @@ import { externalUrl } from "../main/external";
 import type { Transport } from "../main/hub/link";
 import { sessionHash } from "../shared/sessionHash";
 import { ErrorReports, reportOf, routeHub } from "../shared/errorReport";
-import { clearWebCache, keepSession, webCache, type CacheStorage } from "./cache";
+import { clearAccount, clearSignedOut, clearWebCache, keepSession, webCache, type CacheStorage } from "./cache";
 import { startScreen } from "../renderer/screens/start/kept";
 import { toHash } from "../renderer/screens/shell/routes";
 import { WebHub } from "./hub";
@@ -81,6 +81,8 @@ export interface WebDeps {
   readonly random: (bytes: number) => Uint8Array;
   /** Names and colours the person gave teams in this browser, and their offline caches (cache.ts). */
   readonly storage: CacheStorage;
+  /** Runs `run` as the page is left (pagehide), after what was asked for before it. */
+  readonly leaving: (run: () => void) => void;
   readonly platform: FleetdApi["platform"];
   readonly version: string;
 }
@@ -148,6 +150,8 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
   const teams = new Map<HubId, WebTeam>();
   const ids = teamHubIds(session.teams.map((t) => t.id));
   for (const team of session.teams) teams.set(ids.get(team.id) ?? teamHubId(team.id), team);
+  // First of all: what another account kept in this browser is gone before any of it is read.
+  const cache = webCache(deps.storage, session.email, session.teams.map((t) => t.id));
   let names = readNames(deps.storage);
   // Skip for now pressed on another device: this browser's Get started (start/kept.ts) knows it before the app starts.
   for (const team of session.teams) {
@@ -160,7 +164,15 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
       // A storage that keeps nothing shows Get started once more: nothing else is lost.
     }
   }
-  const cache = webCache(deps.storage, session.email, session.teams.map((t) => t.id));
+  /**
+   * Nothing of the account stays in this browser (cache.ts): now, and once more as the page goes, after the screens
+   * have written what they keep on their way out. `ended`: the session ended by itself, and the person's own unsent
+   * words wait for them.
+   */
+  const forget = (ended = false) => {
+    cache.clear(ended);
+    deps.leaving(() => (ended ? clearSignedOut : clearAccount)(deps.storage));
+  };
   const entries = (): readonly HubEntry[] =>
     [...teams].map(([id, team]) => {
       const own = names[team.id];
@@ -186,7 +198,7 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
       checking = false;
       if (deleting || signingOut) return;
       if (!read.ok && read.signedOut === true) {
-        cache.clear();
+        forget(true);
         // The page starts again on the gate, which says the session ended and signs back in as this account.
         markEnded(deps.storage, session.email);
         deps.reload();
@@ -498,7 +510,7 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
           const { code, message, fix } = out.failure;
           return { failure: { code, message: `Not signed out: ${message}`, ...(fix === undefined ? {} : { fix }) } };
         }
-        cache.clear();
+        forget();
         // Signed out on purpose: the gate says Sign in, not that the session ended.
         clearEnded(deps.storage);
         deps.go("/");
@@ -528,7 +540,7 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
         if (team === null) return notTeam;
         const out = await (await invites()).deleteTeam(teamFetch, team, name);
         if (out.ok) {
-          cache.clear();
+          forget();
           deps.go("/");
         }
         return out;
@@ -562,7 +574,7 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
           throw error;
         });
         if (out.ok) {
-          cache.clear();
+          forget();
           // The welcome page says the account is gone (main.tsx justDeleted).
           deps.go(`/?${DELETED_PARAM}=1`);
         } else deleting = false;
