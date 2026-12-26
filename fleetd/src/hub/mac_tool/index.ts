@@ -29,8 +29,6 @@ import { CAP_AGENTS_MAC, CAP_OWN_MAC } from "../../shared/screens_wire.ts";
 import { link } from "../link/index.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
 
-export const OPS = ["mac_where", "mac_send"] as const;
-
 /** The longest step: a first push indexes a whole tree on the Mac. The agent's node waits a little longer. */
 export const SEND_WAIT = 170_000;
 

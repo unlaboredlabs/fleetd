@@ -47,17 +47,6 @@ export function* leadEndsNewestFirst(hub: Hub, lead: StoredLead): Generator<HubE
   }
 }
 
-/** The project's lead ends (`thread.failed`, `thread.completed`) newest first, as far back as SCAN. */
-export function* newestFirst(hub: Hub, r: ProjectRef): Generator<HubEvent> {
-  let before: number | undefined;
-  for (let scanned = 0; scanned < SCAN; scanned += PAGE) {
-    const page = events(hub).projectPage(r, before, ["thread.failed", "thread.completed"], false, PAGE);
-    yield* page.events;
-    if (!page.more || page.events.length === 0) return;
-    before = page.events.at(-1)!.seq;
-  }
-}
-
 /** Sleeps until the lead's next start again is due and wakes it then with RETRY_LINE, unless something else ended its
  * thread first (a turn, another failed start, a fresh lead). A no-op past START_RETRIES, and, with `seq`, unless that
  * event is the newest failed start (one wait per start, not per event of it). */

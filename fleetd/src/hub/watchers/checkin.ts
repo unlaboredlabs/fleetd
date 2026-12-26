@@ -10,7 +10,6 @@ import { isoMs, parseMs } from "../store/time.ts";
 import type { Evidence } from "./rules.ts";
 
 export const CHECKIN = "checkin";
-export const CHECKIN_NAME = "Daily check-in";
 /** The check-in's one frequency: daily, at 09:00 in its zone (`EVERY_CRON.day`). */
 export const CHECKIN_WATCH: AutomationWatch = { kind: CHECKIN, every: "day" };
 /** An open order with nothing of it in flight, untouched this long, has stalled. */

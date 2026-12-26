@@ -108,11 +108,6 @@ export function readCouncilSnapshots(db: Database, changeIds: readonly string[])
   return out;
 }
 
-/** Reads the cached `PrCouncil` snapshot for a Change (used by `pr_list`, `pr_get`, and seeded lab hubs). */
-export function readCouncilSnapshot(db: Database, changeId: string): PrCouncil | undefined {
-  return getCouncil(db, changeId)?.snapshot;
-}
-
 /** Updates only the cached `PrCouncil` snapshot on an existing or new council row, never clobbering `needs_you` or size metadata. */
 export function setSnapshot(db: Database, changeId: string, council: PrCouncil, nowMs: number): void {
   db.query(

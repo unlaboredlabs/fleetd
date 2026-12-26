@@ -35,7 +35,7 @@ import {
   type UpdateState,
 } from "../../shared/contracts.ts";
 import type { Clock } from "../../shared/clock.ts";
-import { checkedTo, channelOf, type Channel, Failure, type Feed, FLAVOUR, type Flavour, isBuild, replaceFile, restore, type Sums, swap, retireHelper } from "../../update/index.ts";
+import { checkedTo, channelOf, type Channel, Failure, type Feed, FLAVOUR, type Flavour, isBuild, replaceFile, restore, swap, retireHelper } from "../../update/index.ts";
 import { bucketOf, choose, type Choice, type Picker, parseSpeed, readRollout, type Rollout, rolloutId, type Speed } from "../../update/rollout.ts";
 import { HEALTH_WAIT_SECS, type Plan, readVerdict, type Verdict, WATCH_MAX_MS } from "../../update/finish.ts";
 import type { Service } from "../../update/service.ts";
@@ -640,10 +640,6 @@ export class Updates {
     return "run" in started ? started.run : undefined;
   }
 
-  private hurried(): boolean {
-    return this.run?.now === true;
-  }
-
   setPorts(ports: UpdatePorts): void {
     this.ports_ = ports;
   }
@@ -706,12 +702,6 @@ export class Updates {
       this.going(run) &&
       run.parts.some((p) => p.part === "node" && p.machineId === machineId && !settled(p.state))
     );
-  }
-
-  /** For tests: `run` as an update this process drives now looks to the rest of the hub. */
-  driveForTest(run: UpdateRun): void {
-    this.run = run;
-    this.drives.add({ id: run.id, stop: new AbortController() });
   }
 
   ready(): string | undefined {

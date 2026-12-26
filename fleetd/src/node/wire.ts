@@ -2,14 +2,12 @@
 // typed here as far as the node's modules read and write them. One JSON object per WebSocket message, tagged by `t`.
 import type { HubToNodeTag, NodeToHubTag } from "../shared/wire_tags.ts";
 import * as link from "../shared/node_link.ts";
-import type { HubFrame } from "../shared/node_link.ts";
 export type { HubToNodeTag, NodeToHubTag };
 export type {
   CmdCheck,
   CmdResult,
   GatedResult,
   GatedResume,
-  Heartbeat,
   HubFrame,
   NodeAction,
   NodeActionKind,
@@ -20,8 +18,6 @@ export type {
 } from "../shared/node_link.ts";
 export { CLOSE, DELETED, HEARTBEAT_INTERVAL_SECS, HEARTBEAT_TIMEOUT_SECS, NOT_ENROLLED, protocolBehind, REMOVED } from "../shared/node_link.ts";
 
-export type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
-export type Obj = Record<string, unknown>;
 
 /** The capabilities a node lists beyond the base set (src/shared/node_link.ts's CAP_*), by their Rust names. */
 export const CAP = {

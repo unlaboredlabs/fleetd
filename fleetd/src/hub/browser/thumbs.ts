@@ -37,10 +37,6 @@ export class Thumbs {
     return { now: [...this.kept.values()], stop: () => this.viewers.delete(fn) };
   }
 
-  viewerCount(): number {
-    return this.viewers.size;
-  }
-
   /** Resolves once some app shows the page. */
   untilShown(): Promise<void> {
     if (this.viewers.size > 0) return Promise.resolve();
@@ -71,9 +67,6 @@ export class Thumbs {
     for (const id of this.kept.keys()) if (!live.has(id)) this.kept.delete(id);
   }
 
-  keptOf(id: string): Picture | undefined {
-    return this.kept.get(id);
-  }
 }
 
 /** A frame made small: at most THUMB_SIDE a side, as a JPEG. undefined for one that doesn't decode. */

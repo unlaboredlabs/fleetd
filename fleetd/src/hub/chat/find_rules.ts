@@ -5,7 +5,6 @@ import type { AttachmentRef, ChatFindHas } from "../../shared/contracts.ts";
 
 /** The hits a page holds unless told, and at most. */
 export const FIND_LIMIT = 20;
-export const FIND_LIMIT_MAX = 50;
 /** A first page counts its query's hits up to this many (`countMore` past it). */
 export const FIND_COUNT_CAP = 10_000;
 /** The characters of a hit's or a pin's line. */

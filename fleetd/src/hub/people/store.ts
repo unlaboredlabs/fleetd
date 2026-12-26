@@ -196,11 +196,6 @@ export class People {
     );
   }
 
-  /** The person a key belongs to, as records name them. */
-  personRef(id: PersonId): PersonRef | undefined {
-    const p = this.get(id);
-    return p ? refOf(p) : undefined;
-  }
 }
 
 export const people = (hub: Hub) => hub.area("people", (h) => new People(h.db, () => h.clock.now()));

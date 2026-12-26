@@ -11,7 +11,7 @@ import { contractSchema } from "../shared/contract_schema.ts";
 
 export { TOOLS, type ToolName } from "../hub/api/tool_roles.ts";
 export { DESCRIPTIONS } from "../hub/mcp/descriptions.ts";
-export { DecodeError, decodeInput, hasInput } from "../hub/api/decode.ts";
+export { DecodeError, decodeInput } from "../hub/api/decode.ts";
 export { AUDITED_TOOLS, type AuditedTool } from "../hub/audit/audited.ts";
 
 export type JsonSchema = { [key: string]: unknown };

@@ -182,13 +182,6 @@ export class Watchers {
 
   // ---- runs ------------------------------------------------------------------------------------------------------
 
-  private rowOf(runId: string): RunRow | undefined {
-    return this.hub.db.all<RunRow>(
-      "SELECT data, thread_id, started_ms, seen, automation_id AS automation FROM automation_runs WHERE run_id = ?",
-      [runId],
-    )[0];
-  }
-
   private automation(id: string): Automation | undefined {
     const data = this.hub.db.all<{ data: string }>("SELECT data FROM automations WHERE automation_id = ?", [id])[0]?.data;
     return data === undefined ? undefined : (JSON.parse(data) as Automation);

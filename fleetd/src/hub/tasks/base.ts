@@ -8,27 +8,6 @@ export function alert(base: WorktreeBase): BaseErrorKind | undefined {
   return kind === "auth" || kind === "no_access" || kind === "no_default_branch" || kind === "failed" ? kind : undefined;
 }
 
-/** What the doctor's `git_fetch` flags: every `alert`, plus a machine with no ssh. */
-export function doctorAlert(base: WorktreeBase): BaseErrorKind | undefined {
-  return alert(base) ?? (base.error?.kind === "no_ssh" ? "no_ssh" : undefined);
-}
-
-/** The fix `fetchFailedText` names, as a doctor fix's label. */
-export function fixLabel(kind: BaseErrorKind, machineId: string): string {
-  switch (kind) {
-    case "auth":
-      return `Log git in on ${machineId}: \`gh auth login\`, or add your SSH key`;
-    case "no_access":
-      return "Check the remote's URL, the repo's name, and that your key or login can see it";
-    case "no_default_branch":
-      return "Set the remote's default branch";
-    case "no_ssh":
-      return `Install OpenSSH on ${machineId}`;
-    default:
-      return "Run `git fetch` in the bot's checkout to see why";
-  }
-}
-
 const short = (sha: string) => (sha.length >= 7 ? sha.slice(0, 7) : sha);
 const two = (n: number) => String(n).padStart(2, "0");
 

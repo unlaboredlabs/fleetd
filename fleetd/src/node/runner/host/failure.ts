@@ -162,9 +162,6 @@ function startupClass(reason: string): FailureClass {
   }
 }
 
-/** A run that ran out of context, from a recorded failure's message. */
-export const contextFullText = (message: string) => CONTEXT_FULL.test(message);
-
 /** A signal's name ("SIGKILL"), as nix prints it; `signal N` for one it doesn't know. */
 export function signalName(sig: number): string {
   for (const [name, n] of Object.entries(constants.signals)) if (n === sig) return name;

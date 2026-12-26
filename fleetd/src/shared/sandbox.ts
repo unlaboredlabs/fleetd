@@ -31,11 +31,6 @@ export const machineWords = (machineId: string): string => (machineId === RUNNER
 /** An error from a machine, which names it by its id, in the same words: `hosted isn't connected` is the bot's computer's. */
 export const inMachineWords = (machineId: string, text: string): string =>
   machineId === RUNNER_ID ? text.replace(new RegExp(`(?<![\\w-])${RUNNER_ID}(?![\\w-])`, "g"), machineWords(machineId)) : text;
-/**
- * Why the runner's id takes no join code, no roles and no max of its own (W743), as machine_remove already refuses
- * it: it is the hub's, not a computer, and its provider's limit is how many run at once. `what` ends the sentence.
- */
-export const runnerRefused = (what: string) => `Hosted sandboxes are the workspace's own, not a computer of the team's: ${what}`;
 
 /**
  * Every provider, in the placement order: the order agents go to the connected ones once a machine's own slots are

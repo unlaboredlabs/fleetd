@@ -157,12 +157,6 @@ export class Stats {
   }
 }
 
-function inDays(rows: MergeRow[], ds: Day[]): MergeRow[] {
-  const from = ds[0]?.start ?? 0;
-  const to = ds[ds.length - 1]?.end ?? 0;
-  return rows.filter((r) => r.mergedMs >= from && r.mergedMs < to);
-}
-
 /** Up to SPARK_POINTS runs of whole days, as even as they divide. */
 export function slices(ds: Day[]): Day[][] {
   const k = Math.min(ds.length, SPARK_POINTS);

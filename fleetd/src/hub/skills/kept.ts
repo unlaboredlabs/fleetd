@@ -35,7 +35,6 @@ export function summary(k: Kept): SkillSummary {
 
 export const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
-export const ORIGINS: SkillOrigin[] = ["repo_agents", "repo_claude", "project", "global"];
 const ORIGIN_RANK: Record<SkillOrigin, number> = { repo_agents: 0, repo_claude: 1, project: 2, global: 3 };
 
 /** Marks each skill that another of the same name outranks, and sorts the list by origin, then name. */

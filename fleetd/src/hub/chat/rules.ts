@@ -228,8 +228,6 @@ export function askedWords(m: Pick<ChatMessage, "text" | "parts">): string {
   return part?.block?.kind === "ask" ? part.block.question : m.text.slice(part?.start, part?.end);
 }
 
-export const asksInABlock = (m: ChatMessage) => (m.parts ?? []).some((p) => p.block?.kind === "ask");
-
 export const itemOpen = (item: ChatItem) => (item as { state?: string }).state === "open";
 
 /** Old memory lines can still be updated or pinned. A shared preview must be entirely project-scoped. */
@@ -266,21 +264,8 @@ export const visibleChatSql = (col = "data"): string => `(
       OR json_extract(${col}, '$.stop') = 1))
 )`;
 
-/** Whether `messages` need someone, by `waitsOn`'s rule, every person counted as on the hub. */
-export const needsYou = (messages: ChatMessage[]): boolean => waitsOn(messages, messages, () => true).needsYou;
-
 /** Who a chat waits on: `needsYou`, and `for`, each waiting thing's person, absent when one has none. */
 export type WaitsOn = { needsYou: boolean; for?: PersonId[] };
-
-/**
- * An open item waits on its `for`. A targeted reply answers only its question or choice. An untargeted message
- * answers earlier questions for its author and questions for anyone.
- * `messages` are the chat's lead and human messages oldest first, `open` its open items; a `for` no longer on the hub
- * (`onHub` false) counts as anyone's. History and a reply still streaming don't count.
- */
-export function waitsOn(messages: ChatMessage[], open: ChatMessage[], onHub: (person: PersonId) => boolean): WaitsOn {
-  return waitsFor(waiters(messages, open), onHub);
-}
 
 /** What `waitsOn` waits on before `onHub`: each open item's and unanswered question's person, undefined for anyone. */
 export const waiters = (messages: ChatMessage[], open: ChatMessage[]): (PersonId | undefined)[] => waitingIn(messages, open).map((m) => m.for?.personId);

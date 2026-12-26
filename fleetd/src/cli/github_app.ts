@@ -13,7 +13,7 @@ import {
   type TripReply,
   tripStart,
 } from "../../../app/desktop/src/shared/githubTrip.ts";
-import type { GithubApp, PersonId } from "../shared/contracts.ts";
+import type { GithubApp } from "../shared/contracts.ts";
 import { systemClock } from "../shared/clock.ts";
 import { Hub } from "../hub/api/hub.ts";
 import { adoptAuthor, noreplyIdentity } from "../hub/github_app/author.ts";
@@ -23,7 +23,6 @@ import type { HubDb } from "../hub/store/db.ts";
 import { ArgError, parse } from "./args.ts";
 import { eprintln, type GitIdentity, isLiveHubHome, liveHubRefusal, println, readSetup, resolveHome } from "./common.ts";
 import { localHostName, machineIdFromHost } from "./project.ts";
-import { localWorkspace } from "./login.ts";
 import { ensureOwner, openWorkspace } from "./store.ts";
 import { GITHUB_APP_USAGE } from "./usages.ts";
 import { settingsPath } from "../shared/settings_path.ts";
@@ -178,46 +177,7 @@ export async function githubOneTrip(home: string, opts: OneTripOptions): Promise
   }
 }
 
-/**
- * The commit author of the GitHub account the workspace's owner connected, `id+login@users.noreply.github.com`;
- * undefined where there is no workspace yet or no account connected. What `fleetd init` reads first.
- */
-export function linkedIdentity(home: string): GitIdentity | undefined {
-  if (!localWorkspace(home)) return undefined;
-  let db: HubDb | undefined;
-  try {
-    db = openWorkspace(home);
-    const owner = ownerOf(db);
-    const acct = owner === undefined ? undefined : account(githubApps(cliHub(home, db)), owner);
-    return acct === undefined || acct.lapsed === true ? undefined : noreplyIdentity(acct);
-  } catch {
-    return undefined;
-  } finally {
-    db?.conn.close();
-  }
-}
-
-/** The repositories the workspace's App is installed on, most recently pushed first: none without an App. */
-export async function appRepos(home: string): Promise<{ repo: string; pushedAt?: string }[]> {
-  if (!localWorkspace(home)) return [];
-  const db = openWorkspace(home);
-  try {
-    const listed = await githubApps(cliHub(home, db)).repoList();
-    return (listed?.repos ?? []).map((r) => ({ repo: r.repo, ...(r.pushedAt === undefined ? {} : { pushedAt: r.pushedAt }) }));
-  } finally {
-    db.conn.close();
-  }
-}
-
 const cliHub = (home: string, db: HubDb) => new Hub({ home, listen: { host: "127.0.0.1", port: 4790 } }, db, systemClock);
-
-/** The workspace's owner, without making one: undefined on a workspace with none. */
-function ownerOf(db: HubDb): PersonId | undefined {
-  const row = db.conn
-    .query<{ person_id: string }, []>("SELECT person_id FROM people WHERE role = 'owner' AND removed_ms IS NULL ORDER BY created_ms, rowid LIMIT 1")
-    .get();
-  return row === null ? undefined : (row.person_id as PersonId);
-}
 
 /** Whether this machine has a screen a browser opens on. */
 const hasDisplay = () =>

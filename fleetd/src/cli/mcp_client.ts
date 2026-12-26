@@ -104,19 +104,6 @@ export class McpClient {
     return { isError: result?.isError === true, body };
   }
 
-  /** `tools/list`, every page: each tool's object as the server sent it. */
-  async listTools(timeoutMs: number): Promise<any[]> {
-    const tools: any[] = [];
-    let cursor: string | undefined;
-    for (let i = 0; i < TOOL_PAGES; i++) {
-      const page = await this.request("tools/list", cursor === undefined ? {} : { cursor }, timeoutMs);
-      if (Array.isArray(page?.tools)) tools.push(...page.tools);
-      cursor = typeof page?.nextCursor === "string" ? page.nextCursor : undefined;
-      if (cursor === undefined) break;
-    }
-    return tools;
-  }
-
   private async request(method: string, params: unknown, timeoutMs: number): Promise<any> {
     const id = this.nextId++;
     const response = await this.post({ jsonrpc: "2.0", id, method, params }, timeoutMs);

@@ -166,12 +166,6 @@ export function linkLive(link: TodoLink | undefined, live: Liveness): boolean {
   );
 }
 
-/** Whole days the item has been unchanged at `nowMs` when it is stale; undefined when it isn't. */
-export function staleDays(i: TodoItem, nowMs: number, live: Liveness): number | undefined {
-  if (i.state === "done" || linkLive(i.link, live)) return undefined;
-  return ageDays(i, nowMs);
-}
-
 function ageDays(i: TodoItem, nowMs: number): number | undefined {
   const age = nowMs - Date.parse(i.updatedAt);
   return age >= STALE_MS ? Math.floor(age / DAY_MS) : undefined;

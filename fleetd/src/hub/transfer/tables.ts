@@ -478,15 +478,3 @@ export const AREAS = {
   prompts: "prompts",
 } as const;
 
-/** What stays behind in the hub's home, each with why (the docs' list). */
-export const FILES_LEFT_OUT: Record<string, string> = {
-  "attachments/uploads": "the pieces of uploads that hadn't finished",
-  "browser/<session> of a session not recorded": "a recording still being made or uploaded, lost or expired",
-  builds: "the builds of pull requests, made again when asked for",
-  "cli.key": "the key of the fleetd CLI on the workspace's machine: the new workspace's CLI has its own",
-  "hub.log": "the workspace's log",
-  "node-box-key.pem": "the workspace's own box key: it never leaves, and the new workspace has its own",
-  "setup.json": "this install's listen address, URL and SSH hosts",
-  update: "the updater's downloads",
-  "vault/root.key": "the vault's root key: it never leaves, and the new workspace has its own",
-};

@@ -10,7 +10,6 @@ import { closeSync, mkdirSync, openSync, readSync, readdirSync, readFileSync, re
 import { connect } from "node:net";
 import { constants } from "node:os";
 import { join } from "node:path";
-import { Duplex } from "node:stream";
 import { lock, tryLock } from "./flock.ts";
 
 export const COMMAND = "build-slot";
@@ -24,8 +23,6 @@ const RUN_VALUES = ["-p", "--package", "--bin", "--example", "-F", "--features",
 
 export const dir = (home: string) => join(home, "build-slots");
 export const binDir = (home: string) => join(dir(home), "bin");
-/** Where a box's builds ask the node for slots: a path the box's guest listens at (never a file on this machine). */
-export const slotSock = (home: string) => join(home, "build-slots.sock");
 /** A box's commands carry slotSock in it. */
 export const SLOT_SOCK_VAR = "FLEETD_BUILD_SLOT_SOCK";
 
@@ -361,71 +358,6 @@ export async function runInherited(bin: string, args: string[], env: Record<stri
     return n === undefined ? 1 : 128 + n;
   }
   return code;
-}
-
-/**
- * The node's end of one box build's connection to slotSock: a line `{"need":n}` in; `{"queued":ahead,"slots":s}` out
- * while it waits, then `{"go":true,"slots":s}` once the slots are taken, held until the box's end of the connection
- * ends (the build is done, or killed, or the box went). `{"slots":0}`: no turns on this machine, build at once.
- */
-export function slotChannel(home: string, pollMs = POLL_MS): Duplex {
-  let buf = "";
-  let asked = false;
-  let fds: number[] = [];
-  const stop = new AbortController();
-  const release = () => {
-    stop.abort();
-    for (const fd of fds) closeSync(fd);
-    fds = [];
-  };
-  const say = (m: Record<string, unknown>) => void channel.push(`${JSON.stringify(m)}\n`);
-  const ask = (line: string) => {
-    asked = true;
-    let need = 1;
-    try {
-      const n = (JSON.parse(line) as { need?: unknown }).need;
-      if (n === 2) need = 2;
-    } catch {}
-    const slots = slotsHere(home);
-    if (slots === undefined) {
-      say({ slots: 0 });
-      channel.push(null);
-      return;
-    }
-    take(dir(home), slots, need, pollMs, (ahead) => say({ queued: ahead, slots }), stop.signal).then(
-      (got) => {
-        if (stop.signal.aborted) for (const fd of got) closeSync(fd);
-        else {
-          fds = got;
-          say({ go: true, slots });
-        }
-      },
-      (error: Error) => {
-        if (!stop.signal.aborted) say({ error: error.message });
-        channel.push(null);
-      },
-    );
-  };
-  const channel = new Duplex({
-    read() {},
-    write(chunk: Buffer, _encoding, callback) {
-      if (!asked) {
-        buf += chunk.toString("utf8");
-        const nl = buf.indexOf("\n");
-        if (nl >= 0) ask(buf.slice(0, nl));
-        else if (buf.length > 4096) ask("{}");
-      }
-      callback();
-    },
-    // The build's end of it ended: its slots go back.
-    final(callback) {
-      release();
-      channel.push(null);
-      callback();
-    },
-  });
-  channel.on("close", release);
-  return channel;
 }
 
 /** Asks the node at `sock` (a box's slotSock) for `need` slots: the connection to hold while the build runs, or

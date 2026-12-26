@@ -14,18 +14,8 @@ export function leadMovedPrompt(opts: { noRepo?: boolean } = {}): string {
   return "You moved to another computer, with a fresh clone of the bot's repos and this conversation as it was. Unpushed edits, local tools and files outside the repos stayed on the previous computer. If the move cut off your last reply, answer the message it was for.";
 }
 
-/** The line a lead's first turn after it moved opens with (kept for backwards compatibility with earlier cloud code). */
-export const movedLine = (_machine?: string) => leadMovedPrompt();
-
-/** @deprecated Leads no longer move back (decision leads.no-home-machine). Kept for pin-transition compatibility. */
-export const backLine = (machine: string) =>
-  `You moved back to ${machine}, with this conversation as it was on fleetd's computer. ${machine}'s checkout is as it was when it went offline: pull what you pushed meanwhile. Unpushed edits and files from fleetd's computer didn't come along.`;
-
 /** @deprecated Moves emit transient Activity (`LEAD_MOVED_ACTIVITY`), not fixed chat lines. */
 export const movedChat = (_machine?: string) => LEAD_MOVED_ACTIVITY;
-
-/** @deprecated Leads no longer move back. */
-export const backChat = (machine: string) => `${machine} is back, and this bot's lead moved back to it.`;
 
 /** @deprecated Plain waiting state is shown by status rows (`No machine is online`), not fixed chat lines. */
 export const offlineWaits = (_machine?: string) => "No machine is online. This bot's lead waits for one to come online.";

@@ -18,7 +18,7 @@ import { type Fresh, github, train } from "./fresh.ts";
 import { line, read as readGroups } from "./groups.ts";
 import { clock, type Facts, machineBlock, type MachineFacts, machineFix, pkey, projectRef, stateOf } from "./row_rules.ts";
 
-export { CHANGES_A_ROW, clock, type Facts, pkey, projectRef, stateOf } from "./row_rules.ts";
+export { clock, type Facts, pkey, projectRef, stateOf } from "./row_rules.ts";
 
 /** An offline machine's mark: since its last heartbeat. */
 function machineStale(m: Machine, now: number, tz: string): StaleMark | undefined {

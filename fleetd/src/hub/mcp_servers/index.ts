@@ -14,7 +14,6 @@ import type { HubDb } from "../store/db.ts";
 import { anyRole, canonical, failedTest, forBot, forSession, isOauthToken, type LeadMcpSet, type McpSecretScope, type McpSessionConfig, type McpSessionServer, parse, scopeKey, value, valuesOf } from "./model.ts";
 
 export {
-  connectedLine,
   connectedSplit,
   failedTest,
   forBot,

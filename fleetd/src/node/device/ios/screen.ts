@@ -343,11 +343,6 @@ export function commandArgs(args: string[], udid: string): string[] {
   return [...args.slice(0, 1), "--platform", "ios", "--udid", udid, ...args.slice(1)];
 }
 
-/** Folds inputs that piled up into fewer: scrolls one after another into one, text into one. */
-export function coalesce(inputs: Input[]): Input[] {
-  return coalesceTimed(inputs.map((input) => ({ input, at: 0 }))).map((t) => t.input);
-}
-
 /** An input and when it came (performance.now() ms): a gesture is timed by when the person made it, not when it ran. */
 type Timed = { input: Input; at: number; queued?: boolean };
 

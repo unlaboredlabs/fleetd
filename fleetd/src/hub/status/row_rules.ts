@@ -1,6 +1,6 @@
 // A status row's keys, the events that change one, its clock text and its state word, without the hub (rows.ts reads
 // the facts).
-import type { BlockedFix, HubEventType, MachineStatus, ProjectRef, ProjectRowState } from "../../shared/contracts.ts";
+import type { BlockedFix, MachineStatus, ProjectRef, ProjectRowState } from "../../shared/contracts.ts";
 import { CONNECT_MODEL, noModelOnSaid } from "../leads/placement.ts";
 import { isoMs } from "../store/time.ts";
 
@@ -12,17 +12,6 @@ export function projectRef(key: string): ProjectRef {
   const slash = key.indexOf("/");
   return slash < 0 ? { machineId: key, projectId: "" } : { machineId: key.slice(0, slash), projectId: key.slice(slash + 1) };
 }
-
-/** Event types that can change a row: `fleetd status --watch` reads the rows again after one. */
-export const CHANGES_A_ROW: HubEventType[] = [
-  "machine.online", "machine.offline", "machine.degraded", "machine.guard", "project.added", "project.removed",
-  "chat.message", "chat.waiting", "lead.started", "workstream.created", "workstream.running", "workstream.state",
-  "workstream.done", "task.queued", "task.started", "task.completed", "task.failed", "task.cancelled", "thread.waiting",
-  "thread.usage_limited", "thread.started", "thread.completed", "thread.failed", "thread.interrupted", "request.opened",
-  "request.updated", "review.verdict", "change.queued", "change.ready", "change.needs_rebase", "change.ci_failed",
-  "change.refused", "change.state", "pr.merged", "pr.merged_outside", "usage.breaker", "usage.resumed", "ci.main",
-  "source.stale", "source.fresh",
-] as HubEventType[];
 
 export function parts(ms: number, tz: string) {
   const f = new Intl.DateTimeFormat("en-US", {

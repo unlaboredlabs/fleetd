@@ -34,16 +34,6 @@ export type PcScreenInputKind =
 
 export type PcInputMode = "command" | "screen" | "pointer_keys";
 
-export const PC_SCREEN_ACTIONS: readonly PersonalComputerScreenAction[] = [
-  "screenshot",
-  "screen_tree",
-  "screen_act",
-  "screen_input",
-];
-
-export const isPersonalComputerScreenAction = (action: PersonalComputerAction): action is PersonalComputerScreenAction =>
-  (PC_SCREEN_ACTIONS as readonly string[]).includes(action);
-
 export const PC_SCREEN_ACT_OPS: readonly PcScreenActOp[] = ["press", "type", "choose", "scroll", "focus"];
 
 export const PC_SCREEN_INPUT_KINDS: readonly PcScreenInputKind[] = [

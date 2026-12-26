@@ -7,7 +7,6 @@ import { envNameReserved } from "../approvals/sink.ts";
 
 export type VaultKind = "login" | "card" | "address" | "env";
 export type VaultScope = "person" | "project" | "order" | "hub";
-export const KINDS: readonly VaultKind[] = ["login", "card", "address", "env"];
 
 export const FIELDS: Record<VaultKind, readonly string[]> = {
   login: ["username", "password", "totp", "notes"],
@@ -109,17 +108,6 @@ export function brandOf(digits: string): CardBrand {
   if (/^62/.test(digits)) return "unionpay";
   return "other";
 }
-
-export const BRAND_NAMES: Record<CardBrand, string> = {
-  visa: "Visa",
-  mastercard: "Mastercard",
-  amex: "American Express",
-  discover: "Discover",
-  diners: "Diners Club",
-  jcb: "JCB",
-  unionpay: "UnionPay",
-  other: "Card",
-};
 
 /** A login's or an address's site as a lowercase host; a pasted URL is cut to its host. Undefined: none. */
 export function hostOf(site: string): string | undefined {

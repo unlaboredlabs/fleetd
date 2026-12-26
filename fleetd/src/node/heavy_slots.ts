@@ -42,7 +42,6 @@ export const HELD = "FLEETD_HEAVY_SLOT";
 /** The names from before heavy runs (Nov 22): branches' scripts/check.sh from then exec `fleetd-check-slot` unless
  * FLEETD_CHECK_SLOT is set, so both stay, or such a check would wrap itself forever. */
 const OLD = { command: "check-slot", wrapper: "fleetd-check-slot", held: "FLEETD_CHECK_SLOT" };
-export const COMMANDS = [COMMAND, OLD.command];
 const POLL_MS = 500;
 
 export const dir = (home: string) => join(home, "heavy-slots");

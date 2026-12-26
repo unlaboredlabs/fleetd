@@ -66,8 +66,6 @@ export function scopeColumns(scope: DecisionScope): [kind: string, id: string] {
   }
 }
 
-export const decisionStateText = (state: DecisionState) => state;
-
 export type RecordInput = {
   key: DecisionKey;
   scope: DecisionScope;

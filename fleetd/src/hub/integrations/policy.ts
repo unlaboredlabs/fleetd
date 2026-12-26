@@ -204,11 +204,6 @@ function guessWords(w: string[]): ToolAction {
   return "write";
 }
 
-/** What an unknown tool would do, from its name. */
-export function guess(tool: string): ToolAction {
-  return guessWords(words(tool));
-}
-
 const WHO = set("user users member members channel channels team teams group groups contact contacts customer customers client clients person people everyone all to");
 const MAKES = set("create make place submit new add write schedule");
 const CARRIES = set("process execute capture confirm approve complete authorize initiate refund");
@@ -357,11 +352,6 @@ function evalRule(readTools: string[], tool: string, input: unknown): RuleOutcom
   }
   const innerAct = innerW !== undefined ? guessWords(innerW) : undefined;
   return { rule: { ask: innerAct !== undefined && innerAct !== "write" ? innerAct : guessWords(w) } };
-}
-
-/** The rule for one call. */
-export function rule(readTools: string[], tool: string, input: unknown): Rule {
-  return evalRule(readTools, tool, input).rule;
 }
 
 /** A tool's policy by its name alone, as the connect screen lists it. */

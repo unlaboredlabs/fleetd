@@ -13,7 +13,6 @@
 import type { Effort } from "../../shared/contracts.ts";
 import type { SessionConnection } from "../../shared/connections.ts";
 import { nearestBelow } from "../../shared/efforts.ts";
-import type { SessionRole } from "../sessions/types.ts";
 import { type AcpSpec, spec as acpSpec } from "./antigravity_spec.ts";
 import { compactAt } from "./claude/compact.ts";
 
@@ -25,17 +24,11 @@ export { withoutKey } from "./host/key_echo.ts";
 type Env = Record<string, string>;
 
 export const RUNNER = "opencode";
-/** What it weighs while it works, in bytes, for whoever sizes a computer to its agents. The slot board gives each agent
- * 2 GB whatever it runs (hub/slots/sizing.ts), which this is well inside. */
-export const MEMORY = 450 * 1024 * 1024;
 
 /** Its folders under `home`. */
 export const CONFIG_DIR = ".config/opencode";
 export const DATABASE = ".local/share/opencode/opencode.db";
 export const COMMANDS_FILE = "commands.sh";
-/** What a session's conversation is, under `home`: one database. It is copied with ./opencode_db.ts `snapshot` (OpenCode
- * keeps its latest writes in a `-wal` file beside it), and put back with no `-wal` or `-shm` beside it. */
-export const TRANSCRIPT_PATHS = [DATABASE];
 
 /** The one provider OpenCode knows. A neutral name: it treats names it knows (openai, openrouter, …) in ways of its own. */
 export const PROVIDER = "endpoint";

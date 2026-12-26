@@ -12,9 +12,7 @@ import type {
   BrowserControl,
   ErrorCode,
   ErrorReason,
-  HostCheck,
   MachineId,
- 
   ProjectId,
   ScreenAppearance,
   ScreenControl,
@@ -216,12 +214,7 @@ export type BrowserRecordingPartCall = {
   dataB64: string;
 };
 export type BrowserTakeoverCall = { sessionId: BrowserSessionId; reason: string };
-/** `browser_signins_get` (hub/browser/signins.ts): `sealed` (the bot's set, sealed to the asking machine's box key) only when
- * the bot has sign-ins and the vault is open; `held`, why a set the bot has isn't given (the vault is locked). */
-export type BrowserSigninsGetCall = { sessionId?: BrowserSessionId };
 export type BrowserSigninsGot = { sealTo: string; epoch: number; sealed?: string; held?: string };
-/** `browser_signins_put`: `sealed`, the session's set (shared/signins.ts) sealed to the workspace's box key. */
-export type BrowserSigninsPutCall = { sessionId?: BrowserSessionId; epoch: number; sealed: string };
 /** `stale`: not saved because the bot's sign-ins were forgotten since the session's get (its epoch is old). */
 export type BrowserSigninsPut = { saved: boolean; cookies: number; stale?: boolean };
 export type SealedForRunner = { runner: MachineId; dataB64: string };
@@ -239,10 +232,3 @@ export type SessionStepCall = { threadId: ThreadId; item: unknown };
  * phone's, a screen the Phone tab shows rather than Screens. */
 export type MacSendCall = { machineId: MachineId; threadId: ThreadId; sealed: string; sim?: boolean; phone?: boolean };
 
-/** A node's heartbeat fields this area reads (node_link.rs `Heartbeat`, `NodeLoad`). */
-export type HeartbeatLoad = {
-  cpus: number;
-  memTotalBytes?: number;
-  hosts?: HostCheck[];
-  [field: string]: unknown;
-};

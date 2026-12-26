@@ -1,6 +1,6 @@
 // The executor's session calls (`send`, `send_with`, `withdraw`,
 // `answer`, `interrupt`, `interrupt_now`, `runner_info`, `runner_refusal`, and the run reads the tasks area uses).
-import type { ClaudeAccount, DecidedBy, MachineId, ProjectRef, ThreadRef } from "../../shared/contracts.ts";
+import type { ClaudeAccount, MachineId, ProjectRef, ThreadRef } from "../../shared/contracts.ts";
 import { slots } from "../slots/index.ts";
 import { speedOf } from "../../shared/ai_models.ts";
 import { isConnectionModel } from "../../shared/connections.ts";
@@ -12,7 +12,6 @@ import { TaskRecords } from "../tasks/records.ts";
 import type {
   McpSessionConfig,
   ModelAccount,
-  PermissionDecision,
   RunnerInfo,
   SendMode,
   SkillBundle,
@@ -27,7 +26,7 @@ import { launchConnection } from "../connections/index.ts";
 import { launchRules, leadAsking } from "../integrations/policy.ts";
 import { link } from "../link/server.ts";
 import { mcpServers } from "../mcp_servers/index.ts";
-import { forLaunch, fromThreadKey, keyFallback, ModelAccountStore, offClaude, providerOf, threadKey as modelThreadKey } from "../model_accounts/index.ts";
+import { forLaunch, fromThreadKey, keyFallback, offClaude, providerOf, threadKey as modelThreadKey } from "../model_accounts/index.ts";
 import { getOn } from "../people/store.ts";
 import { holdsSends } from "../project_lead/checker.ts";
 import { type Chosen, profiles } from "../projects/profiles.ts";
@@ -616,17 +615,6 @@ export const send = (hub: Hub, r: ThreadRef, message: string, clientRequestId: s
 export async function withdraw(hub: Hub, r: ThreadRef, runId: string): Promise<boolean> {
   const out = await executors(hub).call(r.machineId, "send", { op: "withdraw", sessionId: r.threadId, runId }, READ_TIMEOUT_MS);
   return out.kind === "withdrawn" && out.cancelled;
-}
-
-/** Answers the permission prompt the thread's run waits on. */
-export async function answer(hub: Hub, r: ThreadRef, requestId: string, decision: PermissionDecision, by?: DecidedBy): Promise<void> {
-  if (requestId === "") throw ExecutorError.failed(r.machineId, "answer", "the request id is empty");
-  await executors(hub).call(
-    r.machineId,
-    "answer",
-    { op: "answer", sessionId: r.threadId, requestId, decision, ...(by !== undefined ? { by } : {}) },
-    READ_TIMEOUT_MS,
-  );
 }
 
 /** Interrupts the thread's active run; known idle is nothing to interrupt, unknown is the node's to decide. */

@@ -2,8 +2,6 @@
 // deduplicating targets, extracting teammates to notify, and wording the notification summary and excerpt.
 import type { ChatMention, ChatMentionInput, PersonId } from "../../shared/contracts.ts";
 
-/** At most this many `@mentions` on one chat message (ChatSendInput.mentions / ChatMessage.mentions). */
-export const CHAT_MENTIONS_MAX = 20;
 /** Max length of the one-line excerpt carried in `chat.mention` event data. */
 export const MENTION_EXCERPT_MAX = 240;
 /** Max length of the one-line excerpt in `chat.mention`'s event summary. */

@@ -408,14 +408,6 @@ export class Link {
     if (this.networkProblem(machineId) !== before) this.settle(machineId);
   }
 
-  /** Whether the machine is a Mac, as its node last said what it can host. False before its first heartbeat. */
-  isMac(machineId: string): boolean {
-    const hosts = this.loads.get(machineId)?.hosts;
-    return (hosts ?? []).some(
-      (h) => (h.host === "mac" || h.host === "ios") && (h.ready || (h.off !== undefined && h.off !== "unsupported")),
-    );
-  }
-
   /** What the machine can host, as its node answered a change of its screen settings: kept until its next heartbeat. */
   setHosts(machineId: string, hosts: NodeLoad["hosts"]): void {
     const load = this.loads.get(machineId);

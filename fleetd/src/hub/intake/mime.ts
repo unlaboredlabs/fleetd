@@ -213,18 +213,6 @@ export async function* reencode(plan: TextPlan, chunks: Chunks): AsyncIterable<U
   if (rest) yield encoder.encode(rest);
 }
 
-/** A whole file's text as the hub keeps it; undefined when it isn't text. */
-export async function utf8Text(bytes: Uint8Array): Promise<string | undefined> {
-  const chunks: Chunks = async function* () {
-    yield bytes;
-  };
-  const plan = await textPlan("text/plain", chunks);
-  if (plan === "raw") return undefined;
-  const out: Uint8Array[] = [];
-  for await (const piece of reencode(plan, chunks)) out.push(piece);
-  return new TextDecoder().decode(concat(...out));
-}
-
 /** Windows-1252's printable marks at 0x80 to 0x9F; its five unassigned bytes stay as Latin-1's controls. */
 const HIGH = [
   "€", "\u0081", "‚", "ƒ", "„", "…", "†", "‡", "ˆ", "‰", "Š", "‹", "Œ", "\u008D", "Ž", "\u008F",

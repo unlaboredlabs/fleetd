@@ -52,7 +52,7 @@ import { read as readConsole, state as consoleState } from "../desktop/mac/conso
 import { hasDisplay } from "../desktop/mac/screen.ts";
 
 export { blocksSimulators, HOMEBREW_BINS } from "./checks.ts";
-export { checkedFile, GRANTS, healthFile, lastFullCheck, linkFile, readHealth, readLink, toolsDir, user } from "./common.ts";
+export { checkedFile, GRANTS, healthFile, linkFile, readHealth, readLink, toolsDir, user } from "./common.ts";
 export { ASK_WAIT, askFile, askNode, asked, CHECK_EVERY, grantsCommand, line, notAsked, openPane, own, parse, request } from "./grants.ts";
 
 /** What the agents' Mac answers the hub for everything it doesn't do: it is a tool, never a runner. */
@@ -65,12 +65,6 @@ export const isAgentsMac = (config: Pick<NodeConfig, "agentsMac">) => config.age
 /** Whether this user may join as the agents' Mac: on macOS, in any account (an admin's too, D309). Why not. */
 export const mayJoin = (): string | undefined =>
   process.platform === "darwin" ? undefined : "--mac is for the agents' Mac: run it on a Mac, logged in at its screen";
-
-/** node.json's `ios` as the node runs it: with its tool on, the Mac makes its golden simulator whatever `enabled` says
- * (a Mac that once turned iOS screens off would otherwise keep `mac sim` off with no switch to turn it on). */
-export function iosConfig(config: Record<string, unknown> | undefined, tool: boolean): Record<string, unknown> {
-  return tool ? { ...(config ?? {}), enabled: true } : { ...(config ?? {}) };
-}
 
 const KEPT = new Set([
   CAP_MAC_TOOL,

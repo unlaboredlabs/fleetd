@@ -14,8 +14,8 @@
 // A new agent's own needs narrow it further (`setFreshEligibility`): its embedder says, per holder and place, whether
 // that place suits it (a review whose tool runs only on some computers). A claim no thread follows yet is placed only
 // where it says yes, and waits while none of those is free; a live or bound one keeps where it runs. Default: anywhere.
-import type { MachineId, ProjectRef, ProviderTrouble, SlotHosted, SlotSandbox, SlotState, SlotStatePerMachine, SlotStatePerProject } from "../../shared/contracts.ts";
-import { HEARTBEAT_TIMEOUT_SECS, type NodeLoad, type SandboxTrouble } from "../../shared/node_link.ts";
+import type { MachineId, ProjectRef, ProviderTrouble, SlotHosted, SlotState, SlotStatePerMachine, SlotStatePerProject } from "../../shared/contracts.ts";
+import { HEARTBEAT_TIMEOUT_SECS, type SandboxTrouble } from "../../shared/node_link.ts";
 import { isProvider, type Limit, NAMES, ORDER, NO_ACCOUNT_HOSTED, RUNNER_ID, troubleLine, troubleOf } from "../../shared/sandbox.ts";
 import type { Size } from "../../sandbox/providers/common.ts";
 import { type Auto, UNMEASURED, UNMEASURED_WHY } from "./sizing.ts";
@@ -406,16 +406,6 @@ export class Board {
       if (t) return troubleOf(provider, t);
     }
     return undefined;
-  }
-
-  /** Forgets what the machines said is wrong with `provider` (a test of its key just worked, and they were told to try
-   * it again): until a heartbeat says it again. */
-  clearTrouble(provider: string): void {
-    for (const m of this.machines) {
-      if (!m.trouble) continue;
-      m.trouble = m.trouble.filter((t) => t.provider !== provider);
-      if (m.trouble.length === 0) delete m.trouble;
-    }
   }
 
   /** The troubles of the picked providers, each as its line (`troubleLine`). */
@@ -1092,12 +1082,6 @@ export const WHY_MAX = 1000;
 export function clip(text: string, max: number): string {
   const chars = [...text];
   return chars.length > max ? `${chars.slice(0, Math.max(0, max - 1)).join("")}…` : text;
-}
-
-/** fleetd cloud calls this until its W760 pin move. No node of this fleetd says it runs VMs any more, so a cap's
- * reason is its own: nothing of where agents run is added to it. */
-export function withSandbox<T extends { why: string }>(auto: T, _sandbox: NodeLoad["sandbox"]): T & { sandbox?: SlotSandbox } {
-  return auto;
 }
 
 /** A provider's name where a person reads it; one this build doesn't know, by its id. */

@@ -61,9 +61,6 @@ export const unknownProject = (r: ProjectRef) =>
 export const unknownThread = (r: ThreadRef) =>
   new ToolError("not_found", `No thread ${r.threadId} on ${r.machineId}.`, "Call project_get to list the bot's threads.");
 
-/** `ToolError::new(code, message)` with an optional fix: the plain refusal. */
-export const refusal = (code: ToolError["code"], message: string, fix?: string) => new ToolError(code, message, fix);
-
 /** Refuses an agent's key for a tool that speaks for the human (hub/orders/notes.rs `require_human`). */
 export function requireHuman(caller: Caller, tool: string): void {
   if (isHuman(caller)) return;
