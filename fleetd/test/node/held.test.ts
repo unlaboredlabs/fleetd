@@ -1,8 +1,10 @@
+import { ptr } from "bun:ffi";
 import { expect, test } from "bun:test";
 import { mkdtempSync, openSync, rmSync, writeFileSync, closeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Hold, sayHolds } from "../../src/node/held.ts";
+import { waitOf } from "../../src/node/held-worker.ts";
 
 test.if(process.platform === "linux")("a wait of the node's one thread is said with the file it was for", async () => {
   const dir = mkdtempSync(join(tmpdir(), "held-"));
@@ -27,4 +29,25 @@ test.if(process.platform === "linux")("a wait of the node's one thread is said w
     stop();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test.if(process.platform === "linux")("a wait for a child started with spawnSync is said with the child's name", async () => {
+  const heard = Promise.withResolvers<Hold>();
+  const stop = sayHolds((hold) => {
+    if (hold.on.some((call) => call.endsWith(" sleep"))) heard.resolve(hold);
+  });
+  try {
+    Bun.spawnSync(["sleep", "1"]);
+    expect((await heard.promise).ms).toBeGreaterThan(250);
+  } finally {
+    stop();
+  }
+});
+
+test.if(process.platform === "linux")("a path is named however AT_FDCWD is passed, and a page that comes from the disk is a wait", () => {
+  const path = Buffer.from("/a/file\0");
+  const at = `0x${ptr(path).toString(16)}`;
+  for (const here of ["0xffffff9c", "0xffffffffffffff9c"]) expect(waitOf(`257 ${here} ${at} 0x0 0x0 0x0 0x0 0x1 0x2\n`)).toBe("call 257 /a/file");
+  expect(waitOf("-1 0x7ffe8f329110 0x753d4a37e3c9\n")).toBe("a page of its memory");
+  expect(waitOf("running\n")).toBeUndefined();
 });
