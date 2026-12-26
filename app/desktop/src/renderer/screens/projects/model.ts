@@ -56,12 +56,13 @@ export const nameProblem = (name: string): string | undefined => {
 
 /**
  * A project's delete (D287), the same for every project and word for word on the desktop's dialog and the phone's
- * sheet: what is erased, and the tickbox, off by default, that deletes its folder too. On fleetd's computers
- * (`hosted`) nothing of the bot stays, so there is no box: its folder always goes, and the message says so.
+ * sheet: what is erased, its variables that other bots get included, and the tickbox, off by default, that deletes its
+ * folder too. On fleetd's computers (`hosted`) nothing of the bot stays, so there is no box: its folder always goes,
+ * and the message says so.
  * `everyone`: who loses it, in a workspace of more than one person (shared/team.ts).
  */
 export const deleteWords = (title: string, hosted: boolean, folder: string, everyone?: string): { readonly message: string; readonly folder?: { readonly label: string; readonly note: string } } => {
-  const erased = `${everyone === undefined ? `${title}'s` : `${everyone} loses it: its`} chats, agents and settings are deleted, with everything else fleetd keeps for it.`;
+  const erased = `${everyone === undefined ? `${title}'s` : `${everyone} loses it: its`} chats, agents and settings are deleted, with everything else fleetd keeps for it. Any variables it shares with other bots go with it.`;
   if (hosted) return { message: `${erased} Its folder is deleted too, with every file in it, uncommitted work included. This can't be undone.` };
   return {
     message: `${erased} Its folder stays unless you tick below. This can't be undone.`,
