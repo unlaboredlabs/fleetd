@@ -3,8 +3,8 @@
 // saved it elsewhere, and the hub hears its name, size and when it finished with the session (`downloads`), so the
 // person sees it on the screen's card and can put it in the chat (`browser_download_send`, which reads it here with
 // `read_download`). The files stay a day after the screen ends, then go.
-import { existsSync, readdirSync, statSync } from "node:fs";
-import { copyFile, mkdir, stat } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { copyFile, mkdir, readdir, stat } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import type { ScreenDownload } from "../../shared/contracts.ts";
 import { inOrder } from "../secrets/files.ts";
@@ -115,7 +115,7 @@ export async function sweepDownloads(home: string, live: readonly string[], now:
   const root = downloadsRoot(home);
   let ids: string[];
   try {
-    ids = readdirSync(root);
+    ids = await readdir(root);
   } catch {
     return;
   }
@@ -124,10 +124,10 @@ export async function sweepDownloads(home: string, live: readonly string[], now:
     if (open.has(id)) continue;
     const dir = join(root, id);
     try {
-      if (now - statSync(dir).mtimeMs < DOWNLOADS_KEPT_MS) continue;
+      if (now - (await stat(dir)).mtimeMs < DOWNLOADS_KEPT_MS) continue;
       const storage = storageAt(dir);
       if (storage && !storage.entry(dir)) {
-        if (!/^B(?:[a-f0-9]{32}|[1-9][0-9]*)$/.test(id) || !readdirSync(dir, { withFileTypes: true }).every((file) => file.isFile())) continue;
+        if (!/^B(?:[a-f0-9]{32}|[1-9][0-9]*)$/.test(id) || !(await readdir(dir, { withFileTypes: true })).every((file) => file.isFile())) continue;
         storage.claim(dir, "downloads", `downloads:${id}`);
       }
       await discard(dir);

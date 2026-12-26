@@ -11,9 +11,10 @@
 // Anything else (no record yet, a record that doesn't parse, another namespace, a stat file that can't be read, /proc
 // unreadable) keeps the folder. Files beside the run folders, an older node's among them, are never touched.
 import { randomBytes } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync } from "node:fs";
+import { readdirSync, readFileSync, readlinkSync } from "node:fs";
+import { mkdir, readdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { writeAtomic } from "../secrets/files.ts";
+import { writeFresh } from "../secrets/files.ts";
 import type { Sdk } from "./pins.ts";
 
 export const runsDir = (sdk: Sdk) => join(sdk.emulatorHome, "tmp", "fleetd-runs");
@@ -57,9 +58,9 @@ function here(proc: string): { boot: string; pidns: string } | undefined {
 }
 
 /** A new, empty run folder for an emulator on `port`. */
-export function newRun(sdk: Sdk, port: number): string {
+export async function newRun(sdk: Sdk, port: number): Promise<string> {
   const dir = join(runsDir(sdk), `${port}-${randomBytes(6).toString("hex")}`);
-  mkdirSync(dir, { recursive: true });
+  await mkdir(dir, { recursive: true });
   return dir;
 }
 
@@ -71,13 +72,11 @@ export function ownerOf(pid: number, proc = "/proc"): Owner | undefined {
   return { pid, start: s.start, ...now };
 }
 
-export function writeOwner(dir: string, owner: Owner): void {
-  writeAtomic(join(dir, OWNER), JSON.stringify(owner));
-}
+export const writeOwner = (dir: string, owner: Owner): Promise<void> => writeFresh(join(dir, OWNER), JSON.stringify(owner));
 
-function readOwner(dir: string): Owner | undefined {
+async function readOwner(dir: string): Promise<Owner | undefined> {
   try {
-    const o = JSON.parse(readFileSync(join(dir, OWNER), "utf8")) as Partial<Owner>;
+    const o = JSON.parse(await readFile(join(dir, OWNER), "utf8")) as Partial<Owner>;
     const ok = Number.isInteger(o.pid) && (o.pid ?? 0) > 1 && [o.start, o.boot, o.pidns].every((v) => typeof v === "string" && v !== "");
     return ok ? (o as Owner) : undefined;
   } catch {
@@ -124,9 +123,9 @@ function gone(owner: Owner, proc: string, all: () => Stat[] | undefined, probe: 
 }
 
 /** Removes a run folder; whether it did. */
-function remove(dir: string): boolean {
+async function remove(dir: string): Promise<boolean> {
   try {
-    rmSync(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true });
     return true;
   } catch (e) {
     console.warn(`emulator temporary files at ${dir} not removed: ${(e as Error).message}`);
@@ -135,7 +134,7 @@ function remove(dir: string): boolean {
 }
 
 /** Removes `dir` (a run folder or one never used) when its emulator is proven gone, or when none was ever started. */
-export function endRun(dir: string, owner: Owner | undefined, proc = "/proc"): boolean {
+export async function endRun(dir: string, owner: Owner | undefined, proc = "/proc"): Promise<boolean> {
   if (!owner) return false;
   let cache: Stat[] | undefined | null = null;
   return gone(owner, proc, () => (cache === null ? (cache = everyStat(proc)) : cache)) && remove(dir);
@@ -149,11 +148,11 @@ export const dropRun = (dir: string) => remove(dir);
  * lingering child, kept from going when their emulator ended. Safe beside a start under way: a folder with no record
  * yet stays. Returns how many went.
  */
-export function sweepRuns(sdk: Sdk, proc = "/proc", probe?: Probe): number {
+export async function sweepRuns(sdk: Sdk, proc = "/proc", probe?: Probe): Promise<number> {
   const dir = runsDir(sdk);
   let names: string[];
   try {
-    names = readdirSync(dir).filter((name) => RUN.test(name));
+    names = (await readdir(dir)).filter((name) => RUN.test(name));
   } catch {
     return 0;
   }
@@ -162,8 +161,8 @@ export function sweepRuns(sdk: Sdk, proc = "/proc", probe?: Probe): number {
   let removed = 0;
   for (const name of names) {
     const run = join(dir, name);
-    const owner = readOwner(run);
-    if (owner && gone(owner, proc, all, probe) && remove(run)) removed++;
+    const owner = await readOwner(run);
+    if (owner && gone(owner, proc, all, probe) && (await remove(run))) removed++;
   }
   return removed;
 }

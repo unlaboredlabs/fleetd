@@ -4,8 +4,8 @@
 // ffmpeg's VP9, at FPS frames a second). When the session ends it goes to the hub a piece at a time
 // (`browser_recording_part`), reported `uploading` then `recorded`; the folder goes once the hub has it. An upload cut
 // short (a dropped link, a node restart) goes on from the last piece the hub took (`sent.json`), not from the start.
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { appendFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { existsSync, readdirSync, statSync } from "node:fs";
+import { appendFile, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Subprocess } from "bun";
 import type { BrowserAction } from "../../shared/contracts.ts";
@@ -60,9 +60,9 @@ async function putMeta(dir: string, meta: Meta): Promise<void> {
   if (meta.endedAt) storage?.recording.delete(dir);
 }
 
-export function readMeta(dir: string): Meta | undefined {
+export async function readMeta(dir: string): Promise<Meta | undefined> {
   try {
-    return JSON.parse(readFileSync(join(dir, "session.json"), "utf8")) as Meta;
+    return JSON.parse(await readFile(join(dir, "session.json"), "utf8")) as Meta;
   } catch {
     return undefined;
   }
@@ -179,9 +179,9 @@ function ffmpegWriter(ffmpeg: string, args: string[]): VideoWriter {
 const SENT = "sent.json";
 type Sent = Partial<Record<keyof typeof RECORDING_FILES, number>>;
 
-function readSent(dir: string): Sent {
+async function readSent(dir: string): Promise<Sent> {
   try {
-    return JSON.parse(readFileSync(join(dir, SENT), "utf8")) as Sent;
+    return JSON.parse(await readFile(join(dir, SENT), "utf8")) as Sent;
   } catch {
     return {};
   }
@@ -221,10 +221,10 @@ const writeSent = (dir: string, sent: Sent): Promise<void> => writeFile(join(dir
 export async function upload(hub: HubCall, dir: string): Promise<void> {
   // What was still being written of it is in it.
   await change(dir, async () => {});
-  const meta = readMeta(dir);
+  const meta = await readMeta(dir);
   if (!meta) throw new Error(`${dir} has no readable session file`);
   await hub(meta.threadId, meta.cwd, "browser_session", report(meta, "uploading", "agent", []));
-  const progress = readSent(dir);
+  const progress = await readSent(dir);
   const sent: [string, number][] = [];
   for (const [file] of files(dir)) sent.push([file, await sendFile(hub, meta, dir, file, progress)]);
   try {
@@ -239,7 +239,7 @@ export async function upload(hub: HubCall, dir: string): Promise<void> {
 
 /** A recording that couldn't reach the hub in GIVE_UP_MS: reported lost, why, and its folder goes. */
 export async function giveUp(hub: HubCall, dir: string, why: string): Promise<void> {
-  const meta = readMeta(dir);
+  const meta = await readMeta(dir);
   if (meta) {
     await hub(meta.threadId, meta.cwd, "browser_session", report({ ...meta, note: why }, "lost", "agent", []));
   }
@@ -253,7 +253,7 @@ export async function giveUp(hub: HubCall, dir: string, why: string): Promise<vo
 export async function waitingIn(root: string, live: string[], now = Date.now()): Promise<string[]> {
   let names: string[];
   try {
-    names = readdirSync(root);
+    names = await readdir(root);
   } catch {
     return [];
   }
@@ -263,7 +263,9 @@ export async function waitingIn(root: string, live: string[], now = Date.now()):
     const dir = join(root, name);
     const storage = storageAt(dir);
     if (name.startsWith(".fleetd-trash-") || storage?.recording.has(dir)) continue;
-    const meta = readMeta(dir);
+    const meta = await readMeta(dir);
+    // Started meanwhile.
+    if (storage?.recording.has(dir)) continue;
     if (!meta) {
       if (storage?.entry(dir)?.kind === "recording") await discard(dir);
       continue;
@@ -301,7 +303,7 @@ export class Uploads {
     } catch (e) {
       const why = (e as Error).message;
       console.warn(`${this.what} recording ${dir}: not uploaded yet: ${why}`);
-      const ended = readMeta(dir)?.endedAt;
+      const ended = (await readMeta(dir))?.endedAt;
       if (ended && now - Date.parse(ended) >= GIVE_UP_MS) await giveUp(this.hub, dir, `its upload kept failing: ${why}`).catch(() => {});
     } finally {
       this.uploading.delete(dir);
@@ -352,7 +354,7 @@ export class DiskRecordings implements RecordingStore {
       append: (file, line) => addLine(dir, RECORDING_FILES[file].name, line),
       filled: (count) => {
         change(dir, async () => {
-          const now = readMeta(dir);
+          const now = await readMeta(dir);
           if (now) await putMeta(dir, { ...now, credentialsFilled: count });
         }).catch((e: Error) => console.warn(`browser recording ${dir}: its session file was not written: ${e.message}`));
       },
@@ -364,7 +366,7 @@ export class DiskRecordings implements RecordingStore {
           const failed = await video.finish(atMs);
           if (failed) why = `no video: ${failed}`;
         }
-        const now = readMeta(dir);
+        const now = await readMeta(dir);
         if (now) await writeMeta(dir, { ...now, endedAt: ended.endedAt, credentialsFilled: ended.credentialsFilled, ...(why ? { note: why } : {}) });
         const made = files(dir).map(([file, bytes]) => ({ file, bytes }));
         // Off the session's end: a large video takes a while to reach the hub, and the sweep tries again if it doesn't.
@@ -393,7 +395,7 @@ export class DiskRecordings implements RecordingStore {
   async sweep(live: string[], now: number): Promise<void> {
     // One a stopped node left unended (this one's or a Rust node's) is ended with a note, and goes too.
     for (const dir of await waitingIn(this.root, live, now)) {
-      const meta = readMeta(dir);
+      const meta = await readMeta(dir);
       if (!meta?.endedAt) continue;
       if (now - Date.parse(meta.endedAt) >= GIVE_UP_MS) {
         await giveUp(this.hub, dir, "its recording never reached the workspace").catch(() => {});

@@ -8,16 +8,22 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { keep, kept } from "../../src/node/actions/mcp.ts";
 import { writePolicyText } from "../../src/node/browser/agent_browser.ts";
-import { Downloads, downloadsDir } from "../../src/node/browser/downloads.ts";
+import { Downloads, DOWNLOADS_KEPT_MS, downloadsDir, sweepDownloads } from "../../src/node/browser/downloads.ts";
 import { DiskRecordings } from "../../src/node/browser/record.ts";
 import type { Meta } from "../../src/node/browser/recording.ts";
 import { clearLocalAssignments, controlPath, sessionDir } from "../../src/node/device/agent_device.ts";
+import { DiskDesktopRecordings } from "../../src/node/desktop/disk_recordings.ts";
+import { ownerOf, runsDir, sweepRuns } from "../../src/node/device/runs.ts";
+import { sdkAt } from "../../src/node/device/sdk.ts";
 import { MacClient, worktreeOf } from "../../src/node/mac_tool/client.ts";
 import { Host } from "../../src/node/mac_tool/host.ts";
 import { forwarderDir, installForwarder, installShim, refreshForwarders } from "../../src/node/mac_tool/shim.ts";
 import { NodeBoxKey } from "../../src/node/identity.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
+import { Keeper } from "../../src/node/share/keep.ts";
 import { Storage } from "../../src/node/storage.ts";
+import { uploads } from "../../src/node/uploads.ts";
+import { keptFile, keptText, readKept } from "../../src/shared/share_kept.ts";
 import { publicKeyOf } from "../../src/shared/sealed_box.ts";
 import { checkedTo, isBuild, sha256Hex } from "../../src/update/index.ts";
 import { tempHome } from "../helpers.ts";
@@ -41,8 +47,10 @@ async function onTheLoop(sources: string[] | undefined, work: () => Promise<unkn
       const answer = real(...args);
       // A folder that was there already is only looked at.
       const looked = name === "mkdirSync" && answer === undefined;
+      // Nothing the kernel answers for its processes is on a disk.
+      const memory = String(args[0]).startsWith("/proc");
       const call = name === "openSync" ? `${name}(${args[1] ?? "r"})` : name;
-      if ((sources ? sources.includes(from) : from) && !looked && !stack.includes("mac_tool/host.ts")) made.push(`${call} in ${from}`);
+      if ((sources ? sources.includes(from) : from) && !looked && !memory && !stack.includes("mac_tool/host.ts")) made.push(`${call} in ${from}`);
       return answer;
     }) as () => unknown);
   };
@@ -207,4 +215,58 @@ test("a browser session keeps its recording, downloads and policy off the event 
   const sent = heard.filter((h) => h.op === "browser_recording_part").map((h) => Buffer.from(String(h.dataB64), "base64").toString());
   expect(sent).toEqual(["one\ntwo\n***\n"]);
   expect(readFileSync(join(downloads.dir, "report.pdf"), "utf8")).toBe("%PDF");
+});
+
+// A machine short of memory lets go of what it knew of a folder, and the next look reads it from the disk again: on a
+// busy one the looks of one minute took over five seconds.
+test("what the node looks at every few seconds and every minute, it looks at off the event loop", async () => {
+  const { dir: root, done } = tempHome();
+  const home = join(root, "node");
+  mkdirSync(join(home, "hosts", "s1"), { recursive: true });
+  const db = new Database(":memory:");
+  const storage = new Storage(home, ledgerOn(db));
+  cleanups.push(done);
+  const ended = new Date().toISOString();
+  const recorded = (kind: string, id: string) => {
+    const dir = join(home, kind, "recordings", id);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "session.json"), JSON.stringify({ sessionId: id, threadId: "s1", cwd: home, purpose: "look", startedAt: ended, endedAt: ended, credentialsFilled: 0 }));
+    writeFileSync(join(dir, "actions.jsonl"), "{}\n");
+    return dir;
+  };
+  const waiting = [recorded("browser", "B1"), recorded("desktop", "D1")];
+  const old = downloadsDir(home, "B2");
+  mkdirSync(old, { recursive: true });
+  writeFileSync(join(old, "report.pdf"), "%PDF");
+  const sdk = sdkAt(home);
+  const run = join(runsDir(sdk), "5554-0000000000aa");
+  mkdirSync(run, { recursive: true });
+  // An emulator of the machine's boot before this one.
+  const linux = process.platform === "linux";
+  if (linux) writeFileSync(join(run, "owner.json"), JSON.stringify({ ...ownerOf(process.pid)!, boot: "an earlier one" }));
+  const hub = async (_thread: string, _cwd: string, _op: string, args: Record<string, unknown>) => ({ bytes: Number(args.offset ?? 0) + Buffer.from(String(args.dataB64 ?? ""), "base64").length });
+  const keeper = new Keeper(join(home, "hosts"), { now: Date.now, boxed: () => false });
+  // A port whose server fleetd started, one whose server isn't found yet, and one whose link ended.
+  const kept = (session: string) => keptFile(join(home, "hosts", session));
+  const untilMs = Date.now() + 60_000;
+  const server = Bun.spawn(["sleep", "60"], { detached: true, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+  cleanups.push(() => server.kill("SIGKILL"));
+  const { pid } = server;
+  writeFileSync(kept("s1"), keptText([{ port: 4173, untilMs, group: { pid, pgid: pid }, owned: true }, { port: 4174, untilMs }]));
+  writeFileSync(kept("s2"), keptText([{ port: 4175, untilMs: 1 }]));
+  const made = await onTheLoop(undefined, async () => {
+    await keeper.tick();
+    await keeper.sync([4173, 4174].map((port) => ({ thread: "s1", port, untilMs: untilMs + 1 })));
+    expect(await uploads(home)).toBe(2);
+    await new DiskRecordings(join(home, "browser", "recordings"), hub, () => undefined, [1280, 800]).sweep([], Date.now());
+    await new DiskDesktopRecordings(join(home, "desktop", "recordings"), hub, () => undefined).sweep([], Date.now());
+    await sweepDownloads(home, [], Date.now() + 2 * DOWNLOADS_KEPT_MS);
+    expect(await sweepRuns(sdk)).toBe(linux ? 1 : 0);
+  });
+  await storage.close();
+  db.close();
+  expect(made).toEqual([]);
+  expect(readKept(readFileSync(kept("s1"), "utf8"))).toMatchObject([{ port: 4173, untilMs: untilMs + 1, owned: true, group: { pid } }, { port: 4174, untilMs: untilMs + 1 }]);
+  expect(existsSync(kept("s2"))).toBe(false);
+  for (const dir of [...waiting, old, ...(linux ? [run] : [])]) expect([dir, existsSync(dir)]).toEqual([dir, false]);
 });

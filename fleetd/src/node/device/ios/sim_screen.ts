@@ -560,7 +560,7 @@ export class SimScreens {
     } catch (e) {
       const why = (e as Error).message;
       console.warn(`iOS screen recording ${dir}: not uploaded yet: ${why}`);
-      const ended = readMeta(dir)?.endedAt;
+      const ended = (await readMeta(dir))?.endedAt;
       if (ended && Date.now() - Date.parse(ended) >= GIVE_UP_MS) await giveUp(this.link.hub, dir, `its upload kept failing: ${why}`).catch(() => {});
     } finally {
       this.uploading.delete(dir);
