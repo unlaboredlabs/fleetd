@@ -4,8 +4,7 @@
 // skills.changed, which the screens read again on.
 import type { HubError, HubEvent, ProjectRef, SkillOrigin } from "../../desktop";
 import { keyOf } from "../../projectKey";
-import type { Hub, Result } from "./api";
-import { ProjectReads, ref, sameProject } from "./projectReads";
+import { ProjectReads, ref, sameProject, type Hub, type Result } from "./api";
 import type { Skill, SkillRead } from "./skillsModel";
 
 // skill_revert and skill_off, and skill_get's `version`, aren't in the generated contracts yet (D261): called untyped.

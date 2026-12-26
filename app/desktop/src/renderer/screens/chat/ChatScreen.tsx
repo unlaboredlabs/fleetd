@@ -29,7 +29,6 @@ import { CONNECT_MODEL_FIX } from "./ConnectModel";
 import { EmptyChat } from "./EmptyChat";
 import { foldRuns, localIdOf } from "./systemLines";
 import { pageStorage, takePlace } from "./keptPlace";
-import { arrivalsOf, type Arrivals } from "../../src/data/arrivals";
 import { heldLabel, isMine, prepareRows, rowIndexOf, type PreparedRows, type Row } from "./model";
 import { ChatComposer } from "./Composer";
 import { stopFailed } from "./composerModel";
@@ -50,7 +49,7 @@ import { usePersonNames } from "../admin/names";
 import { useHubRole, useSettledAdministers } from "../admin/role";
 import { useBlockedFixes } from "./blockedFixes";
 import { nextHeard, type Heard } from "./heard";
-import type { ChatItem } from "../../src/data/chat";
+import { arrivalsOf, type Arrivals, type ChatItem } from "../../src/data/chat";
 import c from "./composer.module.css";
 import s from "./view.module.css";
 

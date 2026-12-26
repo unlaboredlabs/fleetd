@@ -10,7 +10,7 @@ import { clock } from "../../../shared/clock";
 import { showBlock } from "../../../shared/simpleBot";
 import type { AttachmentRef, ChatAnswers, ChatClosed, ChatMention, ChatMentionOrigin } from "../../../shared/contracts";
 import { PREVIEW_SIDE } from "../../../shared/transfer";
-import type { ChatItem } from "../../src/data/chat";
+import { ENTER_MS, type Arrival, type ChatItem } from "../../src/data/chat";
 import { useToolQuery } from "../../src/data/react";
 import { useSeen } from "../live";
 import {
@@ -37,7 +37,6 @@ import { Block } from "./blocks/Block";
 import { answersOf, bubblesOf, isWide, quoteOf, unshownOnly, type Bubble } from "./bubbles";
 import { MessageReceipt, ReceiptMarkView } from "./Composer";
 import { shortClock } from "./format";
-import { ENTER_MS, type Arrival } from "../../src/data/arrivals";
 import { isBotRelay, isMineRow, viaOf, type Row } from "./model";
 import { Picture } from "./picture";
 import { plainText } from "../../../shared/plain";

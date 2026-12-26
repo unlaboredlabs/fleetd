@@ -1,8 +1,7 @@
 // The hub calls behind a chat's Artifacts, as the desktop makes them: the list with the chat's files (artifacts_list)
 // and one artifact at its newest version or another (artifact_get), each read again on artifacts.changed.
 import type { HubEvent, ProjectRef } from "../../desktop";
-import type { Hub, Result } from "../manage/api";
-import { ProjectReads, ref, sameProject } from "../manage/projectReads";
+import { ProjectReads, ref, sameProject, type Hub, type Result } from "../manage/api";
 import type { ArtifactRead, ArtifactSummary, ChatFile } from "./model";
 
 const lists = new ProjectReads<Result<ArtifactsList>>();

@@ -341,7 +341,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   const pinRoom = capsule === undefined ? 0 : PIN_ROOM;
   const top = barEnd + pinRoom;
 
-  // Which bubbles enter with motion: what arrives while the chat is open and live (arrivals.ts).
+  // Which bubbles enter with motion: what arrives while the chat is open and live (arrivalsOf).
   const arrivals = useRef<Arrivals | undefined>(undefined);
   const entering = useMemo(() => {
     // Not until its first page is in: what the chat opens with shows still.

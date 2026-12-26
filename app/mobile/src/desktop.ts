@@ -244,7 +244,6 @@ export { cardLabel, cardOptions, NO_CARD, PAYMENTS_HELP, purchaseLine, purchaseS
 export { addPage as addApprovedPage, FIRST_PAGE as APPROVED_FIRST_PAGE, fold as foldApproved, hasMore as moreApproved, PAGE as APPROVED_PAGE, SHOWN as APPROVED_SHOWN, showAllWord, timesWord, type LogRow as ApprovedRow, type Pages as ApprovedPages } from "../../desktop/src/renderer/screens/settings/approvedLog";
 export { codeOnly, signInAsks, signInReady, signInSend, type SignInDraft } from "../../desktop/src/shared/signInForm";
 export { moveSection, removeSection, renameSection, SECTION_NAME_MAX, SECTIONS_MAX } from "../../desktop/src/shared/sectionList";
-export { arrivalsOf, ENTER_MS, rowKeyOf, type Arrival, type Arrivals } from "../../desktop/src/renderer/src/data/arrivals";
 export { ARTIFACT_CSP as DESKTOP_ARTIFACT_CSP } from "../../desktop/src/shared/artifactPage";
 export { mergeLines } from "../../desktop/src/shared/mergeLines";
 export { diffChunks, diffLines, type DiffChunk, type DiffLine, type Piece as DiffPiece } from "../../desktop/src/renderer/screens/settings/diff";

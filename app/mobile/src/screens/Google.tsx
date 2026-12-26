@@ -9,8 +9,7 @@ import { keyOf } from "../store";
 import { space, useTheme } from "../theme";
 import { ListRow, ListSection } from "../ui/List";
 import { GoogleSignIn } from "./GoogleSignIn";
-import { useKeyForm } from "./keyForm";
-import { useModelSetup } from "./useModelSetup";
+import { useKeyForm, useModelSetup } from "./keyForm";
 import { machineName } from "./manage/model";
 import { Problem, useRead } from "./manage/parts";
 
