@@ -47,6 +47,7 @@ const sessionOf = (v: unknown): Omit<WebSession, "invitations" | "removed"> & { 
     teams: v["teams"].map(team),
     ...(v["invitations"] === undefined ? {} : { invitations: v["invitations"].map(invitation) }),
     ...(v["removed"] === undefined ? {} : { removed: v["removed"] }),
+    ...(isText(v["mark"], 1, 64) ? { mark: v["mark"] } : {}),
   };
 };
 export interface WebSession {
@@ -55,7 +56,22 @@ export interface WebSession {
   readonly invitations: readonly WebInvitation[];
   /** The teams the person was removed from since their last sign-in: said once, on the first page after it. */
   readonly removed: readonly string[];
+  /**
+   * The word of this sign-in's readable cookie (markOf), as the cloud said it with the session: a random word, new at
+   * each sign-in and gone with it, no credential. Absent from a cloud that sets none.
+   */
+  readonly mark?: string | undefined;
 }
+
+/** The word of the sign-in this browser carries, from its cookies (`document.cookie`); undefined with none. */
+export const markOf = (cookies: string): string | undefined => {
+  for (const part of cookies.split(";")) {
+    const at = part.indexOf("=");
+    // A local build over plain http has no `__Host-`.
+    if (at > 0 && ["__Host-fleetd_web_mark", "fleetd_web_mark"].includes(part.slice(0, at).trim())) return part.slice(at + 1).trim() || undefined;
+  }
+  return undefined;
+};
 
 /** A refusal or failure as the screens show one: what happened and what to do. */
 export interface WebFailure {
@@ -132,7 +148,7 @@ export const readSession = async (fetch: Fetch): Promise<SessionRead> => {
   if (!answer.ok) return answer;
   const got = sessionOf(answer.body);
   if (got === null) return { ok: false, failure: { code: "", message: "fleetd cloud answered in a way this page doesn't read.", fix: "Reload the page." } };
-  return { ok: true, session: { email: got.email, teams: got.teams, invitations: got.invitations ?? [], removed: got.removed ?? [] } };
+  return { ok: true, session: { email: got.email, teams: got.teams, invitations: got.invitations ?? [], removed: got.removed ?? [], ...(got.mark === undefined ? {} : { mark: got.mark }) } };
 };
 
 /** How long after a team is made its session is read again, while it doesn't list a team yet: about 7.5 s in all. */

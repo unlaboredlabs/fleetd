@@ -1,7 +1,8 @@
 // A page opened again starts from the account this browser kept (cache.ts), and its session read decides whether it
 // goes on (session.ts afterKeptStart).
 import { describe, expect, it, vi } from "vitest";
-import { claimKept, clearAccount, clearSignedOut, clearWebCache, keepSession, keptSession, webCache, type CacheStorage } from "./cache";
+import { claimKept, clearAccount, clearSignedOut, clearWebCache, keepSession, keptSession, webCache, type CacheStorage, type KeptSession } from "./cache";
+import { markOf, readSession } from "./session";
 
 const memory = (): CacheStorage => {
   const kept = new Map<string, string>();
@@ -116,6 +117,42 @@ describe("the kept account", () => {
     keepSession(storage, LEA);
     clearWebCache(storage);
     expect(keptSession(storage)).toBeNull();
+  });
+
+  it("is started from only while the browser carries the sign-in it was kept under", async () => {
+    const storage = memory();
+    const page = (session: KeptSession) => {
+      webCache(storage, session.email, ["t1"]);
+      keepSession(storage, session);
+    };
+    const cookies = (word: string) => `theme=dark; __Host-fleetd_web_mark=${word}`;
+    // The cloud said the sign-in's word with the session, as the browser's cookie has it.
+    const read = await readSession(() => Promise.resolve(Response.json({ ...LEA, mark: "word-of-leas-sign-in" })));
+    if (!read.ok) throw new Error("the session wasn't read");
+    page(read.session);
+    // Opened again, the same sign-in: at once from what was kept, and so every time after.
+    expect(keptSession(storage, markOf(cookies("word-of-leas-sign-in")))).toEqual({ ...LEA, mark: "word-of-leas-sign-in" });
+    expect(keptSession(storage, markOf("fleetd_web_mark=word-of-leas-sign-in"))).not.toBeNull();
+    // The sign-in ran out or was signed out of with no page open (its cookies went, on a computer online or off), or
+    // someone signed in since through the cloud's own page, Lea again or anyone: the session is read first.
+    expect(keptSession(storage, markOf("theme=dark"))).toBeNull();
+    expect(keptSession(storage, markOf(cookies("")))).toBeNull();
+    expect(keptSession(storage, markOf(cookies("word-of-sams-sign-in")))).toBeNull();
+    // Lea signed in again: the session read says the new word, the page keeps it, and the next start is at once again.
+    page({ ...LEA, mark: "word-of-leas-next-sign-in" });
+    expect(keptSession(storage, markOf(cookies("word-of-leas-next-sign-in")))).not.toBeNull();
+    expect(keptSession(storage, markOf(cookies("word-of-leas-sign-in")))).toBeNull();
+  });
+
+  it("starts as before with a cloud that sets no word, and reads the session first once when words begin", () => {
+    const storage = memory();
+    webCache(storage, LEA.email, ["t1"]);
+    keepSession(storage, LEA);
+    expect(keptSession(storage, markOf(""))).toEqual(LEA);
+    // Kept before there were words, and the browser has one now: once from the session, which keeps the word.
+    expect(keptSession(storage, markOf("__Host-fleetd_web_mark=first-word"))).toBeNull();
+    keepSession(storage, { ...LEA, mark: "first-word" });
+    expect(keptSession(storage, markOf("__Host-fleetd_web_mark=first-word"))).toEqual({ ...LEA, mark: "first-word" });
   });
 
   it("keeps the teams' names and addresses, never more", () => {
