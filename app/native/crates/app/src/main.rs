@@ -42,7 +42,7 @@ fn main() {
     crash::start(&dirs::data());
     rune::set_app_id(APP_ID);
     rune::text::set_pretty_wrap(true);
-    if !desktop::only_one() {
+    if !desktop::only_one() || update::moves(&dirs::data()) {
         return;
     }
     rune::fast_exit(last);
@@ -52,7 +52,7 @@ fn main() {
     let (tell, commands) = channel();
     let mut commands = Some(commands);
     let app = AppSpec {
-        min_size: Some((900.0, 560.0)),
+        min_size: Some(ui::shell::LEAST),
         on_key: Some(desktop::on_key),
         poll: Some(desktop::poll),
         fonts: ui::FONTS,
@@ -64,9 +64,8 @@ fn main() {
     // Buttons too, whatever macOS's keyboard navigation setting says, as in today's app.
     .tab_visits_controls(true)
     .on_modifiers(ui::shell::modifiers);
-    // A Mac's window draws under its title bar, the lights where today's app has them (its shared/frame.ts).
     #[cfg(target_os = "macos")]
-    let app = app.titlebar(rune::Titlebar::new(48.0).traffic_lights(20.0, 16.0));
+    let app = app.titlebar(ui::titlebar(1.0));
     let app = desktop::add(app);
     let handle = app.handle();
     app.on_ready(move |window| {

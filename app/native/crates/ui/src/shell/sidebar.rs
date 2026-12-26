@@ -7,6 +7,7 @@ use crate::State;
 use crate::commands::{self, Command, On};
 use crate::icons::{self, icon};
 use crate::kit::{self, Item, Menu, dot, icon_button, item, submenu};
+use crate::screens::updates::Ask;
 use crate::screens::{self, Place, Screen, trouble};
 use crate::theme::{self, QUICK, Theme, Weight, radius};
 
@@ -183,13 +184,18 @@ fn foot(s: &State, cx: &mut Cx<State>, t: &'static Theme) -> El {
     } else {
         "You".into()
     };
+    let update = s.screens.updates.ready();
+    let said = match update {
+        Some(_) => format!("{name}, Update available"),
+        None => name,
+    };
     let me = row()
         .key("you")
         .role("button")
         .focusable(true)
         .has_popup(HasPopup::Menu)
         .expanded(open)
-        .label(name.clone())
+        .label(said.clone())
         .center()
         .size(34.0, 34.0)
         .ml(3.0)
@@ -203,7 +209,7 @@ fn foot(s: &State, cx: &mut Cx<State>, t: &'static Theme) -> El {
         .on_press(|s: &mut State, _: &mut Tx| {
             s.menu = Some(Menu::new(kit::At::Over("you".into()), "You", you).min_w(232.0));
         })
-        .help(name)
+        .help(said)
         .help_above()
         .child({
             let own = s
@@ -212,7 +218,18 @@ fn foot(s: &State, cx: &mut Cx<State>, t: &'static Theme) -> El {
                 .pictures
                 .portrait(s.me.picture.as_ref(), 24.0);
             own.unwrap_or_else(|| kit::person(t, &s.me.name, 24.0))
-        });
+        })
+        // At the picture's lower right, in a ring of the sidebar's own colour.
+        .children(update.map(|_| {
+            let ring = row()
+                .center()
+                .size(9.0, 9.0)
+                .radius(radius::PILL)
+                .fill(t.sidebar);
+            ring.key("you.update")
+                .absolute(22.0, 22.0)
+                .child(dot(t.link, 5.0))
+        }));
     let connections = row()
         .key("connections")
         .role("button")
@@ -245,6 +262,14 @@ fn you(s: &State) -> Vec<Item> {
     if !s.me.name.is_empty() {
         out.push(Item::Label(s.me.name.clone()));
         out.push(Item::Line);
+    }
+    if let Some(version) = s.screens.updates.ready() {
+        let t = theme::named(s.shell.dark.get());
+        let mark = row().center().size(15.0, 15.0).child(dot(t.link, 7.0));
+        let take = item(format!("Update to {version}"), |s, _| {
+            s.screens.updates.ask(Ask::Restart)
+        });
+        out.push(take.mark(mark).into());
     }
     let at = |command: Command, label: &str, i: &'static rune::Icon| {
         let shown = commands::on(s, command) == On::Yes;

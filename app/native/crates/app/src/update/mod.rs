@@ -12,6 +12,7 @@
 mod entry;
 mod feed;
 mod helper;
+mod home;
 mod kept;
 mod lock;
 mod next;
@@ -28,10 +29,12 @@ use std::time::Duration;
 
 use rune::{AppHandle, QuitReason, Tx};
 use ui::State;
+use ui::kit::Toast;
 use ui::screens::updates::{Ask, Step};
 
 use feed::{Build, Key, Version};
 use helper::Paths;
+pub use home::moves;
 use kept::Kept;
 use next::Failed;
 use place::Here;
@@ -349,10 +352,12 @@ impl Updater {
             if RUN.get().is_some_and(|run| run.go(&[])) {
                 app.quit();
             } else {
-                let step = Step::Failed(
-                    "The update couldn't be put in. It is tried again at the next start.".into(),
-                );
-                app.update(move |s, _| s.screens.updates.step = step);
+                let why = "The update couldn't be put in. It is tried again at the next start.";
+                app.update(move |s, _| {
+                    s.screens.updates.step = Step::Failed(why.into());
+                    // It may have been asked for from the sidebar, which says nothing of this.
+                    s.toast = Some(Toast::new("This app didn't update", why).bad());
+                });
             }
         });
     }

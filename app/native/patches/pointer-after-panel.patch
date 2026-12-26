@@ -1,0 +1,46 @@
+A button left under a panel of the system's (Open, Save) is no longer lit once the panel is gone: the panel took the
+pointer's moves, so the window went on with where it had last been. On a Mac it now asks when it is the key window again.
+
+diff --git a/crates/rune-window/src/macos/hooks.rs b/crates/rune-window/src/macos/hooks.rs
+index 2d6b6b9..52a1bf4 100644
+--- a/crates/rune-window/src/macos/hooks.rs
++++ b/crates/rune-window/src/macos/hooks.rs
+@@ -652,4 +652,22 @@ impl super::view::RuneView {
+             position,
+         });
+     }
++
++    /// A panel of the system's took the pointer's moves: where it is by now, as the window is the key one again.
++    pub(crate) fn mouse_as_it_is(&self) {
++        let Some(window) = rune_objc::app_kit::NSView::window(self) else { return };
++        // SAFETY: Live `NSWindow` on the main thread responding to `mouseLocationOutsideOfEventStream`.
++        let at: NSPoint = unsafe { msg_send![&*window, mouseLocationOutsideOfEventStream] };
++        let (at, size) = (self.convert_point_from_view(at, None), self.frame().size);
++        let inside = (0.0..=size.width).contains(&at.x) && (0.0..=size.height).contains(&at.y);
++        let device_id = super::DEVICE_ID;
++        if !inside {
++            self.view_state().last_mouse_location.set(None);
++            return self.queue_event(crate::event::WindowEvent::CursorLeft { device_id });
++        }
++        let position = crate::dpi::LogicalPosition::new(at.x, at.y).to_physical::<f64>(self.scale_factor());
++        let key = super::gestures::physical_position_key(position);
++        self.view_state().last_mouse_location.set(Some(key));
++        self.queue_event(crate::event::WindowEvent::CursorMoved { device_id, position });
++    }
+ }
+diff --git a/crates/rune-window/src/macos/window_delegate.rs b/crates/rune-window/src/macos/window_delegate.rs
+index ac5658b..5292747 100644
+--- a/crates/rune-window/src/macos/window_delegate.rs
++++ b/crates/rune-window/src/macos/window_delegate.rs
+@@ -161,7 +161,10 @@ unsafe extern "C-unwind" fn imp_did_change_backing(this: *mut AnyObject, _cmd: S
+ unsafe extern "C-unwind" fn imp_did_become_key(this: *mut AnyObject, _cmd: Sel, _: *mut NSNotification) {
+     // SAFETY: Valid `RuneWindowDelegate` receiver on the main thread.
+     let d = unsafe { del_ref(this) };
+-    if let Some(d) = d { d.queue_event(WindowEvent::Focused(true)); }
++    if let Some(d) = d {
++        d.queue_event(WindowEvent::Focused(true));
++        d.view().mouse_as_it_is();
++    }
+ }
+ 
+ unsafe extern "C-unwind" fn imp_did_resign_key(this: *mut AnyObject, _cmd: Sel, _: *mut NSNotification) {

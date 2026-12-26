@@ -95,7 +95,7 @@ pub fn through(t: &Theme, words: El) -> El {
     let veil = canvas_with_live(&rev, move |size, scale, shape| {
         drawn(size, scale, shape, page)
     });
-    row().min_w(0.0).child(words).child(
+    row().shrink().min_w(0.0).child(words).child(
         veil.absolute(0.0, 0.0)
             .w_full()
             .h_full()

@@ -1,7 +1,6 @@
 //! General: how the app looks, what alerts you, what it tells the workspace of you, and which fleetd this is.
 
 use std::cell::Cell;
-use std::sync::OnceLock;
 
 use link::calls::alerts::Kind as Moment;
 use rune::{ColorScheme, Cx, El, row, text};
@@ -9,6 +8,7 @@ use rune::{ColorScheme, Cx, El, row, text};
 use super::parts::{
     Card, Leaf, Tone, card, choice, leaf, notice, setting, switch_row, web_link, words_button,
 };
+use super::banners::{self, Banners};
 use super::version;
 use crate::State as App;
 use crate::kit::{self, Kind, Selects};
@@ -75,13 +75,6 @@ pub fn presence(s: &App) -> bool {
     Switch::Presence.on(s)
 }
 
-/// Posts the test notification and says whether the system took it: set once by the app.
-static TEST: OnceLock<fn() -> bool> = OnceLock::new();
-
-pub fn test_by(post: fn() -> bool) {
-    let _ = TEST.set(post);
-}
-
 pub(super) fn page(s: &App, cx: &mut Cx<App>) -> Leaf {
     leaf()
         .child(app(s, cx))
@@ -114,11 +107,13 @@ fn app(s: &App, cx: &Cx<App>) -> Card {
 
 fn notifications(s: &App, cx: &Cx<App>) -> Card {
     let test = words_button(cx, "notifications.test", "Send a test", Tone::Quiet, true, |s: &mut App| {
-        s.screens.settings.general.test = Some(TEST.get().is_some_and(|post| post()));
+        s.screens.settings.general.test = Some(banners::test(s));
     });
     let sent = s.screens.settings.general.test.map(|sent| {
         let says = match sent {
             false => "This system doesn’t show notifications.",
+            true if s.shell.banners == Banners::Off => "Nothing showed: notifications from fleetd native are off.",
+            true if s.shell.banners == Banners::Unasked => "It shows once you allow it.",
             true if cfg!(target_os = "macos") => {
                 "Sent. Nothing showed? Allow fleetd native in System Settings, Notifications."
             }
@@ -131,6 +126,7 @@ fn notifications(s: &App, cx: &Cx<App>) -> Card {
         .reveal("notifications")
         .hint("Never for the chat in front of you.")
         .aside(test)
+        .children(banners::row(s, cx))
         .child(switch(s, cx, Switch::Needs, "notify.needs", "Something needs me"))
         .child(switch(s, cx, Switch::Done, "notify.done", "A bot finishes what I asked"))
         .child(switch(s, cx, Switch::Machine, "notify.machine", machine))

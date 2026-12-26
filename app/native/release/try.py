@@ -114,6 +114,10 @@ class Scene:
         self.dir = pathlib.Path(tempfile.mkdtemp(prefix=f"fleetd-try-{name}-")).resolve()
         for sub in ("feed", "Apps", "share", "run"):
             (self.dir / sub).mkdir(mode=0o700)
+        if MAC:
+            # Nobody is here to answer whether the app should move to Applications.
+            (self.dir / "data").mkdir(mode=0o700)
+            (self.dir / "data/stays-outside-applications").touch()
         self.app = self.dir / "Apps" / APP
         self.update = self.dir / "data/update"
         self.feed = Feed(self.dir / "feed")
@@ -248,7 +252,7 @@ def new(s):
     s.feed.offer(NEW_VERSION, UPDATE, KEY)
     pid = goes_in(s)
     assert version(s.app) == NEW_VERSION
-    assert (s.dir / "data").stat().st_mode & 0o777 == 0o700, "what the app makes for itself is this user's alone"
+    assert MAC or (s.dir / "data").stat().st_mode & 0o777 == 0o700, "what the app makes for itself is this user's alone"
     s.say(f"{OLD_VERSION} opened, was given {NEW_VERSION}, and the next start is {NEW_VERSION}")
     time.sleep(12)
     assert s.alive(pid) and "back-from" not in s.state(), s.state()

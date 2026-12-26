@@ -25,8 +25,19 @@ pub const FONTS: &[&[u8]] = &[
 ];
 pub const FAMILIES: (&str, &str) = ("Geist", "Geist Mono");
 
+/// A Mac's window draws under its title bar, the lights where today's app has them (its shared/frame.ts).
+pub fn titlebar(size: f32) -> rune::Titlebar {
+    let top = 48.0;
+    rune::Titlebar::new(top * size).traffic_lights(20.0, (16.0 + top * (size - 1.0) / 2.0).round())
+}
+
 /// The whole window.
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    // Its top row grows with the text, and the Mac's lights stay in the middle of it.
+    #[cfg(target_os = "macos")]
+    if s.shell.size != 1.0 {
+        cx.set_titlebar(titlebar(s.shell.size));
+    }
     over(s, cx, shell::view)
 }
 
@@ -34,6 +45,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 pub fn over(s: &State, cx: &mut Cx<State>, page: impl FnOnce(&State, &mut Cx<State>) -> El) -> El {
     theme::choose(s.shell.look);
     theme::settle(cx.is_reduced_motion());
+    // First, as all that is read below is in its points.
+    cx.zoom(s.shell.size);
     s.shell.sized(cx.window_size().0);
     s.screens.chat.attended.set(cx.window_focused());
     let calm = cx.is_reduced_motion() || !cx.window_focused();

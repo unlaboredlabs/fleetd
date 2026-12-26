@@ -20,6 +20,9 @@ pub enum Command {
     TogglePanel,
     PreviousWorkspace,
     NextWorkspace,
+    ActualSize,
+    ZoomIn,
+    ZoomOut,
     FullScreen,
     PreviousBot,
     NextBot,
@@ -123,13 +126,18 @@ impl Entry {
     }
     /// "⇧⌘." on the Mac, "Ctrl+Shift+." elsewhere.
     pub fn display(&self) -> Option<String> {
-        self.shortcut().map(|s| s.menu_display())
+        let keys = self.shortcut()?.menu_display();
+        Some(match self.command {
+            // The key is named by what it does, as in today's menu.
+            Command::ZoomIn => keys.replace('=', "+"),
+            _ => keys,
+        })
     }
 }
 
 /// In the menus' order.
 #[rustfmt::skip]
-pub static ALL: [Entry; 38] = [
+pub static ALL: [Entry; 41] = [
     entry(Command::About, "app.about", "About fleetd native", "").menu(Menu::App),
     entry(Command::CheckForUpdates, "app.updates", "Check for Updates…", "").menu(Menu::App),
     entry(Command::NewBot, "projects.add", "New Bot…", "").menu(Menu::File),
@@ -147,6 +155,9 @@ pub static ALL: [Entry; 38] = [
     entry(Command::TogglePanel, "panel.toggle", "Toggle Panel", "mod+alt+b").sheet(Section::General).menu(Menu::View),
     entry(Command::PreviousWorkspace, "hub.previous", "Previous Workspace", "mod+shift+[").sheet(Section::GoTo).menu(Menu::View).line(),
     entry(Command::NextWorkspace, "hub.next", "Next Workspace", "mod+shift+]").sheet(Section::GoTo).menu(Menu::View),
+    entry(Command::ActualSize, "view.actualSize", "Actual Size", "mod+0").menu(Menu::View).line(),
+    entry(Command::ZoomIn, "view.zoomIn", "Zoom In", "mod+=").menu(Menu::View),
+    entry(Command::ZoomOut, "view.zoomOut", "Zoom Out", "mod+-").menu(Menu::View),
     entry(Command::FullScreen, "app.fullscreen", "Toggle Full Screen", FULL_SCREEN).menu(Menu::View).line(),
     entry(Command::PreviousBot, "project.previous", "Previous Bot", "mod+[").sheet(Section::Bots).menu(Menu::Bot),
     entry(Command::NextBot, "project.next", "Next Bot", "mod+]").sheet(Section::Bots).menu(Menu::Bot),
@@ -178,11 +189,30 @@ const FULL_SCREEN: &str = if cfg!(target_os = "macos") {
 
 /// The command a key press is. Letters follow the layout; punctuation and digits are where they sit, the keypad's too.
 pub fn pressed(event: &KeyEvent, physical: Option<PhysicalKeyCode>) -> Option<&'static Entry> {
+    if let Some(size) = sized(event) {
+        return ALL.iter().find(|entry| entry.command == size);
+    }
     ALL.iter().find(|entry| {
         entry
             .shortcut()
             .is_some_and(|shortcut| matches(&shortcut, event, physical))
     })
+}
+
+/// Plus and minus are what is typed, with Shift where a layout wants it, as every app takes them. On a German keyboard minus
+/// sits where the shortcut sheet's / is.
+fn sized(event: &KeyEvent) -> Option<Command> {
+    let held = event.mods;
+    // Elsewhere than on a Mac, `cmd` is Ctrl, and `ctrl` says so again.
+    let more = held.alt || (held.ctrl != held.cmd || held.logo) && !cfg!(target_os = "macos");
+    if !held.cmd || more || cfg!(target_os = "macos") && held.ctrl {
+        return None;
+    }
+    match event.key {
+        Key::Command('+' | '=') => Some(Command::ZoomIn),
+        Key::Command('-') if !held.shift => Some(Command::ZoomOut),
+        _ => None,
+    }
 }
 
 fn matches(shortcut: &Shortcut, event: &KeyEvent, physical: Option<PhysicalKeyCode>) -> bool {
@@ -211,6 +241,7 @@ fn matches(shortcut: &Shortcut, event: &KeyEvent, physical: Option<PhysicalKeyCo
     }
     let sits = match physical {
         Some(P::NumpadEnter) => Some(P::Enter),
+        Some(P::Numpad0) => Some(P::Digit0),
         Some(P::Numpad1) => Some(P::Digit1),
         Some(P::Numpad2) => Some(P::Digit2),
         Some(P::Numpad3) => Some(P::Digit3),
@@ -267,6 +298,9 @@ pub fn run(s: &mut State, command: Command, tx: &mut Tx) -> bool {
         Command::ToggleSidebar => s.shell.close(!s.shell.closed()),
         Command::FocusComposer => tx.focus(crate::screens::chat::composer::FIELD, false),
         Command::Attach => crate::screens::chat::composer::pick(s, tx),
+        Command::ActualSize => s.shell.size = 1.0,
+        Command::ZoomIn => s.shell.step(true),
+        Command::ZoomOut => s.shell.step(false),
         Command::Palette => crate::screens::palette::toggle(s, tx),
         Command::Shortcuts => crate::screens::palette::toggle_sheet(s),
         Command::PreviousWorkspace => workspace(s, false),
@@ -299,7 +333,12 @@ pub fn on(s: &State, command: Command) -> On {
         Command::NextNeedsYou => {
             when(sidebar(s).any(|b| b.waits() && s.open.as_ref() != Some(&b.id)))
         }
-        Command::ToggleSidebar | Command::Palette | Command::Shortcuts => On::Yes,
+        Command::ToggleSidebar
+        | Command::Palette
+        | Command::Shortcuts
+        | Command::ActualSize
+        | Command::ZoomIn
+        | Command::ZoomOut => On::Yes,
         Command::FocusComposer | Command::Attach => {
             when(s.screen == crate::screens::Screen::Chat && s.open.is_some())
         }
@@ -418,6 +457,24 @@ mod tests {
             Some(Command::PreviousBot)
         );
         assert_eq!(press('3', held(), P::Numpad3), Some(Command::OpenBot(3)));
+        // A US =, with Shift and without; a German + and −, which sit at ] and /.
+        let shift = Mods {
+            shift: true,
+            ..held()
+        };
+        for (c, mods, key) in [
+            ('=', held(), P::Equal),
+            ('+', shift, P::Equal),
+            ('=', shift, P::Equal),
+            ('+', held(), P::BracketRight),
+            ('+', held(), P::NumpadAdd),
+        ] {
+            assert_eq!(press(c, mods, key), Some(Command::ZoomIn));
+        }
+        for key in [P::Minus, P::Slash, P::NumpadSubtract] {
+            assert_eq!(press('-', held(), key), Some(Command::ZoomOut));
+        }
+        assert_eq!(press('à', held(), P::Digit0), Some(Command::ActualSize));
         let shift = Mods {
             shift: true,
             ..held()
@@ -445,6 +502,8 @@ mod tests {
         let want = if mac { "⇧⌘[" } else { "Ctrl+Shift+[" };
         assert_eq!(keys(Command::PreviousWorkspace).as_deref(), Some(want));
         assert_eq!(keys(Command::Docs), None);
+        let want = if mac { "⌘+" } else { "Ctrl++" };
+        assert_eq!(keys(Command::ZoomIn).as_deref(), Some(want));
     }
 
     #[test]

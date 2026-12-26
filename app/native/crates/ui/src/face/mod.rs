@@ -3,7 +3,8 @@
 //! A face lives here, not in the state: a view asks for one (`bot`, or `worn` where it has only the theme) and gets
 //! an element whose drawing changes by itself. `tick` moves those that are on screen and awake, redraws one only once
 //! its outline has moved far enough to see, and says when the next one will have, so between two such moments
-//! nothing runs at all. A list's idle faces sleep and take turns with a blink or a glance.
+//! nothing runs at all. In a list a face moves with its bot's news, then rests in that mood's pose; the resting ones take
+//! turns: a blink or a glance, and a hop of one whose bot waits on someone.
 
 mod rig;
 
@@ -311,16 +312,16 @@ impl Stage {
         next.is_finite().then_some(next)
     }
 
-    /// Gives one idle face its moment when it is time, and says when the next is.
+    /// Gives one resting face its moment when it is time, and says when the next is.
     fn take_turn(&mut self, now: f64) -> Option<f64> {
         if self.calm {
             return None;
         }
-        let idle = |m: &Member| m.seen > 0 && !m.rig.solo && m.rig.mood == Mood::Idle;
+        let turns = |m: &Member| m.seen > 0 && !m.rig.solo;
         let waiting: Vec<Key> = self
             .members
             .iter()
-            .filter(|(k, m)| idle(m) && (k.2 || !cover::page()))
+            .filter(|(k, m)| turns(m) && (k.2 || !cover::page()))
             .map(|(k, _)| *k)
             .collect();
         let first = *waiting.first()?;
@@ -330,20 +331,26 @@ impl Stage {
             last: (0, 0, false),
         });
         if now >= turn.at {
+            let mood = |k: &Key| self.members[k].rig.mood;
+            // Never the same one twice running, but for a bot with news: an idle face alone on show has its moment
+            // once, then rests.
             let others: Vec<Key> = waiting
                 .iter()
-                .filter(|k| **k != turn.last)
+                .filter(|k| **k != turn.last || mood(k) != Mood::Idle)
                 .copied()
                 .collect();
-            // Never the same one twice running: a face alone on show has its moment once, then rests.
             if others.is_empty() {
                 return None;
             }
-            let key = others[(turn.random.next() * others.len() as f64) as usize % others.len()];
-            turn.last = key;
             turn.at = now + 1.6 + turn.random.next() * 2.0;
+            let key = others[(turn.random.next() * others.len() as f64) as usize % others.len()];
+            // One that moves by itself just now lets its turn pass.
+            if mood(&key) != Mood::Idle && self.members[&key].rig.awake(false) {
+                return Some(turn.at);
+            }
+            turn.last = key;
             if let Some(m) = self.members.get_mut(&key) {
-                m.rig.moment();
+                turn.at += m.rig.moment();
             }
         }
         self.turn.as_ref().map(|t| t.at)
@@ -540,5 +547,32 @@ mod tests {
     fn idle_faces_take_turns_and_a_lone_one_rests_after_its_first() {
         assert_eq!(moments(1), 1);
         assert!((16..=38).contains(&moments(2)), "{}", moments(2));
+    }
+    /// The share of a minute, once their news is over, in which any of `n` bots waiting on someone moves.
+    fn moving(n: u64) -> f64 {
+        let mut stage = Stage::default();
+        for id in 0..n {
+            let key = (id, 24_f32.to_bits(), true);
+            stage.wear(key, &Look::default(), Mood::Needs, 24.0, false);
+            stage.see(key, true);
+        }
+        let moves = (0..4200).filter(|i| {
+            stage.take_turn(f64::from(*i) * FRAME);
+            let rigs = stage.members.values_mut().map(|m| &mut m.rig);
+            let awake = rigs.fold(false, |awake, rig| {
+                rig.advance(FRAME, false);
+                awake | rig.awake(false)
+            });
+            awake && *i >= 600
+        });
+        moves.count() as f64 / 3600.0
+    }
+
+    #[test]
+    fn bots_waiting_on_someone_hop_now_and_then() {
+        for n in [1, 4, 40] {
+            let share = moving(n);
+            assert!((0.2..=0.6).contains(&share), "{n}: {share}");
+        }
     }
 }

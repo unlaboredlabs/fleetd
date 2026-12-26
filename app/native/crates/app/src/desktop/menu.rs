@@ -123,7 +123,7 @@ mod tests {
         assert_eq!(mac(Menu::Edit), "-, Find in Chat");
         assert_eq!(
             mac(Menu::View),
-            "Factory, Agent Time, -, Command Palette, Keyboard Shortcuts, -, Toggle Sidebar, Toggle Panel, -, Previous Workspace, Next Workspace, -, Toggle Full Screen"
+            "Factory, Agent Time, -, Command Palette, Keyboard Shortcuts, -, Toggle Sidebar, Toggle Panel, -, Previous Workspace, Next Workspace, -, Actual Size, Zoom In, Zoom Out, -, Toggle Full Screen"
         );
         let linux = |menu| read(&all, false, menu);
         assert_eq!(linux(Menu::App), "");
