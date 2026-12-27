@@ -3,7 +3,8 @@
 //
 // - `for`: a lead's final message is for its turn's order's starter, else the person its turn answered; a card
 //   is for its order's starter, else the owner; with no order, the person the lead was answering, else the owner.
-//   Needs-you, the badge and the push go by it.
+//   Needs-you, the badge and the push go by it. A bot limited to chosen people asks only them: what waited on
+//   someone else goes to the owner if they are on it, else to whoever was put on it first.
 // - `answers` (the hub's chat/answers.ts): a lead bubble opening with `[m12]` answers that person's message of the
 //   same chat; the marker always goes, and the bubble quotes the message only when it isn't the person's latest before
 //   the reply. Once more than one person has written in the chat, the quote names its asker.
@@ -18,7 +19,9 @@ import { parseMs } from "fleetd/hub/store/time";
 import type { Clock } from "fleetd/shared/clock";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
 import { together, type Tx } from "../area.ts";
+import { onBot } from "../hidden.ts";
 import { runHuman, runWindow } from "../leads/requested.ts";
+import { botKey } from "../viewer.ts";
 
 /** The lead calls that act on one order: what the turn did for it. Reading (brief_read, task_list) touches nothing. */
 export const TOUCHING_OPS: readonly string[] = ["brief_create", "close", "task_spawn", "task_message", "task_cancel", "request_secret", "gated_run", "gated_task_run"];
@@ -61,15 +64,18 @@ export async function requestOrder(tx: Tx, request: HumanRequest): Promise<Works
   return row?.w;
 }
 
-/** `person` while they are on the team; undefined once removed, so what was theirs goes as work no person started does. */
-async function present(tx: Tx, person: PersonRef | undefined): Promise<PersonRef | undefined> {
+/** `person` while they are on the team and may be on `r`; undefined once removed, so what was theirs goes as work no person started does. */
+async function present(tx: Tx, person: PersonRef | undefined, r: ProjectRef): Promise<PersonRef | undefined> {
   if (person === undefined) return undefined;
-  const on = await tx`select 1 from people where person_id = ${person.personId} and removed_ms is null`;
+  const on = await tx`select 1 from people p where p.person_id = ${person.personId} and p.removed_ms is null and ${onBot(tx, tx`p.person_id`, r)}`;
   return on.length > 0 ? person : undefined;
 }
 
-/** Who started the order: its `startedBy`. Undefined for one no person started (an automation's, the train's) or one whose starter was removed. */
-const orderFor = async (tx: Tx, workstreamId: WorkstreamId): Promise<PersonRef | undefined> => await present(tx, (await workstream(tx, workstreamId))?.startedBy);
+/** Who an order is for: its `startedBy`, else (one no person started: an automation's, the train's; or whose starter was removed) the owner. */
+async function orderFor(tx: Tx, workstreamId: WorkstreamId): Promise<PersonRef | undefined> {
+  const order = await workstream(tx, workstreamId);
+  return (order && (await present(tx, order.startedBy, order.projectRef))) ?? (await owner(tx, order?.projectRef));
+}
 
 async function leadThread(tx: Tx, r: ProjectRef): Promise<string | undefined> {
   const [row] = await tx<{ thread_id: string }[]>`select thread_id from leads where machine_id = ${r.machineId} and project_id = ${r.projectId}`;
@@ -108,15 +114,26 @@ async function turnOrder(tx: Tx, clock: Clock, r: ProjectRef, atMs: number): Pro
   return orders.length === 1 ? orders[0] : undefined;
 }
 
-/** The team's owner, whom work no person started goes to, and what waited on a removed person. */
-export async function owner(tx: Tx): Promise<PersonRef | undefined> {
-  const [row] = await tx<{ person_id: string; name: string }[]>`select person_id, name from people where role = 'owner' and removed_ms is null order by created_ms limit 1`;
+/**
+ * The team's owner, whom work no person started goes to, and what waited on a removed person. For a bot limited to
+ * chosen people, one of them: the owner when they are on it, else who was put on it first.
+ */
+export async function owner(tx: Tx, r?: ProjectRef): Promise<PersonRef | undefined> {
+  const [row] =
+    r === undefined
+      ? await tx<{ person_id: string; name: string }[]>`select person_id, name from people where role = 'owner' and removed_ms is null order by created_ms limit 1`
+      : await tx<{ person_id: string; name: string }[]>`
+          select p.person_id, p.name from people p
+          left join bot_limits l on l.machine_id = ${r.machineId} and l.project_id = ${r.projectId}
+          left join bot_people b on b.machine_id = l.machine_id and b.project_id = l.project_id and b.person_id = p.person_id
+          where p.removed_ms is null and case when l.project_id is null then p.role = 'owner' else b.person_id is not null end
+          order by p.role = 'owner' desc, b.added_ms, p.created_ms, p.person_id limit 1`;
   return row ? { personId: row.person_id, name: row.name } : undefined;
 }
 
 /** An order's landing or stop (the hub's `orderPerson`): its starter, else (an automation's, the train's) the owner. */
 export async function orderPerson(tx: Tx, workstreamId: WorkstreamId): Promise<PersonRef | undefined> {
-  return (await orderFor(tx, workstreamId)) ?? (await owner(tx));
+  return await orderFor(tx, workstreamId);
 }
 
 /**
@@ -126,9 +143,9 @@ export async function orderPerson(tx: Tx, workstreamId: WorkstreamId): Promise<P
 export async function messageFor(tx: Tx, clock: Clock, r: ProjectRef, atMs: number): Promise<PersonRef | undefined> {
   const order = await turnOrder(tx, clock, r, atMs);
   const started = order === undefined ? undefined : (await workstream(tx, order))?.startedBy;
-  if (started) return (await present(tx, started)) ?? (await owner(tx));
+  if (started) return (await present(tx, started, r)) ?? (await owner(tx, r));
   const thread = await leadThread(tx, r);
-  return thread === undefined ? undefined : await present(tx, (await runHuman(tx, r, thread, atMs))?.person);
+  return thread === undefined ? undefined : await present(tx, (await runHuman(tx, r, thread, atMs))?.person, r);
 }
 
 /**
@@ -137,8 +154,8 @@ export async function messageFor(tx: Tx, clock: Clock, r: ProjectRef, atMs: numb
  */
 export async function requestFor(tx: Tx, clock: Clock, request: HumanRequest): Promise<PersonRef | undefined> {
   const order = await requestOrder(tx, request);
-  if (order !== undefined) return (await orderFor(tx, order)) ?? (await owner(tx));
-  return (await messageFor(tx, clock, request.projectRef, parseMs(request.createdAt) ?? clock.now())) ?? (await owner(tx));
+  if (order !== undefined) return (await orderFor(tx, order)) ?? (await owner(tx, request.projectRef));
+  return (await messageFor(tx, clock, request.projectRef, parseMs(request.createdAt) ?? clock.now())) ?? (await owner(tx, request.projectRef));
 }
 
 /**
@@ -150,7 +167,7 @@ export async function requestForMany(tx: Tx, clock: Clock, requests: readonly Hu
   if (requests.length === 0) return out;
   const needThread = requests.filter((r) => r.workstreamId === undefined && r.permission?.threadId !== undefined);
   const threadKeys = needThread.map((r) => ({ m: r.projectRef.machineId, t: r.permission!.threadId }));
-  const [threadOrders, activePeople, teamOwner] = await together(
+  const [threadOrders, activePeople, teamOwner, limited] = await together(
     threadKeys.length === 0
       ? Promise.resolve([] as { m: string; t: string; w: string }[])
       : tx<{ m: string; t: string; w: string }[]>`
@@ -161,7 +178,16 @@ export async function requestForMany(tx: Tx, clock: Clock, requests: readonly Hu
           ) t`,
     tx<{ person_id: string }[]>`select person_id from people where removed_ms is null`,
     owner(tx),
+    // Each limited bot's people, as `owner` puts them; a bot with none left asks nobody. No row while none is limited.
+    tx<{ bot: string; person_id: string | null; name: string | null }[]>`
+      select l.machine_id || '/' || l.project_id as bot, p.person_id, p.name from bot_limits l
+      left join (bot_people b join people p on p.person_id = b.person_id and p.removed_ms is null) on b.machine_id = l.machine_id and b.project_id = l.project_id
+      order by p.role = 'owner' desc, b.added_ms, p.created_ms, p.person_id`,
   );
+  const onLimited = new Map<string, PersonRef[]>();
+  for (const { bot, person_id, name } of limited) onLimited.set(bot, [...(onLimited.get(bot) ?? []), ...(person_id === null ? [] : [{ personId: person_id, name: name ?? "" }])]);
+  const ownerOf = (r: ProjectRef): PersonRef | undefined => (onLimited.has(botKey(r)) ? onLimited.get(botKey(r))![0] : teamOwner);
+  const isOn = (person: PersonRef | undefined, r: ProjectRef) => person !== undefined && (onLimited.get(botKey(r))?.some((p) => p.personId === person.personId) ?? true);
   const presentSet = new Set(activePeople.map((p) => p.person_id));
   const byThread = new Map(threadOrders.map((r) => [`${r.m}\u0000${r.t}`, r.w]));
   const orderByReq = new Map<string, WorkstreamId>();
@@ -186,12 +212,13 @@ export async function requestForMany(tx: Tx, clock: Clock, requests: readonly Hu
   const noOrder: HumanRequest[] = [];
   for (const r of requests) {
     const w = orderByReq.get(r.requestId);
-    if (w !== undefined) out.set(r.requestId, starterByOrder.get(w) ?? teamOwner);
+    const starter = w === undefined ? undefined : starterByOrder.get(w);
+    if (w !== undefined) out.set(r.requestId, isOn(starter, r.projectRef) ? starter : ownerOf(r.projectRef));
     else noOrder.push(r);
   }
   if (noOrder.length > 0) {
     const resolved = await together(...noOrder.map((r) => messageFor(tx, clock, r.projectRef, parseMs(r.createdAt) ?? clock.now())));
-    noOrder.forEach((r, i) => out.set(r.requestId, resolved[i] ?? teamOwner));
+    noOrder.forEach((r, i) => out.set(r.requestId, resolved[i] ?? ownerOf(r.projectRef)));
   }
   return out;
 }
