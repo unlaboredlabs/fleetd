@@ -17,6 +17,7 @@ import { bindWork, projectNamed, projectsList, repos } from "../src/projects/sto
 import { botHours } from "../src/status/time/hours.ts";
 import { timeBreakdown } from "../src/status/time/reads.ts";
 import { DAY, write } from "../src/status/time/store.ts";
+import { fold, stepReads } from "../src/status/usage/fold.ts";
 import { purge } from "../src/vault/store.ts";
 import { asTeam, database, MIGRATIONS, project, team, type TestDb } from "./harness.ts";
 import { fillRows } from "./limited_rows.ts";
@@ -490,4 +491,16 @@ test("the role that owns the tables needs no superuser's rights to make the rule
     await db.admin.unsafe(`DROP DATABASE ${name} WITH (FORCE)`);
     await db.admin.unsafe(`DROP ROLE ${name}`);
   }
+});
+
+test("the Usage page's sums are folded by nobody who doesn't see every bot", async () => {
+  const at = () => db.admin`select source, n from usage_cursors where team_id = ${a} order by source`;
+  const before = await at();
+  for (const [name, who] of OFF) {
+    expect([name, await viewing(who, () => service.transaction(a, (tx) => stepReads(tx)))]).toEqual([name, expect.objectContaining({ partial: true, facts: [], runs: [], cursors: [] })]);
+    expect(await viewing(who, () => service.transaction(a, (tx) => fold(tx)))).toBe(false);
+  }
+  expect(await at()).toEqual(before);
+  const seen = await viewing(bySystem("this test"), () => service.transaction(a, (tx) => stepReads(tx)));
+  expect([seen.partial, seen.cursors.length > 0]).toEqual([undefined, true]);
 });

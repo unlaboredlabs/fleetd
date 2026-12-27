@@ -78,6 +78,8 @@ export type Step = {
   cursors: { source: string; n: number }[];
   backfillDaily: boolean;
   more: boolean;
+  /** Its viewer doesn't see every bot: nothing was read to be kept. */
+  partial?: true;
 };
 
 type RequestRow = { n: string; key: string; at: string | null; by: string | null; person: string | null; order: string | null; open: boolean };
@@ -138,15 +140,18 @@ function answered(r: RequestRow, o: Owner): Fact | undefined {
 
 /**
  * One step's reads, sent together after the team's fold lock: the owner, the cursors, and past each cursor a batch of
- * chat messages, orders, agents, requests and run spans.
+ * chat messages, orders, agents, requests and run spans. The sums and their cursors are the workspace's, one for
+ * everyone: for a viewer who doesn't see every bot the step is empty and `partial`, as what they don't see would never
+ * be counted once the cursors are past it. Whoever answers them folds first, as `system`.
  *
  * Each cursor lookup uses `n > (select coalesce(max(n), 0) ...)` rather than `n > coalesce((select n ...), 0)`:
  * Postgres keeps a bare scalar InitPlan as an Index Cond (`team_id = ... AND n > $1`), whereas wrapping an InitPlan
  * inside `COALESCE()` turns it into a post-scan Filter that scans every historical row of the team when caught up.
  */
 export async function stepReads(tx: Tx, nowMs = Date.now(), batch = BATCH, runBatch = batch): Promise<Step> {
-  const [, owners, cursorRows, chat, agents, orders, again, requests, [paused], spans] = await together(
+  const [, [looks], owners, cursorRows, chat, agents, orders, again, requests, [paused], spans] = await together(
     lockUsage(tx),
+    tx<{ whole: boolean }[]>`select fleetd_none_hidden() as whole`,
     // The owner, and since when people are known: what came before is theirs.
     tx<{ person_id: string; created_ms: string }[]>`select person_id, created_ms from people where role = 'owner' order by created_ms limit 1`,
     tx<{ source: string; n: string }[]>`select source, n from usage_cursors`,
@@ -180,6 +185,7 @@ export async function stepReads(tx: Tx, nowMs = Date.now(), batch = BATCH, runBa
     runBatch ? runPause(tx) : Promise.resolve([]),
     runBatch ? readRuns(tx, runBatch) : Promise.resolve([]),
   );
+  if (!looks?.whole) return { facts: [], runs: [], runHead: 0, moreRuns: false, cursors: [], backfillDaily: false, more: false, partial: true };
   const o: Owner = owners[0] ? { id: owners[0].person_id, since: Number(owners[0].created_ms) } : undefined;
   const at = new Map(cursorRows.map((r) => [r.source, Number(r.n)]));
   const facts: Fact[] = [];
