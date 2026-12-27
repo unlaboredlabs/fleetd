@@ -306,6 +306,53 @@ test("agent time is that of the bots its reader sees, in whole days and commands
   expect(await one(as(t, everything, async (tx) => tx`select count(*)::int as n from time_project_hours`))).toBe(3);
 });
 
+test("time in a folder a limited bot works in too, and time without a folder, counts for who sees whose it was, as the commands do", async () => {
+  const t = await workspace("mixed");
+  const from = Date.UTC(2026, 11, 20);
+  const now = from + 2.5 * DAY;
+  // The limited bot has the open one's folder as a repository. Two hours of each day for each, and for each a run without a folder.
+  await as(t, everything, async (tx) => {
+    await tx`insert into repos (n, machine_id, project_id, name, checkout_machine_id, checkout_project_id, repo_key) values (1, 'm1', 'hr', 'r', 'm1', 'open', 'github.com/acme/shared')`;
+    let key = 0;
+    for (const [n, bot, minutes] of [[1, "hr", 7], [2, "open", 1]] as const) {
+      await tx`insert into tasks (n, machine_id, project_id, workstream_id, state, thread_id, data) values (${n}, 'm1', ${bot}, 'W1', 'done', ${`${bot}-agent`}, '{}')`;
+      for (const day of [0, 1]) {
+        for (const [hour, folder] of [[3, "open"], [5, undefined], [9, bot]] as const) {
+          const startMs = from + day * DAY + hour * 3_600_000 + n * 60_000;
+          await write(tx, {
+            src: "n:m1", srcKey: `c${++key}`, kind: "tool.bash", ids: { machineId: "m1", ...(folder ? { projectId: folder } : {}), threadId: `${bot}-agent`, role: "implementer" },
+            startMs, endMs: startMs + minutes * 60_000, lane: `thread:m1/${bot}`, status: "ok", label: `echo ${bot} ${folder ? "in" : "out"}`,
+          } as Parameters<typeof write>[1]);
+        }
+      }
+    }
+  });
+  const caller = { kind: "human", grants: [{ role: "read", machines: "*" }] } as unknown as Caller;
+  const scopes = [{ kind: "fleet" }, { kind: "machine", machineId: "m1" }, { kind: "project", projectRef: ref("open") }] as { kind: "fleet" }[];
+  const told = (who: Viewer | undefined, since = from, until = from + 2 * DAY) =>
+    Promise.all(scopes.map((scope) => as(t, who, async (tx) => {
+      const period = { since: new Date(since).toISOString(), until: new Date(until).toISOString() };
+      const out = await timeBreakdown(tx, caller, { scope, ...period, compare: period }, now);
+      const commands = Object.fromEntries(out.topCommands.map((c) => [c.label, c.n]).sort());
+      // The totals are those of the commands: there is nothing else.
+      expect([scope.kind, out.agentMs, out.compare!.agentMs]).toEqual([scope.kind, out.topCommands.reduce((ms, c) => ms + c.totalMs, 0), out.agentMs]);
+      return [out.agentMs / 60_000, commands];
+    })));
+  for (const summed of [false, true]) {
+    if (summed) for (let i = 0; i < 9; i++) await as(t, everything, (tx) => botHours({ tx, clock: { now: () => now } } as unknown as Parameters<typeof botHours>[0]));
+    expect([summed, ...(await told(byPerson(bob)))]).toEqual([summed, [6, { "echo open in": 4, "echo open out": 2 }], [6, { "echo open in": 4, "echo open out": 2 }], [4, { "echo open in": 4 }]]);
+    // A day and a half, whose first day is whole.
+    expect([summed, ...(await told(byPerson(bob), from, from + DAY + 4 * 3_600_000))]).toEqual([summed, [4, { "echo open in": 3, "echo open out": 1 }], [4, { "echo open in": 3, "echo open out": 1 }], [3, { "echo open in": 3 }]]);
+    expect((await told(byPerson(ann)))[0]![0]).toBe(48);
+  }
+  // Of days whose spans are gone, the sums of those bots whose folder is theirs alone are left.
+  await as(t, everything, async (tx) => {
+    await tx`delete from time_spans where start_ms < ${from + DAY}`;
+    await tx`delete from time_hours where hour < ${(from + DAY) / 3_600_000}`;
+  });
+  expect((await as(t, byPerson(bob), (tx) => timeBreakdown(tx, caller, { scope: { kind: "fleet" }, since: new Date(from).toISOString(), until: new Date(from + 2 * DAY).toISOString() }, now))).agentMs / 60_000).toBe(3);
+});
+
 test("a login removed for good takes its deliveries with it, whoever removes it", async () => {
   const t = await workspace("vault");
   const left = () => one(as(t, everything, async (tx) => tx`select count(*)::int as n from vault_deliveries`));

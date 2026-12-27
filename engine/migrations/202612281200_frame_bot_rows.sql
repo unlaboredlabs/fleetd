@@ -285,6 +285,25 @@ BEGIN
 END
 $$;
 
+-- step: the hours whose sums by folder leave out work that this viewer sees, so that it is counted from the work itself
+-- Such a sum is of a folder that bots share, or of work without one. Nobody who sees every bot has any.
+CREATE OR REPLACE FUNCTION fleetd_unsummed_hours(since bigint, until bigint, machine text) RETURNS SETOF bigint LANGUAGE plpgsql STABLE AS $$
+DECLARE
+  was text := current_setting('fleetd.hidden');
+  hid jsonb := was;
+  shared text[] := ARRAY(SELECT substr(k, 2) FROM jsonb_object_keys(hid) k WHERE starts_with(k, '~'));
+BEGIN
+  IF was = '{}' THEN
+    RETURN;
+  END IF;
+  PERFORM set_config('fleetd.hidden', '{}', true);
+  RETURN QUERY SELECT DISTINCT p.hour FROM time_project_hours p
+    WHERE p.hour >= since AND p.hour < until AND (machine IS NULL OR p.machine_id = machine)
+      AND (p.project_id = '' OR p.project_id = ANY (shared) AND hid -> ('~' || p.project_id) -> p.machine_id IS DISTINCT FROM 'true');
+  PERFORM set_config('fleetd.hidden', was, true);
+END
+$$;
+
 -- step: the lists of commands, by indexes that hold what the rule reads of each row too: they are read without the table
 -- The new ones have names of their own, and the old ones go last: a try that stops midway keeps what it built. A build
 -- that was cut off leaves an index of no use, which goes first.
