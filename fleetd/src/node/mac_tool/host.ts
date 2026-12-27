@@ -14,6 +14,7 @@
 // step that writes waits for that and is refused under FLOOR (`room`), never left to die on a full disk.
 import { createHash } from "node:crypto";
 import {
+  appendFileSync,
   closeSync,
   constants,
   existsSync,
@@ -82,6 +83,8 @@ export const ENDED_QUIET = 10 * 60_000;
  * fixture servers kept 10 GB for a day on Dec 22): its folder's removal stops it. A shorter wait (a Monitor's, 30
  * minutes at most, whose wake goes on with the task) keeps it. */
 export const ENDED_JOBS_QUIET = CACHE_IDLE;
+/** An ended task's programs that something else is connected to run on this long, from the first sweep that found it. */
+export const USED_GRACE = 60 * 60_000;
 /** The finished jobs whose logs an agent keeps on the Mac; an older one's goes as a new one starts. */
 export const JOBS_KEPT = 20;
 /** A job's log stops growing here (its command runs on), so one chatty job can't fill the disk. */
@@ -895,6 +898,7 @@ export class Host {
       // Touched by every step: what the sweep goes by.
       writeFileSync(join(dir, ".used"), "");
       this.prunedEnded.delete(name);
+      rmSync(this.usedSince(name), { force: true });
     } catch (e) {
       throw failed("the agent's folder on the Mac was not made", e);
     }
@@ -1231,47 +1235,37 @@ export class Host {
     return keep;
   }
 
-  /** Prunes per-task DerivedData (recorded `-derivedDataPath` + task-named folders in `xcodeData`) and simulators
-   * created by `tasks` (recorded `.sims` + task-named devices), leaving every other task's alone. False when the
-   * builds stay for now, as a job runs that may use them. */
-  private async pruneTasksArtifacts(tasks: string[], withFolders: string[]): Promise<boolean> {
-    if (tasks.length === 0) return true;
+  /** The builds outside their folders that `tasks` answer for: those recorded by a custom `-derivedDataPath` and those
+   * in `xcodeData` named after one. None that a kept task records or is named in too. */
+  private async buildsOf(tasks: string[]): Promise<string[]> {
     const removing = new Set(tasks);
-    const keepDd = this.protectedDerivedData(removing);
-    const idle = this.busyJobs().size === 0;
-    const recordedSims: RecordedSim[] = [];
-    for (const t of withFolders) {
-      const dir = join(this.root, t);
-      for (const dd of readRecordedDerivedData(dir)) {
-        const norm = dd.replace(/\/+$/, "");
-        if (norm.startsWith(`${dir}/`)) continue;
-        if (idle && !keepDd.has(norm) && isSafeTaskDerivedData(dd, dir, this.xcodeData)) {
-          await rm(dd, { recursive: true, force: true }).catch(() => undefined);
-        }
-      }
-      recordedSims.push(...readRecordedSims(dir));
-    }
+    const kept = this.protectedDerivedData(removing);
+    const keptTasks = (existsSync(this.root) ? readdirSync(this.root) : []).filter((name) => TASK_ID.test(name) && !removing.has(name));
     const taskIds = tasks.filter((t) => TASK_ID.test(t));
-    if (idle && this.xcodeData && taskIds.length > 0) {
-      const keptTasks = new Set<string>();
-      try {
-        for (const name of readdirSync(this.root)) {
-          if (TASK_ID.test(name) && !removing.has(name)) keptTasks.add(name);
-        }
-      } catch {}
-      for (const b of await xcodeBuilds(this.xcodeData)) {
-        const matchesEnded = taskIds.some((t) => matchesTaskToken(b.name, t));
-        if (!matchesEnded || keepDd.has(join(this.xcodeData, b.name))) continue;
-        // Never remove a folder that also names a still-kept task.
-        if ([...keptTasks].some((k) => matchesTaskToken(b.name, k))) continue;
-        await rm(join(this.xcodeData, b.name), { recursive: true, force: true }).catch(() => undefined);
-      }
+    const recorded = tasks.flatMap((t) => {
+      const dir = join(this.root, t);
+      return readRecordedDerivedData(dir).filter((path) => !path.startsWith(`${dir}/`) && isSafeTaskDerivedData(path, dir, this.xcodeData));
+    });
+    const named = (this.xcodeData && taskIds.length ? await readdir(this.xcodeData).catch(() => []) : [])
+      .filter((build) => taskIds.some((t) => matchesTaskToken(build, t)) && !keptTasks.some((k) => matchesTaskToken(build, k)))
+      .map((build) => join(this.xcodeData!, build));
+    return [...new Set([...recorded, ...named].map((path) => path.replace(/\/+$/, "")))].filter((path) => !kept.has(path) && existsSync(path));
+  }
+
+  /** Prunes per-task DerivedData (`buildsOf`; not while a job runs, which may use them) and simulators created by
+   * `tasks` (recorded `.sims` + task-named devices), leaving every other task's alone. */
+  private async pruneTasksArtifacts(tasks: string[], withFolders: string[]): Promise<void> {
+    if (tasks.length === 0) return;
+    const removing = new Set(tasks);
+    if (this.busyJobs().size === 0) {
+      for (const build of await this.buildsOf(tasks)) await rm(build, { recursive: true, force: true }).catch(() => undefined);
     }
+    const recordedSims = withFolders.flatMap((t) => readRecordedSims(join(this.root, t)));
+    const taskIds = tasks.filter((t) => TASK_ID.test(t));
     if (this.pruneTaskSims && (recordedSims.length > 0 || taskIds.length > 0)) {
       const keep = this.protectedSimUdids(removing);
       await this.pruneTaskSims(tasks, recordedSims, keep).catch(() => undefined);
     }
-    return idle;
   }
 
   /** What a task's next job is told, once, after its build output was freed; else nothing. */
@@ -1360,9 +1354,9 @@ export class Host {
     }
     const allEnded = [...names, ...orphanTasks];
     if (allEnded.length > 0) {
-      const pruned = await inTurn(this.cacheTurns, "shared", () => this.pruneTasksArtifacts(allEnded, names));
+      await inTurn(this.cacheTurns, "shared", () => this.pruneTasksArtifacts(allEnded, names));
       if (this.prunedEnded.size > 5000) this.prunedEnded.clear();
-      if (pruned) for (const t of allEnded) this.prunedEnded.add(t);
+      for (const t of allEnded) this.prunedEnded.add(t);
     }
     if (leftBehind) names.push(...(await this.leftBehind(new Set(tasks), now)).filter((name) => !names.includes(name)));
     for (const name of names) this.ready.add(name);
@@ -1410,6 +1404,12 @@ export class Host {
     return existsSync(this.root) ? realpathSync(this.root) : this.root;
   }
 
+  /** The file made when a sweep first found something connected to ended agent `name`'s programs: updates may restart
+   * this node more than once in that hour. */
+  private usedSince(name: string): string {
+    return join(this.root, ".used-since", name);
+  }
+
   private async runningPrograms(): Promise<Program[]> {
     return (await this.listPrograms()) ?? [];
   }
@@ -1430,9 +1430,9 @@ export class Host {
   }
 
   /** Ends what ended task `name` left running: its jobs, and the programs detached from them or older than this node;
-   * false if one wouldn't end, or something else is connected to one: then all stay until that is over. A program that
-   * may be someone else's stays, and is logged. */
-  private async endLeftovers(name: string): Promise<boolean> {
+   * false if one wouldn't end. While something else is connected to one, all stay, for USED_GRACE at most: two ended
+   * agents' would hold each other for ever. A program that may be someone else's stays, and is logged. */
+  private async endLeftovers(name: string, now: number): Promise<boolean> {
     const all = await this.listPrograms();
     if (!all) return !this.running(name);
     const { ours, unsure } = this.leftBy(all, this.realRoot(), name);
@@ -1444,15 +1444,21 @@ export class Host {
     };
     stay(unsure, "as it isn't certain the task started them and nobody else uses them");
     const used = inUse(all, ours);
-    if (used.length) {
-      stay(used, "while another program is connected to them");
+    const since = this.usedSince(name);
+    if (used.length && !existsSync(since)) {
+      mkdirSync(dirname(since), { recursive: true });
+      writeFileSync(since, "");
+    }
+    if (used.length && now - statSync(since).mtimeMs < USED_GRACE) {
+      stay(used, "for an hour at most, while another program is connected to them");
       return false;
     }
     const jobs = this.jobGroups((agent) => agent === name);
     if (!(await this.stopJobs(name))) return false;
     const left = ours.filter((p) => !jobs.has(p.group));
-    if (!left.length) return true;
     const ended = await endPrograms(left, () => this.runningPrograms(), KILL_GRACE);
+    if (ended) rmSync(since, { force: true });
+    if (!left.length) return ended;
     console.info(`${new Date().toISOString()} INFO the Mac ${ended ? "ended" : "couldn't end"} programs ended task ${name} left running: ${said(left)}`);
     return ended;
   }
@@ -1485,7 +1491,7 @@ export class Host {
         const there = existsSync(dir);
         if (there && !this.quiet(name, now)) return false;
         // The hub just confirmed the task ended: jobs of its own still running after ENDED_JOBS_QUIET are leftovers.
-        if (!buildOnly && ((there && !this.noJobUses(name)) || !(await this.endLeftovers(name)))) return false;
+        if (!buildOnly && ((there && !this.noJobUses(name)) || !(await this.endLeftovers(name, now)))) return false;
         if (!there) return false;
         const busy = this.busyJobs();
         if (busy.size && (buildOnly || busy.has(name) || !(await this.unusedDuringJobs(name, dir)))) return false;
@@ -1505,17 +1511,23 @@ export class Host {
           await rm(build, { recursive: true, force: true });
           return true;
         }
-        // One found here (`leftBehind`) had nothing pruned yet, and its folder holds what says where that is. Its builds
-        // elsewhere that must wait for others' jobs stay on record, for a later sweep.
-        const pruned = this.prunedEnded.has(name) || (await this.pruneTasksArtifacts([name], [name]));
-        const builds = pruned ? [] : readRecordedDerivedData(dir).filter((path) => !path.startsWith(`${dir}/`) && isSafeTaskDerivedData(path, dir, this.xcodeData) && existsSync(path));
+        // Its folder says where its builds elsewhere are, so what says it goes last, once they are really gone: they wait
+        // while others' jobs run, and a removal may fail halfway.
+        const record = join(dir, ".derived-data");
+        const builds = await this.buildsOf([name]);
+        const recorded = new Set(readRecordedDerivedData(dir).map((path) => path.replace(/\/+$/, "")));
+        for (const build of builds) if (!recorded.has(build)) appendFileSync(record, `${build}\n`);
+        // One found here (`leftBehind`) had nothing pruned yet.
+        if (builds.length || !this.prunedEnded.has(name)) await this.pruneTasksArtifacts([name], [name]);
         this.jobs.delete(name);
         this.sims?.end(name);
-        await removeEndedFolder(dir);
-        if (builds.length) {
-          mkdirSync(dir);
-          writeFileSync(join(dir, ".derived-data"), `${builds.join("\n")}\n`);
+        if (builds.some((build) => existsSync(build))) {
+          const rest = readdirSync(dir).filter((entry) => join(dir, entry) !== record);
+          const failed = (await Promise.allSettled(rest.map((entry) => removeEndedFolder(join(dir, entry))))).find((done) => done.status === "rejected");
+          if (failed) throw failed.reason;
+          return rest.length > 0;
         }
+        await removeEndedFolder(dir);
         return true;
       });
       if (!removed) return [];

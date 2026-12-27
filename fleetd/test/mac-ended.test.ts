@@ -11,7 +11,7 @@ import { isoMs } from "../src/hub/store/time.ts";
 import { Tasks } from "../src/hub/tasks/index.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
 import { ended, host } from "../src/node/mac_tool/index.ts";
-import { ENDED_QUIET } from "../src/node/mac_tool/host.ts";
+import { ENDED_QUIET, USED_GRACE } from "../src/node/mac_tool/host.ts";
 import { foldersOf, inUse, leftBy, type Program, programs } from "../src/node/mac_tool/leftovers.ts";
 import type { NodeAction } from "../src/shared/node_link.ts";
 import { testNode } from "./node_helpers.ts";
@@ -45,6 +45,8 @@ test("a program is an ended agent's by the job that started it, once nothing els
     row(26, 1, { cwd: "/w/T1/repo" }),
     row(27, 1, { cwd: "/home/shop", agent }),
     row(28, 1, { file: "/Applications/Simulator.app/Simulator", agent, app: true }),
+    // Started this second: a later sweep's.
+    row(29, 1, { cwd: "/w/T1/repo", agent, fresh: true }),
   ];
   const { ours, unsure } = leftBy(all, "/w", "T1", new Set([21]), (p) => p.group === 5, new Set([6]));
   expect(ours.map((p) => p.pid).sort()).toEqual([10, 11, 12, 13, 14, 15, 16, 17, 18]);
@@ -59,12 +61,14 @@ test("a program is in use while something outside its own is connected to it, al
   };
   expect(used({ listens: [81], talks: ["81>500"] }, { talks: ["500>81"] })).toBe(true);
   expect(used({ talks: ["81>500"] }, { talks: ["500>81"] })).toBe(true);
-  // A phone's, whose end isn't here.
-  expect(used({ listens: [81], talks: ["81>500"] })).toBe(true);
+  // A phone's, and one here whose program isn't listed.
+  expect(used({ listens: [81], talks: ["81>500 away"] })).toBe(true);
+  expect(used({ talks: ["81>500"] })).toBe(true);
   // Its own two ends, and connections to another's server, here or elsewhere.
   expect(used({ listens: [81], talks: ["81>500", "500>81"] })).toBe(false);
   expect(used({ talks: ["500>90"] }, { listens: [90], talks: ["90>500"] })).toBe(false);
-  expect(used({ talks: ["500>443"] })).toBe(false);
+  expect(used({ talks: ["500>90"] }, { listens: [90], fresh: true })).toBe(false);
+  expect(used({ talks: ["500>443 away"] })).toBe(false);
 });
 
 /** Starts a program that detaches: a new session, its parent gone, as a server or a browser does; `agent`: from a job
@@ -92,7 +96,7 @@ async function listing(managed: ReturnType<typeof host>, pids: number[]): Promis
   const adopter = Number(readFileSync(`/proc/${pids[0]}/stat`, "utf8").split(") ").at(-1)!.split(" ")[1]);
   managed.programs = async () => (await programs()).map((p) => (p.parent === adopter ? { ...p, parent: 1 } : p));
   for (;;) {
-    const seen = new Set((await programs()).filter((p) => p.cwd).map((p) => p.pid));
+    const seen = new Set((await programs()).filter((p) => p.cwd && !p.fresh).map((p) => p.pid));
     if (pids.every((pid) => seen.has(pid))) return;
     await Bun.sleep(100);
   }
@@ -178,7 +182,7 @@ test.skipIf(process.platform !== "linux")("an ended agent's server stays while a
   }
 }, 20_000);
 
-test.skipIf(process.platform !== "linux")("an ended agent's job stays while another agent's job is connected to it", async () => {
+test.skipIf(process.platform !== "linux")("two ended agents' jobs connected to each other stay for an hour, the client also when it just started, then both end", async () => {
   const mac = testNode();
   const managed = host(mac.node);
   const job = async (name: string, code: string) => {
@@ -191,54 +195,68 @@ test.skipIf(process.platform !== "linux")("an ended agent's job stays while anot
     // It stops listening once the other is connected.
     await job("T1", 'const s = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { open(c) { s.stop(); c.write("ping"); }, data() {} } }); await Bun.write("pid", String(process.pid)); await Bun.write("port", String(s.port)); setInterval(() => {}, 1000)');
     await until(() => read(at("T1", "port")) !== "");
+    await listing(managed, [Number(read(at("T1", "pid")))]);
     await job("T2", `await Bun.connect({ hostname: "127.0.0.1", port: ${read(at("T1", "port"))}, socket: { data() { void Bun.write("pid", String(process.pid)); }, close() { void Bun.write("closed", "yes"); } } })`);
     await until(() => read(at("T2", "pid")) !== "");
-    await listing(managed, ["T1", "T2"].map((name) => Number(read(at(name, "pid")))));
-    const end = async () => {
-      utimesSync(join(managed.root, "T1/.used"), 1, 1);
-      expect(await managed.prepareEnded(["T1"])).toEqual(["T1"]);
-      await managed.ended("T1");
-      return [managed.busyJobs().has("T1"), existsSync(join(managed.root, "T1"))];
+    const start = Date.now();
+    const end = async (names: string[], after: number) => {
+      for (const name of names) utimesSync(at(name, ".used"), 1, 1);
+      expect(await managed.prepareEnded(names, start + after)).toEqual(names);
+      for (const name of names) await managed.ended(name, start + after);
+      return ["T1", "T2"].map((name) => managed.busyJobs().has(name));
     };
-    expect(await end()).toEqual([true, true]);
+    expect(await end(["T1"], 0)).toEqual([true, true]);
+    await listing(managed, [Number(read(at("T2", "pid")))]);
+    expect(await end(["T1", "T2"], 1_000)).toEqual([true, true]);
+    expect(await end(["T1", "T2"], USED_GRACE - 1)).toEqual([true, true]);
     expect(existsSync(at("T2", "closed"))).toBe(false);
-    await managed.step(managed.agent(caller("T2")), { step: "kill", job: 1 });
-    await until(() => !managed.busyJobs().has("T2"));
-    expect(await end()).toEqual([false, false]);
+    expect(await end(["T1", "T2"], USED_GRACE + 30_000)).toEqual([false, false]);
+    expect(existsSync(at("T2", ""))).toBe(false);
   } finally {
     managed.stop();
     mac.done();
   }
 }, 30_000);
 
-test("an ended agent's build outside its folder goes at a later sweep when another agent's job runs at the first", async () => {
-  const mac = testNode();
-  const managed = host(mac.node);
-  const [dir, xcode] = [join(managed.root, "T1"), join(managed.root, "../xcode")];
-  const build = join(xcode, "Shop-abc");
-  try {
-    managed.xcodeData = xcode;
-    managed.cacheHome = join(managed.root, "../home");
-    managed.listOpenFiles = async () => "p10\0n/usr/bin/tool\0";
-    mkdirSync(build, { recursive: true });
-    mkdirSync(join(dir, "repo"), { recursive: true });
-    writeFileSync(join(dir, ".derived-data"), `${build}\n`);
-    const other = managed.agent(caller("T2"));
-    await managed.step(other, { step: "run", args: ["sleep 30"], env: [], background: true });
-    const sweep = async () => {
-      utimesSync(dir, 1, 1);
-      for (const name of await managed.prepareEnded([], Date.now(), [], true)) if (name === "T1") await managed.ended(name);
-      return [join(dir, "repo"), build, dir].map((path) => existsSync(path));
-    };
-    expect(await sweep()).toEqual([false, true, true]);
-    await managed.step(other, { step: "kill", job: 1 });
-    await until(() => managed.busyJobs().size === 0);
-    expect(await sweep()).toEqual([false, false, false]);
-  } finally {
-    managed.stop();
-    mac.done();
-  }
-}, 20_000);
+for (const how of ["recorded", "named after it", "recorded, and the folder's removal fails halfway"]) {
+  test.skipIf(process.getuid?.() === 0)(`an ended agent's build outside its folder, ${how}, goes at a later sweep when another agent's job runs at the first`, async () => {
+    const mac = testNode();
+    const managed = host(mac.node);
+    const [dir, xcode] = [join(managed.root, "T1"), join(managed.root, "../xcode")];
+    const named = how === "named after it";
+    const build = join(xcode, named ? "Shop-T1-abc" : "Shop-abc");
+    const app = join(dir, "scratch/DevTools.app");
+    try {
+      managed.xcodeData = xcode;
+      managed.cacheHome = join(managed.root, "../home");
+      managed.listOpenFiles = async () => "p10\0n/usr/bin/tool\0";
+      mkdirSync(build, { recursive: true });
+      mkdirSync(join(dir, "repo"), { recursive: true });
+      if (!named) writeFileSync(join(dir, ".derived-data"), `${build}\n`);
+      if (how.includes("halfway")) {
+        mkdirSync(app, { recursive: true });
+        writeFileSync(join(app, "binary"), "tool");
+        chmodSync(app, 0);
+      }
+      const other = managed.agent(caller("T2"));
+      await managed.step(other, { step: "run", args: ["sleep 30"], env: [], background: true });
+      const sweep = async () => {
+        utimesSync(dir, 1, 1);
+        for (const name of await managed.prepareEnded([], Date.now(), [], true)) if (name === "T1") await managed.ended(name);
+        return [join(dir, "repo"), build, dir].map((path) => existsSync(path));
+      };
+      expect(await sweep()).toEqual([false, true, true]);
+      if (existsSync(app)) chmodSync(app, 0o755);
+      await managed.step(other, { step: "kill", job: 1 });
+      await until(() => managed.busyJobs().size === 0);
+      expect(await sweep()).toEqual([false, false, false]);
+    } finally {
+      if (existsSync(app)) chmodSync(app, 0o755);
+      managed.stop();
+      mac.done();
+    }
+  }, 20_000);
+}
 
 test.skipIf(process.platform !== "linux")("a sweep ends what older tasks left, folder gone or not, and keeps a running task's", async () => {
   const { hub, clock, link, done } = testHub();
