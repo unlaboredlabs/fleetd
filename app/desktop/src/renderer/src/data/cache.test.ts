@@ -51,7 +51,7 @@ describe("the disk cache", () => {
       chatSends: { "devbox/p0": [send("c1", { t: "sending" }), { ...send("c2", { t: "sending" }), uploading: true }], "devbox/p1": [{ ...send("c3", { t: "sending" }), uploading: true }] },
     };
     const cut = { t: "failed", error: { code: UPLOAD_CUT, message: expect.stringMatching(/^the app closed before its files finished uploading/) as unknown as string } } as const;
-    expect(toCache(s, HUB, 0, null)?.sends).toEqual({ "devbox/p0": [{ ...send("c1", { t: "queued" }), reached: true }, send("c2", cut)], "devbox/p1": [send("c3", cut)] });
+    expect(toCache(s, HUB, 0, null)?.sends).toEqual({ "devbox/p0": [send("c1", { t: "queued" }), { ...send("c2", cut), unreached: true }], "devbox/p1": [{ ...send("c3", cut), unreached: true }] });
   });
 });
 
@@ -72,7 +72,7 @@ describe("the layer and the cache", () => {
       focus: () => Promise.resolve(),
       chat: () => Promise.resolve(),
       cache: {
-        read: () => Promise.resolve(JSON.stringify(cache({ sends: { [KEY]: [send("c1", { t: "queued" })] } }))),
+        read: () => Promise.resolve(JSON.stringify(cache({ sends: { [KEY]: [{ ...send("c1", { t: "queued" }), unreached: true }] } }))),
         write: (text) => {
           written.push(text);
           return Promise.resolve();

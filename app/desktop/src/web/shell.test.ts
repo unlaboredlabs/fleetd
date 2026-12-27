@@ -125,8 +125,7 @@ describe("the web shell", () => {
     "fleetd.sidebar.width": "280",
   };
   const LOOKS = ["fleetd.sidebar.width", "fleetd.theme"];
-  /** What is kept, but for the caches and whose the messages waiting to go are, which every page says. */
-  const keptKeys = (stored: Map<string, string>) => [...stored.keys()].filter((k) => !k.startsWith("fleetd.web.cache") && k !== "fleetd.web.unsent").sort();
+  const keptKeys = (stored: Map<string, string>) => [...stored.keys()].filter((k) => !k.startsWith("fleetd.web.cache")).sort();
   /** Lea's page, open for a while: it has written what it keeps. */
   const leasPage = (stored: Map<string, string>, answer?: Parameters<typeof setup>[0]) => {
     const page = setup(answer, SESSION, stored);
@@ -170,7 +169,7 @@ describe("the web shell", () => {
     // The cloud ended the session and closed the team's socket: the page asks, and finds itself signed out.
     t.sockets[0]?.events.onClose(1006, "");
     await vi.waitFor(() => expect(t.went).toEqual(["reload"]));
-    const waiting = ["fleetd.drafts.v1", "fleetd.sidebarPins", "fleetd.web.ended", "fleetd.web.teams", "fleetd.web.waits", ...LOOKS].sort();
+    const waiting = ["fleetd.drafts.v1", "fleetd.sidebarPins", "fleetd.web.ended", "fleetd.web.teams", ...LOOKS].sort();
     expect(keptKeys(stored)).toEqual(waiting);
     expect([...stored.values()].join()).not.toContain("acme's");
     // On its way out the page writes the chats' last lines again: they don't stay.

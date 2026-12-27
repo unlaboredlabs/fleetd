@@ -151,7 +151,7 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
   const ids = teamHubIds(session.teams.map((t) => t.id));
   for (const team of session.teams) teams.set(ids.get(team.id) ?? teamHubId(team.id), team);
   // First of all: what another account kept in this browser is gone before any of it is read.
-  const cache = webCache(deps.storage, session.email, session.teams.map((t) => t.id));
+  const cache = webCache(deps.storage, session.email, session.teams.map((t) => t.id), undefined, session.renew?.map((t) => t.id));
   let names = readNames(deps.storage);
   // Skip for now pressed on another device: this browser's Get started (start/kept.ts) knows it before the app starts.
   for (const team of session.teams) {
@@ -171,7 +171,10 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
    */
   const forget = (ended = false) => {
     cache.clear(ended);
-    deps.leaving(() => (ended ? clearSignedOut : clearAccount)(deps.storage));
+    deps.leaving(() => {
+      if (ended) void clearSignedOut(deps.storage);
+      else clearAccount(deps.storage);
+    });
   };
   const entries = (): readonly HubEntry[] =>
     [...teams].map(([id, team]) => {
@@ -491,10 +494,6 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
         write: (hub, text) => {
           const team = teams.get(hub);
           return team === undefined ? Promise.resolve() : cache.write(team.id, text);
-        },
-        unsent: (hub) => {
-          const team = teams.get(hub);
-          return team === undefined ? undefined : cache.unsent(team.id);
         },
       },
       connect: () => Promise.resolve({ ok: false, message: NEEDS_DESKTOP }),

@@ -26,8 +26,8 @@ export const fill = (storage: CacheStorage, spare = 0): void => {
 };
 
 /**
- * What the released build before unsent.ts leaves in a browser: a message queued in `team` with no connection. Taken
- * from a run of that build (its webCache and data layer), not written by the code of today, which leaves more. It
+ * What the build released before company sign-in leaves in a browser: a message queued in `team` with no connection.
+ * Taken from a run of that build (its webCache and data layer), not written by the code of today, which says more. It
  * keeps the team's text in IndexedDB, or in localStorage where there is none.
  */
 export const released = (storage: CacheStorage, dbs: Map<string, Map<string, string>> | null, team: string, text: string, teams: readonly string[] = [team]): void => {
@@ -37,7 +37,7 @@ export const released = (storage: CacheStorage, dbs: Map<string, Map<string, str
   dbs.set("fleetd-web-cache", (dbs.get("fleetd-web-cache") ?? new Map<string, string>()).set(team, kept));
 };
 
-/** Minimal in-memory IDBFactory matching the subset cache.ts uses (open, get, getAll, put, delete, deleteDatabase). */
+/** Minimal in-memory IDBFactory matching the subset cache.ts uses (open, get, put, delete, deleteDatabase). */
 export const fakeIdb = () => {
   const dbs = new Map<string, Map<string, string>>();
   const deleted: string[] = [];
@@ -45,6 +45,8 @@ export const fakeIdb = () => {
   let putCount = 0;
   let failPut = false;
   let gate: (() => void) | null = null;
+  /** Each store's transactions, one after another: the one going, and what those behind it ask meanwhile. */
+  const turns = new Map<unknown, { going: object | null; behind: { readonly tx: object; readonly run: () => void }[] }>();
   const factory = {
     open: (name: string) => {
       const req: { result?: unknown; onupgradeneeded?: () => void; onsuccess?: () => void; onerror?: () => void } = {};
@@ -61,41 +63,64 @@ export const fakeIdb = () => {
           createObjectStore: () => ({}),
           close: () => undefined,
           transaction: () => {
-            const tx: { oncomplete?: () => void; onerror?: () => void; onabort?: () => void; objectStore: () => unknown } = {
+            const tx: { oncomplete?: () => void; onerror?: () => void; onabort?: () => void; error?: unknown; objectStore: () => unknown } = {
               objectStore: () => ({
                 get: (key: string) => {
                   getCount++;
                   const gReq: { result?: unknown; onsuccess?: () => void } = {};
                   const finish = () => {
                     gReq.result = active.get(key);
-                    gReq.onsuccess?.();
+                    // What it writes from here on is part of the transaction, which a throw ends.
+                    try {
+                      gReq.onsuccess?.();
+                    } catch (error) {
+                      tx.error = error;
+                      return end(tx.onabort);
+                    }
+                    end(tx.oncomplete);
                   };
-                  if (gate !== null) {
-                    const prev = gate;
-                    gate = () => {
-                      prev();
-                      finish();
-                    };
-                  } else queueMicrotask(finish);
+                  inTurn(() => {
+                    if (gate !== null) {
+                      const prev = gate;
+                      gate = () => {
+                        prev();
+                        finish();
+                      };
+                    } else queueMicrotask(finish);
+                  });
                   return gReq;
                 },
                 put: (val: string, key: string) => {
                   putCount++;
                   if (failPut) throw new Error("quota");
-                  active.set(key, val);
-                  queueMicrotask(() => tx.oncomplete?.());
+                  inTurn(() => {
+                    active.set(key, val);
+                    queueMicrotask(() => end(tx.oncomplete));
+                  });
                 },
-                getAll: () => {
-                  // Its keys were asked for first; both are there once the transaction completes.
-                  queueMicrotask(() => tx.oncomplete?.());
-                  return { result: [...active.values()] };
-                },
-                getAllKeys: () => ({ result: [...active.keys()] }),
-                delete: (key: string) => {
-                  active.delete(key);
-                  queueMicrotask(() => tx.oncomplete?.());
-                },
+                delete: (key: string) =>
+                  inTurn(() => {
+                    active.delete(key);
+                    queueMicrotask(() => end(tx.oncomplete));
+                  }),
               }),
+            };
+            const turn = turns.get(active) ?? { going: null, behind: [] };
+            turns.set(active, turn);
+            const inTurn = (run: () => void) => {
+              if (turn.going !== null && turn.going !== tx) return void turn.behind.push({ tx, run });
+              turn.going = tx;
+              run();
+            };
+            const end = (say: (() => void) | undefined) => {
+              if (turn.going !== tx) return;
+              turn.going = null;
+              const next = turn.behind[0]?.tx;
+              const runs = turn.behind.filter((b) => b.tx === next);
+              turn.behind = turn.behind.filter((b) => b.tx !== next);
+              if (next !== undefined) turn.going = next;
+              say?.();
+              for (const { run } of runs) run();
             };
             return tx;
           },

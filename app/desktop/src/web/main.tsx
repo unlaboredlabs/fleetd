@@ -4,7 +4,7 @@ import "../renderer/ui/tokens.css";
 import "../renderer/ui/base.css";
 import "../renderer/src/styles.css";
 import { followNewBuild } from "./build";
-import { claimKept, clearAccount, clearSignedOut, keepSession, keptSession, lost, readIndex } from "./cache";
+import { claim, clearAccount, clearSignedOut, keepSession, keptSession } from "./cache";
 import { clearEnded, endedEmail } from "./ended";
 import { DELETED_PARAM, followFreshBuild } from "./fresh";
 import type { GateView } from "./Gate";
@@ -136,27 +136,6 @@ const start = async (session: WebSession) => {
   await startSignedIn(session, { joinedTeam, removedToast: () => removed.app() });
 };
 
-/** What this browser kept, for whoever the session says is signed in (cache.ts). */
-const claim = async (session: WebSession) => {
-  if (session.renew !== undefined) await (await import("./aside")).setAside(window.localStorage, session.email, session.renew.map((t) => t.id));
-  const teams = session.teams.map((t) => t.id);
-  const kept = readIndex(window.localStorage);
-  if (kept?.owner === session.email && lost(kept, teams)) await moveKept();
-  claimKept(window.localStorage, session.email, teams);
-};
-
-/** Before the caches go, the messages an older build kept in them: first of all, so none is lost. */
-const moveKept = async () => {
-  const kept = readIndex(window.localStorage);
-  if (kept !== null && kept.teams.length > 0) await (await import("./aside")).moveSends(window.localStorage, kept.owner, kept.teams);
-};
-
-/** The page found itself signed out: the kept chats go, what waits for the account stays (cache.ts). */
-const endKept = async () => {
-  await moveKept();
-  clearSignedOut(window.localStorage);
-};
-
 /** Set before a reload that must read the session before it starts (afterKeptStart said `fresh`): the removals it read. */
 const FRESH = "fleetd.web.fresh";
 /** The removals the reload carried over (the cloud said them to the kept start's read), for boot's gate. */
@@ -183,8 +162,8 @@ const bootKept = (): boolean => {
     else if (next === "fresh") {
       // Before the page starts again: signed out, the kept chats go; another account's session, or a workspace gone
       // from this one, and all that was kept goes, so no later page starts from it either.
-      if (read.ok) await claim(read.session);
-      else await endKept();
+      if (read.ok) await claim(window.localStorage, read.session);
+      else await clearSignedOut(window.localStorage);
       window.sessionStorage.setItem(FRESH, freshMark(read));
       window.location.reload();
     }
@@ -206,7 +185,7 @@ const boot = async () => {
   const read = await readSession(window.fetch.bind(window));
   if (!read.ok) {
     // Signed out: what the last account's teams left in this browser goes too.
-    if (read.signedOut === true) await endKept();
+    if (read.signedOut === true) await clearSignedOut(window.localStorage);
     // Come by the site's Sign up or Sign in: straight on to WorkOS's form for it, not a welcome that asks again. Replaced,
     // so Back from that form goes back to the site, not here and forward again; the way back after it has no door.
     const { door, rest } = doorOf(here());
@@ -218,7 +197,7 @@ const boot = async () => {
     return;
   }
   // Whoever is signed in now, a gate may come first: what anyone else kept here is gone before it shows.
-  await claim(read.session);
+  await claim(window.localStorage, read.session);
   const session = withCarried(read.session, carried);
   carried = [];
   const said = removed.read(session);

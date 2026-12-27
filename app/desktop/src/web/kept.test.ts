@@ -111,10 +111,10 @@ describe("the kept account", () => {
     webCache(storage, LEA.email, ["t1"], idb.factory);
     keepSession(storage, LEA);
     fill();
-    clearSignedOut(storage, idb.factory, tab);
-    expect(keys(storage)).toEqual(["fleetd.drafts.v1", "fleetd.replays.stopped.3f2b", "fleetd.start.3f2b", "fleetd.theme", "fleetd.web.unsent", "fleetd.web.waits"]);
+    void clearSignedOut(storage, idb.factory, tab);
+    expect(keys(storage)).toEqual(["fleetd.drafts.v1", "fleetd.replays.stopped.3f2b", "fleetd.start.3f2b", "fleetd.theme", "fleetd.web.waits"]);
     // Found again by the next page, or by another tab: the same.
-    clearSignedOut(storage, idb.factory, tab);
+    void clearSignedOut(storage, idb.factory, tab);
     expect(storage.getItem("fleetd.drafts.v1")).toBe("lea's unsent words");
     expect(keys(tab)).toEqual(["fleetd.route.hub"]);
     expect(idb.deleted).toEqual(expect.arrayContaining(["fleetd-web-cache", "fleetd-previews"]));
@@ -125,7 +125,7 @@ describe("the kept account", () => {
     // Signed out on purpose, and the page wrote on its way out: the next page finds it nobody's.
     clearAccount(storage, idb.factory, tab);
     fill();
-    clearSignedOut(storage, idb.factory, tab);
+    void clearSignedOut(storage, idb.factory, tab);
     expect(keys(storage)).toEqual(["fleetd.replays.stopped.3f2b", "fleetd.theme"]);
     expect(keys(tab)).toEqual([]);
   });
@@ -148,7 +148,7 @@ describe("the kept account", () => {
     expect(kept()).toBeNull();
     // After a session that ended, the account it waits for keeps it; anyone else's sign-in clears it.
     lea();
-    clearSignedOut(storage, idb.factory);
+    void clearSignedOut(storage, idb.factory);
     claimKept(storage, "sam@example.com", [], idb.factory);
     expect(kept()).toBeNull();
   });
