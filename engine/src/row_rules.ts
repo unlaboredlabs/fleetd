@@ -19,7 +19,7 @@ type Seen = Extract<RowRule, { sql: unknown }>;
 
 // The hidden bots, read once a statement (an init plan) and not once a row. No `true` for a missing setting: a
 // transaction that says none is an error, never one that sees all.
-const NONE = "((SELECT current_setting('fleetd.hidden'::text) AS current_setting) = '{}'::text)";
+const NONE = "(SELECT (current_setting('fleetd.hidden'::text) = '{}'::text))";
 const HIDDEN = "(SELECT (current_setting('fleetd.hidden'::text))::jsonb AS current_setting)";
 const TEAM = "(team_id = (NULLIF(current_setting('fleetd.team'::text, true), ''::text))::uuid)";
 

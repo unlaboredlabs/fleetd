@@ -189,7 +189,7 @@ ALTER FUNCTION fleetd_push_behind_of(uuid[]) SET fleetd.hidden TO '{}';
 -- nobody waits behind this for longer than that.
 DO $do$
 DECLARE
-  none constant text := $r$(SELECT current_setting('fleetd.hidden')) = '{}'$r$;
+  none constant text := $r$(SELECT current_setting('fleetd.hidden') = '{}')$r$;
   hidden constant text := $r$(SELECT current_setting('fleetd.hidden')::jsonb)$r$;
   own constant text := $r$team_id = (nullif(current_setting('fleetd.team', true), ''))::uuid$r$;
   names text[];
