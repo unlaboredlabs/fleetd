@@ -4,8 +4,8 @@
 // stand, as in Messages: holding one opens its menu, whose Select Text has them.
 import * as Clipboard from "expo-clipboard";
 import { LinearGradient } from "expo-linear-gradient";
-import { createContext, Fragment, memo, useContext, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
-import { Linking, PixelRatio, Pressable, ScrollView, StyleSheet, Text, View, type LayoutChangeEvent, type TextLayoutEvent, type TextStyle } from "react-native";
+import { createContext, Fragment, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type ComponentType, type ReactNode } from "react";
+import { Linking, PixelRatio, Pressable, ScrollView, StyleSheet, Text, View, type TextLayoutEvent, type TextStyle } from "react-native";
 import { fenceView, parseInline, parseMarkdown, UNSHOWN, type Block, type Inline } from "../markdown";
 import { chipRuns, type DraftChip } from "../modelChips";
 import { splitMentions, type BubbleMention } from "../mentions";
@@ -310,6 +310,20 @@ export function Grid({
   useEffect(() => {
     if (drawn) sizes.current = { natural: [], head: [], word: [] };
   }, [drawn]);
+  const table = useRef<ComponentRef<typeof View>>(null);
+  const refit = (width: number) => {
+    if (laid === undefined) return;
+    const room = roomNow(laid.columns, fit.room, width - 2 * bleed, GAP);
+    if (room === fit.room) return;
+    laidOut.set(key, { columns: laid.columns, room });
+    setFit({ key, room });
+  };
+  // A table already drawn that takes another width's saved room reads its own: iOS reports a view's size only when it
+  // changes, and a bubble can be as wide in both.
+  useLayoutEffect(() => {
+    const width = table.current?.offsetWidth ?? 0;
+    if (width > 0) refit(width);
+  }, [key]);
   if (header.length === 0) return null;
   const cellStyle = (c: number) => [type.footnote, styles.cell, { color: ink }, numeric[c] === true && styles.num];
   const inline = (nodes: readonly Inline[]) => <Inlines nodes={nodes} t={t} ink={ink} onAccent={onAccent} small />;
@@ -345,12 +359,6 @@ export function Grid({
     );
 
   const { widths, scrolls } = columnWidths(laid.columns, fit.room, GAP);
-  const refit = (e: LayoutChangeEvent) => {
-    const room = roomNow(laid.columns, fit.room, e.nativeEvent.layout.width - 2 * bleed, GAP);
-    if (room === fit.room) return;
-    laidOut.set(key, { columns: laid.columns, room });
-    setFit({ key, room });
-  };
   const line = (cells: ReadonlyArray<readonly Inline[]>, head: boolean, border: string, i: number) => (
     <View key={i} style={[styles.row, { borderBottomColor: border }]}>
       {widths.map((w, c) => (
@@ -369,14 +377,14 @@ export function Grid({
   // Skip allocating a nested native UIScrollView / HorizontalScrollView when all columns fit inside the bubble.
   if (!scrolls) {
     return (
-      <View key="laid" style={{ marginHorizontal: -bleed }} onLayout={refit}>
+      <View key="laid" ref={table} style={{ marginHorizontal: -bleed }} onLayout={(e) => refit(e.nativeEvent.layout.width)}>
         {content}
       </View>
     );
   }
   const clear = clearOf(ground);
   return (
-    <View key="laid" style={{ marginHorizontal: -bleed }} onLayout={refit}>
+    <View key="laid" ref={table} style={{ marginHorizontal: -bleed }} onLayout={(e) => refit(e.nativeEvent.layout.width)}>
       <ScrollView
         horizontal
         directionalLockEnabled

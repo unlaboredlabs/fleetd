@@ -1,5 +1,5 @@
 // A chat's table (ui/Markdown's Grid) as its container's width changes: React draws it, and this file reports each
-// view's size as iOS does, once when it mounts and again only when it changes.
+// view's size as iOS does, once when it mounts and again only when it changes. A view asked for its width tells it now.
 import { act, createElement } from "react";
 import { create, type ReactTestInstance, type ReactTestRenderer } from "react-test-renderer";
 import { beforeEach, expect, test, vi } from "vitest";
@@ -19,13 +19,17 @@ const { Grid } = await import("./Markdown");
 
 const GAP = 12;
 /** Each column's widest cell, its header and its longest word, on one line. */
-const COLUMNS = [
+const MUGS = [
   { cell: 315, head: 28, word: 38 },
   { cell: 77, head: 68, word: 52 },
   { cell: 50, head: 27, word: 14 },
 ];
+let COLUMNS = MUGS;
 let cells = 0;
-beforeEach(() => void cells++);
+beforeEach(() => {
+  COLUMNS = MUGS;
+  cells++;
+});
 
 type Style = { width?: number } | null | false | undefined | readonly unknown[];
 
@@ -37,18 +41,21 @@ const table = (holder: "card" | "bubble") => {
   const props = { header: [text("Item"), text("Value"), text("Bins")], rows: [[text(`Blue mugs ${String(cells)}`), text("1,120.50"), text("12")]], ink: "#000", rule: "#ccc", ground: "#fff", bleed: 16 };
   const element = () => createElement(Grid, props);
   const told = new Map<ReactTestInstance, number>();
-  let app!: ReactTestRenderer;
-  const views = () => app.root.findAll((n) => is(n, "View") && n.props.onLayout !== undefined);
+  let app: ReactTestRenderer | undefined;
+  let given = 0;
+  const views = () => app!.root.findAll((n) => is(n, "View") && n.props.onLayout !== undefined);
   /** The drawn table's column widths, or none while it measures. */
   const columns = () => {
-    const row = app.root.findAll((n) => is(n, "View") && n.children.length === COLUMNS.length && n.children.every((c) => typeof c !== "string" && is(c, "Text")))[0];
+    const row = app!.root.findAll((n) => is(n, "View") && n.children.length === COLUMNS.length && n.children.every((c) => typeof c !== "string" && is(c, "Text")))[0];
     return row?.children.map((c) => (c as ReactTestInstance).props.style as Style[]).map((style) => (style.find((s) => s && !Array.isArray(s) && "width" in s) as { width: number }).width);
   };
   const total = () => (columns() ?? []).reduce((a, b) => a + b, GAP * (COLUMNS.length - 1));
+  /** How wide the table's outermost view is, with its bleed. */
+  const outer = () => (holder === "bubble" && columns() !== undefined ? Math.min(given, total()) : given) + 32;
   const report = (room: number) => {
+    given = room;
     const now = views();
-    const outer = holder === "bubble" && columns() !== undefined ? Math.min(room, total()) : room;
-    const widths = [outer + 32, ...COLUMNS.flatMap((c, i) => [c.cell + (i < COLUMNS.length - 1 ? GAP : 0), c.head, c.word])];
+    const widths = [outer(), ...COLUMNS.flatMap((c, i) => [c.cell + (i < COLUMNS.length - 1 ? GAP : 0), c.head, c.word])];
     let changed = false;
     now.forEach((view, i) => {
       const width = widths[i]!;
@@ -71,23 +78,25 @@ const table = (holder: "card" | "bubble") => {
     /** Shows the table in a pane `width` wide, whose container has `room` for it. */
     show: (width: number, room: number) => {
       pane.width = width;
-      act(() => void (app === undefined ? (app = create(element())) : app.update(element())));
+      given = room;
+      const createNodeMock = () => ({ get offsetWidth() { return app === undefined ? 0 : Math.round(outer()); } });
+      act(() => void (app === undefined ? (app = create(element(), { createNodeMock })) : app.update(element())));
       settle(room);
     },
     /** iOS turns the screen: the app hears of two widths, the second before the first's table is drawn. */
     turn: (first: number, second: number, stale: number, room: number) => {
       pane.width = first;
-      act(() => app.update(element()));
+      act(() => app!.update(element()));
       act(() => {
         report(stale);
         pane.width = second;
-        app.update(element());
+        app!.update(element());
       });
       settle(room);
     },
     columns,
     total,
-    scrolls: () => app.root.findAll((n) => is(n, "ScrollView")).length > 0,
+    scrolls: () => app!.root.findAll((n) => is(n, "ScrollView")).length > 0,
   };
 };
 
@@ -122,4 +131,14 @@ test("the same table in a report, a card and a bubble takes the room of each", (
   const card = table("card");
   card.show(385, 353);
   expect(card.total()).toBe(353);
+});
+
+test("a bubble as wide as before keeps its table whole when a report saved the same one's wider room", () => {
+  COLUMNS = [{ cell: 214, head: 28, word: 105 }, ...MUGS.slice(1)];
+  table("card").show(387, 355);
+  const bubble = table("bubble");
+  bubble.show(386, 262);
+  bubble.show(387, 262);
+  expect(bubble.total()).toBeLessThanOrEqual(262);
+  expect(bubble.scrolls()).toBe(false);
 });
