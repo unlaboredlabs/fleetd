@@ -4,7 +4,7 @@ import { mkdtempSync, openSync, rmSync, writeFileSync, closeSync } from "node:fs
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Hold, sayHolds } from "../../src/node/held.ts";
-import { waitOf } from "../../src/node/held-worker.ts";
+import { looker, waitOf } from "../../src/node/held-worker.ts";
 
 test.if(process.platform === "linux")("a wait of the node's one thread is said with the file it was for", async () => {
   const dir = mkdtempSync(join(tmpdir(), "held-"));
@@ -24,11 +24,21 @@ test.if(process.platform === "linux")("a wait of the node's one thread is said w
     await heard.promise;
     const hold = said.find((h) => h.on.some((call) => call.includes(pipe)));
     expect(hold?.ms).toBeGreaterThan(250);
-    expect(hold?.on).toEqual([expect.stringMatching(/^call \d+ \/.*a file that is slow to come$/)]);
+    // A look right before or after may find the thread in a lock for a moment: part of the hold, but of no file.
+    expect(hold?.on.filter((call) => !/^call \d+$/.test(call))).toEqual([expect.stringMatching(/^call \d+ \/.*a file that is slow to come$/)]);
   } finally {
     stop();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test.if(process.platform === "linux")("a hold is three looks in a row that find it waiting, with each call it was in", () => {
+  const path = Buffer.from("/a/file\0");
+  const [open, lock, running] = [`257 0xffffff9c 0x${ptr(path).toString(16)} 0x0 0x0 0x0 0x0 0x1 0x2\n`, "202 0x7ffe8f329110 0x0 0x0 0x0 0x0 0x0 0x1 0x2\n", "running\n"];
+  const said: Hold[] = [];
+  const look = looker((hold) => said.push(hold));
+  for (const [i, line] of [open, open, running, open, open, open, running, lock, open, open, lock, running, running].entries()) look(line, i * 100);
+  expect(said).toEqual([{ ms: 300, on: ["call 257 /a/file"] }, { ms: 400, on: ["call 202", "call 257 /a/file"] }]);
 });
 
 test.if(process.platform === "linux")("a wait for a child started with spawnSync is said with the child's name", async () => {
