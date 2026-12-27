@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { readFileSync } from "node:fs";
 import { ArgError, parse } from "../args.ts";
 import { type Failure, readSetup, resolveHome, writePrivate } from "../common.ts";
-import { localWorkspace } from "../login.ts";
+import { localWorkspace, NoSignIn, signInAt, workspaceAddress } from "../login.ts";
 import { LiveHubCallRefused, McpClient, McpError } from "../mcp_client.ts";
 import { databaseTrouble } from "../../hub/backup/trouble.ts";
 import * as versions from "../versions.ts";
@@ -62,8 +62,42 @@ function resolveListen(home: string, hub: string | undefined): string {
   return `http://${state ? state.listen : running}`;
 }
 
-/** The hub's MCP endpoint with the CLI's own key; `hub` overrides the address `fleetd init` saved. */
+const LOOPBACK = new Set(["127.0.0.1", "[::1]", "localhost"]);
+const EVERYWHERE = new Set(["0.0.0.0", "[::]"]);
+
+/** Whether `workspace`, as typed, is the one in `home`: where it listens on this machine, or the address devices use. */
+export function isThisWorkspace(home: string, workspace: string): boolean {
+  const asked = workspaceAddress(workspace);
+  if (asked === undefined || !localWorkspace(home)) return false;
+  let own: (string | undefined)[];
+  try {
+    own = [resolveListen(home, undefined), readSetup(home)?.url ?? ""].map(workspaceAddress);
+  } catch {
+    // It doesn't run, or its setup is damaged: without --workspace the command says so.
+    return false;
+  }
+  if (own.includes(asked)) return true;
+  const listen = own[0]!;
+  const [a, l] = [new URL(asked), new URL(listen)];
+  return a.origin === asked && a.protocol === l.protocol && a.port === l.port && LOOPBACK.has(a.hostname) && (LOOPBACK.has(l.hostname) || EVERYWHERE.has(l.hostname));
+}
+
+/**
+ * The hub's MCP endpoint: the one in `home` with the CLI's own key, or another workspace that `hub` names, with this
+ * computer's `fleetd login` there.
+ */
 export async function connectTo(home: string, hub: string | undefined, client: string): Promise<McpClient> {
+  if (hub !== undefined && !isThisWorkspace(home, hub)) {
+    let signed: { url: string; key: string };
+    try {
+      signed = signInAt(hub);
+    } catch (error) {
+      if (!(error instanceof NoSignIn)) throw error;
+      const own = localWorkspace(home) ? ", or leave out --workspace for the workspace on this machine" : "";
+      throw { message: `this computer isn't signed in to ${hub}`, fix: `fleetd login ${hub}${own}` } satisfies Failure;
+    }
+    return connectWith(home, signed.url, client, signed.key);
+  }
   // The CLI's key is minted in the home's database, which opening makes: where there is no workspace, none is made.
   if (!localWorkspace(home)) throw { message: `${home} has no workspace set up`, fix: noSetupFix(home) } satisfies Failure;
   const listen = resolveListen(home, hub);
