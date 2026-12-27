@@ -11,10 +11,13 @@ import { append, type Db, type Tx } from "../area.ts";
 import { createKey } from "../keys/index.ts";
 import { eventLine } from "../audit/events.ts";
 import { announce, change } from "../people/events.ts";
+import { body } from "../web/request.ts";
 import { isLong, look, normalize, RedeemError, redeem } from "./codes.ts";
 import { blocked, failed, teamFailed } from "./limiter.ts";
 
 const MAX_DEVICE_NAME = 64;
+/** The most of a request's body read, as sign-in's (src/login/http.ts). */
+const MAX_BODY = 4 * 1024;
 const NEW_CODE_FIX = "Ask whoever invited you for a new invite, or pair again from Settings › Account in the app.";
 const ALREADY_JOINED_FIX = "Sign in with your own account, pair from a device you already use, or be invited by email.";
 
@@ -47,6 +50,12 @@ export function pairBody<Also extends string>(text: string, also: Also): ({ code
   return { code: obj.code, ...(typeof other === "string" ? { [also]: other } : {}) } as { code: string } & { [key in Also]?: string };
 }
 
+/** What a device sent (`pairBody`), or why it isn't that. */
+async function sentIn(request: Request): Promise<ReturnType<typeof pairBody<"deviceName">>> {
+  const raw = await body(request, MAX_BODY);
+  return raw === undefined ? `the body is over ${MAX_BODY} bytes` : pairBody(new TextDecoder().decode(raw), "deviceName");
+}
+
 export type PairContext = {
   team: string;
   /** The team's address and name, as the app keeps them: `https://<team>.<base>`, `<team>`. */
@@ -75,7 +84,7 @@ async function wrong(tx: Tx, code: string, address: string | undefined, now: num
  * nothing; a wrong code counts as one at POST /pair does.
  */
 export async function pairLook(db: Db, request: Request, at: Pick<PairContext, "team" | "hubName" | "address" | "now">): Promise<Response> {
-  const sent = pairBody(await request.text(), "deviceName");
+  const sent = await sentIn(request);
   const { now, address } = at;
   return await db.transaction(at.team, async (tx) => {
     const fromBlocked = await blocked(tx, address, now);
@@ -91,9 +100,8 @@ export async function pairLook(db: Db, request: Request, at: Pick<PairContext, "
 }
 
 export async function pair(db: Db, request: Request, at: PairContext): Promise<Response> {
-  const text = await request.text();
   const { now, address } = at;
-  const sent = pairBody(text, "deviceName");
+  const sent = await sentIn(request);
   const long = typeof sent !== "string" && isLong(sent.code);
   return await db.transaction(at.team, async (tx) => {
     const fromBlocked = await blocked(tx, address, now);

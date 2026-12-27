@@ -151,6 +151,31 @@ test("one address keeps a few sign-ins waiting, its oldest making way: it can't 
   expect(await poll(theirs)).toBe(200);
 });
 
+test("a sign-in's calls read at most 4 KiB of a body, its length told ahead or not", async () => {
+  const { url, server, hub } = served();
+  try {
+    const owner = hub.auth.keys.createKeyFor("phone", [{ role: "admin", machines: "*" }], "human", undefined).key;
+    const post = async (path: string, body: object, size: number, streamed = false) => {
+      const text = JSON.stringify(body).padEnd(size, " ");
+      const res = await fetch(`${url}${path}`, { method: "POST", headers: { authorization: `Bearer ${owner}` }, body: streamed ? new Blob([text]).stream() : text });
+      return { status: res.status, body: (await res.json()) as { deviceCode: string; approveUrl: string; status?: string } };
+    };
+    const over = async (path: string, body: object) => [(await post(path, body, 4097)).status, (await post(path, body, 64 * 1024, true)).status];
+    expect(await over("/login/start", { deviceName: "laptop" })).toEqual([400, 400]);
+    const started = await post("/login/start", { deviceName: "laptop" }, 4096);
+    expect(started.status).toBe(200);
+    const token = new URL(started.body.approveUrl).searchParams.get("token");
+    const { deviceCode } = started.body;
+    expect(await over("/login/approve", { token, allow: true })).toEqual([410, 410]);
+    expect(await over("/login/poll", { deviceCode })).toEqual([410, 410]);
+    // None of those answered or spent it: the same sign-in is still allowed and collected.
+    expect((await post("/login/approve", { token, allow: true }, 4096)).body).toMatchObject({ status: "allowed" });
+    expect((await post("/login/poll", { deviceCode }, 4096)).body).toMatchObject({ status: "approved" });
+  } finally {
+    await server.stop(true);
+  }
+});
+
 test("at the workspace's count of open sign-ins a start is still served: the oldest nobody allowed of the address with the most ends", () => {
   const t = testHub({ host: "0.0.0.0" });
   const all = logins(t.hub);

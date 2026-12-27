@@ -142,6 +142,37 @@ test("an admin's Mac code trades once at /pair/mac for an enroll token, and refu
   expect((await refusal(call(device([{ role: "operate", machines: "*" }]), "mac_code_create", {}))).code).toBe("forbidden");
 });
 
+test("pairing reads at most 4 KiB of a body, its length told ahead or not", async () => {
+  const { hub } = testHub();
+  const padded = (code: string, size: number) => JSON.stringify({ code }).padEnd(size, " ");
+  const streamed = (path: string, text: string) => {
+    const bytes = new TextEncoder().encode(text);
+    let read = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(to) {
+        if (read >= bytes.byteLength) return to.close();
+        to.enqueue(bytes.slice(read, (read += 1024)));
+      },
+    }, { highWaterMark: 0 });
+    return { request: new Request(`http://devbox:4790${path}`, { method: "POST", body }), read: () => read };
+  };
+  for (const [path, route, code] of [
+    ["/pair/look", pairLook, () => pairCodes(hub).create("laptop", "operate").code],
+    ["/pair", pair, () => pairCodes(hub).create("laptop", "operate").code],
+    ["/pair/mac", macPair, () => "000000"],
+  ] as const) {
+    const ask = async (request: Request) => (await route(request, ctx(hub))) as Response;
+    const over = await ask(post(path, padded(code(), 4097)));
+    expect(over.status).toBe(400);
+    expect(await over.json()).toMatchObject({ code: "invalid", message: expect.stringContaining("the body is over 4096 bytes") });
+    const long = streamed(path, padded(code(), 64 * 1024));
+    expect((await ask(long.request)).status).toBe(400);
+    expect(long.read()).toBeLessThanOrEqual(6 * 1024);
+    // One of 4 KiB is read: a right code is taken, a Mac's wrong one refused as wrong.
+    expect((await ask(post(path, padded(code(), 4096)))).status).not.toBe(400);
+  }
+});
+
 test("wrong Mac codes close the open one at the tenth, and a new code revokes the old", () => {
   const { hub } = testHub();
   const codes = pairCodes(hub);

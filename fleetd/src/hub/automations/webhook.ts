@@ -2,25 +2,13 @@
 // An unknown automation (deleted, or its project removed) and a wrong
 // secret get the same 404, and neither is logged or recorded: the URL holds the secret, so nothing here writes the
 // path, the secret or the body anywhere but the run it starts.
+import { bodyOf } from "../http/body.ts";
 import { json, type Route } from "../http/route.ts";
 import { DELIVERY_MAX } from "../google/deliveries.ts";
 import { automations, WEBHOOK_BODY_MAX } from "./index.ts";
 import { mailWatch } from "./mail_watch.ts";
 
 const refused = (status: number, error: string) => json({ ok: false, error }, status);
-
-/** The body, or undefined once it runs past `max` bytes. */
-async function bodyOf(req: Request, max: number): Promise<Uint8Array | undefined> {
-  if (!req.body) return new Uint8Array();
-  const parts: Uint8Array[] = [];
-  let size = 0;
-  for await (const part of req.body) {
-    size += part.byteLength;
-    if (size > max) return undefined;
-    parts.push(part);
-  }
-  return Buffer.concat(parts);
-}
 
 export const hook: Route = async (req, ctx) => {
   const hub = ctx.hub;

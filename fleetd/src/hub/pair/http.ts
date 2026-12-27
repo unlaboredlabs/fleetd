@@ -10,6 +10,7 @@ import { disablePersonPersonalComputersForInvite } from "../personal_computers/i
 import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
+import { bodyOf } from "../http/body.ts";
 import { clientOf } from "../http/client.ts";
 import { json, type Route } from "../http/route.ts";
 import { FIRST_MAC, pairCodes, RedeemError } from "./codes.ts";
@@ -19,6 +20,8 @@ import { settingsPath } from "../../shared/settings_path.ts";
 const MAX_FAILURES = 5;
 const FAILURE_WINDOW_MS = 60_000;
 const MAX_DEVICE_NAME = 64;
+/** The most of a request's body read. */
+const MAX_BODY = 4 * 1024;
 const NEW_CODE_FIX = "Run `fleetd pair` on the workspace's machine for a new code, or ask whoever invited you for a new invite.";
 const NEW_MAC_CODE_FIX = "On your main machine, open Add machine › A Mac for agents for a new code, then type it here.";
 
@@ -92,7 +95,9 @@ export function hubUrl(hub: Hub, hostHeader: string | null): string {
 
 /** The body as JSON, or why it isn't the object expected (serde's wording where it matters). */
 async function body(req: Request, fields: Record<string, "required" | "optional">): Promise<Record<string, unknown> | string> {
-  const text = await req.text();
+  const bytes = await bodyOf(req, MAX_BODY);
+  if (bytes === undefined) return `the body is over ${MAX_BODY} bytes`;
+  const text = new TextDecoder().decode(bytes);
   let value: unknown;
   try {
     value = JSON.parse(text);
