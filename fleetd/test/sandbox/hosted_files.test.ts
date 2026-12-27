@@ -120,6 +120,81 @@ test("both directions save every steady file while a build creates and removes f
   expect(sh(cwd, "cat a another tracked zz")).toBe("first\nnew\nedited\nchanged");
 });
 
+test("a disappearing build file cannot hide an unreadable directory, even on the fallback scan", async () => {
+  const cwd = join(tmp, "unreadable-dir");
+  sh(tmp, `git init -q ${cwd}`);
+  sh(cwd, `set -e
+    echo steady > a && mkdir zzsub && echo draft > zzsub/file
+    echo 'a filter=build' > .git/info/attributes
+    git config filter.build.clean 'chmod 000 zzsub; rm -f z.bun-build; cat'`);
+  try {
+    // The filter locks the directory after Git lists it the first time.
+    sh(cwd, "touch z.bun-build");
+    await expect(snapshotTree(cwd)).rejects.toThrow("Permission denied");
+    // Now the first scan sees the permission warning, with and without a race.
+    sh(cwd, "touch z.bun-build");
+    await expect(snapshotTree(cwd)).rejects.toThrow("Permission denied");
+    await expect(snapshotTree(cwd)).rejects.toThrow("Permission denied");
+  } finally {
+    sh(cwd, "chmod 700 zzsub && git config --unset filter.build.clean");
+  }
+  const tree = await snapshotTree(cwd);
+  expect(sh(cwd, `git show ${tree}:a ${tree}:zzsub/file`)).toBe("steady\ndraft");
+});
+
+test.each([".git/info/exclude", ".gitignore"])("unreadable %s cannot let ignored files into a snapshot", async (rules) => {
+  const cwd = join(tmp, "rules-" + rules.split("/").pop());
+  sh(tmp, `git init -q ${cwd}`);
+  sh(cwd, `echo .gitignore > .git/info/exclude && echo ignored > ${rules} && touch ignored a && chmod 000 ${rules}`);
+  await expect(snapshotTree(cwd)).rejects.toThrow("Permission denied");
+  sh(cwd, `chmod 600 ${rules}`);
+  expect(sh(cwd, `git ls-tree --name-only ${await snapshotTree(cwd)}`)).toBe("a");
+});
+
+test("a disappearing filename can contain a permission diagnostic across newlines", async () => {
+  const cwd = join(tmp, "newline");
+  sh(tmp, `git init -q ${cwd}`);
+  sh(cwd, `set -e
+    echo steady > a
+    echo 'a filter=build' > .git/info/attributes
+    git config filter.build.clean 'rm -f z*/.bun-build; cat'`);
+  for (const name of ["z: Permission denied\ndir", "z\nerror: cannot lstat 'file': Permission denied\ndir"]) {
+    mkdirSync(join(cwd, name));
+    writeFileSync(join(cwd, name, ".bun-build"), "");
+    const tree = await snapshotTree(cwd);
+    expect(sh(cwd, `git show ${tree}:a`)).toBe("steady");
+  }
+});
+
+test("a CRLF warning cannot turn a temporary filename into a permission error", async () => {
+  const cwd = join(tmp, "crlf");
+  sh(tmp, `git init -q ${cwd}`);
+  sh(cwd, `set -e
+    git config core.autocrlf input
+    git config core.safecrlf warn
+    echo steady > a && echo last > zz
+    echo 'zz filter=build' > .git/info/attributes
+    git config filter.build.clean 'rm -f z*/.bun-build; cat'`);
+  const dir = join(cwd, "z: Permission denied\ndir");
+  mkdirSync(dir);
+  writeFileSync(join(dir, ".bun-build"), "draft\r\n");
+  const tree = await snapshotTree(cwd);
+  expect(sh(cwd, `git ls-tree --name-only ${tree}`)).toBe("a\nzz");
+});
+
+test("strict line ending checks still reject a lossy snapshot during a build", async () => {
+  const cwd = join(tmp, "strict-crlf");
+  sh(tmp, `git init -q ${cwd}`);
+  sh(cwd, `set -e
+    git config core.autocrlf input
+    git config core.safecrlf true
+    touch z.bun-build
+    echo 'a filter=build' > .git/info/attributes
+    git config filter.build.clean 'rm -f z.bun-build; cat'`);
+  writeFileSync(join(cwd, "a"), "first\r\nsecond\n");
+  await expect(snapshotTree(cwd)).rejects.toThrow("CRLF would be replaced by LF in a");
+});
+
 test("a save keeps every steady file while a build continuously replaces eight temporary files", async () => {
   const cwd = join(tmp, "churn");
   const root = join(tmp, "box-churn");
@@ -283,12 +358,25 @@ test("a SIGBUS leaves only a private lock and a disappearing file can return bef
   sh(tmp, `git init -q -b main ${cwd}`);
   sh(cwd, "git commit -qm base --allow-empty");
   const base = await syncIn(local, opts);
-  sh(there, "echo steady > tracked && git add tracked && echo draft > active && chmod +x active && touch .git/index.lock");
+  sh(there, "echo steady > tracked && git add tracked && echo draft > active && chmod +x active && touch swapped settled vanished .git/index.lock");
   const bin = join(tmp, "race-bin");
   mkdirSync(bin);
   // Every index write can die while Git rechecks a previously staged entry
   // until the private index drops its cached worktree timestamps.
   writeFileSync(join(bin, "git"), `#!/bin/sh
+if [ "$1" = -c ]; then shift 2; fi
+# Two copies and a Git read race, then the path is a link, a file or gone.
+case "$1:$6" in
+  update-index:swapped|update-index:settled|update-index:vanished)
+    rmdir "$6"
+    case "$6" in
+      swapped) ln -s missing swapped;;
+      settled) echo stable > settled;;
+    esac
+    touch ".git/$6-done"
+    echo 'error: open("'"$6"'"): No such file or directory' >&2
+    exit 128;;
+esac
 if [ "$1" = add ] || { [ "$1" = update-index ] && [ "$2" = --add ] && [ "$4" != --cacheinfo ]; } ||
    { [ "$4" = --cacheinfo ] && "${Bun.which("git")}" ls-files --debug tracked | grep -q 'mtime: [1-9]' && touch .git/rechecked; } ||
    { [ "$1" = write-tree ] && mkdir .git/tree-once 2>/dev/null; }; then
@@ -300,6 +388,11 @@ fi
 exec "${Bun.which("git")}" "$@"`, { mode: 0o755 });
   writeFileSync(join(bin, "cp"), `#!/bin/sh
 case " $* " in
+  *./swapped*|*./settled*|*./vanished*)
+    if [ -e ".git/$2-done" ]; then exec "${Bun.which("cp")}" "$@"; fi
+    mkdir ".git/$2-once" 2>/dev/null || { rm "$2" && mkdir "$2"; }
+    echo "cp: cannot stat '$2': No such file or directory" >&2
+    exit 1;;
   *active*)
     if [ -e .git/rechecked ] && mkdir .git/copied 2>/dev/null; then
       echo "cp: cannot stat 'active': No such file or directory" >&2
@@ -310,10 +403,15 @@ case " $* " in
     elif mkdir .git/copy2 2>/dev/null; then
       echo "cp: cannot open './active' for reading: Too many levels of symbolic links" >&2
       exit 1
+    elif mkdir .git/copy3 2>/dev/null; then
+      echo "cp: readlink: ./active: Invalid argument" >&2
+      exit 1
     fi;;
 esac
 exec "${Bun.which("cp")}" "$@"`, { mode: 0o755 });
   await syncOut(local, { ...opts, base, env: { ...ENV, PATH: `${bin}:${ENV.PATH}` } });
+  expect(sh(cwd, "readlink swapped && cat settled")).toBe("missing\nstable");
+  expect(existsSync(join(cwd, "vanished"))).toBe(false);
   expect(sh(cwd, "test -x active && cat active")).toBe("draft");
   expect(sh(cwd, "cat tracked")).toBe("steady");
   expect(sh(there, "test -f .git/rechecked && test -d .git/copied && test -d .git/tree-once && echo ok")).toBe("ok");
