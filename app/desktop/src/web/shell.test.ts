@@ -25,6 +25,9 @@ interface Call {
   readonly init: RequestInit | undefined;
 }
 
+/** The browser's cookies under a sign-in with this word (session.ts markOf). */
+const markCookie = (mark: string | undefined) => (mark === undefined ? "" : `__Host-fleetd_web_mark=${mark}`);
+
 /**
  * A fleetd cloud on the other end of fetch and the socket: records what the page asks, answers as told. `stored` is
  * this browser's localStorage, shared by the pages a test opens one after another.
@@ -48,6 +51,7 @@ const setup = (
   const saved: Array<{ name: string; blob: Blob }> = [];
   let blocked = false;
   const leaving: Array<() => void> = [];
+  const jar = { cookies: markCookie(session.mark) };
   const deps: WebDeps = {
     fetch: (path, init) => {
       calls.push({ path, init });
@@ -69,7 +73,7 @@ const setup = (
     notify: () => Promise.resolve(true),
     setTitle: () => undefined,
     random: (n) => new Uint8Array(n).fill(0xab),
-    cookies: () => "",
+    cookies: () => jar.cookies,
     storage: {
       getItem: (k) => stored.get(k) ?? null,
       setItem: (k, v) => {
@@ -90,7 +94,7 @@ const setup = (
   const { api, hubs } = createWebShell(session, deps);
   /** The page goes (pagehide): what it was asked to run on its way out runs, in the order asked. */
   const leave = () => leaving.forEach((run) => run());
-  return { api, hubs, calls, sockets, went, opened, saved, stored, storage: deps.storage, leave, block: () => (blocked = true) };
+  return { api, hubs, calls, sockets, went, opened, saved, stored, storage: deps.storage, leave, jar, block: () => (blocked = true) };
 };
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -118,12 +122,20 @@ describe("the web shell", () => {
     expect([...stored.values()]).not.toContain("acme's");
   });
 
-  /** A page whose copy doesn't say who is signed in, a message written before the workspace does, and then `me` named. */
-  const early = async (stored: Map<string, string>, between: (page: ReturnType<typeof setup>) => void, me: string) => {
-    const page = setup(undefined, SESSION, stored);
+  /**
+   * A page with a message written before the workspace says who is signed in, `between`, and then `me` named: on
+   * connecting, or by an `older` workspace only when asked. `kept`: what its copy has waiting, and `first`: run before it is written.
+   */
+  const early = async (
+    stored: Map<string, string>,
+    between: (page: ReturnType<typeof setup>) => void,
+    me: string,
+    { session = SESSION, kept = {}, first, older = false }: { session?: WebSession; kept?: object; first?: (page: ReturnType<typeof setup>) => void; older?: boolean } = {},
+  ) => {
+    const page = setup(undefined, session, stored);
     const project = "devbox/storefront";
     const snap = snapshot(1) as Extract<HubFrame, { t: "snapshot" }>;
-    await page.api.hub.cache.write(ACME, JSON.stringify({ version: 1, hub: "https://acme.fleetd.dev", asOf: "2026-01-01T00:00:00Z", projects: snap.snapshot.projects, chatStates: [], chats: [], sends: {} }));
+    await page.api.hub.cache.write(ACME, JSON.stringify({ version: 1, hub: "https://acme.fleetd.dev", asOf: "2026-01-01T00:00:00Z", projects: snap.snapshot.projects, chatStates: [], chats: [], sends: {}, ...kept }));
     const hub = page.hubs[0];
     if (hub === undefined) throw new Error("no workspace");
     const layer = createDataLayer({
@@ -136,16 +148,29 @@ describe("the web shell", () => {
     });
     const stop = layer.start();
     await vi.advanceTimersByTimeAsync(10);
+    first?.(page);
+    await vi.advanceTimersByTimeAsync(10);
     void layer.chat.send(project, { text: "from lea" }, "c1");
     between(page);
-    const socket = page.sockets[0];
+    // Past the wait for the next try, where the link had gone.
+    await vi.advanceTimersByTimeAsync(first === undefined ? 0 : 9_000);
+    const socket = page.sockets.filter((x) => x.url === page.sockets[0]?.url).at(-1);
+    const calls = (tool: string) => (socket?.sent ?? []).filter((c) => c["tool"] === tool);
+    const answer = async (tool: string, output: object) => {
+      socket?.events.onText(JSON.stringify({ t: "result", id: calls(tool).at(-1)?.["id"], output }));
+      await vi.advanceTimersByTimeAsync(10);
+    };
     socket?.events.onOpen();
-    socket?.events.onText(JSON.stringify({ t: "ready", protocol: 1, me }));
+    socket?.events.onText(JSON.stringify({ t: "ready", protocol: 1, ...(older ? {} : { me }) }));
     socket?.events.onText(JSON.stringify({ t: "snapshot", ...snap.snapshot }));
     await vi.advanceTimersByTimeAsync(10);
+    if (older) {
+      await answer("hub_info", { me: { personId: me } });
+      await answer("chat_send", { message: { messageId: "M1", seq: 1 } });
+    }
     const rows = layer.store.getState().chatSends[project] ?? [];
     stop();
-    return { sent: (socket?.sent ?? []).filter((c) => c["tool"] === "chat_send").map((c) => c["input"]), by: rows.map((r) => r.by) };
+    return { sent: calls("chat_send").map((c) => c["input"]), by: rows.map((r) => r.by) };
   };
 
   it("sends a message written before the workspace said who is signed in, as them", async () => {
@@ -156,6 +181,23 @@ describe("the web shell", () => {
     const nobodys = { sent: [], by: [""] };
     expect(await early(new Map(), (page) => clearAccount(page.storage), "p_sam")).toEqual(nobodys);
     expect(await early(new Map(), (page) => setup(undefined, { ...SESSION, email: "sam@example.com" }, page.stored), "p_sam")).toEqual(nobodys);
+  });
+
+  it("nor once the browser carries another sign-in than the page's, before it is written or since", async () => {
+    const session = { ...SESSION, mark: "lealealealealea1" };
+    const signedIn = (page: ReturnType<typeof setup>) => void (page.jar.cookies = markCookie("samsamsamsamsam2"));
+    const dropped = (page: ReturnType<typeof setup>) => page.sockets[0]?.events.onClose(1006, "");
+    const nobodys = { sent: [], by: [""] };
+    expect(await early(new Map(), signedIn, "p_sam", { session })).toEqual(nobodys);
+    expect(await early(new Map(), () => undefined, "p_sam", { session, first: (page) => (signedIn(page), dropped(page)) })).toEqual(nobodys);
+    expect(await early(new Map(), () => undefined, "p_lea", { session, first: dropped })).toMatchObject({ sent: [{ text: "from lea", by: "p_lea" }] });
+  });
+
+  it("sends it after the one that waited since the sign-in before, where the workspace says who it is only when asked", async () => {
+    const session = { ...SESSION, mark: "lealealealealea2" };
+    const waiting = { text: "first", clientRequestId: "c0", attachments: [], at: "2026-01-01T00:00:00Z", by: "p_lea", state: { t: "queued" } };
+    const kept = { me: "p_lea", key: "lea@example.com lealealealealea1", sends: { "devbox/storefront": [waiting] } };
+    expect((await early(new Map(), () => undefined, "p_lea", { session, kept, older: true })).sent).toMatchObject([{ text: "first" }, { text: "from lea" }]);
   });
 
   /** What a page of Lea's keeps beside the cache: her unsent words, her chats' last lines, her own names, how it looks. */

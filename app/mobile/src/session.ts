@@ -5,7 +5,7 @@
 // sections.ts, reads.ts). A project's or
 // agent's live screen is watched one at a time: its frames go to the live view's listener alone (onFrame), never
 // through the state, which would draw the whole app again with each.
-import { mineOf, uploadCut, botsOf, holdSends, isPendingRequest, loadRun, serves, PREVIEW_SIDE, readFile, readPreview, resetFlow, toResend, withBotOrders, type ApprovalDecision, type AttachmentGetOutput, type AttachmentRef, type BrowserFrame, type BrowserInput, type ChatHistoryOutput, type ChatMention, type ChatMentionInput, type ChatMessage, type ChatReplyTo, type ChatSend, type ScreenThumb, type FlowDeps, type HubError, type HubEvent, type HubState, type ProjectRef, type Read, type ToolInput, type ToolName, type TransferCall } from "./desktop";
+import { mineOf, uploadCut, botsOf, holdSends, isBehind, isPendingRequest, loadRun, serves, PREVIEW_SIDE, readFile, readPreview, resetFlow, toResend, withBotOrders, type ApprovalDecision, type AttachmentGetOutput, type AttachmentRef, type BrowserFrame, type BrowserInput, type ChatHistoryOutput, type ChatMention, type ChatMentionInput, type ChatMessage, type ChatReplyTo, type ChatSend, type ScreenThumb, type FlowDeps, type HubError, type HubEvent, type HubState, type ProjectRef, type Read, type ToolInput, type ToolName, type TransferCall } from "./desktop";
 import { screensOfAgents, type Navigation } from "./screen";
 import { HubClient, type HubFrame, type Transport, type Typed } from "./hub/client";
 import type { ChatChip } from "./desktop";
@@ -923,7 +923,10 @@ export class Session {
     rows: (key) => mineOf(this.#state.sends[key], this.#state.me),
     put: (key, row) => this.#dispatch({ t: "send", key, row }),
     send: (key, row) => this.#send(key, row),
+    holds: (key, row) => this.#state.me === undefined && !this.#told && isBehind(this.#state.sends[key], row),
   });
+  /** This link's workspace has answered who is signed in (#readInfo), if it can. */
+  #told = false;
 
   /** The message goes now, or after those of its chat before it. */
   #sendInOrder(key: Key, row: ChatSend): void {
@@ -1131,19 +1134,26 @@ export class Session {
     return !this.#lookedBack.has(key) && !latest.some(sayable) && (latest[0]?.seq ?? 0) > 1;
   }
 
+  /** What waits for whoever is signed in goes, each chat's in order. */
+  #resendAll(): void {
+    for (const [key, rows] of Object.entries(this.#state.sends)) this.#held.resend(key, toResend(mineOf(rows, this.#state.me)));
+  }
+
   /**
    * Who this phone's person is, and whether an admin, who sees Update; then, for one, the hub's update, where the hub
    * serves it (not fleetd cloud, which leaves its update and restart out).
    */
   async #readInfo(): Promise<void> {
     const r = await this.#client.call("hub_info", {});
-    if (!r.ok) return;
+    if (!r.ok && (r.error.code === "disconnected" || r.error.code === "offline")) return;
+    const first = !this.#told;
+    this.#told = true;
+    if (!r.ok) return first ? this.#resendAll() : undefined;
     const me = r.output.me;
     const was = this.#state.me;
     this.#dispatch({ t: "admin", admin: r.output.admin === true, me: me?.personId, meName: me?.name, meAvatar: me?.avatar, meRole: me?.role, people: r.output.people, leftOut: r.output.leftOut });
     // An older workspace says who a key is only now, after its snapshot: what waited for them goes.
-    if (me !== undefined && me.personId !== was)
-      for (const [key, rows] of Object.entries(this.#state.sends)) this.#held.resend(key, toResend(rows.filter((row) => row.by === me.personId)));
+    if (first || me?.personId !== was) this.#resendAll();
     if (r.output.admin === true && serves(r.output, "hub_update_status")) void loadRun(this.updates);
   }
 
@@ -1278,7 +1288,7 @@ export class Session {
       };
       if (openPage === undefined) background();
       else void openPage.finally(background);
-      for (const [key, rows] of Object.entries(this.#state.sends)) this.#held.resend(key, toResend(mineOf(rows, this.#state.me)));
+      this.#resendAll();
       // Not before: which chats muted or marked unread on this phone are this hub's, its list says.
       if (!this.#registered) {
         this.#registered = true;
@@ -1324,6 +1334,7 @@ export class Session {
   }
 
   #onState(state: HubState, wasLive: boolean): void {
+    if (!wasLive) this.#told = false;
     if (state.phase === "live") void this.#readInfo();
     if (state.phase === "live" && !wasLive) for (const listener of this.#liveListeners) listener();
   }

@@ -147,6 +147,36 @@ describe("a waiting message and who is signed in", () => {
     expect(t.ids()).toEqual(["c1", "c1"]);
   });
 
+  // Two wait, the first Sam's and the second written since on a new key, which an older workspace names only when asked.
+  it.each<[string, Answer, string[]]>([
+    ["Sam: both, in the order written", { ok: true, output: { me: { personId: "sam" } } }, ["c1", "c2"]],
+    ["Kim: Sam's holds up nothing of hers", { ok: true, output: { me: { personId: "kim" } } }, ["c2", "c3"]],
+    ["nobody: Sam's stays, unsent", { ok: true, output: {} }, ["c2", "c3"]],
+    ["nothing, it failed: Sam's stays, unsent", no("internal"), ["c2", "c3"]],
+    ["nothing in time: Sam's stays, unsent", no("timeout"), ["c2", "c3"]],
+  ])("one behind another member's, until the workspace says who is signed in; it says %s", async (_, answer, order) => {
+    const t = app({ text: copy("sam", [row("c1", { by: "sam" })], [], "k1") });
+    await t.read();
+    t.newKey();
+    void t.layer.chat.send(KEY, { text: "since" }, "c2");
+    await t.up();
+    expect([t.ids(), t.asked.length]).toEqual([[], 1]);
+    // The link goes before the answer: asked again on the next.
+    t.away();
+    t.asked[0]?.(no("disconnected"));
+    await t.up();
+    expect([t.ids(), t.asked.length]).toEqual([[], 2]);
+    t.asked[1]?.(answer);
+    await settled();
+    if (!order.includes("c1")) void t.layer.chat.send(KEY, { text: "and more" }, "c3");
+    await settled();
+    expect(t.ids()).toEqual(order.slice(0, 1));
+    t.sent[0]?.answer(no("invalid"));
+    await settled();
+    expect(t.ids()).toEqual(order);
+    expect(t.kept().filter((r) => r.clientRequestId === "c1").map((r) => [r.by, r.state.t])).toEqual([["sam", order.includes("c1") ? "failed" : "queued"]]);
+  });
+
   it("written under a key the workspace never named, isn't the next key's: not in this run, nor after a quit", async () => {
     const disk = { text: null as string | null };
     const t = app(disk);

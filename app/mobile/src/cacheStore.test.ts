@@ -206,4 +206,42 @@ describe("what waits in one workspace while another is shown", () => {
     expect((await show(ACME, "lee", undefined, { info: true })).sent).toEqual([]);
     expect((await show(ACME, "sam", undefined, { info: true, ...(key === undefined ? {} : { key }) })).sent).toEqual([["to acme", "sam"]]);
   });
+
+  // Two wait, the first Sam's and the second written since on a new key, which an older workspace names only when asked.
+  it.each<[string, (hub: ReturnType<typeof fakeHub>) => void, string[]]>([
+    ["Sam: both, in the order written", (hub) => hub.answer("hub_info", { me: { personId: "sam", name: "Sam" }, tools: [] }), ["first", "second"]],
+    ["Kim: Sam's holds up nothing of hers", (hub) => hub.answer("hub_info", { me: { personId: "kim", name: "Kim" }, tools: [] }), ["second", "third"]],
+    ["nobody: Sam's stays, unsent", (hub) => hub.answer("hub_info", { tools: [] }), ["second", "third"]],
+    ["nothing, it failed: Sam's stays, unsent", (hub) => hub.fail("hub_info", "internal", "x"), ["second", "third"]],
+  ])("one behind another member's, until the workspace says who is signed in; it says %s", async (_, say, order) => {
+    const later = () => new Promise((r) => setTimeout(r, 1));
+    const open = () => {
+      const hub = fakeHub();
+      const session = new Session({ hub: ACME, key: "renewed", transport: hub.transport, cache: diskCache, newId: () => `c${String(++n)}` });
+      session.start();
+      return { hub, session };
+    };
+    await show(ACME, "sam", "first", { info: true });
+    const since = open();
+    since.hub.link.close(1006);
+    since.session.send(KEY, "second");
+    await later();
+    since.session.sleep();
+    since.session.stop();
+    const { hub, session } = open();
+    const texts = () => hub.sentOf("call").filter((c) => c.tool === "chat_send").map((c) => (c.input as { text: string }).text);
+    hub.ready();
+    hub.link.frame({ t: "snapshot", cursor: 1, attention: [], machines: [], projects: [project], chats: [] });
+    await later();
+    expect(texts()).toEqual([]);
+    say(hub);
+    await later();
+    if (!order.includes("first")) session.send(KEY, "third");
+    expect(texts()).toEqual(order.slice(0, 1));
+    hub.fail("chat_send", "invalid", "x");
+    await later();
+    expect(texts()).toEqual(order);
+    expect(session.state.sends[KEY]?.find((r) => r.text === "first")).toMatchObject({ by: "sam", state: { t: order.includes("first") ? "failed" : "queued" } });
+    session.stop();
+  });
 });

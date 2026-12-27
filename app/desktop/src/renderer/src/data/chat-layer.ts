@@ -8,6 +8,7 @@ import {
   applyHistory,
   CHAT_PAGE,
   holdSends,
+  isBehind,
   mineOf,
   mergeOwn,
   parked,
@@ -296,7 +297,34 @@ export const createChatActions = (
     }
   };
 
-  const held = holdSends({ rows: (key) => mineOf(store.getState().chatSends[key], store.getState().me), put: putRow, send: sendRow });
+  /** The snapshot under which an older workspace was asked who is signed in, and whether it has answered. */
+  let asked: number | undefined;
+  let told = false;
+  const holds = (key: string, row: ChatSend): boolean => {
+    const s = store.getState();
+    if (s.me !== undefined || !isBehind(s.chatSends[key], row)) return false;
+    if (!s.fresh || s.hub.phase !== "live") return true;
+    const { generation } = s;
+    if (asked !== generation) {
+      asked = generation;
+      told = false;
+      void call("hub_info", {}).then((r) => {
+        if (store.getState().generation !== generation) return;
+        // The link went with it: the next snapshot asks again.
+        if (!r.ok && (r.error.code === "disconnected" || r.error.code === "offline")) return;
+        told = true;
+        if (r.ok) update(() => ({ me: r.output.me?.personId }));
+        resendAll();
+      });
+    }
+    return !told;
+  };
+  const held = holdSends({ rows: (key) => mineOf(store.getState().chatSends[key], store.getState().me), put: putRow, send: sendRow, holds });
+  /** What waits for whoever is signed in goes, each chat's in order. */
+  const resendAll = (pick = toResend) => {
+    const s = store.getState();
+    if (s.fresh && s.hub.phase === "live") for (const [key, rows] of Object.entries(s.chatSends)) held.resend(key, pick(mineOf(rows, s.me)));
+  };
 
   /** The message goes now, or after those of its chat before it. */
   const sendInOrder = async (key: ProjectKey, row: ChatSend): Promise<SendOutcome> => {
@@ -358,14 +386,12 @@ export const createChatActions = (
       // A resumed reconnect kept the chats loaded: the replayed events bring what they missed.
       if (focused !== null && next.chats[focused]?.loaded !== true) void readLatest(focused);
       if (focused !== null && next.chatWindows?.[focused]?.held === true) void rereadWindow(focused);
-      const resend = lost ? toResend : queued;
+      resendAll(lost ? toResend : queued);
       lost = false;
-      for (const [key, rows] of Object.entries(next.chatSends)) held.resend(key, resend(mineOf(rows, next.me)));
       return;
     }
     // An older workspace says who a new key is only now (hub_info): what waited for them goes.
-    if (next.me !== prev.me && next.me !== undefined && next.fresh)
-      for (const [key, rows] of Object.entries(next.chatSends)) held.resend(key, toResend(rows.filter((r) => r.by === next.me)));
+    if (next.me !== prev.me) resendAll();
     for (const key of opened) {
       const chat = next.chats[key];
       const before = prev.chats[key];
@@ -376,10 +402,7 @@ export const createChatActions = (
   };
 
   /** The rows a copy brought back only after the snapshot (cache.ts) go now. */
-  const resendRestored = () => {
-    const s = store.getState();
-    if (s.fresh && s.hub.phase === "live") for (const [key, rows] of Object.entries(s.chatSends)) held.resend(key, queued(mineOf(rows, s.me)));
-  };
+  const resendRestored = () => resendAll(queued);
 
   // Untyped by name for the probe's empty input, which the hub refuses as invalid; the stop itself is typed.
   const stopCall = (input: ChatStopInput | Record<string, never>) =>

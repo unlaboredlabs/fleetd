@@ -216,8 +216,8 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
     if (state.phase === "refused" || state.phase === "retrying") recheck();
   };
   // Which sign-in the page is under, in place of a key: its account and its own word (markOf), none once another tab
-  // signed out or signed someone else in, as this browser's copy is then no longer this account's.
-  const keyId = () => (keptFor(deps.storage) === session.email ? `${session.email} ${markOf(deps.cookies()) ?? ""}` : undefined);
+  // signed out or signed someone else in: this browser's copy, or its word, is then no longer the page's.
+  const keyId = () => (keptFor(deps.storage) === session.email && markOf(deps.cookies()) === session.mark ? `${session.email} ${session.mark ?? ""}` : undefined);
   const hubs = new Map<HubId, WebHub>();
   for (const [id, team] of teams) hubs.set(id, new WebHub(team.url, socketUrl(deps.origin, team.id), deps.transport, onState, keyId));
 

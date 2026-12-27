@@ -369,6 +369,8 @@ export const holdSends = (o: {
   readonly rows: (key: string) => readonly ChatSend[];
   readonly put: (key: string, row: ChatSend) => void;
   readonly send: (key: string, row: ChatSend) => Promise<unknown>;
+  /** Whether `row` may not go yet, for one before it (isBehind): `resend` once that is known. */
+  readonly holds: (key: string, row: ChatSend) => boolean;
 }): HoldSends => {
   /** The chats with a message on its way. */
   const going = new Set<string>();
@@ -396,6 +398,7 @@ export const holdSends = (o: {
   const next = async (key: string): Promise<void> => {
     const row = waiting(key)[0];
     if (stopped || row === undefined || going.has(key)) return;
+    if (o.holds(key, row)) return waiting(key).forEach((r) => o.put(key, parked(r)));
     if (row.tries === undefined) return go(key, row);
     if (timers.has(key)) return;
     const again = () => {
@@ -436,6 +439,13 @@ export const toResend = (rows: readonly ChatSend[]): readonly ChatSend[] =>
 /** Whose rows `me` may see and send: their own, and those with no writer named (a workspace that doesn't say who `me` is). */
 const isMine = (r: ChatSend, me: string | undefined): boolean => r.by === undefined || r.by === me;
 
+/**
+ * Whether `row` stands behind a message that names its writer. While the workspace hasn't said who is signed in, that
+ * one may be theirs too, and goes first.
+ */
+export const isBehind = (rows: readonly ChatSend[] | undefined, row: ChatSend): boolean =>
+  rows !== undefined && rows.slice(0, rows.indexOf(row)).some((r) => r.by && r.uploading !== true && r.state.t !== "failed");
+
 const noRows: readonly ChatSend[] = [];
 const minePicked = new WeakMap<readonly ChatSend[], { readonly me: string | undefined; readonly rows: readonly ChatSend[] }>();
 
@@ -446,10 +456,8 @@ const minePicked = new WeakMap<readonly ChatSend[], { readonly me: string | unde
 export const mineOf = (rows: readonly ChatSend[] | undefined, me: string | undefined): readonly ChatSend[] => {
   if (rows === undefined) return noRows;
   if (rows.every((r) => isMine(r, me))) return rows;
-  const held = minePicked.get(rows);
-  if (held !== undefined && held.me === me) return held.rows;
-  const picked = { me, rows: rows.filter((r) => isMine(r, me)) };
-  minePicked.set(rows, picked);
+  let picked = minePicked.get(rows);
+  if (picked === undefined || picked.me !== me) minePicked.set(rows, (picked = { me, rows: rows.filter((r) => isMine(r, me)) }));
   return picked.rows;
 };
 
