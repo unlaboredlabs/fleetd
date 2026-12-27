@@ -49,10 +49,11 @@ says how many: they lose the workspace unless they are owners.
 
 ## How people sign in {#people}
 
-They type their work email on fleetd's sign-in page and press **Continue with your company's sign-in**. The first time
-in a browser, a page from WorkOS, which runs these connections for us, asks them to press **Approve sign-in**. Someone
-who already has a fleetd account also confirms a code we email them, once. fleetd's tile in your provider works too: it opens
-fleetd, which then asks your provider.
+They type their work email on fleetd's sign-in page and press **Email me a code**. No code is sent yet: the next page
+has **Continue with your company's sign-in**, and they press that. The first time in a browser, a page from WorkOS,
+which runs these connections for us, asks them to press **Approve sign-in**. Someone who already has a fleetd account
+also confirms a code we email them, once. fleetd's tile in your provider works too: it opens fleetd, which then asks
+your provider.
 
 It opens your workspace only. For other workspaces they have, they sign in the way they did before.
 
