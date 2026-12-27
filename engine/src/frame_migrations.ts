@@ -1,5 +1,6 @@
 // The frame's own migrations (named `<UTC yyyymmddhhmm>_frame_<what>`), as an area lists its own in its `area.ts`: for the
-// tables no area has, as `teams`, `jobs`, `leases` and `instances`. None yet since the history closed.
+// tables no area has, as `teams`, `jobs`, `leases` and `instances`.
+import botLimits from "../migrations/202612271230_frame_bot_limits.sql" with { type: "text" };
 import type { Migration } from "./area.ts";
 
-export const FRAME_MIGRATIONS: readonly Migration[] = [];
+export const FRAME_MIGRATIONS: readonly Migration[] = [{ name: "202612271230_frame_bot_limits", sql: botLimits }];

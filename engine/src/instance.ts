@@ -33,7 +33,7 @@ import { type Area, type AreaSocket, type Asked, type Channel, closeDelayMs, GON
 import type { Caller } from "./auth.ts";
 import { callTool, limitRefusal, refusal, refusedResponse } from "./call.ts";
 import type { Config } from "./config.ts";
-import { connect, upFront } from "./db.ts";
+import { connect, unnamedLine, upFront } from "./db.ts";
 import { type Listener, listen } from "./events.ts";
 import { callerIn } from "./keys/index.ts";
 import { freeClaims, jobsLoop } from "./jobs.ts";
@@ -763,6 +763,12 @@ export async function start(config: Config, options: Options): Promise<Instance>
     console.log(`drain: ${apps.length} apps told to reconnect in ${Math.round(performance.now() - at)} ms`);
   }
 
+  /** Which transactions still name no viewer (src/viewer.ts): once an hour and at the end, never a line for each. */
+  const sayUnnamed = () => {
+    const line = unnamedLine();
+    if (line) console.info(line);
+  };
+
   async function stop(): Promise<void> {
     if (http) {
       await Promise.all([
@@ -799,6 +805,7 @@ export async function start(config: Config, options: Options): Promise<Instance>
       jobsTimer = undefined;
     }
     for (const timer of timers) clearInterval(timer);
+    if (options.timers !== false) sayUnnamed();
     await refreshing?.catch(() => {});
     await Promise.all(areaBeats.values());
     await db.live((sql) => sql`delete from instances where instance_id = ${id}`).catch((error) => complain("instances", error));
@@ -943,6 +950,7 @@ export async function start(config: Config, options: Options): Promise<Instance>
     void areaBeat();
     timers.push(setInterval(() => void beat().catch((error) => complain("instances", error)), BEAT_MS));
     timers.push(setInterval(() => void tick().catch((error) => complain("listen", error)), REREAD_MS));
+    timers.push(setInterval(sayUnnamed, 60 * 60_000));
     scheduleJobs(JOBS_MS);
   }
   return { id, httpPort: front.port, peerAddress, service, beat, tick, jobs, stop: () => (stopped ??= stop()) };
