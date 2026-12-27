@@ -82,9 +82,11 @@ On a fleetd cloud workspace, owners and admins open **Settings › Workspace ›
   with a DNS record.
 - **People with @yourdomain join automatically**: once a domain is verified, anyone signing in with an email there
   joins as a member, with no invite. Off by default.
+- **Company sign-in**: connect Okta, Microsoft Entra or another SAML or OIDC provider, and require it if you like. We
+  switch it on for a workspace when you ask: see [Company sign-in](/docs/company-sign-in).
 
 Owners are let in however they sign in, so nobody gets locked out. A change applies from each person's next
-sign-in; anyone already signed in stays signed in. A workspace you run yourself has no Sign-in page: who joins is who
+sign-in; anyone already signed in stays signed in, unless you require your company's sign-in. A workspace you run yourself has no Sign-in page: who joins is who
 you invite.
 
 ## Your name and devices {#you}
