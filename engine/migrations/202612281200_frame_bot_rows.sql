@@ -241,7 +241,7 @@ BEGIN
     ('landing_watch landings work_claims work_scopes',
      $r$(({hidden} ? ('repo:'::text || lower(repo_key))) IS NOT TRUE)$r$),
     ('review_people review_people_sent review_posts',
-     $r$(({hidden} ? ('repo:'::text || lower(regexp_replace(pr_key, '/pull/[0-9]+$'::text, ''::text)))) IS NOT TRUE)$r$),
+     $r$(({hidden} ? ('repo:'::text || lower(regexp_replace(pr_key, '(/-)?/(pull|pulls|pullrequest|pull-requests|merge_requests)/[0-9]+(/.*)?$'::text, ''::text)))) IS NOT TRUE)$r$),
     ('metric_merges metric_touches',
      $r$((({hidden} ? ((machine_id || '/'::text) || project_id)) IS NOT TRUE) AND (({hidden} ? ('repo:'::text || lower(repo))) IS NOT TRUE))$r$),
     ('time_days',

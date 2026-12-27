@@ -130,8 +130,8 @@ export const RULES: Record<string, RowRule> = {
     repo(),
   ),
   ...each("landing_watch landings work_claims work_scopes", repo("repo_key")),
-  // `<host>/<owner>/<name>/pull/<number>`.
-  ...each("review_people review_people_sent review_posts", repo("regexp_replace(pr_key, '/pull/[0-9]+$'::text, ''::text)")),
+  // `<host>/<owner>/<name>/pull/<number>`, or as another host writes it (`/-/merge_requests/`, `/pull-requests/`).
+  ...each("review_people review_people_sent review_posts", repo("regexp_replace(pr_key, '(/-)?/(pull|pulls|pullrequest|pull-requests|merge_requests)/[0-9]+(/.*)?$'::text, ''::text)")),
   ...each("metric_merges metric_touches", all(own, repo())),
 
   // A sum over all bots for one day, with their agents' and commands' ids in it. Who doesn't see them all reads the hours,

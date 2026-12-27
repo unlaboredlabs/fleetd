@@ -131,7 +131,7 @@ test("sums by scope go by the bot, the order or the agent they are of; the works
 
 test("a repository is hidden while only hidden bots work on it, and what ran in a folder two bots share goes by its agent or lead", async () => {
   await asTeam(db, b, async (tx) => {
-    const repos = [["hr", "hr", "github.com/Acme/Payroll"], ["hr", "docs-folder", "github.com/acme/docs"], ["open", "docs-folder", "github.com/acme/docs"], ["open", "open", "gitlab.example.com/acme/site"], ["hr", "own-folder", null]];
+    const repos = [["hr", "hr", "github.com/Acme/Payroll"], ["hr", "docs-folder", "github.com/acme/docs"], ["open", "docs-folder", "github.com/acme/docs"], ["open", "open", "gitlab.example.com/acme/site"], ["hr", "own-folder", null], ["hr", "more", "gitlab.example.com/acme/more/pay"]];
     for (const [i, [bot, folder, key]] of repos.entries()) {
       await tx`insert into repos (n, machine_id, project_id, name, checkout_machine_id, checkout_project_id, repo_key) values (${i + 1}, 'm1', ${bot!}, ${`r${i}`}, 'm1', ${folder!}, ${key!})`;
     }
@@ -140,6 +140,9 @@ test("a repository is hidden while only hidden bots work on it, and what ran in 
     for (const [folder, thread] of [["hr", "hr-chat"], ["open", "open-chat"], ["own-folder", "alone"], ["docs-folder", "hr-agent"], ["docs-folder", "open-agent"], ["docs-folder", "open-lead"], ["docs-folder", "whose"]]) {
       await tx`insert into threads (machine_id, project_id, thread_id, last_progress_at, data) values ('m1', ${folder!}, ${thread!}, '', '{}')`;
     }
+    for (const pr of ["github.com/acme/payroll/pull/1", "github.com/acme/docs/pull/2", "gitlab.example.com/acme/more/pay/-/merge_requests/3", "gitlab.example.com/acme/site/-/merge_requests/4"]) {
+      await tx`insert into review_people (pr_key, read_ms, data) values (${pr}, 1, '[]')`;
+    }
     // What only an agent or an order says whose it is.
     for (const [i, [task, order]] of [["T1", null], ["T2", null], [null, "W2"], [null, null]].entries()) {
       await tx`insert into time_spans (id, src, src_key, kind, cat, start_ms, lane, status, project_id, task_id, workstream_id) values (${i + 1}, 'x', ${`k${i}`}, 1, 1, 1, '', 0, 'docs-folder', ${task!}, ${order!})`;
@@ -147,10 +150,13 @@ test("a repository is hidden while only hidden bots work on it, and what ran in 
     await tx`insert into workstreams (n, machine_id, project_id, state, data) values (2, 'm1', 'open', 'open', '{}')`;
   });
   const [keys] = await viewing(byPerson(bob), () => service.one(b, (tx) => tx<{ hidden: string }[]>`select current_setting('fleetd.hidden') as hidden`));
-  expect(Object.keys(JSON.parse(keys!.hidden)).sort()).toEqual(["hr", "m1/hr", "own-folder", "repo:acme/payroll", "repo:github.com/acme/payroll", "~docs-folder"]);
+  expect(Object.keys(JSON.parse(keys!.hidden)).sort()).toEqual(["hr", "m1/hr", "more", "own-folder", "repo:acme/payroll", "repo:github.com/acme/payroll", "repo:gitlab.example.com/acme/more/pay", "~docs-folder"]);
   const threads = async (who: Viewer | undefined) => (await viewing(who, () => service.one(b, (tx) => tx<{ thread_id: string }[]>`select thread_id from threads order by 1`))).map((row) => row.thread_id);
   expect(await threads(byPerson(bob))).toEqual(["open-agent", "open-chat", "open-lead"]);
   expect((await threads(byPerson(ann))).length).toBe(7);
+  const reviewed = async (who: Viewer | undefined) => (await viewing(who, () => service.one(b, (tx) => tx<{ pr_key: string }[]>`select pr_key from review_people order by 1`))).map((row) => row.pr_key);
+  expect(await reviewed(byPerson(bob))).toEqual(["github.com/acme/docs/pull/2", "gitlab.example.com/acme/site/-/merge_requests/4"]);
+  expect((await reviewed(byPerson(ann))).length).toBe(4);
   const spans = async (who: Viewer | undefined) => (await viewing(who, () => service.one(b, (tx) => tx<{ id: string }[]>`select id from time_spans order by 1`))).map((row) => Number(row.id));
   expect(await spans(byPerson(bob))).toEqual([2, 3]);
   expect(await spans(byPerson(ann))).toEqual([1, 2, 3, 4]);
