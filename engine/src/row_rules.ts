@@ -30,8 +30,18 @@ const seen = (kind: "bot" | "through", sql: (table: string) => string): Seen => 
 export const bot = (machine = "machine_id", project = "project_id"): Seen => seen("bot", () => not(`((${machine} || '/'::text) || ${project})`));
 /** The bot in one text, `<machine>/<project>`. */
 export const botIn = (column: string): Seen => seen("bot", () => not(column));
-/** Where work of a bot ran, by the folder's id alone: the computer it ran on may be another than the bot's. */
-export const place = (project = "project_id"): Seen => seen("bot", () => not(project));
+const shared = (folder: string) => `(${HIDDEN} ? ('~'::text || ${folder}))`;
+const computers = (folder: string) => `(${HIDDEN} -> ('~'::text || ${folder}))`;
+/**
+ * Where work of a bot ran, by the folder and the computer, which may be another than the bot's. An id that a hidden bot's
+ * folder shares with one a seen bot works in is seen on that one's computers (`fleetd_hidden_places` says which). With
+ * no computer it is a bot's own id, not a folder: hidden when any hidden bot has it.
+ */
+export const place = (project = "project_id", machine = "''::text"): Seen =>
+  seen("bot", () => `CASE WHEN ${shared(project)} THEN ((${computers(project)} ? ${machine}) IS TRUE) ELSE ${not(project)} END`);
+/** A sum of the work in a folder: hidden when a hidden bot works there too, and when it is of work without a folder. */
+export const sumOf = (project = "project_id", machine = "machine_id"): Seen =>
+  seen("bot", () => `CASE WHEN ${shared(project)} THEN (((${computers(project)} -> ${machine}) = 'true'::jsonb) IS TRUE) ELSE ((${project} <> ''::text) AND ${not(project)}) END`);
 /** A repository, by its GitHub name or its key: hidden while the bots that work on it all are. */
 export const repo = (name = "repo"): Seen => seen("bot", () => not(`('repo:'::text || lower(${name}))`));
 /** A sum over every bot, which only a viewer who sees them all may read. */
@@ -51,12 +61,19 @@ export const orNone = (column: string, rule: Seen): Seen => ({ ...rule, sql: (ta
 
 /** Any of them. */
 const either = (...rules: Seen[]): Seen => seen("through", (table) => `(${rules.map((r) => r.sql(table)).join(" OR ")})`);
-/** Work in a folder, by the folder. One that two bots share, one of them hidden, says nothing by itself: then its agent, lead
- * or order does, which `fleetd_work_seen` looks up. Were those lookups here, every statement on the table would plan them. */
-const inFolder = (thread: string, agent = "NULL::text", order = "NULL::text", project = "project_id"): Seen =>
-  seen("bot", () => `CASE WHEN (${HIDDEN} ? ('~'::text || ${project})) THEN fleetd_work_seen(${thread}, ${agent}, ${order}) ELSE ${not(project)} END`);
+/** Work in a folder, by the folder. One that two bots share, one of them hidden, says nothing by itself, nor does a row
+ * without one: then its session, agent or order does, which `fleetd_work_seen` looks up. Were those lookups here, every
+ * statement on the table would plan them. A row with none of all these is about no bot. */
+const inFolder = (thread: string, agent = "NULL::text", order = "NULL::text", machine = "machine_id"): Seen => {
+  const given = [thread, agent, order].filter((column) => column !== "NULL::text");
+  const none = ["project_id", ...given].map((column) => `(${column} IS NULL)`).join(" AND ");
+  return seen(
+    "bot",
+    () => `CASE WHEN (${none}) THEN true WHEN ((project_id IS NULL) OR ${shared("project_id")}) THEN fleetd_work_seen(${machine}, project_id, ${thread}, ${agent}, ${order}) ELSE ${not("project_id")} END`,
+  );
+};
 /** A session, by the folder it ran in and its thread. */
-export const session = (thread = "thread_id", project = "project_id"): Seen => inFolder(thread, undefined, undefined, project);
+export const session = (thread = "thread_id", machine = "machine_id"): Seen => inFolder(thread, undefined, undefined, machine);
 
 /** Every one of them. */
 export const all = (...rules: Seen[]): Seen => ({
@@ -88,38 +105,45 @@ const agentsOf = throughAgent("task_id");
 const changesOf = throughChange("change_id");
 const ordersOf = throughOrder("workstream_id");
 /** A session's, by its row, or by its agent or lead while it has none yet. */
-const threadsOf = either(through("threads", { machine_id: "$machine_id", thread_id: "$thread_id" }), seen("through", () => "fleetd_work_seen(thread_id, NULL::text, NULL::text)"));
+const threadsOf = either(through("threads", { machine_id: "$machine_id", thread_id: "$thread_id" }), seen("through", () => "fleetd_work_seen(machine_id, NULL::text, thread_id, NULL::text, NULL::text)"));
 const browserOf = through("browser_sessions", { session_id: "$session_id" });
 const requestOf = through("requests", { n: "$request_n" });
+
+/** The bot in a sum's id, `<machine>/<bot>`. */
+const SCOPED = "substr(scope_id, (strpos(scope_id, '/'::text) + 1))";
 
 /** The shared tables' classes. */
 export const RULES: Record<string, RowRule> = {
   // The bot it is about, by its own computer and id.
   ...each(
-    `agent_messages ai_picks artifact_seen artifact_versions audit_log automations bot_folder_copies browser_sessions browser_signins changes chat_activity
+    `agent_messages ai_picks artifact_seen artifact_versions automations bot_folder_copies browser_sessions browser_signins changes chat_activity
      chat_find_filled chat_find_words chat_message_pins chat_messages chat_projects chat_reads chat_said chat_status_lines chat_touches chat_unanswered
      checklists doc_find_words github_order_read_tokens github_order_tokens host_order_read_tokens host_order_tokens issue_orders lead_carried lead_copies
      lead_follow_up lead_mcp lead_moves lead_owed lead_run_inputs lead_transcript_copies lead_triggers lead_unanswered lead_wakes leads mcp_failed_tests
      mcp_oauth mcp_secret_forgets mcp_servers memory_changes memory_files memory_lines memory_refresh_lines memory_refreshes metric_origin_asks
      metric_project_repos order_env project_approvals project_auto_approved project_avatars project_env project_erases project_icons project_profiles
      project_settings project_setup_changes project_setup_clones project_sites projects prompt_overrides repos research_owed screen_waits skill_uses
-     skill_versions skills slot_claims slot_moves slot_shares tasks time_digests time_orders time_project_days time_project_hours train_watches trains
+     skill_versions skills slot_claims slot_moves slot_shares tasks time_orders train_watches trains
      usage_facts usage_facts_daily usage_tokens vault_imports vault_items vault_shares work_projects workstreams`,
     own,
   ),
   ...each("lead_orphans lead_unsent_messages project_checkouts", bot("bot_machine_id", "bot_project_id")),
   ...each("machine_runs personal_computer_runs", bot("bot_machine")),
   project_asks: all(bot("from_machine_id", "from_project_id"), bot("to_machine_id", "to_project_id")),
+  // Its bot, and the one that read something of it.
+  audit_log: all(own, botIn("(((data ->> 'fromMachineId'::text) || '/'::text) || (data ->> 'fromProjectId'::text))")),
   ...each("decisions legacy_asks requests", botIn("project_key")),
   attachments: all(botIn("project"), orNone("workstream_id", ordersOf)),
 
   // Where its work ran: a folder on a computer that may be another than the bot's.
-  project_proposals: place(),
   ...each("approval_checks memory_imports session_prompts share_links threads vault_audit", session()),
-  session_places: session("origin_thread"),
+  session_places: session("origin_thread", "origin_machine"),
   ...each("task_breaker_deaths task_breaker_holds", inFolder("NULL::text", "task_id")),
   time_spans: inFolder("thread_id", "task_id", "workstream_id"),
-  events: all(session(), botIn("project_ref")),
+  // The end of a deleted bot has its id in its own data alone.
+  events: all(session(), botIn("project_ref"), by("type", { "project.erased": place("(data #>> '{data,projectId}'::text[])", "machine_id") })),
+  // A bot that is being made, by the id made for it.
+  project_proposals: place(),
   // A folder of a bot kept on fleetd's own machines: `hosted/b/<bot>` and what is in it.
   hosted_copies: place("split_part(at, '/'::text, 3)"),
 
@@ -137,13 +161,22 @@ export const RULES: Record<string, RowRule> = {
   // A sum over all bots for one day, with their agents' and commands' ids in it. Who doesn't see them all reads the hours,
   // which each bot has of its own.
   time_days: everyBots,
-  time_rollups: by("scope", {
-    // `<machine>/<bot>`, where the machine may be the one it ran on.
-    project: place("substr(scope_id, (strpos(scope_id, '/'::text) + 1))"),
-    lead: place("substr(scope_id, (strpos(scope_id, '/'::text) + 1))"),
-    order: throughOrder("scope_id"),
-    task: throughAgent("scope_id"),
-  }),
+  // By the folder and the computer it ran on, as the work itself has them.
+  ...each("time_digests time_project_days time_project_hours", sumOf()),
+  time_rollups: by(
+    "scope",
+    {
+      // `<machine>/<bot>`, where the machine may be the one it ran on.
+      project: sumOf(SCOPED, "split_part(scope_id, '/'::text, 1)"),
+      lead: sumOf(SCOPED, "split_part(scope_id, '/'::text, 1)"),
+      order: throughOrder("scope_id"),
+      task: throughAgent("scope_id"),
+    },
+    // The workspace's and a computer's, of every bot: who doesn't see them all adds up what they do see.
+    everyBots,
+  ),
+  // The whole workspace's reviews by day and model, with no bot in it.
+  usage_review_daily: everyBots,
 
   ...each("project_ask_orders steers time_lead_runs time_order_ci time_paths train_fix_orders", ordersOf),
   ...each("ci_waits mac_removals review_bindings review_checks review_verdicts task_questions task_steps", agentsOf),
@@ -169,7 +202,7 @@ export const RULES: Record<string, RowRule> = {
   // What a computer holds of a variable, by whose file it is in: it may be on record after its item is gone, or be none.
   vault_deliveries: by(
     "split_part(target, ':'::text, 1)",
-    { project: place("substr(target, 9)"), order: place("split_part(substr(target, 7), '/'::text, 1)"), carried: botIn("substr(target, 9)") },
+    { project: place("substr(target, 9)", "machine_id"), order: place("split_part(substr(target, 7), '/'::text, 1)", "machine_id"), carried: botIn("substr(target, 9)") },
     through("vault_items", { item_id: "$item_id" }),
   ),
   ...each("usage_review_runs usage_run_spans usage_runs_new", through("time_spans", { id: "$span_id" })),
@@ -194,7 +227,6 @@ export const RULES: Record<string, RowRule> = {
   lead_calls_once: team("the answer of a call, kept for that call's own id alone while its caller asks again"),
   ...each("attachment_uploads object_moves stored_object_totals stored_objects object_room", team("files on their way in and the bytes kept, by random path")),
   ...each("metric_identities time_hours time_labels", team("what the sums of every bot are kept by: who an account is, an hour's version, a command's name found by the id a row of the bot holds")),
-  usage_review_daily: team("the whole workspace's reviews summed by day and model, with no bot in it"),
   share_link_dials: team("a hashed one-time token between two instances"),
   ...each("vault_import_seen vault_keys vault_team_keys", team("the vault's wrapped keys, and which of a person's own items were offered to them")),
   transfer_runs: team("a move of the whole workspace, which its owner alone starts"),

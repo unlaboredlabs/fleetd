@@ -70,6 +70,7 @@ import {
 import { ToolError } from "fleetd/shared/errors";
 import { allows, allowsEverywhere, type Caller, perInstance, requireRole, together, type Tx } from "../../area.ts";
 import { IDLE_IN_TRANSACTION_MS } from "../../db.ts";
+import { hiddenHere, NOTHING } from "../../hidden.ts";
 import { andWhere, type CmdLeanRow, projectCommands, projectSummary, scopeBreakdownSummary, scopeConditions, scopeInsightsSummary } from "./hours.ts";
 import { reviewedChanges, taskById, taskSessions, taskTitles, workstreamMachine } from "./others.ts";
 import { DAY, type Filter, headUtf16, labelIdsOf, type Meta, num, read, readMeta, retentionAndBytes, retentionDays, rollupTotals } from "./store.ts";
@@ -898,9 +899,11 @@ async function fastBreakdown(
   if (!sc) return undefined;
   const [scopeSql, scopeArgs] = sc;
   const [openSql, openArgs] = fastScopeClause(scope, role, 4)!;
-  const whole = wholeDays(scope, role, since, until);
+  // A computer's roll-up is of every bot on it: who doesn't see them all has it added up from the hours and spans they see.
+  const summed = scope.kind !== "machine" || (await hiddenHere(tx)) === NOTHING;
+  const whole = summed ? wholeDays(scope, role, since, until) : undefined;
   const rScope = rollupScope(scope);
-  const cmpWhole = cmp ? wholeDays(scope, role, cmp[0], cmp[1]) : undefined;
+  const cmpWhole = cmp && summed ? wholeDays(scope, role, cmp[0], cmp[1]) : undefined;
   const project = scope.kind === "project" && role === undefined ? scope.projectRef : undefined;
   const effectiveRole = scope.kind === "lead" ? (role === undefined || role === "lead" ? "lead" : role) : role;
 

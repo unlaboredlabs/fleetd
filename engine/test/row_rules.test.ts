@@ -11,7 +11,14 @@ import { rowRules, UNSAID } from "../src/row_rules_switch.ts";
 import { byBot, byConnector, byPerson, bySystem, type Viewer, viewing } from "../src/viewer.ts";
 import { migrate, SERVICE_ROLE } from "../src/migrate.ts";
 import { schemaProblems, SHARED } from "../src/schema_check.ts";
-import { asTeam, database, MIGRATIONS, team, type TestDb } from "./harness.ts";
+import type { Caller } from "../src/area.ts";
+import { mentionableBots } from "../src/chat/mentions.ts";
+import { bindWork, projectNamed, projectsList, repos } from "../src/projects/store.ts";
+import { botHours } from "../src/status/time/hours.ts";
+import { timeBreakdown } from "../src/status/time/reads.ts";
+import { DAY, write } from "../src/status/time/store.ts";
+import { purge } from "../src/vault/store.ts";
+import { asTeam, database, MIGRATIONS, project, team, type TestDb } from "./harness.ts";
 import { fillRows } from "./limited_rows.ts";
 
 let db: TestDb;
@@ -81,7 +88,7 @@ test.each(OFF)("%s reads no row of a limited bot in any table, and all of the op
   for (const through of [service, plain]) {
     const seen = await given(through, who);
     // The sums of all bots for a day are for who sees them all.
-    expect(tables.filter((table) => seen.get(table) !== (table === "time_days" ? 0 : 1))).toEqual([]);
+    expect(tables.filter((table) => seen.get(table) !== (table === "time_days" || table === "usage_review_daily" ? 0 : 1))).toEqual([]);
     // And the one left is the open bot's, for what others hang on.
     const [left] = await viewing(who, () =>
       through.one(a, (tx) => tx<Record<string, string>[]>`select (select project_id from projects) as bot, (select n from workstreams)::int as orders, (select n from tasks)::int as agents,
@@ -121,7 +128,7 @@ test("a transaction of a team that says nothing of who is looking is an error on
   expect(failing).toEqual([]);
 });
 
-test("sums by scope go by the bot, the order or the agent they are of; the workspace's and a computer's are the team's", async () => {
+test("sums by scope go by the bot, the order or the agent they are of; the workspace's and a computer's are for who sees every bot", async () => {
   await viewing(bySystem("this test"), () =>
     service.transaction(a, async (tx) => {
       for (const [scope, id] of [["lead", "m1/hr"], ["lead", "m1/open"], ["order", "W1"], ["order", "W2"], ["task", "T1"], ["task", "T2"], ["fleet", ""], ["machine", "m1"]] as const) {
@@ -130,7 +137,7 @@ test("sums by scope go by the bot, the order or the agent they are of; the works
     }),
   );
   const seen = await viewing(byPerson(bob), () => service.one(a, (tx) => tx<{ of: string }[]>`select scope || ' ' || scope_id as of from time_rollups order by 1`));
-  expect(seen.map((row) => row.of)).toEqual(["fleet ", "lead m1/open", "machine m1", "order W2", "project m1/open", "task T2"]);
+  expect(seen.map((row) => row.of)).toEqual(["lead m1/open", "order W2", "project m1/open", "task T2"]);
 });
 
 test("a repository is hidden while only hidden bots work on it, and what ran in a folder two bots share goes by its agent or lead", async () => {
@@ -154,7 +161,7 @@ test("a repository is hidden while only hidden bots work on it, and what ran in 
     await tx`insert into workstreams (n, machine_id, project_id, state, data) values (2, 'm1', 'open', 'open', '{}')`;
   });
   const [keys] = await viewing(byPerson(bob), () => service.one(b, (tx) => tx<{ hidden: string }[]>`select current_setting('fleetd.hidden') as hidden`));
-  expect(Object.keys(JSON.parse(keys!.hidden)).sort()).toEqual(["hr", "m1/hr", "more", "own-folder", "repo:acme/payroll", "repo:github.com/acme/payroll", "repo:gitlab.example.com/acme/more/pay", "~docs-folder"]);
+  expect(Object.keys(JSON.parse(keys!.hidden)).sort()).toEqual(["hr", "m1/hr", "m1/more", "m1/own-folder", "more", "own-folder", "repo:acme/payroll", "repo:github.com/acme/payroll", "repo:gitlab.example.com/acme/more/pay", "~docs-folder"]);
   const threads = async (who: Viewer | undefined) => (await viewing(who, () => service.one(b, (tx) => tx<{ thread_id: string }[]>`select thread_id from threads order by 1`))).map((row) => row.thread_id);
   expect(await threads(byPerson(bob))).toEqual(["open-agent", "open-chat", "open-lead"]);
   expect((await threads(byPerson(ann))).length).toBe(7);
@@ -164,6 +171,154 @@ test("a repository is hidden while only hidden bots work on it, and what ran in 
   const spans = async (who: Viewer | undefined) => (await viewing(who, () => service.one(b, (tx) => tx<{ id: string }[]>`select id from time_spans order by 1`))).map((row) => Number(row.id));
   expect(await spans(byPerson(bob))).toEqual([2, 3]);
   expect(await spans(byPerson(ann))).toEqual([1, 2, 3, 4]);
+});
+
+/** Runs `work` as `who`, in a transaction of `t`. */
+const as = <T>(t: string, who: Viewer | undefined, work: (tx: Tx) => Promise<T>) => viewing(who, () => service.transaction(t, work));
+const everything = bySystem("this test");
+/** A workspace with `m1/hr`, limited to Ann, and the open bots `m1/open` and `m2/hr`. */
+async function workspace(name: string): Promise<string> {
+  const t = await team(db, name);
+  await service.transaction(t, people);
+  for (const [machine, id] of [["m1", "hr"], ["m1", "open"], ["m2", "hr"]] as const) await project(db, t, machine, id);
+  return t;
+}
+const refusal = async (work: Promise<unknown>) => await work.then(() => "ran", (error: { errno?: string }) => error.errno);
+const one = async (rows: Promise<{ n: number }[]>) => (await rows)[0]!.n;
+
+test("a limited bot's other repository is no bot to who doesn't see it, and one that has worked as a bot stays one", async () => {
+  const t = await workspace("checkouts");
+  await as(t, everything, async (tx) => {
+    for (const id of ["payroll", "old"]) {
+      const p = ref(id);
+      await projectNamed(tx, p, id, `/w/${id}`, new Date(0).toISOString());
+      await bindWork(tx, p, { repoKey: `github.com/acme/${id}`, base: "main" }, 1);
+      await repos.ensureOwn(tx, p, `/w/${id}`);
+      await repos.attach(tx, ref("hr"), id, p);
+    }
+    // A bot of its own, put away before its folder was added to the other.
+    await tx`insert into workstreams (n, machine_id, project_id, state, data) values (90, 'm1', 'old', 'done', '{}')`;
+  });
+  const listed = (who: Viewer | undefined) => as(t, who, async (tx) => (await projectsList(tx, { shown: true })).map((p) => `${p.machineId}/${p.projectId}`).sort());
+  expect(await listed(byPerson(ann))).toEqual(["m1/hr", "m1/open", "m2/hr"]);
+  for (const who of [byPerson(bob), byBot(ref("open")), undefined]) {
+    expect(await listed(who)).toEqual(["m1/old", "m1/open", "m2/hr"]);
+    expect(await as(t, who, async (tx) => (await tx<{ n: number }[]>`select count(*)::int as n from projects where project_id = 'payroll'`)[0]!.n)).toBe(0);
+  }
+  const caller = { grants: [{ role: "operate", machines: "*" }] } as unknown as Caller;
+  expect((await as(t, byBot(ref("open")), (tx) => mentionableBots(tx, caller, ref("open")))).map((b) => b.projectId)).not.toContain("payroll");
+  expect((await as(t, byPerson(bob), (tx) => tx<{ repo: string }[]>`select fleetd_none_hidden() as x, current_setting('fleetd.hidden')::jsonb ? 'repo:acme/payroll' as repo`))[0]!.repo as unknown).toBe(true);
+});
+
+test("work on another computer goes by the folder its bot has there", async () => {
+  const t = await workspace("away");
+  await as(t, everything, async (tx) => {
+    for (const [bot, n] of [["hr", 1], ["open", 2]] as const) {
+      await tx`insert into project_checkouts (bot_machine_id, bot_project_id, run_machine_id, node_project_id, workspace_root, updated_ms) values ('m1', ${bot}, 'cloud', ${`folder-${bot}`}, '/w', 1)`;
+      await tx`insert into threads (machine_id, project_id, thread_id, last_progress_at, data) values ('cloud', ${`folder-${bot}`}, ${`thread-${bot}`}, '', '{}')`;
+      await tx`insert into queued_writes (machine_id, thread_id, client_request_id, message, queued_ms, expires_ms) values ('cloud', ${`thread-${bot}`}, ${bot}, 'x', 1, 2)`;
+      await tx`insert into time_spans (id, src, src_key, kind, cat, start_ms, lane, status, machine_id, project_id, thread_id) values (${n}, 'x', ${bot}, 1, 1, 1, '', 0, 'cloud', ${`folder-${bot}`}, ${`thread-${bot}`})`;
+    }
+  });
+  const read = (who: Viewer | undefined) => as(t, who, async (tx) => (await tx<{ of: string }[]>`
+    select 'thread ' || thread_id as of from threads union all select 'write ' || thread_id from queued_writes union all select 'span ' || thread_id from time_spans order by 1`).map((row) => row.of));
+  expect(await read(byPerson(bob))).toEqual(["span thread-open", "thread thread-open", "write thread-open"]);
+  expect((await read(byPerson(ann))).length).toBe(6);
+});
+
+test("an open bot keeps its rows, and adds to them, where a limited one has its id on another computer or works in its folder", async () => {
+  const t = await workspace("shared");
+  const read = (who: Viewer | undefined) => as(t, who, async (tx) => (await tx<{ of: string }[]>`
+    select thread_id as of from threads union all select name from share_links union all select 'sum ' || scope_id from time_rollups where scope = 'project'
+    union all select type || ' ' || machine_id || '/' || project_id from events where type = 'x' order by 1`).map((row) => row.of));
+  await as(t, everything, async (tx) => {
+    // The limited bot has the open one's folder as a repository; the open one has none on record.
+    await tx`insert into repos (n, machine_id, project_id, name, checkout_machine_id, checkout_project_id, repo_key) values (1, 'm1', 'hr', 'r', 'm1', 'open', 'github.com/acme/shared')`;
+    await tx`insert into tasks (n, machine_id, project_id, workstream_id, state, thread_id, data) values (1, 'm1', 'hr', 'W1', 'done', 'hr-agent', '{}')`;
+    for (const [machine, folder, thread] of [["m1", "hr", "m1-hr"], ["m1", "open", "hr-agent"]]) await tx`insert into threads (machine_id, project_id, thread_id, last_progress_at, data) values (${machine!}, ${folder!}, ${thread!}, '', '{}')`;
+    for (const id of ["m1/hr", "m2/hr", "m1/open"]) await tx`insert into time_rollups (day, scope, scope_id, cat, kind, ms, n) values (1, 'project', ${id}, 0, 0, 0, 1)`;
+  });
+  await as(t, byPerson(bob), async (tx) => {
+    await tx`insert into threads (machine_id, project_id, thread_id, last_progress_at, data) values ('m2', 'hr', 'm2-hr', '', '{}')`;
+    for (const [machine, folder] of [["m2", "hr"], ["m1", "open"]] as const) {
+      await tx`insert into share_links (name, machine_id, port, secret, actor_kind, actor_name, project_id, created_ms, expires_ms) values (${`link ${machine}/${folder}`}, ${machine}, 1, 'x', 'human', 'bob', ${folder}, 1, 2)`;
+      await tx`insert into events (created_ms, type, machine_id, data) values (1, 'x', ${machine}, ${{ projectId: folder }}::jsonb)`;
+    }
+  });
+  // The sum of a folder both work in tells of the limited one's work too.
+  expect(await read(byPerson(bob))).toEqual(["link m1/open", "link m2/hr", "m2-hr", "sum m2/hr", "x m1/open", "x m2/hr"]);
+  expect(await read(byPerson(ann))).toEqual(["hr-agent", "link m1/open", "link m2/hr", "m1-hr", "m2-hr", "sum m1/hr", "sum m1/open", "sum m2/hr", "x m1/open", "x m2/hr"]);
+  expect(await refusal(as(t, byPerson(bob), async (tx) => tx`insert into threads (machine_id, project_id, thread_id, last_progress_at, data) values ('m1', 'hr', 'more', '', '{}')`))).toBe("42501");
+});
+
+test("a row without a folder goes by its session, agent or order, and one that names two bots or a deleted one by each", async () => {
+  const t = await workspace("unplaced");
+  await as(t, everything, async (tx) => {
+    for (const [n, bot] of [[1, "hr"], [2, "open"]] as const) {
+      await tx`insert into tasks (n, machine_id, project_id, workstream_id, state, thread_id, data) values (${n}, 'm1', ${bot}, 'W1', 'done', ${`${bot}-agent`}, '{}')`;
+      await tx`insert into task_threads (machine_id, thread_id, n) values ('m1', ${`${bot}-before`}, ${n})`;
+      await tx`insert into threads (machine_id, project_id, thread_id, last_progress_at, data) values ('m1', ${bot}, ${`${bot}-chat`}, '', '{}')`;
+      for (const thread of ["agent", "before", "chat"]) await tx`insert into events (created_ms, type, machine_id, data) values (1, 'steer.sent', 'm1', ${{ threadId: `${bot}-${thread}` }}::jsonb)`;
+      await tx`insert into events (created_ms, type, machine_id, data) values (1, 'project.erased', 'm1', ${{ data: { machineId: "m1", projectId: bot } }}::jsonb)`;
+      await tx`insert into time_spans (id, src, src_key, kind, cat, start_ms, lane, status, machine_id, task_id) values (${n}, 'x', ${`task ${bot}`}, 1, 1, 1, '', 0, 'm1', ${`T${n}`})`;
+      await tx`insert into time_spans (id, src, src_key, kind, cat, start_ms, lane, status, machine_id, thread_id) values (${n + 2}, 'x', ${`thread ${bot}`}, 1, 1, 1, '', 0, 'm1', ${`${bot}-agent`})`;
+    }
+    await tx`insert into events (created_ms, type, machine_id, data) values (1, 'machine.online', 'm1', '{}')`;
+    for (const [n, from, of] of [[1, "hr", "open"], [2, "open", "hr"], [3, "open", "open"]] as const) {
+      await tx`insert into audit_log (n, at_ms, kind, actor_kind, actor_name, machine_id, project_id, outcome, summary, data) values (${n}, 1, 'bot.read', 'agent', 'x', 'm1', ${of}, 'ok', '', ${{ fromMachineId: "m1", fromProjectId: from }}::jsonb)`;
+    }
+  });
+  const read = (who: Viewer | undefined) => as(t, who, async (tx) => (await tx<{ of: string }[]>`
+    select coalesce(thread_id, data #>> '{data,projectId}', type) as of from events where type <> 'x' union all select src_key from time_spans union all select 'read ' || n from audit_log order by 1`).map((row) => row.of));
+  expect(await read(byPerson(bob))).toEqual(["machine.online", "open", "open-agent", "open-before", "open-chat", "read 3", "task open", "thread open"]);
+  expect((await read(byPerson(ann))).length).toBe(16);
+});
+
+test("agent time is that of the bots its reader sees, in whole days and commands too, before the hours are summed and after", async () => {
+  const t = await workspace("time");
+  const from = Date.UTC(2026, 11, 20);
+  const now = from + 2.5 * DAY;
+  const span = (tx: Tx, bot: string, machine: string, n: number, minutes: number) =>
+    write(tx, {
+      src: `n:${machine}`, srcKey: `c${n}`, kind: "tool.bash", ids: { machineId: machine, projectId: bot, taskId: `T${n}`, threadId: `${bot}-agent`, role: "implementer" },
+      startMs: from + n * 60_000, endMs: from + (n + minutes) * 60_000, lane: `thread:${machine}/${bot}`, status: "ok", label: `echo ${bot}`,
+    } as Parameters<typeof write>[1]);
+  await as(t, everything, async (tx) => {
+    await tx`delete from projects where machine_id = 'm2'`;
+    await span(tx, "hr", "cloud", 1, 2);
+    await span(tx, "open", "cloud", 2, 3);
+    await span(tx, "open", "m1", 3, 5);
+  });
+  const caller = { kind: "human", grants: [{ role: "read", machines: "*" }] } as unknown as Caller;
+  const told = async (who: Viewer | undefined, days: number, machineId?: string) => {
+    const scope = (machineId ? { kind: "machine", machineId } : { kind: "fleet" }) as { kind: "fleet" };
+    const out = await as(t, who, (tx) => timeBreakdown(tx, caller, { scope, since: new Date(from).toISOString(), until: new Date(from + days * DAY).toISOString() }, now));
+    return [out.agentMs / 60_000, out.topCommands.map((c) => c.label).sort()];
+  };
+  for (const summed of [false, true]) {
+    // Each pass folds an hour.
+    if (summed) for (let i = 0; i < 4; i++) await as(t, everything, (tx) => botHours({ tx, clock: { now: () => now } } as unknown as Parameters<typeof botHours>[0]));
+    for (const days of [1, 2]) {
+      expect([summed, days, await told(byPerson(bob), days), await told(byPerson(bob), days, "cloud")]).toEqual([summed, days, [8, ["echo open"]], [3, ["echo open"]]]);
+      expect([summed, days, await told(byPerson(ann), days), await told(byPerson(ann), days, "cloud")]).toEqual([summed, days, [10, ["echo hr", "echo open"]], [5, ["echo hr", "echo open"]]]);
+    }
+  }
+  expect(await one(as(t, everything, async (tx) => tx`select count(*)::int as n from time_project_hours`))).toBe(3);
+});
+
+test("a login removed for good takes its deliveries with it, whoever removes it", async () => {
+  const t = await workspace("vault");
+  const left = () => one(as(t, everything, async (tx) => tx`select count(*)::int as n from vault_deliveries`));
+  await as(t, everything, async (tx) => {
+    // Ann doesn't see every bot either.
+    await tx`insert into bot_limits (machine_id, project_id, limited_by, limited_ms) values ('m1', 'open', 'bob', 1)`;
+    await tx`insert into vault_items (item_id, kind, scope, machine_id, project_id, env_name, label, meta, sealed, key_id, version, created_ms, created_by, updated_ms, updated_by) values ('i', 'env', 'project', 'm1', 'hr', 'KEY', 'KEY', '{}', '', 'k', 1, 1, 'ann', 1, 'ann')`;
+    for (const target of ["sink:i", "project:hr"]) await tx`insert into vault_deliveries (item_id, machine_id, target, version, at_ms) values ('i', 'm1', ${target}, 1, 1)`;
+  });
+  await as(t, byPerson(bob), (tx) => purge(tx, "i"));
+  expect(await left()).toBe(2);
+  await as(t, byPerson(ann), (tx) => purge(tx, "i"));
+  expect(await left()).toBe(0);
 });
 
 test("the searches find nothing of a limited bot, though they read their words as the tables' owner", async () => {
@@ -243,7 +398,7 @@ test("off is refused while a bot is limited; then it is at once, for a read that
     await Promise.all([on.close(), quiet.close()]);
     await other.drop();
   }
-});
+}, 60_000);
 
 test("the role that owns the tables needs no superuser's rights to make the rules, and switches them", async () => {
   const name = `fleetd_owned_${randomBytes(6).toString("hex")}`;

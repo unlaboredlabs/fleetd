@@ -46,35 +46,60 @@ $$;
 -- step
 CREATE OR REPLACE TRIGGER bot_limits_need_rules BEFORE INSERT ON bot_limits FOR EACH STATEMENT EXECUTE FUNCTION bot_limits_need_rules();
 
--- step: whether the viewer sees the agent or lead of a session, an agent, or an order, by whichever is given
+-- step: whether the viewer sees the work a row is of, where its folder alone doesn't say: by its session, agent or order
 -- Each is looked up under its own table's rule. A function, so that a statement on a table whose rule asks it only for a
--- folder two bots share plans none of these lookups.
-CREATE OR REPLACE FUNCTION fleetd_work_seen(thread text, agent text, work_order text) RETURNS boolean LANGUAGE sql STABLE PARALLEL SAFE AS $$
-  SELECT EXISTS (SELECT 1 FROM tasks WHERE thread_id = thread) OR EXISTS (SELECT 1 FROM leads WHERE thread_id = thread)
-    OR EXISTS (SELECT 1 FROM tasks WHERE n = fleetd_number(agent)) OR EXISTS (SELECT 1 FROM workstreams WHERE n = fleetd_number(work_order))
+-- row without a folder, or in one that bots share, plans none of these lookups.
+CREATE OR REPLACE FUNCTION fleetd_work_seen(machine text, folder text, thread text, agent text, work_order text) RETURNS boolean LANGUAGE sql STABLE PARALLEL SAFE AS $$
+  SELECT CASE
+    WHEN current_setting('fleetd.hidden')::jsonb -> ('~' || folder) -> machine = 'true' THEN true
+    WHEN coalesce(thread, agent, work_order) IS NULL THEN folder IS NULL OR current_setting('fleetd.hidden')::jsonb -> ('~' || folder) ? machine IS TRUE
+    ELSE EXISTS (SELECT 1 FROM tasks WHERE thread_id = thread) OR EXISTS (SELECT 1 FROM leads WHERE thread_id = thread)
+      OR EXISTS (SELECT 1 FROM task_threads WHERE thread_id = thread)
+      OR EXISTS (SELECT 1 FROM tasks WHERE n = fleetd_number(agent)) OR EXISTS (SELECT 1 FROM workstreams WHERE n = fleetd_number(work_order))
+      OR CASE WHEN folder IS NULL THEN EXISTS (SELECT 1 FROM threads t WHERE t.machine_id = machine AND t.thread_id = thread) ELSE false END
+  END
 $$;
 
 -- step: what else the hidden bots are found by, beside `<machine>/<bot>`
--- `<bot>`: rows that hold only the bot's id, or the folder its work ran in; the ids of its repositories' folders too.
--- `~<folder>`: a folder that a bot the viewer sees works in as well, so the folder alone says nothing.
+-- `<machine>/<folder>`: a folder none but hidden bots work in: their repositories' checkouts, on any computer.
+-- `<folder>`: such a folder, or a hidden bot, where no other computer has one of that id which a seen bot works in.
+-- `~<folder>`: an id that is both. Its computers where a seen bot works in it are in it: true when none but seen bots do,
+-- false when the folder is a seen bot's own and a hidden one works there too. `''` is among them when no hidden bot has
+-- that id itself. For any other computer the folder says nothing, and the work must (`fleetd_work_seen`).
 -- `repo:<name>`: a repository none but hidden bots work on, by its key and, on GitHub, by its name.
--- It reads `repos` under that table's own rule, as one who sees every bot: the setting is the caller's again after it.
+-- It reads its tables under their own rules, as one who sees every bot: the setting is the caller's again after it.
 CREATE OR REPLACE FUNCTION fleetd_hidden_places(team uuid, bots text[]) RETURNS jsonb LANGUAGE plpgsql STABLE AS $$
 DECLARE
   was text := coalesce(current_setting('fleetd.hidden', true), '');
   places jsonb;
 BEGIN
   PERFORM set_config('fleetd.hidden', '{}', true);
-  WITH held AS MATERIALIZED (
-    SELECT checkout_project_id AS folder, lower(repo_key) AS repo, machine_id || '/' || project_id <> ALL (bots) AS open FROM repos WHERE team_id = team),
-  folders AS (SELECT folder, bool_or(open) AS shared FROM held GROUP BY 1 HAVING NOT bool_and(open)),
-  names AS (SELECT repo FROM held WHERE repo IS NOT NULL GROUP BY 1 HAVING NOT bool_or(open))
-  SELECT coalesce(jsonb_object_agg(k, true), '{}') INTO places FROM (
-    SELECT unnest(bots) AS k
-    UNION ALL SELECT substr(b, strpos(b, '/') + 1) FROM unnest(bots) b
-    UNION ALL SELECT CASE WHEN shared THEN '~' ELSE '' END || folder FROM folders
-    UNION ALL SELECT 'repo:' || repo FROM names
-    UNION ALL SELECT 'repo:' || substr(repo, 12) FROM names WHERE starts_with(repo, 'github.com/')) keys;
+  WITH said (machine, folder, bot, repo) AS MATERIALIZED (
+    SELECT checkout_machine_id, checkout_project_id, machine_id || '/' || project_id, lower(repo_key) FROM repos WHERE team_id = team
+    UNION ALL SELECT run_machine_id, node_project_id, bot_machine_id || '/' || bot_project_id, NULL FROM project_checkouts WHERE team_id = team
+    UNION ALL SELECT machine_id, project_id, machine_id || '/' || project_id, NULL FROM projects WHERE team_id = team
+    UNION ALL SELECT split_part(b, '/', 1), substr(b, strpos(b, '/') + 1), b, NULL FROM unnest(bots) b),
+  -- A checkout another bot holds is on record as a project of its own too. That is no bot, unless it has worked as one.
+  held AS MATERIALIZED (
+    SELECT machine, folder, repo, bot <> ALL (bots) AS seen, bot = machine || '/' || folder AS own FROM said s
+    WHERE bot <> machine || '/' || folder OR bot = ANY (bots)
+      OR NOT EXISTS (SELECT 1 FROM repos r WHERE r.team_id = team AND r.checkout_machine_id = s.machine AND r.checkout_project_id = s.folder
+        AND (r.machine_id, r.project_id) IS DISTINCT FROM (s.machine, s.folder))
+      OR EXISTS (SELECT 1 FROM leads l WHERE l.team_id = team AND l.machine_id = s.machine AND l.project_id = s.folder)
+      OR EXISTS (SELECT 1 FROM workstreams w WHERE w.team_id = team AND w.machine_id = s.machine AND w.project_id = s.folder)),
+  folders AS (SELECT machine, folder, bool_and(seen) AS all_seen, bool_or(seen) AS any_seen, bool_or(seen AND own) AS own_seen, bool_or(own AND NOT seen) AS is_hidden FROM held GROUP BY 1, 2),
+  ids AS (
+    SELECT folder, bool_or(any_seen) AS shared,
+      coalesce(jsonb_object_agg(machine, all_seen) FILTER (WHERE all_seen OR own_seen), '{}') || CASE WHEN bool_or(is_hidden) THEN '{}' ELSE '{"": true}'::jsonb END AS seen
+    FROM folders GROUP BY 1 HAVING NOT bool_and(all_seen)),
+  names AS (SELECT repo FROM held WHERE repo IS NOT NULL GROUP BY 1 HAVING NOT bool_or(seen))
+  SELECT coalesce(jsonb_object_agg(k, v), '{}') INTO places FROM (
+    SELECT unnest(bots) AS k, 'true'::jsonb AS v
+    UNION ALL SELECT machine || '/' || folder, 'true' FROM folders WHERE NOT any_seen
+    UNION ALL SELECT folder, 'true' FROM ids WHERE NOT shared
+    UNION ALL SELECT '~' || folder, seen FROM ids WHERE shared
+    UNION ALL SELECT 'repo:' || repo, 'true' FROM names
+    UNION ALL SELECT 'repo:' || substr(repo, 12), 'true' FROM names WHERE starts_with(repo, 'github.com/')) keys;
   PERFORM set_config('fleetd.hidden', was, true);
   RETURN places;
 END
@@ -118,23 +143,38 @@ END
 $$;
 
 -- step: the lists of commands, by indexes that hold what the rule reads of each row too: they are read without the table
-DROP INDEX CONCURRENTLY IF EXISTS time_spans_commands_new;
+-- The new ones have names of their own, and the old ones go last: a try that stops midway keeps what it built. A build
+-- that was cut off leaves an index of no use, which goes first.
+DO $$
+DECLARE
+  half regclass;
+  until timestamptz := clock_timestamp() + interval '10 minutes';
+BEGIN
+  FOR half IN SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid AND indexrelid IN (to_regclass('time_spans_commands_seen'), to_regclass('time_spans_project_commands_seen')) LOOP
+    LOOP
+      BEGIN
+        PERFORM set_config('lock_timeout', '100ms', true);
+        EXECUTE format('DROP INDEX %s', half);
+        EXIT;
+      EXCEPTION WHEN lock_not_available THEN
+        IF clock_timestamp() > until THEN RAISE; END IF;
+        PERFORM pg_sleep(1 + random());
+      END;
+    END LOOP;
+    COMMIT;
+  END LOOP;
+END
+$$;
 -- step
-CREATE INDEX CONCURRENTLY time_spans_commands_new ON time_spans (team_id, start_ms DESC)
+CREATE INDEX CONCURRENTLY IF NOT EXISTS time_spans_commands_seen ON time_spans (team_id, start_ms DESC)
   INCLUDE (id, kind, end_ms, thread_id, task_id, label_id, exit_code, status, machine_id, project_id, workstream_id) WHERE kind IN (10, 12, 17);
+-- step
+CREATE INDEX CONCURRENTLY IF NOT EXISTS time_spans_project_commands_seen ON time_spans (team_id, machine_id, project_id, start_ms DESC, id DESC)
+  INCLUDE (kind, end_ms, thread_id, task_id, label_id, exit_code, status, workstream_id) WHERE project_id IS NOT NULL AND kind IN (10, 12, 17);
 -- step
 DROP INDEX CONCURRENTLY IF EXISTS time_spans_commands;
 -- step
-ALTER INDEX IF EXISTS time_spans_commands_new RENAME TO time_spans_commands;
--- step
-DROP INDEX CONCURRENTLY IF EXISTS time_spans_project_commands_new;
--- step
-CREATE INDEX CONCURRENTLY time_spans_project_commands_new ON time_spans (team_id, machine_id, project_id, start_ms DESC, id DESC)
-  INCLUDE (kind, end_ms, thread_id, task_id, label_id, exit_code, status, workstream_id) WHERE project_id IS NOT NULL AND kind IN (10, 12, 17);
--- step
 DROP INDEX CONCURRENTLY IF EXISTS time_spans_project_commands;
--- step
-ALTER INDEX IF EXISTS time_spans_project_commands_new RENAME TO time_spans_project_commands;
 
 -- step: the searches, which read their words as the tables' owner and so say the rule themselves
 CREATE OR REPLACE FUNCTION fleetd_chat_find(machine text, project text, q tsquery, before bigint, since bigint, until bigint, lim integer) RETURNS SETOF bigint LANGUAGE sql STABLE SECURITY DEFINER SET search_path TO 'public', 'pg_temp' SET enable_seqscan TO 'off' SET enable_indexscan TO 'off' SET plan_cache_mode TO 'force_custom_plan' AS $$
@@ -264,8 +304,10 @@ BEGIN
   PERFORM set_config('fleetd.hidden', hid, true);
 END $$;
 
--- step: the rule on each table, one a transaction. A table that is busy is let go after 200 ms and tried again, so
--- nobody waits behind this for longer than that.
+-- step: the rule on each table, one a transaction. A table that is busy is let go after 100 ms and tried again, after a
+-- pause that grows to five seconds: nobody waits behind this for longer than that, or often. After ten minutes it stops
+-- there. The tables it did keep their rule, which any instance of this release and of the one before works with, and
+-- the next run does them all again.
 DO $do$
 DECLARE
   none constant text := $r$(SELECT fleetd_none_hidden())$r$;
@@ -274,20 +316,21 @@ DECLARE
   names text[];
   rules text[];
   rule text;
+  since timestamptz;
 BEGIN
   SELECT array_agg(name), array_agg(r) INTO names, rules FROM (VALUES
-    ('agent_messages ai_picks artifact_seen artifact_versions audit_log automations bot_folder_copies
-      browser_sessions browser_signins changes chat_activity chat_find_filled chat_find_words chat_message_pins
-      chat_messages chat_projects chat_reads chat_said chat_status_lines chat_touches chat_unanswered checklists
+    ('agent_messages ai_picks artifact_seen artifact_versions automations bot_folder_copies browser_sessions
+      browser_signins changes chat_activity chat_find_filled chat_find_words chat_message_pins chat_messages
+      chat_projects chat_reads chat_said chat_status_lines chat_touches chat_unanswered checklists
       doc_find_words github_order_read_tokens github_order_tokens host_order_read_tokens host_order_tokens
       issue_orders lead_carried lead_copies lead_follow_up lead_mcp lead_moves lead_owed lead_run_inputs
       lead_transcript_copies lead_triggers lead_unanswered lead_wakes leads mcp_failed_tests mcp_oauth
-      mcp_secret_forgets mcp_servers memory_changes memory_files memory_lines memory_refresh_lines memory_refreshes
-      metric_origin_asks metric_project_repos order_env project_approvals project_auto_approved project_avatars
-      project_env project_erases project_icons project_profiles project_settings project_setup_changes
-      project_setup_clones project_sites projects prompt_overrides repos research_owed screen_waits skill_uses
-      skill_versions skills slot_claims slot_moves slot_shares tasks time_digests time_orders time_project_days
-      time_project_hours train_watches trains usage_facts usage_facts_daily usage_tokens vault_imports vault_items
+      mcp_secret_forgets mcp_servers memory_changes memory_files memory_lines memory_refresh_lines
+      memory_refreshes metric_origin_asks metric_project_repos order_env project_approvals
+      project_auto_approved project_avatars project_env project_erases project_icons project_profiles
+      project_settings project_setup_changes project_setup_clones project_sites projects prompt_overrides repos
+      research_owed screen_waits skill_uses skill_versions skills slot_claims slot_moves slot_shares tasks
+      time_orders train_watches trains usage_facts usage_facts_daily usage_tokens vault_imports vault_items
       vault_shares work_projects workstreams',
      $r$(({hidden} ? ((machine_id || '/'::text) || project_id)) IS NOT TRUE)$r$),
     ('lead_orphans lead_unsent_messages project_checkouts',
@@ -296,24 +339,26 @@ BEGIN
      $r$(({hidden} ? ((bot_machine || '/'::text) || project_id)) IS NOT TRUE)$r$),
     ('project_asks',
      $r$((({hidden} ? ((from_machine_id || '/'::text) || from_project_id)) IS NOT TRUE) AND (({hidden} ? ((to_machine_id || '/'::text) || to_project_id)) IS NOT TRUE))$r$),
+    ('audit_log',
+     $r$((({hidden} ? ((machine_id || '/'::text) || project_id)) IS NOT TRUE) AND (({hidden} ? (((data ->> 'fromMachineId'::text) || '/'::text) || (data ->> 'fromProjectId'::text))) IS NOT TRUE))$r$),
     ('decisions legacy_asks requests',
      $r$(({hidden} ? project_key) IS NOT TRUE)$r$),
     ('attachments',
      $r$((({hidden} ? project) IS NOT TRUE) AND ((workstream_id IS NULL) OR (EXISTS (SELECT 1 FROM workstreams p WHERE ((p.team_id = {table}.team_id) AND (p.n = fleetd_number({table}.workstream_id)))))))$r$),
-    ('project_proposals',
-     $r$(({hidden} ? project_id) IS NOT TRUE)$r$),
     ('approval_checks memory_imports session_prompts share_links threads vault_audit',
-     $r$CASE WHEN ({hidden} ? ('~'::text || project_id)) THEN fleetd_work_seen(thread_id, NULL::text, NULL::text) ELSE (({hidden} ? project_id) IS NOT TRUE) END$r$),
+     $r$CASE WHEN ((project_id IS NULL) AND (thread_id IS NULL)) THEN true WHEN ((project_id IS NULL) OR ({hidden} ? ('~'::text || project_id))) THEN fleetd_work_seen(machine_id, project_id, thread_id, NULL::text, NULL::text) ELSE (({hidden} ? project_id) IS NOT TRUE) END$r$),
     ('session_places',
-     $r$CASE WHEN ({hidden} ? ('~'::text || project_id)) THEN fleetd_work_seen(origin_thread, NULL::text, NULL::text) ELSE (({hidden} ? project_id) IS NOT TRUE) END$r$),
+     $r$CASE WHEN ((project_id IS NULL) AND (origin_thread IS NULL)) THEN true WHEN ((project_id IS NULL) OR ({hidden} ? ('~'::text || project_id))) THEN fleetd_work_seen(origin_machine, project_id, origin_thread, NULL::text, NULL::text) ELSE (({hidden} ? project_id) IS NOT TRUE) END$r$),
     ('task_breaker_deaths task_breaker_holds',
-     $r$CASE WHEN ({hidden} ? ('~'::text || project_id)) THEN fleetd_work_seen(NULL::text, task_id, NULL::text) ELSE (({hidden} ? project_id) IS NOT TRUE) END$r$),
+     $r$CASE WHEN ((project_id IS NULL) AND (task_id IS NULL)) THEN true WHEN ((project_id IS NULL) OR ({hidden} ? ('~'::text || project_id))) THEN fleetd_work_seen(machine_id, project_id, NULL::text, task_id, NULL::text) ELSE (({hidden} ? project_id) IS NOT TRUE) END$r$),
     ('time_spans',
-     $r$CASE WHEN ({hidden} ? ('~'::text || project_id)) THEN fleetd_work_seen(thread_id, task_id, workstream_id) ELSE (({hidden} ? project_id) IS NOT TRUE) END$r$),
+     $r$CASE WHEN ((project_id IS NULL) AND (thread_id IS NULL) AND (task_id IS NULL) AND (workstream_id IS NULL)) THEN true WHEN ((project_id IS NULL) OR ({hidden} ? ('~'::text || project_id))) THEN fleetd_work_seen(machine_id, project_id, thread_id, task_id, workstream_id) ELSE (({hidden} ? project_id) IS NOT TRUE) END$r$),
     ('events',
-     $r$(CASE WHEN ({hidden} ? ('~'::text || project_id)) THEN fleetd_work_seen(thread_id, NULL::text, NULL::text) ELSE (({hidden} ? project_id) IS NOT TRUE) END AND (({hidden} ? project_ref) IS NOT TRUE))$r$),
+     $r$(CASE WHEN ((project_id IS NULL) AND (thread_id IS NULL)) THEN true WHEN ((project_id IS NULL) OR ({hidden} ? ('~'::text || project_id))) THEN fleetd_work_seen(machine_id, project_id, thread_id, NULL::text, NULL::text) ELSE (({hidden} ? project_id) IS NOT TRUE) END AND (({hidden} ? project_ref) IS NOT TRUE) AND CASE type WHEN 'project.erased'::text THEN CASE WHEN ({hidden} ? ('~'::text || (data #>> '{data,projectId}'::text[]))) THEN ((({hidden} -> ('~'::text || (data #>> '{data,projectId}'::text[]))) ? machine_id) IS TRUE) ELSE (({hidden} ? (data #>> '{data,projectId}'::text[])) IS NOT TRUE) END ELSE true END)$r$),
+    ('project_proposals',
+     $r$CASE WHEN ({hidden} ? ('~'::text || project_id)) THEN ((({hidden} -> ('~'::text || project_id)) ? ''::text) IS TRUE) ELSE (({hidden} ? project_id) IS NOT TRUE) END$r$),
     ('hosted_copies',
-     $r$(({hidden} ? split_part(at, '/'::text, 3)) IS NOT TRUE)$r$),
+     $r$CASE WHEN ({hidden} ? ('~'::text || split_part(at, '/'::text, 3))) THEN ((({hidden} -> ('~'::text || split_part(at, '/'::text, 3))) ? ''::text) IS TRUE) ELSE (({hidden} ? split_part(at, '/'::text, 3)) IS NOT TRUE) END$r$),
     ('github_reads issue_watch metric_pr_texts metric_repos project_clones train_base_configs train_files
       train_main_ci train_main_red train_reverts train_scheduled_seen train_watch_checks',
      $r$(({hidden} ? ('repo:'::text || lower(repo))) IS NOT TRUE)$r$),
@@ -323,10 +368,12 @@ BEGIN
      $r$(({hidden} ? ('repo:'::text || lower(regexp_replace(pr_key, '(/-)?/(pull|pulls|pullrequest|pull-requests|merge_requests)/[0-9]+(/.*)?$'::text, ''::text)))) IS NOT TRUE)$r$),
     ('metric_merges metric_touches',
      $r$((({hidden} ? ((machine_id || '/'::text) || project_id)) IS NOT TRUE) AND (({hidden} ? ('repo:'::text || lower(repo))) IS NOT TRUE))$r$),
-    ('time_days',
+    ('time_days usage_review_daily',
      $r$false$r$),
+    ('time_digests time_project_days time_project_hours',
+     $r$CASE WHEN ({hidden} ? ('~'::text || project_id)) THEN (((({hidden} -> ('~'::text || project_id)) -> machine_id) = 'true'::jsonb) IS TRUE) ELSE ((project_id <> ''::text) AND (({hidden} ? project_id) IS NOT TRUE)) END$r$),
     ('time_rollups',
-     $r$CASE scope WHEN 'project'::text THEN (({hidden} ? substr(scope_id, (strpos(scope_id, '/'::text) + 1))) IS NOT TRUE) WHEN 'lead'::text THEN (({hidden} ? substr(scope_id, (strpos(scope_id, '/'::text) + 1))) IS NOT TRUE) WHEN 'order'::text THEN (EXISTS (SELECT 1 FROM workstreams p WHERE ((p.team_id = {table}.team_id) AND (p.n = fleetd_number({table}.scope_id))))) WHEN 'task'::text THEN (EXISTS (SELECT 1 FROM tasks p WHERE ((p.team_id = {table}.team_id) AND (p.n = fleetd_number({table}.scope_id))))) ELSE true END$r$),
+     $r$CASE scope WHEN 'project'::text THEN CASE WHEN ({hidden} ? ('~'::text || substr(scope_id, (strpos(scope_id, '/'::text) + 1)))) THEN (((({hidden} -> ('~'::text || substr(scope_id, (strpos(scope_id, '/'::text) + 1)))) -> split_part(scope_id, '/'::text, 1)) = 'true'::jsonb) IS TRUE) ELSE ((substr(scope_id, (strpos(scope_id, '/'::text) + 1)) <> ''::text) AND (({hidden} ? substr(scope_id, (strpos(scope_id, '/'::text) + 1))) IS NOT TRUE)) END WHEN 'lead'::text THEN CASE WHEN ({hidden} ? ('~'::text || substr(scope_id, (strpos(scope_id, '/'::text) + 1)))) THEN (((({hidden} -> ('~'::text || substr(scope_id, (strpos(scope_id, '/'::text) + 1)))) -> split_part(scope_id, '/'::text, 1)) = 'true'::jsonb) IS TRUE) ELSE ((substr(scope_id, (strpos(scope_id, '/'::text) + 1)) <> ''::text) AND (({hidden} ? substr(scope_id, (strpos(scope_id, '/'::text) + 1))) IS NOT TRUE)) END WHEN 'order'::text THEN (EXISTS (SELECT 1 FROM workstreams p WHERE ((p.team_id = {table}.team_id) AND (p.n = fleetd_number({table}.scope_id))))) WHEN 'task'::text THEN (EXISTS (SELECT 1 FROM tasks p WHERE ((p.team_id = {table}.team_id) AND (p.n = fleetd_number({table}.scope_id))))) ELSE false END$r$),
     ('project_ask_orders steers time_lead_runs time_order_ci time_paths train_fix_orders',
      $r$(EXISTS (SELECT 1 FROM workstreams p WHERE ((p.team_id = {table}.team_id) AND (p.n = fleetd_number({table}.workstream_id)))))$r$),
     ('ci_waits mac_removals review_bindings review_checks review_verdicts task_questions task_steps',
@@ -356,24 +403,25 @@ BEGIN
     ('browser_relays',
      $r$(EXISTS (SELECT 1 FROM session_places p WHERE ((p.team_id = {table}.team_id) AND (p.place_id = {table}.place_id))))$r$),
     ('queued_writes task_box_work task_stalls task_unowned time_wakes wakes',
-     $r$((EXISTS (SELECT 1 FROM threads p WHERE ((p.team_id = {table}.team_id) AND (p.machine_id = {table}.machine_id) AND (p.thread_id = {table}.thread_id)))) OR fleetd_work_seen(thread_id, NULL::text, NULL::text))$r$),
+     $r$((EXISTS (SELECT 1 FROM threads p WHERE ((p.team_id = {table}.team_id) AND (p.machine_id = {table}.machine_id) AND (p.thread_id = {table}.thread_id)))) OR fleetd_work_seen(machine_id, NULL::text, thread_id, NULL::text, NULL::text))$r$),
     ('share_link_codes share_link_keeps',
      $r$(EXISTS (SELECT 1 FROM share_links p WHERE ((p.team_id = {table}.team_id) AND (p.name = {table}.name))))$r$),
     ('vault_deliveries',
-     $r$CASE split_part(target, ':'::text, 1) WHEN 'project'::text THEN (({hidden} ? substr(target, 9)) IS NOT TRUE) WHEN 'order'::text THEN (({hidden} ? split_part(substr(target, 7), '/'::text, 1)) IS NOT TRUE) WHEN 'carried'::text THEN (({hidden} ? substr(target, 9)) IS NOT TRUE) ELSE (EXISTS (SELECT 1 FROM vault_items p WHERE ((p.team_id = {table}.team_id) AND (p.item_id = {table}.item_id)))) END$r$),
+     $r$CASE split_part(target, ':'::text, 1) WHEN 'project'::text THEN CASE WHEN ({hidden} ? ('~'::text || substr(target, 9))) THEN ((({hidden} -> ('~'::text || substr(target, 9))) ? machine_id) IS TRUE) ELSE (({hidden} ? substr(target, 9)) IS NOT TRUE) END WHEN 'order'::text THEN CASE WHEN ({hidden} ? ('~'::text || split_part(substr(target, 7), '/'::text, 1))) THEN ((({hidden} -> ('~'::text || split_part(substr(target, 7), '/'::text, 1))) ? machine_id) IS TRUE) ELSE (({hidden} ? split_part(substr(target, 7), '/'::text, 1)) IS NOT TRUE) END WHEN 'carried'::text THEN (({hidden} ? substr(target, 9)) IS NOT TRUE) ELSE (EXISTS (SELECT 1 FROM vault_items p WHERE ((p.team_id = {table}.team_id) AND (p.item_id = {table}.item_id)))) END$r$),
     ('usage_review_runs usage_run_spans usage_runs_new',
      $r$(EXISTS (SELECT 1 FROM time_spans p WHERE ((p.team_id = {table}.team_id) AND (p.id = {table}.span_id))))$r$)
   ) AS v(tables, r), regexp_split_to_table(tables, '\s+') AS name;
   FOR i IN 1..cardinality(names) LOOP
     rule := format('%s AND (%s OR %s)', own, none, replace(replace(rules[i], '{hidden}', hidden), '{table}', names[i]));
-    FOR try IN 1..200 LOOP
+    since := clock_timestamp();
+    LOOP
       BEGIN
-        PERFORM set_config('lock_timeout', '200ms', true);
+        PERFORM set_config('lock_timeout', '100ms', true);
         EXECUTE format('ALTER POLICY team ON %I USING (%s) WITH CHECK (%s)', names[i], rule, rule);
         EXIT;
       EXCEPTION WHEN lock_not_available THEN
-        IF try = 200 THEN RAISE; END IF;
-        PERFORM pg_sleep(0.1 + random() * 0.2);
+        IF clock_timestamp() > since + interval '10 minutes' THEN RAISE; END IF;
+        PERFORM pg_sleep(least(0.1 + extract(epoch FROM clock_timestamp() - since) / 2, 4) * (0.75 + random() / 2));
       END;
     END LOOP;
     COMMIT;
