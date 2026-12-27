@@ -7,7 +7,7 @@
 // person's editor or server in the agent's folder, another agent's job, the Simulator app) is left alone.
 import { dlopen, FFIType, ptr } from "bun:ffi";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { networkInterfaces, tmpdir } from "node:os";
 import { basename, dirname, join, sep } from "node:path";
 import { errnoName, exec, scrubbedEnv } from "../util.ts";
 
@@ -82,6 +82,9 @@ export async function programs(): Promise<Program[]> {
   const files = await exec([LSOF, "-w", "-nP", "-d", "cwd,txt", "-iTCP", "-sTCP:LISTEN,ESTABLISHED", "-Fpfn0"], 30_000, { env });
   type Seen = Omit<Program, "pid" | "parent" | "group" | "started">;
   const at = new Map<number, Seen>();
+  const own = new Set(Object.values(networkInterfaces()).flatMap((list) => (list ?? []).map((each) => each.address)));
+  // The two ends of a connection within this computer may have different addresses of its.
+  const here = (address: string) => address.startsWith("127.") || own.has(address.replace(/^\[|\]$/g, ""));
   let of: Seen = {};
   for (const line of files.stdout.split("\n")) {
     const pid = /^p(\d+)\0/.exec(line);
@@ -93,7 +96,7 @@ export async function programs(): Promise<Program[]> {
     else if (fd === "txt" && name!.startsWith("/")) of.file ??= name;
     // `*:8081`, or `127.0.0.1:8081->127.0.0.1:50312`.
     const [, host, port, far, peer] = (/^\d+$/.test(fd ?? "") && /^(\S*?):(\d+)(?:->(\S*):(\d+))?$/.exec(name!)) || [];
-    if (peer) of.talks!.push(`${port}>${peer}${host === far ? "" : " away"}`);
+    if (peer) of.talks!.push(`${port}>${peer}${host === far || here(far!) ? "" : " away"}`);
     else if (port) of.listens!.push(Number(port));
   }
   // lsof ends with 1 whenever there was anything it couldn't look at.
