@@ -16,7 +16,7 @@
 // available (tests or restricted browsers), team payloads fall back to `storage`.
 import { SEEN_KEY, withoutUnowned } from "../shared/seenChats";
 import type { UnsentIo } from "../shared/cache";
-import { ownUnsent, UNSENT_KEYS, unsentOf, unsentOwner } from "./unsent";
+import { ownUnsent, UNSENT_DB_NAME, UNSENT_KEYS, unsentOf, unsentOwner } from "./unsent";
 
 export const PREFIX = "fleetd.web.cache";
 export const CACHE_INDEX_KEY = PREFIX;
@@ -54,20 +54,23 @@ export const runtimeIdb = (): IDBFactory | undefined => (globalThis as { indexed
 
 export const hasIdbOpen = (idb: IDBFactory | undefined): idb is IDBFactory => idb !== undefined && typeof idb.open === "function";
 
-interface CacheDb {
+/** Texts by key, in a database of this browser's. */
+export interface TextDb {
   get(teamId: string): Promise<string | null>;
+  /** Every text whose key starts with `prefix`. */
+  all(prefix: string): Promise<readonly string[]>;
   put(teamId: string, text: string): Promise<void>;
   delete(teamId: string): Promise<void>;
   close(): void;
 }
 
-export const openCacheDb = (idb: IDBFactory): CacheDb => {
+export const openCacheDb = (idb: IDBFactory, name: string = CACHE_DB_NAME): TextDb => {
   let db: IDBDatabase | null = null;
   let opening: Promise<IDBDatabase> | null = null;
   const connect = (): Promise<IDBDatabase> => {
     if (db !== null) return Promise.resolve(db);
     opening ??= new Promise<IDBDatabase>((resolve, reject) => {
-      const req = idb.open(CACHE_DB_NAME, 1);
+      const req = idb.open(name, 1);
       req.onupgradeneeded = () => {
         if (!req.result.objectStoreNames.contains(CACHE_STORE_NAME)) req.result.createObjectStore(CACHE_STORE_NAME);
       };
@@ -106,6 +109,17 @@ export const openCacheDb = (idb: IDBFactory): CacheDb => {
         const req = tx.objectStore(CACHE_STORE_NAME).get(teamId);
         req.onsuccess = () => resolve(typeof req.result === "string" ? req.result : null);
         req.onerror = () => reject(req.error ?? new Error("IndexedDB read failed"));
+      });
+    },
+    all: async (prefix) => {
+      const opened = await connect();
+      return new Promise<readonly string[]>((resolve, reject) => {
+        const tx = opened.transaction(CACHE_STORE_NAME, "readonly");
+        const store = tx.objectStore(CACHE_STORE_NAME);
+        const keys = store.getAllKeys();
+        const texts = store.getAll();
+        tx.oncomplete = () => resolve((texts.result as readonly string[]).filter((_, i) => (keys.result[i] as string).startsWith(prefix)));
+        tx.onerror = () => reject(tx.error ?? new Error("IndexedDB read failed"));
       });
     },
     // When already connected, begin the readwrite transaction synchronously so pagehide flushes commit before unload.
@@ -243,17 +257,18 @@ export const clearKeysBut = (names: readonly string[], storage: CacheStorage, ta
 
 /**
  * Everything the app kept in this browser but what `names` lists: both storages, and behind them (they answer later,
- * so the two databases of today are deleted at once, above) any other database and any cache but the app's files.
+ * so the databases of today are deleted at once) any other database and any cache but the app's files.
  */
 const clearBut = (names: readonly string[], storage: CacheStorage, idb: IDBFactory | undefined, tab: CacheStorage | undefined): void => {
   clearWebCache(storage, idb);
+  if (!names.includes(UNSENT_KEYS[0])) deleteIdb(UNSENT_DB_NAME, idb);
   clearKeysBut(names, storage, tab);
   const others = idb as { databases?: () => Promise<ReadonlyArray<{ readonly name?: string }>> } | undefined;
   const files = (globalThis as { caches?: { keys(): Promise<readonly string[]>; delete(name: string): Promise<boolean> } }).caches;
   try {
     void others?.databases?.().then(
       (all) => {
-        for (const { name } of all) if (name !== undefined && name !== CACHE_DB_NAME && name !== PREVIEWS_DB_NAME) deleteIdb(name, idb);
+        for (const { name } of all) if (name !== undefined && name !== CACHE_DB_NAME && name !== PREVIEWS_DB_NAME && name !== UNSENT_DB_NAME) deleteIdb(name, idb);
       },
       () => undefined,
     );
@@ -291,6 +306,9 @@ export const clearSignedOut = (storage: CacheStorage, idb: IDBFactory | undefine
   }
 };
 
+/** Whether the cache holds a team the account no longer has: one gone from `teams`, but for its company sign-in being due. */
+export const lost = ({ teams: kept, due }: Index, teams: readonly string[]): boolean => kept.some((t) => !teams.includes(t) && !due.includes(t));
+
 /**
  * The teams whose cache this browser kept for `email`, once a session says who is signed in and before anything kept
  * is shown: kept for anyone else, for no one, or with a team the account no longer has, everything is cleared first,
@@ -304,7 +322,7 @@ export const claimKept = (
   tab: CacheStorage | undefined = runtimeTab(),
 ): readonly string[] => {
   const found = readIndex(storage);
-  if (found?.owner === email && found.teams.every((t) => teams.includes(t))) return found.teams;
+  if (found?.owner === email && !lost(found, teams)) return found.teams;
   // Back after a session that ended: what waited is theirs again.
   if (found === null && storage.getItem(WAITING_KEY) === email) return [];
   clearBut(unsentOwner(storage) === email ? [...STAYS, ...UNSENT_KEYS] : STAYS, storage, idb, tab);
@@ -337,7 +355,9 @@ export const webCache = (
   idb: IDBFactory | undefined = runtimeIdb(),
 ): WebCache => {
   const kept = claimKept(storage, email, teams, idb);
-  ownUnsent(storage, email);
+  const makeRoom = () => dropCaches(storage);
+  ownUnsent(storage, email, makeRoom);
+  const unsentDb = hasIdbOpen(idb) ? openCacheDb(idb, UNSENT_DB_NAME) : null;
   let cleared = false;
   const nextIndex = indexText({ owner: email, teams: kept, due: (readIndex(storage)?.due ?? []).filter((t) => !teams.includes(t)) });
   if (storage.getItem(CACHE_INDEX_KEY) !== nextIndex) {
@@ -432,12 +452,13 @@ export const webCache = (
         // Over the browser's quota: preserve the last committed snapshot rather than deleting it, and throw nothing.
       }
     },
-    unsent: (teamId) => unsentOf(storage, email, teamId, () => dropCaches(storage)),
+    unsent: (teamId) => unsentOf(storage, email, teamId, unsentDb, makeRoom),
     clear: (ended = false) => {
       cleared = true;
       prefetched.clear();
       lastWritten.clear();
       db?.close();
+      unsentDb?.close();
       (ended ? clearSignedOut : clearAccount)(storage, idb);
     },
   };

@@ -167,35 +167,44 @@ interface KeptSend {
   readonly send: ChatSend;
 }
 
-const readSends = (unsent: UnsentIo): readonly KeptSend[] =>
-  unsent
-    .all()
-    .flatMap((text) => {
-      try {
-        return [JSON.parse(text) as KeptSend];
-      } catch {
-        return [];
-      }
-    })
-    .sort((a, b) => a.send.at.localeCompare(b.send.at));
+const readSends = (texts: readonly string[]): readonly KeptSend[] =>
+  texts.flatMap((text) => {
+    try {
+      return [JSON.parse(text) as KeptSend];
+    } catch {
+      return [];
+    }
+  });
 
-/** `kept` back in their chats, those not there already: they go when the link is up. */
+/** `kept` back in their chats, those not there already, in the order they were written: they go when the link is up. */
 const withSends = (s: DataState, kept: readonly KeptSend[]): DataState => {
+  if (kept.length === 0) return s;
   const chatSends = { ...s.chatSends };
   for (const { key, send } of kept) {
     const rows = chatSends[key] ?? [];
-    if (!rows.some((r) => r.clientRequestId === send.clientRequestId)) chatSends[key] = [...rows, backQueued(send)];
+    if (!rows.some((r) => r.clientRequestId === send.clientRequestId)) chatSends[key] = [...rows, backQueued(send)].sort((a, b) => a.at.localeCompare(b.at));
   }
   return { ...s, chatSends };
 };
 
-/** What changed of the messages waiting to go, kept: written as one is queued, gone as it is sent or taken back. */
-const keepSends = (unsent: UnsentIo, s: DataState, prev: DataState): void => {
+/**
+ * What changed of the messages waiting to go, kept: written as one is queued, gone as it is sent or taken back.
+ * `saved`: those that are.
+ */
+const keepSends = (unsent: UnsentIo, saved: Set<string>, s: DataState, prev: DataState): void => {
   if (s.chatSends === prev.chatSends || pairingChanged(prev.hub, s.hub)) return;
   for (const key of new Set([...Object.keys(prev.chatSends), ...Object.keys(s.chatSends)])) {
     const was = prev.chatSends[key] ?? [];
     const rows = s.chatSends[key] ?? [];
-    for (const send of keptSends(rows.filter((r) => !was.includes(r)))) unsent.put(send.clientRequestId, JSON.stringify({ key, send }));
+    for (const send of keptSends(rows.filter((r) => !was.includes(r)))) {
+      const id = send.clientRequestId;
+      const keep = (kept: boolean) => {
+        if (kept) saved.add(id);
+      };
+      const put = unsent.put(id, JSON.stringify({ key, send }));
+      if (typeof put === "boolean") keep(put);
+      else void put.then(keep);
+    }
     for (const { clientRequestId: id } of was) if (!rows.some((r) => r.clientRequestId === id)) unsent.delete(id);
   }
 };
@@ -213,13 +222,18 @@ const WRITE_EVERY_MS = 3_000;
 /**
  * Reads the cache once and keeps it written: at most every WRITE_EVERY_MS for the hub's data, at once when the
  * person's own messages change, and when the window goes away. With a place of their own (`io.unsent`), the messages
- * waiting to go are in the store before this returns, so before the hub is heard, and kept there. Returns the stop.
+ * waiting to go are in the store before this returns, so before the hub is heard, and kept there; the cache holds only
+ * those that place didn't take. Returns the stop.
  */
 export const keepCache = (store: DataStore, io: CacheIo, focus: () => ProjectKey | null, now: () => number = Date.now): (() => void) => {
   let stopped = false;
   const { unsent } = io;
-  const waiting = unsent === undefined ? [] : readSends(unsent);
-  if (waiting.length > 0) store.setState((s) => withSends(s, waiting), true);
+  const waiting = readSends(unsent?.all() ?? []);
+  const saved = new Set(waiting.map(({ send }) => send.clientRequestId));
+  store.setState((s) => withSends(s, waiting), true);
+  void unsent?.rest().then((texts) => {
+    if (!stopped) store.setState((s) => withSends(s, readSends(texts)), true);
+  });
   void io.read().then((text) => {
     const cache = text === null || stopped ? undefined : decodeCache(text);
     if (cache === undefined) return;
@@ -229,6 +243,11 @@ export const keepCache = (store: DataStore, io: CacheIo, focus: () => ProjectKey
     store.setState((s) => withSends(restoreCache(s, { ...cache, sends: {} }), older), true);
   });
 
+  const unsavedOf = (sends: HubCache["sends"]): HubCache["sends"] =>
+    Object.fromEntries(Object.entries(sends).flatMap(([key, rows]) => {
+      const left = rows.filter((r) => !saved.has(r.clientRequestId));
+      return left.length === 0 ? [] : [[key, left]];
+    }));
   let timer: ReturnType<typeof setTimeout> | undefined;
   let idle: number | undefined;
   const cancelScheduled = () => {
@@ -242,7 +261,7 @@ export const keepCache = (store: DataStore, io: CacheIo, focus: () => ProjectKey
     const s = store.getState();
     const hub = s.hub.phase === "unpaired" ? "" : s.hub.hub;
     const cache = toCache(s, hub, now(), focus());
-    const text = cache === undefined ? undefined : encodeCache(unsent === undefined ? cache : { ...cache, sends: {} });
+    const text = cache === undefined ? undefined : encodeCache({ ...cache, sends: unsavedOf(cache.sends) });
     if (text !== undefined) void io.write(text);
   };
   const writeWhenIdle = () => {
@@ -257,7 +276,7 @@ export const keepCache = (store: DataStore, io: CacheIo, focus: () => ProjectKey
     }
   };
   const stop = store.subscribe((s, prev) => {
-    if (unsent !== undefined) keepSends(unsent, s, prev);
+    if (unsent !== undefined) keepSends(unsent, saved, s, prev);
     // The person's words, and the moment the link drops (the "as of" time), go at once.
     if (s.chatSends !== prev.chatSends || (prev.fresh && !s.fresh)) {
       write();

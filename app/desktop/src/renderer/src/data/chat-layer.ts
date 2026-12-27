@@ -349,6 +349,14 @@ export const createChatActions = (
       for (const [key, rows] of Object.entries(next.chatSends)) held.resend(key, resend(rows));
       return;
     }
+    // Kept from before (cache.ts) and read only now that the link is up: the next snapshot may be hours away.
+    if (next.chatSends !== prev.chatSends && next.fresh && next.hub.phase === "live") {
+      for (const [key, rows] of Object.entries(next.chatSends)) {
+        const had = prev.chatSends[key] ?? [];
+        const found = rows === had ? [] : queued(rows).filter((r) => !had.some((h) => h.clientRequestId === r.clientRequestId));
+        if (found.length > 0) held.resend(key, found);
+      }
+    }
     for (const key of opened) {
       const chat = next.chats[key];
       const before = prev.chats[key];

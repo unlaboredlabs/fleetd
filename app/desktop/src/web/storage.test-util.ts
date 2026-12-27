@@ -15,7 +15,29 @@ export const memory = (): CacheStorage => {
   };
 };
 
-/** Minimal in-memory IDBFactory matching the subset cache.ts uses (open, get, put, delete, deleteDatabase). */
+/** `storage` takes no more than what it has now and `spare` characters. */
+export const fill = (storage: CacheStorage, spare = 0): void => {
+  const size = (but?: string) => Array.from({ length: storage.length }, (_, i) => storage.key(i) ?? "").reduce((sum, k) => (k === but ? sum : sum + k.length + (storage.getItem(k)?.length ?? 0)), 0);
+  const [set, limit] = [storage.setItem, size() + spare];
+  storage.setItem = (k, v) => {
+    if (size(k) + k.length + v.length > limit) throw new Error("quota");
+    set(k, v);
+  };
+};
+
+/**
+ * What the released build before unsent.ts leaves in a browser: a message queued in `team` with no connection. Taken
+ * from a run of that build (its webCache and data layer), not written by the code of today, which leaves more. It
+ * keeps the team's text in IndexedDB, or in localStorage where there is none.
+ */
+export const released = (storage: CacheStorage, dbs: Map<string, Map<string, string>> | null, team: string, text: string, teams: readonly string[] = [team]): void => {
+  storage.setItem("fleetd.web.cache", JSON.stringify({ owner: "lea@example.com", teams }));
+  const kept = `{"version":1,"hub":"https://${team}.example.com","asOf":"2026-12-27T14:55:09.288Z","projects":[{"machineId":"devbox","projectId":"storefront","title":"storefront","workspaceRoot":"/srv/storefront","lastActivityAt":"2026-10-19T10:00:00.000Z","threads":{"running":0,"waiting":0,"idle":0,"failed":0}}],"chatStates":[],"chats":[],"sends":{"devbox/storefront":[{"clientRequestId":"id of ${text}","text":"${text}","attachments":[],"at":"2026-12-27T14:55:09.289Z","state":{"t":"queued"}}]}}`;
+  if (dbs === null) return storage.setItem(`fleetd.web.cache.${team}`, kept);
+  dbs.set("fleetd-web-cache", (dbs.get("fleetd-web-cache") ?? new Map<string, string>()).set(team, kept));
+};
+
+/** Minimal in-memory IDBFactory matching the subset cache.ts uses (open, get, getAll, put, delete, deleteDatabase). */
 export const fakeIdb = () => {
   const dbs = new Map<string, Map<string, string>>();
   const deleted: string[] = [];
@@ -63,6 +85,12 @@ export const fakeIdb = () => {
                   active.set(key, val);
                   queueMicrotask(() => tx.oncomplete?.());
                 },
+                getAll: () => {
+                  // Its keys were asked for first; both are there once the transaction completes.
+                  queueMicrotask(() => tx.oncomplete?.());
+                  return { result: [...active.values()] };
+                },
+                getAllKeys: () => ({ result: [...active.keys()] }),
                 delete: (key: string) => {
                   active.delete(key);
                   queueMicrotask(() => tx.oncomplete?.());

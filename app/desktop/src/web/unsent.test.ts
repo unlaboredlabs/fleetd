@@ -6,10 +6,10 @@ import { project, snapshot } from "../renderer/src/data/fixtures.test-util";
 import type { ChatSend } from "../renderer/src/data/chat";
 import { createDataLayer } from "../renderer/src/data/queries";
 import { clearSignedOut, keepSession, keptSession, webCache, type CacheStorage, type WebCache } from "./cache";
-import { setAside } from "./aside";
+import { moveSends, setAside } from "./aside";
 import { earlySocketUrl, type EarlySocket } from "./first";
 import { browserTransport, WebHub } from "./hub";
-import { fakeIdb, memory } from "./storage.test-util";
+import { fakeIdb, fill, memory, released } from "./storage.test-util";
 
 const LEA = "lea@example.com";
 const KEY = `${project.machineId}/${project.projectId}`;
@@ -17,9 +17,6 @@ const KEY = `${project.machineId}/${project.projectId}`;
 const CHATS = "/srv/storefront";
 const hubOf = (team: string) => `https://${team}.example.com`;
 const row = (text: string): ChatSend => ({ clientRequestId: `id of ${text}`, text, attachments: [], at: new Date(0).toISOString(), state: { t: "queued" } });
-/** A cache as builds before this one wrote it, with the messages waiting to go inside. */
-const older = (team: string, text: string) =>
-  JSON.stringify({ version: 1, hub: hubOf(team), asOf: "2026-01-01T00:00:00.000Z", projects: [(snapshot(1) as Extract<HubFrame, { t: "snapshot" }>).snapshot.projects[0]], chatStates: [], chats: [{ key: KEY, messages: [], hasOlder: false }], sends: { [KEY]: [row(text)] } });
 const settle = () => new Promise((done) => setTimeout(done, 20));
 
 let storage: CacheStorage;
@@ -61,6 +58,18 @@ const leave = async () => {
   window.dispatchEvent(new Event("pagehide"));
   await settle();
   for (const stop of stops.splice(0)) stop();
+};
+/** `team` opened by a page whose hub first.ts already heard, and the ids of the messages it sends. */
+const openedLive = async (cache: WebCache, team: string) => {
+  const heard = [{ t: "ready", protocol: 1 }, { t: "snapshot", ...(snapshot(1) as Extract<HubFrame, { t: "snapshot" }>).snapshot }].map((f) => JSON.stringify(f));
+  const early = { url: earlySocketUrl("https://app.example.com", team), opened: true, closed: null, heard, socket: { readyState: 1, send: () => undefined, close: () => undefined } };
+  (window as unknown as { fleetdSocket: EarlySocket }).fleetdSocket = early as unknown as EarlySocket;
+  const link = new WebHub(hubOf(team), `wss://app.example.com/t/${team}/app`, browserTransport(), () => undefined);
+  const call = vi.fn((_tool: string, _input: unknown) => new Promise<never>(() => undefined));
+  const layer = layerOf(cache, team, (listener) => link.subscribe(listener), call);
+  await settle();
+  expect(layer.store.getState().fresh).toBe(true);
+  return call.mock.calls.filter(([tool]) => tool === "chat_send").map(([, input]) => (input as { clientRequestId: string }).clientRequestId);
 };
 /** What the next page of `email`'s finds waiting in `team`. */
 const found = (team: string, teams: readonly string[] = ["due", "other"], email = LEA) => opened(page(teams, email), team).waiting();
@@ -122,18 +131,9 @@ describe("messages waiting to go", () => {
     await leave();
     await setAside(storage, LEA, ["due"], idb.factory);
 
-    // first.ts opened the socket with the page, and it has said everything already.
-    const heard = [{ t: "ready", protocol: 1 }, { t: "snapshot", ...(snapshot(1) as Extract<HubFrame, { t: "snapshot" }>).snapshot }].map((f) => JSON.stringify(f));
-    const early = { url: earlySocketUrl("https://app.example.com", "due"), opened: true, closed: null, heard, socket: { readyState: 1, send: () => undefined, close: () => undefined } };
-    (window as unknown as { fleetdSocket: EarlySocket }).fleetdSocket = early as unknown as EarlySocket;
-    const link = new WebHub(hubOf("due"), "wss://app.example.com/t/due/app", browserTransport(), () => undefined);
-    const cache = page(["due"]);
-    const call = vi.fn((_tool: string, _input: unknown) => new Promise<never>(() => undefined));
-    const layer = layerOf(cache, "due", (listener) => link.subscribe(listener), call);
-    await settle();
-    expect(layer.store.getState().fresh).toBe(true);
-    // Under its own id, so the hub knows it if it had arrived after all.
-    expect(call.mock.calls.filter(([tool]) => tool === "chat_send").map(([, input]) => input)).toEqual([expect.objectContaining({ text: "unsent", clientRequestId: "id of unsent" })]);
+    // first.ts opened the socket with the page, and it has said everything already. Sent under its own id, so the hub
+    // knows it if it had arrived after all.
+    expect(await openedLive(page(["due"]), "due")).toEqual(["id of unsent"]);
     // Not answered yet: it still waits after this page.
     await leave();
     expect(found("due")).toEqual(["unsent"]);
@@ -209,33 +209,115 @@ describe("messages waiting to go", () => {
   });
 
   it("are kept when the browser's storage is full: chats kept there make room", async () => {
-    vi.stubGlobal("indexedDB", undefined);
     const cache = webCache(storage, LEA, ["due", "other"], undefined);
     await cache.write("other", JSON.stringify({ chats: ["x".repeat(1_000)], sends: {} }));
-    const set = storage.setItem;
-    const size = () => Array.from({ length: storage.length }, (_, i) => storage.getItem(storage.key(i) ?? "")?.length ?? 0).reduce((a, b) => a + b, 0);
-    storage.setItem = (k, v) => {
-      if (size() + v.length > 1_100) throw new Error("quota");
-      set(k, v);
-    };
+    fill(storage);
     opened(cache, "due").queue("unsent, with the browser full");
     expect(opened(cache, "due").waiting()).toEqual(["unsent, with the browser full"]);
   });
 
-  it("a build before this one kept in its cache move over: as the page opens, or as the sign-in is found due", async () => {
-    for (const due of [false, true]) {
+  it("go to the browser's database when its storage is full of what the person wrote, and wait there the same", async () => {
+    storage.setItem("fleetd.drafts.v1", "x".repeat(1_000));
+    const cache = page(["due", "other"]);
+    const before = opened(cache, "due");
+    before.live();
+    await settle();
+    fill(storage);
+    before.queue("unsent");
+    before.queue("sent before long");
+    await settle();
+    before.sent("sent before long");
+    await leave();
+    const again = async (teams: readonly string[], email = LEA) => {
+      const next = opened(page(teams, email), "due");
+      await settle();
+      return next.waiting();
+    };
+    expect(await again(["due", "other"])).toEqual(["unsent"]);
+    await leave();
+    // Due, not now, and the session runs out: there once signed in again, and sent though the hub was heard first.
+    await setAside(storage, LEA, ["due"], idb.factory);
+    page(["other"]);
+    clearSignedOut(storage, idb.factory);
+    expect(await again(["due", "other"])).toEqual(["unsent"]);
+    await leave();
+    expect(await openedLive(page(["due", "other"]), "due")).toEqual(["id of unsent"]);
+    await leave();
+    // Another account's page has none of it, and nothing is left of it.
+    expect(await again(["due"], "sam@example.com")).toEqual([]);
+    expect(await again(["due"])).toEqual([]);
+  });
+
+  it("stay in the cache while no place of their own takes them", async () => {
+    released(storage, null, "due", "from an older build");
+    fill(storage, 40);
+    // No database, and no room for a second copy: the cache that holds it stays, out of reach, for the next page.
+    for (let i = 0; i < 2; i++) {
+      await setAside(storage, LEA, ["due"], undefined);
+      webCache(storage, LEA, ["other"], undefined);
+    }
+    const next = opened(webCache(storage, LEA, ["due", "other"], undefined), "due");
+    next.live();
+    await settle();
+    expect(next.waiting()).toEqual(["from an older build"]);
+    await leave();
+    const after = opened(webCache(storage, LEA, ["due", "other"], undefined), "due");
+    await settle();
+    expect(after.waiting()).toEqual(["from an older build"]);
+  });
+});
+
+describe("messages a released build left waiting in its cache", () => {
+  const places = [{ place: "IndexedDB" }, { place: "localStorage" }];
+  let factory: IDBFactory | undefined;
+  const seed = (place: string, team: string, teams?: readonly string[]) => {
+    released(storage, place === "IndexedDB" ? idb.dbs : null, team, `unsent in ${team}`, teams);
+    factory = place === "IndexedDB" ? idb.factory : undefined;
+    expect(storage.getItem("fleetd.web.unsent")).toBeNull();
+  };
+  const next = (teams: readonly string[]) => webCache(storage, LEA, teams, factory);
+  /** What waits in `team` as its page opens, read at once. */
+  const waits = (team: string, teams: readonly string[]) => opened(next(teams), team).waiting();
+
+  it.each(places)("move as the page opens, and go at once though the hub was heard first ($place)", async ({ place }) => {
+    seed(place, "other");
+    expect(await openedLive(next(["other"]), "other")).toEqual(["id of unsent in other"]);
+    await leave();
+    expect(await next(["other"]).read("other")).toContain('"sends":{}');
+    expect(waits("other", ["other"])).toEqual(["unsent in other"]);
+  });
+
+  it.each(places)("move before a workspace whose company sign-in is due is set aside, by the first page of this build ($place)", async ({ place }) => {
+    for (const team of ["due", "other"]) seed(place, team, ["due", "other"]);
+    await setAside(storage, LEA, ["due"], factory);
+    // Not now: the other workspace's go at once.
+    expect(await openedLive(next(["other"]), "other")).toEqual(["id of unsent in other"]);
+    await leave();
+    // Renewed: there, its chats gone meanwhile.
+    expect(await next(["due", "other"]).read("due")).toBeNull();
+    expect(waits("due", ["due", "other"])).toEqual(["unsent in due"]);
+  });
+
+  it.each(places)("move before a session that ran out, or a workspace the account lost, clears the caches ($place)", async ({ place }) => {
+    for (const clears of [() => clearSignedOut(storage, factory), () => void next(["other"])]) {
       storage = memory();
       idb = fakeIdb();
-      await page(["due", "other"]).write("due", older("due", "from an older build"));
-      if (due) await setAside(storage, LEA, ["due"], idb.factory);
-      const next = opened(page(["due", "other"]), "due");
-      // The hub may well be heard first.
-      next.live();
-      await settle();
-      expect(next.waiting()).toEqual(["from an older build"]);
-      await leave();
-      expect(await page(["due", "other"]).read("due")).toContain('"sends":{}');
-      expect(found("due")).toEqual(["from an older build"]);
+      for (const team of ["due", "other"]) seed(place, team, ["due", "other"]);
+      expect(await moveSends(storage, LEA, ["due", "other"], factory)).toEqual(["due", "other"]);
+      clears();
+      expect(waits("other", ["other"])).toEqual(["unsent in other"]);
     }
+  });
+
+  it("move to the database when the storage is full, and the cache goes only then", async () => {
+    seed("IndexedDB", "due");
+    storage.setItem("fleetd.drafts.v1", "x".repeat(1_000));
+    // Room for whose they are, not for the message.
+    fill(storage, 60);
+    await setAside(storage, LEA, ["due"], factory);
+    expect(idb.dbs.get("fleetd-web-cache")?.has("due")).toBe(false);
+    const due = opened(next(["due"]), "due");
+    await settle();
+    expect(due.waiting()).toEqual(["unsent in due"]);
   });
 });

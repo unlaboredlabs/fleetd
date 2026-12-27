@@ -1,8 +1,8 @@
 // A workspace whose company sign-in is due again: what the browser kept of it goes (cache.ts), its messages waiting to
-// go stay (unsent.ts). Loaded only while one is due.
-import type { UnsentIo } from "../shared/cache";
+// go stay (unsent.ts). And before any cache goes, what an older build still kept in it of those moves there. Loaded only
+// when either is to do.
 import { CACHE_INDEX_KEY, clearKeysBut, deleteIdb, dropCaches, hasIdbOpen, indexText, itemKey, openCacheDb, PREFIX, PREVIEWS_DB_NAME, readIndex, runtimeIdb, runtimeTab, SESSION_KEY, STAYS, WAITING_KEY, WAITS, type CacheStorage, type Index } from "./cache";
-import { unsentOf } from "./unsent";
+import { ownUnsent, UNSENT_DB_NAME, unsentOf, unsentOwner } from "./unsent";
 
 /**
  * Before claimKept, the teams whose company sign-in is `due` again: out of reach until then, so what was kept of them
@@ -29,25 +29,53 @@ export const setAside = async (storage: CacheStorage, email: string, due: readon
   clearKeysBut([...STAYS, ...WAITS, CACHE_INDEX_KEY, `${PREFIX}.`], storage, tab);
   // The next page reads its session first, which says what is due.
   storage.removeItem(SESSION_KEY);
+  const moved = await moveSends(storage, email, gone, idb);
   const db = hasIdbOpen(idb) ? openCacheDb(idb) : null;
-  for (const team of gone) {
-    try {
-      const fallback = storage.getItem(itemKey(team));
-      storage.removeItem(itemKey(team));
-      carry(fallback ?? (await db?.get(team)) ?? null, unsentOf(storage, email, team, () => dropCaches(storage)));
-      await db?.delete(team);
-    } catch {
-      // The browser wouldn't: nothing reads it, and the team's next cache is written over it.
-    }
+  for (const team of moved) {
+    storage.removeItem(itemKey(team));
+    // The browser wouldn't: nothing reads it, and the team's next cache is written over it.
+    await db?.delete(team).catch(() => undefined);
   }
   db?.close();
   // Signed out in another tab meanwhile: nothing more is said of the account.
   const now = readIndex(storage);
-  if (now?.owner === email) put(now.teams.filter((t) => !gone.includes(t)));
+  if (now?.owner === email) put(now.teams.filter((t) => !moved.includes(t)));
 };
 
-/** The messages waiting to go in a cache of an older build, which kept them there, to their own place. */
-const carry = (text: string | null, unsent: UnsentIo): void => {
-  const { sends = {} } = JSON.parse(text ?? "{}") as { readonly sends?: Readonly<Record<string, readonly { readonly clientRequestId: string }[]>> };
-  for (const [key, rows] of Object.entries(sends)) for (const send of rows) unsent.put(send.clientRequestId, JSON.stringify({ key, send }));
+/**
+ * The messages waiting to go in the caches of `teams`, where builds before unsent.ts kept them, to their own place.
+ * Deletes nothing. Returns the teams whose cache may go: each of its messages is kept there now, or it had none.
+ */
+export const moveSends = async (storage: CacheStorage, email: string, teams: readonly string[], idb: IDBFactory | undefined = runtimeIdb()): Promise<readonly string[]> => {
+  const makeRoom = () => dropCaches(storage);
+  if (unsentOwner(storage) === null) ownUnsent(storage, email, makeRoom);
+  const [db, unsentDb] = hasIdbOpen(idb) ? [openCacheDb(idb), openCacheDb(idb, UNSENT_DB_NAME)] : [null, null];
+  const moved: string[] = [];
+  for (const team of teams) {
+    try {
+      const unsent = unsentOf(storage, email, team, unsentDb, makeRoom);
+      let all = true;
+      for (const { key, send } of sendsIn(storage.getItem(itemKey(team)) ?? (await db?.get(team)) ?? "{}")) all = (await unsent.put(send.clientRequestId, JSON.stringify({ key, send }))) && all;
+      if (all) moved.push(team);
+    } catch {
+      // The browser's database didn't answer: what it holds stays.
+    }
+  }
+  db?.close();
+  unsentDb?.close();
+  return moved;
+};
+
+interface Waiting {
+  readonly key: string;
+  readonly send: { readonly clientRequestId: string };
+}
+
+const sendsIn = (cache: string): readonly Waiting[] => {
+  try {
+    const { sends = {} } = JSON.parse(cache) as { readonly sends?: Readonly<Record<string, readonly Waiting["send"][]>> };
+    return Object.entries(sends).flatMap(([key, rows]) => rows.map((send) => ({ key, send })));
+  } catch {
+    return [];
+  }
 };
