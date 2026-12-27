@@ -70,6 +70,19 @@ test("a log's failed tests are the lines a test runner prints for one, named wit
   ]);
 });
 
+test("a test Bun prints in colour without a time, as it failed within microseconds, is named too", () => {
+  // Bun 1.4.3's own bytes.
+  const log = [
+    "\u001b[0m\u001b[31m✗\u001b[0m\u001b[0m\u001b[1m reads a header\u001b[0m",
+    "\u001b[0m\u001b[31m✗\u001b[0m \u001b[0mcart\u001b[2m > \u001b[0mbasket\u001b[2m >\u001b[0m\u001b[1m keeps its order\u001b[0m",
+    "\u001b[0m\u001b[31m✗\u001b[0m \u001b[0mcart\u001b[2m >\u001b[0m\u001b[1m is slow\u001b[0m \u001b[0m\u001b[2m[\u001b[1m10.57ms\u001b[0m\u001b[2m]\u001b[0m",
+    // A program's own, its title and its fix in bold.
+    "\u001b[31m✗\u001b[0m  \u001b[1mGit\u001b[0m not installed. Fix: \u001b[1minstall it\u001b[0m",
+    "\u001b[31m✗\u001b[0m  \u001b[1mGit\u001b[0m",
+  ];
+  expect(failedTests(log.map((l) => `2026-10-17T09:00:00.1234567Z ${l}\r\n`).join(""))).toEqual(["reads a header", "cart > basket > keeps its order", "cart > is slow"]);
+});
+
 test("a base requires up-to-date branches through its own ruleset, an organization's, or classic protection", () => {
   const rule = (strict: boolean, source = "Repository", id = 7) => ({
     type: "required_status_checks",

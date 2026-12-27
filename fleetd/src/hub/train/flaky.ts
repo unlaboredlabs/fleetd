@@ -31,6 +31,8 @@ const TESTS_MAX = 20;
  * no time is some program's own ("✗  git is not installed"), printed whatever test failed.
  */
 const CROSSED = [/^✗ (.+) \[[\d.]+m?s\]$/, /^× (.+?) [\d.]+m?s(?: \(.+\))?$/, /^✘ +\d+ (.+) \([\d.]+(?:ms|s|m|h)\)$/];
+/** Bun in colour leaves the time out for a test that failed within microseconds: its name is in bold, the space before it too. */
+const BUN_UNTIMED = /\u001b\[31m✗\u001b\[0m.*\u001b\[1m [^\u001b]+\u001b\[0m\s*$/;
 
 /** Every failing test a job's log names, in order, each once, at most `TESTS_MAX`. */
 export function failedTests(log: string): string[] {
@@ -46,7 +48,8 @@ export function failedTests(log: string): string[] {
     else if (line.startsWith("(fail) ")) name = line.slice(7).replace(/ \[[\d.]+m?s\]$/, "");
     else {
       const mark = ["FAIL ", "● "].find((m) => line.startsWith(m));
-      name = mark !== undefined ? line.slice(mark.length) : CROSSED.map((c) => c.exec(line)?.[1]).find((n) => n !== undefined);
+      name = mark !== undefined ? line.slice(mark.length) : CROSSED.map((c) => c.exec(line)?.[1]).find((n) => n !== undefined)
+        ?? (BUN_UNTIMED.test(raw) ? line.slice(1) : undefined);
       if (name === undefined) continue;
     }
     const n = [...name.trim()].slice(0, 200).join("");
