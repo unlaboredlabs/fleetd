@@ -16,7 +16,7 @@ import { Board, type Claim, PLACES_FRESH_MS } from "../../src/hub/slots/board.ts
 import type { Limit } from "../../src/shared/sandbox.ts";
 import type { ProjectRef } from "../../src/shared/contracts.ts";
 import { queueFor } from "../../src/node/build_slots.ts";
-import { ASK_EVERY, GONE, QUIET, Queue } from "../../src/node/mac_tool/queue.ts";
+import { ASK_EVERY, GONE, Queue } from "../../src/node/mac_tool/queue.ts";
 import { check } from "./fc.ts";
 
 // ---- the slot board ----
@@ -288,13 +288,12 @@ describe("the Mac's simulator line", () => {
     );
   });
 
-  test("an agent that stops asking is passed over after QUIET and leaves the line after GONE", () => {
+  test("an agent that stops asking keeps its place until GONE, then leaves the line", () => {
     const q = new Queue();
     q.ask("a", 0);
     q.ask("b", 0);
-    expect(q.turn("b", true, 0, 1, QUIET - 1)).toEqual({ now: false, place: 2, full: false });
-    expect(q.turn("b", true, 0, 1, QUIET)).toEqual({ now: true });
-    expect(q.names(GONE - 1)).toEqual(["a", "b"]);
+    expect(q.turn("b", true, 0, 1, GONE - 1)).toEqual({ now: false, place: 2, full: false });
+    expect(q.turn("b", true, 0, 1, GONE)).toEqual({ now: true });
     expect(q.names(GONE)).toEqual(["b"]);
   });
 });

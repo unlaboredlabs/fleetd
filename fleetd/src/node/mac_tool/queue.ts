@@ -1,18 +1,16 @@
 // The line of agents waiting for one of the Mac's iOS simulators (`mac sim
 // start`), first come first served. Only the agent at its head may take one, so the next simulator that is ready is
 // kept for it however often the others ask. A waiting agent's `mac` asks again every ASK_EVERY; one not heard from for
-// QUIET (its task ended or was cancelled, or its command was cut off and not run again) lets the next go first, and
-// after GONE it leaves the line. `mac sim end` leaves it at once. A person's own simulator (D239) joins ahead
+// GONE (its task ended or was cancelled, or its command was cut off and not run again) leaves the line, and until then
+// nobody goes past it. `mac sim end` leaves it at once. A person's own simulator (D239) joins ahead
 // of every agent, behind the people already waiting. The simulators' line is kept across a restart of the node (an
 // update), so nobody loses a place (node/device/ios/sims.ts).
 
 /** How often a waiting `mac sim start` asks the Mac again. */
 export const ASK_EVERY = 5_000;
-/** A waiting agent not heard from for this long is passed over: it has 2 minutes to run a command cut off by its tool's
- * time limit again, after a last ask that took up to a minute (a sweep for room, sims.ts). */
-export const QUIET = 190_000;
-/** And for this long, it leaves the line: longer than a waiting command goes on asking a Mac it can't reach (5 min). */
-export const GONE = 360_000;
+/** A waiting agent not heard from for this long leaves the line: longer than a waiting command goes on asking a Mac it
+ * can't reach (5 min), after a last ask that took up to a minute (a sweep for room, sims.ts). */
+export const GONE = 420_000;
 /** The line is written down again this often while nothing in it changes, for when each was last heard from. */
 const KEEP_AGAIN = 30_000;
 
@@ -52,18 +50,13 @@ export class Queue {
     if (i >= 0) {
       this.waiting[i]![1] = now;
       if (now - this.keptAt >= KEEP_AGAIN) this.changed(now);
-      return this.placeAt(i, now);
+      return i + 1;
     }
     const at = person ? this.waiting.filter(([a]) => this.people.has(a)).length : this.waiting.length;
     this.waiting.splice(at, 0, [agent, now]);
     if (person) this.people.add(agent);
     this.changed(now);
-    return this.placeAt(at, now);
-  }
-
-  /** The place of whoever stands at `at`: behind those before it still heard from. */
-  private placeAt(at: number, now: number): number {
-    return this.waiting.slice(0, at).filter(([, asked]) => now - asked < QUIET).length + 1;
+    return at + 1;
   }
 
   /** The agent's turn as it asks at `now`, with `inUse` of the Mac's `budget` simulators held. Asking to `wait`, it
@@ -75,7 +68,7 @@ export class Queue {
       this.prune(now);
       const i = this.waiting.findIndex(([a]) => a === agent);
       const behind = person ? this.waiting.filter(([a]) => this.people.has(a)).length : this.waiting.length;
-      place = this.placeAt(i >= 0 ? i : behind, now);
+      place = (i >= 0 ? i : behind) + 1;
     }
     if (inUse >= budget) return { now: false, place, full: true };
     if (place > 1) return { now: false, place, full: false };

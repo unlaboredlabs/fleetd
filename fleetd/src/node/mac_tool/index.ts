@@ -29,7 +29,7 @@ import { pinSelf } from "../self_exe.ts";
 import { homeDir } from "../util.ts";
 import { writeActivity, type Activity } from "./activity.ts";
 import { type MacCall, MacClient, worktreeOf } from "./client.ts";
-import { answerAsk, BUILD_ROOM, holdersPath, readHolders, reservedBytes, reserveMacBoot } from "./disk.ts";
+import { answerAsk, BUILD_ROOM, holdersPath, reservedBytes, reserveMacBoot } from "./disk.ts";
 import { eraseIdleSims, FLOOR, Host, LOW_FREE, pruneTaskSimulators, pruneUnavailableSims } from "./host.ts";
 import { macBuilds } from "./protocol.ts";
 import { programs } from "./leftovers.ts";
@@ -189,7 +189,7 @@ export function startSims(node: Node, h: Host, simulators: Simulators, setting?:
   const sims = new MacSims(node.home, simulators, setting);
   h.sims = sims;
   sims.cap = h.simCap;
-  sims.space = { free: () => h.free(), make: (needed) => h.makeSimRoom(needed), holders: () => readHolders(holdersPath(node.home)) };
+  sims.space = { free: () => h.free(), make: (needed) => h.makeSimRoom(needed), holders: () => h.whoHolds() };
   // Don't refill a released simulator with another while the Mac is trying to free disk space.
   if (isAgentsMac(node)) {
     const setup = agentsMac(node)!;

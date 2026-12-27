@@ -14,7 +14,7 @@ export const BUILD_ROOM = FLOOR + footprint.build;
 /** What the Mac's last sweep found holding the disk while short of BUILD_ROOM (host.ts `noteHolders`), one line. */
 export const holdersPath = (home: string) => join(home, "mac", "disk-holders");
 /** A sweep's note older than this no longer says what holds the disk. */
-const HOLDERS_FRESH = 30 * 60_000;
+export const HOLDERS_FRESH = 30 * 60_000;
 const gb = (bytes: number) => `${(bytes / 1e9).toFixed(1)} GB`;
 
 export function freeBytes(path: string): number {

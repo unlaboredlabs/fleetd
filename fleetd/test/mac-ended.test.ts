@@ -276,7 +276,8 @@ test.skipIf(process.platform !== "linux")("a sweep ends what older tasks left, f
       return taskId;
     };
     const [browser, server, running, folder] = [task("browser", 15), task("server", 9), task("busy", 15, "running"), task("folder", 20)];
-    for (const id of [browser, server, running]) pids.push(await detach(join(managed.root, id, "repo"), ["sleep", "300"], join(managed.root, id)));
+    // One of them works in the agent's folder itself.
+    for (const [id, cwd] of [[browser, "repo"], [server, "."], [running, "repo"]] as const) pids.push(await detach(join(managed.root, id, cwd), ["sleep", "300"], join(managed.root, id)));
     await listing(managed, pids);
     rmSync(join(managed.root, browser), { recursive: true });
     rmSync(join(managed.root, server), { recursive: true });

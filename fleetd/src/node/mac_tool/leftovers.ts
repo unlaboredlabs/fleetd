@@ -86,7 +86,8 @@ export async function programs(): Promise<Program[]> {
   for (const line of files.stdout.split("\n")) {
     const pid = /^p(\d+)\0/.exec(line);
     if (pid) at.set(Number(pid[1]), (of = { ...origin(Number(pid[1])), listens: [], talks: [] }));
-    const [, fd, name] = /^f([^\0]*)\0n([^\0]*)\0/.exec(line) ?? [];
+    // Linux marks a folder that was removed since.
+    const [, fd, name] = /^f([^\0]*)\0n([^\0]*?)(?: \(deleted\))?\0/.exec(line) ?? [];
     // The first text file is the program itself, the others the libraries it loaded.
     if (fd === "cwd" && name!.startsWith("/")) of.cwd = name;
     else if (fd === "txt" && name!.startsWith("/")) of.file ??= name;

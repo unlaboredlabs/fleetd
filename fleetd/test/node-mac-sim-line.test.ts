@@ -1,7 +1,7 @@
 // The line for the agents' Mac's simulators while its disk is short: `mac sim start`, sealed as an agent's node sends
 // it, waits in order instead of being refused, has the Mac free what it can, and starts once there is room. Against a
 // stand-in for `simctl` and a disk whose free space the test sets, so none of it needs a Mac.
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { waitForSim } from "../src/cli/mac_tool.ts";
@@ -16,7 +16,8 @@ import { holdersPath, reserveMacDisk } from "../src/node/mac_tool/disk.ts";
 import { Host } from "../src/node/mac_tool/host.ts";
 import { host, startSims, stop } from "../src/node/mac_tool/index.ts";
 import { openAnswer, sealStep } from "../src/node/mac_tool/protocol.ts";
-import { ASK_EVERY, GONE, Queue, QUIET } from "../src/node/mac_tool/queue.ts";
+import { ASK_EVERY, GONE, Queue } from "../src/node/mac_tool/queue.ts";
+import * as files from "../src/node/secrets/files.ts";
 import { publicKeyOf } from "../src/shared/sealed_box.ts";
 import { tempHome, waitFor } from "./helpers.ts";
 import { testNode } from "./node_helpers.ts";
@@ -70,20 +71,22 @@ async function mac(disk: { free: () => number }, home?: string, booted?: FakeSim
   const { node } = testNode("devbox", { agentsMac: true }, home);
   const h = host(node, new Host(join(home, "work"), new NodeBoxKey(secret)));
   h.freeBytes = disk.free;
+  h.holdersFile = holdersPath(home);
   const setup = agentsMac(node)!;
   const checked = () => setup.publish({ user: "lab", checks: ["developer", "xcode", "ios_runtime"].map((id) => ({ id, state: "ok" as const, message: "Ready" })) });
   const sims = startSims(node, h, simulators, 2);
   cleanups.push(() => stop(node));
   let n = 0;
-  /** `mac sim start` of task `t`, as its node seals it: the answer, or the refusal. */
-  const start = async (t: string, wait = true, again = false) => {
+  /** `step` of task `t`, as its node seals it: the answer, or the refusal. */
+  const send = async (t: string, step: Parameters<typeof sealStep>[1]["step"]) => {
     const answerKey = crypto.getRandomValues(new Uint8Array(32));
-    const step = { step: "sim_start" as const, ...(wait ? { wait: true } : {}), ...(again ? { again: true } : {}) };
     const sealed = sealStep(publicKeyOf(secret), { thread: t, atMs: Date.now(), nonce: `n${++n}`, answerKey: Buffer.from(answerKey).toString("base64"), step });
     const result = await h.answer({ id: `${n}`, caller: { machineId: "box", projectId: "p1", taskId: t, threadId: t }, sealed });
     const [answer] = openAnswer(answerKey, result.sealed!)!;
     return (answer.done ?? answer.error) as any;
   };
+  const start = (t: string, wait = true, again = false) => send(t, { step: "sim_start", ...(wait ? { wait: true } : {}), ...(again ? { again: true } : {}) });
+  const end = (t: string) => send(t, { step: "sim_end" });
   /** `start` as the waiting command does it: asked again until it is theirs. */
   const until = async (t: string) => {
     for (let i = 0; i < 1000; i++) {
@@ -94,7 +97,7 @@ async function mac(disk: { free: () => number }, home?: string, booted?: FakeSim
     }
     throw new Error(`${t} got no simulator`);
   };
-  return { home, h, sims, simulators, clones, start, until, checked };
+  return { home, h, sims, simulators, clones, start, end, until, checked };
 }
 
 const ready = async (m: Awaited<ReturnType<typeof mac>>) => (m.checked(), await waitFor(() => m.simulators.usable(), 3_000, "the pool"));
@@ -239,7 +242,7 @@ test("a wait says who holds the disk once that is known, though the sweep takes 
   expect(await m.start("T2")).toMatchObject({ reason: "room", why: expect.stringContaining("T7's folder") });
 });
 
-test("a cut-off or cut-short wait keeps its place, lets others past while it is quiet, and is forgotten after a restart too", () => {
+test("a cut-off or cut-short wait keeps its place while its command may still ask, and is forgotten after a restart too", () => {
   let kept: ReturnType<typeof JSON.parse> = [];
   const queue = new Queue([], (line) => (kept = structuredClone(line)));
   const place = (q: Queue, who: string, at: number) => {
@@ -251,16 +254,16 @@ test("a cut-off or cut-short wait keeps its place, lets others past while it is 
   // Run again 2 minutes after a cut-off that came a minute into an answer.
   expect(place(queue, "T2", 184_000)).toBe(2);
   expect(place(queue, "T1", 185_000)).toBe(1);
-  // Quiet, it holds nobody up, and is first again when it asks within the 5 minutes a command rides out.
-  for (let at = 190_000; at < 185_000 + QUIET; at += 5_000) expect(place(queue, "T2", at)).toBe(2);
-  expect(place(queue, "T2", 185_000 + QUIET)).toBe(1);
-  expect(place(queue, "T1", 185_000 + 300_000)).toBe(1);
-  // The next node knows since when each has been quiet.
-  const last = 485_000 + 300_000;
-  for (let at = 490_000; at <= last; at += 5_000) place(queue, "T2", at);
+  // Its calls lost for the 5 minutes a command rides out, after an answer that took one: nobody went past it.
+  const last = 185_000 + 360_000;
+  for (let at = 190_000; at < last; at += 5_000) expect(place(queue, "T2", at)).toBe(2);
+  // Nor does one at the next node, which knows since when each has been quiet.
   const next = new Queue(kept);
-  expect(place(next, "T3", last + GONE - 299_000)).toBe(2);
-  expect(next.names(last + GONE - 299_000)).toEqual(["T2", "T3"]);
+  expect(place(next, "T3", last)).toBe(3);
+  expect(place(next, "T1", last)).toBe(1);
+  const late = new Queue(kept);
+  expect(place(late, "T3", 185_000 + GONE)).toBe(2);
+  expect(late.names(185_000 + GONE)).toEqual(["T2", "T3"]);
 });
 
 test("mac sim end ends the waiting command: it doesn't get in line again, a new one does", async () => {
@@ -268,11 +271,24 @@ test("mac sim end ends the waiting command: it doesn't get in line again, a new 
   const m = await mac({ free: () => free });
   await ready(m);
   expect((await m.start("T1")).step).toBe("sim_queued");
-  m.sims.end("T1");
+  await m.start("T2");
+  await m.end("T1");
+  // Also when the line can't be written as it goes, and the Mac's fleetd restarts before the command asks again.
+  const full = spyOn(files, "writeAtomic").mockImplementation(() => {
+    throw new Error("ENOSPC: no space left on device");
+  });
+  await m.end("T2");
+  full.mockRestore();
   free = 40e9;
-  expect((await m.start("T1", true, true)).message).toContain("You left the line");
-  expect(m.sims.queue.names(Date.now())).toEqual([]);
-  await m.until("T1");
+  const after = await mac({ free: () => free }, m.home, m.clones);
+  await ready(after);
+  for (const each of [m, after]) {
+    expect((await each.start("T1", true, true)).message).toContain("You are no longer in line");
+    expect((await each.start("T2", true, true)).message).toContain("You are no longer in line");
+    expect(each.sims.queue.names(Date.now())).toEqual([]);
+  }
+  expect(after.sims.held.size).toBe(0);
+  await after.until("T1");
 });
 
 test("on a full disk an agent new to the Mac gets in line before its folder is made", async () => {
@@ -283,9 +299,40 @@ test("on a full disk an agent new to the Mac gets in line before its folder is m
   rmSync(m.h.root, { recursive: true, force: true });
   writeFileSync(m.h.root, "");
   expect(await m.start("T1")).toMatchObject({ step: "sim_queued", place: 1, reason: "room" });
+  expect(await m.start("T2")).toMatchObject({ step: "sim_queued", place: 2, reason: "room" });
+  // It can leave too.
+  expect(await m.end("T1")).toMatchObject({ step: "sim_end" });
   rmSync(m.h.root);
   free = 40e9;
-  await m.until("T1");
+  expect((await m.start("T1", true, true)).message).toContain("You are no longer in line");
+  await m.until("T2");
+});
+
+test("an agent waiting under the floor keeps the build it means to install", async () => {
+  let free = 40e9;
+  const m = await mac({ free: () => free });
+  await ready(m);
+  m.h.cacheHome = join(m.home, "person");
+  m.h.listOpenFiles = async () => "p10\0n/usr/bin/tool\0";
+  m.h.agent({ machineId: "box", projectId: "p1", taskId: "T1", threadId: "T1" });
+  const dir = join(m.h.root, "T1");
+  const app = join(dir, "DerivedData/Build/app");
+  mkdirSync(dirname(app), { recursive: true });
+  writeFileSync(app, "");
+  utimesSync(join(dir, ".used"), 1, 1);
+  free = 19e9;
+  expect(await m.start("T1")).toMatchObject({ step: "sim_queued" });
+  await m.h.housekeep();
+  expect(existsSync(app)).toBe(true);
+});
+
+test("who holds the disk is said though a full disk takes no file of it", async () => {
+  const m = await mac({ free: () => 19e9 });
+  await ready(m);
+  m.h.holders = async () => "What holds the space: T7's folder (in use) 41.0 GB.";
+  rmSync(holdersPath(m.home), { force: true });
+  mkdirSync(holdersPath(m.home), { recursive: true });
+  expect(await m.start("T1")).toMatchObject({ reason: "room", why: expect.stringContaining("T7's folder") });
 });
 
 test("a waiting mac sim start rides out the Mac's restart, and says so plainly when it stays away", async () => {

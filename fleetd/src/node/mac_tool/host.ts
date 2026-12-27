@@ -64,7 +64,7 @@ import { settingsPath } from "../../shared/settings_path.ts";
 import { type JobSpec, masker, type Rm } from "./job.ts";
 import { endPrograms, foldersOf, inUse, leftBy, type Program } from "./leftovers.ts";
 import { clearOutput, emptyLogs, outputOf, REBUILDABLE_CACHES, removeEndedFolder, SIMULATOR_LOGS } from "./output.ts";
-import { BUILD_ROOM, FLOOR, freeBytes, JOB_ENV, LOW_FREE, readHolders } from "./disk.ts";
+import { BUILD_ROOM, FLOOR, freeBytes, HOLDERS_FRESH, JOB_ENV, LOW_FREE, readHolders } from "./disk.ts";
 
 export { FLOOR, LOW_FREE, REBUILDABLE_CACHES };
 
@@ -830,8 +830,9 @@ export class Host {
       // A simulator start that waits does so in its line, which makes room for the first in it (sims.ts).
       const waits = step.step === "sim_start" && step.wait === true;
       if (WRITES.has(step.step) && !own && !waits) await this.room(step);
-      // On a full disk it gets in line first: its folder is made once there is room, by its next step.
-      const agent = this.agent(frame.caller, this.worktree(frame.caller, envelope.worktree), !waits || this.free() >= FLOOR);
+      // On a full disk it gets in line, or out of it, without its folder: that is made once there is room, by its next step.
+      const lines = waits || step.step === "sim_end";
+      const agent = this.agent(frame.caller, this.worktree(frame.caller, envelope.worktree), !lines || this.free() >= FLOOR);
       if (frame.sims !== undefined) this.setSims(frame.sims);
       if (frame.phone !== undefined) this.phone?.setOn(frame.phone);
       // Any step of the agent's keeps its simulator, and its lend of the phone.
@@ -887,7 +888,12 @@ export class Host {
     if (!project) throw refuse("the bot's id can't name a folder");
     const dir = join(this.root, name);
     const agent = { dir, project, name, machine: caller.machineId, ...(repo === undefined ? {} : { repo }) };
-    if (!make) return agent;
+    if (!make) {
+      // Waiting, it still uses the folder it has: a sweep for room leaves its build.
+      const now = new Date();
+      if (existsSync(join(dir, ".used"))) utimesSync(join(dir, ".used"), now, now);
+      return agent;
+    }
     try {
       for (const sub of ["jobs", "in", "out", "tmp", "bin", "DerivedData"]) mkdirSync(join(dir, sub), { recursive: true });
       // A folder from an older node gets this one's wrappers: its jobs went past them.
@@ -1606,6 +1612,8 @@ export class Host {
 
   /** The note of what holds the disk being written, at most one at a time. */
   private noting: Promise<void> | undefined;
+  /** What the last note says, and when it was taken. */
+  private noted: { line: string; at: number } | undefined;
 
   /**
    * While the disk is still short of BUILD_ROOM after a sweep, notes in `holdersFile` what holds it, biggest first, so a
@@ -1616,11 +1624,14 @@ export class Host {
     const file = this.holdersFile;
     if (!file) return;
     if (free >= need) {
+      this.noted = undefined;
       rmSync(file, { force: true });
       return;
     }
     const line = await this.holders();
     if (!line) return;
+    // Also in memory: a full disk may not take the file.
+    this.noted = { line, at: Date.now() };
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, `${line}\n`);
   }
@@ -1659,9 +1670,15 @@ export class Host {
     return `What holds the space: ${top.map((s) => `${s.label} ${gb(s.bytes)}`).join(", ")}.`;
   }
 
-  /** The last sweep's note of what holds the disk, as a sentence after a refusal; empty without one. */
+  /** The last sweep's note of what holds the disk; undefined without one. */
+  whoHolds(): string | undefined {
+    if (this.noted && this.noted.at >= Date.now() - HOLDERS_FRESH) return this.noted.line;
+    return this.holdersFile ? readHolders(this.holdersFile) : undefined;
+  }
+
+  /** `whoHolds` as a sentence after a refusal. */
   private heldBy(): string {
-    const note = this.holdersFile ? readHolders(this.holdersFile) : undefined;
+    const note = this.whoHolds();
     return note ? ` ${note}` : "";
   }
 
@@ -1678,7 +1695,7 @@ export class Host {
   /** `makeRoom` for a simulator; still short, what holds the disk is noted once this ends. */
   async makeSimRoom(need: number): Promise<void> {
     await this.makeRoom(need);
-    if (this.free() < need && this.holdersFile && !readHolders(this.holdersFile)) await this.noting;
+    if (this.free() < need && !this.whoHolds()) await this.noting;
   }
 
   holdDesktop(id: string): Promise<void> {
