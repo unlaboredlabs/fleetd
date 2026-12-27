@@ -119,8 +119,9 @@ const TESTS = new RegExp(String.raw`^(?:\S*/)?(?:(?:node|bun|python[\d.]*) (?:\S
 ].join("|")})(?: |$)`);
 
 /** Whether a process was started to run tests. One not known to is taken as what it runs: a script told `test` may only
- * start a server. npm puts its words in one, padded. */
-const runsTests = (pid: number): boolean => TESTS.test(argsAndEnv(pid)[0].join(" ").replace(/ +/g, " ").replace(OPTION, ""));
+ * start a server. npm puts its words in the first, padded; the others stay whole, spaces and all. */
+const runsTests = (pid: number): boolean =>
+  TESTS.test(argsAndEnv(pid)[0].map((arg, i) => (i ? arg.replace(/ /g, "_") : arg)).join(" ").replace(/ +/g, " ").replace(OPTION, ""));
 
 /** Whether `root` is a server (Linux): it listens on a port someone chose, below those the system hands out, which a
  * test run's own short-lived servers get, or it only runs such servers, as a shell or `npm run dev` does. A test run

@@ -21,6 +21,7 @@ listen();`);
     mkdirSync(dirname(join(home.dir, file)), { recursive: true });
     writeFileSync(join(home.dir, file), `require("node:child_process").spawn(process.execPath, ["server.cjs"], { detached: true, stdio: ["pipe", "inherit", "inherit"] });`);
   }
+  writeFileSync(join(home.dir, "app.test.cjs"), `require("bun:test").test("waits for its server", () => new Promise(() => require("./npm.cjs")), 60_000);`);
 });
 
 test.skipIf(process.platform !== "linux").each([
@@ -32,6 +33,7 @@ test.skipIf(process.platform !== "linux").each([
   [["npm run test:e2e        "], false],
   [["npm run test:integration        "], false],
   [["bun --env-file=.env.test test"], false],
+  [["bun", "--env-file=config files/.env.test", "test", "./app.test.cjs"], false],
   [["bun --smol --cwd app test"], false],
   [["bun --conditions development test"], false],
   [["bun --port 4000 test"], false],
@@ -49,8 +51,10 @@ test.skipIf(process.platform !== "linux").each([
 ] as [[string, ...string[]], boolean][])("%j with only its web server up is a server: %p", async ([name, ...args], server) => {
   const run = Bun.spawn(["bash", "-c", `(exec -a "$0" '${process.execPath}' "$@"); exit 5`, name, ...(args.length ? args : ["npm.cjs"])], { cwd: home.dir, stdout: "pipe" });
   try {
-    const { value } = await run.stdout.getReader().read();
-    expect(new TextDecoder().decode(value)).toBe("up\n");
+    // `bun test` says its version first.
+    let said = "";
+    for await (const chunk of run.stdout) if ((said += new TextDecoder().decode(chunk)).endsWith("up\n")) break;
+    expect(said).toEndWith("up\n");
     expect(serves(run.pid)).toBe(server);
   } finally {
     for (const { pid } of [...descendants(table(), run.pid), run]) process.kill(pid, "SIGKILL");
