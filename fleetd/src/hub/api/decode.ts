@@ -11,6 +11,7 @@ import schemaText from "../../../../app/desktop/src/shared/contracts/schema/McpT
 // McpTools' (test/lead_calls_decode.test.ts holds every name the two share to one schema).
 import leadCallText from "../../../../app/desktop/src/shared/contracts/schema/LeadCall.json" with { type: "text" };
 import { contractSchema } from "../../shared/contract_schema.ts";
+import { hasLegacyJobFields } from "../../shared/jobs.ts";
 
 type Schema = {
   $ref?: string;
@@ -318,10 +319,8 @@ export function decodeOutput(tool: string, output: unknown): unknown {
 
 /** A node's lead call decoded against `LeadCall` (an internally tagged enum on `op`); throws a DecodeError. */
 export function decodeLeadCall(call: unknown): unknown {
-  // The enum doesn't name them, so they would be dropped, and a sealed benchmark's job run as an ordinary one.
-  if (call && typeof call === "object" && "op" in call && (call.op === "job_run" || call.op === "job_show") &&
-      ("bench" in call || "benchAfter" in call)) {
-    return fail("Bench jobs are gone. Run an ordinary job, without bench or benchAfter.");
+  if (call && typeof call === "object" && "op" in call && (call.op === "job_run" || call.op === "job_show") && hasLegacyJobFields(call)) {
+    return fail("Unsupported job fields.");
   }
   // Legacy calls discard unnamed fields. Never silently turn a misplaced target into a local command.
   if (call && typeof call === "object" && "op" in call && call.op === "gated_run" &&

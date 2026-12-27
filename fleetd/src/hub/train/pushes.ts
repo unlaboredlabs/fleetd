@@ -17,7 +17,7 @@ const PUSHED = "pushed";
 export function keepPushes(db: HubDb, r: ThreadRef, pushes: readonly Push[]): void {
   // By its thread, on whichever machine it runs: `tasks.machine_id` is its project's.
   const task = TaskRecords.byThread(db.conn, r)?.task;
-  if (task?.kind !== "write" || task.integrationOwner) return;
+  if (task?.kind !== "write") return;
   const { machineId, projectId } = task.projectRef;
   const alone = !db.all(`SELECT 1 FROM tasks WHERE machine_id = ?1 AND project_id = ?2 AND workstream_id = ?3 AND n > ?4 AND json_extract(data, '$.kind') = 'write' LIMIT 1`,
     [machineId, projectId, task.workstreamId, Number(task.taskId.slice(1))]).length;

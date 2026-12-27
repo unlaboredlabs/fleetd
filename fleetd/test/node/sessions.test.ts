@@ -166,19 +166,19 @@ test("a prompt under full access is answered by the node; one under approval wai
   expect(summary("s3")?.pendingPermission).toBeUndefined();
 });
 
-test("a session an older node ran for the benchmark that is gone is read and carries on as an ordinary one", async () => {
-  const sessionId = "devbox-old-bench";
+test("a session with retired fields survives a restart and continues", async () => {
+  const sessionId = "devbox-old-session";
   await ok("launch", { sessionId, projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, runId: "first", prompt: "hello" });
   await until("the first turn", () => summary(sessionId)?.latestRun?.status === "completed");
   const bench = { generation: "g1", task: { taskId: "T1", attempt: 2 }, ready: true };
   const row = service.store.session(sessionId)!;
-  row.local.bench = bench;
+  Object.assign(row.local, { bench });
   service.store.commit(row, [], false);
   await service.shutdown();
   service = await SessionService.start(config());
   service.attach((frame) => frames.push(frame));
   await ok("subscribe", { caughtUp: true });
-  expect(service.store.session(sessionId)?.local.bench).toEqual(bench);
+  expect(service.store.session(sessionId)?.local).toMatchObject({ bench });
   await ok("send", { sessionId, runId: "second", text: "carry on" });
   await until("the second turn", () => summary(sessionId)?.latestRun?.id === "second" && summary(sessionId)?.latestRun?.status === "completed");
   expect(summary(sessionId)?.latestAssistantTail).toBe("ok: carry on");

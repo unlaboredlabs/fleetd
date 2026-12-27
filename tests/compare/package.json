@@ -2,19 +2,13 @@
   "name": "fleetd-compare",
   "private": true,
   "type": "module",
-  "description": "Black-box tests and benchmarks of fleetd builds given as binaries (FLEETD_BIN), run against a hub of the build or another target.",
+  "description": "Wire contract and team isolation checks for a local hub or another target.",
   "engines": {
     "node": ">=24"
   },
   "scripts": {
-    "behaviour": "node behaviour.ts",
     "contract": "node contract.ts",
     "isolation": "node isolation.ts",
-    "build-bench": "node build.ts",
-    "bench": "node bench.ts",
-    "soak": "node soak.ts",
-    "desktop": "node desktop.ts",
-    "report": "node report.ts",
     "typecheck": "tsc -p ."
   },
   "dependencies": {

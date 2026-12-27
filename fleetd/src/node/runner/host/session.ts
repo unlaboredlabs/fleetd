@@ -21,7 +21,6 @@ import { join } from "node:path";
 import { sendToNode } from "../../../cli/agent_mcp/socket.ts";
 import { followJob } from "../../../cli/mac_tool.ts";
 import { dispatchMonitor } from "../../monitor_wake.ts";
-import { CODE_CHECKOUT, writerBase } from "../../../shared/lean_writer.ts";
 import { nowIso } from "../../util.ts";
 import { serves } from "../kept.ts";
 import { dedupe, descendants, signal, statOf, table, type Proc } from "../procs.ts";
@@ -40,7 +39,6 @@ import { coldStart } from "./cold.ts";
 import { withoutRefused } from "./refused.ts";
 import { reap, SESSION_MARKER, sweep, sweepMarked, track, untrack, watchDetached } from "./reaper.ts";
 import { ACP_ENV, FLEETD } from "../antigravity_spec.ts";
-import { COLD_COMPACT_ENV } from "../claude/compact.ts";
 import { geminiRelay } from "./gemini_relay.ts";
 import { grokRelay } from "./grok_relay.ts";
 import { SIGNIN_FILE, signinSecrets } from "../grok_spec.ts";
@@ -54,7 +52,6 @@ import { CodexDriver } from "./codex.ts";
 import { attachedImages } from "./attached_images.ts";
 import { openaiRelay } from "./openai_relay.ts";
 import { claudeRelay } from "./claude_relay.ts";
-import { revision, WriterRecord } from "./writer_record.ts";
 import { usageTags } from "../usage_tags.ts";
 import { liveSessionMasker, loadSessionMasker } from "../../mask_output.ts";
 import { HostMonitors, MONITOR_DEFAULT_MS, MONITOR_MAX_MS, MONITOR_PACE_MS, MONITOR_SOCK_ENV } from "./monitor.ts";
@@ -257,12 +254,11 @@ function grokOutput(path: string) {
 
 /** Attach the current host's socket on every start and resume. It belongs to fleetd's worker MCP only,
  * never the bot's additional servers. Keep both the thread id and the app-server home across restarts. */
-function codexDriver(sessionId: string, spec: CodexSpec, monitorSock: string, checkout?: string, record?: WriterRecord): Driver {
+function codexDriver(sessionId: string, spec: CodexSpec, monitorSock: string): Driver {
   const servers = spec.config.mcp_servers as Record<string, { args?: string[]; env?: Record<string, string> }>;
   const own = servers[FLEETD];
   if (own?.args?.includes("agent-mcp")) {
     own.env = { ...own.env, [MONITOR_SOCK_ENV]: monitorSock, FLEETD_CODEX_MCP: "1" };
-    if (checkout) own.env[CODE_CHECKOUT] = checkout;
     if (process.env.TMPDIR) own.env.TMPDIR = process.env.TMPDIR;
   }
   let resume: string | undefined;
@@ -271,7 +267,6 @@ function codexDriver(sessionId: string, spec: CodexSpec, monitorSock: string, ch
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
-  if (resume) record?.resume();
   // A replacement process takes over the same queue. Consume its pass count once so an
   // unrelated cold resume doesn't inherit it.
   const passesFile = `${spec.stateFile}.passes`;
@@ -280,7 +275,7 @@ function codexDriver(sessionId: string, spec: CodexSpec, monitorSock: string, ch
     previous = Number(readFileSync(passesFile, "utf8")) || 0;
     unlinkSync(passesFile);
   } catch {}
-  return new CodexDriver({ ...spec, record }, resume, (id) => writeAtomic(spec.stateFile, id), sessionId, {
+  return new CodexDriver(spec, resume, (id) => writeAtomic(spec.stateFile, id), sessionId, {
     previous,
     keep: (count) => {
       try { writeAtomic(passesFile, String(count)); } catch { warn("could not carry the wake queue's pass count to the replacement Codex"); }
@@ -305,20 +300,6 @@ export async function startSession(program: string, given: string[], sessionId: 
   if (maskHome) (liveMask?.() ?? masker)?.and(new Masker(sessionVariables(join(maskHome, "sessions", sessionId))));
   const codex = codexSpec ? (JSON.parse(readFileSync(codexSpec, "utf8")) as CodexSpec) : undefined;
   const cwd = codex?.cwd ?? spec?.cwd ?? process.cwd();
-  const prompt = args.indexOf("--append-system-prompt-file");
-  const system = codex?.systemPrompt ?? (prompt >= 0 ? readFileSync(args[prompt + 1]!, "utf8") : undefined);
-  delete env[CODE_CHECKOUT];
-  const base = writerBase(system);
-  let record: WriterRecord | undefined;
-  if (!spec && base && isWriterSession(cwd, env)) {
-    env[CODE_CHECKOUT] = cwd;
-    if (env.TMPDIR) {
-      const file = env.FLEETD_WRITER_CHECKPOINT ?? join(env.TMPDIR, `writer-${sessionId}.json`);
-      record = new WriterRecord(file, join(env.TMPDIR, `logs-${sessionId}`), () => revision(cwd, base), liveMask ?? masker);
-      if (args.includes("--resume")) record.resume();
-      delete env[COLD_COMPACT_ENV];
-    }
-  }
   // A linked node's host can read the current key directly. Don't keep using a revoked key or send a
   // replacement to the old endpoint. Boxes use their own host-only credential delivery channel.
   const currentKey = codex?.apiKey && maskHome ? () => {
@@ -331,11 +312,11 @@ export async function startSession(program: string, given: string[], sessionId: 
   let live: Live | undefined;
   const opencode = spec?.opencode ? opencodeRelay(spec.opencode, masker, maskHome ? () => connectionKey(maskHome, spec.opencode!.connection.id) : undefined, (soFar) => live?.writing(soFar)) : undefined;
   if (opencode) writeSettings(spec as OpencodeSession, opencode);
-  const relay = opencode ?? (codex ? openaiRelay(codex, env, liveMask ?? masker, currentKey, tags, record)
+  const relay = opencode ?? (codex ? openaiRelay(codex, env, liveMask ?? masker, currentKey, tags)
     : spec?.agent === "grok" && spec.authMethod === "cached_token" ? undefined
     : spec?.agent === "grok" ? grokRelay(spec, env, masker, tags, maskHome ? () => keyFileOf(maskHome, "xai") : undefined)
     : spec ? await geminiRelay(spec, env, undefined, masker, tags)
-      : claudeRelay(env, liveMask ?? masker, args, tags, record));
+      : claudeRelay(env, liveMask ?? masker, args, tags));
   const monitors = new HostMonitors({
     env,
     marker,
@@ -347,7 +328,7 @@ export async function startSession(program: string, given: string[], sessionId: 
     onAllEnded: () => live?.monitorsEnded(),
   });
   const driver = codex
-    ? codexDriver(sessionId, codex, monitors.sockPath, env[CODE_CHECKOUT], record)
+    ? codexDriver(sessionId, codex, monitors.sockPath)
     : spec
       ? acpDriver(sessionId, spec, monitors.sockPath, env, opencode)
       : claudeDriver(mapper ?? new StreamMapper(sessionId, classify, warn, ...coldStart(env, args, process.cwd()), args.includes("--resume")));
@@ -369,7 +350,7 @@ export async function startSession(program: string, given: string[], sessionId: 
       reject(error);
     });
   });
-  live = new Live(sessionId, child, marker, driver, monitors, cwd, env, onEvent, record);
+  live = new Live(sessionId, child, marker, driver, monitors, cwd, env, onEvent);
   return live.handle(!codex && !spec);
 }
 
@@ -424,7 +405,6 @@ class Live {
     readonly cwd: string,
     env: Record<string, string | undefined>,
     readonly onEvent: (event: RunnerEvent) => void,
-    readonly record?: WriterRecord,
   ) {
     this.pid = child.pid!;
     this.#allowed = sessionCgroups(new Set([sessionId]));
@@ -535,7 +515,6 @@ class Live {
         text = unpushedWakeMessage(found);
       }
       // stdin closed: the run can never start, and ends with the exit like any other open run.
-      this.record?.start(text);
       if (!this.#take(this.mapper.send(run_id, text, mode, this.mapper instanceof CodexDriver ? attachedImages(this.cwd, text) : undefined, cmd.Send.leadGroup))) warn(`send ${run_id} after stdin closed`);
     } else if ("Withdraw" in cmd) {
       const out = this.mapper.withdraw(cmd.Withdraw.run_id);
@@ -646,7 +625,6 @@ class Live {
         }
       } else {
         this.#flushDelta();
-        this.record?.observe(event);
         if (typeof event === "object" && "RunEnded" in event) {
           this.#handleRunEnded(event);
           continue;

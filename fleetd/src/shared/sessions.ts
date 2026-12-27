@@ -408,7 +408,7 @@ export type SessionCall =
   | { op: "read_item"; sessionId: ThreadId; itemId: string }
   | { op: "read_file"; projectId: ProjectId; path: string }
   | { op: "default_branch"; projectId: ProjectId }
-  | { op: "changes"; sessionId: ThreadId; detail?: boolean; pushed?: boolean; resumeAutoPush?: string }
+  | { op: "changes"; sessionId: ThreadId; pushed?: boolean; resumeAutoPush?: string }
   | { op: "runner_info" }
   | { op: "list_files"; projectId: ProjectId; query?: string; limit: number }
   | { op: "repo_scan" }
@@ -528,14 +528,11 @@ export type SendAccepted = {
   differentText?: true;
 };
 
-export type FileDelta = { path: string; added: number; removed: number; symbols?: string[] };
 export type SessionChanges = {
   pushed?: { branch: string; head: string };
   branch?: string;
   worktreePath?: string;
   paths: string[];
-  diff?: FileDelta[];
-  upstream?: { sha: string; diff: FileDelta[]; commits?: string[] };
 };
 
 /** One session's bounded window: what `thread_tail` and `actions_list` read. */

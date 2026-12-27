@@ -18,8 +18,6 @@ export interface Team {
    * `mark` in every text.
    */
   readonly seed?: (mark: string, times: number) => Promise<void>;
-  /** The hub's process, when the target started one here (the benches measure it). */
-  readonly pid?: number;
 }
 
 export interface Target {

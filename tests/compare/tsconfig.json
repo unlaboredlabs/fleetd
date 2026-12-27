@@ -13,7 +13,5 @@
     "resolveJsonModule": true,
     "types": ["node"]
   },
-  "include": ["*.ts"],
-  "//": "desktop.ts imports app/desktop's QA harness, which only app/desktop's own tsconfig resolves.",
-  "exclude": ["desktop.ts"]
+  "include": ["*.ts"]
 }

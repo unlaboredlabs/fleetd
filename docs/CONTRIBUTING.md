@@ -66,7 +66,7 @@ fleetd is TypeScript on Bun, and the desktop and phone apps. The shipped `fleetd
 - `app/mobile`: the phone app (Expo); its README says how to try it on the agents' Mac's simulator, and
   `scripts/phone-lab.sh up` gives it a seeded throwaway hub to pair with.
 - `tests/lab`: the factory lab (`factory/`, offline, in CI), and the tools that record claude's fixtures, the site's
-  captures and the demo. `tests/compare`: black-box tests and benchmarks of two builds side by side.
+  captures and the demo. `tests/compare` checks the wire contract and isolation between teams.
 - `site/` and `.github/release/`: the `fleetd.sh` installer and site, and the release pipeline. `docs/site/` is
   the docs' Starlight site, built into `site/docs/` by the Cloudflare site workflow; `fleetd/scripts/docs.ts` writes its generated
   pages.

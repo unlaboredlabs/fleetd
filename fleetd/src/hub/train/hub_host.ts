@@ -29,7 +29,6 @@ import { companyOf, defaultEffortOf, pinned, type RunsOn, speedFlags } from "../
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
 import { roster, type Reviewer, type Slot } from "../reviews/plan.ts";
-import { frozenCandidate } from "../reviews/candidate.ts";
 import { time as timeArea } from "../time/index.ts";
 import type { EventView, GitLogin, NodeRun, ReviewSpawn, TaskView, TimeSink, TrainHost, WorkstreamView, WorkView, WriterSpawn } from "./host.ts";
 import { isLabelBrief } from "./label.ts";
@@ -152,7 +151,7 @@ export class HubHost implements TrainHost {
   task(taskId: string): TaskView | undefined {
     try {
       const t = seams.task<Task>(this.hub.db.conn, taskId);
-      if (!t || t.integrationOwner) return undefined;
+      if (!t) return undefined;
       const waiting = t.kind === "review" && this.hub.peek<TasksPort>("tasks")?.queuedForUsage?.(t);
       const parked = waiting ? { parked: true } : {};
       if (t.kind === "review" && t.threadRef) {
@@ -188,7 +187,7 @@ export class HubHost implements TrainHost {
     for (const workstreamId of orders) {
       try {
         for (const t of seams.tasks<Task>(this.hub.db.conn, { projectRef: r, workstreamId, limit: WRITERS_MAX })) {
-          if (t.kind === "write" && !t.integrationOwner && ["running", "idle", "done", "failed"].includes(t.state) && t.branch !== undefined) writers.push([t.taskId, t.branch]);
+          if (t.kind === "write" && ["running", "idle", "done", "failed"].includes(t.state) && t.branch !== undefined) writers.push([t.taskId, t.branch]);
         }
       } catch (error) {
         console.warn(`train: writers not read: ${error}`);
@@ -197,22 +196,12 @@ export class HubHost implements TrainHost {
     return writers;
   }
 
-  handoffBranch(projectRef: ProjectRef, repo: string, branch: string): boolean {
-    for (const [taskId] of branch.matchAll(/T[1-9]\d*(?=-)/g)) {
-      const task = seams.task<Task>(this.hub.db.conn, taskId);
-      if (task?.integrationOwner && task.branch && writersBranch(taskId, task.branch, branch) &&
-          (seams.sameRef(task.projectRef, projectRef) || this.repoProjects(repo).some(project => seams.sameRef(task.projectRef, project)))) return true;
-    }
-    return false;
-  }
-
   prWriters(change: Change, after: number) {
     const { machineId, projectId } = change.projectRef;
     return this.hub.db.all<{ taskId: string; pr: string | null; prUrl: string | null; createdAt: string }>(
       `SELECT 'T' || n AS taskId, json_extract(data, '$.pr') AS pr, json_extract(data, '$.result.prUrl') AS prUrl, json_extract(data, '$.createdAt') AS createdAt
        FROM tasks WHERE machine_id = ?1 AND project_id = ?2 AND n > ?4
        AND state NOT IN ('failed', 'cancelled') AND json_extract(data, '$.kind') = 'write'
-       AND json_extract(data, '$.integrationOwner') IS NULL
        AND (workstream_id = ?3 OR (
          EXISTS (SELECT 1 FROM json_each(tasks.data, '$.notDuplicateOf') WHERE value = ?5)
          AND EXISTS (SELECT 1 FROM workstreams w WHERE w.n = CAST(substr(tasks.workstream_id, 2) AS INTEGER)
@@ -356,14 +345,6 @@ export class HubHost implements TrainHost {
 
   whoMerges(r: ProjectRef): { merges: Merger; rules: RiskRules } {
     return { merges: mergesOf(this.hub.db.conn, r), rules: riskRulesOf(this.hub.db.conn, r) };
-  }
-
-  frozenCandidate(change: Change): boolean {
-    const { machineId, projectId } = change.projectRef;
-    const variable = this.hub.db.conn.query<{ value: string }, [string, string]>(
-      "SELECT value FROM project_env WHERE machine_id = ? AND project_id = ? AND kind = 'plain' AND name = 'SPEED_FROZEN_CANDIDATE'",
-    ).get(machineId, projectId);
-    return frozenCandidate(variable?.value ?? process.env.FLEETD_FROZEN_CANDIDATE, change.repo, change.prNumber);
   }
 
   mergeMode(r: ProjectRef): MergeMode {

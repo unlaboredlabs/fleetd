@@ -145,7 +145,7 @@ export interface FactoryHub {
  * Starts the hub of the fleetd under test on `dir`/hub, listening on a free port of `host`, and waits until it
  * answers. `stop` stops it by the PID captured here.
  */
-export async function startHub(dir: string, host = "127.0.0.1", reusePort?: number): Promise<FactoryHub & { readonly pid: number; readonly stop: () => Promise<void> }> {
+export async function startHub(dir: string, host = "127.0.0.1", reusePort?: number): Promise<FactoryHub & { readonly stop: () => Promise<void> }> {
   const hubHome = path.join(dir, "hub");
   // The hub's fleetd dir, beside its home: `hub key` and `pair` find the hub there.
   const hubUser = path.join(dir, "hub-user");
@@ -167,7 +167,6 @@ export async function startHub(dir: string, host = "127.0.0.1", reusePort?: numb
   }
   return {
     url,
-    pid: hub.child.pid!,
     key: async ({ name, role, human }) => {
       const out = path.join(dir, "keys", `${name}.key`);
       cli("hub", "key", "create", ...(human === true ? ["--human"] : []), "--name", name, "--role", role, "--machines", "*", "--out", out);

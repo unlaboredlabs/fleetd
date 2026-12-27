@@ -225,9 +225,6 @@ export const writeFleetdWrapper = () => {
   fs.writeFileSync(path.join(RUN, "bin", "fleetd"), `#!/bin/sh\nexec ${exec} "$@"\n`, { mode: 0o755 });
 };
 
-/** The real claude binary on the user's PATH (for shims that hand over to it). */
-export const realClaude = () => execFileSync("sh", ["-c", "command -v claude"], { env: scrubbedEnv(), encoding: "utf8" }).trim();
-
 /**
  * A process from /proc (from `ps` on macOS, which has none, as the phone lab on GitHub's macOS runner): its start time
  * tells a live pid from a reused one.

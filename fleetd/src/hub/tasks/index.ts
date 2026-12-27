@@ -39,7 +39,6 @@ import type { Hub } from "../api/hub.ts";
 import { approvals } from "../approvals/index.ts";
 import { chat } from "../chat/index.ts";
 import { profiles } from "../projects/profiles.ts";
-import { projectSettings } from "../projects/settings.ts";
 import { alternative, switchLine, usable } from "../usage/alternative.ts";
 import { capacityLost } from "../usage/classify.ts";
 import { usageContinueId } from "../usage/service.ts";
@@ -58,8 +57,6 @@ import { events, THREAD_END_TYPES_SQL } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs, parseMs } from "../store/time.ts";
 import { OUTPUT_TAIL_MAX } from "../work/landing_rules.ts";
-import { awareness, splitWork } from "../work/awareness.ts";
-import { planSplit, splitFallback } from "../work/split.ts";
 import * as baseOf from "./base.ts";
 import { Breakers, type Opened, type Paused, QUIET_MS, WINDOW_MS } from "./breaker.ts";
 import * as duplicates from "./duplicates.ts";
@@ -123,7 +120,6 @@ export type TaskCaller = { projectRef: ProjectRef; by: string; chips?: ModelChip
 
 /** `TaskSpawnCall` without its `op`. */
 export type SpawnInput = {
-  split?: string;
   workstreamId: WorkstreamId;
   title: string;
   kind: Task["kind"];
@@ -575,9 +571,7 @@ export class Tasks {
           ...(branch !== undefined ? { branch } : {}),
           ...(baseBranch !== undefined ? { baseBranch } : {}),
           elsewhere,
-          splitWork: write && splitWork(this.db, r),
           memory: memory.text,
-          leanWriters: write ? projectSettings(this.hub).env(r).find(v => v.name === "SPEED_LEAN_WRITERS" && v.kind === "plain")?.value ?? process.env.FLEETD_LEAN_WRITERS : undefined,
           ...(write && task.helperOf === undefined && cheapHelpersOn(this.db, r) ? { helpers: true } : {}),
           ...(noCi ? { noCi: true } : {}),
         });
@@ -785,11 +779,10 @@ export class Tasks {
   }
 
   /** `tryStart` for a lead's call, which waits for the start: `release` lets the lock go while the node works. */
-  private async startNow(release: () => void, stored: StoredTask, partner?: Task): Promise<Task> {
+  private async startNow(release: () => void, stored: StoredTask): Promise<Task> {
     let reserved: Reserved;
     try {
       reserved = this.reserve(stored);
-      if (partner) this.tryStart({ task: partner });
     } catch (error) {
       release();
       console.warn(`task start failed (${stored.task.taskId}):`, error);
@@ -2291,7 +2284,6 @@ export class Tasks {
     await this.ports.refreshModels?.();
     const release = await this.lock.acquire();
     let stored: StoredTask;
-    let partner: Task | undefined;
     let note: string | undefined;
     try {
       const concurrent = recent();
@@ -2339,17 +2331,8 @@ export class Tasks {
       const claude = this.ports.claudeRefusal(r, input.workstreamId, profile);
       if (claude) throw leadError("invalid", claude[0], claude[1]);
       // No cap on open tasks: past the bot's max agents a spawn queues and starts by itself once a slot frees.
-      const cap = slots(this.hub).agents(r).maxAgents;
-      const plan = planSplit(input, input.split !== undefined && splitWork(this.db, r) && cap >= 2);
       let overridden: string[] = [];
-      if (checked) {
-        [note, overridden] = this.checkDuplicates(r, checked[0], checked[1], { ...input, prompt: plan.prompt, ...(plan.paths && { paths: plan.paths }) });
-        if (plan.partner) {
-          const [otherNote, otherOverrides] = this.checkDuplicates(r, checked[0], checked[1], { ...input, ...plan.partner });
-          note = [note, otherNote].filter(Boolean).join(" ");
-          overridden.push(...otherOverrides);
-        }
-      }
+      if (checked) [note, overridden] = this.checkDuplicates(r, checked[0], checked[1], input);
       // A broken policy file refuses the spawn now, not at its launch. An offline machine's file can't be read.
       const checkout = other?.checkout ?? r;
       try {
@@ -2364,14 +2347,14 @@ export class Tasks {
         workstreamId: input.workstreamId,
         title: input.title,
         kind: input.kind,
-        prompt: plan.prompt,
+        prompt: input.prompt,
         profile,
         ...(input.routine === true && !chip ? { routine: true } : {}),
         ...(input.helperOf !== undefined ? { helperOf: input.helperOf } : {}),
         ...(input.qa !== undefined ? { qa: input.qa } : {}),
         ...(input.screens !== undefined ? { screens: input.screens } : {}),
         ...(input.pr !== undefined ? { pr: input.pr } : {}),
-        ...(plan.paths !== undefined ? { paths: plan.paths } : {}),
+        ...(input.paths !== undefined ? { paths: input.paths } : {}),
         ...(input.notDuplicateOf?.length ? { notDuplicateOf: input.notDuplicateOf } : {}),
         state: "queued",
         attempt: 1,
@@ -2379,18 +2362,13 @@ export class Tasks {
       };
       let task: Task;
       try {
-        const create = (lane: Task) => {
-          const created = TaskRecords.create(this.db, lane, lane.integrationOwner ? undefined : spawnKey);
+        task = this.db.transaction(() => {
+          const created = TaskRecords.create(this.db, draft, spawnKey);
           if (chip) this.db.query("UPDATE tasks SET model_chip = ?, model_chips = ? WHERE n = ?")
             .run(JSON.stringify(chip), JSON.stringify(chips), Number(created.taskId.slice(1)));
           if (reviewers) {
             this.db.query("UPDATE tasks SET reviewers = ? WHERE n = ?").run(JSON.stringify(roster(reviewers)), Number(created.taskId.slice(1)));
           }
-          return created;
-        };
-        task = this.db.transaction(() => {
-          const created = create(draft);
-          if (plan.partner) partner = create({ ...draft, ...plan.partner, integrationOwner: created.taskId });
           input.onReviewCreated?.(created.taskId);
           return created;
         })();
@@ -2403,13 +2381,12 @@ export class Tasks {
         );
       }
       stored = { task };
-      if (plan.note) note = [plan.note, partner && `${partner.taskId} hands off to ${task.taskId}.`, note].filter(Boolean).join(" ");
     } catch (error) {
       release();
       throw error;
     }
     // The launch goes on off the lock: other calls and starts don't wait for this one's node.
-    const task = await this.startNow(release, stored, partner);
+    const task = await this.startNow(release, stored);
     return { task, ...(note !== undefined ? { note } : {}), observed: checked?.[1] ?? { paths: new Map(), unknown: new Set() } };
   }
 
@@ -2810,26 +2787,15 @@ export class Tasks {
   }
 
   /** A writer's files changed so far, as its node reads its worktree, for `agents` on one task. */
-  async changing(task: Task, self = false): Promise<string | undefined> {
+  async changing(task: Task): Promise<string | undefined> {
     const SHOWN = 30;
     if (task.kind !== "write" || !task.threadRef) return undefined;
-    const detail = self && splitWork(this.db, task.projectRef);
-    const changes = await within(OBSERVE_TIMEOUT_MS, this.ports.changes(task.threadRef, detail));
-    if (self && task.integrationOwner) {
-      const owner = this.get(task.integrationOwner);
-      const theirs = changes && owner?.threadRef && await within(OBSERVE_TIMEOUT_MS, this.ports.changes(owner.threadRef));
-      const stop = splitFallback(task, changes?.paths ?? [], owner, theirs?.paths);
-      if (stop) return stop;
-    }
-    if (!changes) return detail ? "Overlap check unavailable; carry on." : undefined;
-    const paths = changes.paths;
+    const paths = (await within(OBSERVE_TIMEOUT_MS, this.ports.changes(task.threadRef)))?.paths;
+    if (paths === undefined) return undefined;
     const id = task.taskId;
     if (paths.length === 0) return `${id} has changed no files yet.`;
-    const note = detail && await awareness(this.hub, task, changes, (order) => this.workstream(order), async (peer) =>
-      peer.threadRef && within(OBSERVE_TIMEOUT_MS, this.ports.changes(peer.threadRef, true)),
-    ).catch(() => "Overlap check unavailable; carry on.");
-    const more = paths.length > SHOWN ? `, +${paths.length - SHOWN} more` : "";
-    return `${note ? `${note}\n` : ""}${id} changes: ${paths.slice(0, SHOWN).join(", ")}${more}.`;
+    if (paths.length > SHOWN) return `${id} changes: ${paths.slice(0, SHOWN).join(", ")}, +${paths.length - SHOWN} more.`;
+    return `${id} changes: ${paths.join(", ")}.`;
   }
 
   /** Removes `text` from a task's pending message (a withdrawn steer); false once that run went out. */

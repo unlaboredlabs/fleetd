@@ -15,7 +15,7 @@ export function gitTools(repos: readonly ProjectRepo[], task?: Task): GitTools |
   if (!repo || task?.helperOf || task?.screens) return;
   const host = hostOf(repo).id;
   if (host === "github") return;
-  return { host, access: !task ? "lead" : task.kind === "write" && !task.integrationOwner ? "write" : "read" };
+  return { host, access: !task ? "lead" : task.kind === "write" ? "write" : "read" };
 }
 
 export function gitWords(host: HostId) {

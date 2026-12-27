@@ -147,7 +147,6 @@ export interface ReviewGate {
   again(change: Change): Promise<Verdict>;
   /** Whether a reviewer is at work on the Change's current patch and nothing blocks it. */
   rereview(change: Change): boolean;
-  collecting?(change: Change): boolean;
   /** Final pre-merge check: the Change's current patch still passes all review council lanes. */
   gateReady?(change: Change): boolean;
   /**
@@ -2252,7 +2251,7 @@ export class Train {
     if (moved || !batch.reviewed(inCi)) {
       const v = await this.gate.review(inCi);
       if (v.kind === "ready") inCi = this.addReviews(inCi, v.reviews) ?? inCi;
-      else if (v.kind === "blocked" || this.gate.collecting?.(inCi)) {
+      else if (v.kind === "blocked") {
         this.toReview(inCi);
         return;
       }
@@ -2596,10 +2595,6 @@ export class Train {
         this.records.endWait(change.changeId, STRANDED);
         continue;
       }
-      else if (pull.draft && this.host.frozenCandidate?.(change)) {
-        if (change.state === "queued") this.holdDraft(change, pull);
-        else if (moved) this.update(change.changeId, [change.state], current => ({ ...current, headSha: pull.head.sha.toLowerCase(), state: "queued", lastError: DRAFT }));
-      }
       else if (change.state === "queued" && pull.draft) this.holdDraft(change, pull);
       else if (inLine && conflicts(pull) && pull.base.ref === this.sync.base(repo)) {
         await conflicted(this, change, pull, `conflicts with ${pull.base.ref}, so GitHub runs no CI on it`);
@@ -2655,19 +2650,6 @@ export class Train {
       `its review's blocking findings have held it at ${short(head)} for ${BLOCKED_WAKE_MS / 60_000} min with no new push. If you dispute them, ` +
       "call `change_enqueue` for an independent recheck of all open findings. Otherwise check on its writer.";
     await this.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, text), change.workstreamId);
-  }
-
-  async startCandidateChecks(change: Change, pull: Pull): Promise<void> {
-    const base = pull.base.ref;
-    await Promise.all([
-      next.labelGate(this, change.repo, base).then(async gate => {
-        if (gate.kind !== "checks" || !gate.names.length || hasLabel(pull, NEXT_LABEL) || isHeld(pull)) return;
-        const live = this.records.get(change.changeId);
-        if (live?.headSha === change.headSha && live.patchId === change.patchId) await next.label(this, change.repo, change.prNumber, false);
-      }),
-      this.unstartedChecks(change, base),
-      batch.ownCi(this, change.repo, change, base),
-    ]);
   }
 
   /** The same 15-minute wait in line and in CI. A queued workflow may not have a check run yet. */
@@ -2870,7 +2852,7 @@ export class Train {
     for (const pull of pulls.filter((p) => !p.draft)) {
       const writer = writers.find(([, taskId, branch]) => writersBranch(taskId, branch, pull.head.ref));
       if (!writer) {
-        if (byLabel && trainLabelled(pull.labels) && !this.host.handoffBranch?.(projectRef, repo, pull.head.ref)) await this.labelReady(repo, projectRef, pull);
+        if (byLabel && trainLabelled(pull.labels)) await this.labelReady(repo, projectRef, pull);
         continue;
       }
       // A fork's PR is a person's, whatever its branch is called.
@@ -3454,9 +3436,6 @@ export class Train {
           throw err("invalid", `Could not read ${prUrl} from ${hostOf(repo).name}: ${ghMessage(error)}`, "Check the URL; the workspace reads PRs with its own `gh` login.");
         }
         this.guardBase(repo, pull.base.ref);
-        if (this.host.handoffBranch?.(projectRef, repo, pull.head.ref)) {
-          throw err("invalid", `${prUrl} is from a handoff lane.`, "Submit the combined change from the integration owner's branch.");
-        }
         const now = this.nowIso();
         const row: Change = {
           changeId: "X0",

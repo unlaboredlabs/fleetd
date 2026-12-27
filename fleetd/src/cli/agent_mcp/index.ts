@@ -13,8 +13,6 @@ import { MAX_INPUT_BYTES, validateJob } from "../../shared/jobs.ts";
 import { PC_FETCH_CHUNK_BYTES, PC_FETCH_FILE_BYTES } from "../../shared/personal_computer.ts";
 import { withSessionFile } from "../../node/actions/image.ts";
 import { VERSION } from "../../shared/version.ts";
-import { CODE_CHECKOUT } from "../../shared/lean_writer.ts";
-import { codeQuestion, codeTool } from "./code_question.ts";
 import { checkArguments } from "./check.ts";
 import { at, isObject, rustJson } from "./json.ts";
 import { browserResult, errorResult, toolResult, type ToolResult } from "./results.ts";
@@ -90,7 +88,6 @@ export interface LeadDeps {
   tmp?: string;
   /** `FLEETD_MONITOR_SOCK`: unix socket on the session host for the `monitor` tool. */
   monitorSock?: string;
-  checkout?: string;
   send: (socket: string, frame: Call) => Promise<Record<string, unknown>>;
 }
 
@@ -102,7 +99,6 @@ export const envDeps = (): LeadDeps => ({
   cwd: process.cwd(),
   tmp: process.env.TMPDIR || tmpdir(),
   monitorSock: process.env[MONITOR_SOCK_ENV],
-  checkout: process.env[CODE_CHECKOUT],
   send: (socket, frame) => sendToNode(socket, frame, NODE_TIMEOUT_MS),
 });
 
@@ -357,7 +353,6 @@ async function prepareJobFiles(call: Call, deps: LeadDeps) {
 
 async function toolCall(role: Role, params: unknown, deps: LeadDeps) {
   const name = at(params, "name");
-  if (role === "worker" && deps.checkout && name === codeTool.name) return codeQuestion(deps.checkout, at(at(params, "arguments"), "symbol"));
   let call: Call;
   try {
     call = callOf(role, typeof name === "string" ? name : "", at(params, "arguments"));
@@ -475,12 +470,9 @@ export async function handle(role: Role, message: unknown, deps: LeadDeps): Prom
     case "ping":
       result = {};
       break;
-    case "tools/list": {
-      const list = toolList(role);
-      if (role === "worker" && deps.checkout) list.tools.push(codeTool);
-      result = list;
+    case "tools/list":
+      result = toolList(role);
       break;
-    }
     case "tools/call":
       result = await toolCall(role, message.params, deps);
       break;

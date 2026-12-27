@@ -1,5 +1,4 @@
-// The factory lab's scenarios by name: what run.ts runs, each on a factory of its own (kit.ts), and what tests/compare
-// runs on a team of whatever it is pointed at.
+// run.ts runs each scenario on its own factory.
 import { agentMessages } from "./agentMessages.ts";
 import { leadWake } from "./leadWake.ts";
 import { selfHealing } from "./selfHealing.ts";

@@ -4,8 +4,8 @@
 // in app/desktop/src/shared/contracts/schema (the JSON Schemas the hub decodes calls with, kept with the apps'
 // TypeScript): /healthz, `--version` and `help`, MCP's tool list and a read of each tool below as its `<tool>.output`,
 // /app's `ready`, `snapshot` and a call's `result` as AppServerMessage, a hub event on /app after a write, and
-// `fleetd status --json`. It also prints the surface (tool names, ready's features, snapshot keys) so behaviour.ts can
-// diff two implementations. `--areas`, for a target that serves some areas and joins no machine (areas.ts): no fleet,
+// `fleetd status --json`.
+// `--areas`, for a target that serves some areas and joins no machine (areas.ts): no fleet,
 // and the output check is made of exactly the tools the target lists, on a team seeded through them; /app is checked on
 // that team with no machine (areasApp), and the CLI's rows are skipped. Exit 0 when every check passed.
 import fs from "node:fs";
@@ -77,7 +77,6 @@ const commandCheck = (name: string, run: () => string, pass: (out: string) => bo
 };
 
 const { name, bin, target } = await openTarget();
-const surface: Record<string, unknown> = {};
 /** The read-only tools /app's call is made with under --areas, the first one listed; else any listed read that needs nothing. */
 const APP_READS = ["fleetd_status", "hub_info", "people_list"];
 /**
@@ -93,10 +92,8 @@ const areasApp = async (team: Team) => {
   try {
     const ready = await app.next((x) => x.t === "ready" || x.t === "error", 15_000);
     valid("/app ready decodes as AppServerMessage", appFrame, ready.frame);
-    surface.readyFeatures = [...((ready.frame.features as Array<string> | undefined) ?? [])].sort();
     const snapshot = await app.next((x) => x.t === "snapshot", 15_000);
     valid("/app snapshot decodes as AppServerMessage", appFrame, snapshot.frame);
-    surface.snapshotKeys = Object.keys(snapshot.frame).sort();
     const cursor = Number(snapshot.frame.cursor);
     const caught = await app.next((x) => x.t === "event" && Number(x.seq) >= cursor, 15_000, 0).then(
       () => true,
@@ -107,7 +104,6 @@ const areasApp = async (team: Team) => {
     record(`/app events from 0 reach the snapshot's cursor ${cursor}`, caught || cursor === 0, `${events.length} event frames, the last seq ${last}`);
     const badEvents = events.filter((x) => !appFrame(x.frame));
     record(`every /app event frame decodes (${events.length} frames)`, badEvents.length === 0, badEvents.map((x) => String(x.frame.type)).join(", "));
-    surface.eventTypes = [...new Set(events.map((x) => x.frame.type as string))].sort();
 
     const read = APP_READS.map((name) => listed.find((t) => t.name === name)).find((t) => t !== undefined) ??
       listed.find((t) => t.annotations?.readOnlyHint === true && (t.inputSchema.required ?? []).length === 0 && toolOutput(t.name) !== undefined);
@@ -153,7 +149,6 @@ await (has("--areas") ? areas() : withFleet(path.join(scratch(`ct-${name}`), "f"
 
   // Every tool the schema knows the hub answers, and a read of each below decodes as its output type.
   const listed = await fleet.toolNames();
-  surface.mcpTools = listed;
   record("MCP tools/list answers", listed.length > 0, `${listed.length} tools`);
   const since = new Date(Date.now() - 86_400_000).toISOString();
   const reads: Array<[string, Record<string, unknown>]> = [
@@ -203,10 +198,8 @@ await (has("--areas") ? areas() : withFleet(path.join(scratch(`ct-${name}`), "f"
   const app = connectApp(f.hubUrl, fleet.humanKey, { deflate: true });
   const ready = await app.next((x) => x.t === "ready" || x.t === "error", 15_000);
   valid("/app ready decodes as AppServerMessage", appFrame, ready.frame);
-  surface.readyFeatures = [...((ready.frame.features as Array<string> | undefined) ?? [])].sort();
   const snapshot = await app.next((x) => x.t === "snapshot", 15_000);
   valid("/app snapshot decodes as AppServerMessage", appFrame, snapshot.frame);
-  surface.snapshotKeys = Object.keys(snapshot.frame).sort();
   const result = await app.call("fleetd_status", {});
   record("/app call fleetd_status answers a result", result.ok, JSON.stringify(result.frame).slice(0, 300));
   valid("/app result decodes as AppServerMessage", appFrame, result.frame);
@@ -220,7 +213,6 @@ await (has("--areas") ? areas() : withFleet(path.join(scratch(`ct-${name}`), "f"
   const event = await app.next((x) => x.t === "event", 15_000, before).catch(() => undefined);
   record("/app hears a hub event after a write", event !== undefined, event === undefined ? "no event frame in 15 s" : undefined);
   if (event !== undefined) valid("/app event decodes as AppServerMessage", appFrame, event.frame);
-  surface.eventTypes = [...new Set(app.frames.filter((x) => x.frame.t === "event").map((x) => (x.frame as Frame).type as string))].sort();
   const bad = app.frames.filter((x) => !appFrame(x.frame));
   record(`every /app frame decodes (${app.frames.length} frames)`, bad.length === 0, bad.map((x) => x.frame.t).join(", "));
   app.close();
@@ -235,7 +227,7 @@ await (has("--areas") ? areas() : withFleet(path.join(scratch(`ct-${name}`), "f"
 
 const failed = checks.filter((c) => !c.ok);
 const out = arg("--json");
-if (out !== undefined) fs.writeFileSync(out, `${JSON.stringify({ impl: name, bin, checks, surface }, null, 2)}\n`);
+if (out !== undefined) fs.writeFileSync(out, `${JSON.stringify({ impl: name, bin, checks }, null, 2)}\n`);
 const skipped = checks.filter((c) => c.skipped !== undefined).length;
 console.log(`${checks.length - failed.length - skipped} of ${checks.length} contract checks passed${skipped === 0 ? "" : `, ${skipped} skipped`}`);
 process.exitCode = failed.length === 0 ? 0 : 1;

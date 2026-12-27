@@ -39,8 +39,6 @@ const PRUNED_AT_ONCE = 25;
  * this port doesn't use (an MCP role, skills, a Claude account) are kept as the Rust node wrote them. */
 export type SessionLocal = {
   gitTools?: GitTools;
-  /** Written by the node's benchmark, which is gone: a row that has it is an ordinary session's. */
-  bench?: unknown;
   cwd: string;
   addDirs: string[];
   configDir: string;

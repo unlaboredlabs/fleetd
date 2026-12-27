@@ -69,8 +69,8 @@ export async function pullRequest(tasks: Tasks, caller: LeadCaller, id: string, 
   return agentPullRequest(task, repos, order.startedBy?.name, input, {
     host: repo => taskHost(train, repo),
     locks: hub.area("pull_request_locks", () => new Locks()),
-    pushed: async () => (await tasks.ports.changes(thread, false, true))?.pushed,
-    resumeAutoPush: async branch => { await tasks.ports.changes(thread, false, false, branch); },
+    pushed: async () => (await tasks.ports.changes(thread, true))?.pushed,
+    resumeAutoPush: async branch => { await tasks.ports.changes(thread, false, branch); },
     authorize(repo) {
       requireOrderAccount(hub, r, task.workstreamId);
       const now = current();

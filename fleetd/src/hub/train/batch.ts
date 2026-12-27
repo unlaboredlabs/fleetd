@@ -53,7 +53,7 @@ export function ownChecks(runs: CheckRun[], statuses: CommitStatus[], fast: Fast
 
 /** A check that failed on a PR's own head, with its log (the run's page, the status's target). */
 export type Red = { name: string; url?: string };
-type HeadChecks = { why?: string; red: Red[]; pending?: boolean; empty?: boolean };
+type HeadChecks = { why?: string; red: Red[]; empty?: boolean };
 
 /** `ownChecks`, with the checks of it that failed. */
 function ownVerdict(runs: CheckRun[], statuses: CommitStatus[], fast: Fast | undefined, batch: string[]): HeadChecks {
@@ -72,7 +72,7 @@ function ownVerdict(runs: CheckRun[], statuses: CommitStatus[], fast: Fast | und
     else missing.push(name);
   }
   const running = judged.filter((r) => r.status !== "completed").map((r) => r.name);
-  if (red.length > 0) return { why: `its own head's ${named(red.map((r) => r.name))} failed`, red, pending: running.length > 0 || missing.length > 0 };
+  if (red.length > 0) return { why: `its own head's ${named(red.map((r) => r.name))} failed`, red };
   if (running.length > 0) return { why: `its own head's ${named(running)} still running`, red };
   if (missing.length > 0) return { why: `its own head hasn't reported ${named(missing)} yet`, red };
   return { red };
@@ -382,10 +382,6 @@ export async function ownCiRed(t: Train, repo: string, change: Change, base: str
     }
   }
   const verdict = ownVerdict(runs, statuses, fast, must);
-  if (workflows.label.length && t.gate.collecting?.(change)) {
-    const label = next.labelled(t, repo, change.prNumber, t.nextLabels.labelled.get(repo)?.has(change.prNumber) ?? false);
-    if (next.unprovenSkips(runs, { label, gate: { kind: "checks", names: workflows.label } }).length) verdict.pending = true;
-  }
   // Still running, none failed: a check GitHub left pending under a finished run goes again (`rerunStale`).
   const judged = ownJudged(runs, fast, batch);
   if (verdict.why !== undefined && !judged.some(isRed)) {
@@ -465,7 +461,6 @@ export async function sweepScratch(t: Train, repo: string): Promise<void> {
 export function rereviewing(t: Train, change: Change): boolean {
   return (
     change.state === "reviewing" &&
-    !t.gate.collecting?.(change) &&
     !t.overdueReview(change) &&
     change.patchId !== undefined &&
     change.reviews.some((r) => r.blocking === 0 && (r.patchId !== change.patchId || r.prHeadSha !== change.headSha)) &&

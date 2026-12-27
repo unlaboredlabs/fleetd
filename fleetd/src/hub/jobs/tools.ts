@@ -1,4 +1,3 @@
-import { ToolError } from "../../shared/errors.ts";
 import { requireRole } from "../api/grants.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Registry } from "../api/registry.ts";
@@ -14,7 +13,6 @@ export function register(tools: Registry): void {
   });
   tools.add("job_show", (hub, caller, input) => {
     requireRole(caller, "read", input.projectRef.machineId);
-    if (input.benchAfter !== undefined) throw new ToolError("invalid", "Bench jobs are gone. Look the job up without benchAfter.");
     return { job: jobs(hub).show(input.projectRef, "jobId" in input ? input.jobId : undefined, "attemptRef" in input ? input.attemptRef : undefined) };
   });
   tools.add("job_list", (hub, caller, { projectRef }) => {

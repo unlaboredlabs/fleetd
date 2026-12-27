@@ -1,37 +1,14 @@
 # tests/compare
 
-Black-box tests and benchmarks of fleetd builds: each one a binary given by `FLEETD_BIN` (or `--bin`, by default
-`fleetd/dist/fleetd` from `bun run compile`), started and measured from outside, so two builds (main and a branch, say)
-run the same scripts side by side. Nothing here changes how fleetd behaves.
+Use Node 24 and Bun. Run `npm ci` here and in `tests/lab`. For a local hub, run `bun run compile` in
+`fleetd/` first. The default binary is `fleetd/dist/fleetd`. Override it with `--bin` or `FLEETD_BIN`.
 
-The behaviour suites run against a target: an address, and a way to make a team there (`target.ts`). A hub of the
-build, started on a home of its own, is the target unless `--target` gives another (see Targets below).
+- `node contract.ts` checks app frames and tool answers against `app/desktop/src/shared/contracts/schema`.
+- `node isolation.ts --two-hubs` checks the two-team cases by calling tools with one team's key and the
+  other team's ids. Use `--target` for a service that hosts both teams.
 
-Setup, once: `npm ci` here and in `tests/lab` (the factory lab's kit is the fleet every bench starts); for the
-desktop QA, `pnpm install && pnpm qa:build` in `app/desktop`. Node 24 and Bun.
-
-| script | what | writes |
-|---|---|---|
-| `node behaviour.ts [--impl <name>[=<bin>]]… [--target <module>]` | the factory lab's scenarios, fleetd's black-box tests (`fleetd/test/blackbox`, the session host's), `contract.ts` and `isolation.ts`, pass/fail side by side, and what one surface (MCP tools, `ready`'s features, snapshot keys) has that the other lacks. A skipped row says why, and the last line counts them | `behaviour.json` |
-| `node factory.ts <scenario>` | one factory lab scenario (`tests/lab/factory`), its node joined to a team of the target | (part of behaviour) |
-| `node contract.ts [--areas]` | every frame and tool answer the apps read, checked against `app/desktop/src/shared/contracts/schema` | (part of behaviour) |
-| `node isolation.ts [--two-hubs] [--areas]` | the two-team cases: every tool that takes an id, called with one team's key and another team's ids | (part of behaviour) |
-| `node desktop.ts` | the desktop app's QA build on a live hub of the binary: 20 screens (QA's own state, liveness and DOM checks), a chat answered by the lead, a spawned writer in the agents panel | `desktop.json` |
-| `node build.ts [--jobs N]` | clean and one-file-edit build, check and test times, and the test suite's run, from `impls.json`, on N pinned CPUs (default 2) | `build-j<N>.json` |
-| `node bench.ts [size startup hub-ready idle sessions fanout sql weaknet]` | the runtime numbers (each bench's header comment says how it measures) | `<bench>.json` |
-| `node soak.ts [--minutes 60]` | an hour of steady work: serving stalls over 100 ms, RSS growth, CPU | `soak.json` |
-| `node report.ts <a> <b> --out report.md` | two result sets as one markdown table | |
-
-`--impl <name>` names the results directory (`results/<name>/`, default `bun`); its binary is `impls.json`'s `bin`
-unless `--bin` or `FLEETD_BIN` gives one. `--out <dir>` (or `COMPARE_OUT`) writes results elsewhere.
-
-Rules the scripts keep, and a run by hand should too:
-
-- Every hub is a throwaway: its own `FLEETD_HOME`, HOME and port under `$TMPDIR/fleetd-compare/`, never the real hub or
-  its database. `bench.ts sql` fills a hub that a bench run just made, never a copy of a real one.
-- Processes are stopped by the PID captured at spawn, never by name.
-- Builds run on the same N CPUs (`taskset`), and every row records N. Numbers only compare within one machine and one
-  load: each result records the load average.
+Each local hub has its own home, port and data under `$TMPDIR/fc/`. The suite stops each process by the PID
+it captured at launch. Both checks accept `--json <file>` to save their results.
 
 ## Targets
 
@@ -41,20 +18,18 @@ optional `seed`. That is all the suites ask of what they run against: the factor
 `enrol`, and every call is made with a key from `key`.
 
 - `hubBuild.ts` is the target the scripts always had: a hub of the build on a home of its own. It makes one team.
-- `--target <module>` (or `COMPARE_TARGET`) runs `behaviour.ts`, `factory.ts`, `contract.ts` and `isolation.ts` against
+- `--target <module>` (or `COMPARE_TARGET`) runs `contract.ts` and `isolation.ts` against
   what the module makes instead. Its default export is given the build under test and returns the target:
 
   ```ts
   // hosted.ts, in the service's own repo. The scripts run from a checkout of this one:
-  //   node tests/compare/behaviour.ts --impl hosted --target ../hosted/hosted.ts
+  //   node tests/compare/contract.ts --impl hosted --target ../hosted/hosted.ts
   import type { MakeTarget } from "../fleetd/tests/compare/hubBuild.ts";
   const make: MakeTarget = ({ name, bin }) => ({ name: "hosted", teams: Infinity, team: async (dir) => …, close: async () => … });
   export default make;
   ```
 
-  The node that joins a team, and the CLI, are still the build's (`--bin`). The black-box tests start hubs of the
-  binary themselves, so with `--target` their row is skipped. The benches (`bench.ts`, `soak.ts`, `desktop.ts`) measure
-  a hub process and stay on the hub build.
+  The node that joins a team and the CLI still come from the local binary.
 
 ### Areas only
 
@@ -115,7 +90,6 @@ node isolation.ts --target ../../../service/target.ts --areas
 node contract.ts --target ../../../service/target.ts --areas
 ```
 
-`behaviour.ts --areas` passes the flag on and skips the factory rows; it still wants a binary.
 `fleetd/test/compare/areas.test.ts` proves the mode on stand-ins listing only the decisions tools, and only the people tools.
 `fleetd/test/compare/areas_hub.test.ts` runs the seeds and the whole contract on the open hub itself (every module's
 tools over `/mcp`, in fleetd's own test run, with stand-ins for the hub's own `gh` and for GitHub), so a seed the hub refuses, a tool
