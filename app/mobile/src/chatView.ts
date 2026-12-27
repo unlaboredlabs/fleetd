@@ -2,10 +2,9 @@
 // are cards (a pull request, a checklist, a table, a chart, an ask with its buttons, a file, a share link's preview; a diff or clip is for the desktop,
 // said in words). Messages from one side in a burst group, tight; a time line goes over a group once time passed;
 // and the desktop's turn line shows while the lead works. Pure, so it is unit-tested.
-import { botLine, connectAsk, type ConnectAsk, CONNECTS, isArchived, emptyChat, greeting, holds, openWindow, pageWindow, proposal, questionParts, windowJoins, workedFor, type Chat, type ChatHistoryOutput, type ChatItem, type ChatMessage, type ChatWindow, type HubError, type ProjectSummary } from "./desktop";
+import { botLine, connectAsk, type ConnectAsk, CONNECTS, isArchived, emptyChat, greeting, holds, openWindow, pageWindow, proposal, questionParts, streamWords as unmarked, windowJoins, workedFor, type Chat, type ChatHistoryOutput, type ChatItem, type ChatMessage, type ChatWindow, type HubError, type ProjectSummary } from "./desktop";
 import { fenceView, parseMarkdown, previewText, UNSHOWN } from "./markdown";
 import { keyOf } from "./projectKey";
-import { streamWords as unmarked } from "../../../fleetd/src/shared/chat_markers";
 
 /** What a chat offers to say first: about its code once a repo of it has a remote, else (and in Simple view) not. */
 export const chatStarters = (bot: Pick<ProjectSummary, "repos" | "simpleMode"> | undefined): readonly string[] =>
