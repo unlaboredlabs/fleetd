@@ -2875,6 +2875,11 @@
           "type": "string"
         },
         {
+          "const": "project.access",
+          "description": "Who may see the bot changed: it was limited to chosen people, opened to everyone, or its people changed;\n`data` is `people::ProjectAccessData`. A snapshot follows to each app whose bots changed.",
+          "type": "string"
+        },
+        {
           "const": "project.clone_progress",
           "description": "A clone `project_add` accepted is running: `data` is `CloneProgressData`. Throttled; never stored past the\nevent log's own retention.",
           "type": "string"

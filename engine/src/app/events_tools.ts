@@ -1,14 +1,18 @@
 // The event tools (the hub's api/tools.ts): `events_wait` long-polls the team's events, `events_list` pages back
-// through one project's. Both leave out what the key may not read, as the app's stream does.
+// through one project's. Both leave out what the key may not read, and events of a bot hidden from whoever is looking,
+// as the app's stream does.
 //
 // The hub's wait sleeps on its log's in-memory listeners. Here a wait reads the rows in short transactions and
 // sleeps between them on the instance's wake (`Waits`), which the events' NOTIFY rings for the team; it holds no
 // transaction while it sleeps.
 import type { EventsListInput, EventsListOutput, EventsWaitInput, EventsWaitOutput, HubEvent } from "fleetd/contracts";
 import type { Clock } from "fleetd/shared/clock";
-import { type Caller, type Db, requireRole, type Tx } from "../area.ts";
+import { type Caller, type Db, requireRole, together, type Tx } from "../area.ts";
 import { waitingFor } from "../chat/cards.ts";
 import { sharedEvents } from "../chat/memory_events.ts";
+import { aboutBots, shows } from "../event_bots.ts";
+import { type Hidden, hiddenHere } from "../hidden.ts";
+import { botKey, byKey, bySystem, viewing } from "../viewer.ts";
 import { head, someoneElses, visible } from "./channel.ts";
 
 const PAGE = 100;
@@ -35,6 +39,16 @@ async function page(tx: Tx, after: number, types: string[] | undefined, machineI
   const cursor = more ? (events[PAGE - 1]?.seq ?? after) : Math.max(after, top, events.at(-1)?.seq ?? 0);
   return { events, cursor, more };
 }
+
+/** Those of `events` that whoever `hidden` is hidden from may be told of (`seesAll`: src/event_bots.ts `aboutBots`). */
+async function shownOf(tx: Tx, events: HubEvent[], hidden: Hidden, seesAll: boolean): Promise<HubEvent[]> {
+  if (hidden.bots.size === 0 || events.length === 0) return events;
+  const about = await aboutBots(tx, events, seesAll);
+  return events.filter((event) => shows(about.get(event.seq), hidden));
+}
+
+/** Whose bot an event is takes seeing every bot: what is found is only used to leave events out. */
+const everyBot = bySystem("which bots a page of events is about, to leave out those the reader doesn't see");
 
 /** A wake armed before a read: rung by the team's next notice, the instance's stop, or `wait`'s time. */
 export type Wake = { readonly rung: Promise<void>; ring(): void };
@@ -94,11 +108,14 @@ export async function eventsWait(db: Db, waits: Waits, team: string, caller: Cal
   for (;;) {
     const remaining = Math.max(0, deadline - clock.now());
     const wake = waits.arm(team);
-    const read = await db.transaction(team, async (tx) => {
-      const found = await page(tx, cursor, input.types, input.machineId);
-      const shared = await sharedEvents(found.events, (load) => load(tx));
-      return { ...found, shown: shared.filter((event) => visible(caller, event)).map((event) => waitingFor(caller, event)) };
-    });
+    const found = await viewing(byKey(caller), () => db.transaction(team, async (tx) => {
+      const [read, hidden] = await together(page(tx, cursor, input.types, input.machineId), hiddenHere(tx));
+      const shared = await sharedEvents(read.events, (load) => load(tx));
+      return { ...read, hidden, shown: shared.filter((event) => visible(caller, event)) };
+    }));
+    const { hidden } = found;
+    const left = hidden.bots.size === 0 ? found.shown : await viewing(everyBot, () => db.transaction(team, (tx) => shownOf(tx, found.shown, hidden, true)));
+    const read = { ...found, shown: left.map((event) => waitingFor(caller, event)) };
     cursor = Math.max(cursor, read.cursor);
     if (read.shown.length > 0 || (remaining === 0 && !read.more) || waits.stopped) {
       wake.ring();
@@ -122,21 +139,24 @@ export async function eventsList(tx: Tx, caller: Caller, input: EventsListInput)
   // never deleted from chat_messages; normal messages and open held-memory waits excluded).
   const wantLegacySystem = types !== undefined && types.includes("chat.activity") && !types.includes("chat.message");
   const list = tx.array([...new Set(types)], "text");
+  const hidden = await hiddenHere(tx);
+  // A bot that is hidden has no events of its own, as one that doesn't exist.
+  const seen = !hidden.bots.has(botKey(r));
   // A page of hidden rows must not strand older, shared Activity without a usable `before` cursor.
   const events: HubEvent[] = [];
   for (;;) {
     const projectRows = types === undefined
-      ? tx`select seq, type, data from events where machine_id = ${r.machineId} and project_id = ${r.projectId} and seq < ${before}::bigint
+      ? tx`select seq, type, data from events where ${seen} and machine_id = ${r.machineId} and project_id = ${r.projectId} and seq < ${before}::bigint
           order by seq desc limit ${limit + 1}`
       : tx`select hit.seq, hit.type, hit.data from unnest(${list}) as requested(type)
           cross join lateral (
-            select seq, type, data from events where machine_id = ${r.machineId} and project_id = ${r.projectId}
+            select seq, type, data from events where ${seen} and machine_id = ${r.machineId} and project_id = ${r.projectId}
               and type = requested.type and seq < ${before}::bigint order by seq desc limit ${limit + 1}
           ) hit`;
     const rows = await tx<Row[]>`
       (${projectRows})
       union all
-      (select e.seq, e.type, e.data from events e where ${wantLegacySystem} and e.machine_id = ${r.machineId} and e.project_id = ${r.projectId} and e.seq < ${before}::bigint
+      (select e.seq, e.type, e.data from events e where ${wantLegacySystem && seen} and e.machine_id = ${r.machineId} and e.project_id = ${r.projectId} and e.seq < ${before}::bigint
           and e.type = 'chat.message' and e.data #>> '{data,author}' = 'system'
           and coalesce(e.data #>> '{data,message,remembered,hold}', '') <> 'waiting'
           and not exists (
@@ -150,7 +170,7 @@ export async function eventsList(tx: Tx, caller: Caller, input: EventsListInput)
       (select seq, type, data from events where ${input.hubWide === true} and machine_id is null and project_id is null and seq < ${before}::bigint
         and (${types === undefined} or type = any(${list})) order by seq desc limit ${limit + 1})
       order by seq desc limit ${limit + 1}`;
-    const page = rows.map(numbered).filter((e) => !someoneElses(caller, e));
+    const page = (await shownOf(tx, rows.map(numbered), hidden, false)).filter((e) => !someoneElses(caller, e));
     const shared = await sharedEvents(page, (load) => load(tx), wantLegacySystem);
     for (const event of shared) events.push(waitingFor(caller, event));
     if (events.length > limit || rows.length <= limit) return { events: events.slice(0, limit), more: events.length > limit };

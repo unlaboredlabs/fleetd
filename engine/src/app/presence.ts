@@ -11,6 +11,7 @@
 import type { ProjectRef } from "fleetd/contracts";
 import { isoMs } from "fleetd/hub/store/time";
 import { allows, append, type Caller, type Tx } from "../area.ts";
+import { seen } from "../hidden.ts";
 import { personUsed } from "../plugs/frame.ts";
 
 /** What one frame covers: the minute before it. */
@@ -20,14 +21,14 @@ export const MIN_MS = 50_000;
 
 /**
  * One `presence` frame. Only a human key's focused minute with input, on a project the team has on that machine
- * and the key may read, is recorded; the frame is never answered. Whether it was recorded.
+ * and the key may read (and whoever is looking may see), is recorded; the frame is never answered. Whether it was recorded.
  */
 export async function record(tx: Tx, caller: Caller, focused: boolean, input: boolean, project: ProjectRef | undefined, now: number): Promise<boolean> {
   if (!focused || !input || caller.kind !== "human") return false;
   // The workspace in use by its person, whichever screen is on, at most once a minute.
   if (caller.person) await personUsed(tx, caller.person.personId, now, MIN_MS);
   if (!project || !allows(caller, "read", project.machineId)) return false;
-  const known = await tx`select 1 from projects where machine_id = ${project.machineId} and project_id = ${project.projectId}`;
+  const known = await tx`select 1 from projects where machine_id = ${project.machineId} and project_id = ${project.projectId} and ${seen(tx, project.machineId, project.projectId)}`;
   if (known.length === 0) return false;
   await tx`delete from app_presence where last_ms < ${now - WINDOW_MS} and key_id <> ${caller.keyId}`;
   // The key's row exists before it is locked, so a first frame taken by two instances at once counts once.

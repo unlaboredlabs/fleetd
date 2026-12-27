@@ -23,20 +23,21 @@ import { isoMs } from "fleetd/hub/store/time";
 import type { Clock } from "fleetd/shared/clock";
 import { ToolError } from "fleetd/shared/errors";
 import { allows, append, type Call, type Caller, projectExists, requireRole, together, type Tx, unknownProject } from "../area.ts";
+import { onBot, seen } from "../hidden.ts";
 import { peopleWhoCanSeeMachine, personCanSeeMachine } from "../keys/index.ts";
 
 const same = (a: ProjectRef, b: ProjectRef) => a.machineId === b.machineId && a.projectId === b.projectId;
 
 type PersonRow = { person_id: string; name: string; avatar: string | null; removed_ms: string | null };
 
-/** Active people on this team who can see `r`: not removed, with at least one live human key reading `r.machineId`. */
+/** Active people on this team who can see `r`: not removed, on it when it is limited, with at least one live human key reading `r.machineId`. */
 export async function peopleWhoCanSee(tx: Tx, r: ProjectRef): Promise<ChatMentionablePerson[]> {
   const allowed = await peopleWhoCanSeeMachine(tx, r.machineId);
   if (allowed.size === 0) return [];
   const rows = await tx<PersonRow[]>`
     select p.person_id, p.name, a.avatar, p.removed_ms
     from people p left join person_avatars a on a.team_id = p.team_id and a.person_id = p.person_id
-    where p.removed_ms is null order by p.created_ms, p.person_id`;
+    where p.removed_ms is null and ${onBot(tx, tx`p.person_id`, r)} order by p.created_ms, p.person_id`;
   return rows
     .filter((row) => allowed.has(row.person_id))
     .map(
@@ -50,7 +51,8 @@ export async function peopleWhoCanSee(tx: Tx, r: ProjectRef): Promise<ChatMentio
 
 /** Whether `personId` is an active person on this team who can see `r`. */
 export async function personCanSee(tx: Tx, personId: PersonId, r: ProjectRef): Promise<boolean> {
-  return await personCanSeeMachine(tx, personId, r.machineId);
+  const [machine, [on]] = await together(personCanSeeMachine(tx, personId, r.machineId), tx<{ on: boolean }[]>`select ${onBot(tx, personId, r)} as on`);
+  return machine && on?.on === true;
 }
 
 type MentionableBotRow = {
@@ -62,7 +64,7 @@ type MentionableBotRow = {
   avatar_shape: string | null;
 };
 
-/** Other non-archived bots on this team `caller` may write to, sorted by title. */
+/** Other non-archived bots on this team that whoever is looking sees and `caller` may write to, sorted by title. */
 export async function mentionableBots(tx: Tx, caller: Caller, r: ProjectRef): Promise<ChatMentionableBot[]> {
   const rows = await tx<MentionableBotRow[]>`
     select p.machine_id, p.project_id, p.data ->> 'title' as title,
@@ -70,7 +72,7 @@ export async function mentionableBots(tx: Tx, caller: Caller, r: ProjectRef): Pr
     from projects p
     left join project_settings s on s.team_id = p.team_id and s.machine_id = p.machine_id and s.project_id = p.project_id
     left join project_avatars a on a.team_id = p.team_id and a.machine_id = p.machine_id and a.project_id = p.project_id
-    where s.archived_ms is null
+    where s.archived_ms is null and ${seen(tx, tx`p.machine_id`, tx`p.project_id`)}
       and not (p.machine_id = ${r.machineId} and p.project_id = ${r.projectId})
       and not exists (
         select 1 from repos rp
@@ -111,7 +113,7 @@ export type ResolvedMentions = {
 /**
  * Validates and resolves structured `mentions` on `chat_send` before anything is stored:
  * - Only a person (`author === "human"`) may mention bots or teammates.
- * - Each `@bot` must exist, not be `r` itself, not be archived, and be operable by `caller`.
+ * - Each `@bot` must exist (one hidden from the writer doesn't, to them), not be `r` itself, not be archived, and be operable by `caller`.
  * - Each `@person` must be an active person on this team who can see `r`.
  */
 export async function resolveMentions(
@@ -144,7 +146,7 @@ export async function resolveMentions(
         select p.data ->> 'title' as title, s.archived_ms
         from projects p
         left join project_settings s on s.team_id = p.team_id and s.machine_id = p.machine_id and s.project_id = p.project_id
-        where p.machine_id = ${botRef.machineId} and p.project_id = ${botRef.projectId}`;
+        where p.machine_id = ${botRef.machineId} and p.project_id = ${botRef.projectId} and ${seen(tx, tx`p.machine_id`, tx`p.project_id`)}`;
       if (!target) {
         throw new ToolError("not_found", `No bot ${botRef.projectId} on ${botRef.machineId}.`, "Pick a bot from chat_mentions.");
       }

@@ -635,6 +635,9 @@
         "project.add_failed": {
           "$ref": "#/$defs/ProjectAddFailedData"
         },
+        "project.access": {
+          "$ref": "#/$defs/ProjectAccessData"
+        },
         "project.added": {
           "$ref": "#/$defs/ProjectAddedData"
         },
@@ -796,6 +799,7 @@
         "pr.merged",
         "pr.merged_outside",
         "project.add_failed",
+        "project.access",
         "project.added",
         "project.clone_progress",
         "project.fetch_failed",
@@ -989,6 +993,23 @@
       "required": [
         "change",
         "person"
+      ],
+      "type": "object"
+    },
+    "ProjectAccessData": {
+      "description": "`project.access`: who may see the bot changed. An app needs to do nothing with it: a snapshot follows on its own to\neveryone whose bots changed.",
+      "properties": {
+        "limited": {
+          "description": "For chosen people; false: open to everyone.",
+          "type": "boolean"
+        },
+        "projectRef": {
+          "$ref": "defs.json#/$defs/ProjectRef"
+        }
+      },
+      "required": [
+        "limited",
+        "projectRef"
       ],
       "type": "object"
     },
