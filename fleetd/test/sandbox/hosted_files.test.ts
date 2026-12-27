@@ -117,6 +117,34 @@ test("both directions save every steady file while a build creates and removes f
   expect(sh(cwd, "cat a another tracked zz")).toBe("first\nnew\nedited\nchanged");
 });
 
+test("a save keeps every steady file while a build continuously replaces eight temporary files", async () => {
+  const cwd = join(tmp, "churn");
+  const root = join(tmp, "box-churn");
+  const there = root + cwd;
+  const opts = { cwd, root, session: "churn", env: ENV };
+  sh(tmp, `git init -q -b main ${cwd}`);
+  sh(cwd, "echo original > tracked && git add tracked && git commit -qm base");
+  const base = await syncIn(local, opts);
+  for (let i = 0; i < 100; i++) writeFileSync(join(there, `a${i}`), `stable ${i}`);
+  const build = Bun.spawn([process.execPath, "-e", `
+    import { writeFileSync, unlinkSync } from "node:fs";
+    for (let i = 0; ; i++) {
+      writeFileSync("z" + i + ".bun-build", "");
+      if (i >= 8) unlinkSync("z" + (i - 8) + ".bun-build");
+      if (i === 8) console.log("ready");
+    }
+  `], { cwd: there, stdout: "pipe" });
+  try {
+    expect((await build.stdout.getReader().read()).done).toBe(false);
+    await syncOut(local, { ...opts, base });
+    expect(build.exitCode).toBeNull();
+  } finally {
+    build.kill();
+    await build.exited;
+  }
+  for (let i = 0; i < 100; i++) expect(readFileSync(join(cwd, `a${i}`), "utf8")).toBe(`stable ${i}`);
+});
+
 test("an unreadable file fails the save and comes back on the next try", async () => {
   const cwd = join(tmp, "unreadable");
   const root = join(tmp, "box-unreadable");

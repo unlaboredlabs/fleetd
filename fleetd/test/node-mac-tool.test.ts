@@ -152,19 +152,20 @@ test("a Mac job runs in a home of the agent's own, never the Mac's person's", as
   expect(readFileSync(join(home, ".ledgerapp", "ledger.db"), "utf8")).toBe("a dev run\n");
 }, 30_000);
 
-test("a Mac push stops with git's error if a file vanishes on all five tries", async () => {
+test("a Mac push still reports an unreadable file when a build file vanishes on every scan", async () => {
   const { client, wt } = setup();
   writeFileSync(join(wt, "z1"), "building\n");
+  writeFileSync(join(wt, "zz"), "draft\n", { mode: 0 });
   writeFileSync(join(wt, ".git/info/attributes"), "app.txt filter=build\n");
-  const clean = "echo try >> .git/tries; if [ -e z1 ]; then mv z1 z2; else mv z2 z1; fi; cat";
+  const clean = "if [ -e z1 ]; then mv z1 z2; else mv z2 z1; fi; cat";
   expect(Bun.spawnSync(["git", "-C", wt, "config", "filter.build.clean", clean]).exitCode).toBe(0);
   const push = () => client.call("t1", wt, { step: "push" });
-  await expect(push()).rejects.toThrow("unable to stat 'z1': No such file or directory");
-  expect(readFileSync(join(wt, ".git/tries"), "utf8")).toBe("try\n".repeat(5));
+  await expect(push()).rejects.toThrow("Permission denied");
   expect(existsSync(join(wt, ".git/index"))).toBe(false);
-  expect(Bun.spawnSync(["git", "-C", wt, "config", "--unset", "filter.build.clean"]).exitCode).toBe(0);
+  await files.chmod(join(wt, "zz"), 0o600);
   const { folder } = await push() as { folder: string };
   expect(readFileSync(join(folder, "app.txt"), "utf8")).toBe("v1\n");
+  expect(readFileSync(join(folder, "zz"), "utf8")).toBe("draft\n");
 });
 
 test("a Mac pull across volumes stages the file beside its destination and replaces it atomically", async () => {
