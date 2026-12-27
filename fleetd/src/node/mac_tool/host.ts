@@ -61,7 +61,7 @@ import {
 } from "./protocol.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
 import { type JobSpec, masker, type Rm } from "./job.ts";
-import { endPrograms, foldersOf, leftBy, type Program } from "./leftovers.ts";
+import { endPrograms, foldersOf, inUse, leftBy, type Program } from "./leftovers.ts";
 import { clearOutput, emptyLogs, outputOf, REBUILDABLE_CACHES, removeEndedFolder, SIMULATOR_LOGS } from "./output.ts";
 import { BUILD_ROOM, FLOOR, freeBytes, JOB_ENV, LOW_FREE, readHolders } from "./disk.ts";
 
@@ -732,7 +732,7 @@ export class Host {
   cacheHome: string | undefined;
   /** The programs running on the Mac (leftovers.ts); only set on the agents' Mac. */
   programs: (() => Promise<Program[]>) | undefined;
-  /** Programs in an ended agent's folder that may be someone else's, each logged once. */
+  /** Programs an ended agent may have left that stay, as they may be someone else's or are in use, each logged once. */
   private readonly leftAlone = new Set<string>();
   inspectGradle = inspectMac;
   listOpenFiles = () => inspectMac(["/usr/sbin/lsof", "-nP", "-Fn0"]);
@@ -1334,7 +1334,7 @@ export class Host {
   }
 
   /** After slow simulator and artifact pruning, return the quiet folders for the hub to recheck one at a time. */
-  async prepareEnded(tasks: string[], now = Date.now(), ciBuilds: string[] = []): Promise<string[]> {
+  async prepareEnded(tasks: string[], now = Date.now(), ciBuilds: string[] = [], leftBehind = false): Promise<string[]> {
     this.ready.clear();
     await Promise.all([...this.removing.values()].map((removal) => removal.promise));
     const busy = this.busy();
@@ -1356,7 +1356,7 @@ export class Host {
       if (this.prunedEnded.size > 5000) this.prunedEnded.clear();
       for (const t of allEnded) this.prunedEnded.add(t);
     }
-    if (tasks.length) names.push(...(await this.leftBehind(new Set(tasks), now)).filter((name) => !names.includes(name)));
+    if (leftBehind) names.push(...(await this.leftBehind(new Set(tasks), now)).filter((name) => !names.includes(name)));
     for (const name of names) this.ready.add(name);
     if (ciBuilds.length && this.free() < LOW_FREE) {
       for (const name of ciBuilds) {
@@ -1382,10 +1382,20 @@ export class Host {
     const all = await this.runningPrograms();
     const root = this.realRoot();
     const programs = [...foldersOf(all, root)].filter((name) => {
-      const { ours, unsure } = leftBy(all, root, name, this.jobGroups());
+      const { ours, unsure } = this.leftBy(all, root, name);
       return !existsSync(join(this.root, name)) && (ours.length > 0 || unsure.some((p) => !this.leftAlone.has(programKey(p))));
     });
     return [...new Set([...folders, ...programs])].filter((name) => TASK_ID.test(name) && !this.removing.has(name));
+  }
+
+  private leftBy(all: Program[], root: string, name: string) {
+    const had = [...(this.jobs.get(name)?.jobs.values() ?? [])].filter((job) => job.exit !== undefined);
+    // While a job ran, its group's number was its own: a program of that number started then is the job's.
+    const ofJob = (p: Program) => {
+      const at = Date.parse(p.started);
+      return had.some((job) => job.pid === p.group && at + 1000 > job.startedMs && at <= (statSync(job.end, { throwIfNoEntry: false })?.mtimeMs ?? 0));
+    };
+    return leftBy(all, root, name, this.jobGroups(), ofJob);
   }
 
   private realRoot(): string {
@@ -1407,14 +1417,23 @@ export class Host {
   }
 
   /** Ends the programs ended task `name` left running, detached from their job or older than this node; false if one
-   * wouldn't end. One that may be someone else's stays, and is logged. */
+   * wouldn't end, or another program is connected to one: then all stay until that is over. One that may be someone
+   * else's stays, and is logged. */
   private async endLeftovers(name: string): Promise<boolean> {
     const all = await this.runningPrograms();
-    const { ours, unsure } = leftBy(all, this.realRoot(), name, this.jobGroups());
+    const { ours, unsure } = this.leftBy(all, this.realRoot(), name);
     const said = (list: Program[]) => list.map((p) => `${p.pid} ${p.file ?? "?"} since ${p.started}`).join(", ");
-    const fresh = unsure.filter((p) => !this.leftAlone.has(programKey(p)));
-    for (const p of fresh) this.leftAlone.add(programKey(p));
-    if (fresh.length) console.info(`${new Date().toISOString()} INFO the Mac left programs in ended task ${name}'s folder alone, as something else started them: ${said(fresh)}`);
+    const stay = (list: Program[], why: string) => {
+      const fresh = list.filter((p) => !this.leftAlone.has(programKey(p)));
+      for (const p of fresh) this.leftAlone.add(programKey(p));
+      if (fresh.length) console.info(`${new Date().toISOString()} INFO the Mac left programs of ended task ${name} alone, ${why}: ${said(fresh)}`);
+    };
+    stay(unsure, "as it isn't certain the task started them and nobody else uses them");
+    const used = inUse(all, ours);
+    if (used.length) {
+      stay(used, "while another program is connected to them");
+      return false;
+    }
     if (!ours.length) return true;
     const ended = await endPrograms(ours, () => this.runningPrograms(), KILL_GRACE);
     console.info(`${new Date().toISOString()} INFO the Mac ${ended ? "ended" : "couldn't end"} programs ended task ${name} left running: ${said(ours)}`);
@@ -1471,6 +1490,8 @@ export class Host {
           await rm(build, { recursive: true, force: true });
           return true;
         }
+        // One found here (`leftBehind`) had nothing pruned yet, and its folder holds what says where that is.
+        if (!this.prunedEnded.has(name)) await this.pruneTasksArtifacts([name], [name]);
         this.jobs.delete(name);
         this.sims?.end(name);
         await removeEndedFolder(dir);

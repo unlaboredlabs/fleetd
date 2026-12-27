@@ -84,14 +84,15 @@ export async function tellEnded(hub: Hub, linked?: string): Promise<void> {
     try {
       if (taskService(hub).pendingMacRemoval(machine)) return settleRemoval(hub, machine);
       const ciBuilds = TaskRecords.endedSince(hub.db.conn, since, isoMs(now), undefined, machine);
-      if (!tasks.length && !ciBuilds.length) return;
-      const reply = await request<NodeActionResult>(hub, machine, { ...action, tasks, ciBuilds }, ENDED_WAIT);
+      const reply = await request<NodeActionResult>(hub, machine, { ...action, tasks, ciBuilds, leftBehind: true }, ENDED_WAIT);
       if (!reply.ok || !Array.isArray(reply.readyTasks)) return;
       for (const taskId of new Set(reply.readyTasks)) {
         const buildOnly = ciBuilds.includes(taskId);
         // One it wasn't told of left a folder or a program there: it may have ended at any time, or not at all.
         const from = buildOnly || tasks.includes(taskId) ? since : "";
         if (!TaskRecords.endedSince(hub.db.conn, from, isoMs(hub.clock.now()), taskId, buildOnly ? machine : undefined).length) continue;
+        // A message is about to wake it.
+        if (taskService(hub).wakeDue(taskId)) continue;
         const release = taskService(hub).reserveRemoval(taskId, machine);
         if (!release) continue;
         await request(hub, machine, { ...action, ...(buildOnly ? { ciBuilds: [taskId] } : { tasks: [taskId] }), confirmed: true }, ENDED_WAIT);
