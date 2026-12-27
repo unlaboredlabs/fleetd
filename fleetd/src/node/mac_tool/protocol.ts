@@ -33,8 +33,8 @@ export type Step =
   | { step: "kill"; job: number }
   | { step: "get"; path: string; offset: number; raw?: boolean }
   /** `device`: a device type of the agent's choosing; absent, the golden's. `wait`: none free, the agent joins the line
-   * (queue.ts) and hears its place; an older node sends none. */
-  | { step: "sim_start"; device?: string; wait?: boolean; person?: string; runtime?: string }
+   * (queue.ts) and hears its place; an older node sends none. `again`: the waiting command asks once more. */
+  | { step: "sim_start"; device?: string; wait?: boolean; again?: boolean; person?: string; runtime?: string }
   /** A device control on the agent's simulator (`mac sim rotate left`, …): `value` as screen_control's. */
   | { step: "sim_control"; control: ScreenControl; value?: string }
   | { step: "sim_end" }
@@ -44,8 +44,9 @@ export type Step =
   | { step: "phone_end" };
 
 /** What a start in the simulators' line waits for: the Mac's setup, its boot (or the one after a boot that failed),
- * one of those in use, room on the disk, or the starts ahead of it. */
-export type SimWait = "setup" | "boot" | "failed" | "full" | "room" | "turn";
+ * one of those in use, room on the disk (`freeing` while fleetd is still making some and can't say yet who holds it),
+ * or the starts ahead of it. */
+export type SimWait = "setup" | "boot" | "failed" | "full" | "freeing" | "room" | "turn";
 
 export type Done =
   | { step: "have"; snapshots: string[]; raw: boolean }
@@ -57,7 +58,7 @@ export type Done =
   | { step: "kill"; job: number; killed: boolean }
   | { step: "get"; dataB64: string; total: number; folder: boolean }
   | { step: "sim_start"; udid: string; device: string }
-  /** `reason`: which kind of wait `why` is about, so a waiting `mac sim start` says each only once. */
+  /** `reason`: which kind of wait `why` is about, so a waiting `mac sim start` speaks up only for one that lasts. */
   | { step: "sim_queued"; place: number; secs?: number | null; why: string; reason?: SimWait }
   // `phone`: the agent still holds the iPhone, so its forwarding agent-device stays.
   | { step: "sim_end"; ended: boolean; phone?: boolean }

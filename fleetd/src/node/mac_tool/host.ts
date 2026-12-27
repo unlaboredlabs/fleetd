@@ -827,7 +827,8 @@ export class Host {
       // A simulator start that waits does so in its line, which makes room for the first in it (sims.ts).
       const waits = step.step === "sim_start" && step.wait === true;
       if (WRITES.has(step.step) && !own && !waits) await this.room(step);
-      const agent = this.agent(frame.caller, this.worktree(frame.caller, envelope.worktree));
+      // On a full disk it gets in line first: its folder is made once there is room, by its next step.
+      const agent = this.agent(frame.caller, this.worktree(frame.caller, envelope.worktree), !waits || this.free() >= FLOOR);
       if (frame.sims !== undefined) this.setSims(frame.sims);
       if (frame.phone !== undefined) this.phone?.setOn(frame.phone);
       // Any step of the agent's keeps its simulator, and its lend of the phone.
@@ -873,8 +874,8 @@ export class Host {
     return named;
   }
 
-  /** The caller's folder, made with its `bin/` the first time: by task, else by session. */
-  agent(caller: MacCaller, repo?: string): Agent {
+  /** The caller's folder, made with its `bin/` the first time (unless not to `make` it): by task, else by session. */
+  agent(caller: MacCaller, repo?: string, make = true): Agent {
     const named = caller.taskId ?? caller.threadId;
     const name = safePart(named);
     if (!name) throw refuse(`${named} can't name a folder`);
@@ -882,6 +883,8 @@ export class Host {
     const project = safePart(caller.projectId);
     if (!project) throw refuse("the bot's id can't name a folder");
     const dir = join(this.root, name);
+    const agent = { dir, project, name, machine: caller.machineId, ...(repo === undefined ? {} : { repo }) };
+    if (!make) return agent;
     try {
       for (const sub of ["jobs", "in", "out", "tmp", "bin", "DerivedData"]) mkdirSync(join(dir, sub), { recursive: true });
       // A folder from an older node gets this one's wrappers: its jobs went past them.
@@ -895,7 +898,7 @@ export class Host {
     } catch (e) {
       throw failed("the agent's folder on the Mac was not made", e);
     }
-    return { dir, project, name, machine: caller.machineId, ...(repo === undefined ? {} : { repo }) };
+    return agent;
   }
 
   private mirror(project: string): string {
@@ -952,6 +955,7 @@ export class Host {
         }
         return [
           await this.sims.start(agent, step.device, step.wait ?? false, screen, {
+            ...(step.again ? { again: true } : {}),
             ...(step.person === undefined ? {} : { person: step.person }),
             ...(step.runtime === undefined ? {} : { runtime: step.runtime }),
           }),

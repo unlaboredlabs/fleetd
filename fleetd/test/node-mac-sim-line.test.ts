@@ -2,7 +2,7 @@
 // it, waits in order instead of being refused, has the Mac free what it can, and starts once there is room. Against a
 // stand-in for `simctl` and a disk whose free space the test sets, so none of it needs a Mac.
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { waitForSim } from "../src/cli/mac_tool.ts";
 import { agentsMac } from "../src/node/agents_mac/index.ts";
@@ -16,7 +16,7 @@ import { holdersPath, reserveMacDisk } from "../src/node/mac_tool/disk.ts";
 import { Host } from "../src/node/mac_tool/host.ts";
 import { host, startSims, stop } from "../src/node/mac_tool/index.ts";
 import { openAnswer, sealStep } from "../src/node/mac_tool/protocol.ts";
-import { ASK_EVERY, GONE } from "../src/node/mac_tool/queue.ts";
+import { ASK_EVERY, GONE, Queue, QUIET } from "../src/node/mac_tool/queue.ts";
 import { publicKeyOf } from "../src/shared/sealed_box.ts";
 import { tempHome, waitFor } from "./helpers.ts";
 import { testNode } from "./node_helpers.ts";
@@ -76,9 +76,9 @@ async function mac(disk: { free: () => number }, home?: string, booted?: FakeSim
   cleanups.push(() => stop(node));
   let n = 0;
   /** `mac sim start` of task `t`, as its node seals it: the answer, or the refusal. */
-  const start = async (t: string, wait = true) => {
+  const start = async (t: string, wait = true, again = false) => {
     const answerKey = crypto.getRandomValues(new Uint8Array(32));
-    const step = { step: "sim_start" as const, ...(wait ? { wait: true } : {}) };
+    const step = { step: "sim_start" as const, ...(wait ? { wait: true } : {}), ...(again ? { again: true } : {}) };
     const sealed = sealStep(publicKeyOf(secret), { thread: t, atMs: Date.now(), nonce: `n${++n}`, answerKey: Buffer.from(answerKey).toString("base64"), step });
     const result = await h.answer({ id: `${n}`, caller: { machineId: "box", projectId: "p1", taskId: t, threadId: t }, sealed });
     const [answer] = openAnswer(answerKey, result.sealed!)!;
@@ -190,30 +190,102 @@ test("a restart of the Mac's fleetd keeps the line, also while the new one still
   await after.until("T2");
 });
 
-/** `mac sim start` in a terminal: what it printed for `answers`, asked for every ASK_EVERY, and its end. */
+/** `mac sim start` in a terminal: what it printed on stdout and on stderr for `answers`, asked for every ASK_EVERY, and
+ * its end. */
 async function command(answers: any[]) {
   let at = 0;
-  const printed: string[] = [];
+  const said = { stdout: [] as string[], stderr: [] as string[] };
   const last = answers.at(-1);
-  const end = await waitForSim(async () => answers.shift() ?? last, async (text) => void printed.push(text), async (ms) => void (at += ms), () => at);
-  return { printed, end: end as any, at };
+  const end = await waitForSim(async () => answers.shift() ?? last, async (text, to) => void said[to].push(text), async (ms) => void (at += ms), () => at);
+  return { ...said, end: end as any, at };
 }
 
-test("a waiting mac sim start says each thing it waits for once, however the numbers move", async () => {
+test("a waiting mac sim start says one line that may wake an agent: what it waits for and who has it", async () => {
   const queued = (place: number, reason: string, why: string) => ({ ok: { step: "sim_queued", place, secs: null, reason, why } });
   const done = { ok: { step: "sim_start", udid: "U", device: "iPhone 17" } };
-  const { printed, end } = await command([
-    queued(2, "room", "23 GB free"),
-    queued(2, "room", "22 GB free"),
-    queued(1, "room", "23 GB free"),
+  const { stdout, stderr, end } = await command([
+    queued(2, "freeing", "23 GB free, and fleetd is freeing what it can"),
+    queued(2, "room", "23 GB free. T7 holds 41 GB"),
+    queued(2, "room", "22 GB free. T7 holds 41 GB"),
+    queued(1, "full", "all 2 are in use"),
     queued(1, "boot", "yours is booting"),
     queued(1, "room", "21 GB free"),
     done,
   ]);
   expect(end).toEqual(done);
-  expect(printed).toHaveLength(2);
-  expect(printed[0]).toStartWith("2nd in line for a simulator: 23 GB free\nThis command waits and says nothing more until the simulator is yours");
-  expect(printed[1]).toBe("1st in line for a simulator: yours is booting\n");
+  expect(stdout).toHaveLength(1);
+  expect(stdout[0]).toStartWith("2nd in line for a simulator: 23 GB free. T7 holds 41 GB. This command waits and says nothing more until the simulator is yours");
+  expect(stdout[0]!.trimEnd()).not.toContain("\n");
+  expect(stderr).toEqual([
+    "2nd in line for a simulator: 23 GB free, and fleetd is freeing what it can\n",
+    "1st in line for a simulator: all 2 are in use\n",
+    "1st in line for a simulator: yours is booting\n",
+  ]);
+});
+
+test("a wait says who holds the disk once that is known, though the sweep takes longer than an answer", async () => {
+  const m = await mac({ free: () => 23e9 });
+  await ready(m);
+  const noted = Promise.withResolvers<void>();
+  m.h.makeSimRoom = () => noted.promise;
+  const first = m.start("T1");
+  await waitFor(() => m.sims.queue.names(Date.now()).length === 1, 3_000, "the first");
+  // The next hears it is being freed; not yet that nothing more can be.
+  await waitFor(() => (m.sims as any).making !== undefined, 3_000, "the sweep");
+  expect(await m.start("T2")).toMatchObject({ reason: "freeing", why: expect.stringContaining("fleetd is freeing what it can") });
+  writeFileSync(holdersPath(m.home), "What holds the space: T7's folder (in use) 41.0 GB.\n");
+  noted.resolve();
+  expect(await first).toMatchObject({ reason: "room", why: expect.stringContaining("T7's folder") });
+  expect(await m.start("T2")).toMatchObject({ reason: "room", why: expect.stringContaining("T7's folder") });
+});
+
+test("a cut-off or cut-short wait keeps its place, lets others past while it is quiet, and is forgotten after a restart too", () => {
+  let kept: ReturnType<typeof JSON.parse> = [];
+  const queue = new Queue([], (line) => (kept = structuredClone(line)));
+  const place = (q: Queue, who: string, at: number) => {
+    const turn = q.turn(who, true, 0, 2, at);
+    return turn.now ? 1 : turn.place;
+  };
+  place(queue, "T1", 0);
+  expect(place(queue, "T2", 1_000)).toBe(2);
+  // Run again 2 minutes after a cut-off that came a minute into an answer.
+  expect(place(queue, "T2", 184_000)).toBe(2);
+  expect(place(queue, "T1", 185_000)).toBe(1);
+  // Quiet, it holds nobody up, and is first again when it asks within the 5 minutes a command rides out.
+  for (let at = 190_000; at < 185_000 + QUIET; at += 5_000) expect(place(queue, "T2", at)).toBe(2);
+  expect(place(queue, "T2", 185_000 + QUIET)).toBe(1);
+  expect(place(queue, "T1", 185_000 + 300_000)).toBe(1);
+  // The next node knows since when each has been quiet.
+  const last = 485_000 + 300_000;
+  for (let at = 490_000; at <= last; at += 5_000) place(queue, "T2", at);
+  const next = new Queue(kept);
+  expect(place(next, "T3", last + GONE - 299_000)).toBe(2);
+  expect(next.names(last + GONE - 299_000)).toEqual(["T2", "T3"]);
+});
+
+test("mac sim end ends the waiting command: it doesn't get in line again, a new one does", async () => {
+  let free = 23e9;
+  const m = await mac({ free: () => free });
+  await ready(m);
+  expect((await m.start("T1")).step).toBe("sim_queued");
+  m.sims.end("T1");
+  free = 40e9;
+  expect((await m.start("T1", true, true)).message).toContain("You left the line");
+  expect(m.sims.queue.names(Date.now())).toEqual([]);
+  await m.until("T1");
+});
+
+test("on a full disk an agent new to the Mac gets in line before its folder is made", async () => {
+  let free = 0;
+  const m = await mac({ free: () => free });
+  await ready(m);
+  // Nothing can be written there.
+  rmSync(m.h.root, { recursive: true, force: true });
+  writeFileSync(m.h.root, "");
+  expect(await m.start("T1")).toMatchObject({ step: "sim_queued", place: 1, reason: "room" });
+  rmSync(m.h.root);
+  free = 40e9;
+  await m.until("T1");
 });
 
 test("a waiting mac sim start rides out the Mac's restart, and says so plainly when it stays away", async () => {
@@ -221,7 +293,7 @@ test("a waiting mac sim start rides out the Mac's restart, and says so plainly w
   const lost = { text: "mac: No agents' Mac is online.\n", code: 69, lost: true };
   const done = { ok: { step: "sim_start", udid: "U", device: "iPhone 17" } };
   const back = await command([queued, lost, lost, queued, done]);
-  expect([back.end, back.printed.length]).toEqual([done, 1]);
+  expect([back.end, back.stdout.length]).toEqual([done, 1]);
   const away = await command([queued, lost]);
   expect(away.at).toBe(300_000 + (away.at % ASK_EVERY));
   expect(away.end.text).toContain("you waited in line for a simulator, and the Mac hasn't answered for 5 minutes");

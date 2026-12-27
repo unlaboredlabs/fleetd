@@ -429,9 +429,10 @@ gives you one of its own simulators. mac run, mac push and mac sim start say on 
                                    boots in seconds, or a minute its first time. While none is free, or the Mac
                                    is short of disk space, it waits its turn: agents get simulators in the order
                                    they asked. It says once what it waits for and who has it, then nothing until
-                                   yours is booted, so run it with your longest timeout, or in fleetd's monitor,
-                                   which wakes you then. Cut off, run it again within 2 minutes to keep your
-                                   place; mac sim end leaves the line. --no-wait says why there is none instead. From then on agent-device drives it, running on
+                                   yours is booted, so run it with your longest timeout, or in fleetd's monitor
+                                   with timeout_ms 1800000, which wakes you then. Cut off, run it again within
+                                   2 minutes to keep your place; mac sim end leaves the line. --no-wait says why
+                                   there is none instead. From then on agent-device drives it, running on
                                    the Mac (its files land in your folder there: mac pull them). It is your screen:
                                    the person can watch it live in Screens and take it over (agent-device refuses
                                    until they hand it back); it never uses the Mac's own screen. In

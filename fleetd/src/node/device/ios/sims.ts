@@ -137,8 +137,8 @@ export function memPressure(now = Date.now()): number {
 export const PRESSURE_SHED = 2;
 
 /** What a start is for beyond an agent's own: a person's simulator (`label`, "Ada"), ahead of agents in line, and the
- * runtime picked for it. */
-export type StartFor = { person?: string; runtime?: string };
+ * runtime picked for it. `again`: a waiting start asking once more, not a new one. */
+export type StartFor = { person?: string; runtime?: string; again?: boolean };
 
 export class MacSims {
   readonly held = new Map<string, Held>();
@@ -161,6 +161,8 @@ export class MacSims {
   private making: Promise<void> | undefined;
   private madeAt = -Infinity;
   private readonly startedAt = Date.now();
+  /** The agents that gave up with `end` and haven't started again: their waiting start, if it still asks, is over. */
+  private readonly gaveUp = new Set<string>();
   /** Since when who waits, for the node's log. */
   private readonly waitingSince = new Map<string, number>();
   /** The agents whose start took its turn and is getting them a simulator, not yet held: each counts in the Mac's at
@@ -214,6 +216,8 @@ export class MacSims {
    * for this step, when it made one.
    */
   async start(agent: { name: string; project: string }, device?: string, wait = false, screen?: SimScreenKey, as: StartFor = {}): Promise<Started | Queued> {
+    if (!as.again) this.gaveUp.delete(agent.name);
+    this.stillWanted(agent.name);
     const got = await this.startOrWait(agent, device, wait, screen, as);
     const since = this.waitingSince.get(agent.name);
     const log = (what: string) => console.info(`${new Date().toISOString()} INFO ${agent.name} ${what}`);
@@ -236,11 +240,16 @@ export class MacSims {
       } catch (e) {
         if (!wait || !(e instanceof NoRoom)) throw e;
         this.short = e;
-        // One that gave up meanwhile (`end`) stays out of the line.
-        if (!freed && (await this.makeRoom(e.needed)) && this.queue.names(Date.now()).includes(agent.name)) continue;
-        return { step: "sim_queued", place: 1, secs: null, why: this.shortWhy(e), reason: "room" };
+        const made = !freed && (await this.makeRoom(e.needed));
+        this.stillWanted(agent.name);
+        if (made) continue;
+        return { step: "sim_queued", place: 1, secs: null, ...this.shortOf(e) };
       }
     }
+  }
+
+  private stillWanted(name: string): void {
+    if (this.gaveUp.has(name)) throw new ToolError("failed", "You left the line for a simulator with mac sim end.", "mac sim start joins it again");
   }
 
   /** Has the Mac free `needed` bytes, waiting ROOM_WAIT at most; false when it did so within ROOM_AGAIN. */
@@ -261,9 +270,11 @@ export class MacSims {
   }
 
   /** The wait for room in plain words: what is free, what it takes and who holds the disk. */
-  private shortWhy({ free, needed }: NoRoom): string {
+  private shortOf({ free, needed }: NoRoom): { why: string; reason: SimWait } {
     const holders = this.space?.holders();
-    return `the Mac is short of disk space, ${Math.floor(free / 1e9)} GB free and ${Math.ceil(needed / 1e9)} GB needed, and fleetd freed what it could.${holders ? ` ${holders}` : ""} There is room once other agents' builds, simulators or tasks end`;
+    const short = `the Mac is short of disk space, ${Math.floor(free / 1e9)} GB free and ${Math.ceil(needed / 1e9)} GB needed, and fleetd`;
+    if (this.making && !holders) return { why: `${short} is freeing what it can`, reason: "freeing" };
+    return { why: `${short} freed what it could.${holders ? ` ${holders}` : ""} There is room once other agents' builds, simulators or tasks end`, reason: "room" };
   }
 
   /** Who has the Mac's simulators, for those who wait for one. */
@@ -308,7 +319,7 @@ export class MacSims {
       if (!wait && full) throw new ToolError("failed", `All ${budget} of the Mac's iOS simulators are in use by other agents.`, WAIT_FIX);
       if (!wait) throw new ToolError("failed", `${place - 1} agents are waiting for the Mac's iOS simulators, and get theirs first.`, WAIT_FIX);
       const free = Math.max(budget - inUse, 0);
-      const short = full ? undefined : this.short;
+      const short = full || !this.short ? undefined : this.shortOf(this.short);
       return {
         step: "sim_queued",
         place,
@@ -316,9 +327,9 @@ export class MacSims {
         why: full
           ? `all ${budget} of the Mac's iOS simulators are in use, by ${this.users()}. One frees up when its agent ends it, or after 30 minutes without use`
           : short
-            ? `the agents ahead of you get theirs first, and ${this.shortWhy(short)}`
+            ? `the agents ahead of you get theirs first, and ${short.why}`
             : "the agents ahead of you get theirs first",
-        reason: full ? "full" : short ? "room" : "turn",
+        reason: full ? "full" : (short?.reason ?? "turn"),
       };
     }
     let taken: Awaited<ReturnType<Simulators["lendType"]>>;
@@ -365,6 +376,8 @@ export class MacSims {
     }
     const [lent, named] = taken.lent;
     this.queue.leave(agent.name);
+    if (this.gaveUp.has(agent.name)) void lent.discard();
+    this.stillWanted(agent.name);
     // Another `mac sim start` of the agent's got one meanwhile: that one stays, this goes.
     const meanwhile = this.held.get(agent.name);
     if (meanwhile) {
@@ -430,7 +443,10 @@ export class MacSims {
    */
   end(agent: string, note?: string): boolean {
     this.queue.leave(agent);
-    if (note === undefined) rmSync(endedPath(this.home, agent), { force: true });
+    if (note === undefined) {
+      this.gaveUp.add(agent);
+      rmSync(endedPath(this.home, agent), { force: true });
+    }
     const held = this.held.get(agent);
     if (!held) return false;
     this.held.delete(agent);

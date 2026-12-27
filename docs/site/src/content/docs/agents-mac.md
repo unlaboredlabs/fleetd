@@ -176,8 +176,8 @@ after 30 minutes.
 - For another model: `mac sim start --device "iPad Pro 13-inch (M5)"`.
 - When all simulators are in use, or the Mac is short of disk space, agents wait in line, first come first served.
   `mac sim start` says once what it waits for and who has it, and ends when the simulator is there. A waiting agent
-  leaves the line with `mac sim end`, or two minutes after its command stops. An update of fleetd on the Mac keeps the
-  line.
+  leaves the line with `mac sim end`. One whose command was cut off keeps its place if it runs the command again within
+  two minutes; after that others go past it. An update of fleetd on the Mac keeps the line.
 - The Mac runs at most two simulators at once, the ones kept ready included, or one with less than 11 GB of memory.
   Change it on the Mac's page in **Settings › Workspace › Machines**, under **Screens › iOS simulators at once**. Each
   takes about 3 GB. A `--device` simulator counts from the moment it starts booting, so nobody gets past the limit

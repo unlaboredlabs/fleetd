@@ -86,28 +86,31 @@ export function simStartArgs(args: string[]): [string | undefined, boolean] | Er
 
 /** How long a waiting `mac sim start` keeps asking a Mac that doesn't answer: an update restarts its fleetd. */
 const RIDE_OUT_MS = 5 * 60_000;
-/** Said once, with the first wait that isn't a boot about to end. */
+/** Waits soon over, or about to say more: on stderr, which wakes nobody. */
+const PASSING = new Set(["boot", "failed", "setup", "turn", "freeing"]);
+/** Ends the one line a wait says on stdout. */
 const KEEPS_WAITING =
-  "This command waits and says nothing more until the simulator is yours: don't start another. If your tool cuts it off, run it again within 2 minutes to keep your place, or run it in fleetd's monitor, which wakes you when it's yours. mac sim end leaves the line.\n";
+  "This command waits and says nothing more until the simulator is yours: don't start another. Give it your tool's longest timeout, or run it in fleetd's monitor with timeout_ms 1800000, which wakes you when it's yours. If it is cut off, run it again within 2 minutes to keep your place. mac sim end leaves the line.\n";
 
 async function simStart(device: string | undefined, wait: boolean): Promise<number> {
-  const print = (text: string) => new Promise<void>((r) => process.stdout.write(text, () => r()));
-  return printDone(await waitForSim(() => call({ step: "sim_start", device: device ?? null, wait }, STEP_WAIT_MS), print));
+  const print = (text: string, to: "stdout" | "stderr") => new Promise<void>((r) => process[to].write(text, () => r()));
+  return printDone(await waitForSim((again) => call({ step: "sim_start", device: device ?? null, wait, again }, STEP_WAIT_MS), print));
 }
 
-/** `mac sim start`'s simulator: asked for again every ASK_EVERY while it waits in the Mac's line. Each kind of wait
- * (`reason`) is printed once, never its place or numbers as they change: a line may wake an agent. */
+/** `mac sim start`'s simulator: asked for again every ASK_EVERY while it waits in the Mac's line. Each line on stdout
+ * may wake an agent (a monitor), so all the waiting says one: the first wait that lasts, what for and who has it. Any
+ * other kind of wait (`reason`) is said once on stderr, and never a place or a number as it changes. */
 export async function waitForSim(
-  ask: () => Promise<Answer>,
-  print: (text: string) => Promise<void>,
+  ask: (again: boolean) => Promise<Answer>,
+  print: (text: string, to: "stdout" | "stderr") => Promise<void>,
   sleep: (ms: number) => Promise<void> = Bun.sleep,
   now: () => number = Date.now,
 ): Promise<Answer> {
   const said = new Set<string>();
-  let explained = false;
+  let told = false;
   let answered = now();
   for (;;) {
-    const a = await ask();
+    const a = await ask(said.size > 0);
     if (!("ok" in a)) {
       if (!a.lost || said.size === 0) return a;
       if (now() - answered >= RIDE_OUT_MS) return { ...a, text: `${a.text}mac: you waited in line for a simulator, and the Mac hasn't answered for 5 minutes: once it's back, mac sim start joins the line again\n` };
@@ -117,9 +120,9 @@ export async function waitForSim(
       const reason = typeof a.ok.reason === "string" ? a.ok.reason : "";
       if (!said.has(reason)) {
         said.add(reason);
-        const explain: boolean = !explained && reason !== "boot";
-        explained ||= explain;
-        await print(shown(a.ok) + (explain ? KEEPS_WAITING : ""));
+        const tell: boolean = !told && !PASSING.has(reason);
+        told ||= tell;
+        await print(tell ? `${shown(a.ok).trimEnd()}. ${KEEPS_WAITING}` : shown(a.ok), tell ? "stdout" : "stderr");
       }
     }
     await sleep(ASK_EVERY);
