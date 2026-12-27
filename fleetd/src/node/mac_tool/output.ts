@@ -165,6 +165,10 @@ export async function removeEndedFolder(dir: string): Promise<void> {
 /** macOS says ENOTEMPTY for a read-only folder inside (DotSlash's apps), Linux EACCES. */
 const blocked = (error: unknown) => ["EACCES", "EPERM", "ENOTEMPTY"].includes(errnoName(error) ?? "");
 
+/** macOS refuses it whatever the folder's modes, as with a signed app someone opened (most likely its App Management
+ * protection): trying again soon changes nothing. */
+export const refusal = (error: unknown) => errnoName(error) === "EPERM";
+
 async function removeReadOnly(dir: string): Promise<void> {
   try {
     return await rm(dir, { recursive: true, force: true });
@@ -184,7 +188,7 @@ async function removeReadOnly(dir: string): Promise<void> {
     try {
       await removeReadOnly(join(dir, name));
     } catch (error) {
-      kept ??= error;
+      if (!kept || refusal(kept)) kept = error;
     }
   }
   if (kept) throw kept;
