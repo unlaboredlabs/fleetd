@@ -152,6 +152,22 @@ describe("sending", () => {
     fake.send(snapshot(9));
     await vi.waitFor(() => expect(fake.of("chat_send")).toHaveLength(3));
     expect(fake.of("chat_send").map((c) => c.input["clientRequestId"])).toEqual(["c1", "c1", "c1"]);
+    expect(fake.of("chat_send").map((c) => c.input["again"])).toEqual([undefined, true, true]);
+  });
+
+  it("says a message goes again only when an earlier call may have reached the hub", async () => {
+    const { fake, layer } = await connected();
+    const cutOff = layer.chat.send(KEY, { text: "cut off" }, "c1");
+    fake.of("chat_send")[0]?.answer(err("disconnected"));
+    expect(await cutOff).toBe("pending");
+    fake.send({ t: "state", state: { phase: "retrying", hub: "devbox:4710", reason: "closed", retryAt: 1 } });
+    await layer.chat.send(KEY, { text: "never went" }, "c2");
+    fake.send(live());
+    fake.send(snapshot(9));
+    const went = () => fake.of("chat_send").map((c) => [c.input["clientRequestId"], c.input["again"]]);
+    await vi.waitFor(() => expect(went()).toHaveLength(2));
+    fake.of("chat_send")[1]?.answer({ ok: true, output: { message: msg(3, { author: "human", text: "cut off", clientRequestId: "c1" }) } });
+    await vi.waitFor(() => expect(went()).toEqual([["c1", undefined], ["c1", true], ["c2", undefined]]));
   });
 
   it("offline, a message is queued under its own id and goes, once, when the link is back", async () => {
@@ -185,7 +201,8 @@ describe("sending", () => {
     expect(items(layer)?.at(-1)).toEqual(["c1", "queued"]);
     fake.send(snapshot(9));
     await vi.waitFor(() => expect(fake.of("chat_send")).toHaveLength(2));
-    expect(fake.of("chat_send")[1]?.input["clientRequestId"]).toBe("c1");
+    expect(fake.of("chat_send")[1]?.input).toMatchObject({ clientRequestId: "c1" });
+    expect(fake.of("chat_send")[1]?.input).not.toHaveProperty("again");
   });
 
   it("a held message taken back before its files are up never goes", async () => {

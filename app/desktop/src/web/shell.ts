@@ -23,12 +23,11 @@ import { pageFileName, reportFileName, safeFileName } from "../shared/files";
 import { missingTool, type CallOutcome, type HubError, type HubState } from "../shared/hub";
 import { cleanLabel, HUB_COLORS, type HubColor, type HubEntry, type HubId } from "../shared/hubs";
 import type { CallRequest, FileRequest } from "../shared/ipc";
-import { readFile } from "../shared/transfer";
 import { emptyPersonalComputerSnapshot } from "../shared/personalComputer";
 import type { UpdatesState } from "../shared/updates";
 import type { KeyedTeam } from "../main/cloud/invites";
 
-// Invites, GitHub, billing, sign-in, vault and report framing: loaded on first use so they stay out of the first chat's load.
+// Invites, GitHub, billing, sign-in, vault, report framing and files in pieces: loaded on first use so they stay out of the first chat's load.
 const invites = () => import("../main/cloud/invites");
 const billing = () => import("../main/cloud/billing");
 const signin = () => import("../main/cloud/signin");
@@ -37,6 +36,7 @@ const github = () => import("../main/cloud/github");
 const phone = () => import("../main/cloud/phone");
 const vault = () => import("../main/vault");
 const artifactPage = () => import("../shared/artifactPage");
+const transferring = () => import("../shared/transfer");
 import { externalUrl } from "../main/external";
 import type { Transport } from "../main/hub/link";
 import { sessionHash } from "../shared/sessionHash";
@@ -268,7 +268,11 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
       for (const listener of transfer === undefined ? [] : (progressListeners.get(transfer) ?? [])) listener(share, 1);
     };
     const stopped = new Promise<typeof cancelled>((resolve) => abort.signal.addEventListener("abort", () => resolve(cancelled), { once: true }));
-    const got = await Promise.race([readFile((tool, input) => call(id)(tool, input), { projectRef: request.projectRef, attachmentId: request.attachmentId }, progress), stopped]).finally(() => {
+    const read = transferring().then(
+      ({ readFile }) => readFile((tool, input) => call(id)(tool, input), { projectRef: request.projectRef, attachmentId: request.attachmentId }, progress),
+      () => ({ ok: false as const, message: "check your connection and try again." }),
+    );
+    const got = await Promise.race([read, stopped]).finally(() => {
       if (transfer !== undefined && transfers.get(transfer) === abort) transfers.delete(transfer);
     });
     if ("cancelled" in got) return got;

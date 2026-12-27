@@ -60,9 +60,9 @@ const cachedChat = (key: ProjectKey, chat: Chat): CachedChat => {
   return { key, messages: out, hasOlder: chat.hasOlder || out.length < chat.messages.length };
 };
 
-/** The rows worth keeping across a quit: everything still on its way, never one mid-call (it is queued instead). */
+/** The rows worth keeping across a quit: everything still on its way; one mid-call is queued, as one the hub may hold. */
 const keptSends = (rows: readonly ChatSend[]): readonly ChatSend[] =>
-  keptRows(rows).map((r) => (r.state.t === "sending" ? { ...r, state: { t: "queued" as const } } : r));
+  keptRows(rows).map((r) => (r.state.t === "sending" ? { ...r, state: { t: "queued" as const }, reached: true } : r));
 
 /**
  * What goes on disk now. `asOf` is now while the data is current, else when it last was. Undefined when there is

@@ -317,6 +317,8 @@ describe("the web shell", () => {
     await vi.advanceTimersByTimeAsync(0);
     t.socket.events.onText(JSON.stringify({ t: "error", id: t.asked("attachment_link"), code: "not_found", message: "No tool attachment_link.", fix: "Use a tool name from the workspace's MCP tool list." }));
     await vi.advanceTimersByTimeAsync(0);
+    // The part that reads in pieces loads with the first such file.
+    await vi.dynamicImportSettled();
     t.socket.events.onText(JSON.stringify({ t: "result", id: t.asked("attachment_get"), output: { name: "report.pdf", mime: "application/pdf", bytes: 7, offset: 0, dataB64: "PHA+PC9wPg==" } }));
     expect(await opened).toEqual({ ok: true });
     expect(t.saved.map((s) => [s.name, s.blob.type])).toEqual([["report.pdf", "application/octet-stream"]]);

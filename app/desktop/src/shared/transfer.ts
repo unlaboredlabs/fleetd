@@ -76,9 +76,6 @@ const pace = (max: number, target: number, now: () => number) => {
   };
 };
 
-/** The side a bubble's preview is asked at, in pixels: the phone's at 3x, the desktop's 360-point box at 2x. */
-export const PREVIEW_SIDE = { phone: 1024, desktop: 720 } as const;
-
 const sleep: Wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** The wait before each try again: half a second, doubling, at most 2 s, so a link back is used within 2 s. */

@@ -9,7 +9,7 @@ import { lazy, memo, Suspense, useMemo, useRef, useState, type CSSProperties } f
 import { clock } from "../../../shared/clock";
 import { showBlock } from "../../../shared/simpleBot";
 import type { AttachmentRef, ChatAnswers, ChatClosed, ChatMention, ChatMentionOrigin } from "../../../shared/contracts";
-import { PREVIEW_SIDE } from "../../../shared/transfer";
+import { PREVIEW_SIDE } from "../../../shared/files";
 import { ENTER_MS, type Arrival, type ChatItem } from "../../src/data/chat";
 import { useToolQuery } from "../../src/data/react";
 import { useSeen } from "../live";

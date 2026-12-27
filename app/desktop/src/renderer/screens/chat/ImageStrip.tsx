@@ -5,7 +5,7 @@
 // alone, shows as itself (Bubble.tsx, blocks/Media.tsx).
 import { ImageOff } from "lucide-react";
 import { memo, useState } from "react";
-import { PREVIEW_SIDE } from "../../../shared/transfer";
+import { PREVIEW_SIDE } from "../../../shared/files";
 import { useToolQuery } from "../../src/data/react";
 import { cx } from "../../ui";
 import { useSeen } from "../live";

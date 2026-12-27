@@ -7,8 +7,7 @@
 import { Download, ExternalLink, WrapText } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { ProjectRef } from "../../../shared/contracts";
-import { glyphOf, kindOf } from "../../../shared/files";
-import { PREVIEW_SIDE } from "../../../shared/transfer";
+import { PREVIEW_SIDE, glyphOf, kindOf } from "../../../shared/files";
 import { useDataLayer, useToolQuery } from "../../src/data/react";
 import { onWeb } from "../../src/web";
 import { Button, Markdown, Select, Text, toast, Tooltip } from "../../ui";

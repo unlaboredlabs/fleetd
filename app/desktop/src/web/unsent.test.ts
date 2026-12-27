@@ -59,7 +59,7 @@ const leave = async () => {
   await settle();
   for (const stop of stops.splice(0)) stop();
 };
-/** `team` opened by a page whose hub first.ts already heard, and the ids of the messages it sends. */
+/** `team` opened by a page whose hub first.ts already heard, and the ids of the messages it sends: `again` for one an earlier call may have delivered. */
 const openedLive = async (cache: WebCache, team: string) => {
   const heard = [{ t: "ready", protocol: 1 }, { t: "snapshot", ...(snapshot(1) as Extract<HubFrame, { t: "snapshot" }>).snapshot }].map((f) => JSON.stringify(f));
   const early = { url: earlySocketUrl("https://app.example.com", team), opened: true, closed: null, heard, socket: { readyState: 1, send: () => undefined, close: () => undefined } };
@@ -69,7 +69,10 @@ const openedLive = async (cache: WebCache, team: string) => {
   const layer = layerOf(cache, team, (listener) => link.subscribe(listener), call);
   await settle();
   expect(layer.store.getState().fresh).toBe(true);
-  return call.mock.calls.filter(([tool]) => tool === "chat_send").map(([, input]) => (input as { clientRequestId: string }).clientRequestId);
+  return call.mock.calls.filter(([tool]) => tool === "chat_send").map(([, input]) => {
+    const { clientRequestId, again } = input as { clientRequestId: string; again?: boolean };
+    return again === true ? `${clientRequestId}, again` : clientRequestId;
+  });
 };
 /** What the next page of `email`'s finds waiting in `team`. */
 const found = (team: string, teams: readonly string[] = ["due", "other"], email = LEA) => opened(page(teams, email), team).waiting();
@@ -131,9 +134,9 @@ describe("messages waiting to go", () => {
     await leave();
     await setAside(storage, LEA, ["due"], idb.factory);
 
-    // first.ts opened the socket with the page, and it has said everything already. Sent under its own id, so the hub
-    // knows it if it had arrived after all.
-    expect(await openedLive(page(["due"]), "due")).toEqual(["id of unsent"]);
+    // first.ts opened the socket with the page, and it has said everything already. The page before was live, so its
+    // call may have arrived though it heard no answer: sent under its own id and saying so, the hub knows it.
+    expect(await openedLive(page(["due"]), "due")).toEqual(["id of unsent, again"]);
     // Not answered yet: it still waits after this page.
     await leave();
     expect(found("due")).toEqual(["unsent"]);
@@ -241,7 +244,7 @@ describe("messages waiting to go", () => {
     clearSignedOut(storage, idb.factory);
     expect(await again(["due", "other"])).toEqual(["unsent"]);
     await leave();
-    expect(await openedLive(page(["due", "other"]), "due")).toEqual(["id of unsent"]);
+    expect(await openedLive(page(["due", "other"]), "due")).toEqual(["id of unsent, again"]);
     await leave();
     // Another account's page has none of it, and nothing is left of it.
     expect(await again(["due"], "sam@example.com")).toEqual([]);
