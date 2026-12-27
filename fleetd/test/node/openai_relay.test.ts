@@ -467,6 +467,17 @@ test("a refusal for a size or a count sets no limit for later requests, and keep
       expect((await provider.ask(relay, [pictureOf(100)])).received).toEqual(["x"]);
       relay.stop();
     }
+    // After a refusal that names one, the guesses go one by one again.
+    refuse = (parts) => {
+      const count = parts.filter((part) => part.image_url).length;
+      if (count > 3) return new Response(null, { status: 413 });
+      if (large(parts[0])) return Response.json({ error: { message: "Invalid image", param: "input[0].content[0].image_url" } }, { status: 400 });
+      return count > 1 ? Response.json({ error: { message: "Too many images. Limit is 1." } }, { status: 400 }) : undefined;
+    };
+    const named = provider.relay();
+    const { received } = await provider.ask(named, [pictureOf(10_000), ...Array(10).fill(pictureOf(10_003))]);
+    expect(received.slice(-3).map((parts) => parts.replaceAll("-", ""))).toEqual(["xxx", "xx", "x"]);
+    named.stop();
     // One that is accepted goes out byte for byte.
     refuse = () => undefined;
     const relay = provider.relay();

@@ -169,7 +169,8 @@ export function startKeyRelay(target: string, auth: string | (() => Credentials 
           if (!likeliest.length) break;
           const hashes = new Map(likeliest.map((picture) => [picture, Bun.hash(picture.image_url)]));
           likeliest.sort((a, b) => suspects.indexOf(hashes.get(a)!) - suspects.indexOf(hashes.get(b)!));
-          const out = likeliest.slice(-(named ? 1 : 2 ** Math.max(0, ++guesses - 8)));
+          guesses = named ? 0 : guesses + 1;
+          const out = likeliest.slice(-(2 ** Math.max(0, guesses - 8)));
           last = [...new Set(out.map((picture) => hashes.get(picture)!))];
           // Of a guess each copy goes by itself, as a limit on the whole request may leave room for another.
           for (const picture of out) left.add(named ? hashes.get(picture)! : picture);
