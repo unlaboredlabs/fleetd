@@ -37,8 +37,9 @@ export const NAMING: ReadonlyMap<string, readonly (readonly string[])[]> = new M
 /**
  * Tools that answer for themselves about a bot that isn't there: a list of nothing, no picture, their own words. What
  * they read is a limited bot's rows, which the database leaves out for whoever isn't on it, so they answer about it as
- * about a missing one. Reads alone, none of them in the audit log. Every other tool that names a bot, a new one too, is
- * refused before it runs (src/call.ts).
+ * about a missing one. Reads alone, none of them in the audit log, but for `memory_undo`: the bot it names is only where
+ * the line it undoes hangs, and a line of someone's own memory hangs on no bot, or on one that has gone since, and stays
+ * theirs to undo. Every other tool that names a bot, a new one too, is refused before it runs (src/call.ts).
  */
 export const ANSWERS_ITSELF: ReadonlySet<string> = new Set([
   "agent_messages",
@@ -56,6 +57,7 @@ export const ANSWERS_ITSELF: ReadonlySet<string> = new Set([
   "events_list",
   "job_list",
   "job_show",
+  "memory_undo",
   "metrics_get",
   "orders_board",
   "project_avatar_get",

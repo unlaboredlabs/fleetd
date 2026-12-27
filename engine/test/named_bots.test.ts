@@ -116,9 +116,13 @@ test.each(ways.filter(([name]) => !ANSWERS_ITSELF.has(name)))("%s: a bot limited
   }
 });
 
-test("the tools that answer for themselves about a bot that isn't there only read, and are in no audit log", () => {
+test("the tools that answer for themselves about a bot that isn't there only read, and are in no audit log; an undo of one's own memory isn't about the bot", () => {
   const audited = new Set<string>(AUDITED_TOOLS);
-  expect([...ANSWERS_ITSELF].filter((name) => !NAMING.has(name) || TOOLS[name as ToolName].scope !== "read" || audited.has(name))).toEqual([]);
+  expect([...ANSWERS_ITSELF].filter((name) => !NAMING.has(name) || TOOLS[name as ToolName].scope !== "read" || audited.has(name))).toEqual(["memory_undo"]);
+});
+
+test("a line of someone's own memory is theirs to undo, on no bot or on one that has gone", async () => {
+  expect((await call(everyTool(OUTSIDE), BOB, "memory_undo", { projectRef: ref("workspace", "hosted"), messageId: "m1" })).ran).toEqual(["plan", "tool"]);
 });
 
 test("a key that lacks the role or the machine is refused in the same words for a limited, a missing and an open bot", async () => {
