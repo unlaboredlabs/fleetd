@@ -61,6 +61,7 @@ export const ANSWERS_ITSELF: ReadonlySet<string> = new Set([
   "metrics_get",
   "orders_board",
   "project_avatar_get",
+  "project_get",
   "requests_list",
   "status_get",
   "tasks_list",
