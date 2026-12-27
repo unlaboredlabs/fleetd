@@ -166,6 +166,22 @@ test("a disappearing filename can contain a permission diagnostic across newline
   }
 });
 
+test("a CRLF warning cannot turn a temporary filename into a permission error", async () => {
+  const cwd = join(tmp, "crlf");
+  sh(tmp, `git init -q ${cwd}`);
+  sh(cwd, `set -e
+    git config core.autocrlf input
+    git config core.safecrlf warn
+    echo steady > a && echo last > zz
+    echo 'zz filter=build' > .git/info/attributes
+    git config filter.build.clean 'rm -f z*/.bun-build; cat'`);
+  const dir = join(cwd, "z: Permission denied\ndir");
+  mkdirSync(dir);
+  writeFileSync(join(dir, ".bun-build"), "draft\r\n");
+  const tree = await snapshotTree(cwd);
+  expect(sh(cwd, `git ls-tree --name-only ${tree}`)).toBe("a\nzz");
+});
+
 test("a save keeps every steady file while a build continuously replaces eight temporary files", async () => {
   const cwd = join(tmp, "churn");
   const root = join(tmp, "box-churn");
@@ -329,18 +345,25 @@ test("a SIGBUS leaves only a private lock and a disappearing file can return bef
   sh(tmp, `git init -q -b main ${cwd}`);
   sh(cwd, "git commit -qm base --allow-empty");
   const base = await syncIn(local, opts);
-  sh(there, "echo steady > tracked && git add tracked && echo draft > active && chmod +x active && ln -s missing swapped && touch .git/index.lock");
+  sh(there, "echo steady > tracked && git add tracked && echo draft > active && chmod +x active && touch swapped settled vanished .git/index.lock");
   const bin = join(tmp, "race-bin");
   mkdirSync(bin);
   // Every index write can die while Git rechecks a previously staged entry
   // until the private index drops its cached worktree timestamps.
   writeFileSync(join(bin, "git"), `#!/bin/sh
-# The last update-index races the return of a dangling link.
-if [ "$1" = update-index ] && [ "$6" = swapped ]; then
-  rmdir swapped && ln -s missing swapped && touch .git/exchanged
-  echo 'error: open("swapped"): No such file or directory' >&2
-  exit 128
-fi
+if [ "$1" = -c ]; then shift 2; fi
+# Two copies and a Git read race, then the path is a link, a file or gone.
+case "$1:$6" in
+  update-index:swapped|update-index:settled|update-index:vanished)
+    rmdir "$6"
+    case "$6" in
+      swapped) ln -s missing swapped;;
+      settled) echo stable > settled;;
+    esac
+    touch ".git/$6-done"
+    echo 'error: open("'"$6"'"): No such file or directory' >&2
+    exit 128;;
+esac
 if [ "$1" = add ] || { [ "$1" = update-index ] && [ "$2" = --add ] && [ "$4" != --cacheinfo ]; } ||
    { [ "$4" = --cacheinfo ] && "${Bun.which("git")}" ls-files --debug tracked | grep -q 'mtime: [1-9]' && touch .git/rechecked; } ||
    { [ "$1" = write-tree ] && mkdir .git/tree-once 2>/dev/null; }; then
@@ -352,11 +375,10 @@ fi
 exec "${Bun.which("git")}" "$@"`, { mode: 0o755 });
   writeFileSync(join(bin, "cp"), `#!/bin/sh
 case " $* " in
-  *./swapped*)
-    if [ -e .git/exchanged ]; then exec "${Bun.which("cp")}" "$@"; fi
-    # Force the third attempt down the non-file branch, after two failed copies.
-    mkdir .git/swap-once 2>/dev/null || { rm swapped && mkdir swapped; }
-    echo "cp: cannot stat './swapped': No such file or directory" >&2
+  *./swapped*|*./settled*|*./vanished*)
+    if [ -e ".git/$2-done" ]; then exec "${Bun.which("cp")}" "$@"; fi
+    mkdir ".git/$2-once" 2>/dev/null || { rm "$2" && mkdir "$2"; }
+    echo "cp: cannot stat '$2': No such file or directory" >&2
     exit 1;;
   *active*)
     if [ -e .git/rechecked ] && mkdir .git/copied 2>/dev/null; then
@@ -372,10 +394,11 @@ case " $* " in
 esac
 exec "${Bun.which("cp")}" "$@"`, { mode: 0o755 });
   await syncOut(local, { ...opts, base, env: { ...ENV, PATH: `${bin}:${ENV.PATH}` } });
-  expect(sh(cwd, "readlink swapped")).toBe("missing");
+  expect(sh(cwd, "readlink swapped && cat settled")).toBe("missing\nstable");
+  expect(existsSync(join(cwd, "vanished"))).toBe(false);
   expect(sh(cwd, "test -x active && cat active")).toBe("draft");
   expect(sh(cwd, "cat tracked")).toBe("steady");
-  expect(sh(there, "test -f .git/rechecked && test -d .git/copied && test -d .git/tree-once && test -f .git/exchanged && echo ok")).toBe("ok");
+  expect(sh(there, "test -f .git/rechecked && test -d .git/copied && test -d .git/tree-once && echo ok")).toBe("ok");
   expect(existsSync(join(there, ".git/index.lock"))).toBe(true);
 });
 
