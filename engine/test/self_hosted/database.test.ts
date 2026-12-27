@@ -158,7 +158,8 @@ test("a Postgres somebody started by hand on the folder never shares it", async 
   const program = join(build().dir, "bin/postgres");
   const env = { ...testEnv("runner"), PGDATA: join(dir, "data") };
   const single = Bun.spawn([program, "--single", "postgres"], { env, stdin: "pipe", stdout: "ignore", stderr: "ignore" });
-  const its = await waitUntil(() => existsSync(lock) && readFileSync(lock, "utf8"));
+  // Its shared memory's line is the last it writes there, a moment after it made the file.
+  const its = await waitUntil(() => existsSync(lock) && /\n *\d+ +\d+ *\n$/.test(readFileSync(lock, "utf8")) && readFileSync(lock, "utf8"));
   expect(its).toStartWith(`-${single.pid}\n`);
   expect(await refusal(dir)).toContain('lock file "postmaster.pid" already exists');
   expect(readFileSync(lock, "utf8")).toBe(its as string);
@@ -173,7 +174,7 @@ test("a Postgres somebody started by hand on the folder never shares it", async 
   const server = Bun.spawn([program, "-p", String(port), "-c", "listen_addresses=127.0.0.1", "-c", "unix_socket_directories="], { env, stdout: "ignore", stderr: "ignore" });
   await waitUntil(() => existsSync(lock) && readFileSync(lock, "utf8").includes("ready"));
   const db = await start(dir);
-  expect(server.exitCode).toBe(0);
+  expect(await server.exited).toBe(0);
   await db.stop();
 }, 30_000);
 

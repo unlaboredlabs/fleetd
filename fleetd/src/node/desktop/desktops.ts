@@ -377,6 +377,11 @@ export class DesktopSessions {
     return session.rtc(frame);
   }
 
+  /** Closes every screen peer a picture answers (called when the hub link drops, so revoked access cannot outlive it). */
+  closeRtcPeers(): void {
+    for (const session of this.sessions.values()) session.closeRtcPeers();
+  }
+
   /** Where a session's peers' answers and ends go: to the hub, in its id. */
   protected rtcReport(id: string): (report: PeerReport) => void {
     return (r) => this.host.send({ t: "browser_rtc", ...r, sessionId: id });
