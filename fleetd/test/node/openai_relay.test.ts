@@ -338,10 +338,28 @@ test("a good picture the provider refuses is left out from then on, and the othe
       expect(await ask(say(small, last))).toBe(200);
       expect(received.at(-1)).toEqual(say(small, last));
     }
-    // An old picture it never names, behind many newer ones: a bounded number of tries.
-    const before = received.length;
-    expect(await ask(say(big, ...Array.from({ length: 200 }, (_, i) => picture(png(4, 200 + i)))))).toBe(200);
-    expect(received.length - before).toBe(16); // The first, 8 with one picture less each, then 2 to 128 less.
+    // A picture it never names doesn't cost the ones that come after it: each request starts with all, then leaves out
+    // the one that was the problem before.
+    relay.stop();
+    relay = start();
+    for (const after of [[], [small], [small, last], [small, last, last]]) {
+      const before = received.length;
+      expect(await ask(say(big, ...after))).toBe(200);
+      expect(received.slice(before)).toEqual([say(big, ...after), say(words, ...after)]);
+    }
+    // Met first behind many newer ones, it takes a bounded number of tries, and fewer on each later request.
+    relay.stop();
+    relay = start();
+    const many = say(big, ...Array.from({ length: 200 }, (_, i) => picture(png(4, 200 + i))));
+    const tries = [];
+    for (let i = 0; i < 5; i++) {
+      const before = received.length;
+      expect(await ask(many)).toBe(200);
+      tries.push(received.length - before);
+    }
+    expect(tries[0]).toBe(16); // The first, 8 with one picture less each, then 2 to 128 less.
+    expect(tries.at(-1)).toBe(2);
+    expect(received.at(-1)).toEqual([{ ...many[0], content: [words, ...many[0]!.content.slice(1)] }]);
   } finally {
     relay.stop();
     provider.stop(true);
