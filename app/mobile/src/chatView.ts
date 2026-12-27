@@ -5,6 +5,7 @@
 import { botLine, connectAsk, type ConnectAsk, CONNECTS, isArchived, emptyChat, greeting, holds, openWindow, pageWindow, proposal, questionParts, windowJoins, workedFor, type Chat, type ChatHistoryOutput, type ChatItem, type ChatMessage, type ChatWindow, type HubError, type ProjectSummary } from "./desktop";
 import { fenceView, parseMarkdown, previewText, UNSHOWN } from "./markdown";
 import { keyOf } from "./projectKey";
+import { streamWords as unmarked } from "../../../fleetd/src/shared/chat_markers";
 
 /** What a chat offers to say first: about its code once a repo of it has a remote, else (and in Simple view) not. */
 export const chatStarters = (bot: Pick<ProjectSummary, "repos" | "simpleMode"> | undefined): readonly string[] =>
@@ -89,8 +90,8 @@ export const partBubbles = (item: Pick<ChatItem, "text" | "message">): ReadonlyA
   return parts.flatMap((p, part) => partBubble(item.text, p).map((bubble) => ({ bubble, part })));
 };
 
-/** Streamed words without the `[m12]`s that open a paragraph (`[m12] [m14]`), which the final message has as `answers`. */
-export const unmarked = (text: string): string => text.replace(/(^|\n)([ \t]*)(?:\[m[1-9][0-9]*\][ \t]*,?[ \t]*)+/gu, "$1$2");
+// Older hubs may still send the raw stream.
+export { unmarked };
 
 const partBubble = (text: string, p: NonNullable<NonNullable<ChatItem["message"]>["parts"]>[number]): Bubble[] => {
   const block = p.block;

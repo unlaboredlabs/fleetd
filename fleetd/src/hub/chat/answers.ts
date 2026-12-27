@@ -3,13 +3,8 @@
 // The hub always strips every opening marker, and keeps the answer of the first id it may quote: one the message answered
 // isn't the person's latest before the reply, as a reply to the last thing they said needs no quote.
 import type { ChatAnswers, ChatMessage, ChatPart } from "../../shared/contracts.ts";
+import { MARKERS } from "../../shared/chat_markers.ts";
 
-/**
- * A bubble's opening `[m12]`s, one or several in a row (`[m12] [m14]`, `[m12],[m14]`, one a line), with the spaces and
- * line breaks before, between and after them, which all go: up to the bubble's first other character. A comma before
- * them goes too: what an older hub left of `[m1], [m2]` when it cut only the first.
- */
-const MARKERS = /^\s*(?:,\s*)?(?:\[(?:m[1-9][0-9]*|reply:ask|reply:info|closes m[1-9][0-9]*)\][ \t]*,?\s*)+/u;
 const MARKER_ID = /\[(m[1-9][0-9]*)\]/g;
 /** A question of its own the lead takes back, or answers itself, in the bubble this opens. */
 const CLOSES_ID = /\[closes (m[1-9][0-9]*)\]/g;
@@ -21,7 +16,7 @@ export const ANSWER_QUOTE_MAX = 90;
 export function bubbleMarker(bubble: string): { cut: number; messageIds: string[]; closes: string[]; reply?: ChatPart["reply"] } | undefined {
   const hit = MARKERS.exec(bubble);
   if (!hit) return undefined;
-  const reply = hit[0].includes("[reply:ask]") ? "ask" : hit[0].includes("[reply:info]") ? "info" : undefined;
+  const reply = hit[0].includes("[reply:ask]") ? "ask" : hit[0].includes("[reply:info]") || hit[0].includes("[reply:card]") ? "info" : undefined;
   return { cut: hit[0].length, messageIds: [...hit[0].matchAll(MARKER_ID)].map((m) => m[1] as string), closes: [...hit[0].matchAll(CLOSES_ID)].map((m) => m[1] as string), reply };
 }
 

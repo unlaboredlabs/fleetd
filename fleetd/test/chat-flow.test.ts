@@ -1,12 +1,13 @@
 // The chat flow (nudges.rs, project_lead/recall.rs): chat_send starting and reaching the
 // lead, chat_stop and project_stop, nudge, chat_search and chat_read, chat_nudge_clear.
 import { expect, test } from "bun:test";
+import type { ChatItem } from "../src/shared/contracts.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import { Registry } from "../src/hub/api/registry.ts";
 import { registerLeadCalls } from "../src/hub/chat/calls.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { githubApps } from "../src/hub/github_app/index.ts";
-import { chatState, settleConnects, expired, waitsForMachine } from "../src/hub/chat/flow.ts";
+import { chatState, states, settleConnects, expired, waitsForMachine } from "../src/hub/chat/flow.ts";
 import { mcpServers } from "../src/hub/mcp_servers/index.ts";
 import { againLine } from "../src/hub/chat/resend.ts";
 import { leads } from "../src/hub/leads/index.ts";
@@ -82,6 +83,121 @@ test("the first request overtakes the hello: its answer clears the opening quest
 });
 
 const askCard = (question: string, options = ["Lean", "Full"]) => `\`\`\`fleetd-block\n${JSON.stringify({ v: 1, kind: "ask", question, options })}\n\`\`\``;
+
+const approval = { kind: "command_approval", requestId: "Q1", machineId: PROJECT.machineId, state: "open" } as const;
+const secret = { kind: "secret_request", requestId: "Q2", name: "test.key", text: "For the build", sink: "env:devbox:BUILD", state: "open" } as const;
+
+test("approving a card alone clears the lead's question from chat state, waiting history and wakes", () => {
+  const { hub, done } = testHub();
+  try {
+    const c = chat(hub);
+    const ada = { personId: "p_ada", name: "Ada" };
+    hub.db.conn.run("INSERT INTO people (person_id, name, role, created_ms) VALUES ('p_ada', 'Ada', 'member', 1)");
+    const card = c.item(PROJECT, approval, ada);
+    const words = "Can you approve the card?";
+    const { message } = c.add(PROJECT, { author: "lead", text: `[reply:card] ${words}` });
+    expect(states(hub, human)[0]).toMatchObject({ needsYou: true, needsYouFor: [ada.personId], openItems: [{ messageId: card.messageId }] });
+    c.updateItem(approval.requestId, { ...approval, state: "approved" });
+    expect(chatState(hub, PROJECT).needsYou).toBe(false);
+    const row = states(hub, human)[0];
+    expect(row?.needsYou).toBe(false);
+    expect(row?.needsYouFor).toBeUndefined();
+    expect(c.waitingPage(PROJECT, undefined, undefined, 10).messages).toEqual([]);
+    expect(leads(hub).wakes.digestToSend(PROJECT).text).not.toContain(words);
+    expect(c.byId(message.messageId)).toMatchObject({ text: words, parts: [{ reply: "info" }] });
+  } finally {
+    done();
+  }
+});
+
+test("only open cards wait, including a sign-in, a secret and an expiring command", () => {
+  const { hub, done } = testHub();
+  try {
+    const c = chat(hub);
+    const cases: ChatItem[] = [
+      { ...approval, state: "denied" },
+      { ...secret, state: "withdrawn" },
+      { ...secret, state: "stored" },
+      { ...secret, state: "stored", secureInput: {
+        sessionId: "browser", label: "Sign in", site: { name: "Shop", domain: "shop.example" },
+        target: "#code", why: "To sign in", signIn: { fields: ["otp"] },
+      } },
+      { ...approval, state: "denied", by: "hub", note: "The order closed.", taskGated: {
+        machineId: "devbox", machineName: "devbox", taskId: "T1", confirmationId: "confirm", class: "irreversible",
+        cwd: "/srv/shop", argv: ["true"], timeoutSec: 60, reason: "Clean up",
+      } },
+    ];
+    for (const [i, item] of cases.entries()) {
+      const requestId = `Q${i + 1}`;
+      c.item(PROJECT, { ...item, requestId, state: "open" });
+      c.add(PROJECT, { author: "lead", text: "[reply:card] Can you answer the card?" });
+      expect(c.questions(PROJECT)).toEqual([]);
+      expect(chatState(hub, PROJECT).needsYou).toBe(true);
+      c.updateItem(requestId, { ...item, requestId });
+      expect(chatState(hub, PROJECT).needsYou).toBe(false);
+    }
+  } finally {
+    done();
+  }
+});
+
+test("two cards both need answers and a separate ask still needs a reply", () => {
+  const { hub, done } = testHub();
+  try {
+    const c = chat(hub);
+    const first = c.item(PROJECT, approval);
+    const second = c.item(PROJECT, secret);
+    c.add(PROJECT, { author: "lead", text: "[reply:card] Can you answer both cards?" });
+    const waiting = () => c.waitingPage(PROJECT, undefined, undefined, 10).messages.map((m) => m.messageId);
+    expect(waiting()).toEqual([first.messageId, second.messageId]);
+    c.updateItem(secret.requestId, { ...secret, state: "stored" });
+    expect(waiting()).toEqual([first.messageId]);
+    expect(chatState(hub, PROJECT).needsYou).toBe(true);
+    c.updateItem(approval.requestId, { ...approval, state: "denied" });
+    expect(chatState(hub, PROJECT).needsYou).toBe(false);
+
+    c.item(PROJECT, { ...approval, requestId: "Q3" });
+    const mixed = c.add(PROJECT, { author: "lead", text: "[reply:card] Can you approve?\n\n[reply:ask] Which day?" }).message;
+    c.updateItem("Q3", { ...approval, requestId: "Q3", state: "approved" });
+    expect(waiting()).toEqual([mixed.messageId]);
+    expect(chatState(hub, PROJECT).needsYou).toBe(true);
+    expect(mixed.parts?.map((p) => p.reply)).toEqual(["info", "ask"]);
+    const digest = leads(hub).wakes.digestToSend(PROJECT).text;
+    expect(digest).toContain(`- ${mixed.messageId} Which day?`);
+    expect(digest).not.toContain("Can you approve?");
+    c.add(PROJECT, { author: "human", text: "Monday" });
+    expect(chatState(hub, PROJECT).needsYou).toBe(false);
+
+    // Nothing about position or wording alone links an old, unmarked question to a card.
+    c.item(PROJECT, { ...approval, requestId: "Q4" });
+    const old = c.add(PROJECT, { author: "lead", text: "Can you approve?" }).message;
+    c.updateItem("Q4", { ...approval, requestId: "Q4", state: "approved" });
+    expect(waiting()).toEqual([old.messageId]);
+  } finally {
+    done();
+  }
+});
+
+test("a card marker split across stream frames stays out of history and deltas", () => {
+  const { hub, done } = testHub();
+  try {
+    const c = chat(hub);
+    const frames: [number, string][] = [];
+    c.subscribe(({ offset, append }) => frames.push([offset, append]));
+    const stream = c.add(PROJECT, { author: "lead", streaming: true, text: "[reply:ca" }).message;
+    const history = () => c.page(PROJECT, undefined, undefined, 10).messages[0]?.text;
+    expect(history()).toBe("");
+    c.append(stream, "rd] Ready?\n\n[m12] [rep");
+    expect(history()).toBe("Ready?\n\n");
+    c.append(stream, "ly:ask] Which day?");
+    expect(frames).toEqual([[0, "Ready?\n\n"], [8, "Which day?"]]);
+    const final = c.finish(stream, "[reply:card] Ready?\n\n[m12] [reply:ask] Which day?");
+    expect(final.text).toBe("Ready?\n\nWhich day?");
+    expect(final.parts?.map((p) => p.reply)).toEqual(["info", "ask"]);
+  } finally {
+    done();
+  }
+});
 
 test("a question the lead takes back closes with the message that says so: card, words, banner and dot, with no wake", async () => {
   const { call, hub, done } = withFlow();

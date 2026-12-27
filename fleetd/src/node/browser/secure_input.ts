@@ -6,6 +6,7 @@
 //   seals it (credentials.ts), and typed into the field on that site, once.
 // - `fillApproved`: a 1Password field (an Identity, Passport, Driver License or Social Security item's), once the
 //   person approved it: claimed on the hub, read with the session's token and typed in the same way.
+import { CARD_REPLY } from "../../shared/chat_markers.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { SecretDeliver as LinkDeliver, SecretResult } from "../../shared/node_link.ts";
 import { fingerprintOf, parseSecretSink } from "../secrets/sink.ts";
@@ -336,7 +337,7 @@ export async function request(broker: Broker, thread: string, call: Record<strin
     : typed
       ? `Asked the person to type ${label} (${id}) in a sealed field. Stay on this page and end your turn: once they do, fleetd types it into ${target} and you are woken. You never see it; don't ask for it in the chat.`
       : `Asked the person to approve filling ${label} from 1Password (${id}). Stay on this page and end your turn. Approved, call secure_input_fill with requestId ${id} within ${FILL_WINDOW_MINUTES} minutes.`;
-  return { requestId: id, message };
+  return { requestId: id, message: filledNow ? message : `${message} ${CARD_REPLY}` };
 }
 
 /** The sealed value of a `fill:` sink, from the hub: typed into its session's waiting field, once. */
