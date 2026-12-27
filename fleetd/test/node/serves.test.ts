@@ -1,8 +1,8 @@
 // Whether what an agent left running is a server, or a test run with the web server it started for itself (`serves`,
 // ../../src/node/runner/kept.ts). The command lines are those real ones show while only their server is up.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { serves } from "../../src/node/runner/kept.ts";
 import { descendants, table } from "../../src/node/runner/procs.ts";
 import { tempHome } from "../helpers.ts";
@@ -17,19 +17,27 @@ const listen = () => server.listen(20_000 + Math.floor(Math.random() * 12_000), 
 server.on("error", listen).on("listening", () => console.log("up"));
 listen();`);
   // What starts it and, so far, nothing else, as Playwright does while it sets up and between two of its workers.
-  writeFileSync(join(home.dir, "start.cjs"), `require("node:child_process").spawn(process.execPath, ["server.cjs"], { detached: true, stdio: ["pipe", "inherit", "inherit"] });`);
+  for (const file of ["npm.cjs", ...["playwright", "start-server-and-test", "turbo", "test/nodemon"].map((name) => `bin/${name}`)]) {
+    mkdirSync(dirname(join(home.dir, file)), { recursive: true });
+    writeFileSync(join(home.dir, file), `require("node:child_process").spawn(process.execPath, ["server.cjs"], { detached: true, stdio: ["pipe", "inherit", "inherit"] });`);
+  }
 });
 
 test.skipIf(process.platform !== "linux").each([
-  [["node", "/app/node_modules/.bin/playwright", "test"], false],
-  [["node", "/app/node_modules/.bin/start-server-and-test", "dev", "http://127.0.0.1:3000", "node run.js"], false],
+  [["node", "bin/playwright", "test"], false],
+  [["node", "bin/start-server-and-test", "dev", "http://127.0.0.1:3000", "node run.js"], false],
   // npm shows its command as one word.
   [["npm run test:e2e        "], false],
   [["npm run dev        "], true],
-  [["node", "/app/node_modules/.bin/turbo", "run", "dev", "--filter=test-app"], true],
-  [["node", "/app/test/node_modules/.bin/nodemon", "server.js"], true],
-] as [string[], boolean][])("%j with only its web server up is a server: %p", async (words, server) => {
-  const run = Bun.spawn(["bash", "-c", `(exec -a "$0" '${process.execPath}' start.cjs "$@"); exit 5`, ...words], { cwd: home.dir, stdout: "pipe" });
+  // What is handed on to a dev server.
+  [["npm run dev ./test"], true],
+  [["npm run dev --mode test"], true],
+  [["npm start ./test"], true],
+  [["node", "bin/test/nodemon", "--env", "test", "server.js"], true],
+  [["node", "bin/turbo", "run", "dev", "--filter=test-app"], true],
+  [["node", "bin/test/nodemon", "server.js"], true],
+] as [[string, ...string[]], boolean][])("%j with only its web server up is a server: %p", async ([name, ...args], server) => {
+  const run = Bun.spawn(["bash", "-c", `(exec -a "$0" '${process.execPath}' "$@"); exit 5`, name, ...(args.length ? args : ["npm.cjs"])], { cwd: home.dir, stdout: "pipe" });
   try {
     const { value } = await run.stdout.getReader().read();
     expect(new TextDecoder().decode(value)).toBe("up\n");

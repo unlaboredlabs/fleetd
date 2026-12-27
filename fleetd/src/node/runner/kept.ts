@@ -110,11 +110,14 @@ function holding(inodes: Set<string>, pids: number[]): number[] {
   });
 }
 
-/** Whether a process was started to run tests, by the words it was started with (npm puts its own in one): `playwright
- * test`, `npm run test:e2e`, `start-server-and-test`. */
+/** Whether a process was started to run tests, by its program and the command or script it was told to run (npm puts its
+ * own words in one): `playwright test`, `npm run test:e2e`, `start-server-and-test`. What is handed on to those doesn't
+ * count, as in `npm run dev -- --mode test`. */
 function runsTests(pid: number): boolean {
   const [name = "", ...args] = argsAndEnv(pid)[0];
-  return [...name.trim().split(/\s+/), ...args].some((word) => /^(\S+[:-])?(tests?|e2e|jest|pytest|vitest)(:\S+)?$/.test(basename(word)));
+  const [program = "", first = "", second = ""] = [...name.trim().split(/\s+/), ...args];
+  const named = /^(run|run-script|-m|[^-]\S*[/.]\S*)$/.test(first) ? second : "";
+  return [basename(program), basename(first), named].some((word) => /^(\S+[:-])?(tests?|e2e|jest|pytest|vitest)(:\S+)?$/.test(word));
 }
 
 /** Whether `root` is a server (Linux): it listens on a port someone chose, below those the system hands out, which a
