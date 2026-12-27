@@ -1,0 +1,156 @@
+# The Postgres that self-hosted fleetd brings along, built from PostgreSQL's source for Linux and macOS on x64 and
+# arm64 (engine/scripts/build-postgres.sh, which pins the version). A run by hand on main builds each on its own kind
+# of computer, starts databases with it there and, once all four are good, publishes them as a prerelease of its own:
+# postgres-<version>-<n>, with the next free n, so a published file is never replaced. It is no release of fleetd: no
+# app, installer or updater looks at it, and it uses none of our keys. engine/src/self_hosted/postgres_program.ts pins
+# what a fleetd fetches by address and checksum, and changes only in a pull request.
+#
+# Once a week it looks whether PostgreSQL has a newer minor version than that one, and says so in one issue.
+name: Postgres
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "41 6 * * 1"
+
+concurrency:
+  group: postgres
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.repository == 'unlaboredlabs/fleetd' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x64
+            runner: ubuntu-24.04
+          - platform: linux-arm64
+            runner: ubuntu-24.04-arm
+          - platform: darwin-arm64
+            runner: macos-latest
+          - platform: darwin-x64
+            runner: macos-15-intel
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      # Where postgres_program.ts looks for its Postgres before it fetches one.
+      XDG_CACHE_HOME: ${{ github.workspace }}/cache
+      OLDEST: almalinux:8@sha256:768bedc30fe0a536adb0a65d2eddb7caad364e514fbddd0ae9e026975f590342
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        if: runner.os == 'macOS'
+        run: engine/scripts/build-postgres.sh out
+      - name: Build, on the oldest Linux it is for
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm -v "$PWD:/repo" -w /repo "$OLDEST" bash -c '
+            dnf -q -y install gcc make bison flex perl-core bzip2 file findutils && engine/scripts/build-postgres.sh out'
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.3
+      - run: bun install --frozen-lockfile
+        working-directory: fleetd
+      - name: The self-hosted tests on it
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          dir=$(bun -e 'process.stdout.write((await import("./engine/src/self_hosted/postgres_program.ts")).build().dir)')
+          mkdir -p "$dir"
+          tar -xzf out/postgres-*-"$PLATFORM".tar.gz -C "$dir"
+          cd engine
+          bun test test/self_hosted
+      - name: The same on the oldest Linux
+        if: runner.os == 'Linux'
+        # --init: a test waits for processes to be gone, which takes something that clears them away.
+        run: |
+          docker run --rm --init -v "$PWD:$PWD" -w "$PWD/engine" -v "$(command -v bun):/usr/local/bin/bun:ro" -e XDG_CACHE_HOME "$OLDEST" bash -c '
+            dnf -q -y install glibc-langpack-en procps-ng util-linux && useradd -u "$0" tester &&
+            runuser -u tester -- bun test test/self_hosted' "$(id -u)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: postgres-${{ matrix.platform }}
+          path: out/*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      # A signed statement of which run made the files, which anyone can check: gh attestation verify.
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: out
+          merge-multiple: true
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: out/*.tar.gz
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          cd out
+          ls -l
+          [ "$(ls | wc -l)" = 4 ]
+          version=$(ls | sed -En 's/^postgres-(.*)-linux-x64\.tar\.gz$/\1/p')
+          last=$(gh api "repos/$GH_REPO/git/matching-refs/tags/postgres-$version-" --jq '.[].ref' | sed 's/.*-//' | sort -n | tail -n 1)
+          tag="postgres-$version-$((${last:-0} + 1))"
+          {
+            echo "PostgreSQL $version for self-hosted fleetd, which fetches it itself: this is no release of fleetd."
+            echo
+            echo "Built by $RUN from PostgreSQL's own source, without OpenSSL and ICU, by engine/scripts/build-postgres.sh as it is in $GITHUB_SHA. PostgreSQL's licence is in each file (COPYRIGHT)."
+            echo
+            echo '```'
+            sha256sum -- *
+            echo '```'
+          } > ../notes.md
+          # Its tag only names the release, so it goes on main's newest commit (.github/release/overtaken.sh). This fails
+          # when there is one of that name.
+          gh release create "$tag" --prerelease --latest=false --title "PostgreSQL $version, build ${tag##*-}" --notes-file ../notes.md -- *
+
+  newer:
+    if: github.repository == 'unlaboredlabs/fleetd' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Whether there is a newer minor version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          have=$(sed -En 's/^export const POSTGRES_VERSION = "([0-9]+\.[0-9]+).*/\1/p' engine/src/self_hosted/postgres_program.ts)
+          newest=$(curl -fsSL --retry 3 https://www.postgresql.org/versions.json | jq -er --arg major "${have%.*}" '.[] | select(.major == $major) | .latestMinor')
+          echo "fleetd has $have, the newest is ${have%.*}.$newest"
+          [ "$newest" -gt "${have#*.}" ] || exit 0
+          title="PostgreSQL ${have%.*}.$newest is out"
+          body="Self-hosted fleetd brings PostgreSQL $have. What changed: https://www.postgresql.org/docs/release/${have%.*}.$newest/
+
+          To move to it: put the version and its checksum in engine/scripts/build-postgres.sh, run the Postgres workflow on main, then pin what it published in engine/src/self_hosted/postgres_program.ts and close this."
+          open=$(gh issue list --label postgres-minor --state open --json number --jq '.[0].number // empty')
+          if [ -n "$open" ]; then
+            gh issue edit "$open" --title "$title" --body "$body"
+          else
+            gh label create postgres-minor --color 1d76db --description "A newer PostgreSQL for self-hosted fleetd" 2> /dev/null || true
+            gh issue create --title "$title" --label postgres-minor --body "$body"
+          fi
