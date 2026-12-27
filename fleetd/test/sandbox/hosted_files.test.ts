@@ -300,7 +300,36 @@ test("a snapshot keeps a consistent prefix of a log that is still growing", asyn
   }
 });
 
-test.each(["small", "filtered", "large"])("a file rewritten in place saves one version or names it for retry (%s)", async (kind) => {
+test("two identical mixed reads are retried when the live file changed between them", async () => {
+  const cwd = join(tmp, "matched");
+  const root = join(tmp, "box-matched");
+  const bin = join(tmp, "matched-bin");
+  const opts = { cwd, root, session: "matched", env: ENV };
+  sh(tmp, `git init -q -b main ${cwd}`);
+  sh(cwd, "git commit -qm base --allow-empty");
+  const base = await syncIn(local, opts);
+  const there = root + cwd;
+  sh(there, `set -e
+    echo first > active && echo steady > zz
+    echo 'zz filter=build' > .git/info/attributes
+    git config filter.build.clean 'echo BBBB > active; touch -t 202612010000 active; cat'`);
+  mkdirSync(bin);
+  // Both reads crossed the same boundary between writes. Only the live
+  // file's timestamp shows that the second copy also raced a write.
+  writeFileSync(join(bin, "cp"), `#!/bin/sh
+if [ "$2" = ./active ] && [ ! -e .git/changed ]; then
+  echo ABBA > "$3"
+  if [ "$(basename "$3")" = check ]; then
+    echo AAAA > active && touch .git/changed
+  fi
+  exit 0
+fi
+exec "${Bun.which("cp")}" "$@"`, { mode: 0o755 });
+  await syncOut(local, { ...opts, base, env: { ...ENV, PATH: `${bin}:${ENV.PATH}` } });
+  expect(sh(cwd, "cat active zz")).toBe("AAAA\nsteady");
+});
+
+test.each(["small", "filtered", "large"])("a file rewritten in place saves a whole version and the steady edits (%s)", async (kind) => {
   const size = kind === "small" ? 32 * 1024 : 1024 * 1024;
   const cwd = join(tmp, `rewriting-${kind}`);
   const root = join(tmp, `box-rewriting-${kind}`);
@@ -329,21 +358,15 @@ test.each(["small", "filtered", "large"])("a file rewritten in place saves one v
   `], { cwd: there, stdout: "pipe" });
   try {
     expect((await writer.stdout.getReader().read()).done).toBe(false);
-    const error = await syncOut(local, { ...opts, base }).then(() => undefined, (e: Error) => e);
-    if (error) {
-      expect(error.message).toContain("active");
-      expect(sh(cwd, "cat tracked")).toBe("original");
-    } else {
-      const bytes = readFileSync(join(cwd, "active"));
-      expect(bytes).toHaveLength(size);
-      expect(bytes.every((b) => b === bytes[0])).toBe(true);
-    }
+    await syncOut(local, { ...opts, base });
+    const bytes = readFileSync(join(cwd, "active"));
+    expect(bytes).toHaveLength(size);
+    expect(bytes.every((b) => b === bytes[0])).toBe(true);
     expect(writer.exitCode).toBeNull();
   } finally {
     writer.kill();
     await writer.exited;
   }
-  if (!existsSync(join(cwd, "active"))) await syncOut(local, { ...opts, base });
   expect(sh(cwd, "cat tracked zz")).toBe("edited\nNEW");
   expect(readFileSync(join(cwd, "active"))).toHaveLength(size);
   sh(there, "git config filter.normalize.clean 'exit 1'");
