@@ -38,10 +38,13 @@ function pictures(value: unknown): string[] {
   return type === "input_image" && typeof url === "string" ? [url] : Object.values(value).flatMap(pictures);
 }
 
-/** The picture in `input` that a provider's refusal is about: the one it points at, else the newest, as the provider
- * took those before it. Undefined when the refusal isn't about a picture. */
-export function refusedPicture(refusal: string, input: unknown): string | undefined {
+/** The picture in `input` that a provider's refusal is about: the one it points at (`sure`), else a guess: the largest
+ * if it speaks of a size, or the newest, as the provider took those before it. Undefined when it's about no picture. */
+export function refusedPicture(refusal: string, input: unknown): { url: string; sure: boolean } | undefined {
   if (!/image(?!_generation)/i.test(refusal)) return undefined;
   const at = /input\[(\d+)\]\.(content|output)\[(\d+)\]/.exec(refusal);
-  return pictures(at ? (input as any)?.[at[1]!]?.[at[2]!]?.[at[3]!] : input).at(-1);
+  const found = pictures(at ? (input as any)?.[at[1]!]?.[at[2]!]?.[at[3]!] : input);
+  if (/large|big|size|exceed|limit|dimension/i.test(refusal)) found.sort((a, b) => a.length - b.length);
+  const url = found.at(-1);
+  return url === undefined ? undefined : { url, sure: !!at };
 }

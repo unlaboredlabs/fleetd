@@ -127,15 +127,21 @@ export function startKeyRelay(target: string, auth: string | (() => Credentials 
           }
         }
         // A good picture can still be over a limit of the provider's own. Each round leaves out one more, so this ends.
+        const left = new Set(refused);
+        let last: number | bigint | undefined;
         while ([400, 413, 422].includes(answer.status)) {
           const picture = refusedPicture(await answer.clone().text(), input);
-          if (picture === undefined) break;
-          refused.add(Bun.hash(picture));
-          input = withoutBrokenMedia(masked.input, refused);
+          if (!picture) break;
+          last = Bun.hash(picture.url);
+          left.add(last);
+          if (picture.sure) refused.add(last);
+          input = withoutBrokenMedia(masked.input, left);
           text = JSON.stringify({ ...masked, input });
           if (spec?.hostedRelay) headers.set("x-fleetd-relay-id", crypto.randomUUID());
           answer = await post();
         }
+        // Of several guesses only the last is proven, as the provider took the request without it: the others come back.
+        if (answer.ok && last !== undefined) refused.add(last);
       } catch {
         return Response.json({ error: { message: "fleetd's OpenAI relay got no answer" } }, { status: 502 });
       }

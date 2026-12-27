@@ -162,7 +162,8 @@ test("a picture, PDF or sound whose base64 holds a short value by chance stays b
   const file = (start: string) => Buffer.concat([Buffer.from(start, "latin1"), Buffer.from("R42m", "base64"), Buffer.alloc(300)]).toString("base64");
   // Each length is a multiple of 3, so the short value shows in the base64.
   const files = ["\x89PNG\r\n\x1a\n\0", "%PDF-1.7\n", "RIFF\0\0\0\0WAVE", "ID3\x04\0\0\0\0\0", "\xff\xfb\x90"].map(file);
-  const png = files[0]!;
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  files.push(png, Buffer.concat([Buffer.from("GIF89a"), Buffer.from("R42m", "base64"), Buffer.alloc(18)]).toString("base64"));
   for (const data of files) {
     expect(data).toContain("R42m");
     // As OpenAI, Claude and Gemini get it, and inside a tool's JSON answer.
@@ -180,7 +181,7 @@ test("a picture, PDF or sound whose base64 holds a short value by chance stays b
     expect(m.jsonValue(request("the pin is R42m"))).toEqual(request("the pin is ***PIN***"));
   }
   // Base64 inside a longer text is text, and so is what only starts like a sound.
-  expect(m.jsonValue("//Nas/share/R42m")).toBe("//Nas/share/***PIN***");
+  expect(m.jsonValue("//Nas/share/projects/and/their/files/R42m")).toBe("//Nas/share/projects/and/their/files/***PIN***");
   expect(m.jsonValue(`see ${png}`)).toContain("***PIN***");
   for (const secret of ["saved-value-12", "pässword-12345"]) {
     const shows = Buffer.concat([Buffer.from(png, "base64"), Buffer.from(`by ${secret}, longer`)]).toString("base64");
