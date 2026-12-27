@@ -53,6 +53,14 @@ export const bubbleMax = (width: number): number => Math.round(width * bubble.ma
  */
 export const wordsMax = (width: number): number => bubbleMax(width) - 2 * bubble.padX;
 
+/**
+ * The least width the thread's rows lay out in, in a pane `room` points wide: all of it, as at rest. While a window
+ * changes size, the app knows the new width before iOS has given the screen its new size, so the first layout after it
+ * is in the old one (12 points for the words, beside another app on the iPhone Duo). Words measured in that were kept
+ * for the new width, one letter to a line. A whole point, so rounding never makes the rows wider than the pane.
+ */
+export const threadLeast = (room: number): number => Math.floor(room);
+
 /** A picture's size on a screen `screen` points wide, from its width over its height. */
 export const photoSize = (screen: number, aspect: number): { width: number; height: number } => {
   const width = Math.round(screen * bubble.photo.share * 3) / 3;

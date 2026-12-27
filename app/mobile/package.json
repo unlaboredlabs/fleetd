@@ -70,10 +70,13 @@
     "@resvg/resvg-js": "^2.6.2",
     "@types/node": "^24.19.2",
     "@types/react": "~19.3.0",
+    "@types/react-test-renderer": "19.3.1",
     "patch-package": "8.0.1",
+    "react-test-renderer": "19.3.0",
     "structured-headers": "^0.4.1",
     "tsc-rs": "0.8.0",
     "typescript": "~6.0.3",
-    "vitest": "5.0.5"
+    "vitest": "5.0.5",
+    "yoga-layout": "3.2.1"
   }
 }

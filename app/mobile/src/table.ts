@@ -11,6 +11,28 @@ export interface Measured {
   readonly numeric: boolean;
 }
 
+/** What a table's measuring rows have reported so far, by column, and the room they had. */
+export interface Sizes {
+  natural: number[];
+  head: number[];
+  word: number[];
+  room?: number;
+}
+
+/** A table's columns and room, once all of them are reported. */
+export const measuredOf = (sizes: Sizes, numeric: readonly boolean[]): { columns: Measured[]; room: number } | undefined => {
+  if (sizes.room === undefined) return undefined;
+  const columns: Measured[] = [];
+  for (let c = 0; c < numeric.length; c++) {
+    const natural = sizes.natural[c];
+    const head = sizes.head[c];
+    const word = sizes.word[c];
+    if (natural === undefined || head === undefined || word === undefined) return undefined;
+    columns.push({ natural, word: Math.max(head, word), numeric: numeric[c] === true });
+  }
+  return { columns, room: sizes.room };
+};
+
 /** The narrowest a column of words gets, and the widest before its cells wrap. */
 export const MIN_COLUMN = 56;
 export const MAX_COLUMN = 200;
@@ -69,4 +91,17 @@ export const columnWidths = (columns: readonly Measured[], room: number, gap: nu
   // Else the columns shrink from the capped widths toward their longest word, each by its share of what it can give.
   if (total(floor) <= room) return { widths: spread(floor, want, room - total(floor)), scrolls: false };
   return { widths: floor.map((f, i) => Math.max(f, Math.min(want[i] ?? 0, SCROLL_COLUMN))), scrolls: true };
+};
+
+/**
+ * The room a drawn table has, from the `room` it was laid out in and the `width` its container now gives it: narrower
+ * when its columns run past that, wider when there is more. A bubble hugs a table that fits, so a width between the
+ * two is the table's own and changes nothing. A table can be laid out in another width than it ends up with: iOS
+ * resizes the screen after the app hears of it, and the same cells may have been measured in a report or a card.
+ */
+export const roomNow = (columns: readonly Measured[], room: number, width: number, gap: number): number => {
+  if (width > room + 1) return width;
+  const { widths } = columnWidths(columns, room, gap);
+  const total = widths.reduce((a, b) => a + b, 0) + gap * Math.max(0, widths.length - 1);
+  return width < room - 1 && total > width + 1 ? width : room;
 };
