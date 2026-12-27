@@ -822,6 +822,7 @@ export function start(node: Node, given?: Desktops): Desktops {
     const before = link.handler(tag);
     link.on(tag, (frame, ctx) => (mine(frame) ? true : before?.(frame, ctx)));
   }
+  link.onEnded(() => d.closeRtcPeers());
   node.area("hb").contribute(async (hb) => {
     hb.steps.push(...d.steps());
     hb.busy.screens = (hb.busy.screens ?? 0) + d.count();
