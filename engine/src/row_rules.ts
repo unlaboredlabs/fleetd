@@ -87,7 +87,8 @@ const own = bot();
 const agentsOf = throughAgent("task_id");
 const changesOf = throughChange("change_id");
 const ordersOf = throughOrder("workstream_id");
-const threadsOf = through("threads", { machine_id: "$machine_id", thread_id: "$thread_id" });
+/** A session's, by its row, or by its agent or lead while it has none yet. */
+const threadsOf = either(through("threads", { machine_id: "$machine_id", thread_id: "$thread_id" }), ...sessionOf("thread_id"));
 const browserOf = through("browser_sessions", { session_id: "$session_id" });
 const requestOf = through("requests", { n: "$request_n" });
 
@@ -150,17 +151,18 @@ export const RULES: Record<string, RowRule> = {
   task_unreachable: through("tasks", { n: "$task_n" }),
   ...each(
     `metric_changes metric_escapes metric_findings metric_pipeline metric_review_changes metric_reviews review_blocked review_councils review_escalations
-     review_followups review_panels review_patch_ids review_rebases review_rounds review_stalls review_tasks train_findings_unsent train_regens train_reruns
-     train_waits`,
+     review_followups review_panels review_patch_ids review_rebases review_rounds review_stalls review_tasks train_findings_unsent train_regens train_reruns`,
     changesOf,
   ),
+  // What a change waits for, or what its repository does, under a key of its own.
+  train_waits: seen("through", (table) => `CASE WHEN (fleetd_number(change_id) IS NULL) THEN ${repo().sql(table)} ELSE ${changesOf.sql(table)} END`),
   train_change_bases: through("changes", { n: "$change_n" }),
   agent_message_to: through("agent_messages", { n: "$message_n" }),
   ...each("automation_runs mail_messages mail_watches", through("automations", { automation_id: "$automation_id" })),
   ...each("chat_gated chat_gated_asked", requestOf),
   ...each("browser_pieces browser_steps browser_told browser_watches", browserOf),
   browser_relays: through("session_places", { place_id: "$place_id" }),
-  ...each("queued_writes task_box_work task_stalls task_unowned thread_accounts time_wakes wakes", threadsOf),
+  ...each("queued_writes task_box_work task_stalls task_unowned time_wakes wakes", threadsOf),
   ...each("share_link_codes share_link_keeps", through("share_links", { name: "$name" })),
   vault_deliveries: through("vault_items", { item_id: "$item_id" }),
   ...each("usage_review_runs usage_run_spans usage_runs_new", through("time_spans", { id: "$span_id" })),
@@ -179,6 +181,7 @@ export const RULES: Record<string, RowRule> = {
   ...each("prompt_releases prompt_renames prompt_versions", team("fleetd's own prompts, as they shipped")),
   ...each("chat_follow lead_follow push_follow task_follow time_cursors usage_cursors usage_state vault_follow work_follow", team("how far a job has read, one number for the workspace")),
   ...each("counters jobs leases task_breakers task_loops train_locks", team("a number, a queue or a lock of the service's own work, never answered to anyone")),
+  thread_accounts: team("the model account a session runs on, by the session's own id alone and written before the session has a row"),
   chat_pending_nudges: team("a nudge whose message isn't in the chat yet, taken by that message's own id alone and gone after ten minutes"),
   lead_calls_once: team("the answer of a call, kept for that call's own id alone while its caller asks again"),
   ...each("attachment_uploads object_moves stored_object_totals stored_objects object_room", team("files on their way in and the bytes kept, by random path")),

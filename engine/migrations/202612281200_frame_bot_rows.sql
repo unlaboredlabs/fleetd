@@ -241,9 +241,10 @@ BEGIN
      $r$(EXISTS (SELECT 1 FROM tasks p WHERE ((p.team_id = {table}.team_id) AND (p.n = {table}.task_n))))$r$),
     ('metric_changes metric_escapes metric_findings metric_pipeline metric_review_changes metric_reviews
       review_blocked review_councils review_escalations review_followups review_panels review_patch_ids
-      review_rebases review_rounds review_stalls review_tasks train_findings_unsent train_regens train_reruns
-      train_waits',
+      review_rebases review_rounds review_stalls review_tasks train_findings_unsent train_regens train_reruns',
      $r$(EXISTS (SELECT 1 FROM changes p WHERE ((p.team_id = {table}.team_id) AND (p.n = fleetd_number({table}.change_id)))))$r$),
+    ('train_waits',
+     $r$CASE WHEN (fleetd_number(change_id) IS NULL) THEN (({hidden} ? ('repo:'::text || lower(repo))) IS NOT TRUE) ELSE (EXISTS (SELECT 1 FROM changes p WHERE ((p.team_id = {table}.team_id) AND (p.n = fleetd_number({table}.change_id))))) END$r$),
     ('train_change_bases',
      $r$(EXISTS (SELECT 1 FROM changes p WHERE ((p.team_id = {table}.team_id) AND (p.n = {table}.change_n))))$r$),
     ('agent_message_to',
@@ -256,8 +257,8 @@ BEGIN
      $r$(EXISTS (SELECT 1 FROM browser_sessions p WHERE ((p.team_id = {table}.team_id) AND (p.session_id = {table}.session_id))))$r$),
     ('browser_relays',
      $r$(EXISTS (SELECT 1 FROM session_places p WHERE ((p.team_id = {table}.team_id) AND (p.place_id = {table}.place_id))))$r$),
-    ('queued_writes task_box_work task_stalls task_unowned thread_accounts time_wakes wakes',
-     $r$(EXISTS (SELECT 1 FROM threads p WHERE ((p.team_id = {table}.team_id) AND (p.machine_id = {table}.machine_id) AND (p.thread_id = {table}.thread_id))))$r$),
+    ('queued_writes task_box_work task_stalls task_unowned time_wakes wakes',
+     $r$((EXISTS (SELECT 1 FROM threads p WHERE ((p.team_id = {table}.team_id) AND (p.machine_id = {table}.machine_id) AND (p.thread_id = {table}.thread_id)))) OR (EXISTS (SELECT 1 FROM tasks p WHERE ((p.team_id = {table}.team_id) AND (p.thread_id = {table}.thread_id)))) OR (EXISTS (SELECT 1 FROM leads p WHERE ((p.team_id = {table}.team_id) AND (p.thread_id = {table}.thread_id)))))$r$),
     ('share_link_codes share_link_keeps',
      $r$(EXISTS (SELECT 1 FROM share_links p WHERE ((p.team_id = {table}.team_id) AND (p.name = {table}.name))))$r$),
     ('vault_deliveries',
