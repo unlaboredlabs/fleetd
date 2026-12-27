@@ -16,11 +16,13 @@ let db: TestDb;
 let [one, two]: Instance[] = [];
 let a: string;
 
+/** The hidden bots; what else they are found by (row_rules.test.ts) is no bot. */
+const bots = (hidden: string) => Object.keys(JSON.parse(hidden)).filter((key) => key.startsWith("m1/"));
 /** Who was looking at each place, and the limited bots its transaction doesn't see. */
 let seen: Record<string, { looks: Viewer | undefined; hidden: string[] }> = {};
 async function look(service: Service, at: string): Promise<void> {
   const [row] = await service.db.one(a, (tx) => tx<{ hidden: string }[]>`select current_setting('fleetd.hidden') as hidden`);
-  seen[at] = { looks: viewer(), hidden: Object.keys(JSON.parse(row!.hidden)) };
+  seen[at] = { looks: viewer(), hidden: bots(row!.hidden) };
 }
 const NONE = { looks: undefined, hidden: ["m1/hr", "m1/pay"] };
 const ALL = (why: string) => ({ looks: bySystem(why), hidden: [] });
@@ -38,7 +40,7 @@ const area: Area = {
     // Inside its team's transaction, which is opened as the job sees.
     "ways.inside": seeing({ sees: "bot" }, async ({ tx }) => {
       const [row] = await tx<{ hidden: string }[]>`select current_setting('fleetd.hidden') as hidden`;
-      seen.inside = { looks: viewer(), hidden: Object.keys(JSON.parse(row!.hidden)) };
+      seen.inside = { looks: viewer(), hidden: bots(row!.hidden) };
     }),
   },
   routes: [

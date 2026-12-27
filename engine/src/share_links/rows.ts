@@ -101,12 +101,11 @@ export async function openLinks(tx: Tx, now: number): Promise<LinkRow[]> {
  * end swept. */
 export async function insert(tx: Tx, l: Omit<LinkRow, "secret">): Promise<LinkRow> {
   const made = { ...l, secret: newLinkSecret() };
-  const gone = await tx<{ name: string }[]>`
-    delete from share_links where coalesce(revoked_ms, expires_ms) < ${l.createdMs - 24 * 60 * 60_000} returning name`;
-  if (gone.length) {
-    await tx`delete from share_link_names where name in ${tx(gone.map((g) => g.name))}`;
-    await tx`delete from share_link_keeps where name in ${tx(gone.map((g) => g.name))}`;
-  }
+  const past = tx`coalesce(revoked_ms, expires_ms) < ${l.createdMs - 24 * 60 * 60_000}`;
+  // What hangs on a link goes before it: its row is found by the link's.
+  await tx`delete from share_link_keeps where name in (select name from share_links where ${past})`;
+  const gone = await tx<{ name: string }[]>`delete from share_links where ${past} returning name`;
+  if (gone.length) await tx`delete from share_link_names where name in ${tx(gone.map((g) => g.name))}`;
   await tx`insert into share_link_names (name) values (${l.name})`;
   await tx`insert into share_links (name, machine_id, port, label, secret, actor_kind, actor_name, person_id, project_id, thread_id, created_ms, expires_ms, command, cwd)
     values (${l.name}, ${l.machineId}, ${l.port}, ${l.label ?? null}, ${made.secret}, ${l.createdBy.kind}, ${l.createdBy.name}, ${l.createdBy.personId ?? null},

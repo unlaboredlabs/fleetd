@@ -74,6 +74,8 @@ export const KEEPS = [
   "usage_facts", "usage_facts_daily", "usage_tokens",
   // Its bots limited to chosen people, and who is on them: what is kept above of a limited bot stays theirs.
   "bot_limits", "bot_people",
+  // Where its bots worked: whose what is kept above was.
+  "bot_places",
 ] as const;
 
 /**

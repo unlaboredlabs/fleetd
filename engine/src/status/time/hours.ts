@@ -535,9 +535,10 @@ type Segment =
 
 /**
  * Inspects `time_days` + `time_hours` in one statement and returns a newest-first partition of `intervals`
- * into valid whole UTC days, valid finished hours, and live ranges.
+ * into valid whole UTC days, valid finished hours, and live ranges. An hour whose sums leave out work the viewer sees
+ * is live too: its spans are counted instead.
  */
-async function planSegments(tx: Tx, intervals: readonly (readonly [number, number])[]): Promise<{ segments: Segment[]; validHours: Set<number> }> {
+async function planSegments(tx: Tx, scope: TimeScope, intervals: readonly (readonly [number, number])[]): Promise<{ segments: Segment[]; validHours: Set<number> }> {
   if (intervals.length === 0) return { segments: [], validHours: new Set() };
   let minMs = Number.POSITIVE_INFINITY;
   let maxMs = Number.NEGATIVE_INFINITY;
@@ -564,14 +565,20 @@ async function planSegments(tx: Tx, intervals: readonly (readonly [number, numbe
       from time_days where day >= ${firstFullDay} and day < ${lastFullDay}
       union all
       select 1 as t, hour as k, 1 as a, version as b, coalesce(summary_version = version and not project_overflow, false) as ok
-      from time_hours where hour >= ${oldestHour} and hour < ${newestHour}`;
+      from time_hours where hour >= ${oldestHour} and hour < ${newestHour}
+      union all
+      select 2 as t, h as k, 0 as a, 0 as b, false as ok
+      from fleetd_unsummed_hours(${oldestHour}, ${newestHour}, ${scope.kind === "machine" ? scope.machineId : null}) h`;
 
+    const unsummed: number[] = [];
     const dayStored = new Map<number, { hc: number; vs: bigint }>();
     for (let i = 0; i < metaRows.length; i++) {
       const r = metaRows[i]!;
       const k = Number(r.k);
       if (r.t === 0) {
         if (r.ok) dayStored.set(k, { hc: Number(r.a), vs: BigInt(r.b) });
+      } else if (r.t === 2) {
+        unsummed.push(k);
       } else {
         if (r.ok) validHours.add(k);
         else dirtyHours.add(k);
@@ -591,6 +598,11 @@ async function planSegments(tx: Tx, intervals: readonly (readonly [number, numbe
       if (act && act.ok && act.hc === stored.hc && act.vs === stored.vs) {
         validDays.add(d);
       }
+    }
+    for (const h of unsummed) {
+      validDays.delete(Math.floor(h / 24));
+      validHours.delete(h);
+      dirtyHours.add(h);
     }
   }
 
@@ -788,7 +800,7 @@ export async function scopeBreakdownSummary(
     ? ([[whole[1], until], ...(needDetail ? [whole] : []), [since, whole[0]]] as const)
     : ([[since, until]] as const);
 
-  const { segments } = await planSegments(tx, intervals);
+  const { segments } = await planSegments(tx, scope, intervals);
 
   const neededDays: number[] = [];
   const neededHours: number[] = [];
@@ -1109,7 +1121,7 @@ export async function scopeInsightsSummary(
   const leadOnly = scope.kind === "lead";
   const cmdCol = leadOnly ? "lead_cmd_n" : "cmd_n";
 
-  const { segments } = await planSegments(tx, [[since, until]]);
+  const { segments } = await planSegments(tx, scope, [[since, until]]);
   const neededDays: number[] = [];
   const neededHours: number[] = [];
   for (const seg of segments) {

@@ -174,10 +174,14 @@ export async function setDeleted(tx: Tx, row: ItemRow, deletedMs: number | null,
   }
 }
 
-/** Removes an item for good, with its deliveries: the item first, which a pass recording a delivery of it holds (./deliver.ts `stillThere`). */
+/**
+ * Removes an item for good, with its deliveries. The item is locked first, which a pass recording a delivery of it holds
+ * (./deliver.ts `stillThere`), and goes last: a delivery is found by whose item it is.
+ */
 export async function purge(tx: Tx, itemId: string): Promise<void> {
-  await tx`delete from vault_items where item_id = ${itemId}`;
+  await tx`select 1 from vault_items where item_id = ${itemId} for update`;
   await tx`delete from vault_deliveries where item_id = ${itemId}`;
+  await tx`delete from vault_items where item_id = ${itemId}`;
 }
 
 /**
