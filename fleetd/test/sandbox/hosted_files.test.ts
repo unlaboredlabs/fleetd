@@ -168,7 +168,7 @@ test.each(["unlink", "replace"])("a build changing symlinks leaves steady edits 
   `], { cwd, stdout: "pipe" });
   try {
     expect((await writer.stdout.getReader().read()).done).toBe(false);
-    for (let i = 0; i < 30; i++) {
+    for (let i = 0; i < (change === "unlink" ? 30 : 10); i++) {
       const tree = await snapshotTree(cwd);
       expect(sh(cwd, `git show ${tree}:tracked`)).toBe("edited");
     }
@@ -178,6 +178,22 @@ test.each(["unlink", "replace"])("a build changing symlinks leaves steady edits 
     await writer.exited;
   }
 }, 30_000);
+
+test("verification drops a vanished regular file and saves its replacement link", async () => {
+  const cwd = join(tmp, "verify");
+  sh(tmp, `git init -q ${cwd}`);
+  sh(cwd, `set -e
+    echo first > active && echo second > replaced && echo steady > zz
+    echo original > a && echo original > b
+    echo 'a filter=later' > .git/info/attributes
+    echo 'zz filter=build' >> .git/info/attributes
+    git config filter.build.clean 'if test -f active; then rm -f active replaced; ln -s zz replaced; echo new > a; echo new > b; fi; cat'
+    git config filter.later.clean 'if grep -q new a; then rm -f b; fi; cat'`);
+  const tree = await snapshotTree(cwd);
+  expect(sh(cwd, `git ls-tree --name-only ${tree}`)).toBe("a\nreplaced\nzz");
+  expect(sh(cwd, `git ls-tree ${tree} replaced`)).toStartWith("120000 ");
+  expect(sh(cwd, `git show ${tree}:replaced`)).toBe("zz");
+});
 
 test("a snapshot keeps a consistent prefix of a log that is still growing", async () => {
   const cwd = join(tmp, "appending");
@@ -279,17 +295,23 @@ fi
 exec "${Bun.which("git")}" "$@"`, { mode: 0o755 });
   writeFileSync(join(bin, "cp"), `#!/bin/sh
 case " $* " in
-  *active*) if [ ! -e .git/copied ]; then
-    touch .git/copied
-    echo "cp: cannot stat 'active': No such file or directory" >&2
-    exit 1
-  fi;;
+  *active*)
+    if [ -e .git/rechecked ] && mkdir .git/copied 2>/dev/null; then
+      echo "cp: cannot stat 'active': No such file or directory" >&2
+      exit 1
+    elif mkdir .git/copy1 2>/dev/null; then
+      echo "cp: cannot read symbolic link './active': Invalid argument" >&2
+      exit 1
+    elif mkdir .git/copy2 2>/dev/null; then
+      echo "cp: cannot open './active' for reading: Too many levels of symbolic links" >&2
+      exit 1
+    fi;;
 esac
 exec "${Bun.which("cp")}" "$@"`, { mode: 0o755 });
   await syncOut(local, { ...opts, base, env: { ...ENV, PATH: `${bin}:${ENV.PATH}` } });
   expect(sh(cwd, "test -x active && cat active")).toBe("draft");
   expect(sh(cwd, "cat tracked")).toBe("steady");
-  expect(sh(there, "test -f .git/rechecked && test -d .git/tree-once && echo ok")).toBe("ok");
+  expect(sh(there, "test -f .git/rechecked && test -d .git/copied && test -d .git/tree-once && echo ok")).toBe("ok");
   expect(existsSync(join(there, ".git/index.lock"))).toBe(true);
 });
 

@@ -33,40 +33,47 @@ finish_git() {
 # Give a reused name another try, or feed one verified copy to Git with the
 # real checkout's attributes and filters.
 stage_one() {
-  local path=$1 mode oid i size
+  local path=$1 mode oid i size copy
   for i in 1 2 3; do
     if [[ ! -e $path && ! -L $path ]]; then
       finish_git update-index --force-remove -- "$path"
       return
     fi
-    if [[ -f $path && ! -L $path ]]; then
-      rm -f "$d/file"
-      if cp -pP "./$path" "$d/file" 2>"$d/error"; then
-        if [[ ! -L $d/file && -f $path && ! -L $path ]]; then
-          # An in-place write can cross a copy within one filesystem clock tick.
-          # Read those bytes again, allowing a log to have grown past them.
-          size=$(wc -c < "$d/file")
-          if ! head -c "$((size))" "./$path" 2>"$d/error" | cmp -s - "$d/file"; then
-            if [[ -s $d/error ]] && ! grep -q 'No such file or directory' "$d/error"; then
-              cat "$d/error" >&2
-              exit 1
-            fi
-            if (( i < 3 )); then sleep 0.02; fi
-            continue
-          fi
-          mode=100644
-          if [[ -x $d/file ]]; then mode=100755; fi
-          oid=$(git hash-object -w --path="$path" --stdin < "$d/file")
-          finish_git update-index --add --replace --cacheinfo "$mode,$oid,$path"
-          return
-        fi
-      elif ! grep -q 'No such file or directory' "$d/error"; then
+    if [[ ! -L $path && ! -f $path ]]; then
+      if try_git update-index --add --remove --replace -- "$path"; then return; fi
+      continue
+    fi
+    rm -f "$d/file" "$d/check"
+    for copy in "$d/file" "$d/check"; do
+      if ! cp -pP "./$path" "$copy" 2>"$d/error"; then
+        # A rename can swap a link and a file after cp decides which to read.
+        if grep -Eq 'No such file or directory$|cannot read symbolic link .*: Invalid argument$|Too many levels of symbolic links$' "$d/error"; then continue 2; fi
         cat "$d/error" >&2
         exit 1
       fi
+      # Either read can capture a link. Its target is one atomic read.
+      if [[ -L $copy ]]; then
+        oid=$(readlink -n "$copy" | git hash-object -w --stdin)
+        finish_git update-index --add --replace --cacheinfo "120000,$oid,$path"
+        return
+      fi
+    done
+    # Compare content even within one clock tick. A log may have grown.
+    size=$(wc -c < "$d/file")
+    if ! head -c "$((size))" "$d/check" | cmp -s - "$d/file"; then
+      if (( i < 3 )); then sleep 0.02; fi
+      continue
     fi
-    if try_git update-index --add --remove --replace -- "$path"; then return; fi
+    mode=100644
+    if [[ -x $d/file ]]; then mode=100755; fi
+    oid=$(git hash-object -w --path="$path" --stdin < "$d/file")
+    finish_git update-index --add --replace --cacheinfo "$mode,$oid,$path"
+    return
   done
+  if [[ ! -e $path && ! -L $path ]]; then
+    finish_git update-index --force-remove -- "$path"
+    return
+  fi
   echo "Could not read a consistent copy of '$path' while saving" >&2
   exit 1
 }
@@ -103,8 +110,12 @@ fi
 # files. Date the index from before staging so Git also checks content when
 # the file and index timestamps would otherwise look clean.
 touch -c -r "$d/start" "$GIT_INDEX_FILE"
-git diff-files --name-only --diff-filter=M -z "$@" > "$d/verify"
-while IFS= read -r -d '' p; do
-  if [[ -f $p && ! -L $p ]]; then stage_one "$p"; fi
+git diff-files --name-status --diff-filter=MDT -z "$@" > "$d/verify"
+while IFS= read -r -d '' status && IFS= read -r -d '' p; do
+  if [[ $status == D ]]; then
+    finish_git update-index --force-remove -- "$p"
+  else
+    stage_one "$p"
+  fi
 done < "$d/verify"
 finish_git write-tree
