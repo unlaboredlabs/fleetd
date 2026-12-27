@@ -111,11 +111,11 @@ function holding(inodes: Set<string>, pids: number[]): number[] {
 }
 
 /** An option before the command, with its value; `node --test` is a command. */
-const OPTION = / (?:(?:-[CFcrw]|--(?:config|cwd|env-file|filter|import|prefix|preload|require|workspace)) \S+|(?!--test(?: |$))-\S+)/g;
+const OPTION = / (?:(?:-[CFcrw]|--(?:conditions|config|cwd|env-file|filter|import|port|prefix|preload|require|workspace)) \S+|(?!--test(?: |$))-\S+)/g;
 /** The commands known to run tests: a runner by its name, or what a package manager or build tool calls its tests. */
 const TESTS = new RegExp(String.raw`^(?:\S*/)?(?:(?:node|bun|python[\d.]*) (?:\S*/)?)?(?:${[
-  "--test|(?:jest|pytest|vitest)(?:\\.m?js)?|playwright test|(?:start-server-and|start|server)-test",
-  String.raw`(?:bun|cargo|deno|go|make|(?:npm|pnpm|yarn)(?:\.c?js)?) (?:run |run-script )?(?:test|e2e|test:e2e)`,
+  "--test|(?:jest|pytest|vitest)(?:\\.m?js)?|(?:playwright(?:/cli\\.js)?|@playwright/test/cli\\.js) test|(?:start-server-and|start|server)-test",
+  String.raw`(?:bun|cargo|deno|go|make|(?:npm|pnpm|yarn)(?:\.c?js)?) (?:run |run-script )?(?:test(?::\S+)?|e2e)`,
 ].join("|")})(?: |$)`);
 
 /** Whether a process was started to run tests. One not known to is taken as what it runs: a script told `test` may only

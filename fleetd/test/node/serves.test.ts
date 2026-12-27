@@ -17,7 +17,7 @@ const listen = () => server.listen(20_000 + Math.floor(Math.random() * 12_000), 
 server.on("error", listen).on("listening", () => console.log("up"));
 listen();`);
   // What starts it and, so far, nothing else, as Playwright does while it sets up and between two of its workers.
-  for (const file of ["npm.cjs", ...["playwright", "start-server-and-test", "start.js", "turbo", "test/nodemon"].map((name) => `bin/${name}`)]) {
+  for (const file of ["npm.cjs", ...["playwright", "start-server-and-test", "start.js", "turbo", "test/nodemon"].map((name) => `bin/${name}`), "node_modules/playwright/cli.js", "node_modules/@playwright/test/cli.js"]) {
     mkdirSync(dirname(join(home.dir, file)), { recursive: true });
     writeFileSync(join(home.dir, file), `require("node:child_process").spawn(process.execPath, ["server.cjs"], { detached: true, stdio: ["pipe", "inherit", "inherit"] });`);
   }
@@ -25,11 +25,16 @@ listen();`);
 
 test.skipIf(process.platform !== "linux").each([
   [["node", "bin/playwright", "test"], false],
+  [["node", "node_modules/playwright/cli.js", "test"], false],
+  [["node", "node_modules/@playwright/test/cli.js", "test"], false],
   [["node", "bin/start-server-and-test", "dev", "http://127.0.0.1:3000", "node run.js"], false],
   // npm shows its command as one word, and so stand the commands of other programs here.
   [["npm run test:e2e        "], false],
+  [["npm run test:integration        "], false],
   [["bun --env-file=.env.test test"], false],
   [["bun --smol --cwd app test"], false],
+  [["bun --conditions development test"], false],
+  [["bun --port 4000 test"], false],
   [["npm run dev        "], true],
   // What is handed on to a dev server.
   [["npm run dev ./test"], true],
