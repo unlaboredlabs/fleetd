@@ -2,7 +2,7 @@
 // bots aren't tied to a machine; leads place on own eligible machines first (sorted by machineId),
 // sync masked transcript + no-repo folder at turn end, move after 2 min offline or on machine removal,
 // never move back, deliver mid-move messages exactly once, and stop displaced threads on reconnect.
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { approvals } from "../src/hub/approvals/index.ts";
 import { answerPrompt, onThreadEvent } from "../src/hub/approvals/permissions.ts";
@@ -13,7 +13,7 @@ import { found } from "../src/hub/executor/sessions.ts";
 import { sessionOf } from "../src/hub/intake/chat_file.ts";
 import { wire as wireLeads } from "../src/hub/leads/wiring.ts";
 import { leads } from "../src/hub/leads/index.ts";
-import { LEAD_MOVED_ACTIVITY } from "../src/hub/leads/moved.ts";
+import { LEAD_MOVED_ACTIVITY, leadMovedPrompt } from "../src/hub/leads/moved.ts";
 import { CONNECT_MODEL, LEAD_MOVE_AFTER_MS } from "../src/hub/leads/placement.ts";
 import { machineAway, sendHeld } from "../src/hub/chat/flow.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
@@ -34,6 +34,7 @@ import { store } from "../src/hub/store/hub_store.ts";
 import { hubTaskPorts } from "../src/hub/tasks/ports.ts";
 import { packTar } from "../src/shared/folder_copy.ts";
 import {
+  CAP_CODEX,
   CAP_FOLDER_COPY,
   CAP_FOLDER_MAKE,
   CAP_FOLDER_RESTORE,
@@ -50,7 +51,7 @@ import { AT, key, kit } from "./work-kit.ts";
 const sha256Hex = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
 describe("hub cross-machine failover, turn-end sync, mid-move single answer, and machine removal", () => {
-  const ALL_CAPS = [CAP_REPOS, CAP_FOLDER_MAKE, CAP_LAUNCH_AHEAD, CAP_SESSION_COPY, CAP_SESSION_RESTORE, CAP_FOLDER_COPY, CAP_FOLDER_RESTORE, CAP_ISOLATED, CAP_SKILLS];
+  const ALL_CAPS = [CAP_REPOS, CAP_FOLDER_MAKE, CAP_LAUNCH_AHEAD, CAP_SESSION_COPY, CAP_SESSION_RESTORE, CAP_FOLDER_COPY, CAP_FOLDER_RESTORE, CAP_ISOLATED, CAP_SKILLS, CAP_CODEX];
 
   async function setupTwoNodes() {
     const k = kit();
@@ -411,6 +412,49 @@ describe("hub cross-machine failover, turn-end sync, mid-move single answer, and
       found.toolRules = prevToolRules;
       k.hub.shutdown.abort();
     }
+  });
+
+  for (const model of ["gpt-6.3-astra", "claude-opus-5-6"]) test(`a lead on ${model} with no copy of its conversation that moves is told so and gets the recent chat`, async () => {
+    const k = await setupTwoNodes();
+    const admin = key("admin", { human: true });
+    const added = await k.ok(admin, "project_add", { create: true, title: "Notes", gitInit: false });
+    const bot = { machineId: added.machineId as string, projectId: added.projectId as string };
+    const area = leads(k.hub);
+    const own = model.startsWith("claude");
+    using profile = spyOn(area as unknown as { launchProfile: () => unknown }, "launchProfile").mockReturnValue({ name: "default", model, effort: "medium" });
+    using _refusal = spyOn(area as unknown as { refusal: () => unknown }, "refusal").mockReturnValue(undefined);
+    using _runtime = spyOn(area as unknown as { runtimeRefusal: () => unknown }, "runtimeRefusal").mockReturnValue(undefined);
+    if (own) k.alpha.transcript = new Uint8Array();
+    else {
+      // The bot's lead was on Claude before: the copy kept then is not this conversation's.
+      profile.mockReturnValueOnce({ name: "default", model: "claude-opus-5-6", effort: "medium" });
+      const before = await area.start(bot);
+      await syncAfterTurn(k.hub, bot, { machineId: "alpha", threadId: before.threadId });
+      expect(readTranscriptCopy(k.hub, bot)?.length).toBeGreaterThan(0);
+      k.hub.db.conn.run("DELETE FROM leads");
+      k.alpha.calls.length = 0;
+      k.clock.ms += 1_000;
+    }
+    const started = await area.start(bot);
+    const thread = { machineId: "alpha", threadId: started.threadId };
+    store(k.hub).threadUpsert({ thread: { ...thread, projectId: bot.projectId, status: "idle", model, title: "Lead", headline: "", latestMessageTail: "", lastProgressAt: AT, stale: false, asOf: AT } });
+    chat(k.hub).add(bot, { author: "human", text: "The code word is heron.", delivery: "turn" });
+    chat(k.hub).add(bot, { author: "lead", text: "Noted: heron." });
+    // Another provider's session isn't asked for a transcript at all.
+    await syncAfterTurn(k.hub, bot, thread);
+    expect(k.alpha.calls.some((c) => c.op === "session_copy")).toBe(own);
+
+    k.alpha.disconnect();
+    k.clock.ms += LEAD_MOVE_AFTER_MS;
+    expect(await area.checkFailover()).toBe(1);
+    expect(k.beta.restoredTranscripts.size).toBe(0);
+    const launch = k.beta.calls.find((c) => c.op === "launch") as Extract<SessionCall, { op: "launch" }>;
+    expect(launch.restore).toBeFalsy();
+    expect(launch.prompt).toContain(leadMovedPrompt({ noRepo: true, fresh: true }));
+    expect(launch.prompt).toContain("Your working conversation isn't here");
+    expect(launch.prompt).not.toContain("with this conversation");
+    expect(launch.prompt.split("The code word is heron.")).toHaveLength(2);
+    expect(launch.prompt).toContain("Noted: heron.");
   });
 
   test("no model connected: the bot says so with Connect, and its held message goes in by itself once one is", async () => {

@@ -1536,7 +1536,7 @@ export class Leads {
       if (opts.move === true) {
         const tail = opts.switching ? undefined : this.recentChat(r, opts.transfer?.ids);
         if (tail !== undefined) prompt = `${prompt.trimEnd()}\n\n${tail}`;
-        prompt = `${prompt.trimEnd()}\n\n${leadMovedPrompt({ noRepo })}`;
+        prompt = `${prompt.trimEnd()}\n\n${leadMovedPrompt({ noRepo, fresh: true })}`;
       }
     }
     if (opts.unanswered?.length) input = { kind: "unknown", unanswered: opts.unanswered };

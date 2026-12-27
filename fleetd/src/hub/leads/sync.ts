@@ -21,6 +21,7 @@ import { ExecutorError, executors, newUuid, READ_TIMEOUT_MS, STOP_TIMEOUT_MS } f
 import { projectUpsert } from "../executor/projects.ts";
 import { link } from "../link/server.ts";
 import { projectDirName } from "../memory/index.ts";
+import { providerOf } from "../model_accounts/index.ts";
 import { slugOr } from "../projects/adding.ts";
 import { folderMake, repoClone, repoInspect, repoScan } from "../projects/discover.ts";
 import * as repos from "../repos/store.ts";
@@ -126,6 +127,8 @@ function concatBytes(parts: Uint8Array[]): Uint8Array {
 /** Pulls the masked transcript (Claude's, or OpenCode's database) of `thread` into the workspace's copy (`session_copy`). */
 export async function syncLeadTranscript(hub: Hub, bot: ProjectRef, thread: ThreadRef): Promise<boolean> {
   if (!executors(hub).isConnected(thread.machineId) || !link(hub).can(thread.machineId, CAP_SESSION_COPY)) return false;
+  // A session on another provider's model (OpenAI, Antigravity, Grok) keeps no transcript to copy.
+  if (providerOf(store(hub).threadGet(thread)?.thread.model)) return false;
   const existing = hub.db.conn
     .query<{ thread_id: string; thread_machine: string; offset: number; sha256: string }, [string, string]>(
       "SELECT thread_id, thread_machine, offset, sha256 FROM lead_transcript_copies WHERE machine_id = ? AND project_id = ?",
@@ -244,7 +247,6 @@ export async function syncAfterTurn(hub: Hub, bot: ProjectRef, thread: ThreadRef
       try {
         await syncLeadTranscript(hub, bot, thread);
       } catch (error) {
-        // Sessions on non-Claude providers (OpenAI / Antigravity) keep no Claude transcript: ignore silently.
         if (!(error instanceof ExecutorError && error.kind === "node_failed")) {
           console.info(`leads: transcript copy for ${bot.projectId} skipped: ${error instanceof Error ? error.message : String(error)}`);
         }
@@ -276,7 +278,7 @@ export async function restoreLeadTranscript(
 ): Promise<boolean> {
   if (!link(hub).can(targetMachine, CAP_SESSION_RESTORE)) return false;
   const bytes = readTranscriptCopy(hub, bot);
-  if (!bytes || bytes.length === 0 || isDatabase(bytes) !== isConnectionModel(model)) return false;
+  if (!bytes || bytes.length === 0 || providerOf(model) || isDatabase(bytes) !== isConnectionModel(model)) return false;
   for (let offset = 0; offset < bytes.length; offset += SESSION_COPY_PIECE) {
     const slice = bytes.subarray(offset, Math.min(offset + SESSION_COPY_PIECE, bytes.length));
     await executors(hub).call(
