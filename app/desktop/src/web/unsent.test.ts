@@ -312,6 +312,17 @@ describe("messages a released build left waiting in its cache", () => {
     }
   });
 
+  it("never go over what this build says of the same message since: that an earlier call may have delivered it", async () => {
+    seed("IndexedDB", "other");
+    expect(await openedLive(next(["other"]), "other")).toEqual(["id of unsent in other"]);
+    await leave();
+    // The session ran out before the cache was written again.
+    released(storage, idb.dbs, "other", "unsent in other");
+    await moveSends(storage, LEA, ["other"], factory);
+    clearSignedOut(storage, factory);
+    expect(await openedLive(next(["other"]), "other")).toEqual(["id of unsent in other, again"]);
+  });
+
   it("move to the database when the storage is full, and the cache goes only then", async () => {
     seed("IndexedDB", "due");
     storage.setItem("fleetd.drafts.v1", "x".repeat(1_000));

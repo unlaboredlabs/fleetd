@@ -44,7 +44,7 @@ export const setAside = async (storage: CacheStorage, email: string, due: readon
 
 /**
  * The messages waiting to go in the caches of `teams`, where builds before unsent.ts kept them, to their own place.
- * Deletes nothing. Returns the teams whose cache may go: each of its messages is kept there now, or it had none.
+ * Deletes nothing, and writes over none that is there. Returns the teams whose cache may go: each of its messages is kept there now, or it had none.
  */
 export const moveSends = async (storage: CacheStorage, email: string, teams: readonly string[], idb: IDBFactory | undefined = runtimeIdb()): Promise<readonly string[]> => {
   const makeRoom = () => dropCaches(storage);
@@ -54,8 +54,10 @@ export const moveSends = async (storage: CacheStorage, email: string, teams: rea
   for (const team of teams) {
     try {
       const unsent = unsentOf(storage, email, team, unsentDb, makeRoom);
+      // One there already is newer than the cache's: it may say an earlier call was cut off.
+      const there = new Set([...unsent.all(), ...(await unsent.rest())].map((text) => (JSON.parse(text) as Waiting).send.clientRequestId));
       let all = true;
-      for (const { key, send } of sendsIn(storage.getItem(itemKey(team)) ?? (await db?.get(team)) ?? "{}")) all = (await unsent.put(send.clientRequestId, JSON.stringify({ key, send }))) && all;
+      for (const { key, send } of sendsIn(storage.getItem(itemKey(team)) ?? (await db?.get(team)) ?? "{}")) if (!there.has(send.clientRequestId)) all = (await unsent.put(send.clientRequestId, JSON.stringify({ key, send }))) && all;
       if (all) moved.push(team);
     } catch {
       // The browser's database didn't answer: what it holds stays.
