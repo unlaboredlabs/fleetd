@@ -772,11 +772,17 @@ export async function readMeta(tx: Tx, f: Filter, limit: number, tryThroughId?: 
  */
 export async function rollupTotals(tx: Tx, scope: string, scopeId: string, fromDay: number, toDay: number): Promise<[Category, SpanKind, number, number][]> {
   const out: [Category, SpanKind, number, number][] = [];
-  const rows = await tx<{ cat: string; kind: string; ms: string; n: string }[]>`
-    select cat, kind, sum(ms) as ms, sum(n) as n from time_rollups
-    where day >= ${fromDay} and day < ${toDay}
-      and ${scope === "fleet" ? tx`scope = (select case when fleetd_none_hidden() then 'fleet' else 'project' end)` : tx`scope = ${scope} and scope_id = ${scopeId}`}
-    group by cat, kind`;
+  type Row = { cat: string; kind: string; ms: string; n: string };
+  const rows =
+    scope === "fleet"
+      ? await tx<Row[]>`
+        select cat, kind, sum(ms) as ms, sum(n) as n from time_rollups
+        where day >= ${fromDay} and day < ${toDay} and scope = (select case when fleetd_none_hidden() then 'fleet' else 'project' end)
+        group by cat, kind`
+      : await tx<Row[]>`
+        select cat, kind, sum(ms) as ms, sum(n) as n from time_rollups
+        where day >= ${fromDay} and day < ${toDay} and scope = ${scope} and scope_id = ${scopeId}
+        group by cat, kind`;
   for (const r of rows) {
     const cat = categoryOfCode(Number(r.cat));
     const kind = kindOf(Number(r.kind));
