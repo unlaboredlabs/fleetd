@@ -98,6 +98,12 @@ export const computersAllowed = plug(async (_tx: Tx, _nowMs: number): Promise<Co
 /** Whose previews are off: teams' ids, or `all` (src/share_links/limits.ts). Read at every beat. */
 export const previewsOff = plug(async (_service: Service): Promise<ReadonlySet<string>> => new Set());
 
+/** What one team's previews may take of an instance: requests a minute, connections to its machines at once, bytes an hour both ways, and one request's bytes. Infinity is no cap. */
+export type PreviewCaps = { requestsPerMinute: number; connections: number; bytesPerHour: number; requestBytes: number };
+
+/** The caps on a team's previews, given the usual ones (src/share_links/limits.ts), which also stand for any that comes back missing or as no number above 0. */
+export const previewCaps = plug((usual: PreviewCaps): PreviewCaps => usual);
+
 /** Told of the bytes this instance sent or took on its sockets: a live screen's frames, or anything else's. */
 export const noteTraffic = plug((_service: Service, _kind: "screens" | "websockets", _bytes: number): void => {});
 
