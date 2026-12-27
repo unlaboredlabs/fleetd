@@ -88,6 +88,11 @@ test("the first start makes a database only this user can open, and a later one 
   await gone(pid);
   expect(db.trouble()).toContain("has stopped. Start fleetd again");
 
+  chmodSync(join(dir, "password"), 0);
+  expect(await refusal(dir)).toContain("Start it as the user the folder belongs to");
+  expect(existsSync(join(dir, "data/postmaster.pid"))).toBe(false);
+  chmodSync(join(dir, "password"), 0o600);
+
   db = await start(dir);
   expect(await query<{ n: number }>(db.url, "select n from kept")).toHaveLength(1);
   await db.stop();
@@ -132,9 +137,17 @@ test("a second start is refused, a killed fleetd's Postgres is replaced, and no 
   await db.stop();
   // By the next start, the dead one's number may be another program's.
   const lock = join(dir, "data/postmaster.pid");
-  writeFileSync(lock, readFileSync(lock, "utf8").replace(/^\d+/, String(process.ppid)));
+  const old = readFileSync(lock, "utf8").replace(/^\d+/, String(process.ppid));
+  writeFileSync(lock, old);
+  // A start that may write nothing leaves the lock file as it was.
+  expect(run(["sh", "-c", 'ulimit -f 0 && exec "$@"', "sh"], "start", dir).start).toBeDefined();
+  expect(readFileSync(lock, "utf8")).toBe(old);
   db = await start(dir);
   expect(await kept()).toBeGreaterThanOrEqual(before + more);
+  await db.stop();
+  // A start cut short before Postgres wrote its number.
+  writeFileSync(lock, "");
+  db = await start(dir);
   await db.stop();
 }, 60_000);
 
@@ -217,7 +230,7 @@ test.if(rootHere)("a full disk is named while running and at the start, and noth
   expect(said).toEqual({
     write: "53100",
     read: 101,
-    trouble: `The disk that holds ${dir} is full. Free some space on it: until then nothing new is saved. What is there can still be read.`,
+    trouble: `The disk that holds ${dir} is full or almost full. Free some space on it: until then saving may fail. What is there can still be read.`,
     start: `The disk that holds ${dir} is full. Free some space on it, then start fleetd again: what it saved is kept.`,
     again: 101,
   });

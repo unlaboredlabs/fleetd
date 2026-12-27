@@ -13,7 +13,7 @@
 // Every error thrown here is written for the person who runs fleetd: what is wrong and what to do.
 import { Database as Sqlite } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
-import { accessSync, closeSync, constants, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statfsSync, writeFileSync } from "node:fs";
+import { accessSync, closeSync, constants, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Build, build, POSTGRES_VERSION, postgres } from "./postgres_program.ts";
 
@@ -24,7 +24,7 @@ const SETTINGS =
   "-c listen_addresses=127.0.0.1 -c unix_socket_directories= -c shared_buffers=32MB -c max_connections=30 -c synchronous_commit=on " +
   "-c wal_level=minimal -c max_wal_senders=0 -c autovacuum_max_workers=1 -c io_method=sync -c max_wal_size=64MB -c min_wal_size=32MB -c jit=off";
 
-/** Postgres takes disk for its log in files of 16 MB: with less than one free, writing is refused or about to be. */
+/** Postgres takes disk for its log in files of 16 MB: with less than one free, a write may be refused. */
 const FULL_BELOW = 16 * 1024 * 1024;
 
 export type Database = {
@@ -40,14 +40,13 @@ const full = (dir: string) => {
   const { bavail, bsize } = statfsSync(dir);
   return bavail * bsize < FULL_BELOW;
 };
-const freeSpace = (dir: string) => `The disk that holds ${dir} is full. Free some space on it`;
 
 const NO_SPACE = "No space left on device";
 
 /** What went wrong, in Postgres's words or the system's, as the person should read it. */
 function plain(error: unknown, dir: string): Error {
   const { message, code } = error as { message: string; code?: string };
-  if (/no space left on device|disk quota exceeded|ENOSPC|EDQUOT/i.test(message)) return new Error(`${freeSpace(dir)}, then start fleetd again: what it saved is kept.`);
+  if (/no space left on device|disk quota exceeded|ENOSPC|EDQUOT/i.test(message)) return new Error(`The disk that holds ${dir} is full. Free some space on it, then start fleetd again: what it saved is kept.`);
   if (code === "EACCES" || code === "EPERM") return new Error(`fleetd may not use its folder ${dir} (${message}). Start it as the user the folder belongs to, or give that user the folder: chown -R <user> ${dir}`);
   return error as Error;
 }
@@ -86,17 +85,25 @@ async function make(bin: string, dir: string, data: string, password: string): P
   closeSync(folder);
 }
 
+/** Whether the process `pid`, or without one any process, has `data` in its command line, as a Postgres on it and the pg_ctl starting that do. */
+function names(data: string, pid?: number): boolean {
+  if (process.platform !== "linux") return Bun.spawnSync(["ps", "-ww", "-o", "args=", ...(pid ? ["-p", String(pid)] : ["-A"])]).stdout.toString().includes(` -D ${data} `);
+  return (pid ? [String(pid)] : readdirSync("/proc").filter((name) => /^\d+$/.test(name))).some((one) => {
+    try {
+      return readFileSync(`/proc/${one}/cmdline`, "utf8").split("\0").includes(data);
+    } catch {
+      return false; // It has ended.
+    }
+  });
+}
+
 /** The process of the Postgres that runs on `data`, by its lock file: its number may be another program's by now, so its command line has to say so too. */
 function running(data: string): number | undefined {
   try {
     const pid = Number.parseInt(readFileSync(join(data, "postmaster.pid"), "utf8"), 10);
-    const ours =
-      process.platform === "linux"
-        ? readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").includes(data)
-        : Bun.spawnSync(["ps", "-ww", "-o", "args=", "-p", String(pid)]).stdout.toString().includes(` -D ${data} `);
-    return ours ? pid : undefined;
+    return pid && names(data, pid) ? pid : undefined;
   } catch {
-    return undefined; // No such file, or no such process.
+    return undefined; // No such file.
   }
 }
 
@@ -109,7 +116,16 @@ async function clearLeft(bin: string, dir: string, data: string): Promise<void> 
   // passes over a lock that names the process starting it, and still checks the rest of the file: that no process of the
   // old one is left on the database.
   const file = join(data, "postmaster.pid");
-  if (existsSync(file)) writeFileSync(file, readFileSync(file, "utf8").replace(/^\d+/, String(process.pid)));
+  if (!existsSync(file)) return;
+  const left = readFileSync(file, "utf8");
+  if (/^\d/.test(left)) {
+    // Put in place whole: the old one stays until then.
+    writeFileSync(`${file}.new`, left.replace(/^\d+/, String(process.pid)), { mode: 0o600, flush: true });
+    return renameSync(`${file}.new`, file);
+  }
+  // Postgres writes its number here before it does anything else, so a file without one is of a start that was cut short.
+  if (names(data)) throw new Error(`A Postgres is just starting on ${data}. Start fleetd again in a moment; if this stays, stop that Postgres first.`);
+  rmSync(file);
 }
 
 function freePort(): number {
@@ -183,13 +199,15 @@ export async function startDatabase(folder: string, log: (line: string) => void 
     const bin = await postgres(program ?? { ...want, dir: join(dir, "postgres", POSTGRES_VERSION) }, log);
     if (there) await clearLeft(bin, dir, data);
     else await make(bin, dir, data, password);
+    // Read before Postgres runs: should that fail, nothing is left running.
+    const secret = readFileSync(password, "utf8").trim();
     const port = await startServer(bin, dir, data);
     let stopping: Promise<void> | undefined;
     return {
-      url: `postgres://owner:${readFileSync(password, "utf8").trim()}@127.0.0.1:${port}/postgres`,
+      url: `postgres://owner:${secret}@127.0.0.1:${port}/postgres`,
       trouble() {
         const down = !running(data);
-        if (full(dir)) return `${freeSpace(dir)}: until then nothing new is saved. ${down ? "The database stopped over it: start fleetd again once there is space." : "What is there can still be read."}`;
+        if (full(dir)) return `The disk that holds ${dir} is full or almost full. Free some space on it: until then saving may fail. ${down ? "The database has stopped: start fleetd again once there is space." : "What is there can still be read."}`;
         if (down) return `fleetd's database has stopped. Start fleetd again; if it stops again, ${join(dir, "pg.log")} says why.`;
       },
       stop: () =>
