@@ -44,6 +44,13 @@ const cache = (patch: Partial<HubCache> = {}): HubCache => ({
 
 describe("the disk cache", () => {
 
+  it("writes a queue it read back as it was, to the byte: that its messages go as sent again is known in memory alone", () => {
+    const sends = { [KEY]: [send("c1", { t: "queued" }), send("c2", { t: "failed", error: { code: "invalid", message: "x" } })] };
+    const s = restoreCache(initialState(), cache({ sends }));
+    expect(s.chatSends[KEY]?.map((r) => r.reached)).toEqual([true, true]);
+    expect(JSON.stringify(toCache(s, HUB, 0, null)?.sends)).toBe(JSON.stringify(sends));
+  });
+
   it("keeps a message still waiting on its files as not sent, its words and the files up: the uploads end with the app", () => {
     const s: DataState = {
       ...initialState(),

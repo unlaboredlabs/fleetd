@@ -60,9 +60,12 @@ const cachedChat = (key: ProjectKey, chat: Chat): CachedChat => {
   return { key, messages: out, hasOlder: chat.hasOlder || out.length < chat.messages.length };
 };
 
-/** The rows worth keeping across a quit: everything still on its way, never one mid-call (it is queued instead). */
+/**
+ * The rows worth keeping across a quit: everything still on its way, never one mid-call (it is queued instead).
+ * `reached` isn't written: every row read back has it (restoreCache).
+ */
 const keptSends = (rows: readonly ChatSend[]): readonly ChatSend[] =>
-  keptRows(rows).map((r) => (r.state.t === "sending" ? { ...r, state: { t: "queued" as const } } : r));
+  keptRows(rows).map(({ reached: _, ...r }) => (r.state.t === "sending" ? { ...r, state: { t: "queued" as const } } : r));
 
 /**
  * What goes on disk now. `asOf` is now while the data is current, else when it last was. Undefined when there is
@@ -141,7 +144,7 @@ export const restoreCache = (s: DataState, cache: HubCache): DataState => {
   for (const c of cache.chats) chats[c.key] = { ...emptyChat, messages: c.messages, hasOlder: c.hasOlder, cached: true };
   const chatSends: Record<ProjectKey, readonly ChatSend[]> = {};
   for (const [key, rows] of Object.entries(cache.sends)) {
-    chatSends[key] = rows.map(({ tries: _, ...r }) => (r.state.t === "failed" ? r : { ...r, state: { t: "queued" }, reached: true }));
+    chatSends[key] = rows.map(({ tries: _, ...r }) => ({ ...r, state: r.state.t === "failed" ? r.state : { t: "queued" }, reached: true }));
   }
   return {
     ...s,
