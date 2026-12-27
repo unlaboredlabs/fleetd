@@ -32,6 +32,7 @@ import { type MacCall, MacClient, worktreeOf } from "./client.ts";
 import { answerAsk, BUILD_ROOM, holdersPath, reservedBytes, reserveMacBoot } from "./disk.ts";
 import { eraseIdleSims, FLOOR, Host, LOW_FREE, pruneTaskSimulators, pruneUnavailableSims } from "./host.ts";
 import { macBuilds } from "./protocol.ts";
+import { programs } from "./leftovers.ts";
 import { purgeIndex, workRoot } from "./spotlight.ts";
 import { memTotal } from "../build_slots.ts";
 import { binDir, installShim, launchEnv, refreshForwarders, removeForwarder } from "./shim.ts";
@@ -70,7 +71,7 @@ export const host = (node: Node, given?: Host) =>
     h.holdersFile = holdersPath(n.home);
     h.extraHolders = [[setDir(n.home), "fleetd's simulators"]];
     if (process.platform === "darwin") {
-      h.managedNode = join(nodeBin(n.home), "node");
+      h.programs = programs;
       h.pruneUnavailableSims = () => pruneUnavailableSims();
       h.eraseIdleSims = (keep) => eraseIdleSims(keep);
       h.purgeIndex = purgeIndex;
@@ -397,7 +398,7 @@ export async function ended(node: Node, action: NodeAction): Promise<NodeActionR
   const tasks = action.tasks ?? [];
   const ciBuilds = action.ciBuilds ?? [];
   if (action.confirmed !== true) {
-    const readyTasks = await host(node).prepareEnded(tasks, Date.now(), ciBuilds);
+    const readyTasks = await host(node).prepareEnded(tasks, Date.now(), ciBuilds, action.leftBehind === true);
     const message = `the Mac checked ${tasks.length} ended tasks and ${ciBuilds.length} remote CI waits, ${readyTasks.length} folders ready for confirmation`;
     console.info(`${new Date().toISOString()} INFO ${message}`);
     return { id: action.id, ok: true, message, readyTasks };
