@@ -80,8 +80,9 @@ test.skipIf(process.platform !== "linux")("what an ended agent's programs left b
   try {
     mkdirSync(join(dir, "repo/mobile"), { recursive: true });
     mkdirSync(join(managed.root, "T2"));
-    copyFileSync(Bun.which("sleep")!, join(dir, "browser"));
-    pids.push(await detach(join(dir, "repo/mobile"), ["sleep", "300"]), await detach("/", [join(dir, "browser"), "300"]), await detach(join(managed.root, "T2"), ["sleep", "300"]));
+    // A shell goes by any name; `sleep` may be one program of many that looks at its own.
+    copyFileSync("/bin/sh", join(dir, "browser"));
+    pids.push(await detach(join(dir, "repo/mobile"), ["sleep", "300"]), await detach("/", [join(dir, "browser"), "-c", "sleep 300; :"]), await detach(join(managed.root, "T2"), ["sleep", "300"]));
     person = held();
     await listing(managed, [...pids, person.pid]);
     utimesSync(dir, 1, 1);
