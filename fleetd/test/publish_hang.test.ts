@@ -18,17 +18,19 @@ const ROOT = join(import.meta.dir, "../..");
 const KEY = testKey();
 
 /** `gh release …` over `releases/<tag>/<file>`, each call logged as it starts and once GitHub is done with it. A line
- * `<when> <times> <the call's start, `*` for anything>` in `hangs` makes that many such calls hang: `before` GitHub did anything, with
- * `half` of the file there, or `after` it was all done. */
+ * `<when> <times> <the call's start, `*` for anything>` in `hangs` makes that many such calls hang: `before` GitHub did
+ * anything, with `half` of the file there, or `after` it was all done. A space at its end counts, so that
+ * `…-fleetd-linux-x64 ` isn't its .lzma too; calls are counted as release_stand_in.ts locks, without `mkdir`. */
 const GH = `#!/usr/bin/env bash
 ${RELEASE_ASSETS}
 root="$ROOT_DIR"; call="$*"
 echo "ask $call" >> "$root/log"
 [ "$1" = release ] || [ "$1 $2" = "api -X" ] || { echo "HTTP 404" >&2; exit 1; }
 when=""
-while read -r how times start; do
+while IFS= read -r line; do
+  how="\${line%% *}"; line="\${line#* }"; times="\${line%% *}"; start="\${line#* }"
   [[ "$call" == $start* ]] || continue
-  n=1; while ! mkdir "$root/hung-\${start//\\//_}-$n" 2>/dev/null; do n=$((n + 1)); done
+  n=1; until (set -C; : > "$root/hung-\${start//\\//_}-$n") 2>/dev/null; do n=$((n + 1)); done
   if [ "$n" -le "$times" ]; then when="$how"; fi
 done < "$root/hangs"
 if [ "$when" = before ]; then
