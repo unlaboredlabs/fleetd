@@ -455,18 +455,67 @@ jobs:
           EVENT: ${{ github.event_name }}
           URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          jobs=$(gh api "repos/$GH_REPO/actions/runs/$RUN/jobs?per_page=100" -q '[.jobs[] | select(.name != "report" and .name != "site-external-links" and .name != "hosted-template" and .name != "properties-deep" and .name != "fleetd real time")]')
-          failed=$(jq -r '[.[] | select(.conclusion != "success" and .conclusion != "skipped") | "- \(.name): \(.conclusion)"] | join("\n")' <<<"$jobs")
-          open=$(gh issue list --label macos-nightly-failed --state open --json number -q '.[].number')
+          set -o pipefail
+          # Only reads and closing an issue without a comment are safe to repeat blindly.
+          retry() {
+            local attempt result
+            for attempt in 1 2 3; do
+              if result=$(gh "$@"); then
+                printf '%s\n' "$result"
+                return 0
+              fi
+              if [ "$attempt" -lt 3 ]; then sleep 3; fi
+            done
+            echo "::error::gh $1 $2 failed after 3 tries" >&2
+            return 1
+          }
+
+          # Retry only if the connection failed before we could send the post. Otherwise
+          # keep looking for this run's post, since the first listing may be stale.
+          post() {
+            local path=$1 attempt seen result
+            shift
+            for attempt in 1 2 3; do
+              if [[ $attempt == 1 || $result == *"dial tcp"* || $result == *"net/http: TLS handshake timeout" ]]; then
+                if result=$(gh issue "$@" --body "$body" 2>&1); then
+                  echo "$result"
+                  return 0
+                fi
+                echo "$result" >&2
+              fi
+              sleep 3
+              seen=$(retry api "$path" --paginate | jq -r --arg body "$body" '.[] | select((.body // "" | gsub("\r\n"; "\n")) == $body) | .id')
+              if [ -n "$seen" ]; then return 0; fi
+            done
+            echo "::error::Could not confirm gh issue $1 after 3 checks" >&2
+            return 1
+          }
+
+          jobs=$(retry api "repos/$GH_REPO/actions/runs/$RUN/jobs?per_page=100" -q '.jobs')
+          skipped=$(jq -r '.[] | select(.conclusion == "skipped") | "- " + .name' <<<"$jobs")
+          if [ -n "$skipped" ]; then
+            printf '### Skipped jobs\n\n%s\n' "$skipped" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          failed=$(jq -r '.[] | select(.name != "report" and .name != "site-external-links" and .name != "hosted-template" and .name != "properties-deep" and .name != "fleetd real time")
+            | select(.conclusion != "success" and .conclusion != "skipped") | "- \(.name): \(.conclusion)"' <<<"$jobs")
+          issues="repos/$GH_REPO/issues"
+          open=$(retry issue list --label macos-nightly-failed --state open --json number -q '.[].number')
           if [ -n "$failed" ]; then
             body=$(printf 'The Mac checks failed on main (%s, %s).\n\n%s\n\nRun: %s\n\nThe next green run on main closes this issue.' \
               "$EVENT" "${GITHUB_SHA:0:9}" "$failed" "$URL")
             if [ -n "$open" ]; then
-              for n in $open; do gh issue comment "$n" --body "$body"; done
+              for n in $open; do post "$issues/$n/comments?per_page=100" comment "$n"; done
             else
               gh label create macos-nightly-failed --color d73a4a --description "mac.yml failed on main" 2>/dev/null || true
-              gh issue create --title "The Mac checks failed on main" --label macos-nightly-failed --body "$body"
+              post "$issues?labels=macos-nightly-failed&state=all&per_page=100" create --title "The Mac checks failed on main" --label macos-nightly-failed
             fi
+          # Only a manual only=screens expands the ios screens matrix.
+          elif [ "$EVENT" = schedule ] && [ -n "$skipped" ] && grep -qv '^- ios screens (\$' <<<"$skipped"; then
+            echo "::warning::Scheduled checks were skipped. Leaving any open issue alone."
           else
-            for n in $open; do gh issue close "$n" --comment "Green again on main ($EVENT, ${GITHUB_SHA:0:9}): $URL"; done
+            body="Green again on main ($EVENT, ${GITHUB_SHA:0:9}): $URL"
+            for n in $open; do
+              post "$issues/$n/comments?per_page=100" comment "$n"
+              retry issue close "$n"
+            done
           fi
