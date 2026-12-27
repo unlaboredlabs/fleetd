@@ -2095,7 +2095,7 @@ export class SessionService {
       const fetched = prHead ?? (ws.head && (await worktree.knownCommit(root, ws.head)));
       if (launch.exactReview && fetched !== assignedHead) throw invalid("The review could not fetch its assigned head.");
       const sha = fetched || base.sha;
-      await worktree.ensureDetached(root, path, sha);
+      await worktree.ensureDetached(root, path, sha, githubToken, fetched ? ws.pr : undefined);
       if (launch.exactReview && await worktree.refSha(path, "HEAD") !== assignedHead) throw invalid("The checkout is not at the assigned head.");
       [cwd, addDirs, baseRef] = [path, [root], sha];
       // A reader's setup: its project's, time-boxed and never stopping it, else installs for the apps it touches.
