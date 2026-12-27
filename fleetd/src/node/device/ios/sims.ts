@@ -16,7 +16,7 @@ import { dirname, join } from "node:path";
 import { ToolError } from "../../../shared/errors.ts";
 import { BOOT_ROOM, FLOOR, NoRoom } from "../../mac_tool/disk.ts";
 import { SIMS_DEFAULT, SIMS_MAX, simBudget, type SimWait } from "../../mac_tool/protocol.ts";
-import { GONE, Queue, type Waiter } from "../../mac_tool/queue.ts";
+import { Queue, type Waiter } from "../../mac_tool/queue.ts";
 import type { SimScreen as SimScreenKey } from "../../../shared/screens_wire.ts";
 import { controlPath, release, sessionDir } from "../agent_device.ts";
 import { writeAtomic } from "../../secrets/files.ts";
@@ -60,12 +60,14 @@ type Kept = {
   set?: "default";
 };
 
-/** The line of who waits for a simulator, each with its `starts`, kept through a node's restart. */
+/** The line of who waits for a simulator, each with its `starts` and when each last asked, kept through a node's restart. */
 export const linePath = (home: string) => join(iosDir(home), "line.json");
 
-function keptLine(home: string): (Waiter & { starts?: string[] })[] {
+type KeptWaiter = Waiter & { starts?: [string, number][] };
+
+function keptLine(home: string): KeptWaiter[] {
   try {
-    return JSON.parse(readFileSync(linePath(home), "utf8")) as (Waiter & { starts?: string[] })[];
+    return JSON.parse(readFileSync(linePath(home), "utf8")) as KeptWaiter[];
   } catch {
     // Nobody waited.
     return [];
@@ -182,7 +184,7 @@ export class MacSims {
   ) {
     this.helpers = new Helpers(home);
     const line = keptLine(home);
-    for (const { name, starts, asked } of line) this.starts.set(name, new Map(starts?.map((id) => [id, asked])));
+    for (const { name, starts } of line) this.starts.set(name, new Map(starts));
     this.queue = new Queue(line, (now) => this.keepLine(now));
     // The warm clones are of the Mac's simulators at once: they boot only while there is room for them beside those
     // held and those being lent, and none boots ahead of a start while the Mac is short of memory or disk.
@@ -205,7 +207,7 @@ export class MacSims {
       if (!line.length) rmSync(linePath(this.home), { force: true });
       else {
         mkdirSync(iosDir(this.home), { recursive: true });
-        writeAtomic(linePath(this.home), JSON.stringify(line.map((waiter) => ({ ...waiter, starts: [...(this.starts.get(waiter.name)?.keys() ?? [])] }))));
+        writeAtomic(linePath(this.home), JSON.stringify(line.map((waiter) => ({ ...waiter, starts: [...(this.starts.get(waiter.name) ?? [])] }) satisfies KeptWaiter)));
       }
       this.unkept = false;
     } catch (e) {
@@ -216,8 +218,6 @@ export class MacSims {
   /** Notes `mac sim start` command `id` of the agent, before anything is awaited for it: an `end` from now on cancels it. */
   begin(agent: string, id: string): void {
     this.starts.set(agent, (this.starts.get(agent) ?? new Map<string, number>()).set(id, 0));
-    // Run again after a cut-off, it is in line already.
-    if (this.queue.names(Date.now()).includes(agent)) this.queue.changed();
   }
 
   /** The Mac's simulators agents have: held, or being lent now. */
@@ -247,7 +247,14 @@ export class MacSims {
     let got: Started | Queued;
     try {
       this.stands(agent.name, id);
-      if (wait) this.starts.get(agent.name)!.set(id, Date.now());
+      if (wait) {
+        const now = Date.now();
+        const starts = this.starts.get(agent.name)!;
+        const first = !starts.get(id);
+        starts.set(id, now);
+        // Run again after a cut-off, it is in line already: the next node knows it too.
+        if (first) this.queue.heard(agent.name, now, now);
+      }
       if (as.again && !this.held.has(agent.name)) this.stillInLine(agent.name);
       got = await this.startOrWait(agent, id, device, wait, screen, as);
     } catch (e) {
@@ -293,13 +300,11 @@ export class MacSims {
     }
   }
 
-  /** Start `id` failed. Its place in line goes with it, unless it was cancelled (the place is a newer start's, if any) or
-   * another start of the agent's waits there; one with --no-wait had none. */
+  /** Start `id` failed. The agent's place in line is now that of its other starts waiting there, from when they last
+   * asked, and gone without any. A cancelled one had none any more, nor had one with --no-wait. */
   private over(name: string, id: string, wait: boolean): void {
     const starts = this.starts.get(name);
-    if (!starts?.delete(id) || !wait) return;
-    const now = Date.now();
-    if (![...starts.values()].some((asked) => now - asked < GONE)) this.queue.leave(name);
+    if (starts?.delete(id) && wait) this.queue.heard(name, Math.max(0, ...starts.values()), Date.now());
   }
 
   /** A waiting start is over once its agent is out of the line: it never gets in again by itself. */

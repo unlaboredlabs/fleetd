@@ -491,6 +491,76 @@ test("a newer mac sim start that fails leaves the older one its place, and the l
   expect(m.sims.queue.names(Date.now())).toEqual(["T2"]);
 });
 
+// An agent's place lasts 7 minutes from the last ask of a mac sim start of its that hasn't failed: a failed one leaves no
+// trace, whichever of the two it was, how long after the other, and whether the node restarted before or after it.
+for (const failing of ["the one run again", "both, the first of them first"]) {
+  for (const [silent, name] of [[110_000, "2 minutes"], [410_000, "nearly 7 minutes"], [600_000, "10 minutes"]] as const) {
+    for (const restarted of ["never", "before the failure", "after the failure"]) {
+      test(`a mac sim start run again fails ${name} after the last ask of the cut-off one (${failing}; node restarted ${restarted}): the next agent waits no longer for it`, async () => {
+        const t0 = Date.now();
+        let at = 0;
+        const clock = spyOn(Date, "now").mockImplementation(() => t0 + at);
+        cleanups.push(() => clock.mockRestore());
+        let free = 19e9;
+        let m = await mac({ free: () => free });
+        const up = async () => {
+          await ready(m);
+          m.simulators.lendType = async (device) => {
+            if (device === IPAD) throw new ToolError("invalid", `The Mac has no ${IPAD}.`);
+            return lentTo(m, "iPhone 17");
+          };
+        };
+        const restart = async (when: string) => {
+          if (restarted !== when) return;
+          await m.sims.stop();
+          m = await mac({ free: () => free }, m.home, m.clones);
+          await up();
+        };
+        await up();
+        const cut = (again?: true) => m.start("T1", true, { id: "cut", device: IPAD, ...(again && { again }) });
+        const run = (again?: true) => m.start("T1", true, { id: "run", device: IPAD, ...(again && { again }) });
+        const two = (again?: true) => m.start("T2", true, { id: "two", device: "iPhone 17", ...(again && { again }) });
+        await cut();
+        await two();
+        for (at = 100_000; at < silent; at += 5_000) {
+          expect((await run(at > 100_000 || undefined)).step).toBe("sim_queued");
+          expect(await two(true)).toMatchObject({ step: "sim_queued", place: 2 });
+        }
+        await restart("before the failure");
+        free = 40e9;
+        if (failing !== "the one run again" && silent < GONE) expect((await cut(true)).message).toContain("has no iPad");
+        await restart("after the failure");
+        expect((await run(true)).message).toContain("has no iPad");
+        // The cut-off one, if it hasn't failed too, may still ask until 7 minutes after it last did.
+        if (failing === "the one run again" && silent < GONE) {
+          expect(await two(true)).toMatchObject({ step: "sim_queued", place: 2 });
+          at = GONE;
+        }
+        expect((await two(true)).step).toBe("sim_start");
+      });
+    }
+  }
+}
+
+test("a mac sim start run again just before its place was gone has it at the next node too", async () => {
+  const t0 = Date.now();
+  let at = 0;
+  const clock = spyOn(Date, "now").mockImplementation(() => t0 + at);
+  cleanups.push(() => clock.mockRestore());
+  const m = await mac({ free: () => 19e9 });
+  await ready(m);
+  await m.start("T1", true, { id: "cut" });
+  await m.start("T2", true, { id: "two" });
+  at = GONE - 5_000;
+  await m.start("T2", true, { id: "two", again: true });
+  await m.start("T1", true, { id: "run" });
+  await m.sims.stop();
+  at = GONE + 5_000;
+  const after = await mac({ free: () => 19e9 }, m.home, m.clones);
+  await ready(after);
+  expect(await after.start("T1", true, { id: "run", again: true })).toMatchObject({ step: "sim_queued", place: 1 });
+});
+
 test("an agent that ended while in line and is back at work waits anew, and its old start is over", async () => {
   const m = await mac({ free: () => 19e9 });
   await ready(m);

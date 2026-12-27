@@ -82,6 +82,16 @@ export class Queue {
     return this.waiting.map(([a]) => a);
   }
 
+  /** The agent in line, if it is, was last heard from at `asked`: a command of its own is new, or over. */
+  heard(agent: string, asked: number, now: number): void {
+    this.prune(now);
+    const waiter = this.waiting.find(([a]) => a === agent);
+    if (!waiter) return;
+    waiter[1] = asked;
+    if (now - asked < GONE) this.changed(now);
+    else this.leave(agent);
+  }
+
   /** The agent leaves the line (it got its simulator, ran `mac sim end`, or failed); whether it was in it. */
   leave(agent: string): boolean {
     const before = this.waiting.length;
