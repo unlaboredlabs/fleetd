@@ -9,9 +9,13 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { binDir, env as browserEnv, policyPath, VERSION } from "../src/node/browser/agent_browser.ts";
+import { launch } from "../src/node/browser/chrome.ts";
+import { Broker, start } from "../src/node/browser/index.ts";
 import { sealedRefusal } from "../src/node/browser/guard.ts";
 import { type Kind, pinned, refusal, shape, writes } from "../src/node/browser/shapes.ts";
 import { chrome, driver, fakeVault, rig, signinsWorkspace, testTls, THREAD, wireSignins } from "./browser_rig.ts";
+import { tempHome } from "./helpers.ts";
+import { testNode } from "./node_helpers.ts";
 
 setDefaultTimeout(300_000);
 
@@ -239,6 +243,57 @@ test("CI has what the shapes test needs", () => {
   expect(BINARY, "FLEETD_TEST_AGENT_BROWSER").toBeTruthy();
   expect(chrome, "a Chrome (FLEETD_TEST_CHROME)").toBeTruthy();
 });
+
+for (const taken of [false, true]) {
+  test.skipIf(!BINARY || !chrome)(`a running agent drives Chrome after a node restart with the proxy port ${taken ? "taken" : "free"}`, async () => {
+    const home = tempHome();
+    const boot = () => {
+      const { node, local } = testNode("devbox", {}, home.dir);
+      const broker = start(node, new Broker(node, () => launch(chrome!, join(home.dir, "profiles"), true)));
+      return { node, local, broker };
+    };
+    let current = boot();
+    const port = current.broker.proxy.port;
+    const env = {
+      HOME: home.dir, AGENT_BROWSER_SOCKET_DIR: join(home.dir, "s"),
+      ...Object.fromEntries(current.node.area("launch").env(THREAD, "/usr/bin:/bin")),
+    };
+    symlinkSync(BINARY!, join(binDir(home.dir), "agent-browser"));
+    const run = (command: string, cli = "agent-browser") =>
+      Bun.spawn([cli, command], { env, cwd: home.dir, stdin: "ignore", stdout: "ignore", stderr: "ignore", timeout: 10_000 }).exited;
+    let occupied: Bun.Server<undefined> | undefined;
+    let requests = 0;
+    try {
+      await current.local.call("session_start", {}, THREAD);
+      expect(await run("snapshot")).toBe(0);
+      await current.broker.shutdown();
+      if (taken) {
+        occupied = Bun.serve({
+          hostname: "127.0.0.1", port,
+          fetch() {
+            requests++;
+            return new Response(null, { status: 403 });
+          },
+        });
+      }
+      current = boot();
+      expect(current.broker.proxy.port !== port).toBe(taken);
+      await current.local.call("session_start", {}, THREAD);
+      // The agent still has its original environment and a daemon from before the restart.
+      expect(await run("snapshot")).toBe(0);
+      expect(requests).toBe(0);
+      // Another agent knows the port and thread, but only has its own signature.
+      const other = current.broker.proxy.url("other").replace("other.", `${THREAD}.`).replace("ws:", "http:");
+      expect((await fetch(other)).status).toBe(403);
+    } finally {
+      await run("close");
+      if (taken) await run("close", BINARY!);
+      occupied?.stop(true);
+      await current.broker.shutdown();
+      home.done();
+    }
+  });
+}
 
 test.skipIf(!BINARY || !chrome)("agent-browser distinguishes a closed browser from a policy denial", async () => {
   const r = await rig();

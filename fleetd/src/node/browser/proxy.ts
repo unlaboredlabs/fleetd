@@ -1,6 +1,6 @@
 // The node's CDP proxy (./cdp_proxy.ts) for its agents' browsers. A claude runs on through a node restart and keeps its
-// environment, so the port and the tokens do too: the port is kept in `browser/proxy.json`, with the key each token is
-// signed with. A session hosted on another machine is reached through the hub's relay, sealed.
+// environment. Keep the signing key and preferred port in `browser/proxy.json`. The launcher follows a port change.
+// A session hosted on another machine is reached through the hub's relay, sealed.
 import { randomBytes } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -46,8 +46,8 @@ export class Proxy extends CdpProxy {
       proxy = CdpProxy.serve(key, relayed, kept?.port ?? 0);
     } catch (e) {
       if (!kept) throw e;
-      console.warn(`browser proxy: port ${kept.port} is taken; the agents that ran on through the restart lose their browser`);
       proxy = CdpProxy.serve(key, relayed, 0);
+      console.warn(`browser proxy: could not reuse port ${kept.port}, now listening on ${proxy.port}`);
     }
     if (kept?.port === proxy.port) return proxy;
     const path = keptPath(home);

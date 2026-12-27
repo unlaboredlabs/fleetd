@@ -19,9 +19,20 @@ export const policy = (credentials: boolean) =>
 
 const launcherDir = (bin: string) => `${bin}/session`;
 
-/** Install this file at agent launch, even in a box that gets the native CLI only at session_start. The CLI
+// A running agent keeps its launch environment across node restarts. Only the port goes in the shared
+// launcher. Keep the agent's own signed path and leave the daemon that remembers the old address behind.
+const currentProxy = (port: number) => `case "$AGENT_BROWSER_CDP" in
+  ws://127.0.0.1:${port}/*) ;;
+  ws://127.0.0.1:*/devtools/browser/*)
+    export AGENT_BROWSER_CDP="ws://127.0.0.1:${port}/devtools/browser/\${AGENT_BROWSER_CDP##*/}"
+    export AGENT_BROWSER_SESSION="$AGENT_BROWSER_SESSION-${port}"
+    ;;
+esac
+`;
+
+/** Install this file at node start, or at agent launch in a box with a fixed relay port. The CLI
  * reports a missing policy as a denial and has no custom error text. An ended browser leaves an empty file. */
-export const sessionLauncher = (bin: string) => ({
+export const sessionLauncher = (bin: string, port?: number) => ({
   path: `${launcherDir(bin)}/agent-browser`,
   mode: 0o755,
   text: `#!/bin/sh
@@ -29,7 +40,7 @@ if [ ! -s "$AGENT_BROWSER_ACTION_POLICY" ]; then
   echo 'No browser is open. Call session_start to open one.' >&2
   exit 1
 fi
-cli="\${0%/*}/../agent-browser"
+${port === undefined ? "" : currentProxy(port)}cli="\${0%/*}/../agent-browser"
 if [ "$1" = wait ] || { [ "$1" = --json ] && [ "$2" = wait ]; }; then
   runtime=$(command -v bun || command -v node)
   if [ -n "$runtime" ]; then exec "$runtime" -e ${shq(wait)} -- "$cli" "$@"; fi

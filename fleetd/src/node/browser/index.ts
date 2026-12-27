@@ -40,6 +40,7 @@ import {
   pluginDirs as agentBrowserPlugins,
   policyPath,
   VERSION as AGENT_BROWSER_VERSION,
+  writeLauncher,
   writePolicyText,
 } from "./agent_browser.ts";
 import { type BrokerHost, BrowserBroker, type BrowserSnapshot, type LegacyProfile } from "./broker.ts";
@@ -518,6 +519,7 @@ export function start(node: Node, given?: Broker): Broker {
   // An agent's claude drives its browser through agent-browser, at this node's proxy (Rust's `SessionHooks::env`
   // and `plugin_dirs`), through the node core's launch area.
   if ((node.config as { agentsMac?: boolean }).agentsMac !== true) {
+    writeLauncher(node.home, b.proxy.port);
     node.area("launch").contribute({
       env: (thread, path) => agentBrowserEnv(node.home, thread, b.proxy.url(thread), path),
       pluginDirs: () => agentBrowserPlugins(node.home),
