@@ -19,7 +19,7 @@ function machine() {
   mkdirSync(bin, { recursive: true });
   const calls = join(home, "calls");
   for (const tool of ["systemctl", "launchctl"]) {
-    writeFileSync(join(bin, tool), `#!/bin/sh\necho "${tool} $*" >> "${calls}"\n`);
+    writeFileSync(join(bin, tool), `#!/bin/sh\necho "${tool} $*" >> "${calls}"\n[ "$1" != print ]\n`);
     chmodSync(join(bin, tool), 0o755);
   }
   for (const tool of ["rm", "rmdir"]) symlinkSync(Bun.which(tool)!, join(bin, tool));
@@ -59,7 +59,7 @@ test.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
     expect(existsSync(unitFor(m)), "the node's unit is gone").toBe(false);
     const called = m.called();
     if (process.platform === "linux") expect(called).toContain("systemctl --user disable --now fleetd-node.service");
-    else expect(called).toContain("launchctl bootout --wait");
+    else expect(called).toContain(`launchctl bootout gui/${process.getuid!()}/sh.fleetd.node`);
     expect(called).toContain(`fleetd session-host stop-all ${join(m.fleetd, "node/hosts")}`);
     expect(out.said).toContain("stopped 1 agent session(s)");
     // A worker that joined by itself: the hub elsewhere still lists it.
