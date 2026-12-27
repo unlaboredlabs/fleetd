@@ -1,13 +1,12 @@
 // What the hub finds for the chats list's search (found.ts): asked once the typing rests, and the rows of the reports
 // and files it found, over the messages: the title with the words in bold, the bot, when, and the words' line in it.
-import { memo, useEffect, useRef, useState } from "react";
+import { memo } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
-import { FIND_MAX, FIND_REST_MS, markedPieces } from "../chatFind";
+import { markedPieces } from "../chatFind";
 import { listTime } from "../chatView";
 import { glyphOf } from "../desktop";
-import { foundOf, type Found, type FoundItem } from "../found";
+import type { FoundItem } from "../found";
 import type { Marks } from "../search";
-import type { Session } from "../session";
 import { shape, space, type, useTheme } from "../theme";
 import { haptics } from "../ui/haptics";
 import { Icon } from "../ui/Icon";
@@ -16,26 +15,7 @@ import { ArtifactTile } from "./artifacts/Artifacts";
 import { useOpenFile } from "./artifacts/useOpenFile";
 import { useNow } from "./time";
 
-/** The hub's answer for `query`; the last one stays while the next is on its way, so the rows don't blink. */
-export const useFound = (session: Session, query: string, on: boolean): { readonly found: Found | undefined; readonly asking: boolean; readonly failed: boolean } => {
-  const [got, setGot] = useState<{ readonly words: string; readonly found: Found | undefined; readonly failed: boolean }>();
-  const asked = useRef(0);
-  // One letter finds everything.
-  const words = on && query.length > 1 ? query.slice(0, FIND_MAX) : "";
-  useEffect(() => {
-    const n = ++asked.current;
-    if (words === "") return setGot(undefined);
-    const rest = setTimeout(() => {
-      void session.findEverywhere(words).then((r) => {
-        if (asked.current !== n) return;
-        setGot({ words, failed: !r.ok, found: r.ok ? foundOf(r.output, session.state.projects ?? {}, session.state.me) : undefined });
-      });
-    }, FIND_REST_MS);
-    return () => clearTimeout(rest);
-  }, [session, words]);
-  if (words === "") return { found: undefined, asking: false, failed: false };
-  return { found: got?.found, asking: got?.words !== words, failed: got?.words === words && got.failed };
-};
+export { useFound } from "./useFound";
 
 /** A text with the words that were looked for in bold. */
 export function Marked({ text, marks }: { text: string; marks: Marks }) {

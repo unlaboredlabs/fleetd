@@ -13,7 +13,7 @@
 // answers it. A window with room for two (the iPhone Duo unfolded, an iPad: src/split.ts) has Chats beside the chat,
 // as Messages on an iPad: the list in a pane of its own on the left, the root stack on the right, where a chat picked
 // in the list takes the open one's place.
-import { createNavigationContainerRef, NavigationContainer, NavigationIndependentTree, useNavigation, type InitialState } from "@react-navigation/native";
+import { createNavigationContainerRef, NavigationContainer, NavigationIndependentTree, useNavigation, type InitialState, type NavigationContainerRef } from "@react-navigation/native";
 import { createNativeStackNavigator, type NativeStackNavigationOptions } from "@react-navigation/native-stack";
 import { requireOptionalNativeModule } from "expo";
 import * as SplashScreen from "expo-splash-screen";
@@ -45,14 +45,15 @@ import { accountPreview, askedOn, deleteAccount } from "./src/accountDelete";
 import { noCloud, pairAgainTitle, pairLinkStep, refusedWords, signInAgain } from "./src/hub/pairLink";
 import { HubMetaContext, HubStoreContext, SessionContext, useHubSelect, type ChatsParams, type HubMeta, type HubStore, type PairParams, type RootParams, type SettingsParams } from "./src/hubContext";
 import { pushDeps, setOpenHub, useTappedRoute } from "./src/notifications";
-import { NotifyAsk } from "./src/screens/NotifyAsk";
-import { WorkspacePickerSheet } from "./src/screens/WorkspacePicker";
+import { notificationPlace, type NotificationPlace } from "./src/notifyWhen";
+import { lazyMount } from "./src/ui/lazy";
+import { WorkspacePickerHost } from "./src/workspacePickerHost";
 import { DEVICE } from "./src/device";
 import { pinStoreFor, readAs, readStoreFor, sectionStoreFor, sharePrefs } from "./src/prefsStore";
 import { sameHub } from "./src/devices";
 import { chatAt, type Route } from "./src/push";
 import { Chats, searchBar } from "./src/screens/Chats";
-import { useSignIn, type OnSignedIn } from "./src/screens/Cloud";
+import type { OnSignedIn } from "./src/screens/Cloud";
 import { backTo, infoOptions, manageScreens, newChatOptions, pushed, sheet } from "./src/screens/manage";
 import { parseShortcutLink, type ShortcutLink } from "./src/shortcutLink";
 import { alertStopped, openPreview } from "./src/preview";
@@ -379,7 +380,7 @@ export default function App() {
         )}
         </Caught>
         {/* A sign-in's workspace picker, on the first screen or from Settings alike. */}
-        <WorkspacePickerSheet />
+        <WorkspacePickerHost />
         {perfOn ? <PerfFrameProbe /> : null}
       </View>
     </SafeAreaProvider>
@@ -400,28 +401,68 @@ const largeTitle = (t: Palette): NativeStackNavigationOptions => ({
 
 const PairStack = createNativeStackNavigator<PairParams>();
 
-function Pairing({ note, onPaired, onSignedIn }: { note: string | undefined; onPaired: (p: KeptHub) => Promise<void>; onSignedIn: OnSignedIn }) {
-  const t = useTheme();
-  const stripBars = useStripBars(t.grouped);
+const Pairing = lazyMount(() => {
   const { Pair, Scan, Welcome } = require("./src/screens/Connect") as typeof import("./src/screens/Connect");
   const { ReviewSignIn } = require("./src/screens/Cloud") as typeof import("./src/screens/Cloud");
-  return (
-    <PairStack.Navigator screenLayout={stripRoom} screenListeners={{ transitionEnd: firstScreen }} screenOptions={{ headerTintColor: t.label, headerTitleStyle: { color: t.label }, headerShadowVisible: false, ...(Platform.OS === "ios" ? {} : { headerStyle: { backgroundColor: t.grouped } }), contentStyle: { backgroundColor: t.grouped }, ...stripBars }}>
-      <PairStack.Screen name="Welcome" options={{ headerShown: false, contentStyle: { backgroundColor: t.bg } }}>
-        {(props) => <Welcome {...props} note={note} onSignedIn={onSignedIn} />}
-      </PairStack.Screen>
-      <PairStack.Screen name="OwnHub" options={{ title: "", headerTransparent: true, headerBackButtonDisplayMode: "minimal", contentStyle: { backgroundColor: t.bg } }}>
-        {(props) => <Welcome {...props} note={undefined} onSignedIn={onSignedIn} own />}
-      </PairStack.Screen>
-      <PairStack.Screen name="ReviewSignIn" options={{ title: "Review Code", headerBackButtonDisplayMode: "minimal" }}>
-        {() => <ReviewSignIn onSignedIn={onSignedIn} />}
-      </PairStack.Screen>
-      <PairStack.Screen name="Scan" component={Scan} options={{ headerShown: false, presentation: "fullScreenModal", contentStyle: { backgroundColor: "#000000" } }} />
-      <PairStack.Screen name="Pair" options={{ title: "Enter Code", headerBackButtonDisplayMode: "minimal" }}>
-        {(props) => <Pair {...props} onPaired={onPaired} />}
-      </PairStack.Screen>
-    </PairStack.Navigator>
-  );
+  return function PairingScreens({ note, onPaired, onSignedIn }: { note: string | undefined; onPaired: (p: KeptHub) => Promise<void>; onSignedIn: OnSignedIn }) {
+    const t = useTheme();
+    const stripBars = useStripBars(t.grouped);
+    return (
+      <PairStack.Navigator screenLayout={stripRoom} screenListeners={{ transitionEnd: firstScreen }} screenOptions={{ headerTintColor: t.label, headerTitleStyle: { color: t.label }, headerShadowVisible: false, ...(Platform.OS === "ios" ? {} : { headerStyle: { backgroundColor: t.grouped } }), contentStyle: { backgroundColor: t.grouped }, ...stripBars }}>
+        <PairStack.Screen name="Welcome" options={{ headerShown: false, contentStyle: { backgroundColor: t.bg } }}>
+          {(props) => <Welcome {...props} note={note} onSignedIn={onSignedIn} />}
+        </PairStack.Screen>
+        <PairStack.Screen name="OwnHub" options={{ title: "", headerTransparent: true, headerBackButtonDisplayMode: "minimal", contentStyle: { backgroundColor: t.bg } }}>
+          {(props) => <Welcome {...props} note={undefined} onSignedIn={onSignedIn} own />}
+        </PairStack.Screen>
+        <PairStack.Screen name="ReviewSignIn" options={{ title: "Review Code", headerBackButtonDisplayMode: "minimal" }}>
+          {() => <ReviewSignIn onSignedIn={onSignedIn} />}
+        </PairStack.Screen>
+        <PairStack.Screen name="Scan" component={Scan} options={{ headerShown: false, presentation: "fullScreenModal", contentStyle: { backgroundColor: "#000000" } }} />
+        <PairStack.Screen name="Pair" options={{ title: "Enter Code", headerBackButtonDisplayMode: "minimal" }}>
+          {(props) => <Pair {...props} onPaired={onPaired} />}
+        </PairStack.Screen>
+      </PairStack.Navigator>
+    );
+  };
+});
+
+const LazyNotifyAsk = lazyMount(() => (require("./src/screens/NotifyAsk") as typeof import("./src/screens/NotifyAsk")).NotifyAsk);
+
+const LazySignInAgain = lazyMount(() => {
+  const { useSignIn } = require("./src/screens/Cloud") as typeof import("./src/screens/Cloud");
+  return function SignInAgain({ request, onSignedIn }: { request: { readonly id: number; readonly hub: KeptHub }; onSignedIn: OnSignedIn }) {
+    const { again, note } = useSignIn(onSignedIn);
+    const handled = useRef(0);
+    useEffect(() => {
+      if (handled.current === request.id) return;
+      handled.current = request.id;
+      again(request.hub);
+    }, [request, again]);
+    useEffect(() => {
+      if (note !== null) Alert.alert("Couldn't Sign In", `${note.message} ${note.fix ?? ""}`.trim());
+    }, [note]);
+    return null;
+  };
+});
+
+/** Defers loading NotifyAsk until the person has visited a chat and returned to Chats. */
+function DeferredNotifyAsk({ nav }: { nav: NavigationContainerRef<RootParams> }) {
+  const [opened] = useState(Date.now);
+  const [ready, setReady] = useState(false);
+  const place = useRef<NotificationPlace>("before");
+  useEffect(() => {
+    if (ready) return;
+    const read = () => {
+      if (!nav.isReady()) return;
+      const screen = nav.getRootState()?.routes.at(-1)?.name;
+      place.current = notificationPlace(place.current, screen);
+      if (place.current === "left") setReady(true);
+    };
+    read();
+    return nav.addListener("state", read);
+  }, [nav, ready]);
+  return ready ? <LazyNotifyAsk nav={nav} since={opened} initialPlace="left" /> : null;
 }
 
 let taps = 0;
@@ -687,12 +728,9 @@ function Hub({ paired, hubs, account, onForget, onRefused, onShow, onSignedIn, o
   }, [session, paired, shown, hubs, account, onForget, onShow, onSignedIn, onSignedOut]);
 
   // A workspace of the account whose key was refused, as when its company's sign-in is due: signing in is its way back,
-  // over the screens as they are, and says here why it didn't work.
+  // over the screens as they are, and says here why it didn't work. Loaded only when Sign In is tapped.
   const byAccount = paired.cloud === true && account !== null && cloud !== null;
-  const { again: signIn, note: signInNote } = useSignIn(meta.signedIn);
-  useEffect(() => {
-    if (signInNote !== null) Alert.alert("Couldn't Sign In", `${signInNote.message} ${signInNote.fix ?? ""}`.trim());
-  }, [signInNote]);
+  const [signInReq, setSignInReq] = useState<{ readonly id: number; readonly hub: KeptHub } | null>(null);
 
   // The screens, drawn again only for what they read themselves (through useHubSelect/useHub, the navigation's own).
   const screens = useMemo(
@@ -737,7 +775,7 @@ function Hub({ paired, hubs, account, onForget, onRefused, onShow, onSignedIn, o
       const { title, words } = signInAgain(DEVICE, paired.hubName);
       Alert.alert(title, words, [
         { text: "Not Now", style: "cancel" },
-        { text: "Sign In", onPress: () => signIn(paired) },
+        { text: "Sign In", onPress: () => setSignInReq((prev) => ({ id: (prev?.id ?? 0) + 1, hub: paired })) },
       ]);
       return;
     }
@@ -745,14 +783,15 @@ function Hub({ paired, hubs, account, onForget, onRefused, onShow, onSignedIn, o
       { text: "Not Now", style: "cancel" },
       { text: "Pair Again", onPress: () => onForget(`This ${DEVICE}'s key was refused: pair it again.`) },
     ]);
-  }, [refused, onForget, hubs, paired, byAccount, signIn]);
+  }, [refused, onForget, hubs, paired, byAccount]);
 
   return (
     <SessionContext.Provider value={session}>
       <HubMetaContext.Provider value={meta}>
         <HubStoreContext.Provider value={store}>
           {screens}
-          <NotifyAsk nav={nav} />
+          <DeferredNotifyAsk nav={nav} />
+          {signInReq === null ? null : <LazySignInAgain request={signInReq} onSignedIn={meta.signedIn} />}
         </HubStoreContext.Provider>
       </HubMetaContext.Provider>
     </SessionContext.Provider>

@@ -34,14 +34,14 @@ const keepAnswer = (): void => {
     .catch(() => undefined);
 };
 
-export function NotifyAsk({ nav }: { nav: NavigationContainerRef<RootParams> }) {
+export function NotifyAsk({ nav, since, initialPlace = "before" }: { nav: NavigationContainerRef<RootParams>; since?: number; initialPlace?: NotificationPlace }) {
   const t = useTheme();
   const insets = useSafeAreaInsets();
   const session = useSession();
   const [shown, setShown] = useState(false);
   const [busy, setBusy] = useState(false);
-  const opened = useRef(Date.now());
-  const [place, setPlace] = useState<NotificationPlace>("before");
+  const opened = useRef(since ?? Date.now());
+  const [place, setPlace] = useState<NotificationPlace>(initialPlace);
   useEffect(() => {
     const read = () => {
       if (!nav.isReady()) return;

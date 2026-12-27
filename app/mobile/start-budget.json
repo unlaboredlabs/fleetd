@@ -1,4 +1,20 @@
 {
-  "bytes": 4120000,
-  "modules": 2070
+  "start": {
+    "bytes": 3000000,
+    "modules": 1705
+  },
+  "total": {
+    "bytes": 4325000,
+    "modules": 2175
+  },
+  "lazy": [
+    "src/screens/Chat.tsx",
+    "src/screens/Cloud.tsx",
+    "src/screens/Connect.tsx",
+    "src/screens/FirstRun.tsx",
+    "src/screens/Found.tsx",
+    "src/screens/NotifyAsk.tsx",
+    "src/screens/Settings.tsx",
+    "src/screens/WorkspacePicker.tsx"
+  ]
 }
