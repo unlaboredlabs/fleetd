@@ -6,7 +6,7 @@
 // its own session's, in a box too, where whoever drives the box writes it.
 import { readdirSync, readFileSync, readlinkSync } from "node:fs";
 import { readdir } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { keptFile, readKept, type KeptGroup } from "../../shared/share_kept.ts";
 import { SESSION_MARKER } from "./host/reaper.ts";
 import { readRegistration, type Registration } from "./host.ts";
@@ -110,9 +110,17 @@ function holding(inodes: Set<string>, pids: number[]): number[] {
   });
 }
 
+/** Whether a process was started to run tests, by the words it was started with (npm puts its own in one): `playwright
+ * test`, `npm run test:e2e`, `start-server-and-test`. */
+function runsTests(pid: number): boolean {
+  const [name = "", ...args] = argsAndEnv(pid)[0];
+  return [...name.trim().split(/\s+/), ...args].some((word) => /^(\S+[:-])?(tests?|e2e|jest|pytest|vitest)(:\S+)?$/.test(basename(word)));
+}
+
 /** Whether `root` is a server (Linux): it listens on a port someone chose, below those the system hands out, which a
  * test run's own short-lived servers get, or it only runs such servers, as a shell or `npm run dev` does. A test run
- * beside the web server it started for itself is none: it ends. */
+ * with the web server it started for itself is none: it ends. It has only that server while it sets up and between two
+ * of its workers, so what it was started as tells. */
 export function serves(root: number): boolean {
   if (!linux) return false;
   let first = 32768;
@@ -125,6 +133,7 @@ export function serves(root: number): boolean {
   const listening = new Set(holding(inodes, [root, ...under.map((p) => p.pid)]));
   const server = (pid: number): boolean => {
     if (listening.has(pid)) return true;
+    if (runsTests(pid)) return false;
     const children = under.filter((p) => p.ppid === pid);
     return children.length > 0 && children.every((p) => server(p.pid));
   };

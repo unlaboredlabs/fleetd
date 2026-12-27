@@ -1,0 +1,40 @@
+// Whether what an agent left running is a server, or a test run with the web server it started for itself (`serves`,
+// ../../src/node/runner/kept.ts). The command lines are those real ones show while only their server is up.
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { serves } from "../../src/node/runner/kept.ts";
+import { descendants, table } from "../../src/node/runner/procs.ts";
+import { tempHome } from "../helpers.ts";
+
+const home = tempHome();
+afterAll(() => home.done());
+
+beforeAll(() => {
+  // On a port below those the system hands out, as a dev server's is.
+  writeFileSync(join(home.dir, "server.cjs"), `const server = require("node:net").createServer();
+const listen = () => server.listen(20_000 + Math.floor(Math.random() * 12_000), "127.0.0.1");
+server.on("error", listen).on("listening", () => console.log("up"));
+listen();`);
+  // What starts it and, so far, nothing else, as Playwright does while it sets up and between two of its workers.
+  writeFileSync(join(home.dir, "start.cjs"), `require("node:child_process").spawn(process.execPath, ["server.cjs"], { detached: true, stdio: ["pipe", "inherit", "inherit"] });`);
+});
+
+test.skipIf(process.platform !== "linux").each([
+  [["node", "/app/node_modules/.bin/playwright", "test"], false],
+  [["node", "/app/node_modules/.bin/start-server-and-test", "dev", "http://127.0.0.1:3000", "node run.js"], false],
+  // npm shows its command as one word.
+  [["npm run test:e2e        "], false],
+  [["npm run dev        "], true],
+  [["node", "/app/node_modules/.bin/turbo", "run", "dev", "--filter=test-app"], true],
+  [["node", "/app/test/node_modules/.bin/nodemon", "server.js"], true],
+] as [string[], boolean][])("%j with only its web server up is a server: %p", async (words, server) => {
+  const run = Bun.spawn(["bash", "-c", `(exec -a "$0" '${process.execPath}' start.cjs "$@"); exit 5`, ...words], { cwd: home.dir, stdout: "pipe" });
+  try {
+    const { value } = await run.stdout.getReader().read();
+    expect(new TextDecoder().decode(value)).toBe("up\n");
+    expect(serves(run.pid)).toBe(server);
+  } finally {
+    for (const { pid } of [...descendants(table(), run.pid), run]) process.kill(pid, "SIGKILL");
+  }
+});
