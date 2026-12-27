@@ -14,7 +14,7 @@
 // A chat outlives its connection: after a drop or a reconnect it is `cached`, still shown, until this connection's
 // latest page replaces it (or, at launch, it came from the disk cache, cache.ts).
 import type { HubError } from "../../../shared/hub";
-import { NOT_NOW } from "../../../shared/contracts";
+import { NOT_NOW, OTHER_MEMBER } from "../../../shared/contracts";
 import { isChatVisible } from "../../../shared/chatActivity";
 import type { AttachmentRef, ChatChip, ChatDelta, ChatHistoryOutput, ChatMention, ChatMessage, ChatReplyTo, KnownChatAuthor } from "./chat-contract";
 
@@ -304,6 +304,10 @@ export interface ChatSend {
    * not sent (keptRows), its words and the files that were up, as the uploads end with the app.
    */
   readonly uploading?: true;
+  /** The member who wrote it, as the workspace named them; absent while it hadn't. It never changes: theirs to see and send (mineOf). */
+  readonly by?: string;
+  /** From a copy kept before messages said who wrote them: `by` is only whose copy it was (named). */
+  readonly unsure?: true;
   /** One sent with no words: the names of its files that still upload, shown until they are up. */
   readonly names?: readonly string[];
 }
@@ -322,7 +326,8 @@ export const afterCall = (sent: ChatSend, r: CallResult): ChatSend | undefined =
   if (code === "disconnected" || (code === "offline" && row.reached === true)) {
     return { ...row, state: { t: "reconnecting" }, reached: true };
   }
-  if (code === "offline") return { ...row, state: { t: "queued" } };
+  // Its writer isn't the one signed in any more: it waits for them.
+  if (code === "offline" || r.error.reason === OTHER_MEMBER) return { ...row, state: { t: "queued" } };
   if (code === "timeout") return { ...row, state: { t: "unanswered" }, reached: true };
   return { ...row, state: { t: "failed", error: r.error } };
 };
@@ -428,19 +433,68 @@ export const parked = ({ tries: _, ...row }: ChatSend): ChatSend => ({ ...row, s
 export const toResend = (rows: readonly ChatSend[]): readonly ChatSend[] =>
   rows.filter((r) => r.uploading !== true && (r.state.t === "queued" || r.state.t === "reconnecting" || r.state.t === "unanswered"));
 
-/** The error of a message whose files were still uploading when the app closed: the shell's own code. */
+/** Whose rows `me` may see and send: their own, and those with no writer named (a workspace that doesn't say who `me` is). */
+const isMine = (r: ChatSend, me: string | undefined): boolean => r.by === undefined || r.by === me;
+
+const noRows: readonly ChatSend[] = [];
+const minePicked = new WeakMap<readonly ChatSend[], { readonly me: string | undefined; readonly rows: readonly ChatSend[] }>();
+
+/**
+ * The rows of a chat that are `me`'s: every screen and every send reads them here. Another member's stay on the device,
+ * neither shown nor sent, until they are back. The same list for the same rows and member.
+ */
+export const mineOf = (rows: readonly ChatSend[] | undefined, me: string | undefined): readonly ChatSend[] => {
+  if (rows === undefined) return noRows;
+  if (rows.every((r) => isMine(r, me))) return rows;
+  const held = minePicked.get(rows);
+  if (held !== undefined && held.me === me) return held.rows;
+  const picked = { me, rows: rows.filter((r) => isMine(r, me)) };
+  minePicked.set(rows, picked);
+  return picked.rows;
+};
+
+type Sends = Readonly<Record<string, readonly ChatSend[]>>;
+/** `sends` itself when `f` changes no row. */
+const eachRow = (sends: Sends, f: (r: ChatSend) => ChatSend): Sends => {
+  const next = Object.entries(sends).map(([key, rows]) => [key, rows.map(f)] as const);
+  return next.every(([key, rows]) => rows.every((r, i) => r === sends[key]?.[i])) ? sends : Object.fromEntries(next);
+};
+
+/** Rows that don't say who wrote them, from before a new key or this build: taken for `me`'s, whose copy it was, but not sure. */
+export const unsureOf = (sends: Sends, me: string | undefined): Sends =>
+  eachRow(sends, (r) => (r.by !== undefined ? r : { ...r, ...(me === undefined ? {} : { by: me }), unsure: true }));
+
+/** The error of a message from a copy that doesn't say who wrote it: it goes only on a press. The shell's own code. */
+export const UNSURE = "unsure";
+const NOBODY = "";
+
+/**
+ * The rows once the workspace has named `me`: those written since are theirs. One not sure (unsureOf) never goes by
+ * itself: `me` sees it as not sent if the copy was theirs, and nobody does otherwise.
+ */
+export const named = (sends: Sends, me: string): Sends =>
+  eachRow(sends, (r) => {
+    if (r.unsure !== true) return r.by === undefined ? { ...r, by: me } : r;
+    if (r.by !== me) return r.by === undefined ? { ...r, by: NOBODY } : r;
+    const { unsure: _, ...row } = r;
+    return row.state.t === "failed" ? row : { ...row, state: { t: "failed", error: { code: UNSURE, message: "it was written before the app was updated" } } };
+  });
+
+/** The error of a message whose files were still uploading when the app closed, or its writer's sign-in ended: the shell's own code. */
 export const UPLOAD_CUT = "upload_cut";
+
+/** `row`, waiting on its files, as not sent: `why` they never came. */
+export const uploadCut = ({ uploading: _, ...row }: ChatSend, why: string): ChatSend => ({
+  ...row,
+  state: { t: "failed", error: { code: UPLOAD_CUT, message: `${why} before its files finished uploading. Try again sends it with the files that finished.` } },
+});
 
 /**
  * The rows as kept across a restart. One still waiting on its files is kept as not sent, with its words and the files
  * that were up: its uploads end with the app, and the words are never lost (Edit puts them back in the box).
  */
 export const keptRows = (rows: readonly ChatSend[]): readonly ChatSend[] =>
-  rows.some((r) => r.uploading === true)
-    ? rows.map(({ uploading, ...r }) =>
-        uploading === true ? { ...r, state: { t: "failed", error: { code: UPLOAD_CUT, message: "the app closed before its files finished uploading. Try again sends it with the files that finished." } } } : r,
-      )
-    : rows;
+  rows.some((r) => r.uploading === true) ? rows.map((r) => (r.uploading === true ? uploadCut(r, "the app closed") : r)) : rows;
 
 /** Whether a message didn't go and waits for its Resend: refused, or unanswered. */
 export const notSent = (rows: readonly ChatSend[] | undefined): boolean => rows?.some((r) => r.state.t === "failed" || r.state.t === "unanswered") === true;

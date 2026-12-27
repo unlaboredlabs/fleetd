@@ -8,11 +8,13 @@ import {
   applyHistory,
   CHAT_PAGE,
   holdSends,
+  mineOf,
   mergeOwn,
   parked,
   queued,
   settleSends,
   toResend,
+  uploadCut,
   upsertSend,
   holds as holdsMessage,
   joinWindow,
@@ -75,6 +77,8 @@ export interface ChatActions {
   ): void;
   /** A held message's files are all up: it goes with them, in its place. Undefined when it was taken back meanwhile. */
   release(key: ProjectKey, clientRequestId: string, attachments: readonly AttachmentRef[]): Promise<SendOutcome | undefined>;
+  /** A held message whose writer's sign-in ended while its files uploaded: kept for them, as not sent. */
+  cut(key: ProjectKey, clientRequestId: string): void;
   /** Sends a row again under its own id. */
   retry(key: ProjectKey, clientRequestId: string): Promise<SendOutcome | undefined>;
   discard(key: ProjectKey, clientRequestId: string): void;
@@ -248,10 +252,13 @@ export const createChatActions = (
       ...(row.skills !== undefined && row.skills.length > 0 ? { skills: [...row.skills] } : {}),
       ...(row.mentions !== undefined && row.mentions.length > 0 ? { mentions: mentionInputs(row.mentions) } : {}),
       ...(row.chips?.length ? { chips: [...row.chips] } : {}),
+      ...(row.by === undefined ? {} : { by: row.by }),
       // The person's zone, so their lead reads when they wrote on their clock and schedules in it.
       ...zone(),
     };
     for (let attempt = 0; ; attempt++) {
+      // Someone else signed in while it was tried: it waits for its writer.
+      if (mineOf([row], store.getState().me).length === 0) return putRow(key, parked(row));
       const r = await call("chat_send", attempt > 0 || row.reached === true || row.restored === true ? { ...input, again: true } : input);
       if (!r.ok && r.error.code === "timeout" && attempt === 0) continue;
       // Cut off by a drop the link already came back from: that reconnect's resend has passed, so go again now.
@@ -288,7 +295,7 @@ export const createChatActions = (
     }
   };
 
-  const held = holdSends({ rows: (key) => store.getState().chatSends[key] ?? [], put: putRow, send: sendRow });
+  const held = holdSends({ rows: (key) => mineOf(store.getState().chatSends[key], store.getState().me), put: putRow, send: sendRow });
 
   /** The message goes now, or after those of its chat before it. */
   const sendInOrder = async (key: ProjectKey, row: ChatSend): Promise<SendOutcome> => {
@@ -297,7 +304,7 @@ export const createChatActions = (
     return left === undefined ? "sent" : left.state.t === "failed" ? "failed" : "pending";
   };
 
-  const rowFor = (id: string, input: Parameters<ChatActions["send"]>[1]): ChatSend => ({
+  const rowFor = (id: string, input: Parameters<ChatActions["send"]>[1], by = store.getState().me): ChatSend => ({
     clientRequestId: id,
     text: input.text,
     attachments: input.attachments ?? [],
@@ -308,6 +315,7 @@ export const createChatActions = (
     ...(input.skills !== undefined && input.skills.length > 0 ? { skills: input.skills } : {}),
     ...(input.mentions !== undefined && input.mentions.length > 0 ? { mentions: input.mentions } : {}),
     ...(input.chips?.length ? { chips: input.chips } : {}),
+    ...(by === undefined ? {} : { by }),
   });
 
   const hold: ChatActions["hold"] = (key, input, clientRequestId, names) =>
@@ -318,6 +326,11 @@ export const createChatActions = (
     if (uploaded?.uploading !== true) return undefined;
     const { uploading: _, names: __, ...row } = uploaded;
     return sendInOrder(key, { ...row, attachments });
+  };
+
+  const cut: ChatActions["cut"] = (key, id) => {
+    const row = rowOf(key, id);
+    if (row?.uploading === true) putRow(key, uploadCut(row, "the sign-in ended"));
   };
 
   const send: ChatActions["send"] = async (key, input, clientRequestId) => {
@@ -346,9 +359,12 @@ export const createChatActions = (
       if (focused !== null && next.chatWindows?.[focused]?.held === true) void rereadWindow(focused);
       const resend = lost ? toResend : queued;
       lost = false;
-      for (const [key, rows] of Object.entries(next.chatSends)) held.resend(key, resend(rows));
+      for (const [key, rows] of Object.entries(next.chatSends)) held.resend(key, resend(mineOf(rows, next.me)));
       return;
     }
+    // An older workspace says who a new key is only now (hub_info): what waited for them goes.
+    if (next.me !== prev.me && next.me !== undefined && next.fresh)
+      for (const [key, rows] of Object.entries(next.chatSends)) held.resend(key, toResend(rows.filter((r) => r.by === next.me)));
     for (const key of opened) {
       const chat = next.chats[key];
       const before = prev.chats[key];
@@ -356,6 +372,12 @@ export const createChatActions = (
       if (chat.gap === true && before?.gap !== true) void readLatest(key);
       for (const seq of chat.missing) if (before?.missing.includes(seq) !== true) void readOne(key, seq);
     }
+  };
+
+  /** The rows a copy brought back only after the snapshot (cache.ts) go now. */
+  const resendRestored = () => {
+    const s = store.getState();
+    if (s.fresh && s.hub.phase === "live") for (const [key, rows] of Object.entries(s.chatSends)) held.resend(key, queued(mineOf(rows, s.me)));
   };
 
   // Untyped by name for the probe's empty input, which the hub refuses as invalid; the stop itself is typed.
@@ -487,6 +509,7 @@ export const createChatActions = (
     send,
     hold,
     release,
+    cut,
     retry,
     discard,
     probeStop,
@@ -497,6 +520,6 @@ export const createChatActions = (
   };
   /** The chat on screen, which the disk cache keeps first. */
   const focus = (): ProjectKey | null => focused;
-  return { actions, onState, focus };
+  return { actions, onState, focus, resendRestored };
 };
 

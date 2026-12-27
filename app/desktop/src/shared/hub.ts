@@ -38,8 +38,13 @@ export const WAKE_QUIET_MS = 10_000;
 export const CONNECT_QUIET_MS = 3_000;
 
 /** The connection as the UI should present it. The key itself never leaves main. */
-export type HubState =
-  | { readonly phase: "unpaired"; readonly note?: string | undefined }
+export type HubState = { readonly phase: "unpaired"; readonly note?: string | undefined } | PairedState;
+
+/**
+ * `me`: the member the key is, as the workspace said on connecting (its ready frame); null for a new key it hasn't
+ * named yet; absent while that isn't known: just started on the saved key, or a workspace that doesn't say.
+ */
+export type PairedState = { readonly me?: string | null | undefined } & (
   /**
    * `restarting`: when the hub closed the link to restart or stop (close 1001 or 1012), epoch ms; `updatingTo`: the
    * build it restarts into when the close said it updates ("updating to <version>"). Both stay until a link is ready
@@ -72,7 +77,8 @@ export type HubState =
       readonly waking?: number | undefined;
     }
   /** The hub refused the key (close 4401 or an auth error). Nothing retries until a new key is saved. */
-  | { readonly phase: "refused"; readonly hub: string; readonly message: string };
+  | { readonly phase: "refused"; readonly hub: string; readonly message: string }
+);
 
 /**
  * fleetd cloud's final word on an address whose workspace was deleted (close 4401 with this reason, on a link open

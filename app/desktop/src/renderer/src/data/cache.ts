@@ -8,8 +8,8 @@
 // kept apart from this file and gone with it at Forget and at sign-out.
 import type { ChatMessage, ProjectChatState, ProjectSummary } from "../../../shared/contracts";
 import { HUB_CACHE_MAX_BYTES, HUB_CACHE_VERSION } from "../../../shared/cache";
-import { CHAT_PAGE, emptyChat, keptRows, type Chat, type ChatSend } from "./chat";
-import { projectKey, type DataState, type DataStore, type OpenRequest, type ProjectKey } from "./store";
+import { CHAT_PAGE, emptyChat, keptRows, named, unsureOf, type Chat, type ChatSend } from "./chat";
+import { projectKey, whoOf, type DataState, type DataStore, type OpenRequest, type ProjectKey } from "./store";
 
 export interface CachedChat {
   readonly key: ProjectKey;
@@ -135,26 +135,37 @@ export const decodeCache = (text: string): HubCache | undefined => {
 /**
  * The cache read at launch, applied only while nothing newer is held: a snapshot that beat it, or data this window
  * already had, wins. Queued and cut-off messages come back queued, to go when the link is back, marked
- * `restored`: what was kept doesn't say whether a call of theirs got there.
+ * `restored`: what was kept doesn't say whether a call of theirs got there. They come back after a snapshot too, ahead
+ * of what was written since, once the workspace has said who is signed in.
  */
 export const restoreCache = (s: DataState, cache: HubCache): DataState => {
-  if (s.fresh || Object.keys(s.projects).length > 0) return s;
+  const who = whoOf(s.hub);
+  const mine = typeof cache.me === "string" ? cache.me : undefined;
+  const kept = unsureOf(
+    Object.fromEntries(
+      Object.entries(cache.sends).map(([key, rows]) => [key, rows.map(({ tries: _, ...r }): ChatSend => (r.state.t === "failed" ? r : { ...r, state: { t: "queued" }, restored: true }))]),
+    ),
+    mine,
+  );
+  const sends: Record<ProjectKey, readonly ChatSend[]> = { ...s.chatSends };
+  for (const [key, rows] of Object.entries(kept)) {
+    const since = s.chatSends[key] ?? [];
+    sends[key] = [...rows.filter((r) => !since.some((x) => x.clientRequestId === r.clientRequestId)), ...since];
+  }
+  const chatSends = typeof who === "string" ? named(sends, who) : sends;
+  if (s.fresh || Object.keys(s.projects).length > 0) return typeof who === "string" ? { ...s, chatSends } : s;
   const asOf = Date.parse(cache.asOf);
   const chats: Record<ProjectKey, Chat> = {};
   for (const c of cache.chats) chats[c.key] = { ...emptyChat, messages: c.messages, hasOlder: c.hasOlder, cached: true };
-  const chatSends: Record<ProjectKey, readonly ChatSend[]> = {};
-  for (const [key, rows] of Object.entries(cache.sends)) {
-    chatSends[key] = rows.map(({ tries: _, ...r }) => (r.state.t === "failed" ? r : { ...r, state: { t: "queued" }, restored: true }));
-  }
   return {
     ...s,
     asOf: Number.isNaN(asOf) ? undefined : asOf,
     projects: Object.fromEntries(cache.projects.map((p) => [projectKey(p), p])),
     chatStates: Object.fromEntries(cache.chatStates.map((c) => [projectKey(c.projectRef), c])),
     chats: { ...chats, ...s.chats },
-    chatSends: { ...chatSends, ...s.chatSends },
+    chatSends,
     openRequests: s.openRequests ?? (Array.isArray(cache.openRequests) ? cache.openRequests : undefined),
-    me: s.me ?? (typeof cache.me === "string" ? cache.me : undefined),
+    me: who === null ? undefined : (who ?? s.me ?? mine),
   };
 };
 
@@ -176,14 +187,24 @@ const WRITE_EVERY_MS = 3_000;
 
 /**
  * Reads the cache once and keeps it written: at most every WRITE_EVERY_MS for the hub's data, at once when the
- * person's own messages change, and when the window goes away. Returns the stop.
+ * person's own messages change, and when the window goes away; never before the read is done, as the messages waiting
+ * in the cache would go. `restored` hears that it is in the store. Returns the stop.
  */
-export const keepCache = (store: DataStore, io: CacheIo, focus: () => ProjectKey | null, now: () => number = Date.now): (() => void) => {
+export const keepCache = (store: DataStore, io: CacheIo, focus: () => ProjectKey | null, now: () => number = Date.now, restored: () => void = () => undefined): (() => void) => {
   let stopped = false;
-  void io.read().then((text) => {
-    const cache = text === null || stopped ? undefined : decodeCache(text);
-    if (cache !== undefined) store.setState((s) => restoreCache(s, cache), true);
-  });
+  let read = false;
+  let due = false;
+  void io
+    .read()
+    .catch(() => null)
+    .then((text) => {
+      read = true;
+      if (stopped) return;
+      const cache = text === null ? undefined : decodeCache(text);
+      if (cache !== undefined) store.setState((s) => restoreCache(s, cache), true);
+      if (cache !== undefined) restored();
+      if (due) write();
+    });
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   let idle: number | undefined;
@@ -195,6 +216,7 @@ export const keepCache = (store: DataStore, io: CacheIo, focus: () => ProjectKey
   };
   const write = () => {
     cancelScheduled();
+    if (!read) return void (due = true);
     const s = store.getState();
     const hub = s.hub.phase === "unpaired" ? "" : s.hub.hub;
     const cache = toCache(s, hub, now(), focus());

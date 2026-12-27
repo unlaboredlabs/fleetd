@@ -14,7 +14,7 @@
 // doesn't answer in WAKE_PROBE_MS, as a plain unlock leaves a healthy link: an attempt that went out before the tailnet was
 // back would otherwise hold the next one off for all of READY_TIMEOUT_MS, though a fresh dial gets through at once.
 import type { BrowserInput } from "../../shared/contracts";
-import { MAX_CALL_INPUT_BYTES, refusedWords, WAKE_QUIET_MS, type CallOutcome, type HubError, type HubFrame, type HubState } from "../../shared/hub";
+import { MAX_CALL_INPUT_BYTES, refusedWords, WAKE_QUIET_MS, type CallOutcome, type HubError, type HubFrame, type HubState, type PairedState } from "../../shared/hub";
 import type { CallRequest, ChatScope, OrderFocus } from "../../shared/ipc";
 import {
   appUrl,
@@ -110,6 +110,8 @@ export interface HubClientOptions {
   /** The window that shows a live screen decodes H.264 (WebCodecs): the watch asks a hub that sends it
    * (`h264_frames`). */
   readonly video?: boolean;
+  /** The key was just given, not read back at launch: whose it is isn't known until the workspace says (HubState.me). */
+  readonly newKey?: boolean;
   /** A fleetd cloud workspace: a lost link is said without a machine or address of the person's own (explain.ts). */
   readonly cloud?: boolean;
 }
@@ -140,6 +142,8 @@ const fail = (code: string, message: string, fix?: string): CallOutcome => ({ ok
 export class HubClient implements HubSource {
   readonly #options: HubClientOptions;
   #state: HubState;
+  /** HubState's `me`, in every state. */
+  #me: string | null | undefined;
   #connection: Connection | null = null;
   /** A second link dialled beside a silent live one (check()): it takes over once it opens, unless that one is heard first. */
   #spare: Dialled | null = null;
@@ -227,7 +231,8 @@ export class HubClient implements HubSource {
   constructor(options: HubClientOptions) {
     this.#options = options;
     this.#video = options.video === true;
-    this.#state = { phase: "connecting", hub: options.hub, attempt: 0 };
+    this.#me = options.newKey === true ? null : undefined;
+    this.#state = this.#named({ phase: "connecting", hub: options.hub, attempt: 0 });
   }
 
   get state(): HubState {
@@ -663,6 +668,7 @@ export class HubClient implements HubSource {
         this.#restarting = null;
         this.#updatingTo = null;
         this.#cursor = null;
+        this.#me = frame.me;
         this.#presence = frame.features?.includes("presence") ?? false;
         this.#browser = frame.features?.includes("browser_sessions") ?? false;
         this.#frameAcks = frame.features?.includes("frame_acks") ?? false;
@@ -937,8 +943,12 @@ export class HubClient implements HubSource {
     };
   }
 
-  #setState(state: HubState): void {
-    this.#state = state;
-    this.#options.emit({ t: "state", state });
+  #named(state: PairedState): PairedState {
+    return this.#me === undefined ? state : { ...state, me: this.#me };
+  }
+
+  #setState(state: PairedState): void {
+    this.#state = this.#named(state);
+    this.#options.emit({ t: "state", state: this.#state });
   }
 }

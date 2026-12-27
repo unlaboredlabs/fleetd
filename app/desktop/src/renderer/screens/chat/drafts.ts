@@ -30,6 +30,8 @@ export interface Attached {
   readonly at?: number;
   /** The file itself, kept while its upload failed, for Try again. */
   readonly file?: File;
+  /** The member who attached it: the workspace takes it from their key alone. */
+  readonly by?: string | undefined;
   /** A picture's small square, as a data: URL, once drawn, and the picture itself for its large preview, until the app quits. */
   readonly thumb?: { readonly src: string; readonly picture?: File };
 }
@@ -75,9 +77,9 @@ export interface Drafts {
   /**
    * A message sent while some of `attached` still uploaded, its files once each has: all uploaded, their references in
    * order; else undefined, and the message is back in the box (`text` and its files, a failed one with Try again)
-   * saying which didn't upload.
+   * saying which didn't upload; or "left" when its writer isn't the one signed in any more, and nothing is in the box.
    */
-  whenUploaded(key: string, text: string, attached: readonly Attached[], mentions?: readonly DraftMention[], chips?: readonly DraftChip[]): Promise<readonly AttachmentRef[] | undefined>;
+  whenUploaded(key: string, text: string, attached: readonly Attached[], mentions?: readonly DraftMention[], chips?: readonly DraftChip[]): Promise<readonly AttachmentRef[] | "left" | undefined>;
   /** `attached` with `files` as its uploaded ones: those it has stay as they are, and one still going up or failed stays. */
   merged(attached: readonly Attached[], files: readonly SavedFile[]): readonly Attached[];
   /** Whether a file is still uploading, in a box or for a message sent. */
@@ -111,11 +113,11 @@ const mergedMentions = (existing: Draft, restored: readonly DraftMention[] | und
 
 /**
  * A file too large for one quick call goes as attachment_part pieces, in order, until the link is known to move the rest
- * in one; a piece a dropped link cut off goes again once it is back (shared/transfer.ts).
+ * in one; a piece a dropped link cut off goes again once it is back (shared/transfer.ts). `by`: the member who picked it.
  */
-export async function upload(layer: Pick<DataLayer, "call">, file: File, mime: AttachmentMime, wait?: Wait): Promise<Upload> {
+export async function upload(layer: Pick<DataLayer, "call">, file: File, mime: AttachmentMime, by: string | undefined, wait?: Wait): Promise<Upload> {
   const sent = await sendFile(
-    (tool, input, timeoutMs) => layer.call(tool, input as never, { timeoutMs }),
+    (tool, input, timeoutMs) => layer.call(tool, (by === undefined ? input : { ...input, by }) as never, { timeoutMs }),
     file.size,
     (start, end) => file.slice(start, Math.min(end, file.size)).arrayBuffer().then(toBase64),
     file.name,
@@ -160,7 +162,10 @@ const appended = (draft: Draft, text: string, chips: readonly DraftChip[] = []) 
 
 const attachedOf = ({ ref, at, src }: SavedFile, local: number): Attached => ({ local, name: ref.name, bytes: ref.bytes, upload: { ok: true, ref }, at, ...(src === undefined ? {} : { thumb: { src } }) });
 
-export function createDrafts(layer: Pick<DataLayer, "call">, saved: Readonly<Record<string, Saved>> = {}): Drafts {
+export function createDrafts(layer: Pick<DataLayer, "call"> & Partial<Pick<DataLayer, "store">>, saved: Readonly<Record<string, Saved>> = {}): Drafts {
+  const me = () => layer.store?.getState().me;
+  /** The member who wrote it is no longer the one signed in, or their sign-in ended. */
+  const gone = (by: string | undefined) => by !== undefined && (me() !== by || layer.store?.getState().hub.phase === "refused");
   let nextLocal = 0;
   const store = createStore<State>(() =>
     Object.fromEntries(
@@ -271,9 +276,9 @@ export function createDrafts(layer: Pick<DataLayer, "call">, saved: Readonly<Rec
       ...(error === undefined ? {} : { error }),
     }));
   // A failed upload says why at once, not only when Send is pressed, and keeps its file for Try again.
-  const send = async (key: string, local: number, file: File, mime: AttachmentMime): Promise<Upload> => {
-    const up = await upload(layer, file, mime);
-    settle(key, local, up, up.ok ? undefined : `${file.name} didn’t upload: ${up.message}`, file);
+  const send = async (key: string, local: number, file: File, mime: AttachmentMime, by: string | undefined): Promise<Upload> => {
+    const up = await upload(layer, file, mime, by);
+    settle(key, local, up, up.ok || gone(by) ? undefined : `${file.name} didn’t upload: ${up.message}`, file);
     return up;
   };
   return {
@@ -310,9 +315,10 @@ export function createDrafts(layer: Pick<DataLayer, "call">, saved: Readonly<Rec
         }
         count++;
         const local = nextLocal++;
+        const by = me();
         set(key, (d) => {
           const { error: _, ...rest } = d;
-          return { ...rest, attached: [...d.attached, { local, name: file.name, bytes: file.size }] };
+          return { ...rest, attached: [...d.attached, { local, name: file.name, bytes: file.size, by }] };
         });
         // A picture shows as itself in the box before it goes, drawn here from the file, never read back.
         if (file.type.startsWith("image/")) {
@@ -325,7 +331,7 @@ export function createDrafts(layer: Pick<DataLayer, "call">, saved: Readonly<Rec
           file,
           file.slice(0, TEXT_HEAD).arrayBuffer().then(async (head) => {
             const mime = mimeFor(file.name, looksText(head));
-            if (mime) return send(key, local, file, mime);
+            if (mime) return send(key, local, file, mime, by);
             settle(key, local, undefined, `${file.name} can't be sent: chats take ${TAKES}.`);
             return undefined;
           }),
@@ -339,14 +345,14 @@ export function createDrafts(layer: Pick<DataLayer, "call">, saved: Readonly<Rec
       set(key, (d) => {
         const { error: _, ...rest } = d;
         // Uploading again, as it first did; a picture keeps its square.
-        return { ...rest, attached: d.attached.map((x) => (x.local === local ? { local, name: x.name, bytes: x.bytes, ...(x.thumb === undefined ? {} : { thumb: x.thumb }) } : x)) };
+        return { ...rest, attached: d.attached.map((x) => (x.local === local ? { local, name: x.name, bytes: x.bytes, by: x.by, ...(x.thumb === undefined ? {} : { thumb: x.thumb }) } : x)) };
       });
       track(
         local,
         file,
         file.slice(0, TEXT_HEAD).arrayBuffer().then(async (head) => {
           const mime = mimeFor(file.name, looksText(head));
-          return mime ? send(key, local, file, mime) : undefined;
+          return mime ? send(key, local, file, mime, a?.by) : undefined;
         }),
       );
     },
@@ -356,11 +362,13 @@ export function createDrafts(layer: Pick<DataLayer, "call">, saved: Readonly<Rec
     ],
     busy: () => uploading.size > 0,
     whenUploaded: async (key, text, attached, mentions, chips) => {
+      const by = me();
       const files = new Map(attached.map((a) => [a.local, uploading.get(a.local)?.file ?? a.file] as const));
       // An upload that threw rather than answered failed like one the workspace refused, its file kept to try again.
       const ups = await Promise.all(attached.map(async (a) => a.upload ?? uploading.get(a.local)?.done.catch((): Upload => ({ ok: false, message: "It stopped before the workspace had it." }))));
       const done = uploadsDone(attached, ups);
       if (done.ok) return done.refs;
+      if (gone(by)) return "left";
       // Back in the box as it was sent, each file with how its upload went; one the hub refused keeps its file for Try again.
       set(key, (d) => {
         const nextMentions = mergedMentions(d, mentions);

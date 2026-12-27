@@ -11,7 +11,7 @@
 import type { AgentLane, LiveLane, Machine, MachineLive, PrRef, ProjectChatState, ProjectRef, ProjectSummary } from "../../../shared/contracts";
 import type { AgentRow } from "../../../shared/contracts";
 import type { HubError } from "../../../shared/hub";
-import { chatItems, emptyChat, notSent, retrying, type ChatItem, type ChatSend } from "./chat";
+import { chatItems, emptyChat, mineOf, notSent, retrying, type ChatItem, type ChatSend } from "./chat";
 import { known, projectKey, settled, type DataState, type ProjectKey } from "./store";
 import { stoppedOf } from "../../../shared/chatActivity";
 import { leadLaneId } from "../../../shared/turnWords";
@@ -294,7 +294,7 @@ export const selectProjectList = memo(
         const working = running > 0 || leadWorking;
         const status = (run === "blocked" ? blockedStatus(leadLane(liveLanes, key)?.activity?.activity) : undefined) ?? chat?.status?.line;
         const start = leadStart(chat?.leadWorking ?? leadWorking, leadLane(liveLanes, key)?.activity?.activity);
-        const row = { key, project, needsYou, toMerge: chat?.toMerge, running, working, leadWorking, start, notSent: notSent(sends[key]), status, stopped: stoppedOf(chat)?.line, state: projectStateWord(needsYou, working, run === "blocked" ? run : undefined), lastSeq: chat?.lastSeq };
+        const row = { key, project, needsYou, toMerge: chat?.toMerge, running, working, leadWorking, start, notSent: notSent(mineOf(sends[key], me)), status, stopped: stoppedOf(chat)?.line, state: projectStateWord(needsYou, working, run === "blocked" ? run : undefined), lastSeq: chat?.lastSeq };
         const prior = before.get(key);
         return prior !== undefined && sameRow(prior, row) ? prior : row;
       })
@@ -328,7 +328,7 @@ export const selectShownProjects = memo(
         const running = before?.running ?? 0;
         const working = before?.working ?? false;
         const leadWorking = before?.leadWorking ?? false;
-        return { key, project, needsYou, toMerge: chats[key]?.toMerge, running, working, leadWorking, start: before?.start, notSent: notSent(sends[key]), status: chats[key]?.status?.line, stopped: stoppedOf(chats[key])?.line, state: projectStateWord(needsYou, working), lastSeq: chats[key]?.lastSeq };
+        return { key, project, needsYou, toMerge: chats[key]?.toMerge, running, working, leadWorking, start: before?.start, notSent: notSent(mineOf(sends[key], me)), status: chats[key]?.status?.line, stopped: stoppedOf(chats[key])?.line, state: projectStateWord(needsYou, working), lastSeq: chats[key]?.lastSeq };
       })
       .sort((a, b) => a.project.title.localeCompare(b.project.title) || a.key.localeCompare(b.key));
   },
@@ -427,7 +427,7 @@ const noSends: readonly ChatSend[] = [];
  */
 export const selectChat = perKey((key) =>
   memo(
-    (s) => [s.fresh, s.chats[key], s.chatSends[key] ?? noSends, s.asOf, s.chatWindows?.[key], retrying(s.chatStates[key])],
+    (s) => [s.fresh, s.chats[key], mineOf(s.chatSends[key], s.me), s.asOf, s.chatWindows?.[key], retrying(s.chatStates[key])],
     (fresh, chat, sends, asOf, w, again): ChatView | undefined => {
       if (chat === undefined || (!chat.loaded && chat.cached !== true)) return undefined;
       const held = !fresh || !chat.loaded;

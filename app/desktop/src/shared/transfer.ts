@@ -190,8 +190,9 @@ export const sendFile = async (
       }
       const { outcome, again, asked } = await part(at, at + step);
       if (!outcome.ok) {
-        // A hub older than resuming refuses the piece it already had: the file goes again, from its start.
-        restart = again && fresh === 0 && !LINK_DOWN.has(outcome.error.code);
+        // A hub older than resuming refuses the piece it already had, and one signed in to again doesn't know the upload
+        // under the new key: the file goes again, from its start.
+        restart = (again || (uploadId !== undefined && outcome.error.code === "not_found")) && fresh === 0 && !LINK_DOWN.has(outcome.error.code);
         if (restart) break;
         return failed(outcome);
       }
@@ -203,8 +204,8 @@ export const sendFile = async (
     if (restart) continue;
     const { outcome, again } = stored ?? (await put(answered));
     if (!outcome.ok) {
-      // An older hub forgot the upload once the put that reached it stored it.
-      if ((again || cut) && fresh === 0 && uploadId !== undefined && !LINK_DOWN.has(outcome.error.code)) continue;
+      // An older hub forgot the upload once the put that reached it stored it; or the key is a new one, as above.
+      if ((again || cut || outcome.error.code === "not_found") && fresh === 0 && uploadId !== undefined && !LINK_DOWN.has(outcome.error.code)) continue;
       return failed(outcome);
     }
     const out = outcome.output as { attachmentId: string; bytes: number };

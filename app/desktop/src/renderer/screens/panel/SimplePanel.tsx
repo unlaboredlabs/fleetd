@@ -6,6 +6,7 @@ import { stoppedOf } from "../../../shared/chatActivity";
 import { TO_MERGE } from "../../../shared/rowLine";
 import type { BrowserSession } from "../../../shared/contracts";
 import { useData, useDataLayer, useToolQuery } from "../../src/data/react";
+import { mineOf } from "../../src/data/chat";
 import { projectKey } from "../../src/data/store";
 import { Button, onPhone } from "../../ui";
 import { useEndsStop, useHubRole } from "../admin/role";
@@ -60,7 +61,7 @@ export function SimplePanel({ project, files }: { project: ProjectKey; files: bo
   const panel = usePanelHandle();
   const { chat, call } = useDataLayer();
   const live = useData((store) => store.fresh);
-  const ready = useData((store) => !store.chatSends[key]?.some((send) => send.state.t === "sending"));
+  const ready = useData((store) => !mineOf(store.chatSends[key], store.me).some((send) => send.state.t === "sending"));
   const state = useData((store) => store.chatStates[key]);
   const messages = useData((store) => store.chats[key]?.messages);
   const dismisses = useData((store) => store.features.includes(QUESTIONS_DISMISS));

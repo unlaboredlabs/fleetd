@@ -286,7 +286,7 @@ export class HubService {
         return { ok: false, message: `Couldn't save the key: ${String(error)}` };
       }
     }
-    this.#use(request.url, request.key);
+    this.#use(request.url, request.key, true);
     return { ok: true };
   }
 
@@ -318,7 +318,7 @@ export class HubService {
     this.#source?.stop();
   }
 
-  #use(hub: string, key: string): void {
+  #use(hub: string, key: string, newKey = false): void {
     if (this.#mode.kind !== "hub") return;
     this.#source?.stop();
     this.#held = null;
@@ -326,7 +326,7 @@ export class HubService {
     // The app's windows are Chromium's: WebCodecs decodes H.264 there.
     const config = builtCloudConfig();
     const cloud = config !== null && inDomain(hub, cloudDomain(config.accountsUrl));
-    const client = new HubClient({ hub, key, transport: this.#mode.transport, emit: (frame) => this.#broadcast(frame), video: true, cloud });
+    const client = new HubClient({ hub, key, newKey, transport: this.#mode.transport, emit: (frame) => this.#broadcast(frame), video: true, cloud });
     this.#source = client;
     client.chat(this.#chat);
     client.focus(this.#focus);

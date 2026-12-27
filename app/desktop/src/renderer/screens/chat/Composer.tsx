@@ -379,6 +379,7 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
     chat.hold(projectKey, { ...input, ...(files.length > 0 ? { attachments: files } : {}) }, id, names);
     void drafts.whenUploaded(projectKey, checked.text, attached, keepMentions, chips).then((all) => {
       if (all === undefined) chat.discard(projectKey, id);
+      else if (all === "left") chat.cut(projectKey, id);
       else void chat.release(projectKey, id, all);
     });
   };
