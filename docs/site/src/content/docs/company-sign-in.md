@@ -21,12 +21,14 @@ Everything is under **Settings › Workspace › People › Sign-in**.
    domain can use your company's sign-in.
 2. **Connect.** Under **Company sign-in**, press **Connect** and choose your provider. The page walks you through
    making the application there. fleetd reads each person's email and name. The setup page's address works for five
-   minutes; come back and press **Continue setup** if it ran out.
+   minutes; if it ran out, come back and press **Connect** again, or **Continue setup** once you have begun.
 3. **Give people the application** in your provider, yourself included.
 4. **Test.** Press **Test** and sign in. The test signs nobody in to fleetd. It only shows that your provider answers.
    You can require it only after a test has worked.
 
-From now on, people can choose your company's sign-in, and other ways still work.
+From now on, people can choose your company's sign-in, and other ways still work. If **Sign in with** is set to
+**Google only**, they can't choose it until you change that to **Any method**, or straight to
+[your company's sign-in only](#require).
 
 To bring in everyone with your domain, switch on **People with @yourdomain join automatically**. Otherwise, invite them.
 
@@ -35,8 +37,9 @@ To bring in everyone with your domain, switch on **People with @yourdomain join 
 Set **Sign in with** to **Your company's sign-in only**. If some people have an email outside your domains, the page
 says how many: they lose the workspace unless they are owners.
 
-- **People sign in again** every 24 hours in a browser and every 7 days in the desktop and phone apps. Their chats and
-  drafts stay where they were.
+- **People sign in again** once their last sign-in to your workspace is 24 hours old in a browser, or 7 days old in the
+  desktop and phone apps. Signing in on one device counts for all of theirs, and whoever was signed in when you
+  required it counts from then. Their chats and drafts stay where they were.
 - **Someone you remove in your provider** is out by then. To cut them off at once, also remove them under
   **Settings › Workspace › People**.
 - **Owners can still sign in another way**, so a broken connection never locks you out. The
@@ -54,8 +57,9 @@ It opens your workspace only. For other workspaces they have, they sign in the w
 
 ## If it stops working {#broken}
 
-An owner signs in with Google, GitHub or an emailed code and opens the same page. **Manage** opens the connection, to renew
-a certificate for example. **Test** shows whether it works again. If you need everyone in meanwhile, set
-**Sign in with** back to **Any method**.
+An owner signs in with Google, GitHub or an emailed code and opens the same page. The button there opens the
+connection, to renew a certificate for example: **Manage** while it's connected, **Continue setup** if it stopped being
+active, **Connect** if it was removed. Once it's connected, **Test** shows whether it works again. If you need everyone
+in meanwhile, set **Sign in with** back to **Any method**.
 
 fleetd doesn't add or remove people from your provider's directory (SCIM), and roles are set in fleetd.

@@ -46,8 +46,8 @@ Notifications use the browser's: allow them for app.fleetd.dev. The web app upda
 ## Sign out {#sign-out}
 
 Settings › Account › fleetd account › **Sign out**. Signing out clears the bots and chats the browser kept, so
-nothing stays on a shared computer. A session lasts at most seven days, or 24 hours
-where your [company's sign-in](/docs/company-sign-in) is required.
+nothing stays on a shared computer. A session lasts at most seven days. A workspace that requires its
+[company's sign-in](/docs/company-sign-in) asks again in a browser 24 hours after your last sign-in to it on any device.
 
 You can also sign a browser out from another device, in [Devices](/docs/mobile#devices).
 
