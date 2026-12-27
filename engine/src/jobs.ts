@@ -946,3 +946,13 @@ export async function keepingLease<T>(service: Service, team: string, name: stri
 export async function releaseLease(tx: Tx, name: string, holder: string): Promise<void> {
   await tx`delete from leases where name = ${name} and holder = ${holder}`;
 }
+
+/**
+ * For an instance that is alone (src/instance.ts `Options.alone`), before it claims anything: the team's claimed jobs
+ * and the keys they hold are free now, not once they run out, as whoever claimed them is gone. One whose run had begun
+ * is still a run that died with its instance (`died`): a failed try that waits its backoff.
+ */
+export async function freeClaims(tx: Tx): Promise<void> {
+  await tx`update jobs set leased_until = null where claim is not null`;
+  await tx`delete from leases where starts_with(name, ${keyLease("")})`;
+}

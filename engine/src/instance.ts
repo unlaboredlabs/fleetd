@@ -7,7 +7,8 @@
 // - Every instance keeps a row in `instances`, refreshed every 5 s until it exits, on its liveness connection
 //   (src/db.ts `live`), which no other work holds up. One not seen for DEAD_SECONDS is dead to the others: they
 //   delete its row, and its connections rows go with it. A name has one row: an instance never takes the name of one
-//   that is still refreshing its row.
+//   that is still refreshing its row. One that knows it is the only one (`Options.alone`) leaves out what is there for
+//   the others.
 // - `connections` says which instance holds which socket. A frame for a socket held elsewhere is handed to that
 //   instance over TLS (src/tls.ts, the areas' peer paths), which checks the socket's team itself.
 // - Events are rows numbered per team. NOTIFY wakes the instances (src/events.ts), which tell the areas (`events`);
@@ -35,7 +36,7 @@ import type { Config } from "./config.ts";
 import { connect, upFront } from "./db.ts";
 import { type Listener, listen } from "./events.ts";
 import { callerIn } from "./keys/index.ts";
-import { jobsLoop } from "./jobs.ts";
+import { freeClaims, jobsLoop } from "./jobs.ts";
 import { awakeBeat } from "./awake.ts";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
 import { mcp } from "./mcp.ts";
@@ -168,6 +169,14 @@ export type Options = {
   front?: Front;
   /** What a stop waits for before it refuses requests: the front sending none here. Without it, nothing. */
   leave?: () => Promise<unknown>;
+  /**
+   * This process alone runs on the database, and no session of an earlier one is left there. Only a caller that makes
+   * sure of both may say so, as one does that has just got the database from `startDatabase` (src/self_hosted/database.ts:
+   * one process per folder, and a Postgres of its own at each start). Nothing here checks it: were it wrong, two would run
+   * the same jobs. So it is no setting a person can turn on. The stop then waits for no other instance (no `leave`, all
+   * sockets closed at once), and the start takes every earlier instance's row and claimed jobs without waiting for either.
+   */
+  alone?: true;
   /** The lookup of the fleetd build this instance was made with (src/fleetd_build.ts), other in tests. */
   pinBuild?: PinBuild;
 };
@@ -563,11 +572,13 @@ export async function start(config: Config, options: Options): Promise<Instance>
    * Its row, in place of one an instance of the same name left without refreshing it (the one this host ran
    * before, killed). False while that row is still refreshed: two running instances under one name would each
    * delete the other's row, and its connections' rows with it, at every beat. A row at this one's own peer address
-   * goes at once, however fresh: only one process at a time listens there, so the one that wrote it is gone.
+   * goes at once, however fresh: only one process at a time listens there, so the one that wrote it is gone. So does
+   * every row for one that is alone.
    */
   const enlist = () =>
     db.live((sql) => sql.begin(async (tx) => {
-      await tx`delete from instances where name = ${config.name} and (address = ${peerAddress} or seen_at < now() - make_interval(secs => ${nameHeldMs / 1000}))`;
+      if (options.alone) await tx`delete from instances`;
+      else await tx`delete from instances where name = ${config.name} and (address = ${peerAddress} or seen_at < now() - make_interval(secs => ${nameHeldMs / 1000}))`;
       const mine = await tx`insert into instances (instance_id, name, address, version, abilities)
         values (${id}, ${config.name}, ${peerAddress}, ${built.version}, ${tx.array([...registry.areas.flatMap((area) => area.abilities ?? []), ...abilities()], "text")}::text[])
         on conflict (name) do nothing returning 1`;
@@ -732,11 +743,11 @@ export async function start(config: Config, options: Options): Promise<Instance>
   /** A round of the jobs loop: it starts the due teams that aren't running here (src/jobs.ts). A stopping instance takes none. */
   const jobs = () => (draining ? Promise.resolve(0) : loop.run());
 
-  /** Closes them `closeDelayMs` apart, so those behind them reach the other instances at that pace. */
+  /** Closes them `closeDelayMs` apart, so those behind them reach the other instances at that pace; with no others, at once. */
   const hangUpAll = (sockets: (Probe | Held)[]) =>
     Promise.all(
       sockets.map(async (ws, i) => {
-        await Bun.sleep(closeDelayMs(i, sockets.length));
+        if (!options.alone) await Bun.sleep(closeDelayMs(i, sockets.length));
         hangUp(ws, "restarting");
       }),
     );
@@ -759,7 +770,7 @@ export async function start(config: Config, options: Options): Promise<Instance>
         Promise.all([
           // Its row says it is leaving from here on.
           db.live((sql) => sql`update instances set draining_teams = '{}' where instance_id = ${id}`).catch((error) => complain("drain", error)),
-          options.leave?.(),
+          options.alone ? undefined : options.leave?.(),
         ]).then(sendAppsOn),
       ]);
     } else await loop.stop();
@@ -828,6 +839,8 @@ export async function start(config: Config, options: Options): Promise<Instance>
       await Bun.sleep(nameHeldMs);
       if (!(await enlist())) throw nameTaken();
     }
+    // Before anything here can claim one: every claim there is an earlier instance's.
+    if (options.alone) for (const { team } of await db.sql<{ team: string }[]>`select team_id as team from teams`) await db.transaction(team, freeClaims);
     listener = await listen(
       config.directUrl,
       clock,
