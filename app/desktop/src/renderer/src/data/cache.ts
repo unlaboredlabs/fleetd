@@ -238,8 +238,9 @@ export const keepCache = (store: DataStore, io: CacheIo, focus: () => ProjectKey
     const cache = text === null || stopped ? undefined : decodeCache(text);
     if (cache === undefined) return;
     if (unsent === undefined) return store.setState((s) => restoreCache(s, cache), true);
-    // An older build kept them in the cache: from here on they are in their own place.
-    const older = Object.entries(cache.sends).flatMap(([key, rows]) => rows.map((send) => ({ key, send })));
+    // An older build kept them in the cache: from here on they are in their own place. It didn't say whether a call was
+    // cut off, so each is one that may be on the hub.
+    const older = Object.entries(cache.sends).flatMap(([key, rows]) => rows.map((send) => ({ key, send: { ...send, reached: true } })));
     store.setState((s) => withSends(restoreCache(s, { ...cache, sends: {} }), older), true);
   });
 

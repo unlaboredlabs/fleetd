@@ -284,7 +284,7 @@ describe("messages a released build left waiting in its cache", () => {
 
   it.each(places)("move as the page opens, and go at once though the hub was heard first ($place)", async ({ place }) => {
     seed(place, "other");
-    expect(await openedLive(next(["other"]), "other")).toEqual(["id of unsent in other"]);
+    expect(await openedLive(next(["other"]), "other")).toEqual(["id of unsent in other, again"]);
     await leave();
     expect(await next(["other"]).read("other")).toContain('"sends":{}');
     expect(waits("other", ["other"])).toEqual(["unsent in other"]);
@@ -294,7 +294,7 @@ describe("messages a released build left waiting in its cache", () => {
     for (const team of ["due", "other"]) seed(place, team, ["due", "other"]);
     await setAside(storage, LEA, ["due"], factory);
     // Not now: the other workspace's go at once.
-    expect(await openedLive(next(["other"]), "other")).toEqual(["id of unsent in other"]);
+    expect(await openedLive(next(["other"]), "other")).toEqual(["id of unsent in other, again"]);
     await leave();
     // Renewed: there, its chats gone meanwhile.
     expect(await next(["due", "other"]).read("due")).toBeNull();
@@ -312,9 +312,9 @@ describe("messages a released build left waiting in its cache", () => {
     }
   });
 
-  it("never go over what this build says of the same message since: that an earlier call may have delivered it", async () => {
+  it("say an earlier call may have delivered them, moved as the page sends them too: that build never said whether one was cut off", async () => {
     seed("IndexedDB", "other");
-    expect(await openedLive(next(["other"]), "other")).toEqual(["id of unsent in other"]);
+    expect(await openedLive(next(["other"]), "other")).toEqual(["id of unsent in other, again"]);
     await leave();
     // The session ran out before the cache was written again.
     released(storage, idb.dbs, "other", "unsent in other");
