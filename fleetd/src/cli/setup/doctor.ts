@@ -5,9 +5,10 @@ import { join } from "node:path";
 import { readFileSync } from "node:fs";
 import { ArgError, parse } from "../args.ts";
 import { type Failure, readSetup, resolveHome, writePrivate } from "../common.ts";
-import { localWorkspace } from "../login.ts";
+import { localWorkspace, NoSignIn, signInAt, workspaceAddress } from "../login.ts";
 import { LiveHubCallRefused, McpClient, McpError } from "../mcp_client.ts";
 import { databaseTrouble } from "../../hub/backup/trouble.ts";
+import { hubUrlsAt, parseListen } from "../../hub/pair/urls.ts";
 import * as versions from "../versions.ts";
 import { Checklist, type State } from "./checklist.ts";
 import * as steps from "./steps.ts";
@@ -59,14 +60,53 @@ function resolveListen(home: string, hub: string | undefined): string {
   // it, as fleetd pair finds it. Without this, fleetd status said "has no workspace set up" beside a running one.
   const running = state ? undefined : runningListen(home);
   if (!state && running === undefined) throw whyDown(home) ?? ({ message: `${home} has no workspace set up`, fix: noSetupFix(home) } satisfies Failure);
-  return `http://${state ? state.listen : running}`;
+  // `:4790` and `4790` are 127.0.0.1's, as the workspace itself reads them.
+  const text = state ? state.listen : running!;
+  const at = parseListen(text);
+  return `http://${at === undefined ? text : `${at.host.includes(":") ? `[${at.host}]` : at.host}:${at.port}`}`;
 }
 
-/** The hub's MCP endpoint with the CLI's own key; `hub` overrides the address `fleetd init` saved. */
+/**
+ * Whether `workspace`, as typed, is an address of the one in `home`: where it listens, the URL it was set up with, one
+ * `fleetd pair` gives a device, or `localhost` or 127.0.0.1 at its port where it listens on those.
+ */
+export async function isThisWorkspace(home: string, workspace: string): Promise<boolean> {
+  const asked = workspaceAddress(workspace);
+  if (asked === undefined || !localWorkspace(home)) return false;
+  let listen: string;
+  try {
+    listen = resolveListen(home, undefined);
+  } catch {
+    // It doesn't run, or its setup is damaged: without --workspace the command says so.
+    return false;
+  }
+  const at = parseListen(listen.slice("http://".length));
+  const own = [listen, readSetup(home)?.url ?? "", ...(await hubUrlsAt({ config: { home, listen: at } }))];
+  if (at !== undefined && ["127.0.0.1", "localhost", "0.0.0.0", "::"].includes(at.host)) own.push(`http://localhost:${at.port}`, `http://127.0.0.1:${at.port}`);
+  return own.some((one) => workspaceAddress(one) === asked);
+}
+
+/**
+ * The hub's MCP endpoint. `hub` names a workspace: with this computer's `fleetd login` at that very address, it is asked
+ * there with that key; else it is an address of the one in `home`. That one is asked where it listens, with the CLI's own key.
+ */
 export async function connectTo(home: string, hub: string | undefined, client: string): Promise<McpClient> {
+  if (hub !== undefined) {
+    let signed: { url: string; key: string } | undefined;
+    try {
+      signed = signInAt(hub);
+    } catch (error) {
+      if (!(error instanceof NoSignIn)) throw error;
+    }
+    if (signed !== undefined) return connectWith(home, signed.url, client, signed.key);
+    if (!(await isThisWorkspace(home, hub))) {
+      const own = localWorkspace(home) ? ", or leave out --workspace for the workspace on this machine" : "";
+      throw { message: `this computer isn't signed in to ${hub}`, fix: `fleetd login ${hub}${own}` } satisfies Failure;
+    }
+  }
   // The CLI's key is minted in the home's database, which opening makes: where there is no workspace, none is made.
   if (!localWorkspace(home)) throw { message: `${home} has no workspace set up`, fix: noSetupFix(home) } satisfies Failure;
-  const listen = resolveListen(home, hub);
+  const listen = resolveListen(home, undefined);
   let cached: string | undefined;
   try {
     const raw = readFileSync(join(home, KEY_FILE), "utf8").trim();
