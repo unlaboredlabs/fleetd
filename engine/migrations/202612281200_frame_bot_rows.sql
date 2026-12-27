@@ -54,7 +54,7 @@ CREATE OR REPLACE FUNCTION fleetd_work_seen(machine text, folder text, thread te
     WHEN current_setting('fleetd.hidden')::jsonb -> ('~' || folder) -> machine = 'true' THEN true
     WHEN coalesce(thread, agent, work_order) IS NULL THEN folder IS NULL OR current_setting('fleetd.hidden')::jsonb -> ('~' || folder) ? machine IS TRUE
     ELSE EXISTS (SELECT 1 FROM tasks WHERE thread_id = thread) OR EXISTS (SELECT 1 FROM leads WHERE thread_id = thread)
-      OR EXISTS (SELECT 1 FROM task_threads WHERE thread_id = thread)
+      OR EXISTS (SELECT 1 FROM task_threads WHERE thread_id = thread) OR EXISTS (SELECT 1 FROM lead_run_inputs i WHERE i.thread_id = thread)
       OR EXISTS (SELECT 1 FROM tasks WHERE n = fleetd_number(agent)) OR EXISTS (SELECT 1 FROM workstreams WHERE n = fleetd_number(work_order))
       OR CASE WHEN folder IS NULL THEN EXISTS (SELECT 1 FROM threads t WHERE t.machine_id = machine AND t.thread_id = thread) ELSE false END
   END
@@ -329,7 +329,7 @@ DECLARE
   half regclass;
   until timestamptz := clock_timestamp() + interval '10 minutes';
 BEGIN
-  FOR half IN SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid AND indexrelid IN (to_regclass('time_spans_commands_seen'), to_regclass('time_spans_project_commands_seen')) LOOP
+  FOR half IN SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid AND indexrelid IN (to_regclass('time_spans_commands_seen'), to_regclass('time_spans_project_commands_seen'), to_regclass('lead_run_inputs_by_thread')) LOOP
     LOOP
       BEGIN
         PERFORM set_config('lock_timeout', '100ms', true);
@@ -350,6 +350,8 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS time_spans_commands_seen ON time_spans (
 -- step
 CREATE INDEX CONCURRENTLY IF NOT EXISTS time_spans_project_commands_seen ON time_spans (team_id, machine_id, project_id, start_ms DESC, id DESC)
   INCLUDE (kind, end_ms, thread_id, task_id, label_id, exit_code, status, workstream_id) WHERE project_id IS NOT NULL AND kind IN (10, 12, 17);
+-- step: whose session of an earlier lead it was
+CREATE INDEX CONCURRENTLY IF NOT EXISTS lead_run_inputs_by_thread ON lead_run_inputs (team_id, thread_id);
 -- step
 DROP INDEX CONCURRENTLY IF EXISTS time_spans_commands;
 -- step
