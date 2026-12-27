@@ -7,6 +7,9 @@ import type { JsonObject } from "../kit/json.ts";
 import { arr, obj } from "../kit/stress.ts";
 import { OFFLINE_SENDS } from "./sends.ts";
 
+/** Whose copy it is, who wrote what waits in it. */
+const SAM = "p_aaaaaaaa";
+
 /** The cache as the earlier launch left it, for `hub`: the link dropped 30 s before the fixture's now. */
 export const heldCache = (f: Fixture, hub: string, queued = true): JsonObject => {
   const ref = firstProject(f);
@@ -22,7 +25,8 @@ export const heldCache = (f: Fixture, hub: string, queued = true): JsonObject =>
     chatStates: arr(f.snapshot?.["chats"]),
     chats: [{ key, messages: arr(page["messages"]), hasOlder: page["moreBefore"] === true }],
     sends: queued
-      ? { [key]: [{ clientRequestId: "offline-1", text: OFFLINE_SENDS.queued, attachments: [], at: at(asOf, 15_000), state: { t: "queued" } }] }
+      ? { [key]: [{ clientRequestId: "offline-1", text: OFFLINE_SENDS.queued, attachments: [], at: at(asOf, 15_000), by: SAM, state: { t: "queued" } }] }
       : {},
+    me: SAM,
   };
 };
