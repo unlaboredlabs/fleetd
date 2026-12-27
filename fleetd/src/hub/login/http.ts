@@ -19,6 +19,7 @@ import type { Hub } from "../api/hub.ts";
 import type { Caller } from "../api/registry.ts";
 import { isHuman } from "../api/grants.ts";
 import { hubId } from "../link/server.ts";
+import { bodyOf } from "../http/body.ts";
 import { clientOf } from "../http/client.ts";
 import { json, type Route } from "../http/route.ts";
 import { announce, change } from "../people/events.ts";
@@ -48,6 +49,8 @@ export const MAX_PENDING = 200;
  */
 export const MAX_PENDING_PER_ADDRESS = 5;
 const MAX_DEVICE_NAME = 64;
+/** The most of a request's body read. */
+const MAX_BODY = 4 * 1024;
 
 type Answer = { allow: false } | { allow: true; personId: PersonId; role: Role };
 type Pending = {
@@ -149,10 +152,10 @@ export const logins = (hub: Hub) => hub.area("logins", () => new Logins());
 const failure = (status: number, code: string, message: string, fix: string) => json({ code, message, fix }, status, { "cache-control": "no-store" });
 const expired = () => failure(410, "login_expired", "That sign-in expired or was already used.", "Run `fleetd login` again.");
 
-/** The body's object, or undefined when it isn't one. */
+/** The body's object, or undefined when it isn't one or runs past MAX_BODY. */
 async function body(req: Request): Promise<Record<string, unknown> | undefined> {
   try {
-    const value: unknown = JSON.parse(await req.text());
+    const value: unknown = JSON.parse(new TextDecoder().decode(await bodyOf(req, MAX_BODY)));
     return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
   } catch {
     return undefined;
