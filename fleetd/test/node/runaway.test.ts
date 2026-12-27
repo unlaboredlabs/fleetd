@@ -172,7 +172,7 @@ describe.skipIf(!linux)("on a stand-in for the cgroup", () => {
     mkdirSync(cgroup);
     const agent = Bun.spawn(["setsid", "cat"], { stdin: "pipe", stdout: "ignore" });
     const output = join(cgroup, "output");
-    const start = (n: number, sleep: string) => Bun.spawn(["setsid", "sh", "-c", `for i in $(seq ${n}); do sleep ${sleep} & done; wait`], { stdout: "ignore", stderr: Bun.file(output) });
+    const start = (n: number, sleep: string) => Bun.spawn(["setsid", "sh", "-c", `for i in $(seq ${n}); do sleep ${sleep} & done; wait; sleep 30`], { stdout: "ignore", stderr: Bun.file(output) });
     const [large, small] = [start(8, nap(3)), start(1, nap(4))];
     await until("the commands", () => running(`sleep ${nap(3)}`).length === 8 && running(`sleep ${nap(4)}`).length === 1 && statOf(agent.pid)?.sid === agent.pid);
     const all = [agent.pid, large.pid, small.pid, ...running(`sleep 9${process.pid}0`).map((p) => p.pid)];
