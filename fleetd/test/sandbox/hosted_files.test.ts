@@ -120,6 +120,39 @@ test("both directions save every steady file while a build creates and removes f
   expect(sh(cwd, "cat a another tracked zz")).toBe("first\nnew\nedited\nchanged");
 });
 
+test("a disappearing build file cannot hide an unreadable directory, even on the fallback scan", async () => {
+  const cwd = join(tmp, "unreadable-dir");
+  sh(tmp, `git init -q ${cwd}`);
+  sh(cwd, `set -e
+    echo steady > a && mkdir zzsub && echo draft > zzsub/file
+    echo 'a filter=build' > .git/info/attributes
+    git config filter.build.clean 'chmod 000 zzsub; rm -f z.bun-build; cat'`);
+  try {
+    // The filter locks the directory after Git lists it the first time.
+    sh(cwd, "touch z.bun-build");
+    await expect(snapshotTree(cwd)).rejects.toThrow("Permission denied");
+    // Now the first scan sees the permission warning, with and without a race.
+    sh(cwd, "touch z.bun-build");
+    await expect(snapshotTree(cwd)).rejects.toThrow("Permission denied");
+    await expect(snapshotTree(cwd)).rejects.toThrow("Permission denied");
+  } finally {
+    sh(cwd, "chmod 700 zzsub && git config --unset filter.build.clean");
+  }
+  const tree = await snapshotTree(cwd);
+  expect(sh(cwd, `git show ${tree}:a ${tree}:zzsub/file`)).toBe("steady\ndraft");
+});
+
+test("a file disappearing under a name containing a newline leaves steady edits in the snapshot", async () => {
+  const cwd = join(tmp, "newline");
+  sh(tmp, `git init -q ${cwd}`);
+  sh(cwd, `set -e
+    echo steady > a && mkdir 'z\ndir' && touch 'z\ndir/.bun-build'
+    echo 'a filter=build' > .git/info/attributes
+    git config filter.build.clean 'rm -f z*/.bun-build; cat'`);
+  const tree = await snapshotTree(cwd);
+  expect(sh(cwd, `git show ${tree}:a`)).toBe("steady");
+});
+
 test("a save keeps every steady file while a build continuously replaces eight temporary files", async () => {
   const cwd = join(tmp, "churn");
   const root = join(tmp, "box-churn");

@@ -10,10 +10,19 @@ export GIT_INDEX_FILE="$d/index"
 # Return failure only for a racing file. A truncation can kill a mapped read
 # with SIGBUS before Git gets to release the lock. Other errors end the save.
 try_git() {
-  local status
-  if git "$@" 2>"$d/error"; then return 0; else status=$?; fi
+  local status=0 nl=$'\n' race
+  git "$@" 2>"$d/error" || status=$?
+  # Git can skip a whole directory with just a warning, even on a successful
+  # add or ls-files. Never let a racing file mask a permission failure.
+  if [[ -s $d/error ]] && grep -q ': Permission denied$' "$d/error"; then
+    cat "$d/error" >&2
+    exit 1
+  fi
+  if (( status == 0 )); then return 0; fi
   rm -f "$GIT_INDEX_FILE.lock" || exit 1
-  if (( status == 128 + bus )) || grep -Eq '^(fatal: confused by unstable object source data for [0-9a-f]+$|error: short read while indexing |error: readlink\(.*: Invalid argument$|(fatal: unable to stat |error: (open|readlink)\().*: No such file or directory$)' "$d/error"; then
+  # Match across lines: Git prints raw filenames, including embedded newlines.
+  race='(fatal: confused by unstable object source data for [0-9a-f]+|error: short read while indexing .*|error: readlink\(.*: Invalid argument|(fatal: unable to stat |error: (open|readlink)\().*: No such file or directory)'
+  if (( status == 128 + bus )) || [[ $(<"$d/error") =~ (^|$nl)$race($nl|$) ]]; then
     return 1
   fi
   cat "$d/error" >&2
@@ -104,10 +113,10 @@ if [[ -e $real ]]; then cp -p "$real" "$GIT_INDEX_FILE"; fi
 : > "$d/start"
 if ! try_git add -A "$@"; then
   # Freeze the list once. Children under a replacement symlink are deletions.
-  git diff-files --diff-filter=D --name-only -z "$@" > "$d/deleted"
+  try_git diff-files --diff-filter=D --name-only -z "$@" > "$d/deleted"
   git update-index --force-remove -z --stdin < "$d/deleted"
-  git ls-files --modified -z "$@" > "$d/paths"
-  git ls-files --others --exclude-standard -z "$@" >> "$d/paths"
+  try_git ls-files --modified -z "$@" > "$d/paths"
+  try_git ls-files --others --exclude-standard -z "$@" >> "$d/paths"
   paths=()
   while IFS= read -r -d '' p; do paths+=("${p%/}"); done < "$d/paths"
   if (( ${#paths[@]} )); then stage 0 "${#paths[@]}"; fi
@@ -116,7 +125,7 @@ fi
 # files. Date the index from before staging so Git also checks content when
 # the file and index timestamps would otherwise look clean.
 touch -c -r "$d/start" "$GIT_INDEX_FILE"
-git diff-files --name-status --diff-filter=MDT -z "$@" > "$d/verify"
+try_git diff-files --name-status --diff-filter=MDT -z "$@" > "$d/verify"
 while IFS= read -r -d '' status && IFS= read -r -d '' p; do
   if [[ $status == D ]]; then
     finish_git update-index --force-remove -- "$p"
