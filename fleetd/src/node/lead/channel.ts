@@ -248,6 +248,8 @@ export type LeadSocketHooks = {
    * undefined for a session kept to nothing. Without it no session here is kept. A service whose record is a query
    * away answers with a promise. */
   only?: (session: string) => readonly string[] | undefined | Promise<readonly string[] | undefined>;
+  /** A service may take a box's watch before any command runs. Undefined leaves it to the session host. */
+  monitor?: (session: string, request: { command: string; timeoutMs?: number; description?: string }) => Promise<string | undefined>;
   /** Answers a `browser_call` (node/browser's); without it, browser calls are refused. */
   browser?: (session: string, frame: Record<string, unknown>) => Promise<Record<string, unknown>>;
   /** Answers a session's `fleetd mac` step (node/mac_tool's, through node.area("local")): `{ result }` or `{ error }`.
@@ -272,7 +274,8 @@ export async function answerLine(line: string, caller: Caller, hooks: LeadSocket
     const who = hooks.only || hooks.gitTools || hooks.personalComputer ? peer() : undefined;
     const session = who && who.kind !== "outside" ? who.session : undefined;
     const pc = hooks.personalComputer ? await hooks.personalComputer(session) : false;
-    return agentTools(frame.have, await kept(session), session ? hooks.gitTools?.(session) : undefined, pc);
+    const tools = agentTools(frame.have, await kept(session), session ? hooks.gitTools?.(session) : undefined, pc);
+    return typeof caller === "object" && hooks.monitor ? { ...tools, serviceMonitor: true } : tools;
   }
   if (frame.t === "hold") {
     const who = peer();
@@ -357,7 +360,8 @@ export async function answerLine(line: string, caller: Caller, hooks: LeadSocket
   // A session's host wakes it when a command it left in the background ends, whatever the session is kept to: that is
   // the host's own call, not the `monitor` tool's. From the agent or a process it started, it is the tool's as before.
   const hostWake = op === "monitor_wake" && who?.kind === "session" && who.host === true;
-  const out = hostWake ? undefined : keptOut(await kept(attributed.threadId), op);
+  const only = hostWake ? undefined : await kept(attributed.threadId);
+  const out = keptOut(only, op);
   if (out) return reply(errorFrame(call.id, out));
   // The step names the box's session, as the Mac checks its envelope against: never another's.
   if (boxMac) return reply(await hooks.relay.call(op === "mac_send" ? { ...attributed, call: { ...attributed.call, threadId: attributed.threadId } } : attributed, MAC_WAIT_MS));
@@ -373,6 +377,19 @@ export async function answerLine(line: string, caller: Caller, hooks: LeadSocket
         fix: "try again; if it keeps failing, check the node's log and restart it",
       }),
     );
+  }
+  if (op === "monitor" && typeof caller === "object" && hooks.monitor) {
+    // This call ends here, outside the hub's replay cache. A lost answer must never arm a second watch.
+    if (call.resent) return reply(unanswered(call.id, "the connection was cut before the answer came"));
+    const { command, description, timeout_ms } = masker.value(attributed.call);
+    const watch = typeof command === "string" && command === attributed.call.command && !keptOut(only, "wait_ci")
+      ? await hooks.monitor(attributed.threadId, {
+          command,
+          ...(typeof description === "string" ? { description } : {}),
+          ...(typeof timeout_ms === "number" ? { timeoutMs: timeout_ms } : {}),
+        })
+      : undefined;
+    return reply({ id: call.id, result: watch === undefined ? { op, local: true } : { op, watch } });
   }
   const callWaitMs = op === "share_port" ? SHARE_WAIT_MS : op === "personal_computer" ? PC_WAIT_MS : undefined;
   const res = await hooks.relay.call({ ...attributed, call: masker.value(attributed.call) }, callWaitMs);
