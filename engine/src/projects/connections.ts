@@ -9,6 +9,7 @@ import { endpointNameOf } from "fleetd/shared/ai_models";
 import { connectionCompany, connectionModel, connectionModelName, isConnectionModel, type ListedModel, type SessionConnection } from "fleetd/shared/connections";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
 import { together, type Tx } from "../area.ts";
+import { endpointReach } from "../plugs.ts";
 import { serviceLabel } from "../plugs/words.ts";
 import { settingsPath } from "../settings_path.ts";
 import { destination, lastIn } from "../tailnet/destination.ts";
@@ -154,13 +155,23 @@ export async function named(tx: Tx, name: string): Promise<{ connection: Connect
   return c === undefined || m === undefined ? undefined : { connection: c, model: m };
 }
 
+/** Whether a computer of the team's calls an endpoint at the address it was added with, wherever that leads: only when `endpointReach` says so in full. A check that fails allows nothing more. */
+function asAdded(): boolean {
+  try {
+    return endpointReach() === "as_added";
+  } catch (error) {
+    console.error(`which addresses a model endpoint may be at was not read, so only public ones are: ${error instanceof Error ? error.message : String(error)}`);
+    return false;
+  }
+}
+
 /** What a launch on `name` on `machine` carries, or why it can't run there; undefined for a built-in provider's model. */
 export async function launchConnection(tx: Tx, name: string | undefined, machine: string): Promise<SessionConnection | LaunchRefusal | undefined> {
   const on = name === undefined ? undefined : connectionModel(name);
   if (on === undefined) return undefined;
   const [c, m] = await together(connection(tx, on.connectionId), connectionModelRow(tx, on.connectionId, on.model));
   const launch = launchOf(on.model, c, m, c?.sealedOn.some((s) => s.machineId === machine) === true, machine === RUNNER_ID ? serviceLabel() : machine);
-  if (machine === RUNNER_ID || "message" in launch) return launch;
+  if (machine === RUNNER_ID || "message" in launch || asAdded()) return launch;
   // A computer of the team's calls the endpoint itself: it is told what the address may resolve to there, by the rule
   // the service's own calls follow. A start on fleetd's computers returned above: it needs no such rule.
   const tailnet = await lastIn(tx);
