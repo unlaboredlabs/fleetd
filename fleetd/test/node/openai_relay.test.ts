@@ -326,8 +326,8 @@ test("a good picture the provider refuses is left out from then on, and the othe
     expect(received).toHaveLength(3);
     expect(await ask([...history, user, user])).toBe(400);
     expect(received).toHaveLength(4);
-    // A refusal that doesn't say which: the largest goes for a size, else the newest first, and only the one that made
-    // the difference stays out.
+    // A refusal that doesn't say which: the largest goes for a size, else the newest first, and the next request starts
+    // with every picture again.
     const say = (...content: unknown[]) => [{ type: "message", role: "user", content }];
     for (const [refusal, first] of [["The image is too large", [small, words, last]], ["The image is not valid", [small, words, words]]] as const) {
       relay.stop();
@@ -335,10 +335,39 @@ test("a good picture the provider refuses is left out from then on, and the othe
       unnamed = refusal;
       expect(await ask(say(small, big, last))).toBe(200);
       expect(received.at(-1)).toEqual(say(...first));
-      const before = received.length;
-      expect(await ask(say(small, big, last))).toBe(200);
-      expect(received.slice(before)).toEqual([say(small, words, last)]);
+      expect(await ask(say(small, last))).toBe(200);
+      expect(received.at(-1)).toEqual(say(small, last));
     }
+    // An old picture it never names, behind many newer ones: a bounded number of tries.
+    const before = received.length;
+    expect(await ask(say(big, ...Array.from({ length: 200 }, (_, i) => picture(png(4, 200 + i)))))).toBe(200);
+    expect(received.length - before).toBe(16); // The first, 8 with one picture less each, then 2 to 128 less.
+  } finally {
+    relay.stop();
+    provider.stop(true);
+  }
+});
+
+test("a picture left out because a request held too many is back in the next one", async () => {
+  const counts: number[] = [];
+  const small = { type: "input_image", image_url: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" };
+  const larger = { type: "input_image", image_url: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR4nGP8z8Dwn4GBgYGJAQoAHxcCAk+Uzr4AAAAASUVORK5CYII=" };
+  const provider = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    async fetch(request) {
+      const pictures = (await request.json() as any).input[0].content.filter((part: any) => part.type === "input_image");
+      counts.push(pictures.length);
+      return pictures.length > 1500 ? Response.json({ error: { message: "Too many images. Limit is 1500 images per request." } }, { status: 400 }) : new Response("ok");
+    },
+  });
+  const relay = startKeyRelay(provider.url.href, "fixture-key");
+  try {
+    for (const count of [1, 1501, 1]) {
+      const content = [...Array(count - 1).fill(small), larger];
+      const answer = await fetch(`${relay.url}/responses`, { method: "POST", body: JSON.stringify({ model, input: [{ type: "message", role: "user", content }] }) });
+      expect(answer.status).toBe(200);
+    }
+    expect(counts).toEqual([1, 1501, 1500, 1]);
   } finally {
     relay.stop();
     provider.stop(true);

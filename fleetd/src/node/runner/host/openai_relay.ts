@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { RequestMasker } from "../../mask_output.ts";
-import { refusedPicture, withoutBrokenMedia } from "../codex_media.ts";
+import { refusedPictures, withoutBrokenMedia } from "../codex_media.ts";
 import { tagUserAgent } from "../usage_tags.ts";
 import { chatgptTokens, AUTH_ENV, CODEX_RESPONSES_URL, type CodexSpec, DEFAULT_ENDPOINT, endpointProblem, KEY_MISSING_TEXT, SIGNIN_FILE, SIGNIN_MISSING_TEXT, SIGNIN_TEXT } from "../codex_spec.ts";
 
@@ -65,7 +65,7 @@ export function sanitized(body: ReadableStream<Uint8Array> | null, redact: (text
 export function startKeyRelay(target: string, auth: string | (() => Credentials | undefined), masker?: RequestMasker, spec?: CodexSpec, tags?: string): Relay {
   const base = target.replace(/\/+$/, "");
   const prefix = `/${randomBytes(24).toString("hex")}`;
-  /** Pictures the provider refused, by hash: every later request carries them too, and leaves them out from the start. */
+  /** Hashes of the pictures a refusal pointed at: every later request carries them too, and leaves them out from the start. */
   const refused = new Set<number | bigint>();
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -126,22 +126,22 @@ export function startKeyRelay(target: string, auth: string | (() => Credentials 
             answer = await post();
           }
         }
-        // A good picture can still be over a limit of the provider's own. Each round leaves out one more, so this ends.
+        // A good picture can still be over a limit of the provider's own. Each round leaves out one more, and after
+        // 8 guesses twice as many as the round before, so this ends soon. A guess counts for this request only.
         const left = new Set(refused);
-        let last: number | bigint | undefined;
+        let guesses = 0;
         while ([400, 413, 422].includes(answer.status)) {
-          const picture = refusedPicture(await answer.clone().text(), input);
-          if (!picture) break;
-          last = Bun.hash(picture.url);
-          left.add(last);
-          if (picture.sure) refused.add(last);
+          const { urls, named } = refusedPictures(await answer.clone().text(), input);
+          if (!urls.length) break;
+          for (const url of urls.slice(-(named ? 1 : 2 ** Math.max(0, ++guesses - 8)))) {
+            left.add(Bun.hash(url));
+            if (named) refused.add(Bun.hash(url));
+          }
           input = withoutBrokenMedia(masked.input, left);
           text = JSON.stringify({ ...masked, input });
           if (spec?.hostedRelay) headers.set("x-fleetd-relay-id", crypto.randomUUID());
           answer = await post();
         }
-        // Of several guesses only the last is proven, as the provider took the request without it: the others come back.
-        if (answer.ok && last !== undefined) refused.add(last);
       } catch {
         return Response.json({ error: { message: "fleetd's OpenAI relay got no answer" } }, { status: 502 });
       }
