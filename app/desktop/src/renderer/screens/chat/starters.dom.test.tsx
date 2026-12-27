@@ -12,7 +12,9 @@ import { AppFrame, TopBar } from "../../ui/layout/Layout";
 import { UiProvider } from "../../ui";
 import { domRoot, fakeHub, settle } from "../dom.test-util";
 import { ChatScreen } from "./ChatScreen";
-import { NO_REPO_STARTERS, STARTERS } from "./EmptyChat";
+// Loaded once the first chat has shown: here ahead, so no test waits on it.
+import "./EmptyChat";
+import { NO_REPO_STARTERS, STARTERS } from "./Starters";
 
 vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "linux", fixture: null }));
 

@@ -205,8 +205,10 @@ export const keepCache = (store: DataStore, io: CacheIo, focus: () => ProjectKey
       read = true;
       if (stopped) return;
       const cache = text === null ? undefined : decodeCache(text);
-      if (cache !== undefined) store.setState((s) => restoreCache(s, cache), true);
-      if (cache !== undefined) restored();
+      if (cache !== undefined) {
+        store.setState((s) => restoreCache(s, cache), true);
+        restored();
+      }
       if (due) write();
     });
 
