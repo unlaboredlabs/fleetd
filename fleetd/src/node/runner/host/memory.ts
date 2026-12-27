@@ -210,6 +210,8 @@ function note(file: string, line: string): void {
 export type Watch = {
   /** The cgroup to watch: this process's own unless given. */
   cgroup?: string;
+  /** A hosted session has the computer to itself and may have no cgroup memory cap. */
+  hosted?: boolean;
   tick?: number;
   /** The watcher isn't in the cgroup, which holds one command (a heavy run's scope, heavy_slots.ts): it reads each
    * memory kill as it happens too (inotify on `memory.events`, which the kernel marks changed at each), not at the next
@@ -222,9 +224,9 @@ export type Watch = {
   tell?: (words: string) => void;
 };
 
-/** Watches a session's cgroup for its limits, and notes in `file` what each ended. Nothing where the cgroup has no limit
- * (no scope, macOS). Returns a stop, which reads the cgroup once more. */
-export function watchMemory(file: string, { cgroup = ownCgroup(), tick = TICK_MS, outside = false, agent, tell }: Watch = {}): () => void {
+/** Watches a session's cgroup for its limits and memory kills, and notes in `file` what each ended.
+ * Returns a stop, which reads the cgroup once more. */
+export function watchMemory(file: string, { cgroup = ownCgroup(), hosted, tick = TICK_MS, outside = false, agent, tell }: Watch = {}): () => void {
   if (!cgroup) return () => {};
   const limitOf = (name: string) => {
     const n = Number(read(`${cgroup}/${name}`)?.trim() || NaN);
@@ -235,7 +237,7 @@ export function watchMemory(file: string, { cgroup = ownCgroup(), tick = TICK_MS
   const max = ownMax ?? parent?.max;
   const wall = limitOf("pids.max");
   const tasksMax = wall && Math.floor(wall / TASKS_ROOM);
-  if (max === undefined && tasksMax === undefined) return () => {};
+  if (!hosted && max === undefined && tasksMax === undefined) return () => {};
   const initEvents = read(`${cgroup}/memory.events`);
   let kills = oomKills(initEvents);
   let scopeOoms = ooms(initEvents);
@@ -286,7 +288,10 @@ export function watchMemory(file: string, { cgroup = ownCgroup(), tick = TICK_MS
     const events = read(`${cgroup}/memory.events`);
     const [hadKills, hadOoms] = [kills, scopeOoms];
     [kills, scopeOoms] = [oomKills(events), ooms(events)];
-    if (kills > hadKills && max !== undefined) {
+    if (kills <= hadKills) return;
+    if (max === undefined) {
+      if (hosted) say("fleetd: A command was stopped because this computer ran out of memory.");
+    } else {
       const shared = (scopeOoms === hadOoms || ownMax === undefined) && parent !== undefined;
       const cap = shared ? parent.max : max;
       const victims = killed(before, (pid) => !exited(pid), cap, kills - hadKills);

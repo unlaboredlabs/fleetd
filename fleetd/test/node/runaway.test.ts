@@ -151,6 +151,21 @@ describe.skipIf(!scope)("in real scopes", () => {
 });
 
 describe.skipIf(!linux)("on a stand-in for the cgroup", () => {
+  test("a hosted command killed for memory is explained even without a cgroup cap", () => {
+    const cgroup = join(home.dir, "guest");
+    mkdirSync(cgroup);
+    writeFileSync(join(cgroup, "memory.max"), "max\n");
+    const events = join(cgroup, "memory.events");
+    writeFileSync(events, "oom 0\noom_kill 2\n");
+    const told: string[] = [];
+    const file = join(cgroup, "note");
+    const stop = watchMemory(file, { cgroup, hosted: true, tell: (text) => told.push(text) });
+    writeFileSync(events, "oom 0\noom_kill 3\n");
+    stop();
+    expect(told).toEqual(["fleetd: A command was stopped because this computer ran out of memory."]);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toBe(told[0]);
+  });
+
   /** An agent (`cat`) and two of its commands, each in a session of its own, in a dir that says what a cgroup would. */
   async function stand(limits: Record<string, string>) {
     const cgroup = join(home.dir, `cgroup-${Math.random().toString(36).slice(2)}`);
