@@ -612,10 +612,15 @@ export class Masker {
   }
 
   text(text: string): string {
-    if (this.patterns.length === 0 && this.#fragments.size === 0) {
-      return text.includes("PRIVATE KEY-----") ? text.replace(PRIVATE_KEY, HIDDEN) : text;
-    }
-    const spans = this.#spans(text);
+    return this.#marked(text, this.#spans(text));
+  }
+
+  /** `text` that a session's database keeps in one cell, JSON or not: as `text` masks it, but for its pictures. */
+  cell(text: string): string {
+    return this.#marked(text, this.#cellSpans(text));
+  }
+
+  #marked(text: string, spans: [start: number, end: number, shown: string][]): string {
     if (spans.length === 0) {
       return text.includes("PRIVATE KEY-----") ? text.replace(PRIVATE_KEY, HIDDEN) : text;
     }
@@ -629,12 +634,13 @@ export class Masker {
     return out.includes("PRIVATE KEY-----") ? out.replace(PRIVATE_KEY, HIDDEN) : out;
   }
 
-  /** Masks any secret spans in a binary/protobuf buffer in-place with `*` bytes of equal length so wire framing stays valid. */
+  /** Masks any secret spans in a binary/protobuf buffer, one cell of a session's database, in-place with `*` bytes of
+   * equal length so wire framing stays valid. */
   maskBytesInPlace(buf: Uint8Array): boolean {
     const latin = Buffer.from(buf.buffer, buf.byteOffset, buf.byteLength).toString("latin1");
     if (!this.finds(latin)) return false;
     let changed = false;
-    for (const [start, end] of this.#spans(latin)) {
+    for (const [start, end] of this.#cellSpans(latin)) {
       buf.fill(0x2a, start, end);
       changed = true;
     }
@@ -653,9 +659,31 @@ export class Masker {
   #string(text: string): string {
     const next = this.text(text);
     if (next === text) return text;
+    return this.#byChance(text) ? text : next;
+  }
+
+  /** Whether `text` is a picture's base64 whose every match is there by chance (`#string`). */
+  #byChance(text: string): boolean {
     const media = MEDIA.exec(text)?.[1];
-    if (!media || this.#spans(text).some(([start, end]) => end - start >= NO_CHANCE)) return next;
-    return this.finds(Buffer.from(media, "base64").toString("utf8")) ? next : text;
+    if (!media || this.#spans(text).some(([start, end]) => end - start >= NO_CHANCE)) return false;
+    return !this.finds(Buffer.from(media, "base64").toString("utf8"));
+  }
+
+  /** `#spans` without those that a picture in the cell holds by chance. Only a whole JSON string can be a picture: what
+   * stands between two quotes, the first not escaped. */
+  #cellSpans(text: string): [start: number, end: number, shown: string][] {
+    let to = 0;
+    let chance = false;
+    return this.#spans(text).filter(([start, end]) => {
+      // The quotes are looked for once per string, however many matches it holds.
+      if (start >= to) {
+        const from = start > 0 ? text.lastIndexOf('"', start - 1) : -1;
+        const close = text.indexOf('"', end);
+        to = close < 0 ? text.length : close;
+        chance = from >= 0 && close >= 0 && text[from - 1] !== "\\" && this.#byChance(text.slice(from + 1, close));
+      }
+      return !chance || end > to;
+    });
   }
 
   /** Every string in a JSON value, object keys included. */

@@ -36,7 +36,7 @@ export function scrubSqliteDb(dbPath: string, masker: Masker): boolean {
               const v = r[col.name];
               const qCol = `"${col.name.replaceAll('"', '""')}"`;
               if (typeof v === "string" && masker.finds(v)) {
-                const masked = masker.text(v);
+                const masked = masker.cell(v);
                 if (masked !== v) {
                   db.query(`UPDATE ${qTable} SET ${qCol} = ? WHERE ${whereClause}`).run(masked, ...keyParams);
                   updated = true;

@@ -163,6 +163,37 @@ test("secrets, values filled into a page and well-known keys are in no table, a 
   expect(existsSync(`${join(next, DATABASE)}-wal`) && readFileSync(`${join(next, DATABASE)}-wal`, "utf8").includes("older")).toBe(false);
 });
 
+test("a picture whose base64 holds a secret's letters by chance stays as it is, and the secret beside it is masked", () => {
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  // As OpenCode 2.6.7 keeps one sent with a message, and one its tool read.
+  const message = (pin: string, data = png) => ({ text: `the pin is ${pin}`, files: [{ data, mime: "image/png", name: `${pin}.png`, source: { type: "uri", uri: `https://devbox.test/${pin}.png` } }] });
+  const part = (pin: string, data = png) => ({ type: "tool", state: { input: { path: `/repo/${pin}.png` }, content: [{ type: "text", text: `read ${pin}` }, { type: "file", uri: `data:image/png;base64,${data}`, mime: "image/png" }] } });
+  const cleaned = (pin: string, data?: string) => {
+    const home = fresh();
+    const c = conversation(home);
+    c.add("user", message(pin, data));
+    c.add("assistant", { content: [] }, [part(pin, data)]);
+    c.close();
+    const path = join(home, DATABASE);
+    mask(path, [["PIN", "R42m"]], [], true);
+    const db = new Database(path, { readonly: true });
+    try {
+      return ["session_message ORDER BY seq LIMIT 1", "session_part"].map((from) => JSON.parse(db.query<{ data: string }, []>(`SELECT data FROM ${from}`).get()!.data));
+    } finally {
+      db.close();
+    }
+  };
+  expect(png).toContain("R42m");
+  expect(cleaned("none")).toEqual([message("none"), part("none")]);
+  expect(cleaned("R42m")).toEqual([message("***PIN***"), part("***PIN***")]);
+  // What only claims to be a picture, or shows the secret in its own bytes, is masked.
+  const shows = Buffer.concat([Buffer.from(png, "base64"), Buffer.from("the pin is R42m")]).toString("base64");
+  for (const data of ["the pin is R42m", `see ${png}`, shows]) {
+    const masked = data.replaceAll("R42m", "***PIN***");
+    expect(cleaned("none", data)).toEqual([message("none", masked), part("none", masked)]);
+  }
+});
+
 test("the program puts a copy into a home and writes the conversation's id, or says in one line why not", () => {
   const home = fresh();
   const c = conversation(home);

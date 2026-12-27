@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Masker } from "../../src/node/mask.ts";
@@ -10,7 +10,7 @@ import { named } from "../../src/node/sandbox/remote/files.ts";
 import { claudeRelay, startClaudeRelay } from "../../src/node/runner/host/claude_relay.ts";
 import { startKeyRelay } from "../../src/node/runner/host/openai_relay.ts";
 import { startRelay } from "../../src/node/runner/host/gemini_relay.ts";
-import { scrubSqliteDb } from "../../src/node/sessions/scrub.ts";
+import { scrubConversation, scrubSqliteDb } from "../../src/node/sessions/scrub.ts";
 
 test("claude, codex, and gemini relays mask saved secrets in outbound JSON and nested-JSON model request bodies while passing streaming and unchanged JSON untouched", async () => {
   const bodyLine = "DummyBodyLineOne123456789012345678901234567890123456789012345678";
@@ -110,6 +110,61 @@ test("scrubSqliteDb scrubs secrets from BLOB columns in a real-shaped agy conver
     const masker = new Masker([["APP_KEY", key]]);
     expect(scrubSqliteDb(dbPath, masker)).toBe(true);
     expect(readFileSync(dbPath).includes(Buffer.from(bodyLine))).toBe(false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+test("a picture in a saved Grok session stays as it is when its base64 holds a secret's letters by chance, and the secret beside it is masked", () => {
+  const dir = mkdtempSync(join(tmpdir(), "fleetd-grok-db-"));
+  try {
+    mkdirSync(join(dir, "sessions", "s1"), { recursive: true });
+    const db = new Database(join(dir, "sessions", "s1", "session.sqlite"));
+    // As Grok 2.0.25 keeps a picture its tool read: JSON in a BLOB, which keeps its length.
+    db.run("CREATE TABLE cursorDiskKV (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)");
+    const row = (pin: string, data = PNG) =>
+      JSON.stringify({ role: "tool", content: [{ type: "tool-result", result: `read ${pin}`, experimental_content: [{ type: "text", text: `https://devbox.test/${pin}.png` }, { type: "image", data, mimeType: "image/png" }] }] });
+    // What only claims to be a picture, or shows the secret in its own bytes, is masked; so is one quoted in a tool's text.
+    const shows = Buffer.concat([Buffer.from(PNG, "base64"), Buffer.from("the pin is R42m")]).toString("base64");
+    const quoted = JSON.stringify({ text: `it says "${PNG}` });
+    const all = (text: string) => text.replaceAll("R42m", "****");
+    const rows = [
+      [row("none"), row("none")],
+      [row("R42m"), row("****")],
+      ...[row("none", "the pin is R42m"), row("none", `see ${PNG}`), row("none", shows), quoted].map((text) => [text, all(text)]),
+    ] as [string, string][];
+    for (const [i, [kept]] of rows.entries()) db.query("INSERT INTO cursorDiskKV VALUES (?, ?)").run(`agentKv:blob:${i}`, Buffer.from(kept));
+    scrubConversation({ grok: dir }, [["PIN", "R42m"]], []);
+    const after = db.query<{ value: Uint8Array }, []>("SELECT value FROM cursorDiskKV ORDER BY key").all();
+    db.close();
+    expect(after.map(({ value }) => Buffer.from(value).toString())).toEqual(rows.map(([, cleaned]) => cleaned));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a picture's file beside a saved Antigravity session stays as it is, and the session is masked", () => {
+  const dir = mkdtempSync(join(tmpdir(), "fleetd-agy-picture-"));
+  try {
+    const [brain, conversations] = [join(dir, "antigravity-cli", "brain", "c1"), join(dir, "antigravity-cli", "conversations")];
+    // Where Antigravity 1.6.4 keeps one it read, one it was sent and one an MCP tool answered.
+    const pictures = [".tempmediaStorage", ".user_uploaded", ".system_generated/steps/1"].map((at) => join(brain, at, "media_0.png"));
+    const bytes = Buffer.concat([Buffer.from(PNG, "base64"), Buffer.from("R42m")]);
+    for (const picture of pictures) {
+      mkdirSync(join(picture, ".."), { recursive: true });
+      writeFileSync(picture, bytes);
+    }
+    mkdirSync(conversations);
+    const db = new Database(join(conversations, "c1.db"));
+    db.run("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_payload BLOB)");
+    db.query("INSERT INTO steps VALUES (1, ?)").run(Buffer.from(`\x0a\x04R42m\x12\x0b${pictures[0]}`, "latin1"));
+    scrubConversation({ agy: [dir], named: join(dir, "none"), codex: join(dir, "codex") }, [["PIN", "R42m"]], []);
+    const { step_payload } = db.query<{ step_payload: Uint8Array }, []>("SELECT step_payload FROM steps").get()!;
+    db.close();
+    expect(Buffer.from(step_payload).toString("latin1")).toBe(`\x0a\x04****\x12\x0b${pictures[0]}`);
+    for (const picture of pictures) expect(readFileSync(picture).equals(bytes)).toBe(true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

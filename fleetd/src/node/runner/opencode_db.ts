@@ -103,7 +103,7 @@ export function mask(path: string, secrets: [string, string][], filled: [string,
   const finder = Masker.thorough([...secrets, ...filled]);
   const masker = new Masker(secrets).and(Masker.thorough(filled));
   const masked = (text: string) => {
-    const shown = finder.finds(text) ? masker.text(text) : text;
+    const shown = finder.finds(text) ? masker.cell(text) : text;
     return shapes ? maskKeyText(shown) : shown;
   };
   on(path, (db) => {
