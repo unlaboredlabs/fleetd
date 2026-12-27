@@ -9,7 +9,7 @@ const NOW = Date.parse("2026-10-19T08:00:00Z");
 
 interface Seen {
   requests: Array<{ url: string; init: RequestInit }>;
-  connected: Array<[string, string]>;
+  connected: Array<[url: string, key: string, hubName: string]>;
   removed: Array<string>;
 }
 
@@ -30,8 +30,8 @@ const setup = (
   };
   const deps: PairingDeps = {
     fetch,
-    connect: (url, key) => {
-      seen.connected.push([url, key]);
+    connect: (url, key, _target, hubName) => {
+      seen.connected.push([url, key, hubName]);
       return opts.connect ?? { ok: true };
     },
     listed: () => opts.listed ?? null,
@@ -64,7 +64,7 @@ describe("a typed code", () => {
     expect(request?.init.method).toBe("POST");
     expect(JSON.stringify(request?.init.headers).toLowerCase()).not.toContain("authorization");
     expect(JSON.parse(request?.init.body as string)).toEqual({ code: "ABCD-2345", deviceName: "devbox" });
-    expect(seen.connected).toEqual([["http://100.64.0.1:4790", "fld_test"]]);
+    expect(seen.connected).toEqual([["http://100.64.0.1:4790", "fld_test", "your console"]]);
   });
 });
 
@@ -113,7 +113,7 @@ describe("app-pair.json", () => {
     expect(await service.auto()).toEqual({ ok: true, hubName: "your console" });
     expect(seen.requests.map((r) => r.url)).toEqual(["http://100.64.0.1:4790/pair"]);
     expect(seen.removed).toEqual([FILE]);
-    expect(seen.connected).toEqual([["http://100.64.0.1:4790", "fld_test"]]);
+    expect(seen.connected).toEqual([["http://100.64.0.1:4790", "fld_test", "your console"]]);
   });
 
   it("only on first run", async () => {
