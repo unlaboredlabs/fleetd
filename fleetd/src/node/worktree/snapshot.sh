@@ -13,7 +13,7 @@ try_git() {
   local status
   if git "$@" 2>"$d/error"; then return 0; else status=$?; fi
   rm -f "$GIT_INDEX_FILE.lock" || exit 1
-  if (( status == 128 + bus )) || grep -Eq '^(fatal: confused by unstable object source data for [0-9a-f]+$|error: short read while indexing |(fatal: unable to stat |error: (open|readlink)\().*: No such file or directory$)' "$d/error"; then
+  if (( status == 128 + bus )) || grep -Eq '^(fatal: confused by unstable object source data for [0-9a-f]+$|error: short read while indexing |error: readlink\(.*: Invalid argument$|(fatal: unable to stat |error: (open|readlink)\().*: No such file or directory$)' "$d/error"; then
     return 1
   fi
   cat "$d/error" >&2
@@ -30,8 +30,8 @@ finish_git() {
   git "$@"
 }
 
-# By now Git has failed on this path alone. Give a reused name another try,
-# or feed one private copy to Git with the real checkout's attributes and filters.
+# Give a reused name another try, or feed one verified copy to Git with the
+# real checkout's attributes and filters.
 stage_one() {
   local path=$1 mode oid i size
   for i in 1 2 3; do
@@ -88,6 +88,7 @@ stage() {
 
 bus=$(kill -l BUS)
 if [[ -e $real ]]; then cp -p "$real" "$GIT_INDEX_FILE"; fi
+: > "$d/start"
 if ! try_git add -A "$@"; then
   # Freeze the list once. Children under a replacement symlink are deletions.
   git diff-files --diff-filter=D --name-only -z "$@" > "$d/deleted"
@@ -98,4 +99,12 @@ if ! try_git add -A "$@"; then
   while IFS= read -r -d '' p; do paths+=("${p%/}"); done < "$d/paths"
   if (( ${#paths[@]} )); then stage 0 "${#paths[@]}"; fi
 fi
+# Git can successfully stage a torn read, especially for small or filtered
+# files. Date the index from before staging so Git also checks content when
+# the file and index timestamps would otherwise look clean.
+touch -c -r "$d/start" "$GIT_INDEX_FILE"
+git diff-files --name-only --diff-filter=M -z "$@" > "$d/verify"
+while IFS= read -r -d '' p; do
+  if [[ -f $p && ! -L $p ]]; then stage_one "$p"; fi
+done < "$d/verify"
 finish_git write-tree

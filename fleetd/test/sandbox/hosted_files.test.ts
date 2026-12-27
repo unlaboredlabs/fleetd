@@ -148,16 +148,22 @@ test("a save keeps every steady file while a build continuously replaces eight t
   for (let i = 0; i < 100; i++) expect(readFileSync(join(cwd, `a${i}`), "utf8")).toBe(`stable ${i}`);
 });
 
-test("a build rotating four symlinks through eight names leaves steady edits in the snapshot", async () => {
-  const cwd = join(tmp, "links");
+test.each(["unlink", "replace"])("a build changing symlinks leaves steady edits in the snapshot (%s)", async (change) => {
+  const cwd = join(tmp, `links-${change}`);
   sh(tmp, `git init -q ${cwd}`);
   sh(cwd, "echo original > tracked && git add tracked && echo edited > tracked");
   const writer = Bun.spawn([process.execPath, "-e", `
-    import { symlinkSync, unlinkSync } from "node:fs";
+    import { symlinkSync, unlinkSync, renameSync, writeFileSync } from "node:fs";
     for (let i = 0; ; i++) {
-      symlinkSync("tracked", "l" + i % 8);
-      if (i >= 4) unlinkSync("l" + (i - 4) % 8);
-      if (i === 4) console.log("ready");
+      if ("${change}" === "replace") {
+        if (i % 128 < 64) writeFileSync(".git/tmp", "");
+        else symlinkSync("tracked", ".git/tmp");
+        renameSync(".git/tmp", "l" + i % 64);
+      } else {
+        symlinkSync("tracked", "l" + i % 8);
+        if (i >= 4) unlinkSync("l" + (i - 4) % 8);
+      }
+      if (i === 128) console.log("ready");
     }
   `], { cwd, stdout: "pipe" });
   try {
@@ -198,9 +204,10 @@ test("a snapshot keeps a consistent prefix of a log that is still growing", asyn
   }
 });
 
-test("a snapshot of a file rewritten in place saves one version or names it for retry", async () => {
-  const cwd = join(tmp, "rewriting");
-  const root = join(tmp, "box-rewriting");
+test.each(["small", "filtered", "large"])("a file rewritten in place saves one version or names it for retry (%s)", async (kind) => {
+  const size = kind === "small" ? 32 * 1024 : 1024 * 1024;
+  const cwd = join(tmp, `rewriting-${kind}`);
+  const root = join(tmp, `box-rewriting-${kind}`);
   const there = root + cwd;
   const opts = { cwd, root, session: "rewriting", env: ENV };
   sh(tmp, `git init -q -b main ${cwd}`);
@@ -208,7 +215,8 @@ test("a snapshot of a file rewritten in place saves one version or names it for 
     echo original > tracked && git add tracked tools && git commit -qm base`);
   const base = await syncIn(local, opts);
   sh(there, `set -e
-    echo 'active text=auto' > .gitattributes
+    echo 'active ${kind === "filtered" ? "filter=copy" : "text=auto"}' > .gitattributes
+    git config filter.copy.clean cat
     echo 'zz filter=normalize' >> .git/info/attributes
     git config filter.normalize.clean 'sh tools/normalize.sh'
     git config filter.normalize.required true
@@ -216,7 +224,7 @@ test("a snapshot of a file rewritten in place saves one version or names it for 
   const writer = Bun.spawn([process.execPath, "-e", `
     import { openSync, writeSync } from "node:fs";
     const fd = openSync("active", "w");
-    const bytes = Buffer.alloc(1024 * 1024);
+    const bytes = Buffer.alloc(${size});
     for (let i = 0; ; i++) {
       bytes.fill(65 + i % 26);
       writeSync(fd, bytes, 0, bytes.length, 0);
@@ -231,7 +239,7 @@ test("a snapshot of a file rewritten in place saves one version or names it for 
       expect(sh(cwd, "cat tracked")).toBe("original");
     } else {
       const bytes = readFileSync(join(cwd, "active"));
-      expect(bytes).toHaveLength(1024 * 1024);
+      expect(bytes).toHaveLength(size);
       expect(bytes.every((b) => b === bytes[0])).toBe(true);
     }
     expect(writer.exitCode).toBeNull();
@@ -241,7 +249,7 @@ test("a snapshot of a file rewritten in place saves one version or names it for 
   }
   if (!existsSync(join(cwd, "active"))) await syncOut(local, { ...opts, base });
   expect(sh(cwd, "cat tracked zz")).toBe("edited\nNEW");
-  expect(readFileSync(join(cwd, "active"))).toHaveLength(1024 * 1024);
+  expect(readFileSync(join(cwd, "active"))).toHaveLength(size);
   sh(there, "git config filter.normalize.clean 'exit 1'");
   await expect(syncOut(local, { ...opts, base })).rejects.toThrow("clean filter 'normalize' failed");
 });
