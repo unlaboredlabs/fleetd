@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { failedTests } from "../src/hub/train/flaky.ts";
 import { bisect, repeated, type Seen } from "../src/hub/train/verify.ts";
 import { behind, NONE, required, upToDateFrom, upToDateLine, withoutUpToDate } from "../src/hub/train/up_to_date.ts";
 
@@ -43,6 +44,43 @@ test("a failure repeats when a test the first red run named fails again on the r
   // The first run named none (a build or lint failure): only its failing again is there to confirm, as before.
   expect(repeated([], ["a > times out"])).toBeUndefined();
   expect(repeated([], [])).toBeUndefined();
+});
+
+test("a log's failed tests are the lines a test runner prints for one, named without time or number", () => {
+  const log = [
+    // Bun in colour, vitest, Playwright.
+    "\u001b[31m✗\u001b[0m cart > restores the basket\u001b[2m [3.71ms]\u001b[0m",
+    "   × slow 705ms",
+    "   × retried 1ms (retry x1)",
+    " FAIL  a.test.ts > cart > slow",
+    "  ✘   8 [screens] › qa/screens.spec.ts:36:3 › settings · narrow window (13.7s)",
+    "● parser › reads a header",
+    // A program's own.
+    "✗  git is not installed. Fix: install it",
+    "× not there",
+    "✘ not there",
+  ];
+  expect(failedTests(log.map((l) => `2026-10-17T09:00:00.1234567Z ${l}\r\n`).join(""))).toEqual([
+    "cart > restores the basket",
+    "slow",
+    "retried",
+    "a.test.ts > cart > slow",
+    "[screens] › qa/screens.spec.ts:36:3 › settings · narrow window",
+    "parser › reads a header",
+  ]);
+});
+
+test("a test Bun prints in colour without a time, as it failed within microseconds, is named too", () => {
+  // Bun 1.4.3's own bytes.
+  const log = [
+    "\u001b[0m\u001b[31m✗\u001b[0m\u001b[0m\u001b[1m reads a header\u001b[0m",
+    "\u001b[0m\u001b[31m✗\u001b[0m \u001b[0mcart\u001b[2m > \u001b[0mbasket\u001b[2m >\u001b[0m\u001b[1m keeps its order\u001b[0m",
+    "\u001b[0m\u001b[31m✗\u001b[0m \u001b[0mcart\u001b[2m >\u001b[0m\u001b[1m is slow\u001b[0m \u001b[0m\u001b[2m[\u001b[1m10.57ms\u001b[0m\u001b[2m]\u001b[0m",
+    // A program's own, its title and its fix in bold.
+    "\u001b[31m✗\u001b[0m  \u001b[1mGit\u001b[0m not installed. Fix: \u001b[1minstall it\u001b[0m",
+    "\u001b[31m✗\u001b[0m  \u001b[1mGit\u001b[0m",
+  ];
+  expect(failedTests(log.map((l) => `2026-10-17T09:00:00.1234567Z ${l}\r\n`).join(""))).toEqual(["reads a header", "cart > basket > keeps its order", "cart > is slow"]);
 });
 
 test("a base requires up-to-date branches through its own ruleset, an organization's, or classic protection", () => {
