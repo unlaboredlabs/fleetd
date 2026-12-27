@@ -346,6 +346,9 @@ export const upsertSend = (rows: readonly ChatSend[], row: ChatSend): readonly C
  */
 export const HOLD_MS: readonly number[] = [2_000, 5_000, 10_000, 20_000, 30_000, 30_000, 30_000, 30_000, 30_000];
 
+/** How long after a failed answer the hub is asked again who is signed in, while messages wait for it (isBehind). */
+export const ASK_AGAIN_MS = 5_000;
+
 export interface HoldSends {
   /**
    * `row` goes once those before it have. `live`: the link is up, so any before it still left from a break go first,

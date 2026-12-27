@@ -1,11 +1,11 @@
 // A message goes only as the member who wrote it: what waits in the app when someone else signs in, or the same member
 // again with a new key, and what a copy brings back (chat.ts mineOf, underKey).
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { HubClient } from "../../../main/hub/client";
 import type { ChatMessage } from "../../../shared/contracts";
 import type { HubError, HubFrame, HubState, PairedState } from "../../../shared/hub";
 import { createDrafts, emptyDraft } from "../../screens/chat/drafts";
-import { emptyChat, settleSends, UNSURE, UPLOAD_CUT, type ChatSend } from "./chat";
+import { ASK_AGAIN_MS, emptyChat, settleSends, UNSURE, UPLOAD_CUT, type ChatSend } from "./chat";
 import { decodeCache, restoreCache, type HubCache } from "./cache";
 import { AT, snapshot } from "./fixtures.test-util";
 import { createDataLayer } from "./queries";
@@ -69,6 +69,8 @@ const app = (disk: { text: string | null }, late = false) => {
   };
 };
 describe("a waiting message and who is signed in", () => {
+  afterEach(() => void vi.useRealTimers());
+
   it("is neither shown nor sent as another member, and goes once its writer is back", async () => {
     const t = app({ text: null });
     await t.read();
@@ -152,8 +154,6 @@ describe("a waiting message and who is signed in", () => {
     ["Sam: both, in the order written", { ok: true, output: { me: { personId: "sam" } } }, ["c1", "c2"]],
     ["Kim: Sam's holds up nothing of hers", { ok: true, output: { me: { personId: "kim" } } }, ["c2", "c3"]],
     ["nobody: Sam's stays, unsent", { ok: true, output: {} }, ["c2", "c3"]],
-    ["nothing, it failed: Sam's stays, unsent", no("internal"), ["c2", "c3"]],
-    ["nothing in time: Sam's stays, unsent", no("timeout"), ["c2", "c3"]],
   ])("one behind another member's, until the workspace says who is signed in; it says %s", async (_, answer, order) => {
     const t = app({ text: copy("sam", [row("c1", { by: "sam" })], [], "k1") });
     await t.read();
@@ -175,6 +175,68 @@ describe("a waiting message and who is signed in", () => {
     await settled();
     expect(t.ids()).toEqual(order);
     expect(t.kept().filter((r) => r.clientRequestId === "c1").map((r) => [r.by, r.state.t])).toEqual([["sam", order.includes("c1") ? "failed" : "queued"]]);
+  });
+
+  /** Sam's c1 waits, and c2 written since on a new key; the workspace is up and was asked once who that is. */
+  const behind = async () => {
+    const t = app({ text: copy("sam", [row("c1", { by: "sam" })], [], "k1") });
+    await t.read();
+    t.newKey();
+    void t.layer.chat.send(KEY, { text: "since" }, "c2");
+    await t.up();
+    expect([t.ids(), t.asked.length]).toEqual([[], 1]);
+    return t;
+  };
+  const SAM: Answer = { ok: true, output: { me: { personId: "sam" } } };
+  /** Both go, once each, in the order written. */
+  const inOrder = async (t: ReturnType<typeof app>, before: number) => {
+    await settled();
+    expect(t.ids().slice(before)).toEqual(["c1"]);
+    t.sent[before]?.answer(no("invalid"));
+    await settled();
+    expect(t.ids().slice(before)).toEqual(["c1", "c2"]);
+  };
+
+  it.each(["internal", "timeout"])("a failure to say who it is (%s) sends nothing: asked again after a while, then both go in order", async (code) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const t = await behind();
+    for (const again of [2, 3]) {
+      t.asked[again - 2]?.(no(code));
+      await settled();
+      expect([t.ids(), t.asked.length]).toEqual([[], again - 1]);
+      await vi.advanceTimersByTimeAsync(ASK_AGAIN_MS);
+      expect([t.ids(), t.asked.length]).toEqual([[], again]);
+    }
+    t.asked[2]?.(SAM);
+    await inOrder(t, 0);
+  });
+
+  it("asked twice at once, one failing: nothing goes until the other says it, then both in order", async () => {
+    const t = await behind();
+    void t.layer.queryClient.query(t.layer.toolQuery("hub_info", {})).catch(() => undefined);
+    await settled();
+    expect(t.asked).toHaveLength(2);
+    t.asked[0]?.(no("internal"));
+    await settled();
+    expect(t.ids()).toEqual([]);
+    t.asked[1]?.(SAM);
+    await inOrder(t, 0);
+  });
+
+  it("another snapshot before the answer: asked again, also for one that was cut off", async () => {
+    const t = await behind();
+    t.asked[0]?.({ ok: true, output: {} });
+    await settled();
+    t.away();
+    t.sent[0]?.answer(no("disconnected"));
+    await settled();
+    await t.up();
+    expect([t.ids(), t.asked.length]).toEqual([["c2"], 2]);
+    await t.up();
+    t.asked[1]?.(SAM);
+    await settled();
+    t.asked[2]?.(SAM);
+    await inOrder(t, 1);
   });
 
   it("written under a key the workspace never named, isn't the next key's: not in this run, nor after a quit", async () => {

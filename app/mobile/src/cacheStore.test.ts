@@ -1,6 +1,7 @@
 // The phone's copy on a fake disk: signing out of a team deletes that team's previews and no other hub's, and someone
 // else signing in leaves only the messages waiting there.
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ASK_AGAIN_MS } from "./desktop";
 import { fakeHub } from "./hub/fake";
 import { Session } from "./session";
 
@@ -51,6 +52,7 @@ beforeEach(() => {
   disk.clear();
   forgetCache();
 });
+afterEach(() => void vi.useRealTimers());
 
 describe("the pictures' previews", () => {
   it("go for the hubs signed out of, and stay for the hub still kept", () => {
@@ -207,14 +209,9 @@ describe("what waits in one workspace while another is shown", () => {
     expect((await show(ACME, "sam", undefined, { info: true, ...(key === undefined ? {} : { key }) })).sent).toEqual([["to acme", "sam"]]);
   });
 
-  // Two wait, the first Sam's and the second written since on a new key, which an older workspace names only when asked.
-  it.each<[string, (hub: ReturnType<typeof fakeHub>) => void, string[]]>([
-    ["Sam: both, in the order written", (hub) => hub.answer("hub_info", { me: { personId: "sam", name: "Sam" }, tools: [] }), ["first", "second"]],
-    ["Kim: Sam's holds up nothing of hers", (hub) => hub.answer("hub_info", { me: { personId: "kim", name: "Kim" }, tools: [] }), ["second", "third"]],
-    ["nobody: Sam's stays, unsent", (hub) => hub.answer("hub_info", { tools: [] }), ["second", "third"]],
-    ["nothing, it failed: Sam's stays, unsent", (hub) => hub.fail("hub_info", "internal", "x"), ["second", "third"]],
-  ])("one behind another member's, until the workspace says who is signed in; it says %s", async (_, say, order) => {
-    const later = () => new Promise((r) => setTimeout(r, 1));
+  const later = () => new Promise((r) => setTimeout(r, 1));
+  /** Sam's "first" waits, and "second" written since on a new key; the workspace is up and was asked once who that is. */
+  const behind = async () => {
     const open = () => {
       const hub = fakeHub();
       const session = new Session({ hub: ACME, key: "renewed", transport: hub.transport, cache: diskCache, newId: () => `c${String(++n)}` });
@@ -229,11 +226,26 @@ describe("what waits in one workspace while another is shown", () => {
     since.session.sleep();
     since.session.stop();
     const { hub, session } = open();
-    const texts = () => hub.sentOf("call").filter((c) => c.tool === "chat_send").map((c) => (c.input as { text: string }).text);
-    hub.ready();
-    hub.link.frame({ t: "snapshot", cursor: 1, attention: [], machines: [], projects: [project], chats: [] });
-    await later();
-    expect(texts()).toEqual([]);
+    const calls = (tool: string) => hub.sentOf("call").filter((c) => c.tool === tool);
+    const texts = () => calls("chat_send").map((c) => (c.input as { text: string }).text);
+    /** The workspace is up; it doesn't say who it is. */
+    const up = async () => {
+      hub.ready();
+      hub.link.frame({ t: "snapshot", cursor: 1, attention: [], machines: [], projects: [project], chats: [] });
+      await later();
+    };
+    await up();
+    expect([texts(), calls("hub_info").length]).toEqual([[], 1]);
+    return { hub, session, texts, up, infos: () => calls("hub_info") };
+  };
+
+  // Two wait, the first Sam's and the second written since on a new key, which an older workspace names only when asked.
+  it.each<[string, (hub: ReturnType<typeof fakeHub>) => void, string[]]>([
+    ["Sam: both, in the order written", (hub) => hub.answer("hub_info", { me: { personId: "sam", name: "Sam" }, tools: [] }), ["first", "second"]],
+    ["Kim: Sam's holds up nothing of hers", (hub) => hub.answer("hub_info", { me: { personId: "kim", name: "Kim" }, tools: [] }), ["second", "third"]],
+    ["nobody: Sam's stays, unsent", (hub) => hub.answer("hub_info", { tools: [] }), ["second", "third"]],
+  ])("one behind another member's, until the workspace says who is signed in; it says %s", async (_, say, order) => {
+    const { hub, session, texts } = await behind();
     say(hub);
     await later();
     if (!order.includes("first")) session.send(KEY, "third");
@@ -243,5 +255,51 @@ describe("what waits in one workspace while another is shown", () => {
     expect(texts()).toEqual(order);
     expect(session.state.sends[KEY]?.find((r) => r.text === "first")).toMatchObject({ by: "sam", state: { t: order.includes("first") ? "failed" : "queued" } });
     session.stop();
+  });
+
+  const SAM = { me: { personId: "sam", name: "Sam" }, tools: [] };
+  /** Both go, once each, in the order written. */
+  const inOrder = async ({ hub, session, texts }: Awaited<ReturnType<typeof behind>>) => {
+    await later();
+    expect(texts()).toEqual(["first"]);
+    hub.fail("chat_send", "invalid", "x");
+    await later();
+    expect(texts()).toEqual(["first", "second"]);
+    session.stop();
+  };
+
+  it("a failure to say who it is sends nothing: asked again after a while, then both go in order", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const t = await behind();
+    for (const again of [2, 3]) {
+      t.hub.fail("hub_info", "internal", "x");
+      await later();
+      expect([t.texts(), t.infos().length]).toEqual([[], again - 1]);
+      await vi.advanceTimersByTimeAsync(ASK_AGAIN_MS);
+      expect([t.texts(), t.infos().length]).toEqual([[], again]);
+    }
+    t.hub.answer("hub_info", SAM);
+    await inOrder(t);
+  });
+
+  it("asked twice at once, as the people changed, one failing: nothing goes until the other says it, then both in order", async () => {
+    const t = await behind();
+    t.hub.link.frame({ t: "event", seq: 2, type: "people.changed", data: {}, at: "2026-01-01T00:00:00Z" });
+    expect(t.infos()).toHaveLength(2);
+    t.hub.link.frame({ t: "error", id: t.infos()[0]!.id, code: "internal", message: "x" });
+    await later();
+    expect(t.texts()).toEqual([]);
+    t.hub.answer("hub_info", SAM);
+    await inOrder(t);
+  });
+
+  it("signed out while it is asked again: nothing more is asked or sent", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const t = await behind();
+    t.hub.fail("hub_info", "internal", "x");
+    await later();
+    t.session.stop();
+    await vi.advanceTimersByTimeAsync(ASK_AGAIN_MS);
+    expect([t.texts(), t.infos().length]).toEqual([[], 1]);
   });
 });

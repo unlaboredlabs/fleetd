@@ -5,7 +5,7 @@
 // sections.ts, reads.ts). A project's or
 // agent's live screen is watched one at a time: its frames go to the live view's listener alone (onFrame), never
 // through the state, which would draw the whole app again with each.
-import { mineOf, uploadCut, botsOf, holdSends, isBehind, isPendingRequest, loadRun, serves, PREVIEW_SIDE, readFile, readPreview, resetFlow, toResend, withBotOrders, type ApprovalDecision, type AttachmentGetOutput, type AttachmentRef, type BrowserFrame, type BrowserInput, type ChatHistoryOutput, type ChatMention, type ChatMentionInput, type ChatMessage, type ChatReplyTo, type ChatSend, type ScreenThumb, type FlowDeps, type HubError, type HubEvent, type HubState, type ProjectRef, type Read, type ToolInput, type ToolName, type TransferCall } from "./desktop";
+import { ASK_AGAIN_MS, mineOf, uploadCut, botsOf, holdSends, isBehind, isPendingRequest, loadRun, serves, PREVIEW_SIDE, readFile, readPreview, resetFlow, toResend, withBotOrders, type ApprovalDecision, type AttachmentGetOutput, type AttachmentRef, type BrowserFrame, type BrowserInput, type ChatHistoryOutput, type ChatMention, type ChatMentionInput, type ChatMessage, type ChatReplyTo, type ChatSend, type ScreenThumb, type FlowDeps, type HubError, type HubEvent, type HubState, type ProjectRef, type Read, type ToolInput, type ToolName, type TransferCall } from "./desktop";
 import { screensOfAgents, type Navigation } from "./screen";
 import { HubClient, type HubFrame, type Transport, type Typed } from "./hub/client";
 import type { ChatChip } from "./desktop";
@@ -1145,10 +1145,15 @@ export class Session {
    */
   async #readInfo(): Promise<void> {
     const r = await this.#client.call("hub_info", {});
-    if (!r.ok && (r.error.code === "disconnected" || r.error.code === "offline")) return;
+    if (!r.ok) {
+      // A failure says nothing about who it is, so what waits stays as it is. A link that went asks on the next one.
+      const again = () => {
+        if (!this.#stopped && !this.#told && this.#state.me === undefined && this.#state.hub.phase === "live") void this.#readInfo();
+      };
+      return void setTimeout(again, ASK_AGAIN_MS);
+    }
     const first = !this.#told;
     this.#told = true;
-    if (!r.ok) return first ? this.#resendAll() : undefined;
     const me = r.output.me;
     const was = this.#state.me;
     this.#dispatch({ t: "admin", admin: r.output.admin === true, me: me?.personId, meName: me?.name, meAvatar: me?.avatar, meRole: me?.role, people: r.output.people, leftOut: r.output.leftOut });

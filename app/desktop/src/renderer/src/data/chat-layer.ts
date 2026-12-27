@@ -11,6 +11,7 @@ import {
   isBehind,
   mineOf,
   mergeOwn,
+  ASK_AGAIN_MS,
   parked,
   queued,
   settleSends,
@@ -300,22 +301,26 @@ export const createChatActions = (
   /** The snapshot under which an older workspace was asked who is signed in, and whether it has answered. */
   let asked: number | undefined;
   let told = false;
+  const ask = (generation: number): void =>
+    void call("hub_info", {}).then((r) => {
+      // Another snapshot since, whose own question replaces this one: asked here if nothing has yet.
+      if (store.getState().generation !== generation) return asked === generation ? resendAll() : undefined;
+      if (r.ok) {
+        told = true;
+        update(() => ({ me: r.output.me?.personId }));
+        return resendAll();
+      }
+      // A failure says nothing about who it is, so all stays as it is. The link went with it: the next snapshot asks.
+      if (r.error.code !== "disconnected" && r.error.code !== "offline") setTimeout(ask, ASK_AGAIN_MS, generation);
+    });
   const holds = (key: string, row: ChatSend): boolean => {
     const s = store.getState();
     if (s.me !== undefined || !isBehind(s.chatSends[key], row)) return false;
     if (!s.fresh || s.hub.phase !== "live") return true;
-    const { generation } = s;
-    if (asked !== generation) {
-      asked = generation;
+    if (asked !== s.generation) {
+      asked = s.generation;
       told = false;
-      void call("hub_info", {}).then((r) => {
-        if (store.getState().generation !== generation) return;
-        // The link went with it: the next snapshot asks again.
-        if (!r.ok && (r.error.code === "disconnected" || r.error.code === "offline")) return;
-        told = true;
-        if (r.ok) update(() => ({ me: r.output.me?.personId }));
-        resendAll();
-      });
+      ask(asked);
     }
     return !told;
   };
