@@ -147,23 +147,31 @@ test("a save keeps every steady file while a build continuously replaces eight t
   for (let i = 0; i < 100; i++) expect(readFileSync(join(cwd, `a${i}`), "utf8")).toBe(`stable ${i}`);
 });
 
-test("a save takes a copy of a file being continuously rewritten and keeps steady edits", async () => {
+test("a continuously rewritten file and reused build names leave steady edits filtered in the real checkout", async () => {
   const cwd = join(tmp, "rewriting");
   const root = join(tmp, "box-rewriting");
   const there = root + cwd;
   const opts = { cwd, root, session: "rewriting", env: ENV };
   sh(tmp, `git init -q -b main ${cwd}`);
-  sh(cwd, "echo original > tracked && git add tracked && git commit -qm base");
+  sh(cwd, `mkdir tools && echo 'tr a-z A-Z' > tools/normalize.sh &&
+    echo original > tracked && git add tracked tools && git commit -qm base`);
   const base = await syncIn(local, opts);
-  sh(there, "echo 'active text=auto' > .gitattributes && echo edited > tracked && echo new > zz");
+  sh(there, `set -e
+    echo 'active text=auto' > .gitattributes
+    echo 'zz filter=normalize' >> .git/info/attributes
+    git config filter.normalize.clean 'sh tools/normalize.sh'
+    git config filter.normalize.required true
+    echo edited > tracked && echo new > zz`);
   const writer = Bun.spawn([process.execPath, "-e", `
-    import { openSync, writeSync } from "node:fs";
+    import { openSync, writeSync, writeFileSync, unlinkSync } from "node:fs";
     const fd = openSync("active", "w");
     const bytes = Buffer.alloc(1024 * 1024);
     for (let i = 0; ; i++) {
       bytes.fill(65 + i % 26);
       writeSync(fd, bytes, 0, bytes.length, 0);
-      if (!i) console.log("ready");
+      writeFileSync("z" + i % 10 + ".bun-build", "");
+      if (i >= 4) unlinkSync("z" + (i - 4) % 10 + ".bun-build");
+      if (i === 4) console.log("ready");
     }
   `], { cwd: there, stdout: "pipe" });
   try {
@@ -174,8 +182,44 @@ test("a save takes a copy of a file being continuously rewritten and keeps stead
     writer.kill();
     await writer.exited;
   }
-  expect(sh(cwd, "cat tracked zz")).toBe("edited\nnew");
+  expect(sh(cwd, "cat tracked zz")).toBe("edited\nNEW");
   expect(readFileSync(join(cwd, "active"))).toHaveLength(1024 * 1024);
+  sh(there, "git config filter.normalize.clean 'exit 1'");
+  await expect(syncOut(local, { ...opts, base })).rejects.toThrow("clean filter 'normalize' failed");
+});
+
+test("a SIGBUS leaves only a private lock and a disappearing file can return before the copy retries", async () => {
+  const cwd = join(tmp, "truncated");
+  const root = join(tmp, "box-truncated");
+  const there = root + cwd;
+  const opts = { cwd, root, session: "truncated", env: ENV };
+  sh(tmp, `git init -q -b main ${cwd}`);
+  sh(cwd, "git commit -qm base --allow-empty");
+  const base = await syncIn(local, opts);
+  sh(there, "echo draft > active && chmod +x active && touch .git/index.lock");
+  const bin = join(tmp, "race-bin");
+  mkdirSync(bin);
+  // A mapped read dies after taking its lock, on the full add and the single-file retry.
+  writeFileSync(join(bin, "git"), `#!/bin/sh
+if [ "$1" = add ] || { [ "$1" = update-index ] && [ "$2" = --add ] && [ ! -e .git/copied ]; }; then
+  ulimit -c 0
+  [ ! -e "$GIT_INDEX_FILE.lock" ] || exit 2
+  touch "$GIT_INDEX_FILE.lock"
+  kill -BUS $$
+fi
+exec "${Bun.which("git")}" "$@"`, { mode: 0o755 });
+  writeFileSync(join(bin, "cp"), `#!/bin/sh
+case " $* " in
+  *active*) if [ ! -e .git/copied ]; then
+    touch .git/copied
+    echo "cp: cannot stat 'active': No such file or directory" >&2
+    exit 1
+  fi;;
+esac
+exec "${Bun.which("cp")}" "$@"`, { mode: 0o755 });
+  await syncOut(local, { ...opts, base, env: { ...ENV, PATH: `${bin}:${ENV.PATH}` } });
+  expect(sh(cwd, "test -x active && cat active")).toBe("draft");
+  expect(existsSync(join(there, ".git/index.lock"))).toBe(true);
 });
 
 test("an unreadable file fails the save and comes back on the next try", async () => {
