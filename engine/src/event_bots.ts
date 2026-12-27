@@ -138,7 +138,7 @@ export function shows(about: About | undefined, hidden: Hidden): boolean {
   return about.any.size === 0;
 }
 
-type Row = { i: number; how: "bot" | "given" | "thread" | "holder" | "folder"; bot: string };
+type Row = { i: number; how: "bot" | "given" | "thread" | "holder" | "folder" | "past"; bot: string };
 
 /**
  * Which bots each of `events` is about, by `seq`; an event missing from the answer can't be told. A repo of bots is a
@@ -168,15 +168,16 @@ export async function aboutBots(tx: Tx, events: readonly HubEvent[]): Promise<Ma
     union all select a.i::float8, 'thread', k.machine_id || '/' || k.project_id from a join tasks k on k.thread_id = a.t
     union all select a.i::float8, 'thread', k.machine_id || '/' || k.project_id from a join task_threads p on p.thread_id = a.t join tasks k on k.n = p.n
     union all select a.i::float8, 'holder', r.machine_id || '/' || r.project_id from a join repos r on r.checkout_machine_id = a.m and r.checkout_project_id = a.p
-    union all select a.i::float8, 'folder', c.bot_machine_id || '/' || c.bot_project_id from a join project_checkouts c on c.run_machine_id = a.m and c.node_project_id = a.p`;
+    union all select a.i::float8, 'folder', c.bot_machine_id || '/' || c.bot_project_id from a join project_checkouts c on c.run_machine_id = a.m and c.node_project_id = a.p
+    union all select a.i::float8, 'past', b.bot_machine_id || '/' || b.bot_project_id from a join bot_places b on b.machine_id = a.m and b.folder = a.p where a.t is not null`;
   const found = new Map<number, Row[]>();
   for (const row of rows) found.set(row.i, [...(found.get(row.i) ?? []), row]);
   const threads = new Set(asked.filter((ask) => ask.t !== undefined).map((ask) => ask.i));
   for (const [i, all] of found) {
     const of = (...hows: Row["how"][]) => new Set(all.filter((row) => hows.includes(row.how)).map((row) => row.bot));
     if (threads.has(i)) {
-      // Whose thread it is, or, once nothing says, every bot that works where it ran.
-      const known = of("thread").size > 0 ? of("bot", "thread") : of("bot", "holder", "folder");
+      // Whose thread it is, or, once nothing says, every bot that works or worked where it ran.
+      const known = of("thread").size > 0 ? of("bot", "thread") : of("bot", "holder", "folder", "past");
       if (known.size > 0) out.set(i, { all: known, any: new Set() });
       continue;
     }

@@ -60,41 +60,184 @@ CREATE OR REPLACE FUNCTION fleetd_work_seen(machine text, folder text, thread te
   END
 $$;
 
+-- step: where each bot works and ever worked: the folders it had, on which computer, and the repositories in them
+-- `repos`, `project_checkouts` and `projects` say where a bot works now, and lose a row when a repository is taken out, a
+-- computer is removed or a bot is moved or deleted. What was done there is kept, and stays that bot's. A row here goes
+-- with the workspace alone. Without a folder it is a repository the bot worked on; the bot `''/''` is one nobody can tell.
+CREATE TABLE IF NOT EXISTS bot_places (
+  team_id uuid NOT NULL DEFAULT (nullif(current_setting('fleetd.team', true), ''))::uuid REFERENCES teams ON DELETE CASCADE,
+  bot_machine_id text NOT NULL,
+  bot_project_id text NOT NULL,
+  machine_id text NOT NULL DEFAULT '',
+  folder text NOT NULL DEFAULT '',
+  repo_key text NOT NULL DEFAULT '',
+  PRIMARY KEY (team_id, bot_machine_id, bot_project_id, machine_id, folder, repo_key)
+);
+-- step
+ALTER TABLE bot_places ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+-- step
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_policy WHERE polrelid = 'bot_places'::regclass) THEN
+    CREATE POLICY team ON bot_places USING (team_id = (nullif(current_setting('fleetd.team', true), ''))::uuid) WITH CHECK (team_id = (nullif(current_setting('fleetd.team', true), ''))::uuid);
+  END IF;
+END
+$$;
+-- step
+GRANT SELECT, INSERT, UPDATE, DELETE ON bot_places TO fleetd_service;
+
+-- step: every change of where a bot works adds to them
+CREATE OR REPLACE FUNCTION bot_places_kept() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_TABLE_NAME = 'repos' THEN
+    INSERT INTO bot_places (team_id, bot_machine_id, bot_project_id, machine_id, folder, repo_key)
+      VALUES (NEW.team_id, NEW.machine_id, NEW.project_id, NEW.checkout_machine_id, NEW.checkout_project_id, lower(coalesce(NEW.repo_key, ''))) ON CONFLICT DO NOTHING;
+  ELSIF TG_TABLE_NAME = 'project_checkouts' THEN
+    INSERT INTO bot_places (team_id, bot_machine_id, bot_project_id, machine_id, folder)
+      VALUES (NEW.team_id, NEW.bot_machine_id, NEW.bot_project_id, NEW.run_machine_id, NEW.node_project_id) ON CONFLICT DO NOTHING;
+  ELSIF (NEW.machine_id, NEW.project_id) <> (OLD.machine_id, OLD.project_id) THEN
+    -- The bot moved: its places are the moved bot's, and the folder it had itself is one of them.
+    INSERT INTO bot_places (team_id, bot_machine_id, bot_project_id, machine_id, folder, repo_key)
+      SELECT p.team_id, NEW.machine_id, NEW.project_id, p.machine_id, p.folder, p.repo_key FROM bot_places p
+        WHERE p.team_id = NEW.team_id AND p.bot_machine_id = OLD.machine_id AND p.bot_project_id = OLD.project_id
+      UNION ALL SELECT NEW.team_id, NEW.machine_id, NEW.project_id, OLD.machine_id, OLD.project_id, '' ON CONFLICT DO NOTHING;
+    DELETE FROM bot_places p WHERE p.team_id = NEW.team_id AND p.bot_machine_id = OLD.machine_id AND p.bot_project_id = OLD.project_id;
+  END IF;
+  RETURN NULL;
+END
+$$;
+-- step: on each table alone, with a short wait for its lock, as the rules below
+DO $$
+DECLARE
+  each_one text;
+  since timestamptz;
+BEGIN
+  FOREACH each_one IN ARRAY ARRAY[
+    'INSERT OR UPDATE OF machine_id, project_id, checkout_machine_id, checkout_project_id, repo_key ON repos',
+    'INSERT OR UPDATE OF bot_machine_id, bot_project_id, run_machine_id, node_project_id ON project_checkouts',
+    'UPDATE OF machine_id, project_id ON projects'] LOOP
+    since := clock_timestamp();
+    LOOP
+      BEGIN
+        PERFORM set_config('lock_timeout', '100ms', true);
+        EXECUTE format('CREATE OR REPLACE TRIGGER bot_places_kept AFTER %s FOR EACH ROW EXECUTE FUNCTION bot_places_kept()', each_one);
+        EXIT;
+      EXCEPTION WHEN lock_not_available THEN
+        IF clock_timestamp() > since + interval '10 minutes' THEN RAISE; END IF;
+        PERFORM pg_sleep(least(0.1 + extract(epoch FROM clock_timestamp() - since) / 2, 4) * (0.75 + random() / 2));
+      END;
+    END LOOP;
+    COMMIT;
+  END LOOP;
+END
+$$;
+
+-- step: the places from before they were kept, from what is on record of the work: once here, and after an import
+-- A folder with work of no bot anybody can name is `''/''`'s, and so is such a repository.
+CREATE OR REPLACE FUNCTION fleetd_bot_places_found(team uuid) RETURNS void LANGUAGE plpgsql AS $$
+DECLARE
+  was text := coalesce(current_setting('fleetd.team', true), '');
+  hid text := coalesce(current_setting('fleetd.hidden', true), '');
+  source text;
+  place record;
+  known text[];
+  names constant text := $r$CASE WHEN lower(repo) ~ '^[^/]+/[^/]+$' THEN 'github.com/' || lower(repo) ELSE lower(repo) END$r$;
+BEGIN
+  PERFORM set_config('fleetd.team', team::text, true), set_config('fleetd.hidden', '{}', true);
+  INSERT INTO bot_places (team_id, bot_machine_id, bot_project_id, machine_id, folder, repo_key)
+    SELECT team, machine_id, project_id, checkout_machine_id, checkout_project_id, lower(coalesce(repo_key, '')) FROM repos
+    UNION SELECT team, bot_machine_id, bot_project_id, run_machine_id, node_project_id, '' FROM project_checkouts
+    UNION SELECT team, k.machine_id, k.project_id, t.machine_id, t.project_id, '' FROM tasks k JOIN threads t ON t.machine_id = k.data #>> '{threadRef,machineId}' AND t.thread_id = k.thread_id
+      WHERE t.project_id IS NOT NULL AND (t.machine_id, t.project_id) <> (k.machine_id, k.project_id)
+    UNION SELECT team, k.machine_id, k.project_id, t.machine_id, t.project_id, '' FROM task_threads b JOIN tasks k ON k.n = b.n JOIN threads t ON t.machine_id = b.machine_id AND t.thread_id = b.thread_id
+      WHERE t.project_id IS NOT NULL AND (t.machine_id, t.project_id) <> (k.machine_id, k.project_id)
+    UNION SELECT team, l.machine_id, l.project_id, t.machine_id, t.project_id, '' FROM leads l JOIN threads t ON t.thread_id = l.thread_id AND t.machine_id = coalesce(l.thread_machine, l.machine_id)
+      WHERE t.project_id IS NOT NULL AND (t.machine_id, t.project_id) <> (l.machine_id, l.project_id)
+    UNION SELECT team, machine_id, project_id, '', '', lower(repo_key) FROM work_projects
+    ON CONFLICT DO NOTHING;
+  FOREACH source IN ARRAY ARRAY['changes', 'metric_project_repos'] LOOP
+    EXECUTE format('INSERT INTO bot_places (team_id, bot_machine_id, bot_project_id, repo_key) SELECT DISTINCT $1, machine_id, project_id, %s FROM %I ON CONFLICT DO NOTHING', names, source) USING team;
+  END LOOP;
+  -- Work is on record by its bot's id too, on whichever computer it ran.
+  known := ARRAY(SELECT folder FROM bot_places UNION SELECT project_id FROM projects UNION SELECT project_id FROM project_erases
+    UNION SELECT project_id FROM leads UNION SELECT project_id FROM workstreams UNION SELECT project_id FROM tasks);
+  -- Each folder of the kept tables once, by their index: they are the largest there are.
+  FOREACH source IN ARRAY ARRAY['threads', 'events', 'time_spans', 'time_project_hours', 'time_project_days'] LOOP
+    FOR place IN EXECUTE format($q$
+      WITH RECURSIVE f(m, p) AS (
+        (SELECT machine_id, project_id FROM %1$I WHERE team_id = $1 AND machine_id IS NOT NULL AND project_id IS NOT NULL ORDER BY machine_id, project_id LIMIT 1)
+        UNION ALL SELECT n.machine_id, n.project_id FROM f, LATERAL (
+          SELECT machine_id, project_id FROM %1$I WHERE team_id = $1 AND project_id IS NOT NULL AND (machine_id, project_id) > (f.m, f.p) ORDER BY machine_id, project_id LIMIT 1) n)
+      SELECT m, p FROM f WHERE p <> ''$q$, source) USING team LOOP
+      INSERT INTO bot_places (team_id, bot_machine_id, bot_project_id, machine_id, folder)
+        SELECT team, '', '', place.m, place.p WHERE place.p <> ALL (known) ON CONFLICT DO NOTHING;
+    END LOOP;
+  END LOOP;
+  EXECUTE format($q$INSERT INTO bot_places (team_id, bot_machine_id, bot_project_id, repo_key) SELECT $1, '', '', repo FROM (
+      SELECT %s AS repo FROM metric_repos UNION SELECT lower(repo_key) FROM landings UNION SELECT lower(repo_key) FROM work_claims) known
+    WHERE repo NOT IN (SELECT repo_key FROM bot_places) ON CONFLICT DO NOTHING$q$, names) USING team;
+  PERFORM set_config('fleetd.team', was, true), set_config('fleetd.hidden', hid, true);
+END
+$$;
+-- step
+DO $$
+DECLARE
+  team uuid;
+BEGIN
+  FOREACH team IN ARRAY ARRAY(SELECT team_id FROM teams) LOOP
+    PERFORM fleetd_bot_places_found(team);
+    COMMIT;
+  END LOOP;
+END
+$$;
+
 -- step: what else the hidden bots are found by, beside `<machine>/<bot>`
--- `<machine>/<folder>`: a folder none but hidden bots work in: their repositories' checkouts, on any computer.
+-- `<machine>/<folder>`: a folder none but hidden bots work or worked in: their repositories' checkouts, on any computer.
 -- `<folder>`: such a folder, or a hidden bot, where no other computer has one of that id which a seen bot works in.
--- `~<folder>`: an id that is both. Its computers where a seen bot works in it are in it: true when none but seen bots do,
--- false when the folder is a seen bot's own and a hidden one works there too. `''` is among them when no hidden bot has
--- that id itself. For any other computer the folder says nothing, and the work must (`fleetd_work_seen`).
--- `repo:<name>`: a repository none but hidden bots work on, by its key and, on GitHub, by its name.
+-- `~<folder>`: an id that is both. Its computers where a seen bot works in it are in it: true when none but seen bots
+-- ever did, false when the folder is a seen bot's own and a hidden one works or worked there too. `''` is among them when
+-- no hidden bot has that id itself. For any other computer the folder says nothing, and the work must (`fleetd_work_seen`).
+-- `repo:<name>`: a repository a hidden bot works or worked on and no seen one does now, by its key and, on GitHub, its name.
+-- `/`: what is of no bot anybody can tell.
 -- It reads its tables under their own rules, as one who sees every bot: the setting is the caller's again after it.
 CREATE OR REPLACE FUNCTION fleetd_hidden_places(team uuid, bots text[]) RETURNS jsonb LANGUAGE plpgsql STABLE AS $$
 DECLARE
   was text := coalesce(current_setting('fleetd.hidden', true), '');
+  there text[];
   places jsonb;
 BEGIN
   PERFORM set_config('fleetd.hidden', '{}', true);
-  WITH said (machine, folder, bot, repo) AS MATERIALIZED (
-    SELECT checkout_machine_id, checkout_project_id, machine_id || '/' || project_id, lower(repo_key) FROM repos WHERE team_id = team
-    UNION ALL SELECT run_machine_id, node_project_id, bot_machine_id || '/' || bot_project_id, NULL FROM project_checkouts WHERE team_id = team
-    UNION ALL SELECT machine_id, project_id, machine_id || '/' || project_id, NULL FROM projects WHERE team_id = team
-    UNION ALL SELECT split_part(b, '/', 1), substr(b, strpos(b, '/') + 1), b, NULL FROM unnest(bots) b),
-  -- A checkout another bot holds is on record as a project of its own too. That is no bot, unless it has worked as one.
+  there := ARRAY(SELECT machine_id || '/' || project_id FROM projects WHERE team_id = team);
+  WITH said (machine, folder, bot, repo, own, now) AS MATERIALIZED (
+    SELECT machine, folder, bot, repo, bot = machine || '/' || folder, now FROM (
+      SELECT checkout_machine_id, checkout_project_id, machine_id || '/' || project_id, lower(repo_key), true FROM repos WHERE team_id = team
+      UNION ALL SELECT run_machine_id, node_project_id, bot_machine_id || '/' || bot_project_id, NULL, true FROM project_checkouts WHERE team_id = team
+      UNION ALL SELECT machine_id, folder, bot_machine_id || '/' || bot_project_id, nullif(repo_key, ''), false FROM bot_places WHERE team_id = team
+      UNION ALL SELECT split_part(b, '/', 1), substr(b, strpos(b, '/') + 1), b, NULL, true FROM unnest(bots) b
+      UNION ALL SELECT split_part(b, '/', 1), substr(b, strpos(b, '/') + 1), b, NULL, true FROM unnest(there) b) x (machine, folder, bot, repo, now)),
+  -- A checkout another bot holds is on record as a project of its own too. That is no bot, and what it is said to do is
+  -- its holders', unless it has worked as one, or stands alone: a bot of its own computer let it go, and is still there.
+  lent AS (
+    SELECT machine, folder, machine || '/' || folder AS bot FROM said s
+    WHERE folder <> '' AND (machine || '/' || folder) <> ALL (bots) GROUP BY 1, 2
+    HAVING bool_or(own) AND bool_or(NOT own)
+      AND NOT (machine || '/' || folder = ANY (there)
+        AND NOT bool_or(NOT own AND (now OR bot <> '/' AND NOT (starts_with(bot, machine || '/') AND bot = ANY (there)))))
+      AND NOT EXISTS (SELECT 1 FROM leads l WHERE l.team_id = team AND l.machine_id = s.machine AND l.project_id = s.folder)
+      AND NOT EXISTS (SELECT 1 FROM workstreams w WHERE w.team_id = team AND w.machine_id = s.machine AND w.project_id = s.folder)),
   held AS MATERIALIZED (
-    SELECT machine, folder, repo, bot <> ALL (bots) AS seen, bot = machine || '/' || folder AS own FROM said s
-    WHERE bot <> machine || '/' || folder OR bot = ANY (bots)
-      OR NOT EXISTS (SELECT 1 FROM repos r WHERE r.team_id = team AND r.checkout_machine_id = s.machine AND r.checkout_project_id = s.folder
-        AND (r.machine_id, r.project_id) IS DISTINCT FROM (s.machine, s.folder))
-      OR EXISTS (SELECT 1 FROM leads l WHERE l.team_id = team AND l.machine_id = s.machine AND l.project_id = s.folder)
-      OR EXISTS (SELECT 1 FROM workstreams w WHERE w.team_id = team AND w.machine_id = s.machine AND w.project_id = s.folder)),
-  folders AS (SELECT machine, folder, bool_and(seen) AS all_seen, bool_or(seen) AS any_seen, bool_or(seen AND own) AS own_seen, bool_or(own AND NOT seen) AS is_hidden FROM held GROUP BY 1, 2),
+    SELECT s.machine, s.folder, s.repo, s.now, s.own AND l.bot IS NULL AS own, coalesce(h.bot, s.bot) <> ALL (bots || '/'::text) AS seen
+    FROM said s LEFT JOIN lent l ON l.bot = s.bot LEFT JOIN said h ON h.machine = l.machine AND h.folder = l.folder AND NOT h.own),
+  folders AS (
+    SELECT machine, folder, bool_and(seen) AS all_seen, bool_or(seen) AS any_seen, bool_or(seen AND own) AS own_seen, bool_or(own AND NOT seen) AS is_hidden
+    FROM held WHERE folder <> '' GROUP BY 1, 2),
   ids AS (
     SELECT folder, bool_or(any_seen) AS shared,
       coalesce(jsonb_object_agg(machine, all_seen) FILTER (WHERE all_seen OR own_seen), '{}') || CASE WHEN bool_or(is_hidden) THEN '{}' ELSE '{"": true}'::jsonb END AS seen
     FROM folders GROUP BY 1 HAVING NOT bool_and(all_seen)),
-  names AS (SELECT repo FROM held WHERE repo IS NOT NULL GROUP BY 1 HAVING NOT bool_or(seen))
+  names AS (SELECT repo FROM held WHERE repo IS NOT NULL GROUP BY 1 HAVING bool_or(NOT seen) AND NOT bool_or(seen AND now))
   SELECT coalesce(jsonb_object_agg(k, v), '{}') INTO places FROM (
-    SELECT unnest(bots) AS k, 'true'::jsonb AS v
+    SELECT unnest(bots || '/'::text) AS k, 'true'::jsonb AS v
     UNION ALL SELECT machine || '/' || folder, 'true' FROM folders WHERE NOT any_seen
     UNION ALL SELECT folder, 'true' FROM ids WHERE NOT shared
     UNION ALL SELECT '~' || folder, seen FROM ids WHERE shared
@@ -333,7 +476,7 @@ BEGIN
       time_orders train_watches trains usage_facts usage_facts_daily usage_tokens vault_imports vault_items
       vault_shares work_projects workstreams',
      $r$(({hidden} ? ((machine_id || '/'::text) || project_id)) IS NOT TRUE)$r$),
-    ('lead_orphans lead_unsent_messages project_checkouts',
+    ('bot_places lead_orphans lead_unsent_messages project_checkouts',
      $r$(({hidden} ? ((bot_machine_id || '/'::text) || bot_project_id)) IS NOT TRUE)$r$),
     ('machine_runs personal_computer_runs',
      $r$(({hidden} ? ((bot_machine || '/'::text) || project_id)) IS NOT TRUE)$r$),

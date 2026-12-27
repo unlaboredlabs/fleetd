@@ -127,7 +127,7 @@ export const RULES: Record<string, RowRule> = {
      usage_facts usage_facts_daily usage_tokens vault_imports vault_items vault_shares work_projects workstreams`,
     own,
   ),
-  ...each("lead_orphans lead_unsent_messages project_checkouts", bot("bot_machine_id", "bot_project_id")),
+  ...each("bot_places lead_orphans lead_unsent_messages project_checkouts", bot("bot_machine_id", "bot_project_id")),
   ...each("machine_runs personal_computer_runs", bot("bot_machine")),
   project_asks: all(bot("from_machine_id", "from_project_id"), bot("to_machine_id", "to_project_id")),
   // Its bot, and the one that read something of it.

@@ -161,7 +161,7 @@ test("a repository is hidden while only hidden bots work on it, and what ran in 
     await tx`insert into workstreams (n, machine_id, project_id, state, data) values (2, 'm1', 'open', 'open', '{}')`;
   });
   const [keys] = await viewing(byPerson(bob), () => service.one(b, (tx) => tx<{ hidden: string }[]>`select current_setting('fleetd.hidden') as hidden`));
-  expect(Object.keys(JSON.parse(keys!.hidden)).sort()).toEqual(["hr", "m1/hr", "m1/more", "m1/own-folder", "more", "own-folder", "repo:acme/payroll", "repo:github.com/acme/payroll", "repo:gitlab.example.com/acme/more/pay", "~docs-folder"]);
+  expect(Object.keys(JSON.parse(keys!.hidden)).sort()).toEqual(["/", "hr", "m1/hr", "m1/more", "m1/own-folder", "more", "own-folder", "repo:acme/payroll", "repo:github.com/acme/payroll", "repo:gitlab.example.com/acme/more/pay", "~docs-folder"]);
   const threads = async (who: Viewer | undefined) => (await viewing(who, () => service.one(b, (tx) => tx<{ thread_id: string }[]>`select thread_id from threads order by 1`))).map((row) => row.thread_id);
   expect(await threads(byPerson(bob))).toEqual(["open-agent", "open-chat", "open-lead"]);
   expect((await threads(byPerson(ann))).length).toBe(7);
