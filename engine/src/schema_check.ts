@@ -243,7 +243,7 @@ export async function schemaProblems(sql: SQL, role: string, lists: Lists): Prom
     if (look) {
       if (!f.ids) say("answers more than team ids");
     } else if (!f.body.includes(`team_id = ${TEAM_SETTING}`)) say("doesn't take the team from fleetd.team");
-    else if (lists.rules[tables[0]!]?.class !== "team" && !f.body.includes("current_setting('fleetd.hidden')")) say("doesn't leave out the bots in fleetd.hidden");
+    else if (lists.rules[tables[0]!]?.class !== "team" && !f.body.includes("(select fleetd_none_hidden()) or ((select current_setting('fleetd.hidden')::jsonb) ? ")) say("doesn't leave out the bots in fleetd.hidden");
     for (const table of tables) if (!f.body.includes(table)) say(`doesn't read ${table}`);
   }
   for (const [table, r] of Object.entries(lists.ownerReads)) {

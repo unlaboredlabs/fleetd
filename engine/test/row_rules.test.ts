@@ -2,12 +2,16 @@
 // a row of a limited bot for one who doesn't see it, whoever that is, and a transaction that doesn't say who is looking
 // gets an error and not a row.
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { randomBytes } from "node:crypto";
 import type { PersonId, ProjectRef } from "fleetd/contracts";
 import { SQL } from "bun";
 import { connect, type Db, type Tx } from "../src/db.ts";
 import { RULES } from "../src/row_rules.ts";
+import { rowRules, UNSAID } from "../src/row_rules_switch.ts";
 import { byBot, byConnector, byPerson, bySystem, type Viewer, viewing } from "../src/viewer.ts";
-import { asTeam, database, team, type TestDb } from "./harness.ts";
+import { migrate, SERVICE_ROLE } from "../src/migrate.ts";
+import { schemaProblems, SHARED } from "../src/schema_check.ts";
+import { asTeam, database, MIGRATIONS, team, type TestDb } from "./harness.ts";
 import { fillRows } from "./limited_rows.ts";
 
 let db: TestDb;
@@ -109,7 +113,7 @@ test("a transaction of a team that says nothing of who is looking is an error on
           return await tx.unsafe(`select 1 from "${table}"`);
         })
         .then((rows) => `${rows.length} rows`, (error: Error) => error.message);
-      if (!/^unrecognized configuration parameter "fleetd\.hidden"$|^invalid input syntax for type json$/.test(outcome) && !(table === "time_days" && round === "used" && outcome === "0 rows")) failing.push(`${round} ${table}: ${outcome}`);
+      if (!outcome.includes(UNSAID)) failing.push(`${round} ${table}: ${outcome}`);
     }
     // A setting of a transaction leaves an empty one behind on its connection.
     await bare.begin(async (tx) => await tx`select set_config('fleetd.hidden', '{}', true)`);
@@ -176,4 +180,93 @@ test("the searches find nothing of a limited bot, though they read their words a
   };
   for (const [, who] of ON) expect(await seen(who)).toEqual({ chat: 1, counted: 1, across: 2, docs: 2, best: 2 });
   for (const [, who] of OFF) expect(await seen(who)).toEqual({ chat: 0, counted: 0, across: 1, docs: 1, best: 1 });
+});
+
+test("what the database does by itself reaches a bot its statement's viewer doesn't see, and leaves the viewer as it was", async () => {
+  const c = await team(db, "c");
+  await service.transaction(c, people);
+  const left = async () => (await viewing(bySystem("this test"), () => service.one(c, (tx) => tx<{ task_id: string }[]>`select task_id from task_questions`))).map((row) => row.task_id);
+  await viewing(bySystem("this test"), () =>
+    service.transaction(c, async (tx) => {
+      await tx`insert into automations (automation_id, machine_id, project_id, created_by, data) values ('A1', 'm1', 'hr', 'ann', '{"mail": {}}')`;
+      await tx`insert into tasks (n, machine_id, project_id, workstream_id, state, data) values (1, 'm1', 'open', 'W1', 'running', '{}')`;
+      await tx`insert into task_questions (task_id, question_id, asked_ms, question) values ('T1', 'q', 1, 'which?')`;
+    }),
+  );
+  await viewing(byPerson(bob), () =>
+    service.transaction(c, async (tx) => {
+      const hidden = async () => (await tx<{ hidden: string }[]>`select current_setting('fleetd.hidden') as hidden`)[0]!.hidden;
+      const before = await hidden();
+      expect(before).toContain("m1/hr");
+      // A bot put away has every bot's automations look for their mail again; here only the limited one has any.
+      await tx`insert into project_settings (machine_id, project_id, archived_ms) values ('m1', 'open', 1)`;
+      expect((await tx`select 1 from jobs where kind = 'automations.mail_match'`).length).toBe(1);
+      // Its question goes with the agent, though nothing says any more whose it was.
+      await tx`delete from tasks where n = 1`;
+      expect(await hidden()).toBe(before);
+      await tx`select fleetd_push_behind_of(array[${c}]::uuid[])`;
+      expect(await hidden()).toBe(before);
+    }),
+  );
+  expect(await left()).toEqual([]);
+});
+
+test("off is refused while a bot is limited; then it is at once, for a read that says nothing too, and on again as it was", async () => {
+  const other = await database();
+  const on = connect(other.pooledUrl, { max: 1, prepare: true });
+  const quiet = new SQL({ url: other.directUrl, max: 1 });
+  try {
+    const t = await team(other, "a");
+    const limit = () => on.transaction(t, async (tx) => tx`insert into bot_limits (machine_id, project_id, limited_by, limited_ms) values ('m1', 'hr', 'ann', 1)`);
+    const read = () => quiet.begin(async (tx) => {
+      await tx`select set_config('fleetd.team', ${t}, true)`;
+      return (await tx`select 1 from projects`).length;
+    }).catch((error: Error) => error.message);
+    const bodies = () => other.admin<{ body: string }[]>`select proname, prosrc as body, provolatile, proparallel, proconfig from pg_proc where proname = 'fleetd_none_hidden'`;
+    const made = await bodies();
+    await on.transaction(t, async (tx) => tx`insert into projects (machine_id, project_id, search, last_activity_at, data) values ('m1', 'hr', '', '', '{}')`);
+    await limit();
+    await expect(rowRules(other.adminUrl, "off")).rejects.toThrow("a bot is limited");
+    expect(await rowRules(other.adminUrl)).toBe("on");
+    await on.transaction(t, async (tx) => tx`delete from bot_limits`);
+    // The same prepared statements on the same connections before, between and after.
+    for (let i = 0; i < 8; i++) expect(await read()).toContain(UNSAID);
+    expect(await rowRules(other.adminUrl, "off")).toBe("off");
+    expect(await read()).toBe(1);
+    await expect(limit()).rejects.toThrow("the row rules are off");
+    expect(await rowRules(other.adminUrl, "on")).toBe("on");
+    expect(await read()).toContain(UNSAID);
+    expect(await bodies()).toEqual(made);
+    await limit();
+    expect((await on.one(t, (tx) => tx`select 1 from projects`)).length).toBe(0);
+  } finally {
+    await Promise.all([on.close(), quiet.close()]);
+    await other.drop();
+  }
+});
+
+test("the role that owns the tables needs no superuser's rights to make the rules, and switches them", async () => {
+  const name = `fleetd_owned_${randomBytes(6).toString("hex")}`;
+  const password = randomBytes(12).toString("hex");
+  await db.admin.unsafe(`CREATE ROLE ${name} LOGIN NOSUPERUSER NOBYPASSRLS CREATEROLE PASSWORD '${password}'`);
+  await db.admin.unsafe(`CREATE DATABASE ${name} OWNER ${name}`);
+  const url = new URL(db.adminUrl);
+  Object.assign(url, { username: name, password, pathname: `/${name}` });
+  const admin = new SQL({ url: Object.assign(new URL(db.adminUrl), { pathname: `/${name}` }).href, max: 1 });
+  try {
+    await admin.unsafe(`ALTER SCHEMA public OWNER TO ${name}`);
+    await migrate(url.href, undefined, MIGRATIONS);
+    expect(await schemaProblems(admin, SERVICE_ROLE, SHARED)).toEqual([]);
+    expect([await rowRules(url.href, "off"), await rowRules(url.href, "on")]).toEqual(["off", "on"]);
+    const [row] = await admin<{ id: string }[]>`insert into teams (name) values ('a') returning team_id as id`;
+    await admin.begin(async (tx) => {
+      await tx`select set_config('fleetd.team', ${row!.id}, true)`;
+      await tx`insert into bot_limits (machine_id, project_id, limited_by, limited_ms) values ('m1', 'hr', 'ann', 1)`;
+    });
+    await expect(rowRules(url.href, "off")).rejects.toThrow("a bot is limited");
+  } finally {
+    await admin.close();
+    await db.admin.unsafe(`DROP DATABASE ${name} WITH (FORCE)`);
+    await db.admin.unsafe(`DROP ROLE ${name}`);
+  }
 });

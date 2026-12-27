@@ -13,6 +13,39 @@ CREATE OR REPLACE FUNCTION fleetd_number(id text) RETURNS bigint LANGUAGE sql IM
   SELECT CASE WHEN id ~ '^[A-Z][0-9]{1,18}$' THEN substr(id, 2)::bigint END
 $$;
 
+-- step: whether the viewer sees every bot, which each rule asks first, once a statement
+-- What the transaction didn't say is an error with a name of its own, and never "none": a setting that was never set, or
+-- the empty one a transaction leaves behind on its connection. Nothing is set on the function, so Postgres puts its body in
+-- the statement's place of it. ../src/row_rules_switch.ts is what replaces it.
+CREATE OR REPLACE FUNCTION fleetd_none_hidden() RETURNS boolean LANGUAGE sql STABLE PARALLEL SAFE AS $$
+  SELECT coalesce(nullif(current_setting('fleetd.hidden', true), ''), current_setting('fleetd.hidden is missing')) = '{}'
+$$;
+
+-- step: whether the rules are on: a transaction that hides a bot is told so
+CREATE OR REPLACE FUNCTION fleetd_row_rules_on() RETURNS boolean LANGUAGE plpgsql STABLE AS $$
+DECLARE
+  was text := coalesce(current_setting('fleetd.hidden', true), '');
+  rules boolean;
+BEGIN
+  PERFORM set_config('fleetd.hidden', '{"a/b":true}', true);
+  rules := NOT fleetd_none_hidden();
+  PERFORM set_config('fleetd.hidden', was, true);
+  RETURN rules;
+END
+$$;
+
+-- step: no bot is limited while the rules are off: nothing would hold the limit
+CREATE OR REPLACE FUNCTION bot_limits_need_rules() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NOT fleetd_row_rules_on() THEN
+    RAISE EXCEPTION 'the row rules are off: no bot can be limited until they are on again';
+  END IF;
+  RETURN NULL;
+END
+$$;
+-- step
+CREATE OR REPLACE TRIGGER bot_limits_need_rules BEFORE INSERT ON bot_limits FOR EACH STATEMENT EXECUTE FUNCTION bot_limits_need_rules();
+
 -- step: whether the viewer sees the agent or lead of a session, an agent, or an order, by whichever is given
 -- Each is looked up under its own table's rule. A function, so that a statement on a table whose rule asks it only for a
 -- folder two bots share plans none of these lookups.
@@ -26,17 +59,25 @@ $$;
 -- `~<folder>`: a folder that a bot the viewer sees works in as well, so the folder alone says nothing.
 -- `repo:<name>`: a repository none but hidden bots work on, by its key and, on GitHub, by its name.
 -- It reads `repos` under that table's own rule, as one who sees every bot: the setting is the caller's again after it.
-CREATE OR REPLACE FUNCTION fleetd_hidden_places(team uuid, bots text[]) RETURNS jsonb LANGUAGE sql STABLE SET fleetd.hidden TO '{}' AS $$
+CREATE OR REPLACE FUNCTION fleetd_hidden_places(team uuid, bots text[]) RETURNS jsonb LANGUAGE plpgsql STABLE AS $$
+DECLARE
+  was text := coalesce(current_setting('fleetd.hidden', true), '');
+  places jsonb;
+BEGIN
+  PERFORM set_config('fleetd.hidden', '{}', true);
   WITH held AS MATERIALIZED (
     SELECT checkout_project_id AS folder, lower(repo_key) AS repo, machine_id || '/' || project_id <> ALL (bots) AS open FROM repos WHERE team_id = team),
   folders AS (SELECT folder, bool_or(open) AS shared FROM held GROUP BY 1 HAVING NOT bool_and(open)),
   names AS (SELECT repo FROM held WHERE repo IS NOT NULL GROUP BY 1 HAVING NOT bool_or(open))
-  SELECT coalesce(jsonb_object_agg(k, true), '{}') FROM (
+  SELECT coalesce(jsonb_object_agg(k, true), '{}') INTO places FROM (
     SELECT unnest(bots) AS k
     UNION ALL SELECT substr(b, strpos(b, '/') + 1) FROM unnest(bots) b
     UNION ALL SELECT CASE WHEN shared THEN '~' ELSE '' END || folder FROM folders
     UNION ALL SELECT 'repo:' || repo FROM names
-    UNION ALL SELECT 'repo:' || substr(repo, 12) FROM names WHERE starts_with(repo, 'github.com/')) keys
+    UNION ALL SELECT 'repo:' || substr(repo, 12) FROM names WHERE starts_with(repo, 'github.com/')) keys;
+  PERFORM set_config('fleetd.hidden', was, true);
+  RETURN places;
+END
 $$;
 
 -- step
@@ -100,7 +141,7 @@ CREATE OR REPLACE FUNCTION fleetd_chat_find(machine text, project text, q tsquer
   select hits.n from (
     select w.team_id, w.n, w.seq + 0 as ord from chat_find_words w
     where w.team_id = (nullif(current_setting('fleetd.team', true), ''))::uuid
-      and ((select current_setting('fleetd.hidden')) = '{}' or ((select current_setting('fleetd.hidden')::jsonb) ? (w.machine_id || '/' || w.project_id)) is not true)
+      and ((select fleetd_none_hidden()) or ((select current_setting('fleetd.hidden')::jsonb) ? (w.machine_id || '/' || w.project_id)) is not true)
       and w.machine_id = machine and w.project_id = project and w.seq < before and w.created_ms >= since and w.created_ms < until and w.fts @@ q
     order by ord desc offset 0
   ) hits where not exists (
@@ -125,7 +166,7 @@ CREATE OR REPLACE FUNCTION fleetd_chat_find_count(machine text, project text, q 
     select 1 from chat_find_words w
     join chat_messages m on m.team_id = w.team_id and m.n = w.n
     where w.team_id = (nullif(current_setting('fleetd.team', true), ''))::uuid
-      and ((select current_setting('fleetd.hidden')) = '{}' or ((select current_setting('fleetd.hidden')::jsonb) ? (w.machine_id || '/' || w.project_id)) is not true)
+      and ((select fleetd_none_hidden()) or ((select current_setting('fleetd.hidden')::jsonb) ? (w.machine_id || '/' || w.project_id)) is not true)
       and w.machine_id = machine and w.project_id = project and w.seq < before and w.created_ms >= since and w.created_ms < until and w.fts @@ q
       and (case
         when m.data -> 'item' is not null and m.data -> 'item' <> 'null'::jsonb then m.data #>> '{item,state}' = 'open'
@@ -141,7 +182,7 @@ CREATE OR REPLACE FUNCTION fleetd_chat_find_across(machines text[], projects tex
   select hits.n from (
     select w.team_id, w.n, w.n + 0 as ord from chat_find_words w
     where w.team_id = (nullif(current_setting('fleetd.team', true), ''))::uuid
-      and ((select current_setting('fleetd.hidden')) = '{}' or ((select current_setting('fleetd.hidden')::jsonb) ? (w.machine_id || '/' || w.project_id)) is not true) and w.n < before and w.fts @@ q
+      and ((select fleetd_none_hidden()) or ((select current_setting('fleetd.hidden')::jsonb) ? (w.machine_id || '/' || w.project_id)) is not true) and w.n < before and w.fts @@ q
       and (w.machine_id, w.project_id) in (select b.m, b.p from unnest(machines, projects) as b(m, p))
     order by ord desc offset 0
   ) hits where not exists (
@@ -164,7 +205,7 @@ $$;
 CREATE OR REPLACE FUNCTION fleetd_doc_find(bots text[], of text, q tsquery, title_q tsquery, lim integer) RETURNS TABLE(machine_id text, project_id text, key text, version bigint) LANGUAGE sql STABLE SECURITY DEFINER SET search_path TO 'public', 'pg_temp' SET plan_cache_mode TO 'force_custom_plan' SET enable_seqscan TO 'off' AS $$
   select d.machine_id, d.project_id, d.key, d.version from doc_find_words d
     where d.team_id = (nullif(current_setting('fleetd.team', true), ''))::uuid
-      and ((select current_setting('fleetd.hidden')) = '{}' or ((select current_setting('fleetd.hidden')::jsonb) ? (d.machine_id || '/' || d.project_id)) is not true) and d.kind = of and d.fts @@ q
+      and ((select fleetd_none_hidden()) or ((select current_setting('fleetd.hidden')::jsonb) ? (d.machine_id || '/' || d.project_id)) is not true) and d.kind = of and d.fts @@ q
       and d.machine_id || '/' || d.project_id = any (bots)
     order by d.titled @@ title_q desc, d.at_ms desc, d.key limit lim
 $$;
@@ -172,24 +213,62 @@ $$;
 CREATE OR REPLACE FUNCTION fleetd_doc_find_best(bots text[], near text, of text, q tsquery, exact_q tsquery, title_q tsquery, lim integer) RETURNS TABLE(machine_id text, project_id text, key text, version bigint) LANGUAGE sql STABLE SECURITY DEFINER SET search_path TO 'public', 'pg_temp' SET plan_cache_mode TO 'force_custom_plan' SET enable_seqscan TO 'off' AS $$
   select d.machine_id, d.project_id, d.key, d.version from doc_find_words d
     where d.team_id = (nullif(current_setting('fleetd.team', true), ''))::uuid
-      and ((select current_setting('fleetd.hidden')) = '{}' or ((select current_setting('fleetd.hidden')::jsonb) ? (d.machine_id || '/' || d.project_id)) is not true) and d.kind = of and d.fts @@ q
+      and ((select fleetd_none_hidden()) or ((select current_setting('fleetd.hidden')::jsonb) ? (d.machine_id || '/' || d.project_id)) is not true) and d.kind = of and d.fts @@ q
       and d.machine_id || '/' || d.project_id = any (bots)
     order by coalesce(d.titled @@ exact_q, false) desc, coalesce(d.fts @@ exact_q, false) desc, d.titled @@ title_q desc,
       d.machine_id || '/' || d.project_id = near desc, d.at_ms desc, d.key limit lim
 $$;
 
--- step: what the database does by itself is the whole workspace's work, whoever's statement it follows
-ALTER FUNCTION mail_match_soon() SET fleetd.hidden TO '{}';
+-- step: what the database does by itself is the whole workspace's work, whoever's statement it follows: it sees every bot,
+-- and the setting is the statement's again after it (said in the body: only a superuser may set it on a function)
+CREATE OR REPLACE FUNCTION mail_match_soon() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  was text := coalesce(current_setting('fleetd.hidden', true), '');
+  t uuid := coalesce(NEW.team_id, OLD.team_id);
+BEGIN
+  PERFORM set_config('fleetd.hidden', '{}', true);
+  IF EXISTS (SELECT 1 FROM teams WHERE team_id = t)
+    AND EXISTS (SELECT 1 FROM automations WHERE team_id = t AND data ? 'mail')
+    AND NOT EXISTS (SELECT 1 FROM jobs WHERE team_id = t AND kind = 'automations.mail_match' AND claim IS NULL AND due_at <= now()) THEN
+    INSERT INTO jobs (team_id, kind, data) VALUES (t, 'automations.mail_match', '{}'::jsonb);
+  END IF;
+  PERFORM set_config('fleetd.hidden', was, true);
+  RETURN NULL;
+END $$;
 -- step
-ALTER FUNCTION forget_task_questions() SET fleetd.hidden TO '{}';
+CREATE OR REPLACE FUNCTION forget_task_questions() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  was text := coalesce(current_setting('fleetd.hidden', true), '');
+BEGIN
+  PERFORM set_config('fleetd.hidden', '{}', true);
+  DELETE FROM task_questions WHERE team_id = OLD.team_id AND task_id = 'T' || OLD.n;
+  PERFORM set_config('fleetd.hidden', was, true);
+  RETURN NULL;
+END $$;
 -- step
-ALTER FUNCTION fleetd_push_behind_of(uuid[]) SET fleetd.hidden TO '{}';
+CREATE OR REPLACE FUNCTION fleetd_push_behind_of(running uuid[]) RETURNS SETOF uuid LANGUAGE plpgsql AS $$
+DECLARE
+  was text := coalesce(current_setting('fleetd.team', true), '');
+  hid text := coalesce(current_setting('fleetd.hidden', true), '');
+  t uuid;
+BEGIN
+  PERFORM set_config('fleetd.hidden', '{}', true);
+  FOR t IN SELECT team_id FROM team_awake WHERE until > now() UNION SELECT unnest(running) LOOP
+    PERFORM set_config('fleetd.team', t::text, true);
+    IF EXISTS (SELECT 1 FROM push_devices)
+       AND EXISTS (SELECT 1 FROM push_follow f WHERE f.seq < (SELECT max(seq) FROM events)) THEN
+      RETURN NEXT t;
+    END IF;
+  END LOOP;
+  PERFORM set_config('fleetd.team', was, true);
+  PERFORM set_config('fleetd.hidden', hid, true);
+END $$;
 
 -- step: the rule on each table, one a transaction. A table that is busy is let go after 200 ms and tried again, so
 -- nobody waits behind this for longer than that.
 DO $do$
 DECLARE
-  none constant text := $r$(SELECT current_setting('fleetd.hidden') = '{}')$r$;
+  none constant text := $r$(SELECT fleetd_none_hidden())$r$;
   hidden constant text := $r$(SELECT current_setting('fleetd.hidden')::jsonb)$r$;
   own constant text := $r$team_id = (nullif(current_setting('fleetd.team', true), ''))::uuid$r$;
   names text[];

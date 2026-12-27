@@ -17,9 +17,9 @@
 export type RowRule = { readonly class: "bot" | "through"; readonly sql: (table: string) => string } | { readonly class: "team"; readonly why: string };
 type Seen = Extract<RowRule, { sql: unknown }>;
 
-// The hidden bots, read once a statement (an init plan) and not once a row. No `true` for a missing setting: a
-// transaction that says none is an error, never one that sees all.
-const NONE = "(SELECT (current_setting('fleetd.hidden'::text) = '{}'::text))";
+// The hidden bots, read once a statement (an init plan) and not once a row. A transaction that doesn't say them is an
+// error, never one that sees all: that is `fleetd_none_hidden`'s, which comes first.
+const NONE = "(SELECT fleetd_none_hidden() AS fleetd_none_hidden)";
 const HIDDEN = "(SELECT (current_setting('fleetd.hidden'::text))::jsonb AS current_setting)";
 const TEAM = "(team_id = (NULLIF(current_setting('fleetd.team'::text, true), ''::text))::uuid)";
 
