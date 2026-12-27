@@ -58,6 +58,9 @@ test("the @ list has a limited bot's own people, and no bot hidden from whoever 
   expect(await list(BOB, "open")).toEqual({ bots: ["hr"], people: [ANN, BOB, CAT, OWNER] });
   expect(await list(ANN, "hr")).toEqual({ bots: ["open", "pay"], people: [ANN, BOB] });
   expect(await list(ANN, "pay")).toEqual({ bots: ["hr", "open"], people: [ANN, OWNER] });
+  // Asked for a bot hidden from them, as for one that doesn't exist.
+  expect((await refusal(list(CAT, "hr"))).replaceAll("hr", "nowhere")).toBe(await refusal(list(CAT, "nowhere")));
+  expect(await refusal(list(CAT, "hr"))).toStartWith("not_found: ");
   const sees = (id: PersonId) => as(all, (tx) => Promise.all(["open", "hr", "pay", "none"].map((bot) => personCanSee(tx, id, ref(bot)))));
   expect([await sees(ANN), await sees(CAT), await sees(OWNER)]).toEqual([[true, true, true, false], [true, false, false, false], [true, false, true, false]]);
 });

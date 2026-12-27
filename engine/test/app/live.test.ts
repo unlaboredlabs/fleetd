@@ -7,6 +7,7 @@ import type { AppChannel } from "../../src/app/channel.ts";
 import { eventsList, eventsWait, Waits } from "../../src/app/events_tools.ts";
 import { connect, type Db } from "../../src/db.ts";
 import { BOT_OR_WORKSPACE, BY_THREAD, missingBots, NO_BOT } from "../../src/event_bots.ts";
+import { hiddenHere } from "../../src/hidden.ts";
 import { sha256, verifyIn } from "../../src/keys/index.ts";
 import { byPerson, bySystem, viewing } from "../../src/viewer.ts";
 import { database, team, type TestDb } from "../harness.ts";
@@ -291,6 +292,57 @@ test("an app that signs in as someone else while a call and a snapshot are under
   expect(summaries(socket)).toEqual(["open"]);
 });
 
+test("a snapshot being cut when a bot is hidden from its reader goes without it, and not at all once someone else signed in", async () => {
+  await own((tx) => limit(tx, ref("secret"), [ANN]));
+  let hold: Promise<void> | undefined;
+  let waits = false;
+  // The next transaction after `hold` is set waits for it: the one that asks whose the snapshot's events are.
+  const slow: Db = {
+    ...service,
+    transaction: async (team, work) => {
+      const held = hold;
+      hold = undefined;
+      waits ||= held !== undefined;
+      await held;
+      return await service.transaction(team, work);
+    },
+  };
+  let go = () => {};
+  const arm = () => {
+    waits = false;
+    hold = new Promise<void>((done) => (go = done));
+  };
+  let armed = false;
+  const waiting = { seq: 1, at: "", type: "task.failed", ...ref("open"), summary: "open" } as HubEvent;
+  const app = channel(slow, clock, {
+    serves: () => true,
+    call: async (_team, _caller, _tool, _input, options) => {
+      options!.onCaller!(await service.transaction(t, options!.verify!));
+      if (armed) arm();
+      armed = false;
+      return { output: { machines: [], projects: [ref("open"), ref("secret")], attention: [waiting], cursor: 0, chats: [] } };
+    },
+  });
+  const bob = await open(app, service, t, bobKey, false);
+  expect(projects(bob)).toEqual(["open"]);
+  const next = async (meanwhile: () => Promise<unknown>) => {
+    bob.frames.length = 0;
+    armed = true;
+    const made = app.message(bob.conn, JSON.stringify({ t: "snapshot" }));
+    await until(() => waits);
+    await meanwhile();
+    go();
+    await made;
+  };
+  await next(async () => {
+    await own((tx) => limit(tx, ref("open"), [ANN]));
+    await app.recheck(t);
+  });
+  expect(bob.snapshots().map((s) => [s.projects, s.attention])).toEqual([[[], []]]);
+  await next(() => app.recheck(t).then(() => app.message(bob.conn, JSON.stringify({ t: "auth", key: annKey }))));
+  expect(bob.snapshots()).toEqual([]);
+});
+
 test("a frame about a bot goes to another instance with the bot's name", async () => {
   const other = "00000000-0000-4000-8000-000000000002";
   await instanceRow(db, other, "http://127.0.0.1:2");
@@ -326,23 +378,34 @@ test("events_wait and events_list leave out a hidden bot, asked for by name too"
       await event(tx, "task.updated", { ...ref(bot), summary: bot });
       await event(tx, "thread.failed", { machineId: "cloud", projectId: `folder-${bot}`, threadId: `task-${bot}`, summary: `${bot}'s thread` });
     }
-    // Another bot's thread in the open one's folder.
+    // Another bot's thread in the open one's folder, and one its task had before it was handed on.
+    await tx`insert into task_threads (machine_id, thread_id, n) select 'm1', 'before-secret', n from tasks where thread_id = 'task-secret'`;
     await event(tx, "thread.failed", { ...ref("open"), threadId: "task-secret", summary: "secret's thread in open" });
+    await event(tx, "thread.failed", { ...ref("open"), threadId: "before-secret", summary: "secret's thread before in open" });
+    await event(tx, "usage.key_fallback", { ...ref("open"), threadId: "task-secret", summary: "secret's key in open" });
+    // A session the open bot's lead had before this one.
+    await event(tx, "thread.completed", { ...ref("open"), threadId: "lead-before", summary: "open's lead before" });
     await event(tx, "decision.recorded", { summary: "everyone's" });
   });
   const got = async (key: string, id: string) => {
     const caller = await verifyIn(service, t, sha256(key), 1, false);
     const wait = await eventsWait(service, new Waits(), t, caller, { cursor: from, timeoutSec: 0 }, clock);
-    const list = (bot: string, more = {}) => viewing(byPerson(id as PersonId), () => service.transaction(t, (tx) => eventsList(tx, caller, { projectRef: ref(bot), ...more })));
+    const list = (bot: string, more = {}) => viewing(byPerson(id as PersonId), () => service.transaction(t, async (tx) => {
+      const before = await hiddenHere(tx);
+      const listed = await eventsList(tx, caller, { projectRef: ref(bot), ...more });
+      // Whose threads they were was looked up past what is hidden, which is hidden again.
+      expect(await hiddenHere(tx)).toEqual(before);
+      return listed;
+    }));
     const says = (events: HubEvent[]) => events.map((e) => e.summary);
     return { wait: says(wait.events), open: says((await list("open")).events), secret: says((await list("secret")).events), typed: says((await list("secret", { types: ["task.updated"], hubWide: true })).events), gone: says((await list("nowhere")).events) };
   };
   expect(await got(annKey, ANN)).toEqual({
-    wait: ["The bot is for chosen people", "open", "open's thread", "secret", "secret's thread", "secret's thread in open", "everyone's"],
-    open: ["secret's thread in open", "open"],
+    wait: ["The bot is for chosen people", "open", "open's thread", "secret", "secret's thread", "secret's thread in open", "secret's thread before in open", "secret's key in open", "open's lead before", "everyone's"],
+    open: ["open's lead before", "secret's key in open", "secret's thread before in open", "secret's thread in open", "open"],
     secret: ["secret", "The bot is for chosen people"],
     typed: ["secret"],
     gone: [],
   });
-  expect(await got(bobKey, BOB)).toEqual({ wait: ["open", "open's thread", "everyone's"], open: ["open"], secret: [], typed: [], gone: [] });
+  expect(await got(bobKey, BOB)).toEqual({ wait: ["open", "open's thread", "open's lead before", "everyone's"], open: ["open's lead before", "open"], secret: [], typed: [], gone: [] });
 });

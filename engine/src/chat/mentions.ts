@@ -23,7 +23,7 @@ import { isoMs } from "fleetd/hub/store/time";
 import type { Clock } from "fleetd/shared/clock";
 import { ToolError } from "fleetd/shared/errors";
 import { allows, append, type Call, type Caller, projectExists, requireRole, together, type Tx, unknownProject } from "../area.ts";
-import { onBot, seen } from "../hidden.ts";
+import { onBot, seen, sees } from "../hidden.ts";
 import { peopleWhoCanSeeMachine, personCanSeeMachine } from "../keys/index.ts";
 
 const same = (a: ProjectRef, b: ProjectRef) => a.machineId === b.machineId && a.projectId === b.projectId;
@@ -208,7 +208,8 @@ export async function announceMention(
 export async function chatMentions({ tx, caller }: Call, input: ChatMentionsInput): Promise<ChatMentionsOutput> {
   const r = input.projectRef;
   requireRole(caller, "read", r.machineId);
-  if (!(await projectExists(tx, r))) throw unknownProject(r);
+  const [there, shown] = await together(projectExists(tx, r), sees(tx, r));
+  if (!there || !shown) throw unknownProject(r);
   const [bots, people] = await together(mentionableBots(tx, caller, r), mentionablePeople(tx, r));
   return { bots, people };
 }

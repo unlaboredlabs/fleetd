@@ -900,14 +900,19 @@ export class AppChannel {
     }
     if (hidden) this.look(conn, caller, hidden, at);
     const read = hidden?.text;
-    // Signed in as someone else meanwhile: this was made for the one before, and the app asks for its own.
-    if (viewerText(byKey(conn.caller as Caller)) !== viewerText(byKey(caller))) return false;
-    // Taken off a bot since: what is newest counts, and `settle` reads again.
-    if (conn.hidden === undefined) {
-      if (!hidden) console.error("app snapshot: what is hidden from its reader wasn't read, so it isn't sent");
-      return false;
-    }
-    const s = await this.without(conn, conn.hidden, status.output as Record<string, unknown>);
+    let s: Record<string, unknown>;
+    let cut: Hidden | undefined;
+    do {
+      // Signed in with another key meanwhile: this was made for the one before, and the app asks for its own.
+      if (conn.closed || conn.keyHash !== hash) return false;
+      cut = conn.hidden;
+      if (cut === undefined) {
+        if (!hidden) console.error("app snapshot: what is hidden from its reader wasn't read, so it isn't sent");
+        return false;
+      }
+      s = await this.without(conn, cut, status.output as Record<string, unknown>);
+      // Taken off a bot since: what is newest counts, and `settle` reads again.
+    } while (conn.keyHash !== hash || conn.hidden?.text !== cut.text);
     this.send(conn, { t: "snapshot", machines: s.machines, projects: s.projects, attention: s.attention, cursor: s.cursor, slots: s.slots, chats: s.chats });
     conn.snapped = read;
     // The apps read the live frame's board over the snapshot's: one pushed before (./slots.ts) gives way to this.
@@ -923,7 +928,7 @@ export class AppChannel {
   private async without(conn: Conn, hidden: Hidden, s: Record<string, unknown>): Promise<Record<string, unknown>> {
     if (hidden.bots.size === 0) return s;
     const attention = (s.attention ?? []) as HubEvent[];
-    const about = attention.length === 0 ? undefined : await viewing(forSockets, () => this.deps.db.transaction(conn.team, (tx) => aboutBots(tx, attention, true)));
+    const about = attention.length === 0 ? undefined : await viewing(forSockets, () => this.deps.db.transaction(conn.team, (tx) => aboutBots(tx, attention)));
     const left = <T extends { projectRef: ProjectRef }>(list: T[] | undefined) => list?.filter((item) => !hidden.bots.has(botKey(item.projectRef)));
     return {
       ...s,
@@ -1010,7 +1015,7 @@ export class AppChannel {
       return { at, events, shared, about: new Map<number, About>(), hiddenTo: (_: Caller): Hidden | undefined => NOTHING };
     }
     const [found, about, shared] = await viewing(forSockets, () => this.deps.db.transaction(team, (tx) =>
-      together(hiddenFrom(tx, callers.map(byKey)), aboutBots(tx, events, true), sharedEvents(events, (load) => load(tx)))));
+      together(hiddenFrom(tx, callers.map(byKey)), aboutBots(tx, events), sharedEvents(events, (load) => load(tx)))));
     return { at, events, shared, about, hiddenTo: (caller: Caller) => found(byKey(caller)) };
   }
 

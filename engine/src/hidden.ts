@@ -36,6 +36,18 @@ export async function hiddenFrom(tx: Tx, viewers: readonly Viewer[]): Promise<(v
   return (viewer) => found.get(viewerText(viewer) as string);
 }
 
+/**
+ * Runs `work` in `tx` with no bot hidden, then hides them again: only for finding whose something is, to leave it out.
+ * Nothing else may be sent on `tx` meanwhile. When `work` fails, so has the transaction, or its savepoint, and the
+ * setting with it.
+ */
+export async function seeingAll<T>(tx: Tx, hidden: Hidden, work: () => Promise<T>): Promise<T> {
+  await tx`select set_config('fleetd.hidden', ${NOTHING.text}, true)`;
+  const found = await work();
+  await tx`select set_config('fleetd.hidden', ${hidden.text}, true)`;
+  return found;
+}
+
 /** In SQL: that this transaction's viewer sees the bot of the two columns (or values) `machine` and `project`. */
 export const seen = (tx: Tx, machine: unknown, project: unknown) => tx`not jsonb_exists(current_setting('fleetd.hidden')::jsonb, ${machine} || '/' || ${project})`;
 

@@ -11,7 +11,7 @@ import { type Caller, type Db, requireRole, together, type Tx } from "../area.ts
 import { waitingFor } from "../chat/cards.ts";
 import { sharedEvents } from "../chat/memory_events.ts";
 import { aboutBots, shows } from "../event_bots.ts";
-import { type Hidden, hiddenHere } from "../hidden.ts";
+import { type Hidden, hiddenHere, seeingAll } from "../hidden.ts";
 import { botKey, byKey, bySystem, viewing } from "../viewer.ts";
 import { head, someoneElses, visible } from "./channel.ts";
 
@@ -40,10 +40,10 @@ async function page(tx: Tx, after: number, types: string[] | undefined, machineI
   return { events, cursor, more };
 }
 
-/** Those of `events` that whoever `hidden` is hidden from may be told of (`seesAll`: src/event_bots.ts `aboutBots`). */
-async function shownOf(tx: Tx, events: HubEvent[], hidden: Hidden, seesAll: boolean): Promise<HubEvent[]> {
+/** Those of `events` that whoever `hidden` is hidden from may be told of, in a transaction that sees every bot. */
+async function shownOf(tx: Tx, events: HubEvent[], hidden: Hidden): Promise<HubEvent[]> {
   if (hidden.bots.size === 0 || events.length === 0) return events;
-  const about = await aboutBots(tx, events, seesAll);
+  const about = await aboutBots(tx, events);
   return events.filter((event) => shows(about.get(event.seq), hidden));
 }
 
@@ -114,7 +114,7 @@ export async function eventsWait(db: Db, waits: Waits, team: string, caller: Cal
       return { ...read, hidden, shown: shared.filter((event) => visible(caller, event)) };
     }));
     const { hidden } = found;
-    const left = hidden.bots.size === 0 ? found.shown : await viewing(everyBot, () => db.transaction(team, (tx) => shownOf(tx, found.shown, hidden, true)));
+    const left = hidden.bots.size === 0 ? found.shown : await viewing(everyBot, () => db.transaction(team, (tx) => shownOf(tx, found.shown, hidden)));
     const read = { ...found, shown: left.map((event) => waitingFor(caller, event)) };
     cursor = Math.max(cursor, read.cursor);
     if (read.shown.length > 0 || (remaining === 0 && !read.more) || waits.stopped) {
@@ -170,7 +170,8 @@ export async function eventsList(tx: Tx, caller: Caller, input: EventsListInput)
       (select seq, type, data from events where ${input.hubWide === true} and machine_id is null and project_id is null and seq < ${before}::bigint
         and (${types === undefined} or type = any(${list})) order by seq desc limit ${limit + 1})
       order by seq desc limit ${limit + 1}`;
-    const page = (await shownOf(tx, rows.map(numbered), hidden, false)).filter((e) => !someoneElses(caller, e));
+    const read = rows.map(numbered);
+    const page = (hidden.bots.size === 0 ? read : await seeingAll(tx, hidden, () => shownOf(tx, read, hidden))).filter((e) => !someoneElses(caller, e));
     const shared = await sharedEvents(page, (load) => load(tx), wantLegacySystem);
     for (const event of shared) events.push(waitingFor(caller, event));
     if (events.length > limit || rows.length <= limit) return { events: events.slice(0, limit), more: events.length > limit };
