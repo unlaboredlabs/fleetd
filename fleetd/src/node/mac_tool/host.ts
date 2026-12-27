@@ -37,7 +37,7 @@ import { dirname, basename, isAbsolute, join, resolve } from "node:path";
 import type { Subprocess } from "bun";
 import { ToolError } from "../../shared/errors.ts";
 import { homeVars, prepareAgentHome } from "../agent_home.ts";
-import { errnoName, homeDir, inTurn } from "../util.ts";
+import { errnoName, exec, homeDir, inTurn } from "../util.ts";
 import { shareCheckout } from "../worktree/clone.ts";
 import { storageAt } from "../storage.ts";
 import { type Activity, clipCommand, type JobActivity, type SimActivity } from "./activity.ts";
@@ -63,7 +63,7 @@ import {
 import { settingsPath } from "../../shared/settings_path.ts";
 import { type JobSpec, masker, type Rm } from "./job.ts";
 import { endPrograms, foldersOf, inUse, leftBy, type Program } from "./leftovers.ts";
-import { clearOutput, emptyLogs, outputOf, REBUILDABLE_CACHES, removeEndedFolder, SIMULATOR_LOGS } from "./output.ts";
+import { clearOutput, emptyLogs, outputOf, REBUILDABLE_CACHES, refusal, removeEndedFolder, SIMULATOR_LOGS } from "./output.ts";
 import { BUILD_ROOM, FLOOR, freeBytes, HOLDERS_FRESH, JOB_ENV, LOW_FREE, readHolders } from "./disk.ts";
 
 export { FLOOR, LOW_FREE, REBUILDABLE_CACHES };
@@ -85,6 +85,8 @@ export const ENDED_QUIET = 10 * 60_000;
 export const ENDED_JOBS_QUIET = CACHE_IDLE;
 /** An ended task's programs that something else is connected to run on this long, from the first sweep that found it. */
 export const USED_GRACE = 60 * 60_000;
+/** A folder macOS refuses to remove is tried again this long after. */
+export const REFUSED_AGAIN = 24 * 60 * 60_000;
 /** The finished jobs whose logs an agent keeps on the Mac; an older one's goes as a new one starts. */
 export const JOBS_KEPT = 20;
 /** A job's log stops growing here (its command runs on), so one chatty job can't fill the disk. */
@@ -93,6 +95,8 @@ export const LOG_MAX = 256 * 2 ** 20;
 export const FREED = ".freed";
 /** In a task's folder: the build output freed for room there, which its next job's log says first. */
 export const OUTPUT_FREED = ".output-freed";
+/** In an ended task's folder: macOS refused to remove what is left there, last when this file was written. */
+const REFUSED = ".refused";
 /** A foreground job nobody followed for this long ends: its agent stopped waiting for it. */
 export const FOREGROUND_IDLE = 60_000;
 /** How long `logs` waits for output while the job runs. */
@@ -739,6 +743,8 @@ export class Host {
   private readonly leftAlone = new Set<string>();
   /** Since when a sweep finds something connected to each ended agent's programs, as their files say (`usedSince`). */
   private readonly usedFrom = new Map<string, number>();
+  /** When macOS last refused to remove each ended agent's folder, as the file in it says (`refusedAt`). */
+  private readonly refused = new Map<string, number>();
   inspectGradle = inspectMac;
   listOpenFiles = () => inspectMac(["/usr/sbin/lsof", "-nP", "-Fn0"]);
   /** Where a sweep that leaves the disk short of BUILD_ROOM notes what holds it (disk.ts `holdersPath`). */
@@ -909,6 +915,8 @@ export class Host {
       this.prunedEnded.delete(name);
       rmSync(this.usedSince(name), { force: true });
       this.usedFrom.delete(name);
+      rmSync(join(dir, REFUSED), { force: true });
+      this.refused.delete(name);
     } catch (e) {
       throw failed("the agent's folder on the Mac was not made", e);
     }
@@ -1551,10 +1559,11 @@ export class Host {
         if (builds.length || !this.prunedEnded.has(name)) await this.pruneTasksArtifacts([name], [name]);
         this.jobs.delete(name);
         this.sims?.end(name);
+        if (now - (this.refusedAt(name) ?? -Infinity) < REFUSED_AGAIN) return false;
         if (builds.some((build) => existsSync(build))) {
           const rest = readdirSync(dir).filter((entry) => join(dir, entry) !== record);
-          const failed = (await Promise.allSettled(rest.map((entry) => removeEndedFolder(join(dir, entry))))).find((done) => done.status === "rejected");
-          if (failed) throw failed.reason;
+          const failed = (await Promise.allSettled(rest.map((entry) => removeEndedFolder(join(dir, entry))))).filter((done) => done.status === "rejected");
+          if (failed.length) throw (failed.find((done) => !refusal(done.reason)) ?? failed[0]!).reason;
           return rest.length > 0;
         }
         await removeEndedFolder(dir);
@@ -1565,15 +1574,40 @@ export class Host {
         console.info(`${new Date().toISOString()} INFO the Mac removed idle DerivedData while ${name} waits on CI elsewhere`);
         return [`${name}/DerivedData`];
       }
+      this.refused.delete(name);
       console.info(`${new Date().toISOString()} INFO the Mac removed ended task's folder: ${name}`);
       return await pruneMirrors(this.root, [name]);
     } catch (error) {
-      console.warn(`${new Date().toISOString()} WARN the Mac couldn't remove ended task's folder ${name}: ${String(error)}`);
+      if (refusal(error) && !buildOnly) await this.noteRefused(name, now, error);
+      else console.warn(`${new Date().toISOString()} WARN the Mac couldn't remove ended task's folder ${name}: ${String(error)}`);
       return [];
     } finally {
       this.removing.delete(name);
       removal.resolve();
     }
+  }
+
+  private refusedAt(name: string): number | undefined {
+    const at = this.refused.get(name) ?? statSync(join(this.root, name, REFUSED), { throwIfNoEntry: false })?.mtimeMs;
+    // The next try removes the file before it is refused again.
+    if (at !== undefined) this.refused.set(name, at);
+    return at;
+  }
+
+  /** macOS won't let what is left of ended task `name`'s folder go: said once, also over this node's restarts. */
+  private async noteRefused(name: string, now: number, error: unknown): Promise<void> {
+    const dir = join(this.root, name);
+    const said = this.refusedAt(name) !== undefined;
+    this.refused.set(name, now);
+    try {
+      writeFileSync(join(dir, REFUSED), "");
+      utimesSync(join(dir, REFUSED), now / 1000, now / 1000);
+    } catch {
+      // A full disk: this node still knows.
+    }
+    if (said) return;
+    const kb = parseInt((await exec(["du", "-sk", dir], 120_000)).stdout, 10);
+    console.warn(`${new Date().toISOString()} WARN macOS refuses to let the Mac remove what is left of ended task ${name}'s folder${kb ? ` (${gb(kb * 1024)})` : ""}; it tries again once a day: ${String(error)}`);
   }
 
   /** The Mac's upkeep: old non-task sessions and builds in Xcode's own DerivedData go, then rebuildable caches
