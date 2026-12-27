@@ -4,7 +4,7 @@
 // which an app iOS kills must not lose, and the chat that was open, which opens again where it was, as in Messages.
 // The snapshot and pages replace it all once the link is live. Pure, so it is unit-tested; cacheStore.ts keeps it on
 // disk.
-import { emptyChat, keptRows, unsureOf, type BrowserSession, type Chat, type ChatMessage, type ChatSend, type HubRole, type HumanRequest, type ProjectChatState, type ProjectSummary } from "./desktop";
+import { emptyChat, keptRows, settleSends, unsureOf, type BrowserSession, type Chat, type ChatMessage, type ChatSend, type HubRole, type HumanRequest, type ProjectChatState, type ProjectSummary } from "./desktop";
 import { keptLatest, LATEST, type Key, type State } from "./store";
 
 /** Where the open chat was scrolled to, as Chat.tsx says: kept with it. */
@@ -116,7 +116,8 @@ export const withCached = (s: State, c: Cached): State => ({
   chatStates: Object.fromEntries(Object.entries(c.chatStates).map(([key, state]) => [key, state.leadWorking ? { ...state, leadWorking: false } : state])),
   running: c.running ?? s.running,
   latest: c.latest,
-  sends: unsureOf(c.sends, c.me),
+  // One the workspace has already, as the messages kept say, is done.
+  sends: Object.fromEntries(Object.entries(unsureOf(c.sends, c.me)).map(([key, rows]) => [key, settleSends(rows, [...(c.latest[key] ?? []), ...(c.open?.key === key ? c.open.messages : [])])])),
   requests: c.requests,
   me: c.me,
   meName: c.meName,
@@ -128,6 +129,23 @@ export const withCached = (s: State, c: Cached): State => ({
 });
 
 const record = (v: unknown): Record<string, unknown> | undefined => (typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined);
+
+/**
+ * What stays of a copy when someone else signs in: the messages waiting there that say who wrote them, for when they are
+ * back, and nothing of what it showed. Undefined when none wait.
+ */
+export const waitingIn = (raw: unknown): Cached | undefined => {
+  const hub = record(raw)?.hub;
+  const kept = typeof hub === "string" ? parseCached(raw, hub) : null;
+  if (kept === null) return undefined;
+  const sends = Object.fromEntries(
+    Object.entries(kept.sends).flatMap(([key, all]) => {
+      const rows = all.filter((r) => typeof r.by === "string" && r.by !== "");
+      return rows.length === 0 ? [] : [[key, rows]];
+    }),
+  );
+  return Object.keys(sends).length === 0 ? undefined : { hub: kept.hub, projects: undefined, chatStates: {}, latest: {}, sends, requests: undefined, me: undefined, meName: undefined };
+};
 
 /** Read back from disk for `hub`: null when it is another hub's or isn't a Cached's shape. */
 export const parseCached = (raw: unknown, hub: string): Cached | null => {

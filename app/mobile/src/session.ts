@@ -583,7 +583,7 @@ export class Session {
       state: { t: "sending" },
       ...(extra.replyTo === undefined ? {} : { replyTo: extra.replyTo }),
       ...(extra.chips?.length ? { chips: extra.chips } : {}),
-      ...(by === undefined ? {} : { by }),
+      ...(by === undefined ? { unnamed: 0 } : { by }),
     };
   }
 

@@ -27,7 +27,7 @@ import {
 } from "./chat";
 import type { AttachmentRef, ChatHistoryOutput, ChatMention, ChatMentionInput, ChatMessage, ChatReplyTo, ChatSendInput, ChatStopInput, ChatStopOutput } from "./chat-contract";
 import { lacksTool } from "./errors";
-import { chatOf, withChatMessage, type DataState, type DataStore, type ProjectKey } from "./store";
+import { chatOf, whoOf, withChatMessage, type DataState, type DataStore, type ProjectKey } from "./store";
 
 /** "sent": the hub has it. "pending": queued, cut off or refused for the moment, it goes by itself. "failed": the hub refused
  *  it, its row says why. */
@@ -304,6 +304,10 @@ export const createChatActions = (
     return left === undefined ? "sent" : left.state.t === "failed" ? "failed" : "pending";
   };
 
+  const keyOf = (s: DataState): number => {
+    const who = whoOf(s.hub);
+    return typeof who === "number" ? who : 0;
+  };
   const rowFor = (id: string, input: Parameters<ChatActions["send"]>[1], by = store.getState().me): ChatSend => ({
     clientRequestId: id,
     text: input.text,
@@ -315,7 +319,7 @@ export const createChatActions = (
     ...(input.skills !== undefined && input.skills.length > 0 ? { skills: input.skills } : {}),
     ...(input.mentions !== undefined && input.mentions.length > 0 ? { mentions: input.mentions } : {}),
     ...(input.chips?.length ? { chips: input.chips } : {}),
-    ...(by === undefined ? {} : { by }),
+    ...(by === undefined ? { unnamed: keyOf(store.getState()) } : { by }),
   });
 
   const hold: ChatActions["hold"] = (key, input, clientRequestId, names) =>

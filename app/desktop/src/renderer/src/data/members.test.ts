@@ -1,13 +1,16 @@
 // A message goes only as the member who wrote it: what waits in the app when someone else signs in, or the same member
 // again with a new key, and what a copy brings back (chat.ts mineOf, named).
 import { describe, expect, it } from "vitest";
+import { HubClient } from "../../../main/hub/client";
+import type { ChatMessage } from "../../../shared/contracts";
 import type { HubError, HubFrame, HubState, PairedState } from "../../../shared/hub";
 import { createDrafts, emptyDraft } from "../../screens/chat/drafts";
-import { emptyChat, UNSURE, UPLOAD_CUT, type ChatSend } from "./chat";
-import { decodeCache, type HubCache } from "./cache";
+import { emptyChat, settleSends, UNSURE, UPLOAD_CUT, type ChatSend } from "./chat";
+import { decodeCache, restoreCache, type HubCache } from "./cache";
 import { AT, snapshot } from "./fixtures.test-util";
 import { createDataLayer } from "./queries";
 import { selectChat } from "./selectors";
+import { initialState } from "./store";
 
 const HUB = "devbox:4710";
 const KEY = "devbox/storefront";
@@ -15,8 +18,8 @@ type Answer = { ok: true; output: unknown } | { ok: false; error: HubError };
 const no = (code: string, reason?: string): Answer => ({ ok: false, error: { code, message: "x", ...(reason === undefined ? {} : { reason }) } });
 const row = (id: string, patch: Partial<ChatSend> = {}): ChatSend => ({ clientRequestId: id, text: `words ${id}`, attachments: [], at: AT, state: { t: "queued" }, ...patch });
 const projects = (snapshot(1) as Extract<HubFrame, { t: "snapshot" }>).snapshot.projects;
-const copy = (me: string | undefined, rows: readonly ChatSend[]): string =>
-  JSON.stringify({ version: 1, hub: HUB, asOf: AT, projects, chatStates: [], chats: [], sends: { [KEY]: rows }, ...(me === undefined ? {} : { me }) } satisfies HubCache);
+const copy = (me: string | undefined, rows: readonly ChatSend[], chats: HubCache["chats"] = []): string =>
+  JSON.stringify({ version: 1, hub: HUB, asOf: AT, projects, chatStates: [], chats, sends: { [KEY]: rows }, ...(me === undefined ? {} : { me }) } satisfies HubCache);
 const settled = () => new Promise((r) => setTimeout(r, 5));
 
 /** An app on `disk`; `late`: its copy is read only when `read` is called. */
@@ -46,6 +49,7 @@ const app = (disk: { text: string | null }, late = false) => {
   const stop = layer.start();
   const state = (s: PairedState) => listener({ t: "state", state: s });
   let n = 0;
+  let key = 0;
   return {
     layer,
     sent,
@@ -57,7 +61,7 @@ const app = (disk: { text: string | null }, late = false) => {
     away: (me?: string) => state({ phase: "retrying", hub: HUB, reason: "closed", retryAt: 1, ...(me === undefined ? {} : { me }) }),
     refused: (me: string) => state({ phase: "refused", hub: HUB, message: "x", me }),
     /** A new key given to the app: whose it is isn't known. */
-    newKey: () => state({ phase: "connecting", hub: HUB, attempt: 0, me: null }),
+    newKey: () => state({ phase: "connecting", hub: HUB, attempt: 0, me: ++key }),
     read: async () => (open(), settled()),
     ids: () => sent.map((c) => c.input["clientRequestId"]),
     kept: () => decodeCache(disk.text ?? "")?.sends[KEY] ?? [],
@@ -125,9 +129,10 @@ describe("a waiting message and who is signed in", () => {
   });
 
   it("on an older workspace, which names nobody on connecting: goes as before, and as another member once their own read says so", async () => {
-    const t = app({ text: copy("sam", [row("c1")]) });
+    const t = app({ text: copy("sam", []) });
     await t.read();
     await t.up();
+    void t.layer.chat.send(KEY, { text: "from sam" }, "c1");
     expect(t.ids()).toEqual(["c1"]);
     t.sent[0]?.answer(no("disconnected"));
     t.newKey();
@@ -141,6 +146,96 @@ describe("a waiting message and who is signed in", () => {
     await settled();
     expect(t.ids()).toEqual(["c1", "c1"]);
   });
+
+  it("written under a key the workspace never named, isn't the next key's: not in this run, nor after a quit", async () => {
+    const disk = { text: null as string | null };
+    const t = app(disk);
+    await t.read();
+    await t.up("sam");
+    t.newKey();
+    void t.layer.chat.send(KEY, { text: "from sam" }, "c1");
+    // Refused before it ever connected: a second new key.
+    t.newKey();
+    expect(t.shown()).toEqual([]);
+    await t.up("lee");
+    expect([t.ids(), t.shown()]).toEqual([[], []]);
+    expect(t.kept().map((r) => r.clientRequestId)).toEqual(["c1"]);
+
+    // The app quits before the key is named: the same key's start sends it as its member, another key's never.
+    const quit = app({ text: null });
+    await quit.read();
+    await quit.up("sam");
+    quit.newKey();
+    void quit.layer.chat.send(KEY, { text: "from sam" }, "c2");
+    const kept = { ...(JSON.parse(copy(undefined, [])) as HubCache), sends: { [KEY]: quit.kept() } };
+    for (const late of [false, true]) {
+      const same = app({ text: JSON.stringify(kept) }, late);
+      if (!late) await same.read();
+      await same.up("sam");
+      await same.read();
+      expect(same.sent.map((c) => c.input)).toEqual([expect.objectContaining({ clientRequestId: "c2", by: "sam" })]);
+      const other = app({ text: JSON.stringify(kept) }, late);
+      if (!late) await other.read();
+      for (let i = 0; i < 3; i++) other.newKey();
+      await other.read();
+      await other.up("lee");
+      expect([other.ids(), other.shown()]).toEqual([[], []]);
+    }
+  });
+
+  it("two of them, the key refused before the first answer: both go once the same member is back, in order", async () => {
+    let listener: (frame: HubFrame) => void = () => undefined;
+    type Transport = ConstructorParameters<typeof HubClient>[0]["transport"];
+    type Link = { events: Parameters<Transport>[1]; calls: { id: string; input: Record<string, unknown> }[] };
+    const links: Link[] = [];
+    const transport: Transport = (_url, events) => {
+      const link: Link = { events, calls: [] };
+      links.push(link);
+      return {
+        send: (text) => {
+          const frame = JSON.parse(text) as { t: string; id: string; tool: string; input: Record<string, unknown> };
+          if (frame.t === "call" && frame.tool === "chat_send") link.calls.push(frame);
+        },
+        ping: () => undefined,
+        close: () => undefined,
+      };
+    };
+    let client: HubClient | undefined;
+    const layer = createDataLayer({
+      call: (tool, input) => client?.call({ tool, input: input as never }) ?? Promise.resolve(no("offline")),
+      subscribe: (l) => ((listener = l), () => undefined),
+      resync: () => Promise.resolve(),
+      focus: () => Promise.resolve(),
+      chat: () => Promise.resolve(),
+    });
+    const stop = layer.start();
+    const signIn = async (key: string, newKey?: number): Promise<Link> => {
+      client = new HubClient({ hub: "http://devbox:4710", key, newKey, transport, emit: (f) => listener(f) });
+      client.start();
+      const link = links.at(-1);
+      if (link === undefined) throw new Error("not dialled");
+      link.events.onOpen();
+      link.events.onText(JSON.stringify({ t: "ready", protocol: 1, me: "sam" }));
+      link.events.onText(JSON.stringify({ t: "snapshot", ...(snapshot(1) as Extract<HubFrame, { t: "snapshot" }>).snapshot }));
+      await settled();
+      return link;
+    };
+    const first = await signIn("k1");
+    void layer.chat.send(KEY, { text: "one" }, "c1");
+    void layer.chat.send(KEY, { text: "two" }, "c2");
+    await settled();
+    expect(first.calls.map((c) => c.input["clientRequestId"])).toEqual(["c1"]);
+    first.events.onClose(4401, "");
+    await settled();
+    expect(layer.store.getState().chatSends[KEY]?.map((r) => r.state.t)).toEqual(["reconnecting", "queued"]);
+    const second = await signIn("k2", 1);
+    expect(second.calls.map((c) => c.input)).toEqual([expect.objectContaining({ clientRequestId: "c1", again: true, by: "sam" })]);
+    second.events.onText(JSON.stringify({ t: "error", id: second.calls[0]?.id, code: "invalid", message: "x" }));
+    await settled();
+    expect(second.calls.map((c) => c.input["clientRequestId"])).toEqual(["c1", "c2"]);
+    client?.stop();
+    stop();
+  });
 });
 
 describe("a copy from before messages said who wrote them", () => {
@@ -153,6 +248,25 @@ describe("a copy from before messages said who wrote them", () => {
     expect(t.shown()).toEqual([["c1", "failed"]]);
     void t.layer.chat.retry(KEY, "c1");
     expect(t.sent[0]?.input).toMatchObject({ clientRequestId: "c1", again: true, by: "sam" });
+  });
+
+  it("nor on a workspace that names nobody on connecting", async () => {
+    const t = app({ text: copy("sam", [row("c1")]) });
+    await t.read();
+    await t.up();
+    expect(t.ids()).toEqual([]);
+    expect(t.shown()).toEqual([["c1", "failed"]]);
+  });
+
+  it("is done when the workspace has it already, read before the copy or after", () => {
+    const has = { messageId: "M1", projectRef: { machineId: "devbox", projectId: "storefront" }, seq: 1, author: "human", state: "final", text: "words c1", createdAt: AT, clientRequestId: "key_old:c1" } as const;
+    const kept = (rows: readonly ChatSend[], messages: readonly ChatMessage[] = []): HubCache => JSON.parse(copy("sam", rows, [{ key: KEY, messages, hasOlder: false }])) as HubCache;
+    const s = restoreCache(initialState(), kept([row("c1"), row("c2")], [has]));
+    expect(s.chatSends[KEY]?.map((r) => r.clientRequestId)).toEqual(["c2"]);
+    const read = { ...initialState(), hub: { phase: "live", hub: HUB, protocol: 1, me: "sam" } as const, me: "sam", fresh: true, chats: { [KEY]: { ...emptyChat, messages: [has] } } };
+    expect(restoreCache(read, kept([row("c1")])).chatSends[KEY]).toEqual([]);
+    const unsure = restoreCache(initialState(), kept([row("c1")])).chatSends[KEY] ?? [];
+    expect([unsure.length, settleSends(unsure, [has])]).toEqual([1, []]);
   });
 
   it("isn't shown to another member, nor to anyone when the copy names nobody; and stays in the copy", async () => {

@@ -1,8 +1,23 @@
 import { describe, expect, it } from "vitest";
 import type { PrRow } from "../../desktop";
-import { invalidateAutomations, peekAutomations, readAutomations, readComputer, readForDelete, readInfo, readMergeSettings, readSetup, saveRules, touchesAutomations } from "./api";
+import { invalidateAutomations, peekAutomations, readAutomations, readComputer, readForDelete, readInfo, readMergeSettings, readSetup, saveRules, setMyPicture, setPicture, touchesAutomations } from "./api";
 import { glanceOf, mergesByDay } from "./model";
 import { invalidateSkills, listSkills, peekSkill, readSkill, readSkillVersionPair, skillsUnavailable } from "./skillsApi";
+
+describe("a picture", () => {
+  it("goes up as the member signed in", async () => {
+    const puts: Record<string, unknown>[] = [];
+    const call = (tool: string, input: Record<string, unknown>) => {
+      if (tool.startsWith("attachment_")) puts.push(input);
+      return Promise.resolve({ ok: true, output: { attachmentId: "F1", bytes: 3, project: {} } });
+    };
+    const hub = { call, state: { me: "p_sam" } } as never;
+    const crop = { x: 0, y: 0, size: 1 } as never;
+    expect((await setMyPicture(hub, new Uint8Array([1, 2, 3]), "image/png", crop)).ok).toBe(true);
+    expect((await setPicture(hub, { machineId: "devbox", projectId: "shop" }, new Uint8Array([1, 2, 3]), "image/png", crop)).ok).toBe(true);
+    expect(puts.map((p) => p["by"])).toEqual(["p_sam", "p_sam"]);
+  });
+});
 
 describe("readInfo", () => {
   it("reads every page of a busy bot's PRs, so its merges count them all", async () => {

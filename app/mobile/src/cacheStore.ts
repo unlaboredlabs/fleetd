@@ -5,6 +5,7 @@
 // And the avatar's bar button picture as last drawn (ui/MeImage.tsx), so the app starts with it rather than drawing it
 // again on the main thread as the first screen comes up.
 import { Directory, File, Paths } from "expo-file-system";
+import { waitingIn } from "./cache";
 import type { AttachmentGetOutput } from "./desktop";
 import type { CacheStore, PreviewRef, PreviewStore } from "./session";
 
@@ -160,12 +161,15 @@ export const forgetPreviews = (hubs: readonly string[]): void => {
   }
 };
 
-export const forgetCache = (): void => {
+/** Deletes all of it; `waiting`: but the messages waiting to go, each its writer's alone (someone else signed in). */
+export const forgetCache = (waiting = false): void => {
   previewsDirReady = false;
+  const kept = waiting ? waitingIn(diskCache.load()) : undefined;
   try {
     for (const f of [file(), meFile()]) if (f.exists) f.delete();
     const d = previews();
     if (d.exists) d.delete();
+    if (kept !== undefined) file().writeSync(JSON.stringify(kept));
   } catch {
     // Nothing kept, or nothing to keep it from.
   }

@@ -79,7 +79,7 @@ describe("the layer and the cache", () => {
       focus: () => Promise.resolve(),
       chat: () => Promise.resolve(),
       cache: {
-        read: () => Promise.resolve(JSON.stringify(cache({ sends: { [KEY]: [send("c1", { t: "queued" })] } }))),
+        read: () => Promise.resolve(JSON.stringify(cache({ sends: { [KEY]: [{ ...send("c1", { t: "queued" }), unnamed: 0 }] } }))),
         write: (text) => {
           written.push(text);
           return Promise.resolve();
@@ -104,14 +104,14 @@ describe("the layer and the cache", () => {
   it("read back, a message acts as any other: refused, its Resend before the first connection goes with it; one behind a cut-off one is queued", async () => {
     let listener: (frame: HubFrame) => void = () => undefined;
     const calls: { input: Record<string, unknown>; answer: (a: Answer) => void }[] = [];
-    const refused = send("c1", { t: "failed", error: { code: "invalid", message: "Message refused" } });
+    const refused = { ...send("c1", { t: "failed", error: { code: "invalid", message: "Message refused" } }), unnamed: 0 };
     const hub: HubApi = {
       call: (tool, input) => new Promise((resolve) => tool === "chat_send" && calls.push({ input: input as Record<string, unknown>, answer: resolve })),
       subscribe: (l) => ((listener = l), () => undefined),
       resync: () => Promise.resolve(),
       focus: () => Promise.resolve(),
       chat: () => Promise.resolve(),
-      cache: { read: () => Promise.resolve(JSON.stringify(cache({ sends: { [KEY]: [refused, send("c2", { t: "queued" })] } }))), write: () => Promise.resolve() },
+      cache: { read: () => Promise.resolve(JSON.stringify(cache({ sends: { [KEY]: [refused, { ...send("c2", { t: "queued" }), unnamed: 0 }] } }))), write: () => Promise.resolve() },
     };
     const layer = createDataLayer(hub, () => Date.parse(AT));
     const states = () => layer.store.getState().chatSends[KEY]?.map((r) => r.state.t);

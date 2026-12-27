@@ -286,7 +286,7 @@ export class HubService {
         return { ok: false, message: `Couldn't save the key: ${String(error)}` };
       }
     }
-    this.#use(request.url, request.key, true);
+    this.#use(request.url, request.key, Date.now());
     return { ok: true };
   }
 
@@ -318,7 +318,7 @@ export class HubService {
     this.#source?.stop();
   }
 
-  #use(hub: string, key: string, newKey = false): void {
+  #use(hub: string, key: string, newKey?: number): void {
     if (this.#mode.kind !== "hub") return;
     this.#source?.stop();
     this.#held = null;

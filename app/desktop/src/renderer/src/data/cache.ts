@@ -8,7 +8,7 @@
 // kept apart from this file and gone with it at Forget and at sign-out.
 import type { ChatMessage, ProjectChatState, ProjectSummary } from "../../../shared/contracts";
 import { HUB_CACHE_MAX_BYTES, HUB_CACHE_VERSION } from "../../../shared/cache";
-import { CHAT_PAGE, emptyChat, keptRows, named, unsureOf, type Chat, type ChatSend } from "./chat";
+import { CHAT_PAGE, emptyChat, keptRows, named, settleSends, unsureOf, type Chat, type ChatSend } from "./chat";
 import { projectKey, whoOf, type DataState, type DataStore, type OpenRequest, type ProjectKey } from "./store";
 
 export interface CachedChat {
@@ -146,26 +146,30 @@ export const restoreCache = (s: DataState, cache: HubCache): DataState => {
       Object.entries(cache.sends).map(([key, rows]) => [key, rows.map(({ tries: _, ...r }): ChatSend => (r.state.t === "failed" ? r : { ...r, state: { t: "queued" }, restored: true }))]),
     ),
     mine,
+    typeof who === "number" ? who : undefined,
   );
   const sends: Record<ProjectKey, readonly ChatSend[]> = { ...s.chatSends };
   for (const [key, rows] of Object.entries(kept)) {
     const since = s.chatSends[key] ?? [];
     sends[key] = [...rows.filter((r) => !since.some((x) => x.clientRequestId === r.clientRequestId)), ...since];
   }
+  const chats: Record<ProjectKey, Chat> = {};
+  for (const c of cache.chats) chats[c.key] = { ...emptyChat, messages: c.messages, hasOlder: c.hasOlder, cached: true };
+  Object.assign(chats, s.chats);
+  // One the workspace has already, as a chat read meanwhile or kept says, is done.
+  for (const [key, rows] of Object.entries(sends)) sends[key] = settleSends(rows, chats[key]?.messages ?? []);
   const chatSends = typeof who === "string" ? named(sends, who) : sends;
   if (s.fresh || Object.keys(s.projects).length > 0) return typeof who === "string" ? { ...s, chatSends } : s;
   const asOf = Date.parse(cache.asOf);
-  const chats: Record<ProjectKey, Chat> = {};
-  for (const c of cache.chats) chats[c.key] = { ...emptyChat, messages: c.messages, hasOlder: c.hasOlder, cached: true };
   return {
     ...s,
     asOf: Number.isNaN(asOf) ? undefined : asOf,
     projects: Object.fromEntries(cache.projects.map((p) => [projectKey(p), p])),
     chatStates: Object.fromEntries(cache.chatStates.map((c) => [projectKey(c.projectRef), c])),
-    chats: { ...chats, ...s.chats },
+    chats,
     chatSends,
     openRequests: s.openRequests ?? (Array.isArray(cache.openRequests) ? cache.openRequests : undefined),
-    me: who === null ? undefined : (who ?? s.me ?? mine),
+    me: typeof who === "number" ? undefined : (who ?? s.me ?? mine),
   };
 };
 

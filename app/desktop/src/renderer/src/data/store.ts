@@ -260,7 +260,7 @@ export const pairingChanged = (before: HubState, after: HubState): boolean =>
   after.phase === "unpaired" || (before.phase !== "unpaired" && before.hub !== "" && before.hub !== after.hub);
 
 /** HubState's `me`. */
-export const whoOf = (hub: HubState): string | null | undefined => (hub.phase === "unpaired" ? undefined : hub.me);
+export const whoOf = (hub: HubState): string | number | undefined => (hub.phase === "unpaired" ? undefined : hub.me);
 
 export const applyFrame = (s: DataState, frame: HubFrame, nowMs: number): [DataState, Effects] => {
   switch (frame.t) {
@@ -279,7 +279,7 @@ export const applyFrame = (s: DataState, frame: HubFrame, nowMs: number): [DataS
         (live || (restarting !== undefined && nowMs - restarting < RESTART_HOLD_MS) || (waking !== undefined && nowMs - waking < WAKE_QUIET_MS));
       // Whose key it is: the messages waiting here are their writer's alone (chat.ts mineOf).
       const who = whoOf(frame.state);
-      const chatSends = typeof who === "string" ? named(s.chatSends, who) : who === null && whoOf(s.hub) !== null ? unsureOf(s.chatSends, s.me) : s.chatSends;
+      const chatSends = typeof who === "string" ? named(s.chatSends, who) : typeof who === "number" ? unsureOf(s.chatSends, s.me, who) : s.chatSends;
       const version = frame.state.phase === "live" ? (frame.state.version ?? s.version) : s.version;
       // Back on a newer build: an update went in (by this window, another, or the hub's own automatic one).
       const updated = s.version !== undefined && version !== undefined && compareVersions(version, s.version) === 1 ? { from: s.version, to: version, at: nowMs } : s.updated;
@@ -287,7 +287,7 @@ export const applyFrame = (s: DataState, frame: HubFrame, nowMs: number): [DataS
         {
           ...s,
           hub: frame.state,
-          me: who === undefined ? s.me : (who ?? undefined),
+          me: who === undefined ? s.me : typeof who === "string" ? who : undefined,
           chatSends,
           features: frame.state.phase === "live" ? (frame.state.features ?? []) : s.features,
           fresh,

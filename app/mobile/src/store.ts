@@ -431,8 +431,15 @@ const mergeLatestEntry = (was: readonly ChatMessage[] | undefined, messages: rea
   return keptLatest([...merged.values()], most);
 };
 
+/** The messages of a chat the workspace has, its waiting rows among them settled. */
+const settled = (s: State, key: Key, messages: readonly ChatMessage[]): State => {
+  const rows = s.sends[key];
+  const left = rows === undefined ? undefined : settleSends(rows, messages);
+  return left === undefined || left === rows ? s : { ...s, sends: { ...s.sends, [key]: left } };
+};
+
 const withLatest = (s: State, key: Key, messages: readonly ChatMessage[], page = false): State => ({
-  ...s,
+  ...settled(s, key, messages),
   latest: { ...s.latest, [key]: mergeLatestEntry(s.latest[key], messages, page) },
 });
 
@@ -440,11 +447,13 @@ const withLatestBatch = (s: State, entries: Readonly<Record<Key, readonly ChatMe
   const keys = Object.keys(entries);
   if (keys.length === 0) return s;
   const latest: Record<Key, readonly ChatMessage[]> = { ...s.latest };
+  let out = s;
   for (let i = 0; i < keys.length; i++) {
     const key = keys[i]!;
     latest[key] = mergeLatestEntry(s.latest[key], entries[key]!, true);
+    out = settled(out, key, entries[key]!);
   }
-  return { ...s, latest };
+  return { ...out, latest };
 };
 
 /** An error from not reaching the workspace, rather than its refusal. */
@@ -485,7 +494,7 @@ export const reduce = (s: State, a: Action): State => {
       return withChat(s, a.key, { ...mergeMessages({ ...chat, cached: false, loaded: true }, chat.held), held: [] });
     }
     case "history": {
-      const read = withChat({ ...s, olderErrors: without(s.olderErrors, a.key) }, a.key, applyHistory(chatOf(s, a.key), a.page, a.direction));
+      const read = withChat({ ...settled(s, a.key, a.page.messages), olderErrors: without(s.olderErrors, a.key) }, a.key, applyHistory(chatOf(s, a.key), a.page, a.direction));
       // An open chat's newest page keeps it warm, for opening it again once it's no longer held.
       const out = a.direction === "latest" ? withLatest(read, a.key, a.page.messages.slice(-WARM), true) : read;
       // Its newest page may reach back to an open window's newest end.
@@ -851,11 +860,8 @@ const applyEvent = (s: State, event: HubEvent, replayed: boolean, nowMs: number)
     // Too big for the event: the session reads it by seq (missingSeqs).
     return chat.missing.includes(data.seq) ? base : withChat(base, key, { ...chat, missing: [...chat.missing, data.seq] });
   }
-  const sends = base.sends[key];
-  const settled = sends === undefined ? undefined : settleSends(sends, [message]);
   // Its newest few too: a chat held from an earlier link keeps new messages aside, and the list's preview reads these.
-  const out = withChatMessage(withLatest(base, key, [message]), key, message);
-  return settled === undefined || settled === sends ? out : { ...out, sends: { ...out.sends, [key]: settled } };
+  return withChatMessage(withLatest(base, key, [message]), key, message);
 };
 
 /**

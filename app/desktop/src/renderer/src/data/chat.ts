@@ -13,7 +13,7 @@
 //
 // A chat outlives its connection: after a drop or a reconnect it is `cached`, still shown, until this connection's
 // latest page replaces it (or, at launch, it came from the disk cache, cache.ts).
-import type { HubError } from "../../../shared/hub";
+import { KEY_REFUSED, type HubError } from "../../../shared/hub";
 import { NOT_NOW, OTHER_MEMBER } from "../../../shared/contracts";
 import { isChatVisible } from "../../../shared/chatActivity";
 import type { AttachmentRef, ChatChip, ChatDelta, ChatHistoryOutput, ChatMention, ChatMessage, ChatReplyTo, KnownChatAuthor } from "./chat-contract";
@@ -304,10 +304,10 @@ export interface ChatSend {
    * not sent (keptRows), its words and the files that were up, as the uploads end with the app.
    */
   readonly uploading?: true;
-  /** The member who wrote it, as the workspace named them; absent while it hadn't. It never changes: theirs to see and send (mineOf). */
+  /** The member who wrote it, as the workspace named them. It never changes: theirs to see and send (mineOf). */
   readonly by?: string;
-  /** From a copy kept before messages said who wrote them: `by` is only whose copy it was (named). */
-  readonly unsure?: true;
+  /** Written while the workspace hadn't named who is signed in: when their key was given (HubState.me), 0 for one kept from an earlier start. */
+  readonly unnamed?: number;
   /** One sent with no words: the names of its files that still upload, shown until they are up. */
   readonly names?: readonly string[];
 }
@@ -323,7 +323,7 @@ export const afterCall = (sent: ChatSend, r: CallResult): ChatSend | undefined =
   const { tries = 0, ...row } = sent;
   const code = r.error.code;
   if (r.error.reason === NOT_NOW && tries < HOLD_MS.length) return { ...row, state: { t: "waiting" }, tries: tries + 1 };
-  if (code === "disconnected" || (code === "offline" && row.reached === true)) {
+  if (code === "disconnected" || r.error.reason === KEY_REFUSED || (code === "offline" && row.reached === true)) {
     return { ...row, state: { t: "reconnecting" }, reached: true };
   }
   // Its writer isn't the one signed in any more: it waits for them.
@@ -460,24 +460,29 @@ const eachRow = (sends: Sends, f: (r: ChatSend) => ChatSend): Sends => {
   return next.every(([key, rows]) => rows.every((r, i) => r === sends[key]?.[i])) ? sends : Object.fromEntries(next);
 };
 
-/** Rows that don't say who wrote them, from before a new key or this build: taken for `me`'s, whose copy it was, but not sure. */
-export const unsureOf = (sends: Sends, me: string | undefined): Sends =>
-  eachRow(sends, (r) => (r.by !== undefined ? r : { ...r, ...(me === undefined ? {} : { by: me }), unsure: true }));
-
 /** The error of a message from a copy that doesn't say who wrote it: it goes only on a press. The shell's own code. */
 export const UNSURE = "unsure";
 const NOBODY = "";
 
 /**
- * The rows once the workspace has named `me`: those written since are theirs. One not sure (unsureOf) never goes by
- * itself: `me` sees it as not sent if the copy was theirs, and nobody does otherwise.
+ * Rows of a copy from before this build, which don't say who wrote them: never sent by themselves, on any workspace.
+ * `me`, whose copy it was, sees each as not sent, and nobody does when that isn't known. With a new `key` the workspace
+ * hasn't named yet, those written under one before it that it never named too.
  */
+export const unsureOf = (sends: Sends, me: string | undefined, key?: number): Sends =>
+  eachRow(sends, (r) => {
+    if (r.by !== undefined || (r.unnamed !== undefined && (key === undefined || r.unnamed === key))) return r;
+    const { unnamed: _, ...row } = r;
+    const state: SendState = r.state.t === "failed" ? r.state : { t: "failed", error: { code: UNSURE, message: "it was written before the app was updated. Try again sends it." } };
+    return { ...row, by: me ?? NOBODY, state };
+  });
+
+/** The rows once the workspace has named `me`: those written since their key was given are theirs. */
 export const named = (sends: Sends, me: string): Sends =>
   eachRow(sends, (r) => {
-    if (r.unsure !== true) return r.by === undefined ? { ...r, by: me } : r;
-    if (r.by !== me) return r.by === undefined ? { ...r, by: NOBODY } : r;
-    const { unsure: _, ...row } = r;
-    return row.state.t === "failed" ? row : { ...row, state: { t: "failed", error: { code: UNSURE, message: "it was written before the app was updated. Try again sends it." } } };
+    if (r.by !== undefined) return r;
+    const { unnamed: _, ...row } = r;
+    return { ...row, by: me };
   });
 
 /** The error of a message whose files were still uploading when the app closed, or its writer's sign-in ended: the shell's own code. */
@@ -508,11 +513,11 @@ export const queued = (rows: readonly ChatSend[]): readonly ChatSend[] => rows.f
  */
 export const sentAs = (m: ChatMessage): string | undefined => m.clientRequestId?.slice(m.clientRequestId.indexOf(":") + 1);
 
-/** A message the hub now has settles its row (echo or answer, whichever comes first); a failed row stays. */
+/** A message the hub now has settles its row (echo or answer, whichever comes first); a failed row stays, unless it was only not sure (UNSURE). */
 export const settleSends = (rows: readonly ChatSend[], messages: readonly ChatMessage[]): readonly ChatSend[] => {
   const echoed = new Set(messages.flatMap((m) => sentAs(m) ?? []));
   if (echoed.size === 0) return rows;
-  const next = rows.filter((r) => r.state.t === "failed" || !echoed.has(r.clientRequestId));
+  const next = rows.filter((r) => (r.state.t === "failed" && r.state.error.code !== UNSURE) || !echoed.has(r.clientRequestId));
   return next.length === rows.length ? rows : next;
 };
 

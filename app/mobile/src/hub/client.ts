@@ -14,7 +14,7 @@
 // `browser_frame`s, and a person's touches on a screen they took over go as `browser_input`. While the live screens'
 // sheet shows, the hub sends each live screen's small picture a few times a minute (`screen_thumbs`, sent again on
 // each ready, as the desktop's main does), as `screen_thumb`s.
-import { leadLaneId, refusedWords, type AppAnalytics, type BrowserFrame, type BrowserInput, type CallOutcome, type ChatDelta, type FleetStatus, type HubError, type HubEvent, type HubState, type LiveFrame, type ProjectRef, type ScreenThumb, type ToolInput, type ToolName, type ToolOutput } from "../desktop";
+import { KEY_REFUSED, leadLaneId, refusedWords, type AppAnalytics, type BrowserFrame, type BrowserInput, type CallOutcome, type ChatDelta, type FleetStatus, type HubError, type HubEvent, type HubState, type LiveFrame, type ProjectRef, type ScreenThumb, type ToolInput, type ToolName, type ToolOutput } from "../desktop";
 import { perfMark, perfOn } from "../openPerf";
 import { MAX_FPS, type Navigation } from "../screen";
 import { DEFLATE_FEATURE, FrameInflater } from "./inflate";
@@ -132,7 +132,7 @@ export const backoff = (attempt: number): number => Math.min(500 * 2 ** Math.min
 /** `http(s)://host[:port]` → the hub's `ws(s)://host[:port]/app` socket URL. */
 export const socketUrl = (origin: string): string => `${origin.replace(/^http/u, "ws").replace(/\/+$/u, "")}/app`;
 
-const fail = (code: string, message: string, fix?: string): CallOutcome => ({ ok: false, error: { code, message, fix } });
+const fail = (code: string, message: string, fix?: string, reason?: string): CallOutcome => ({ ok: false, error: { code, message, fix, reason } });
 
 interface Pending {
   readonly resolve: (outcome: CallOutcome) => void;
@@ -696,7 +696,7 @@ export class HubClient {
     this.#connection = null;
     connection?.close();
     this.#ready = false;
-    for (const id of [...this.#pending.keys()]) this.#settle(id, fail("forbidden", message));
+    for (const id of [...this.#pending.keys()]) this.#settle(id, fail("forbidden", message, undefined, KEY_REFUSED));
     this.#setState({ phase: "refused", hub: this.#options.hub, message });
   }
 

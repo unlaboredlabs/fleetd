@@ -152,6 +152,22 @@ describe("a notification's buttons", () => {
     expect(out).toEqual({ followUp: { title: "app", body: "Open fleetd to review it on its full card: Ship it: ./deploy.sh prod", route: r } });
   });
 
+  it("send a reply as the member the workspace names on that link, and as before when it names none", async () => {
+    for (const me of ["p_samsamsa", undefined]) {
+      const hub = fakeHub();
+      const out = act({ t: "reply", key: "devbox/app", text: "on it" }, push, { hub: "http://devbox:4790", key: "fld_phone", transport: hub.transport }, () => "c1");
+      hub.ready(undefined, me);
+      await flush();
+      const input = (calls(hub, "chat_send")[0] as { input: Record<string, unknown> }).input;
+      expect(input).toMatchObject({ text: "on it", clientRequestId: "c1" });
+      expect(input["by"]).toBe(me);
+      hub.answer("chat_send", {});
+      await flush();
+      hub.answer("push_badge", { badge: 0 });
+      expect(await out).toEqual({ followUp: null, badge: 0 });
+    }
+  });
+
   it("reuses a live app HubClient without opening a second socket", async () => {
     const hub = fakeHub();
     const client = new HubClient({ hub: "http://devbox:4790", key: "fld_phone", transport: hub.transport, emit: () => undefined });

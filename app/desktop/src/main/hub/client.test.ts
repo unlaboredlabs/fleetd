@@ -105,10 +105,10 @@ describe("whose key it is", () => {
     hub.close(4401);
     expect(client.state).toMatchObject({ phase: "refused", me: "p_samsamsa" });
 
-    const next = new HubClient({ hub: "http://devbox:4790", key: "k2", newKey: true, transport: hub.transport, emit: (f) => frames.push(f) });
-    expect(next.state).toMatchObject({ me: null });
+    const next = new HubClient({ hub: "http://devbox:4790", key: "k2", newKey: 7, transport: hub.transport, emit: (f) => frames.push(f) });
+    expect(next.state).toMatchObject({ me: 7 });
     next.start();
-    expect(said()).toBeNull();
+    expect(said()).toBe(7);
     hub.open();
     hub.frame({ t: "ready", protocol: 1 });
     expect(said()).toBeUndefined();

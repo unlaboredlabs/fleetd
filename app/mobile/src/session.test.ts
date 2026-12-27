@@ -235,13 +235,44 @@ describe("Session", () => {
       session.resend(KEY, "c1");
       expect(sends(hub)).toMatchObject([{ input: { text: "Old words", clientRequestId: "c1", by: me } }]);
     }
-    // An older workspace names nobody on connecting: as before.
+    // Nor on an older workspace, which names nobody on connecting. One it has already is done, and says nothing.
     const hub = fakeHub();
     const session = new Session({ hub: "http://devbox:4790", key: "key_abc", transport: hub.transport, cache: { load: () => kept, save: () => undefined } });
     session.start();
     hub.ready();
     hub.link.frame(snapshot);
-    expect(sends(hub)).toMatchObject([{ input: { text: "Old words" } }]);
+    const notSent = () => lists(session.state)?.chats.find((r) => r.key === KEY)?.notSent;
+    expect([sends(hub), notSent()]).toEqual([[], true]);
+    const has = message(2, "Old words", { author: "human", clientRequestId: "key_old:c1" });
+    const read = reduce(session.state, { t: "history", key: KEY, page: page([has]) as never, direction: "latest" });
+    expect(read.sends[KEY]).toEqual([]);
+    expect(reduce(session.state, { t: "latest_batch", entries: { [KEY]: [has] } }).sends[KEY]).toEqual([]);
+    const again = new Session({ hub: "http://devbox:4790", key: "key_abc", transport: hub.transport, cache: { load: () => ({ ...kept, latest: { [KEY]: [has] } }), save: () => undefined } });
+    expect(again.state.sends[KEY]).toEqual([]);
+  });
+
+  it("sends two again in order, the key refused before the first answer, once the same member is back", async () => {
+    let kept: unknown = null;
+    const cache = { load: () => kept, save: (c: unknown) => void (kept = JSON.parse(JSON.stringify(c))) };
+    const open = () => {
+      const { hub, session } = setup({ cache });
+      hub.link.frame({ t: "ready", protocol: 1, me: "p_samsamsa" });
+      hub.link.frame(snapshot);
+      return { hub, session, sends: () => hub.sentOf("call").filter((c) => c.tool === "chat_send").map((c) => (c.input as { text: string }).text) };
+    };
+    const first = open();
+    first.session.send(KEY, "one");
+    first.session.send(KEY, "two");
+    first.hub.link.close(4401);
+    await flush();
+    expect(first.session.state.sends[KEY]?.map((r) => r.state.t)).toEqual(["reconnecting", "queued"]);
+    first.session.sleep();
+    first.session.stop();
+    const back = open();
+    expect(back.sends()).toEqual(["one"]);
+    back.hub.answer("chat_send", { message: message(3, "one", { author: "human", clientRequestId: "key_2:c1" }) });
+    await flush();
+    expect(back.sends()).toEqual(["one", "two"]);
   });
 
   it("keeps a message whose files stopped as its writer's sign-in ended, as not sent, with what was up", async () => {

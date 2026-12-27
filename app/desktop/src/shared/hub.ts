@@ -41,10 +41,11 @@ export const CONNECT_QUIET_MS = 3_000;
 export type HubState = { readonly phase: "unpaired"; readonly note?: string | undefined } | PairedState;
 
 /**
- * `me`: the member the key is, as the workspace said on connecting (its ready frame); null for a new key it hasn't
- * named yet; absent while that isn't known: just started on the saved key, or a workspace that doesn't say.
+ * `me`: the member the key is, as the workspace said on connecting (its ready frame); for a new key it hasn't named
+ * yet, when the key was given (ms), which tells it from the one before; absent while that isn't known: just started on
+ * the saved key, or a workspace that doesn't say.
  */
-export type PairedState = { readonly me?: string | null | undefined } & (
+export type PairedState = { readonly me?: string | number | undefined } & (
   /**
    * `restarting`: when the hub closed the link to restart or stop (close 1001 or 1012), epoch ms; `updatingTo`: the
    * build it restarts into when the close said it updates ("updating to <version>"). Both stay until a link is ready
@@ -104,6 +105,9 @@ export const overHere = (state: HubState | undefined): boolean => notInWorkspace
 /** The workspace's refusal (`refused`'s message) for a close's reason: its deletion or the person's removal as said, else the key refused. */
 export const refusedWords = (reason: string): string =>
   reason.includes(NOT_IN_WORKSPACE.slice(0, -1)) ? NOT_IN_WORKSPACE : reason.includes(WORKSPACE_DELETED.slice(0, -1)) ? WORKSPACE_DELETED : `The workspace refused the key${reason === "" ? "" : ` (${reason})`}.`;
+
+/** HubError's `reason` for a call the link's end cut off as the key was refused: the hub never answered it, and may have done it. */
+export const KEY_REFUSED = "key_refused";
 
 export interface HubError {
   /** A hub ErrorCode (`invalid`, `forbidden`, `not_found`, …) or one of the shell's own: `timeout`, `offline`, `disconnected`. */

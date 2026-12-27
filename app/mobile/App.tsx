@@ -176,8 +176,8 @@ export default function App() {
   }, []);
   /**
    * Shows `next` (null: none, the first screen), `list` the hubs kept; a hub shown gets a notification key pair of its own.
-   * `fresh`: for another person, so nothing kept of the last hub shown opens or goes out there, messages waiting to go
-   * included.
+   * `fresh`: for another person, so nothing kept of the last hub shown opens there; messages waiting to go stay on the
+   * phone, unseen, for the one who wrote them.
    */
   const show = useCallback(async (next: KeptHub | null, list: readonly KeptHub[], fresh = false) => {
     try {
@@ -187,7 +187,7 @@ export default function App() {
       else await pairWith(next);
     } finally {
       // Last, as the session going may write its own until then.
-      if (next === null || fresh) forgetCache();
+      if (next === null || fresh) forgetCache(next !== null);
     }
     setPaired(next);
   }, []);

@@ -10,6 +10,7 @@ final class HubLink: HubCalls {
   private let pairing: Pairing
   private let task: URLSessionWebSocketTask
   private var calls = 0
+  private(set) var me: String?
   /// The snapshot's cursor: events after it are new.
   private(set) var cursor: Int?
   /// Events that came while a call waited for its result, for `event(until:)`.
@@ -30,7 +31,9 @@ final class HubLink: HubCalls {
       try await send(["t": "auth", "key": pairing.key])
       signIn: while true {
         switch try await receive(within: 15) {
-        case .ready?: break signIn
+        case let .ready(me)?:
+          self.me = me
+          break signIn
         // The hub refuses a key with an error frame, then closes (4401).
         case .error(nil, _, _, _)?: throw Problem.refused(pairing)
         default: continue

@@ -21,6 +21,7 @@ func object(_ input: [String: Any]) -> String {
 @MainActor
 final class FakeHub: HubCalls {
   var chats: [ChatTarget]
+  var me: String?
   var openError: Problem?
   var answers: [String: ([String: Any]) throws -> [String: Any]] = [:]
   var events: [(type: String, data: [String: Any])] = []
@@ -175,6 +176,10 @@ let big = Upload(name: "scan.zip", mime: .zip, data: Data(repeating: 1, count: L
 check(try await Run.send(link, pairing: devbox, chat: "m1/p2", text: "", files: [pdf, big], wait: nil, requestId: "s") == nil, "files alone")
 check(hub.calls.map(\.tool) == ["attachment_put", "attachment_part", "attachment_put", "chat_send"], "uploads first: \(hub.calls.map(\.tool))")
 check(object(hub.calls[3].input) == #"{"attachments":["F1","F2"],"client":"shortcuts","clientRequestId":"s","projectRef":{"machineId":"m1","projectId":"p2"},"text":""}"#, object(hub.calls[3].input))
+check(hub.calls.allSatisfy { $0.input["by"] == nil }, "a workspace that doesn't name the member: as before")
+hub.me = "p_sam"
+check(try await Run.send(link, pairing: devbox, chat: "m1/p2", text: "", files: [pdf, big], wait: nil, requestId: "s2") == nil, "files alone, as the member named")
+check(hub.calls.count == 8 && hub.calls.suffix(4).allSatisfy { $0.input["by"] as? String == "p_sam" }, "every piece and the message say who they are from")
 hub = FakeHub([inbox])
 let tooMany = Array(repeating: pdf, count: Limits.files + 1)
 check(await problem { _ = try await Run.send(link, pairing: devbox, chat: "m1/p2", text: "hi", files: tooMany, wait: nil, requestId: "s") } == .tooManyFiles && hub.calls.isEmpty, "too many files")
