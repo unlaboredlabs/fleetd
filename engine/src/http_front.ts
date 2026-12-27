@@ -21,8 +21,8 @@ import type { Address } from "./config.ts";
 
 export type HttpFront = {
   readonly port: number;
-  /** Takes no new connection, waits up to `answerMs` for the requests under way to be answered, then closes the rest. */
-  stop(answerMs?: number): Promise<void>;
+  /** Takes no new connections and waits up to `answerMs` for answers. After `firstByteMs`, only requests sent on to the service hold it open. */
+  stop(answerMs?: number, firstByteMs?: number): Promise<void>;
 };
 
 /**
@@ -65,8 +65,8 @@ function copyHeaders(raw: readonly string[], drop: readonly string[] = []): Reco
 export async function startHttpFront(listen: Address, targetPort: number): Promise<HttpFront> {
   const agent = new http.Agent({ keepAlive: true, maxSockets: Infinity });
   /** The requests under way: taken in, not answered whole yet. */
-  const pending = new Set<http.ServerResponse>();
-  let onAnswered: (() => void) | undefined;
+  const pending = new Set<http.ClientRequest>();
+  let checkPending: (() => void) | undefined;
   const upgraded = new Set<net.Socket>();
   let onDrained: (() => void) | undefined;
   const dropUpgraded = (socket: net.Socket) => {
@@ -76,11 +76,6 @@ export async function startHttpFront(listen: Address, targetPort: number): Promi
 
   const server = http.createServer((req, res) => {
     res.sendDate = false;
-    pending.add(res);
-    res.on("close", () => {
-      pending.delete(res);
-      if (pending.size === 0) onAnswered?.();
-    });
     const proxyReq = http.request(
       {
         hostname: "127.0.0.1",
@@ -104,7 +99,10 @@ export async function startHttpFront(listen: Address, targetPort: number): Promi
     });
     req.on("error", () => proxyReq.destroy());
     res.on("error", () => proxyReq.destroy());
+    pending.add(proxyReq);
     res.on("close", () => {
+      pending.delete(proxyReq);
+      checkPending?.();
       if (!res.writableEnded) proxyReq.destroy();
     });
     if (req.headers["content-length"] === undefined && req.headers["transfer-encoding"] === undefined) {
@@ -163,10 +161,32 @@ export async function startHttpFront(listen: Address, targetPort: number): Promi
   const port = (server.address() as net.AddressInfo).port;
   return {
     port,
-    async stop(answerMs = 0) {
+    async stop(answerMs = 0, firstByteMs = answerMs) {
       const closed = new Promise<void>((resolve) => server.close(() => resolve()));
       if (pending.size > 0 && answerMs > 0) {
-        await Promise.race([new Promise<void>((resolve) => (onAnswered = resolve)), Bun.sleep(answerMs)]);
+        const answered = Promise.withResolvers<void>();
+        // http.request holds its headers until the first write or end (earlier for Expect). Once sent, the
+        // service may act on the request. Recheck on each close, as an upload can start while another finishes.
+        let waitForBody = true;
+        checkPending = () => {
+          if (pending.size === 0) return answered.resolve();
+          if (waitForBody || pending.values().some((req) => req.headersSent)) return;
+          // None may reach the service after we stop waiting, even while WebSocket close frames flush below.
+          for (const req of pending) req.destroy();
+          answered.resolve();
+        };
+        let firstByte: ReturnType<typeof setTimeout> | undefined;
+        if (firstByteMs < answerMs) {
+          firstByte = setTimeout(() => {
+            waitForBody = false;
+            checkPending?.();
+          }, firstByteMs);
+        }
+        const deadline = setTimeout(answered.resolve, answerMs);
+        await answered.promise;
+        clearTimeout(deadline);
+        clearTimeout(firstByte);
+        checkPending = undefined;
       }
       // Let already-queued close frames (e.g. 1001/1012 from drain) flush to clients before forcing sockets down.
       if (upgraded.size > 0) {
