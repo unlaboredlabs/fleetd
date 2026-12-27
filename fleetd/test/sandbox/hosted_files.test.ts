@@ -6,6 +6,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { snapshotTree } from "../../src/node/worktree/snapshot.ts";
 import type { RunOutcome } from "../../src/node/cmd/index.ts";
 import { named, pushedHeadInBox, readChatFile, syncIn, syncOut, type BoxFs } from "../../src/node/sandbox/remote/files.ts";
 
@@ -147,7 +148,57 @@ test("a save keeps every steady file while a build continuously replaces eight t
   for (let i = 0; i < 100; i++) expect(readFileSync(join(cwd, `a${i}`), "utf8")).toBe(`stable ${i}`);
 });
 
-test("a continuously rewritten file and reused build names leave steady edits filtered in the real checkout", async () => {
+test("a build rotating four symlinks through eight names leaves steady edits in the snapshot", async () => {
+  const cwd = join(tmp, "links");
+  sh(tmp, `git init -q ${cwd}`);
+  sh(cwd, "echo original > tracked && git add tracked && echo edited > tracked");
+  const writer = Bun.spawn([process.execPath, "-e", `
+    import { symlinkSync, unlinkSync } from "node:fs";
+    for (let i = 0; ; i++) {
+      symlinkSync("tracked", "l" + i % 8);
+      if (i >= 4) unlinkSync("l" + (i - 4) % 8);
+      if (i === 4) console.log("ready");
+    }
+  `], { cwd, stdout: "pipe" });
+  try {
+    expect((await writer.stdout.getReader().read()).done).toBe(false);
+    for (let i = 0; i < 30; i++) {
+      const tree = await snapshotTree(cwd);
+      expect(sh(cwd, `git show ${tree}:tracked`)).toBe("edited");
+    }
+    expect(writer.exitCode).toBeNull();
+  } finally {
+    writer.kill();
+    await writer.exited;
+  }
+}, 30_000);
+
+test("a snapshot keeps a consistent prefix of a log that is still growing", async () => {
+  const cwd = join(tmp, "appending");
+  sh(tmp, `git init -q ${cwd}`);
+  const writer = Bun.spawn([process.execPath, "-e", `
+    import { openSync, writeSync } from "node:fs";
+    const fd = openSync("log", "a");
+    const line = Buffer.alloc(4096, 65);
+    for (let i = 0; ; i++) {
+      writeSync(fd, line);
+      if (i === 255) console.log("ready");
+      if (i >= 255) Bun.sleepSync(1);
+    }
+  `], { cwd, stdout: "pipe" });
+  try {
+    expect((await writer.stdout.getReader().read()).done).toBe(false);
+    const tree = await snapshotTree(cwd);
+    expect(Number(sh(cwd, `git cat-file -s ${tree}:log`))).toBeGreaterThanOrEqual(1024 * 1024);
+    sh(cwd, `git show ${tree}:log > saved && head -c "$(wc -c < saved)" log | cmp saved -`);
+    expect(writer.exitCode).toBeNull();
+  } finally {
+    writer.kill();
+    await writer.exited;
+  }
+});
+
+test("a snapshot of a file rewritten in place saves one version or names it for retry", async () => {
   const cwd = join(tmp, "rewriting");
   const root = join(tmp, "box-rewriting");
   const there = root + cwd;
@@ -163,25 +214,32 @@ test("a continuously rewritten file and reused build names leave steady edits fi
     git config filter.normalize.required true
     echo edited > tracked && echo new > zz`);
   const writer = Bun.spawn([process.execPath, "-e", `
-    import { openSync, writeSync, writeFileSync, unlinkSync } from "node:fs";
+    import { openSync, writeSync } from "node:fs";
     const fd = openSync("active", "w");
     const bytes = Buffer.alloc(1024 * 1024);
     for (let i = 0; ; i++) {
       bytes.fill(65 + i % 26);
       writeSync(fd, bytes, 0, bytes.length, 0);
-      writeFileSync("z" + i % 10 + ".bun-build", "");
-      if (i >= 4) unlinkSync("z" + (i - 4) % 10 + ".bun-build");
       if (i === 4) console.log("ready");
     }
   `], { cwd: there, stdout: "pipe" });
   try {
     expect((await writer.stdout.getReader().read()).done).toBe(false);
-    await syncOut(local, { ...opts, base });
+    const error = await syncOut(local, { ...opts, base }).then(() => undefined, (e: Error) => e);
+    if (error) {
+      expect(error.message).toContain("active");
+      expect(sh(cwd, "cat tracked")).toBe("original");
+    } else {
+      const bytes = readFileSync(join(cwd, "active"));
+      expect(bytes).toHaveLength(1024 * 1024);
+      expect(bytes.every((b) => b === bytes[0])).toBe(true);
+    }
     expect(writer.exitCode).toBeNull();
   } finally {
     writer.kill();
     await writer.exited;
   }
+  if (!existsSync(join(cwd, "active"))) await syncOut(local, { ...opts, base });
   expect(sh(cwd, "cat tracked zz")).toBe("edited\nNEW");
   expect(readFileSync(join(cwd, "active"))).toHaveLength(1024 * 1024);
   sh(there, "git config filter.normalize.clean 'exit 1'");

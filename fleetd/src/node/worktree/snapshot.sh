@@ -1,6 +1,6 @@
 # Run with bash at the worktree root. Optional pathspecs follow --. GIT_INDEX_FILE
 # may name a saved starting index. Only our private copy and its lock are written.
-set -e
+set -eo pipefail
 export LC_ALL=C
 real=$(git rev-parse --path-format=absolute --git-path index)
 d=$(mktemp -d)
@@ -13,7 +13,7 @@ try_git() {
   local status
   if git "$@" 2>"$d/error"; then return 0; else status=$?; fi
   rm -f "$GIT_INDEX_FILE.lock" || exit 1
-  if (( status == 128 + bus )) || grep -Eq '^(fatal: confused by unstable object source data for [0-9a-f]+$|error: short read while indexing |(fatal: unable to stat |error: open\().*: No such file or directory$)' "$d/error"; then
+  if (( status == 128 + bus )) || grep -Eq '^(fatal: confused by unstable object source data for [0-9a-f]+$|error: short read while indexing |(fatal: unable to stat |error: (open|readlink)\().*: No such file or directory$)' "$d/error"; then
     return 1
   fi
   cat "$d/error" >&2
@@ -33,7 +33,7 @@ finish_git() {
 # By now Git has failed on this path alone. Give a reused name another try,
 # or feed one private copy to Git with the real checkout's attributes and filters.
 stage_one() {
-  local path=$1 mode oid i
+  local path=$1 mode oid i size
   for i in 1 2 3; do
     if [[ ! -e $path && ! -L $path ]]; then
       finish_git update-index --force-remove -- "$path"
@@ -42,7 +42,18 @@ stage_one() {
     if [[ -f $path && ! -L $path ]]; then
       rm -f "$d/file"
       if cp -pP "./$path" "$d/file" 2>"$d/error"; then
-        if [[ ! -L $d/file ]]; then
+        if [[ ! -L $d/file && -f $path && ! -L $path ]]; then
+          # An in-place write can cross a copy within one filesystem clock tick.
+          # Read those bytes again, allowing a log to have grown past them.
+          size=$(wc -c < "$d/file")
+          if ! head -c "$((size))" "./$path" 2>"$d/error" | cmp -s - "$d/file"; then
+            if [[ -s $d/error ]] && ! grep -q 'No such file or directory' "$d/error"; then
+              cat "$d/error" >&2
+              exit 1
+            fi
+            if (( i < 3 )); then sleep 0.02; fi
+            continue
+          fi
           mode=100644
           if [[ -x $d/file ]]; then mode=100755; fi
           oid=$(git hash-object -w --path="$path" --stdin < "$d/file")
@@ -56,7 +67,7 @@ stage_one() {
     fi
     if try_git update-index --add --remove --replace -- "$path"; then return; fi
   done
-  cat "$d/error" >&2
+  echo "Could not read a consistent copy of '$path' while saving" >&2
   exit 1
 }
 
