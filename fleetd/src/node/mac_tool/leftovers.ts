@@ -2,10 +2,12 @@
 // an older node forgot. Whose a program is, is told by what started it, never by its name: each job is given its agent's
 // folder in its environment, and what it starts inherits that, wherever it goes. macOS hides the environment of its own
 // commands; such a one is told by its process group, while that is still a job's of the agent. It counts as left behind
-// only when launchd holds it (whatever started it is gone) and it runs in the agent's folder, or in none, as a daemon
-// does. Any other (a person's editor or server in the folder, another agent's job, the Simulator app) is left alone.
+// only when launchd holds it (whatever started it is gone) and it works in the agent's folder, in `/` or in a temporary
+// folder: on purpose, one working in a person's own folder stays, since they may be using it on and off. Any other (a
+// person's editor or server in the agent's folder, another agent's job, the Simulator app) is left alone.
 import { dlopen, FFIType, ptr } from "bun:ffi";
-import { readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, dirname, join, sep } from "node:path";
 import { errnoName, exec, scrubbedEnv } from "../util.ts";
 
@@ -105,6 +107,12 @@ export async function programs(): Promise<Program[]> {
 const runsIn = (dir: string) => (program: Program) =>
   [program.cwd, program.file].some((path) => path !== undefined && (path === dir || path.startsWith(dir + sep)));
 
+/** Whether `program` works in no one's folder: `/`, or the system's or the user's temporary one. */
+function adrift({ cwd }: Program): boolean {
+  if (!cwd || cwd === "/") return cwd === "/";
+  return ["/tmp", "/var/tmp", tmpdir()].some((temp) => existsSync(temp) && `${cwd}/`.startsWith(realpathSync(temp) + sep));
+}
+
 /** The folders under `root` that programs run in or came from, by name. */
 export function foldersOf(all: Program[], root: string): Set<string> {
   const paths = all.flatMap((p) => [p.cwd, p.file, p.agent]).filter((path) => path?.startsWith(root + sep));
@@ -112,27 +120,33 @@ export function foldersOf(all: Program[], root: string): Set<string> {
 }
 
 /** The programs agent `name`, whose folder is in `root`, left running, and those that may be someone else's: nothing
- * shows that a job of the agent started them, a program still runs that holds them, or they went to work elsewhere.
- * `jobs`: the process groups of jobs still running, whose programs are their own agents'. `ofJob`: whether a program is
- * in the process group of a job the agent had. */
-export function leftBy(all: Program[], root: string, name: string, jobs: Set<number>, ofJob: (p: Program) => boolean = () => false): { ours: Program[]; unsure: Program[] } {
+ * shows that a job of the agent started them, a program still runs that holds them, they work in another's folder,
+ * or they were opened as an app from outside the agent's.
+ * `jobs`: the process groups of other agents' jobs still running, and `own` those of the agent's. `ofJob`: whether a
+ * program is in the process group of a job the agent had. */
+export function leftBy(all: Program[], root: string, name: string, jobs: Set<number>, ofJob: (p: Program) => boolean = () => false, own = new Set<number>()): { ours: Program[]; unsure: Program[] } {
   const dir = join(root, name);
   const inside = runsIn(dir);
   const from = (p: Program) => (p.agent === undefined ? ofJob(p) : p.agent === dir);
-  const ours = new Set(all.filter((p) => p.parent === 1 && !jobs.has(p.group) && from(p) && (inside(p) || (p.cwd === "/" && !p.app)) && foldersOf([p], root).size === 1));
+  const left = (p: Program) => p.parent === 1 && !jobs.has(p.group) && from(p) && (inside(p) || (adrift(p) && !p.app)) && [...foldersOf([p], root)].every((folder) => folder === name);
+  const ours = new Set(all.filter((p) => own.has(p.group) || left(p)));
   // A Set goes on to what is added while it is walked: the programs these started, and theirs.
   for (const parent of ours) for (const p of all) if (p.parent === parent.pid && !jobs.has(p.group)) ours.add(p);
   return { ours: [...ours], unsure: all.filter((p) => !ours.has(p) && (inside(p) || p.agent === dir)) };
 }
 
-/** Those of `these` that a program not among them is connected to, at a port they listen on. */
+/** Those of `these` that something else is connected to: at a port they listen on, or at one they no longer do while the
+ * other end is a program here. Being connected to another's server doesn't count: that one loses nothing. */
 export function inUse(all: Program[], these: Program[]): Program[] {
-  const others = new Set(all.filter((p) => !these.includes(p)).flatMap((p) => p.talks ?? []));
+  const others = all.filter((p) => !these.includes(p));
+  const [own, outside] = [these, others].map((list) => ({ talks: new Set(list.flatMap((p) => p.talks ?? [])), listens: new Set(list.flatMap((p) => p.listens ?? [])) })) as [Ends, Ends];
   return these.filter((p) => (p.talks ?? []).some((talk) => {
-    const [port, peer] = talk.split(">");
-    return these.some((t) => t.listens?.includes(Number(port))) && others.has(`${peer}>${port}`);
+    const [port, peer] = talk.split(">") as [string, string];
+    const back = `${peer}>${port}`;
+    return !own.talks.has(back) && (own.listens.has(Number(port)) || (outside.talks.has(back) && !outside.listens.has(Number(peer))));
   }));
 }
+type Ends = { talks: Set<string>; listens: Set<number> };
 
 function signal(pid: number, sig: NodeJS.Signals | 0): boolean {
   try {

@@ -1226,9 +1226,10 @@ export class Host {
   }
 
   /** Prunes per-task DerivedData (recorded `-derivedDataPath` + task-named folders in `xcodeData`) and simulators
-   * created by `tasks` (recorded `.sims` + task-named devices), leaving every other task's alone. */
-  private async pruneTasksArtifacts(tasks: string[], withFolders: string[]): Promise<void> {
-    if (tasks.length === 0) return;
+   * created by `tasks` (recorded `.sims` + task-named devices), leaving every other task's alone. False when the
+   * builds stay for now, as a job runs that may use them. */
+  private async pruneTasksArtifacts(tasks: string[], withFolders: string[]): Promise<boolean> {
+    if (tasks.length === 0) return true;
     const removing = new Set(tasks);
     const keepDd = this.protectedDerivedData(removing);
     const idle = this.busyJobs().size === 0;
@@ -1264,6 +1265,7 @@ export class Host {
       const keep = this.protectedSimUdids(removing);
       await this.pruneTaskSims(tasks, recordedSims, keep).catch(() => undefined);
     }
+    return idle;
   }
 
   /** What a task's next job is told, once, after its build output was freed; else nothing. */
@@ -1352,9 +1354,9 @@ export class Host {
     }
     const allEnded = [...names, ...orphanTasks];
     if (allEnded.length > 0) {
-      await inTurn(this.cacheTurns, "shared", () => this.pruneTasksArtifacts(allEnded, names));
+      const pruned = await inTurn(this.cacheTurns, "shared", () => this.pruneTasksArtifacts(allEnded, names));
       if (this.prunedEnded.size > 5000) this.prunedEnded.clear();
-      for (const t of allEnded) this.prunedEnded.add(t);
+      if (pruned) for (const t of allEnded) this.prunedEnded.add(t);
     }
     if (leftBehind) names.push(...(await this.leftBehind(new Set(tasks), now)).filter((name) => !names.includes(name)));
     for (const name of names) this.ready.add(name);
@@ -1395,7 +1397,7 @@ export class Host {
       const at = Date.parse(p.started);
       return had.some((job) => job.pid === p.group && at + 1000 > job.startedMs && at <= (statSync(job.end, { throwIfNoEntry: false })?.mtimeMs ?? 0));
     };
-    return leftBy(all, root, name, this.jobGroups(), ofJob);
+    return leftBy(all, root, name, this.jobGroups((agent) => agent !== name), ofJob, this.jobGroups((agent) => agent === name));
   }
 
   private realRoot(): string {
@@ -1403,24 +1405,30 @@ export class Host {
   }
 
   private async runningPrograms(): Promise<Program[]> {
+    return (await this.listPrograms()) ?? [];
+  }
+
+  /** The programs running now; undefined when they can't be listed. */
+  private async listPrograms(): Promise<Program[] | undefined> {
     try {
-      return (await this.programs?.()) ?? [];
+      return this.programs ? await this.programs() : [];
     } catch (e) {
       console.warn(`${new Date().toISOString()} WARN the Mac's programs were not listed {"error":${JSON.stringify(String(e))}}`);
-      return [];
+      return undefined;
     }
   }
 
-  /** The process groups of the jobs running now (each its relay's pid). */
-  private jobGroups(): Set<number> {
-    return new Set([...this.jobs.values()].flatMap(({ jobs }) => [...jobs.values()].filter((j) => j.exit === undefined).map((j) => j.pid)));
+  /** The process groups of the jobs `of` those agents run now (each its relay's pid). */
+  private jobGroups(of: (agent: string) => boolean): Set<number> {
+    return new Set([...this.jobs].filter(([agent]) => of(agent)).flatMap(([, { jobs }]) => [...jobs.values()].filter((j) => j.exit === undefined).map((j) => j.pid)));
   }
 
-  /** Ends the programs ended task `name` left running, detached from their job or older than this node; false if one
-   * wouldn't end, or another program is connected to one: then all stay until that is over. One that may be someone
-   * else's stays, and is logged. */
+  /** Ends what ended task `name` left running: its jobs, and the programs detached from them or older than this node;
+   * false if one wouldn't end, or something else is connected to one: then all stay until that is over. A program that
+   * may be someone else's stays, and is logged. */
   private async endLeftovers(name: string): Promise<boolean> {
-    const all = await this.runningPrograms();
+    const all = await this.listPrograms();
+    if (!all) return !this.running(name);
     const { ours, unsure } = this.leftBy(all, this.realRoot(), name);
     const said = (list: Program[]) => list.map((p) => `${p.pid} ${p.file ?? "?"} since ${p.started}`).join(", ");
     const stay = (list: Program[], why: string) => {
@@ -1434,16 +1442,19 @@ export class Host {
       stay(used, "while another program is connected to them");
       return false;
     }
-    if (!ours.length) return true;
-    const ended = await endPrograms(ours, () => this.runningPrograms(), KILL_GRACE);
-    console.info(`${new Date().toISOString()} INFO the Mac ${ended ? "ended" : "couldn't end"} programs ended task ${name} left running: ${said(ours)}`);
+    const jobs = this.jobGroups((agent) => agent === name);
+    if (!(await this.stopJobs(name))) return false;
+    const left = ours.filter((p) => !jobs.has(p.group));
+    if (!left.length) return true;
+    const ended = await endPrograms(left, () => this.runningPrograms(), KILL_GRACE);
+    console.info(`${new Date().toISOString()} INFO the Mac ${ended ? "ended" : "couldn't end"} programs ended task ${name} left running: ${said(left)}`);
     return ended;
   }
 
-  /** Whether no running job may be using agent `name`'s folder. */
+  /** Whether no running job of another agent may be using agent `name`'s folder. */
   private noJobUses(name: string): boolean {
-    return ![...this.jobs.values()].some(({ jobs }) =>
-      [...jobs.values()].some((job) => job.exit === undefined && (job.cleanup || !job.taskRefs || job.taskRefs.includes(name))),
+    return ![...this.jobs].some(([agent, { jobs }]) =>
+      agent !== name && [...jobs.values()].some((job) => job.exit === undefined && (job.cleanup || !job.taskRefs || job.taskRefs.includes(name))),
     );
   }
 
@@ -1465,11 +1476,9 @@ export class Host {
     try {
       const removed = await inTurn(this.cacheTurns, "shared", async () => {
         const dir = join(this.root, name);
-        // The hub just confirmed the task ended: jobs of its own still running after ENDED_JOBS_QUIET are leftovers.
-        const leftovers = !buildOnly && this.running(name);
         const there = existsSync(dir);
         if (there && !this.quiet(name, now)) return false;
-        if (leftovers && !(await this.stopJobs(name))) return false;
+        // The hub just confirmed the task ended: jobs of its own still running after ENDED_JOBS_QUIET are leftovers.
         if (!buildOnly && ((there && !this.noJobUses(name)) || !(await this.endLeftovers(name)))) return false;
         if (!there) return false;
         const busy = this.busyJobs();
@@ -1490,11 +1499,17 @@ export class Host {
           await rm(build, { recursive: true, force: true });
           return true;
         }
-        // One found here (`leftBehind`) had nothing pruned yet, and its folder holds what says where that is.
-        if (!this.prunedEnded.has(name)) await this.pruneTasksArtifacts([name], [name]);
+        // One found here (`leftBehind`) had nothing pruned yet, and its folder holds what says where that is. Its builds
+        // elsewhere that must wait for others' jobs stay on record, for a later sweep.
+        const pruned = this.prunedEnded.has(name) || (await this.pruneTasksArtifacts([name], [name]));
+        const builds = pruned ? [] : readRecordedDerivedData(dir).filter((path) => !path.startsWith(`${dir}/`) && isSafeTaskDerivedData(path, dir, this.xcodeData) && existsSync(path));
         this.jobs.delete(name);
         this.sims?.end(name);
         await removeEndedFolder(dir);
+        if (builds.length) {
+          mkdirSync(dir);
+          writeFileSync(join(dir, ".derived-data"), `${builds.join("\n")}\n`);
+        }
         return true;
       });
       if (!removed) return [];
