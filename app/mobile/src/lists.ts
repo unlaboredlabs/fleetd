@@ -5,7 +5,7 @@
 // unit-tested.
 import { previewOf } from "./chatView";
 import { sealKey } from "./claude";
-import { botStage, cardOpen, chatItems, emptyChat, googleAsk, hasHidden, blockedStatus, isArchived, isChatVisible, leadLaneId, leadStart, notSent, QUESTIONS_DISMISS, questionsWait, rowSay, shellWord, stoppedOf, tilde, type BotStage, type Chat, type ChatItem, type ChatMessage, type CommandApprovalItem, type GoogleAsk, type HubError, type HumanRequest, type LeadStart, type ModelStop, type PersonRef, type ProjectChatState, type ProjectSummary, type Proposal, waitsOnYou, type Block, type RowLine, type Waiting } from "./desktop";
+import { botStage, cardOpen, chatItems, emptyChat, googleAsk, hasHidden, blockedStatus, isArchived, isChatVisible, leadLaneId, leadStart, mineOf, notSent, QUESTIONS_DISMISS, questionsWait, rowSay, shellWord, stoppedOf, tilde, type BotStage, type Chat, type ChatItem, type ChatMessage, type CommandApprovalItem, type GoogleAsk, type HubError, type HumanRequest, type LeadStart, type ModelStop, type PersonRef, type ProjectChatState, type ProjectSummary, type Proposal, waitsOnYou, type Block, type RowLine, type Waiting } from "./desktop";
 import { unreadCount, type Prefs } from "./prefs";
 import { keyOf, newerCopy, sameJson, sayable, type Key, type State } from "./store";
 
@@ -208,7 +208,7 @@ const PREVIEW_TAIL = 20;
 interface PreviewCacheEntry {
   readonly chat: Chat | undefined;
   readonly latest: readonly ChatMessage[] | undefined;
-  readonly sends: readonly import("./desktop").ChatSend[] | undefined;
+  readonly sends: readonly import("./desktop").ChatSend[];
   readonly me: string | undefined;
   readonly preview: string | undefined;
 }
@@ -218,7 +218,7 @@ const previewCache = new Map<Key, PreviewCacheEntry>();
 const previewFor = (s: Partial<Pick<State, "chats" | "sends" | "latest" | "me">>, key: Key): string | undefined => {
   const rawChat = s.chats?.[key];
   const rawLatest = s.latest?.[key];
-  const rawSends = s.sends?.[key];
+  const rawSends = mineOf(s.sends?.[key], s.me);
   const cached = previewCache.get(key);
   if (cached !== undefined && cached.chat === rawChat && cached.latest === rawLatest && cached.sends === rawSends && cached.me === s.me) {
     return cached.preview;
@@ -226,9 +226,8 @@ const previewFor = (s: Partial<Pick<State, "chats" | "sends" | "latest" | "me">>
   const chat = knownChat(s, key);
   let result: string | undefined;
   if (chat !== undefined) {
-    const sends = rawSends ?? [];
     const newest = (c: Chat): string | undefined => {
-      const items = chatItems(c, sends);
+      const items = chatItems(c, rawSends);
       for (let i = items.length - 1; i >= 0; i--) {
         const item = items[i];
         // fleetd's own lines say nothing here, nor does a request answered in the open chat, which still shows it; a
@@ -292,7 +291,7 @@ export const lists = (s: Pick<State, "projects" | "chatStates" | "requests" | "b
         status: (blocked ? blockedStatus(held) : undefined) ?? chat?.status?.line,
         working: !blocked && chat?.leadWorking === true,
         start: !blocked && chat?.leadWorking === true ? s.starts?.[leadLaneId(project)] : undefined,
-        notSent: notSent(s.sends?.[key]),
+        notSent: notSent(mineOf(s.sends?.[key], s.me)),
         approvals: open?.filter((r) => r.kind === "approval").length ?? 0,
         preview: previewFor(s, key),
         running: s.running?.[key] ?? 0,

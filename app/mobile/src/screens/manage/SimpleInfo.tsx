@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef } from "react";
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
-import { nothingPending, QUESTIONS_DISMISS, readWaiting, requestsForMe, stoppedOf, TO_MERGE, upcoming, waitingKey, workList, yoursToMerge, type AgentRow, type ProjectSummary } from "../../desktop";
+import { mineOf, nothingPending, QUESTIONS_DISMISS, readWaiting, requestsForMe, stoppedOf, TO_MERGE, upcoming, waitingKey, workList, yoursToMerge, type AgentRow, type ProjectSummary } from "../../desktop";
 import { shallowEqual, useHubSelect, useSession, type ChatInfoProps } from "../../hubContext";
 import { keyOf, refOf } from "../../projectKey";
 import { chatScreens } from "../../screen";
@@ -29,7 +29,7 @@ export function SimpleInfo({ project, navigation }: { project: ProjectSummary; n
   const slice = useHubSelect(
     (s) => ({
       hub: s.hub,
-      sends: s.sends[key],
+      sends: mineOf(s.sends[key], s.me),
       chat: s.chatStates[key],
       chatMessages: s.chats[key]?.messages,
       latest: s.latest[key],

@@ -19,8 +19,8 @@ export interface FakeHub {
   readonly links: FakeLink[];
   /** The newest link. */
   readonly link: FakeLink;
-  /** Opens the newest link and answers its auth with `ready`. */
-  ready(features?: string[]): FakeLink;
+  /** Opens the newest link and answers its auth with `ready`, which names `me`. */
+  ready(features?: string[], me?: string): FakeLink;
   /** The newest link's frames of type `t`. */
   sentOf(t: string): Array<Record<string, unknown>>;
   /** Answers the newest link's last `call` of `tool`. */
@@ -69,10 +69,10 @@ export const fakeHub = (): FakeHub => {
     get link() {
       return newest();
     },
-    ready: (features) => {
+    ready: (features, me) => {
       const link = newest();
       link.open();
-      link.frame({ t: "ready", protocol: 1, version: "0.1.0", ...(features === undefined ? {} : { features }) });
+      link.frame({ t: "ready", protocol: 1, version: "0.1.0", ...(features === undefined ? {} : { features }), ...(me === undefined ? {} : { me }) });
       return link;
     },
     sentOf: (t) => newest().sent.filter((m) => m.t === t),

@@ -5,7 +5,7 @@
 // sections.ts, reads.ts). A project's or
 // agent's live screen is watched one at a time: its frames go to the live view's listener alone (onFrame), never
 // through the state, which would draw the whole app again with each.
-import { botsOf, holdSends, isPendingRequest, loadRun, serves, PREVIEW_SIDE, readFile, readPreview, resetFlow, toResend, withBotOrders, type ApprovalDecision, type AttachmentGetOutput, type AttachmentRef, type BrowserFrame, type BrowserInput, type ChatHistoryOutput, type ChatMention, type ChatMentionInput, type ChatMessage, type ChatReplyTo, type ChatSend, type ScreenThumb, type FlowDeps, type HubError, type HubEvent, type HubState, type ProjectRef, type Read, type ToolInput, type ToolName, type TransferCall } from "./desktop";
+import { mineOf, uploadCut, botsOf, holdSends, isPendingRequest, loadRun, serves, PREVIEW_SIDE, readFile, readPreview, resetFlow, toResend, withBotOrders, type ApprovalDecision, type AttachmentGetOutput, type AttachmentRef, type BrowserFrame, type BrowserInput, type ChatHistoryOutput, type ChatMention, type ChatMentionInput, type ChatMessage, type ChatReplyTo, type ChatSend, type ScreenThumb, type FlowDeps, type HubError, type HubEvent, type HubState, type ProjectRef, type Read, type ToolInput, type ToolName, type TransferCall } from "./desktop";
 import { screensOfAgents, type Navigation } from "./screen";
 import { HubClient, type HubFrame, type Transport, type Typed } from "./hub/client";
 import type { ChatChip } from "./desktop";
@@ -574,6 +574,7 @@ export class Session {
     if (extra.mentions !== undefined && extra.mentions.length > 0) this.#sendMentions.set(clientRequestId, extra.mentions);
     if (extra.optimisticMentions !== undefined && extra.optimisticMentions.length > 0) this.#optimisticMentions.set(clientRequestId, extra.optimisticMentions);
     perfMark("send", { key });
+    const by = this.#state.me;
     return {
       clientRequestId,
       text,
@@ -582,6 +583,7 @@ export class Session {
       state: { t: "sending" },
       ...(extra.replyTo === undefined ? {} : { replyTo: extra.replyTo }),
       ...(extra.chips?.length ? { chips: extra.chips } : {}),
+      ...(by === undefined ? {} : { by }),
     };
   }
 
@@ -609,6 +611,12 @@ export class Session {
     if (held?.uploading !== true) return;
     const { uploading: _, ...row } = held;
     this.#sendInOrder(key, { ...row, attachments });
+  }
+
+  /** A held message whose writer's sign-in ended while its files uploaded: kept for them, as not sent. */
+  cut(key: Key, clientRequestId: string): void {
+    const held = this.#state.sends[key]?.find((r) => r.clientRequestId === clientRequestId);
+    if (held?.uploading === true) this.#dispatch({ t: "send", key, row: uploadCut(held, "the sign-in ended") });
   }
 
   readonly #files = new Map<string, Promise<Typed<"attachment_get">>>();
@@ -911,7 +919,7 @@ export class Session {
 
   /** Each chat's messages on their way, one at a time, in the order they were written (the desktop's data/chat.ts). */
   readonly #held = holdSends({
-    rows: (key) => this.#state.sends[key] ?? [],
+    rows: (key) => mineOf(this.#state.sends[key], this.#state.me),
     put: (key, row) => this.#dispatch({ t: "send", key, row }),
     send: (key, row) => this.#send(key, row),
   });
@@ -932,6 +940,7 @@ export class Session {
       ...(row.reached === true ? { again: true } : {}),
       ...(row.replyTo === undefined ? {} : { replyTo: row.replyTo }),
       ...(row.chips?.length ? { chips: [...row.chips] } : {}),
+      ...(row.by === undefined ? {} : { by: row.by }),
       ...(mentions === undefined || mentions.length === 0 ? {} : { mentions: [...mentions] }),
       ...deviceZone(),
     });
@@ -1264,7 +1273,7 @@ export class Session {
       };
       if (openPage === undefined) background();
       else void openPage.finally(background);
-      for (const [key, rows] of Object.entries(this.#state.sends)) this.#held.resend(key, toResend(rows));
+      for (const [key, rows] of Object.entries(this.#state.sends)) this.#held.resend(key, toResend(mineOf(rows, this.#state.me)));
       // Not before: which chats muted or marked unread on this phone are this hub's, its list says.
       if (!this.#registered) {
         this.#registered = true;

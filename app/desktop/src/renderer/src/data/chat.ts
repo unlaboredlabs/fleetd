@@ -477,7 +477,7 @@ export const named = (sends: Sends, me: string): Sends =>
     if (r.unsure !== true) return r.by === undefined ? { ...r, by: me } : r;
     if (r.by !== me) return r.by === undefined ? { ...r, by: NOBODY } : r;
     const { unsure: _, ...row } = r;
-    return row.state.t === "failed" ? row : { ...row, state: { t: "failed", error: { code: UNSURE, message: "it was written before the app was updated" } } };
+    return row.state.t === "failed" ? row : { ...row, state: { t: "failed", error: { code: UNSURE, message: "it was written before the app was updated. Try again sends it." } } };
   });
 
 /** The error of a message whose files were still uploading when the app closed, or its writer's sign-in ended: the shell's own code. */

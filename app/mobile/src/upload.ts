@@ -64,11 +64,12 @@ export const toBase64 = (bytes: Uint8Array): string => {
 
 /**
  * Sends `bytes` to the hub as `name`; `progress` hears the share sent so far, 0 to 1. A piece the link cut off goes
- * again once it is back (sendFile), so a drop mid-way costs that piece, not the file.
+ * again once it is back (sendFile), so a drop mid-way costs that piece, not the file. `by`: the member who picked it,
+ * from whose key alone the hub takes it.
  */
-export const upload = async (call: Call, bytes: Uint8Array, name: string, mime: AttachmentMime, progress: (done: number) => void = () => undefined, wait?: Wait): Promise<Uploaded> => {
+export const upload = async (call: Call, bytes: Uint8Array, name: string, mime: AttachmentMime, progress: (done: number) => void = () => undefined, wait?: Wait, by?: string): Promise<Uploaded> => {
   const sent = await sendFile(
-    (tool, input, ms) => call(tool, input as never, ms),
+    (tool, input, ms) => call(tool, (by === undefined ? input : { ...input, by }) as never, ms),
     bytes.length,
     (start, end) => toBase64(bytes.subarray(start, Math.min(end, bytes.length))),
     name,

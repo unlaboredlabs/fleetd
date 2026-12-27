@@ -149,7 +149,7 @@ interface Spare {
 }
 
 type ServerFrame =
-  | { t: "ready"; protocol: number; version?: string; features?: string[]; analytics?: AppAnalytics }
+  | { t: "ready"; protocol: number; version?: string; me?: string; features?: string[]; analytics?: AppAnalytics }
   | ({ t: "snapshot" } & FleetStatus)
   | ({ t: "event" } & HubEvent)
   | { t: "result"; id: string; output: unknown }
@@ -572,6 +572,7 @@ export class HubClient {
           hub: this.#options.hub,
           protocol: frame.protocol,
           ...(frame.version === undefined ? {} : { version: frame.version }),
+          ...(frame.me === undefined ? {} : { me: frame.me }),
           ...(frame.features === undefined ? {} : { features: frame.features }),
           ...(frame.analytics === undefined ? {} : { analytics: frame.analytics }),
         });

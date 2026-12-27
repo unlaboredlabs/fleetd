@@ -54,6 +54,7 @@ import {
   clonePercent,
   deleterOf,
   type Deleter,
+  named,
 } from "./desktop";
 
 
@@ -93,7 +94,7 @@ export interface State {
   readonly machines: readonly Machine[];
   /** Whether this phone's person is the hub's admin (hub_info), who can update it; undefined until read. */
   readonly admin: boolean | undefined;
-  /** This phone's person (hub_info's `me`); undefined until read, and on a hub before people. */
+  /** This phone's person, as the hub says on connecting, or hub_info's `me` on an older one; undefined until known, and on a hub before people. */
   readonly me: string | undefined;
   /** That person's name, which the chats list's avatar shows the initial of; undefined as `me` is. */
   readonly meName: string | undefined;
@@ -624,6 +625,9 @@ const applyFrame = (s: State, frame: HubFrame, nowMs: number): State => {
       return s.hub.phase === "live" ? { ...s, restart: downFrom(s, nowMs, true, /updat/iu.test(frame.reason)) } : s;
     case "state": {
       const restart = restartAfter(s, frame.state, nowMs);
+      // Live, it says whose key this is: the messages waiting here are their writer's alone (desktop.ts mineOf).
+      const me = frame.state.phase === "live" ? frame.state.me : undefined;
+      if (typeof me === "string") return { ...s, hub: frame.state, restart, me, sends: named(s.sends, me) };
       // A link that isn't live any more: what it showed stays, held, until the next snapshot and pages replace it. The
       // open requests too, so approvals keep their cards and their chats their place, till requests_list says again.
       if (frame.state.phase === "live" || s.hub.phase !== "live") return { ...s, hub: frame.state, restart };
