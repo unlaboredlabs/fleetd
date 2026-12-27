@@ -130,7 +130,7 @@ export async function pushers(tx: Tx, prs: WriterScope[]): Promise<(Pusher | und
     select pr.i, t.data ->> 'taskId' as id, last.since_ms as at from jsonb_to_recordset(${asked}::jsonb) as pr(i int, repo text, branch text, m text, p text, w text, after bigint, named bigint)
       cross join lateral (select head, since_ms from train_waits where kind = ${PUSHED} and repo in ('', pr.repo) and state = pr.branch order by since_ms desc limit 1) last
       join tasks t on t.n = substr(last.head, 2)::bigint
-    where t.machine_id = pr.m and t.project_id = pr.p and t.workstream_id = pr.w and (t.n > pr.after or t.n = pr.named) and t.state not in ('cancelled', 'failed') and t.data ->> 'kind' = 'write' and t.data ->> 'integrationOwner' is null`;
+    where t.machine_id = pr.m and t.project_id = pr.p and t.workstream_id = pr.w and (t.n > pr.after or t.n = pr.named) and t.state not in ('cancelled', 'failed') and t.data ->> 'kind' = 'write'`;
   for (const { i, id, at } of rows) out[i] = { id, atMs: Number(at) };
   return out;
 }
@@ -160,7 +160,7 @@ export async function currentWriter(tx: Tx, change: WriterScope): Promise<string
     select data ->> 'taskId' as id, data ->> 'pr' as pr, data #>> '{result,prUrl}' as result, data ->> 'createdAt' as created, saved.head is not null as retained
     from tasks t left join train_waits saved on saved.change_id = ${writerKey(change.prUrl)} || (t.data ->> 'taskId') and saved.kind = 'pr_writer'
     where machine_id = ${machineId} and project_id = ${projectId} and workstream_id = ${change.workstreamId}
-      and n > ${after} and data ->> 'kind' = 'write' and data ->> 'integrationOwner' is null
+      and n > ${after} and data ->> 'kind' = 'write'
       and (saved.head is not null or t.state not in ('cancelled', 'failed')) order by n desc`;
   const writer = writers.find(({ pr, result, created, retained }) => (!last || Date.parse(created) > last.atMs) && (retained || (pr && prKey(pr) === key) || (result && prKey(result) === key)));
   if (!writer) return from;

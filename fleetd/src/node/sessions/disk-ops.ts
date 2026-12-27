@@ -57,7 +57,6 @@ CREATE TABLE IF NOT EXISTS machine_events (
 CREATE TABLE IF NOT EXISTS spans (
   rid INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, at_ms INTEGER NOT NULL, json TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS spans_by_at ON spans (at_ms);
-CREATE TABLE IF NOT EXISTS bench_checkouts (session TEXT PRIMARY KEY, project TEXT NOT NULL, checkout TEXT NOT NULL);
 ${STORAGE_SCHEMA}
 `;
 /** The schema a file has, in its `user_version`. */
@@ -79,7 +78,7 @@ export type Kept = {
 };
 
 /** The tables the node keeps whole in memory. */
-export const WHOLE = ["projects", "bench_checkouts", "storage_paths", "storage_leases", "storage_ended", "storage_deferred", "storage_pending", "storage_ignored"] as const;
+export const WHOLE = ["projects", "storage_paths", "storage_leases", "storage_ended", "storage_deferred", "storage_pending", "storage_ignored"] as const;
 
 /** A session's `local`, its system prompt back in it if it is kept in `prompts` (hash, text), once for all that have the
  * same one. No build writes that form yet: a machine can be put back on one from before this was read, whose sessions

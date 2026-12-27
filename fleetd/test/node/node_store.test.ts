@@ -3,7 +3,7 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { join } from "node:path";
-import type { Write } from "../../src/node/sessions/disk-ops.ts";
+import { SCHEMA, type Write } from "../../src/node/sessions/disk-ops.ts";
 import type { DiskReply, DiskRequest } from "../../src/node/sessions/disk-worker.ts";
 import { NodeStore } from "../../src/node/sessions/store.ts";
 import { ending, settle } from "../../src/node/sessions/state.ts";
@@ -29,6 +29,53 @@ test("new node databases support incremental space reclamation", async () => {
     home.done();
   }
 });
+
+for (const checkouts of ["missing", "empty", "populated"]) {
+  test(`node startup leaves the old checkout table alone when it is ${checkouts}`, async () => {
+    const home = tempHome();
+    const path = join(home.dir, "sessions.sqlite");
+    const file = new Database(path);
+    const snapshot = () => Object.fromEntries(
+      file.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table'").all()
+        .map(({ name }) => [name, file.query(`SELECT * FROM ${name}`).values()]),
+    );
+    try {
+      file.run(SCHEMA);
+      file.run(`
+        PRAGMA busy_timeout = 5000;
+        INSERT INTO projects VALUES ('p','{}');
+        INSERT INTO sessions VALUES ('s','p','{"sessionId":"s","projectId":"p"}','{}');
+        INSERT INTO runs VALUES ('s','r',1,'{}');
+        INSERT INTO messages VALUES (1,'s','m','{}');
+        INSERT INTO items VALUES (1,'s','i','{}');
+        INSERT INTO machine_events VALUES (1,'at','{}');
+        INSERT INTO spans VALUES (1,'s',1,'{}');
+        INSERT INTO storage_paths VALUES ('path','owner','kind','identity',NULL);
+        INSERT INTO storage_leases VALUES ('owner','holder');
+        INSERT INTO storage_ended VALUES ('ended','[]');
+        INSERT INTO storage_deferred VALUES ('deferred',1);
+        INSERT INTO storage_freed VALUES ('owner','kind','path',1);
+        INSERT INTO storage_pending VALUES ('trash','[]');
+        INSERT INTO storage_outputs VALUES ('root',X'00');
+        INSERT INTO storage_ignored VALUES ('ignored',1);
+      `);
+      if (checkouts !== "missing") file.run("CREATE TABLE bench_checkouts (session TEXT PRIMARY KEY, project TEXT NOT NULL, checkout TEXT NOT NULL)");
+      if (checkouts === "populated") file.run("INSERT INTO bench_checkouts VALUES ('s','p','checkout')");
+      const before = snapshot();
+      const store = await NodeStore.open(path);
+      try {
+        expect(store.db.query("SELECT name FROM sqlite_master WHERE name = 'bench_checkouts'").get()).toBeNull();
+        await store.load("s");
+        expect(snapshot()).toEqual(before);
+      } finally {
+        await store.close();
+      }
+    } finally {
+      file.close();
+      home.done();
+    }
+  });
+}
 
 test("both threads ask a Mac's disk to keep what it was given, not just to take it", async () => {
   const home = tempHome();

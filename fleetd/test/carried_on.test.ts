@@ -1,4 +1,4 @@
-// The waits and words an ordinary session's failed turn is carried on with, which the private benchmark must match.
+// The waits and words an ordinary session's failed turn is carried on with.
 import { expect, test } from "bun:test";
 import { sendRunId } from "../src/hub/executor/sessions.ts";
 import { parseMs } from "../src/hub/store/time.ts";

@@ -105,11 +105,10 @@ test("standing instructions stay within their size budgets", () => {
   const set = PromptSet.defaults();
   const r = { machineId: "devbox", projectId: "shop" };
   // Minimal placeholder for {{models}} includes lead.models alongside lead.start, lead.voice, and AUTOMATIONS.
-  const lead = (folder: string | undefined, split: boolean) => renderLeadStart(set, r, "Shop", "-", "", "", "", folder, split).system;
+  const lead = (folder: string | undefined) => renderLeadStart(set, r, "Shop", "-", "", "", "", folder).system;
   const sizes: [string, string, number][] = [
-    ["lead", lead(undefined, false), 8_390],
-    ["lead with split dispatch", lead(undefined, true), 8_845],
-    ["assistant", lead("/x", false), 7_385],
+    ["lead", lead(undefined), 8_390],
+    ["assistant", lead("/x"), 7_385],
     ...Object.entries(BUDGETS).map(([id, max]): [string, string, number] => [id, ENTRIES.find((e) => e.id === id)!.default, max]),
   ];
   const over = sizes.map(([name, text, max]) => [name, Buffer.byteLength(text), max] as const).filter(([, size, max]) => size > max);

@@ -24,7 +24,6 @@ import { isConnectionModel, keyGiven, type SessionConnection } from "../../share
 import { withFlags, withVariables } from "../../shared/tool_options.ts";
 import { copyPiece } from "../../shared/session_copy.ts";
 import { diskFull } from "../../shared/errors.ts";
-import { CODE_CHECKOUT, writerBase } from "../../shared/lean_writer.ts";
 import { personGroup } from "../../shared/lead_groups.ts";
 import type { LoginLimit } from "../../shared/node_link.ts";
 import { askRules } from "../../hub/integrations/policy.ts";
@@ -76,7 +75,6 @@ import { changesMade, shellQuote, inOrder, writeAtomic, writeFresh, writeSynced 
 import { headUtf16, homeDir, nowIso, selfArgv, tailUtf16, type Env } from "../util.ts";
 import type { NodeFrame } from "../wire.ts";
 import * as worktree from "../worktree/index.ts";
-import { changeDetail } from "../worktree/detail.ts";
 import * as clone from "../worktree/clone.ts";
 import { gitFiles, hasFile, putFile, rank, readProjectFile } from "./files.ts";
 import { inspect, projectsRoot, scan } from "../repos/index.ts";
@@ -499,12 +497,10 @@ const recreatedBare = (setup: boolean) =>
 const LOOK_AGAIN_MS = 60 * 60_000;
 
 /** The session's `--mcp-config` entry for fleetd's own MCP server; none for a plain thread. */
-export function fleetdServer(fleetd: string[], role: SessionRole, sock: string, sessionId: string, local: Pick<SessionLocal, "cwd" | "branch" | "systemPrompt">) {
+function fleetdServer(fleetd: string[], role: SessionRole, sock: string, sessionId: string): Record<string, unknown> | undefined {
   const arg = toolsRole(role);
   if (!arg) return undefined;
-  const env: Record<string, string> = { FLEETD_NODE_SOCK: sock, FLEETD_THREAD_ID: sessionId };
-  if (arg === "worker" && local.branch && writerBase(local.systemPrompt)) env[CODE_CHECKOUT] = local.cwd;
-  return { type: "stdio", command: fleetd[0], args: [...fleetd.slice(1), "agent-mcp", "--role", arg], alwaysLoad: true, env };
+  return { type: "stdio", command: fleetd[0], args: [...fleetd.slice(1), "agent-mcp", "--role", arg], alwaysLoad: true, env: { FLEETD_NODE_SOCK: sock, FLEETD_THREAD_ID: sessionId } };
 }
 
 /** The session's `--mcp-config` entry for a server that signs in with OAuth: `fleetd mcp-relay`, which asks the node
@@ -1681,13 +1677,9 @@ export class SessionService {
           return { kind: "changes", paths: [], ...(pushed ? { pushed } : {}) };
         }
         const live = existsSync(row.local.cwd);
-        const dir = live ? row.local.cwd : row.local.workspaceRoot;
-        const head = live ? "HEAD" : row.local.pushedHead;
         const base = row.local.baseRef ? await worktree.changesBase(row.local.workspaceRoot, row.local.baseRef) : undefined;
-        const detail = call.detail && base && head ? await changeDetail((args) => worktree.git(dir, args), base, head).catch(() => undefined) : undefined;
         let paths: string[] = [];
-        if (detail) paths = detail.paths;
-        else if (live) {
+        if (live) {
           paths = await worktree.changes(row.local.cwd, base);
         } else if (row.summary.worktreePath && base && row.local.pushedHead) {
           paths = await worktree.committedChanges(row.local.workspaceRoot, base, row.local.pushedHead);
@@ -1696,7 +1688,6 @@ export class SessionService {
           kind: "changes",
           ...(row.summary.branch ? { branch: row.summary.branch } : {}),
           ...(row.summary.worktreePath ? { worktreePath: row.summary.worktreePath } : {}),
-          ...detail,
           paths,
         };
       }
@@ -3171,7 +3162,7 @@ exec /bin/sh "$@"
     // `env.sh`, avoiding Claude Code's `${VAR}` expansion in `mcp.json`, `~/.claude/settings.json` / `--settings` env
     // inheritance, and empty-string `""` clears. Gated ACP sessions route configured servers through `fleetd mcp-gateway`,
     // which strips HARNESS_AUTH_VARS at the OS level, does not expand `${VAR}`, and masks their values on error.
-    const fleetdEntry = fleetdServer(this.config.fleetd, role, sock, id, row.local);
+    const fleetdEntry = fleetdServer(this.config.fleetd, role, sock, id);
     const stdio: mcp.StdioLaunch = offClaudeModel(row.summary.model) && fleetdEntry !== undefined
       ? { kind: "env", vars: botEnv }
       : { kind: "wrap", dir: join(dir, mcp.MCP_RUN_DIR), envFile };

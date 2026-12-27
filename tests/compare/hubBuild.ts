@@ -1,10 +1,9 @@
-// The target every script here had before there were targets: a hub of the build under test, started on a home of
-// its own (the factory kit's startHub), one team to a hub. And openTarget, which gives a script the target it was
-// asked for: that one, or with `--target <module>` whatever the module makes (README.md).
+// A throwaway hub per team, or the target supplied by --target.
+import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { startHub } from "../lab/factory/kit.ts";
-import { arg, has, target as build } from "./lib.ts";
+import { arg, has, REPO } from "./lib.ts";
 import type { Target } from "./target.ts";
 
 /**
@@ -36,7 +35,7 @@ export function hubBuild(name: string, bin: string, teams = 1): Target {
 export type MakeTarget = (build: { readonly name: string; readonly bin: string }) => Target | Promise<Target>;
 
 /**
- * The target a script runs against, with the build under test (lib.ts's `target()`): its machines and its CLI are that
+ * The target a script runs against, with the build under test: its machines and its CLI are that
  * build's whatever the target. `--target <module>` (or COMPARE_TARGET) is a module whose default export is a
  * MakeTarget; without it, a hub of the build. With `--areas` too no machine joins, so the build is optional: `bin` is
  * "" when none is given.
@@ -44,8 +43,10 @@ export type MakeTarget = (build: { readonly name: string; readonly bin: string }
 export async function openTarget(): Promise<{ readonly name: string; readonly bin: string; readonly target: Target }> {
   const given = arg("--target", "COMPARE_TARGET");
   const file = given === "" ? undefined : given;
-  const binless = file !== undefined && has("--areas") && arg("--bin", "FLEETD_BIN") === undefined;
-  const { name, bin } = binless ? { name: arg("--impl", "COMPARE_IMPL", "bun")!, bin: "" } : build();
+  const name = arg("--impl", "COMPARE_IMPL", "bun")!;
+  const binary = arg("--bin", "FLEETD_BIN");
+  const bin = file !== undefined && has("--areas") && binary === undefined ? "" : path.resolve(binary ?? path.join(REPO, "fleetd/dist/fleetd"));
+  if (bin && !fs.existsSync(bin)) throw new Error(`${bin} does not exist (build it first, or give --bin / FLEETD_BIN)`);
   if (file === undefined) return { name, bin, target: hubBuild(name, bin, has("--two-hubs") ? 2 : 1) };
   if (bin !== "") process.env.FLEETD_BIN = bin;
   const made = (await import(pathToFileURL(path.resolve(file)).href)) as { default?: MakeTarget };

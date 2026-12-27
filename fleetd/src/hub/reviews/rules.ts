@@ -1,10 +1,17 @@
 // The text reviewers and authors get.
 import { hostOf } from "../../shared/git_host.ts";
-import { gitReviewPrompt } from "./candidate.ts";
 import type { Change, Decision } from "../../shared/contracts.ts";
 import { fixYourPr, type PromptSetLike } from "../train/prompts.ts";
 import { charLine as oneLine } from "../../shared/text.ts";
 export { oneLine };
+
+/** Use the actual PR base, including for a stack. Never put untrusted ref text in a shell command. */
+function gitReviewPrompt(prompt: string, head: string, base?: string): string {
+  const diff = base && /^[a-f0-9]{40,64}$/i.test(base)
+    ? `fetch the base with \`git fetch origin ${base}\` if needed, then \`git diff ${base}...${head}\``
+    : `get the PR base with pull_request view, fetch that branch, then \`git diff FETCH_HEAD...${head}\``;
+  return prompt.replace(/`gh pr diff [^`]+`/g, () => diff);
+}
 
 /** What a revert the merge train opened reverts (`ChangeRecords.revertIn`): its reviewers judge it by that. */
 export type RevertOf = { culpritSha: string; check: string; redSha: string };

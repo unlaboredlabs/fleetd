@@ -10,7 +10,7 @@ import { registerLeadCalls } from "../../src/hub/jobs/tools.ts";
 import { leadCalls, type LeadCall } from "../../src/hub/lead_calls/index.ts";
 import { check } from "../../src/hub/lead_calls/policy.ts";
 import { decodeInput } from "../../src/pkg/tools.ts";
-import type { BenchCheckpoint, BenchManifest, BenchReceipt, JobOutput, JobRunInput } from "../../src/shared/contracts.ts";
+import type { JobOutput } from "../../src/shared/contracts.ts";
 import { decodeJobAck, MAX_INPUT_BYTES, sha256, validateJob } from "../../src/shared/jobs.ts";
 import { nameOrder } from "../../src/hub/vault/items.ts";
 import { OTHER, PROJECT, type VaultHub, vaultHub } from "../vault-kit.ts";
@@ -53,92 +53,34 @@ beforeEach(() => {
 
 afterEach(() => kit.done());
 
-const bench: BenchManifest = {
-  trialId: "trial", mode: "lifecycle", size: spec.size, timeoutSec: 7200,
-  setupSha256: spec.setupSha256, commandSha256: sha256(spec.command), inputs: [], projects: [],
-};
-
-test("the contract still reads a sealed benchmark's manifest and refuses unknown fields", () => {
-  const native: BenchManifest = {
-    ...bench, mode: "native", projects: [{ repoId: "repo", projectId: "project" }],
-    inputs: [{ sha256: sha256("archive"), name: "archive" }], gateSha256: sha256("gate"),
-    verifierSha256: sha256("verify"), policySha256: sha256("policy"), nodeSha256: sha256("node"),
-  };
-  const integrity = { imageSha256: sha256("archive"), entrypointSha256: sha256("plan"), networkSha256: sha256("offline"), relayId: null };
-  const relay = { origin: "https://relay.invalid", tlsSpkiSha256: [sha256("tls")], publicKey: Buffer.alloc(32).toString("base64") };
-  const online = { ...integrity, relayId: "online", relay };
-  for (const manifest of [bench, native, { ...bench, runtime: "podman" as const, integrity }, { ...bench, integrity: online },
-    { ...native, integrity: online }, { ...native, integrity: { entrypointSha256: sha256("tool"), networkSha256: sha256("net"), relayId: null } }]) {
-    const request = { ...input, attemptRef: "attempt", bench: manifest };
-    expect((decodeInput("job_run", request) as JobRunInput).bench).toEqual(manifest);
-  }
+test("job requests refuse unknown fields and default to two hours", () => {
   for (const field of ["connected", "grader", "approval", "grant", "binding", "manifest", "authorization", "keyId", "modules", "secretBase64", "setupSecretBase64"]) {
     expect(() => decodeInput("job_run", { ...input, [field]: {} })).toThrow("unknown field");
-  }
-  for (const invalid of [{ ...bench, integrity: {} }, { ...bench, setupSha256: "wrong" },
-    { ...bench, integrity: { ...integrity, extra: true } }, { ...bench, integrity: { ...integrity, relayId: "online" } },
-    { ...bench, integrity: { ...integrity, imageSha256: "wrong" } },
-    { ...bench, integrity: { ...integrity, relay } }, { ...bench, integrity: { ...online, relay: { ...relay, authorization: "private" } } },
-    { ...native, projects: [{ ...native.projects[0], unexpected: true }] }]) {
-    expect(() => decodeInput("job_run", { ...input, attemptRef: "attempt", bench: invalid })).toThrow();
   }
   expect(decodeInput("job_run", input)).toEqual({ ...input, timeoutSec: 7200 });
 });
 
-test("both lookup variants accept only bounded Bench cursors and preserve receipt lines", async () => {
+test("jobs can be looked up by id or attempt reference", async () => {
   const { call, hub, memberDevice } = kit;
   jobs(hub).install(port);
   const { job } = await call<JobOutput>(memberDevice, "job_run", input);
-  expect(job).not.toHaveProperty("bench");
   for (const target of [{ jobId: job.jobId }, { attemptRef: job.attemptRef! }]) {
     const lookup = { projectRef: PROJECT, ...target };
     expect(decodeInput("job_show", lookup)).toEqual(lookup);
     expect(await call(memberDevice, "job_show", lookup)).toEqual({ job });
-    for (const benchAfter of [0, 4096]) {
-      const request = { ...lookup, benchAfter };
-      expect(decodeInput("job_show", request)).toEqual(request);
-      await expect(call(memberDevice, "job_show", request)).rejects.toThrow("Bench jobs are gone");
-    }
-    for (const benchAfter of [-1, 0.5, 4097, "1"]) expect(() => decodeInput("job_show", { ...lookup, benchAfter })).toThrow();
   }
-  const checkpoint: BenchCheckpoint = { mode: "lifecycle", coverage: "unknown", count: 0, seq: 0, sealed: false, digest: null };
-  const receipt: BenchReceipt = {
-    ...checkpoint, status: "unknown", cause: null,
-    binding: { workspaceId: "workspace", botId: "devbox", jobId: job.jobId, attemptRef: job.attemptRef!, allocationId: null,
-      manifestSha256: sha256(JSON.stringify(bench)) },
-  };
-  const line = '{"event":"setup"}\n';
-  const binding = { ...receipt.binding, allocationId: "computer" };
-  const nonce = "00112233445566778899aabbccddeeff";
-  const graderGate: BenchReceipt["graderGate"] = {
-    phase: "confirmed", runnerVersion: 8, binding, descriptorSha256: sha256("descriptor"), grantId: "example",
-    seq: 14, digest: sha256("closure"), populated: 0, nonce,
-  };
-  const graderTiming: BenchCheckpoint["graderTiming"] = {
-    binding, closureSha256: graderGate.digest, chargeableNs: 14000000000,
-    stages: [
-      { stage: "hidden", prep: { startNs: 1000000000, durationNs: 2000000000 }, execution: { startNs: 8000000000, durationNs: 3000000000 } },
-      { stage: "full", prep: { startNs: 12000000000, durationNs: 4000000000 }, execution: { startNs: 20000000000, durationNs: 5000000000 } },
-    ],
-  };
-  for (const evidence of [receipt, { ...receipt, binding, seq: 1, count: 1, digest: sha256(line), lines: [line] },
-    { ...receipt, binding, graderGate, graderLive: { nonce, checkedAtMs: 2000000000000 } },
-    { ...receipt, binding, graderGate, graderTiming }]) {
-    const output = { job: { ...job, bench: evidence } };
-    expect(decodeOutput("job_show", output)).toEqual(output);
-  }
+  expect(decodeOutput("job_show", { job: { ...job, bench: {} } })).toEqual({ job });
 });
 
-test("a sealed benchmark's job is refused, never run as an ordinary one", async () => {
+test("old sealed jobs cannot start as ordinary jobs", async () => {
   const { call, hub, memberDevice } = kit;
-  const request = { ...input, attemptRef: "attempt", bench };
   jobs(hub).install(port);
-  await expect(call(memberDevice, "job_run", request)).rejects.toThrow("Bench jobs are gone");
-  await expect(jobs(hub).run(PROJECT, request)).rejects.toThrow("Bench jobs are gone");
-  expect(() => decodeLeadCall({ op: "job_run", ...spec, bench })).toThrow("Bench jobs are gone");
-  expect(() => decodeLeadCall({ op: "job_show", jobId: "job", benchAfter: 0 })).toThrow("Bench jobs are gone");
+  for (const old of [{ bench: {} }, { benchAfter: 0 }]) {
+    await expect(call(memberDevice, "job_run", { ...input, ...old })).rejects.toThrow("unknown field");
+    expect(() => decodeLeadCall({ op: "job_run", ...spec, ...old })).toThrow("Unsupported job fields");
+    await expect(jobs(hub).run(PROJECT, { ...input, ...old })).rejects.toThrow("Unsupported job fields");
+  }
   expect(received).toEqual([]);
-  expect(jobs(hub).list(PROJECT)).toEqual([]);
 });
 
 test("no computer provider, wrong grants, script or input hashes, or invalid limits never launch", async () => {

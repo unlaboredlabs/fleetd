@@ -5,7 +5,6 @@
 import type { GitTools } from "../../shared/git_agent.ts";
 import type { ProjectRef, ProjectRepo } from "../../shared/contracts.ts";
 import type { PromptSet } from "../prompts/set.ts";
-import { DISPATCH } from "../work/split.ts";
 
 /** An automation's order, and the tools that manage them. */
 const AUTOMATIONS =
@@ -34,7 +33,6 @@ export function renderLeadStart(
   memory: string,
   people: string,
   folder: string | undefined,
-  splitWork = false,
   git?: GitTools,
 ): LeadStart {
   const start = set.render(startPrompt(folder !== undefined), {
@@ -49,8 +47,7 @@ export function renderLeadStart(
   const modelsBlock = told.trim() === "" ? "" : `\n\n${told.trim()}`;
   const [voice, automations] =
     folder !== undefined ? [set.render("assistant.voice", {}), ""] : [set.render("lead.voice", {}), `\n\n${AUTOMATIONS}`];
-  const dispatch = splitWork && folder === undefined ? `\n\n${DISPATCH}` : "";
-  const system = `${start.trimEnd()}\n\n${voice.trimEnd()}${modelsBlock}${automations}${dispatch}`;
+  const system = `${start.trimEnd()}\n\n${voice.trimEnd()}${modelsBlock}${automations}`;
   return { system: memory ? `${system}\n\n${memory}` : system, first: digest };
 }
 

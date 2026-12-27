@@ -56,7 +56,6 @@
      "placement": { "type": "string", "enum": ["hosted"] },
      "size": { "type": "string", "enum": ["2/4", "4/8", "8/16"], "description": "Hosted CPU/GB. Default 2/4." },
      "fresh": { "type": "boolean", "description": "Clean, single-use hosted computer." },
-     "split": { "type": "string", "maxLength": 8000 },
      "pr": {
       "type": "string"
      },

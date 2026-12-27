@@ -4,7 +4,6 @@
 import type { GitTools } from "../../shared/git_agent.ts";
 import type { Brief, Decision, MachineId, Task, TaskKind, TaskRecovery, TaskResult } from "../../shared/contracts.ts";
 import type { WorktreeSource } from "../../shared/sessions.ts";
-import { writerRule } from "../../shared/lean_writer.ts";
 import { jsPrefix, jsSuffix } from "../../shared/text.ts";
 import { type Ended, renderEvent } from "../leads/events.ts";
 import { stepsLines } from "../leads/steps_text.ts";
@@ -12,8 +11,6 @@ import type { PromptSet } from "../prompts/set.ts";
 import { line as baseLine } from "./base.ts";
 import { oneLine } from "../../shared/text.ts";
 export { oneLine };
-
-export { writerBase } from "../../shared/lean_writer.ts";
 
 export const TAIL_MAX = 2000;
 const REFS = "Refs: ";
@@ -121,8 +118,6 @@ export type PromptInput = {
   helpers?: boolean;
   /** A writer on a repo known to run no CI on PRs: replace the "full test suite is CI's work" rule. */
   noCi?: boolean;
-  leanWriters?: string;
-  splitWork?: boolean;
 };
 
 /** A writer's rule while its bot's cheap helpers are on. */
@@ -221,21 +216,11 @@ export function renderTaskPrompt(set: PromptSet, input: PromptInput): TaskPrompt
   // The template's own heading is the last: the lead's text and the workstream come before it, and may hold one too.
   const at = text.lastIndexOf(RULES);
   const first = at >= 0 ? text.slice(0, at).trimEnd() : text.trimEnd();
-  const rules = task.integrationOwner
-    ? `## Rules
-- \`$TMPDIR\` is deleted when you finish. Share results via \`publish_artifact\` or in the message, never as a \`$TMPDIR\` path.
-- Work only in your worktree on ${vars.branch}, based on origin/${vars.baseBranch}. Never merge or post a fleetd/train status.
-- Handoff lane: never commit, push or open PRs; only ${task.integrationOwner} submits. Call agents({taskId:"${task.taskId}"}) before handoff. On stop or after acceptance tests stage only your edits, zip a git diff --cached --binary HEAD patch, send its chat_file id, base SHA, tests and gaps to ${task.integrationOwner} via agent_message and end.
-- Use ask_lead for missing prerequisites. Never request, print or send secrets. Use fill_credential or request_sign_in for logins.`
-    : at >= 0 ? text.slice(at + 1) : "";
+  const rules = at >= 0 ? text.slice(at + 1) : "";
   let system = input.helpers === true && rules !== "" ? `${rules.trimEnd()}\n${HELPERS_RULE}` : rules.trimEnd();
   if (task.kind === "write" && input.noCi === true && system !== "") system = withoutCiWrite(system);
-  if (task.kind === "write" && input.baseBranch) system += writerRule(input.baseBranch, input.leanWriters);
-  const check = input.splitWork && task.kind === "write"
-    ? `\n- Before expensive checks, fetch origin ${vars.baseBranch} then call agents({taskId:"${task.taskId}"}) for pending and landed overlaps. Coordinate real conflicts; don't restart checks just for overlap.`
-    : "";
   if (input.memory !== "") system = `${system}\n\n${input.memory}`;
-  return { system: system.trimStart() + check, first };
+  return { system: system.trimStart(), first };
 }
 
 /** The lead's event line for a finished task. `escalated`: its run died and fleetd did not resume it. `waits`: what a

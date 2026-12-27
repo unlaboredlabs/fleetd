@@ -69,6 +69,14 @@ describe("agent-mcp", () => {
     }
   });
 
+  test("an old two-part spawn cannot start a writer with half the brief", () => {
+    const input = { workstreamId: "W1", title: "Client", prompt: "Build client", paths: ["client/**"] };
+    const call = callOf("lead", "spawn_agent", input);
+    const split = JSON.stringify({ partner: { title: "Server", prompt: "Build server", paths: ["server/**"] } });
+    expect(() => decodeLeadCall({ ...call, split })).toThrow("both parts");
+    expect(decodeLeadCall(call)).toMatchObject(input);
+  });
+
   test("spawn_agent accepts just the three computer sizes without forcing placement", () => {
     const input = { workstreamId: "W1", title: "Check the browser", prompt: "Run the benchmark" };
     expect(callOf("lead", "spawn_agent", input)).not.toHaveProperty("size");

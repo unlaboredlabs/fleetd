@@ -63,10 +63,12 @@ export function sha256(bytes: string | Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
+/** Reject old sealed jobs before parsers that ignore unknown fields turn them into ordinary commands. */
+export const hasLegacyJobFields = (input: object) => "bench" in input || "benchAfter" in input;
+
 export function validateJob(input: unknown): JobInput & { timeoutSec: number } {
   if (!input || typeof input !== "object") invalid("Give a job to run.");
-  // The contract still names it: never run a sealed benchmark's job as an ordinary one.
-  if ("bench" in input) invalid("Bench jobs are gone. Run an ordinary job, without bench.");
+  if (hasLegacyJobFields(input)) invalid("Unsupported job fields.");
   if ("deadlineMs" in input) invalid("Only the job service can set deadlineMs. Give timeoutSec instead.");
   const { attemptRef, size, setup, setupSha256, command, timeoutSec = 7200, files, secretName, sealedSecret, setupSecretName, sealedSetupSecret, runtime } = input as JobInput;
   if (attemptRef !== undefined) validateAttemptRef(attemptRef);
