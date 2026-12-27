@@ -12,10 +12,11 @@
 // going on in the same file;
 // one it can't take over goes, and its agent's next agent-device says why (`env`).
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { ToolError } from "../../../shared/errors.ts";
-import { SIMS_DEFAULT, SIMS_MAX, simBudget } from "../../mac_tool/protocol.ts";
-import { Queue } from "../../mac_tool/queue.ts";
+import { BOOT_ROOM, FLOOR, NoRoom } from "../../mac_tool/disk.ts";
+import { SIMS_DEFAULT, SIMS_MAX, simBudget, type SimWait } from "../../mac_tool/protocol.ts";
+import { Queue, type Waiter } from "../../mac_tool/queue.ts";
 import type { SimScreen as SimScreenKey } from "../../../shared/screens_wire.ts";
 import { controlPath, release, sessionDir } from "../agent_device.ts";
 import { writeAtomic } from "../../secrets/files.ts";
@@ -53,9 +54,25 @@ type Kept = {
   /** Its device as fleetd last set it (controls.ts): a Duo's fold, the turn, light or dark. */
   state?: DeviceState;
   label?: string;
+  /** The agent's `mac sim start` commands (`MacSims.starts`). */
+  starts?: string[];
   /** "default": the clone is in the default set. A node before kept its clones in its own set, which it can't take over. */
   set?: "default";
 };
+
+/** The line of who waits for a simulator, each with its `starts` and when each last asked, kept through a node's restart. */
+export const linePath = (home: string) => join(iosDir(home), "line.json");
+
+type KeptWaiter = Waiter & { starts?: [string, number][] };
+
+function keptLine(home: string): KeptWaiter[] {
+  try {
+    return JSON.parse(readFileSync(linePath(home), "utf8")) as KeptWaiter[];
+  } catch {
+    // Nobody waited.
+    return [];
+  }
+}
 
 export const heldPath = (home: string) => join(iosDir(home), "held.json");
 
@@ -66,7 +83,21 @@ const endedBin = (home: string) => join(iosDir(home), "ended-bin");
 /** The stand-in agent-device: it prints why the agent's simulator ended, and fails as agent-device unavailable. */
 const ENDED_SCRIPT = '#!/bin/sh\ncat "$FLEETD_MAC_SIM_ENDED" >&2 2>/dev/null || echo "Your iOS simulator on the agents\' Mac ended: run mac sim start again." >&2\nexit 69\n';
 type Started = { step: "sim_start"; udid: string; device: string };
-type Queued = { step: "sim_queued"; place: number; secs: number | null; why: string };
+type Queued = { step: "sim_queued"; place: number; secs: number | null; why: string; reason: SimWait };
+/** The Mac's disk, as a start short of room sees it. */
+export type Space = {
+  free: () => number;
+  /** Frees what fleetd safely can until `needed` is free. */
+  make: (needed: number) => Promise<void>;
+  /** What holds the disk, as the last sweep noted it. */
+  holders: () => string | undefined;
+};
+/** How long the first in line waits for a sweep to make it room before it hears that it waits; the sweep goes on. */
+const ROOM_WAIT = 60_000;
+/** The first in line has the Mac free some room again this often while it is short. */
+export const ROOM_AGAIN = 60_000;
+/** After its start the node may still be checking the Mac's Xcode: who was in line before keeps waiting this long. */
+const STARTUP = 5 * 60_000;
 const WAIT_FIX = "mac sim start without --no-wait waits its turn, or carry on without one";
 
 /** The Mac's memory (`sysctl -n hw.memsize`); 16 GB when it can't be read. */
@@ -102,15 +133,15 @@ export function memPressure(now = Date.now()): number {
 export const PRESSURE_SHED = 2;
 
 /** What a start is for beyond an agent's own: a person's simulator (`label`, "Ada"), ahead of agents in line, and the
- * runtime picked for it. */
-export type StartFor = { person?: string; runtime?: string };
+ * runtime picked for it. `id`: the command's own, noted as it came in (`begin`); `again`: it asks once more. */
+export type StartFor = { person?: string; runtime?: string; id?: string; again?: boolean };
 
 export class MacSims {
   readonly held = new Map<string, Held>();
   /** The device controls' helpers (controls.ts), built at their first use. */
   private readonly helpers: Helpers;
   /** The agents waiting for one, in the order they asked. */
-  readonly queue = new Queue();
+  readonly queue: Queue;
   /** The simulators' screens, where the Mac shows them (its link to the hub). */
   screens: SimScreens | undefined;
   /** How many at once the machine's screens settings say, as the hub's last `mac_call` carried it. */
@@ -118,9 +149,24 @@ export class MacSims {
   /** Whether the agents' Mac has disk space for speculative boots. An admitted start still gets its clone. */
   diskRoom: () => boolean = () => true;
   diskFull: () => boolean = () => false;
-  /** The agents whose start took its turn and is getting them a simulator, not yet held: each counts in the Mac's at
-   * once, since one made from nothing (`--device`) boots for a minute or two before it is held. */
-  private readonly starting = new Set<string>();
+  /** The Mac's disk, where the host watches it (mac_tool/index.ts). */
+  space: Space | undefined;
+  /** What the first in line lacks room for, until there is some: those behind it hear it too. */
+  private short: NoRoom | undefined;
+  /** The sweep making the first in line room, and when the last one ended. */
+  private making: Promise<void> | undefined;
+  private madeAt = -Infinity;
+  private readonly startedAt = Date.now();
+  /** Since when who waits, for the node's log. */
+  private readonly waitingSince = new Map<string, number>();
+  /** Each agent's `mac sim start` commands, by the id each has of its own, with when one that waits last asked (else 0):
+   * only one in here takes or keeps a simulator, and `end` cancels all there are. */
+  private readonly starts = new Map<string, Map<string, number>>();
+  /** The starts, each with its agent, that took their turn and are getting a simulator, not yet held: each counts in the
+   * Mac's at once, since one made from nothing (`--device`) boots for a minute or two before it is held. */
+  private readonly starting = new Map<string, string>();
+  /** Whether the line on disk is older than this one, after a write that failed. */
+  private unkept = false;
   /** The simulators `end` gave back, until they are deleted. */
   private readonly ending = new Set<string>();
   /** Booted simulators in the node's set that are none of fleetd's, as the last `enforce` found them. */
@@ -137,6 +183,9 @@ export class MacSims {
     private readonly pressure: () => number = memPressure,
   ) {
     this.helpers = new Helpers(home);
+    const line = keptLine(home);
+    for (const { name, starts } of line) this.starts.set(name, new Map(starts));
+    this.queue = new Queue(line, (now) => this.keepLine(now));
     // The warm clones are of the Mac's simulators at once: they boot only while there is room for them beside those
     // held and those being lent, and none boots ahead of a start while the Mac is short of memory or disk.
     const warmBudget = simBudget(this.mem());
@@ -146,6 +195,29 @@ export class MacSims {
       if (!ahead) return true;
       return used + pooled <= warmBudget && this.diskRoom() && this.pressure() < PRESSURE_SHED;
     };
+  }
+
+  /** Writes the line down. One that can't be written (a full disk) stays as it last was, and is written at the next ask,
+   * change or sweep, or as the node stops. */
+  private keepLine(line: Waiter[]): void {
+    const said = this.unkept;
+    this.unkept = true;
+    try {
+      // A full disk still lets a file go.
+      if (!line.length) rmSync(linePath(this.home), { force: true });
+      else {
+        mkdirSync(iosDir(this.home), { recursive: true });
+        writeAtomic(linePath(this.home), JSON.stringify(line.map((waiter) => ({ ...waiter, starts: [...(this.starts.get(waiter.name) ?? [])] }) satisfies KeptWaiter)));
+      }
+      this.unkept = false;
+    } catch (e) {
+      if (!said) console.warn(`${new Date().toISOString()} WARN the line for the Mac's simulators was not written {"error":${JSON.stringify(String(e))}}`);
+    }
+  }
+
+  /** Notes `mac sim start` command `id` of the agent, before anything is awaited for it: an `end` from now on cancels it. */
+  begin(agent: string, id: string): void {
+    this.starts.set(agent, (this.starts.get(agent) ?? new Map<string, number>()).set(id, 0));
   }
 
   /** The Mac's simulators agents have: held, or being lent now. */
@@ -163,18 +235,131 @@ export class MacSims {
    * The agent's simulator: its own again while it holds one, else within the budget a clone from the warm pool, or with
    * `device` a simulator of that device type (`mac sim start --device`). Simulators go to agents in the order they
    * asked (queue.ts): one that `wait`s and isn't first, or finds none free, hears its place in line; one that doesn't
-   * wait is told why there is none, as before the line. A simulator lent now is the `screen` the hub made for this
-   * step, when it made one.
+   * wait is told why there is none, as before the line. With too little room on the disk the first in line has the Mac
+   * free what it can, then waits like the rest until there is enough. A simulator lent now is the `screen` the hub made
+   * for this step, when it made one.
    */
   async start(agent: { name: string; project: string }, device?: string, wait = false, screen?: SimScreenKey, as: StartFor = {}): Promise<Started | Queued> {
+    // One without an id (a person's) is new each time it asks.
+    const id = as.id ?? crypto.randomUUID();
+    if (as.id === undefined) this.begin(agent.name, id);
+    if (this.unkept) this.queue.changed();
+    let got: Started | Queued;
+    try {
+      this.stands(agent.name, id);
+      if (wait) {
+        const now = Date.now();
+        const starts = this.starts.get(agent.name)!;
+        const first = !starts.get(id);
+        starts.set(id, now);
+        // Run again after a cut-off, it is in line already: the next node knows it too.
+        if (first) this.queue.heard(agent.name, now, now);
+      }
+      if (as.again && !this.held.has(agent.name)) this.stillInLine(agent.name);
+      got = await this.startOrWait(agent, id, device, wait, screen, as);
+    } catch (e) {
+      this.over(agent.name, id, wait);
+      throw e;
+    } finally {
+      if (as.id === undefined) this.starts.get(agent.name)?.delete(id);
+    }
+    const since = this.waitingSince.get(agent.name);
+    const log = (what: string) => console.info(`${new Date().toISOString()} INFO ${agent.name} ${what}`);
+    if (got.step === "sim_start") {
+      this.waitingSince.delete(agent.name);
+      if (since !== undefined) log(`got its iOS simulator after ${Math.round((Date.now() - since) / 1000)} s in line`);
+    } else if (since === undefined && got.reason !== "boot") {
+      const waiting = new Set(this.queue.names(Date.now()));
+      for (const name of this.waitingSince.keys()) if (!waiting.has(name)) this.waitingSince.delete(name);
+      this.waitingSince.set(agent.name, Date.now());
+      log(`waits in line for an iOS simulator, place ${got.place}: ${got.why}`);
+    }
+    return got;
+  }
+
+  private async startOrWait(agent: { name: string; project: string }, id: string, device: string | undefined, wait: boolean, screen: SimScreenKey | undefined, as: StartFor): Promise<Started | Queued> {
+    for (let freed = false; ; freed = true) {
+      try {
+        return await this.attempt(agent, id, device, wait, screen, as);
+      } catch (e) {
+        if (!wait || !(e instanceof NoRoom)) throw e;
+        this.short = e;
+        const made = !freed && (await this.makeRoom(e.needed));
+        this.stands(agent.name, id);
+        this.stillInLine(agent.name);
+        if (made) continue;
+        return { step: "sim_queued", place: 1, secs: null, ...this.shortOf(e) };
+      }
+    }
+  }
+
+  /** Whether start `id` may still take or keep a simulator: refused once `end` cancelled it, whatever the agent started since. */
+  private stands(name: string, id: string): void {
+    if (!this.starts.get(name)?.has(id)) {
+      throw new ToolError("failed", "This mac sim start is over: mac sim end cancelled it, or fleetd on the Mac restarted without it.", "mac sim start starts a new one");
+    }
+  }
+
+  /** Start `id` failed. The agent's place in line is now that of its other starts waiting there, from when they last
+   * asked, and gone without any. A cancelled one had none any more, nor had one with --no-wait. */
+  private over(name: string, id: string, wait: boolean): void {
+    const starts = this.starts.get(name);
+    if (starts?.delete(id) && wait) this.queue.heard(name, Math.max(0, ...starts.values()), Date.now());
+  }
+
+  /** A waiting start is over once its agent is out of the line: it never gets in again by itself. */
+  private stillInLine(name: string): void {
+    if (!this.queue.names(Date.now()).includes(name)) {
+      throw new ToolError("failed", "You are no longer in line for a simulator: the Mac heard nothing from your mac sim start for 7 minutes.", "mac sim start joins it again");
+    }
+  }
+
+  /** Has the Mac free `needed` bytes, waiting ROOM_WAIT at most; false when it did so within ROOM_AGAIN. */
+  private async makeRoom(needed: number): Promise<boolean> {
+    const space = this.space;
+    if (!space || (!this.making && Date.now() - this.madeAt < ROOM_AGAIN)) return false;
+    this.making ??= (async () => {
+      await this.shedSpare();
+      await space.make(needed);
+    })()
+      .catch((e: unknown) => console.warn(`${new Date().toISOString()} WARN the Mac made no room for a simulator {"error":${JSON.stringify(String(e))}}`))
+      .finally(() => {
+        this.making = undefined;
+        this.madeAt = Date.now();
+      });
+    await Promise.race([this.making, Bun.sleep(ROOM_WAIT)]);
+    return true;
+  }
+
+  /** The wait for room in plain words: what is free, what it takes and who holds the disk. */
+  private shortOf({ free, needed }: NoRoom): { why: string; reason: SimWait } {
+    const holders = this.space?.holders();
+    const short = `the Mac is short of disk space, ${Math.floor(free / 1e9)} GB free and ${Math.ceil(needed / 1e9)} GB needed, and fleetd`;
+    if (this.making && !holders) return { why: `${short} is freeing what it can`, reason: "freeing" };
+    return { why: `${short} freed what it could.${holders ? ` ${holders}` : ""} There is room once other agents' builds, simulators or tasks end`, reason: "room" };
+  }
+
+  /** Who has the Mac's simulators, for those who wait for one. */
+  private users(): string {
+    const names = [...new Set([...this.held.keys(), ...this.starting.values()])].map((name) =>
+      this.held.get(name)?.label !== undefined ? "a person" : /^T\d+$/.test(name) ? name : "a lead",
+    );
+    return names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : (names[0] ?? "others");
+  }
+
+  /** One try of `start`. Short of room it throws NoRoom, a waiting one keeping its place. */
+  private async attempt(agent: { name: string; project: string }, id: string, device: string | undefined, wait: boolean, screen: SimScreenKey | undefined, as: StartFor): Promise<Started | Queued> {
     const mine = this.held.get(agent.name);
     if (mine) {
       this.queue.leave(agent.name);
       return heldAgain(mine, device);
     }
     const blocked = this.simulators.blocked;
+    const startingUp = Date.now() - this.startedAt < STARTUP && (blocked ? blocked.state === "unknown" : this.simulators.starting());
+    if (wait && startingUp && this.queue.names(Date.now()).includes(agent.name)) {
+      return { step: "sim_queued", place: this.queue.ask(agent.name, Date.now()), secs: null, why: "fleetd on the Mac just restarted and is getting its simulators ready; you kept your place", reason: "setup" };
+    }
     if (blocked) {
-      this.queue.leave(agent.name);
       const step = blocked.fix && blocked.command ? `${blocked.fix}: ${blocked.command}\n` : "Check the Mac in Settings › Machines. ";
       throw new ToolError(
         "failed",
@@ -182,9 +367,13 @@ export class MacSims {
         `${step}Simulator warmup resumes automatically when the checks pass.`,
       );
     }
-    // Its start before is still booting its simulator (its `mac` gave up waiting for the answer): no second one.
-    if (this.starting.has(agent.name)) {
-      if (wait) return { step: "sim_queued", place: 1, secs: null, why: "yours is booting" };
+    // Its start before is still booting its simulator (its `mac` gave up waiting for the answer): no second one. One
+    // that was cancelled meanwhile gives its back.
+    if ([...this.starting].some(([other, name]) => name === agent.name && this.starts.get(name)?.has(other))) {
+      if (wait) {
+        this.queue.ask(agent.name, Date.now());
+        return { step: "sim_queued", place: 1, secs: null, why: "yours is booting", reason: "boot" };
+      }
       throw new ToolError("failed", "Your simulator is still booting from your mac sim start before.", "run mac sim start again in a minute");
     }
     const budget = this.budget();
@@ -195,32 +384,49 @@ export class MacSims {
       if (!wait && full) throw new ToolError("failed", `All ${budget} of the Mac's iOS simulators are in use by other agents.`, WAIT_FIX);
       if (!wait) throw new ToolError("failed", `${place - 1} agents are waiting for the Mac's iOS simulators, and get theirs first.`, WAIT_FIX);
       const free = Math.max(budget - inUse, 0);
+      const short = full || !this.short ? undefined : this.shortOf(this.short);
       return {
         step: "sim_queued",
         place,
         secs: !full && place <= free ? (this.simulators.readyIn(place) ?? null) : null,
-        why: full ? `all ${budget} of the Mac's iOS simulators are in use by other agents` : "the agents ahead of you get theirs first",
+        why: full
+          ? `all ${budget} of the Mac's iOS simulators are in use, by ${this.users()}. One frees up when its agent ends it, or after 30 minutes without use`
+          : short
+            ? `the agents ahead of you get theirs first, and ${short.why}`
+            : "the agents ahead of you get theirs first",
+        reason: full ? "full" : (short?.reason ?? "turn"),
       };
     }
     let taken: Awaited<ReturnType<Simulators["lendType"]>>;
     // It counts from its turn: another start meanwhile finds the budget with this one in it.
-    this.starting.add(agent.name);
+    this.starting.set(id, agent.name);
     try {
+      // The host refuses a start that doesn't wait (Host.room); one that waits is held back here.
+      const free = this.space?.free() ?? Infinity;
+      if (wait && free < FLOOR) throw new NoRoom("The Mac's disk is under its floor.", free, BOOT_ROOM);
       taken =
         device !== undefined || as.runtime !== undefined
           ? await this.simulators.lendType(device ?? (await this.simulators.plainType()), as.runtime)
           : this.simulators.lendOrWait();
     } catch (e) {
+      this.stands(agent.name, id);
+      if (wait && e instanceof NoRoom) throw e;
       // The Mac makes its golden first (a Mac that runs agents, at its first start): one that waits keeps its place.
       if (wait && this.simulators.preparing()) {
-        return { step: "sim_queued", place: 1, secs: null, why: "this Mac is making its golden simulator, once: a few minutes" };
+        return { step: "sim_queued", place: 1, secs: null, why: "this Mac is making its golden simulator, once: a few minutes", reason: "setup" };
       }
-      this.queue.leave(agent.name);
       throw e;
     } finally {
       // Nothing awaits between here and `held` below: it counts as held from then.
-      this.starting.delete(agent.name);
+      this.starting.delete(id);
     }
+    try {
+      this.stands(agent.name, id);
+    } catch (e) {
+      if ("lent" in taken) void taken.lent[0].discard();
+      throw e;
+    }
+    this.short = undefined;
     if ("waiting" in taken) {
       const { waiting } = taken;
       // The pool boots the start's simulator now that the start no longer counts as one being lent: its boot counts in
@@ -233,16 +439,16 @@ export class MacSims {
           place: 1,
           secs: waiting.secs,
           why: waiting.failing === undefined ? "yours is booting" : `the last boot failed (${waiting.failing}); yours is booting again`,
+          reason: waiting.failing === undefined ? "boot" : "failed",
         };
       }
-      if (wait) this.queue.leave(agent.name);
       throw simWaiting(waiting);
     }
     const [lent, named] = taken.lent;
-    this.queue.leave(agent.name);
     // Another `mac sim start` of the agent's got one meanwhile: that one stays, this goes.
     const meanwhile = this.held.get(agent.name);
     if (meanwhile) {
+      this.queue.leave(agent.name);
       void lent.discard();
       return heldAgain(meanwhile);
     }
@@ -253,6 +459,7 @@ export class MacSims {
       void lent.discard();
       throw new ToolError("failed", `agent-device wasn't pointed at the simulator: ${(e as Error).message}`);
     }
+    this.queue.leave(agent.name);
     rmSync(endedPath(this.home, agent.name), { force: true });
     const runner = this.runner(agent.name, lent.udid);
     const dev = this.device(lent.udid, named, runner);
@@ -285,6 +492,7 @@ export class MacSims {
     };
     if (foldable(named)) {
       await dev.settle();
+      this.stands(agent.name, id);
       openScreen();
     } else {
       openScreen();
@@ -300,10 +508,12 @@ export class MacSims {
   }
 
   /**
-   * The agent's simulator goes: deleted with its clone. Waiting for one, it leaves the line. Whether it held one.
+   * The agent's simulator goes: deleted with its clone. Waiting for one, it leaves the line, and every start of its so
+   * far is cancelled. Whether it held one.
    * `note`: why it went, on its screen's recording.
    */
   end(agent: string, note?: string): boolean {
+    this.starts.delete(agent);
     this.queue.leave(agent);
     if (note === undefined) rmSync(endedPath(this.home, agent), { force: true });
     const held = this.held.get(agent);
@@ -334,14 +544,14 @@ export class MacSims {
    * node's). What went, by udid.
    */
   async enforce(): Promise<string[]> {
+    if (this.unkept) this.queue.changed();
     if (!this.diskRoom() && !this.starting.size && !this.queue.names(Date.now()).length) this.simulators.clearRequests();
     // One at a time, each the one wanted least, until the rest fit.
     for (let n = this.simulators.pooled(); n > 0 && !this.simulators.room(n, false); n--) {
       await this.simulators.shed();
       if (this.simulators.pooled() >= n) break;
     }
-    // Then those beyond the pool's plan: under memory or disk pressure every one no start waits for.
-    for (let n = this.simulators.pooled(); n > 0 && (await this.simulators.shedOver()); n--);
+    await this.shedSpare();
     const sets = new Map<string, Simctl>();
     const shutdown = new Set<string>();
     const present = new Set<string>();
@@ -387,6 +597,11 @@ export class MacSims {
     return gone;
   }
 
+  /** Warm clones beyond the pool's plan go: under memory or disk pressure every one no start waits for. */
+  private async shedSpare(): Promise<void> {
+    for (let n = this.simulators.pooled(); n > 0 && (await this.simulators.shedOver()); n--);
+  }
+
   /** A simulator's device controls, as fleetd last set them (`state`) when the node before held it. */
   private device(udid: string, device: string, runner: Runner, state?: DeviceState): SimDevice {
     const dev = new SimDevice(udid, device, simctlControls(this.simulators.clones, this.helpers, (args) => runCommand(runner, args), join(iosDir(this.home), "shots")));
@@ -410,6 +625,7 @@ export class MacSims {
       ...(screens.has(agent) ? { screen: screens.get(agent)! } : {}),
       state: h.dev.state,
       ...(h.label !== undefined ? { label: h.label } : {}),
+      starts: [...(this.starts.get(agent)?.keys() ?? [])],
       ...(h.lent.simctl === this.simulators.clones ? { set: "default" as const } : {}),
     }));
     try {
@@ -434,6 +650,7 @@ export class MacSims {
     }
     for (const k of kept) {
       if (this.held.has(k.agent)) continue;
+      for (const id of k.starts ?? []) this.begin(k.agent, id);
       const lent = new Lent(k.udid, k.home, k.set === "default" ? this.simulators.clones : this.simulators.simctl);
       lent.runner = k.runner;
       lent.scale = k.scale;
@@ -598,6 +815,7 @@ export class MacSims {
    */
   async stop(): Promise<void> {
     this.save();
+    if (this.unkept) this.queue.changed();
     this.screens?.letGo();
     await this.simulators.shutdown();
   }

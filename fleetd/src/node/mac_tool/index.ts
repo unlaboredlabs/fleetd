@@ -189,6 +189,7 @@ export function startSims(node: Node, h: Host, simulators: Simulators, setting?:
   const sims = new MacSims(node.home, simulators, setting);
   h.sims = sims;
   sims.cap = h.simCap;
+  sims.space = { free: () => h.free(), make: (needed) => h.makeSimRoom(needed), holders: () => h.whoHolds() };
   // Don't refill a released simulator with another while the Mac is trying to free disk space.
   if (isAgentsMac(node)) {
     const setup = agentsMac(node)!;

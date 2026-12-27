@@ -6,13 +6,15 @@ import { lock, tryLock } from "../flock.ts";
 export const FLOOR = 20e9;
 export const LOW_FREE = 30e9;
 const footprint = { build: 7e9, boot: 4e9 };
+/** Free space a simulator needs to boot, with nothing reserved. */
+export const BOOT_ROOM = FLOOR + footprint.boot;
 /** Free space a build needs to start (with none reserved): below it builds are refused, so the Mac's sweep frees
  * everything it safely can until it is back above it, not only below FLOOR. */
 export const BUILD_ROOM = FLOOR + footprint.build;
 /** What the Mac's last sweep found holding the disk while short of BUILD_ROOM (host.ts `noteHolders`), one line. */
 export const holdersPath = (home: string) => join(home, "mac", "disk-holders");
 /** A sweep's note older than this no longer says what holds the disk. */
-const HOLDERS_FRESH = 30 * 60_000;
+export const HOLDERS_FRESH = 30 * 60_000;
 const gb = (bytes: number) => `${(bytes / 1e9).toFixed(1)} GB`;
 
 export function freeBytes(path: string): number {
@@ -46,7 +48,7 @@ const askPath = (home: string) => join(home, "mac", "room-asked");
 const WAIT = { most: 15 * 60_000, again: 30_000 };
 
 /** Refused for room: what is free, and what it takes with what others reserved. */
-class NoRoom extends ToolError {
+export class NoRoom extends ToolError {
   constructor(
     message: string,
     readonly free: number,

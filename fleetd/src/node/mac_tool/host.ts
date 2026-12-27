@@ -64,7 +64,7 @@ import { settingsPath } from "../../shared/settings_path.ts";
 import { type JobSpec, masker, type Rm } from "./job.ts";
 import { endPrograms, foldersOf, inUse, leftBy, type Program } from "./leftovers.ts";
 import { clearOutput, emptyLogs, outputOf, REBUILDABLE_CACHES, removeEndedFolder, SIMULATOR_LOGS } from "./output.ts";
-import { BUILD_ROOM, FLOOR, freeBytes, JOB_ENV, LOW_FREE, readHolders } from "./disk.ts";
+import { BUILD_ROOM, FLOOR, freeBytes, HOLDERS_FRESH, JOB_ENV, LOW_FREE, readHolders } from "./disk.ts";
 
 export { FLOOR, LOW_FREE, REBUILDABLE_CACHES };
 
@@ -737,6 +737,8 @@ export class Host {
   programs: (() => Promise<Program[]>) | undefined;
   /** Programs an ended agent may have left that stay, as they may be someone else's or are in use, each logged once. */
   private readonly leftAlone = new Set<string>();
+  /** Since when a sweep finds something connected to each ended agent's programs, as their files say (`usedSince`). */
+  private readonly usedFrom = new Map<string, number>();
   inspectGradle = inspectMac;
   listOpenFiles = () => inspectMac(["/usr/sbin/lsof", "-nP", "-Fn0"]);
   /** Where a sweep that leaves the disk short of BUILD_ROOM notes what holds it (disk.ts `holdersPath`). */
@@ -827,8 +829,13 @@ export class Host {
       // Under the floor a plain `rm` needs no room, and is never a shell's from here on: its relay deletes only what is
       // in the agent's own folder. The shared caches' stays a cleanup job.
       const own = step.step === "run" && this.free() < FLOOR && !isCleanupCommand(step.args, this.cacheHome) ? plainRm(step) : undefined;
-      if (WRITES.has(step.step) && !own) await this.room(step);
-      const agent = this.agent(frame.caller, this.worktree(frame.caller, envelope.worktree));
+      if (step.step === "sim_start" && step.id && !step.again && arrived.name) this.sims?.begin(arrived.name, step.id);
+      // A simulator start that waits does so in its line, which makes room for the first in it (sims.ts).
+      const waits = step.step === "sim_start" && step.wait === true;
+      if (WRITES.has(step.step) && !own && !waits) await this.room(step);
+      // On a full disk it gets in line, or out of it, without its folder: that is made once there is room, by its next step.
+      const lines = waits || step.step === "sim_end";
+      const agent = this.agent(frame.caller, this.worktree(frame.caller, envelope.worktree), !lines || this.free() >= FLOOR);
       if (frame.sims !== undefined) this.setSims(frame.sims);
       if (frame.phone !== undefined) this.phone?.setOn(frame.phone);
       // Any step of the agent's keeps its simulator, and its lend of the phone.
@@ -874,8 +881,8 @@ export class Host {
     return named;
   }
 
-  /** The caller's folder, made with its `bin/` the first time: by task, else by session. */
-  agent(caller: MacCaller, repo?: string): Agent {
+  /** The caller's folder, made with its `bin/` the first time (unless not to `make` it): by task, else by session. */
+  agent(caller: MacCaller, repo?: string, make = true): Agent {
     const named = caller.taskId ?? caller.threadId;
     const name = safePart(named);
     if (!name) throw refuse(`${named} can't name a folder`);
@@ -883,6 +890,13 @@ export class Host {
     const project = safePart(caller.projectId);
     if (!project) throw refuse("the bot's id can't name a folder");
     const dir = join(this.root, name);
+    const agent = { dir, project, name, machine: caller.machineId, ...(repo === undefined ? {} : { repo }) };
+    if (!make) {
+      // Waiting, it still uses the folder it has: a sweep for room leaves its build.
+      const now = new Date();
+      if (existsSync(join(dir, ".used"))) utimesSync(join(dir, ".used"), now, now);
+      return agent;
+    }
     try {
       for (const sub of ["jobs", "in", "out", "tmp", "bin", "DerivedData"]) mkdirSync(join(dir, sub), { recursive: true });
       // A folder from an older node gets this one's wrappers: its jobs went past them.
@@ -894,10 +908,11 @@ export class Host {
       writeFileSync(join(dir, ".used"), "");
       this.prunedEnded.delete(name);
       rmSync(this.usedSince(name), { force: true });
+      this.usedFrom.delete(name);
     } catch (e) {
       throw failed("the agent's folder on the Mac was not made", e);
     }
-    return { dir, project, name, machine: caller.machineId, ...(repo === undefined ? {} : { repo }) };
+    return agent;
   }
 
   private mirror(project: string): string {
@@ -954,6 +969,8 @@ export class Host {
         }
         return [
           await this.sims.start(agent, step.device, step.wait ?? false, screen, {
+            ...(step.id ? { id: step.id } : {}),
+            ...(step.again ? { again: true } : {}),
             ...(step.person === undefined ? {} : { person: step.person }),
             ...(step.runtime === undefined ? {} : { runtime: step.runtime }),
           }),
@@ -1406,6 +1423,20 @@ export class Host {
     return join(this.root, ".used-since", name);
   }
 
+  /** Writes that file. A full disk may refuse it: the hour counts from `usedFrom` all the same, and the file follows at
+   * a later sweep or as the node stops. */
+  private noteUsed(name: string): void {
+    const [since, from] = [this.usedSince(name), this.usedFrom.get(name)! / 1000];
+    try {
+      mkdirSync(dirname(since), { recursive: true });
+      if (existsSync(since)) return;
+      writeFileSync(since, "");
+      utimesSync(since, from, from);
+    } catch (e) {
+      console.warn(`${new Date().toISOString()} WARN the Mac didn't note since when ended task ${name}'s programs are in use {"error":${JSON.stringify(String(e))}}`);
+    }
+  }
+
   private async runningPrograms(): Promise<Program[]> {
     return (await this.listPrograms()) ?? [];
   }
@@ -1441,11 +1472,11 @@ export class Host {
     stay(unsure, "as it isn't certain the task started them and nobody else uses them");
     const used = inUse(all, ours);
     const since = this.usedSince(name);
-    if (used.length && !existsSync(since)) {
-      mkdirSync(dirname(since), { recursive: true });
-      writeFileSync(since, "");
+    if (used.length) {
+      this.usedFrom.set(name, this.usedFrom.get(name) ?? statSync(since, { throwIfNoEntry: false })?.mtimeMs ?? now);
+      this.noteUsed(name);
     }
-    if (used.length && now - statSync(since).mtimeMs < USED_GRACE) {
+    if (used.length && now - this.usedFrom.get(name)! < USED_GRACE) {
       stay(used, "for an hour at most, while another program is connected to them");
       return false;
     }
@@ -1453,7 +1484,10 @@ export class Host {
     if (!(await this.stopJobs(name))) return false;
     const left = ours.filter((p) => !jobs.has(p.group));
     const ended = await endPrograms(left, () => this.runningPrograms(), KILL_GRACE);
-    if (ended) rmSync(since, { force: true });
+    if (ended) {
+      rmSync(since, { force: true });
+      this.usedFrom.delete(name);
+    }
     if (!left.length) return ended;
     console.info(`${new Date().toISOString()} INFO the Mac ${ended ? "ended" : "couldn't end"} programs ended task ${name} left running: ${said(left)}`);
     return ended;
@@ -1602,6 +1636,8 @@ export class Host {
 
   /** The note of what holds the disk being written, at most one at a time. */
   private noting: Promise<void> | undefined;
+  /** What the last note says, and when it was taken. */
+  private noted: { line: string; at: number } | undefined;
 
   /**
    * While the disk is still short of BUILD_ROOM after a sweep, notes in `holdersFile` what holds it, biggest first, so a
@@ -1612,11 +1648,14 @@ export class Host {
     const file = this.holdersFile;
     if (!file) return;
     if (free >= need) {
+      this.noted = undefined;
       rmSync(file, { force: true });
       return;
     }
     const line = await this.holders();
     if (!line) return;
+    // Also in memory: a full disk may not take the file.
+    this.noted = { line, at: Date.now() };
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, `${line}\n`);
   }
@@ -1655,9 +1694,15 @@ export class Host {
     return `What holds the space: ${top.map((s) => `${s.label} ${gb(s.bytes)}`).join(", ")}.`;
   }
 
-  /** The last sweep's note of what holds the disk, as a sentence after a refusal; empty without one. */
+  /** The last sweep's note of what holds the disk; undefined without one. */
+  whoHolds(): string | undefined {
+    if (this.noted && this.noted.at >= Date.now() - HOLDERS_FRESH) return this.noted.line;
+    return this.holdersFile ? readHolders(this.holdersFile) : undefined;
+  }
+
+  /** `whoHolds` as a sentence after a refusal. */
   private heldBy(): string {
-    const note = this.holdersFile ? readHolders(this.holdersFile) : undefined;
+    const note = this.whoHolds();
     return note ? ` ${note}` : "";
   }
 
@@ -1669,6 +1714,12 @@ export class Host {
   async makeRoom(need: number): Promise<void> {
     await this.keeping?.catch(() => undefined);
     await this.housekeepWithBytes(Date.now(), need);
+  }
+
+  /** `makeRoom` for a simulator; still short, what holds the disk is noted once this ends. */
+  async makeSimRoom(need: number): Promise<void> {
+    await this.makeRoom(need);
+    if (this.free() < need && !this.whoHolds()) await this.noting;
   }
 
   holdDesktop(id: string): Promise<void> {
@@ -1814,6 +1865,7 @@ export class Host {
   /** The node stops: its jobs run on (job.ts) for the next node to take back (`adoptJobs`). */
   stop(): void {
     this.stopped = true;
+    for (const name of this.usedFrom.keys()) this.noteUsed(name);
   }
 
   /** Every job ends: for tests, and a Mac that leaves. */
