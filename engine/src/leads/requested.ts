@@ -38,12 +38,17 @@ export async function runWindow(tx: Tx, r: ProjectRef, thread: string, nowMs: nu
  */
 export async function runHuman(tx: Tx, r: ProjectRef, thread: string, nowMs: number): Promise<{ atMs: number; person?: PersonRef } | undefined> {
   const { floor, since, interrupted } = await runWindow(tx, r, thread, nowMs);
-  const messages = await tx<{ created_ms: string; delivery: string | null; person: PersonRef | null }[]>`
-    select created_ms, data ->> 'delivery' as delivery, data -> 'person' as person from chat_messages
-    where machine_id = ${r.machineId} and project_id = ${r.projectId} and created_ms > ${floor} and created_ms <= ${nowMs} and held = 0
-      and data ->> 'author' = 'human' and data -> 'history' is null and data ->> 'delivery' is not null
-    order by seq`;
-  const found = messages.find((m) => Number(m.created_ms) > since || (interrupted && m.delivery === "now"));
+  // Keep the time bounds inside the subquery so the planner can seek to the run on chat_usage_sender.
+  // Otherwise it can walk the entire human-message index in sequence order for a run with no reply.
+  const [found] = await tx<{ created_ms: string; person: PersonRef | null }[]>`
+    select created_ms, data -> 'person' as person from (
+      select seq, created_ms, data from chat_messages
+      where machine_id = ${r.machineId} and project_id = ${r.projectId} and created_ms > ${floor} and created_ms <= ${nowMs} and held = 0
+      offset 0
+    ) messages
+    where data ->> 'author' = 'human' and data -> 'history' is null and data ->> 'delivery' is not null
+      and (created_ms > ${since} or (${interrupted} and data ->> 'delivery' = 'now'))
+    order by seq limit 1`;
   if (!found) return undefined;
   const person = found.person && typeof found.person === "object" ? found.person : undefined;
   return { atMs: Number(found.created_ms), ...(person ? { person } : {}) };
