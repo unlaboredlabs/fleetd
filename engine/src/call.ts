@@ -1,12 +1,20 @@
 // One tool call, whoever makes it (`/mcp`, and the apps' channel through `Service.call`): the hub's decoding and
 // role check, then the area's handler. A call is one transaction as the caller's team: what it writes and the
 // events that tell of it commit together, or not at all when it refuses. A tool declared `outside` holds none.
+//
+// It runs as its caller (src/viewer.ts), and a bot it names is looked up first, for all tools alike: one that isn't
+// there for this caller, missing or limited to others, is the same "No bot X on Y.", before the tool or anything that
+// watches it runs, so nothing is written that names it.
 import { invalidInput } from "fleetd/hub/mcp/rpc";
 import { internalError, ToolError } from "fleetd/shared/errors";
 import { DecodeError, decodeInput, TOOL_LIST, TOOLS as roles, type ToolName } from "fleetd/tools";
+import type { ProjectRef } from "fleetd/contracts";
 import { amendmentContract, REVIEW_AMEND } from "./train/planned.ts";
 import { forTool } from "./db.ts";
-import { type Ask, type Caller, isHuman, type Observed, type Refusal, requireRole, type Service, type Tx } from "./area.ts";
+import { type Ask, byKey, type Caller, isHuman, type Observed, type Refusal, requireRole, type Service, type Tx, unknownProject, viewing } from "./area.ts";
+import { ANSWERS_ITSELF, botsNamed } from "./named.ts";
+import { askedBy, labelOf } from "./sees.ts";
+import { botKey, viewerText } from "./viewer.ts";
 import { words } from "./plugs.ts";
 import { SUPPORT_EMAIL } from "fleetd/apps/billing";
 
@@ -194,6 +202,16 @@ export const readsAgain = (name: string): boolean => name === "orders_board" || 
 
 const isTxAborted = (error: unknown): boolean => (error as { errno?: unknown } | null)?.errno === "25P02";
 
+/** The bot a call names isn't there for its caller: `ToolError` is what they are told, and nobody else is. */
+class NoSuchBot extends Error {
+  constructor(readonly refusal: ToolError) {
+    super(refusal.message);
+  }
+}
+
+/** The database's refusal to write a row of a bot the viewer doesn't see. */
+const hiddenWrite = (error: unknown): boolean => (error as { errno?: unknown } | null)?.errno === "42501" && error instanceof Error && error.message.includes("row-level security");
+
 /**
  * The tool's answer or its refusal; undefined for a tool that isn't served. Its transactions that hold their
  * connection long name the tool in the log (src/db.ts `forTool`).
@@ -205,7 +223,7 @@ export const callTool = (
   name: string,
   input: unknown,
   options?: CallOptions,
-): Promise<{ value: unknown; isError: boolean; unauthorized?: true } | undefined> => forTool(name, () => called(service, team, caller, name, input, options));
+): Promise<{ value: unknown; isError: boolean; unauthorized?: true } | undefined> => forTool(name, () => viewing(askedBy(caller, service.registry.tools.get(name)), () => called(service, team, caller, name, input, options)));
 
 async function called(
   service: Service,
@@ -257,16 +275,46 @@ async function called(
       throw error;
     }
   };
+  // The bots the call names, and whether each is there for the caller: they see as themselves here, though the tool may
+  // be the whole workspace's work and see every bot.
+  const asked = ANSWERS_ITSELF.has(tool.name) ? [] : botsNamed(tool.name, decoded);
+  const everyBot = labelOf(registered)?.sees === "system";
+  const missing = async (tx: Tx): Promise<ProjectRef | undefined> => {
+    const found = await Promise.all(
+      asked.map((bot) => {
+        const hidden = everyBot ? tx`fleetd_hidden(current_setting('fleetd.team')::uuid, ${viewerText(byKey(caller))}::text::jsonb)` : tx`current_setting('fleetd.hidden')`;
+        return tx`select 1 from projects where machine_id = ${bot.machineId} and project_id = ${bot.projectId} and not ${hidden}::jsonb ? ${botKey(bot)}`.execute();
+      }),
+    );
+    return asked.find((_, i) => found[i]!.length === 0);
+  };
+  /** Refuses a call that names a bot that isn't there; on a machine the caller's key doesn't reach, that key's own refusal, as for a bot that is. */
+  const thereOrRefused = (bot: ProjectRef | undefined): void => {
+    if (!bot) return;
+    try {
+      requireRole(caller, tool.scope);
+      requireRole(caller, tool.scope, bot.machineId);
+    } catch (error) {
+      throw error instanceof ToolError ? new NoSuchBot(error) : error;
+    }
+    throw new NoSuchBot(unknownProject(bot));
+  };
+  /** The key again, its role, and the bots the call names, in one round trip. */
+  const admitted = async (tx: Tx): Promise<void> => {
+    const [fresh, absent] = await Promise.all([options?.verify ? verifyInTx(tx) : caller, missing(tx)]);
+    if (options?.verify) {
+      caller = fresh;
+      options.onCaller?.(caller);
+    }
+    thereOrRefused(absent);
+    requireRole(caller, tool.scope);
+  };
   try {
     const handler = "outside" in registered ? registered.inside?.(decoded as never) ?? registered : registered;
     if ("outside" in handler) {
-      if (options?.verify || registry.guards.length > 0 || watching.length > 0) {
+      if (options?.verify || asked.length > 0 || registry.guards.length > 0 || watching.length > 0) {
         await db.transaction(team, async (tx) => {
-          if (options?.verify) {
-            caller = await verifyInTx(tx);
-            options.onCaller?.(caller);
-          }
-          requireRole(caller, tool.scope);
+          await admitted(tx);
           await plan(tx);
           await guard(tx);
         });
@@ -304,7 +352,9 @@ async function called(
             await guard(tx);
             return await handler({ ...makeCall(), tx }, decoded as never);
           };
-          const [verifiedRes, savedRes, workRes] = await Promise.allSettled([verifiedP, savedP, runWork()]);
+          // Sent before the handler's first statement, so what the handler breaks doesn't lose its answer.
+          const absentP = missing(tx);
+          const [verifiedRes, savedRes, absentRes, workRes] = await Promise.allSettled([verifiedP, savedP, absentP, runWork()]);
           if (verifiedRes.status === "rejected") {
             // If the handler aborted the transaction before verify ran, return the handler's own error, not verify's 25P02.
             if (!(verifiedRes.reason instanceof KeyRefused) && isTxAborted(verifiedRes.reason) && workRes.status === "rejected") {
@@ -314,10 +364,15 @@ async function called(
           }
           const fresh = verifiedRes.value;
           options.onCaller?.(fresh);
+          if (absentRes.status === "fulfilled" && absentRes.value) {
+            caller = fresh;
+            thereOrRefused(absentRes.value);
+          }
           if (samePermissions(caller, fresh)) {
             caller = fresh;
             if (workRes.status === "rejected") throw workRes.reason;
             if (savedRes.status === "rejected") throw savedRes.reason;
+            if (absentRes.status === "rejected") throw absentRes.reason;
             return workRes.value;
           }
           if (savedRes.status === "rejected") throw savedRes.reason;
@@ -326,15 +381,12 @@ async function called(
           await tx`release savepoint call_speculative`;
           caller = fresh;
           requireRole(caller, tool.scope);
+          if (absentRes.status === "rejected") thereOrRefused(await missing(tx));
           await guard(tx);
           return await handler({ ...makeCall(), tx }, decoded as never);
         }
       }
-      if (options?.verify) {
-        caller = await verifyInTx(tx);
-        options.onCaller?.(caller);
-      }
-      requireRole(caller, tool.scope);
+      await admitted(tx);
       await plan(tx);
       await guard(tx);
       const value = await handler({ ...makeCall(), tx }, decoded as never);
@@ -344,6 +396,14 @@ async function called(
     return { value: answered(value ?? null), isError: false };
   } catch (error) {
     if (error instanceof KeyRefused) return refused(error.refusal, true);
+    if (error instanceof NoSuchBot) return refused(isHuman(caller) ? error.refusal.forPerson() : error.refusal);
+    if (hiddenWrite(error)) {
+      console.error(`tool call refused by a row rule: ${name}: ${(error as Error).message}`);
+      // Limited since the call looked, or a bot it doesn't name.
+      const bot = asked.length > 0 ? await db.transaction(team, missing).catch(() => undefined) : undefined;
+      const none = bot ? unknownProject(bot) : new ToolError("not_found", "That isn't there.", "Read the list again: it was removed, or was never there.");
+      return refused(isHuman(caller) ? none.forPerson() : none);
+    }
     if (error instanceof ToolError && error.code === "forbidden" && watching.length > 0) await refusedTold(service, team, plans, plan);
     if (error instanceof ToolError) return refused(isHuman(caller) ? error.forPerson() : error);
     const limited = limitRefusal(error);
