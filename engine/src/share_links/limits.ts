@@ -1,11 +1,11 @@
 // What a workspace's previews may take of an instance, counted per instance in memory: requests a minute, connections
 // to its machines at once, and bytes an hour each way; a request's body is capped by the proxy. Previews land on any
 // host, so each bound is on what one workspace takes of one host, not of them all. Past one, a request is answered 429
-// with when to try again. And whose previews are turned off (src/plugs.ts `previewsOff`), read at every beat: every
+// with when to try again. The setup may answer other bounds (src/plugs.ts `previewCaps`). And whose previews are turned off (src/plugs.ts `previewsOff`), read at every beat: every
 // workspace's, or one's, off at once, their open connections closed.
 import type { Duplex } from "node:stream";
 import { perInstance, type Service } from "../area.ts";
-import { previewsOff } from "../plugs.ts";
+import { type PreviewCaps, previewCaps, previewsOff } from "../plugs.ts";
 
 export const LIMITS = {
   /** A dev server's page is hundreds of module requests: a few page loads a minute, and more. */
@@ -19,6 +19,23 @@ export const LIMITS = {
   /** A connection with nothing through it this long is closed. */
   idleMs: 10 * 60_000,
 };
+
+/** The bounds that hold now: `previewCaps`' answer, and the usual one for each it leaves out or answers with anything but a number above 0. */
+export function caps(): PreviewCaps {
+  const { requestsPerMinute, connections, bytesPerHour, requestBytes } = LIMITS;
+  const usual: PreviewCaps = { requestsPerMinute, connections, bytesPerHour, requestBytes };
+  let given: Partial<Record<keyof PreviewCaps, unknown>> | undefined;
+  try {
+    given = previewCaps({ ...usual });
+  } catch (error) {
+    console.error("previews: the usual caps hold, as asking for others failed:", error);
+  }
+  const cap = (name: keyof PreviewCaps): number => {
+    const own = given?.[name];
+    return typeof own === "number" && own > 0 ? own : usual[name];
+  };
+  return { requestsPerMinute: cap("requestsPerMinute"), connections: cap("connections"), bytesPerHour: cap("bytesPerHour"), requestBytes: cap("requestBytes") };
+}
 
 /** What `previewsOff` holds when every workspace's previews are off. */
 export const ALL = "all";
@@ -50,15 +67,16 @@ export class Previews {
   request(team: string): { why: string; retryAfter: number } | undefined {
     const t = this.#team(team);
     const now = this.service.clock.now();
-    if (t.bytes >= LIMITS.bytesPerHour) return { why: "This workspace's previews used all the traffic they get this hour.", retryAfter: Math.ceil((3_600_000 - (now % 3_600_000)) / 1000) };
-    if (t.requests >= LIMITS.requestsPerMinute) return { why: "This workspace's previews are getting too many requests.", retryAfter: Math.ceil((60_000 - (now % 60_000)) / 1000) };
+    const { bytesPerHour, requestsPerMinute } = caps();
+    if (t.bytes >= bytesPerHour) return { why: "This workspace's previews used all the traffic they get this hour.", retryAfter: Math.ceil((3_600_000 - (now % 3_600_000)) / 1000) };
+    if (t.requests >= requestsPerMinute) return { why: "This workspace's previews are getting too many requests.", retryAfter: Math.ceil((60_000 - (now % 60_000)) / 1000) };
     t.requests += 1;
     return undefined;
   }
 
   /** Whether the team may open one more connection to its machines. */
   connects(team: string): boolean {
-    return this.#team(team).open.size < LIMITS.connections;
+    return this.#team(team).open.size < caps().connections;
   }
 
   /** A connection of the team's, counted while it is open, and closed if its previews are turned off. */
