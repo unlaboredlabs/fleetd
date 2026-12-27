@@ -43,12 +43,28 @@ function countQuestions(words: string, explicit: boolean): number {
 
 export function questionParts(text: string, parts?: readonly ChatPart[]): Question[] {
   const bubbles: readonly ChatPart[] = parts?.length ? parts : [{ start: 0, end: text.length }];
-  const cards = bubbles.flatMap((bubble, part) => bubble.block?.kind === "ask" ? [{ part, count: 1 }] : []);
-  if (cards.length) return cards.filter(({ part }) => !bubbles[part]?.dismissed);
-  if (!text.includes("?") && !bubbles.some((bubble) => bubble.reply === "ask")) return [];
+  const hasCard = bubbles.some(isCard);
+  if (!hasCard && !text.includes("?") && !bubbles.some((bubble) => bubble.reply === "ask")) return [];
   return bubbles.flatMap((bubble, part) => {
-    if (bubble.block || bubble.reply === "info") return [];
+    if (isCard(bubble)) return bubble.dismissed ? [] : [{ part, count: 1 }];
+    if (bubble.block || bubble.reply === "info" || (hasCard && bubble.reply !== "ask")) return [];
     const count = countQuestions(text.slice(bubble.start, bubble.end), bubble.reply === "ask");
     return count ? [{ part, count }] : [];
   });
+}
+
+/** Opening marks the hub reads when it gets the whole reply. */
+const marker = /\[(?:(?:closes )?m[1-9][0-9]*|reply:ask|reply:info|reply:card)\]/;
+export const MARKERS = new RegExp(String.raw`^\s*(?:,\s*)?(?:${marker.source}[ \t]*,?\s*)+`, "u");
+
+const lineMarkers = new RegExp(String.raw`^([ \t]*)(?:${marker.source}[ \t]*,?[ \t]*)+`, "gmu");
+
+/** What can be shown so far. Hold a possible mark at the start of the last line until the next chunk settles it. */
+export function streamWords(text: string): string {
+  const words = text.replace(lineMarkers, "$1");
+  const last = words.slice(words.lastIndexOf("\n") + 1).trimStart();
+  if (!last.startsWith("[")) return words;
+  const partial = ["[reply:ask]", "[reply:info]", "[reply:card]", "[closes m"].some((mark) => mark.startsWith(last)) ||
+    /^\[(?:closes )?m(?:[1-9][0-9]*)?$/.test(last);
+  return partial ? words.slice(0, -last.length) : words;
 }

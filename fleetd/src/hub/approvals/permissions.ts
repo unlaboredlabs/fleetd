@@ -8,6 +8,7 @@
 //
 // The project-lead and integrations decisions are hooks (ports.ts, D348) that their areas fill; until it does, every
 // prompt files a card for the person.
+import { CARD_REPLY } from "../../shared/chat_markers.ts";
 import type { CheckerNote, HubEvent, HumanRequest, ProjectRef, ToolPermission, ToolPreview } from "../../shared/contracts.ts";
 import { inMachineWords, machineWords } from "../../shared/sandbox.ts";
 import { MAIL_NEVER_SENDS } from "../automations/mail.ts";
@@ -55,7 +56,7 @@ export function directProposal(projectRef: ProjectRef, threadId: string, preview
 export const proposalPending = (requestId: string) => ({
   pending: true,
   requestId,
-  next: "The person has the proposal card. Nothing was created. Wait for their answer; you will be woken with the result.",
+  next: `The person has the proposal card. Nothing was created. You will be woken with their answer. ${CARD_REPLY}`,
 });
 
 function pendingOf(data: unknown): PendingPermission | undefined {

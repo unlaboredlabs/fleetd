@@ -2,9 +2,16 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { chatStarters, bubbles, cardOf, isPutAway, openAskParts, openWordParts, previewOf, returnOffset, selectThread, threadRows, typedOffset, withScreens } from "./chatView";
+import { chatStarters, bubbles, cardOf, isPutAway, openAskParts, openWordParts, previewOf, returnOffset, selectThread, threadRows, typedOffset, unmarked, withScreens } from "./chatView";
 import { chatItems, emptyChat, type ChatItem, type ChatMessage, type ProjectSummary } from "./desktop";
 import { parseReportBlock } from "./report";
+
+it("hides opening marks from an older hub even before a card marker finishes streaming", () => {
+  const start = "  [m12], [reply:card] Can you approve?\n\n";
+  expect(unmarked(start + "[reply:ca")).toBe("  Can you approve?\n\n");
+  expect(unmarked(start + "[closes m1] [reply:ask] Which day?")).toBe("  Can you approve?\n\nWhich day?");
+  expect(unmarked("[reply:info] Use [reply:card] here.")).toBe("Use [reply:card] here.");
+});
 
 it.each(["10:01", "10:03"])("updates the streaming reply without losing a changed ask, unread marker or screen at %s", (time) => {
   const ask: ChatMessage = {

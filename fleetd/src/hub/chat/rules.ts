@@ -272,7 +272,7 @@ export const waiters = (messages: ChatMessage[], open: ChatMessage[]): (PersonId
 
 /** The messages `waiters` reads its people off: the open items, then the lead's questions still unanswered. */
 export function waitingIn(messages: ChatMessage[], open: ChatMessage[]): ChatMessage[] {
-  const waiting = open.filter((m) => m.item !== undefined && itemOpen(m.item));
+  const waiting = open.filter((m) => (m.item !== undefined && itemOpen(m.item)) || m.vaultImport?.state === "open");
   return waiting.concat(unanswered(messages, false));
 }
 
@@ -297,7 +297,7 @@ export function putAway(open: ChatMessage, only?: number): { words: string[]; ov
 }
 
 export function waitingQuestions(messages: ChatMessage[]): ChatMessage[] {
-  return unanswered(messages, true).filter((message) => !message.vaultImport);
+  return unanswered(messages, true);
 }
 
 function unanswered(messages: ChatMessage[], maskAnswered: boolean): ChatMessage[] {
@@ -305,7 +305,7 @@ function unanswered(messages: ChatMessage[], maskAnswered: boolean): ChatMessage
   const hello = greeting(messages);
   messages.forEach((m, i) => {
     if (m.messageId === hello) return;
-    if (m.author !== "lead" || m.history !== undefined || m.state !== "final" || m.item !== undefined) return;
+    if (m.author !== "lead" || m.history !== undefined || m.state !== "final" || m.item !== undefined || m.vaultImport !== undefined) return;
     const bubbles = questionBubbles(m.text, m.parts);
     const questions = questionParts(m.text, bubbles);
     if (!questions.length) return;
@@ -319,8 +319,13 @@ function unanswered(messages: ChatMessage[], maskAnswered: boolean): ChatMessage
     }
     if (questions.every(({ part }) => answered.has(part))) return;
     if (maskAnswered && answered.size && bubbles) {
-      const parts = bubbles.map((part, index) => answered.has(index) && questions.some((question) => question.part === index)
-        ? { start: part.start, end: part.start, reply: "info" as const } : part);
+      const parts = bubbles.map((part, index): ChatPart => {
+        if (questions.some((question) => question.part === index)) {
+          return answered.has(index) ? { start: part.start, end: part.start, reply: "info" } : part;
+        }
+        // Hiding the last card must not turn its unmarked prose into a new question in the wake.
+        return !part.block && !part.reply ? { ...part, reply: "info" } : part;
+      });
       waiting.push({ ...m, parts });
     } else waiting.push(m);
   });

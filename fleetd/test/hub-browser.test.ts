@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { start as startBrowser } from "../src/hub/browser/loops.ts";
 import { live } from "../src/hub/browser/live.ts";
 import { endOutlived, get, OUTLIVED_NOTE, save } from "../src/hub/browser/store.ts";
+import { chat } from "../src/hub/chat/index.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import { registerLeadCalls as registerRoutes } from "../src/hub/machine_roles/calls.ts";
 import { start as startPurchases } from "../src/hub/project_lead/purchases.ts";
@@ -36,6 +37,35 @@ const report = (state: string, extra: Record<string, unknown> = {}) => ({
   control: "agent",
   startedAt: "2026-11-08T12:00:00.000Z",
   ...extra,
+});
+
+test("after command approval a takeover still waits until the person takes control or the screen ends", async () => {
+  setup();
+  const who = agent("devbox", "p1");
+  const r = who.projectRef;
+  const c = chat(t.hub);
+  const changes: boolean[] = [];
+  events(t.hub).subscribe((e) => {
+    if (e.type === "chat.waiting") changes.push((e.data as { needsYou: boolean }).needsYou);
+  });
+  c.add(r, { author: "human", text: "Finish signing in" });
+  await t.calls.call(who, report("live"));
+  const ask = () => t.calls.call(who, { op: "browser_takeover", sessionId: S1, reason: "Use the passkey" });
+  await ask();
+  const approval = { kind: "command_approval", requestId: "Q1", machineId: "devbox", state: "open" } as const;
+  c.item(r, approval);
+  c.add(r, { author: "lead", text: "[reply:card] Can you approve and use the passkey?" });
+  c.updateItem("Q1", { ...approval, state: "approved" });
+  expect(c.state(r, false).needsYou).toBe(true);
+  expect(c.state(r, false, false, undefined, c.stateBatch()).needsYou).toBe(true);
+  await t.calls.call(who, report("live", { control: "human" }));
+  expect(c.state(r, false).needsYou).toBe(false);
+  await t.calls.call(who, report("live"));
+  await ask();
+  expect(c.state(r, false).needsYou).toBe(true);
+  await t.calls.call(who, report("lost"));
+  expect(c.state(r, false).needsYou).toBe(false);
+  expect(changes).toEqual([true, false, true, false]);
 });
 
 test("a missing lead drops out of Screens automatically, but its final recording can still arrive", async () => {

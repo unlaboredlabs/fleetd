@@ -5,6 +5,7 @@
 // says it loosens (effect `loosens`), taught by someone who isn't an admin, waits for an admin's OK instead
 // (hold_rules.ts); the nightly refresh's, when its own call says so. A line a person taught is taken out or replaced
 // only in a person's turn: a lead's turn with no person behind it adds lines, and leaves those as they are.
+import { CARD_REPLY } from "../../shared/chat_markers.ts";
 import type { MemoryChange, MemoryScope, PersonId, PersonRef, ProjectRef, RememberedItem } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
@@ -205,7 +206,7 @@ const topicOf = (topic: string | undefined) => (topic === undefined ? {} : { top
 export function hold(hub: Hub, r: ProjectRef, item: RememberedItem, by: PersonRef | undefined, memory?: Memory): Record<string, unknown> {
   const file = nameOf(projectTarget(r, item.topic));
   const what = item.forgotten === true ? "Taking this line out" : "A line that loosens what asks or merges";
-  const next = `Held for an admin's OK: ${what.toLowerCase()} waits until an owner or admin keeps it. Memory is as it was: act as it says until then.`;
+  const next = `Held for an admin's OK: ${what.toLowerCase()} waits until an owner or admin keeps it. Memory is as it was: act as it says until then. ${CARD_REPLY}`;
   const same = (m: RememberedItem) => m.text === item.text && m.topic === item.topic && (m.forgotten === true) === (item.forgotten === true);
   const waiting = heldLines(hub.db, r).flatMap((m) => (m.remembered === undefined ? [] : [m.remembered]));
   if (waiting.some(same)) return { file, held: true, next };

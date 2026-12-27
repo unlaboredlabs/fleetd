@@ -17,6 +17,7 @@ import {
 } from "../../shared/screens_wire.ts";
 import type { Hub } from "../api/hub.ts";
 import { isoMs } from "../auth/index.ts";
+import { state as chatState } from "../chat/flow.ts";
 import { runnerOf, taskEnded, TURN_WAIT_MS } from "../machine_roles/places.ts";
 import { isRecordingFile, isSessionId } from "./check.ts";
 import { live, runsOn } from "./live.ts";
@@ -376,6 +377,8 @@ function announceAs(hub: Hub, s: BrowserSession, summary: string, attention: "lo
     data,
     ...(attention ? { attention } : {}),
   });
+  // The ask survives on the session when taking control or closing the screen clears its wait.
+  if (s.asked) chatState(hub, s.projectRef);
 }
 
 /** Deletes a session's recording and marks it expired; its row stays, so the app can say it was there. */

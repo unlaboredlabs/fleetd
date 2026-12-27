@@ -1,4 +1,5 @@
 // A node answer as an MCP tool result (`tool_result`).
+import { CARD_REPLY } from "../../shared/chat_markers.ts";
 import { HUB_UNREACHABLE } from "../../node/lead/index.ts";
 import { at, display, isObject, rustJson } from "./json.ts";
 
@@ -32,7 +33,7 @@ const signinsWords = (result: unknown) => {
 };
 
 /** A browser call's answer, in words that tell the agent what to do next. */
-export function browserResult(answer: Record<string, unknown>): ToolResult {
+export function browserResult(answer: Record<string, unknown>, role?: "lead" | "worker"): ToolResult {
   const result = answer.result;
   const op = at(result, "op");
   const id = str(at(result, "sessionId"));
@@ -147,7 +148,11 @@ export function browserResult(answer: Record<string, unknown>): ToolResult {
     );
   }
   const message = at(result, "message");
-  if (typeof op === "string" && typeof message === "string") return text(message, false);
+  if (typeof op === "string" && typeof message === "string") {
+    // These tools also run for workers, who never write in the person's chat.
+    const asked = op === "request_takeover" || (op === "request_sign_in" && at(result, "requestId") !== undefined);
+    return text(asked && role === "lead" ? `${message} ${CARD_REPLY}` : message, false);
+  }
   if (op === "session_end") {
     // An end that answers before its recording is finished names no files.
     const recorded = files(result);

@@ -2,7 +2,7 @@
 // are cards (a pull request, a checklist, a table, a chart, an ask with its buttons, a file, a share link's preview; a diff or clip is for the desktop,
 // said in words). Messages from one side in a burst group, tight; a time line goes over a group once time passed;
 // and the desktop's turn line shows while the lead works. Pure, so it is unit-tested.
-import { botLine, connectAsk, type ConnectAsk, CONNECTS, isArchived, emptyChat, greeting, holds, openWindow, pageWindow, proposal, questionParts, windowJoins, workedFor, type Chat, type ChatHistoryOutput, type ChatItem, type ChatMessage, type ChatWindow, type HubError, type ProjectSummary } from "./desktop";
+import { botLine, connectAsk, type ConnectAsk, CONNECTS, isArchived, emptyChat, greeting, holds, openWindow, pageWindow, proposal, questionParts, streamWords as unmarked, windowJoins, workedFor, type Chat, type ChatHistoryOutput, type ChatItem, type ChatMessage, type ChatWindow, type HubError, type ProjectSummary } from "./desktop";
 import { fenceView, parseMarkdown, previewText, UNSHOWN } from "./markdown";
 import { keyOf } from "./projectKey";
 
@@ -89,8 +89,8 @@ export const partBubbles = (item: Pick<ChatItem, "text" | "message">): ReadonlyA
   return parts.flatMap((p, part) => partBubble(item.text, p).map((bubble) => ({ bubble, part })));
 };
 
-/** Streamed words without the `[m12]`s that open a paragraph (`[m12] [m14]`), which the final message has as `answers`. */
-export const unmarked = (text: string): string => text.replace(/(^|\n)([ \t]*)(?:\[m[1-9][0-9]*\][ \t]*,?[ \t]*)+/gu, "$1$2");
+// Older hubs may still send the raw stream.
+export { unmarked };
 
 const partBubble = (text: string, p: NonNullable<NonNullable<ChatItem["message"]>["parts"]>[number]): Bubble[] => {
   const block = p.block;
