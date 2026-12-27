@@ -127,6 +127,21 @@ esac
   return { path: `PATH=${stand}:$PATH`, unit: join(units, "fleetd-node.service"), calls };
 }
 
+test("without a CLI, uninstall keeps the plist if launchd never releases the service", async () => {
+  const r = release();
+  const agents = join(r.home, "Library/LaunchAgents");
+  mkdirSync(agents, { recursive: true });
+  const plist = join(agents, "sh.fleetd.node.plist");
+  writeFileSync(plist, "");
+  const bin = join(r.dir, "bin");
+  mkdirSync(bin);
+  for (const tool of ["launchctl", "sleep", "systemctl"]) script(join(bin, tool), "exit 0\n");
+  const out = await r.sh(`PATH=${bin}:$PATH sh "$INSTALLER" --uninstall`);
+  expect(out.code, out.stderr).toBe(1);
+  expect(out.stderr).toContain("sh.fleetd.node loaded after 100 seconds");
+  expect(existsSync(plist)).toBe(true);
+});
+
 // A unit at the same path whose --home is outside ~/.fleetd runs another fleet (FLEETD_HOME): `fleetd uninstall` leaves
 // it alone, and so does the installer, which neither stops it nor waits on it.
 test("uninstall leaves another fleet's unit alone and still finishes", async () => {
