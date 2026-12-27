@@ -16,34 +16,37 @@ function problem(url: string, picture: boolean): string | undefined {
 
 /** Puts words in place of each picture or sound OpenAI would refuse: every later request carries it too, so one would
  * end the session for good. The words depend on its data alone, so the cached part of the prompt stays the same.
- * `refused`: hashes of the pictures the provider has refused before, for a limit of its own. */
-export function withoutBrokenMedia<T>(value: T, refused?: ReadonlySet<number | bigint>): T {
+ * `refused`: what the provider refuses for a limit of its own, as the hash of a picture or one place where it is. */
+export function withoutBrokenMedia<T>(value: T, refused?: ReadonlySet<unknown>): T {
   if (Array.isArray(value)) return value.map((item) => withoutBrokenMedia(item, refused)) as T;
   if (!value || typeof value !== "object") return value;
   const { type, image_url: image, audio_url: audio } = value as { type?: unknown; image_url?: unknown; audio_url?: unknown };
   const picture = type === "input_image";
   const url = picture ? image : type === "input_audio" ? audio : undefined;
   if (typeof url === "string") {
-    const why = problem(url, picture) ?? (picture && refused?.size && refused.has(Bun.hash(url)) ? "the model's provider refused it" : undefined);
+    const why = problem(url, picture) ?? (picture && refused?.size && (refused.has(value) || refused.has(Bun.hash(url))) ? "the model's provider refused it" : undefined);
     const text = `[A ${picture ? "picture" : "sound"} was left out here because ${why}. You have not ${picture ? "seen" : "heard"} it.]`;
     return why ? { type: "input_text", text } as T : value;
   }
   return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, withoutBrokenMedia(item, refused)])) as T;
 }
 
-function pictures(value: unknown): string[] {
+type Picture = { image_url: string };
+
+/** Every place in `value` with a picture, in their order. */
+export function pictures(value: unknown): Picture[] {
   if (Array.isArray(value)) return value.flatMap(pictures);
   if (!value || typeof value !== "object") return [];
   const { type, image_url: url } = value as { type?: unknown; image_url?: unknown };
-  return type === "input_image" && typeof url === "string" ? [url] : Object.values(value).flatMap(pictures);
+  return type === "input_image" && typeof url === "string" ? [value as Picture] : Object.values(value).flatMap(pictures);
 }
 
 /** The pictures in `input` that a provider's refusal may be about, the likeliest last: the one it points at (`named`),
- * else all, by size if it speaks of one, or the newest last. Empty when it's about no picture. */
-export function refusedPictures(refusal: string, input: unknown): { urls: string[]; named: boolean } {
-  if (!/image(?!_generation)/i.test(refusal)) return { urls: [], named: false };
+ * else all, by size if it speaks of one or is a 413, or the newest last. Empty when it's about no picture. */
+export function refusedPictures(status: number, refusal: string, input: unknown): { likeliest: Picture[]; named: boolean } {
+  if (status !== 413 && !/image(?!_generation)/i.test(refusal)) return { likeliest: [], named: false };
   const at = /input\[(\d+)\]\.(content|output)\[(\d+)\]/.exec(refusal);
-  const urls = pictures(at ? (input as any)?.[at[1]!]?.[at[2]!]?.[at[3]!] : input);
-  if (/large|big|size|exceed|limit|dimension/i.test(refusal)) urls.sort((a, b) => a.length - b.length);
-  return { urls, named: !!at };
+  const likeliest = pictures(at ? (input as any)?.[at[1]!]?.[at[2]!]?.[at[3]!] : input);
+  if (status === 413 || /large|big|size|exceed|limit|dimension/i.test(refusal)) likeliest.sort((a, b) => a.image_url.length - b.image_url.length);
+  return { likeliest, named: !!at };
 }
