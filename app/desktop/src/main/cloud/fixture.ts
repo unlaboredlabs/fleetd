@@ -336,6 +336,7 @@ export class FixtureCloud implements Cloud {
     const now = this.#signin;
     if (!this.#team() || now === null) return Promise.resolve(failed({ code: "", message: "That workspace isn't one of your fleetd cloud workspaces." }));
     if (change.domainJoin === true && !now.domains.some((d) => d.state === "verified")) return Promise.resolve(failed({ code: "no_domain", message: "Verify an email domain first." }));
+    if (change.require === "company" && now.company?.testedAt == null) return Promise.resolve(failed({ code: "not_tested", message: "Test your company's sign-in first." }));
     this.#signin = { ...now, ...(change.require === undefined ? {} : { require: change.require }), ...(change.domainJoin === undefined ? {} : { domainJoin: change.domainJoin }) };
     return Promise.resolve({ ok: true, signin: this.#signin });
   }
@@ -387,6 +388,10 @@ export class FixtureCloud implements Cloud {
   signinDomain(): Promise<SigninDomainOutcome> {
     if (!this.#team()) return Promise.resolve(failed({ code: "", message: "That workspace isn't one of your fleetd cloud workspaces." }));
     return Promise.resolve({ ok: true });
+  }
+
+  signinCompany(): Promise<SigninDomainOutcome> {
+    return this.signinDomain();
   }
 
   /** Open on your phone's link: a stand-in grant, two minutes from now (never one the cloud would take). */

@@ -929,6 +929,7 @@ export class Session {
       text: row.text,
       clientRequestId: row.clientRequestId,
       ...(row.attachments.length === 0 ? {} : { attachments: row.attachments.map((a) => a.attachmentId) }),
+      ...(row.reached === true ? { again: true } : {}),
       ...(row.replyTo === undefined ? {} : { replyTo: row.replyTo }),
       ...(row.chips?.length ? { chips: [...row.chips] } : {}),
       ...(mentions === undefined || mentions.length === 0 ? {} : { mentions: [...mentions] }),

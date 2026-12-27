@@ -60,9 +60,12 @@ const cachedChat = (key: ProjectKey, chat: Chat): CachedChat => {
   return { key, messages: out, hasOlder: chat.hasOlder || out.length < chat.messages.length };
 };
 
-/** The rows worth keeping across a quit: everything still on its way, never one mid-call (it is queued instead). */
+/**
+ * The rows worth keeping across a quit: everything still on its way, never one mid-call (it is queued instead).
+ * `restored` isn't written: a row read back gets it (restoreCache).
+ */
 const keptSends = (rows: readonly ChatSend[]): readonly ChatSend[] =>
-  keptRows(rows).map((r) => (r.state.t === "sending" ? { ...r, state: { t: "queued" as const } } : r));
+  keptRows(rows).map(({ restored: _, ...r }) => (r.state.t === "sending" ? { ...r, state: { t: "queued" as const } } : r));
 
 /**
  * What goes on disk now. `asOf` is now while the data is current, else when it last was. Undefined when there is
@@ -131,7 +134,8 @@ export const decodeCache = (text: string): HubCache | undefined => {
 
 /**
  * The cache read at launch, applied only while nothing newer is held: a snapshot that beat it, or data this window
- * already had, wins. Queued and cut-off messages come back queued, to go when the link is back.
+ * already had, wins. Queued and cut-off messages come back queued, to go when the link is back, marked
+ * `restored`: what was kept doesn't say whether a call of theirs got there.
  */
 export const restoreCache = (s: DataState, cache: HubCache): DataState => {
   if (s.fresh || Object.keys(s.projects).length > 0) return s;
@@ -140,7 +144,7 @@ export const restoreCache = (s: DataState, cache: HubCache): DataState => {
   for (const c of cache.chats) chats[c.key] = { ...emptyChat, messages: c.messages, hasOlder: c.hasOlder, cached: true };
   const chatSends: Record<ProjectKey, readonly ChatSend[]> = {};
   for (const [key, rows] of Object.entries(cache.sends)) {
-    chatSends[key] = rows.map(({ tries: _, ...r }) => (r.state.t === "failed" ? r : { ...r, state: { t: "queued" } }));
+    chatSends[key] = rows.map(({ tries: _, ...r }) => (r.state.t === "failed" ? r : { ...r, state: { t: "queued" }, restored: true }));
   }
   return {
     ...s,

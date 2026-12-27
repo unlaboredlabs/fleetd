@@ -4,12 +4,12 @@ import "../renderer/ui/tokens.css";
 import "../renderer/ui/base.css";
 import "../renderer/src/styles.css";
 import { followNewBuild } from "./build";
-import { claimKept, clearAccount, clearSignedOut, keepSession, keptSession } from "./cache";
+import { claimFor, clearAccount, clearSignedOut, keepSession, keptSession } from "./cache";
 import { clearEnded, endedEmail } from "./ended";
 import { DELETED_PARAM, followFreshBuild } from "./fresh";
 import type { GateView } from "./Gate";
 import { followTouch } from "./touch";
-import { afterKeptStart, carriedRemovals, doorOf, freshMark, markOf, NOT_LISTED_YET, readSession, removedNotice, signInPath, untilListed, webCall, withCarried, type WebFailure, type WebSession } from "./session";
+import { afterKeptStart, carriedRemovals, doorOf, freshMark, markOf, nextDue, NOT_LISTED_YET, readSession, removedNotice, renewPath, signInPath, untilListed, webCall, withCarried, type WebFailure, type WebSession } from "./session";
 
 // Apply saved/system theme immediately so the first paint is already themed without importing React's ThemeProvider.
 const applyInitialTheme = (): void => {
@@ -43,6 +43,8 @@ let unmountGate: (() => void) | null = null;
 const here = () => `${window.location.pathname}${window.location.search}${window.location.hash}`;
 /** The invitations were answered (Join or Not now) in this tab: they're asked again at the next sign-in, not now. */
 let answered = false;
+/** Not now, to these workspaces whose company sign-in is due again: asked again when the page next loads. */
+const renewLater = new Set<string>();
 /** The team last joined in this tab: the app opens on its Get started, its bots first (screens/start). */
 let joinedTeam: string | null = null;
 /** Whom the person was removed from since their last sign-in, until a screen has said it. */
@@ -87,6 +89,11 @@ const show = async (view: GateView) => {
     },
     later: () => {
       answered = true;
+      void boot();
+    },
+    renew: (team) => window.location.assign(renewPath(team.id, here())),
+    renewLater: (team) => {
+      renewLater.add(team.id);
       void boot();
     },
     makeTeam: async (): Promise<WebFailure | null> => {
@@ -155,7 +162,7 @@ const bootKept = (): boolean => {
     else if (next === "fresh") {
       // Before the page starts again: signed out, the kept chats go; another account's session, or a workspace gone
       // from this one, and all that was kept goes, so no later page starts from it either.
-      if (read.ok) claimKept(window.localStorage, read.session.email, read.session.teams.map((t) => t.id));
+      if (read.ok) claimFor(window.localStorage, read.session);
       else clearSignedOut(window.localStorage);
       window.sessionStorage.setItem(FRESH, freshMark(read));
       window.location.reload();
@@ -190,12 +197,14 @@ const boot = async () => {
     return;
   }
   // Whoever is signed in now, a gate may come first: what anyone else kept here is gone before it shows.
-  claimKept(window.localStorage, read.session.email, read.session.teams.map((t) => t.id));
+  claimFor(window.localStorage, read.session);
   const session = withCarried(read.session, carried);
   carried = [];
   const said = removed.read(session);
+  const due = nextDue(session, renewLater);
   const line = said === undefined ? {} : { removed: said };
   if (session.invitations.length > 0 && !answered) void show({ at: "invited", email: session.email, invitations: session.invitations, ...line });
+  else if (due !== undefined) return void show({ at: "renew", ...due });
   else if (session.teams.length === 0) void show({ at: "no-team", email: session.email, ...line });
   else return start(session);
   removed.shown();

@@ -5,7 +5,7 @@ import type { BrowserInput, HostAppHost, ProjectRef } from "../shared/contracts"
 import type { CallOutcome, ConnectOutcome, DownloadOutcome, DropInfo, HubError, HubFrame, OpenOutcome, SaveOutcome, SecretOutcome } from "../shared/hub";
 import type { HubColor, HubEntry, HubId, PairTarget } from "../shared/hubs";
 import type { LimitOf } from "../shared/billing";
-import type { SigninChange } from "../shared/signin";
+import type { SigninChange, SigninCompanyPage } from "../shared/signin";
 import type { BillingCapOutcome, BillingLimitOutcome, BillingOpen, BillingOpenOutcome, BillingOutcome, BillingWarningsOutcome, SigninDomainOutcome, SigninOutcome, CloudState, ConnectComputerOutcome, DeleteTeamOutcome, NewWorkspaceOutcome, ConnectGithubOutcome, FinishOutcome, GithubReposOutcome, InstallGithubOutcome, InstallHostOutcome, InviteOutcome, PhoneLinkOutcome, InviteRequest, InvitesOutcome, MoveOutcome, MoveTarget, WorkspaceChoice, RevokeInviteOutcome, SignInOutcome, SignOutOutcome, AccountPreviewOutcome, DeleteAccountOutcome, ConnectorOutcome } from "../shared/cloud";
 import type { ConnectorRequest } from "../shared/connector";
 import type { BrowserProxyRequest, ChatScope, ClaudeAccountRequest, ConnectionRequest, ErrorReport, FileRequest, GithubAppRequest, GoogleKeyRequest, HostAppKeyRequest, McpOauthClientRequest, McpServerRequest, OnePasswordRequest, OrderFocus, PageFileRequest, ProjectEnvRequest, ReportRequest, SandboxKeyRequest, SecretRequest, SessionWindowRequest, ToolOptionsRequest, VaultCopyRequest, VaultRevealOutcome, VaultRevealRequest, VaultSaveRequest, VaultUnlockRequest } from "../shared/ipc";
@@ -307,6 +307,8 @@ export interface FleetdApi {
     signinSet(hub: HubId, change: SigninChange): Promise<SigninOutcome>;
     /** Opens the page that adds and verifies a cloud team's email domain in the browser. Never rejects. */
     signinDomain(hub: HubId): Promise<SigninDomainOutcome>;
+    /** Opens the page that connects a cloud team's own company sign-in, or tests it, in the browser. Never rejects. */
+    signinCompany(hub: HubId, page: SigninCompanyPage): Promise<SigninDomainOutcome>;
     /** The Agent connector on a cloud team: its address and connections, and making, changing and disconnecting them. Never rejects. */
     connector(hub: HubId, request: ConnectorRequest): Promise<ConnectorOutcome>;
     /** Skip for now on a cloud team's Get started, kept with the person on every device. Never rejects. */

@@ -8,7 +8,7 @@ import { cloudDomain, readAccepted, teamOrigin } from "../../shared/accounts";
 import type { BillingCapOutcome, BillingLimitOutcome, BillingOpen, BillingOpenOutcome, BillingOutcome, BillingWarningsOutcome, CloudState, ConnectComputerOutcome, DeleteTeamOutcome, FinishOutcome, NewWorkspaceOutcome, GithubReposOutcome, InstallGithubOutcome, InstallHostOutcome, InviteOutcome, PhoneLinkOutcome, InviteRequest, InvitesOutcome, MoveOutcome, MoveTarget, WorkspaceChoice, RevokeInviteOutcome, SignInOutcome, SignOutOutcome, SigninDomainOutcome, SigninOutcome, AccountPreviewOutcome, DeleteAccountOutcome, ConnectorOutcome } from "../../shared/cloud";
 import type { LimitOf } from "../../shared/billing";
 import type { HostAppHost } from "../../shared/contracts";
-import type { SigninChange } from "../../shared/signin";
+import type { SigninChange, SigninCompanyPage } from "../../shared/signin";
 import type { HubId } from "../../shared/hubs";
 import type { Hubs } from "../hub/hubs";
 import type { HubService } from "../hub/service";
@@ -18,7 +18,7 @@ import { systemCAs } from "../trust";
 import { CloudAccount, SavedAccount, type CloudHub } from "./account";
 import type { CloudConfig } from "./config";
 import { openBilling, readTeamBilling, setBillingCap, setBillingLimit, setBillingWarnings } from "./billing";
-import { openSigninDomain, readTeamSignin, setTeamSignin } from "./signin";
+import { openSigninCompany, openSigninDomain, readTeamSignin, setTeamSignin } from "./signin";
 import { teamConnector } from "./connector";
 import type { ConnectorRequest } from "../../shared/connector";
 import { connectComputer } from "./connect";
@@ -77,6 +77,7 @@ export interface Cloud {
   signin(hub: HubId): Promise<SigninOutcome>;
   signinSet(hub: HubId, change: SigninChange): Promise<SigninOutcome>;
   signinDomain(hub: HubId): Promise<SigninDomainOutcome>;
+  signinCompany(hub: HubId, page: SigninCompanyPage): Promise<SigninDomainOutcome>;
   connector(hub: HubId, request: ConnectorRequest): Promise<ConnectorOutcome>;
 }
 
@@ -329,6 +330,10 @@ export const realCloud = (config: CloudConfig | null, hubs: Hubs, dir: string, l
     signinDomain: async (id) => {
       const t = team(id);
       return t === null ? NOT_CLOUD : openSigninDomain(fetch, t, open);
+    },
+    signinCompany: async (id, page) => {
+      const t = team(id);
+      return t === null ? NOT_CLOUD : openSigninCompany(fetch, t, page, open);
     },
     connector: async (id, request) => {
       const t = team(id);

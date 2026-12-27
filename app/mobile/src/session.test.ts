@@ -153,7 +153,9 @@ describe("Session", () => {
     vi.advanceTimersByTime(1000);
     hub.ready();
     hub.link.frame(snapshot);
-    expect(hub.sentOf("call").filter((c) => c.tool === "chat_send")).toMatchObject([{ input: { text: "Later", clientRequestId: "c1" } }]);
+    const sends = hub.sentOf("call").filter((c) => c.tool === "chat_send");
+    expect(sends).toMatchObject([{ input: { text: "Later", clientRequestId: "c1" } }]);
+    expect(sends[0]?.input).not.toHaveProperty("again");
   });
 
   it("opens on the chats as last seen, and sends what was on its way when the app was killed", async () => {
@@ -269,6 +271,8 @@ describe("Session", () => {
     }
     expect(stored).toEqual(["one", "two", "four", "as it returns", "after"]);
     expect(calls().filter((c) => c.input.text === "one")).toMatchObject([{ input: { clientRequestId: "c1" } }]);
+    // Only the one an earlier call may have delivered says it goes again.
+    expect(calls().filter((c) => "again" in c.input).map((c) => c.input)).toMatchObject([{ text: "one", again: true }]);
     expect(chatItems(session.state.chats[KEY]!, session.state.sends[KEY] ?? []).map((i) => [i.text, i.state]).at(-1)).toEqual(["three", "failed"]);
   });
 

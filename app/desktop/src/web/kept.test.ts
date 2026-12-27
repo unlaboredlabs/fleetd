@@ -1,8 +1,8 @@
 // A page opened again starts from the account this browser kept (cache.ts), and its session read decides whether it
 // goes on (session.ts afterKeptStart).
 import { describe, expect, it, vi } from "vitest";
-import { claimKept, clearAccount, clearSignedOut, clearWebCache, keepSession, keptSession, webCache, type CacheStorage, type KeptSession } from "./cache";
-import { markOf, readSession } from "./session";
+import { claimFor, claimKept, clearAccount, clearSignedOut, clearWebCache, keepSession, keptSession, webCache, type CacheStorage, type KeptSession } from "./cache";
+import { everyTeam, markOf, readSession, type WebSession } from "./session";
 
 const memory = (): CacheStorage => {
   const kept = new Map<string, string>();
@@ -250,6 +250,49 @@ describe("the kept account", () => {
     clearSignedOut(storage, idb.factory);
     claimKept(storage, "sam@example.com", [], idb.factory);
     expect(kept()).toBeNull();
+  });
+
+  it.each([{ place: "IndexedDB" }, { place: "localStorage" }])("while a workspace's company sign-in is due its cache in $place is neither read nor changed, and is there after it", async ({ place }) => {
+    const storage = memory();
+    const fake = fakeIdb();
+    const idb = place === "IndexedDB" ? fake.factory : undefined;
+    const team = (id: string) => ({ id, name: id, url: `https://${id}.example.com` });
+    const session = (teams: readonly string[], renew: readonly string[] = []): WebSession => ({ email: LEA.email, teams: teams.map(team), invitations: [], removed: [], ...(renew.length > 0 ? { renew: renew.map(team) } : {}) });
+    /** The page a session starts, as main.tsx, shell.ts and start.ts do. */
+    const page = (read: WebSession) => {
+      claimFor(storage, read, idb);
+      const cache = webCache(storage, read.email, everyTeam(read), idb);
+      keepSession(storage, read);
+      return cache;
+    };
+    const both = page(session(["due", "other"]));
+    await both.write("due", "due's chats and a message waiting");
+    await both.write("other", "other's chats");
+    expect(keptSession(storage)?.teams.map((t) => t.id)).toEqual(["due", "other"]);
+    const rows = () => [...(fake.dbs.get("fleetd-web-cache") ?? []), ...Array.from({ length: storage.length }, (_, i) => storage.key(i) ?? "").filter((k) => /^fleetd\.web\.cache\.(due|other)$/u.test(k)).map((k) => [k, storage.getItem(k)])];
+    const was = rows();
+    expect(was).toHaveLength(2);
+    const { getCount, putCount } = fake.counts();
+    // The page shows the sign-in alone, opened again and again; and no next page starts from what is kept.
+    for (let i = 0; i < 2; i++) {
+      claimFor(storage, session([], ["due", "other"]), idb);
+      expect(keptSession(storage)).toBeNull();
+    }
+    expect(rows()).toEqual(was);
+    expect(fake.counts()).toEqual({ getCount, putCount });
+    // Not now: the other workspace opens and writes, and the next page still asks for its session first.
+    const other = page(session(["other"], ["due"]));
+    expect(await other.read("other")).toBe("other's chats");
+    await other.write("other", "other's newer chats");
+    expect(keptSession(storage)).toBeNull();
+    // Signed in again: all of it is there.
+    const back = page(session(["due", "other"]));
+    expect(await back.read("due")).toBe("due's chats and a message waiting");
+    expect(await back.read("other")).toBe("other's newer chats");
+    expect(keptSession(storage)).not.toBeNull();
+    // Gone from the workspace, it is in neither list: its cache goes, as ever.
+    claimFor(storage, session(["other"]), idb);
+    expect(rows()).toEqual([]);
   });
 
   it("stops a tab still open from keeping its cache once another found the session ended", async () => {
