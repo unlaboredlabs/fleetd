@@ -13,7 +13,7 @@
 // Every error thrown here is written for the person who runs fleetd: what is wrong and what to do.
 import { Database as Sqlite } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
-import { accessSync, closeSync, constants, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statfsSync, writeFileSync } from "node:fs";
+import { accessSync, closeSync, constants, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Build, build, POSTGRES_VERSION, postgres } from "./postgres_program.ts";
 
@@ -85,19 +85,23 @@ async function make(bin: string, dir: string, data: string, password: string): P
   closeSync(folder);
 }
 
-/** Whether the process `pid`, or without one any process, has `data` in its command line, as a Postgres on it and the pg_ctl starting that do. */
+/**
+ * Whether the process `pid`, or without one any process, is on `data`: it has it in its command line, as a Postgres
+ * started here and the pg_ctl starting it do, or on Linux is a Postgres that works in it, as one started by hand does.
+ */
 function names(data: string, pid?: number): boolean {
   if (process.platform !== "linux") return Bun.spawnSync(["ps", "-ww", "-o", "args=", ...(pid ? ["-p", String(pid)] : ["-A"])]).stdout.toString().includes(` -D ${data} `);
   return (pid ? [String(pid)] : readdirSync("/proc").filter((name) => /^\d+$/.test(name))).some((one) => {
     try {
-      return readFileSync(`/proc/${one}/cmdline`, "utf8").split("\0").includes(data);
+      const args = readFileSync(`/proc/${one}/cmdline`, "utf8").split("\0");
+      return args.includes(data) || (args[0]!.includes("postgres") && readlinkSync(`/proc/${one}/cwd`) === data);
     } catch {
       return false; // It has ended.
     }
   });
 }
 
-/** The process of the Postgres that runs on `data`, by its lock file: its number may be another program's by now, so its command line has to say so too. */
+/** The process of the Postgres that runs on `data`, by its lock file: its number may be another program's by now, so that process has to be on it too. */
 function running(data: string): number | undefined {
   try {
     const pid = Number.parseInt(readFileSync(join(data, "postmaster.pid"), "utf8"), 10);
@@ -118,12 +122,14 @@ async function clearLeft(bin: string, dir: string, data: string): Promise<void> 
   const file = join(data, "postmaster.pid");
   if (!existsSync(file)) return;
   const left = readFileSync(file, "utf8");
-  if (/^\d/.test(left)) {
+  if (left) {
+    // One that begins with a minus is of a Postgres somebody runs by hand without a server: Postgres checks that itself.
+    if (!/^\d/.test(left)) return;
     // Put in place whole: the old one stays until then.
     writeFileSync(`${file}.new`, left.replace(/^\d+/, String(process.pid)), { mode: 0o600, flush: true });
     return renameSync(`${file}.new`, file);
   }
-  // Postgres writes its number here before it does anything else, so a file without one is of a start that was cut short.
+  // Postgres writes its number here before it does anything else, so an empty file is of a start that was cut short.
   if (names(data)) throw new Error(`A Postgres is just starting on ${data}. Start fleetd again in a moment; if this stays, stop that Postgres first.`);
   rmSync(file);
 }
@@ -158,6 +164,9 @@ async function startServer(bin: string, dir: string, data: string): Promise<numb
   }
 }
 
+/** The locks this process holds. Kept here because one that nothing refers to is garbage, and let go when that is collected. */
+const held = new Set<Sqlite>();
+
 /** One fleetd per folder. */
 function hold(dir: string): Sqlite {
   const lock = new Sqlite(join(dir, "lock"));
@@ -165,12 +174,18 @@ function hold(dir: string): Sqlite {
     // Without a journal file nothing is written, so a full disk doesn't stand in the lock's way.
     lock.run("PRAGMA journal_mode = MEMORY");
     lock.run("BEGIN EXCLUSIVE");
+    held.add(lock);
     return lock;
   } catch (error) {
     lock.close();
     if ((error as { code?: string }).code !== "SQLITE_BUSY") throw error;
     throw new Error(`fleetd already runs on ${dir}. Stop that one first, or start this one on another folder.`);
   }
+}
+
+function letGo(lock: Sqlite): void {
+  held.delete(lock);
+  lock.close();
 }
 
 /**
@@ -190,8 +205,7 @@ export async function startDatabase(folder: string, log: (line: string) => void 
     mkdirSync(folder, { recursive: true, mode: 0o700 });
     dir = realpathSync(folder);
     accessSync(dir, constants.R_OK | constants.W_OK | constants.X_OK);
-    lock = hold(dir);
-    const held = lock;
+    const mine = (lock = hold(dir));
     const data = join(dir, "data");
     const password = join(dir, "password");
     const there = made(data);
@@ -215,12 +229,12 @@ export async function startDatabase(folder: string, log: (line: string) => void 
           try {
             if (running(data)) await stopServer(bin, dir, data);
           } finally {
-            held.close();
+            letGo(mine);
           }
         })()),
     };
   } catch (error) {
-    lock?.close();
+    if (lock) letGo(lock);
     throw plain(error, dir);
   }
 }

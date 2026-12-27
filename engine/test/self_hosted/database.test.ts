@@ -151,6 +151,32 @@ test("a second start is refused, a killed fleetd's Postgres is replaced, and no 
   await db.stop();
 }, 60_000);
 
+test("a Postgres somebody started by hand on the folder never shares it", async () => {
+  const dir = folder("by hand");
+  await (await start(dir)).stop();
+  const lock = join(dir, "data/postmaster.pid");
+  const program = join(build().dir, "bin/postgres");
+  const env = { ...testEnv("runner"), PGDATA: join(dir, "data") };
+  const single = Bun.spawn([program, "--single", "postgres"], { env, stdin: "pipe", stdout: "ignore", stderr: "ignore" });
+  const its = await waitUntil(() => existsSync(lock) && readFileSync(lock, "utf8"));
+  expect(its).toStartWith(`-${single.pid}\n`);
+  expect(await refusal(dir)).toContain('lock file "postmaster.pid" already exists');
+  expect(readFileSync(lock, "utf8")).toBe(its as string);
+  single.stdin.end();
+  await single.exited;
+
+  // A server is stopped as one of fleetd's own is. A Mac doesn't say what it works on, and Postgres refuses there.
+  if (!linux) return;
+  const free = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+  const { port } = free;
+  free.stop(true);
+  const server = Bun.spawn([program, "-p", String(port), "-c", "listen_addresses=127.0.0.1", "-c", "unix_socket_directories="], { env, stdout: "ignore", stderr: "ignore" });
+  await waitUntil(() => existsSync(lock) && readFileSync(lock, "utf8").includes("ready"));
+  const db = await start(dir);
+  expect(server.exitCode).toBe(0);
+  await db.stop();
+}, 30_000);
+
 test("a port that was taken meanwhile is passed over", async () => {
   const taken = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
   const listen = spyOn(Bun, "listen").mockReturnValueOnce({ port: taken.port, stop() {} } as never);

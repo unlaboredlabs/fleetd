@@ -23,6 +23,8 @@ async function write() {
   const db = await start();
   const sql = new SQL({ url: db.url, max: 1 });
   await sql`create table if not exists kept (n bigserial primary key)`;
+  // Nothing here needs `db` from now on: the folder has to stay held all the same.
+  setInterval(() => Bun.gc(true), 20);
   say({ up: readFileSync(join(dir, "data/postmaster.pid"), "utf8").split("\n")[0] });
   for (;;) say((await sql<{ n: string }[]>`insert into kept default values returning n`)[0]!.n);
 }
