@@ -48,7 +48,12 @@ afterAll(async () => {
 });
 
 const setting = (tx: Tx) => tx<{ hidden: string }[]>`select current_setting('fleetd.hidden') as hidden`;
-const names = ([row]: { hidden: string }[]) => Object.keys(JSON.parse(row!.hidden)).map((key) => key.replace("m1/", "")).sort();
+/** The hidden bots; what else they are found by (row_rules.test.ts) is no bot. */
+const names = ([row]: { hidden: string }[]) =>
+  Object.keys(JSON.parse(row!.hidden))
+    .filter((key) => key.startsWith("m1/"))
+    .map((key) => key.slice(3))
+    .sort();
 const ALL = ["hr", "law", "left", "none", "pay"];
 
 test.each<[string, Viewer | undefined, string[]]>([

@@ -766,12 +766,23 @@ export async function readMeta(tx: Tx, f: Filter, limit: number, tryThroughId?: 
   return out;
 }
 
-/** Per category and kind, exclusive ms and count, from the roll-ups for whole UTC days in `[fromDay, toDay)`. */
+/**
+ * Per category and kind, exclusive ms and count, from the roll-ups for whole UTC days in `[fromDay, toDay)`. The
+ * workspace's are of every bot: who doesn't see them all gets the sum of those they see, which each has of its own.
+ */
 export async function rollupTotals(tx: Tx, scope: string, scopeId: string, fromDay: number, toDay: number): Promise<[Category, SpanKind, number, number][]> {
   const out: [Category, SpanKind, number, number][] = [];
-  const rows = await tx<{ cat: string; kind: string; ms: string; n: string }[]>`
-    select cat, kind, sum(ms) as ms, sum(n) as n from time_rollups
-    where day >= ${fromDay} and day < ${toDay} and scope = ${scope} and scope_id = ${scopeId} group by cat, kind`;
+  type Row = { cat: string; kind: string; ms: string; n: string };
+  const rows =
+    scope === "fleet"
+      ? await tx<Row[]>`
+        select cat, kind, sum(ms) as ms, sum(n) as n from time_rollups
+        where day >= ${fromDay} and day < ${toDay} and scope = (select case when fleetd_none_hidden() then 'fleet' else 'project' end)
+        group by cat, kind`
+      : await tx<Row[]>`
+        select cat, kind, sum(ms) as ms, sum(n) as n from time_rollups
+        where day >= ${fromDay} and day < ${toDay} and scope = ${scope} and scope_id = ${scopeId}
+        group by cat, kind`;
   for (const r of rows) {
     const cat = categoryOfCode(Number(r.cat));
     const kind = kindOf(Number(r.kind));

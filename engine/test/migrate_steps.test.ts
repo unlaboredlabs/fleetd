@@ -2,6 +2,8 @@
 // CONCURRENTLY or a backfill that commits as it goes, each step alone, recorded as applied once the last one ended,
 // and every step run again after a try that stopped midway.
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { SQL } from "bun";
+import { FRAME_MIGRATIONS } from "../src/frame_migrations.ts";
 import { applyMigrations, stepsOf } from "../src/migrate_apply.ts";
 import { database, type TestDb } from "./harness.ts";
 
@@ -62,3 +64,49 @@ test("its steps run outside a transaction, again after a try that stopped, and i
   // Applied: nothing runs again.
   expect(await applyMigrations(db.adminUrl, [migration])).toEqual([]);
 });
+
+test("a migration sees every bot's rows, in one transaction or in steps", async () => {
+  const says = "CREATE TABLE says_NAME AS SELECT current_setting('fleetd.hidden') AS hidden;";
+  await applyMigrations(db.adminUrl, [
+    { name: "209901010001_frame_says", sql: says.replace("NAME", "once") },
+    { name: "209901010002_frame_says_steps", sql: `-- fleetd-migrate: steps\n-- step\n${says.replace("NAME", "steps")}\n` },
+  ]);
+  expect(await db.admin`select hidden from says_once union all select hidden from says_steps`).toEqual([{ hidden: "{}" }, { hidden: "{}" }]);
+});
+
+test("a step may take longer than the database lets a statement take", async () => {
+  await db.admin.unsafe(`alter database ${new URL(db.adminUrl).pathname.slice(1)} set statement_timeout = '300ms'`);
+  const slow = { name: "209901010003_frame_slow", sql: "-- fleetd-migrate: steps\n-- step\nDO $$ BEGIN FOR i IN 1..3 LOOP PERFORM pg_sleep(0.2); COMMIT; END LOOP; END $$;\n" };
+  expect(await applyMigrations(db.adminUrl, [slow])).toEqual([slow.name]);
+});
+
+test("the row rules' migration, stopped midway, runs again: over an index of no use, and past a table that is busy for a while", async () => {
+  const rows = FRAME_MIGRATIONS.find((migration) => migration.name.endsWith("_frame_bot_rows"))!;
+  const other = await database();
+  const reader = new SQL({ url: other.adminUrl, max: 1 });
+  try {
+    const { admin } = other;
+    // As a try leaves it that was cut off as it built the first index, with one table's rule still the old one.
+    await admin`delete from schema_migrations where name = ${rows.name}`;
+    await admin`update pg_index set indisvalid = false where indexrelid = 'time_spans_commands_seen'::regclass`;
+    await admin`create index time_spans_commands on time_spans (team_id)`;
+    await admin`alter policy team on tasks using (false) with check (false)`;
+    const held = Promise.withResolvers<void>();
+    const reading = reader.begin(async (tx) => {
+      await tx`select count(*) from tasks`;
+      held.resolve();
+      await Bun.sleep(1_500);
+    });
+    await held.promise;
+    expect(await applyMigrations(other.adminUrl, [rows])).toEqual([rows.name]);
+    await reading;
+    const indexes = await admin<{ name: string; valid: boolean }[]>`
+      select indexrelid::regclass::text as name, indisvalid as valid from pg_index where indexrelid::regclass::text like 'time_spans%commands%' order by 1`;
+    expect(indexes).toEqual([{ name: "time_spans_commands_seen", valid: true }, { name: "time_spans_project_commands_seen", valid: true }]);
+    const [policy] = await admin<{ rule: string }[]>`select qual as rule from pg_policies where tablename = 'tasks'`;
+    expect(policy!.rule).toContain("fleetd_none_hidden");
+  } finally {
+    await reader.close();
+    await other.drop();
+  }
+}, 60_000);

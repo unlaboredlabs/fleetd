@@ -7,6 +7,7 @@
 // The lists here name what the shared tables may do beyond those rules. A table of a private part is in lists of
 // its own, joined to these for the check: one in neither is held to every rule.
 import type { SQL } from "bun";
+import { policyOf, RULES, type RowRule, samePolicy } from "./row_rules.ts";
 
 /** The tables that belong to no team, and what the service may do to each. */
 const GLOBAL: Record<string, readonly string[]> = {
@@ -89,10 +90,12 @@ export type Lists = {
   acrossTeams: typeof ACROSS_TEAMS;
   ownerReads: typeof OWNER_READS;
   ownerLooks: typeof OWNER_LOOKS;
+  /** What each team table's rows are about, and so its one policy (./row_rules.ts). */
+  rules: Record<string, RowRule>;
 };
 
 /** The shared tables' lists. */
-export const SHARED: Lists = { global: GLOBAL, guarded: GUARDED, acrossTeams: ACROSS_TEAMS, ownerReads: OWNER_READS, ownerLooks: OWNER_LOOKS };
+export const SHARED: Lists = { global: GLOBAL, guarded: GUARDED, acrossTeams: ACROSS_TEAMS, ownerReads: OWNER_READS, ownerLooks: OWNER_LOOKS, rules: RULES };
 
 /** `lists` and a private part's `more`. A name in both throws, so neither can loosen what the other says of it. */
 export function joined(lists: Lists, more: Partial<Lists>): Lists {
@@ -106,14 +109,13 @@ export function joined(lists: Lists, more: Partial<Lists>): Lists {
     acrossTeams: both(lists.acrossTeams, more.acrossTeams),
     ownerReads: both(lists.ownerReads, more.ownerReads),
     ownerLooks: both(lists.ownerLooks, more.ownerLooks),
+    rules: both(lists.rules, more.rules),
   };
 }
 
 const TEAM_SETTING = "(nullif(current_setting('fleetd.team', true), ''))::uuid";
 const ROWS = ["SELECT", "INSERT", "UPDATE", "DELETE"];
 const PRIVILEGES = [...ROWS, "TRUNCATE", "REFERENCES", "TRIGGER"];
-// The policy as Postgres prints it back (Postgres 18).
-const POLICY = "(team_id = (NULLIF(current_setting('fleetd.team'::text, true), ''::text))::uuid)";
 
 type TableRow = {
   name: string;
@@ -195,8 +197,13 @@ export async function schemaProblems(sql: SQL, role: string, lists: Lists): Prom
     if (t.policies.length === 0) say("no policy");
     // Permissive policies are ORed: one more can only open the table further.
     if (t.policies.length > 1) say(`${t.policies.length} policies, not the one`);
+    const rule = lists.rules[t.name];
+    if (!rule) say("is in no class of src/row_rules.ts: say there which bot its rows are about, or why they are about none");
+    const policy = rule && policyOf(t.name, rule);
     for (const p of t.policies) {
-      if (!p.permissive || p.cmd !== "*" || !p.everyone || p.using !== POLICY || p.check !== POLICY) say(`policy ${p.name} isn't the team's`);
+      if (!p.permissive || p.cmd !== "*" || !p.everyone || (policy && !(samePolicy(p.using, policy) && samePolicy(p.check, policy)))) {
+        say(`policy ${p.name} isn't ${rule?.class === "team" ? "the team's" : `its class's, USING and WITH CHECK ${policy}`}`);
+      }
     }
     if (!t.indexes.some((i) => i.primary)) say("no primary key");
     // An index on an expression has no first column, and fails here too.
@@ -236,6 +243,7 @@ export async function schemaProblems(sql: SQL, role: string, lists: Lists): Prom
     if (look) {
       if (!f.ids) say("answers more than team ids");
     } else if (!f.body.includes(`team_id = ${TEAM_SETTING}`)) say("doesn't take the team from fleetd.team");
+    else if (lists.rules[tables[0]!]?.class !== "team" && !f.body.includes("(select fleetd_none_hidden()) or ((select current_setting('fleetd.hidden')::jsonb) ? ")) say("doesn't leave out the bots in fleetd.hidden");
     for (const table of tables) if (!f.body.includes(table)) say(`doesn't read ${table}`);
   }
   for (const [table, r] of Object.entries(lists.ownerReads)) {
@@ -244,5 +252,7 @@ export async function schemaProblems(sql: SQL, role: string, lists: Lists): Prom
   for (const [name, l] of Object.entries(lists.ownerLooks)) {
     if (!definers.some((f) => f.name === name)) problems.push(`${l.tables.join(", ")}: its look ${name}() is gone`);
   }
+  const names = new Set(tables.map((t) => t.name));
+  for (const table in lists.rules) if (!names.has(table)) problems.push(`${table}: has a class in src/row_rules.ts and isn't there`);
   return [...problems, ...views.map((v) => `${v.name}: a view reads as its owner, past row security`)];
 }
