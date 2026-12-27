@@ -156,3 +156,33 @@ test("multi-line secrets are masked in shell-escaped, literal-newline, and wrapp
   expect(blob.length).toBe(origLen);
   expect(blob.toString("latin1")).not.toContain(shortSec);
 });
+
+test("a picture, PDF or sound whose base64 holds a short value by chance stays byte for byte, and the text around it is masked", () => {
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  const m = new Masker([["PIN", "R42m"], ["KEY", "saved-value-12"], ["NAME", "pässword-12345"]]);
+  const file = (start: string) => Buffer.concat([Buffer.from(start, "latin1"), Buffer.from("R42m", "base64")]).toString("base64");
+  // Each length is a multiple of 3, so the short value shows in the base64.
+  const files = [png, ...["%PDF-1.7\n", "RIFF\0\0\0\0WAVE", "ID3\x04\0\0\0\0\0", "\xff\xfb\x90"].map(file)];
+  for (const data of files) {
+    expect(data).toContain("R42m");
+    // As OpenAI, Claude and Gemini get it, and inside a tool's JSON answer.
+    const request = (note: string) => {
+      const parts = [
+        { type: "input_text", text: note }, { type: "input_image", image_url: `data:image/png;base64,${data}` },
+        { type: "document", title: note, source: { type: "base64", media_type: "application/pdf", data } },
+        { inlineData: { mimeType: "audio/mp3", data } }, { text: note },
+      ];
+      return { parts, output: JSON.stringify(parts) };
+    };
+    const good = request("nothing here");
+    expect(m.value(good.parts)).toEqual(good.parts);
+    expect(m.jsonValue(good)).toBe(good);
+    expect(m.jsonValue(request("the pin is R42m"))).toEqual(request("the pin is ***PIN***"));
+  }
+  // Base64 inside a longer text is text.
+  expect(m.jsonValue(`see ${png}`)).toContain("***PIN***");
+  for (const secret of ["saved-value-12", "pässword-12345"]) {
+    const shows = Buffer.concat([Buffer.from(png, "base64"), Buffer.from(`by ${secret}, longer`)]).toString("base64");
+    expect(m.jsonValue({ data: shows }).data).toMatch(/\*\*\*(KEY|NAME)\*\*\*/);
+  }
+});

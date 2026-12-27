@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { createServer, type Socket } from "node:net";
 import { AUTH_ENV, HOME_ENV, spec, speedOn, spawnEnv } from "../../src/node/runner/codex_spec.ts";
+import { Masker } from "../../src/node/mask.ts";
 import { openaiRelay, startKeyRelay } from "../../src/node/runner/host/openai_relay.ts";
 
 const model = "gpt-6.3-astra";
@@ -241,4 +242,47 @@ test("an exact review never reaches the provider on a different model or effort"
     relay.stop();
     provider.stop(true);
   }
+});
+
+test("a broken picture or sound in the history becomes the same words on every request, and a good one stays byte for byte", async () => {
+  const good = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  const received: any[] = [];
+  // Refuses the whole request for one bad picture, as OpenAI does.
+  const provider = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    async fetch(request) {
+      const body = await request.json() as any;
+      const urls: string[] = body.input.flatMap((item: any) => item.output ?? item.content).map((part: any) => part.image_url ?? part.audio_url).filter(Boolean);
+      if (!urls.every((url) => /^data:(?:image\/(?:png|jpeg|gif|webp)|audio\/wav);base64,(?:[A-Za-z0-9+/]{4})+(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(url))) {
+        return Response.json({ error: { type: "invalid_request_error", message: "input_image image_url must be valid base64" } }, { status: 400 });
+      }
+      received.push(body.input);
+      return new Response("ok");
+    },
+  });
+  const secret = Buffer.concat([Buffer.from(good.split(",")[1]!, "base64"), Buffer.from("saved-secret-value")]).toString("base64");
+  const picture = (image_url: string) => ({ type: "input_image", image_url, detail: "high" });
+  const sound = (audio_url: string) => ({ type: "input_audio", audio_url });
+  const wav = "data:audio/wav;base64,UklGRgAAAABXQVZFR42m";
+  const relay = startKeyRelay(provider.url.href, "fixture-key", new Masker([["PIN", "R42m"], ["KEY", "saved-secret-value"]]));
+  const input = [
+    { type: "message", role: "user", content: [{ type: "input_text", text: "look" }, picture(good), picture(good.replace("AAAA", "***"))] },
+    { type: "custom_tool_call_output", call_id: "c1", output: [picture(good.slice(0, -3)), picture("data:image/png;base64,"), picture("data:image/svg+xml;base64,PHN2Zy8+"), picture(`data:image/png;base64,${secret}`)] },
+    { type: "custom_tool_call_output", call_id: "c2", output: [sound(wav), sound(`${wav}*`)] },
+  ];
+  try {
+    for (const more of [[], [{ type: "message", role: "user", content: [{ type: "input_text", text: "go on" }] }]]) {
+      const answer = await fetch(`${relay.url}/responses`, { method: "POST", body: JSON.stringify({ model, input: [...input, ...more] }) });
+      expect(answer.status).toBe(200);
+    }
+  } finally {
+    relay.stop();
+    provider.stop(true);
+  }
+  const words = (why: string) => ({ type: "input_text", text: `[A picture was left out here because ${why}. You have not seen it.]` });
+  const broken = words("its data is broken or held a saved secret");
+  expect(received[0][0].content).toEqual([{ type: "input_text", text: "look" }, picture(good), broken]);
+  expect(received[0][1].output).toEqual([broken, words("it is empty"), words("it is not a PNG, JPEG, GIF or WebP"), broken]);
+  expect(received[0][2].output).toEqual([sound(wav), { type: "input_text", text: "[A sound was left out here because its data is broken or held a saved secret. You have not heard it.]" }]);
+  expect(received[1].slice(0, 3)).toEqual(received[0]);
 });

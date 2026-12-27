@@ -5,6 +5,7 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { RequestMasker } from "../../mask_output.ts";
+import { withoutBrokenMedia } from "../codex_media.ts";
 import { tagUserAgent } from "../usage_tags.ts";
 import { chatgptTokens, AUTH_ENV, CODEX_RESPONSES_URL, type CodexSpec, DEFAULT_ENDPOINT, endpointProblem, KEY_MISSING_TEXT, SIGNIN_FILE, SIGNIN_MISSING_TEXT, SIGNIN_TEXT } from "../codex_spec.ts";
 
@@ -98,7 +99,8 @@ export function startKeyRelay(target: string, auth: string | (() => Credentials 
       if (spec?.serviceTier) body.service_tier = spec.serviceTier;
       if (credentials.account || spec?.apiKey === false) body.store = false;
       const current = typeof masker === "function" ? masker() : masker;
-      const text = JSON.stringify(current && !current.empty ? current.jsonValue(body) : body);
+      const masked = current && !current.empty ? current.jsonValue(body) : body;
+      const text = JSON.stringify({ ...masked, input: withoutBrokenMedia(masked.input) });
       const post = () => fetch(`${base}/responses`, {
         method: "POST", headers, body: text, redirect: "manual", signal: request.signal,
         ...(spec?.hostedRelay ? { timeout: 35 * 60_000 } : {}),
