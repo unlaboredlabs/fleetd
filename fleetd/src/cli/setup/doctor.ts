@@ -8,6 +8,7 @@ import { type Failure, readSetup, resolveHome, writePrivate } from "../common.ts
 import { localWorkspace, NoSignIn, signInAt, workspaceAddress } from "../login.ts";
 import { LiveHubCallRefused, McpClient, McpError } from "../mcp_client.ts";
 import { databaseTrouble } from "../../hub/backup/trouble.ts";
+import { hubUrlsAt, parseListen } from "../../hub/pair/urls.ts";
 import * as versions from "../versions.ts";
 import { Checklist, type State } from "./checklist.ts";
 import * as steps from "./steps.ts";
@@ -59,27 +60,37 @@ function resolveListen(home: string, hub: string | undefined): string {
   // it, as fleetd pair finds it. Without this, fleetd status said "has no workspace set up" beside a running one.
   const running = state ? undefined : runningListen(home);
   if (!state && running === undefined) throw whyDown(home) ?? ({ message: `${home} has no workspace set up`, fix: noSetupFix(home) } satisfies Failure);
-  return `http://${state ? state.listen : running}`;
+  // `:4790` and `4790` are 127.0.0.1's, as the workspace itself reads them.
+  const text = state ? state.listen : running!;
+  const at = parseListen(text);
+  return `http://${at === undefined ? text : `${at.host.includes(":") ? `[${at.host}]` : at.host}:${at.port}`}`;
 }
 
-const LOOPBACK = new Set(["127.0.0.1", "[::1]", "localhost"]);
-const EVERYWHERE = new Set(["0.0.0.0", "[::]"]);
+/** By the host a workspace listens on, the other hosts of this machine that reach it. */
+const ALSO: Record<string, string[]> = {
+  "127.0.0.1": ["localhost"],
+  "[::1]": ["localhost"],
+  localhost: ["127.0.0.1"],
+  "0.0.0.0": ["127.0.0.1", "localhost"],
+  "[::]": ["127.0.0.1", "[::1]", "localhost"],
+};
 
-/** Whether `workspace`, as typed, is the one in `home`: where it listens on this machine, or the address devices use. */
-export function isThisWorkspace(home: string, workspace: string): boolean {
+/** Whether `workspace`, as typed, is the one in `home`: where it listens on this machine, or an address devices use. */
+export async function isThisWorkspace(home: string, workspace: string): Promise<boolean> {
   const asked = workspaceAddress(workspace);
   if (asked === undefined || !localWorkspace(home)) return false;
-  let own: (string | undefined)[];
+  let listen: string;
+  let at: URL;
   try {
-    own = [resolveListen(home, undefined), readSetup(home)?.url ?? ""].map(workspaceAddress);
+    listen = resolveListen(home, undefined);
+    at = new URL(listen);
   } catch {
     // It doesn't run, or its setup is damaged: without --workspace the command says so.
     return false;
   }
-  if (own.includes(asked)) return true;
-  const listen = own[0]!;
-  const [a, l] = [new URL(asked), new URL(listen)];
-  return a.origin === asked && a.protocol === l.protocol && a.port === l.port && LOOPBACK.has(a.hostname) && (LOOPBACK.has(l.hostname) || EVERYWHERE.has(l.hostname));
+  const here = (ALSO[at.hostname] ?? []).map((host) => `http://${host}:${at.port || 80}`);
+  const devices = await hubUrlsAt({ config: { home, listen: parseListen(listen.slice("http://".length)) } });
+  return [listen, ...here, ...devices].some((own) => workspaceAddress(own) === asked);
 }
 
 /**
@@ -87,7 +98,7 @@ export function isThisWorkspace(home: string, workspace: string): boolean {
  * computer's `fleetd login` there.
  */
 export async function connectTo(home: string, hub: string | undefined, client: string): Promise<McpClient> {
-  if (hub !== undefined && !isThisWorkspace(home, hub)) {
+  if (hub !== undefined && !(await isThisWorkspace(home, hub))) {
     let signed: { url: string; key: string };
     try {
       signed = signInAt(hub);
@@ -100,7 +111,7 @@ export async function connectTo(home: string, hub: string | undefined, client: s
   }
   // The CLI's key is minted in the home's database, which opening makes: where there is no workspace, none is made.
   if (!localWorkspace(home)) throw { message: `${home} has no workspace set up`, fix: noSetupFix(home) } satisfies Failure;
-  const listen = resolveListen(home, hub);
+  const listen = resolveListen(home, undefined);
   let cached: string | undefined;
   try {
     const raw = readFileSync(join(home, KEY_FILE), "utf8").trim();

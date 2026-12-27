@@ -185,7 +185,7 @@ function readSetup(home: string): { listen: string; url: string } | undefined {
 }
 
 /** `hub_urls_at(home, Some(own listen))`: the hub's addresses, best first, as the hub itself asks for them. */
-export async function hubUrlsAt(hub: Hub): Promise<string[]> {
+export async function hubUrlsAt(hub: { config: { home: string; listen: Listen | undefined } }): Promise<string[]> {
   const setup = readSetup(hub.config.home);
   const listen = setup ? parseListen(setup.listen) : hub.config.listen;
   if (!listen) return [];

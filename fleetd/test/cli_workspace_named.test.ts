@@ -6,7 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { removeSignIn, writeSignIn } from "../src/cli/login.ts";
 import { machineSetCommand, projectCommand } from "../src/cli/project.ts";
+import { localHubUrls } from "../src/cli/pair.ts";
 import { isThisWorkspace } from "../src/cli/setup/doctor.ts";
+import { hubUrlsAt } from "../src/hub/pair/urls.ts";
 
 const KEY = `fld_${"a".repeat(52)}`;
 const SIGNED_IN = `fld_${"b".repeat(52)}`;
@@ -28,14 +30,16 @@ const standIn = (seen: string[]) =>
 const [here, elsewhere] = [standIn(asked.here), standIn(asked.elsewhere)];
 const at = (server: { port?: number }) => `http://127.0.0.1:${server.port}`;
 
+const setUp = (listen: string, url: string) => writeFileSync(join(hub, "setup.json"), JSON.stringify({ listen, url, machines: {} }));
+
 beforeAll(() => {
   process.env.FLEETD_HOME = dir;
   mkdirSync(hub, { recursive: true });
-  writeFileSync(join(hub, "setup.json"), JSON.stringify({ listen: `127.0.0.1:${here.port}`, url: "https://devbox.example.com", machines: {} }));
   writeFileSync(join(hub, "cli.key"), `${KEY}\n`);
 });
 beforeEach(() => {
   removeSignIn();
+  setUp(`127.0.0.1:${here.port}`, "https://devbox.example.com");
   asked.here.length = 0;
   asked.elsewhere.length = 0;
 });
@@ -83,7 +87,49 @@ for (const [name, command] of commands) {
   });
 }
 
-test("this machine's workspace is known by where it listens and by the address devices use", () => {
-  for (const same of [at(here), `127.0.0.1:${here.port}`, `localhost:${here.port}/`, "https://devbox.example.com/", "devbox.example.com"]) expect(isThisWorkspace(hub, same), same).toBe(true);
-  for (const other of [at(elsewhere), "http://devbox.example.com", `https://127.0.0.1:${here.port}`, `http://10.0.0.1:${here.port}`, `${at(here)}/other`, "not an address:"]) expect(isThisWorkspace(hub, other), other).toBe(false);
+test("each way to type this machine's workspace asks it where it listens, with the CLI's own key", async () => {
+  for (const typed of [`127.0.0.1:${here.port}`, `localhost:${here.port}/`, "devbox.example.com", "https://devbox.example.com/"]) {
+    asked.here.length = 0;
+    await run(() => machineSetCommand(["devbox", "--max-agents", "3", "--workspace", typed]));
+    expect(new Set(asked.here), typed).toEqual(new Set([`Bearer ${KEY}`]));
+  }
+});
+
+test("a workspace that listens on a port alone is known, and another one can be named beside it", async () => {
+  for (const listen of [`:${here.port}`, `${here.port}`]) {
+    setUp(listen, `http://${listen}`);
+    asked.here.length = asked.elsewhere.length = 0;
+    await run(() => machineSetCommand(["devbox", "--max-agents", "3", "--workspace", at(here)]));
+    expect(new Set(asked.here), listen).toEqual(new Set([`Bearer ${KEY}`]));
+
+    asked.here.length = 0;
+    writeSignIn({ workspace: at(elsewhere), name: "team", keyId: "key_1", key: SIGNED_IN, signedInAt: new Date(0).toISOString() });
+    await run(() => machineSetCommand(["devbox", "--max-agents", "3", "--workspace", at(elsewhere)]));
+    expect(new Set(asked.elsewhere), listen).toEqual(new Set([`Bearer ${SIGNED_IN}`]));
+    expect(asked.here, listen).toEqual([]);
+  }
+});
+
+const known = async (typed: string[]) => Object.fromEntries(await Promise.all(typed.map(async (one) => [one, await isThisWorkspace(hub, one)])));
+const all = (typed: string[], is: boolean) => Object.fromEntries(typed.map((one) => [one, is]));
+
+test("this machine's workspace is known by where it listens and by the address devices use", async () => {
+  const same = [at(here), `127.0.0.1:${here.port}`, `localhost:${here.port}/`, "https://devbox.example.com/", "devbox.example.com"];
+  expect(await known(same)).toEqual(all(same, true));
+  const other = [at(elsewhere), "http://devbox.example.com", `https://127.0.0.1:${here.port}`, `http://10.0.0.1:${here.port}`, `${at(here)}/other`, "not an address:"];
+  expect(await known(other)).toEqual(all(other, false));
+});
+
+test("127.0.0.1 and [::1] at one port can be two workspaces", async () => {
+  for (const [listen, other] of [["127.0.0.1:4790", "http://[::1]:4790"], ["0.0.0.0:4790", "http://[::1]:4790"], ["[::1]:4790", "http://127.0.0.1:4790"]] as const) {
+    setUp(listen, `http://${listen}`);
+    expect(await known([`http://${listen}`, other])).toEqual({ [`http://${listen}`]: true, [other]: false });
+  }
+});
+
+test("a workspace that listens everywhere is known by each address fleetd pair gives a device", async () => {
+  setUp("0.0.0.0:4790", "http://0.0.0.0:4790");
+  const given = [...localHubUrls(hub), ...(await hubUrlsAt({ config: { home: hub, listen: undefined } }))];
+  expect(await known([...given, "localhost:4790"])).toEqual(all([...given, "localhost:4790"], true));
+  expect(await isThisWorkspace(hub, "http://192.0.2.9:4790")).toBe(false);
 });
