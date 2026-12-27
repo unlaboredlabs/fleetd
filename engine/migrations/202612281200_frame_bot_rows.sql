@@ -13,6 +13,14 @@ CREATE OR REPLACE FUNCTION fleetd_number(id text) RETURNS bigint LANGUAGE sql IM
   SELECT CASE WHEN id ~ '^[A-Z][0-9]{1,18}$' THEN substr(id, 2)::bigint END
 $$;
 
+-- step: whether the viewer sees the agent or lead of a session, an agent, or an order, by whichever is given
+-- Each is looked up under its own table's rule. A function, so that a statement on a table whose rule asks it only for a
+-- folder two bots share plans none of these lookups.
+CREATE OR REPLACE FUNCTION fleetd_work_seen(thread text, agent text, work_order text) RETURNS boolean LANGUAGE sql STABLE PARALLEL SAFE AS $$
+  SELECT EXISTS (SELECT 1 FROM tasks WHERE thread_id = thread) OR EXISTS (SELECT 1 FROM leads WHERE thread_id = thread)
+    OR EXISTS (SELECT 1 FROM tasks WHERE n = fleetd_number(agent)) OR EXISTS (SELECT 1 FROM workstreams WHERE n = fleetd_number(work_order))
+$$;
+
 -- step: what else the hidden bots are found by, beside `<machine>/<bot>`
 -- `<bot>`: rows that hold only the bot's id, or the folder its work ran in; the ids of its repositories' folders too.
 -- `~<folder>`: a folder that a bot the viewer sees works in as well, so the folder alone says nothing.
@@ -216,15 +224,15 @@ BEGIN
     ('project_proposals',
      $r$(({hidden} ? project_id) IS NOT TRUE)$r$),
     ('approval_checks memory_imports session_prompts share_links threads vault_audit',
-     $r$CASE WHEN ({hidden} ? ('~'::text || project_id)) THEN ((EXISTS (SELECT 1 FROM tasks p WHERE ((p.team_id = {table}.team_id) AND (p.thread_id = {table}.thread_id)))) OR (EXISTS (SELECT 1 FROM leads p WHERE ((p.team_id = {table}.team_id) AND (p.thread_id = {table}.thread_id))))) ELSE (({hidden} ? project_id) IS NOT TRUE) END$r$),
+     $r$CASE WHEN ({hidden} ? ('~'::text || project_id)) THEN fleetd_work_seen(thread_id, NULL::text, NULL::text) ELSE (({hidden} ? project_id) IS NOT TRUE) END$r$),
     ('session_places',
-     $r$CASE WHEN ({hidden} ? ('~'::text || project_id)) THEN ((EXISTS (SELECT 1 FROM tasks p WHERE ((p.team_id = {table}.team_id) AND (p.thread_id = {table}.origin_thread)))) OR (EXISTS (SELECT 1 FROM leads p WHERE ((p.team_id = {table}.team_id) AND (p.thread_id = {table}.origin_thread))))) ELSE (({hidden} ? project_id) IS NOT TRUE) END$r$),
+     $r$CASE WHEN ({hidden} ? ('~'::text || project_id)) THEN fleetd_work_seen(origin_thread, NULL::text, NULL::text) ELSE (({hidden} ? project_id) IS NOT TRUE) END$r$),
     ('task_breaker_deaths task_breaker_holds',
-     $r$CASE WHEN ({hidden} ? ('~'::text || project_id)) THEN (EXISTS (SELECT 1 FROM tasks p WHERE ((p.team_id = {table}.team_id) AND (p.n = fleetd_number({table}.task_id))))) ELSE (({hidden} ? project_id) IS NOT TRUE) END$r$),
+     $r$CASE WHEN ({hidden} ? ('~'::text || project_id)) THEN fleetd_work_seen(NULL::text, task_id, NULL::text) ELSE (({hidden} ? project_id) IS NOT TRUE) END$r$),
     ('time_spans',
-     $r$CASE WHEN ({hidden} ? ('~'::text || project_id)) THEN ((EXISTS (SELECT 1 FROM tasks p WHERE ((p.team_id = {table}.team_id) AND (p.thread_id = {table}.thread_id)))) OR (EXISTS (SELECT 1 FROM leads p WHERE ((p.team_id = {table}.team_id) AND (p.thread_id = {table}.thread_id)))) OR (EXISTS (SELECT 1 FROM tasks p WHERE ((p.team_id = {table}.team_id) AND (p.n = fleetd_number({table}.task_id))))) OR (EXISTS (SELECT 1 FROM workstreams p WHERE ((p.team_id = {table}.team_id) AND (p.n = fleetd_number({table}.workstream_id)))))) ELSE (({hidden} ? project_id) IS NOT TRUE) END$r$),
+     $r$CASE WHEN ({hidden} ? ('~'::text || project_id)) THEN fleetd_work_seen(thread_id, task_id, workstream_id) ELSE (({hidden} ? project_id) IS NOT TRUE) END$r$),
     ('events',
-     $r$(CASE WHEN ({hidden} ? ('~'::text || project_id)) THEN ((EXISTS (SELECT 1 FROM tasks p WHERE ((p.team_id = {table}.team_id) AND (p.thread_id = {table}.thread_id)))) OR (EXISTS (SELECT 1 FROM leads p WHERE ((p.team_id = {table}.team_id) AND (p.thread_id = {table}.thread_id))))) ELSE (({hidden} ? project_id) IS NOT TRUE) END AND (({hidden} ? project_ref) IS NOT TRUE))$r$),
+     $r$(CASE WHEN ({hidden} ? ('~'::text || project_id)) THEN fleetd_work_seen(thread_id, NULL::text, NULL::text) ELSE (({hidden} ? project_id) IS NOT TRUE) END AND (({hidden} ? project_ref) IS NOT TRUE))$r$),
     ('hosted_copies',
      $r$(({hidden} ? split_part(at, '/'::text, 3)) IS NOT TRUE)$r$),
     ('github_reads issue_watch metric_pr_texts metric_repos project_clones train_base_configs train_files
@@ -269,7 +277,7 @@ BEGIN
     ('browser_relays',
      $r$(EXISTS (SELECT 1 FROM session_places p WHERE ((p.team_id = {table}.team_id) AND (p.place_id = {table}.place_id))))$r$),
     ('queued_writes task_box_work task_stalls task_unowned time_wakes wakes',
-     $r$((EXISTS (SELECT 1 FROM threads p WHERE ((p.team_id = {table}.team_id) AND (p.machine_id = {table}.machine_id) AND (p.thread_id = {table}.thread_id)))) OR (EXISTS (SELECT 1 FROM tasks p WHERE ((p.team_id = {table}.team_id) AND (p.thread_id = {table}.thread_id)))) OR (EXISTS (SELECT 1 FROM leads p WHERE ((p.team_id = {table}.team_id) AND (p.thread_id = {table}.thread_id)))))$r$),
+     $r$((EXISTS (SELECT 1 FROM threads p WHERE ((p.team_id = {table}.team_id) AND (p.machine_id = {table}.machine_id) AND (p.thread_id = {table}.thread_id)))) OR fleetd_work_seen(thread_id, NULL::text, NULL::text))$r$),
     ('share_link_codes share_link_keeps',
      $r$(EXISTS (SELECT 1 FROM share_links p WHERE ((p.team_id = {table}.team_id) AND (p.name = {table}.name))))$r$),
     ('vault_deliveries',

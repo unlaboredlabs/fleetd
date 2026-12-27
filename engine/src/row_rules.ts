@@ -51,12 +51,12 @@ export const orNone = (column: string, rule: Seen): Seen => ({ ...rule, sql: (ta
 
 /** Any of them. */
 const either = (...rules: Seen[]): Seen => seen("through", (table) => `(${rules.map((r) => r.sql(table)).join(" OR ")})`);
-/** Work in a folder, by the folder. One that two bots share, one of them hidden, says nothing by itself: then `whose` does. */
-const inFolder = (whose: Seen, project = "project_id"): Seen => seen("bot", (table) => `CASE WHEN (${HIDDEN} ? ('~'::text || ${project})) THEN ${whose.sql(table)} ELSE ${not(project)} END`);
-/** A session's agent or lead. */
-const sessionOf = (thread: string): Seen[] => ["tasks", "leads"].map((of) => through(of, { thread_id: `$${thread}` }));
+/** Work in a folder, by the folder. One that two bots share, one of them hidden, says nothing by itself: then its agent, lead
+ * or order does, which `fleetd_work_seen` looks up. Were those lookups here, every statement on the table would plan them. */
+const inFolder = (thread: string, agent = "NULL::text", order = "NULL::text", project = "project_id"): Seen =>
+  seen("bot", () => `CASE WHEN (${HIDDEN} ? ('~'::text || ${project})) THEN fleetd_work_seen(${thread}, ${agent}, ${order}) ELSE ${not(project)} END`);
 /** A session, by the folder it ran in and its thread. */
-export const session = (thread = "thread_id", project = "project_id"): Seen => inFolder(either(...sessionOf(thread)), project);
+export const session = (thread = "thread_id", project = "project_id"): Seen => inFolder(thread, undefined, undefined, project);
 
 /** Every one of them. */
 export const all = (...rules: Seen[]): Seen => ({
@@ -88,7 +88,7 @@ const agentsOf = throughAgent("task_id");
 const changesOf = throughChange("change_id");
 const ordersOf = throughOrder("workstream_id");
 /** A session's, by its row, or by its agent or lead while it has none yet. */
-const threadsOf = either(through("threads", { machine_id: "$machine_id", thread_id: "$thread_id" }), ...sessionOf("thread_id"));
+const threadsOf = either(through("threads", { machine_id: "$machine_id", thread_id: "$thread_id" }), seen("through", () => "fleetd_work_seen(thread_id, NULL::text, NULL::text)"));
 const browserOf = through("browser_sessions", { session_id: "$session_id" });
 const requestOf = through("requests", { n: "$request_n" });
 
@@ -117,8 +117,8 @@ export const RULES: Record<string, RowRule> = {
   project_proposals: place(),
   ...each("approval_checks memory_imports session_prompts share_links threads vault_audit", session()),
   session_places: session("origin_thread"),
-  ...each("task_breaker_deaths task_breaker_holds", inFolder(agentsOf)),
-  time_spans: inFolder(either(...sessionOf("thread_id"), agentsOf, ordersOf)),
+  ...each("task_breaker_deaths task_breaker_holds", inFolder("NULL::text", "task_id")),
+  time_spans: inFolder("thread_id", "task_id", "workstream_id"),
   events: all(session(), botIn("project_ref")),
   // A folder of a bot kept on fleetd's own machines: `hosted/b/<bot>` and what is in it.
   hosted_copies: place("split_part(at, '/'::text, 3)"),
