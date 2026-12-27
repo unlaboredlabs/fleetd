@@ -3,6 +3,7 @@
 // (doctor_list), the hub's setup steps first.
 import { join } from "node:path";
 import { readFileSync } from "node:fs";
+import { connect as dial } from "node:net";
 import { ArgError, parse } from "../args.ts";
 import { type Failure, readSetup, resolveHome, writePrivate } from "../common.ts";
 import { localWorkspace, NoSignIn, signInAt, workspaceAddress } from "../login.ts";
@@ -75,6 +76,20 @@ const ALSO: Record<string, string[]> = {
   "[::]": ["127.0.0.1", "[::1]", "localhost"],
 };
 
+/**
+ * `localhost` is both 127.0.0.1 and ::1: by the host a workspace listens on, the one it leaves free, where a second
+ * workspace may listen on the same port.
+ */
+const FREE: Record<string, string> = { "127.0.0.1": "::1", "0.0.0.0": "::1", localhost: "::1", "[::1]": "127.0.0.1" };
+
+/** Whether something on this machine listens at `host` and `port`. */
+const taken = (host: string, port: number) =>
+  new Promise<boolean>((resolve) => {
+    const socket = dial({ host, port });
+    const done = (is: boolean) => (socket.destroy(), resolve(is));
+    socket.once("connect", () => done(true)).once("error", () => done(false));
+  });
+
 /** Whether `workspace`, as typed, is the one in `home`: where it listens on this machine, or an address devices use. */
 export async function isThisWorkspace(home: string, workspace: string): Promise<boolean> {
   const asked = workspaceAddress(workspace);
@@ -90,7 +105,11 @@ export async function isThisWorkspace(home: string, workspace: string): Promise<
   }
   const here = (ALSO[at.hostname] ?? []).map((host) => `http://${host}:${at.port || 80}`);
   const devices = await hubUrlsAt({ config: { home, listen: parseListen(listen.slice("http://".length)) } });
-  return [listen, ...here, ...devices].some((own) => workspaceAddress(own) === asked);
+  if (asked === workspaceAddress(listen)) return true;
+  if (![...here, ...devices].some((own) => workspaceAddress(own) === asked)) return false;
+  // With another listener on its other address, `localhost` may be that one: it isn't taken for this workspace.
+  const free = [new URL(asked).hostname, at.hostname].includes("localhost") ? FREE[at.hostname] : undefined;
+  return free === undefined || !(await taken(free, Number(at.port || 80)));
 }
 
 /**

@@ -127,6 +127,35 @@ test("127.0.0.1 and [::1] at one port can be two workspaces", async () => {
   }
 });
 
+test("localhost isn't taken for this machine's workspace while another listens on its other address", async () => {
+  const typed = `http://localhost:${here.port}`;
+  const set = () => run(() => machineSetCommand(["devbox", "--max-agents", "3", "--workspace", typed]));
+  const second = Bun.serve({ port: here.port, hostname: "::1", fetch: (request) => (asked.elsewhere.push(request.headers.get("authorization") ?? ""), new Response("no", { status: 403 })) });
+  try {
+    for (const url of ["https://devbox.example.com", typed]) {
+      setUp(`127.0.0.1:${here.port}`, url);
+      const { code, said } = await set();
+      expect(code).toBe(4);
+      expect(said).toContain(`this computer isn't signed in to ${typed}`);
+    }
+    expect([...asked.here, ...asked.elsewhere]).toEqual([]);
+
+    // With a sign-in there, the address is asked as typed: whichever of the two answers gets that key alone.
+    writeSignIn({ workspace: typed, name: "team", keyId: "key_1", key: SIGNED_IN, signedInAt: new Date(0).toISOString() });
+    await set();
+    expect(new Set([...asked.here, ...asked.elsewhere])).toEqual(new Set([`Bearer ${SIGNED_IN}`]));
+
+    setUp(`localhost:${here.port}`, typed);
+    expect(await isThisWorkspace(hub, at(here))).toBe(false);
+    setUp(`[::1]:${here.port}`, `http://[::1]:${here.port}`);
+    expect(await isThisWorkspace(hub, typed)).toBe(false);
+  } finally {
+    await second.stop(true);
+  }
+  setUp(`127.0.0.1:${here.port}`, "https://devbox.example.com");
+  expect(await isThisWorkspace(hub, typed)).toBe(true);
+});
+
 test("a workspace that listens everywhere is known by each address fleetd pair gives a device", async () => {
   setUp("0.0.0.0:4790", "http://0.0.0.0:4790");
   const given = [...localHubUrls(hub), ...(await hubUrlsAt({ config: { home: hub, listen: undefined } }))];
