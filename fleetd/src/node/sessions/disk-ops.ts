@@ -57,7 +57,6 @@ CREATE TABLE IF NOT EXISTS machine_events (
 CREATE TABLE IF NOT EXISTS spans (
   rid INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, at_ms INTEGER NOT NULL, json TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS spans_by_at ON spans (at_ms);
-DROP TABLE IF EXISTS bench_checkouts;
 ${STORAGE_SCHEMA}
 `;
 /** The schema a file has, in its `user_version`. */

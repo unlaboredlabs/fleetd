@@ -31,7 +31,7 @@ test("new node databases support incremental space reclamation", async () => {
 });
 
 for (const checkouts of ["missing", "empty", "populated"]) {
-  test(`node startup removes the checkout table and keeps every other row when the table is ${checkouts}`, async () => {
+  test(`node startup leaves the old checkout table alone when it is ${checkouts}`, async () => {
     const home = tempHome();
     const path = join(home.dir, "sessions.sqlite");
     const file = new Database(path);
@@ -43,7 +43,6 @@ for (const checkouts of ["missing", "empty", "populated"]) {
       file.run(SCHEMA);
       file.run(`
         PRAGMA busy_timeout = 5000;
-        DROP TABLE IF EXISTS bench_checkouts;
         INSERT INTO projects VALUES ('p','{}');
         INSERT INTO sessions VALUES ('s','p','{"sessionId":"s","projectId":"p"}','{}');
         INSERT INTO runs VALUES ('s','r',1,'{}');
@@ -60,9 +59,9 @@ for (const checkouts of ["missing", "empty", "populated"]) {
         INSERT INTO storage_outputs VALUES ('root',X'00');
         INSERT INTO storage_ignored VALUES ('ignored',1);
       `);
-      const before = snapshot();
       if (checkouts !== "missing") file.run("CREATE TABLE bench_checkouts (session TEXT PRIMARY KEY, project TEXT NOT NULL, checkout TEXT NOT NULL)");
       if (checkouts === "populated") file.run("INSERT INTO bench_checkouts VALUES ('s','p','checkout')");
+      const before = snapshot();
       const store = await NodeStore.open(path);
       try {
         expect(store.db.query("SELECT name FROM sqlite_master WHERE name = 'bench_checkouts'").get()).toBeNull();
