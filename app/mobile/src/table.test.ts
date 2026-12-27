@@ -1,13 +1,11 @@
 import { expect, test } from "vitest";
-import { takeSizes, type Sizes } from "./table";
-
-const full = (room: number): Sizes => ({ natural: [40, 300], head: [30, 25], word: [38, 60], room });
+import { columnWidths, measuredOf, roomNow, type Sizes } from "./table";
 
 test("a table is laid out once every column and its room are reported", () => {
   const sizes: Sizes = { natural: [40], head: [30, 25], word: [38, 60], room: 366 };
-  expect(takeSizes(sizes, [false, false])).toBeUndefined();
+  expect(measuredOf(sizes, [false, false])).toBeUndefined();
   sizes.natural[1] = 300;
-  expect(takeSizes(sizes, [false, true])).toEqual({
+  expect(measuredOf(sizes, [false, true])).toEqual({
     columns: [
       { natural: 40, word: 38, numeric: false },
       { natural: 300, word: 60, numeric: true },
@@ -16,13 +14,35 @@ test("a table is laid out once every column and its room are reported", () => {
   });
 });
 
-// Beside another app on the iPhone Duo, a table drawn at the full window's 366 points kept that room for the half
-// window's 261: its cells ran out past its bubble.
-test("a table whose pane changes width is laid out in the room it has then, never the one before", () => {
-  const sizes = full(366);
-  expect(takeSizes(sizes, [false, false])?.room).toBe(366);
-  // The pane is narrower now, and the new measuring rows have reported nothing yet.
-  expect(takeSizes(sizes, [false, false])).toBeUndefined();
-  Object.assign(sizes, full(261));
-  expect(takeSizes(sizes, [false, false])?.room).toBe(261);
+const GAP = 12;
+const stock = [
+  { natural: 315, word: 62, numeric: false },
+  { natural: 77, word: 77, numeric: true },
+  { natural: 50, word: 50, numeric: true },
+];
+const drawn = (room: number) => columnWidths(stock, room, GAP).widths.reduce((a, b) => a + b, 2 * GAP);
+
+// Turning an unfolded iPhone Duo puts the list beside the chat, and a table's card was measured 465 points wide on its
+// way to 405: its last column was cut off, without scrolling. A bubble's 261 took a report's 353 the same way.
+test("a table drawn in more room than its container has is laid out again in what it has", () => {
+  for (const [first, then] of [[465, 405], [353, 261]] as const) {
+    expect(drawn(first)).toBeGreaterThan(then);
+    const room = roomNow(stock, first, then, GAP);
+    expect(room).toBe(then);
+    expect(drawn(room)).toBeLessThanOrEqual(then);
+    // And it stays there.
+    expect(roomNow(stock, room, then, GAP)).toBe(room);
+  }
+});
+
+test("a table drawn in less room than its container has takes all of it", () => {
+  expect(columnWidths(stock, 12, GAP).scrolls).toBe(true);
+  expect(roomNow(stock, 12, 353, GAP)).toBe(353);
+  expect(columnWidths(stock, 353, GAP).scrolls).toBe(false);
+});
+
+test("a bubble that hugs a table that fits changes nothing", () => {
+  const small = [{ natural: 40, word: 38, numeric: false }, { natural: 60, word: 60, numeric: true }];
+  expect(roomNow(small, 261, 112, GAP)).toBe(261);
+  expect(roomNow(stock, 353, drawn(353), GAP)).toBe(353);
 });

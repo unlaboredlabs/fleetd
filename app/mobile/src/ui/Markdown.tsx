@@ -5,12 +5,12 @@
 import * as Clipboard from "expo-clipboard";
 import { LinearGradient } from "expo-linear-gradient";
 import { createContext, Fragment, memo, useContext, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
-import { Linking, PixelRatio, Pressable, ScrollView, StyleSheet, Text, View, type TextLayoutEvent, type TextStyle } from "react-native";
+import { Linking, PixelRatio, Pressable, ScrollView, StyleSheet, Text, View, type LayoutChangeEvent, type TextLayoutEvent, type TextStyle } from "react-native";
 import { fenceView, parseInline, parseMarkdown, UNSHOWN, type Block, type Inline } from "../markdown";
 import { chipRuns, type DraftChip } from "../modelChips";
 import { splitMentions, type BubbleMention } from "../mentions";
 import { bubble, fitKey, fitWidth, wordsMax } from "../bubble";
-import { columnWidths, isNumeric, longestWord, takeSizes, type Measured, type Sizes } from "../table";
+import { columnWidths, isNumeric, longestWord, measuredOf, roomNow, type Measured, type Sizes } from "../table";
 import { mono, type Palette, shape, space, type, useTheme } from "../theme";
 import { refContexts, refOf, type RefContext } from "../../../desktop/src/shared/refs";
 import { blockText } from "../../../desktop/src/shared/blockText";
@@ -276,15 +276,17 @@ export function Grid({
   const key = useMemo(() => (settled ? gridKey(fontScale, screen, header, rows) : ""), [settled, fontScale, screen, header, rows]);
   const columns = useMemo(() => header.map((h, c) => ({ cells: rows.map((r) => r[c] ?? []), head: longestWord([h]), word: longestWord(rows.map((r) => r[c] ?? [])) })), [header, rows]);
   const numeric = useMemo(() => columns.map((c) => isNumeric(c.cells)), [columns]);
-  const [, setLaid] = useState("");
+  // The room this table draws in: a report, a card and a bubble give the same cells different ones.
+  const [fit, setFit] = useState({ key: "", room: 0 });
   const [edges, setEdges] = useState({ left: false, right: true });
   // The latest of each: a view reports its size only when it changes, so a row streaming in that leaves a column as
   // wide as it was reports nothing for it.
   const sizes = useRef<Sizes>({ natural: [], head: [], word: [] });
   const laid = settled ? laidOut.get(key) : undefined;
+  if (laid !== undefined && fit.key !== key) setFit({ key, room: laid.room });
   const finish = () => {
     if (!settled) return;
-    const measured = takeSizes(sizes.current, numeric);
+    const measured = measuredOf(sizes.current, numeric);
     if (measured === undefined) return;
     if (laidOut.size >= LAID_MAX) {
       let drop = LAID_MAX >> 2;
@@ -293,8 +295,8 @@ export function Grid({
         if (--drop <= 0) break;
       }
     }
-    if (!laidOut.has(key)) laidOut.set(key, measured);
-    setLaid(key);
+    laidOut.set(key, measured);
+    setFit({ key, room: measured.room });
   };
   const take = (put: (s: typeof sizes.current) => void) => {
     put(sizes.current);
@@ -302,6 +304,12 @@ export function Grid({
   };
   // Settling reports no sizes: the words stopped streaming in, and the table already drew.
   useEffect(() => finish(), [settled, key]);
+  // The drawn table took the measuring rows' place: the next ones, for another width, report everything again. Not a
+  // moment sooner, as rows still there report nothing twice: the width changes again while iOS turns the screen.
+  const drawn = laid !== undefined;
+  useEffect(() => {
+    if (drawn) sizes.current = { natural: [], head: [], word: [] };
+  }, [drawn]);
   if (header.length === 0) return null;
   const cellStyle = (c: number) => [type.footnote, styles.cell, { color: ink }, numeric[c] === true && styles.num];
   const inline = (nodes: readonly Inline[]) => <Inlines nodes={nodes} t={t} ink={ink} onAccent={onAccent} small />;
@@ -336,7 +344,13 @@ export function Grid({
       </View>
     );
 
-  const { widths, scrolls } = columnWidths(laid.columns, laid.room, GAP);
+  const { widths, scrolls } = columnWidths(laid.columns, fit.room, GAP);
+  const refit = (e: LayoutChangeEvent) => {
+    const room = roomNow(laid.columns, fit.room, e.nativeEvent.layout.width - 2 * bleed, GAP);
+    if (room === fit.room) return;
+    laidOut.set(key, { columns: laid.columns, room });
+    setFit({ key, room });
+  };
   const line = (cells: ReadonlyArray<readonly Inline[]>, head: boolean, border: string, i: number) => (
     <View key={i} style={[styles.row, { borderBottomColor: border }]}>
       {widths.map((w, c) => (
@@ -355,14 +369,14 @@ export function Grid({
   // Skip allocating a nested native UIScrollView / HorizontalScrollView when all columns fit inside the bubble.
   if (!scrolls) {
     return (
-      <View key="laid" style={{ marginHorizontal: -bleed }}>
+      <View key="laid" style={{ marginHorizontal: -bleed }} onLayout={refit}>
         {content}
       </View>
     );
   }
   const clear = clearOf(ground);
   return (
-    <View key="laid" style={{ marginHorizontal: -bleed }}>
+    <View key="laid" style={{ marginHorizontal: -bleed }} onLayout={refit}>
       <ScrollView
         horizontal
         directionalLockEnabled
