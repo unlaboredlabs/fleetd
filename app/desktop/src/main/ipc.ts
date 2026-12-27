@@ -344,6 +344,7 @@ export const registerIpc = (
   handle(IPC.cloudSignin, (_event, id) => cloud.signin(id));
   handle(IPC.cloudSigninSet, (_event, id, { require, domainJoin }) => cloud.signinSet(id, { ...(require === undefined ? {} : { require }), ...(domainJoin === undefined ? {} : { domainJoin }) }));
   handle(IPC.cloudSigninDomain, (_event, id) => cloud.signinDomain(id));
+  handle(IPC.cloudSigninCompany, (_event, id, page) => cloud.signinCompany(id, page));
   handle(IPC.cloudConnector, (_event, id, request) => cloud.connector(id, request));
   handle(IPC.appSessionWindow, (_event, request) => frame.sessionWindows.show(request));
   const openExternal = async (url: string, via?: (checked: string) => string | null): Promise<OpenOutcome> => {

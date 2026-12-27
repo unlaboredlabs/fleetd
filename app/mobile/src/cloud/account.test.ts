@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FakeAccounts } from "../../../../fleetd/test/fake-accounts.ts";
 import {
   afterSignIn,
+  sameAccount,
   authorizeUrl,
   needsComputer,
   pkce,
@@ -272,6 +273,26 @@ describe("a team paired with a code", () => {
     expect(left.hubs).toEqual([own, paired]);
     expect(await left.cleanup).toEqual({ kept: [] });
     expect(afterSignIn([own, paired], []).dropped).toEqual([]);
+  });
+});
+
+describe("signing in again to one workspace, as a company's own sign-in does", () => {
+  const cloud = (name: string, key: string): KeptHub => ({ hub: `https://${name}.fleetd.dev`, key, hubName: name, cloud: true });
+  const own: KeptHub = { hub: "http://devbox:4790", key: "fld_own", hubName: "devbox" };
+  const kept = [own, cloud("acme", "fld_ended"), cloud("home", "fld_home")];
+  const again = [{ ok: true as const, name: "acme", hub: cloud("acme", "fld_new") }];
+
+  it("keeps the same account's other workspaces and puts the new key in", () => {
+    const { hubs, dropped } = afterSignIn(kept, again, true);
+    expect(hubs).toEqual([own, cloud("home", "fld_home"), cloud("acme", "fld_new")]);
+    expect(dropped).toEqual([cloud("acme", "fld_ended")]);
+  });
+
+  it("still lets go of another account's workspaces", () => {
+    expect(afterSignIn(kept, again).hubs).toEqual([own, cloud("acme", "fld_new")]);
+    expect(sameAccount({ email: "Ada@acme.com", sessionId: "s" }, { email: "ada@acme.com", sessionId: "none" })).toBe(true);
+    expect(sameAccount({ email: "ada@acme.com", sessionId: "s" }, { email: "bob@acme.com", sessionId: "s" })).toBe(false);
+    expect(sameAccount(null, { email: "ada@acme.com", sessionId: "s" })).toBe(false);
   });
 });
 

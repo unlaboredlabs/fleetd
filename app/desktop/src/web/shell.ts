@@ -643,6 +643,10 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
         const team = keyed(hub);
         return team === null ? Promise.resolve(notTeam) : signin().then((m) => m.openSigninDomain(teamFetch, team, (url) => Promise.resolve(deps.go(url))));
       },
+      signinCompany: (hub, page) => {
+        const team = keyed(hub);
+        return team === null ? Promise.resolve(notTeam) : signin().then((m) => m.openSigninCompany(teamFetch, team, page, (url) => Promise.resolve(deps.go(url))));
+      },
       connector: (hub, request) => {
         const team = keyed(hub);
         return team === null ? Promise.resolve(notTeam) : connector().then((m) => m.teamConnector(teamFetch, team, request));

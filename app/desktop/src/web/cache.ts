@@ -277,6 +277,7 @@ export const clearSignedOut = (storage: CacheStorage, idb: IDBFactory | undefine
 /**
  * The teams whose cache this browser kept for `email`, once a session says who is signed in and before anything kept
  * is shown: kept for anyone else, for no one, or with a team the account no longer has, everything is cleared first.
+ * With one whose company sign-in is `due` again, it is as a session that ended: the chats go, the person's words wait.
  */
 export const claimKept = (
   storage: CacheStorage,
@@ -284,9 +285,14 @@ export const claimKept = (
   teams: readonly string[],
   idb: IDBFactory | undefined = runtimeIdb(),
   tab: CacheStorage | undefined = runtimeTab(),
+  due: readonly string[] = [],
 ): readonly string[] => {
   const found = readIndex(storage);
   if (found?.owner === email && found.teams.every((t) => teams.includes(t))) return found.teams;
+  if (found?.owner === email && found.teams.every((t) => teams.includes(t) || due.includes(t))) {
+    clearSignedOut(storage, idb, tab);
+    return [];
+  }
   // Back after a session that ended: what waited is theirs again.
   if (found === null && storage.getItem(WAITING_KEY) === email) return [];
   clearAccount(storage, idb, tab);

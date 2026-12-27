@@ -73,6 +73,12 @@ export const pairAgainTitle = (device: string): string => `Pair This ${device ==
 /** Why, in the person's words: the workspace's own reason names keys by their ids ("agent key fld_… was revoked"). */
 export const refusedWords = (device: string, hubName: string): string => `${hubName} no longer accepts this ${device}'s key. Pair it again with a new code from the workspace.`;
 
+/** The same for a workspace of the fleetd account signed in here, whose key ran out or was ended: signing in brings a new one. */
+export const signInAgain = (device: string, hubName: string): { title: string; words: string } => ({
+  title: `Sign In to ${hubName} Again`,
+  words: `Its sign-in on this ${device} has ended. Your chats and drafts are where you left them.`,
+});
+
 /** One hub's address however it ends (devices.ts sameHub, kept here: the package's pair_link imports nothing else). */
 const sameHub = (a: string, b: string): boolean => a.replace(/\/+$/u, "") === b.replace(/\/+$/u, "");
 

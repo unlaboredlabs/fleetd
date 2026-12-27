@@ -18,6 +18,8 @@ const actions = {
   retry: vi.fn(),
   join: vi.fn(),
   later: vi.fn(),
+  renew: vi.fn(),
+  renewLater: vi.fn(),
   makeTeam: vi.fn(() => Promise.resolve<WebFailure | null>(null)),
   accountPreview: vi.fn(() => Promise.resolve<AccountPreviewOutcome>({ ok: true, preview: { email: "ada@example.com", deletes: [], leaves: [], blocked: [] } })),
   deleteAccount: vi.fn(() => Promise.resolve<DeleteAccountOutcome>({ ok: true, workspaces: [] })),
@@ -56,6 +58,18 @@ it("a removed person reads which workspace they are no longer in, and whom to as
   await show({ at: "no-team", email: "lee@example.com", removed: removedLine(["Lantern Workshop"]) });
   expect(document.body.querySelector("h1")?.textContent).toBe("You’re no longer in Lantern Workshop");
   expect(document.body.textContent).toContain("Ask its owner if that’s a mistake.");
+});
+
+it("a workspace whose company sign-in is due again: on to it, or put off while there is another to open", async () => {
+  const team = { id: "t1", name: "Lantern Workshop" };
+  await show({ at: "renew", team, others: true });
+  expect(document.body.querySelector("h1")?.textContent).toBe("Sign in to Lantern Workshop again");
+  await press("Continue with your company's sign-in");
+  expect(actions.renew).toHaveBeenCalledWith(team);
+  await press("Not now");
+  expect(actions.renewLater).toHaveBeenCalledOnce();
+  await show({ at: "renew", team, others: false });
+  expect([...document.body.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Continue with your company's sign-in", "Sign out"]);
 });
 
 it("no workspace: Delete account reads what goes, asks for the email typed back, and starts the page over", async () => {

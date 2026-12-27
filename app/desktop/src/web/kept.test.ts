@@ -252,6 +252,22 @@ describe("the kept account", () => {
     expect(kept()).toBeNull();
   });
 
+  it("keeps the person's words, and no chat, when a workspace asks for its company's sign-in again", () => {
+    const storage = memory();
+    const idb = fakeIdb();
+    keepSession(storage, LEA);
+    storage.setItem("fleetd.web.cache", JSON.stringify({ owner: LEA.email, teams: ["t1", "t2"] }));
+    storage.setItem("fleetd.drafts.v1", "lea's unsent words");
+    storage.setItem("fleetd.sidebarLatest", "the last line of lea's chat");
+    expect(claimKept(storage, LEA.email, ["t2"], idb.factory, undefined, ["t1"])).toEqual([]);
+    expect(keptSession(storage)).toBeNull();
+    expect(storage.getItem("fleetd.drafts.v1")).toBe("lea's unsent words");
+    expect(storage.getItem("fleetd.sidebarLatest")).toBeNull();
+    // Signed in again: still theirs.
+    expect(claimKept(storage, LEA.email, ["t1", "t2"], idb.factory)).toEqual([]);
+    expect(storage.getItem("fleetd.drafts.v1")).toBe("lea's unsent words");
+  });
+
   it("stops a tab still open from keeping its cache once another found the session ended", async () => {
     const storage = memory();
     const idb = fakeIdb();

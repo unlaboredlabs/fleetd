@@ -400,6 +400,9 @@ export const endSession = async (fetch: Fetch, config: CloudConfig, sessionId: s
   await post(fetch, `${config.accountsUrl}${ACCOUNTS_SIGN_OUT_PATH}`, { sessionId }).catch(() => undefined);
 };
 
+/** Whether a sign-in is by the account this phone had, by its email. */
+export const sameAccount = (before: SavedAccount | null, now: SavedAccount): boolean => before !== null && before.email.toLowerCase() === now.email.toLowerCase();
+
 /** The hub to show after a sign-in: the one chosen on the picker, else the team used last, else the first team. */
 export const shownAfterSignIn = (hubs: readonly KeptHub[], picked: string | undefined): KeptHub | null =>
   (picked === undefined ? undefined : hubs.find((h) => h.cloud === true && h.hub === picked)) ?? hubs.find((h) => h.cloud === true) ?? null;
@@ -415,13 +418,15 @@ export const afterForget = (kept: readonly KeptHub[], gone: string | undefined, 
 };
 
 /**
- * The hubs kept once signed in: the person's own hubs stay, the account's teams replace any it had before. `dropped`,
- * each hub whose key goes: a team's key a new one replaces, and the earlier teams this sign-in didn't bring.
+ * The hubs kept once signed in: the person's own hubs stay, and another account's teams go. The `same` account's stay
+ * too, as on the desktop: a company's own sign-in brings its one workspace, and a sign-in another way every one but
+ * that. One the person is no longer in says so itself, as its key is refused. `dropped`, each hub whose key goes: a
+ * team's key a new one replaces, and another account's teams.
  */
-export const afterSignIn = (kept: readonly KeptHub[], teams: readonly TeamOutcome[]): { hubs: KeptHub[]; dropped: KeptHub[] } => {
+export const afterSignIn = (kept: readonly KeptHub[], teams: readonly TeamOutcome[], same = false): { hubs: KeptHub[]; dropped: KeptHub[] } => {
   const fresh = teams.flatMap((t) => (t.ok ? [t.hub] : []));
   const origins = new Set(fresh.map((h) => h.hub));
-  const stays = (h: KeptHub) => h.cloud !== true && !origins.has(h.hub);
+  const stays = (h: KeptHub) => (h.cloud !== true || same) && !origins.has(h.hub);
   return { hubs: [...kept.filter(stays), ...fresh], dropped: kept.filter((h) => !stays(h)) };
 };
 

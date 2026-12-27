@@ -36,13 +36,13 @@ import { perfMark, perfOn, recordUiFrames, startJsFrameMeter } from "./src/openP
 import { watchUpdates } from "./src/appUpdateWatch";
 import { thisBuild, useNewBuild, watchNewBuild } from "./src/appBuildDevice";
 import { webSocketTransport } from "./src/hub/socket";
-import { afterForget, afterSignIn, endSession, revokeDropped, revokeOver, shownAfterSignIn, shownHub, signOutAll, SIGN_OUT_TRY_MS, type KeptHub, type SavedAccount } from "./src/cloud/account";
+import { afterForget, afterSignIn, endSession, revokeDropped, revokeOver, sameAccount, shownAfterSignIn, shownHub, signOutAll, SIGN_OUT_TRY_MS, type KeptHub, type SavedAccount } from "./src/cloud/account";
 import { builtCloudConfig } from "./src/cloud/config";
 import { cloudDomain } from "../desktop/src/shared/accounts";
 import { ASK_OWNER, NOT_IN_WORKSPACE, notInWords, WORKSPACE_DELETED } from "../desktop/src/shared/hub";
 import { isPhoneLink, parsePhoneLink } from "../desktop/src/shared/phoneLink";
 import { accountPreview, askedOn, deleteAccount } from "./src/accountDelete";
-import { noCloud, pairAgainTitle, pairLinkStep, refusedWords } from "./src/hub/pairLink";
+import { noCloud, pairAgainTitle, pairLinkStep, refusedWords, signInAgain } from "./src/hub/pairLink";
 import { HubMetaContext, HubStoreContext, SessionContext, useHubSelect, type ChatsParams, type HubMeta, type HubStore, type PairParams, type RootParams, type SettingsParams } from "./src/hubContext";
 import { pushDeps, setOpenHub, useTappedRoute } from "./src/notifications";
 import { NotifyAsk } from "./src/screens/NotifyAsk";
@@ -52,7 +52,7 @@ import { pinStoreFor, readAs, readStoreFor, sectionStoreFor, sharePrefs } from "
 import { sameHub } from "./src/devices";
 import { chatAt, type Route } from "./src/push";
 import { Chats, searchBar } from "./src/screens/Chats";
-import type { OnSignedIn } from "./src/screens/Cloud";
+import { useSignIn, type OnSignedIn } from "./src/screens/Cloud";
 import { backTo, infoOptions, manageScreens, newChatOptions, pushed, sheet } from "./src/screens/manage";
 import { parseShortcutLink, type ShortcutLink } from "./src/shortcutLink";
 import { alertStopped, openPreview } from "./src/preview";
@@ -204,11 +204,11 @@ export default function App() {
       setAccount(out.account);
       // A sign-in from Open on your phone's QR code has no session to end (an empty id).
       if (cloud !== null && before !== null && before.sessionId !== "" && before.sessionId !== out.account.sessionId) void endSession(fetch, cloud, before.sessionId);
-      const { hubs: list, dropped } = afterSignIn(hubs, out.teams);
+      const { hubs: list, dropped } = afterSignIn(hubs, out.teams, sameAccount(before, out.account));
       void revokeDropped((h) => revokeOver({ hub: h.hub, key: h.key, transport: webSocketTransport }), dropped);
       forgetPreviews(dropped.filter((h) => !list.some((k) => k.hub === h.hub)).map((h) => h.hub));
       setNote(undefined);
-      await show(shownAfterSignIn(list, out.picked), list);
+      await show(shownAfterSignIn(list, out.picked ?? out.teams.find((team) => team.ok)?.hub.hub), list);
     },
     [account, hubs, show],
   );
@@ -679,6 +679,14 @@ function Hub({ paired, hubs, account, onForget, onRefused, onShow, onSignedIn, o
     return { session, paired: shown, disconnect, forget: forgetHub, hubs, account, switchTo, signedIn, signOutCloud, previewCloudAccount, deleteCloudAccount };
   }, [session, paired, shown, hubs, account, onForget, onShow, onSignedIn, onSignedOut]);
 
+  // A workspace of the account whose key was refused, as when its company's sign-in is due: signing in is its way back,
+  // over the screens as they are, and says here why it didn't work.
+  const byAccount = paired.cloud === true && account !== null && cloud !== null;
+  const { start: signIn, note: signInNote } = useSignIn(meta.signedIn);
+  useEffect(() => {
+    if (signInNote !== null) Alert.alert("Couldn't Sign In", `${signInNote.message} ${signInNote.fix ?? ""}`.trim());
+  }, [signInNote]);
+
   // The screens, drawn again only for what they read themselves (through useHubSelect/useHub, the navigation's own).
   const screens = useMemo(
     () => (
@@ -718,11 +726,19 @@ function Hub({ paired, hubs, account, onForget, onRefused, onShow, onSignedIn, o
       return;
     }
     haptics.warning();
+    if (byAccount) {
+      const { title, words } = signInAgain(DEVICE, paired.hubName);
+      Alert.alert(title, words, [
+        { text: "Not Now", style: "cancel" },
+        { text: "Sign In", onPress: () => signIn() },
+      ]);
+      return;
+    }
     Alert.alert(pairAgainTitle(DEVICE), refusedWords(DEVICE, paired.hubName), [
       { text: "Not Now", style: "cancel" },
       { text: "Pair Again", onPress: () => onForget(`This ${DEVICE}'s key was refused: pair it again.`) },
     ]);
-  }, [refused, onForget, hubs, paired]);
+  }, [refused, onForget, hubs, paired, byAccount, signIn]);
 
   return (
     <SessionContext.Provider value={session}>

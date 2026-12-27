@@ -156,7 +156,7 @@ export type SigninOutcome = { readonly ok: true; readonly signin: SigninState } 
 /** The Agent connector's answer to a request (shared/connector.ts), or the workspace's refusal in its words. */
 export type ConnectorOutcome = { readonly ok: true; readonly answer: ConnectorAnswer } | { readonly ok: false; readonly failure: PairFailure };
 
-/** The page that adds and verifies an email domain opened in the browser, or the workspace's refusal in its words. */
+/** A page of the sign-in settings (an email domain's, the company's sign-in or its test) opened in the browser, or the workspace's refusal in its words. */
 export type SigninDomainOutcome = { readonly ok: true } | { readonly ok: false; readonly failure: PairFailure };
 
 /** The account deleted for good (`workspaces`: those deleted with it), and its workspaces gone from this app; or the cloud's refusal in its words (the only owner of a workspace with other members, the email typed isn't the account's). */

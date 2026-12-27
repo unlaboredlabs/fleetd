@@ -2,7 +2,8 @@
 // domain's page it opens in the browser, and the workspace's refusals in its own words. No WorkOS and no network.
 import { describe, expect, it } from "vitest";
 import type { KeyedTeam } from "./invites";
-import { openSigninDomain, readTeamSignin, setTeamSignin } from "./signin";
+import { readSignin } from "../../shared/signin";
+import { openSigninCompany, openSigninDomain, readTeamSignin, setTeamSignin } from "./signin";
 
 const TEAM: KeyedTeam = { origin: "https://acme.fleetd.dev", key: "fk_device_key", name: "acme" };
 
@@ -45,5 +46,39 @@ describe("a cloud workspace's sign-in", () => {
     const plain = standIn(() => ({ status: 200, body: { url: "http://setup.example.com" } }));
     expect(await openSigninDomain(plain.fetch, TEAM, open)).toMatchObject({ ok: false });
     expect(opened).toEqual(["https://setup.workos.com/portal/launch?secret=x"]);
+  });
+
+  it("opens the company sign-in's page and its test, and passes on why not", async () => {
+    const opened: string[] = [];
+    const open = (url: string) => {
+      opened.push(url);
+      return Promise.resolve();
+    };
+    const good = standIn((s) => ({ status: 200, body: { url: `https://accounts.fleetd.dev${new URL(s.url).pathname}` } }));
+    expect(await openSigninCompany(good.fetch, TEAM, "setup", open)).toEqual({ ok: true });
+    expect(await openSigninCompany(good.fetch, TEAM, "test", open)).toEqual({ ok: true });
+    expect(good.sent.map((s) => [s.method, s.url.replace(TEAM.origin, ""), s.body])).toEqual([
+      ["POST", "/accounts/v1/signin/company", {}],
+      ["POST", "/accounts/v1/signin/company/test", {}],
+    ]);
+    const off = standIn(() => ({ status: 403, body: { code: "company_signin_off", message: "It isn't switched on.", fix: "Write to support@fleetd.dev." } }));
+    expect(await openSigninCompany(off.fetch, TEAM, "setup", open)).toEqual({ ok: false, failure: { code: "company_signin_off", message: "It isn't switched on.", fix: "Write to support@fleetd.dev." } });
+    expect(opened).toHaveLength(2);
+  });
+});
+
+describe("the company's part of the answer", () => {
+  const company = { state: "connected", required: true, provider: "Okta", testedAt: "2026-12-27T10:00:00.000Z", webHours: 24, deviceDays: 7, outside: 2 };
+
+  it("reads the requirement beside it, and the rest of the page without it", () => {
+    const { required: _, ...rest } = company;
+    expect(readSignin({ ...STATE, require: null, company })).toEqual({ ...STATE, require: "company", company: rest });
+    expect(readSignin({ ...STATE, company: { state: "off", required: false } })).toEqual({
+      ...STATE,
+      company: { state: "off", provider: null, testedAt: null, webHours: 24, deviceDays: 7, outside: 0 },
+    });
+    // A state this app doesn't know, or none from an older cloud: the page as before it.
+    expect(readSignin({ ...STATE, company: { state: "paused" } })).toEqual(STATE);
+    expect(readSignin(STATE)).toEqual(STATE);
   });
 });

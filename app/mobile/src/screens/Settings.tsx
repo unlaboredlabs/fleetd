@@ -207,8 +207,9 @@ export function Settings() {
             </>
           )}
         </View>
-        {/* Refused (revoked on the workspace): its alert's Not Now leaves the way back here, as its Pair Again does. */}
-        {hub.phase === "refused" ? <ListRow title={pairAgainTitle(DEVICE)} onPress={() => forget()} chevron={false} /> : null}
+        {/* Refused (revoked on the workspace): its alert's Not Now leaves the way back here, as its Pair Again does. A
+            workspace of the account signed in here has Sign In Again under fleetd account instead. */}
+        {hub.phase === "refused" && !(paired.cloud === true && cloud !== null && account !== null) ? <ListRow title={pairAgainTitle(DEVICE)} onPress={() => forget()} chevron={false} /> : null}
         {disconnectShown(paired, cloud !== null && account !== null) ? <ListRow title="Disconnect" destructive onPress={disconnect} chevron={false} /> : null}
       </ListSection>
       <CloudSettings plain />

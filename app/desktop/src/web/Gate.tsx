@@ -1,5 +1,5 @@
 // What the web app shows before the app itself: Sign in when no one is (WorkOS's page by a navigation: Google, GitHub
-// or an email code), each invitation to answer, or why there's no team to open. In Get started's own look
+// or an email code), each invitation to answer, a workspace's own company sign-in when it is due again, or why there's no team to open. In Get started's own look
 // (screens/start): the bot and the title where that page has them, and under them one soft box holding the screen's
 // one thing to do, as that page's open step does, so signing in, joining and setting up read as one page.
 import { lazy, StrictMode, Suspense, useState, type ReactNode } from "react";
@@ -17,7 +17,7 @@ import { Text } from "../renderer/ui/text/Text";
 import { ThemeProvider } from "../renderer/ui/theme";
 import st from "../renderer/screens/start/start.module.css";
 import s from "./gate.module.css";
-import type { WebFailure, WebInvitation } from "./session";
+import type { WebFailure, WebInvitation, WebRenewal } from "./session";
 
 let gateRoot: Root | null = null;
 
@@ -50,6 +50,8 @@ export type GateView =
   | { readonly at: "signed-out"; readonly deleted?: true }
   | { readonly at: "failed"; readonly failure: WebFailure }
   | { readonly at: "invited"; readonly email: string; readonly invitations: readonly WebInvitation[]; readonly removed?: string }
+  /** `others`: the person has other workspaces to go on to. */
+  | { readonly at: "renew"; readonly team: WebRenewal; readonly others: boolean }
   | { readonly at: "no-team"; readonly email: string; readonly removed?: string };
 
 export interface GateActions {
@@ -61,6 +63,9 @@ export interface GateActions {
   readonly join: (invitation: WebInvitation) => Promise<WebFailure | null>;
   /** On to the app, with the invitations left for another time. */
   readonly later: () => void;
+  /** To a workspace's own company sign-in and back here, and on without that workspace for now. */
+  readonly renew: (team: WebRenewal) => void;
+  readonly renewLater: () => void;
   /** A team of the person's own (someone who came by an invitation has none); its refusal, or null once made. */
   readonly makeTeam: () => Promise<WebFailure | null>;
   readonly signOut: () => void;
@@ -137,6 +142,28 @@ export function Gate({ view, actions }: { view: GateView; actions: GateActions }
           <Button variant="primary" size="md" onClick={actions.retry}>
             Try again
           </Button>
+        </div>
+      </Stage>
+    );
+  }
+  if (view.at === "renew") {
+    return (
+      <Stage id="web.renew" bot="idle" title={`Sign in to ${view.team.name} again`} foot={<Report where="Signing in again through a company's sign-in" />}>
+        <Text strong>Your company asks for this now and then</Text>
+        <Text tone="quiet">You go on where you were, and nothing you wrote here is lost.</Text>
+        <div className={st.actions}>
+          <Button variant="primary" size="md" onClick={() => actions.renew(view.team)}>
+            Continue with your company's sign-in
+          </Button>
+          {view.others ? (
+            <Button size="md" variant="quiet" onClick={actions.renewLater}>
+              Not now
+            </Button>
+          ) : (
+            <Button size="md" variant="quiet" onClick={actions.signOut}>
+              Sign out
+            </Button>
+          )}
         </div>
       </Stage>
     );

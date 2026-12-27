@@ -24,7 +24,7 @@ import { handoffSignIn } from "../cloud/handoff";
 import { DEVICE } from "../device";
 import { invitationLine, invitationTitle, type PairFailure } from "../desktop";
 import { deviceName } from "../hub/deviceName";
-import { useHubMeta, useSession } from "../hubContext";
+import { useHubMeta, useHubSelect, useSession } from "../hubContext";
 import { COLUMN, shape, space, TOUCH, type, useTheme } from "../theme";
 import { useAnnounce } from "../ui/announce";
 import { Button } from "../ui/Button";
@@ -405,6 +405,9 @@ export function CloudSettings({ plain = false }: { plain?: boolean }) {
     );
   };
   const late = account === null ? [] : missed;
+  // The way back once this workspace's key was refused, for whom its alert's Not Now sent on.
+  const refused = useHubSelect((s) => s.hub.phase === "refused") && paired.cloud === true;
+  const why = [...(note === null ? [] : [note]), ...late.map((m) => m.failure)].map((f) => `${f.message} ${f.fix ?? ""}`.trim()).join(" ");
   return (
     <>
       {hubs.length < 2 ? null : (
@@ -424,7 +427,8 @@ export function CloudSettings({ plain = false }: { plain?: boolean }) {
           <ListRow title={busy ? "Signing In…" : "Sign In"} {...(busy ? {} : { onPress: () => start() })} chevron={false} />
         </ListSection>
       ) : (
-        <ListSection header="fleetd account" plain={plain} {...(late.length === 0 ? {} : { footer: late.map((m) => `${m.failure.message} ${m.failure.fix ?? ""}`.trim()).join(" ") })}>
+        <ListSection header="fleetd account" plain={plain} {...(why === "" ? {} : { footer: why })}>
+          {refused ? <ListRow title={busy ? "Signing In…" : `Sign In to ${paired.hubName} Again`} {...(busy ? {} : { onPress: () => start() })} chevron={false} /> : null}
           <ListRow title="Email" value={account.email} selectable />
           <ListRow title={leaving ? "Signing Out…" : "Sign Out"} destructive {...(leaving ? {} : { onPress: signOut })} chevron={false} />
           {/* Asked on one of the account's workspaces: with none on this phone, there is nowhere to ask. */}

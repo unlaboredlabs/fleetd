@@ -250,6 +250,7 @@ const api: FleetdApi = {
     signin: (hub) => ipcRenderer.invoke(IPC.cloudSignin, hub) as Promise<SigninOutcome>,
     signinSet: (hub, change) => ipcRenderer.invoke(IPC.cloudSigninSet, hub, change) as Promise<SigninOutcome>,
     signinDomain: (hub) => ipcRenderer.invoke(IPC.cloudSigninDomain, hub) as Promise<SigninDomainOutcome>,
+    signinCompany: (hub, page) => ipcRenderer.invoke(IPC.cloudSigninCompany, hub, page) as Promise<SigninDomainOutcome>,
     connector: (hub, request) => ipcRenderer.invoke(IPC.cloudConnector, hub, request) as Promise<ConnectorOutcome>,
     githubRepos: (hub) => ipcRenderer.invoke(IPC.cloudGithubRepos, hub) as Promise<GithubReposOutcome>,
     startLater: (hub) => ipcRenderer.invoke(IPC.cloudStartLater, hub) as Promise<void>,
