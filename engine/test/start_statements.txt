@@ -1,0 +1,16 @@
+BEGIN
+COMMIT
+LISTEN "fleetd_events"
+delete from instances where instance_id = $1
+delete from instances where name = $1 and (address = $2 or seen_at < now() - make_interval(secs => $3 ))
+delete from instances where seen_at < now() - make_interval(secs => $1 )
+insert into instances (instance_id, name, address, version, abilities) values ($1 , $2 , $3 , $4 , $5::TEXT[] ::text[]) on conflict (name) do nothing returning 1
+select c.relname as name from pg_class c join pg_roles r on r.oid = c.relowner where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p', 'v', 'm') and r.rolname = $1 order by c.relname
+select current_user as role
+select g.rolname as name from pg_auth_members m join pg_roles g on g.oid = m.roleid join pg_roles r on r.oid = m.member where r.rolname = $1 order by g.rolname
+select name from schema_migrations
+select rolsuper as super, rolbypassrls as bypass, rolcreaterole as roles, rolreplication as replication, has_schema_privilege(oid, 'public', 'CREATE') as create from pg_roles where rolname = $1
+select team_id from team_awake where until > now() union select null::uuid where false
+update instances set draining_teams = '{}' where instance_id = $1
+update instances set draining_teams = array(select null::uuid where false) where instance_id = $1
+with was as (select seen_at from instances where instance_id = $1 ) update instances set seen_at = now(), sockets = $2 where instance_id = $3 returning extract(epoch from now() - (select seen_at from was))::float8 as away
