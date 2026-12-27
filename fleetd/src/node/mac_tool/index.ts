@@ -399,7 +399,7 @@ export async function ended(node: Node, action: NodeAction): Promise<NodeActionR
   const tasks = action.tasks ?? [];
   const ciBuilds = action.ciBuilds ?? [];
   if (action.confirmed !== true) {
-    const readyTasks = await host(node).prepareEnded(tasks, Date.now(), ciBuilds);
+    const readyTasks = await host(node).prepareEnded(tasks, Date.now(), ciBuilds, action.leftBehind === true);
     const message = `the Mac checked ${tasks.length} ended tasks and ${ciBuilds.length} remote CI waits, ${readyTasks.length} folders ready for confirmation`;
     console.info(`${new Date().toISOString()} INFO ${message}`);
     return { id: action.id, ok: true, message, readyTasks };

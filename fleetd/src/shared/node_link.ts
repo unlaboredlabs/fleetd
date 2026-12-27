@@ -527,6 +527,8 @@ export type NodeAction = {
   /** `mac_ended`, to the agents' Mac: tasks that ended (done, failed or cancelled). */
   tasks?: string[];
   ciBuilds?: string[];
+  /** `mac_ended`: also name tasks not in `tasks` whose folder or programs are still there; the hub knows which ended. */
+  leftBehind?: true;
   /** The hub excluded tasks still waiting. Older hubs send unchecked lists, which the Mac ignores. */
   waitsChecked?: true;
   /** `mac_ended`: the hub rechecked this single task after the Mac returned `readyTasks`. */
