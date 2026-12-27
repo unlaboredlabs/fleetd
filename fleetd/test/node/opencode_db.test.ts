@@ -193,11 +193,11 @@ test("a picture whose base64 holds a secret's letters by chance stays as it is, 
     const masked = data.replaceAll("R42m", "***PIN***");
     expect(cleaned("none", data)).toEqual([message("none", masked), part("none", masked)]);
   }
-  // So is a name or a path that only starts like one, and a picture's type, whose data stays.
-  const named = (pin: string) => ({ files: [{ data: png, mime: "image/png", name: `SUQzDocumentExport${pin}20261227` }] });
+  // So is a name or a path that only starts like one, wherever it is, a copy of the picture beside it, and its type.
+  const named = (pin: string) => ({ text: png.replace("R42m", pin), files: [{ data: png, mime: "image/png", name: `SUQzDocumentExport${pin}20261227` }, { data: png, mime: "image/png", name: png.replace("R42m", pin) }] });
   const typed = (pin: string) => {
     const path = `/9j/projects/screenshots/${pin}/output`;
-    return { type: "tool", state: { input: { path }, content: [{ type: "file", uri: `data:image/x-${pin};base64,${png}`, mime: `image/x-${pin}` }, { type: "file", uri: path, mime: "image/png" }] } };
+    return { type: "tool", state: { input: { path, data: path, mime: "image/jpeg" }, content: [{ type: "file", uri: `data:image/x-${pin};base64,${png}`, mime: `image/x-${pin}` }, { type: "file", uri: path, mime: "image/png" }, { type: "text", text: path }] } };
   };
   expect(clean(named("R42m"), typed("R42m"))).toEqual([named("***PIN***"), typed("***PIN***")]);
 });

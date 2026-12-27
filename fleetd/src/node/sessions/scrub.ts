@@ -6,13 +6,19 @@
 import { Database } from "bun:sqlite";
 import { existsSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { Masker } from "../mask.ts";
+import { Masker, type PicturePlaces } from "../mask.ts";
 import { sessionFile } from "../runner/claude.ts";
 import * as opencodeDb from "../runner/opencode_db.ts";
 
+/** Where Grok 2.0.25 keeps a picture a tool answered, by table and column. Antigravity's databases have no such place. */
+const GROK_PICTURES: Readonly<Record<string, PicturePlaces>> = {
+  "cursorDiskKV.value": [["content", "*", "experimental_content", "*", "data"]],
+};
+
 /** Scrubs secrets in-place from every text and BLOB column of a SQLite database (e.g. Antigravity's `conversations/<conv>.db`),
- * preserving exact byte length in BLOBs so protobuf wire framing stays valid. */
-export function scrubSqliteDb(dbPath: string, masker: Masker): boolean {
+ * preserving exact byte length in BLOBs so protobuf wire framing stays valid. `pictures`: where it keeps pictures, by table
+ * and column. */
+export function scrubSqliteDb(dbPath: string, masker: Masker, pictures: Readonly<Record<string, PicturePlaces>> = {}): boolean {
   if (masker.empty) return false;
   let updated = false;
   try {
@@ -36,14 +42,14 @@ export function scrubSqliteDb(dbPath: string, masker: Masker): boolean {
               const v = r[col.name];
               const qCol = `"${col.name.replaceAll('"', '""')}"`;
               if (typeof v === "string" && masker.finds(v)) {
-                const masked = masker.cell(v);
+                const masked = masker.cell(v, pictures[`${name}.${col.name}`]);
                 if (masked !== v) {
                   db.query(`UPDATE ${qTable} SET ${qCol} = ? WHERE ${whereClause}`).run(masked, ...keyParams);
                   updated = true;
                 }
               } else if (v instanceof Uint8Array) {
                 const copy = new Uint8Array(v);
-                if (masker.maskBytesInPlace(copy)) {
+                if (masker.maskBytesInPlace(copy, pictures[`${name}.${col.name}`])) {
                   db.query(`UPDATE ${qTable} SET ${qCol} = ? WHERE ${whereClause}`).run(copy, ...keyParams);
                   updated = true;
                 }
@@ -136,7 +142,7 @@ export function scrubConversation(at: Conversation, secrets: [string, string][],
     }
   }
   for (const file of files) scrubTranscript(file, secrets, filled);
-  for (const db of dbs) if (existsSync(db)) scrubSqliteDb(db, maskerOf(secrets, filled));
+  for (const db of dbs) if (existsSync(db)) scrubSqliteDb(db, maskerOf(secrets, filled), "grok" in at ? GROK_PICTURES : {});
 }
 
 function maskLines(text: string, hit: (s: string) => boolean, masker: Masker): string {

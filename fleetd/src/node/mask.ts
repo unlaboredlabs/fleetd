@@ -364,10 +364,12 @@ const QUICK_RE_MAX_SOURCE = 65536;
  * fixed characters, as a path can, so it takes more of them. */
 const MEDIA =
   /^(?:data:[\w.+-]+\/[\w.+-]+;base64,)?((?:(?:iVBORw0KGgo|\/9j\/|R0lGOD|UklGR|JVBERi0|SUQz)[A-Za-z0-9+/]{24,}|\/\/[I-Po-v][A-Za-z0-9+/]{256,})={0,2})$/;
-/** The types of what `MEDIA` matches. */
-const MEDIA_TYPE = /^(?:image|audio)\/|^application\/pdf$/;
 /** A run this long doesn't turn up in base64 by chance: once in some 300 million pictures of 1 MB. */
 const NO_CHANCE = 8;
+
+/** Where a program keeps pictures in the JSON of one column's cells: the keys down to each, "*" for all in a list. Its
+ * base64 is there alone when the last key is `data`, and else in a `data:` address. */
+export type PicturePlaces = readonly (readonly string[])[];
 
 export class Masker {
   /** Each form and what it becomes, longest first. */
@@ -617,9 +619,9 @@ export class Masker {
     return this.#marked(text, this.#spans(text));
   }
 
-  /** `text` that a session's database keeps in one cell, JSON or not: as `text` masks it, but for its pictures. */
-  cell(text: string): string {
-    return this.#marked(text, this.#cellSpans(text));
+  /** One cell of a session's database: as `text` masks it, but for the pictures the program keeps at `pictures`. */
+  cell(text: string, pictures: PicturePlaces = []): string {
+    return this.#marked(text, this.#cellSpans(text, pictures));
   }
 
   #marked(text: string, spans: [start: number, end: number, shown: string][]): string {
@@ -636,13 +638,13 @@ export class Masker {
     return out.includes("PRIVATE KEY-----") ? out.replace(PRIVATE_KEY, HIDDEN) : out;
   }
 
-  /** Masks any secret spans in a binary/protobuf buffer, one cell of a session's database, in-place with `*` bytes of
-   * equal length so wire framing stays valid. */
-  maskBytesInPlace(buf: Uint8Array): boolean {
+  /** Masks any secret spans in a binary/protobuf buffer in-place with `*` bytes of equal length so wire framing stays valid;
+   * in one that is JSON, not the pictures at `pictures`. */
+  maskBytesInPlace(buf: Uint8Array, pictures: PicturePlaces = []): boolean {
     const latin = Buffer.from(buf.buffer, buf.byteOffset, buf.byteLength).toString("latin1");
     if (!this.finds(latin)) return false;
     let changed = false;
-    for (const [start, end] of this.#cellSpans(latin)) {
+    for (const [start, end] of this.#cellSpans(latin, pictures)) {
       buf.fill(0x2a, start, end);
       changed = true;
     }
@@ -671,31 +673,35 @@ export class Masker {
     return !this.finds(Buffer.from(media, "base64").toString("utf8"));
   }
 
-  /** `#spans` without those that a picture's base64 in the cell holds by chance. It counts as a picture only where the
-   * programs keep one: in a cell that is JSON, in an object that names a picture's type, as its `data` or as a `data:`
-   * address in its `uri`. */
-  #cellSpans(text: string): [start: number, end: number, shown: string][] {
+  /** `#spans` without those that the base64 of a picture at `pictures` holds by chance. */
+  #cellSpans(text: string, pictures: PicturePlaces): [start: number, end: number, shown: string][] {
     const spans = this.#spans(text);
-    if (spans.length === 0) return spans;
-    const pictures = new Set<string>();
-    const look = (value: unknown) => {
-      if (!value || typeof value !== "object") return;
-      const { data, uri, mime, mimeType } = value as Record<string, unknown>;
-      const picture = typeof uri === "string" && uri.startsWith("data:") ? uri : data;
-      if (typeof picture === "string" && MEDIA_TYPE.test(String(mime ?? mimeType)) && this.#byChance(picture)) pictures.add(picture);
-      for (const inner of Object.values(value)) look(inner);
-    };
+    if (spans.length === 0 || pictures.length === 0) return spans;
+    let blanked: string;
     try {
-      look(JSON.parse(text));
+      const cell = JSON.parse(text);
+      // Written back it must be the same text, or a place in the one is not that place in the other.
+      if (JSON.stringify(cell) !== text) return spans;
+      for (const place of pictures) this.#blank(cell, place);
+      blanked = JSON.stringify(cell);
     } catch {
       return spans;
     }
-    const whole: [start: number, end: number][] = [];
-    for (const picture of pictures) {
-      const base64 = picture.indexOf(",") + 1;
-      for (let at = text.indexOf(`"${picture}"`); at >= 0; at = text.indexOf(`"${picture}"`, at + 1)) whole.push([at + 1 + base64, at + 1 + picture.length]);
+    // What stands in a picture alone differs in every character.
+    return spans.filter(([start, end]) => text.slice(start, end).split("").some((c, i) => c === blanked[start + i]));
+  }
+
+  /** Puts as many spaces for the base64 of each picture at `place` in `value` whose every match is there by chance. */
+  #blank(value: any, [key, ...rest]: readonly string[]): void {
+    if (key === "*") {
+      if (Array.isArray(value)) for (const inner of value) this.#blank(inner, rest);
+      return;
     }
-    return spans.filter(([start, end]) => !whole.some(([from, to]) => start >= from && end <= to));
+    const at = value?.[key!];
+    if (rest.length > 0) return this.#blank(at, rest);
+    if (typeof at !== "string") return;
+    const base64 = at.indexOf(",") + 1;
+    if ((base64 > 0 || key === "data") && this.#byChance(at)) value[key!] = at.slice(0, base64) + " ".repeat(at.length - base64);
   }
 
   /** Every string in a JSON value, object keys included. */
