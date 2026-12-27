@@ -1,5 +1,5 @@
 // The grant checks handlers share, with the same words.
-import type { AgentKeyInfo as Caller, MachineId, Role } from "../../shared/contracts.ts";
+import { type AgentKeyInfo as Caller, type MachineId, OTHER_MEMBER, type PersonId, type Role } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
 import { allows } from "../auth/allows.ts";
@@ -36,3 +36,9 @@ export function requireRole(caller: Caller, role: Role, machine?: MachineId): vo
 
 /** Whether the key may read `machine`: the per-item filter for fleet-wide lists. */
 export const readable = (caller: Caller, machine: MachineId) => allows(caller, "read", machine);
+
+/** Refuses a message or file its app wrote for `by` when the key is anyone else's; one that names nobody goes as the key's. */
+export function requireWriter(caller: Pick<Caller, "person">, by: PersonId | undefined): void {
+  if (by === undefined || caller.person?.personId === by) return;
+  throw new ToolError("forbidden", "Another member wrote this, so it wasn't sent.", "Sign in as the member who wrote it, then send it again.", OTHER_MEMBER);
+}

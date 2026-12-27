@@ -57,7 +57,7 @@ function withFlow(o: { sleep?: (ms: number) => Promise<void> } = {}) {
     if (out.error) throw new Error(out.error.error?.message ?? out.error.message ?? out.error.kind);
     return out.output;
   };
-  return { ...t, launches, sends, call };
+  return { ...t, tools, launches, sends, call };
 }
 
 const human = caller("operate", true);
@@ -660,6 +660,25 @@ test("chat_send starts the lead with the message, then sends the next into its s
   const history = await call(caller("read"), "chat_history", { projectRef: PROJECT });
   expect(history.messages.map((m: { text: string }) => m.text)).toEqual(["add dark mode", "and a toggle"]);
   expect(history.moreBefore).toBe(false);
+  done();
+});
+
+test("a message its app wrote for another member is refused before anything is stored, and goes with the writer's new key", async () => {
+  const { call, tools, hub, launches, done } = withFlow();
+  const sam = { ...caller("operate", true, { personId: "p_samsamsa", name: "Sam" }), keyId: "key_sam" };
+  const kim = { ...caller("operate", true, { personId: "p_kimkimki", name: "Kim" }), keyId: "key_kim" };
+  const message = { projectRef: PROJECT, text: "Sam's words", clientRequestId: "c1", by: "p_samsamsa" };
+  // Kim signed in where Sam's message still waited; an agent key is nobody's.
+  for (const key of [kim, caller("operate")]) {
+    const refused = await tools.call(hub, key, "chat_send", { ...message, again: true });
+    expect("error" in refused && refused.error.kind === "tool" && refused.error.error).toMatchObject({ code: "forbidden", reason: "other_member" });
+  }
+  expect(launches).toEqual([]);
+  expect((await call(kim, "chat_history", { projectRef: PROJECT })).messages).toEqual([]);
+  // Sam's key is a new one since signing in again: it is the member that counts.
+  expect((await call({ ...sam, keyId: "key_sam_2" }, "chat_send", { ...message, again: true })).message).toMatchObject({ text: "Sam's words", person: { personId: "p_samsamsa" } });
+  // An older app names nobody: whoever holds the key wrote it.
+  expect((await call(kim, "chat_send", { projectRef: PROJECT, text: "Kim's words", clientRequestId: "c2" })).message).toMatchObject({ text: "Kim's words", person: { personId: "p_kimkimki" } });
   done();
 });
 

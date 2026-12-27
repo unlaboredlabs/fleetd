@@ -42,7 +42,7 @@ import {
 import { internalError, ToolError } from "../../shared/errors.ts";
 import { allows } from "../auth/index.ts";
 import type { Hub } from "../api/hub.ts";
-import { forbidden, isHuman, requireRole, whoOf } from "../api/grants.ts";
+import { forbidden, isHuman, requireRole, requireWriter, whoOf } from "../api/grants.ts";
 import { requireHuman } from "../api/refusals.ts";
 import type { Caller } from "../api/registry.ts";
 import { ExecutorError, executors } from "../executor/index.ts";
@@ -248,6 +248,7 @@ async function holds(path: string, at: number, piece: Uint8Array): Promise<boole
 /** `attachment_part`: one piece of a file, appended to its upload (a new one without an id). */
 export async function part(hub: Hub, caller: Caller, input: AttachmentPartInput): Promise<AttachmentPartOutput> {
   mayAttach(caller);
+  requireWriter(caller, input.by);
   const piece = decode(input.dataB64);
   if (input.uploadId === undefined) sweepUploads(hub);
   return pieces(hub).run(async () => {
@@ -329,6 +330,7 @@ async function headOf(source: Source, n = TEXT_HEAD): Promise<Uint8Array> {
 
 export async function put(hub: Hub, caller: Caller, input: AttachmentPutInput): Promise<AttachmentPutOutput> {
   mayAttach(caller);
+  requireWriter(caller, input.by);
   const last = decode(input.dataB64);
   const id = input.uploadId;
   if (id === undefined) return keep(hub, caller, { bytes: last }, input);

@@ -56,6 +56,17 @@ test("auth, ready, snapshot and calls", async () => {
   app.close();
 });
 
+test("ready names the member a device's key belongs to, and nobody for an agent key", async () => {
+  const { key, info } = hub.auth.keys.createKeyFor("Ada's laptop", all, "human", undefined);
+  const device = await authed(key);
+  expect(info.person?.personId).toBeString();
+  expect(device.ready.me).toBe(info.person!.personId);
+  device.app.close();
+  const agent = await authed(insertKey(hub.db, all, "no member"));
+  expect(agent.ready.me).toBeUndefined();
+  agent.app.close();
+});
+
 test("events stream from the cursor, then as they happen, only for machines the key reads", async () => {
   const before = append("devbox", "before");
   append("secret-box", "not for this key");

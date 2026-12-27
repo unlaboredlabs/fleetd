@@ -218,6 +218,27 @@ test("chat_file takes only a file the node reads in the caller's own directory; 
   expect(claimOwn(hub.db.conn, app, id)).toBe(true);
 });
 
+test("a file its app picked for another member is refused at every piece and the put, and nothing of it is stored", async () => {
+  const { hub } = rig();
+  const tools = new Registry();
+  registerAll(tools);
+  const [sam, kim] = ["p_samsamsa", "p_kimkimki"].map((personId) => ({ ...me, keyId: `key_${personId}`, person: { personId, name: personId } })) as [typeof me, typeof me];
+  const call = async (who: typeof me, tool: string, input: unknown) => {
+    const out = await tools.call(hub, who, tool, input);
+    return "output" in out ? (out.output as { uploadId?: string; attachmentId?: string }) : out.error.kind === "tool" ? out.error.error.reason : out.error.kind;
+  };
+  const by = "p_samsamsa";
+  const put = { name: "notes.txt", mime: "text/plain", dataB64: b64("notes"), by };
+  expect(await call(kim, "attachment_part", { dataB64: b64("no"), by })).toBe("other_member");
+  expect(await call(kim, "attachment_put", put)).toBe("other_member");
+  expect(hub.db.conn.query("SELECT (SELECT count(*) FROM attachments) + (SELECT count(*) FROM attachment_uploads) AS n").get()).toEqual({ n: 0 });
+  const started = (await call(sam, "attachment_part", { dataB64: b64("no"), by })) as { uploadId: string };
+  expect(await call(kim, "attachment_put", { ...put, uploadId: started.uploadId, dataB64: b64("tes") })).toBe("other_member");
+  expect(await call(sam, "attachment_put", { ...put, uploadId: started.uploadId, dataB64: b64("tes") })).toMatchObject({ attachmentId: "F1" });
+  // An older app names nobody.
+  expect(await call(kim, "attachment_put", { name: "a.txt", mime: "text/plain", dataB64: b64("hi") })).toMatchObject({ attachmentId: "F2" });
+});
+
 test("the tools go through the registry: input decoded, a key without operate everywhere refused", async () => {
   const { hub } = rig();
   const tools = new Registry();

@@ -107,6 +107,10 @@
               },
               "type": "array"
             },
+            "me": {
+              "$ref": "defs.json#/$defs/PersonId",
+              "description": "The person the key belongs to, whose messages this link sends (chat_send's `by`). Absent for an agent key, and from older hubs."
+            },
             "protocol": {
               "maximum": 9007199254740991,
               "minimum": 1,
@@ -488,6 +492,11 @@
         {
           "const": "not_now",
           "description": "A refusal that passes by itself in a moment (a busy workspace's limit for this minute, an update going on): the app keeps the message and sends it again.",
+          "type": "string"
+        },
+        {
+          "const": "other_member",
+          "description": "A message or file written by another member than the one whose key sends it: the app keeps it for its writer.",
           "type": "string"
         }
       ],

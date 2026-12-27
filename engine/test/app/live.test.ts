@@ -169,6 +169,12 @@ test("a workspace that limits no bot sends every app every event in order, and n
   }
 });
 
+test("ready names the member whose key it is, before any snapshot", async () => {
+  const [ann, bob] = [await open(app, service, t, annKey), await open(app, service, t, bobKey)];
+  expect(ann.frames[0]).toMatchObject({ t: "ready", me: ANN });
+  expect(bob.frames[0]).toMatchObject({ t: "ready", me: BOB });
+});
+
 test("access taken away while the app is open: the bot goes with one fresh snapshot, and its events stop", async () => {
   const [ann, bob] = [await open(app, service, t, annKey), await open(app, service, t, bobKey)];
   expect(projects(bob)).toEqual(["open", "secret"]);

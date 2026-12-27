@@ -3086,6 +3086,10 @@
     },
     "AttachmentPartInput": {
       "properties": {
+        "by": {
+          "$ref": "defs.json#/$defs/PersonId",
+          "description": "Who picked the file, as chat_send's `by`: every piece and the put carry it."
+        },
         "dataB64": {
           "description": "Standard base64.",
           "minLength": 1,
@@ -3132,6 +3136,10 @@
     },
     "AttachmentPutInput": {
       "properties": {
+        "by": {
+          "$ref": "defs.json#/$defs/PersonId",
+          "description": "Who picked the file, as chat_send's `by`: every piece and the put carry it."
+        },
         "dataB64": {
           "description": "Standard base64: the whole file, or with uploadId its last piece. At most 25 MiB decoded, all pieces together.",
           "minLength": 1,
@@ -6046,6 +6054,10 @@
           "maxItems": 20,
           "type": "array",
           "uniqueItems": true
+        },
+        "by": {
+          "$ref": "defs.json#/$defs/PersonId",
+          "description": "Who the app wrote this message for, as `ready` named them. A key of anyone else is refused (`other_member`) before anything is stored: signed in as someone else since, the app sends no message as them. Absent: whoever holds the key wrote it."
         },
         "client": {
           "$ref": "defs.json#/$defs/ChatClient",

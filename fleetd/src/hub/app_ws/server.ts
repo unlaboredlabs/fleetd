@@ -377,7 +377,7 @@ export class AppWs {
     conn.heldTime ||= features.includes(HELD_TIME);
     const deflate = !conn.deflate && features.includes(APP_DEFLATE);
     conn.deflate ||= deflate;
-    this.write(conn, JSON.stringify({ t: "ready", protocol: PROTOCOL_VERSION, version: VERSION, features: APP_FEATURES }));
+    this.write(conn, JSON.stringify({ t: "ready", protocol: PROTOCOL_VERSION, version: VERSION, features: APP_FEATURES, ...(caller.person ? { me: caller.person.personId } : {}) }));
     // `ready` goes as Text; everything after may come compressed.
     if (deflate) {
       conn.deflater = new Deflater();

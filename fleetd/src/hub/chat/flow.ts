@@ -26,7 +26,7 @@ import { type RunInfo, runActive } from "../../shared/sessions.ts";
 import { endedTurnInputs } from "../../shared/turn_inputs.ts";
 import { zone } from "../attention/index.ts";
 import { chipCatalog, chipError } from "../../shared/model_chips.ts";
-import { isHuman, requireRole } from "../api/grants.ts";
+import { isHuman, requireRole, requireWriter } from "../api/grants.ts";
 import { beforeHello } from "../projects/hello.ts";
 import { offered } from "../projects/picks.ts";
 import type { Hub } from "../api/hub.ts";
@@ -406,6 +406,7 @@ function writerOf(hub: Hub, caller: Caller, input: ChatSendInput): Writer {
  */
 export async function send(hub: Hub, caller: Caller, input: ChatSendInput): Promise<ChatSendOutput> {
   const r = input.projectRef;
+  requireWriter(caller, input.by);
   requireRole(caller, "operate", r.machineId);
   if (input.text === "" && !(input.attachments?.length ?? 0)) throw new ToolError("invalid", "text is empty: write something, or attach a file");
   const project = store(hub).projectGet(r);
