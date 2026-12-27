@@ -351,7 +351,8 @@ export async function startSession(program: string, given: string[], sessionId: 
     });
   });
   live = new Live(sessionId, child, marker, driver, monitors, cwd, env, onEvent);
-  return live.handle(!codex && !spec);
+  // Only a local Claude session gets the hook that reads the host's memory note.
+  return live.handle(!codex && !spec && env.IS_SANDBOX !== "1");
 }
 
 class Live {

@@ -9,7 +9,8 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
 import { dirname, join } from "node:path";
 import { FLEETD_PATH, fetched, hosted, parse, word } from "../../src/sandbox/providers/recipe.ts";
 import { TESTED } from "../../src/node/runner/claude_pins.ts";
-import { BOX_DIR, bootArgv, guestLauncher, secretFile, setBoxDir, stageArgv } from "../../src/node/sandbox/remote/bootstrap.ts";
+import { BOX_DIR, bootArgv, guestLauncher, guestService, secretFile, setBoxDir, stageArgv } from "../../src/node/sandbox/remote/bootstrap.ts";
+import { prepare, type BoxFs } from "../../src/node/sandbox/remote/box_files.ts";
 
 const root = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "fleetd-recipe-shell-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -128,6 +129,32 @@ describe("a box's start", () => {
 describe("a box whose image starts the guest", () => {
   const before = BOX_DIR;
   afterEach(() => setBoxDir(before));
+
+  test("the guest stays up when the kernel kills a command for memory", () => {
+    const unit = guestService({ keep: "/home/user/keep" }).split("'[Service]'")[1]!.split("'[Install]'")[0]!;
+    expect(unit).toContain("'OOMPolicy=continue'");
+  });
+
+  test.skipIf(process.platform !== "linux")("an older guest gets the policy once at session setup, without restarting", async () => {
+    setBoxDir(fresh());
+    const unit = join(BOX_DIR, "fleetd-guest.service");
+    writeFileSync(unit, "[Service]\nKillMode=process\n");
+    const commands: string[] = [];
+    const box: BoxFs = {
+      async run({ argv }) {
+        const sudo = 'sudo() { shift; if [ "$1" = install ]; then "$@"; else echo "$@"; fi; }';
+        const r = Bun.spawnSync(["sh", "-c", sudo + "\n" + argv[2]]);
+        commands.push(...r.stdout.toString().trim().split("\n").filter(Boolean));
+        return { exitCode: r.exitCode, timedOut: false, outputTail: r.stderr.toString() };
+      },
+      async write() { throw new Error("unexpected write"); },
+      async read() { throw new Error("unexpected read"); },
+    };
+    await prepare(box, []);
+    await prepare(box, []);
+    expect(commands).toEqual(["systemctl daemon-reload"]);
+    expect(readFileSync(`${unit}.d/oom.conf`, "utf8")).toBe("[Service]\nOOMPolicy=continue\n");
+  });
 
   /** A box's disks as a test's directories: BOX_DIR (cleared by a stop), the kept fleetd's, and the secret's own the
    * image made, and a stand-in fleetd that writes what it was started with. */

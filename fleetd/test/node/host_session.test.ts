@@ -169,6 +169,27 @@ class Fake {
 }
 
 
+test("a hosted session gets its memory notice even without a tool hook", async () => {
+  const id = "hosted-memory";
+  const log = join(root, "notice");
+  const old = { IS_SANDBOX: process.env.IS_SANDBOX, FLEETD_TASK_MONITORS: process.env.FLEETD_TASK_MONITORS };
+  process.env.IS_SANDBOX = "1";
+  delete process.env.FLEETD_TASK_MONITORS;
+  let session: Session | undefined;
+  try {
+    session = await startSession("/bin/sh", ["-c", 'cat > "$1"', "sh", log], id, marker(id), () => {});
+    session.tell("This computer ran out of memory.");
+    await until(() => Bun.file(log).size > 0, 2_000, "memory notice");
+    expect(readFileSync(log, "utf8")).toContain("This computer ran out of memory.");
+  } finally {
+    session?.close();
+    for (const [key, value] of Object.entries(old)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
 test.skipIf(process.platform !== "linux")("a crashed claude leaves no orphan behind", async () => {
   const fake = await new Fake().start("00000000-0000-4000-8000-0000000000a2", FAKE_CLAUDE);
   try {
