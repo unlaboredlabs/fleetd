@@ -223,17 +223,17 @@ test("a database cut short while it was made is made again", async () => {
 test("the program is taken only as pinned, moved in place whole, and needs no network once there", async () => {
   const dir = folder("program");
   mkdirSync(dir);
-  const jar = Bun.serve({ port: 0, fetch: () => new Response("not the build") });
+  const server = Bun.serve({ port: 0, fetch: () => new Response("not the build") });
   try {
-    const want = { ...build(), url: String(jar.url), dir: join(dir, "18") };
+    const want = { ...build(), url: String(server.url), dir: join(dir, "18") };
     await expect(postgres(want, quiet)).rejects.toThrow("isn't the pinned build");
     expect(readdirSync(dir)).toEqual([]);
     cpSync(build().dir, want.dir, { recursive: true });
-    await jar.stop(true);
+    await server.stop(true);
     expect(await postgres(want, quiet)).toBe(join(want.dir, "bin"));
     await expect(postgres({ ...want, dir: join(dir, "none") }, quiet)).rejects.toThrow("which is needed once");
   } finally {
-    await jar.stop(true);
+    await server.stop(true);
   }
   expect(() => build("win32-x64")).toThrow("only for Linux and macOS");
 });
