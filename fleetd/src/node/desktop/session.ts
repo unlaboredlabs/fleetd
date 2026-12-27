@@ -127,6 +127,8 @@ export class Session {
   /** The display's picture where it runs (Lent `picture`), while it serves: the live view's frames and the video's. */
   private picture: PictureRun | undefined;
   private readonly rtcReport: ((report: PeerReport) => void) | undefined;
+  /** The app's screen peers the picture was offered and hasn't said ended: what `closeRtcPeers` closes. */
+  private readonly rtcPeers = new Set<string>();
   /** The grabs as H.264 for the video where it takes them, and for watchers that decode it (a screen without a
    * stream of its own) while their link carries the video's rate; absent: JPEG only. */
   private readonly encoder: LiveEncoding | undefined;
@@ -591,8 +593,23 @@ export class Session {
   rtc(frame: BrowserRtcFrame): boolean {
     if (!this.picture) return false;
     const { sessionId: _id, ...rest } = frame;
+    if (frame.offer !== undefined) this.rtcPeers.add(frame.peer);
+    else this.rtcPeers.delete(frame.peer);
     this.picture.rtc(rest);
     return true;
+  }
+
+  /** Closes every screen peer the picture answers, one still being answered too: each by the hub's own close, which
+   * a picture of any release takes. */
+  closeRtcPeers(): void {
+    for (const peer of this.rtcPeers) this.picture?.rtc({ peer });
+    this.rtcPeers.clear();
+  }
+
+  /** What the picture says of a peer, on its way to the hub. */
+  private rtcSaid(report: PeerReport): void {
+    if (report.closed || report.error !== undefined) this.rtcPeers.delete(report.peer);
+    this.rtcReport?.(report);
   }
 
   /** The display's picture, read where it runs, while the session lives; the session reads the screen itself if it
@@ -602,7 +619,7 @@ export class Session {
     const kind: VideoKind = !video ? "none" : video.h264 ? "h264" : "jpeg";
     let run: PictureRun;
     try {
-      run = await this.lent!.picture!({ video: kind, session: this.id }, { live: (f) => this.pictured(f), video: (f) => this.videoFrame(f), rtc: (r) => this.rtcReport?.(r) });
+      run = await this.lent!.picture!({ video: kind, session: this.id }, { live: (f) => this.pictured(f), video: (f) => this.videoFrame(f), rtc: (r) => this.rtcSaid(r) });
     } catch (e) {
       if (this.closed) return;
       console.warn(`desktop ${this.id}: the screen is read from here: ${(e as Error).message}`);
@@ -616,6 +633,8 @@ export class Session {
     run.watch(this.watching());
     const why = await run.ended;
     this.picture = undefined;
+    // Its peers ended with it.
+    this.rtcPeers.clear();
     perf.relay(this.id, false);
     if (this.closed || why === undefined) return;
     console.warn(`desktop ${this.id}: the screen is read from here: ${why}`);
