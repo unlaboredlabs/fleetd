@@ -17,8 +17,8 @@ joins is who you invite.
 
 Everything is under **Settings › Workspace › People › Sign-in**.
 
-1. **Verify your email domain.** Press **Add domain** and add the DNS record it shows. Only emails of a verified
-   domain can use your company's sign-in.
+1. **Verify your email domain.** Press **Add domain** and add the DNS record it shows. If a domain is already listed,
+   the button is **Manage domains**. Only emails of a verified domain can use your company's sign-in.
 2. **Connect.** Under **Company sign-in**, press **Connect** and choose your provider. The page walks you through
    making the application there. fleetd reads each person's email and name. The setup page's address works for five
    minutes; if it ran out, come back and press **Connect** again, or **Continue setup** once you have begun.
@@ -62,6 +62,7 @@ It opens your workspace only. For other workspaces they have, they sign in the w
 An owner signs in with Google, GitHub or an emailed code and opens the same page. The button there opens the
 connection, to renew a certificate for example: **Manage** while it's connected, **Continue setup** if it stopped being
 active, **Connect** if it was removed. Once it's connected, **Test** shows whether it works again. If you need everyone
-in meanwhile, set **Sign in with** back to **Any method**.
+in meanwhile, set **Sign in with** back to **Any method**. Before you do, remove anyone who has left the company under
+**Settings › Workspace › People**, as someone removed only in your provider could sign in another way again.
 
 fleetd doesn't add or remove people from your provider's directory (SCIM), and roles are set in fleetd.
