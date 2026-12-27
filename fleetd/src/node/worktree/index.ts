@@ -221,8 +221,7 @@ export const ensure = (root: string, path: string, branch: string, start: string
     await shareCheckout(path, join(dirname(path), ".template"), git);
   });
 
-/** A detached worktree at `start`, for a read or review task. */
-export const ensureDetached = (root: string, path: string, start: string): Promise<void> =>
+const addDetached = (root: string, path: string, start: string): Promise<void> =>
   serial(root, async () => {
     const on = await worktreeBranch(root, path);
     if (on === null && existsSync(path)) return lock(root, path);
@@ -234,6 +233,25 @@ export const ensureDetached = (root: string, path: string, start: string): Promi
     await lock(root, path);
     await shareCheckout(path, join(dirname(path), ".template"), git);
   });
+
+/** A small fetch can unpack the commit before its trees and blobs. Git rolls back a failed checkout,
+ * so fetch just that commit outside the worktree queue, then try the same add once more. */
+export async function ensureDetached(root: string, path: string, start: string, token?: string): Promise<void> {
+  try {
+    await addDetached(root, path, start);
+  } catch (error) {
+    if (!(error instanceof GitError) || !/^(fatal: unable to read tree|error: unable to read sha1 file of) /m.test(error.message)) throw error;
+    if (!/^([a-f0-9]{40}|[a-f0-9]{64})$/.test(start)) throw error;
+    const r = await remote(root);
+    if (!r) throw error;
+    try {
+      await gitRemote(root, ["fetch", "--no-tags", "--no-write-fetch-head", "--refmap=", r, start], FETCH_TIMEOUT_MS, token);
+    } catch {
+      throw error;
+    }
+    await addDetached(root, path, start);
+  }
+}
 
 function entry(path: string) {
   try {
