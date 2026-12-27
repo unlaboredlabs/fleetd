@@ -229,6 +229,12 @@ test("the places from before they were kept are found from the work itself, and 
     select 'time ' || src_key as of from time_spans union all select 'repo ' || repo from metric_repos union all select 'hour ' || machine_id || '/' || project_id from time_project_hours order by 1`).map((row) => row.of));
   expect(await read(byPerson(bob))).toEqual(["hour cloud/folder-open", "hour cloud/open", "hour m1/open", "hour m1/site", "repo acme/gone", "repo acme/payroll", "repo acme/site", "time gone", "time open-away", "time open-away-chat", "time open-own", "time open-own-chat", "time open-repo", "time open-repo-chat"]);
   expect((await read(byPerson(ann))).length).toBe(9 + 4 + 15);
+  // The app's live updates and what it catches up on are read for everyone at once: an event there is held back too.
+  const got = (who: Viewer) => as(t, everything, async (tx) => {
+    const event = { seq: 1, type: "thread.completed", machineId: "m1", projectId: "whose", threadId: "whose" } as unknown as HubEvent;
+    return shows((await aboutBots(tx, [event])).get(1), (await hiddenFrom(tx, [who]))(who)!);
+  });
+  expect([await got(byPerson(bob)), await got(byPerson(ann))]).toEqual([false, true]);
   // Nothing is said of a place while every bot is seen.
   expect(await asTeam(db, t, async (tx) => (await tx<{ n: number }[]>`select count(*)::int as n from bot_places where team_id = ${t} and bot_project_id = ''`)[0]!.n)).toBe(2);
 });

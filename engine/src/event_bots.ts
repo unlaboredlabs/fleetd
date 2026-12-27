@@ -178,7 +178,8 @@ export async function aboutBots(tx: Tx, events: readonly HubEvent[]): Promise<Ma
     if (threads.has(i)) {
       // Whose thread it is, or, once nothing says, every bot that works or worked where it ran.
       const known = of("thread").size > 0 ? of("bot", "thread") : of("bot", "holder", "folder", "past");
-      if (known.size > 0) out.set(i, { all: known, any: new Set() });
+      // A place kept without its bot (`/`) is of one nobody can tell, and so is the event.
+      if (known.size > 0 && !known.has("/")) out.set(i, { all: known, any: new Set() });
       continue;
     }
     // A bot's own folder may hold another bot's checkout too: the event is the first one's. One of a bot that is gone
