@@ -28,7 +28,7 @@ export function caps(): PreviewCaps {
   try {
     given = previewCaps({ ...usual });
   } catch (error) {
-    console.error("previews: the usual caps hold, as asking for others failed:", error);
+    console.error(`previews: the usual caps hold, as asking for others failed: ${error instanceof Error ? error.message : String(error)}`);
   }
   const cap = (name: keyof PreviewCaps): number => {
     const own = given?.[name];
