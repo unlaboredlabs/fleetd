@@ -56,6 +56,18 @@ file_stamp() {
   }
 }
 
+# For the last copy, prefer a bounded direct read. Linux ext4 serializes
+# it with buffered writes. tmpfs ignores the flag. Always fall back to cp
+# if the system or file doesn't support the read.
+copy_file() {
+  local src=$1 dest=$2 attempt=$3 size=$4
+  if [[ $attempt == 20 && $dest == "$d/check" && $OSTYPE == linux* && $(stat -f -c %T "$src" 2>/dev/null) != tmpfs ]]; then
+    dd if="$src" of="$dest" bs=1M count=$((size / 1048576 + 1)) iflag=direct,nofollow,nonblock status=none 2>/dev/null && return 0
+    rm -f "$dest" || return 1
+  fi
+  cp -pP "$src" "$dest"
+}
+
 # A name may trade places with a link, vanish or return at any step.
 # Each retry checks the entry itself, then tries every kind of file again.
 stage_one() {
@@ -78,19 +90,7 @@ stage_one() {
     fi
     rm -f "$d/file" "$d/check"
     for copy in "$d/file" "$d/check"; do
-      # On the last try prefer a direct read for the second copy. Linux
-      # ext4 serializes it with buffered writes. Bound it even if a log grows.
-      if [[ $i == 20 && $copy == "$d/check" && $OSTYPE == linux* ]] && dd --version >/dev/null 2>&1; then
-        size=${before%% *}
-        if dd if="./$path" of="$copy" bs=1M count=$((size / 1048576 + 1)) iflag=direct,nofollow,nonblock status=none 2>"$d/error"; then
-          continue
-        fi
-        case $(<"$d/error") in
-          *": Invalid argument"|*": Operation not supported"|*": No such file or directory"|*": Too many levels of symbolic links") rm -f "$copy";;
-          *) cat "$d/error" >&2; exit 1;;
-        esac
-      fi
-      if ! cp -pP "./$path" "$copy" 2>"$d/error"; then
+      if ! copy_file "./$path" "$copy" "$i" "${before%% *}" 2>"$d/error"; then
         case $(<"$d/error") in
           *": No such file or directory"|*": Too many levels of symbolic links") continue 2;;
           *"cannot read symbolic link "*": Invalid argument"|"cp: readlink: "*": Invalid argument") continue 2;;

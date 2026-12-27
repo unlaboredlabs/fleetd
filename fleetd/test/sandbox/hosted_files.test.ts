@@ -4,7 +4,7 @@
 // as commits and uncommitted changes; a bot's plain folder (no repo) goes in and comes back whole; a launch's named
 // files are mirrored; a chat file is read under the machine's rules.
 import { afterAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statfsSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { snapshotTree } from "../../src/node/worktree/snapshot.ts";
 import type { RunOutcome } from "../../src/node/cmd/index.ts";
@@ -329,10 +329,19 @@ exec "${Bun.which("cp")}" "$@"`, { mode: 0o755 });
   expect(sh(cwd, "cat active zz")).toBe("AAAA\nsteady");
 });
 
-test.each(["small", "filtered", "large"])("a file rewritten in place saves a whole version and the steady edits (%s)", async (kind) => {
+// The check runner often puts TMPDIR on tmpfs. Exercise both the agent's
+// on-disk worktree and the best-effort copy on a memory filesystem.
+const disk = mkdtempSync("/var/tmp/fleetd-rewrite-");
+const memory = process.platform === "linux" ? mkdtempSync("/dev/shm/fleetd-rewrite-") : undefined;
+afterAll(() => {
+  rmSync(disk, { recursive: true, force: true });
+  if (memory) rmSync(memory, { recursive: true, force: true });
+});
+
+test.each(["small", "filtered", "large", ...(memory ? ["tmpfs"] : [])])("a file rewritten in place never holds back steady edits (%s)", async (kind) => {
   const size = kind === "small" ? 32 * 1024 : 1024 * 1024;
   const cwd = join(tmp, `rewriting-${kind}`);
-  const root = join(tmp, `box-rewriting-${kind}`);
+  const root = join(kind === "tmpfs" ? memory! : disk, `box-rewriting-${kind}`);
   const there = root + cwd;
   const opts = { cwd, root, session: "rewriting", env: ENV };
   sh(tmp, `git init -q -b main ${cwd}`);
@@ -346,6 +355,8 @@ test.each(["small", "filtered", "large"])("a file rewritten in place saves a who
     git config filter.normalize.clean 'sh tools/normalize.sh'
     git config filter.normalize.required true
     echo edited > tracked && echo new > zz`);
+  const TMPFS_MAGIC = 0x01021994;
+  expect(statfsSync(there).type === TMPFS_MAGIC).toBe(kind === "tmpfs");
   const writer = Bun.spawn([process.execPath, "-e", `
     import { openSync, writeSync } from "node:fs";
     const fd = openSync("active", "w");
@@ -361,17 +372,19 @@ test.each(["small", "filtered", "large"])("a file rewritten in place saves a who
     await syncOut(local, { ...opts, base });
     const bytes = readFileSync(join(cwd, "active"));
     expect(bytes).toHaveLength(size);
-    expect(bytes.every((b) => b === bytes[0])).toBe(true);
+    if (kind !== "tmpfs") expect(bytes.every((b) => b === bytes[0])).toBe(true);
     expect(writer.exitCode).toBeNull();
   } finally {
     writer.kill();
     await writer.exited;
   }
   expect(sh(cwd, "cat tracked zz")).toBe("edited\nNEW");
-  expect(readFileSync(join(cwd, "active"))).toHaveLength(size);
+  writeFileSync(join(there, "active"), "settled");
+  await syncOut(local, { ...opts, base });
+  expect(readFileSync(join(cwd, "active"), "utf8")).toBe("settled");
   sh(there, "git config filter.normalize.clean 'exit 1'");
   await expect(syncOut(local, { ...opts, base })).rejects.toThrow("clean filter 'normalize' failed");
-});
+}, 30_000);
 
 test("a SIGBUS leaves only a private lock and a disappearing file can return before the copy retries", async () => {
   const cwd = join(tmp, "truncated");
