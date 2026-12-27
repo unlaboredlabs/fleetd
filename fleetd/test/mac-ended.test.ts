@@ -182,7 +182,7 @@ test.skipIf(process.platform !== "linux")("an ended agent's server stays while a
   }
 }, 20_000);
 
-for (const [how, server] of [["on one address", "127.0.0.1"], ["on two addresses of this computer", "127.0.0.2"]]) {
+for (const [how, server, full] of [["on one address", "127.0.0.1"], ["on two addresses of this computer", "127.0.0.2"], ["while the disk takes no file", "127.0.0.1", true]] as const) {
   test.skipIf(process.platform !== "linux")(`two ended agents' jobs connected to each other ${how} stay for an hour, the client also when it just started, then both end`, async () => {
     const mac = testNode();
     const managed = host(mac.node);
@@ -199,6 +199,7 @@ for (const [how, server] of [["on one address", "127.0.0.1"], ["on two addresses
       await listing(managed, [Number(read(at("T1", "pid")))]);
       await job("T2", `await Bun.connect({ hostname: "${server}", port: ${read(at("T1", "port"))}, socket: { data() { void Bun.write("pid", String(process.pid)); }, close() { void Bun.write("closed", "yes"); } } })`);
       await until(() => read(at("T2", "pid")) !== "");
+      if (full) mkdirSync(join(managed.root, ".used-since"), { mode: 0o500 });
       const start = Date.now();
       const end = async (names: string[], after: number) => {
         for (const name of names) utimesSync(at(name, ".used"), 1, 1);

@@ -737,6 +737,8 @@ export class Host {
   programs: (() => Promise<Program[]>) | undefined;
   /** Programs an ended agent may have left that stay, as they may be someone else's or are in use, each logged once. */
   private readonly leftAlone = new Set<string>();
+  /** Since when a sweep finds something connected to each ended agent's programs, as their files say (`usedSince`). */
+  private readonly usedFrom = new Map<string, number>();
   inspectGradle = inspectMac;
   listOpenFiles = () => inspectMac(["/usr/sbin/lsof", "-nP", "-Fn0"]);
   /** Where a sweep that leaves the disk short of BUILD_ROOM notes what holds it (disk.ts `holdersPath`). */
@@ -827,6 +829,7 @@ export class Host {
       // Under the floor a plain `rm` needs no room, and is never a shell's from here on: its relay deletes only what is
       // in the agent's own folder. The shared caches' stays a cleanup job.
       const own = step.step === "run" && this.free() < FLOOR && !isCleanupCommand(step.args, this.cacheHome) ? plainRm(step) : undefined;
+      if (step.step === "sim_start" && step.id && !step.again && arrived.name) this.sims?.begin(arrived.name, step.id);
       // A simulator start that waits does so in its line, which makes room for the first in it (sims.ts).
       const waits = step.step === "sim_start" && step.wait === true;
       if (WRITES.has(step.step) && !own && !waits) await this.room(step);
@@ -965,6 +968,7 @@ export class Host {
         }
         return [
           await this.sims.start(agent, step.device, step.wait ?? false, screen, {
+            ...(step.id ? { id: step.id } : {}),
             ...(step.again ? { again: true } : {}),
             ...(step.person === undefined ? {} : { person: step.person }),
             ...(step.runtime === undefined ? {} : { runtime: step.runtime }),
@@ -1453,11 +1457,21 @@ export class Host {
     stay(unsure, "as it isn't certain the task started them and nobody else uses them");
     const used = inUse(all, ours);
     const since = this.usedSince(name);
-    if (used.length && !existsSync(since)) {
-      mkdirSync(dirname(since), { recursive: true });
-      writeFileSync(since, "");
+    if (used.length) {
+      // A full disk may refuse the file: the hour counts from here on all the same, and the file follows at a later sweep.
+      const from = this.usedFrom.get(name) ?? statSync(since, { throwIfNoEntry: false })?.mtimeMs ?? now;
+      this.usedFrom.set(name, from);
+      try {
+        mkdirSync(dirname(since), { recursive: true });
+        if (!existsSync(since)) {
+          writeFileSync(since, "");
+          utimesSync(since, from / 1000, from / 1000);
+        }
+      } catch (e) {
+        console.warn(`${new Date().toISOString()} WARN the Mac didn't note since when ended task ${name}'s programs are in use {"error":${JSON.stringify(String(e))}}`);
+      }
     }
-    if (used.length && now - statSync(since).mtimeMs < USED_GRACE) {
+    if (used.length && now - this.usedFrom.get(name)! < USED_GRACE) {
       stay(used, "for an hour at most, while another program is connected to them");
       return false;
     }
@@ -1465,7 +1479,10 @@ export class Host {
     if (!(await this.stopJobs(name))) return false;
     const left = ours.filter((p) => !jobs.has(p.group));
     const ended = await endPrograms(left, () => this.runningPrograms(), KILL_GRACE);
-    if (ended) rmSync(since, { force: true });
+    if (ended) {
+      rmSync(since, { force: true });
+      this.usedFrom.delete(name);
+    }
     if (!left.length) return ended;
     console.info(`${new Date().toISOString()} INFO the Mac ${ended ? "ended" : "couldn't end"} programs ended task ${name} left running: ${said(left)}`);
     return ended;

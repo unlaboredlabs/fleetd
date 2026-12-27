@@ -40,7 +40,7 @@ export type MacCall =
   | { step: "ps" }
   | { step: "kill"; job: number }
   | { step: "pull"; path: string; to?: string }
-  | { step: "sim_start"; device?: string; wait?: boolean; again?: boolean }
+  | { step: "sim_start"; device?: string; wait?: boolean; id?: string; again?: boolean }
   | { step: "sim_control"; control: ScreenControl; value?: string; to?: string }
   | { step: "sim_end" }
   | { step: "phone_start"; app?: string; wait?: boolean }
@@ -306,6 +306,7 @@ export class MacClient {
           step: "sim_start",
           ...(call.device ? { device: call.device } : {}),
           ...(call.wait ? { wait: true } : {}),
+          ...(call.id ? { id: call.id } : {}),
           ...(call.again ? { again: true } : {}),
         });
         if (done.step === "sim_start") {

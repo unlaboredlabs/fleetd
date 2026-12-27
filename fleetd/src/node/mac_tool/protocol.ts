@@ -33,8 +33,9 @@ export type Step =
   | { step: "kill"; job: number }
   | { step: "get"; path: string; offset: number; raw?: boolean }
   /** `device`: a device type of the agent's choosing; absent, the golden's. `wait`: none free, the agent joins the line
-   * (queue.ts) and hears its place; an older node sends none. `again`: the waiting command asks once more. */
-  | { step: "sim_start"; device?: string; wait?: boolean; again?: boolean; person?: string; runtime?: string }
+   * (queue.ts) and hears its place; an older node sends none. `id`: the `mac sim start` command's own, the same
+   * each time it asks, and `again` from its second time on; an older node sends neither. */
+  | { step: "sim_start"; device?: string; wait?: boolean; id?: string; again?: boolean; person?: string; runtime?: string }
   /** A device control on the agent's simulator (`mac sim rotate left`, …): `value` as screen_control's. */
   | { step: "sim_control"; control: ScreenControl; value?: string }
   | { step: "sim_end" }

@@ -94,7 +94,8 @@ const KEEPS_WAITING =
 
 async function simStart(device: string | undefined, wait: boolean): Promise<number> {
   const print = (text: string, to: "stdout" | "stderr") => new Promise<void>((r) => process[to].write(text, () => r()));
-  return printDone(await waitForSim((again) => call({ step: "sim_start", device: device ?? null, wait, again }, STEP_WAIT_MS), print));
+  const id = crypto.randomUUID();
+  return printDone(await waitForSim((again) => call({ step: "sim_start", device: device ?? null, wait, id, again }, STEP_WAIT_MS), print));
 }
 
 /** `mac sim start`'s simulator: asked for again every ASK_EVERY while it waits in the Mac's line. Each line on stdout

@@ -2,17 +2,18 @@
 // it, waits in order instead of being refused, has the Mac free what it can, and starts once there is room. Against a
 // stand-in for `simctl` and a disk whose free space the test sets, so none of it needs a Mac.
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { waitForSim } from "../src/cli/mac_tool.ts";
 import { agentsMac } from "../src/node/agents_mac/index.ts";
 import { binDir, entry, VERSION } from "../src/node/device/agent_device.ts";
 import { Simulators } from "../src/node/device/ios/index.ts";
-import { goldenPath } from "../src/node/device/ios/pool.ts";
+import { cloneHome, goldenPath, Lent } from "../src/node/device/ios/pool.ts";
 import { type Device, Simctl } from "../src/node/device/ios/simctl.ts";
+import { linePath } from "../src/node/device/ios/sims.ts";
 import { installWrapper, setDir } from "../src/node/device/ios/wrapper.ts";
 import { NodeBoxKey } from "../src/node/identity.ts";
-import { holdersPath, reserveMacDisk } from "../src/node/mac_tool/disk.ts";
+import { BOOT_ROOM, holdersPath, NoRoom, reserveMacDisk } from "../src/node/mac_tool/disk.ts";
 import { Host } from "../src/node/mac_tool/host.ts";
 import { host, startSims, stop } from "../src/node/mac_tool/index.ts";
 import { openAnswer, sealStep } from "../src/node/mac_tool/protocol.ts";
@@ -85,7 +86,8 @@ async function mac(disk: { free: () => number }, home?: string, booted?: FakeSim
     const [answer] = openAnswer(answerKey, result.sealed!)!;
     return (answer.done ?? answer.error) as any;
   };
-  const start = (t: string, wait = true, again = false) => send(t, { step: "sim_start", ...(wait ? { wait: true } : {}), ...(again ? { again: true } : {}) });
+  /** `as`: which `mac sim start` command asks, for the first time or `again`, and for which device. */
+  const start = (t: string, wait = true, as: { id?: string; again?: true; device?: string } = {}) => send(t, { step: "sim_start", ...(wait ? { wait: true } : {}), ...as });
   const end = (t: string) => send(t, { step: "sim_end" });
   /** `start` as the waiting command does it: asked again until it is theirs. */
   const until = async (t: string) => {
@@ -266,29 +268,101 @@ test("a cut-off or cut-short wait keeps its place while its command may still as
   expect(late.names(185_000 + GONE)).toEqual(["T2", "T3"]);
 });
 
-test("mac sim end ends the waiting command: it doesn't get in line again, a new one does", async () => {
+const IPAD = "iPad Pro 13-inch (M5)";
+
+// Where a `mac sim start` is as its agent runs `mac sim end`: waiting between two asks, being lent one (the Mac frees
+// room for it) or booting one, with and without --no-wait.
+for (const [state, wait] of [["waiting", true], ["being lent one", true], ["booting one", true], ["booting one", false]] as const) {
+  for (const next of ["ended", "ended and started again for another device"]) {
+    for (const restarted of [false, true]) {
+      test(`a mac sim start ${state}${wait ? "" : " with --no-wait"}, ${next}${restarted ? ", and the node restarted" : ""}: it is over and keeps no simulator`, async () => {
+        const before = state === "booting one" ? 40e9 : 23e9;
+        let free = before;
+        // The node before a restart is gone by the time there is room.
+        const m = await mac({ free: () => (restarted ? before : free) });
+        await ready(m);
+        const gate = Promise.withResolvers<void>();
+        const boots = (on: typeof m, first: Promise<void>) => {
+          on.simulators.lendType = async (device) => {
+            if (on.h.free() < BOOT_ROOM) throw new NoRoom("The Mac is short of disk space.", on.h.free(), BOOT_ROOM);
+            await (device === "iPhone 16" ? first : undefined);
+            const udid = crypto.randomUUID();
+            on.clones.there.set(udid, { udid, name: device, state: "Booted" } as Device);
+            return { lent: [new Lent(udid, cloneHome(on.home, udid), on.clones), `${device} on iOS 27.2`] };
+          };
+        };
+        boots(m, gate.promise);
+        const [old, other] = [{ id: "old", device: "iPhone 16" }, { id: "new", device: IPAD }];
+        if (state === "being lent one") m.h.makeSimRoom = () => gate.promise;
+        const first = m.start("T1", wait, old);
+        if (state === "waiting") expect(await first).toMatchObject({ step: "sim_queued", place: 1 });
+        else await waitFor(() => (state === "booting one" ? (m.sims as any).starting.size : (m.sims as any).making), 3_000, "the first ask");
+
+        expect(await m.end("T1")).toMatchObject({ step: "sim_end" });
+        const second = next === "ended" ? undefined : m.start("T1", true, other);
+        await Bun.sleep(10);
+        const now = restarted ? await mac({ free: () => free }, m.home, m.clones) : m;
+        if (restarted) {
+          await ready(now);
+          boots(now, Promise.resolve());
+        }
+        free = 40e9;
+        gate.resolve();
+        const answer = await first;
+        if (state !== "waiting") expect(answer.message).toContain("This mac sim start is over");
+        await second;
+        // The old command asks before the new one, and after it.
+        for (const at of [0, 1]) {
+          if (wait) expect((await now.start("T1", true, { ...old, again: true })).message).toContain("This mac sim start is over");
+          if (second && at === 0) expect(await now.start("T1", true, { ...other, again: true })).toMatchObject({ step: "sim_start", device: `${IPAD} on iOS 27.2` });
+        }
+        expect([...now.sims.held.values()].map((held) => held.device)).toEqual(second ? [`${IPAD} on iOS 27.2`] : []);
+        await waitFor(() => now.clones.there.size === now.sims.held.size, 3_000, "the cancelled one's simulator to go");
+      });
+    }
+  }
+}
+
+test("a mac sim start keeps its place through a restart, also one run again after a cut-off, and one whose answer was lost keeps its simulator", async () => {
   let free = 23e9;
   const m = await mac({ free: () => free });
   await ready(m);
-  expect((await m.start("T1")).step).toBe("sim_queued");
-  await m.start("T2");
-  await m.end("T1");
-  // Also when the line can't be written as it goes, and the Mac's fleetd restarts before the command asks again.
+  await m.start("T1", true, { id: "cut" });
+  await m.start("T1", true, { id: "run" });
+  await m.start("T2", true, { id: "two" });
+  free = 40e9;
+  const after = await mac({ free: () => free }, m.home, m.clones);
+  await ready(after);
+  expect(await after.start("T2", true, { id: "two", again: true })).toMatchObject({ place: 2 });
+  const got = async () => (await after.start("T1", true, { id: "run", again: true })).step === "sim_start";
+  for (let i = 0; i < 1000 && !(await got()); i++) await Bun.sleep(5);
+  expect([...after.sims.held.keys()]).toEqual(["T1"]);
+  const last = await mac({ free: () => free }, m.home, m.clones);
+  await ready(last);
+  expect(await last.start("T1", true, { id: "run", again: true })).toMatchObject({ step: "sim_start" });
+});
+
+test("a line that can't be written stays as it last was, and is written at the next sweep", async () => {
+  let free = 19e9;
+  const m = await mac({ free: () => free });
+  await ready(m);
+  await m.start("T1", true, { id: "one" });
+  await m.start("T2", true, { id: "two" });
+  free = 0;
   const full = spyOn(files, "writeAtomic").mockImplementation(() => {
     throw new Error("ENOSPC: no space left on device");
   });
   await m.end("T2");
   full.mockRestore();
-  free = 40e9;
-  const after = await mac({ free: () => free }, m.home, m.clones);
+  // While the node runs its memory counts, whatever the file says.
+  expect((await m.start("T2", true, { id: "two", again: true })).message).toContain("This mac sim start is over");
+  const kept = () => (JSON.parse(readFileSync(linePath(m.home), "utf8")) as { name: string }[]).map(({ name }) => name);
+  expect(kept()).toEqual(["T1", "T2"]);
+  const after = await mac({ free: () => 19e9 }, m.home, m.clones);
   await ready(after);
-  for (const each of [m, after]) {
-    expect((await each.start("T1", true, true)).message).toContain("You are no longer in line");
-    expect((await each.start("T2", true, true)).message).toContain("You are no longer in line");
-    expect(each.sims.queue.names(Date.now())).toEqual([]);
-  }
-  expect(after.sims.held.size).toBe(0);
-  await after.until("T1");
+  expect(await after.start("T1", true, { id: "one", again: true })).toMatchObject({ step: "sim_queued", place: 1 });
+  await m.sims.enforce();
+  expect(kept()).toEqual(["T1"]);
 });
 
 test("on a full disk an agent new to the Mac gets in line before its folder is made", async () => {
@@ -298,13 +372,13 @@ test("on a full disk an agent new to the Mac gets in line before its folder is m
   // Nothing can be written there.
   rmSync(m.h.root, { recursive: true, force: true });
   writeFileSync(m.h.root, "");
-  expect(await m.start("T1")).toMatchObject({ step: "sim_queued", place: 1, reason: "room" });
+  expect(await m.start("T1", true, { id: "one" })).toMatchObject({ step: "sim_queued", place: 1, reason: "room" });
   expect(await m.start("T2")).toMatchObject({ step: "sim_queued", place: 2, reason: "room" });
   // It can leave too.
   expect(await m.end("T1")).toMatchObject({ step: "sim_end" });
   rmSync(m.h.root);
   free = 40e9;
-  expect((await m.start("T1", true, true)).message).toContain("You are no longer in line");
+  expect((await m.start("T1", true, { id: "one", again: true })).message).toContain("This mac sim start is over");
   await m.until("T2");
 });
 

@@ -37,7 +37,8 @@ export class Queue {
     }
   }
 
-  private changed(now = Date.now()): void {
+  /** Has the line written down (`keep`). */
+  changed(now = Date.now()): void {
     this.keptAt = now;
     this.keep(this.waiting.map(([name, asked]) => ({ name, asked, ...(this.people.has(name) ? { person: true as const } : {}) })));
   }
