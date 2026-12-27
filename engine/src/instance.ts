@@ -85,6 +85,8 @@ export const PEER_TIMEOUT_MS = 2_000;
  * usually leaves them, so a longer wait would have no one to answer.
  */
 const ANSWER_MS = 28_000;
+/** Alone, leave time for a client's first packet to be retransmitted without spending the service manager's whole stop timeout. */
+const FIRST_BODY_BYTE_MS = 2_000;
 /** GET /version reads the instances' rows at most this often. */
 const VERSION_KEPT_MS = 10_000;
 /**
@@ -801,7 +803,7 @@ export async function start(config: Config, options: Options): Promise<Instance>
     console.log(`drained ${all.length} sockets (${links} machine links, ${all.length - links - probe} app, ${probe} probe) in ${Math.round(performance.now() - at)} ms`);
     // The requests under way are answered first: cut, a press that ran would read as failed, and nothing could tell that
     // it ran, so nothing may send it again.
-    await front?.stop(ANSWER_MS);
+    await front?.stop(ANSWER_MS, options.alone ? FIRST_BODY_BYTE_MS : undefined);
     await http?.stop(true);
     await peers?.stop(true);
     await listener?.close().catch((error) => complain("listen", error));
