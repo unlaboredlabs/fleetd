@@ -391,3 +391,103 @@ test("a picture left out because a request held too many is back in the next one
     provider.stop(true);
   }
 });
+
+/** A provider that notes which pictures of each request it gets ("x-x": the second one is words) and how many bytes. */
+function pictureProvider(refuse: (parts: any[], bytes: number) => Response | undefined) {
+  const received: string[] = [];
+  let text = "";
+  const server = Bun.serve({
+    hostname: "127.0.0.1", port: 0, maxRequestBodySize: 512 * 1024 * 1024,
+    async fetch(request) {
+      text = await request.text();
+      const parts: any[] = (JSON.parse(text) as any).input[0].content;
+      received.push(parts.map((part) => (part.image_url ? "x" : "-")).join(""));
+      return refuse(parts, Buffer.byteLength(text)) ?? new Response("ok");
+    },
+  });
+  return {
+    async ask(relay: { url: string }, content: unknown[]) {
+      received.length = 0;
+      const body = JSON.stringify({ model, input: [{ type: "message", role: "user", content }] });
+      const answer = await fetch(`${relay.url}/responses`, { method: "POST", body });
+      return { status: answer.status, received: [...received], same: text === body };
+    },
+    relay: (hosted = false) => startKeyRelay(server.url.href, "fixture-key", undefined, hosted ? { ...launch("http://127.0.0.1"), hostedRelay: true } : undefined),
+    stop: () => server.stop(true),
+  };
+}
+const pictureOf = (size: number, fill = size % 251) => ({ type: "input_image", image_url: `data:image/png;base64,${Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), Buffer.alloc(size, fill)]).toString("base64")}` });
+
+test("a request over the 64 MiB of the service's relay goes out without its oldest pictures, the same ones each time", async () => {
+  const mb = 750_000; // 1 MB once written as base64.
+  const limit = 64 * 1024 * 1024;
+  const provider = pictureProvider((_, bytes) => (bytes > limit ? new Response(null, { status: 413 }) : undefined));
+  const relay = provider.relay(true);
+  const history = (count: number) => Array.from({ length: count }, (_, i) => pictureOf(8 * mb + 3 * i));
+  try {
+    expect((await provider.ask(relay, history(8))).received).toEqual(["xxxxxxxx"]);
+    // Cut to well below the limit: the next ones need no other cut, and the start of the history stays the same.
+    expect((await provider.ask(relay, history(9))).received).toEqual(["---xxxxxx"]);
+    expect((await provider.ask(relay, history(10))).received).toEqual(["---xxxxxxx"]);
+    expect((await provider.ask(relay, history(11))).received).toEqual(["-----xxxxxx"]);
+    // Of one picture that is there several times, only as many copies go as it takes.
+    expect((await provider.ask(relay, Array(5).fill(pictureOf(16 * mb)))).received).toEqual(["--xxx"]);
+    // The newest one stays if it fits, and past Bun's own 128 MiB a request gets through too.
+    expect((await provider.ask(relay, [pictureOf(8 * mb), pictureOf(60 * mb)])).received).toEqual(["-x"]);
+    expect((await provider.ask(relay, [...history(18), { type: "input_text", text: "go on" }])).received.at(-1)).toEndWith("xxxxxx-");
+    expect((await provider.ask(relay, [pictureOf(70 * mb)])).received).toEqual(["-"]);
+  } finally {
+    relay.stop();
+    provider.stop();
+  }
+}, 20_000);
+
+test("a refusal for a size or a count sets no limit for later requests, and keeps every copy it can", async () => {
+  let refuse: Parameters<typeof pictureProvider>[0] = () => undefined;
+  const provider = pictureProvider((parts, bytes) => refuse(parts, bytes));
+  const large = (part: any) => part.image_url?.length > 13_000;
+  try {
+    // A 413 may say nothing of pictures: the largest goes, for this request only.
+    for (const [status, message] of [[413, ""], [413, "The image is too large"], [400, "Image has too many pixels"]] as const) {
+      refuse = (parts) => (parts.some(large) ? Response.json({ error: { message } }, { status }) : undefined);
+      const relay = provider.relay();
+      for (const more of [[], [9000, 9003], [9000, 9003, 9006], [9000, 9003, 9006, 9009]]) {
+        const all = "x".repeat(more.length);
+        const { status, received } = await provider.ask(relay, [10_000, ...more].map((size) => pictureOf(size)));
+        expect(status).toBe(200);
+        expect(received.at(-1)).toBe(`-${all}`);
+      }
+      relay.stop();
+    }
+    // Of a picture that is there twice, one stays when there is room for one.
+    for (const [status, message] of [[413, ""], [413, "Total size of all images exceeds request size limit"], [400, "Too many image inputs. Limit is 1 per request."]] as const) {
+      refuse = (parts) => (parts.filter((part) => part.image_url).length > 1 ? Response.json({ error: { message } }, { status }) : undefined);
+      const relay = provider.relay();
+      for (let turn = 0; turn < 2; turn++) expect((await provider.ask(relay, [pictureOf(100), pictureOf(100)])).received.map((parts) => parts.replaceAll("-", ""))).toEqual(["xx", "x"]);
+      expect((await provider.ask(relay, [pictureOf(100)])).received).toEqual(["x"]);
+      relay.stop();
+    }
+    // After a refusal that names one, the guesses go one by one again.
+    refuse = (parts) => {
+      const count = parts.filter((part) => part.image_url).length;
+      if (count > 3) return new Response(null, { status: 413 });
+      if (large(parts[0])) return Response.json({ error: { message: "Invalid image", param: "input[0].content[0].image_url" } }, { status: 400 });
+      return count > 1 ? Response.json({ error: { message: "Too many images. Limit is 1." } }, { status: 400 }) : undefined;
+    };
+    const named = provider.relay();
+    const { received } = await provider.ask(named, [pictureOf(10_000), ...Array(10).fill(pictureOf(10_003))]);
+    expect(received.slice(-3).map((parts) => parts.replaceAll("-", ""))).toEqual(["xxx", "xx", "x"]);
+    named.stop();
+    // One that is accepted goes out byte for byte.
+    refuse = () => undefined;
+    const relay = provider.relay();
+    expect(await provider.ask(relay, [{ type: "input_text", text: "look" }, pictureOf(100), pictureOf(100), pictureOf(5000)])).toEqual({ status: 200, received: ["-xxx"], same: true });
+    // With nothing left to leave out, the refusal goes back.
+    refuse = () => new Response(null, { status: 413 });
+    expect(await provider.ask(relay, [pictureOf(100), pictureOf(103)])).toMatchObject({ status: 413, received: ["xx", "x-", "--"] });
+    expect(await provider.ask(relay, [])).toMatchObject({ status: 413, received: [""] });
+    relay.stop();
+  } finally {
+    provider.stop();
+  }
+});

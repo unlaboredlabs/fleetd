@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { RequestMasker } from "../../mask_output.ts";
-import { refusedPictures, withoutBrokenMedia } from "../codex_media.ts";
+import { pictures, refusedPictures, withoutBrokenMedia } from "../codex_media.ts";
 import { tagUserAgent } from "../usage_tags.ts";
 import { chatgptTokens, AUTH_ENV, CODEX_RESPONSES_URL, type CodexSpec, DEFAULT_ENDPOINT, endpointProblem, KEY_MISSING_TEXT, SIGNIN_FILE, SIGNIN_MISSING_TEXT, SIGNIN_TEXT } from "../codex_spec.ts";
 
@@ -62,6 +62,27 @@ export function sanitized(body: ReadableStream<Uint8Array> | null, redact: (text
   }));
 }
 
+/** The largest request the service's own relay takes (fleetd-cloud's src/hosted/codex_relay.ts). */
+const HOSTED_LIMIT = 64 * 1024 * 1024;
+const CUT = HOSTED_LIMIT / 4;
+
+/** The oldest pictures to leave out of a request of `size` bytes so that it fits. Always a multiple of CUT, so later
+ * requests leave out the same ones until the next, and the cached part of the prompt stays the same. The newest one
+ * goes only if it must. */
+function overHostedLimit(input: unknown, size: number): unknown[] {
+  const over = size - HOSTED_LIMIT;
+  const out: unknown[] = [];
+  if (over <= 0) return out;
+  const all = pictures(input);
+  const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+  for (let freed = 0; out.length < all.length && (freed < over || (freed < Math.ceil(over / CUT) * CUT && out.length < all.length - 1)); ) {
+    const picture = all[out.length]!;
+    out.push(picture);
+    freed += bytes(picture) - bytes(withoutBrokenMedia(picture, new Set([picture])));
+  }
+  return out;
+}
+
 export function startKeyRelay(target: string, auth: string | (() => Credentials | undefined), masker?: RequestMasker, spec?: CodexSpec, tags?: string): Relay {
   const base = target.replace(/\/+$/, "");
   const prefix = `/${randomBytes(24).toString("hex")}`;
@@ -74,6 +95,8 @@ export function startKeyRelay(target: string, auth: string | (() => Credentials 
     hostname: "127.0.0.1",
     port: 0,
     idleTimeout: 0,
+    // A session's pictures can pass Bun's own 128 MiB: one is made smaller below.
+    maxRequestBodySize: 512 * 1024 * 1024,
     async fetch(request) {
       const path = new URL(request.url).pathname;
       if (request.method !== "POST" || path !== `${prefix}/responses`) return new Response("not found", { status: 404 });
@@ -107,6 +130,14 @@ export function startKeyRelay(target: string, auth: string | (() => Credentials 
       const masked = current && !current.empty ? current.jsonValue(body) : body;
       let input = withoutBrokenMedia(masked.input, refused);
       let text = JSON.stringify({ ...masked, input });
+      const left = new Set<unknown>(refused);
+      // The service refuses a larger one before it has read it, which here is often only a lost link.
+      const cut = spec?.hostedRelay ? overHostedLimit(input, Buffer.byteLength(text)) : [];
+      if (cut.length) {
+        for (const picture of cut) left.add(picture);
+        input = withoutBrokenMedia(masked.input, left);
+        text = JSON.stringify({ ...masked, input });
+      }
       const post = () => fetch(`${base}/responses`, {
         method: "POST", headers, body: text, redirect: "manual", signal: request.signal,
         ...(spec?.hostedRelay ? { timeout: 35 * 60_000 } : {}),
@@ -131,18 +162,19 @@ export function startKeyRelay(target: string, auth: string | (() => Credentials 
         }
         // A good picture can still be over a limit of the provider's own. Each round leaves out one more, and after
         // 8 guesses twice as many as the round before, so this ends soon. A guess is left out of this request only.
-        const left = new Set(refused);
         let guesses = 0;
         let last: (number | bigint)[] = [];
         while ([400, 413, 422].includes(answer.status)) {
-          const { urls, named } = refusedPictures(await answer.clone().text(), input);
-          if (!urls.length) break;
-          const likeliest = urls.map((url) => Bun.hash(url)).sort((a, b) => suspects.indexOf(a) - suspects.indexOf(b));
-          last = likeliest.slice(-(named ? 1 : 2 ** Math.max(0, ++guesses - 8)));
-          for (const picture of last) {
-            left.add(picture);
-            if (named) refused.add(picture);
-          }
+          const { likeliest, named } = refusedPictures(answer.status, await answer.clone().text(), input);
+          if (!likeliest.length) break;
+          const hashes = new Map(likeliest.map((picture) => [picture, Bun.hash(picture.image_url)]));
+          likeliest.sort((a, b) => suspects.indexOf(hashes.get(a)!) - suspects.indexOf(hashes.get(b)!));
+          guesses = named ? 0 : guesses + 1;
+          const out = likeliest.slice(-(2 ** Math.max(0, guesses - 8)));
+          last = [...new Set(out.map((picture) => hashes.get(picture)!))];
+          // Of a guess each copy goes by itself, as a limit on the whole request may leave room for another.
+          for (const picture of out) left.add(named ? hashes.get(picture)! : picture);
+          if (named) refused.add(last[0]!);
           input = withoutBrokenMedia(masked.input, left);
           text = JSON.stringify({ ...masked, input });
           if (spec?.hostedRelay) headers.set("x-fleetd-relay-id", crypto.randomUUID());
