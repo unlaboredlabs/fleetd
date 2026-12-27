@@ -10,7 +10,17 @@ export type Refusal = { message: string; fix: string };
 
 const GREEN = ["success", "neutral", "skipped"];
 
-export const isRed = (run: CheckRun) => run.status === "completed" && !GREEN.includes(run.conclusion ?? "");
+export const isRed = (run: CheckRun) => run.status === "completed" && (run.must_pass ? run.conclusion !== "success" : !GREEN.includes(run.conclusion ?? ""));
+
+/**
+ * `runs`, each that the repo's `settings` list under `mustPass` marked so: skipped, neutral or cancelled is no pass of
+ * it. `skipped`: the checks a batch skips by design, proven on each PR's own head instead, so not marked on the batch's.
+ */
+export function mustPassed(runs: CheckRun[], settings: TrainSettings | undefined, skipped: string[] = []): CheckRun[] {
+  const names = settings?.mustPass ?? [];
+  if (names.length === 0) return runs;
+  return runs.map((r) => (names.includes(r.name) && !skipped.includes(r.name) ? { ...r, must_pass: true } : r));
+}
 
 export type Checks = { kind: "none" } | { kind: "pending" } | { kind: "green" } | { kind: "red"; runs: CheckRun[] };
 
@@ -44,15 +54,15 @@ export class Fast {
 }
 
 /**
- * The runs of `runs` the train waits on: those in the fast set, a cancelled one that is not required left out, and
- * any other that already failed, or did before it was asked for again, unless it is left for after the merge. An empty
+ * The runs of `runs` the train waits on: those in the fast set, a cancelled one that is not required (nor must pass) left
+ * out, and any other that already failed, or did before it was asked for again, unless it is left for after the merge. An empty
  * fast set is judged by every check; `fast` undefined when the base's rules or the repo's settings can't be read: every check.
  */
 export function gated(runs: CheckRun[], fast: Fast | undefined): CheckRun[] {
   if (!fast || fast.set.length === 0) return [...runs];
   const cancelled = (r: CheckRun) => r.conclusion === "cancelled";
   return runs.filter((r) =>
-    fast.holds(r.name) ? !cancelled(r) || fast.required.includes(r.name) : (isRed(r) || r.asked_again === true) && !cancelled(r) && !afterMergeOnly(fast.settings, r.name),
+    fast.holds(r.name) ? !cancelled(r) || r.must_pass === true || fast.required.includes(r.name) : (isRed(r) || r.asked_again === true) && !cancelled(r) && !afterMergeOnly(fast.settings, r.name),
   );
 }
 

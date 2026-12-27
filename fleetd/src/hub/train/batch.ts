@@ -16,7 +16,7 @@ import { fixesFirst, fixesRed } from "./red_fix.ts";
 import { DRAFT, errorText, WAIT_CI, WAIT_OWN_RED, WAITING } from "./records.ts";
 import { conflicted, earlyMigration, REGENERATING } from "./regen.ts";
 import { restack, waitingForBase } from "./restack.ts";
-import { Fast, isRed, short, statusRuns } from "./rules.ts";
+import { Fast, isRed, mustPassed, short, statusRuns } from "./rules.ts";
 import type { Between, Train } from "./service.ts";
 import { rerunStale } from "./stale.ts";
 import { notRun, stallWhy, timeAlone } from "./stall.ts";
@@ -82,7 +82,7 @@ function ownVerdict(runs: CheckRun[], statuses: CommitStatus[], fast: Fast | und
 function ownJudged(runs: CheckRun[], fast: Fast | undefined, batch: string[]): CheckRun[] {
   const cancelled = (r: CheckRun) => r.conclusion === "cancelled";
   const skippedByBatch = (r: CheckRun) => batch.some((n) => next.gatedName(n, r.name));
-  if (fast && fast.set.length > 0) return runs.filter((r) => skippedByBatch(r) || (fast.holds(r.name) && !cancelled(r)));
+  if (fast && fast.set.length > 0) return runs.filter((r) => skippedByBatch(r) || (fast.holds(r.name) && (!cancelled(r) || r.must_pass === true)));
   return fast ? runs.filter((r) => skippedByBatch(r) || !cancelled(r)) : runs;
 }
 
@@ -359,14 +359,16 @@ export async function ownCiRed(t: Train, repo: string, change: Change, base: str
   const sha = change.headSha;
   const skipWhy = await next.rerunCancelledSkips(t, repo, sha, runs, workflows.batch);
   if (skipWhy !== undefined) return { why: skipWhy, red: [] };
-  runs = next.provenRuns(runs, workflows.batch);
+  const settings = await t.knownSettings(repo, base);
+  runs = mustPassed(next.provenRuns(runs, workflows.batch), settings);
   const batch = next.batchNames(workflows);
-  // A check of the fast set whose job its tree doesn't define can't run on its head: the batch's CI decides it.
+  // A check of the fast set whose job its tree doesn't define can't run on its head: the batch's CI decides it, but
+  // never one that must pass (`mustPass`).
   if (fast) {
     const unrun = fast.set.filter((n) => !batch.includes(n) && !runs.some((r) => next.gatedName(n, r.name)));
     if (unrun.length > 0) {
       const gone = await next.undefinedAt(t, repo, base, sha, unrun);
-      fast.set = fast.set.filter((n) => !gone.includes(n));
+      fast.set = fast.set.filter((n) => !gone.includes(n) || settings?.mustPass?.includes(n));
     }
   }
   // Not all the base requires is known: what is, and what the repo's file names, is waited for beside every check on the head.

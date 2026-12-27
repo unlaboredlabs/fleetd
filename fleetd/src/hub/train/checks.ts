@@ -19,6 +19,8 @@ export type CheckRun = {
   asked_again?: true;
   /** With `asked_again`: how its result from before the request ended. */
   was?: string;
+  /** The repo's `.fleetd/train.json` lists it under `mustPass`: only success passes it (`mustPassed` in rules.ts). */
+  must_pass?: true;
   /** The GitHub App that made it: `github-actions` for a workflow's job, Pages' and Dependabot's too. */
   app?: { slug?: string | null } | null;
 };

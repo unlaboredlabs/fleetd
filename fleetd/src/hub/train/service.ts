@@ -52,6 +52,7 @@ import {
   Fast,
   gated,
   isRed,
+  mustPassed,
   mustReport,
   oneLine,
   type Refusal,
@@ -1284,7 +1285,13 @@ export class Train {
       }
       const fast = await this.fast(repo, base);
       const skips = alone ? ((await next.workflows(this, repo, base))?.batch ?? []) : [];
-      if (runsRead) runsRead = next.provenRuns(runsRead, skips);
+      const settings = await this.knownSettings(repo, base);
+      if (runsRead) {
+        // On a batch's head the checks its workflows skip there are left as they are: each PR's own head proved them.
+        const byBatch = alone || !settings?.mustPass ? [] : ((await next.workflows(this, repo, base))?.batch ?? []);
+        const names = runsRead.map((r) => r.name).filter((n) => byBatch.some((b) => next.gatedName(b.name, n)));
+        runsRead = mustPassed(next.provenRuns(runsRead, skips), settings, names);
+      }
       const ruled = await this.ruledRuns(repo, base, sha, runsRead ?? []);
       const skippedByBatch = skips.map((b) => b.name);
       // A check the train re-ran for failing is waited for until that re-run is done, in the fast set or not: queued
@@ -1360,7 +1367,7 @@ export class Train {
       } else if (judged.kind === "green") {
         const config = await this.ciConfigOk(repo, base);
         const required = config?.requiredChecks;
-        let waits = mustReport(fast, required, await this.knownSettings(repo, base));
+        let waits = mustReport(fast, required, settings);
         for (const name of skippedByBatch) {
           waits ??= [];
           if (!waits.includes(name) && !runs.some((r) => next.gatedName(name, r.name))) waits.push(name);
@@ -1371,7 +1378,7 @@ export class Train {
           if (unrun.length > 0) {
             const gone = await next.undefinedAt(this, repo, base, sha, unrun);
             if (gone.length > 0) console.info(`train: checks the tree at ${repo}@${sha} doesn't define: ${gone.join(", ")}`);
-            waits = waits.filter((n) => config?.requiredComplete === false || baseRequires.includes(n) || !gone.includes(n));
+            waits = waits.filter((n) => config?.requiredComplete === false || baseRequires.includes(n) || settings?.mustPass?.includes(n) || !gone.includes(n));
             removedRequired = gone.filter((n) => baseRequires.includes(n));
           }
         }
@@ -1928,7 +1935,7 @@ export class Train {
   }
 
   /** `base`'s `.fleetd/train.json`; while it can't be read again, as it was last read. */
-  private async knownSettings(repo: string, base: string): Promise<TrainSettings | undefined> {
+  async knownSettings(repo: string, base: string): Promise<TrainSettings | undefined> {
     return (await repoChecks(this, repo, base)) ?? this.records.baseConfig(repo, base).settings;
   }
 
@@ -2785,12 +2792,14 @@ export class Train {
       if (this.setReady(change, [])) await this.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, NO_CI_REQUEUED), change.workstreamId);
       return;
     }
+    const settings = await this.knownSettings(change.repo, base);
+    runs = mustPassed(runs, settings);
     const fast = await this.fast(change.repo, base);
     let judged = checks(gated(runs, fast));
     if (judged.kind === "none" && runs.length > 0) judged = { kind: "green" };
     if (judged.kind === "green") {
       const required = (await this.ciConfigOk(change.repo, base))?.requiredChecks;
-      judged = (await this.requiredReported(change.repo, change.headSha, runs, mustReport(fast, required, await this.knownSettings(change.repo, base))))[0];
+      judged = (await this.requiredReported(change.repo, change.headSha, runs, mustReport(fast, required, settings)))[0];
     }
     if (judged.kind === "green") {
       if (this.setReady(change, [])) await this.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, CI_FINISHED_LATE), change.workstreamId);
