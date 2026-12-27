@@ -163,6 +163,45 @@ test("secrets, values filled into a page and well-known keys are in no table, a 
   expect(existsSync(`${join(next, DATABASE)}-wal`) && readFileSync(`${join(next, DATABASE)}-wal`, "utf8").includes("older")).toBe(false);
 });
 
+test("a picture whose base64 holds a secret's letters by chance stays as it is, and the secret beside it is masked", () => {
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  // As OpenCode 2.6.7 keeps one sent with a message, and one its tool read.
+  const message = (pin: string, data = png) => ({ text: `the pin is ${pin}`, files: [{ data, mime: "image/png", name: `${pin}.png`, source: { type: "uri", uri: `https://devbox.test/${pin}.png` } }] });
+  const part = (pin: string, data = png) => ({ type: "tool", state: { input: { path: `/repo/${pin}.png` }, content: [{ type: "text", text: `read ${pin}` }, { type: "file", uri: `data:image/png;base64,${data}`, mime: "image/png" }] } });
+  const cleaned = (pin: string, data?: string) => clean(message(pin, data), part(pin, data));
+  const clean = (sent: object, tool: { type: string }) => {
+    const home = fresh();
+    const c = conversation(home);
+    c.add("user", sent);
+    c.add("assistant", { content: [] }, [tool]);
+    c.close();
+    const path = join(home, DATABASE);
+    mask(path, [["PIN", "R42m"]], [], true);
+    const db = new Database(path, { readonly: true });
+    try {
+      return ["session_message ORDER BY seq LIMIT 1", "session_part"].map((from) => JSON.parse(db.query<{ data: string }, []>(`SELECT data FROM ${from}`).get()!.data));
+    } finally {
+      db.close();
+    }
+  };
+  expect(png).toContain("R42m");
+  expect(cleaned("none")).toEqual([message("none"), part("none")]);
+  expect(cleaned("R42m")).toEqual([message("***PIN***"), part("***PIN***")]);
+  // What only claims to be a picture, or shows the secret in its own bytes, is masked.
+  const shows = Buffer.concat([Buffer.from(png, "base64"), Buffer.from("the pin is R42m")]).toString("base64");
+  for (const data of ["the pin is R42m", `see ${png}`, shows]) {
+    const masked = data.replaceAll("R42m", "***PIN***");
+    expect(cleaned("none", data)).toEqual([message("none", masked), part("none", masked)]);
+  }
+  // So is a name or a path that only starts like one, wherever it is, a copy of the picture beside it, and its type.
+  const named = (pin: string) => ({ text: png.replace("R42m", pin), files: [{ data: png, mime: "image/png", name: `SUQzDocumentExport${pin}20261227` }, { data: png, mime: "image/png", name: png.replace("R42m", pin) }] });
+  const typed = (pin: string) => {
+    const path = `/9j/projects/screenshots/${pin}/output`;
+    return { type: "tool", state: { input: { path, data: path, mime: "image/jpeg" }, content: [{ type: "file", uri: `data:image/x-${pin};base64,${png}`, mime: `image/x-${pin}` }, { type: "file", uri: path, mime: "image/png" }, { type: "text", text: path }] } };
+  };
+  expect(clean(named("R42m"), typed("R42m"))).toEqual([named("***PIN***"), typed("***PIN***")]);
+});
+
 test("the program puts a copy into a home and writes the conversation's id, or says in one line why not", () => {
   const home = fresh();
   const c = conversation(home);
