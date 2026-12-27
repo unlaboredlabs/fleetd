@@ -470,18 +470,24 @@ jobs:
             return 1
           }
 
-          # A timeout can come after GitHub saved the post. Look for its body (including
-          # this run's URL) before posting again. If we can't tell, fail the report.
+          # Only a dial timeout tells us the post never reached GitHub. Otherwise
+          # keep looking for this run's post, since the first listing may be stale.
           post() {
-            local path=$1 attempt seen
+            local path=$1 attempt seen result
             shift
             for attempt in 1 2 3; do
-              if gh issue "$@" --body "$body"; then return 0; fi
+              if [[ $attempt == 1 || $result == *"dial tcp"*"i/o timeout" ]]; then
+                if result=$(gh issue "$@" --body "$body" 2>&1); then
+                  echo "$result"
+                  return 0
+                fi
+                echo "$result" >&2
+              fi
               sleep 3
               seen=$(retry api "$path" --paginate | jq -r --arg body "$body" '.[] | select((.body // "" | gsub("\r\n"; "\n")) == $body) | .id')
               if [ -n "$seen" ]; then return 0; fi
             done
-            echo "::error::gh issue $1 failed after 3 tries" >&2
+            echo "::error::Could not confirm gh issue $1 after 3 checks" >&2
             return 1
           }
 

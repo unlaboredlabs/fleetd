@@ -37,9 +37,9 @@ case "$1 $2" in
   "label create") exit 0 ;;
   "issue create"|"issue comment")
     echo "$2" >> calls
-    if [[ $FAULT == missed && ! -f missed ]]; then touch missed; exit 1; fi
+    if [[ $FAULT == missed && ! -f missed ]]; then touch missed; echo 'dial tcp: i/o timeout' >&2; exit 1; fi
     printf '%s' "\${!#}" >> posted
-    if [[ $FAULT == timeout* ]]; then echo timeout >&2; exit 1; fi ;;
+    if [[ $FAULT == timeout* && ! -f lost ]]; then touch lost; echo timeout >&2; exit 1; fi ;;
   api*/issues*)
     if [[ -n $OPEN ]]; then
       [[ $2 == repos/o/r/issues/42/comments* ]]
@@ -48,6 +48,7 @@ case "$1 $2" in
     fi
     echo verify >> calls
     if [[ $FAULT == timeout-unreadable ]]; then exit 1; fi
+    if [[ $FAULT == timeout-hidden || ( $FAULT == timeout-stale && $(grep -c verify calls) == 1 ) ]]; then echo '[]'; exit 0; fi
     if [[ -f posted ]]; then jq -Rs '[{id: 42, body: .}]' posted; else echo '[{"id": 41, "body": "another run"}]'; fi ;;
   "issue close") echo close >> calls ;;
   *) exit 2 ;;
@@ -98,6 +99,17 @@ test("a failed check opens or updates the issue once even if GitHub saves the po
     expect(run.posted).toContain("desktop-macos: failure");
     expect(run.calls).toEqual(["jobs", "list", open ? "comment" : "create", "wait", "verify"]);
   }
+});
+
+test("after a lost reply, a stale listing triggers another lookup without another post", () => {
+  for (const [failed, open] of [[true, false], [true, true], [false, true]]) {
+    const run = report({ failed, open, fault: "timeout-stale" });
+    expect(run.status).toBe(0);
+    expect(run.calls).toEqual(["jobs", "list", open ? "comment" : "create", "wait", "verify", "wait", "verify", ...(failed ? [] : ["close"])]);
+  }
+  const hidden = report({ open: true, fault: "timeout-hidden" });
+  expect(hidden.status).not.toBe(0);
+  expect(hidden.calls).toEqual(["jobs", "list", "comment", "wait", "verify", "wait", "verify", "wait", "verify"]);
 });
 
 test("retry a missing comment, stop if the post cannot be checked, and avoid duplicate green comments", () => {
