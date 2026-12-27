@@ -473,7 +473,7 @@ describe("hub cross-machine failover, turn-end sync, mid-move single answer, and
     expect(launch.prompt).toContain("Noted: heron.");
   });
 
-  test("a restarted lead whose new conversation was never copied doesn't move with the one before; the failed copy is logged with its cause", async () => {
+  for (const late of ["", ", nor with a copy of it that lands after the restart"]) test(`a restarted lead whose new conversation was never copied doesn't move with the one before${late}; the failed copy is logged with its cause`, async () => {
     const k = await setupTwoNodes();
     const admin = key("admin", { human: true });
     const added = await k.ok(admin, "project_add", { create: true, title: "Notes", gitInit: false });
@@ -483,7 +483,13 @@ describe("hub cross-machine failover, turn-end sync, mid-move single answer, and
     await syncAfterTurn(k.hub, bot, { machineId: "alpha", threadId: before.threadId });
     expect(readTranscriptCopy(k.hub, bot)?.length).toBeGreaterThan(0);
     k.clock.ms += 1_000;
+    const landing = Promise.withResolvers<void>();
+    if (late) k.alpha.copyAfter = landing.promise;
+    k.alpha.transcript = new Uint8Array([...k.alpha.transcript, ...new TextEncoder().encode('{"type":"user","message":"And pear."}\n')]);
+    const copied = late ? syncAfterTurn(k.hub, bot, { machineId: "alpha", threadId: before.threadId }) : undefined;
     const started = await area.restart(bot);
+    landing.resolve();
+    await copied;
     chat(k.hub).add(bot, { author: "human", text: "The code word is heron.", delivery: "turn" });
     chat(k.hub).add(bot, { author: "lead", text: "Noted: heron." });
     k.alpha.copyFails = "failed to read transcript";
@@ -527,6 +533,10 @@ describe("hub cross-machine failover, turn-end sync, mid-move single answer, and
       await k.alpha.reconnect();
     }
     if (label.includes("noted")) k.hub.db.conn.query("UPDATE lead_transcript_copies SET thread_id = ?, thread_machine = 'alpha'").run(started.threadId);
+    // Idle for longer than events are kept: its start is no longer among them.
+    k.clock.ms += 31 * 86_400_000;
+    events(k.hub).append({ at: AT, type: "thread.completed", machineId: "beta", summary: "Another's turn" });
+    expect(k.hub.db.conn.query("SELECT 1 FROM events WHERE type = 'lead.started'").get()).toBeNull();
     k.alpha.calls.length = 0;
     k.beta.disconnect();
     k.clock.ms += LEAD_MOVE_AFTER_MS;

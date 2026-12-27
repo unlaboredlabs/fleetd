@@ -167,6 +167,8 @@ export async function syncLeadTranscript(hub: Hub, bot: ProjectRef, thread: Thre
     sha256 = out.sha256;
     if (chunk.length > 0 || out.offset === 0) changed = true;
     if (!out.more) {
+      // Landing after its lead started fresh, it is of a conversation the lead doesn't have (`dropTranscriptCopy`).
+      if (!new LeadRecords(hub.db).leadByThread(thread.machineId, thread.threadId) && !hasTranscriptCopy(hub, bot)) return false;
       if (heldBytes !== undefined && heldBytes.length > 0) {
         writeTranscriptCopy(hub, bot, heldBytes);
         hub.db.conn
@@ -266,21 +268,10 @@ export async function syncAfterTurn(hub: Hub, bot: ProjectRef, thread: ThreadRef
 }
 
 /** Streams the workspace's saved masked transcript copy onto `targetMachine` for `sessionId` (`session_restore`), which
- * starts on `model`; false when the copy is of a conversation that model's program doesn't read, or isn't that of
- * `from`, the session that moves: neither taken from it nor what it was started from. */
-export async function restoreLeadTranscript(
-  hub: Hub,
-  bot: ProjectRef,
-  targetMachine: MachineId,
-  sessionId: string,
-  model: string,
-  from: string | undefined,
-): Promise<boolean> {
+ * starts on `model`; false when there is none, or it is of a conversation that model's program doesn't read. */
+export async function restoreLeadTranscript(hub: Hub, bot: ProjectRef, targetMachine: MachineId, sessionId: string, model: string): Promise<boolean> {
   if (!link(hub).can(targetMachine, CAP_SESSION_RESTORE)) return false;
-  const copy = hub.db.conn
-    .query<{ thread_id: string }, [string, string]>("SELECT thread_id FROM lead_transcript_copies WHERE machine_id = ? AND project_id = ?")
-    .get(bot.machineId, bot.projectId);
-  if (!copy || from === undefined || (copy.thread_id !== from && !startedRestored(hub, bot, from))) return false;
+  if (!hasTranscriptCopy(hub, bot)) return false;
   const bytes = readTranscriptCopy(hub, bot);
   if (!bytes || bytes.length === 0 || providerOf(model) || isDatabase(bytes) !== isConnectionModel(model)) return false;
   for (let offset = 0; offset < bytes.length; offset += SESSION_COPY_PIECE) {
@@ -295,21 +286,13 @@ export async function restoreLeadTranscript(
   return true;
 }
 
-/** Whether the bot's lead session was started from the saved copy, whichever session the copy is still noted as. */
-function startedRestored(hub: Hub, bot: ProjectRef, threadId: string): boolean {
-  return hub.db.conn
-    .query(
-      `SELECT 1 FROM events WHERE type = 'lead.started' AND machine_id = ? AND json_extract(data, '$.projectId') = ?
-         AND json_extract(data, '$.threadId') = ? AND json_extract(data, '$.data.restored')`,
-    )
-    .get(bot.machineId, bot.projectId, threadId) !== null;
-}
+/** Whether a copy of the conversation the bot's lead has is saved: its own, or the one it was started from. */
+const hasTranscriptCopy = (hub: Hub, bot: ProjectRef): boolean =>
+  hub.db.conn.query("SELECT 1 FROM lead_transcript_copies WHERE machine_id = ? AND project_id = ?").get(bot.machineId, bot.projectId) !== null;
 
-/** The saved copy is `thread`'s now: that session was started from it. */
-export function transcriptRestored(hub: Hub, bot: ProjectRef, thread: ThreadRef): void {
-  hub.db.conn
-    .query("UPDATE lead_transcript_copies SET thread_id = ?, thread_machine = ? WHERE machine_id = ? AND project_id = ?")
-    .run(thread.threadId, thread.machineId, bot.machineId, bot.projectId);
+/** The bot's lead started fresh: the saved copy is of a conversation it doesn't have. */
+export function dropTranscriptCopy(hub: Hub, bot: ProjectRef): void {
+  hub.db.conn.query("DELETE FROM lead_transcript_copies WHERE machine_id = ? AND project_id = ?").run(bot.machineId, bot.projectId);
 }
 
 /** Streams the workspace's saved no-repo folder archive onto `targetMachine` at `destPath` (`folder_restore`). */
