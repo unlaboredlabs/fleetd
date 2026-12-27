@@ -27,6 +27,8 @@ CREATE TABLE bot_people (
   FOREIGN KEY (team_id, machine_id, project_id) REFERENCES bot_limits ON DELETE CASCADE ON UPDATE CASCADE,
   FOREIGN KEY (team_id, person_id) REFERENCES people ON DELETE CASCADE
 );
+-- A person's bots, which every transaction of theirs asks for once a bot is limited.
+CREATE INDEX bot_people_by_person ON bot_people (team_id, person_id);
 ALTER TABLE bot_people ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 CREATE POLICY team ON bot_people USING (team_id = (nullif(current_setting('fleetd.team', true), ''))::uuid) WITH CHECK (team_id = (nullif(current_setting('fleetd.team', true), ''))::uuid);
 GRANT SELECT, INSERT, UPDATE, DELETE ON bot_people TO fleetd_service;
@@ -58,7 +60,7 @@ BEGIN
         SELECT b.machine_id || '/' || b.project_id FROM unnest(own) AS mine(id) JOIN bot_people b ON b.team_id = team AND b.person_id = mine.id
         GROUP BY 1 HAVING count(*) = cardinality(own));
     END IF;
-  ELSIF viewer ->> 'kind' = 'connector' THEN
+  ELSIF viewer ->> 'kind' = 'connector' AND jsonb_typeof(viewer -> 'ticked') = 'array' THEN
     seen := ARRAY(
       SELECT t.bot FROM jsonb_to_recordset(viewer -> 'ticked') AS t(bot text, by text)
       JOIN bot_people b ON b.team_id = team AND b.machine_id || '/' || b.project_id = t.bot AND b.person_id = t.by

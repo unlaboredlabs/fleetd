@@ -358,16 +358,17 @@ export function connect(
 
   const db: Db = {
     sql,
-    // The call's stack and its viewer are taken here, before any turn: whoever gives the turn may run for another.
+    // The call's stack and its viewer are taken here, before any turn: whoever gives the turn may run for another, and the
+    // work and what it opens are the opener's.
     one: (team, statement) => {
       const site = new Error();
       const who = viewer();
-      return tried(() => turned(() => as(team, who, statement, true, site)), site);
+      return tried(() => turned(() => viewing(who, () => as(team, who, statement, true, site))), site);
     },
     transaction: (team, work) => {
       const site = new Error();
       const who = viewer();
-      return tried(() => turned(() => as(team, who, work, false, site)), site);
+      return tried(() => turned(() => viewing(who, () => as(team, who, work, false, site))), site);
     },
     async plain(statement) {
       const { tx, release } = await reserve();

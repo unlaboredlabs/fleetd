@@ -79,7 +79,7 @@ test.each<[string, Viewer | undefined, string[]]>([
 });
 
 test("a viewer the database doesn't know sees no limited bot", async () => {
-  for (const odd of ["{}", "null", '"system"', '["system"]', '{"kind":"admin"}', '{"kind":"person"}', '{"kind":"bot"}', '{"kind":"connector"}', '{"kind":["system"]}']) {
+  for (const odd of ["{}", "null", '"system"', '["system"]', '{"kind":"admin"}', '{"kind":"person"}', '{"kind":"bot"}', '{"kind":"connector"}', '{"kind":"connector","ticked":{"bot":"m1/hr","by":"ann"}}', '{"kind":"connector","ticked":"m1/hr"}', '{"kind":["system"]}']) {
     const [row] = await service.one(a, (tx) => tx<{ hidden: string }[]>`select fleetd_hidden(${a}, ${odd}::text::jsonb) as hidden`);
     expect(names([row!]), odd).toEqual(ALL);
   }
@@ -145,14 +145,31 @@ test("the viewer named last, innermost, is the one, and what starts apart from i
   expect(seen).toEqual([undefined]);
 });
 
-test("a transaction that waits for its turn is its opener's, though another gives the turn", async () => {
-  const asked = Promise.withResolvers<() => void>();
-  const waiting = viewing(byPerson(ann), () =>
-    inTurns((open) => new Promise((resolve, reject) => asked.resolve(() => void open().then(resolve, reject))), () => service.one(a, setting)),
+test("a transaction that waits for its turn is its opener's, its work and what that opens too, though another gives the turn", async () => {
+  const given = async <T>(open: () => Promise<T>): Promise<T> => {
+    const asked = Promise.withResolvers<() => void>();
+    const waiting = viewing(byPerson(ann), () => inTurns((turn) => new Promise((resolve, reject) => asked.resolve(() => void turn().then(resolve, reject))), open));
+    const give = await asked.promise;
+    viewing(byPerson(cat), give);
+    return await waiting;
+  };
+  const inside: (Viewer | undefined)[] = [];
+  const own = await given(() =>
+    service.one(a, (tx) => {
+      inside.push(viewer());
+      return setting(tx);
+    }),
   );
-  const give = await asked.promise;
-  viewing(byPerson(cat), give);
-  expect(names(await waiting)).toEqual(["left", "none"]);
+  expect(names(own)).toEqual(["left", "none"]);
+  const [outer, nested] = await given(() =>
+    service.transaction(a, async (tx) => {
+      inside.push(viewer());
+      return [await setting(tx), await service.one(a, setting), await service.transaction(a, async (other) => await setting(other))].map(names);
+    }).then(([first, ...rest]) => [first, rest] as const),
+  );
+  expect(outer).toEqual(["left", "none"]);
+  expect(nested).toEqual([["left", "none"], ["left", "none"]]);
+  expect(inside).toEqual([byPerson(ann), byPerson(ann)]);
 });
 
 test("a transaction with nobody named is counted by its job or the lines that opened it, a named one never", async () => {
