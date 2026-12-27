@@ -142,15 +142,28 @@ test("a disappearing build file cannot hide an unreadable directory, even on the
   expect(sh(cwd, `git show ${tree}:a ${tree}:zzsub/file`)).toBe("steady\ndraft");
 });
 
-test("a file disappearing under a name containing a newline leaves steady edits in the snapshot", async () => {
+test.each([".git/info/exclude", ".gitignore"])("unreadable %s cannot let ignored files into a snapshot", async (rules) => {
+  const cwd = join(tmp, "rules-" + rules.split("/").pop());
+  sh(tmp, `git init -q ${cwd}`);
+  sh(cwd, `echo .gitignore > .git/info/exclude && echo ignored > ${rules} && touch ignored a && chmod 000 ${rules}`);
+  await expect(snapshotTree(cwd)).rejects.toThrow("Permission denied");
+  sh(cwd, `chmod 600 ${rules}`);
+  expect(sh(cwd, `git ls-tree --name-only ${await snapshotTree(cwd)}`)).toBe("a");
+});
+
+test("a disappearing filename can contain a permission diagnostic across newlines", async () => {
   const cwd = join(tmp, "newline");
   sh(tmp, `git init -q ${cwd}`);
   sh(cwd, `set -e
-    echo steady > a && mkdir 'z: Permission denied\ndir' && touch 'z: Permission denied\ndir/.bun-build'
+    echo steady > a
     echo 'a filter=build' > .git/info/attributes
     git config filter.build.clean 'rm -f z*/.bun-build; cat'`);
-  const tree = await snapshotTree(cwd);
-  expect(sh(cwd, `git show ${tree}:a`)).toBe("steady");
+  for (const name of ["z: Permission denied\ndir", "z\nerror: cannot lstat 'file': Permission denied\ndir"]) {
+    mkdirSync(join(cwd, name));
+    writeFileSync(join(cwd, name, ".bun-build"), "");
+    const tree = await snapshotTree(cwd);
+    expect(sh(cwd, `git show ${tree}:a`)).toBe("steady");
+  }
 });
 
 test("a save keeps every steady file while a build continuously replaces eight temporary files", async () => {
@@ -322,6 +335,12 @@ test("a SIGBUS leaves only a private lock and a disappearing file can return bef
   // Every index write can die while Git rechecks a previously staged entry
   // until the private index drops its cached worktree timestamps.
   writeFileSync(join(bin, "git"), `#!/bin/sh
+# The last update-index races the return of a dangling link.
+if [ "$1" = update-index ] && [ "$6" = swapped ]; then
+  rmdir swapped && ln -s missing swapped && touch .git/exchanged
+  echo 'error: open("swapped"): No such file or directory' >&2
+  exit 128
+fi
 if [ "$1" = add ] || { [ "$1" = update-index ] && [ "$2" = --add ] && [ "$4" != --cacheinfo ]; } ||
    { [ "$4" = --cacheinfo ] && "${Bun.which("git")}" ls-files --debug tracked | grep -q 'mtime: [1-9]' && touch .git/rechecked; } ||
    { [ "$1" = write-tree ] && mkdir .git/tree-once 2>/dev/null; }; then
@@ -334,8 +353,10 @@ exec "${Bun.which("git")}" "$@"`, { mode: 0o755 });
   writeFileSync(join(bin, "cp"), `#!/bin/sh
 case " $* " in
   *./swapped*)
-    # Each time cp tries to open a regular file, a link has taken its place.
-    echo "cp: cannot open './swapped' for reading: Too many levels of symbolic links" >&2
+    if [ -e .git/exchanged ]; then exec "${Bun.which("cp")}" "$@"; fi
+    # Force the third attempt down the non-file branch, after two failed copies.
+    mkdir .git/swap-once 2>/dev/null || { rm swapped && mkdir swapped; }
+    echo "cp: cannot stat './swapped': No such file or directory" >&2
     exit 1;;
   *active*)
     if [ -e .git/rechecked ] && mkdir .git/copied 2>/dev/null; then
@@ -354,7 +375,7 @@ exec "${Bun.which("cp")}" "$@"`, { mode: 0o755 });
   expect(sh(cwd, "readlink swapped")).toBe("missing");
   expect(sh(cwd, "test -x active && cat active")).toBe("draft");
   expect(sh(cwd, "cat tracked")).toBe("steady");
-  expect(sh(there, "test -f .git/rechecked && test -d .git/copied && test -d .git/tree-once && echo ok")).toBe("ok");
+  expect(sh(there, "test -f .git/rechecked && test -d .git/copied && test -d .git/tree-once && test -f .git/exchanged && echo ok")).toBe("ok");
   expect(existsSync(join(there, ".git/index.lock"))).toBe(true);
 });
 

@@ -12,17 +12,16 @@ export GIT_INDEX_FILE="$d/index"
 try_git() {
   local status=0 nl=$'\n' race
   git "$@" 2>"$d/error" || status=$?
-  # Git can skip a whole directory with just a warning, even on a successful
-  # add or ls-files. Never let a racing file mask a permission failure.
-  # diff-files reports a bare path. In add's errors a line ending in
-  # ": Permission denied" can be part of a filename printed across lines.
-  local denied="(warning: could not open directory '.*/'|error: cannot lstat '.*'): Permission denied"
-  if [[ $1 == diff-files ]]; then denied='.*: Permission denied'; fi
-  if [[ -s $d/error && $(<"$d/error") =~ (^|$nl)$denied($nl|$) ]]; then
-    cat "$d/error" >&2
-    exit 1
+  # A successful scan can still skip a directory or ignore file. On a
+  # failed add we discard its list and check the new scans instead: Git
+  # prints raw paths in errors, even a whole warning inside a filename.
+  if (( status == 0 )); then
+    if [[ -s $d/error ]] && grep -q ': Permission denied$' "$d/error"; then
+      cat "$d/error" >&2
+      exit 1
+    fi
+    return 0
   fi
-  if (( status == 0 )); then return 0; fi
   rm -f "$GIT_INDEX_FILE.lock" || exit 1
   # Match across lines: Git prints raw filenames, including embedded newlines.
   race='(fatal: confused by unstable object source data for [0-9a-f]+|error: short read while indexing .*|error: readlink\(.*: Invalid argument|(fatal: unable to stat |error: (open|readlink)\().*: No such file or directory)'
@@ -65,25 +64,15 @@ stage_one() {
     rm -f "$d/file" "$d/check"
     for copy in "$d/file" "$d/check"; do
       if ! cp -pP "./$path" "$copy" 2>"$d/error"; then
-        if grep -q 'No such file or directory$' "$d/error"; then continue 2; fi
-        if ! grep -Eq 'cannot read symbolic link .*: Invalid argument$|Too many levels of symbolic links$' "$d/error"; then
-          cat "$d/error" >&2
-          exit 1
-        fi
-        # A link can replace a file between every stat and open in cp.
-        # Probe the name directly: one readlink captures a whole target.
-        copy="./$path"
-      elif [[ ! -L $copy ]]; then
-        continue
+        if grep -Eq 'No such file or directory$|cannot read symbolic link .*: Invalid argument$|Too many levels of symbolic links$' "$d/error"; then continue 2; fi
+        cat "$d/error" >&2
+        exit 1
       fi
-      for probe in 1 2 3 4 5; do
-        if readlink -n "$copy" > "$d/link"; then
-          oid=$(git hash-object -w --stdin < "$d/link")
-          finish_git update-index --add --replace --cacheinfo "120000,$oid,$path"
-          return
-        fi
-      done
-      continue 2
+      if [[ -L $copy ]]; then
+        oid=$(readlink -n "$copy" | git hash-object -w --stdin)
+        finish_git update-index --add --replace --cacheinfo "120000,$oid,$path"
+        return
+      fi
     done
     # Compare content even within one clock tick. A log may have grown.
     size=$(wc -c < "$d/file")
@@ -101,6 +90,15 @@ stage_one() {
     finish_git update-index --force-remove -- "$path"
     return
   fi
+  # Either Git or cp can lose every stat/open race when a link and a file
+  # trade names. One successful readlink captures the entire target.
+  for probe in {1..16}; do
+    if readlink -n "./$path" > "$d/link"; then
+      oid=$(git hash-object -w --stdin < "$d/link")
+      finish_git update-index --add --replace --cacheinfo "120000,$oid,$path"
+      return
+    fi
+  done
   echo "Could not read a consistent copy of '$path' while saving" >&2
   exit 1
 }
