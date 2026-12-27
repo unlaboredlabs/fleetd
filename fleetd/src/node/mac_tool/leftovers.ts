@@ -22,7 +22,10 @@ export type Program = {
   agent?: string;
   /** Opened as an app, through macOS (`open -a Simulator`): its window may be anyone's by now. */
   app?: boolean;
-  /** The ports it listens on, and its open connections, each `<its port>><the other end's>`. */
+  /** Started within this second: what is told of its pid may be an older program's, so it is never ended yet. */
+  fresh?: true;
+  /** The ports it listens on, and its open connections, each `<its port>><the other end's>`, and ` away` when that end
+   * is on another computer. */
   listens?: number[];
   talks?: string[];
 };
@@ -88,8 +91,8 @@ export async function programs(): Promise<Program[]> {
     if (fd === "cwd" && name!.startsWith("/")) of.cwd = name;
     else if (fd === "txt" && name!.startsWith("/")) of.file ??= name;
     // `*:8081`, or `127.0.0.1:8081->127.0.0.1:50312`.
-    const [, port, peer] = (/^\d+$/.test(fd ?? "") && /^\S*?:(\d+)(?:->\S*:(\d+))?$/.exec(name!)) || [];
-    if (peer) of.talks!.push(`${port}>${peer}`);
+    const [, host, port, far, peer] = (/^\d+$/.test(fd ?? "") && /^(\S*?):(\d+)(?:->(\S*):(\d+))?$/.exec(name!)) || [];
+    if (peer) of.talks!.push(`${port}>${peer}${host === far ? "" : " away"}`);
     else if (port) of.listens!.push(Number(port));
   }
   // lsof ends with 1 whenever there was anything it couldn't look at.
@@ -98,8 +101,9 @@ export async function programs(): Promise<Program[]> {
   if (rows.error) throw new Error(rows.error);
   return rows.stdout.split("\n").flatMap((line) => {
     const [, pid, parent, group, uid, started] = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(.+?)\s*$/.exec(line) ?? [];
-    if (!started || Number(uid) !== process.getuid!() || Number(pid) === process.pid || !(Date.parse(started) < listedAt)) return [];
-    return [{ pid: Number(pid), parent: Number(parent), group: Number(group), started, ...at.get(Number(pid)) }];
+    if (!started || Number(uid) !== process.getuid!() || Number(pid) === process.pid) return [];
+    const fresh = Date.parse(started) < listedAt ? {} : { fresh: true as const };
+    return [{ pid: Number(pid), parent: Number(parent), group: Number(group), started, ...at.get(Number(pid)), ...fresh }];
   });
 }
 
@@ -125,6 +129,7 @@ export function foldersOf(all: Program[], root: string): Set<string> {
  * `jobs`: the process groups of other agents' jobs still running, and `own` those of the agent's. `ofJob`: whether a
  * program is in the process group of a job the agent had. */
 export function leftBy(all: Program[], root: string, name: string, jobs: Set<number>, ofJob: (p: Program) => boolean = () => false, own = new Set<number>()): { ours: Program[]; unsure: Program[] } {
+  all = all.filter((p) => !p.fresh);
   const dir = join(root, name);
   const inside = runsIn(dir);
   const from = (p: Program) => (p.agent === undefined ? ofJob(p) : p.agent === dir);
@@ -136,14 +141,15 @@ export function leftBy(all: Program[], root: string, name: string, jobs: Set<num
 }
 
 /** Those of `these` that something else is connected to: at a port they listen on, or at one they no longer do while the
- * other end is a program here. Being connected to another's server doesn't count: that one loses nothing. */
+ * other end is on this computer, listed or not. Being connected to another's server doesn't count: that one loses
+ * nothing. */
 export function inUse(all: Program[], these: Program[]): Program[] {
   const others = all.filter((p) => !these.includes(p));
   const [own, outside] = [these, others].map((list) => ({ talks: new Set(list.flatMap((p) => p.talks ?? [])), listens: new Set(list.flatMap((p) => p.listens ?? [])) })) as [Ends, Ends];
   return these.filter((p) => (p.talks ?? []).some((talk) => {
-    const [port, peer] = talk.split(">") as [string, string];
-    const back = `${peer}>${port}`;
-    return !own.talks.has(back) && (own.listens.has(Number(port)) || (outside.talks.has(back) && !outside.listens.has(Number(peer))));
+    const [port, peer, away] = talk.split(/[> ]/) as [string, string, string?];
+    if (!away && own.talks.has(`${peer}>${port}`)) return false;
+    return own.listens.has(Number(port)) || (!away && !outside.listens.has(Number(peer)));
   }));
 }
 type Ends = { talks: Set<string>; listens: Set<number> };
