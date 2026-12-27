@@ -150,13 +150,26 @@ export async function emptyLogs(dir: string): Promise<boolean> {
   return freed;
 }
 
-/** Removes `dir` whole, its read-only folders too. */
+/** Removes `dir` whole, its read-only folders too, and those macOS made with a rule against deleting them. */
 export async function removeEndedFolder(dir: string): Promise<void> {
   try {
     return await rm(dir, { recursive: true, force: true });
   } catch (error) {
-    // macOS says ENOTEMPTY for a read-only folder inside (DotSlash's apps), Linux EACCES.
-    if (!["EACCES", "EPERM", "ENOTEMPTY"].includes(errnoName(error) ?? "") || !(await lstat(dir)).isDirectory()) throw error;
+    if (!blocked(error)) throw error;
+    // Library/Application Support and the like in a home: "everyone deny delete", which no mode bit undoes.
+    if (process.platform === "darwin") await exec(["/bin/chmod", "-R", "-P", "-N", dir], 60_000);
+  }
+  return removeReadOnly(dir);
+}
+
+/** macOS says ENOTEMPTY for a read-only folder inside (DotSlash's apps), Linux EACCES. */
+const blocked = (error: unknown) => ["EACCES", "EPERM", "ENOTEMPTY"].includes(errnoName(error) ?? "");
+
+async function removeReadOnly(dir: string): Promise<void> {
+  try {
+    return await rm(dir, { recursive: true, force: true });
+  } catch (error) {
+    if (!blocked(error) || !(await lstat(dir)).isDirectory()) throw error;
   }
   const handle = await open(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
   try {
@@ -166,14 +179,14 @@ export async function removeEndedFolder(dir: string): Promise<void> {
   } finally {
     await handle.close();
   }
-  let blocked: unknown;
+  let kept: unknown;
   for (const name of await readdir(dir)) {
     try {
-      await removeEndedFolder(join(dir, name));
+      await removeReadOnly(join(dir, name));
     } catch (error) {
-      blocked ??= error;
+      kept ??= error;
     }
   }
-  if (blocked) throw blocked;
+  if (kept) throw kept;
   await rmdir(dir);
 }

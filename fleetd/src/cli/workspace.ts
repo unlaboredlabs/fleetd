@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { ArgError, parse } from "./args.ts";
 import { resolveHome } from "./common.ts";
 import { currentExe, processesHolding } from "./setup/shared.ts";
+import { bootout } from "./setup/units.ts";
 import { WORKSPACE_USAGE } from "./usages.ts";
 import { isHubService, restartCommand, services, unitAffixes, unitDir, userManagerEnv, type Service } from "../update/service.ts";
 
@@ -20,7 +21,7 @@ export function serviceSteps(what: "stop" | "restart", service: Service, platfor
   if (platform !== "darwin") return [["systemctl", ["--user", what, service.name]]];
   const [prefix] = unitAffixes();
   const label = `gui/${uid()}/${prefix}${service.unit}`;
-  if (what === "stop") return loaded ? [["launchctl", ["bootout", label]]] : [];
+  if (what === "stop") return loaded ? [["/bin/sh", ["-c", bootout(label)]]] : [];
   return loaded ? [restartCommand(service)] : [["launchctl", ["bootstrap", `gui/${uid()}`, join(unitDir(), service.name)]]];
 }
 
@@ -63,8 +64,8 @@ export async function serviceCommand(what: "stop" | "restart", argv: string[]): 
   }
   const loaded = process.platform === "darwin" && launchdHas(service);
   for (const [cmd, args] of serviceSteps(what, service, process.platform, loaded)) {
-    const r = spawnSync(cmd, args, { stdio: "ignore", env: userManagerEnv() });
-    const why = r.error ? r.error.message : r.status !== 0 ? `${cmd} exited with ${r.status}` : undefined;
+    const r = spawnSync(cmd, args, { stdio: cmd === "/bin/sh" ? "pipe" : "ignore", encoding: "utf8", env: userManagerEnv() });
+    const why = r.error ? r.error.message : r.status !== 0 ? r.stderr?.trim() || `${cmd} exited with ${r.status}` : undefined;
     if (why !== undefined) {
       process.stderr.write(
         `fleetd: couldn't ${what} the workspace: ${why}. Fix: log in as this user at the machine's screen, then run fleetd workspace ${what} again\n`,

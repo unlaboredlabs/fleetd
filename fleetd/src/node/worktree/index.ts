@@ -221,8 +221,7 @@ export const ensure = (root: string, path: string, branch: string, start: string
     await shareCheckout(path, join(dirname(path), ".template"), git);
   });
 
-/** A detached worktree at `start`, for a read or review task. */
-export const ensureDetached = (root: string, path: string, start: string): Promise<void> =>
+const addDetached = (root: string, path: string, start: string): Promise<void> =>
   serial(root, async () => {
     const on = await worktreeBranch(root, path);
     if (on === null && existsSync(path)) return lock(root, path);
@@ -234,6 +233,28 @@ export const ensureDetached = (root: string, path: string, start: string): Promi
     await lock(root, path);
     await shareCheckout(path, join(dirname(path), ".template"), git);
   });
+
+/** A small fetch can unpack the commit before its trees and blobs. Git rolls back a failed checkout,
+ * so fetch just that commit outside the worktree queue, then try the same add once more. */
+export async function ensureDetached(root: string, path: string, start: string, token?: string, pr?: string): Promise<void> {
+  try {
+    await addDetached(root, path, start);
+  } catch (error) {
+    if (!(error instanceof GitError) || !/^(fatal: unable to read tree|error: unable to read sha1 file of) /m.test(error.message)) throw error;
+    if (!/^([a-f0-9]{40}|[a-f0-9]{64})$/.test(start)) throw error;
+    // A known commit skipped prHead, but its objects still come from the PR's remote, which may be upstream.
+    const hosted = pr && parsePrUrl(pr);
+    const repo = hosted && hostOf(hosted.repo).id !== "github" ? hosted.repo : pr && prRepo(pr);
+    const r = repo ? await prRemote(root, repo) : await remote(root);
+    if (!r) throw error;
+    try {
+      await gitRemote(root, ["fetch", "--no-tags", "--no-write-fetch-head", "--refmap=", r, start], FETCH_TIMEOUT_MS, token);
+    } catch {
+      throw error;
+    }
+    await addDetached(root, path, start);
+  }
+}
 
 function entry(path: string) {
   try {
@@ -572,10 +593,11 @@ export function remoteRepo(url: string): string | undefined {
 
 /** The remote whose URL is `repo`'s, `origin` first, then `upstream`. */
 async function prRemote(root: string, repo: string): Promise<string | undefined> {
+  const parse = hostOf(repo).id === "github" ? remoteRepo : parseRepo;
   const rank = (r: string) => (r === "origin" ? 0 : r === "upstream" ? 1 : 2);
   const remotes = ((await tryGit(root, ["remote"])) ?? "").split("\n").filter(Boolean).sort((a, b) => rank(a) - rank(b));
   // As configured: `url.<base>.insteadOf` rewrites only where git connects.
-  for (const r of remotes) if (remoteRepo((await tryGit(root, ["config", "--get", `remote.${r}.url`]))?.trim() ?? "") === repo) return r;
+  for (const r of remotes) if (parse((await tryGit(root, ["config", "--get", `remote.${r}.url`]))?.trim() ?? "")?.toLowerCase() === repo.toLowerCase()) return r;
   return undefined;
 }
 
@@ -587,15 +609,7 @@ async function prRemote(root: string, repo: string): Promise<string | undefined>
 async function prHeadBranch(root: string, pr: { repo: string; number: number }, head: string | undefined, token?: string): Promise<string> {
   const name = hostOf(pr.repo).name;
   if (head === undefined || !/^[0-9a-f]{40,64}$/.test(head)) throw new GitError(`${name} publishes no ref for PR ${pr.number}, and the workspace named no head commit for it`);
-  const rank = (r: string) => (r === "origin" ? 0 : r === "upstream" ? 1 : 2);
-  const remotes = ((await tryGit(root, ["remote"])) ?? "").split("\n").filter(Boolean).sort((a, b) => rank(a) - rank(b));
-  let r: string | undefined;
-  for (const x of remotes) {
-    if (parseRepo((await tryGit(root, ["config", "--get", `remote.${x}.url`]))?.trim() ?? "")?.toLowerCase() === pr.repo.toLowerCase()) {
-      r = x;
-      break;
-    }
-  }
+  const r = await prRemote(root, pr.repo);
   if (!r) throw new GitError(`no remote is ${pr.repo}`);
   const listed = await gitRemote(root, ["ls-remote", "--heads", r], LS_REMOTE_TIMEOUT_MS, token);
   const branch = listed.split("\n").map((l) => l.split("\t").map((x) => x.trim())).find(([sha, ref]) => sha === head && ref?.startsWith("refs/heads/"))?.[1];

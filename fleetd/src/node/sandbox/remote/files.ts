@@ -15,7 +15,7 @@
 //   with what the box removed of it removed here too (`PLAIN`).
 // Each piece travels over the guest's link (`BoxFs`), never through the provider's own file calls. What only runs in the
 // box (`sh`, `prepare`, `unpack`) is ./box_files.ts, box side.
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync, readdirSync, statSync, mkdirSync, copyFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync, readdirSync, statSync, mkdirSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
@@ -25,6 +25,7 @@ import { MCP_RUN_DIR } from "../../actions/mcp.ts";
 import { ATTACHMENT_MAX_BYTES } from "../../../shared/contracts.ts";
 import { addressOf, helperFor, TOKEN_HOSTS } from "../../../shared/git_login.ts";
 import { within } from "../../sessions/file_rules.ts";
+import { SNAPSHOT_TREE, snapshotTree } from "../../worktree/snapshot.ts";
 import { BOX_DIR } from "./bootstrap.ts";
 import { type BoxFs, noRecentGh, q, sh, unpack } from "./box_files.ts";
 
@@ -203,20 +204,10 @@ const refs = (session: string) => `refs/fleetd/sync/${session}`;
 
 /** The worktree's commit, and a commit of its whole working tree on top (untracked files included, ignored ones not). */
 async function snapshot(cwd: string, msg: string): Promise<{ head: string; wip: string }> {
-  const gitDir = await git(cwd, ["rev-parse", "--absolute-git-dir"]);
-  const tmp = mkdtempSync(join(tmpdir(), "fleetd-index-"));
-  try {
-    const index = join(tmp, "index");
-    if (existsSync(join(gitDir, "index"))) copyFileSync(join(gitDir, "index"), index);
-    const env = { GIT_INDEX_FILE: index };
-    const head = await git(cwd, ["rev-parse", "HEAD"]);
-    await git(cwd, ["add", "-A"], env);
-    const tree = await git(cwd, ["write-tree"], env);
-    const wip = await git(cwd, ["-c", "user.name=fleetd", "-c", "user.email=fleetd@localhost", "commit-tree", tree, "-p", head, "-m", msg]);
-    return { head, wip };
-  } finally {
-    rmSync(tmp, { recursive: true, force: true });
-  }
+  const head = await git(cwd, ["rev-parse", "HEAD"]);
+  const tree = await snapshotTree(cwd);
+  const wip = await git(cwd, ["-c", "user.name=fleetd", "-c", "user.email=fleetd@localhost", "commit-tree", tree, "-p", head, "-m", msg]);
+  return { head, wip };
 }
 
 export type SyncIn = {
@@ -367,9 +358,7 @@ export async function syncOut(box: BoxFs, o: { cwd: string; session: string; bas
     // bundle of a rebase needs) with the order's GitHub token as it is now.
     `[ -z "\${CLAUDE_ENV_FILE:-}" ] || [ ! -r "$CLAUDE_ENV_FILE" ] || . "$CLAUDE_ENV_FILE"`,
     `cd ${q((o.root ?? "") + cwd)}`,
-    `t=$(mktemp); g=$(git rev-parse --absolute-git-dir); [ ! -e "$g/index" ] || cp "$g/index" "$t"`,
-    `GIT_INDEX_FILE=$t git add -A`,
-    `tree=$(GIT_INDEX_FILE=$t git write-tree); rm -f "$t"`,
+    `tree=$(${SNAPSHOT_TREE})`,
     "head=$(git rev-parse HEAD)",
     `wip=$(git -c user.name=fleetd -c user.email=fleetd@localhost commit-tree "$tree" -p "$head" -m 'fleetd: the work as the box ended')`,
     `git update-ref ${q(`${r}/out-head`)} "$head"`,

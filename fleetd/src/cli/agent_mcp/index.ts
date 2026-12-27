@@ -418,10 +418,8 @@ async function toolCall(role: Role, params: unknown, deps: LeadDeps) {
   return isObject(answer.result) && "op" in answer.result ? browserResult(answer, role) : toolResult(answer);
 }
 
-/** `monitor`: arms a background shell command on the session host; wakes this agent on output line, exit, or timeout.
- * The command runs on the host and never passes the node, which is where a session kept to a few tools is refused the
- * others (node/lead/channel.ts `keptOut`): so the node is asked for this session's tools first, and a monitor is armed
- * only when it answers and they have one. */
+/** Check the session's tool list before arming a Monitor. A box's service can take a watch itself.
+ * Only an explicit decline allows a local command once the service has been asked. */
 async function runMonitor(call: Call, deps: LeadDeps): Promise<ToolResult> {
   const sock = deps.monitorSock ?? process.env[MONITOR_SOCK_ENV];
   if (!sock) return errorResult("No monitor socket in this session (FLEETD_MONITOR_SOCK is unset).");
@@ -435,6 +433,19 @@ async function runMonitor(call: Call, deps: LeadDeps): Promise<ToolResult> {
   const tools = at(said.snapshot, "tools");
   if (Array.isArray(tools) && !tools.some((t) => at(t, "name") === "monitor"))
     return errorResult("fleetd policy: monitor is not one of the tools this session may use");
+  if (said.serviceMonitor === true && JSON.stringify(call).length < 64 * 1024) {
+    try {
+      const answer = await sendCall(call, deps);
+      if (answer.error) return toolResult(answer);
+      const watch = at(answer.result, "watch");
+      if (typeof watch === "string") {
+        return { content: [{ type: "text", text: `The workspace is watching ${watch}. End your turn now. You will be woken with the result.` }], isError: false };
+      }
+      if (at(answer.result, "local") !== true) return errorResult("The workspace did not confirm the watch.");
+    } catch (unreachable) {
+      return unreachableResult(unreachable);
+    }
+  }
   try {
     const res = await sendMonitorRequest(sock, {
       command: String(call.command ?? ""),
