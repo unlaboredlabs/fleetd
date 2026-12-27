@@ -199,9 +199,11 @@ test("a SIGBUS leaves only a private lock and a disappearing file can return bef
   sh(there, "echo draft > active && chmod +x active && touch .git/index.lock");
   const bin = join(tmp, "race-bin");
   mkdirSync(bin);
-  // A mapped read dies after taking its lock, on the full add and the single-file retry.
+  // A mapped read can die after taking its lock, even while writing the index.
   writeFileSync(join(bin, "git"), `#!/bin/sh
-if [ "$1" = add ] || { [ "$1" = update-index ] && [ "$2" = --add ] && [ ! -e .git/copied ]; }; then
+if [ "$1" = add ] || { [ "$1" = update-index ] && [ "$2" = --add ] && [ "$4" != --cacheinfo ]; } ||
+   { [ "$4" = --cacheinfo ] && mkdir .git/cache-once 2>/dev/null; } ||
+   { [ "$1" = write-tree ] && mkdir .git/tree-once 2>/dev/null; }; then
   ulimit -c 0
   [ ! -e "$GIT_INDEX_FILE.lock" ] || exit 2
   touch "$GIT_INDEX_FILE.lock"
@@ -219,6 +221,7 @@ esac
 exec "${Bun.which("cp")}" "$@"`, { mode: 0o755 });
   await syncOut(local, { ...opts, base, env: { ...ENV, PATH: `${bin}:${ENV.PATH}` } });
   expect(sh(cwd, "test -x active && cat active")).toBe("draft");
+  expect(sh(there, "test -d .git/cache-once && test -d .git/tree-once && echo ok")).toBe("ok");
   expect(existsSync(join(there, ".git/index.lock"))).toBe(true);
 });
 

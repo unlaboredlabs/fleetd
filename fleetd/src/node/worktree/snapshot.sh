@@ -20,13 +20,19 @@ try_git() {
   exit "$status"
 }
 
+# Even writing the index can re-read a file with the same timestamp as the
+# index. Retry that write if the file was truncated during the check.
+finish_git() {
+  try_git "$@" || try_git "$@" || git "$@"
+}
+
 # By now Git has failed on this path alone. Give a reused name another try,
 # or feed one private copy to Git with the real checkout's attributes and filters.
 stage_one() {
   local path=$1 mode oid i
   for i in 1 2 3; do
     if [[ ! -e $path && ! -L $path ]]; then
-      git update-index --force-remove -- "$path"
+      finish_git update-index --force-remove -- "$path"
       return
     fi
     if [[ -f $path && ! -L $path ]]; then
@@ -36,7 +42,7 @@ stage_one() {
           mode=100644
           if [[ -x $d/file ]]; then mode=100755; fi
           oid=$(git hash-object -w --path="$path" --stdin < "$d/file")
-          git update-index --add --replace --cacheinfo "$mode,$oid,$path"
+          finish_git update-index --add --replace --cacheinfo "$mode,$oid,$path"
           return
         fi
       elif ! grep -q 'No such file or directory' "$d/error"; then
@@ -77,4 +83,4 @@ if ! try_git add -A "$@"; then
   while IFS= read -r -d '' p; do paths+=("${p%/}"); done < "$d/paths"
   if (( ${#paths[@]} )); then stage 0 "${#paths[@]}"; fi
 fi
-git write-tree
+finish_git write-tree
