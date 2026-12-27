@@ -37,7 +37,7 @@ case "$1 $2" in
   "label create") exit 0 ;;
   "issue create"|"issue comment")
     echo "$2" >> calls
-    if [[ $FAULT == missed && ! -f missed ]]; then touch missed; echo 'dial tcp: i/o timeout' >&2; exit 1; fi
+    if [[ $FAULT == missed:* && ! -f missed ]]; then touch missed; echo "\${FAULT#missed:}" >&2; exit 1; fi
     printf '%s' "\${!#}" >> posted
     if [[ $FAULT == timeout* && ! -f lost ]]; then touch lost; echo timeout >&2; exit 1; fi ;;
   api*/issues*)
@@ -113,9 +113,14 @@ test("after a lost reply, a stale listing triggers another lookup without anothe
 });
 
 test("retry a missing comment, stop if the post cannot be checked, and avoid duplicate green comments", () => {
-  const missed = report({ failed: true, open: true, fault: "missed" });
+  const missed = report({ failed: true, open: true, fault: "missed:dial tcp: i/o timeout" });
   expect(missed.status).toBe(0);
   expect(missed.calls).toEqual(["jobs", "list", "comment", "wait", "verify", "comment"]);
+  for (const error of ["dial tcp 192.0.2.1:443: connect: connection refused", "net/http: TLS handshake timeout"]) {
+    const recovered = report({ open: true, fault: `missed:${error}` });
+    expect(recovered.status).toBe(0);
+    expect(recovered.calls).toEqual(["jobs", "list", "comment", "wait", "verify", "comment", "close"]);
+  }
   const unknown = report({ failed: true, fault: "timeout-unreadable" });
   expect(unknown.status).not.toBe(0);
   expect(unknown.calls).toEqual(["jobs", "list", "create", "wait", "verify", "wait", "verify", "wait", "verify"]);

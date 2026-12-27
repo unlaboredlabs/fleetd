@@ -470,13 +470,13 @@ jobs:
             return 1
           }
 
-          # Only a dial timeout tells us the post never reached GitHub. Otherwise
+          # Retry only if the connection failed before we could send the post. Otherwise
           # keep looking for this run's post, since the first listing may be stale.
           post() {
             local path=$1 attempt seen result
             shift
             for attempt in 1 2 3; do
-              if [[ $attempt == 1 || $result == *"dial tcp"*"i/o timeout" ]]; then
+              if [[ $attempt == 1 || $result == *"dial tcp"* || $result == *"net/http: TLS handshake timeout" ]]; then
                 if result=$(gh issue "$@" --body "$body" 2>&1); then
                   echo "$result"
                   return 0
