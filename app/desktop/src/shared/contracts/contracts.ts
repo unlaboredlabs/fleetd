@@ -5585,6 +5585,7 @@ export type KnownHubEventType =
   | "thread.orphaned"
   | "project.removed"
   | "project.added"
+  | "project.access"
   | "project.clone_progress"
   | "project.add_failed"
   | "project.fetch_failed"
@@ -8587,6 +8588,16 @@ export type PeopleChangedData = {
   keyId?: string;
   /** Whom it is about. */
   person: PersonRef;
+};
+
+/**
+ * `project.access`: who may see the bot changed. An app needs to do nothing with it: a snapshot follows on its own to
+ * everyone whose bots changed.
+ */
+export type ProjectAccessData = {
+  /** For chosen people; false: open to everyone. */
+  limited: boolean;
+  projectRef: ProjectRef;
 };
 
 export type PeopleListInput = {
@@ -15166,6 +15177,7 @@ export interface HubEventDataMap {
   "pr.merged": TrainEventData;
   "pr.merged_outside": TrainEventData;
   "project.add_failed": ProjectAddFailedData;
+  "project.access": ProjectAccessData;
   "project.added": ProjectAddedData;
   "project.clone_progress": CloneProgressData;
   "project.fetch_failed": FetchFailedData;

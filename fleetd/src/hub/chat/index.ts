@@ -3,6 +3,7 @@
 // nudges and the streamed text of the lead's replies. `flow` delivers a human's message to the lead and mirrors the
 // lead's replies back; `history` reads what came before the chat into it once per project; `tools` serves the tools.
 import type { Database } from "bun:sqlite";
+import { streamWords } from "../../shared/chat_markers.ts";
 import type {
   ChatActivityEventData,
   ChatWaitNotice,
@@ -144,7 +145,13 @@ export type ChatActivityInput = Omit<ChatActivityEventData, "projectRef"> & {
   source?: string;
 };
 
+/** Keep the raw stream for finish(), including after a restart. Apps see only the words, even mid-marker. */
+const shownMessage = (m: ChatMessage): ChatMessage =>
+  m.author === "lead" && m.state === "streaming" ? { ...m, text: streamWords(m.text) } : m;
+
 const VISIBLE_SQL = visibleChatSql("data");
+const TAKEOVER_WAIT = `state = 'live' AND json_extract(data, '$.control') = 'agent'
+  AND json_extract(data, '$.takeoverReason') IS NOT NULL`;
 
 const key = (r: ProjectRef) => `${r.machineId}/${r.projectId}`;
 const numberOf = (id: string) => Number.parseInt(id.slice(1), 10) || 0;
@@ -173,6 +180,7 @@ const VERSIONS = `CREATE TEMP TABLE IF NOT EXISTS chat_versions (machine_id TEXT
 /** What every project's state reads from the hub's own tables, read once for all of them (`stateBatch`). */
 type StateBatch = {
   orderWaits: Map<string, string>;
+  takeovers: Set<string>;
   versions?: Map<string, number>;
   onHub: Set<string>;
   nudges: Map<string, ChatMessage[]>;
@@ -906,13 +914,13 @@ export class Chat {
     let offset = 0;
     const appended = this.update(message.messageId, (m) => {
       if (m.state !== "streaming") return false;
-      offset = m.text.length;
+      offset = shownMessage(m).text.length;
       m.text = textOf(m.text + append);
       m.updatedAt = now;
       return true;
     });
     if (!appended) return message;
-    let rest = append;
+    let rest = shownMessage(appended).text.slice(offset);
     let at = offset;
     // Frames carry at most 4000 UTF-16 units.
     while (rest.length > 0) {
@@ -1054,7 +1062,7 @@ export class Chat {
     // Updating a pre-Activity memory line (Undo) must not copy personal entries into the shared log.
     if (personalMemory(message)) return;
     const r = message.projectRef;
-    const full = serialize(message);
+    const full = serialize(shownMessage(message));
     const who = { human: "You", lead: "The lead", agent: "An agent" }[message.author as string] ?? "fleetd";
     const title = this.title(r);
     // When a large (> EVENT_MESSAGE_MAX) waiting card settles, omitting `message` would force live clients to refetch
@@ -1082,14 +1090,19 @@ export class Chat {
     });
   }
 
-  waitingPage(r: ProjectRef, before: number | undefined, after: number | undefined, limit: number) {
-    const cards = this.many(
+  /** The chat_pending_cards index covers every open request, import and held memory line. */
+  private pendingCards(r: ProjectRef): ChatMessage[] {
+    return this.many(
       `SELECT data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND (
          json_extract(data, '$.item.state') = 'open' OR json_extract(data, '$.vaultImport.state') = 'open'
-         OR json_extract(data, '$.remembered.hold') = 'waiting')`,
+         OR json_extract(data, '$.remembered.hold') = 'waiting') ORDER BY seq`,
       r.machineId,
       r.projectId,
     ).filter(isWaitingChatItem);
+  }
+
+  waitingPage(r: ProjectRef, before: number | undefined, after: number | undefined, limit: number) {
+    const cards = this.pendingCards(r);
     const questions = waitingQuestions(this.asked(r));
     const all = [...cards, ...questions].sort((first, second) => first.seq - second.seq);
     const range = all.filter(({ seq }) => (before === undefined || seq < before) && (after === undefined || seq > after));
@@ -1141,7 +1154,7 @@ export class Chat {
         : before !== undefined
           ? exists(`SELECT EXISTS (SELECT 1 FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND seq >= ?3 AND ${VISIBLE_SQL}) AS e`, before)
           : false;
-    return { messages: rows.map((row) => readStored(this.db.conn, row.data)), moreBefore, moreAfter };
+    return { messages: rows.map((row) => shownMessage(readStored(this.db.conn, row.data))), moreBefore, moreAfter };
   }
 
   /**
@@ -1212,7 +1225,7 @@ export class Chat {
       `SELECT EXISTS (SELECT 1 FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND seq > ?3 AND ${VISIBLE_SQL}) AS e`,
       rows[rows.length - 1]?.seq ?? seq,
     );
-    return { messages: rows.map((row) => readStored(this.db.conn, row.data)), moreBefore, moreAfter };
+    return { messages: rows.map((row) => shownMessage(readStored(this.db.conn, row.data))), moreBefore, moreAfter };
   }
 
   /** Preloads the per-hub tables `state()` reads across every project so `states()` runs O(1) queries. */
@@ -1250,7 +1263,10 @@ export class Chat {
       if (list) list.push(m);
       else nudges.set(k, [m]);
     }
-    return { orderWaits, ...(versions !== undefined ? { versions } : {}), onHub, nudges, toMerge: new ChangeRecords(this.db).toMerge() };
+    const takeovers = new Set(this.db.all<{ machine_id: string; project_id: string }>(
+      `SELECT machine_id, project_id FROM browser_sessions WHERE ${TAKEOVER_WAIT}`,
+    ).map((row) => `${row.machine_id}/${row.project_id}`));
+    return { orderWaits, takeovers, ...(versions !== undefined ? { versions } : {}), onHub, nudges, toMerge: new ChangeRecords(this.db).toMerge() };
   }
 
   /** What a project's state takes from its messages alone, read again only when they changed (`version`). */
@@ -1259,7 +1275,7 @@ export class Chat {
     let parts = this.states.get(k);
     if (!parts || parts.version !== version) {
       const { messages: recent } = this.page(r, undefined, undefined, 1);
-      const open = this.openItems(r);
+      const open = this.pendingCards(r);
       const openItems: ChatOpenItem[] = open
         .flatMap((m): ChatOpenItem[] => {
           if (!m.item || !itemOpen(m.item)) return [];
@@ -1270,7 +1286,7 @@ export class Chat {
         })
         .slice(0, CHAT_OPEN_ITEMS_MAX);
       // A bot memory line held for an admin's OK (memory/hold_rules.ts) waits on each owner and admin.
-      const held = this.heldLines(r);
+      const held = open.filter((m) => m.remembered?.hold === "waiting");
       const admins = held.length > 0 ? this.admins() : [];
       for (const m of held) for (const a of admins) if (openItems.length < CHAT_OPEN_ITEMS_MAX) openItems.push({ messageId: m.messageId, kind: "memory_hold", for: a });
       const waiting = [...waiters(this.asked(r), open), ...held.flatMap(() => admins)];
@@ -1344,7 +1360,11 @@ export class Chat {
     const kept = rawNotice?.stop && !leadWorking ? { stop: rawNotice.stop, label: rawNotice.label, at: isoMs(rawNotice.atMs) } : undefined;
     const stopped = stoppedNow(this.hub, r, kept);
     const fixers = stopped === undefined ? [] : stopped.person !== undefined ? [stopped.person] : this.admins();
-    const waits = waitsFor(stopped && fixers.length === 0 ? [undefined] : [...parts.waiting, ...fixers], isOnHub);
+    // A takeover waits on anyone and can change without a new chat message.
+    const takeover = batch ? batch.takeovers.has(k) : this.db.conn.query(
+      `SELECT 1 FROM browser_sessions WHERE machine_id = ? AND project_id = ? AND ${TAKEOVER_WAIT} LIMIT 1`,
+    ).get(r.machineId, r.projectId);
+    const waits = waitsFor(takeover || (stopped && fixers.length === 0) ? [undefined] : [...parts.waiting, ...fixers], isOnHub);
     const waitEndedNotice: ChatWaitNotice | undefined = stopped
       ? { label: stopped.label, tone: "danger", at: stopped.since, stop: { ...stopped.stop, ...(stopped.person !== undefined ? { person: stopped.person } : {}) } }
       : !leadWorking &&
@@ -1502,7 +1522,7 @@ export class Chat {
     const changed: ProjectRef[] = [];
     for (const { machine_id: machineId, project_id: projectId } of chats) {
       const r = { machineId, projectId };
-      const waiting = waitingIn(this.asked(r), this.openItems(r)).filter((m) => m.for?.personId === from.personId);
+      const waiting = waitingIn(this.asked(r), this.pendingCards(r)).filter((m) => m.for?.personId === from.personId);
       if (waiting.length === 0) continue;
       for (const m of waiting) {
         m.for = to;
@@ -1528,16 +1548,6 @@ export class Chat {
   /** Drops the chat states read so far: another process changed the messages, which this one's versions don't see. */
   forgetStates(): void {
     this.states.clear();
-  }
-
-  /** The project's chat lines of bot memory lines held for an admin's OK, oldest first. */
-  private heldLines(r: ProjectRef): ChatMessage[] {
-    return this.many(
-      `SELECT data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2
-       AND json_extract(data, '$.remembered.hold') = 'waiting' AND json_extract(data, '$.remembered.scope') = 'project' ORDER BY seq LIMIT 20`,
-      r.machineId,
-      r.projectId,
-    );
   }
 
   /** The workspace's owners and admins still on it. */
@@ -1586,17 +1596,6 @@ export class Chat {
       r.machineId,
       r.projectId,
     )[0];
-  }
-
-  /** The project's open items, through the partial index `chat_items_unsettled` (its condition, then the state). */
-  private openItems(r: ProjectRef): ChatMessage[] {
-    return this.many(
-      `SELECT data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2
-       AND json_extract(data, '$.item.state') IN ('open', 'approved') AND json_extract(data, '$.item.state') = 'open'
-       ORDER BY seq LIMIT 20`,
-      r.machineId,
-      r.projectId,
-    );
   }
 
   /** Announces `chat.waiting` when the needs-you, working or asleep state, open items or waiting nudges changed. */

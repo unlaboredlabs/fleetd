@@ -6,6 +6,8 @@ import { NO_ASK } from "./rules.ts";
 import { parseSecretSink, secretEnvName } from "./sink.ts";
 import { clip, shownArgv } from "./text.ts";
 
+export { CARD_REPLY } from "../../shared/chat_markers.ts";
+
 /** A purchase's and a secure input's fill window (fleetd-contracts purchase.rs `FILL_WINDOW_MINUTES`). */
 export const FILL_WINDOW_MINUTES = 15;
 

@@ -13,12 +13,15 @@
 // - Listeners that check open connections' keys when one is revoked. Here a revocation commits with an event; its
 //   notice makes every instance check the keys of its sockets of that team, and the beat checks every 15 s too.
 // - The presence intervals per key: a row per key (src/app/presence.ts).
+// - Which bots a socket's person may see: each connection keeps the limited ones hidden from it (`hidden`), read anew
+//   with every page of events and every check of its key. An event about one of them is passed over. When they change
+//   (`project.access`, or a check that finds it), the socket is sent a fresh snapshot, the bot in it or gone.
 // - Frames to a connection: the socket stays on its instance; `sendToApps` finds the team's app connections in
 //   `connections` and hands what is for another instance's socket over the peer path, where that instance checks
 //   the socket's team itself.
 import { randomUUID } from "node:crypto";
 import type { ServerWebSocket } from "bun";
-import { type HubEvent, PROTOCOL_VERSION, type SlotState } from "fleetd/contracts";
+import { type HubEvent, type ProjectChatState, type ProjectRef, type ProjectSummary, PROTOCOL_VERSION, type SlotState } from "fleetd/contracts";
 import type { Clock } from "fleetd/shared/clock";
 import { HELD_TIME, REVIEW_SPLIT, unheldInput, unheldOutput, unsplitInput, unsplitOutput } from "fleetd/hub/time/review_split";
 import { isoMs } from "fleetd/hub/store/time";
@@ -27,6 +30,9 @@ import { internalError, ToolError } from "fleetd/shared/errors";
 import { allows, type Caller, type Db, isHuman, sendText, together, type Took, type Tx } from "../area.ts";
 import { LAST_USED_EVERY_MS, sha256, stripBearer, touchKey, verify, verifyIn } from "../keys/index.ts";
 import { waitingFor } from "../chat/cards.ts";
+import { aboutBots, type About, shows } from "../event_bots.ts";
+import { type Hidden, hiddenFrom, hiddenHere, hiddenOf, NOTHING } from "../hidden.ts";
+import { botKey, byKey, bySystem, viewerText, viewing } from "../viewer.ts";
 import { sharedEvents } from "../chat/memory_events.ts";
 import { record } from "./presence.ts";
 import { snapshot } from "./snapshot.ts";
@@ -108,6 +114,10 @@ const OWNERS: Record<string, string> = {
 /** A `live` frame that changes nothing but the board (LiveFrame: `slots` present when the board changed): ./slots.ts. */
 export const slotsFrame = (clock: Clock, slots: SlotState) => ({ t: "live", at: isoMs(clock.now()), full: false, lanes: [], slots });
 
+/** The board without the rows of the bots hidden from its reader. */
+const withoutHidden = (board: SlotState, hidden: Hidden): SlotState =>
+  hidden.bots.size === 0 ? board : { ...board, perProject: board.perProject.filter((p) => !hidden.bots.has(botKey(p.projectRef))) };
+
 /** A refusal as the registry answers it (ToolError's JSON). */
 type Refusal = { code: string; message: string; fix?: string; reason?: string };
 /** The reason a socket closes with (4401) for a refused key, as the hub's `closeReason`: that its person was removed, else only that it was refused. */
@@ -116,7 +126,7 @@ const closeReason = (refusal: Pick<Refusal, "message">): string => (refusal.mess
 export type CallOutcome = { output: unknown } | { error: Refusal; unauthorized?: true } | undefined;
 
 /** What an area's handler of an app message gets: who sent it, and how to answer that socket. */
-export type From = { team: string; caller: Caller; connection: string; send: (frame: unknown) => boolean; onClose: (fn: () => void) => void };
+export type From = { team: string; caller: Caller; connection: string; send: (frame: unknown) => boolean; onClose: (fn: () => void) => void; /** Whether the socket's person sees the bot, as last read: asked for each frame about it that is sent later. */ sees?: (bot: ProjectRef) => boolean };
 
 export type Deps = {
   db: Db;
@@ -187,6 +197,12 @@ export type Conn = {
   /** It stopped reading events with too much unsent: the beat reads on once the socket has taken it. */
   paused: boolean;
   caller: Caller | undefined;
+  /** The limited bots its person doesn't see, and when the reading that says so began; undefined until one has. */
+  hidden: Hidden | undefined;
+  hiddenAt: number;
+  /** What was hidden in the snapshot it was sent last (`Hidden.text`), and how many are being read for it. */
+  snapped: string | undefined;
+  snapping: number;
   early: "none" | "auth" | "snapshot";
   /** Its key came from the web app's session: an `auth` with an empty key is answered by it (Early's `cookie`). */
   cookie: boolean;
@@ -283,16 +299,22 @@ export async function head(tx: Tx): Promise<number> {
 }
 
 /** One page of the team's events after `cursor`, as a single query (usable inside `Db.one` or a transaction). */
-const pageQuery = (tx: Tx, cursor: number, limit = PAGE) =>
-  tx<{ seq: string; type: string; data: Omit<HubEvent, "seq"> }[]>`select seq, type, data from events where seq > ${cursor} order by seq limit ${limit}`;
+type EventRow = { seq: string; type: string; data: Omit<HubEvent, "seq">; limited: boolean };
 
-const mapEvents = (rows: { seq: string; type: string; data: Omit<HubEvent, "seq"> }[]): HubEvent[] =>
+/** `limited`: the team limits some bot to chosen people. */
+const pageQuery = (tx: Tx, cursor: number, limit = PAGE) =>
+  tx<EventRow[]>`select seq, type, data, exists (select 1 from bot_limits) as limited from events where seq > ${cursor} order by seq limit ${limit}`;
+
+/** Events are read once for all of a team's sockets, and each is told what its own person sees. */
+const forSockets = bySystem("one page of events for every socket of the workspace, checked for each");
+
+const mapEvents = (rows: EventRow[]): HubEvent[] =>
   rows.map((row) => ({ ...row.data, type: row.type, seq: Number(row.seq) }) as HubEvent);
 
-/** Whether a NOTIFY event-type set may affect a key's validity or role. */
+/** Whether a NOTIFY event-type set may affect a key's validity, its role or the bots it sees. */
 const isAuthEvent = (types: ReadonlySet<string> | undefined): boolean => {
   if (types === undefined) return true;
-  if (types.has("people.changed")) return true;
+  if (types.has("people.changed") || types.has("project.access")) return true;
   for (const t of types) if (t.startsWith("key.")) return true;
   return false;
 };
@@ -315,6 +337,9 @@ function connectLine(conn: Conn, took: Took, insert: number, ready: number, snap
 function closeLine(conn: Pick<Conn, "team" | "connection" | "openedAt">, code: number, now: number): string {
   return `app close: team ${conn.team} connection ${conn.connection}: code ${code} after ${Math.round((now - conn.openedAt) / 100) / 10} s`;
 }
+
+/** Whether the socket's person sees `bot`; not until it was read. */
+const seesBot = (conn: Conn, bot: ProjectRef): boolean => conn.hidden !== undefined && !conn.hidden.bots.has(botKey(bot));
 
 const complain = (what: string, error: unknown) => console.error(`app ${what}: ${error instanceof Error ? error.message : String(error)}`);
 
@@ -372,6 +397,10 @@ export class AppChannel {
       inputBytes: 0,
       paused: false,
       caller: undefined,
+      hidden: undefined,
+      hiddenAt: 0,
+      snapped: undefined,
+      snapping: 0,
       early: "none",
       cookie: early?.cookie === true,
       stream: undefined,
@@ -483,7 +512,7 @@ export class AppChannel {
         try {
           const [who, seq] = await this.deps.db.transaction(conn.team, (tx) => together(verify(tx, hash, now, false), head(tx)));
           fresh = who;
-          conn.caller = fresh;
+          this.checkedAs(conn, hash, fresh);
           top = seq;
         } catch (error) {
           if (error instanceof ToolError) {
@@ -505,12 +534,12 @@ export class AppChannel {
         const hash = conn.keyHash;
         const now = this.deps.clock.now();
         try {
-          const fresh = await this.deps.db.transaction(conn.team, async (tx) => {
+          const fresh = await viewing(byKey(caller), () => this.deps.db.transaction(conn.team, async (tx) => {
             const who = await verify(tx, hash, now, false);
             await record(tx, who, message.focused as boolean, message.input as boolean, message.project as never, now);
             return who;
-          });
-          conn.caller = fresh;
+          }));
+          this.checkedAs(conn, hash, fresh);
           this.maybeTouch(conn.team, fresh.keyId, now);
         } catch (error) {
           if (error instanceof ToolError) {
@@ -531,7 +560,8 @@ export class AppChannel {
         if (conn.closed || !conn.caller) return;
         try {
           const onClose = (fn: () => void) => (conn.closed ? fn() : void conn.closers.add(fn));
-          await handler({ team: conn.team, caller: conn.caller, connection: conn.connection, send: (frame) => this.send(conn, frame), onClose }, message);
+          const sees = (bot: ProjectRef) => seesBot(conn, bot);
+          await handler({ team: conn.team, caller: conn.caller, connection: conn.connection, send: (frame) => this.send(conn, frame), onClose, sees }, message);
         } catch (error) {
           complain(t, error);
         }
@@ -677,6 +707,11 @@ export class AppChannel {
     const analytics = this.deps.analytics ? await this.deps.analytics(conn.team, caller).catch(() => undefined) : undefined;
     if (conn.closed) return false;
     conn.keyHash = sha256(stripBearer(key));
+    // Signed in again as someone else: what was read for the one before says nothing.
+    if (conn.caller && viewerText(byKey(conn.caller)) !== viewerText(byKey(caller))) {
+      conn.hidden = conn.snapped = undefined;
+      conn.hiddenAt = performance.now();
+    }
     conn.caller = caller;
     const touchedAt = caller.lastUsedAt ? Date.parse(caller.lastUsedAt) : Number.NaN;
     this.recordTouch(conn.team, caller.keyId, Number.isFinite(touchedAt) ? touchedAt : this.deps.clock.now());
@@ -707,8 +742,10 @@ export class AppChannel {
   }
 
   private async list(conn: Conn, caller: Caller): Promise<void> {
-    await this.deps.db.one(conn.team, (tx) => tx`insert into connections (connection_id, instance_id, kind, subject)
-      values (${conn.connection}, ${this.deps.instanceId}, 'app', ${caller.keyId})`);
+    const at = performance.now();
+    const [row] = await viewing(byKey(caller), () => this.deps.db.one(conn.team, (tx) => tx<{ hidden: string }[]>`insert into connections (connection_id, instance_id, kind, subject)
+      values (${conn.connection}, ${this.deps.instanceId}, 'app', ${caller.keyId}) returning current_setting('fleetd.hidden') as hidden`));
+    this.look(conn, caller, hiddenOf(row!.hidden), at);
     // Closed while it was written: closed() found no row to delete.
     if (conn.closed) await this.deps.db.one(conn.team, (tx) => tx`delete from connections where connection_id = ${conn.connection}`);
   }
@@ -755,10 +792,15 @@ export class AppChannel {
     return {
       verify: (tx: Tx) => verify(tx, hash, now, false),
       onCaller: (fresh: Caller) => {
-        conn.caller = fresh;
+        this.checkedAs(conn, hash, fresh);
         onVerified?.(fresh);
       },
     };
+  }
+
+  /** Whose the socket is, as a check of the key of `hash` read it. One signed in again with another key meanwhile stays that key's. */
+  private checkedAs(conn: Conn, hash: string, fresh: Caller): void {
+    if (conn.keyHash === hash) conn.caller = fresh;
   }
 
   /** The key as it is now: false (the refusal sent, the socket closed) when it was refused since it authed. */
@@ -768,7 +810,7 @@ export class AppChannel {
     const now = this.deps.clock.now();
     try {
       const fresh = await verifyIn(this.deps.db, conn.team, hash, now, false);
-      conn.caller = fresh;
+      this.checkedAs(conn, hash, fresh);
       this.maybeTouch(conn.team, fresh.keyId, now);
       return true;
     } catch (error) {
@@ -782,62 +824,119 @@ export class AppChannel {
     }
   }
 
+  /**
+   * What is hidden from `caller`, the socket's own, as a reading that began `at` found it; the newest one counts. A
+   * streaming socket whose last snapshot showed other bots is sent a fresh one.
+   */
+  private look(conn: Conn, caller: Caller, hidden: Hidden, at: number): void {
+    if (conn.closed || !conn.caller || at < conn.hiddenAt || viewerText(byKey(conn.caller)) !== viewerText(byKey(caller))) return;
+    conn.hidden = hidden;
+    conn.hiddenAt = at;
+    this.settle(conn);
+  }
+
+  /** Sends a streaming socket a snapshot when its last one showed other bots than its person sees now. One that fails is made again at the next check. */
+  private settle(conn: Conn): void {
+    if (!conn.stream || conn.closed || conn.snapping > 0 || conn.hidden === undefined || (conn.snapped ?? NOTHING.text) === conn.hidden.text) return;
+    void this.snapshot(conn, true);
+  }
+
   private async snapshot(conn: Conn, checkKey = false): Promise<void> {
-    const caller = conn.caller as Caller;
+    conn.snapping++;
+    let sent = false;
     try {
-      let status: CallOutcome;
-      let verified: Caller | undefined;
-      if (this.deps.serves("fleetd_status")) {
-        status = await this.deps.call(
-          conn.team,
-          caller,
-          "fleetd_status",
-          {},
-          checkKey
-            ? this.verifyOptions(conn, (fresh) => {
-                verified = fresh;
-              })
-            : undefined,
-        );
-      } else if (checkKey && conn.keyHash !== undefined) {
-        const hash = conn.keyHash;
-        const now = this.deps.clock.now();
-        try {
-          const out = await this.deps.db.transaction(conn.team, async (tx) => {
-            const fresh = await verify(tx, hash, now, false);
-            conn.caller = fresh;
-            verified = fresh;
-            return await snapshot(tx, fresh);
-          });
-          status = { output: out };
-        } catch (error) {
-          if (error instanceof ToolError) {
-            this.send(conn, errorFrame(error));
-            this.close(conn, CLOSE_UNAUTHORIZED, closeReason(error));
-            return;
-          }
-          throw error;
-        }
-      } else {
-        status = { output: await this.deps.db.transaction(conn.team, (tx) => snapshot(tx, caller)) };
-      }
-      if (status && "output" in status) {
-        const s = status.output as Record<string, unknown>;
-        this.send(conn, { t: "snapshot", machines: s.machines, projects: s.projects, attention: s.attention, cursor: s.cursor, slots: s.slots, chats: s.chats });
-        // The apps read the live frame's board over the snapshot's: one pushed before (./slots.ts) gives way to this.
-        if (s.slots) {
-          this.send(conn, slotsFrame(this.deps.clock, s.slots as SlotState));
-          this.slotsSent.set(conn, JSON.stringify(s.slots));
-        }
-        if (verified) this.maybeTouch(conn.team, verified.keyId, this.deps.clock.now());
-      } else if (status) {
-        this.send(conn, errorFrame(status.error));
-        if (status.unauthorized) this.close(conn, CLOSE_UNAUTHORIZED, closeReason(status.error));
-        else if (verified) this.maybeTouch(conn.team, verified.keyId, this.deps.clock.now());
-      }
+      sent = await viewing(byKey(conn.caller as Caller), () => this.snapshotNow(conn, checkKey));
     } catch (error) {
       complain("snapshot", error);
+    } finally {
+      conn.snapping--;
     }
+    if (sent) this.settle(conn);
+  }
+
+  /** The snapshot as its socket's person sees it: whether it was sent. */
+  private async snapshotNow(conn: Conn, checkKey: boolean): Promise<boolean> {
+    const caller = conn.caller as Caller;
+    const hash = conn.keyHash;
+    const now = this.deps.clock.now();
+    const at = performance.now();
+    let verified: Caller | undefined;
+    // Read in the snapshot's own transaction: exactly what it left out.
+    let hidden: Hidden | undefined;
+    const check = async (tx: Tx): Promise<Caller> => {
+      const [who, here] = await together(checkKey && hash !== undefined ? verify(tx, hash, now, false) : Promise.resolve(caller), hiddenHere(tx));
+      hidden = here;
+      return who;
+    };
+    const onCaller = (fresh: Caller) => {
+      if (!checkKey || hash === undefined) return;
+      this.checkedAs(conn, hash, fresh);
+      verified = fresh;
+    };
+    let status: CallOutcome;
+    if (this.deps.serves("fleetd_status")) status = await this.deps.call(conn.team, caller, "fleetd_status", {}, { verify: check, onCaller });
+    else {
+      try {
+        status = {
+          output: await this.deps.db.transaction(conn.team, async (tx) => {
+            const fresh = await check(tx);
+            onCaller(fresh);
+            return await snapshot(tx, fresh);
+          }),
+        };
+      } catch (error) {
+        if (!(error instanceof ToolError)) throw error;
+        this.send(conn, errorFrame(error));
+        this.close(conn, CLOSE_UNAUTHORIZED, closeReason(error));
+        return false;
+      }
+    }
+    if (!status) return false;
+    if (!("output" in status)) {
+      this.send(conn, errorFrame(status.error));
+      if (status.unauthorized) this.close(conn, CLOSE_UNAUTHORIZED, closeReason(status.error));
+      else if (verified) this.maybeTouch(conn.team, verified.keyId, this.deps.clock.now());
+      return false;
+    }
+    if (hidden) this.look(conn, caller, hidden, at);
+    const read = hidden?.text;
+    let s: Record<string, unknown>;
+    let cut: Hidden | undefined;
+    do {
+      // Signed in with another key meanwhile: this was made for the one before, and the app asks for its own.
+      if (conn.closed || conn.keyHash !== hash) return false;
+      cut = conn.hidden;
+      if (cut === undefined) {
+        if (!hidden) console.error("app snapshot: what is hidden from its reader wasn't read, so it isn't sent");
+        return false;
+      }
+      s = await this.without(conn, cut, status.output as Record<string, unknown>);
+      // Taken off a bot since: what is newest counts, and `settle` reads again.
+    } while (conn.keyHash !== hash || conn.hidden?.text !== cut.text);
+    this.send(conn, { t: "snapshot", machines: s.machines, projects: s.projects, attention: s.attention, cursor: s.cursor, slots: s.slots, chats: s.chats });
+    conn.snapped = read;
+    // The apps read the live frame's board over the snapshot's: one pushed before (./slots.ts) gives way to this.
+    if (s.slots) {
+      this.send(conn, slotsFrame(this.deps.clock, s.slots as SlotState));
+      this.slotsSent.set(conn, JSON.stringify(s.slots));
+    }
+    if (verified) this.maybeTouch(conn.team, verified.keyId, this.deps.clock.now());
+    return true;
+  }
+
+  /** A snapshot without the bots hidden from its socket, whoever made it; the snapshot itself when none is. */
+  private async without(conn: Conn, hidden: Hidden, s: Record<string, unknown>): Promise<Record<string, unknown>> {
+    if (hidden.bots.size === 0) return s;
+    const attention = (s.attention ?? []) as HubEvent[];
+    const about = attention.length === 0 ? undefined : await viewing(forSockets, () => this.deps.db.transaction(conn.team, (tx) => aboutBots(tx, attention)));
+    const left = <T extends { projectRef: ProjectRef }>(list: T[] | undefined) => list?.filter((item) => !hidden.bots.has(botKey(item.projectRef)));
+    return {
+      ...s,
+      projects: ((s.projects ?? []) as ProjectSummary[]).filter((p) => !hidden.bots.has(botKey(p))),
+      attention: attention.filter((event) => shows(about?.get(event.seq), hidden)),
+      ...(s.chats === undefined ? {} : { chats: left(s.chats as ProjectChatState[]) }),
+      ...(s.slots === undefined ? {} : { slots: withoutHidden(s.slots as SlotState, hidden) }),
+    };
   }
 
   /**
@@ -903,6 +1002,23 @@ export class AppChannel {
 
   // ── Events ─────────────────────────────────────────────────────────────────────────────────────────────────
 
+  /**
+   * The team's events after `cursor`, and what each of `callers` may be told of them: `hiddenTo` answers undefined for
+   * one it wasn't read for. While the team limits no bot this is the one read of the page.
+   */
+  private async page(team: string, cursor: number, callers: Caller[]) {
+    const at = performance.now();
+    const rows = await viewing(forSockets, () => this.deps.db.one(team, (tx) => pageQuery(tx, cursor)));
+    const events = mapEvents(rows);
+    if (rows[0]?.limited !== true) {
+      const shared = await sharedEvents(events, (load) => this.deps.db.transaction(team, load));
+      return { at, events, shared, about: new Map<number, About>(), hiddenTo: (_: Caller): Hidden | undefined => NOTHING };
+    }
+    const [found, about, shared] = await viewing(forSockets, () => this.deps.db.transaction(team, (tx) =>
+      together(hiddenFrom(tx, callers.map(byKey)), aboutBots(tx, events), sharedEvents(events, (load) => load(tx)))));
+    return { at, events, shared, about, hiddenTo: (caller: Caller) => found(byKey(caller)) };
+  }
+
   /** Sends one connection what came after its cursor, page by page, one read at a time (used for lagging catchup). */
   private async pump(conn: Conn): Promise<void> {
     if (conn.pumping !== "no") {
@@ -922,15 +1038,17 @@ export class AppChannel {
             return;
           }
           conn.paused = false;
-          const events = mapEvents(await this.deps.db.one(conn.team, (tx) => pageQuery(tx, stream.cursor)));
-          const shared = await sharedEvents(events, (load) => this.deps.db.transaction(conn.team, load));
+          const { at, events, shared, about, hiddenTo } = await this.page(conn.team, stream.cursor, [caller]);
           if (conn.closed) return;
           // A newer `events` request replaced the stream meanwhile: this page was the old one's, and the loop reads
           // the new one's from its own cursor (its own pump found this one running and left the reading to it).
           if (conn.stream !== stream) continue;
-          for (const event of shared) if (visible(caller, event)) this.send(conn, { t: "event", ...waitingFor(caller, event) });
+          const hidden = hiddenTo(conn.caller ?? caller);
+          if (!hidden) continue;
+          for (const event of shared) if (event.seq > stream.cursor && visible(caller, event) && shows(about.get(event.seq), hidden)) this.send(conn, { t: "event", ...waitingFor(caller, event) });
           const last = events.at(-1);
-          if (last) stream.cursor = last.seq;
+          if (last) stream.cursor = Math.max(stream.cursor, last.seq);
+          if (last) this.look(conn, caller, hidden, at);
           if (events.length < PAGE) break;
         }
       } while ((conn.pumping as Conn["pumping"]) === "again");
@@ -978,17 +1096,23 @@ export class AppChannel {
           if (group.length === 0) break;
           let minCursor = group[0]!.stream.cursor;
           for (const a of group) if (a.stream.cursor < minCursor) minCursor = a.stream.cursor;
-          const events = mapEvents(await this.deps.db.one(team, (tx) => pageQuery(tx, minCursor)));
+          const { at, events, shared, about, hiddenTo } = await this.page(team, minCursor, group.map((a) => a.caller));
           if (events.length === 0) break;
           const lastSeq = events[events.length - 1]!.seq;
-          const shared = await sharedEvents(events, (load) => this.deps.db.transaction(team, load));
           for (const { conn, stream } of group) {
             if (conn.closed || conn.stream !== stream || !conn.caller) continue;
             const caller = conn.caller;
+            const hidden = hiddenTo(caller);
+            if (!hidden) {
+              // Signed in as someone else meanwhile: what they see is read with a page of their own.
+              void this.pump(conn);
+              continue;
+            }
             for (const event of shared) {
-              if (event.seq > stream.cursor && visible(caller, event)) this.send(conn, { t: "event", ...waitingFor(caller, event) });
+              if (event.seq > stream.cursor && visible(caller, event) && shows(about.get(event.seq), hidden)) this.send(conn, { t: "event", ...waitingFor(caller, event) });
             }
             if (lastSeq > stream.cursor) stream.cursor = lastSeq;
+            this.look(conn, caller, hidden, at);
           }
           if (events.length < PAGE) break;
         }
@@ -1017,7 +1141,8 @@ export class AppChannel {
   /**
    * Checks the keys of the team's sockets as they are now: one revoked, or whose person was removed, on whichever
    * instance, closes with its refusal and 4401; the others go on as their key reads now, so a narrowed role or grant
-   * holds for the events streamed next too.
+   * holds for the events streamed next too. What is hidden from each is read with them, so a `project.access` that was
+   * lost holds here too.
    */
   async recheck(team: string): Promise<void> {
     const held = [...(this.teams.get(team) ?? [])].filter((conn) => conn.keyHash !== undefined);
@@ -1026,17 +1151,22 @@ export class AppChannel {
     try {
       const now = this.deps.clock.now();
       const unique = [...new Set(held.map((conn) => conn.keyHash as string))];
-      const found = await this.deps.db.transaction(team, async (tx) => {
-        const results = await together(
+      const at = performance.now();
+      const callers = held.flatMap((conn) => (conn.caller ? [byKey(conn.caller)] : []));
+      const [hidden, found] = await viewing(forSockets, () => this.deps.db.transaction(team, async (tx) => {
+        const [hidden, ...results] = await together(
+          hiddenFrom(tx, callers),
           ...unique.map((hash) => verify(tx, hash, now, false).catch((error: unknown) => (error instanceof ToolError ? error : Promise.reject(error)))),
         );
-        return new Map(unique.map((hash, i) => [hash, results[i] as Caller | ToolError]));
-      });
+        return [hidden, new Map(unique.map((hash, i) => [hash, results[i] as Caller | ToolError]))] as const;
+      }));
       for (const conn of held) {
         const now = found.get(conn.keyHash as string);
         if (now === undefined || conn.closed) continue;
         if (!(now instanceof ToolError)) {
           conn.caller = now;
+          const theirs = hidden(byKey(now));
+          if (theirs) this.look(conn, now, theirs, at);
           continue;
         }
         this.send(conn, errorFrame(now));
@@ -1106,13 +1236,14 @@ export class AppChannel {
 
   /**
    * The slot board to each of this instance's signed-in app sockets of `team`, its caller's own (./slots.ts): how many
-   * took it. `changed`: only to a socket whose last board was another, as a recheck sends it.
+   * took it, each without the bots hidden from it. `changed`: only to a socket whose last board was another, as a recheck sends it.
    */
-  deliverSlots(team: string, boardFor: (caller: Caller) => SlotState, changed = false): number {
+  deliverSlots(team: string, boardOf: (caller: Caller) => SlotState, changed = false): number {
     let sent = 0;
     for (const conn of this.teams.get(team) ?? []) {
-      if (!conn.caller) continue;
-      const board = boardFor(conn.caller);
+      // What is hidden from it isn't read yet: its snapshot, on its way, brings the board.
+      if (!conn.caller || !conn.hidden) continue;
+      const board = withoutHidden(boardOf(conn.caller), conn.hidden);
       const text = JSON.stringify(board);
       if (changed && this.slotsSent.get(conn) === text) continue;
       if (this.push(conn, JSON.stringify(slotsFrame(this.deps.clock, board)))) {
@@ -1123,12 +1254,15 @@ export class AppChannel {
     return sent;
   }
 
-  /** Delivers `frame` to this instance's app sockets of `team` (those of `connections` when given): how many. */
-  deliver(team: string, frame: unknown, connections?: string[]): number {
+  /**
+   * Delivers `frame` to this instance's app sockets of `team` (those of `connections` when given): how many. With the
+   * bot it is about, only to those whose person sees it.
+   */
+  deliver(team: string, frame: unknown, connections?: string[], bot?: ProjectRef): number {
     const text = JSON.stringify(frame);
     let sent = 0;
     for (const conn of this.teams.get(team) ?? []) {
-      if (!conn.caller || (connections && !connections.includes(conn.connection))) continue;
+      if (!conn.caller || (connections && !connections.includes(conn.connection)) || (bot && !seesBot(conn, bot))) continue;
       if (this.push(conn, text)) sent++;
     }
     return sent;
@@ -1138,8 +1272,9 @@ export class AppChannel {
    * Sends `frame` (chat text, a live frame) to the team's app sockets on every instance, or to `connections` only:
    * this instance's directly, another's over the peer path. How many sockets took it. Another instance's socket is
    * found by its `connections` row, which is written just after its `ready` (`ready`), not before.
+   * A frame about a bot names it (`bot`), and goes only to those whose person sees it: each instance checks its own.
    */
-  async sendToApps(team: string, frame: unknown, connections?: string[]): Promise<number> {
+  async sendToApps(team: string, frame: unknown, connections?: string[], bot?: ProjectRef): Promise<number> {
     const rows = await this.deps.db.one(team, (tx) => tx<{ connection_id: string; instance_id: string; address: string }[]>`
       select c.connection_id, c.instance_id, i.address from connections c join instances i using (instance_id)
       where c.kind = 'app' and i.seen_at > now() - make_interval(secs => ${DEAD_SECONDS})`);
@@ -1148,8 +1283,8 @@ export class AppChannel {
       if (row.instance_id === this.deps.instanceId || (connections && !connections.includes(row.connection_id))) continue;
       elsewhere.set(row.address, [...(elsewhere.get(row.address) ?? []), row.connection_id]);
     }
-    let sent = this.deliver(team, frame, connections);
-    const answers = await Promise.all([...elsewhere].map(([address, ids]) => this.deps.peer(address, "/app/send", { team, frame, connections: ids })));
+    let sent = this.deliver(team, frame, connections, bot);
+    const answers = await Promise.all([...elsewhere].map(([address, ids]) => this.deps.peer(address, "/app/send", { team, frame, connections: ids, ...(bot === undefined ? {} : { bot }) })));
     for (const answer of answers) sent += Number((answer as { sent?: unknown } | undefined)?.sent ?? 0) || 0;
     return sent;
   }

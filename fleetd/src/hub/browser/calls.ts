@@ -114,7 +114,7 @@ const DOWNLOADS_MAX = 32;
 type Written =
   | { kind: "final"; state: BrowserSession["state"] }
   | { kind: "short"; file: string; held: number; bytes: number }
-  | { kind: "done"; changed: boolean; aside: string | undefined };
+  | { kind: "done"; changed: boolean; row: BrowserSession; aside: string | undefined };
 
 async function session(hub: Hub, caller: LeadCaller, call: BrowserSessionCall) {
   const stored = own(hub, caller, call.sessionId);
@@ -179,7 +179,7 @@ async function session(hub: Hub, caller: LeadCaller, call: BrowserSessionCall) {
       (now.credentialsFilled ?? 0) !== (next.credentialsFilled ?? 0) ||
       (now.downloads?.length ?? 0) !== (next.downloads?.length ?? 0) ||
       JSON.stringify(deviceOf(deviceIn(now))) !== JSON.stringify(deviceOf(call.device));
-    return { kind: "done", changed, aside };
+    return { kind: "done", changed, row, aside };
   });
   if (written.kind === "final") return { sessionId: next.sessionId, state: written.state };
   if (written.kind === "short") {
@@ -190,7 +190,7 @@ async function session(hub: Hub, caller: LeadCaller, call: BrowserSessionCall) {
   }
   if (written.aside) await deleteAside(written.aside);
   live(hub).controlReported(next.sessionId, control);
-  if (written.changed) announce(hub, next);
+  if (written.changed) announce(hub, written.row);
   return { sessionId: next.sessionId, state: next.state };
 }
 

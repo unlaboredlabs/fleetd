@@ -1,6 +1,7 @@
 // What the areas an instance serves (src/area.ts) answer to, by name, and the route a request takes among them.
 import { TOOLS } from "fleetd/tools";
-import type { AnyJob, AnyTool, AppHandler, Area, NodeHandler, Observer, PeerHandler, Registry, Route } from "./area.ts";
+import { type AnyJob, type AnyTool, type AppHandler, type Area, byKey, type Label, type NodeHandler, type Observer, type PeerHandler, type Registry, type Route, viewing } from "./area.ts";
+import { labelOf, nodeSeen, routeName, type Way } from "./sees.ts";
 
 function observersOf(areas: readonly Area[]): Map<string, Observer[]> {
   const out = new Map<string, Observer[]>();
@@ -55,8 +56,8 @@ export function registry(areas: readonly Area[]): Registry {
       if (route.host !== undefined) hosts.add(route.host);
       routes.push(route);
     }
-    for (const [tag, handler] of Object.entries(area.node ?? {})) node.set(tag, [...(node.get(tag) ?? []), handler]);
-    for (const [t, handler] of Object.entries(area.app ?? {})) once(app, "the app frame", t, area, handler);
+    for (const [tag, handler] of Object.entries(area.node ?? {})) node.set(tag, [...(node.get(tag) ?? []), nodeSeen(tag, handler)]);
+    for (const [t, handler] of Object.entries(area.app ?? {})) once(app, "the app frame", t, area, (from, frame, service) => viewing(byKey(from.caller), () => handler(from, frame, service)));
     for (const [path, handler] of Object.entries(area.peer ?? {})) {
       if (!path.startsWith(`/${area.name}/`)) throw new Error(`${area.name}: a peer path is /${area.name}/<what>, not ${path}`);
       once(peer, "the peer path", path, area, handler);
@@ -80,6 +81,18 @@ export function registry(areas: readonly Area[]): Registry {
     loops: new Set(areas.flatMap((area) => area.loops ?? [])),
     hosts,
   };
+}
+
+/**
+ * Every declared way in that may carry a label (src/sees.ts), with the one it has: what a test reads to list what sees
+ * every bot, and why, and what hasn't said yet. A computer's frame that two areas take is there twice.
+ */
+export function labelled(registry: Registry): ({ way: Way; name: string; area: string } & (Label | { sees?: undefined }))[] {
+  return registry.areas.flatMap((area) => {
+    const row = (way: Way, name: string, declared: object) => ({ way, name, area: area.name, ...labelOf(declared) });
+    const rows = (way: Way, of: object | undefined) => Object.entries(of ?? {}).map(([name, declared]) => row(way, name, declared as object));
+    return [...rows("tool", area.tools), ...rows("job", area.jobs), ...(area.routes ?? []).map((route) => row("route", routeName(route), route)), ...rows("peer", area.peer), ...rows("node", area.node)];
+  });
 }
 
 /**

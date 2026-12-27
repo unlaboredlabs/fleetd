@@ -4,6 +4,7 @@
 // key, so no value crosses the hub in the clear or reaches the agent; the hub stores each with its `op://` reference
 // as the source and never asks 1Password for it again. Logins, cards and addresses always go in the team vault.
 import { randomBytes } from "node:crypto";
+import { CARD_REPLY } from "../../shared/chat_markers.ts";
 import type { ProjectRef } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { CAP_VAULT } from "../../shared/node_link.ts";
@@ -12,6 +13,7 @@ import type { Hub } from "../api/hub.ts";
 import { leadWakes } from "../api/leads.ts";
 import { allows } from "../auth/index.ts";
 import { chat } from "../chat/index.ts";
+import { state as chatState } from "../chat/flow.ts";
 import { linked, nodeCan, sessionCall } from "../link/node_port.ts";
 import { boxKey } from "../auth/box_key.ts";
 import { type LeadCall, type LeadCaller, leadCalls } from "../lead_calls/index.ts";
@@ -129,7 +131,8 @@ export async function propose(hub: Hub, caller: LeadCaller, call: LeadCall): Pro
        VALUES (?, ?, ?, ?, ?, 'open', ?, ?)`,
     )
     .run(proposalId, r.machineId, r.projectId, person, caller.threadId ?? null, JSON.stringify({ ...card, messageId: message.messageId }), now);
-  return { proposalId, next: "The person imports or dismisses it in the chat; you're woken when they answer." };
+  chatState(hub, r);
+  return { proposalId, next: `The person imports or dismisses it in chat. You're woken when they answer. ${CARD_REPLY}` };
 }
 
 /** `scope`, `machineId` and `projectId` only an older app sends: it is refused, saying to update. */
@@ -164,6 +167,7 @@ export async function importItems(hub: Hub, v: Viewer, input: ImportInput): Prom
     const { messageId: _, ...shown } = card as Card & { messageId?: string };
     if (message) chat(hub).setVaultImport(message, shown as never);
     const r = { machineId: proposal.row.machine_id, projectId: proposal.row.project_id };
+    chatState(hub, r);
     const what = state === "dismissed" ? "dismissed the import" : `imported ${imported ?? 0} of ${proposal.card.items.length} items into the vault`;
     chat(hub).activity(r, {
       kind: "vault",

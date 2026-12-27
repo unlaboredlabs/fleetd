@@ -156,3 +156,50 @@ test("multi-line secrets are masked in shell-escaped, literal-newline, and wrapp
   expect(blob.length).toBe(origLen);
   expect(blob.toString("latin1")).not.toContain(shortSec);
 });
+
+test("a picture, PDF or sound whose base64 holds a short value by chance stays byte for byte, and the text around it is masked", () => {
+  const m = new Masker([["PIN", "R42m"], ["KEY", "saved-value-12"], ["NAME", "pässword-12345"]]);
+  const file = (start: string) => Buffer.concat([Buffer.from(start, "latin1"), Buffer.from("R42m", "base64"), Buffer.alloc(300)]).toString("base64");
+  // Each length is a multiple of 3, so the short value shows in the base64.
+  const files = ["\x89PNG\r\n\x1a\n\0", "%PDF-1.7\n", "RIFF\0\0\0\0WAVE", "ID3\x04\0\0\0\0\0", "\xff\xfb\x90"].map(file);
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  files.push(png, Buffer.concat([Buffer.from("GIF89a"), Buffer.from("R42m", "base64"), Buffer.alloc(18)]).toString("base64"));
+  for (const data of files) {
+    expect(data).toContain("R42m");
+    // As OpenAI, Claude and Gemini get it, and inside a tool's JSON answer.
+    const request = (note: string) => {
+      const parts = [
+        { type: "input_text", text: note }, { type: "input_image", image_url: `data:image/png;base64,${data}` },
+        { type: "document", title: note, source: { type: "base64", media_type: "application/pdf", data } },
+        { inlineData: { mimeType: "audio/mp3", data } }, { text: note },
+      ];
+      return { parts, output: JSON.stringify(parts) };
+    };
+    const good = request("nothing here");
+    expect(m.value(good.parts)).toEqual(good.parts);
+    expect(m.jsonValue(good)).toBe(good);
+    expect(m.jsonValue(request("the pin is R42m"))).toEqual(request("the pin is ***PIN***"));
+  }
+  // Base64 inside a longer text is text, and so is what only starts like a sound.
+  expect(m.jsonValue("//Nas/share/projects/and/their/files/R42m")).toBe("//Nas/share/projects/and/their/files/***PIN***");
+  expect(m.jsonValue(`see ${png}`)).toContain("***PIN***");
+  for (const secret of ["saved-value-12", "pässword-12345"]) {
+    const shows = Buffer.concat([Buffer.from(png, "base64"), Buffer.from(`by ${secret}, longer`)]).toString("base64");
+    expect(m.jsonValue({ data: shows }).data).toMatch(/\*\*\*(KEY|NAME)\*\*\*/);
+  }
+});
+
+test("a saved value that is itself a picture or PDF is masked, whole or in part", () => {
+  for (const start of ["%PDF-1.7\n", "\x89PNG\r\n\x1a\n"]) {
+    const bytes = Buffer.concat([Buffer.from(start, "latin1"), Buffer.from(Array.from({ length: 600 }, (_, i) => (i * i * 7 + i) % 251))]);
+    const saved = bytes.toString("base64");
+    const m = new Masker([["DOCUMENT", saved]]);
+    for (const shown of [saved, `data:application/pdf;base64,${saved}`, saved.slice(0, 400), Buffer.concat([bytes, bytes]).toString("base64")]) {
+      const inJson = JSON.stringify({ document: shown });
+      for (const out of [m.value({ document: shown }).document, m.jsonValue({ document: shown }).document, m.jsonValue(inJson)]) {
+        expect(out).toContain("***DOCUMENT***");
+        expect(out).not.toContain(saved.slice(100, 140));
+      }
+    }
+  }
+});

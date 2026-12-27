@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { browserResult } from "../src/cli/agent_mcp/results.ts";
 import { callOf, handle, type LeadDeps } from "../src/cli/agent_mcp/index.ts";
 import { decodeInput, decodeLeadCall } from "../src/hub/api/decode.ts";
 import { readVerdict } from "../src/hub/reviews/verdict_input.ts";
@@ -14,6 +15,15 @@ const refusal = (fn: () => unknown) => {
 };
 
 describe("agent-mcp", () => {
+  test("only a lead waiting for the person gets a card reminder", () => {
+    const heard = (op: string, role: "lead" | "worker", requestId?: string) =>
+      browserResult({ result: { op, requestId, message: "OK" } }, role).content[0]?.text;
+    expect(heard("request_sign_in", "lead", "Q1")).toContain("[reply:card]");
+    expect(heard("request_takeover", "lead")).toContain("[reply:card]");
+    expect(heard("request_sign_in", "lead")).toBe("OK"); // Filled from the vault.
+    expect(heard("request_sign_in", "worker", "Q1")).toBe("OK");
+  });
+
   test("fill_variable takes a name and a selector, not a value", () => {
     const args = { name: "API_KEY", target: "#key" };
     for (const role of ["lead", "worker"] as const) {

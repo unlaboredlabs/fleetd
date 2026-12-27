@@ -109,6 +109,7 @@ function setup(leadMachine = bot.machineId) {
   const pending = async () => {
     const result = await ask();
     if ("error" in result) throw new Error(result.error.message);
+    expect(result.result.next).toContain("[reply:card]");
     const requestId = String(result.result.requestId);
     const request = a.get(requestId)!;
     return { request, input: { requestId, decision: "approve", confirmationId: request.taskGated?.confirmationId } };

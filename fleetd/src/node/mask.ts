@@ -359,6 +359,14 @@ const QUICK_RE_THRESHOLD = 3;
 const QUICK_RE_PREFIX_LEN = 64;
 const QUICK_RE_MAX_SOURCE = 65536;
 
+/** A picture (PNG, JPEG, GIF, WebP), a PDF or a sound (WAV, MP3) as JSON carries it: base64 from its first bytes on,
+ * alone or in a `data:` address. The shortest whole picture is a GIF of 36 characters. An MP3 may start with only two
+ * fixed characters, as a path can, so it takes more of them. */
+const MEDIA =
+  /^(?:data:[\w.+-]+\/[\w.+-]+;base64,)?((?:(?:iVBORw0KGgo|\/9j\/|R0lGOD|UklGR|JVBERi0|SUQz)[A-Za-z0-9+/]{24,}|\/\/[I-Po-v][A-Za-z0-9+/]{256,})={0,2})$/;
+/** A run this long doesn't turn up in base64 by chance: once in some 300 million pictures of 1 MB. */
+const NO_CHANCE = 8;
+
 export class Masker {
   /** Each form and what it becomes, longest first. */
   readonly patterns: [form: string, shown: string][] = [];
@@ -639,9 +647,20 @@ export class Masker {
     return changed;
   }
 
+  /** `text`, but a picture's base64 stays as it is when all it holds is a few characters that match by chance, and the
+   * picture's own bytes show no secret. A mark there breaks the picture, and a provider refuses the whole request. A
+   * saved value that is itself a picture or PDF, or a piece of one, is masked. */
+  #string(text: string): string {
+    const next = this.text(text);
+    if (next === text) return text;
+    const media = MEDIA.exec(text)?.[1];
+    if (!media || this.#spans(text).some(([start, end]) => end - start >= NO_CHANCE)) return next;
+    return this.finds(Buffer.from(media, "base64").toString("utf8")) ? next : text;
+  }
+
   /** Every string in a JSON value, object keys included. */
   value<T>(value: T): T {
-    if (typeof value === "string") return this.text(value) as T;
+    if (typeof value === "string") return this.#string(value) as T;
     if (Array.isArray(value)) return value.map((v) => this.value(v)) as T;
     if (value && typeof value === "object")
       return Object.fromEntries(Object.entries(value).map(([k, v]) => [this.text(k), this.value(v)])) as T;
@@ -661,8 +680,7 @@ export class Masker {
           return JSON.stringify(masked) as T;
         } catch {}
       }
-      const next = this.text(value);
-      return (next === value ? value : next) as T;
+      return this.#string(value) as T;
     }
     if (Array.isArray(value)) {
       let changed = false;
