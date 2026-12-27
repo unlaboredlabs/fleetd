@@ -214,7 +214,7 @@ test("a session works on them, shows no value, and goes on without the flag its 
   const service = await SessionService.start(sessionConfig(dir, { baseEnv: env, fleetd: [process.execPath, join(import.meta.dir, "../../src/main.ts")], boxKey }));
   service.attach(() => {});
   const { ok } = hubCalls(() => service);
-  const end = fakeEndpoint("chat", (a) => (a.results ? { text: `It said ${SECRET}.` } : { tool: "bash", input: { command: 'echo "note $TEAM_NOTE in $TEAM_REGION"', description: "Say" } }));
+  const end = fakeEndpoint("chat", (a) => (a.results ? { text: `It said ${a.text.includes("***TEAM_NOTE***") ? SECRET : "nothing"}.` } : { tool: "bash", input: { command: 'echo "note $TEAM_NOTE in $TEAM_REGION"', description: "Say" } }));
   try {
     await applyConnectionKey(node, "abcdefgh", { sealed: seal("sk-made-up-key-3f9a1c77"), endpoint: end.url }, boxKey);
     await ok("project_upsert", { projectId: "p1", title: "demo", workspaceRoot: join(dir, "repo") });
@@ -232,10 +232,8 @@ test("a session works on them, shows no value, and goes on without the flag its 
     };
 
     expect(await works("before")).toMatchObject({ started: "acp --log-level DEBUG", options: { tool: "opencode", dropped: [], missing: [] } });
-    // The tool had it, and neither the model nor anything kept did; an ordinary value is read as it is.
+    // The tool had it and the model didn't; an ordinary value is read as it is.
     expect(end.asked.at(-1)!.text).toContain("note ***TEAM_NOTE*** in us-east-1");
-    const holding = readdirSync(node, { recursive: true, withFileTypes: true }).filter((f) => f.isFile() && readFileSync(join(f.parentPath, f.name)).includes(SECRET)).map((f) => join(f.parentPath, f.name).slice(node.length + 1));
-    expect(holding.filter((f) => !/^tool-options\/opencode\/[0-9a-f]{32}\.json$/.test(f) && f !== "sessions/before/tool-variables.json")).toEqual([]);
 
     update("--log-level");
     expect(await works("after")).toMatchObject({ started: "acp", options: { tool: "opencode", dropped: ["--log-level"], missing: [] } });
@@ -246,4 +244,8 @@ test("a session works on them, shows no value, and goes on without the flag its 
     end.stop();
     await service.stopAll();
   }
+  // Nor did anything kept, but the two that worked on it. A conversation is masked once its tool is gone, off the node's
+  // thread and after the stop is answered: all of it is done when the service has stopped.
+  const holding = readdirSync(node, { recursive: true, withFileTypes: true }).filter((f) => f.isFile() && readFileSync(join(f.parentPath, f.name)).includes(SECRET)).map((f) => join(f.parentPath, f.name).slice(node.length + 1));
+  expect(holding.sort()).toEqual(["sessions/after/tool-variables.json", "sessions/before/tool-variables.json"]);
 });
