@@ -58,6 +58,8 @@ import { TurnsBy } from "./artifacts/turns.ts";
 import { afterCommit, type Db, forJob, inTurns, type Turn, type Tx } from "./db.ts";
 import { conflicted, failure, kind as kindOf } from "./log.ts";
 import { computersRunning, noteError } from "./plugs/frame.ts";
+import { jobViewer } from "./sees.ts";
+import { viewing } from "./viewer.ts";
 
 /**
  * How long a claimed job is its instance's. A handler in a transaction must end within it: one that outlasts it is
@@ -753,7 +755,7 @@ async function runJob(
 ): Promise<boolean> {
   try {
     // Its transaction, should it hold its connection long, says in the log which job it was.
-    return await forJob(job.kind, () => db.transaction(team, async (tx) => {
+    return await forJob(job.kind, () => viewing(jobViewer(job.kind, handler, job.data), () => db.transaction(team, async (tx) => {
       const [row] = await tx<{ live: boolean }[]>`select leased_until > now() as live from jobs where job_id = ${job.jobId} and claim = ${job.claim}`;
       if (!row) return false;
       if (!row.live) {
@@ -766,7 +768,7 @@ async function runJob(
       // Still this claim's (another, finding it run out, may have taken it since): else all it wrote rolls back.
       if (!(await finishAndReleaseIfDone(tx, job))) throw new Superseded();
       return true;
-    }));
+    })));
   } catch (error) {
     if (error instanceof Superseded) {
       console.warn(`job ${job.kind}: another claim took it while it ran; what it wrote is undone`);
@@ -822,7 +824,7 @@ async function runOutside(service: Service, db: Turned, team: string, job: Claim
   );
   try {
     try {
-      await forJob(job.kind, () => handler.outside({ team, clock: service.clock, service }, job));
+      await forJob(job.kind, () => viewing(jobViewer(job.kind, handler, job.data), () => handler.outside({ team, clock: service.clock, service }, job)));
     } finally {
       clearInterval(renewing);
     }
