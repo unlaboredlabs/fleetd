@@ -673,13 +673,15 @@ export class UsageState {
         const p = b.probe;
         const through = p !== undefined && gotThrough(p);
         const parked = this.readyOn(machineId, nowMs);
-        // A session at its own reset can try the login even while an earlier probe is running.
-        const reset = parked.filter(t => t.parked.proxy && at(t.parked.resumeAt));
-        if (reset.length && !through) {
-          out.push({ machineId, threads: reset, breakerCleared: false, check: true });
+        // A proxy account has reset. Lift the login pause so every due session can start
+        // without competing for the single probe. Later waits keep their own timers.
+        const reset = !b.stop && parked.some(t => t.parked.proxy && at(t.parked.resumeAt));
+        if (reset && !through) {
+          const threads = parked.filter(t => at(t.parked.resumeAt) || at(t.parked.checkAt));
+          out.push({ machineId, threads, breakerCleared: true, check: false });
           continue;
         }
-        if (!reset.length && !at(b.checkAt)) continue;
+        if (!reset && !at(b.checkAt)) continue;
         if (!through && !parked.length && this.parkedOn(machineId).length) continue;
         const inFlight =
           p && !p.completed && !p.limited && nowMs < p.atMs + PROBE_WAIT_MS && !parked.some((t) => t.thread.threadId === p.threadId)

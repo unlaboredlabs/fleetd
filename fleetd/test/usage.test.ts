@@ -201,12 +201,13 @@ const OWNERS: Record<string, Owner> = {
   r1: { kind: "review", taskId: "T3" },
 };
 
-function service(fake = new Fake()) {
+function service(fake = new Fake(), probeQueued = false) {
   const u = new Usage({
     events: fake,
     clock: { now: () => fake.ms },
     sleep: (ms) => fake.sleep(ms),
     ownerOf: (t) => OWNERS[t.threadId],
+    probeQueued: () => probeQueued,
     stillParked: () => true,
     accountOf: () => undefined,
     sendContinue: async (t) => void fake.sent.push(t.threadId),
@@ -299,22 +300,34 @@ describe("the service", () => {
     }
   });
 
-  test.each(["limited", "running"])("a session resumes at its reset while the login check is %s", async (status) => {
+  test.each(["limited", "running", "queued"])("sessions resume together at reset while the login check is %s", async (status) => {
     const { fake, u } = service();
     fake.proxyLimit("lead", T0 + 90_000);
+    fake.proxyLimit("w2", T0 + 90_000);
     fake.success("w1");
     await u.drain();
     await fake.advance(1000);
-    fake.proxyLimit("lead", T0 + 90_000);
     fake.proxyLimit("r1", T0 + HOUR);
+    fake.proxyLimit("lead", T0 + 90_000);
+    fake.proxyLimit("w2", T0 + 90_000);
     await u.drain();
     await fake.advance(60_000);
-    expect(fake.sent).toEqual(["lead", "r1"]);
+    expect(fake.sent).toEqual(["lead", "w2", "r1"]);
     if (status === "running") fake.turn(fake.ms, "thread.started", "r1");
-    else fake.proxyLimit("r1", T0 + HOUR);
+    if (status === "limited") fake.proxyLimit("r1", T0 + HOUR);
     await u.drain();
-    await fake.advance(29_000);
-    expect(fake.sent).toEqual(["lead", "r1", "lead"]);
+    // Replay schedules only one tick for the shared deadline.
+    fake.clearSleepers();
+    const again = service(fake, status === "queued").u;
+    const stop = new AbortController();
+    void again.serve(stop.signal);
+    try {
+      await fake.advance(29_000);
+      expect(fake.sent).toEqual(["lead", "w2", "r1", "lead", "w2"]);
+      expect(fake.last("usage.resumed")?.data).toMatchObject({ by: "reset", breakerCleared: true });
+    } finally {
+      stop.abort();
+    }
   });
 
   test.each(["usage_limit", "rate_limit"])("a repeated %s without a reset keeps the previous deadline", async (cls) => {
