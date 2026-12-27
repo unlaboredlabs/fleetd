@@ -364,6 +364,8 @@ const QUICK_RE_MAX_SOURCE = 65536;
  * fixed characters, as a path can, so it takes more of them. */
 const MEDIA =
   /^(?:data:[\w.+-]+\/[\w.+-]+;base64,)?((?:(?:iVBORw0KGgo|\/9j\/|R0lGOD|UklGR|JVBERi0|SUQz)[A-Za-z0-9+/]{24,}|\/\/[I-Po-v][A-Za-z0-9+/]{256,})={0,2})$/;
+/** The types of what `MEDIA` matches. */
+const MEDIA_TYPE = /^(?:image|audio)\/|^application\/pdf$/;
 /** A run this long doesn't turn up in base64 by chance: once in some 300 million pictures of 1 MB. */
 const NO_CHANCE = 8;
 
@@ -669,21 +671,31 @@ export class Masker {
     return !this.finds(Buffer.from(media, "base64").toString("utf8"));
   }
 
-  /** `#spans` without those that a picture in the cell holds by chance. Only a whole JSON string can be a picture: what
-   * stands between two quotes, the first not escaped. */
+  /** `#spans` without those that a picture's base64 in the cell holds by chance. It counts as a picture only where the
+   * programs keep one: in a cell that is JSON, in an object that names a picture's type, as its `data` or as a `data:`
+   * address in its `uri`. */
   #cellSpans(text: string): [start: number, end: number, shown: string][] {
-    let to = 0;
-    let chance = false;
-    return this.#spans(text).filter(([start, end]) => {
-      // The quotes are looked for once per string, however many matches it holds.
-      if (start >= to) {
-        const from = start > 0 ? text.lastIndexOf('"', start - 1) : -1;
-        const close = text.indexOf('"', end);
-        to = close < 0 ? text.length : close;
-        chance = from >= 0 && close >= 0 && text[from - 1] !== "\\" && this.#byChance(text.slice(from + 1, close));
-      }
-      return !chance || end > to;
-    });
+    const spans = this.#spans(text);
+    if (spans.length === 0) return spans;
+    const pictures = new Set<string>();
+    const look = (value: unknown) => {
+      if (!value || typeof value !== "object") return;
+      const { data, uri, mime, mimeType } = value as Record<string, unknown>;
+      const picture = typeof uri === "string" && uri.startsWith("data:") ? uri : data;
+      if (typeof picture === "string" && MEDIA_TYPE.test(String(mime ?? mimeType)) && this.#byChance(picture)) pictures.add(picture);
+      for (const inner of Object.values(value)) look(inner);
+    };
+    try {
+      look(JSON.parse(text));
+    } catch {
+      return spans;
+    }
+    const whole: [start: number, end: number][] = [];
+    for (const picture of pictures) {
+      const base64 = picture.indexOf(",") + 1;
+      for (let at = text.indexOf(`"${picture}"`); at >= 0; at = text.indexOf(`"${picture}"`, at + 1)) whole.push([at + 1 + base64, at + 1 + picture.length]);
+    }
+    return spans.filter(([start, end]) => !whole.some(([from, to]) => start >= from && end <= to));
   }
 
   /** Every string in a JSON value, object keys included. */

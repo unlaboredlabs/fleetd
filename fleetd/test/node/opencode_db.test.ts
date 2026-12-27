@@ -168,11 +168,12 @@ test("a picture whose base64 holds a secret's letters by chance stays as it is, 
   // As OpenCode 2.6.7 keeps one sent with a message, and one its tool read.
   const message = (pin: string, data = png) => ({ text: `the pin is ${pin}`, files: [{ data, mime: "image/png", name: `${pin}.png`, source: { type: "uri", uri: `https://devbox.test/${pin}.png` } }] });
   const part = (pin: string, data = png) => ({ type: "tool", state: { input: { path: `/repo/${pin}.png` }, content: [{ type: "text", text: `read ${pin}` }, { type: "file", uri: `data:image/png;base64,${data}`, mime: "image/png" }] } });
-  const cleaned = (pin: string, data?: string) => {
+  const cleaned = (pin: string, data?: string) => clean(message(pin, data), part(pin, data));
+  const clean = (sent: object, tool: { type: string }) => {
     const home = fresh();
     const c = conversation(home);
-    c.add("user", message(pin, data));
-    c.add("assistant", { content: [] }, [part(pin, data)]);
+    c.add("user", sent);
+    c.add("assistant", { content: [] }, [tool]);
     c.close();
     const path = join(home, DATABASE);
     mask(path, [["PIN", "R42m"]], [], true);
@@ -192,6 +193,13 @@ test("a picture whose base64 holds a secret's letters by chance stays as it is, 
     const masked = data.replaceAll("R42m", "***PIN***");
     expect(cleaned("none", data)).toEqual([message("none", masked), part("none", masked)]);
   }
+  // So is a name or a path that only starts like one, and a picture's type, whose data stays.
+  const named = (pin: string) => ({ files: [{ data: png, mime: "image/png", name: `SUQzDocumentExport${pin}20261227` }] });
+  const typed = (pin: string) => {
+    const path = `/9j/projects/screenshots/${pin}/output`;
+    return { type: "tool", state: { input: { path }, content: [{ type: "file", uri: `data:image/x-${pin};base64,${png}`, mime: `image/x-${pin}` }, { type: "file", uri: path, mime: "image/png" }] } };
+  };
+  expect(clean(named("R42m"), typed("R42m"))).toEqual([named("***PIN***"), typed("***PIN***")]);
 });
 
 test("the program puts a copy into a home and writes the conversation's id, or says in one line why not", () => {

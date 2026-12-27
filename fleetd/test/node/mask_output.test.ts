@@ -129,11 +129,14 @@ test("a picture in a saved Grok session stays as it is when its base64 holds a s
     // What only claims to be a picture, or shows the secret in its own bytes, is masked; so is one quoted in a tool's text.
     const shows = Buffer.concat([Buffer.from(PNG, "base64"), Buffer.from("the pin is R42m")]).toString("base64");
     const quoted = JSON.stringify({ text: `it says "${PNG}` });
+    // So is a path that only starts like one, in a tool's answer, in raw bytes and in a picture's own comment.
+    const path = "/9j/projects/screenshots/R42m/output";
+    const paths = [JSON.stringify({ role: "tool", content: [{ type: "tool-result", result: path }] }), `\x0a\x26"${path}"`, `\x89PNG\r\n\x1a\n\0\0\0\x2ctEXtSource\0"${path}"`];
     const all = (text: string) => text.replaceAll("R42m", "****");
     const rows = [
       [row("none"), row("none")],
       [row("R42m"), row("****")],
-      ...[row("none", "the pin is R42m"), row("none", `see ${PNG}`), row("none", shows), quoted].map((text) => [text, all(text)]),
+      ...[row("none", "the pin is R42m"), row("none", `see ${PNG}`), row("none", shows), quoted, ...paths].map((text) => [text, all(text)]),
     ] as [string, string][];
     for (const [i, [kept]] of rows.entries()) db.query("INSERT INTO cursorDiskKV VALUES (?, ?)").run(`agentKv:blob:${i}`, Buffer.from(kept));
     scrubConversation({ grok: dir }, [["PIN", "R42m"]], []);
