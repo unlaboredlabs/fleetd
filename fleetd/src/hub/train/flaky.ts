@@ -25,6 +25,13 @@ export type Flaky = { check: string; test?: string };
 /** The most failing tests `failedTests` names. */
 const TESTS_MAX = 20;
 
+/**
+ * How Bun in colour, vitest and Playwright print a failed test. Each ends its line with the test's time, and Playwright
+ * puts the test's number in the run first: both differ on every run, so neither is in the name. A line with a cross and
+ * no time is some program's own ("✗  git is not installed"), printed whatever test failed.
+ */
+const CROSSED = [/^✗ (.+) \[[\d.]+m?s\]$/, /^× (.+?) [\d.]+m?s(?: \(.+\))?$/, /^✘ +\d+ (.+) \([\d.]+(?:ms|s|m|h)\)$/];
+
 /** Every failing test a job's log names, in order, each once, at most `TESTS_MAX`. */
 export function failedTests(log: string): string[] {
   const out: string[] = [];
@@ -38,9 +45,9 @@ export function failedTests(log: string): string[] {
     // Bun: `(fail) describe > test [97.28ms]`.
     else if (line.startsWith("(fail) ")) name = line.slice(7).replace(/ \[[\d.]+m?s\]$/, "");
     else {
-      const mark = ["FAIL ", "× ", "✗ ", "✘ ", "● "].find((m) => line.startsWith(m));
-      if (mark === undefined) continue;
-      name = line.slice(mark.length);
+      const mark = ["FAIL ", "● "].find((m) => line.startsWith(m));
+      name = mark !== undefined ? line.slice(mark.length) : CROSSED.map((c) => c.exec(line)?.[1]).find((n) => n !== undefined);
+      if (name === undefined) continue;
     }
     const n = [...name.trim()].slice(0, 200).join("");
     if (n !== "" && !out.includes(n)) out.push(n);
