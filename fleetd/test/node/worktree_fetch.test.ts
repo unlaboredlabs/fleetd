@@ -9,12 +9,19 @@ const object = (repo: string, id: string) => join(repo, ".git/objects", id.slice
 
 // Reproduce a small fetch partway through unpack-objects. The commit and root tree are visible
 // to rev-parse, but the nested tree or its file hasn't been written yet.
-async function partialFetch(dir: string, missing = "tree") {
+async function partialFetch(dir: string, missing = "tree", fork = false) {
   const origin = join(dir, "origin");
   const root = join(dir, "root");
   gitRepo(origin);
   await git(dir, ["clone", "-q", origin, root]);
   await git(root, ["config", "remote.origin.uploadpack", "echo fetch >>.git/fetches && git upload-pack"]);
+  if (fork) {
+    await git(dir, ["clone", "-q", origin, join(dir, "fork")]);
+    await git(root, ["remote", "rename", "origin", "upstream"]);
+    await git(root, ["remote", "add", "origin", join(dir, "fork")]);
+    await git(root, ["remote", "set-url", "upstream", "https://github.com/acme/shop.git"]);
+    await git(root, ["config", `url.file://${origin}.insteadOf`, "https://github.com/acme/shop.git"]);
+  }
   mkdirSync(join(origin, "src"));
   writeFileSync(join(origin, "src/file"), "new");
   await git(origin, ["add", "src"]);
@@ -44,6 +51,16 @@ test.each(["tree", "blob"])("a reviewer can start while another fetch is still u
     expect(await git(root, ["rev-parse", "origin/main"])).toBe(base);
     expect(existsSync(join(root, ".git/FETCH_HEAD"))).toBe(false);
     expect((await git(root, ["worktree", "list", "--porcelain"])).match(/^detached$/gm)).toHaveLength(2);
+  } finally { home.done(); }
+});
+
+test("a known PR commit still unpacking comes from upstream when origin is a fork", async () => {
+  const home = tempHome();
+  try {
+    const { root, head, path, fetches } = await partialFetch(home.dir, "tree", true);
+    await ensureDetached(root, path, head, undefined, "https://github.com/acme/shop/pull/42");
+    expect(readFileSync(join(path, "src/file"), "utf8")).toBe("new");
+    expect(fetches()).toBe("fetch\n");
   } finally { home.done(); }
 });
 
