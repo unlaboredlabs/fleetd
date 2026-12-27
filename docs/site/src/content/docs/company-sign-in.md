@@ -41,7 +41,8 @@ says how many: they lose the workspace unless they are owners.
   desktop and phone apps. Signing in on one device counts for all of theirs, and whoever was signed in when you
   required it counts from then. Their chats and drafts stay where they were.
 - **Someone you remove in your provider** is out by then. To cut them off at once, also remove them under
-  **Settings › Workspace › People**.
+  **Settings › Workspace › People**. Removing them at your company stops their access here; removing them from the
+  workspace also clears the copy of its chats in their browser, the next time fleetd is open there.
 - **Owners can still sign in another way**, so a broken connection never locks you out. The
   [audit log](/docs/audit-log) keeps each time one does.
 - **Agents and computers keep running.** They don't sign in as people.
