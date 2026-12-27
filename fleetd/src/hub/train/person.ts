@@ -109,7 +109,8 @@ export async function refusedUnapproved(t: Train, merging: Change, base: string)
 /**
  * A ready Change that waits on a person, for the reason in `note` (`peopleNote`, `HELD` or `approvalNote`), looked at every
  * `readyEveryMs`: its author hears of red CI on its own head, once per head, and the lead hears that it is reviewed
- * and green, once per patch. One a person merges is first brought up to date with its base (`keepCurrent`).
+ * and green, once per patch. One a person merges is first brought up to date with its base (`keepCurrent`); one held by
+ * its label is left at its head, as each update runs all its checks: the train updates and tests it once the label is off.
  */
 export async function waits(t: Train, change: Change, pull: Pull, note: string): Promise<void> {
   if (change.state !== "ready" || !reviewed(change) || change.patchId === undefined) return;
@@ -124,7 +125,7 @@ export async function waits(t: Train, change: Change, pull: Pull, note: string):
   // A PR no CI runs on is ready on its review alone.
   const unchecked = own.empty === true && (await t.withoutCi(change, base));
   if (own.why !== undefined && !unchecked) return;
-  if ((note === peopleNote(change.repo) || note === HELD) && (await keepCurrent(t, change, pull))) return;
+  if (note === peopleNote(change.repo) && (await keepCurrent(t, change, pull))) return;
   const as = note === peopleNote(change.repo) ? READY_TO_MERGE : note === HELD ? "hold" : "approval";
   const was = t.records.wait(change.changeId, WAIT_PERSON);
   if (was?.head === change.patchId) {

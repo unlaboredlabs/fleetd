@@ -1,14 +1,17 @@
 // Held changes: their own time (`change.held`, apart from `change.queue`), and the 2-hour wake to the lead.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { TimeBreakdownOutput, TimeSpansOutput } from "../src/shared/contracts.ts";
 import { foldSome } from "../src/hub/metrics/pipeline_store.ts";
 import { closePrefix } from "../src/hub/time/ingest.ts";
 import { answer } from "../src/hub/time/reads.ts";
 import { write } from "../src/hub/time/store.ts";
 import { REVIEW_MARK } from "../src/hub/reviews/people_rules.ts";
+import { HELD, PEOPLE } from "../src/hub/train/notes.ts";
 import { TRAIN_MARK } from "../src/hub/train/github.ts";
 import { HubHost } from "../src/hub/train/hub_host.ts";
-import { Kit, PROJECT, REPO } from "./train_kit.ts";
+import { git, Kit, passes, PROJECT, REPO } from "./train_kit.ts";
 
 setDefaultTimeout(30_000);
 const kits: Kit[] = [];
@@ -217,6 +220,89 @@ test("keeping a hold via PR comment or lead chat note delays the next question b
   k.clock.ms = noteAt + 2 * HOUR;
   await train2.step(REPO);
   expect(holdAsks(k.host.wakes)).toHaveLength(3);
+});
+
+/** PR `n` held by its label, reviewed and green, after four hours in which main gained a commit each. */
+async function heldFor4Hours(k: Kit, n: number, files: Record<string, string>): Promise<string> {
+  k.pr(n, `fleetd/T${n}-held`, files, { labels: ["hold"] });
+  const head = (await k.enqueue(n)).headSha;
+  await passes(k, 2);
+  for (let i = 0; i < 4; i++) {
+    k.commitMain({ [`main${i}.md`]: "more\n" });
+    k.clock.ms += HOUR;
+    await passes(k, 2);
+  }
+  return head;
+}
+const updates = (k: Kit) => k.gh.log.filter((l) => /^(rebase|update|merge) #/.test(l));
+const saidHeld = (k: Kit) => k.host.wakes.filter((w) => w.includes("held by its `hold` label"));
+
+test("a held PR isn't brought up to date while main moves on; with the label off it is, and is tested there before it merges", async () => {
+  const k = new Kit();
+  kits.push(k);
+  const head = await heldFor4Hours(k, 21, { "a.md": "a\n" });
+  expect(updates(k)).toEqual([]);
+  expect(k.change(21)).toMatchObject({ state: "ready", lastError: HELD, headSha: head });
+  expect(saidHeld(k)).toHaveLength(1);
+
+  // The label comes off: rebased onto the main of now, and its checks run there, done at their third read.
+  const main = k.gh.headOf("main")!;
+  const seen: string[] = [];
+  k.gh.runs = (sha) => {
+    if (sha !== head && sha !== "main") seen.push(`${sha} after ${updates(k).join(", ")}`);
+    const done = sha === head || seen.length > 2;
+    return [{ id: 1, name: "ci", status: done ? "completed" : "in_progress", conclusion: done ? "success" : null, html_url: `https://github.com/${REPO}/actions/runs/1` }];
+  };
+  k.gh.pulls.get(21)!.labels = [];
+  await passes(k, 3);
+  const change = k.change(21);
+  expect(change.state).toBe("merged");
+  expect(change.headSha).not.toBe(head);
+  git(k.origin, ["merge-base", "--is-ancestor", main, change.headSha]);
+  // Its checks were read on that head, after the rebase and before the merge.
+  expect(seen.slice(0, 3)).toEqual(Array(3).fill(`${change.headSha} after rebase #21`));
+  expect(updates(k)).toEqual(["rebase #21", "merge #21"]);
+});
+
+test("a held PR that conflicts with main goes back to its writer once the label is off", async () => {
+  const k = new Kit();
+  kits.push(k);
+  await heldFor4Hours(k, 22, { "main3.md": "mine\n" });
+  expect(k.change(22)).toMatchObject({ state: "ready", lastError: HELD });
+  const before = k.host.sends.length;
+  k.gh.pulls.get(22)!.labels = [];
+  await passes(k, 2);
+  expect(updates(k)).toEqual([]);
+  expect(k.change(22).state).toBe("needs_rebase");
+  expect(k.host.sends.slice(before).filter(([task, text]) => task === "T22" && text.includes("conflicts with main"))).toHaveLength(1);
+});
+
+test("a held PR its writer pushes to is read and held at its new head, and one a person merges is still brought up to date", async () => {
+  const k = new Kit();
+  kits.push(k);
+  const head = await heldFor4Hours(k, 23, { "a.md": "a\n" });
+  git(k.clone, ["checkout", "-q", "fleetd/T23-held"]);
+  writeFileSync(join(k.clone, "a.md"), "b\n");
+  git(k.clone, ["commit", "-q", "-am", "more"]);
+  git(k.clone, ["push", "-q", "origin", "fleetd/T23-held"]);
+  await passes(k, 4);
+  const pushed = k.gh.headOf("fleetd/T23-held")!;
+  expect(pushed).not.toBe(head);
+  expect(k.change(23)).toMatchObject({ state: "ready", lastError: HELD, headSha: pushed });
+  expect(saidHeld(k)).toHaveLength(2);
+  expect(updates(k)).toEqual([]);
+
+  const p = new Kit();
+  kits.push(p);
+  p.host.who = { merges: "people", rules: { itself: [], person: [] } };
+  p.pr(24, "fleetd/T24-people", { "a.md": "a\n" });
+  await p.enqueue(24);
+  await passes(p, 2);
+  p.commitMain({ "more.md": "more\n" });
+  p.clock.ms += HOUR;
+  await passes(p, 3);
+  expect(updates(p)).toEqual(["rebase #24"]);
+  expect(p.change(24)).toMatchObject({ state: "ready", lastError: PEOPLE });
 });
 
 test("HubHost.leadNoteAfter finds finalized lead chat notes mentioning the PR", () => {
