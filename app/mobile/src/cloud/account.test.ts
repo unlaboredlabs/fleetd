@@ -10,6 +10,7 @@ import {
   sameAccount,
   authorizeUrl,
   needsComputer,
+  notBack,
   pkce,
   queryOf,
   revokeDropped,
@@ -283,16 +284,29 @@ describe("signing in again to one workspace, as a company's own sign-in does", (
   const again = [{ ok: true as const, name: "acme", hub: cloud("acme", "fld_new") }];
 
   it("keeps the same account's other workspaces and puts the new key in", () => {
-    const { hubs, dropped } = afterSignIn(kept, again, true);
+    const { hubs, dropped, fresh } = afterSignIn(kept, again, true);
     expect(hubs).toEqual([own, cloud("home", "fld_home"), cloud("acme", "fld_new")]);
+    expect(fresh).toBe(false);
     expect(dropped).toEqual([cloud("acme", "fld_ended")]);
   });
 
-  it("still lets go of another account's workspaces", () => {
-    expect(afterSignIn(kept, again).hubs).toEqual([own, cloud("acme", "fld_new")]);
+  it("still lets go of another account's workspaces, and of what the phone kept of its chats and unsent messages", () => {
+    expect(afterSignIn(kept, again)).toMatchObject({ hubs: [own, cloud("acme", "fld_new")], fresh: true });
     expect(sameAccount({ email: "Ada@acme.com", sessionId: "s" }, { email: "ada@acme.com", sessionId: "none" })).toBe(true);
     expect(sameAccount({ email: "ada@acme.com", sessionId: "s" }, { email: "bob@acme.com", sessionId: "s" })).toBe(false);
     expect(sameAccount(null, { email: "ada@acme.com", sessionId: "s" })).toBe(false);
+  });
+});
+
+describe("Sign In to Acme Again", () => {
+  const acme = { hub: "https://acme.fleetd.dev", hubName: "acme" };
+  const home = { ok: true as const, name: "home", hub: { hub: "https://home.fleetd.dev", key: "fld_home", hubName: "home", cloud: true as const } };
+
+  it("says when the sign-in brought other workspaces and not that one, or why that one didn't connect", () => {
+    expect(notBack(acme, [home])).toMatchObject({ message: "You're Not Signed In to acme", fix: expect.stringContaining("company's sign-in") as string });
+    const failure = { code: "", message: "acme couldn't be reached." };
+    expect(notBack(acme, [home, { ok: false, name: "acme", failure }])).toBe(failure);
+    expect(notBack(acme, [home, { ok: true, name: "acme", hub: { ...home.hub, ...acme } }])).toBeNull();
   });
 });
 

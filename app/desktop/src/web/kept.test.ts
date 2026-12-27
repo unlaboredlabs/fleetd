@@ -1,7 +1,7 @@
 // A page opened again starts from the account this browser kept (cache.ts), and its session read decides whether it
 // goes on (session.ts afterKeptStart).
 import { describe, expect, it, vi } from "vitest";
-import { claimKept, clearAccount, clearSignedOut, clearWebCache, keepSession, keptSession, webCache, type CacheStorage, type KeptSession } from "./cache";
+import { claimKept, clearAccount, clearSignedOut, clearWebCache, keepSession, keptSession, setAside, webCache, type CacheStorage, type KeptSession } from "./cache";
 import { markOf, readSession } from "./session";
 
 const memory = (): CacheStorage => {
@@ -252,20 +252,37 @@ describe("the kept account", () => {
     expect(kept()).toBeNull();
   });
 
-  it("keeps the person's words, and no chat, when a workspace asks for its company's sign-in again", () => {
+  it("while one workspace's company sign-in is due, keeps the messages waiting to go in each and no chat of that one", async () => {
     const storage = memory();
     const idb = fakeIdb();
-    keepSession(storage, LEA);
-    storage.setItem("fleetd.web.cache", JSON.stringify({ owner: LEA.email, teams: ["t1", "t2"] }));
-    storage.setItem("fleetd.drafts.v1", "lea's unsent words");
+    const text = (team: string) => JSON.stringify({ version: 1, hub: team, asOf: "", projects: [{ title: "Bot" }], chatStates: [], chats: [{ key: "m1/inbox", messages: [`a chat of ${team}`] }], sends: { "m1/inbox": [{ text: `unsent in ${team}` }] } });
+    const before = webCache(storage, LEA.email, ["due", "other"], idb.factory);
+    for (const team of ["due", "other"]) await before.write(team, text(team));
+    storage.setItem("fleetd.drafts.v1", "lea's draft");
     storage.setItem("fleetd.sidebarLatest", "the last line of lea's chat");
-    expect(claimKept(storage, LEA.email, ["t2"], idb.factory, undefined, ["t1"])).toEqual([]);
+    // Read again by the next page, as every page does while it is due.
+    for (let i = 0; i < 2; i++) {
+      await setAside(storage, LEA.email, ["due"], idb.factory);
+      expect(claimKept(storage, LEA.email, ["other"], idb.factory)).toEqual(["other"]);
+    }
     expect(keptSession(storage)).toBeNull();
-    expect(storage.getItem("fleetd.drafts.v1")).toBe("lea's unsent words");
     expect(storage.getItem("fleetd.sidebarLatest")).toBeNull();
-    // Signed in again: still theirs.
-    expect(claimKept(storage, LEA.email, ["t1", "t2"], idb.factory)).toEqual([]);
-    expect(storage.getItem("fleetd.drafts.v1")).toBe("lea's unsent words");
+    expect(storage.getItem("fleetd.drafts.v1")).toBe("lea's draft");
+    expect([...(idb.dbs.get("fleetd-web-cache") ?? new Map())]).toEqual([["other", text("other")]]);
+    // Not now: the other workspace opens as it was.
+    expect(await webCache(storage, LEA.email, ["other"], idb.factory).read("other")).toBe(text("other"));
+    // Signed in again: what waited is there, and no longer set aside once the workspace's own cache is written.
+    const renewed = webCache(storage, LEA.email, ["due", "other"], idb.factory);
+    const back = (await renewed.read("due")) ?? "";
+    expect(back).toContain("unsent in due");
+    expect(back).not.toContain("a chat of due");
+    await renewed.write("due", text("due"));
+    expect(storage.getItem("fleetd.web.unsent.due")).toBeNull();
+    // Another account's sign-in finds none of it.
+    await setAside(storage, LEA.email, ["due"], idb.factory);
+    expect(storage.getItem("fleetd.web.unsent.due")).not.toBeNull();
+    webCache(storage, "sam@example.com", ["due"], idb.factory);
+    expect(storage.getItem("fleetd.web.unsent.due")).toBeNull();
   });
 
   it("stops a tab still open from keeping its cache once another found the session ended", async () => {

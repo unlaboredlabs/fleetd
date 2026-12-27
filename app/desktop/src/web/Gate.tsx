@@ -50,7 +50,7 @@ export type GateView =
   | { readonly at: "signed-out"; readonly deleted?: true }
   | { readonly at: "failed"; readonly failure: WebFailure }
   | { readonly at: "invited"; readonly email: string; readonly invitations: readonly WebInvitation[]; readonly removed?: string }
-  /** `others`: the person has other workspaces to go on to. */
+  /** `others`: the person has other workspaces to go on to, or to sign in to again. */
   | { readonly at: "renew"; readonly team: WebRenewal; readonly others: boolean }
   | { readonly at: "no-team"; readonly email: string; readonly removed?: string };
 
@@ -65,7 +65,7 @@ export interface GateActions {
   readonly later: () => void;
   /** To a workspace's own company sign-in and back here, and on without that workspace for now. */
   readonly renew: (team: WebRenewal) => void;
-  readonly renewLater: () => void;
+  readonly renewLater: (team: WebRenewal) => void;
   /** A team of the person's own (someone who came by an invitation has none); its refusal, or null once made. */
   readonly makeTeam: () => Promise<WebFailure | null>;
   readonly signOut: () => void;
@@ -156,7 +156,7 @@ export function Gate({ view, actions }: { view: GateView; actions: GateActions }
             Continue with your company's sign-in
           </Button>
           {view.others ? (
-            <Button size="md" variant="quiet" onClick={actions.renewLater}>
+            <Button size="md" variant="quiet" onClick={() => actions.renewLater(view.team)}>
               Not now
             </Button>
           ) : (

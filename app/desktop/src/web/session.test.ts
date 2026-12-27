@@ -1,6 +1,6 @@
 // The web app's calls to fleetd cloud's /web/* (session.ts), with fetch faked.
 import { describe, expect, it } from "vitest";
-import { afterKeptStart, readSession, renewPath, signInPath, webCall, type Fetch } from "./session";
+import { afterKeptStart, nextDue, readSession, renewPath, signInPath, webCall, type Fetch } from "./session";
 
 const answering =
   (response: () => Response, seen: Array<RequestInit | undefined> = []): Fetch =>
@@ -46,6 +46,17 @@ describe("signInPath and teamHubId", () => {
   it("goes to a workspace's own company sign-in, and back where the person was", () => {
     expect(renewPath("t1", "/#/chat/devbox/c1")).toBe("/web/sign-in?return=%2F%23%2Fchat%2Fdevbox%2Fc1&company=t1");
     expect(renewPath("t1", "/")).toBe("/web/sign-in?company=t1");
+  });
+
+  it("Not now skips one workspace's company sign-in, and the next one due is still asked for", () => {
+    const [a, b] = [{ id: "a", name: "A" }, { id: "b", name: "B" }];
+    const home = { id: "h", name: "Home", url: "https://home.fleetd.dev" };
+    expect(nextDue({ teams: [], renew: [a, b] }, new Set())).toEqual({ team: a, others: true });
+    expect(nextDue({ teams: [home], renew: [a, b] }, new Set(["a"]))).toEqual({ team: b, others: true });
+    // The last way in is never skipped.
+    expect(nextDue({ teams: [], renew: [a, b] }, new Set(["a"]))).toEqual({ team: b, others: false });
+    expect(nextDue({ teams: [home], renew: [a, b] }, new Set(["a", "b"]))).toBeUndefined();
+    expect(nextDue({ teams: [home] }, new Set())).toBeUndefined();
   });
 
   it("comes back to a path of this origin only", () => {

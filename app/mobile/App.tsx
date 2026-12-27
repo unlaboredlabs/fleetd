@@ -173,14 +173,21 @@ export default function App() {
     // Only once on launch.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  /** Shows `next` (null: none, the first screen), `list` the hubs kept; a hub shown gets a notification key pair of its own. */
-  const show = useCallback(async (next: KeptHub | null, list: readonly KeptHub[]) => {
-    await saveHubs(list);
-    setHubs(list);
-    if (next === null) {
-      forgetCache();
-      await Promise.all([forgetPaired(), forgetPush()]);
-    } else await pairWith(next);
+  /**
+   * Shows `next` (null: none, the first screen), `list` the hubs kept; a hub shown gets a notification key pair of its own.
+   * `fresh`: for another person, so nothing kept of the last hub shown opens or goes out there, messages waiting to go
+   * included.
+   */
+  const show = useCallback(async (next: KeptHub | null, list: readonly KeptHub[], fresh = false) => {
+    try {
+      await saveHubs(list);
+      setHubs(list);
+      if (next === null) await Promise.all([forgetPaired(), forgetPush()]);
+      else await pairWith(next);
+    } finally {
+      // Last, as the session going may write its own until then.
+      if (next === null || fresh) forgetCache();
+    }
     setPaired(next);
   }, []);
   // Disconnect, or a key the hub refused: that hub goes, and the next one kept shows, or the first screen. Pair Again
@@ -204,11 +211,11 @@ export default function App() {
       setAccount(out.account);
       // A sign-in from Open on your phone's QR code has no session to end (an empty id).
       if (cloud !== null && before !== null && before.sessionId !== "" && before.sessionId !== out.account.sessionId) void endSession(fetch, cloud, before.sessionId);
-      const { hubs: list, dropped } = afterSignIn(hubs, out.teams, sameAccount(before, out.account));
+      const { hubs: list, dropped, fresh } = afterSignIn(hubs, out.teams, sameAccount(before, out.account));
       void revokeDropped((h) => revokeOver({ hub: h.hub, key: h.key, transport: webSocketTransport }), dropped);
       forgetPreviews(dropped.filter((h) => !list.some((k) => k.hub === h.hub)).map((h) => h.hub));
       setNote(undefined);
-      await show(shownAfterSignIn(list, out.picked ?? out.teams.find((team) => team.ok)?.hub.hub), list);
+      await show(shownAfterSignIn(list, out.picked ?? out.teams.find((team) => team.ok)?.hub.hub), list, fresh);
     },
     [account, hubs, show],
   );
@@ -682,7 +689,7 @@ function Hub({ paired, hubs, account, onForget, onRefused, onShow, onSignedIn, o
   // A workspace of the account whose key was refused, as when its company's sign-in is due: signing in is its way back,
   // over the screens as they are, and says here why it didn't work.
   const byAccount = paired.cloud === true && account !== null && cloud !== null;
-  const { start: signIn, note: signInNote } = useSignIn(meta.signedIn);
+  const { again: signIn, note: signInNote } = useSignIn(meta.signedIn);
   useEffect(() => {
     if (signInNote !== null) Alert.alert("Couldn't Sign In", `${signInNote.message} ${signInNote.fix ?? ""}`.trim());
   }, [signInNote]);
@@ -730,7 +737,7 @@ function Hub({ paired, hubs, account, onForget, onRefused, onShow, onSignedIn, o
       const { title, words } = signInAgain(DEVICE, paired.hubName);
       Alert.alert(title, words, [
         { text: "Not Now", style: "cancel" },
-        { text: "Sign In", onPress: () => signIn() },
+        { text: "Sign In", onPress: () => signIn(paired) },
       ]);
       return;
     }

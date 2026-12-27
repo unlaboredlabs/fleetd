@@ -201,6 +201,12 @@ export const signInPath = (back: string, signUp = false, email?: string): string
   return query === "" ? "/web/sign-in" : `/web/sign-in?${query}`;
 };
 
+/** The next team to ask for its company sign-in, but those `skipped` by Not now; `others`: there is another to go on to. */
+export const nextDue = (session: Pick<WebSession, "teams" | "renew">, skipped: ReadonlySet<string>): { readonly team: WebRenewal; readonly others: boolean } | undefined => {
+  const [team, ...rest] = (session.renew ?? []).filter((t) => !skipped.has(t.id));
+  return team === undefined ? undefined : { team, others: session.teams.length + rest.length > 0 };
+};
+
 /** Where a team's own company sign-in goes when it is due again, then back to `back`. */
 export const renewPath = (team: string, back: string): string => {
   const path = signInPath(back);

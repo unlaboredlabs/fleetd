@@ -67,7 +67,7 @@ it("a workspace whose company sign-in is due again: on to it, or put off while t
   await press("Continue with your company's sign-in");
   expect(actions.renew).toHaveBeenCalledWith(team);
   await press("Not now");
-  expect(actions.renewLater).toHaveBeenCalledOnce();
+  expect(actions.renewLater).toHaveBeenCalledWith(team);
   await show({ at: "renew", team, others: false });
   expect([...document.body.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Continue with your company's sign-in", "Sign out"]);
 });
