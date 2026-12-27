@@ -6,7 +6,7 @@
 // its own session's, in a box too, where whoever drives the box writes it.
 import { readdirSync, readFileSync, readlinkSync } from "node:fs";
 import { readdir } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import { keptFile, readKept, type KeptGroup } from "../../shared/share_kept.ts";
 import { SESSION_MARKER } from "./host/reaper.ts";
 import { readRegistration, type Registration } from "./host.ts";
@@ -110,15 +110,17 @@ function holding(inodes: Set<string>, pids: number[]): number[] {
   });
 }
 
-/** Whether a process was started to run tests, by its program and the command or script it was told to run (npm puts its
- * own words in one): `playwright test`, `npm run test:e2e`, `start-server-and-test`. What is handed on to those doesn't
- * count, as in `npm run dev -- --mode test`. */
-function runsTests(pid: number): boolean {
-  const [name = "", ...args] = argsAndEnv(pid)[0];
-  const [program = "", first = "", second = ""] = [...name.trim().split(/\s+/), ...args];
-  const named = /^(run|run-script|-m|[^-]\S*[/.]\S*)$/.test(first) ? second : "";
-  return [basename(program), basename(first), named].some((word) => /^(\S+[:-])?(tests?|e2e|jest|pytest|vitest)(:\S+)?$/.test(word));
-}
+/** An option before the command, with its value; `node --test` is a command. */
+const OPTION = / (?:(?:-[CFcrw]|--(?:config|cwd|env-file|filter|import|prefix|preload|require|workspace)) \S+|(?!--test(?: |$))-\S+)/g;
+/** The commands known to run tests: a runner by its name, or what a package manager or build tool calls its tests. */
+const TESTS = new RegExp(String.raw`^(?:\S*/)?(?:(?:node|bun|python[\d.]*) (?:\S*/)?)?(?:${[
+  "--test|(?:jest|pytest|vitest)(?:\\.m?js)?|playwright test|(?:start-server-and|start|server)-test",
+  String.raw`(?:bun|cargo|deno|go|make|(?:npm|pnpm|yarn)(?:\.c?js)?) (?:run |run-script )?(?:test|e2e|test:e2e)`,
+].join("|")})(?: |$)`);
+
+/** Whether a process was started to run tests. One not known to is taken as what it runs: a script told `test` may only
+ * start a server. npm puts its words in one, padded. */
+const runsTests = (pid: number): boolean => TESTS.test(argsAndEnv(pid)[0].join(" ").replace(/ +/g, " ").replace(OPTION, ""));
 
 /** Whether `root` is a server (Linux): it listens on a port someone chose, below those the system hands out, which a
  * test run's own short-lived servers get, or it only runs such servers, as a shell or `npm run dev` does. A test run
