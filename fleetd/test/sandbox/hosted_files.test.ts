@@ -90,6 +90,160 @@ test("a box turn whose work is all uncommitted comes back, and so does one that 
   expect(sh(repo, "git for-each-ref refs/fleetd")).toBe("");
 });
 
+test("both directions save every steady file while a build creates and removes files during git add", async () => {
+  const cwd = join(tmp, "changing");
+  const root = join(tmp, "box-changing");
+  const there = root + cwd;
+  const opts = { cwd, root, session: "changing", env: ENV };
+  sh(tmp, `git init -q -b main ${cwd}`);
+  sh(cwd, "echo original > tracked && mkdir lib && echo old > lib/file && git add tracked lib && git commit -qm base");
+  // A clean filter runs after git lists the files but before it reads z.bun-build.
+  // Removing the listed file here makes the race certain on the first attempt.
+  const build = (dir: string) => sh(dir, `set -e
+    echo staged > tracked && git add tracked && echo edited > tracked
+    echo first > a && echo last > zz && echo building > z.bun-build
+    echo 'a filter=build' >> .git/info/attributes
+    git config filter.build.clean 'for i in 1 2 3 4; do echo "$i" > z.bun-build; rm z.bun-build; done; cat'
+    git hash-object .git/index`);
+  const original = build(cwd);
+  const base = await syncIn(local, opts);
+  expect(sh(cwd, "git hash-object .git/index")).toBe(original);
+  expect(sh(there, "cat a tracked zz")).toBe("first\nedited\nlast");
+  const index = build(there);
+  // The old children are deletions, even though lib/file still resolves through the link.
+  sh(there, "mv lib src && ln -s src lib && echo edited > src/file && echo new > another && echo changed > zz");
+  await syncOut(local, { ...opts, base });
+  expect(sh(there, "git hash-object .git/index")).toBe(index);
+  expect(sh(there, "git show :tracked; cat tracked")).toBe("staged\nedited");
+  expect(sh(cwd, "readlink lib && cat src/file")).toBe("src\nedited");
+  expect(sh(cwd, "cat a another tracked zz")).toBe("first\nnew\nedited\nchanged");
+});
+
+test("a save keeps every steady file while a build continuously replaces eight temporary files", async () => {
+  const cwd = join(tmp, "churn");
+  const root = join(tmp, "box-churn");
+  const there = root + cwd;
+  const opts = { cwd, root, session: "churn", env: ENV };
+  sh(tmp, `git init -q -b main ${cwd}`);
+  sh(cwd, "echo original > tracked && git add tracked && git commit -qm base");
+  const base = await syncIn(local, opts);
+  for (let i = 0; i < 100; i++) writeFileSync(join(there, `a${i}`), `stable ${i}`);
+  const build = Bun.spawn([process.execPath, "-e", `
+    import { writeFileSync, unlinkSync } from "node:fs";
+    for (let i = 0; ; i++) {
+      writeFileSync("z" + i + ".bun-build", "");
+      if (i >= 8) unlinkSync("z" + (i - 8) + ".bun-build");
+      if (i === 8) console.log("ready");
+    }
+  `], { cwd: there, stdout: "pipe" });
+  try {
+    expect((await build.stdout.getReader().read()).done).toBe(false);
+    await syncOut(local, { ...opts, base });
+    expect(build.exitCode).toBeNull();
+  } finally {
+    build.kill();
+    await build.exited;
+  }
+  for (let i = 0; i < 100; i++) expect(readFileSync(join(cwd, `a${i}`), "utf8")).toBe(`stable ${i}`);
+});
+
+test("a continuously rewritten file and reused build names leave steady edits filtered in the real checkout", async () => {
+  const cwd = join(tmp, "rewriting");
+  const root = join(tmp, "box-rewriting");
+  const there = root + cwd;
+  const opts = { cwd, root, session: "rewriting", env: ENV };
+  sh(tmp, `git init -q -b main ${cwd}`);
+  sh(cwd, `mkdir tools && echo 'tr a-z A-Z' > tools/normalize.sh &&
+    echo original > tracked && git add tracked tools && git commit -qm base`);
+  const base = await syncIn(local, opts);
+  sh(there, `set -e
+    echo 'active text=auto' > .gitattributes
+    echo 'zz filter=normalize' >> .git/info/attributes
+    git config filter.normalize.clean 'sh tools/normalize.sh'
+    git config filter.normalize.required true
+    echo edited > tracked && echo new > zz`);
+  const writer = Bun.spawn([process.execPath, "-e", `
+    import { openSync, writeSync, writeFileSync, unlinkSync } from "node:fs";
+    const fd = openSync("active", "w");
+    const bytes = Buffer.alloc(1024 * 1024);
+    for (let i = 0; ; i++) {
+      bytes.fill(65 + i % 26);
+      writeSync(fd, bytes, 0, bytes.length, 0);
+      writeFileSync("z" + i % 10 + ".bun-build", "");
+      if (i >= 4) unlinkSync("z" + (i - 4) % 10 + ".bun-build");
+      if (i === 4) console.log("ready");
+    }
+  `], { cwd: there, stdout: "pipe" });
+  try {
+    expect((await writer.stdout.getReader().read()).done).toBe(false);
+    await syncOut(local, { ...opts, base });
+    expect(writer.exitCode).toBeNull();
+  } finally {
+    writer.kill();
+    await writer.exited;
+  }
+  expect(sh(cwd, "cat tracked zz")).toBe("edited\nNEW");
+  expect(readFileSync(join(cwd, "active"))).toHaveLength(1024 * 1024);
+  sh(there, "git config filter.normalize.clean 'exit 1'");
+  await expect(syncOut(local, { ...opts, base })).rejects.toThrow("clean filter 'normalize' failed");
+});
+
+test("a SIGBUS leaves only a private lock and a disappearing file can return before the copy retries", async () => {
+  const cwd = join(tmp, "truncated");
+  const root = join(tmp, "box-truncated");
+  const there = root + cwd;
+  const opts = { cwd, root, session: "truncated", env: ENV };
+  sh(tmp, `git init -q -b main ${cwd}`);
+  sh(cwd, "git commit -qm base --allow-empty");
+  const base = await syncIn(local, opts);
+  sh(there, "echo steady > tracked && git add tracked && echo draft > active && chmod +x active && touch .git/index.lock");
+  const bin = join(tmp, "race-bin");
+  mkdirSync(bin);
+  // Every index write can die while Git rechecks a previously staged entry
+  // until the private index drops its cached worktree timestamps.
+  writeFileSync(join(bin, "git"), `#!/bin/sh
+if [ "$1" = add ] || { [ "$1" = update-index ] && [ "$2" = --add ] && [ "$4" != --cacheinfo ]; } ||
+   { [ "$4" = --cacheinfo ] && "${Bun.which("git")}" ls-files --debug tracked | grep -q 'mtime: [1-9]' && touch .git/rechecked; } ||
+   { [ "$1" = write-tree ] && mkdir .git/tree-once 2>/dev/null; }; then
+  ulimit -c 0
+  [ ! -e "$GIT_INDEX_FILE.lock" ] || exit 2
+  touch "$GIT_INDEX_FILE.lock"
+  kill -BUS $$
+fi
+exec "${Bun.which("git")}" "$@"`, { mode: 0o755 });
+  writeFileSync(join(bin, "cp"), `#!/bin/sh
+case " $* " in
+  *active*) if [ ! -e .git/copied ]; then
+    touch .git/copied
+    echo "cp: cannot stat 'active': No such file or directory" >&2
+    exit 1
+  fi;;
+esac
+exec "${Bun.which("cp")}" "$@"`, { mode: 0o755 });
+  await syncOut(local, { ...opts, base, env: { ...ENV, PATH: `${bin}:${ENV.PATH}` } });
+  expect(sh(cwd, "test -x active && cat active")).toBe("draft");
+  expect(sh(cwd, "cat tracked")).toBe("steady");
+  expect(sh(there, "test -f .git/rechecked && test -d .git/tree-once && echo ok")).toBe("ok");
+  expect(existsSync(join(there, ".git/index.lock"))).toBe(true);
+});
+
+test("an unreadable file fails the save and comes back on the next try", async () => {
+  const cwd = join(tmp, "unreadable");
+  const root = join(tmp, "box-unreadable");
+  const there = root + cwd;
+  const opts = { cwd, root, session: "unreadable", env: ENV };
+  sh(tmp, `git init -q -b main ${cwd}`);
+  sh(cwd, "echo original > tracked && git add tracked && git commit -qm base");
+  const base = await syncIn(local, opts);
+  sh(there, "echo changed > tracked && echo draft > new && chmod 000 new");
+  const save = () => syncOut(local, { ...opts, base });
+  await expect(save()).rejects.toThrow("Permission denied");
+  expect(sh(cwd, "cat tracked")).toBe("original");
+  sh(there, "chmod 600 new");
+  await save();
+  expect(sh(cwd, "cat tracked new")).toBe("changed\ndraft");
+});
+
 test("a bring-back that can't set the machine's worktree keeps the box's work here and says where", async () => {
   const origin = join(tmp, "origin-kept.git");
   sh(tmp, `git init -q --bare -b main ${origin}`);

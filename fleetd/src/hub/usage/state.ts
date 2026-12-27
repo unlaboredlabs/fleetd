@@ -11,6 +11,8 @@ import { stopWait } from "./stop.ts";
 export const BREAKER_WINDOW_MS = 10 * 60_000;
 /** After a limit that named no reset, fleetd tries the login again: 1, 2, 5, 10, then every 15 minutes. */
 export const CHECK_BACKOFF_MS = [60_000, 120_000, 300_000, 600_000, 900_000] as const;
+/** A proxy refusing the resumed turn at its first request, before it could do much work. */
+const QUICK_REFUSAL_MS = 10_000;
 
 /** The wait before check `n` (0-based) of a limit with no reset. */
 export const checkAfterMs = (n: number): number =>
@@ -45,6 +47,15 @@ export type ParkedThread = {
 };
 
 type Hit = { login: string; threadId: string; class: UsageClass; atMs: number; resumeAt?: string; model?: string; proxy: boolean; capacity: boolean; stop?: ModelStop };
+
+type ProxyRetry = { threadId: string; class: UsageClass; model?: string; reset?: number; resumedAt?: number; repeats: number };
+
+function takeProxyRetry(m: MachineUsage, threadId: string): ProxyRetry | undefined {
+  const retries = m.proxyRetries;
+  if (!retries) return;
+  const index = retries.findIndex(r => r.threadId === threadId);
+  if (index >= 0) return retries.splice(index, 1)[0];
+}
 
 function withHit(recent: Hit[], hit: Hit): Hit[] {
   const hits = recent.filter((prior) => prior.threadId !== hit.threadId && prior.atMs > hit.atMs - BREAKER_WINDOW_MS);
@@ -94,6 +105,8 @@ export type MachineUsage = {
   lastEvents: HubEvent[];
   /** Per thread, its limits in a row that named no reset since a turn last completed on the login. */
   streaks: Map<string, number>;
+  /** A proxy can keep each session on a different account. Only its own turn proves a retry worked. */
+  proxyRetries?: ProxyRetry[];
   /** Per thread whose turn is running, when it started (ms). */
   started: Map<string, number>;
   /** Per `by` of a usage.resumed, when it last lifted something here (ms). */
@@ -387,7 +400,20 @@ export class UsageState {
         const thread = { machineId, threadId };
         const m = this.machine(login);
         UsageState.remember(m, event);
+        const started = m.started.get(threadId);
         m.started.delete(threadId);
+        const prior = takeProxyRetry(m, threadId);
+        let repeats = 0;
+        if (owner && limit.proxy) {
+          // A queued retry may start much later. A quick failure can also arrive without a start.
+          if (prior?.resumedAt !== undefined && prior.class === limit.class && prior.model === limit.model &&
+              (prior.reset === undefined || atMs < prior.reset) && atMs - (started ?? prior.resumedAt) <= QUICK_REFUSAL_MS) {
+            repeats = prior.repeats + 1;
+            if (prior.reset !== undefined) limit.resumeAt ??= isoMs(prior.reset);
+          }
+          const reset = limit.resumeAt === undefined ? undefined : parseMs(limit.resumeAt);
+          (m.proxyRetries ??= []).push({ threadId, class: limit.class, model: limit.model, reset, repeats });
+        }
         const b = m.breaker;
         const p = b?.probe;
         if (b && p && p.threadId === threadId && atMs >= p.atMs && !p.limited) {
@@ -401,7 +427,8 @@ export class UsageState {
         let checkAt: string | undefined;
         if (rechecked(limit.class, limit.resumeAt, limit.proxy)) {
           const streak = m.streaks.get(threadId) ?? 0;
-          checkAt = isoMs(atMs + checkAfterMs(streak));
+          checkAt = isoMs(atMs + checkAfterMs(Math.max(streak, repeats)));
+          if (repeats && limit.resumeAt && limit.resumeAt < checkAt) checkAt = limit.resumeAt;
           m.streaks.set(threadId, streak + 1);
         } else {
           m.streaks.delete(threadId);
@@ -416,6 +443,8 @@ export class UsageState {
         }
         const parked = parkedOf(event);
         if (owner && parked) {
+          // A repeat may have kept a reset that only the previous event named.
+          if (limit.resumeAt !== undefined) parked.resumeAt = limit.resumeAt;
           const key = keyOf(thread);
           const p: ParkedThread = {
             thread,
@@ -442,7 +471,9 @@ export class UsageState {
       case "thread.interrupted": {
         if (event.threadId === undefined) return;
         if (event.type === "thread.interrupted" && data.reason === "usage_stopped") this.take({ machineId, threadId: event.threadId });
-        this.machines.get(login)?.started.delete(event.threadId);
+        const m = this.machines.get(login);
+        m?.started.delete(event.threadId);
+        if (m) takeProxyRetry(m, event.threadId);
         return;
       }
       case "thread.completed": {
@@ -454,6 +485,7 @@ export class UsageState {
         // The login served a whole turn: limits with no reset start their backoff over.
         const started = m.started.get(t);
         if (m.started.delete(t)) m.streaks.clear();
+        takeProxyRetry(m, t);
         if (started !== undefined) {
           for (const [model, limit] of m.exhausted) if (started >= limit.clearAfterSuccessFrom) m.exhausted.delete(model);
         }
@@ -513,12 +545,25 @@ export class UsageState {
           b.checks += 1;
           b.checkAt = isoMs(atMs + checkAfterMs(b.checks));
         }
-        for (const id of listed) this.unpark(`${machineId}/${id}`);
+        for (const id of listed) {
+          if (by === "turn" || by === "check") {
+            const retry = m.proxyRetries?.find(r => r.threadId === id);
+            if (retry) retry.resumedAt = atMs;
+          } else takeProxyRetry(m, id);
+          this.unpark(`${machineId}/${id}`);
+        }
         return;
       }
       default:
         return;
     }
+  }
+
+  /** A different session's success or a login-wide check cannot shorten a repeated refusal's wait. */
+  private readyOn(login: string, nowMs: number): ParkedThread[] {
+    const retries = this.machines.get(login)?.proxyRetries;
+    return this.parkedOn(login).filter(p => !p.parked.checkAt || (parseMs(p.parked.checkAt) ?? 0) <= nowMs ||
+      !retries?.some(r => r.threadId === p.thread.threadId && r.repeats > 0));
   }
 
   /**
@@ -538,7 +583,7 @@ export class UsageState {
     };
     const b = m.breaker;
     const breakerCleared = b !== undefined && rechecked(b.class, b.until, b.proxy) && proves(b.since);
-    const unknownParks = this.parkedOn(machineId).filter((p) => rechecked(p.parked.class, p.parked.resumeAt, p.parked.proxy));
+    const unknownParks = this.readyOn(machineId, parseMs(event.at) ?? 0).filter((p) => rechecked(p.parked.class, p.parked.resumeAt, p.parked.proxy));
     const threads = !m.breaker
       ? unknownParks.filter((p) => proves(p.parked.since))
       : breakerCleared
@@ -607,7 +652,7 @@ export class UsageState {
 
   /**
    * What is due at `nowMs`, per login; unparks nothing (the service does, as it sends). A breaker past its reset
-   * clears and resumes everything. One with no reset is checked: when the thread the last check sent got through, it
+   * clears and resumes everything except sessions waiting on their own retries. When a check got through, it
    * clears the same way; otherwise one parked thread is tried, and nothing else moves.
    */
   due(nowMs: number): Due[] {
@@ -621,13 +666,23 @@ export class UsageState {
       const b = m.breaker;
       const over = this.stopOverAt(machineId);
       if (b && over !== undefined && over <= nowMs) {
-        out.push({ machineId, threads: this.parkedOn(machineId), breakerCleared: true, check: true });
+        out.push({ machineId, threads: this.readyOn(machineId, nowMs), breakerCleared: true, check: true });
       } else if (b && at(b.until)) {
-        out.push({ machineId, threads: this.parkedOn(machineId), breakerCleared: true, check: false });
-      } else if (b && at(b.checkAt)) {
+        out.push({ machineId, threads: this.readyOn(machineId, nowMs), breakerCleared: true, check: false });
+      } else if (b?.checkAt !== undefined) {
         const p = b.probe;
         const through = p !== undefined && gotThrough(p);
-        const parked = this.parkedOn(machineId);
+        const parked = this.readyOn(machineId, nowMs);
+        // A proxy account has reset. Lift the login pause so every due session can start
+        // without competing for the single probe. Later waits keep their own timers.
+        const reset = !b.stop && parked.some(t => t.parked.proxy && at(t.parked.resumeAt));
+        if (reset && !through) {
+          const threads = parked.filter(t => at(t.parked.resumeAt) || at(t.parked.checkAt));
+          out.push({ machineId, threads, breakerCleared: true, check: false });
+          continue;
+        }
+        if (!reset && !at(b.checkAt)) continue;
+        if (!through && !parked.length && this.parkedOn(machineId).length) continue;
         const inFlight =
           p && !p.completed && !p.limited && nowMs < p.atMs + PROBE_WAIT_MS && !parked.some((t) => t.thread.threadId === p.threadId)
             ? isoMs(p.atMs + PROBE_WAIT_MS)

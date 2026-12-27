@@ -3,8 +3,10 @@
 // this machine's files and runs host git or tar is ./files.ts.
 import { isAbsolute } from "node:path";
 import type { ConfinedRun, RunOutcome } from "../../cmd/run.ts";
+import snapshotScript from "../../worktree/snapshot.sh" with { type: "text" };
 import { BOX_DIR, updateGuestPolicy } from "./bootstrap.ts";
 
+export { snapshotScript };
 export type { ConfinedRun, RunOutcome } from "../../cmd/run.ts";
 
 /** What the node does with a box's files: Box (../box.ts) over the guest's link. */

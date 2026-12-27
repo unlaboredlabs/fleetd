@@ -131,6 +131,13 @@ class Fake implements UsageLog {
   turn(atMs: number, type: string, thread: string) {
     this.push(atMs, type, thread, { status: "running", model: "claude-opus-5-5" });
   }
+  success(thread: string) {
+    this.turn(this.ms, "thread.started", thread);
+    this.turn(this.ms, "thread.completed", thread);
+  }
+  proxyLimit(thread: string, reset = T0 + HOUR, cls = "usage_limit") {
+    this.limited(this.ms, thread, cls, reset, "claude-opus-5-5");
+  }
   last(type: string) {
     return this.events.findLast((e) => e.type === type);
   }
@@ -194,13 +201,13 @@ const OWNERS: Record<string, Owner> = {
   r1: { kind: "review", taskId: "T3" },
 };
 
-function service() {
-  const fake = new Fake();
+function service(fake = new Fake(), probeQueued = false) {
   const u = new Usage({
     events: fake,
     clock: { now: () => fake.ms },
     sleep: (ms) => fake.sleep(ms),
     ownerOf: (t) => OWNERS[t.threadId],
+    probeQueued: () => probeQueued,
     stillParked: () => true,
     accountOf: () => undefined,
     sendContinue: async (t) => void fake.sent.push(t.threadId),
@@ -209,6 +216,136 @@ function service() {
 }
 
 describe("the service", () => {
+  test("one proxy session stays on the empty account while others finish 36 turns in 20 minutes", async () => {
+    const { fake, u } = service();
+    const reset = T0 + 20 * 60_000;
+    fake.proxyLimit("w1", reset);
+    await u.drain();
+    for (let i = 1; i <= 36; i++) {
+      const before = fake.sent.length;
+      await fake.advance(T0 + i * 33_000 - fake.ms);
+      fake.success(i % 2 ? "w2" : "r1");
+      await u.drain();
+      if (fake.sent.length > before) {
+        fake.turn(fake.ms, "thread.started", "w1");
+        await fake.advance(1000);
+        fake.proxyLimit("w1", reset);
+        await u.drain();
+      }
+    }
+    await fake.advance(reset - fake.ms - 1);
+    expect(fake.sent.length).toBe(4);
+    expect(fake.last("usage.breaker")).toBeUndefined();
+    await fake.advance(1);
+    expect(fake.sent).toEqual(Array(5).fill("w1"));
+    expect(fake.last("usage.resumed")?.data).toMatchObject({ by: "reset" });
+  });
+
+  test("one successful turn releases every first proxy park at once", async () => {
+    const { fake, u } = service();
+    for (const id of ["w1", "lead", "r1"]) fake.proxyLimit(id);
+    await u.drain();
+    expect(u.gate("devbox")).toBeDefined();
+    await fake.advance(1000);
+    fake.success("w2");
+    await u.drain();
+    expect(fake.sent).toEqual(["lead", "r1", "w1"]);
+    expect(u.gate("devbox")).toBeUndefined();
+  });
+
+  test("a successful retry, a later refusal and a different proxy limit each start fresh", async () => {
+    const { fake, u } = service();
+    const ids = ["lead", "r1", "w1"];
+    for (const id of ids) fake.proxyLimit(id);
+    fake.success("w2");
+    await u.drain();
+    for (const id of ids) fake.turn(T0, "thread.started", id);
+    await fake.advance(1000);
+    fake.turn(fake.ms, "thread.completed", "lead");
+    fake.proxyLimit("lead");
+    fake.proxyLimit("r1", T0 + HOUR, "rate_limit");
+    await fake.advance(30_000);
+    fake.proxyLimit("w1");
+    fake.success("w2");
+    await u.drain();
+    expect(fake.sent).toEqual([...ids, ...ids]);
+  });
+
+  test("a lead's repeated refusal survives replay, skips a login check and still allows an explicit resume", async () => {
+    const { fake, u } = service();
+    fake.proxyLimit("lead");
+    fake.success("w1");
+    await u.drain();
+    expect(fake.sent).toEqual(["lead"]);
+    await fake.advance(1000);
+    fake.proxyLimit("lead");
+    fake.proxyLimit("r1");
+    await u.drain();
+    expect(u.gate("devbox")).toBeDefined();
+    fake.clearSleepers();
+    const again = service(fake).u;
+    const stop = new AbortController();
+    void again.serve(stop.signal);
+    try {
+      await fake.advance(60_000);
+      expect(fake.sent).toEqual(["lead", "r1"]);
+      fake.success("r1");
+      await again.drain();
+      expect(again.gate("devbox")).toBeUndefined();
+      expect(fake.sent).toEqual(["lead", "r1"]);
+      expect(await again.resumeAsLead("devbox", "lead:devbox/project", LEAD_RESUME_EVERY_MS)).toEqual({ resumed: 1 });
+      expect(fake.sent).toEqual(["lead", "r1", "lead"]);
+    } finally {
+      stop.abort();
+    }
+  });
+
+  test.each(["limited", "running", "queued"])("sessions resume together at reset while the login check is %s", async (status) => {
+    const { fake, u } = service();
+    fake.proxyLimit("lead", T0 + 90_000);
+    fake.proxyLimit("w2", T0 + 90_000);
+    fake.success("w1");
+    await u.drain();
+    await fake.advance(1000);
+    fake.proxyLimit("r1", T0 + HOUR);
+    fake.proxyLimit("lead", T0 + 90_000);
+    fake.proxyLimit("w2", T0 + 90_000);
+    await u.drain();
+    await fake.advance(60_000);
+    expect(fake.sent).toEqual(["lead", "w2", "r1"]);
+    if (status === "running") fake.turn(fake.ms, "thread.started", "r1");
+    if (status === "limited") fake.proxyLimit("r1", T0 + HOUR);
+    await u.drain();
+    // Replay schedules only one tick for the shared deadline.
+    fake.clearSleepers();
+    const again = service(fake, status === "queued").u;
+    const stop = new AbortController();
+    void again.serve(stop.signal);
+    try {
+      await fake.advance(29_000);
+      expect(fake.sent).toEqual(["lead", "w2", "r1", "lead", "w2"]);
+      expect(fake.last("usage.resumed")?.data).toMatchObject({ by: "reset", breakerCleared: true });
+    } finally {
+      stop.abort();
+    }
+  });
+
+  test.each(["usage_limit", "rate_limit"])("a repeated %s without a reset keeps the previous deadline", async (cls) => {
+    const { fake, u } = service();
+    fake.proxyLimit("w1", T0 + 90_000, cls);
+    fake.success("w2");
+    await u.drain();
+    fake.turn(fake.ms, "thread.started", "w1");
+    await fake.advance(1000);
+    fake.limited(fake.ms, "w1", cls, undefined, "claude-opus-5-5");
+    await u.drain();
+    await fake.advance(88_999);
+    expect(fake.sent).toEqual(["w1"]);
+    await fake.advance(1);
+    expect(fake.sent).toEqual(["w1", "w1"]);
+    expect(fake.last("usage.resumed")?.data).toMatchObject({ by: "reset" });
+  });
+
   test("a large account move records every delivered limit across size-bounded resume events", async () => {
     const fake = new Fake();
     let spare = false;
