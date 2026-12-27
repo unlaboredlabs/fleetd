@@ -71,6 +71,8 @@ describe("hub cross-machine failover, turn-end sync, mid-move single answer, and
       restoredFolders: Map<string, Uint8Array>;
       /** Why its next `session_copy` calls fail, when they do. */
       copyFails?: string;
+      /** What its `session_copy` answers wait for. */
+      copyAfter?: Promise<void>;
       disconnect(): void;
       reconnect(): Promise<void>;
     };
@@ -164,7 +166,9 @@ describe("hub cross-machine failover, turn-end sync, mid-move single answer, and
             linkId: ++linkId,
             send(frame) {
               if (frame.call.op !== "subscribe") calls.push(frame.call);
-              queueMicrotask(() => ex.handleFrame(id, { t: "session_reply", id: frame.id, result: answer(frame.call) }));
+              const reply = () => ex.handleFrame(id, { t: "session_reply", id: frame.id, result: answer(frame.call) });
+              if (frame.call.op === "session_copy" && handle.copyAfter) void handle.copyAfter.then(reply);
+              else queueMicrotask(reply);
             },
           });
           await ex.awaitLive(id);
@@ -178,7 +182,9 @@ describe("hub cross-machine failover, turn-end sync, mid-move single answer, and
         linkId,
         send(frame) {
           if (frame.call.op !== "subscribe") calls.push(frame.call);
-          queueMicrotask(() => ex.handleFrame(id, { t: "session_reply", id: frame.id, result: answer(frame.call) }));
+          const reply = () => ex.handleFrame(id, { t: "session_reply", id: frame.id, result: answer(frame.call) });
+          if (frame.call.op === "session_copy" && handle.copyAfter) void handle.copyAfter.then(reply);
+          else queueMicrotask(reply);
         },
       });
       await ex.awaitLive(id);
@@ -495,18 +501,32 @@ describe("hub cross-machine failover, turn-end sync, mid-move single answer, and
     expect(launch.prompt).toContain("Noted: heron.");
   });
 
-  test("a lead that moved with its conversation moves again with it before its next turn is copied", async () => {
+  for (const label of ["", ", moved before the workspace noted whose the copy is", ", the old computer's last copy landing after the move"]) test(`a lead that moved with its conversation moves again with it before its next turn is copied${label}`, async () => {
     const k = await setupTwoNodes();
     const admin = key("admin", { human: true });
     const added = await k.ok(admin, "project_add", { create: true, title: "Notes", gitInit: false });
     const bot = { machineId: added.machineId as string, projectId: added.projectId as string };
     const area = leads(k.hub);
     const started = await area.start(bot);
-    await syncAfterTurn(k.hub, bot, { machineId: "alpha", threadId: started.threadId });
-    k.alpha.disconnect();
-    k.clock.ms += LEAD_MOVE_AFTER_MS;
-    expect(await area.checkFailover()).toBe(1);
-    await k.alpha.reconnect();
+    const old = { machineId: "alpha", threadId: started.threadId };
+    await syncAfterTurn(k.hub, bot, old);
+    if (label.includes("landing")) {
+      // Its next turn's copy is on its way while the lead moves, and is kept once it has.
+      k.alpha.transcript = new Uint8Array([...k.alpha.transcript, ...new TextEncoder().encode('{"type":"user","message":"And pear."}\n')]);
+      const landing = Promise.withResolvers<void>();
+      k.alpha.copyAfter = landing.promise;
+      const copied = syncAfterTurn(k.hub, bot, old);
+      expect(await area.moveLead(bot, "beta", "no_agents", "alpha")).toBe(true);
+      landing.resolve();
+      await copied;
+      expect(new TextDecoder().decode(readTranscriptCopy(k.hub, bot))).toContain("And pear.");
+    } else {
+      k.alpha.disconnect();
+      k.clock.ms += LEAD_MOVE_AFTER_MS;
+      expect(await area.checkFailover()).toBe(1);
+      await k.alpha.reconnect();
+    }
+    if (label.includes("noted")) k.hub.db.conn.query("UPDATE lead_transcript_copies SET thread_id = ?, thread_machine = 'alpha'").run(started.threadId);
     k.alpha.calls.length = 0;
     k.beta.disconnect();
     k.clock.ms += LEAD_MOVE_AFTER_MS;

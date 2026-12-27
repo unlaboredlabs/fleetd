@@ -266,8 +266,8 @@ export async function syncAfterTurn(hub: Hub, bot: ProjectRef, thread: ThreadRef
 }
 
 /** Streams the workspace's saved masked transcript copy onto `targetMachine` for `sessionId` (`session_restore`), which
- * starts on `model`; false when the copy is of another session than `from`, the one that moves, or of a conversation
- * that model's program doesn't read. */
+ * starts on `model`; false when the copy is of a conversation that model's program doesn't read, or isn't that of
+ * `from`, the session that moves: neither taken from it nor what it was started from. */
 export async function restoreLeadTranscript(
   hub: Hub,
   bot: ProjectRef,
@@ -280,7 +280,7 @@ export async function restoreLeadTranscript(
   const copy = hub.db.conn
     .query<{ thread_id: string }, [string, string]>("SELECT thread_id FROM lead_transcript_copies WHERE machine_id = ? AND project_id = ?")
     .get(bot.machineId, bot.projectId);
-  if (!copy || copy.thread_id !== from) return false;
+  if (!copy || from === undefined || (copy.thread_id !== from && !startedRestored(hub, bot, from))) return false;
   const bytes = readTranscriptCopy(hub, bot);
   if (!bytes || bytes.length === 0 || providerOf(model) || isDatabase(bytes) !== isConnectionModel(model)) return false;
   for (let offset = 0; offset < bytes.length; offset += SESSION_COPY_PIECE) {
@@ -293,6 +293,16 @@ export async function restoreLeadTranscript(
     );
   }
   return true;
+}
+
+/** Whether the bot's lead session was started from the saved copy, whichever session the copy is still noted as. */
+function startedRestored(hub: Hub, bot: ProjectRef, threadId: string): boolean {
+  return hub.db.conn
+    .query(
+      `SELECT 1 FROM events WHERE type = 'lead.started' AND machine_id = ? AND json_extract(data, '$.projectId') = ?
+         AND json_extract(data, '$.threadId') = ? AND json_extract(data, '$.data.restored')`,
+    )
+    .get(bot.machineId, bot.projectId, threadId) !== null;
 }
 
 /** The saved copy is `thread`'s now: that session was started from it. */
