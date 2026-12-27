@@ -46,26 +46,14 @@ finish_git() {
   git "${crlf[@]}" "$@"
 }
 
-# Size and modification time to nanoseconds, without reading a link target.
-stamp=(-c '%s %y')
-if [[ $OSTYPE == darwin* ]]; then stamp=(-f '%z %.9Fm'); fi
+# Size, nanosecond modification time and inode, without following a link.
+stamp=(-c '%s %y %i')
+if [[ $OSTYPE == darwin* ]]; then stamp=(-f '%z %.9Fm %i'); fi
 
 file_stamp() {
   stat "${stamp[@]}" "./$1" 2>"$d/error" || {
     [[ $(<"$d/error") == *': No such file or directory' ]] || { cat "$d/error" >&2; exit 1; }
   }
-}
-
-# For the last copy, prefer a bounded direct read. Linux ext4 serializes
-# it with buffered writes. tmpfs ignores the flag. Always fall back to cp
-# if the system or file doesn't support the read.
-copy_file() {
-  local src=$1 dest=$2 attempt=$3 size=$4
-  if [[ $attempt == 20 && $dest == "$d/check" && $OSTYPE == linux* && $(stat -f -c %T "$src" 2>/dev/null) != tmpfs ]]; then
-    dd if="$src" of="$dest" bs=1M count=$((size / 1048576 + 1)) iflag=direct,nofollow,nonblock status=none 2>/dev/null && return 0
-    rm -f "$dest" || return 1
-  fi
-  cp -pP "$src" "$dest"
 }
 
 # A name may trade places with a link, vanish or return at any step.
@@ -90,7 +78,7 @@ stage_one() {
     fi
     rm -f "$d/file" "$d/check"
     for copy in "$d/file" "$d/check"; do
-      if ! copy_file "./$path" "$copy" "$i" "${before%% *}" 2>"$d/error"; then
+      if ! cp -pP "./$path" "$copy" 2>"$d/error"; then
         case $(<"$d/error") in
           *": No such file or directory"|*": Too many levels of symbolic links") continue 2;;
           *"cannot read symbolic link "*": Invalid argument"|"cp: readlink: "*": Invalid argument") continue 2;;
@@ -117,13 +105,14 @@ stage_one() {
     if ! head -c "$((size))" "$d/check" | cmp - "$d/file" >/dev/null; then
       # cmp exits 1 on a difference and may close the pipe early (SIGPIPE).
       [[ ${PIPESTATUS[*]} == "0 1" || ${PIPESTATUS[*]} == "141 1" ]] || exit 1
-    elif [[ $size -ge ${before%% *} && ( $before == "$after" || ${after%% *} -gt ${before%% *} ) ]]; then
+    elif [[ $size -ge ${before%% *} && ${before##* } == "${after##* }" &&
+            ( $before == "$after" || ${after%% *} -gt ${before%% *} ) ]]; then
       copy="$d/file"
     fi
     # If the writer never pauses, keep the last copy and save the other edits.
     if [[ $copy == "$d/check" && $i != 20 ]]; then sleep 0.02; continue; fi
     mode=100644
-    if [[ -x $d/file ]]; then mode=100755; fi
+    if [[ -x $copy ]]; then mode=100755; fi
     oid=$(git "${crlf[@]}" hash-object -w --path="$path" --stdin < "$copy")
     finish_git update-index --add --replace --cacheinfo "$mode,$oid,$path"
     return

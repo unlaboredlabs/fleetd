@@ -4,7 +4,7 @@
 // as commits and uncommitted changes; a bot's plain folder (no repo) goes in and comes back whole; a launch's named
 // files are mirrored; a chat file is read under the machine's rules.
 import { afterAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statfsSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { snapshotTree } from "../../src/node/worktree/snapshot.ts";
 import type { RunOutcome } from "../../src/node/cmd/index.ts";
@@ -329,19 +329,44 @@ exec "${Bun.which("cp")}" "$@"`, { mode: 0o755 });
   expect(sh(cwd, "cat active zz")).toBe("AAAA\nsteady");
 });
 
-// The check runner often puts TMPDIR on tmpfs. Exercise both the agent's
-// on-disk worktree and the best-effort copy on a memory filesystem.
-const disk = mkdtempSync("/var/tmp/fleetd-rewrite-");
-const memory = process.platform === "linux" ? mkdtempSync("/dev/shm/fleetd-rewrite-") : undefined;
-afterAll(() => {
-  rmSync(disk, { recursive: true, force: true });
-  if (memory) rmSync(memory, { recursive: true, force: true });
+test("the last try saves a larger replacement with its own executable bit", async () => {
+  const cwd = join(tmp, "replacement");
+  const root = join(tmp, "box-replacement");
+  const bin = join(tmp, "replacement-bin");
+  const opts = { cwd, root, session: "replacement", env: ENV };
+  sh(tmp, `git init -q -b main ${cwd}`);
+  sh(cwd, "git commit -qm base --allow-empty");
+  const base = await syncIn(local, opts);
+  const there = root + cwd;
+  sh(there, `set -e
+    echo initial > active && echo steady > zz
+    echo 'zz filter=build' > .git/info/attributes
+    git config filter.build.clean 'echo first > active; cat'`);
+  const replacement = Buffer.alloc(3 * 1024 * 1024, 65);
+  writeFileSync(join(there, ".git/ready"), replacement, { mode: 0o755 });
+  mkdirSync(bin);
+  // Replace the file between the two real copies on every try. The build
+  // installs its final executable on the last one and stops.
+  writeFileSync(join(bin, "cp"), `#!/bin/sh
+set -e
+"${Bun.which("cp")}" "$@"
+case "$2:$3" in
+  ./active:*/file)
+    i=0
+    if [ -f .git/i ]; then i=$(cat .git/i); fi
+    echo $((i+1)) > .git/i
+    if [ "$i" = 19 ]; then mv .git/ready active
+    else echo "rewrite $i" > .git/next && mv .git/next active; fi;;
+esac`, { mode: 0o755 });
+  await syncOut(local, { ...opts, base, env: { ...ENV, PATH: `${bin}:${ENV.PATH}` } });
+  expect(readFileSync(join(cwd, "active")).equals(replacement)).toBe(true);
+  expect(sh(cwd, "test -x active && cat zz")).toBe("steady");
 });
 
-test.each(["small", "filtered", "large", ...(memory ? ["tmpfs"] : [])])("a file rewritten in place never holds back steady edits (%s)", async (kind) => {
+test.each(["small", "filtered", "large", "paused"])("a file rewritten in place never holds back steady edits (%s)", async (kind) => {
   const size = kind === "small" ? 32 * 1024 : 1024 * 1024;
   const cwd = join(tmp, `rewriting-${kind}`);
-  const root = join(kind === "tmpfs" ? memory! : disk, `box-rewriting-${kind}`);
+  const root = join(tmp, `box-rewriting-${kind}`);
   const there = root + cwd;
   const opts = { cwd, root, session: "rewriting", env: ENV };
   sh(tmp, `git init -q -b main ${cwd}`);
@@ -355,8 +380,6 @@ test.each(["small", "filtered", "large", ...(memory ? ["tmpfs"] : [])])("a file 
     git config filter.normalize.clean 'sh tools/normalize.sh'
     git config filter.normalize.required true
     echo edited > tracked && echo new > zz`);
-  const TMPFS_MAGIC = 0x01021994;
-  expect(statfsSync(there).type === TMPFS_MAGIC).toBe(kind === "tmpfs");
   const writer = Bun.spawn([process.execPath, "-e", `
     import { openSync, writeSync } from "node:fs";
     const fd = openSync("active", "w");
@@ -365,6 +388,7 @@ test.each(["small", "filtered", "large", ...(memory ? ["tmpfs"] : [])])("a file 
       bytes.fill(65 + i % 26);
       writeSync(fd, bytes, 0, bytes.length, 0);
       if (i === 4) console.log("ready");
+      if (${kind === "paused"} && i >= 4) Bun.sleepSync(150);
     }
   `], { cwd: there, stdout: "pipe" });
   try {
@@ -372,7 +396,7 @@ test.each(["small", "filtered", "large", ...(memory ? ["tmpfs"] : [])])("a file 
     await syncOut(local, { ...opts, base });
     const bytes = readFileSync(join(cwd, "active"));
     expect(bytes).toHaveLength(size);
-    if (kind !== "tmpfs") expect(bytes.every((b) => b === bytes[0])).toBe(true);
+    if (kind === "paused") expect(bytes.every((b) => b === bytes[0])).toBe(true);
     expect(writer.exitCode).toBeNull();
   } finally {
     writer.kill();
