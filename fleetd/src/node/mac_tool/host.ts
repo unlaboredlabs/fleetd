@@ -908,6 +908,7 @@ export class Host {
       writeFileSync(join(dir, ".used"), "");
       this.prunedEnded.delete(name);
       rmSync(this.usedSince(name), { force: true });
+      this.usedFrom.delete(name);
     } catch (e) {
       throw failed("the agent's folder on the Mac was not made", e);
     }
@@ -1422,6 +1423,20 @@ export class Host {
     return join(this.root, ".used-since", name);
   }
 
+  /** Writes that file. A full disk may refuse it: the hour counts from `usedFrom` all the same, and the file follows at
+   * a later sweep or as the node stops. */
+  private noteUsed(name: string): void {
+    const [since, from] = [this.usedSince(name), this.usedFrom.get(name)! / 1000];
+    try {
+      mkdirSync(dirname(since), { recursive: true });
+      if (existsSync(since)) return;
+      writeFileSync(since, "");
+      utimesSync(since, from, from);
+    } catch (e) {
+      console.warn(`${new Date().toISOString()} WARN the Mac didn't note since when ended task ${name}'s programs are in use {"error":${JSON.stringify(String(e))}}`);
+    }
+  }
+
   private async runningPrograms(): Promise<Program[]> {
     return (await this.listPrograms()) ?? [];
   }
@@ -1458,18 +1473,8 @@ export class Host {
     const used = inUse(all, ours);
     const since = this.usedSince(name);
     if (used.length) {
-      // A full disk may refuse the file: the hour counts from here on all the same, and the file follows at a later sweep.
-      const from = this.usedFrom.get(name) ?? statSync(since, { throwIfNoEntry: false })?.mtimeMs ?? now;
-      this.usedFrom.set(name, from);
-      try {
-        mkdirSync(dirname(since), { recursive: true });
-        if (!existsSync(since)) {
-          writeFileSync(since, "");
-          utimesSync(since, from / 1000, from / 1000);
-        }
-      } catch (e) {
-        console.warn(`${new Date().toISOString()} WARN the Mac didn't note since when ended task ${name}'s programs are in use {"error":${JSON.stringify(String(e))}}`);
-      }
+      this.usedFrom.set(name, this.usedFrom.get(name) ?? statSync(since, { throwIfNoEntry: false })?.mtimeMs ?? now);
+      this.noteUsed(name);
     }
     if (used.length && now - this.usedFrom.get(name)! < USED_GRACE) {
       stay(used, "for an hour at most, while another program is connected to them");
@@ -1860,6 +1865,7 @@ export class Host {
   /** The node stops: its jobs run on (job.ts) for the next node to take back (`adoptJobs`). */
   stop(): void {
     this.stopped = true;
+    for (const name of this.usedFrom.keys()) this.noteUsed(name);
   }
 
   /** Every job ends: for tests, and a Mac that leaves. */

@@ -19,6 +19,7 @@ import { host, startSims, stop } from "../src/node/mac_tool/index.ts";
 import { openAnswer, sealStep } from "../src/node/mac_tool/protocol.ts";
 import { ASK_EVERY, GONE, Queue } from "../src/node/mac_tool/queue.ts";
 import * as files from "../src/node/secrets/files.ts";
+import { ToolError } from "../src/shared/errors.ts";
 import { publicKeyOf } from "../src/shared/sealed_box.ts";
 import { tempHome, waitFor } from "./helpers.ts";
 import { testNode } from "./node_helpers.ts";
@@ -353,9 +354,9 @@ test("a line that can't be written stays as it last was, and is written at the n
     throw new Error("ENOSPC: no space left on device");
   });
   await m.end("T2");
-  full.mockRestore();
   // While the node runs its memory counts, whatever the file says.
   expect((await m.start("T2", true, { id: "two", again: true })).message).toContain("This mac sim start is over");
+  full.mockRestore();
   const kept = () => (JSON.parse(readFileSync(linePath(m.home), "utf8")) as { name: string }[]).map(({ name }) => name);
   expect(kept()).toEqual(["T1", "T2"]);
   const after = await mac({ free: () => 19e9 }, m.home, m.clones);
@@ -363,6 +364,146 @@ test("a line that can't be written stays as it last was, and is written at the n
   expect(await after.start("T1", true, { id: "one", again: true })).toMatchObject({ step: "sim_queued", place: 1 });
   await m.sims.enforce();
   expect(kept()).toEqual(["T1"]);
+});
+
+/** Every file refused, as by a full disk, while `run` does its part. */
+async function onFullDisk(run: () => Promise<unknown>): Promise<void> {
+  const full = spyOn(files, "writeAtomic").mockImplementation(() => {
+    throw new Error("ENOSPC: no space left on device");
+  });
+  await run().finally(() => full.mockRestore());
+}
+
+for (const next of ["the node stops", "another agent asks"]) {
+  test(`a mac sim start ended or begun while the disk took no file is so for the next node too, once ${next}`, async () => {
+    const m = await mac({ free: () => 19e9 });
+    await ready(m);
+    await m.start("T1", true, { id: "one" });
+    await m.start("T2", true, { id: "two" });
+    await onFullDisk(async () => {
+      await m.end("T1");
+      expect(await m.start("T3", true, { id: "three" })).toMatchObject({ step: "sim_queued", place: 2 });
+    });
+    if (next === "the node stops") await m.sims.stop();
+    else await m.start("T2", true, { id: "two", again: true });
+    const after = await mac({ free: () => 40e9 }, m.home, m.clones);
+    await ready(after);
+    expect((await after.start("T1", true, { id: "one", again: true })).message).toContain("This mac sim start is over");
+    expect(await after.start("T3", true, { id: "three", again: true })).toMatchObject({ step: "sim_queued", place: 2 });
+    const got = async () => (await after.start("T2", true, { id: "two", again: true })).step === "sim_start";
+    for (let i = 0; i < 1000 && !(await got()); i++) await Bun.sleep(5);
+    expect([...after.sims.held.keys()]).toEqual(["T2"]);
+  });
+}
+
+test("the last in line that ends on a full disk is not in line at the next node, however this one went", async () => {
+  const m = await mac({ free: () => 19e9 });
+  await ready(m);
+  await m.start("T1", true, { id: "one" });
+  await onFullDisk(() => m.end("T1"));
+  expect(existsSync(linePath(m.home))).toBe(false);
+  const after = await mac({ free: () => 40e9 }, m.home, m.clones);
+  await ready(after);
+  expect((await after.start("T1", true, { id: "one", again: true })).message).toContain("This mac sim start is over");
+});
+
+// Every way a mac sim start can end while a newer one of the same agent is in line, ahead of another agent: the newer
+// one keeps the place and gets a simulator, whether the older was cancelled first or not, waited or not.
+const lentTo = (m: Awaited<ReturnType<typeof mac>>, name: string) => {
+  const udid = crypto.randomUUID();
+  m.clones.there.set(udid, { udid, name, state: "Booted" } as Device);
+  return { lent: [new Lent(udid, cloneHome(m.home, udid), m.clones), `${name} on iOS 27.2`] as [Lent, string] };
+};
+const ENDS: Record<string, (m: Awaited<ReturnType<typeof mac>>) => unknown> = {
+  "is given one": (m) => lentTo(m, "iPhone 16"),
+  "can't be pointed at the one it is given": (m) => {
+    const broken = spyOn(files, "writeAtomic").mockImplementationOnce(() => {
+      throw new Error("EIO");
+    });
+    cleanups.push(() => broken.mockRestore());
+    return lentTo(m, "iPhone 16");
+  },
+  "finds no such device": () => {
+    throw new ToolError("invalid", "The Mac has no iPhone 16.");
+  },
+  "fails to boot": () => {
+    throw new Error("simctl boot failed");
+  },
+  "finds no room": () => {
+    throw new NoRoom("The Mac is short of disk space.", 1e9, BOOT_ROOM);
+  },
+  "is told to come back later": () => ({ waiting: { secs: null, retryIn: 5 } }),
+};
+for (const [how, end] of Object.entries(ENDS)) {
+  for (const wait of [true, false]) {
+    for (const cancelled of [true, false]) {
+      for (const restarted of [false, true]) {
+        const title = `a mac sim start${wait ? "" : " with --no-wait"}${cancelled ? " that was cancelled" : ""} ${how}${restarted ? ", then the node restarts" : ""}: the agent's newer one keeps its place`;
+        test(title, async () => {
+          let m = await mac({ free: () => 40e9 });
+          await ready(m);
+          m.sims.cap = m.h.simCap = 1;
+          const gate = Promise.withResolvers<void>();
+          m.simulators.lendType = async () => (await gate.promise, end(m) as any);
+          const older = m.start("T1", wait, { id: "old", device: "iPhone 16" });
+          await waitFor(() => (m.sims as any).starting.size, 3_000, "the older one's boot");
+          if (cancelled) await m.end("T1");
+          expect(await m.start("T1", true, { id: "new" })).toMatchObject({ step: "sim_queued", place: 1, reason: cancelled ? "full" : "boot" });
+          expect(await m.start("T2", true, { id: "two" })).toMatchObject({ step: "sim_queued", place: 2 });
+          gate.resolve();
+          const answer = await older;
+          if (cancelled) expect(answer.message).toContain("This mac sim start is over");
+          const given = how === "is given one" && !cancelled;
+          expect(answer.step === "sim_start").toBe(given);
+          expect(m.sims.queue.names(Date.now())).toEqual(given ? ["T2"] : ["T1", "T2"]);
+          if (restarted) {
+            await m.sims.stop();
+            m = await mac({ free: () => 40e9 }, m.home, m.clones);
+            await ready(m);
+            m.sims.cap = m.h.simCap = 1;
+          }
+          let got: any = { step: "sim_queued" };
+          for (let i = 0; i < 1000 && got.step === "sim_queued"; i++, await Bun.sleep(5)) {
+            expect(await m.start("T2", true, { id: "two", again: true })).toMatchObject({ step: "sim_queued" });
+            got = await m.start("T1", true, { id: "new", again: true });
+          }
+          expect(got).toMatchObject({ step: "sim_start", device: `iPhone ${given ? 16 : 17} on iOS 27.2` });
+          if (cancelled && wait) expect((await m.start("T1", true, { id: "old", again: true })).message).toContain("This mac sim start is over");
+          expect([...m.sims.held.keys()]).toEqual(["T1"]);
+        });
+      }
+    }
+  }
+}
+
+test("a newer mac sim start that fails leaves the older one its place, and the last one's goes with it", async () => {
+  const m = await mac({ free: () => 19e9 });
+  await ready(m);
+  await m.start("T1", true, { id: "old" });
+  await m.start("T2", true, { id: "two" });
+  m.h.freeBytes = () => 40e9;
+  m.simulators.lendType = async () => {
+    throw new Error("simctl boot failed");
+  };
+  for (const wait of [true, false]) expect(await m.start("T1", wait, { id: `new ${wait}`, device: "iPhone 16" })).toMatchObject({ message: "simctl boot failed" });
+  expect(m.sims.queue.names(Date.now())).toEqual(["T1", "T2"]);
+  expect(await m.start("T1", true, { id: "old", device: "iPhone 16", again: true })).toMatchObject({ message: "simctl boot failed" });
+  expect(m.sims.queue.names(Date.now())).toEqual(["T2"]);
+});
+
+test("an agent that ended while in line and is back at work waits anew, and its old start is over", async () => {
+  const m = await mac({ free: () => 19e9 });
+  await ready(m);
+  await m.start("T1", true, { id: "old" });
+  await m.start("T2", true, { id: "two" });
+  const dir = join(m.h.root, "T1");
+  mkdirSync(dir, { recursive: true });
+  utimesSync(dir, 1, 1);
+  expect(await m.h.prepareEnded(["T1"])).toEqual(["T1"]);
+  expect(await m.h.ended("T1")).toEqual(["T1"]);
+  expect(await m.start("T1", true, { id: "new" })).toMatchObject({ step: "sim_queued", place: 2 });
+  expect((await m.start("T1", true, { id: "old", again: true })).message).toContain("This mac sim start is over");
+  expect(m.sims.queue.names(Date.now())).toEqual(["T2", "T1"]);
 });
 
 test("on a full disk an agent new to the Mac gets in line before its folder is made", async () => {

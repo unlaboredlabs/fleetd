@@ -11,7 +11,7 @@ import { isoMs } from "../src/hub/store/time.ts";
 import { Tasks } from "../src/hub/tasks/index.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
 import { ended, host } from "../src/node/mac_tool/index.ts";
-import { ENDED_QUIET, USED_GRACE } from "../src/node/mac_tool/host.ts";
+import { ENDED_QUIET, Host, USED_GRACE } from "../src/node/mac_tool/host.ts";
 import { foldersOf, inUse, leftBy, type Program, programs } from "../src/node/mac_tool/leftovers.ts";
 import type { NodeAction } from "../src/shared/node_link.ts";
 import { testNode } from "./node_helpers.ts";
@@ -215,6 +215,64 @@ for (const [how, server, full] of [["on one address", "127.0.0.1"], ["on two add
       expect(await end(["T1", "T2"], USED_GRACE + 30_000)).toEqual([false, false]);
       expect(existsSync(at("T2", ""))).toBe(false);
     } finally {
+      managed.stop();
+      mac.done();
+    }
+  }, 30_000);
+}
+
+for (const how of ["counts on at the next node, also when the disk took no file before this one stopped", "starts again for what it runs once it is back at work"]) {
+  test.skipIf(process.platform !== "linux")(`the hour of an ended agent's server in use ${how}`, async () => {
+    const mac = testNode();
+    let managed = host(mac.node);
+    const [dir, other] = [join(managed.root, "T1"), join(managed.root, "T2")];
+    const pids: number[] = [];
+    try {
+      const bun = (code: string) => [process.execPath, "-e", code];
+      const pair = async () => {
+        for (const at of [dir, other]) {
+          rmSync(at, { recursive: true, force: true });
+          mkdirSync(at, { recursive: true });
+        }
+        pids.push(await detach(dir, bun('const s = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } }); await Bun.write("port", String(s.port))'), dir));
+        await until(() => existsSync(join(dir, "port")) && readFileSync(join(dir, "port"), "utf8") !== "");
+        pids.push(await detach(other, bun(`await Bun.connect({ hostname: "127.0.0.1", port: ${readFileSync(join(dir, "port"), "utf8")}, socket: { data() {}, open() { void Bun.write("open", "") } } })`), other));
+        await until(() => existsSync(join(other, "open")));
+        await listing(managed, pids.slice(-2));
+      };
+      const start = Date.now();
+      /** Whether the server runs after a sweep this long after the first. */
+      const end = async (after: number) => {
+        for (const at of [dir, join(dir, ".used")]) if (existsSync(at)) utimesSync(at, 1, 1);
+        expect(await managed.prepareEnded(["T1"], start + after)).toEqual(["T1"]);
+        await managed.ended("T1", start + after);
+        return alive(pids.at(-2)!);
+      };
+      await pair();
+      if (how.startsWith("counts")) {
+        const marks = join(managed.root, ".used-since");
+        mkdirSync(marks, { mode: 0o500 });
+        expect(await end(0)).toBe(true);
+        chmodSync(marks, 0o700);
+        managed.stop();
+        const next = new Host(managed.root, (managed as any).key);
+        next.programs = managed.programs;
+        managed = next;
+        expect(await end(USED_GRACE - 1_000)).toBe(true);
+        expect(await end(USED_GRACE + 30_000)).toBe(false);
+      } else {
+        expect(await end(0)).toBe(true);
+        for (const pid of pids) process.kill(pid, "SIGKILL");
+        await until(() => !pids.some(alive));
+        await pair();
+        managed.agent(caller("T1"));
+        const again = USED_GRACE + 60_000;
+        expect(await end(again)).toBe(true);
+        expect(await end(again + USED_GRACE - 1_000)).toBe(true);
+        expect(await end(again + USED_GRACE + 30_000)).toBe(false);
+      }
+    } finally {
+      for (const pid of pids) if (alive(pid)) process.kill(pid, "SIGKILL");
       managed.stop();
       mac.done();
     }
