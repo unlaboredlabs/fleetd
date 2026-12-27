@@ -16,6 +16,7 @@ import { Button } from "../ui/Button";
 import { haptics } from "../ui/haptics";
 import { Icon } from "../ui/Icon";
 import { SheetRoom } from "../ui/StripRoom";
+import { mountWorkspacePicker } from "../workspacePickerHost";
 
 /** One sign-in's question: who signed in, the workspaces in the pickers' order, the one preselected. */
 interface Asked {
@@ -49,6 +50,7 @@ export const pickWorkspace = (email: string, list: readonly WorkspaceChoice[], p
       },
     };
     asked = own;
+    mountWorkspacePicker(WorkspacePickerSheet);
     tell();
   });
 
