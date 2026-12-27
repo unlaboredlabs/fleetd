@@ -113,14 +113,14 @@ DECLARE
   since timestamptz;
 BEGIN
   FOREACH each_one IN ARRAY ARRAY[
-    'INSERT OR UPDATE OF machine_id, project_id, checkout_machine_id, checkout_project_id, repo_key ON repos',
-    'INSERT OR UPDATE OF bot_machine_id, bot_project_id, run_machine_id, node_project_id ON project_checkouts',
-    'UPDATE OF machine_id, project_id ON projects'] LOOP
+    'CREATE OR REPLACE TRIGGER bot_places_kept AFTER INSERT OR UPDATE OF machine_id, project_id, checkout_machine_id, checkout_project_id, repo_key ON repos FOR EACH ROW EXECUTE FUNCTION bot_places_kept();',
+    'CREATE OR REPLACE TRIGGER bot_places_kept AFTER INSERT OR UPDATE OF bot_machine_id, bot_project_id, run_machine_id, node_project_id ON project_checkouts FOR EACH ROW EXECUTE FUNCTION bot_places_kept();',
+    'CREATE OR REPLACE TRIGGER bot_places_kept AFTER UPDATE OF machine_id, project_id ON projects FOR EACH ROW EXECUTE FUNCTION bot_places_kept();'] LOOP
     since := clock_timestamp();
     LOOP
       BEGIN
         PERFORM set_config('lock_timeout', '100ms', true);
-        EXECUTE format('CREATE OR REPLACE TRIGGER bot_places_kept AFTER %s FOR EACH ROW EXECUTE FUNCTION bot_places_kept()', each_one);
+        EXECUTE each_one;
         EXIT;
       EXCEPTION WHEN lock_not_available THEN
         IF clock_timestamp() > since + interval '10 minutes' THEN RAISE; END IF;
@@ -133,7 +133,9 @@ END
 $$;
 
 -- step: the places from before they were kept, from what is on record of the work: once here, and after an import
--- A folder with work of no bot anybody can name is `''/''`'s, and so is such a repository.
+-- A folder with work of no bot anybody can name is `''/''`'s, and so is such a repository. A computer that was removed took
+-- along what said who worked in its folders, so each of those is `''/''`'s beside the bots known by its id: work there
+-- shows whose it was by itself, or is nobody's. Every read names the team: the role that migrates may be under no row rule.
 CREATE OR REPLACE FUNCTION fleetd_bot_places_found(team uuid) RETURNS void LANGUAGE plpgsql AS $$
 DECLARE
   was text := coalesce(current_setting('fleetd.team', true), '');
@@ -141,26 +143,40 @@ DECLARE
   source text;
   place record;
   known text[];
+  bots text[];
+  machines_there text[];
   names constant text := $r$CASE WHEN lower(repo) ~ '^[^/]+/[^/]+$' THEN 'github.com/' || lower(repo) ELSE lower(repo) END$r$;
 BEGIN
   PERFORM set_config('fleetd.team', team::text, true), set_config('fleetd.hidden', '{}', true);
   INSERT INTO bot_places (team_id, bot_machine_id, bot_project_id, machine_id, folder, repo_key)
-    SELECT team, machine_id, project_id, checkout_machine_id, checkout_project_id, lower(coalesce(repo_key, '')) FROM repos
-    UNION SELECT team, bot_machine_id, bot_project_id, run_machine_id, node_project_id, '' FROM project_checkouts
-    UNION SELECT team, k.machine_id, k.project_id, t.machine_id, t.project_id, '' FROM tasks k JOIN threads t ON t.machine_id = k.data #>> '{threadRef,machineId}' AND t.thread_id = k.thread_id
-      WHERE t.project_id IS NOT NULL AND (t.machine_id, t.project_id) <> (k.machine_id, k.project_id)
-    UNION SELECT team, k.machine_id, k.project_id, t.machine_id, t.project_id, '' FROM task_threads b JOIN tasks k ON k.n = b.n JOIN threads t ON t.machine_id = b.machine_id AND t.thread_id = b.thread_id
-      WHERE t.project_id IS NOT NULL AND (t.machine_id, t.project_id) <> (k.machine_id, k.project_id)
-    UNION SELECT team, l.machine_id, l.project_id, t.machine_id, t.project_id, '' FROM leads l JOIN threads t ON t.thread_id = l.thread_id AND t.machine_id = coalesce(l.thread_machine, l.machine_id)
-      WHERE t.project_id IS NOT NULL AND (t.machine_id, t.project_id) <> (l.machine_id, l.project_id)
-    UNION SELECT team, machine_id, project_id, '', '', lower(repo_key) FROM work_projects
+    SELECT team, machine_id, project_id, checkout_machine_id, checkout_project_id, lower(coalesce(repo_key, '')) FROM repos WHERE team_id = team
+    UNION SELECT team, bot_machine_id, bot_project_id, run_machine_id, node_project_id, '' FROM project_checkouts WHERE team_id = team
+    UNION SELECT team, machine_id, project_id, '', '', lower(repo_key) FROM work_projects WHERE team_id = team
+    -- A lead's session from before its last, by the event of its start, which names its bot.
+    UNION SELECT team, e.machine_id, e.project_id, t.machine_id, t.project_id, '' FROM events e JOIN threads t ON t.team_id = team AND t.thread_id = e.thread_id
+      WHERE e.team_id = team AND e.type = 'lead.started' AND e.machine_id IS NOT NULL AND e.project_id IS NOT NULL AND (t.machine_id, t.project_id) <> (e.machine_id, e.project_id)
+    ON CONFLICT DO NOTHING;
+  -- The sessions a bot is on record for, and the folder each worked in: by its row, or by what it did once that is gone.
+  INSERT INTO bot_places (team_id, bot_machine_id, bot_project_id, machine_id, folder)
+    SELECT DISTINCT team, w.bot_machine, w.bot, w.machine, f.folder FROM (
+      SELECT machine_id, project_id, data #>> '{threadRef,machineId}', thread_id FROM tasks WHERE team_id = team AND thread_id IS NOT NULL
+      UNION SELECT k.machine_id, k.project_id, b.machine_id, b.thread_id FROM task_threads b JOIN tasks k ON k.team_id = team AND k.n = b.n WHERE b.team_id = team
+      UNION SELECT machine_id, project_id, coalesce(thread_machine, machine_id), thread_id FROM leads WHERE team_id = team AND thread_id IS NOT NULL) w (bot_machine, bot, machine, thread),
+    LATERAL (
+      SELECT t.project_id FROM threads t WHERE t.team_id = team AND t.machine_id = w.machine AND t.thread_id = w.thread
+      UNION (SELECT s.project_id FROM time_spans s WHERE s.team_id = team AND s.machine_id = w.machine AND s.thread_id = w.thread AND s.project_id IS NOT NULL LIMIT 1)
+      UNION (SELECT e.project_id FROM events e WHERE e.team_id = team AND e.machine_id = w.machine AND e.thread_id = w.thread AND e.project_id IS NOT NULL LIMIT 1)) f (folder)
+    WHERE f.folder <> '' AND (w.machine, f.folder) <> (w.bot_machine, w.bot)
     ON CONFLICT DO NOTHING;
   FOREACH source IN ARRAY ARRAY['changes', 'metric_project_repos'] LOOP
-    EXECUTE format('INSERT INTO bot_places (team_id, bot_machine_id, bot_project_id, repo_key) SELECT DISTINCT $1, machine_id, project_id, %s FROM %I ON CONFLICT DO NOTHING', names, source) USING team;
+    EXECUTE format('INSERT INTO bot_places (team_id, bot_machine_id, bot_project_id, repo_key) SELECT DISTINCT $1, machine_id, project_id, %s FROM %I WHERE team_id = $1 ON CONFLICT DO NOTHING', names, source) USING team;
   END LOOP;
   -- Work is on record by its bot's id too, on whichever computer it ran.
-  known := ARRAY(SELECT folder FROM bot_places UNION SELECT project_id FROM projects UNION SELECT project_id FROM project_erases
-    UNION SELECT project_id FROM leads UNION SELECT project_id FROM workstreams UNION SELECT project_id FROM tasks);
+  bots := ARRAY(SELECT machine_id || '/' || project_id FROM projects WHERE team_id = team UNION SELECT machine_id || '/' || project_id FROM project_erases WHERE team_id = team
+    UNION SELECT machine_id || '/' || project_id FROM leads WHERE team_id = team UNION SELECT machine_id || '/' || project_id FROM workstreams WHERE team_id = team
+    UNION SELECT machine_id || '/' || project_id FROM tasks WHERE team_id = team);
+  known := ARRAY(SELECT folder FROM bot_places WHERE team_id = team UNION SELECT substr(b, strpos(b, '/') + 1) FROM unnest(bots) b);
+  machines_there := ARRAY(SELECT machine_id FROM machines WHERE team_id = team);
   -- Each folder of the kept tables once, by their index: they are the largest there are.
   FOREACH source IN ARRAY ARRAY['threads', 'events', 'time_spans', 'time_project_hours', 'time_project_days'] LOOP
     FOR place IN EXECUTE format($q$
@@ -168,14 +184,16 @@ BEGIN
         (SELECT machine_id, project_id FROM %1$I WHERE team_id = $1 AND machine_id IS NOT NULL AND project_id IS NOT NULL ORDER BY machine_id, project_id LIMIT 1)
         UNION ALL SELECT n.machine_id, n.project_id FROM f, LATERAL (
           SELECT machine_id, project_id FROM %1$I WHERE team_id = $1 AND project_id IS NOT NULL AND (machine_id, project_id) > (f.m, f.p) ORDER BY machine_id, project_id LIMIT 1) n)
-      SELECT m, p FROM f WHERE p <> ''$q$, source) USING team LOOP
+      SELECT m, p, m <> '' AND m <> ALL ($2) AS gone FROM f WHERE p <> ''$q$, source) USING team, machines_there LOOP
       INSERT INTO bot_places (team_id, bot_machine_id, bot_project_id, machine_id, folder)
-        SELECT team, '', '', place.m, place.p WHERE place.p <> ALL (known) ON CONFLICT DO NOTHING;
+        SELECT team, '', '', place.m, place.p WHERE place.gone OR place.p <> ALL (known)
+        UNION SELECT team, split_part(b, '/', 1), place.p, place.m, place.p FROM unnest(bots) b WHERE place.gone AND substr(b, strpos(b, '/') + 1) = place.p
+        ON CONFLICT DO NOTHING;
     END LOOP;
   END LOOP;
   EXECUTE format($q$INSERT INTO bot_places (team_id, bot_machine_id, bot_project_id, repo_key) SELECT $1, '', '', repo FROM (
-      SELECT %s AS repo FROM metric_repos UNION SELECT lower(repo_key) FROM landings UNION SELECT lower(repo_key) FROM work_claims) known
-    WHERE repo NOT IN (SELECT repo_key FROM bot_places) ON CONFLICT DO NOTHING$q$, names) USING team;
+      SELECT %s AS repo FROM metric_repos WHERE team_id = $1 UNION SELECT lower(repo_key) FROM landings WHERE team_id = $1 UNION SELECT lower(repo_key) FROM work_claims WHERE team_id = $1) known
+    WHERE repo NOT IN (SELECT repo_key FROM bot_places WHERE team_id = $1) ON CONFLICT DO NOTHING$q$, names) USING team;
   PERFORM set_config('fleetd.team', was, true), set_config('fleetd.hidden', hid, true);
 END
 $$;

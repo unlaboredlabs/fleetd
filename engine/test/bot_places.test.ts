@@ -57,6 +57,7 @@ async function worked(name: string, limited = true): Promise<string> {
   await as(t, everything, async (tx) => {
     for (const person of [ann, bob]) await tx`insert into people (person_id, name, role, created_ms) values (${person}, ${person}, 'member', 1)`;
     await tx`insert into time_hours (hour) values (1)`;
+    for (const id of ["m1", "cloud", "hosted"]) await tx`insert into machines (machine_id, data) values (${id}, '{}')`;
     if (limited) await limit(tx);
     for (const [bot, repo] of [["hr", "payroll"], ["open", "site"]] as const) {
       const checkout = ref(repo);
@@ -171,6 +172,20 @@ test.each(CHANGES.slice(1))("a bot limited only after %s takes the work it did b
   expect(await live(t, byPerson(bob))).toEqual(["open"]);
 });
 
+test.each(CHANGES)("%s before the places were kept: none of the bot's work shows, though its folders were bots with orders of their own", async (_, change) => {
+  const t = await worked("early", false);
+  await as(t, everything, async (tx) => {
+    await tx`insert into workstreams (n, machine_id, project_id, state, data) values (7, 'm1', 'payroll', 'done', '{}'), (8, 'cloud', 'folder-hr', 'done', '{}')`;
+    await change(tx);
+    await tx`delete from bot_places`;
+    if ((await tx`select 1 from bot_limits`).length === 0) await limit(tx);
+  });
+  await db.admin`select fleetd_bot_places_found(${t}::uuid)`;
+  const seen = await told(t, byPerson(bob));
+  expect([seen.agents, seen.time, seen.hours, seen.usage]).toEqual([["open"], ["open"], undefined, ["open"]]);
+  expect([seen.events, await live(t, byPerson(bob))].flat()).not.toContain("hr");
+});
+
 test("a repository taken out is a bot of its own from then on: its new work is seen, and what the other bot did in it isn't", async () => {
   const t = await worked("apart");
   await as(t, everything, (tx) => repos.detach(tx, ref("hr"), "payroll" as never));
@@ -196,15 +211,24 @@ test("the places from before they were kept are found from the work itself, and 
       await tx`insert into metric_repos (host, repo) values ('github', ${`acme/${folder}`})`;
     }
     await tx`insert into workstreams (n, machine_id, project_id, state, data) values (9, 'm1', 'gone', 'done', '{}')`;
+    // A folder with orders of its own where the bot's lead had an earlier session, known by the event of its start alone.
+    await tx`insert into workstreams (n, machine_id, project_id, state, data) values (10, 'cloud', 'stage', 'done', '{}')`;
+    await tx`insert into threads (machine_id, project_id, thread_id, last_progress_at, data) values ('cloud', 'stage', 'lead-1', '', '{}')`;
+    await tx`insert into events (created_ms, type, machine_id, data) values (1, 'lead.started', 'm1', '{"threadId": "lead-1", "projectId": "hr"}')`;
+    await tx`insert into time_spans (id, src, src_key, kind, cat, start_ms, lane, status, machine_id, project_id, thread_id) values (95, 'x', 'lead-1', 1, 1, 1, '', 0, 'cloud', 'stage', 'lead-1')`;
     await tx`insert into changes (n, repo, pr_number, state, machine_id, project_id, train_order, data) values (1, 'acme/gone', 1, 'merged', 'm1', 'gone', 1, '{}')`;
     // Work kept by its bot's id, on a computer where the bot had no folder.
     await tx`insert into time_project_hours (machine_id, project_id, hour, data) values ('cloud', 'open', 1, '{}'), ('m1', 'whose', 1, '{}'), ('m1', '', 1, '{}')`;
   });
+  // Another workspace, whose bot has the id of a folder nobody can place here, and works on that repository.
+  const other = await team(db, "beside");
+  await asTeam(db, other, (tx) => tx`insert into repos (n, machine_id, project_id, name, checkout_machine_id, checkout_project_id, repo_key) values (1, 'm9', 'whose', 'r', 'm9', 'whose', 'github.com/acme/whose')`);
   for (let i = 0; i < 2; i++) await db.admin`select fleetd_bot_places_found(${t}::uuid)`;
+  expect(await asTeam(db, t, (tx) => tx`select 1 from bot_places where team_id = ${t} and (bot_machine_id = 'm9' or machine_id = 'm9')`)).toEqual([]);
   const read = (who: Viewer) => as(t, who, async (tx) => (await tx<{ of: string }[]>`
     select 'time ' || src_key as of from time_spans union all select 'repo ' || repo from metric_repos union all select 'hour ' || machine_id || '/' || project_id from time_project_hours order by 1`).map((row) => row.of));
   expect(await read(byPerson(bob))).toEqual(["hour cloud/folder-open", "hour cloud/open", "hour m1/open", "hour m1/site", "repo acme/gone", "repo acme/payroll", "repo acme/site", "time gone", "time open-away", "time open-away-chat", "time open-own", "time open-own-chat", "time open-repo", "time open-repo-chat"]);
-  expect((await read(byPerson(ann))).length).toBe(9 + 4 + 14);
+  expect((await read(byPerson(ann))).length).toBe(9 + 4 + 15);
   // Nothing is said of a place while every bot is seen.
-  expect(await asTeam(db, t, async (tx) => (await tx<{ n: number }[]>`select count(*)::int as n from bot_places where bot_project_id = ''`)[0]!.n)).toBe(2);
+  expect(await asTeam(db, t, async (tx) => (await tx<{ n: number }[]>`select count(*)::int as n from bot_places where team_id = ${t} and bot_project_id = ''`)[0]!.n)).toBe(2);
 });
