@@ -216,7 +216,6 @@ $$;
 -- ever did, false when the folder is a seen bot's own and a hidden one works or worked there too. `''` is among them when
 -- no hidden bot has that id itself. For any other computer the folder says nothing, and the work must (`fleetd_work_seen`).
 -- `repo:<name>`: a repository a hidden bot works or worked on and no seen one does now, by its key and, on GitHub, its name.
--- `/`: what is of no bot anybody can tell.
 -- It reads its tables under their own rules, as one who sees every bot: the setting is the caller's again after it.
 CREATE OR REPLACE FUNCTION fleetd_hidden_places(team uuid, bots text[]) RETURNS jsonb LANGUAGE plpgsql STABLE AS $$
 DECLARE
@@ -255,7 +254,7 @@ BEGIN
     FROM folders GROUP BY 1 HAVING NOT bool_and(all_seen)),
   names AS (SELECT repo FROM held WHERE repo IS NOT NULL GROUP BY 1 HAVING bool_or(NOT seen) AND NOT bool_or(seen AND now))
   SELECT coalesce(jsonb_object_agg(k, v), '{}') INTO places FROM (
-    SELECT unnest(bots || '/'::text) AS k, 'true'::jsonb AS v
+    SELECT unnest(bots) AS k, 'true'::jsonb AS v
     UNION ALL SELECT machine || '/' || folder, 'true' FROM folders WHERE NOT any_seen
     UNION ALL SELECT folder, 'true' FROM ids WHERE NOT shared
     UNION ALL SELECT '~' || folder, seen FROM ids WHERE shared
@@ -513,8 +512,10 @@ BEGIN
       time_orders train_watches trains usage_facts usage_facts_daily usage_tokens vault_imports vault_items
       vault_shares work_projects workstreams',
      $r$(({hidden} ? ((machine_id || '/'::text) || project_id)) IS NOT TRUE)$r$),
-    ('bot_places lead_orphans lead_unsent_messages project_checkouts',
+    ('lead_orphans lead_unsent_messages project_checkouts',
      $r$(({hidden} ? ((bot_machine_id || '/'::text) || bot_project_id)) IS NOT TRUE)$r$),
+    ('bot_places',
+     $r$((({hidden} ? ((bot_machine_id || '/'::text) || bot_project_id)) IS NOT TRUE) AND (bot_project_id <> ''::text))$r$),
     ('machine_runs personal_computer_runs',
      $r$(({hidden} ? ((bot_machine || '/'::text) || project_id)) IS NOT TRUE)$r$),
     ('project_asks',

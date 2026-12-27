@@ -110,6 +110,18 @@ test("one who doesn't see a bot changes, deletes and adds nothing of it", async 
   expect(await refused(async (tx) => await tx`update tasks set project_id = 'hr' where n = 2`)).toBe("42501");
 });
 
+test("what is the workspace's own, of no bot, is everyone's to read and to write", async () => {
+  const own = [["", ""], ["m1", ""]] as const;
+  for (const [i, [name, who]] of [...ON, ...OFF].entries()) {
+    const read = await viewing(who, () =>
+      service.transaction(a, async (tx) => {
+        for (const [machine, bot] of own) await tx`insert into mcp_servers (machine_id, project_id, name, data) values (${machine}, ${bot}, ${`own ${i}`}, '{}')`;
+        return (await tx`select 1 from mcp_servers where name = ${`own ${i}`}`).length;
+      }));
+    expect([name, read]).toEqual([name, 2]);
+  }
+});
+
 test("a transaction of a team that says nothing of who is looking is an error on every bot's table, on a new connection and on a used one", async () => {
   const failing: string[] = [];
   for (const round of ["new", "used"]) {
@@ -161,7 +173,7 @@ test("a repository is hidden while only hidden bots work on it, and what ran in 
     await tx`insert into workstreams (n, machine_id, project_id, state, data) values (2, 'm1', 'open', 'open', '{}')`;
   });
   const [keys] = await viewing(byPerson(bob), () => service.one(b, (tx) => tx<{ hidden: string }[]>`select current_setting('fleetd.hidden') as hidden`));
-  expect(Object.keys(JSON.parse(keys!.hidden)).sort()).toEqual(["/", "hr", "m1/hr", "m1/more", "m1/own-folder", "more", "own-folder", "repo:acme/payroll", "repo:github.com/acme/payroll", "repo:gitlab.example.com/acme/more/pay", "~docs-folder"]);
+  expect(Object.keys(JSON.parse(keys!.hidden)).sort()).toEqual(["hr", "m1/hr", "m1/more", "m1/own-folder", "more", "own-folder", "repo:acme/payroll", "repo:github.com/acme/payroll", "repo:gitlab.example.com/acme/more/pay", "~docs-folder"]);
   const threads = async (who: Viewer | undefined) => (await viewing(who, () => service.one(b, (tx) => tx<{ thread_id: string }[]>`select thread_id from threads order by 1`))).map((row) => row.thread_id);
   expect(await threads(byPerson(bob))).toEqual(["open-agent", "open-chat", "open-lead"]);
   expect((await threads(byPerson(ann))).length).toBe(7);
