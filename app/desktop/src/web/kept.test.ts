@@ -268,21 +268,60 @@ describe("the kept account", () => {
     expect(keptSession(storage)).toBeNull();
     expect(storage.getItem("fleetd.sidebarLatest")).toBeNull();
     expect(storage.getItem("fleetd.drafts.v1")).toBe("lea's draft");
-    expect([...(idb.dbs.get("fleetd-web-cache") ?? new Map())]).toEqual([["other", text("other")]]);
+    const waits = idb.dbs.get("fleetd-web-cache")?.get("due") ?? "";
+    expect(waits).toContain("unsent in due");
+    expect(waits).not.toContain("a chat of due");
     // Not now: the other workspace opens as it was.
     expect(await webCache(storage, LEA.email, ["other"], idb.factory).read("other")).toBe(text("other"));
-    // Signed in again: what waited is there, and no longer set aside once the workspace's own cache is written.
+    // Signed in again: what waited is there, and the workspace is kept as before.
     const renewed = webCache(storage, LEA.email, ["due", "other"], idb.factory);
     const back = (await renewed.read("due")) ?? "";
     expect(back).toContain("unsent in due");
     expect(back).not.toContain("a chat of due");
     await renewed.write("due", text("due"));
-    expect(storage.getItem("fleetd.web.unsent.due")).toBeNull();
+    expect(await webCache(storage, LEA.email, ["due", "other"], idb.factory).read("due")).toBe(text("due"));
     // Another account's sign-in finds none of it.
     await setAside(storage, LEA.email, ["due"], idb.factory);
-    expect(storage.getItem("fleetd.web.unsent.due")).not.toBeNull();
-    webCache(storage, "sam@example.com", ["due"], idb.factory);
-    expect(storage.getItem("fleetd.web.unsent.due")).toBeNull();
+    await webCache(storage, "sam@example.com", ["due"], idb.factory).read("due");
+    expect(idb.dbs.get("fleetd-web-cache")?.get("due")).toBeUndefined();
+  });
+
+  it("a tab open since before a workspace's sign-in was due writes nothing over what waits, then or later", async () => {
+    const storage = memory();
+    const idb = fakeIdb();
+    const text = (team: string, words: string) => JSON.stringify({ projects: [], chats: [], sends: { "m1/inbox": [{ text: words }] }, hub: team });
+    const old = webCache(storage, LEA.email, ["due", "other"], idb.factory);
+    for (const team of ["due", "other"]) await old.write(team, text(team, `unsent in ${team}`));
+    await setAside(storage, LEA.email, ["due"], idb.factory);
+    webCache(storage, LEA.email, ["other"], idb.factory);
+    keepSession(storage, { email: LEA.email, teams: [{ id: "other", name: "Other", url: "https://other.example.com" }] });
+    await old.write("due", text("due", "from the old tab"));
+    // The next page starts from the other workspace alone, and clears nothing.
+    expect(await webCache(storage, LEA.email, (keptSession(storage)?.teams ?? []).map((t) => t.id), idb.factory).read("other")).toContain("unsent in other");
+    const renewed = webCache(storage, LEA.email, ["due", "other"], idb.factory);
+    expect(await renewed.read("due")).toContain("unsent in due");
+    expect(await renewed.read("other")).toContain("unsent in other");
+    await renewed.write("due", text("due", "written since"));
+    await old.write("due", text("due", "from the old tab, again"));
+    expect(await renewed.read("due")).toContain("written since");
+  });
+
+  it("keeps what waits when the browser has no room for a second copy of it", async () => {
+    const storage = memory();
+    const text = (team: string) => JSON.stringify({ projects: [], chats: ["x".repeat(1_200_000)], sends: { "m1/inbox": [{ text: `unsent in ${team} ${"a".repeat(90_000)}` }] } });
+    const teams = ["due", "b", "c", "d"];
+    const cache = webCache(storage, LEA.email, teams);
+    for (const team of teams) await cache.write(team, text(team));
+    const size = (except: string) => Array.from({ length: storage.length }, (_, i) => storage.key(i) ?? "").reduce((n, k) => n + (k === except ? 0 : k.length + (storage.getItem(k)?.length ?? 0)), 0);
+    const full = size("") + 100;
+    const set = storage.setItem;
+    storage.setItem = (k, v) => {
+      if (size(k) + k.length + v.length > full) throw new Error("quota");
+      set(k, v);
+    };
+    await setAside(storage, LEA.email, ["due"]);
+    expect(await webCache(storage, LEA.email, teams).read("due")).toContain("unsent in due");
+    expect(await webCache(storage, LEA.email, teams).read("b")).toBe(text("b"));
   });
 
   it("stops a tab still open from keeping its cache once another found the session ended", async () => {
