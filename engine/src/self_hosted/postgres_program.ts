@@ -4,6 +4,9 @@
 // `postgres --version` says 18.7; it is unpacked beside where it goes and moved there whole, so runs fetching at once
 // on one machine each end with the same complete copy. A machine that has it needs no network.
 //
+// The Linux packages bundle old versions of the libraries Postgres links, so another package takes their place before
+// self-hosted fleetd is released on this. Where a package comes from, its version and its checksums stand only here.
+//
 // It imports nothing of the engine, and importing it does nothing.
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
