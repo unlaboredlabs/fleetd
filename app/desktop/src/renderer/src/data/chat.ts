@@ -294,6 +294,8 @@ export interface ChatSend {
   readonly chips?: readonly ChatChip[];
   /** An earlier call was cut off: the hub may hold it, so it is never called "not sent". */
   readonly reached?: boolean;
+  /** Read back from the cache at launch, not refused: it goes as one the hub may hold, and in all else as any other. */
+  readonly restored?: boolean;
   /** How many times it was refused for the moment, while it waits to go again (holdSends). */
   readonly tries?: number;
   /**

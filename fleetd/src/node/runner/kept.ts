@@ -110,9 +110,23 @@ function holding(inodes: Set<string>, pids: number[]): number[] {
   });
 }
 
+/** An option before the command, with its value; `node --test` is a command. */
+const OPTION = / (?:(?:-[CFcrw]|--(?:conditions|config|cwd|env-file|filter|import|port|prefix|preload|require|workspace)) \S+|(?!--test(?: |$))-\S+)/g;
+/** The commands known to run tests: a runner by its name, or what a package manager or build tool calls its tests. */
+const TESTS = new RegExp(String.raw`^(?:\S*/)?(?:(?:node|bun|python[\d.]*) (?:\S*/)?)?(?:${[
+  "--test|(?:jest|pytest|vitest)(?:\\.m?js)?|(?:playwright(?:/cli\\.js)?|@playwright/test/cli\\.js) test|(?:start-server-and|start|server)-test",
+  String.raw`(?:bun|cargo|deno|go|make|(?:npm|pnpm|yarn)(?:\.c?js)?) (?:run |run-script )?(?:test(?::\S+)?|e2e)`,
+].join("|")})(?: |$)`);
+
+/** Whether a process was started to run tests. One not known to is taken as what it runs: a script told `test` may only
+ * start a server. npm puts its words in the first, padded; the others stay whole, spaces and all. */
+const runsTests = (pid: number): boolean =>
+  TESTS.test(argsAndEnv(pid)[0].map((arg, i) => (i ? arg.replace(/ /g, "_") : arg)).join(" ").replace(/ +/g, " ").replace(OPTION, ""));
+
 /** Whether `root` is a server (Linux): it listens on a port someone chose, below those the system hands out, which a
  * test run's own short-lived servers get, or it only runs such servers, as a shell or `npm run dev` does. A test run
- * beside the web server it started for itself is none: it ends. */
+ * with the web server it started for itself is none: it ends. It has only that server while it sets up and between two
+ * of its workers, so what it was started as tells. */
 export function serves(root: number): boolean {
   if (!linux) return false;
   let first = 32768;
@@ -125,6 +139,7 @@ export function serves(root: number): boolean {
   const listening = new Set(holding(inodes, [root, ...under.map((p) => p.pid)]));
   const server = (pid: number): boolean => {
     if (listening.has(pid)) return true;
+    if (runsTests(pid)) return false;
     const children = under.filter((p) => p.ppid === pid);
     return children.length > 0 && children.every((p) => server(p.pid));
   };

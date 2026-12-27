@@ -46,7 +46,7 @@ import { startScreen } from "../renderer/screens/start/kept";
 import { toHash } from "../renderer/screens/shell/routes";
 import { WebHub } from "./hub";
 import { clearEnded, markEnded } from "./ended";
-import { readSession, teamHubId, teamHubIds, teamPath, webCall, WEB_HEADER, type Fetch, type WebSession, type WebTeam } from "./session";
+import { everyTeam, readSession, teamHubId, teamHubIds, teamPath, webCall, WEB_HEADER, type Fetch, type WebSession, type WebTeam } from "./session";
 
 const secrets = () => import("../main/secret");
 
@@ -151,7 +151,7 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
   const ids = teamHubIds(session.teams.map((t) => t.id));
   for (const team of session.teams) teams.set(ids.get(team.id) ?? teamHubId(team.id), team);
   // First of all: what another account kept in this browser is gone before any of it is read.
-  const cache = webCache(deps.storage, session.email, session.teams.map((t) => t.id));
+  const cache = webCache(deps.storage, session.email, everyTeam(session));
   let names = readNames(deps.storage);
   // Skip for now pressed on another device: this browser's Get started (start/kept.ts) knows it before the app starts.
   for (const team of session.teams) {
@@ -203,7 +203,11 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
         markEnded(deps.storage, session.email);
         deps.reload();
       }
-      else if (read.ok && read.session.teams.map((t) => t.id).join() !== session.teams.map((t) => t.id).join()) deps.reload();
+      else if (read.ok && read.session.teams.map((t) => t.id).join() !== session.teams.map((t) => t.id).join()) {
+        // Its company's sign-in due again: the page that starts next opens on that, not on what was kept.
+        if (read.session.renew !== undefined) keepSession(deps.storage, read.session);
+        deps.reload();
+      }
     });
   };
   const onState = (state: HubState) => {
@@ -642,6 +646,10 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
       signinDomain: (hub) => {
         const team = keyed(hub);
         return team === null ? Promise.resolve(notTeam) : signin().then((m) => m.openSigninDomain(teamFetch, team, (url) => Promise.resolve(deps.go(url))));
+      },
+      signinCompany: (hub, page) => {
+        const team = keyed(hub);
+        return team === null ? Promise.resolve(notTeam) : signin().then((m) => m.openSigninCompany(teamFetch, team, page, (url) => Promise.resolve(deps.go(url))));
       },
       connector: (hub, request) => {
         const team = keyed(hub);

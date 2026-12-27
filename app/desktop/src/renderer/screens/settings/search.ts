@@ -169,7 +169,7 @@ export const OPTIONS: ReadonlyArray<SettingsOption> = [
   { key: "hub.billing.cap", label: "Spend cap", tab: "hub.billing", keywords: ["cap", "budget", "spend cap", "monthly"] },
   { key: "hub.billing.warnings", label: "Spend warnings", tab: "hub.billing", keywords: ["warnings", "alert", "email", "50%", "80%", "low credits", "notify"] },
   { key: "hub.billing.limits", label: "Spend limits", tab: "hub.billing", keywords: ["limit", "spend limit", "per member", "per person", "per bot", "budget"] },
-  page("hub.signin", ["sign in", "sign-in", "login", "google only", "require", "email domain", "domain", "join automatically", "auto join"]),
+  page("hub.signin", ["sign in", "sign-in", "login", "google only", "require", "sso", "saml", "oidc", "okta", "entra", "company sign-in", "email domain", "domain", "join automatically", "auto join"]),
   page("hub.browser", ["browser address", "ip", "ip address", "home ip", "proxy", "my own proxy", "your own proxy", "through my computer", "my computer", "route browser traffic", "one of your computers", "browser traffic", "send traffic through", "residential", "captcha", "outgoing address", "egress"]),
   page("hub.share", ["share", "share link", "preview", "dev server", "port", "link", "phone", "tunnel", "expose"]),
   page("hub.audit", ["audit", "audit log", "log", "history", "who did", "security", "compliance", "export", "csv", "activity"]),

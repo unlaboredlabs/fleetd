@@ -184,6 +184,22 @@ describe("the web shell", () => {
     expect(keptKeys(stored)).toEqual(LOOKS);
   });
 
+  it("a workspace's company sign-in due again while the page is open: it starts again, not from what was kept, which stays", async () => {
+    const stored = new Map<string, string>();
+    const [acme, ...rest] = SESSION.teams;
+    if (acme === undefined) throw new Error("no team");
+    const t = setup(() => json({ email: SESSION.email, teams: rest, renew: [{ id: acme.id, name: acme.name }] }), SESSION, stored);
+    await t.api.hub.cache.write(ACME, "acme's");
+    stored.set("fleetd.web.cache.session", "{}");
+    t.api.hub.subscribe(ACME, () => undefined);
+    t.sockets[0]?.events.onClose(1006, "");
+    await vi.waitFor(() => expect(t.went).toEqual(["reload"]));
+    expect(stored.has("fleetd.web.cache.session")).toBe(false);
+    // Not now: the others open. Then signed in again.
+    setup(undefined, { ...SESSION, teams: rest, renew: [acme] }, stored);
+    expect(await setup(undefined, SESSION, stored).api.hub.cache.read(ACME)).toBe("acme's");
+  });
+
   it("clears the cache at sign-out, and a write on the way out (pagehide) doesn't bring it back", async () => {
     const stored = new Map<string, string>();
     const t = setup(() => new Response(null, { status: 204 }), SESSION, stored);

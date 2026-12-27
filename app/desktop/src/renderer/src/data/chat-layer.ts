@@ -252,7 +252,7 @@ export const createChatActions = (
       ...zone(),
     };
     for (let attempt = 0; ; attempt++) {
-      const r = await call("chat_send", input);
+      const r = await call("chat_send", attempt > 0 || row.reached === true || row.restored === true ? { ...input, again: true } : input);
       if (!r.ok && r.error.code === "timeout" && attempt === 0) continue;
       // Cut off by a drop the link already came back from: that reconnect's resend has passed, so go again now.
       const st = store.getState();

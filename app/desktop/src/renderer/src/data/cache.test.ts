@@ -44,6 +44,13 @@ const cache = (patch: Partial<HubCache> = {}): HubCache => ({
 
 describe("the disk cache", () => {
 
+  it("writes a queue it read back as it was, to the byte: that its messages go as sent again is known in memory alone", () => {
+    const sends = { [KEY]: [send("c1", { t: "queued" }), send("c2", { t: "failed", error: { code: "invalid", message: "x" } }), { ...send("c3", { t: "queued" }), reached: true }] };
+    const s = restoreCache(initialState(), cache({ sends }));
+    expect(s.chatSends[KEY]?.map((r) => r.restored)).toEqual([true, undefined, true]);
+    expect(JSON.stringify(toCache(s, HUB, 0, null)?.sends)).toBe(JSON.stringify(sends));
+  });
+
   it("keeps a message still waiting on its files as not sent, its words and the files up: the uploads end with the app", () => {
     const s: DataState = {
       ...initialState(),
@@ -87,11 +94,37 @@ describe("the layer and the cache", () => {
     listener(live());
     listener(snapshot(1));
     await vi.waitFor(() => expect(calls.filter((c) => c.tool === "chat_send")).toHaveLength(1));
-    expect(calls.find((c) => c.tool === "chat_send")?.input).toMatchObject({ clientRequestId: "c1", text: "words c1" });
+    expect(calls.find((c) => c.tool === "chat_send")?.input).toMatchObject({ clientRequestId: "c1", text: "words c1", again: true });
     vi.advanceTimersByTime(3_000);
     const last = decodeCache(written.at(-1) ?? "");
     expect(last?.hub).toBe(HUB);
     expect(last?.asOf).toBe(AT);
+  });
+
+  it("read back, a message acts as any other: refused, its Resend before the first connection goes with it; one behind a cut-off one is queued", async () => {
+    let listener: (frame: HubFrame) => void = () => undefined;
+    const calls: { input: Record<string, unknown>; answer: (a: Answer) => void }[] = [];
+    const refused = send("c1", { t: "failed", error: { code: "invalid", message: "Message refused" } });
+    const hub: HubApi = {
+      call: (tool, input) => new Promise((resolve) => tool === "chat_send" && calls.push({ input: input as Record<string, unknown>, answer: resolve })),
+      subscribe: (l) => ((listener = l), () => undefined),
+      resync: () => Promise.resolve(),
+      focus: () => Promise.resolve(),
+      chat: () => Promise.resolve(),
+      cache: { read: () => Promise.resolve(JSON.stringify(cache({ sends: { [KEY]: [refused, send("c2", { t: "queued" })] } }))), write: () => Promise.resolve() },
+    };
+    const layer = createDataLayer(hub, () => Date.parse(AT));
+    const states = () => layer.store.getState().chatSends[KEY]?.map((r) => r.state.t);
+    layer.start();
+    listener({ t: "state", state: { phase: "connecting", hub: HUB, attempt: 0 } });
+    await vi.waitFor(() => expect(states()).toEqual(["failed", "queued"]));
+    await layer.chat.retry(KEY, "c1");
+    expect(states()).toEqual(["queued", "queued"]);
+    listener(live());
+    listener(snapshot(1));
+    await vi.waitFor(() => expect(calls.map((c) => c.input["clientRequestId"])).toEqual(["c1"]));
+    calls[0]?.answer({ ok: false, error: { code: "disconnected", message: "x" } });
+    await vi.waitFor(() => expect(states()).toEqual(["reconnecting", "queued"]));
   });
 
   it("Forget drops what the window holds, queued messages included: none shows, goes or is written for the next hub", async () => {
