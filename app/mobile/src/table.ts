@@ -11,6 +11,37 @@ export interface Measured {
   readonly numeric: boolean;
 }
 
+/** What a table's measuring rows have reported so far, by column, and the room they had. */
+export interface Sizes {
+  natural: number[];
+  head: number[];
+  word: number[];
+  room?: number | undefined;
+}
+
+/**
+ * A table's columns and room once all of them are reported, and undefined until then. Taking them leaves `sizes`
+ * empty: the measuring rows are gone once the table draws, so the next ones, after its pane changes width, report
+ * everything again. Sizes left behind laid the table out for the new width in the old one's room.
+ */
+export const takeSizes = (sizes: Sizes, numeric: readonly boolean[]): { columns: Measured[]; room: number } | undefined => {
+  const { room } = sizes;
+  if (room === undefined) return undefined;
+  const columns: Measured[] = [];
+  for (let c = 0; c < numeric.length; c++) {
+    const natural = sizes.natural[c];
+    const head = sizes.head[c];
+    const word = sizes.word[c];
+    if (natural === undefined || head === undefined || word === undefined) return undefined;
+    columns.push({ natural, word: Math.max(head, word), numeric: numeric[c] === true });
+  }
+  sizes.natural = [];
+  sizes.head = [];
+  sizes.word = [];
+  sizes.room = undefined;
+  return { columns, room };
+};
+
 /** The narrowest a column of words gets, and the widest before its cells wrap. */
 export const MIN_COLUMN = 56;
 export const MAX_COLUMN = 200;

@@ -36,7 +36,7 @@ import { shallowEqual, useHubMeta, useHubSelect, useSession, type RootParams } f
 import { keptRunning } from "../machines";
 import { openPreview, type Stopped } from "../preview";
 import { onHome, type Strip } from "../split";
-import { useBeside, useStrip } from "../ui/pane";
+import { useBeside, usePaneWidth, useStrip } from "../ui/pane";
 import { SheetRoom } from "../ui/StripRoom";
 import { linkStatus } from "../link";
 import { chatStatus } from "../chatStatus";
@@ -56,7 +56,7 @@ import { type Palette, shape, space, type, useTheme } from "../theme";
 import { upload } from "../upload";
 import { Avatar, type Pictured } from "../ui/Avatar";
 import { useBot, useJustDone } from "../ui/botState";
-import { bubble as metrics, jumbo } from "../bubble";
+import { bubble as metrics, jumbo, threadLeast } from "../bubble";
 import { Bubble, Jumbo } from "../ui/Bubble";
 import { Button } from "../ui/Button";
 import { ConnectButton } from "../ui/ConnectButton";
@@ -334,6 +334,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   // bar's buttons in that pose: how far down the status reaches differs between poses, and only iOS knows it. Beside
   // the list, the chat touches only the right edge.
   const strip = useStrip();
+  const paneWidth = usePaneWidth();
   const stripLeft = strip?.left ?? 0;
   const stripRight = strip?.right ?? 0;
   const inStrip = strip !== undefined;
@@ -1088,7 +1089,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
               updateCellsBatchingPeriod={40}
               removeClippedSubviews={Platform.OS !== "ios"}
               keyExtractor={rowId}
-              contentContainerStyle={styles.list}
+              contentContainerStyle={[styles.list, { minWidth: threadLeast(paneWidth) }]}
               contentInsetAdjustmentBehavior="never"
               automaticallyAdjustKeyboardInsets={false}
               keyboardDismissMode="interactive"

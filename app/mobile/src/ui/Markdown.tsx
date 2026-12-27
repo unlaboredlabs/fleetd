@@ -10,7 +10,7 @@ import { fenceView, parseInline, parseMarkdown, UNSHOWN, type Block, type Inline
 import { chipRuns, type DraftChip } from "../modelChips";
 import { splitMentions, type BubbleMention } from "../mentions";
 import { bubble, fitKey, fitWidth, wordsMax } from "../bubble";
-import { columnWidths, isNumeric, longestWord, type Measured } from "../table";
+import { columnWidths, isNumeric, longestWord, takeSizes, type Measured, type Sizes } from "../table";
 import { mono, type Palette, shape, space, type, useTheme } from "../theme";
 import { refContexts, refOf, type RefContext } from "../../../desktop/src/shared/refs";
 import { blockText } from "../../../desktop/src/shared/blockText";
@@ -280,14 +280,12 @@ export function Grid({
   const [edges, setEdges] = useState({ left: false, right: true });
   // The latest of each: a view reports its size only when it changes, so a row streaming in that leaves a column as
   // wide as it was reports nothing for it.
-  const sizes = useRef<{ natural: number[]; head: number[]; word: number[]; room?: number }>({ natural: [], head: [], word: [] });
+  const sizes = useRef<Sizes>({ natural: [], head: [], word: [] });
   const laid = settled ? laidOut.get(key) : undefined;
   const finish = () => {
-    if (!settled || laidOut.has(key)) return;
-    const s = sizes.current;
-    const n = header.length;
-    for (let c = 0; c < n; c++) if (s.natural[c] === undefined || s.head[c] === undefined || s.word[c] === undefined) return;
-    if (s.room === undefined) return;
+    if (!settled) return;
+    const measured = takeSizes(sizes.current, numeric);
+    if (measured === undefined) return;
     if (laidOut.size >= LAID_MAX) {
       let drop = LAID_MAX >> 2;
       for (const k of laidOut.keys()) {
@@ -295,7 +293,7 @@ export function Grid({
         if (--drop <= 0) break;
       }
     }
-    laidOut.set(key, { columns: columns.map((_, c) => ({ natural: s.natural[c] ?? 0, word: Math.max(s.head[c] ?? 0, s.word[c] ?? 0), numeric: numeric[c] === true })), room: s.room });
+    if (!laidOut.has(key)) laidOut.set(key, measured);
     setLaid(key);
   };
   const take = (put: (s: typeof sizes.current) => void) => {
