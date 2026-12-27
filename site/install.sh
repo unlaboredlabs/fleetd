@@ -1101,7 +1101,15 @@ stop_units() {
         ;;
       *.plist)
         label="${u##*/}"
-        launchctl bootout "gui/$(id -u)/${label%.plist}" 2>/dev/null || true
+        target="gui/$(id -u)/${label%.plist}"
+        launchctl bootout "$target" 2>/dev/null || true
+        # As in the CLI, bootout can return while the old service still runs.
+        waited=0
+        while launchctl print "$target" >/dev/null 2>&1; do
+          [ "$waited" -lt 100 ] || die "launchd still has $target loaded after 100 seconds"
+          sleep 1
+          waited=$((waited + 1))
+        done
         ;;
     esac
     rm -f "$u"

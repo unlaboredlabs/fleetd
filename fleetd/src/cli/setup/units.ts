@@ -268,6 +268,18 @@ export function renderLaunchdPlist(spec: ServiceSpec): string {
 export const renderUnit = (platform: Platform, spec: ServiceSpec) =>
   platform === "linux" ? renderSystemdUnit(spec) : renderLaunchdPlist(spec);
 
+/** macOS 15 rejects bootout --wait. Plain bootout can return before launchd releases the label for bootstrap.
+ * An unloaded service is fine. If it stays loaded, exit the whole step before it can bootstrap or delete the plist. */
+export function bootout(target: string): string {
+  return `target=${q(target)}; launchctl bootout "$target" 2>/dev/null || true
+waited=0
+while launchctl print "$target" >/dev/null 2>&1; do
+  if [ "$waited" -ge 100 ]; then echo "launchd still has $target loaded after 100 seconds" >&2; exit 1; fi
+  sleep 1
+  waited=$((waited + 1))
+done`;
+}
+
 /** The shell commands that drive the services. */
 export class ServiceManager {
   constructor(
@@ -279,7 +291,6 @@ export class ServiceManager {
   private ctl = () => ServiceManager.linuxCtl(String(this.uid));
   private target = (role: Role) => `gui/${this.uid}/${launchdLabel(role)}`;
   private bootstrap = (role: Role) => `launchctl bootstrap gui/${this.uid} ${q(this.unitFile(role))}`;
-  private bootout = (role: Role) => `launchctl bootout --wait ${this.target(role)} 2>/dev/null || true`;
   private resetFailed = (role: Role) => `${this.ctl()} reset-failed ${systemdName(role)} 2>/dev/null; `;
 
   ensureRunning(role: Role): string {
@@ -295,11 +306,11 @@ export class ServiceManager {
       const [ctl, name] = [this.ctl(), systemdName(role)];
       return `${this.resetFailed(role)}${unitChanged ? `${ctl} daemon-reload && ` : ""}${ctl} enable ${name} && ${ctl} restart ${name}`;
     }
-    if (unitChanged) return `${this.bootout(role)}; ${this.bootstrap(role)}`;
+    if (unitChanged) return `${bootout(this.target(role))}; ${this.bootstrap(role)}`;
     return `launchctl kickstart -k ${this.target(role)} 2>/dev/null || ${this.bootstrap(role)}`;
   }
 
   remove(role: Role): string {
-    return this.platform === "linux" ? `${this.ctl()} disable --now ${systemdName(role)} 2>/dev/null || true` : this.bootout(role);
+    return this.platform === "linux" ? `${this.ctl()} disable --now ${systemdName(role)} 2>/dev/null || true` : bootout(this.target(role));
   }
 }
