@@ -68,15 +68,24 @@ BEGIN
 END
 $$;
 
--- step: the list of commands, by an index that holds the bot too: the rule needs it for every row
+-- step: the lists of commands, by indexes that hold what the rule reads of each row too: they are read without the table
 DROP INDEX CONCURRENTLY IF EXISTS time_spans_commands_new;
 -- step
 CREATE INDEX CONCURRENTLY time_spans_commands_new ON time_spans (team_id, start_ms DESC)
-  INCLUDE (id, kind, end_ms, thread_id, task_id, label_id, exit_code, status, machine_id, project_id) WHERE kind IN (10, 12, 17);
+  INCLUDE (id, kind, end_ms, thread_id, task_id, label_id, exit_code, status, machine_id, project_id, workstream_id) WHERE kind IN (10, 12, 17);
 -- step
 DROP INDEX CONCURRENTLY IF EXISTS time_spans_commands;
 -- step
 ALTER INDEX IF EXISTS time_spans_commands_new RENAME TO time_spans_commands;
+-- step
+DROP INDEX CONCURRENTLY IF EXISTS time_spans_project_commands_new;
+-- step
+CREATE INDEX CONCURRENTLY time_spans_project_commands_new ON time_spans (team_id, machine_id, project_id, start_ms DESC, id DESC)
+  INCLUDE (kind, end_ms, thread_id, task_id, label_id, exit_code, status, workstream_id) WHERE project_id IS NOT NULL AND kind IN (10, 12, 17);
+-- step
+DROP INDEX CONCURRENTLY IF EXISTS time_spans_project_commands;
+-- step
+ALTER INDEX IF EXISTS time_spans_project_commands_new RENAME TO time_spans_project_commands;
 
 -- step: the searches, which read their words as the tables' owner and so say the rule themselves
 CREATE OR REPLACE FUNCTION fleetd_chat_find(machine text, project text, q tsquery, before bigint, since bigint, until bigint, lim integer) RETURNS SETOF bigint LANGUAGE sql STABLE SECURITY DEFINER SET search_path TO 'public', 'pg_temp' SET enable_seqscan TO 'off' SET enable_indexscan TO 'off' SET plan_cache_mode TO 'force_custom_plan' AS $$
