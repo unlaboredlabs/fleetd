@@ -82,6 +82,13 @@ test("a folder only a person can delete is a warning with the command that does"
   expect(JSON.stringify(check.fix)).toContain("rm -rf '/home/ada/.fleetd/node/.fleetd-trash-1'");
 });
 
+test("a machine's recovery pause names the agents that opened it, or no number when they aren't known", () => {
+  const said = (openedBy: string[]) => c.recoveryBreaker("devbox", { openedBy, waiting: ["T4"], until: "10:42 UTC" }).message;
+  const end = " 1 waits: T4. Restarts begin again at 10:42 UTC if no other agent stops there, or once one there finishes.";
+  expect(said(["T1", "T2", "T3"])).toBe(`Restarting stopped agents is paused on devbox: 3 agents stopped unexpectedly there within 10 min (T1, T2, T3).${end}`);
+  expect(said([])).toBe(`Restarting stopped agents is paused on devbox: agents kept stopping unexpectedly there.${end}`);
+});
+
 test("doctor_fix answers with the command a person runs, and only for admins or a person's device", async () => {
   const { call } = doctorHub();
   await expect(call("doctor_fix", { checkId: "lab-b/online" }, caller("operate"))).rejects.toMatchObject({ code: "forbidden" });
