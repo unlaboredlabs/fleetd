@@ -12,7 +12,7 @@ import { isoMs } from "../src/hub/store/time.ts";
 import { Tasks } from "../src/hub/tasks/index.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
 import { ended, host } from "../src/node/mac_tool/index.ts";
-import { ENDED_QUIET, Host, USED_GRACE } from "../src/node/mac_tool/host.ts";
+import { ENDED_QUIET, Host, REFUSED_AGAIN, USED_GRACE } from "../src/node/mac_tool/host.ts";
 import { foldersOf, inUse, leftBy, type Program, programs } from "../src/node/mac_tool/leftovers.ts";
 import type { NodeAction } from "../src/shared/node_link.ts";
 import { testNode } from "./node_helpers.ts";
@@ -323,16 +323,18 @@ for (const how of ["recorded", "named after it", "recorded, and the folder's rem
       }
       const other = managed.agent(caller("T2"));
       await managed.step(other, { step: "run", args: ["sleep 30"], env: [], background: true });
-      const sweep = async () => {
+      const sweep = async (now = Date.now()) => {
         utimesSync(dir, 1, 1);
-        for (const name of await managed.prepareEnded([], Date.now(), [], true)) if (name === "T1") await managed.ended(name);
+        for (const name of await managed.prepareEnded([], now, [], true)) if (name === "T1") await managed.ended(name, now);
         return [join(dir, "repo"), build, dir].map((path) => existsSync(path));
       };
       expect(await sweep()).toEqual([false, true, true]);
       if (existsSync(app)) chmodSync(app, 0o755);
       await managed.step(other, { step: "kill", job: 1 });
       await until(() => managed.busyJobs().size === 0);
-      expect(await sweep()).toEqual([false, false, false]);
+      // A folder that was refused waits its day; its build doesn't.
+      if (how.includes("halfway")) expect(await sweep()).toEqual([false, false, true]);
+      expect(await sweep(Date.now() + (how.includes("halfway") ? REFUSED_AGAIN : 0))).toEqual([false, false, false]);
     } finally {
       if (existsSync(app)) chmodSync(app, 0o755);
       managed.stop();
@@ -405,7 +407,9 @@ test.skipIf(process.platform !== "darwin")("a folder macOS made with a rule agai
   }
 });
 
-test.skipIf(process.getuid?.() === 0)("an inaccessible app leaves the protected subtree but not its ended siblings", async () => {
+test.skipIf(process.getuid?.() === 0)("an inaccessible app leaves the protected subtree but not its ended siblings, and is said once", async () => {
+  const said: string[] = [];
+  const warn = spyOn(console, "warn").mockImplementation((line: string) => void said.push(line));
   const mac = testNode();
   const managed = host(mac.node);
   const owner = join(managed.root, "T1");
@@ -418,12 +422,18 @@ test.skipIf(process.getuid?.() === 0)("an inaccessible app leaves the protected 
     mkdirSync(build);
     writeFileSync(join(build, "build"), "ended");
     utimesSync(owner, 1, 1);
-    await managed.prepareEnded(["T1"]);
-    await managed.ended("T1");
+    const now = Date.now();
+    for (const at of [now, now + 3_600_000]) {
+      expect(await managed.prepareEnded(["T1"], at)).toEqual(["T1"]);
+      await managed.ended("T1", at);
+    }
     expect(existsSync(app)).toBe(true);
     expect(statSync(app).mode & 0o777).toBe(0);
     expect(existsSync(build)).toBe(false);
+    expect(said).toHaveLength(1);
+    expect(said[0]).toMatch(/ended task T1's folder.*; it tries again once a day: .*EACCES/);
   } finally {
+    warn.mockRestore();
     if (existsSync(app)) chmodSync(app, 0o755);
     mac.done();
   }
