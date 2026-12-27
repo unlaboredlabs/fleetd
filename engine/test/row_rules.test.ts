@@ -271,6 +271,10 @@ test("a row without a folder goes by its session, agent or order, and one that n
       await tx`insert into task_threads (machine_id, thread_id, n) values ('m1', ${`${bot}-before`}, ${n})`;
       await tx`insert into threads (machine_id, project_id, thread_id, last_progress_at, data) values ('m1', ${bot}, ${`${bot}-chat`}, '', '{}')`;
       for (const thread of ["agent", "before", "chat"]) await tx`insert into events (created_ms, type, machine_id, data) values (1, 'steer.sent', 'm1', ${{ threadId: `${bot}-${thread}` }}::jsonb)`;
+      // Of an agent that has no session yet, and of an order alone.
+      await tx`insert into workstreams (n, machine_id, project_id, state, data) values (${n + 20}, 'm1', ${bot}, 'running', '{}')`;
+      await tx`insert into events (created_ms, type, machine_id, data) values (1, ${`agent ${bot}`}, 'm1', ${{ threadId: "", data: { taskId: `T${n}` } }}::jsonb)`;
+      await tx`insert into events (created_ms, type, machine_id, data) values (1, ${`order ${bot}`}, 'm1', ${{ data: { workstreamId: `W${n + 20}` } }}::jsonb)`;
       await tx`insert into events (created_ms, type, machine_id, data) values (1, 'project.erased', 'm1', ${{ data: { machineId: "m1", projectId: bot } }}::jsonb)`;
       await tx`insert into time_spans (id, src, src_key, kind, cat, start_ms, lane, status, machine_id, task_id) values (${n}, 'x', ${`task ${bot}`}, 1, 1, 1, '', 0, 'm1', ${`T${n}`})`;
       await tx`insert into time_spans (id, src, src_key, kind, cat, start_ms, lane, status, machine_id, thread_id) values (${n + 2}, 'x', ${`thread ${bot}`}, 1, 1, 1, '', 0, 'm1', ${`${bot}-agent`})`;
@@ -281,9 +285,9 @@ test("a row without a folder goes by its session, agent or order, and one that n
     }
   });
   const read = (who: Viewer | undefined) => as(t, who, async (tx) => (await tx<{ of: string }[]>`
-    select coalesce(thread_id, data #>> '{data,projectId}', type) as of from events where type <> 'x' union all select src_key from time_spans union all select 'read ' || n from audit_log order by 1`).map((row) => row.of));
-  expect(await read(byPerson(bob))).toEqual(["machine.online", "open", "open-agent", "open-before", "open-chat", "read 3", "task open", "thread open"]);
-  expect((await read(byPerson(ann))).length).toBe(16);
+    select coalesce(nullif(thread_id, ''), data #>> '{data,projectId}', type) as of from events where type <> 'x' union all select src_key from time_spans union all select 'read ' || n from audit_log order by 1`).map((row) => row.of));
+  expect(await read(byPerson(bob))).toEqual(["agent open", "machine.online", "open", "open-agent", "open-before", "open-chat", "order open", "read 3", "task open", "thread open"]);
+  expect((await read(byPerson(ann))).length).toBe(20);
 });
 
 test("agent time is that of the bots its reader sees, in whole days and commands too, before the hours are summed and after", async () => {

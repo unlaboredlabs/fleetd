@@ -143,7 +143,7 @@ export const RULES: Record<string, RowRule> = {
   ...each("task_breaker_deaths task_breaker_holds", inFolder("NULL::text", "task_id")),
   time_spans: inFolder("thread_id", "task_id", "workstream_id"),
   // The end of a deleted bot has its id in its own data alone.
-  events: all(session(), botIn("project_ref"), by("type", { "project.erased": place("(data #>> '{data,projectId}'::text[])", "machine_id") })),
+  events: all(inFolder("thread_id", "(data #>> '{data,taskId}'::text[])", "(data #>> '{data,workstreamId}'::text[])"), botIn("project_ref"), by("type", { "project.erased": place("(data #>> '{data,projectId}'::text[])", "machine_id") })),
   // A bot that is being made, by the id made for it.
   project_proposals: place(),
   // A folder of a bot kept on fleetd's own machines: `hosted/b/<bot>` and what is in it.
