@@ -96,7 +96,7 @@ test("both directions save every steady file while a build creates and removes f
   const there = root + cwd;
   const opts = { cwd, root, session: "changing", env: ENV };
   sh(tmp, `git init -q -b main ${cwd}`);
-  sh(cwd, "echo original > tracked && git add tracked && git commit -qm base");
+  sh(cwd, "echo original > tracked && mkdir lib && echo old > lib/file && git add tracked lib && git commit -qm base");
   // A clean filter runs after git lists the files but before it reads z.bun-build.
   // Removing the listed file here makes the race certain on the first attempt.
   const build = (dir: string) => sh(dir, `set -e
@@ -110,10 +110,12 @@ test("both directions save every steady file while a build creates and removes f
   expect(sh(cwd, "git hash-object .git/index")).toBe(original);
   expect(sh(there, "cat a tracked zz")).toBe("first\nedited\nlast");
   const index = build(there);
-  sh(there, "echo new > another && echo changed > zz");
+  // The old children are deletions, even though lib/file still resolves through the link.
+  sh(there, "mv lib src && ln -s src lib && echo edited > src/file && echo new > another && echo changed > zz");
   await syncOut(local, { ...opts, base });
   expect(sh(there, "git hash-object .git/index")).toBe(index);
   expect(sh(there, "git show :tracked; cat tracked")).toBe("staged\nedited");
+  expect(sh(cwd, "readlink lib && cat src/file")).toBe("src\nedited");
   expect(sh(cwd, "cat a another tracked zz")).toBe("first\nnew\nedited\nchanged");
 });
 

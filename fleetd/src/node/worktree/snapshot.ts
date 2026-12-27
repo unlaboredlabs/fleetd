@@ -13,8 +13,10 @@ for attempt in 1 2 3 4 5; do
   else
     # Freeze the names once. update-index --remove accepts a name that
     # disappeared before stat, so even a build that never stops can be saved.
+    # diff-files treats children below a new symlink as deleted without following it.
+    if [ "$attempt" = 2 ]; then git diff-files --diff-filter=D --name-only -z > "$d/deleted"; fi
+    git update-index --force-remove -z --stdin < "$d/deleted"
     if [ "$attempt" = 2 ]; then
-      # Handle tracked deletions before new files that replace them or their directories.
       git -c core.quotePath=true ls-files --modified > "$d/new"
       git -c core.quotePath=true ls-files --others --exclude-standard >> "$d/new"
       # Both commands use Git's C quoting. Strip the slash on embedded repos.
