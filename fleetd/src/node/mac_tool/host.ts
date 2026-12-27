@@ -1350,7 +1350,9 @@ export class Host {
     if (allEnded.length > 0) {
       await inTurn(this.cacheTurns, "shared", () => this.pruneTasksArtifacts(allEnded, names));
       if (this.prunedEnded.size > 5000) this.prunedEnded.clear();
-      for (const t of allEnded) this.prunedEnded.add(t);
+      // One without a folder comes up again only by its name: not done while its builds wait for others' jobs to end.
+      const waiting = orphanTasks.length ? await this.buildsOf(orphanTasks) : [];
+      for (const t of allEnded) if (!waiting.some((build) => matchesTaskToken(basename(build), t))) this.prunedEnded.add(t);
     }
     if (leftBehind) names.push(...(await this.leftBehind(new Set(tasks), now)).filter((name) => !names.includes(name)));
     for (const name of names) this.ready.add(name);

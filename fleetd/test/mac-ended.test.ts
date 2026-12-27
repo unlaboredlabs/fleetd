@@ -182,41 +182,64 @@ test.skipIf(process.platform !== "linux")("an ended agent's server stays while a
   }
 }, 20_000);
 
-test.skipIf(process.platform !== "linux")("two ended agents' jobs connected to each other stay for an hour, the client also when it just started, then both end", async () => {
+for (const [how, server] of [["on one address", "127.0.0.1"], ["on two addresses of this computer", "127.0.0.2"]]) {
+  test.skipIf(process.platform !== "linux")(`two ended agents' jobs connected to each other ${how} stay for an hour, the client also when it just started, then both end`, async () => {
+    const mac = testNode();
+    const managed = host(mac.node);
+    const job = async (name: string, code: string) => {
+      const agent = managed.agent(caller(name));
+      await managed.step(agent, { step: "run", args: [`exec '${process.execPath}' -e '${code}'`], env: [], background: true });
+    };
+    const at = (name: string, file: string) => join(managed.root, name, file);
+    const read = (path: string) => (existsSync(path) ? readFileSync(path, "utf8") : "");
+    try {
+      // It stops listening once the other is connected.
+      await job("T1", `const s = Bun.listen({ hostname: "${server}", port: 0, socket: { open(c) { s.stop(); c.write("ping"); }, data() {} } }); await Bun.write("pid", String(process.pid)); await Bun.write("port", String(s.port)); setInterval(() => {}, 1000)`);
+      await until(() => read(at("T1", "port")) !== "");
+      await listing(managed, [Number(read(at("T1", "pid")))]);
+      await job("T2", `await Bun.connect({ hostname: "${server}", port: ${read(at("T1", "port"))}, socket: { data() { void Bun.write("pid", String(process.pid)); }, close() { void Bun.write("closed", "yes"); } } })`);
+      await until(() => read(at("T2", "pid")) !== "");
+      const start = Date.now();
+      const end = async (names: string[], after: number) => {
+        for (const name of names) utimesSync(at(name, ".used"), 1, 1);
+        expect(await managed.prepareEnded(names, start + after)).toEqual(names);
+        for (const name of names) await managed.ended(name, start + after);
+        return ["T1", "T2"].map((name) => managed.busyJobs().has(name));
+      };
+      expect(await end(["T1"], 0)).toEqual([true, true]);
+      await listing(managed, [Number(read(at("T2", "pid")))]);
+      expect(await end(["T1", "T2"], 1_000)).toEqual([true, true]);
+      expect(await end(["T1", "T2"], USED_GRACE - 1)).toEqual([true, true]);
+      expect(existsSync(at("T2", "closed"))).toBe(false);
+      expect(await end(["T1", "T2"], USED_GRACE + 30_000)).toEqual([false, false]);
+      expect(existsSync(at("T2", ""))).toBe(false);
+    } finally {
+      managed.stop();
+      mac.done();
+    }
+  }, 30_000);
+}
+
+test("a build of an ended agent whose folder is gone goes once other agents' jobs have ended", async () => {
   const mac = testNode();
   const managed = host(mac.node);
-  const job = async (name: string, code: string) => {
-    const agent = managed.agent(caller(name));
-    await managed.step(agent, { step: "run", args: [`exec '${process.execPath}' -e '${code}'`], env: [], background: true });
-  };
-  const at = (name: string, file: string) => join(managed.root, name, file);
-  const read = (path: string) => (existsSync(path) ? readFileSync(path, "utf8") : "");
+  managed.xcodeData = join(managed.root, "../xcode");
+  const builds = ["Shop-T1-abc", "Shop-T2-abc"].map((name) => join(managed.xcodeData!, name));
   try {
-    // It stops listening once the other is connected.
-    await job("T1", 'const s = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { open(c) { s.stop(); c.write("ping"); }, data() {} } }); await Bun.write("pid", String(process.pid)); await Bun.write("port", String(s.port)); setInterval(() => {}, 1000)');
-    await until(() => read(at("T1", "port")) !== "");
-    await listing(managed, [Number(read(at("T1", "pid")))]);
-    await job("T2", `await Bun.connect({ hostname: "127.0.0.1", port: ${read(at("T1", "port"))}, socket: { data() { void Bun.write("pid", String(process.pid)); }, close() { void Bun.write("closed", "yes"); } } })`);
-    await until(() => read(at("T2", "pid")) !== "");
-    const start = Date.now();
-    const end = async (names: string[], after: number) => {
-      for (const name of names) utimesSync(at(name, ".used"), 1, 1);
-      expect(await managed.prepareEnded(names, start + after)).toEqual(names);
-      for (const name of names) await managed.ended(name, start + after);
-      return ["T1", "T2"].map((name) => managed.busyJobs().has(name));
-    };
-    expect(await end(["T1"], 0)).toEqual([true, true]);
-    await listing(managed, [Number(read(at("T2", "pid")))]);
-    expect(await end(["T1", "T2"], 1_000)).toEqual([true, true]);
-    expect(await end(["T1", "T2"], USED_GRACE - 1)).toEqual([true, true]);
-    expect(existsSync(at("T2", "closed"))).toBe(false);
-    expect(await end(["T1", "T2"], USED_GRACE + 30_000)).toEqual([false, false]);
-    expect(existsSync(at("T2", ""))).toBe(false);
+    for (const build of builds) mkdirSync(build, { recursive: true });
+    const other = managed.agent(caller("T3"));
+    await managed.step(other, { step: "run", args: ["sleep 30"], env: [], background: true });
+    await managed.prepareEnded(["T1"]);
+    expect(builds.map((build) => existsSync(build))).toEqual([true, true]);
+    await managed.step(other, { step: "kill", job: 1 });
+    await until(() => managed.busyJobs().size === 0);
+    await managed.prepareEnded(["T1", "T2"]);
+    expect(builds.map((build) => existsSync(build))).toEqual([false, false]);
   } finally {
     managed.stop();
     mac.done();
   }
-}, 30_000);
+}, 20_000);
 
 for (const how of ["recorded", "named after it", "recorded, and the folder's removal fails halfway"]) {
   test.skipIf(process.getuid?.() === 0)(`an ended agent's build outside its folder, ${how}, goes at a later sweep when another agent's job runs at the first`, async () => {
