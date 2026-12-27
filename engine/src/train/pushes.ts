@@ -16,7 +16,7 @@ export async function pushed(tx: Tx, r: ThreadRef, pushes: Push[]): Promise<void
   const [task] = await tx<{ id: string; branch: string | null; alone: boolean }[]>`
     select data ->> 'taskId' as id, data ->> 'branch' as branch, not exists (select 1 from tasks later where later.machine_id = tasks.machine_id
       and later.project_id = tasks.project_id and later.workstream_id = tasks.workstream_id and later.n > tasks.n and later.data ->> 'kind' = 'write') as alone from tasks
-    where thread_id = ${r.threadId} and data #>> '{threadRef,machineId}' = ${r.machineId} and data ->> 'kind' = 'write' and data ->> 'integrationOwner' is null`;
+    where thread_id = ${r.threadId} and data #>> '{threadRef,machineId}' = ${r.machineId} and data ->> 'kind' = 'write'`;
   if (!task) return;
   for (const { branch, repo = "", atMs } of pushes) {
     if (task.alone && task.branch && writersBranch(task.id, task.branch, branch) &&

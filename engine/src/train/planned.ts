@@ -6,7 +6,6 @@ import { DEAD_SECONDS } from "../liveness.ts";
 
 /** The ability an instance lists when it never reviews a Change with a plan by a review of its own. */
 export const REVIEW_PLANS = "review_plans";
-export const REVIEW_CANDIDATE = "review_candidate";
 
 /** The ability an instance lists when it enforces a person's required reviewers (./plan.ts `mandated`). */
 export const REVIEW_MANDATES = "review_mandates";

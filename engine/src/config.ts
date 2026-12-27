@@ -24,14 +24,11 @@ export type Config = {
   peer: Address;
   name: string;
   baseDomain: string;
-  leanWriters?: string;
-  splitWork?: string;
   /**
    * WEB_APP_ORIGIN: where the web app answers. Unset, `https://app.<base domain>`; only a local build
    * sets it, to a loopback `http://127.0.0.1:<port>`, the address a local sign-in comes back to.
    */
   webOrigin?: string;
-  frozenCandidate?: string;
   /**
    * COMPOSIO_API_KEY: the Composio key, which the Google connection runs on (src/google/). It acts for every
    * workspace's accounts there, so it stays in this process: never printed, logged, or sent to a machine or an agent.
@@ -154,10 +151,7 @@ export function configFromEnv(env: Env = process.env, fleet: Fleet = {}): Config
     peer: address(env, "PEER_ADDR"),
     name,
     baseDomain,
-    leanWriters: env.FLEETD_LEAN_WRITERS,
-    splitWork: env.FLEETD_SPLIT_WORK,
     ...(web ? { webOrigin: web } : {}),
-    ...(env.FLEETD_FROZEN_CANDIDATE ? { frozenCandidate: env.FLEETD_FROZEN_CANDIDATE } : {}),
     ...(composioKey ? { composio: { key: composioKey, ...(authConfig ? { authConfig } : {}), ...(composioWebhook ? { webhookSecret: composioWebhook } : {}) } } : {}),
     ...(preview ? { previewDomain: preview } : {}),
   };
