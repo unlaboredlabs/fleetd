@@ -349,7 +349,9 @@ is installed and selected.
 ## Disk space {#disk}
 
 Each agent's folder on the Mac holds its pushed work, its own DerivedData and its job logs. It goes once its task
-ends, with any job or simulator the task left running. Each agent keeps its last 20 job logs, each up to 256 MB.
+ends, with any job, simulator or program the task left running, a server or browser in the background too. A program
+fleetd can't tell is that task's keeps running, and the node's log names it. Each agent keeps its last 20 job logs,
+each up to 256 MB.
 
 Agents' folders are in `~/work.noindex`, a name macOS doesn't index for search; `~/work` is a link to it. Below 50 GB
 free, fleetd asks macOS to give back what its search index still holds of files long gone.

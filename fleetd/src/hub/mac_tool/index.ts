@@ -89,8 +89,9 @@ export async function tellEnded(hub: Hub, linked?: string): Promise<void> {
       if (!reply.ok || !Array.isArray(reply.readyTasks)) return;
       for (const taskId of new Set(reply.readyTasks)) {
         const buildOnly = ciBuilds.includes(taskId);
-        if (!buildOnly && !tasks.includes(taskId)) continue;
-        if (!TaskRecords.endedSince(hub.db.conn, since, isoMs(hub.clock.now()), taskId, buildOnly ? machine : undefined).length) continue;
+        // One it wasn't told of left a folder or a program there: it may have ended at any time, or not at all.
+        const from = buildOnly || tasks.includes(taskId) ? since : "";
+        if (!TaskRecords.endedSince(hub.db.conn, from, isoMs(hub.clock.now()), taskId, buildOnly ? machine : undefined).length) continue;
         const release = taskService(hub).reserveRemoval(taskId, machine);
         if (!release) continue;
         await request(hub, machine, { ...action, ...(buildOnly ? { ciBuilds: [taskId] } : { tasks: [taskId] }), confirmed: true }, ENDED_WAIT);

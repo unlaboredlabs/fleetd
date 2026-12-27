@@ -556,7 +556,8 @@ export type NodeActionResult = {
   id: string;
   ok: boolean;
   message: string;
-  /** `mac_ended`: quiet folders ready for individual confirmation, not yet removed. */
+  /** `mac_ended`: tasks whose quiet folder or leftover programs are ready for individual confirmation, nothing removed
+   * yet. Some may be tasks the hub didn't name. */
   readyTasks?: string[];
   probe?: NodeProbe;
   stage?: string;

@@ -1,5 +1,5 @@
-import { expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { expect, spyOn, test } from "bun:test";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Hub } from "../src/hub/api/hub.ts";
 import { link, NodeCommands } from "../src/hub/link/index.ts";
@@ -10,28 +10,150 @@ import { isoMs } from "../src/hub/store/time.ts";
 import { Tasks } from "../src/hub/tasks/index.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
 import { ended, host } from "../src/node/mac_tool/index.ts";
-import { ENDED_QUIET, reapEndedNode } from "../src/node/mac_tool/host.ts";
+import { ENDED_QUIET } from "../src/node/mac_tool/host.ts";
+import { foldersOf, leftBy, type Program, programs } from "../src/node/mac_tool/leftovers.ts";
 import type { NodeAction } from "../src/shared/node_link.ts";
 import { testNode } from "./node_helpers.ts";
 import { addMachine, FakeLink, testHub } from "./screens_helpers.ts";
 import { P, tasksKit, until } from "./tasks-kit.ts";
 
-test("only a stranded managed Node process still in the confirmed checkout is signaled", async () => {
-  const tool = "/devbox/mac/node/bin/node";
-  const dir = "/devbox/work/T1";
-  const row = (pid: number, parent = 1, binary = tool) => `${pid} ${parent} ${process.getuid?.()} Mon Dec 14 23:40:56 2026 ${binary}`;
-  const processes = [row(100), row(101, 2), row(102, 1, "/usr/local/bin/node"), row(103), row(104), row(105, 1, "node"), row(106, 1, "node"), row(107, 1, "node")];
-  const stopped: number[] = [];
-  let replaced = false;
-  await reapEndedNode(dir, tool, async (argv) => {
-    const pid = Number(argv[argv.indexOf("-p") + 1]);
-    const stdout = argv.includes("-A") ? processes.join("\n") : argv.includes("-d")
-      ? `p${pid}\0\nfcwd\0n${pid === 103 ? dir + "0" : dir}/repo\0\n`
-      : processes[pid - 100]!.replace("23:40:56", pid === 104 ? "23:41:00" : "23:40:56");
-    if (pid === 107 && argv.includes("-d")) replaced = true;
-    return { code: 0, stdout, stderr: "" };
-  }, (pid) => stopped.push(pid), (pid) => pid === 102 || pid === 106 || (pid === 107 && replaced) ? "/usr/local/bin/node" : tool);
-  expect(stopped).toEqual([100, 105]);
+const row = (pid: number, parent: number, at: { cwd?: string; file?: string; group?: number }): Program =>
+  ({ pid, parent, group: at.group ?? pid, started: "Mon Dec 14 23:40:56 2026", cwd: at.cwd ?? "/", file: at.file ?? "/usr/bin/tool" });
+
+test("a program is an ended agent's by the folder it runs in and by nothing else holding it", () => {
+  const all = [
+    row(10, 1, { file: "/w/T1/cft/Chrome" }),
+    row(11, 10, {}),
+    row(12, 1, { cwd: "/w/T1/repo" }),
+    row(13, 12, { cwd: "/w/T1/repo/mobile" }),
+    // An editor a person opened on the folder, a job still running, a neighbour's, and one that is in two folders.
+    row(20, 2, { cwd: "/w/T1/repo" }),
+    row(21, 1, { cwd: "/w/T1/repo", group: 21 }),
+    row(22, 21, { cwd: "/w/T1/repo", group: 21 }),
+    row(23, 1, { cwd: "/w/T12/repo" }),
+    row(24, 1, { cwd: "/w/T1/repo", file: "/w/T2/tool" }),
+    row(25, 1, {}),
+  ];
+  const { ours, unsure } = leftBy(all, "/w", "T1", new Set([21]));
+  expect(ours.map((p) => p.pid).sort()).toEqual([10, 11, 12, 13]);
+  expect(unsure.map((p) => p.pid)).toEqual([20, 21, 22, 24]);
+  expect([...foldersOf(all, "/w")].sort()).toEqual(["T1", "T12", "T2"]);
+});
+
+/** Starts a program that detaches: a new session, its parent gone, as a server or a browser does. */
+async function detach(cwd: string, argv: string[]): Promise<number> {
+  const child = Bun.spawn(["/bin/sh", "-c", 'setsid "$@" >/dev/null 2>&1 & echo $!', "sh", ...argv], { cwd, stdout: "pipe" });
+  const pid = Number(await new Response(child.stdout).text());
+  await child.exited;
+  return pid;
+}
+
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** Lists the programs for real once all of `pids` show; what adopts orphans here may not be pid 1. */
+async function listing(managed: ReturnType<typeof host>, pids: number[]): Promise<void> {
+  const adopter = Number(readFileSync(`/proc/${pids[0]}/stat`, "utf8").split(") ").at(-1)!.split(" ")[1]);
+  managed.programs = async () => (await programs()).map((p) => (p.parent === adopter ? { ...p, parent: 1 } : p));
+  for (;;) {
+    const seen = new Set((await programs()).filter((p) => p.cwd).map((p) => p.pid));
+    if (pids.every((pid) => seen.has(pid))) return;
+    await Bun.sleep(100);
+  }
+}
+
+test.skipIf(process.platform !== "linux")("what an ended agent's programs left behind ends with its folder, and what it can't tell is said once", async () => {
+  const mac = testNode();
+  const managed = host(mac.node);
+  const dir = join(managed.root, "T1");
+  const pids: number[] = [];
+  const said: string[] = [];
+  const info = spyOn(console, "info").mockImplementation((line: string) => void said.push(line));
+  const held = () => Bun.spawn(["sleep", "300"], { cwd: join(dir, "repo") });
+  let person: ReturnType<typeof held> | undefined;
+  try {
+    mkdirSync(join(dir, "repo/mobile"), { recursive: true });
+    mkdirSync(join(managed.root, "T2"));
+    copyFileSync(Bun.which("sleep")!, join(dir, "browser"));
+    pids.push(await detach(join(dir, "repo/mobile"), ["sleep", "300"]), await detach("/", [join(dir, "browser"), "300"]), await detach(join(managed.root, "T2"), ["sleep", "300"]));
+    person = held();
+    await listing(managed, [...pids, person.pid]);
+    utimesSync(dir, 1, 1);
+    expect(await managed.prepareEnded(["T1"])).toEqual(["T1"]);
+    expect(pids.map(alive)).toEqual([true, true, true]);
+    await managed.ended("T1");
+    expect(pids.map(alive)).toEqual([false, false, true]);
+    expect(alive(person.pid)).toBe(true);
+    expect(existsSync(dir)).toBe(false);
+    // Its folder is gone: what stayed isn't offered, looked at or logged again.
+    expect(await managed.prepareEnded(["T1"])).toEqual([]);
+    const about = said.filter((line) => line.includes("alone"));
+    expect(about).toHaveLength(1);
+    expect(about[0]).toContain(`${person.pid} `);
+  } finally {
+    info.mockRestore();
+    person?.kill();
+    for (const pid of pids) if (alive(pid)) process.kill(pid, "SIGKILL");
+    mac.done();
+  }
+}, 20_000);
+
+test.skipIf(process.platform !== "linux")("a sweep ends what older tasks left, folder gone or not, and keeps a running task's", async () => {
+  const { hub, clock, link, done } = testHub();
+  const mac = testNode();
+  const pids: number[] = [];
+  try {
+    addMachine(hub, "devbox", { agentsMac: true });
+    const managed = host(mac.node);
+    const task = (title: string, days: number, state: "running" | "done" = "done") => {
+      const at = isoMs(clock.ms - days * 86_400_000);
+      const { taskId } = TaskRecords.create(hub.db.conn, {
+        taskId: "", projectRef: { machineId: "devbox", projectId: "p1" }, workstreamId: "W1", kind: "write", state,
+        title, prompt: "", attempt: 1, createdAt: at, endedAt: state === "done" ? at : undefined,
+      });
+      mkdirSync(join(managed.root, taskId, "repo"), { recursive: true });
+      utimesSync(join(managed.root, taskId), 1, 1);
+      return taskId;
+    };
+    const [browser, server, running, folder] = [task("browser", 15), task("server", 6), task("busy", 15, "running"), task("folder", 20)];
+    for (const id of [browser, server, running]) pids.push(await detach(join(managed.root, id, "repo"), ["sleep", "300"]));
+    await listing(managed, pids);
+    rmSync(join(managed.root, browser), { recursive: true });
+    rmSync(join(managed.root, server), { recursive: true });
+    link.answer = async (_, frame) => ended(mac.node, frame as unknown as NodeAction);
+    await tellEnded(hub);
+    expect(pids.map(alive)).toEqual([false, false, true]);
+    expect(existsSync(join(managed.root, folder))).toBe(false);
+    expect(existsSync(join(managed.root, running))).toBe(true);
+  } finally {
+    for (const pid of pids) if (alive(pid)) process.kill(pid, "SIGKILL");
+    mac.done();
+    done();
+  }
+}, 20_000);
+
+test.skipIf(process.platform !== "darwin")("a folder macOS made with a rule against deleting it goes with its ended task's", async () => {
+  const mac = testNode();
+  const managed = host(mac.node);
+  const dir = join(managed.root, "T1");
+  const support = join(dir, "home/Library/Application Support");
+  try {
+    mkdirSync(support, { recursive: true });
+    expect(Bun.spawnSync(["/bin/chmod", "+a", "group:everyone deny delete", support]).exitCode).toBe(0);
+    utimesSync(dir, 1, 1);
+    await managed.prepareEnded(["T1"]);
+    await managed.ended("T1");
+    expect(existsSync(dir)).toBe(false);
+  } finally {
+    Bun.spawnSync(["/bin/chmod", "-R", "-N", managed.root]);
+    mac.done();
+  }
 });
 
 test.skipIf(process.getuid?.() === 0)("an inaccessible app leaves the protected subtree but not its ended siblings", async () => {

@@ -12,7 +12,6 @@
 // folders age out or go with the build caches while the disk is short (`relieve`); a quiet task gives up only build
 // output it can make again, and only while a build has no room (`freeOutput`, ./output.ts). A
 // step that writes waits for that and is refused under FLOOR (`room`), never left to die on a full disk.
-import { dlopen, FFIType } from "bun:ffi";
 import { createHash } from "node:crypto";
 import {
   closeSync,
@@ -62,6 +61,7 @@ import {
 } from "./protocol.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
 import { type JobSpec, masker, type Rm } from "./job.ts";
+import { endPrograms, foldersOf, leftBy, type Program } from "./leftovers.ts";
 import { clearOutput, emptyLogs, outputOf, REBUILDABLE_CACHES, removeEndedFolder, SIMULATOR_LOGS } from "./output.ts";
 import { BUILD_ROOM, FLOOR, freeBytes, JOB_ENV, LOW_FREE, readHolders } from "./disk.ts";
 
@@ -730,7 +730,10 @@ export class Host {
   xcodeData: string | undefined;
   /** The agents' Mac's home directory, under which REBUILDABLE_CACHES live (only set on the agents' Mac). */
   cacheHome: string | undefined;
-  managedNode?: string;
+  /** The programs running on the Mac (leftovers.ts); only set on the agents' Mac. */
+  programs: (() => Promise<Program[]>) | undefined;
+  /** Programs in an ended agent's folder that may be someone else's, each logged once. */
+  private readonly leftAlone = new Set<string>();
   inspectGradle = inspectMac;
   listOpenFiles = () => inspectMac(["/usr/sbin/lsof", "-nP", "-Fn0"]);
   /** Where a sweep that leaves the disk short of BUILD_ROOM notes what holds it (disk.ts `holdersPath`). */
@@ -1345,8 +1348,7 @@ export class Host {
         if (!busy.has(t) && !this.prunedEnded.has(t)) orphanTasks.push(t);
         continue;
       }
-      if ((usedAt(join(this.root, t)) ?? now) > now - (this.running(t) ? ENDED_JOBS_QUIET : ENDED_QUIET)) continue;
-      names.push(t);
+      if (this.quiet(t, now)) names.push(t);
     }
     const allEnded = [...names, ...orphanTasks];
     if (allEnded.length > 0) {
@@ -1354,6 +1356,7 @@ export class Host {
       if (this.prunedEnded.size > 5000) this.prunedEnded.clear();
       for (const t of allEnded) this.prunedEnded.add(t);
     }
+    if (tasks.length) names.push(...(await this.leftBehind(new Set(tasks), now)).filter((name) => !names.includes(name)));
     for (const name of names) this.ready.add(name);
     if (ciBuilds.length && this.free() < LOW_FREE) {
       for (const name of ciBuilds) {
@@ -1367,13 +1370,66 @@ export class Host {
     return names;
   }
 
-  private async unusedDuringJobs(name: string, dir: string): Promise<boolean> {
-    if (!this.cacheHome || this.desktops.size || this.sims?.held.has(name) || this.phone?.holder?.agent === name) return false;
-    for (const { jobs } of this.jobs.values()) {
-      for (const job of jobs.values()) {
-        if (job.exit === undefined && (job.cleanup || !job.taskRefs || job.taskRefs.includes(name))) return false;
-      }
+  /** Whether no step touched agent `name`'s folder lately. */
+  private quiet(name: string, now: number): boolean {
+    return (usedAt(join(this.root, name)) ?? now) <= now - (this.running(name) ? ENDED_JOBS_QUIET : ENDED_QUIET);
+  }
+
+  /** What else may be an ended task's: quiet folders of tasks the hub didn't name (it names those that ended lately),
+   * and programs still running from a folder that is gone. The hub knows which of them ended. */
+  private async leftBehind(named: Set<string>, now: number): Promise<string[]> {
+    const folders = existsSync(this.root) ? readdirSync(this.root).filter((name) => !named.has(name) && this.quiet(name, now)) : [];
+    const all = await this.runningPrograms();
+    const root = this.realRoot();
+    const programs = [...foldersOf(all, root)].filter((name) => {
+      const { ours, unsure } = leftBy(all, root, name, this.jobGroups());
+      return !existsSync(join(this.root, name)) && (ours.length > 0 || unsure.some((p) => !this.leftAlone.has(programKey(p))));
+    });
+    return [...new Set([...folders, ...programs])].filter((name) => TASK_ID.test(name) && !this.removing.has(name));
+  }
+
+  private realRoot(): string {
+    return existsSync(this.root) ? realpathSync(this.root) : this.root;
+  }
+
+  private async runningPrograms(): Promise<Program[]> {
+    try {
+      return (await this.programs?.()) ?? [];
+    } catch (e) {
+      console.warn(`${new Date().toISOString()} WARN the Mac's programs were not listed {"error":${JSON.stringify(String(e))}}`);
+      return [];
     }
+  }
+
+  /** The process groups of the jobs running now (each its relay's pid). */
+  private jobGroups(): Set<number> {
+    return new Set([...this.jobs.values()].flatMap(({ jobs }) => [...jobs.values()].filter((j) => j.exit === undefined).map((j) => j.pid)));
+  }
+
+  /** Ends the programs ended task `name` left running, detached from their job or older than this node; false if one
+   * wouldn't end. One that may be someone else's stays, and is logged. */
+  private async endLeftovers(name: string): Promise<boolean> {
+    const all = await this.runningPrograms();
+    const { ours, unsure } = leftBy(all, this.realRoot(), name, this.jobGroups());
+    const said = (list: Program[]) => list.map((p) => `${p.pid} ${p.file ?? "?"} since ${p.started}`).join(", ");
+    const fresh = unsure.filter((p) => !this.leftAlone.has(programKey(p)));
+    for (const p of fresh) this.leftAlone.add(programKey(p));
+    if (fresh.length) console.info(`${new Date().toISOString()} INFO the Mac left programs in ended task ${name}'s folder alone, as something else started them: ${said(fresh)}`);
+    if (!ours.length) return true;
+    const ended = await endPrograms(ours, () => this.runningPrograms(), KILL_GRACE);
+    console.info(`${new Date().toISOString()} INFO the Mac ${ended ? "ended" : "couldn't end"} programs ended task ${name} left running: ${said(ours)}`);
+    return ended;
+  }
+
+  /** Whether no running job may be using agent `name`'s folder. */
+  private noJobUses(name: string): boolean {
+    return ![...this.jobs.values()].some(({ jobs }) =>
+      [...jobs.values()].some((job) => job.exit === undefined && (job.cleanup || !job.taskRefs || job.taskRefs.includes(name))),
+    );
+  }
+
+  private async unusedDuringJobs(name: string, dir: string): Promise<boolean> {
+    if (!this.cacheHome || this.desktops.size || this.sims?.held.has(name) || this.phone?.holder?.agent === name || !this.noJobUses(name)) return false;
     const info = await lstat(dir);
     if (!info.isDirectory() || info.uid !== process.getuid?.()) return false;
     const files = (await this.listOpenFiles())?.toLowerCase();
@@ -1392,8 +1448,11 @@ export class Host {
         const dir = join(this.root, name);
         // The hub just confirmed the task ended: jobs of its own still running after ENDED_JOBS_QUIET are leftovers.
         const leftovers = !buildOnly && this.running(name);
-        if ((usedAt(dir) ?? now) > now - (leftovers ? ENDED_JOBS_QUIET : ENDED_QUIET)) return false;
+        const there = existsSync(dir);
+        if (there && !this.quiet(name, now)) return false;
         if (leftovers && !(await this.stopJobs(name))) return false;
+        if (!buildOnly && ((there && !this.noJobUses(name)) || !(await this.endLeftovers(name)))) return false;
+        if (!there) return false;
         const busy = this.busyJobs();
         if (busy.size && (buildOnly || busy.has(name) || !(await this.unusedDuringJobs(name, dir)))) return false;
         for (const path of this.protectedDerivedData(new Set([name]))) {
@@ -1414,7 +1473,6 @@ export class Host {
         }
         this.jobs.delete(name);
         this.sims?.end(name);
-        if (!busy.size && this.managedNode) await reapEndedNode(dir, this.managedNode);
         await removeEndedFolder(dir);
         return true;
       });
@@ -1732,37 +1790,7 @@ function relayOf(pid: number, log: string): boolean {
   return ps.stdout.toString().includes(log);
 }
 
-const loadPidPath = () => dlopen("/usr/lib/libproc.dylib", {
-  proc_pidpath: { args: [FFIType.i32, FFIType.ptr, FFIType.u32], returns: FFIType.i32 },
-}).symbols.proc_pidpath;
-let pidPath: ReturnType<typeof loadPidPath> | undefined;
-
-function darwinExecutable(pid: number): string | undefined {
-  pidPath ??= loadPidPath();
-  const path = Buffer.alloc(4096);
-  const length = pidPath(pid, path, path.length);
-  return length > 0 ? path.toString("utf8", 0, length) : undefined;
-}
-
-export async function reapEndedNode(dir: string, binary: string, inspect = run, terminate: (pid: number) => void = (pid) => process.kill(pid, "SIGTERM"), executable = darwinExecutable): Promise<void> {
-  const columns = "pid=,ppid=,uid=,lstart=,comm=";
-  const rows = await inspect(["/bin/ps", "-A", "-o", columns]);
-  if (rows.code || rows.stderr) return;
-  for (const line of rows.stdout.split("\n")) {
-    const [id, parent, uid] = line.trim().split(/\s+/);
-    const pid = Number(id);
-    if (!Number.isSafeInteger(pid) || pid <= 1 || parent !== "1" || Number(uid) !== process.getuid?.() || executable(pid) !== binary) continue;
-    const cwd = await inspect(["/usr/sbin/lsof", "-a", "-p", String(pid), "-d", "cwd", "-Fn0"]);
-    if (cwd.code || cwd.stderr || !cwd.stdout.split("\0").includes(`n${join(dir, "repo")}`)) continue;
-    const current = await inspect(["/bin/ps", "-p", String(pid), "-o", columns]);
-    if (current.code || current.stderr || current.stdout.trim().split(/\s+/).join(" ") !== line.trim().split(/\s+/).join(" ") || executable(pid) !== binary) continue;
-    try {
-      terminate(pid);
-    } catch (error) {
-      if (errnoName(error) !== "ESRCH") throw error;
-    }
-  }
-}
+const programKey = (p: Program) => `${p.pid} ${p.started}`;
 
 /** A name fleetd gives an agent's folder: a task's id, or a session's. Only such a folder without `.used` is fleetd's. */
 const OURS = /^(T[1-9][0-9]*|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
