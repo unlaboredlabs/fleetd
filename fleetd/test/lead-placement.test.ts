@@ -4,6 +4,7 @@
 // never move back, deliver mid-move messages exactly once, and stop displaced threads on reconnect.
 import { describe, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
+import { MIGRATIONS } from "../src/gen/migrations.ts";
 import { approvals } from "../src/hub/approvals/index.ts";
 import { answerPrompt, onThreadEvent } from "../src/hub/approvals/permissions.ts";
 import { runsOn as browserRunsOn } from "../src/hub/browser/live.ts";
@@ -53,6 +54,10 @@ const sha256Hex = (bytes: Uint8Array) => createHash("sha256").update(bytes).dige
 
 describe("hub cross-machine failover, turn-end sync, mid-move single answer, and machine removal", () => {
   const ALL_CAPS = [CAP_REPOS, CAP_FOLDER_MAKE, CAP_LAUNCH_AHEAD, CAP_SESSION_COPY, CAP_SESSION_RESTORE, CAP_FOLDER_COPY, CAP_FOLDER_RESTORE, CAP_ISOLATED, CAP_SKILLS, CAP_CODEX, CAP_SYSTEM_PROMPT];
+
+  /** What the update does once to the copies saved before it. */
+  const settleCopies = (k: { hub: { db: { conn: { exec(sql: string): unknown } } } }) =>
+    k.hub.db.conn.exec(MIGRATIONS.find((m) => m.name.endsWith("_lead_copies_of_their_own"))!.sql);
 
   async function setupTwoNodes() {
     const k = kit();
@@ -473,7 +478,7 @@ describe("hub cross-machine failover, turn-end sync, mid-move single answer, and
     expect(launch.prompt).toContain("Noted: heron.");
   });
 
-  for (const late of ["", ", nor with a copy of it that lands after the restart"]) test(`a restarted lead whose new conversation was never copied doesn't move with the one before${late}; the failed copy is logged with its cause`, async () => {
+  for (const late of ["", ", nor with a copy of it that lands after the restart", ", nor when it restarted before the update and its start isn't among the events"]) test(`a restarted lead whose new conversation was never copied doesn't move with the one before${late}; the failed copy is logged with its cause`, async () => {
     const k = await setupTwoNodes();
     const admin = key("admin", { human: true });
     const added = await k.ok(admin, "project_add", { create: true, title: "Notes", gitInit: false });
@@ -484,12 +489,17 @@ describe("hub cross-machine failover, turn-end sync, mid-move single answer, and
     expect(readTranscriptCopy(k.hub, bot)?.length).toBeGreaterThan(0);
     k.clock.ms += 1_000;
     const landing = Promise.withResolvers<void>();
-    if (late) k.alpha.copyAfter = landing.promise;
+    if (late.includes("lands")) k.alpha.copyAfter = landing.promise;
     k.alpha.transcript = new Uint8Array([...k.alpha.transcript, ...new TextEncoder().encode('{"type":"user","message":"And pear."}\n')]);
-    const copied = late ? syncAfterTurn(k.hub, bot, { machineId: "alpha", threadId: before.threadId }) : undefined;
+    const copied = late.includes("lands") ? syncAfterTurn(k.hub, bot, { machineId: "alpha", threadId: before.threadId }) : undefined;
     const started = await area.restart(bot);
     landing.resolve();
     await copied;
+    if (late.includes("update")) {
+      k.hub.db.conn.query("INSERT INTO lead_transcript_copies VALUES (?, ?, ?, 'alpha', 1, 1, '', 1)").run(bot.machineId, bot.projectId, before.threadId);
+      k.hub.db.conn.run("DELETE FROM events WHERE type = 'lead.started'");
+      settleCopies(k);
+    }
     chat(k.hub).add(bot, { author: "human", text: "The code word is heron.", delivery: "turn" });
     chat(k.hub).add(bot, { author: "lead", text: "Noted: heron." });
     k.alpha.copyFails = "failed to read transcript";
@@ -537,6 +547,7 @@ describe("hub cross-machine failover, turn-end sync, mid-move single answer, and
     k.clock.ms += 31 * 86_400_000;
     events(k.hub).append({ at: AT, type: "thread.completed", machineId: "beta", summary: "Another's turn" });
     expect(k.hub.db.conn.query("SELECT 1 FROM events WHERE type = 'lead.started'").get()).toBeNull();
+    if (label.includes("noted")) settleCopies(k);
     k.alpha.calls.length = 0;
     k.beta.disconnect();
     k.clock.ms += LEAD_MOVE_AFTER_MS;
