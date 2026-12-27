@@ -409,6 +409,7 @@ export class UsageState {
           if (prior?.resumedAt !== undefined && prior.class === limit.class && prior.model === limit.model &&
               (prior.reset === undefined || atMs < prior.reset) && atMs - (started ?? prior.resumedAt) <= QUICK_REFUSAL_MS) {
             repeats = prior.repeats + 1;
+            if (prior.reset !== undefined) limit.resumeAt ??= isoMs(prior.reset);
           }
           const reset = limit.resumeAt === undefined ? undefined : parseMs(limit.resumeAt);
           (m.proxyRetries ??= []).push({ threadId, class: limit.class, model: limit.model, reset, repeats });
@@ -442,6 +443,8 @@ export class UsageState {
         }
         const parked = parkedOf(event);
         if (owner && parked) {
+          // A repeat may have kept a reset that only the previous event named.
+          if (limit.resumeAt !== undefined) parked.resumeAt = limit.resumeAt;
           const key = keyOf(thread);
           const p: ParkedThread = {
             thread,
@@ -669,13 +672,14 @@ export class UsageState {
       } else if (b?.checkAt !== undefined) {
         const p = b.probe;
         const through = p !== undefined && gotThrough(p);
-        let parked = this.readyOn(machineId, nowMs);
-        // A different session may have pushed the login's next probe past this session's reset.
-        if (!at(b.checkAt)) {
-          const reset = parked.filter(t => t.parked.proxy && at(t.parked.resumeAt));
-          if (!reset.length) continue;
-          if (!through) parked = reset;
+        const parked = this.readyOn(machineId, nowMs);
+        // A session at its own reset can try the login even while an earlier probe is running.
+        const reset = parked.filter(t => t.parked.proxy && at(t.parked.resumeAt));
+        if (reset.length && !through) {
+          out.push({ machineId, threads: reset, breakerCleared: false, check: true });
+          continue;
         }
+        if (!reset.length && !at(b.checkAt)) continue;
         if (!through && !parked.length && this.parkedOn(machineId).length) continue;
         const inFlight =
           p && !p.completed && !p.limited && nowMs < p.atMs + PROBE_WAIT_MS && !parked.some((t) => t.thread.threadId === p.threadId)

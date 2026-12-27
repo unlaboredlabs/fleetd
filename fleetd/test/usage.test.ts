@@ -299,7 +299,7 @@ describe("the service", () => {
     }
   });
 
-  test("a session's reset comes before the next check of a longer login pause", async () => {
+  test.each(["limited", "running"])("a session resumes at its reset while the login check is %s", async (status) => {
     const { fake, u } = service();
     fake.proxyLimit("lead", T0 + 90_000);
     fake.success("w1");
@@ -310,10 +310,27 @@ describe("the service", () => {
     await u.drain();
     await fake.advance(60_000);
     expect(fake.sent).toEqual(["lead", "r1"]);
-    fake.proxyLimit("r1", T0 + HOUR);
+    if (status === "running") fake.turn(fake.ms, "thread.started", "r1");
+    else fake.proxyLimit("r1", T0 + HOUR);
     await u.drain();
     await fake.advance(29_000);
     expect(fake.sent).toEqual(["lead", "r1", "lead"]);
+  });
+
+  test.each(["usage_limit", "rate_limit"])("a repeated %s without a reset keeps the previous deadline", async (cls) => {
+    const { fake, u } = service();
+    fake.proxyLimit("w1", T0 + 90_000, cls);
+    fake.success("w2");
+    await u.drain();
+    fake.turn(fake.ms, "thread.started", "w1");
+    await fake.advance(1000);
+    fake.limited(fake.ms, "w1", cls, undefined, "claude-opus-5-5");
+    await u.drain();
+    await fake.advance(88_999);
+    expect(fake.sent).toEqual(["w1"]);
+    await fake.advance(1);
+    expect(fake.sent).toEqual(["w1", "w1"]);
+    expect(fake.last("usage.resumed")?.data).toMatchObject({ by: "reset" });
   });
 
   test("a large account move records every delivered limit across size-bounded resume events", async () => {
