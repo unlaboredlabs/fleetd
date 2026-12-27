@@ -188,3 +188,21 @@ test("a write the database's row rule refuses is the answer for what isn't there
   );
   expect(answer).toMatchObject({ value: { code: "not_found", message: "No bot cut-bot on m1." } });
 });
+
+test("a call whose key is another person's by the time it runs starts over as them: nothing is read or written as the one before", async () => {
+  const nowBob = async (tx: Tx) => (await tx`select 1`, BOB);
+  const hides: AnyTool = async ({ tx }: { tx: Tx }) => (await tx`select current_setting('fleetd.hidden')::jsonb ? ${`m1/${LIMITED.projectId}`} as hidden`)[0];
+  const watched = everyTool(hides);
+  // Without observers a read runs beside its key's check, and is undone.
+  for (const on of [watched, { ...watched, registry: { ...watched.registry, observers: new Map() } } as Service]) {
+    for (const name of ["decisions_record", "decisions_search", "decisions_list"]) {
+      const at = NAMING.get(name)![0]!;
+      if (!ANSWERS_ITSELF.has(name)) expect((await call(on, ANN, name, naming(name, at, LIMITED), nowBob)).answer).toMatchObject({ isError: true, value: { message: `No bot ${LIMITED.projectId} on m1.` } });
+      expect((await call(on, ANN, name, naming(name, at, OPEN), nowBob)).answer).toEqual({ isError: false, value: { hidden: true } });
+      expect((await call(on, ANN, name, naming(name, at, OPEN))).answer).toEqual({ isError: false, value: { hidden: false } });
+    }
+  }
+  const outside = await call(everyTool(OUTSIDE), ANN, "decisions_record", naming("decisions_record", ["scope", "projectRef"], OPEN), nowBob);
+  expect(outside.ran).toEqual(["plan", "tool"]);
+  expect(outside.looks).toEqual([BOB, BOB].map(({ person }) => ({ kind: "person", person: person!.personId })));
+});

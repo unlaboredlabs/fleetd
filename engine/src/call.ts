@@ -209,6 +209,13 @@ class NoSuchBot extends Error {
   }
 }
 
+/** The key a call came with is another person's by now (a socket signed in anew while it waited): it starts over as them. */
+class AnotherViewer extends Error {
+  constructor(readonly caller: Caller) {
+    super("the call's key belongs to somebody else");
+  }
+}
+
 /** The database's refusal to write a row of a bot the viewer doesn't see. */
 const hiddenWrite = (error: unknown): boolean => (error as { errno?: unknown } | null)?.errno === "42501" && error instanceof Error && error.message.includes("row-level security");
 
@@ -216,14 +223,17 @@ const hiddenWrite = (error: unknown): boolean => (error as { errno?: unknown } |
  * The tool's answer or its refusal; undefined for a tool that isn't served. Its transactions that hold their
  * connection long name the tool in the log (src/db.ts `forTool`).
  */
-export const callTool = (
+export function callTool(
   service: Service,
   team: string,
   caller: Caller,
   name: string,
   input: unknown,
   options?: CallOptions,
-): Promise<{ value: unknown; isError: boolean; unauthorized?: true } | undefined> => forTool(name, () => viewing(askedBy(caller, service.registry.tools.get(name)), () => called(service, team, caller, name, input, options)));
+): Promise<{ value: unknown; isError: boolean; unauthorized?: true } | undefined> {
+  const as = (who: Caller) => viewing(askedBy(who, service.registry.tools.get(name)), () => called(service, team, who, name, input, options));
+  return forTool(name, () => as(caller).catch((error: unknown) => (error instanceof AnotherViewer ? as(error.caller) : Promise.reject(error))));
+}
 
 async function called(
   service: Service,
@@ -267,9 +277,12 @@ async function called(
     plans = made;
     return made;
   };
+  // Nothing the transaction read or wrote as one viewer is used for another: it is undone, and the call starts over.
   const verifyInTx = async (tx: Tx): Promise<Caller> => {
     try {
-      return await (options!.verify as (tx: Tx) => Promise<Caller>)(tx);
+      const fresh = await (options!.verify as (tx: Tx) => Promise<Caller>)(tx);
+      if (viewerText(byKey(fresh)) !== viewerText(byKey(caller))) throw new AnotherViewer(fresh);
+      return fresh;
     } catch (error) {
       if (error instanceof ToolError) throw new KeyRefused(error);
       throw error;
@@ -357,7 +370,7 @@ async function called(
           const [verifiedRes, savedRes, absentRes, workRes] = await Promise.allSettled([verifiedP, savedP, absentP, runWork()]);
           if (verifiedRes.status === "rejected") {
             // If the handler aborted the transaction before verify ran, return the handler's own error, not verify's 25P02.
-            if (!(verifiedRes.reason instanceof KeyRefused) && isTxAborted(verifiedRes.reason) && workRes.status === "rejected") {
+            if (!(verifiedRes.reason instanceof KeyRefused || verifiedRes.reason instanceof AnotherViewer) && isTxAborted(verifiedRes.reason) && workRes.status === "rejected") {
               throw workRes.reason;
             }
             throw verifiedRes.reason;
@@ -395,6 +408,7 @@ async function called(
     });
     return { value: answered(value ?? null), isError: false };
   } catch (error) {
+    if (error instanceof AnotherViewer) throw error;
     if (error instanceof KeyRefused) return refused(error.refusal, true);
     if (error instanceof NoSuchBot) return refused(isHuman(caller) ? error.refusal.forPerson() : error.refusal);
     if (hiddenWrite(error)) {
