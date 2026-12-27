@@ -241,8 +241,10 @@ BEGIN
      $r$(EXISTS (SELECT 1 FROM tasks p WHERE ((p.team_id = {table}.team_id) AND (p.n = {table}.task_n))))$r$),
     ('metric_changes metric_escapes metric_findings metric_pipeline metric_review_changes metric_reviews
       review_blocked review_councils review_escalations review_followups review_panels review_patch_ids
-      review_rebases review_rounds review_stalls review_tasks train_findings_unsent train_regens train_reruns',
+      review_rebases review_rounds review_stalls train_findings_unsent train_regens train_reruns',
      $r$(EXISTS (SELECT 1 FROM changes p WHERE ((p.team_id = {table}.team_id) AND (p.n = fleetd_number({table}.change_id)))))$r$),
+    ('review_tasks',
+     $r$((EXISTS (SELECT 1 FROM tasks p WHERE ((p.team_id = {table}.team_id) AND (p.n = fleetd_number({table}.task_id))))) OR (EXISTS (SELECT 1 FROM changes p WHERE ((p.team_id = {table}.team_id) AND (p.n = fleetd_number({table}.change_id))))))$r$),
     ('train_waits',
      $r$CASE WHEN (fleetd_number(change_id) IS NULL) THEN (({hidden} ? ('repo:'::text || lower(repo))) IS NOT TRUE) ELSE (EXISTS (SELECT 1 FROM changes p WHERE ((p.team_id = {table}.team_id) AND (p.n = fleetd_number({table}.change_id))))) END$r$),
     ('train_change_bases',
@@ -262,7 +264,7 @@ BEGIN
     ('share_link_codes share_link_keeps',
      $r$(EXISTS (SELECT 1 FROM share_links p WHERE ((p.team_id = {table}.team_id) AND (p.name = {table}.name))))$r$),
     ('vault_deliveries',
-     $r$(EXISTS (SELECT 1 FROM vault_items p WHERE ((p.team_id = {table}.team_id) AND (p.item_id = {table}.item_id))))$r$),
+     $r$CASE split_part(target, ':'::text, 1) WHEN 'project'::text THEN (({hidden} ? substr(target, 9)) IS NOT TRUE) WHEN 'order'::text THEN (({hidden} ? split_part(substr(target, 7), '/'::text, 1)) IS NOT TRUE) WHEN 'carried'::text THEN (({hidden} ? substr(target, 9)) IS NOT TRUE) ELSE (EXISTS (SELECT 1 FROM vault_items p WHERE ((p.team_id = {table}.team_id) AND (p.item_id = {table}.item_id)))) END$r$),
     ('usage_review_runs usage_run_spans usage_runs_new',
      $r$(EXISTS (SELECT 1 FROM time_spans p WHERE ((p.team_id = {table}.team_id) AND (p.id = {table}.span_id))))$r$)
   ) AS v(tables, r), regexp_split_to_table(tables, '\s+') AS name;

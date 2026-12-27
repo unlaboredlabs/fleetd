@@ -56,6 +56,8 @@ export async function applyMigrations(url: string, migrations: readonly Migratio
   try {
     // Two hosts deploying at once: the second waits here, then finds nothing left. The lock ends with the session.
     await db`select pg_advisory_lock(hashtext(${lock}))`;
+    // A migration changes the rows of every bot, a limited one's too: it has no viewer to say which are hidden.
+    await db`select set_config('fleetd.hidden', '{}', false)`;
     await db.unsafe("CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())");
     const applied = new Map<string, string>();
     for (const row of await db<{ name: string; sha256: string }[]>`select name, sha256 from schema_migrations`) applied.set(row.name, row.sha256);

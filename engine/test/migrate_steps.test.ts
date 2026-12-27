@@ -62,3 +62,12 @@ test("its steps run outside a transaction, again after a try that stopped, and i
   // Applied: nothing runs again.
   expect(await applyMigrations(db.adminUrl, [migration])).toEqual([]);
 });
+
+test("a migration sees every bot's rows, in one transaction or in steps", async () => {
+  const says = "CREATE TABLE says_NAME AS SELECT current_setting('fleetd.hidden') AS hidden;";
+  await applyMigrations(db.adminUrl, [
+    { name: "209901010001_frame_says", sql: says.replace("NAME", "once") },
+    { name: "209901010002_frame_says_steps", sql: `-- fleetd-migrate: steps\n-- step\n${says.replace("NAME", "steps")}\n` },
+  ]);
+  expect(await db.admin`select hidden from says_once union all select hidden from says_steps`).toEqual([{ hidden: "{}" }, { hidden: "{}" }]);
+});

@@ -151,9 +151,11 @@ export const RULES: Record<string, RowRule> = {
   task_unreachable: through("tasks", { n: "$task_n" }),
   ...each(
     `metric_changes metric_escapes metric_findings metric_pipeline metric_review_changes metric_reviews review_blocked review_councils review_escalations
-     review_followups review_panels review_patch_ids review_rebases review_rounds review_stalls review_tasks train_findings_unsent train_regens train_reruns`,
+     review_followups review_panels review_patch_ids review_rebases review_rounds review_stalls train_findings_unsent train_regens train_reruns`,
     changesOf,
   ),
+  // Who sees an agent sees that it reviews.
+  review_tasks: either(agentsOf, changesOf),
   // What a change waits for, or what its repository does, under a key of its own.
   train_waits: seen("through", (table) => `CASE WHEN (fleetd_number(change_id) IS NULL) THEN ${repo().sql(table)} ELSE ${changesOf.sql(table)} END`),
   train_change_bases: through("changes", { n: "$change_n" }),
@@ -164,7 +166,12 @@ export const RULES: Record<string, RowRule> = {
   browser_relays: through("session_places", { place_id: "$place_id" }),
   ...each("queued_writes task_box_work task_stalls task_unowned time_wakes wakes", threadsOf),
   ...each("share_link_codes share_link_keeps", through("share_links", { name: "$name" })),
-  vault_deliveries: through("vault_items", { item_id: "$item_id" }),
+  // What a computer holds of a variable, by whose file it is in: it may be on record after its item is gone, or be none.
+  vault_deliveries: by(
+    "split_part(target, ':'::text, 1)",
+    { project: place("substr(target, 9)"), order: place("split_part(substr(target, 7), '/'::text, 1)"), carried: botIn("substr(target, 9)") },
+    through("vault_items", { item_id: "$item_id" }),
+  ),
   ...each("usage_review_runs usage_run_spans usage_runs_new", through("time_spans", { id: "$span_id" })),
 
   ...each("bot_limits bot_people", team("the limits themselves, which the condition of every other table is worked out from")),
