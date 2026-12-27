@@ -2,8 +2,9 @@
 // report or file of another bot of the same workspace, as a hand-off between their leads points to it
 // (`artifact:<bot>/<name>`, or the file's own id `F12`). Only the team's own rows: another team's bot or file is never
 // found, by row security. A bot is readable from another when it is shown (not archived, not a checkout another bot
-// holds) and every person who reads the reader's machine reads its machine too (`peopleSee`). Each such read is a
-// line of the workspace's audit log, `bot.read`.
+// holds) and every person who reads the reader's machine reads its machine too (`peopleSee`). One hidden from whoever is
+// looking (src/viewer.ts) is answered as one that doesn't exist, by its name and its id alike. Each such read is a line
+// of the workspace's audit log, `bot.read`.
 import type { ProjectRef } from "fleetd/contracts";
 import { slugOr } from "fleetd/hub/projects/adding";
 import type { LeadCaller } from "fleetd/hub/lead_calls/types";
@@ -11,8 +12,10 @@ import type { Clock } from "fleetd/shared/clock";
 import { ToolError } from "fleetd/shared/errors";
 import type { Tx } from "../area.ts";
 import { audit } from "../audit/record.ts";
+import { hiddenHere, sees } from "../hidden.ts";
 import { peopleSee } from "../keys/index.ts";
 import { kept, projectTitle, shownTitles } from "../projects/store.ts";
+import { botKey } from "../viewer.ts";
 
 export type Bot = ProjectRef & { title: string };
 
@@ -27,20 +30,24 @@ export function splitRef(ref: string): { bot?: string; name: string } {
 const noAccess = (title: string) =>
   new ToolError("forbidden", `${title} is archived, or its people can't see it from this bot: its items aren't readable here.`, "Ask its lead with project_message to send what you need.");
 
+const noBot = (name: string) => new ToolError("not_found", `No bot ${name} in this workspace.`, NAME_IT);
+const NAME_IT = "Name it by its id, from factory_status.";
+
 /** The bot `name` names in this workspace, by its id or its title as lowercase hyphen-words (`acme-tools`). */
 export async function botNamed(tx: Tx, name: string): Promise<Bot> {
-  const all = await shownTitles(tx);
+  const hidden = await hiddenHere(tx);
+  const all = (await shownTitles(tx)).filter((p) => !hidden.bots.has(botKey(p)));
   const byId = all.filter((p) => p.projectId === name);
   const found = byId.length > 0 ? byId : all.filter((p) => slugOr(p.title ?? "", "") === name.toLowerCase());
-  const fix = "Name it by its id, from factory_status.";
-  if (found.length === 0) throw new ToolError("not_found", `No bot ${name} in this workspace.`, fix);
-  if (found.length > 1) throw new ToolError("invalid", `${found.length} bots are called ${name}.`, fix);
+  if (found.length === 0) throw noBot(name);
+  if (found.length > 1) throw new ToolError("invalid", `${found.length} bots are called ${name}.`, NAME_IT);
   const p = found[0] as Bot;
   return { machineId: p.machineId, projectId: p.projectId, title: p.title ?? p.projectId };
 }
 
 /** Refuses `source` to a reader of bot `reader` unless it is shown and its people may see it from there. */
 export async function mayRead(tx: Tx, reader: ProjectRef, source: ProjectRef): Promise<Bot> {
+  if (!(await sees(tx, source))) throw noBot(source.projectId);
   const title = (await projectTitle(tx, source)) ?? source.projectId;
   const shown = (await shownTitles(tx)).some((p) => same(p, source));
   if (!shown || (await kept(tx, source))?.archivedAt !== undefined || !(await peopleSee(tx, reader.machineId, source.machineId))) throw noAccess(title);
