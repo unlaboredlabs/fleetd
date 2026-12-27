@@ -14,6 +14,12 @@ export const NOTHING: Hidden = { text: "{}", bots: new Set() };
 /** What `fleetd_hidden` answered. */
 export const hiddenOf = (text: string): Hidden => (text === NOTHING.text ? NOTHING : { text, bots: new Set(Object.keys(JSON.parse(text) as object)) });
 
+/** Whether a hidden bot works or worked in `r`'s own folder too: a sum of the work in it is then kept from the viewer. */
+export const sharesFolder = (hidden: Hidden, r: ProjectRef): boolean => {
+  const computers = (JSON.parse(hidden.text) as Record<string, Record<string, boolean> | undefined>)[`~${r.projectId}`];
+  return computers !== undefined && computers[r.machineId] !== true;
+};
+
 /** The bots hidden from this transaction's viewer. */
 export async function hiddenHere(tx: Tx): Promise<Hidden> {
   // Sent at once, so what a caller sends after it stays after it (src/call.ts holds a savepoint there).

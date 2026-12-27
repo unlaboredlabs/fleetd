@@ -70,6 +70,7 @@ import {
 import { ToolError } from "fleetd/shared/errors";
 import { allows, allowsEverywhere, type Caller, perInstance, requireRole, together, type Tx } from "../../area.ts";
 import { IDLE_IN_TRANSACTION_MS } from "../../db.ts";
+import { hiddenHere, NOTHING, sharesFolder } from "../../hidden.ts";
 import { andWhere, type CmdLeanRow, projectCommands, projectSummary, scopeBreakdownSummary, scopeConditions, scopeInsightsSummary } from "./hours.ts";
 import { reviewedChanges, taskById, taskSessions, taskTitles, workstreamMachine } from "./others.ts";
 import { DAY, type Filter, headUtf16, labelIdsOf, type Meta, num, read, readMeta, retentionAndBytes, retentionDays, rollupTotals } from "./store.ts";
@@ -884,6 +885,21 @@ function fastCiChecks(rows: readonly CiLeanRow[], pathSegs: [string, CiSegments]
 const profileTotals = (rows: readonly { profile: string; agent: number | string; model: number | string; tokens: number | string }[]): ProfileTotal[] =>
   profilesOut(new Map(rows.map((p) => [p.profile, [Number(p.agent), Number(p.model), Math.round(Number(p.tokens))]])));
 
+/**
+ * How far this viewer may be answered from the sums of whole days, where they don't see every bot. A day's sums of a
+ * folder that bots share are kept from them, and its spans are not: so the days that still have spans are counted from
+ * those, and the list of commands says the same. `own` is whether a bot's own sums say all of it.
+ */
+async function summed(tx: Tx, scope: TimeScope): Promise<{ own: boolean; until: number }> {
+  const hidden = await hiddenHere(tx);
+  const all = { own: true, until: Number.POSITIVE_INFINITY };
+  if (hidden === NOTHING) return all;
+  const bot = scope.kind === "project" || scope.kind === "lead" ? scope.projectRef : undefined;
+  if (bot && !sharesFolder(hidden, bot)) return all;
+  const [oldest] = await tx<{ hour: string | null }[]>`select min(hour) as hour from time_hours`;
+  return { own: !bot, until: oldest?.hour == null ? all.until : Math.floor(Number(oldest.hour) / 24) * DAY };
+}
+
 async function fastBreakdown(
   tx: Tx,
   scope: TimeScope,
@@ -898,15 +914,16 @@ async function fastBreakdown(
   if (!sc) return undefined;
   const [scopeSql, scopeArgs] = sc;
   const [openSql, openArgs] = fastScopeClause(scope, role, 4)!;
-  const whole = wholeDays(scope, role, since, until);
+  const sums = await summed(tx, scope);
+  const whole = wholeDays(scope, role, since, Math.min(until, sums.until));
   const rScope = rollupScope(scope);
-  const cmpWhole = cmp ? wholeDays(scope, role, cmp[0], cmp[1]) : undefined;
-  const project = scope.kind === "project" && role === undefined ? scope.projectRef : undefined;
+  const cmpWhole = cmp && wholeDays(scope, role, cmp[0], Math.min(cmp[1], sums.until));
+  const project = scope.kind === "project" && role === undefined && sums.own ? scope.projectRef : undefined;
   const effectiveRole = scope.kind === "lead" ? (role === undefined || role === "lead" ? "lead" : role) : role;
 
   const [scopeSum, cmpScopeSum, rollupRows, cmpRollupRows, openWholeRows, cmpOpenWholeRows, orders, cmpOrders, settings] = await together(
-    scopeBreakdownSummary(tx, scope, role, since, until, whole, MAX_ROWS),
-    cmp ? scopeBreakdownSummary(tx, scope, role, cmp[0], cmp[1], cmpWhole) : Promise.resolve(undefined),
+    sums.own ? scopeBreakdownSummary(tx, scope, role, since, until, whole, MAX_ROWS) : Promise.resolve(undefined),
+    cmp && sums.own ? scopeBreakdownSummary(tx, scope, role, cmp[0], cmp[1], cmpWhole) : Promise.resolve(undefined),
     rScope && whole ? rollupTotals(tx, rScope[0], rScope[1], whole[0] / DAY, whole[1] / DAY) : Promise.resolve([]),
     cmp && rScope && cmpWhole ? rollupTotals(tx, rScope[0], rScope[1], cmpWhole[0] / DAY, cmpWhole[1] / DAY) : Promise.resolve([]),
     rScope && whole ? openWholeTotalsQuery(tx, whole[0], whole[1], until, openSql, openArgs) : Promise.resolve([]),
@@ -1409,9 +1426,10 @@ async function fastInsights(
     );
 
   // The kept summaries hold every role together: one role's findings come from its commands.
+  const kept = role === undefined && (await summed(tx, scope)).own;
   const [curSummary, cmpSummary] = await together(
-    role === undefined ? scopeInsightsSummary(tx, scope, since, until, MAX_ROWS) : Promise.resolve(undefined),
-    cmp && role === undefined ? scopeInsightsSummary(tx, scope, cmp[0], cmp[1], MAX_ROWS) : Promise.resolve(undefined),
+    kept ? scopeInsightsSummary(tx, scope, since, until, MAX_ROWS) : Promise.resolve(undefined),
+    cmp && kept ? scopeInsightsSummary(tx, scope, cmp[0], cmp[1], MAX_ROWS) : Promise.resolve(undefined),
   );
 
   let curCandidates: InsightCandidate[];

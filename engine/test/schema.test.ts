@@ -23,7 +23,7 @@ test("the service reads and writes the rows of the team it names, and none witho
     const project = (tx: SQL) => tx`insert into projects (machine_id, project_id, search, last_activity_at, data) values ('m1', 'p1', 'p1', now(), '{}')`;
     await expect(service.begin(project)).rejects.toThrow();
     await service.begin(async (tx) => {
-      await tx`select set_config('fleetd.team', ${team!.id}, true)`;
+      await tx`select set_config('fleetd.team', ${team!.id}, true), set_config('fleetd.hidden', '{}', true)`;
       await project(tx);
       expect((await tx`select 1 from projects`).length).toBe(1);
     });

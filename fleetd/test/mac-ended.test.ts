@@ -1,5 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hub } from "../src/hub/api/hub.ts";
@@ -11,7 +12,7 @@ import { isoMs } from "../src/hub/store/time.ts";
 import { Tasks } from "../src/hub/tasks/index.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
 import { ended, host } from "../src/node/mac_tool/index.ts";
-import { ENDED_QUIET, Host, USED_GRACE } from "../src/node/mac_tool/host.ts";
+import { ENDED_QUIET, Host, REFUSED_AGAIN, USED_GRACE } from "../src/node/mac_tool/host.ts";
 import { foldersOf, inUse, leftBy, type Program, programs } from "../src/node/mac_tool/leftovers.ts";
 import type { NodeAction } from "../src/shared/node_link.ts";
 import { testNode } from "./node_helpers.ts";
@@ -322,16 +323,18 @@ for (const how of ["recorded", "named after it", "recorded, and the folder's rem
       }
       const other = managed.agent(caller("T2"));
       await managed.step(other, { step: "run", args: ["sleep 30"], env: [], background: true });
-      const sweep = async () => {
+      const sweep = async (now = Date.now()) => {
         utimesSync(dir, 1, 1);
-        for (const name of await managed.prepareEnded([], Date.now(), [], true)) if (name === "T1") await managed.ended(name);
+        for (const name of await managed.prepareEnded([], now, [], true)) if (name === "T1") await managed.ended(name, now);
         return [join(dir, "repo"), build, dir].map((path) => existsSync(path));
       };
       expect(await sweep()).toEqual([false, true, true]);
       if (existsSync(app)) chmodSync(app, 0o755);
       await managed.step(other, { step: "kill", job: 1 });
       await until(() => managed.busyJobs().size === 0);
-      expect(await sweep()).toEqual([false, false, false]);
+      // A folder that was refused waits its day; its build doesn't.
+      if (how.includes("halfway")) expect(await sweep()).toEqual([false, false, true]);
+      expect(await sweep(Date.now() + (how.includes("halfway") ? REFUSED_AGAIN : 0))).toEqual([false, false, false]);
     } finally {
       if (existsSync(app)) chmodSync(app, 0o755);
       managed.stop();
@@ -404,7 +407,9 @@ test.skipIf(process.platform !== "darwin")("a folder macOS made with a rule agai
   }
 });
 
-test.skipIf(process.getuid?.() === 0)("an inaccessible app leaves the protected subtree but not its ended siblings", async () => {
+test.skipIf(process.getuid?.() === 0)("an inaccessible app leaves the protected subtree but not its ended siblings, and is said once", async () => {
+  const said: string[] = [];
+  const warn = spyOn(console, "warn").mockImplementation((line: string) => void said.push(line));
   const mac = testNode();
   const managed = host(mac.node);
   const owner = join(managed.root, "T1");
@@ -417,13 +422,70 @@ test.skipIf(process.getuid?.() === 0)("an inaccessible app leaves the protected 
     mkdirSync(build);
     writeFileSync(join(build, "build"), "ended");
     utimesSync(owner, 1, 1);
-    await managed.prepareEnded(["T1"]);
-    await managed.ended("T1");
+    const now = Date.now();
+    for (const at of [now, now + 3_600_000]) {
+      expect(await managed.prepareEnded(["T1"], at)).toEqual(["T1"]);
+      await managed.ended("T1", at);
+    }
     expect(existsSync(app)).toBe(true);
     expect(statSync(app).mode & 0o777).toBe(0);
     expect(existsSync(build)).toBe(false);
+    expect(said).toHaveLength(1);
+    expect(said[0]).toMatch(/ended task T1's folder.*; it tries again once a day: .*EACCES/);
   } finally {
+    warn.mockRestore();
     if (existsSync(app)) chmodSync(app, 0o755);
+    mac.done();
+  }
+});
+
+test.skipIf(process.getuid?.() === 0)("an ended agent's folder macOS refuses to remove is said once, and tried again once a day, over a restart too", async () => {
+  const mac = testNode();
+  let managed = host(mac.node);
+  const dir = join(managed.root, "T1");
+  const app = join(dir, "scratch", "DevTools.app");
+  const said: string[] = [];
+  const warn = spyOn(console, "warn").mockImplementation((line: string) => void said.push(line));
+  mkdirSync(app, { recursive: true });
+  // As on the Mac: the app's folder is read-only, and macOS won't have its mode changed.
+  const handle = await open(app);
+  const refuse = spyOn(Object.getPrototypeOf(handle), "chmod").mockImplementation(async () => {
+    throw Object.assign(new Error("EPERM: operation not permitted, fchmod"), { code: "EPERM" });
+  });
+  await handle.close();
+  try {
+    writeFileSync(join(app, "binary"), "x".repeat(100_000));
+    writeFileSync(join(dir, "scratch", "log"), "ended");
+    mkdirSync(join(dir, "zz"));
+    chmodSync(app, 0o555);
+    utimesSync(dir, 1, 1);
+    const start = Date.now();
+    /** How often its removal was tried by a sweep this many hours after the first. */
+    const sweep = async (hours: number) => {
+      const [before, now] = [refuse.mock.calls.length, start + hours * 3_600_000];
+      expect(await managed.prepareEnded(["T1"], now)).toEqual(["T1"]);
+      await managed.ended("T1", now);
+      return refuse.mock.calls.length - before;
+    };
+    expect(await sweep(0)).toBe(1);
+    expect([existsSync(app), existsSync(join(dir, "scratch", "log")), existsSync(join(dir, "zz"))]).toEqual([true, false, false]);
+    expect(said).toHaveLength(1);
+    expect(said[0]).toMatch(/macOS refuses to let the Mac remove what is left of ended task T1's folder \(0\.0 GB\); it tries again once a day: .*EPERM/);
+    expect(await sweep(1)).toBe(0);
+    managed.stop();
+    managed = new Host(managed.root, (managed as any).key);
+    expect(await sweep(23)).toBe(0);
+    expect(await sweep(25)).toBe(1);
+    expect(await sweep(48)).toBe(0);
+    expect(said).toHaveLength(1);
+    refuse.mockRestore();
+    await sweep(50);
+    expect(existsSync(dir)).toBe(false);
+  } finally {
+    refuse.mockRestore();
+    warn.mockRestore();
+    if (existsSync(app)) chmodSync(app, 0o755);
+    managed.stop();
     mac.done();
   }
 });
