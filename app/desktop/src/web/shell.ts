@@ -23,11 +23,12 @@ import { pageFileName, reportFileName, safeFileName } from "../shared/files";
 import { missingTool, type CallOutcome, type HubError, type HubState } from "../shared/hub";
 import { cleanLabel, HUB_COLORS, type HubColor, type HubEntry, type HubId } from "../shared/hubs";
 import type { CallRequest, FileRequest } from "../shared/ipc";
+import { readFile } from "../shared/transfer";
 import { emptyPersonalComputerSnapshot } from "../shared/personalComputer";
 import type { UpdatesState } from "../shared/updates";
 import type { KeyedTeam } from "../main/cloud/invites";
 
-// Invites, GitHub, billing, sign-in, vault, report framing and files in pieces: loaded on first use so they stay out of the first chat's load.
+// Invites, GitHub, billing, sign-in, vault and report framing: loaded on first use so they stay out of the first chat's load.
 const invites = () => import("../main/cloud/invites");
 const billing = () => import("../main/cloud/billing");
 const signin = () => import("../main/cloud/signin");
@@ -36,7 +37,6 @@ const github = () => import("../main/cloud/github");
 const phone = () => import("../main/cloud/phone");
 const vault = () => import("../main/vault");
 const artifactPage = () => import("../shared/artifactPage");
-const transferring = () => import("../shared/transfer");
 import { externalUrl } from "../main/external";
 import type { Transport } from "../main/hub/link";
 import { sessionHash } from "../shared/sessionHash";
@@ -46,7 +46,7 @@ import { startScreen } from "../renderer/screens/start/kept";
 import { toHash } from "../renderer/screens/shell/routes";
 import { WebHub } from "./hub";
 import { clearEnded, markEnded } from "./ended";
-import { readSession, teamHubId, teamHubIds, teamPath, webCall, WEB_HEADER, type Fetch, type WebSession, type WebTeam } from "./session";
+import { everyTeam, readSession, teamHubId, teamHubIds, teamPath, webCall, WEB_HEADER, type Fetch, type WebSession, type WebTeam } from "./session";
 
 const secrets = () => import("../main/secret");
 
@@ -151,7 +151,7 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
   const ids = teamHubIds(session.teams.map((t) => t.id));
   for (const team of session.teams) teams.set(ids.get(team.id) ?? teamHubId(team.id), team);
   // First of all: what another account kept in this browser is gone before any of it is read.
-  const cache = webCache(deps.storage, session.email, session.teams.map((t) => t.id), undefined, session.renew?.map((t) => t.id));
+  const cache = webCache(deps.storage, session.email, everyTeam(session));
   let names = readNames(deps.storage);
   // Skip for now pressed on another device: this browser's Get started (start/kept.ts) knows it before the app starts.
   for (const team of session.teams) {
@@ -171,10 +171,7 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
    */
   const forget = (ended = false) => {
     cache.clear(ended);
-    deps.leaving(() => {
-      if (ended) void clearSignedOut(deps.storage);
-      else clearAccount(deps.storage);
-    });
+    deps.leaving(() => (ended ? clearSignedOut : clearAccount)(deps.storage));
   };
   const entries = (): readonly HubEntry[] =>
     [...teams].map(([id, team]) => {
@@ -206,7 +203,11 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
         markEnded(deps.storage, session.email);
         deps.reload();
       }
-      else if (read.ok && read.session.teams.map((t) => t.id).join() !== session.teams.map((t) => t.id).join()) deps.reload();
+      else if (read.ok && read.session.teams.map((t) => t.id).join() !== session.teams.map((t) => t.id).join()) {
+        // Its company's sign-in due again: the page that starts next opens on that, not on what was kept.
+        if (read.session.renew !== undefined) keepSession(deps.storage, read.session);
+        deps.reload();
+      }
     });
   };
   const onState = (state: HubState) => {
@@ -271,11 +272,7 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
       for (const listener of transfer === undefined ? [] : (progressListeners.get(transfer) ?? [])) listener(share, 1);
     };
     const stopped = new Promise<typeof cancelled>((resolve) => abort.signal.addEventListener("abort", () => resolve(cancelled), { once: true }));
-    const read = transferring().then(
-      ({ readFile }) => readFile((tool, input) => call(id)(tool, input), { projectRef: request.projectRef, attachmentId: request.attachmentId }, progress),
-      () => ({ ok: false as const, message: "check your connection and try again." }),
-    );
-    const got = await Promise.race([read, stopped]).finally(() => {
+    const got = await Promise.race([readFile((tool, input) => call(id)(tool, input), { projectRef: request.projectRef, attachmentId: request.attachmentId }, progress), stopped]).finally(() => {
       if (transfer !== undefined && transfers.get(transfer) === abort) transfers.delete(transfer);
     });
     if ("cancelled" in got) return got;

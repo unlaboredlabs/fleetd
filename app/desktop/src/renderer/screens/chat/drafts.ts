@@ -13,9 +13,8 @@ import type { DraftMention } from "../../../shared/mentions";
 import type { DataLayer } from "../../src/data/queries";
 import { useDataLayer } from "../../src/data/react";
 import { holdOnReload } from "../../src/held";
-import type { Wait } from "../../../shared/transfer";
+import { sendFile, UP_LAST_PIECE_BYTES, type Wait } from "../../../shared/transfer";
 import { TAKES } from "../../../shared/files";
-import { preloadWhenIdle } from "../../ui/lib/idle";
 import { fmtBytes, looksText, MAX_ATTACHMENTS, mimeFor, TEXT_HEAD, thumbnail, toBase64 } from "./attachments";
 
 /** Uploaded: the hub's reference to the file, which a message carries. */
@@ -110,18 +109,11 @@ const mergedMentions = (existing: Draft, restored: readonly DraftMention[] | und
   return next.length > 0 ? next : undefined;
 };
 
-/** Loaded once the first chat shows, which doesn't need it. */
-const transfer = () => import("../../../shared/transfer");
-preloadWhenIdle({ preload: transfer });
-
 /**
  * A file too large for one quick call goes as attachment_part pieces, in order, until the link is known to move the rest
  * in one; a piece a dropped link cut off goes again once it is back (shared/transfer.ts).
  */
 export async function upload(layer: Pick<DataLayer, "call">, file: File, mime: AttachmentMime, wait?: Wait): Promise<Upload> {
-  const loaded = await transfer().catch(() => undefined);
-  if (loaded === undefined) return { ok: false, message: "The file couldn't be sent. Check your connection and try again." };
-  const { sendFile, UP_LAST_PIECE_BYTES } = loaded;
   const sent = await sendFile(
     (tool, input, timeoutMs) => layer.call(tool, input as never, { timeoutMs }),
     file.size,

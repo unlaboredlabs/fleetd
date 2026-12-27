@@ -51,7 +51,7 @@ describe("the disk cache", () => {
       chatSends: { "devbox/p0": [send("c1", { t: "sending" }), { ...send("c2", { t: "sending" }), uploading: true }], "devbox/p1": [{ ...send("c3", { t: "sending" }), uploading: true }] },
     };
     const cut = { t: "failed", error: { code: UPLOAD_CUT, message: expect.stringMatching(/^the app closed before its files finished uploading/) as unknown as string } } as const;
-    expect(toCache(s, HUB, 0, null)?.sends).toEqual({ "devbox/p0": [send("c1", { t: "queued" }), { ...send("c2", cut), unreached: true }], "devbox/p1": [{ ...send("c3", cut), unreached: true }] });
+    expect(toCache(s, HUB, 0, null)?.sends).toEqual({ "devbox/p0": [send("c1", { t: "queued" }), send("c2", cut)], "devbox/p1": [send("c3", cut)] });
   });
 });
 
@@ -72,7 +72,7 @@ describe("the layer and the cache", () => {
       focus: () => Promise.resolve(),
       chat: () => Promise.resolve(),
       cache: {
-        read: () => Promise.resolve(JSON.stringify(cache({ sends: { [KEY]: [{ ...send("c1", { t: "queued" }), unreached: true }] } }))),
+        read: () => Promise.resolve(JSON.stringify(cache({ sends: { [KEY]: [send("c1", { t: "queued" })] } }))),
         write: (text) => {
           written.push(text);
           return Promise.resolve();
@@ -87,9 +87,7 @@ describe("the layer and the cache", () => {
     listener(live());
     listener(snapshot(1));
     await vi.waitFor(() => expect(calls.filter((c) => c.tool === "chat_send")).toHaveLength(1));
-    expect(calls.find((c) => c.tool === "chat_send")?.input).toMatchObject({ clientRequestId: "c1", text: "words c1" });
-    // It never went before: the hub needn't look for one that may have.
-    expect(calls.find((c) => c.tool === "chat_send")?.input).not.toHaveProperty("again");
+    expect(calls.find((c) => c.tool === "chat_send")?.input).toMatchObject({ clientRequestId: "c1", text: "words c1", again: true });
     vi.advanceTimersByTime(3_000);
     const last = decodeCache(written.at(-1) ?? "");
     expect(last?.hub).toBe(HUB);

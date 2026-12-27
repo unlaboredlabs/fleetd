@@ -4,7 +4,7 @@ import "../renderer/ui/tokens.css";
 import "../renderer/ui/base.css";
 import "../renderer/src/styles.css";
 import { followNewBuild } from "./build";
-import { claim, clearAccount, clearSignedOut, keepSession, keptSession } from "./cache";
+import { claimFor, clearAccount, clearSignedOut, keepSession, keptSession } from "./cache";
 import { clearEnded, endedEmail } from "./ended";
 import { DELETED_PARAM, followFreshBuild } from "./fresh";
 import type { GateView } from "./Gate";
@@ -156,14 +156,14 @@ const bootKept = (): boolean => {
   const kept = fresh ? null : keptSession(window.localStorage, markOf(document.cookie));
   if (kept === null) return false;
   void start({ email: kept.email, teams: kept.teams, invitations: [], removed: [], mark: kept.mark });
-  void readSession(window.fetch.bind(window)).then(async (read) => {
+  void readSession(window.fetch.bind(window)).then((read) => {
     const next = afterKeptStart(kept, read);
     if (next === "keep" && read.ok) keepSession(window.localStorage, read.session);
     else if (next === "fresh") {
       // Before the page starts again: signed out, the kept chats go; another account's session, or a workspace gone
       // from this one, and all that was kept goes, so no later page starts from it either.
-      if (read.ok) await claim(window.localStorage, read.session);
-      else await clearSignedOut(window.localStorage);
+      if (read.ok) claimFor(window.localStorage, read.session);
+      else clearSignedOut(window.localStorage);
       window.sessionStorage.setItem(FRESH, freshMark(read));
       window.location.reload();
     }
@@ -185,7 +185,7 @@ const boot = async () => {
   const read = await readSession(window.fetch.bind(window));
   if (!read.ok) {
     // Signed out: what the last account's teams left in this browser goes too.
-    if (read.signedOut === true) await clearSignedOut(window.localStorage);
+    if (read.signedOut === true) clearSignedOut(window.localStorage);
     // Come by the site's Sign up or Sign in: straight on to WorkOS's form for it, not a welcome that asks again. Replaced,
     // so Back from that form goes back to the site, not here and forward again; the way back after it has no door.
     const { door, rest } = doorOf(here());
@@ -197,7 +197,7 @@ const boot = async () => {
     return;
   }
   // Whoever is signed in now, a gate may come first: what anyone else kept here is gone before it shows.
-  await claim(window.localStorage, read.session);
+  claimFor(window.localStorage, read.session);
   const session = withCarried(read.session, carried);
   carried = [];
   const said = removed.read(session);

@@ -4,7 +4,7 @@
 import { memo } from "react";
 import { Check, Circle } from "lucide-react";
 import type { AttachmentBlock, ChecklistBlock } from "../../../../shared/contracts";
-import { PREVIEW_SIDE } from "../../../../shared/files";
+import { PREVIEW_SIDE } from "../../../../shared/transfer";
 import { useToolQuery } from "../../../src/data/react";
 import { useSeen } from "../../live";
 import { cx, Text } from "../../../ui";

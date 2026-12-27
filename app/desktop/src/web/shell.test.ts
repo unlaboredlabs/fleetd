@@ -169,7 +169,7 @@ describe("the web shell", () => {
     // The cloud ended the session and closed the team's socket: the page asks, and finds itself signed out.
     t.sockets[0]?.events.onClose(1006, "");
     await vi.waitFor(() => expect(t.went).toEqual(["reload"]));
-    const waiting = ["fleetd.drafts.v1", "fleetd.sidebarPins", "fleetd.web.ended", "fleetd.web.teams", ...LOOKS].sort();
+    const waiting = ["fleetd.drafts.v1", "fleetd.sidebarPins", "fleetd.web.ended", "fleetd.web.teams", "fleetd.web.waits", ...LOOKS].sort();
     expect(keptKeys(stored)).toEqual(waiting);
     expect([...stored.values()].join()).not.toContain("acme's");
     // On its way out the page writes the chats' last lines again: they don't stay.
@@ -182,6 +182,22 @@ describe("the web shell", () => {
     expect(again.get("fleetd.drafts.v1")).toBe(LEAS["fleetd.drafts.v1"]);
     setup(undefined, { ...SESSION, email: "sam@example.com" }, stored);
     expect(keptKeys(stored)).toEqual(LOOKS);
+  });
+
+  it("a workspace's company sign-in due again while the page is open: it starts again, not from what was kept, which stays", async () => {
+    const stored = new Map<string, string>();
+    const [acme, ...rest] = SESSION.teams;
+    if (acme === undefined) throw new Error("no team");
+    const t = setup(() => json({ email: SESSION.email, teams: rest, renew: [{ id: acme.id, name: acme.name }] }), SESSION, stored);
+    await t.api.hub.cache.write(ACME, "acme's");
+    stored.set("fleetd.web.cache.session", "{}");
+    t.api.hub.subscribe(ACME, () => undefined);
+    t.sockets[0]?.events.onClose(1006, "");
+    await vi.waitFor(() => expect(t.went).toEqual(["reload"]));
+    expect(stored.has("fleetd.web.cache.session")).toBe(false);
+    // Not now: the others open. Then signed in again.
+    setup(undefined, { ...SESSION, teams: rest, renew: [acme] }, stored);
+    expect(await setup(undefined, SESSION, stored).api.hub.cache.read(ACME)).toBe("acme's");
   });
 
   it("clears the cache at sign-out, and a write on the way out (pagehide) doesn't bring it back", async () => {
@@ -316,8 +332,6 @@ describe("the web shell", () => {
     await vi.advanceTimersByTimeAsync(0);
     t.socket.events.onText(JSON.stringify({ t: "error", id: t.asked("attachment_link"), code: "not_found", message: "No tool attachment_link.", fix: "Use a tool name from the workspace's MCP tool list." }));
     await vi.advanceTimersByTimeAsync(0);
-    // The part that reads in pieces loads with the first such file.
-    await vi.dynamicImportSettled();
     t.socket.events.onText(JSON.stringify({ t: "result", id: t.asked("attachment_get"), output: { name: "report.pdf", mime: "application/pdf", bytes: 7, offset: 0, dataB64: "PHA+PC9wPg==" } }));
     expect(await opened).toEqual({ ok: true });
     expect(t.saved.map((s) => [s.name, s.blob.type])).toEqual([["report.pdf", "application/octet-stream"]]);

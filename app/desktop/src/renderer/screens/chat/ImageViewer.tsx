@@ -6,7 +6,7 @@
 import { Dialog as D } from "radix-ui";
 import { ChevronLeft, ChevronRight, Copy, Download, Minus, Plus, X } from "lucide-react";
 import { useCallback, useContext, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
-import { PREVIEW_SIDE } from "../../../shared/files";
+import { PREVIEW_SIDE } from "../../../shared/transfer";
 import { useToolQuery } from "../../src/data/react";
 import { Button, Text, Tooltip } from "../../ui";
 import { PictureMenu, usePicture } from "./picture";

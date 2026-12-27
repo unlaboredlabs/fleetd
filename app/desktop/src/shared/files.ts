@@ -3,9 +3,6 @@
 // renderer and by the phone app.
 import type { AttachmentMime } from "./contracts";
 
-/** The side a bubble's preview is asked at, in pixels: the phone's at 3x, the desktop's 360-point box at 2x. */
-export const PREVIEW_SIDE = { phone: 1024, desktop: 720 } as const;
-
 const DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 const XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 const PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation";

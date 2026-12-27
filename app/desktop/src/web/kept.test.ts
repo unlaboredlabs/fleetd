@@ -1,10 +1,109 @@
 // A page opened again starts from the account this browser kept (cache.ts), and its session read decides whether it
 // goes on (session.ts afterKeptStart).
-import { describe, expect, it } from "vitest";
-import { claimKept, clearAccount, clearSignedOut, clearWebCache, keepSession, keptSession, webCache, type CacheStorage, type KeptSession } from "./cache";
-import { markOf, readSession } from "./session";
-import { fakeIdb, memory } from "./storage.test-util";
+import { describe, expect, it, vi } from "vitest";
+import { claimFor, claimKept, clearAccount, clearSignedOut, clearWebCache, keepSession, keptSession, webCache, type CacheStorage, type KeptSession } from "./cache";
+import { everyTeam, markOf, readSession, type WebSession } from "./session";
 
+const memory = (): CacheStorage => {
+  const kept = new Map<string, string>();
+  return {
+    getItem: (k) => kept.get(k) ?? null,
+    setItem: (k, v) => void kept.set(k, v),
+    removeItem: (k) => void kept.delete(k),
+    key: (i) => [...kept.keys()][i] ?? null,
+    get length() {
+      return kept.size;
+    },
+  };
+};
+
+/** Minimal in-memory IDBFactory matching the subset cache.ts uses (open, get, put, delete, deleteDatabase). */
+const fakeIdb = () => {
+  const dbs = new Map<string, Map<string, string>>();
+  const deleted: string[] = [];
+  let getCount = 0;
+  let putCount = 0;
+  let failPut = false;
+  let gate: (() => void) | null = null;
+  const factory = {
+    open: (name: string) => {
+      const req: { result?: unknown; onupgradeneeded?: () => void; onsuccess?: () => void; onerror?: () => void } = {};
+      queueMicrotask(() => {
+        let store = dbs.get(name);
+        const created = store === undefined;
+        if (store === undefined) {
+          store = new Map();
+          dbs.set(name, store);
+        }
+        const active = store;
+        const db = {
+          objectStoreNames: { contains: () => !created },
+          createObjectStore: () => ({}),
+          close: () => undefined,
+          transaction: () => {
+            const tx: { oncomplete?: () => void; onerror?: () => void; onabort?: () => void; objectStore: () => unknown } = {
+              objectStore: () => ({
+                get: (key: string) => {
+                  getCount++;
+                  const gReq: { result?: unknown; onsuccess?: () => void } = {};
+                  const finish = () => {
+                    gReq.result = active.get(key);
+                    gReq.onsuccess?.();
+                  };
+                  if (gate !== null) {
+                    const prev = gate;
+                    gate = () => {
+                      prev();
+                      finish();
+                    };
+                  } else queueMicrotask(finish);
+                  return gReq;
+                },
+                put: (val: string, key: string) => {
+                  putCount++;
+                  if (failPut) throw new Error("quota");
+                  active.set(key, val);
+                  queueMicrotask(() => tx.oncomplete?.());
+                },
+                delete: (key: string) => {
+                  active.delete(key);
+                  queueMicrotask(() => tx.oncomplete?.());
+                },
+              }),
+            };
+            return tx;
+          },
+        };
+        req.result = db;
+        if (created) req.onupgradeneeded?.();
+        req.onsuccess?.();
+      });
+      return req;
+    },
+    deleteDatabase: vi.fn((name: string) => {
+      deleted.push(name);
+      dbs.delete(name);
+      return {} as IDBOpenDBRequest;
+    }),
+  } as unknown as IDBFactory;
+  return {
+    factory,
+    dbs,
+    deleted,
+    counts: () => ({ getCount, putCount }),
+    setFailPut: (v: boolean) => {
+      failPut = v;
+    },
+    holdNextGet: () => {
+      gate = () => undefined;
+      return () => {
+        const fn = gate;
+        gate = null;
+        fn?.();
+      };
+    },
+  };
+};
 const LEA = { email: "lea@example.com", teams: [{ id: "t1", name: "acme", url: "https://acme.fleetd.dev" }] };
 
 describe("the kept account", () => {
@@ -111,10 +210,10 @@ describe("the kept account", () => {
     webCache(storage, LEA.email, ["t1"], idb.factory);
     keepSession(storage, LEA);
     fill();
-    void clearSignedOut(storage, idb.factory, tab);
+    clearSignedOut(storage, idb.factory, tab);
     expect(keys(storage)).toEqual(["fleetd.drafts.v1", "fleetd.replays.stopped.3f2b", "fleetd.start.3f2b", "fleetd.theme", "fleetd.web.waits"]);
     // Found again by the next page, or by another tab: the same.
-    void clearSignedOut(storage, idb.factory, tab);
+    clearSignedOut(storage, idb.factory, tab);
     expect(storage.getItem("fleetd.drafts.v1")).toBe("lea's unsent words");
     expect(keys(tab)).toEqual(["fleetd.route.hub"]);
     expect(idb.deleted).toEqual(expect.arrayContaining(["fleetd-web-cache", "fleetd-previews"]));
@@ -125,7 +224,7 @@ describe("the kept account", () => {
     // Signed out on purpose, and the page wrote on its way out: the next page finds it nobody's.
     clearAccount(storage, idb.factory, tab);
     fill();
-    void clearSignedOut(storage, idb.factory, tab);
+    clearSignedOut(storage, idb.factory, tab);
     expect(keys(storage)).toEqual(["fleetd.replays.stopped.3f2b", "fleetd.theme"]);
     expect(keys(tab)).toEqual([]);
   });
@@ -148,9 +247,52 @@ describe("the kept account", () => {
     expect(kept()).toBeNull();
     // After a session that ended, the account it waits for keeps it; anyone else's sign-in clears it.
     lea();
-    void clearSignedOut(storage, idb.factory);
+    clearSignedOut(storage, idb.factory);
     claimKept(storage, "sam@example.com", [], idb.factory);
     expect(kept()).toBeNull();
+  });
+
+  it.each([{ place: "IndexedDB" }, { place: "localStorage" }])("while a workspace's company sign-in is due its cache in $place is neither read nor changed, and is there after it", async ({ place }) => {
+    const storage = memory();
+    const fake = fakeIdb();
+    const idb = place === "IndexedDB" ? fake.factory : undefined;
+    const team = (id: string) => ({ id, name: id, url: `https://${id}.example.com` });
+    const session = (teams: readonly string[], renew: readonly string[] = []): WebSession => ({ email: LEA.email, teams: teams.map(team), invitations: [], removed: [], ...(renew.length > 0 ? { renew: renew.map(team) } : {}) });
+    /** The page a session starts, as main.tsx, shell.ts and start.ts do. */
+    const page = (read: WebSession) => {
+      claimFor(storage, read, idb);
+      const cache = webCache(storage, read.email, everyTeam(read), idb);
+      keepSession(storage, read);
+      return cache;
+    };
+    const both = page(session(["due", "other"]));
+    await both.write("due", "due's chats and a message waiting");
+    await both.write("other", "other's chats");
+    expect(keptSession(storage)?.teams.map((t) => t.id)).toEqual(["due", "other"]);
+    const rows = () => [...(fake.dbs.get("fleetd-web-cache") ?? []), ...Array.from({ length: storage.length }, (_, i) => storage.key(i) ?? "").filter((k) => /^fleetd\.web\.cache\.(due|other)$/u.test(k)).map((k) => [k, storage.getItem(k)])];
+    const was = rows();
+    expect(was).toHaveLength(2);
+    const { getCount, putCount } = fake.counts();
+    // The page shows the sign-in alone, opened again and again; and no next page starts from what is kept.
+    for (let i = 0; i < 2; i++) {
+      claimFor(storage, session([], ["due", "other"]), idb);
+      expect(keptSession(storage)).toBeNull();
+    }
+    expect(rows()).toEqual(was);
+    expect(fake.counts()).toEqual({ getCount, putCount });
+    // Not now: the other workspace opens and writes, and the next page still asks for its session first.
+    const other = page(session(["other"], ["due"]));
+    expect(await other.read("other")).toBe("other's chats");
+    await other.write("other", "other's newer chats");
+    expect(keptSession(storage)).toBeNull();
+    // Signed in again: all of it is there.
+    const back = page(session(["due", "other"]));
+    expect(await back.read("due")).toBe("due's chats and a message waiting");
+    expect(await back.read("other")).toBe("other's newer chats");
+    expect(keptSession(storage)).not.toBeNull();
+    // Gone from the workspace, it is in neither list: its cache goes, as ever.
+    claimFor(storage, session(["other"]), idb);
+    expect(rows()).toEqual([]);
   });
 
   it("stops a tab still open from keeping its cache once another found the session ended", async () => {
