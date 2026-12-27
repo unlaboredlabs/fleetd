@@ -91,11 +91,11 @@ test("two PRs green alone but red together: the base is bisected, the second rev
 
 /**
  * A kit whose `ci` is red on main's merged commit, its job's log naming the failing tests `first`, and red again on the
- * train's re-run of that job, naming `again` (its log's whole text when a string; green on it for `pass`). Green before
- * it. With `other`, a second job of the same workflow run is red on both runs, its log naming no test, listed first:
+ * train's re-run of that job, naming `again` (each its log's whole text when a string; green on it for `pass`). Green
+ * before it. With `other`, a second job of the same workflow run is red on both runs, its log naming no test, listed first:
  * `gate` reports `ci`'s result, so it starts once `ci` finished; `lint` fails on its own, beside `ci`.
  */
-function rerunKit(first: string[], again: string[] | string, other?: "gate" | "lint"): Kit {
+function rerunKit(first: string[] | string, again: string[] | string, other?: "gate" | "lint"): Kit {
   const k = kit(() => false);
   const runs = k.gh.runs!;
   const bun = (tests: string[]) => tests.map((n) => `(fail) ${n} [5132.00ms]`).join("\n");
@@ -109,7 +109,7 @@ function rerunKit(first: string[], again: string[] | string, other?: "gate" | "l
     const others = (j: number, conclusion = "failure") => (other === undefined ? [] : [{ ...job(j, name, conclusion), started_at: other === "gate" ? gateStarts : BEFORE }]);
     const onMain = gitOut(k.origin, ["rev-parse", "main"]) === gitOut(k.origin, ["rev-parse", sha]);
     if (!onMain || !has(k, sha, "a.txt")) return [...others(id + 300, "success"), r!];
-    k.gh.jobLogs.set(id, `##[group]Run bun test\n${bun(first)}\n##[error]Process completed with exit code 1.`);
+    k.gh.jobLogs.set(id, `##[group]Run bun test\n${typeof first === "string" ? first : bun(first)}\n##[error]Process completed with exit code 1.`);
     if (again !== "pass") k.gh.jobLogs.set(id + 700, typeof again === "string" ? again : `${bun(again)}\n##[error]Process completed with exit code 1.`);
     const own = other === "gate" ? "##[error]a part of ci failed" : "src/a.ts(3,1): error TS2304: Cannot find name 'x'.";
     for (const g of [id + 300, id + 800]) k.gh.jobLogs.set(g, `${own}\n##[error]Process completed with exit code 1.`);
@@ -143,6 +143,23 @@ test("a lint job red on both runs beside a test job that flaked once is a real f
   expect(k.gh.reverted).toEqual([1]);
   expect(logged.some((l) => l.includes("lint on") && l.includes("flaky"))).toBe(false);
 });
+
+test("two different tests failing are a flake, though both logs hold the same line with a cross a program printed", async () => {
+  const log = (failed: string) => `\u001b[31m✗\u001b[0m  Installing the tool curl: (6) Could not resolve host: example.com. Fix: run it again\n(fail) ${failed} [5205.46ms]`;
+  const k = rerunKit(log("sign-in > comes back to the page it left"), log("server > picks a free port"));
+  const logged = await mergeOne(k);
+  expect(k.gh.reverted).toEqual([]);
+  expect(logged.some((l) => l.includes("is flaky, not reverted: sign-in > comes back to the page it left failed, then server > picks a free port on its re-run"))).toBe(true);
+});
+
+for (const [n, took, again, tookAgain] of [[15, "13.8s", 8, "9.7s"], [15, "1.1m", 8, "1.3m"]] as const) {
+  test(`the same Playwright test failing on the re-run is a failure, whatever its number and time: ${took}, then ${tookAgain}`, async () => {
+    const log = (number: number, time: string) => `  ✘  ${number} [screens] › qa/screens.spec.ts:36:3 › settings · narrow window (${time})`;
+    const k = rerunKit(log(n, took), log(again, tookAgain));
+    await mergeOne(k);
+    expect(k.gh.reverted).toEqual([1]);
+  });
+}
 
 test("a revert still in review when main went green again by itself is dropped: its PR closed with one line, main kept", async () => {
   // `ci` fails on a tree with both files, until a later push to main makes it pass with them.
