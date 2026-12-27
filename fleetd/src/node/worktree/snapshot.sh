@@ -46,14 +46,23 @@ finish_git() {
   git "${crlf[@]}" "$@"
 }
 
+# Size, nanosecond modification time and inode, without following a link.
+stamp=(-c '%s %y %i')
+if [[ $OSTYPE == darwin* ]]; then stamp=(-f '%z %.9Fm %i'); fi
+
+file_stamp() {
+  stat "${stamp[@]}" "./$1" 2>"$d/error" || {
+    [[ $(<"$d/error") == *': No such file or directory' ]] || { cat "$d/error" >&2; exit 1; }
+  }
+}
+
 # A name may trade places with a link, vanish or return at any step.
 # Each retry checks the entry itself, then tries every kind of file again.
 stage_one() {
-  local path=$1 mode oid i size copy
+  local path=$1 mode oid i size copy before after
   for i in {1..20}; do
-    # ls -d checks the entry without also reading a symlink target as stat can.
-    if ! ls -d "./$path" >/dev/null 2>"$d/error"; then
-      [[ $(<"$d/error") == *': No such file or directory' ]] || { cat "$d/error" >&2; exit 1; }
+    before=$(file_stamp "$path")
+    if [[ -z $before ]]; then
       finish_git update-index --force-remove -- "$path"
       return
     fi
@@ -84,21 +93,31 @@ stage_one() {
         return
       fi
     done
-    # Compare content even within one clock tick. A log may have grown.
+    after=$(file_stamp "$path")
+    if [[ -z $after ]]; then
+      finish_git update-index --force-remove -- "$path"
+      return
+    fi
+    # Repeated overwrites can tear both reads in exactly the same place.
+    # Require an unchanged stamp too, except for a growing log with a matching prefix.
     size=$(wc -c < "$d/file")
+    copy="$d/check"
     if ! head -c "$((size))" "$d/check" | cmp - "$d/file" >/dev/null; then
       # cmp exits 1 on a difference and may close the pipe early (SIGPIPE).
       [[ ${PIPESTATUS[*]} == "0 1" || ${PIPESTATUS[*]} == "141 1" ]] || exit 1
-      sleep 0.02
-      continue
+    elif [[ $size -ge ${before%% *} && ${before##* } == "${after##* }" &&
+            ( $before == "$after" || ${after%% *} -gt ${before%% *} ) ]]; then
+      copy="$d/file"
     fi
+    # If the writer never pauses, keep the last copy and save the other edits.
+    if [[ $copy == "$d/check" && $i != 20 ]]; then sleep 0.02; continue; fi
     mode=100644
-    if [[ -x $d/file ]]; then mode=100755; fi
-    oid=$(git "${crlf[@]}" hash-object -w --path="$path" --stdin < "$d/file")
+    if [[ -x $copy ]]; then mode=100755; fi
+    oid=$(git "${crlf[@]}" hash-object -w --path="$path" --stdin < "$copy")
     finish_git update-index --add --replace --cacheinfo "$mode,$oid,$path"
     return
   done
-  echo "Could not read a consistent copy of '$path' while saving" >&2
+  echo "Could not read '$path' while saving" >&2
   exit 1
 }
 
