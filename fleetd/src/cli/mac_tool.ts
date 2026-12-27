@@ -84,19 +84,45 @@ export function simStartArgs(args: string[]): [string | undefined, boolean] | Er
   return device instanceof Error ? device : [device, wait];
 }
 
-/** `mac sim start`'s simulator: asked for again every ASK_EVERY while it waits in the Mac's line, its place printed
- * each time it changes. */
+/** How long a waiting `mac sim start` keeps asking a Mac that doesn't answer: an update restarts its fleetd. */
+const RIDE_OUT_MS = 5 * 60_000;
+/** Said once, with the first wait that isn't a boot about to end. */
+const KEEPS_WAITING =
+  "This command waits and says nothing more until the simulator is yours: don't start another. If your tool cuts it off, run it again within 2 minutes to keep your place, or run it in fleetd's monitor, which wakes you when it's yours. mac sim end leaves the line.\n";
+
 async function simStart(device: string | undefined, wait: boolean): Promise<number> {
-  let said: string | undefined;
+  const print = (text: string) => new Promise<void>((r) => process.stdout.write(text, () => r()));
+  return printDone(await waitForSim(() => call({ step: "sim_start", device: device ?? null, wait }, STEP_WAIT_MS), print));
+}
+
+/** `mac sim start`'s simulator: asked for again every ASK_EVERY while it waits in the Mac's line. Each kind of wait
+ * (`reason`) is printed once, never its place or numbers as they change: a line may wake an agent. */
+export async function waitForSim(
+  ask: () => Promise<Answer>,
+  print: (text: string) => Promise<void>,
+  sleep: (ms: number) => Promise<void> = Bun.sleep,
+  now: () => number = Date.now,
+): Promise<Answer> {
+  const said = new Set<string>();
+  let explained = false;
+  let answered = now();
   for (;;) {
-    const a = await call({ step: "sim_start", device: device ?? null, wait }, STEP_WAIT_MS);
-    if (!("ok" in a) || a.ok?.step !== "sim_queued") return printDone(a);
-    const now = JSON.stringify([u64OrNull(a.ok.place), a.ok.why ?? null]);
-    if (said !== now) {
-      await new Promise<void>((r) => process.stdout.write(shown(a.ok), () => r()));
-      said = now;
+    const a = await ask();
+    if (!("ok" in a)) {
+      if (!a.lost || said.size === 0) return a;
+      if (now() - answered >= RIDE_OUT_MS) return { ...a, text: `${a.text}mac: you waited in line for a simulator, and the Mac hasn't answered for 5 minutes: once it's back, mac sim start joins the line again\n` };
+    } else {
+      if (a.ok?.step !== "sim_queued") return a;
+      answered = now();
+      const reason = typeof a.ok.reason === "string" ? a.ok.reason : "";
+      if (!said.has(reason)) {
+        said.add(reason);
+        const explain: boolean = !explained && reason !== "boot";
+        explained ||= explain;
+        await print(shown(a.ok) + (explain ? KEEPS_WAITING : ""));
+      }
     }
-    await Bun.sleep(ASK_EVERY);
+    await sleep(ASK_EVERY);
   }
 }
 

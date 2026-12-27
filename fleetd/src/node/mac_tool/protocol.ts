@@ -43,6 +43,10 @@ export type Step =
   | { step: "phone_start"; app?: string; wait?: boolean }
   | { step: "phone_end" };
 
+/** What a start in the simulators' line waits for: the Mac's setup, its boot (or the one after a boot that failed),
+ * one of those in use, room on the disk, or the starts ahead of it. */
+export type SimWait = "setup" | "boot" | "failed" | "full" | "room" | "turn";
+
 export type Done =
   | { step: "have"; snapshots: string[]; raw: boolean }
   | { step: "put"; bytes: number }
@@ -53,7 +57,8 @@ export type Done =
   | { step: "kill"; job: number; killed: boolean }
   | { step: "get"; dataB64: string; total: number; folder: boolean }
   | { step: "sim_start"; udid: string; device: string }
-  | { step: "sim_queued"; place: number; secs?: number | null; why: string }
+  /** `reason`: which kind of wait `why` is about, so a waiting `mac sim start` says each only once. */
+  | { step: "sim_queued"; place: number; secs?: number | null; why: string; reason?: SimWait }
   // `phone`: the agent still holds the iPhone, so its forwarding agent-device stays.
   | { step: "sim_end"; ended: boolean; phone?: boolean }
   /** `path`: a screenshot, in the agent's folder on the Mac. */

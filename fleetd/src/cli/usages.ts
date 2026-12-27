@@ -426,11 +426,12 @@ gives you one of its own simulators. mac run, mac push and mac sim start say on 
                                    an iOS simulator of your own on the Mac, booted (a plain iPhone; --device "iPad
                                    Pro 13-inch (M5)" another type, as xcrun simctl list devicetypes names it). The
                                    Mac keeps the types agents start booted ahead: a second or two; another type
-                                   boots in seconds, or a minute its first time. While none is free it waits its
-                                   turn: agents get simulators in the order they asked, it prints its place as it
-                                   changes ("2nd in line, about 90 s") and returns once yours is booted, so run it with your longest
-                                   timeout; cut off, run it again within 2 minutes to keep your place. --no-wait
-                                   says why there is none instead. From then on agent-device drives it, running on
+                                   boots in seconds, or a minute its first time. While none is free, or the Mac
+                                   is short of disk space, it waits its turn: agents get simulators in the order
+                                   they asked. It says once what it waits for and who has it, then nothing until
+                                   yours is booted, so run it with your longest timeout, or in fleetd's monitor,
+                                   which wakes you then. Cut off, run it again within 2 minutes to keep your
+                                   place; mac sim end leaves the line. --no-wait says why there is none instead. From then on agent-device drives it, running on
                                    the Mac (its files land in your folder there: mac pull them). It is your screen:
                                    the person can watch it live in Screens and take it over (agent-device refuses
                                    until they hand it back); it never uses the Mac's own screen. In
@@ -461,7 +462,7 @@ gives you one of its own simulators. mac run, mac push and mac sim start say on 
   mac phone start [--app <bundle id>] [--no-wait]
                                    the real iPhone plugged into the Mac, where a person turned that on for it: one
                                    agent holds it at a time, in the order they asked (a person using it comes
-                                   first). It waits its turn and prints its place, as mac sim start does; while the
+                                   first). It waits its turn and prints its place as it changes; while the
                                    phone is locked or unplugged it waits too, saying so. --no-wait says why not
                                    instead. While you hold it agent-device drives the phone, not your simulator (the
                                    first use builds its test runner: a few minutes); in mac run, $FLEETD_MAC_PHONE is

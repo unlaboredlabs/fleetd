@@ -9,6 +9,7 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { IosHealth } from "../../../shared/contracts.ts";
+import { NoRoom } from "../../mac_tool/disk.ts";
 import { ToolError } from "../../../shared/errors.ts";
 import type { MacCheck } from "../../agents_mac/common.ts";
 import { writeAtomic } from "../../secrets/files.ts";
@@ -144,7 +145,7 @@ export function simWaiting(waiting: Waiting): ToolError {
   return simWords(new ToolError("failed", message, fix));
 }
 
-type Prep = { at: "ready"; pool: Pool } | { at: "wanted" } | { at: "deferred" } | { at: "preparing" } | { at: "starting" } | { at: "missing"; why: string; atMs: number };
+type Prep = { at: "ready"; pool: Pool } | { at: "wanted" } | { at: "deferred"; short?: NoRoom } | { at: "preparing" } | { at: "starting" } | { at: "missing"; why: string; atMs: number };
 
 /** How long after making the golden failed a start hears why instead of making it again: a waiting `mac sim start`
  * asks every few seconds, and each try boots a simulator and builds agent-device's runner. */
@@ -243,14 +244,26 @@ export class Simulators {
   private beginPrepare(): void {
     if (this.blocked) return;
     if (this.prep.at !== "wanted" && this.prep.at !== "missing" && this.prep.at !== "deferred") return;
+    let release: (() => void) | undefined;
+    let short: NoRoom | undefined;
+    try {
+      release = this.reserveBoot?.(false);
+    } catch (e) {
+      if (!(e instanceof NoRoom)) throw e;
+      short = e;
+    }
+    // Another simulator boots, or the disk is short: made as soon as that is over (`refill`, or the next start).
+    if (this.reserveBoot && !release) {
+      writeState(this.home, { preparing: false });
+      this.prep = { at: "deferred", ...(short ? { short } : {}) };
+      return;
+    }
     this.prep = { at: "preparing" };
     writeState(this.home, { preparing: true });
     const before = this.options.beforePrepare ?? (async () => {});
     const make =
       this.options.prepare ?? ((home: string, type?: string) => before().then(() => prepare(home, type, this.simctl, this.clones)));
     const prepareGolden = async () => {
-      const release = this.reserveBoot?.(false);
-      if (this.reserveBoot && !release) return undefined;
       try {
         return await make(this.home, this.config.deviceType);
       } finally {
@@ -260,10 +273,6 @@ export class Simulators {
     void prepareGolden().then(
       (golden) => {
         writeState(this.home, { preparing: false });
-        if (!golden) {
-          this.prep = { at: "deferred" };
-          return;
-        }
         this.templates = new Templates(templatesPath(this.home));
         this.ready(golden);
       },
@@ -303,6 +312,11 @@ export class Simulators {
   /** Whether the Mac is making its golden (a start found none for its agent-device, and makes one again). */
   preparing(): boolean {
     return this.prep.at === "preparing" || this.prep.at === "deferred";
+  }
+
+  /** Whether the node is still taking over the simulators a stopped one left. */
+  starting(): boolean {
+    return this.prep.at === "starting";
   }
 
   usable(): boolean {
@@ -378,6 +392,7 @@ export class Simulators {
     if (prep.at === "missing") {
       throw new ToolError("failed", `This Mac has no golden iOS simulator: ${prep.why}.`, "say so in your result: a person must look at this machine's node log");
     }
+    if (prep.at === "deferred" && prep.short) throw prep.short;
     throw new ToolError(
       "failed",
       "This Mac is still making its golden iOS simulator (a boot to settle, then agent-device's runner built with xcodebuild).",
@@ -444,7 +459,7 @@ export class Simulators {
     try {
       return this.pool();
     } catch (e) {
-      throw e instanceof ToolError ? simWords(e) : e;
+      throw e instanceof ToolError && !(e instanceof NoRoom) ? simWords(e) : e;
     }
   }
 

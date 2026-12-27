@@ -3,7 +3,8 @@
 // kept for it however often the others ask. A waiting agent's `mac` asks again every ASK_EVERY; one not heard from for
 // GONE (its task ended or was cancelled, or its command was cut off and not run again) leaves the line, and what would
 // have been its simulator goes to the next. `mac sim end` leaves it at once. A person's own simulator (D239) joins ahead
-// of every agent, behind the people already waiting.
+// of every agent, behind the people already waiting. The simulators' line is kept across a restart of the node (an
+// update), so nobody loses a place (node/device/ios/sims.ts).
 
 /** How often a waiting `mac sim start` asks the Mac again. */
 export const ASK_EVERY = 5_000;
@@ -15,11 +16,26 @@ export const GONE = 120_000;
  * or a wait at `place` while every simulator the Mac allows is in use (`full`) or agents ahead of it get theirs first. */
 export type Turn = { now: true } | { now: false; place: number; full: boolean };
 
+/** One in the line, as it is kept for the next node. */
+export type Waiter = { name: string; person?: true };
+
 /** The agents waiting, first first, each with when it last asked (ms). */
 export class Queue {
   private waiting: [string, number][] = [];
   /** Who of those waiting is a person. */
   private readonly people = new Set<string>();
+
+  /** `line`: who waited at the node before, with GONE to hear from each again. `keep` is told each change of the line. */
+  constructor(line: Waiter[] = [], private readonly keep: (line: Waiter[]) => void = () => {}) {
+    for (const { name, person } of line) {
+      this.waiting.push([name, Date.now()]);
+      if (person) this.people.add(name);
+    }
+  }
+
+  private changed(): void {
+    this.keep(this.waiting.map(([name]) => ({ name, ...(this.people.has(name) ? { person: true as const } : {}) })));
+  }
 
   /** The agent's place (1 is next) as it asks at `now`: its own again while it waits, else at the back, or with
    * `person` behind the people waiting, ahead of every agent. */
@@ -32,11 +48,13 @@ export class Queue {
     }
     if (!person) {
       this.waiting.push([agent, now]);
+      this.changed();
       return this.waiting.length;
     }
     const at = this.waiting.filter(([a]) => this.people.has(a)).length;
     this.waiting.splice(at, 0, [agent, now]);
     this.people.add(agent);
+    this.changed();
     return at + 1;
   }
 
@@ -67,11 +85,16 @@ export class Queue {
     const before = this.waiting.length;
     this.waiting = this.waiting.filter(([a]) => a !== agent);
     this.people.delete(agent);
-    return this.waiting.length !== before;
+    if (this.waiting.length === before) return false;
+    this.changed();
+    return true;
   }
 
   private prune(now: number): void {
+    const before = this.waiting.length;
     this.waiting = this.waiting.filter(([, asked]) => now - asked < GONE);
+    if (this.waiting.length === before) return;
     for (const p of this.people) if (!this.waiting.some(([a]) => a === p)) this.people.delete(p);
+    this.changed();
   }
 }

@@ -174,7 +174,10 @@ gets its share of the cores. A build past them waits and says so in its output, 
 after 30 minutes.
 
 - For another model: `mac sim start --device "iPad Pro 13-inch (M5)"`.
-- When all simulators are in use, agents wait in line, first come first served.
+- When all simulators are in use, or the Mac is short of disk space, agents wait in line, first come first served.
+  `mac sim start` says once what it waits for and who has it, and ends when the simulator is there. A waiting agent
+  leaves the line with `mac sim end`, or two minutes after its command stops. An update of fleetd on the Mac keeps the
+  line.
 - The Mac runs at most two simulators at once, the ones kept ready included, or one with less than 11 GB of memory.
   Change it on the Mac's page in **Settings › Workspace › Machines**, under **Screens › iOS simulators at once**. Each
   takes about 3 GB. A `--device` simulator counts from the moment it starts booting, so nobody gets past the limit
@@ -372,9 +375,10 @@ Each Xcode build reserves 7 GB and each simulator boot reserves 4 GB until it fi
 would leave less than 20 GB free, a build waits up to 15 minutes. It says what is free and needed and until when it
 waits, and starts as soon as other builds or that cleanup leave enough room. Deleting old build output in the agent's
 own folder gets it going sooner. The wait goes on if the agent's own command ends or fleetd restarts:
-`mac logs <job> -f` follows it. A build is refused only if there is still no room at the end. A boot never waits.
-Below 20 GB, fleetd refuses new jobs, pushes and simulators except for disk inspection and cleanup. An `rm -rf` in the
-agent's own folder always runs, if it gives plain full paths and nothing is chained to it; the Mac's shared caches can be
+`mac logs <job> -f` follows it. A build is refused only if there is still no room at the end. A simulator without room for its boot
+[waits in line](#sim): fleetd first frees what it can, again every minute, and boots it as soon as there is room.
+Below 20 GB, fleetd refuses new jobs and pushes except for disk inspection and cleanup, and starts no simulator. An
+`rm -rf` in the agent's own folder always runs, if it gives plain full paths and nothing is chained to it; the Mac's shared caches can be
 cleaned only while no Mac job runs.
 
 fleetd deletes only its own folders, the simulators it made, and what can be made again. Free anything else yourself. Simulators no installed

@@ -824,7 +824,9 @@ export class Host {
       // Under the floor a plain `rm` needs no room, and is never a shell's from here on: its relay deletes only what is
       // in the agent's own folder. The shared caches' stays a cleanup job.
       const own = step.step === "run" && this.free() < FLOOR && !isCleanupCommand(step.args, this.cacheHome) ? plainRm(step) : undefined;
-      if (WRITES.has(step.step) && !own) await this.room(step);
+      // A simulator start that waits does so in its line, which makes room for the first in it (sims.ts).
+      const waits = step.step === "sim_start" && step.wait === true;
+      if (WRITES.has(step.step) && !own && !waits) await this.room(step);
       const agent = this.agent(frame.caller, this.worktree(frame.caller, envelope.worktree));
       if (frame.sims !== undefined) this.setSims(frame.sims);
       if (frame.phone !== undefined) this.phone?.setOn(frame.phone);
@@ -1619,6 +1621,12 @@ export class Host {
   async makeRoom(need: number): Promise<void> {
     await this.keeping?.catch(() => undefined);
     await this.housekeepWithBytes(Date.now(), need);
+  }
+
+  /** `makeRoom` for a simulator; still short, what holds the disk is noted once this ends. */
+  async makeSimRoom(need: number): Promise<void> {
+    await this.makeRoom(need);
+    if (this.free() < need && this.holdersFile && !readHolders(this.holdersFile)) await this.noting;
   }
 
   holdDesktop(id: string): Promise<void> {

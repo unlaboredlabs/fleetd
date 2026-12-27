@@ -323,7 +323,7 @@ export class MacClient {
           await this.forward(thread);
           return { step: "sim_start", udid: done.udid, device: done.device };
         }
-        if (done.step === "sim_queued") return { step: "sim_queued", place: done.place, secs: done.secs ?? null, why: done.why };
+        if (done.step === "sim_queued") return { step: "sim_queued", place: done.place, secs: done.secs ?? null, why: done.why, ...(done.reason ? { reason: done.reason } : {}) };
         throw failed("the Mac answered sim start with another step's");
       }
       case "sim_control": {
