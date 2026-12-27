@@ -2,8 +2,9 @@
 // bots aren't tied to a machine; leads place on own eligible machines first (sorted by machineId),
 // sync masked transcript + no-repo folder at turn end, move after 2 min offline or on machine removal,
 // never move back, deliver mid-move messages exactly once, and stop displaced threads on reconnect.
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
+import { MIGRATIONS } from "../src/gen/migrations.ts";
 import { approvals } from "../src/hub/approvals/index.ts";
 import { answerPrompt, onThreadEvent } from "../src/hub/approvals/permissions.ts";
 import { runsOn as browserRunsOn } from "../src/hub/browser/live.ts";
@@ -13,7 +14,7 @@ import { found } from "../src/hub/executor/sessions.ts";
 import { sessionOf } from "../src/hub/intake/chat_file.ts";
 import { wire as wireLeads } from "../src/hub/leads/wiring.ts";
 import { leads } from "../src/hub/leads/index.ts";
-import { LEAD_MOVED_ACTIVITY } from "../src/hub/leads/moved.ts";
+import { LEAD_MOVED_ACTIVITY, leadMovedPrompt } from "../src/hub/leads/moved.ts";
 import { CONNECT_MODEL, LEAD_MOVE_AFTER_MS } from "../src/hub/leads/placement.ts";
 import { machineAway, sendHeld } from "../src/hub/chat/flow.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
@@ -34,6 +35,7 @@ import { store } from "../src/hub/store/hub_store.ts";
 import { hubTaskPorts } from "../src/hub/tasks/ports.ts";
 import { packTar } from "../src/shared/folder_copy.ts";
 import {
+  CAP_CODEX,
   CAP_FOLDER_COPY,
   CAP_FOLDER_MAKE,
   CAP_FOLDER_RESTORE,
@@ -43,6 +45,7 @@ import {
   CAP_SESSION_COPY,
   CAP_SESSION_RESTORE,
   CAP_SKILLS,
+  CAP_SYSTEM_PROMPT,
 } from "../src/shared/node_link.ts";
 import type { SessionCall, SessionReplyFrame } from "../src/shared/sessions.ts";
 import { AT, key, kit } from "./work-kit.ts";
@@ -50,7 +53,11 @@ import { AT, key, kit } from "./work-kit.ts";
 const sha256Hex = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
 describe("hub cross-machine failover, turn-end sync, mid-move single answer, and machine removal", () => {
-  const ALL_CAPS = [CAP_REPOS, CAP_FOLDER_MAKE, CAP_LAUNCH_AHEAD, CAP_SESSION_COPY, CAP_SESSION_RESTORE, CAP_FOLDER_COPY, CAP_FOLDER_RESTORE, CAP_ISOLATED, CAP_SKILLS];
+  const ALL_CAPS = [CAP_REPOS, CAP_FOLDER_MAKE, CAP_LAUNCH_AHEAD, CAP_SESSION_COPY, CAP_SESSION_RESTORE, CAP_FOLDER_COPY, CAP_FOLDER_RESTORE, CAP_ISOLATED, CAP_SKILLS, CAP_CODEX, CAP_SYSTEM_PROMPT];
+
+  /** What the update does once to the copies saved before it. */
+  const settleCopies = (k: { hub: { db: { conn: { exec(sql: string): unknown } } } }) =>
+    k.hub.db.conn.exec(MIGRATIONS.find((m) => m.name.endsWith("_lead_copies_of_their_own"))!.sql);
 
   async function setupTwoNodes() {
     const k = kit();
@@ -67,6 +74,12 @@ describe("hub cross-machine failover, turn-end sync, mid-move single answer, and
       folderTar: Uint8Array;
       restoredTranscripts: Map<string, Uint8Array>;
       restoredFolders: Map<string, Uint8Array>;
+      /** Why its next `session_copy` calls fail, when they do. */
+      copyFails?: string;
+      /** Why its next `session_restore` calls fail, when they do. */
+      restoreFails?: string;
+      /** What its `session_copy` answers wait for. */
+      copyAfter?: Promise<void>;
       disconnect(): void;
       reconnect(): Promise<void>;
     };
@@ -109,12 +122,14 @@ describe("hub cross-machine failover, turn-end sync, mid-move single answer, and
             return { ok: { kind: "launched", summary } };
           }
           case "session_copy": {
+            if (handle.copyFails !== undefined) return { err: { code: "internal", message: handle.copyFails } };
             const bytes = handle.transcript;
             const sha = sha256Hex(bytes);
             if (call.sha256 === sha) return { ok: { kind: "session_copy", sessionId: call.sessionId, projectId: "p", cwd: root, sha256: sha, size: bytes.length, offset: 0, more: false, dataB64: "" } };
             return { ok: { kind: "session_copy", sessionId: call.sessionId, projectId: "p", cwd: root, sha256: sha, size: bytes.length, offset: 0, more: false, dataB64: Buffer.from(bytes).toString("base64") } };
           }
           case "session_restore": {
+            if (handle.restoreFails !== undefined) return { err: { code: "internal", message: handle.restoreFails } };
             restoredTranscripts.set(call.sessionId, new Uint8Array(Buffer.from(call.dataB64, "base64")));
             return { ok: { kind: "done" } };
           }
@@ -159,7 +174,9 @@ describe("hub cross-machine failover, turn-end sync, mid-move single answer, and
             linkId: ++linkId,
             send(frame) {
               if (frame.call.op !== "subscribe") calls.push(frame.call);
-              queueMicrotask(() => ex.handleFrame(id, { t: "session_reply", id: frame.id, result: answer(frame.call) }));
+              const reply = () => ex.handleFrame(id, { t: "session_reply", id: frame.id, result: answer(frame.call) });
+              if (frame.call.op === "session_copy" && handle.copyAfter) void handle.copyAfter.then(reply);
+              else queueMicrotask(reply);
             },
           });
           await ex.awaitLive(id);
@@ -173,7 +190,9 @@ describe("hub cross-machine failover, turn-end sync, mid-move single answer, and
         linkId,
         send(frame) {
           if (frame.call.op !== "subscribe") calls.push(frame.call);
-          queueMicrotask(() => ex.handleFrame(id, { t: "session_reply", id: frame.id, result: answer(frame.call) }));
+          const reply = () => ex.handleFrame(id, { t: "session_reply", id: frame.id, result: answer(frame.call) });
+          if (frame.call.op === "session_copy" && handle.copyAfter) void handle.copyAfter.then(reply);
+          else queueMicrotask(reply);
         },
       });
       await ex.awaitLive(id);
@@ -241,6 +260,9 @@ describe("hub cross-machine failover, turn-end sync, mid-move single answer, and
       expect(launches).toHaveLength(1);
       const betaLaunch = launches[0] as Extract<SessionCall, { op: "launch" }>;
       expect(betaLaunch.restore).toBe(true);
+      expect(betaLaunch.prompt).toStartWith(leadMovedPrompt({ noRepo: true }));
+      expect(betaLaunch.prompt).toContain("with this conversation");
+      expect(betaLaunch.prompt).not.toContain("Your working conversation isn't here");
       expect(betaLaunch.prompt).not.toContain("What was our secret word?");
       expect(betaLaunch.ahead).toBe(true);
       executors(k.hub).setRunnerReady("beta", true);
@@ -411,6 +433,161 @@ describe("hub cross-machine failover, turn-end sync, mid-move single answer, and
       found.toolRules = prevToolRules;
       k.hub.shutdown.abort();
     }
+  });
+
+  for (const model of ["gpt-6.3-astra", "claude-opus-5-6"]) for (const how of ["is offline", "is removed"]) test(`a lead on ${model} with no copy of its conversation whose machine ${how} is told so and gets the recent chat`, async () => {
+    const k = await setupTwoNodes();
+    const admin = key("admin", { human: true });
+    const added = await k.ok(admin, "project_add", { create: true, title: "Notes", gitInit: false });
+    const bot = { machineId: added.machineId as string, projectId: added.projectId as string };
+    const area = leads(k.hub);
+    const own = model.startsWith("claude");
+    using profile = spyOn(area as unknown as { launchProfile: () => unknown }, "launchProfile").mockReturnValue({ name: "default", model, effort: "medium" });
+    using _refusal = spyOn(area as unknown as { refusal: () => unknown }, "refusal").mockReturnValue(undefined);
+    using _runtime = spyOn(area as unknown as { runtimeRefusal: () => unknown }, "runtimeRefusal").mockReturnValue(undefined);
+    if (own) k.alpha.transcript = new Uint8Array();
+    else {
+      // The bot's lead was on Claude before: the copy kept then is not this conversation's.
+      profile.mockReturnValueOnce({ name: "default", model: "claude-opus-5-6", effort: "medium" });
+      const before = await area.start(bot);
+      await syncAfterTurn(k.hub, bot, { machineId: "alpha", threadId: before.threadId });
+      expect(readTranscriptCopy(k.hub, bot)?.length).toBeGreaterThan(0);
+      k.hub.db.conn.run("DELETE FROM leads");
+      k.alpha.calls.length = 0;
+      k.clock.ms += 1_000;
+    }
+    const started = await area.start(bot);
+    const thread = { machineId: "alpha", threadId: started.threadId };
+    store(k.hub).threadUpsert({ thread: { ...thread, projectId: bot.projectId, status: "idle", model, title: "Lead", headline: "", latestMessageTail: "", lastProgressAt: AT, stale: false, asOf: AT } });
+    chat(k.hub).add(bot, { author: "human", text: "The code word is heron.", delivery: "turn" });
+    chat(k.hub).add(bot, { author: "lead", text: "Noted: heron." });
+    // Another provider's session isn't asked for a transcript at all.
+    await syncAfterTurn(k.hub, bot, thread);
+    expect(k.alpha.calls.some((c) => c.op === "session_copy")).toBe(own);
+
+    if (how === "is removed") await k.ok(admin, "machine_remove", { machineId: "alpha" });
+    else {
+      k.alpha.disconnect();
+      k.clock.ms += LEAD_MOVE_AFTER_MS;
+      expect(await area.checkFailover()).toBe(1);
+    }
+    expect(k.beta.restoredTranscripts.size).toBe(0);
+    const launch = k.beta.calls.find((c) => c.op === "launch") as Extract<SessionCall, { op: "launch" }>;
+    expect(launch.restore).toBeFalsy();
+    expect(launch.prompt).toStartWith(leadMovedPrompt({ noRepo: true, fresh: true }));
+    expect(launch.prompt).toContain("Your working conversation isn't here");
+    expect(launch.prompt).not.toContain("with this conversation");
+    expect(launch.prompt.split("The code word is heron.")).toHaveLength(2);
+    expect(launch.prompt).toContain("Noted: heron.");
+  });
+
+  for (const late of ["", ", nor with a copy of it that lands after the restart", ", nor when it restarted before the update and its start isn't among the events"]) test(`a restarted lead whose new conversation was never copied doesn't move with the one before${late}; the failed copy is logged with its cause`, async () => {
+    const k = await setupTwoNodes();
+    const admin = key("admin", { human: true });
+    const added = await k.ok(admin, "project_add", { create: true, title: "Notes", gitInit: false });
+    const bot = { machineId: added.machineId as string, projectId: added.projectId as string };
+    const area = leads(k.hub);
+    const before = await area.start(bot);
+    await syncAfterTurn(k.hub, bot, { machineId: "alpha", threadId: before.threadId });
+    expect(readTranscriptCopy(k.hub, bot)?.length).toBeGreaterThan(0);
+    k.clock.ms += 1_000;
+    const landing = Promise.withResolvers<void>();
+    if (late.includes("lands")) k.alpha.copyAfter = landing.promise;
+    k.alpha.transcript = new Uint8Array([...k.alpha.transcript, ...new TextEncoder().encode('{"type":"user","message":"And pear."}\n')]);
+    const copied = late.includes("lands") ? syncAfterTurn(k.hub, bot, { machineId: "alpha", threadId: before.threadId }) : undefined;
+    const started = await area.restart(bot);
+    landing.resolve();
+    await copied;
+    if (late.includes("update")) {
+      k.hub.db.conn.query("INSERT INTO lead_transcript_copies VALUES (?, ?, ?, 'alpha', 1, 1, '', 1)").run(bot.machineId, bot.projectId, before.threadId);
+      k.hub.db.conn.run("DELETE FROM events WHERE type = 'lead.started'");
+      settleCopies(k);
+    }
+    chat(k.hub).add(bot, { author: "human", text: "The code word is heron.", delivery: "turn" });
+    chat(k.hub).add(bot, { author: "lead", text: "Noted: heron." });
+    k.alpha.copyFails = "failed to read transcript";
+    using info = spyOn(console, "info").mockImplementation(() => {});
+    await syncAfterTurn(k.hub, bot, { machineId: "alpha", threadId: started.threadId });
+    expect(info.mock.calls.flat().filter((line) => String(line).includes("transcript copy") && String(line).includes("failed to read transcript"))).toHaveLength(1);
+
+    k.alpha.disconnect();
+    k.clock.ms += LEAD_MOVE_AFTER_MS;
+    expect(await area.checkFailover()).toBe(1);
+    expect(k.beta.restoredTranscripts.size).toBe(0);
+    const launch = k.beta.calls.find((c) => c.op === "launch") as Extract<SessionCall, { op: "launch" }>;
+    expect(launch.restore).toBeFalsy();
+    expect(launch.prompt).toStartWith(leadMovedPrompt({ noRepo: true, fresh: true }));
+    expect(launch.prompt).toContain("Noted: heron.");
+  });
+
+  test("a lead that moved before the update without its copy, whose restore failed, doesn't get that copy at its next move", async () => {
+    const k = await setupTwoNodes();
+    const admin = key("admin", { human: true });
+    const added = await k.ok(admin, "project_add", { create: true, title: "Notes", gitInit: false });
+    const bot = { machineId: added.machineId as string, projectId: added.projectId as string };
+    const area = leads(k.hub);
+    const before = await area.start(bot);
+    await syncAfterTurn(k.hub, bot, { machineId: "alpha", threadId: before.threadId });
+    k.beta.restoreFails = "disk full";
+    k.alpha.disconnect();
+    k.clock.ms += LEAD_MOVE_AFTER_MS;
+    using _warn = spyOn(console, "warn").mockImplementation(() => {});
+    expect(await area.checkFailover()).toBe(1);
+    expect((k.beta.calls.find((c) => c.op === "launch") as Extract<SessionCall, { op: "launch" }>).restore).toBeFalsy();
+    // As before the update: the copy stayed, and its first message has a line of the move.
+    k.hub.db.conn.query("INSERT INTO lead_transcript_copies VALUES (?, ?, ?, 'alpha', 1, 1, '', 1)").run(bot.machineId, bot.projectId, before.threadId);
+    settleCopies(k);
+    chat(k.hub).add(bot, { author: "human", text: "The code word is heron.", delivery: "turn" });
+    chat(k.hub).add(bot, { author: "lead", text: "Noted: heron." });
+    await k.alpha.reconnect();
+    k.alpha.calls.length = 0;
+    k.beta.disconnect();
+    k.clock.ms += LEAD_MOVE_AFTER_MS;
+    expect(await area.checkFailover()).toBe(1);
+    const launch = k.alpha.calls.find((c) => c.op === "launch") as Extract<SessionCall, { op: "launch" }>;
+    expect(launch.restore).toBeFalsy();
+    expect(launch.prompt).toStartWith(leadMovedPrompt({ noRepo: true, fresh: true }));
+    expect(launch.prompt).toContain("Noted: heron.");
+  });
+
+  for (const label of ["", ", moved before the workspace noted whose the copy is", ", the old computer's last copy landing after the move"]) test(`a lead that moved with its conversation moves again with it before its next turn is copied${label}`, async () => {
+    const k = await setupTwoNodes();
+    const admin = key("admin", { human: true });
+    const added = await k.ok(admin, "project_add", { create: true, title: "Notes", gitInit: false });
+    const bot = { machineId: added.machineId as string, projectId: added.projectId as string };
+    const area = leads(k.hub);
+    const started = await area.start(bot);
+    const old = { machineId: "alpha", threadId: started.threadId };
+    await syncAfterTurn(k.hub, bot, old);
+    if (label.includes("landing")) {
+      // Its next turn's copy is on its way while the lead moves, and is kept once it has.
+      k.alpha.transcript = new Uint8Array([...k.alpha.transcript, ...new TextEncoder().encode('{"type":"user","message":"And pear."}\n')]);
+      const landing = Promise.withResolvers<void>();
+      k.alpha.copyAfter = landing.promise;
+      const copied = syncAfterTurn(k.hub, bot, old);
+      expect(await area.moveLead(bot, "beta", "no_agents", "alpha")).toBe(true);
+      landing.resolve();
+      await copied;
+      expect(new TextDecoder().decode(readTranscriptCopy(k.hub, bot))).toContain("And pear.");
+    } else {
+      k.alpha.disconnect();
+      k.clock.ms += LEAD_MOVE_AFTER_MS;
+      expect(await area.checkFailover()).toBe(1);
+      await k.alpha.reconnect();
+    }
+    if (label.includes("noted")) k.hub.db.conn.query("UPDATE lead_transcript_copies SET thread_id = ?, thread_machine = 'alpha'").run(started.threadId);
+    // Idle for longer than events are kept: its start is no longer among them.
+    k.clock.ms += 31 * 86_400_000;
+    events(k.hub).append({ at: AT, type: "thread.completed", machineId: "beta", summary: "Another's turn" });
+    expect(k.hub.db.conn.query("SELECT 1 FROM events WHERE type = 'lead.started'").get()).toBeNull();
+    if (label.includes("noted")) settleCopies(k);
+    k.alpha.calls.length = 0;
+    k.beta.disconnect();
+    k.clock.ms += LEAD_MOVE_AFTER_MS;
+    expect(await area.checkFailover()).toBe(1);
+    const launch = k.alpha.calls.find((c) => c.op === "launch") as Extract<SessionCall, { op: "launch" }>;
+    expect(launch.restore).toBe(true);
+    expect(launch.prompt).toStartWith(leadMovedPrompt({ noRepo: true }));
   });
 
   test("no model connected: the bot says so with Connect, and its held message goes in by itself once one is", async () => {

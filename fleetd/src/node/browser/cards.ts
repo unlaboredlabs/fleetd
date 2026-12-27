@@ -9,6 +9,7 @@
 //   then types each detail into its field: in the shop's page, its own frames, and frames of the payment providers
 //   checkouts embed (Stripe, Adyen, Braintree, ...; cross-origin, so the node attaches to them itself). Each filled
 //   field shows dots and a blur. The details pass only the node's own connection to the browser.
+import { CARD_REPLY } from "../../shared/chat_markers.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { hideField, pageUrl, scrubbed, seal } from "./credentials.ts";
 import type { BrowserBroker as Broker } from "./broker.ts";
@@ -93,7 +94,7 @@ export async function purchaseRequest(broker: Broker, thread: string, call: Reco
   session.holdForAnswer(WAIT_ON_PERSON_MS);
   return {
     requestId: id,
-    message: `Asked the person to approve it (${id}). Stay on this checkout and end your turn: you are woken with their answer. Approved, call purchase_fill with requestId ${id} within ${FILL_WINDOW_MINUTES} minutes, on this page with its card fields showing; never type card details yourself.`,
+    message: `Asked the person to approve it (${id}). Stay on this checkout and end your turn: you are woken with their answer. Approved, call purchase_fill with requestId ${id} within ${FILL_WINDOW_MINUTES} minutes, on this page with its card fields showing; never type card details yourself. ${CARD_REPLY}`,
   };
 }
 

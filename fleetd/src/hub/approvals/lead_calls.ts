@@ -10,11 +10,11 @@ import { vault } from "../vault/index.ts";
 import { holders, holdersHint } from "../vault/share.ts";
 import { namedInstead } from "../vault/share_call.ts";
 import { approvals, GATED_DEFAULT_TIMEOUT_SEC, type GatedRunInput, type RequestSecretCall } from "./index.ts";
-import { reusedNext } from "./outcome.ts";
+import { CARD_REPLY, reusedNext } from "./outcome.ts";
 import { resolveTask } from "./task_target.ts";
 import { parseSecretSink, secretEnvName } from "./sink.ts";
 
-const resultOf = (r: HumanRequest, next: string) => ({ requestId: r.requestId, state: r.state, next });
+const resultOf = (r: HumanRequest, next: string) => ({ requestId: r.requestId, state: r.state, next: r.state === "open" ? `${next} ${CARD_REPLY}` : next });
 
 const str = (v: unknown) => (typeof v === "string" ? v : undefined);
 
