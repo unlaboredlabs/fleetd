@@ -3,7 +3,6 @@
 // (doctor_list), the hub's setup steps first.
 import { join } from "node:path";
 import { readFileSync } from "node:fs";
-import { connect as dial } from "node:net";
 import { ArgError, parse } from "../args.ts";
 import { type Failure, readSetup, resolveHome, writePrivate } from "../common.ts";
 import { localWorkspace, NoSignIn, signInAt, workspaceAddress } from "../login.ts";
@@ -67,66 +66,43 @@ function resolveListen(home: string, hub: string | undefined): string {
   return `http://${at === undefined ? text : `${at.host.includes(":") ? `[${at.host}]` : at.host}:${at.port}`}`;
 }
 
-/** By the host a workspace listens on, the other hosts of this machine that reach it. */
-const ALSO: Record<string, string[]> = {
-  "127.0.0.1": ["localhost"],
-  "[::1]": ["localhost"],
-  localhost: ["127.0.0.1"],
-  "0.0.0.0": ["127.0.0.1", "localhost"],
-  "[::]": ["127.0.0.1", "[::1]", "localhost"],
-};
-
 /**
- * `localhost` is both 127.0.0.1 and ::1: by the host a workspace listens on, the one it leaves free, where a second
- * workspace may listen on the same port.
+ * Whether `workspace`, as typed, is an address of the one in `home`: where it listens, the URL it was set up with, one
+ * `fleetd pair` gives a device, or `localhost` or 127.0.0.1 at its port where it listens on those.
  */
-const FREE: Record<string, string> = { "127.0.0.1": "::1", "0.0.0.0": "::1", localhost: "::1", "[::1]": "127.0.0.1" };
-
-/** Whether something on this machine listens at `host` and `port`. */
-const taken = (host: string, port: number) =>
-  new Promise<boolean>((resolve) => {
-    const socket = dial({ host, port });
-    const done = (is: boolean) => (socket.destroy(), resolve(is));
-    socket.once("connect", () => done(true)).once("error", () => done(false));
-  });
-
-/** Whether `workspace`, as typed, is the one in `home`: where it listens on this machine, or an address devices use. */
 export async function isThisWorkspace(home: string, workspace: string): Promise<boolean> {
   const asked = workspaceAddress(workspace);
   if (asked === undefined || !localWorkspace(home)) return false;
   let listen: string;
-  let at: URL;
   try {
     listen = resolveListen(home, undefined);
-    at = new URL(listen);
   } catch {
     // It doesn't run, or its setup is damaged: without --workspace the command says so.
     return false;
   }
-  const here = (ALSO[at.hostname] ?? []).map((host) => `http://${host}:${at.port || 80}`);
-  const devices = await hubUrlsAt({ config: { home, listen: parseListen(listen.slice("http://".length)) } });
-  if (asked === workspaceAddress(listen)) return true;
-  if (![...here, ...devices].some((own) => workspaceAddress(own) === asked)) return false;
-  // With another listener on its other address, `localhost` may be that one: it isn't taken for this workspace.
-  const free = [new URL(asked).hostname, at.hostname].includes("localhost") ? FREE[at.hostname] : undefined;
-  return free === undefined || !(await taken(free, Number(at.port || 80)));
+  const at = parseListen(listen.slice("http://".length));
+  const own = [listen, readSetup(home)?.url ?? "", ...(await hubUrlsAt({ config: { home, listen: at } }))];
+  if (at !== undefined && ["127.0.0.1", "localhost", "0.0.0.0", "::"].includes(at.host)) own.push(`http://localhost:${at.port}`, `http://127.0.0.1:${at.port}`);
+  return own.some((one) => workspaceAddress(one) === asked);
 }
 
 /**
- * The hub's MCP endpoint: the one in `home` with the CLI's own key, or another workspace that `hub` names, with this
- * computer's `fleetd login` there.
+ * The hub's MCP endpoint. `hub` names a workspace: with this computer's `fleetd login` at that very address, it is asked
+ * there with that key; else it is an address of the one in `home`. That one is asked where it listens, with the CLI's own key.
  */
 export async function connectTo(home: string, hub: string | undefined, client: string): Promise<McpClient> {
-  if (hub !== undefined && !(await isThisWorkspace(home, hub))) {
-    let signed: { url: string; key: string };
+  if (hub !== undefined) {
+    let signed: { url: string; key: string } | undefined;
     try {
       signed = signInAt(hub);
     } catch (error) {
       if (!(error instanceof NoSignIn)) throw error;
+    }
+    if (signed !== undefined) return connectWith(home, signed.url, client, signed.key);
+    if (!(await isThisWorkspace(home, hub))) {
       const own = localWorkspace(home) ? ", or leave out --workspace for the workspace on this machine" : "";
       throw { message: `this computer isn't signed in to ${hub}`, fix: `fleetd login ${hub}${own}` } satisfies Failure;
     }
-    return connectWith(home, signed.url, client, signed.key);
   }
   // The CLI's key is minted in the home's database, which opening makes: where there is no workspace, none is made.
   if (!localWorkspace(home)) throw { message: `${home} has no workspace set up`, fix: noSetupFix(home) } satisfies Failure;
