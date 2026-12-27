@@ -4,7 +4,7 @@ import "../renderer/ui/tokens.css";
 import "../renderer/ui/base.css";
 import "../renderer/src/styles.css";
 import { followNewBuild } from "./build";
-import { claimKept, clearAccount, clearSignedOut, keepSession, keptSession, setAside } from "./cache";
+import { claimKept, clearAccount, clearSignedOut, keepSession, keptSession } from "./cache";
 import { clearEnded, endedEmail } from "./ended";
 import { DELETED_PARAM, followFreshBuild } from "./fresh";
 import type { GateView } from "./Gate";
@@ -138,7 +138,7 @@ const start = async (session: WebSession) => {
 
 /** What this browser kept, for whoever the session says is signed in (cache.ts). */
 const claim = async (session: WebSession) => {
-  if (session.renew !== undefined) await setAside(window.localStorage, session.email, session.renew.map((t) => t.id));
+  if (session.renew !== undefined) await (await import("./aside")).setAside(window.localStorage, session.email, session.renew.map((t) => t.id));
   claimKept(window.localStorage, session.email, session.teams.map((t) => t.id));
 };
 

@@ -125,7 +125,8 @@ describe("the web shell", () => {
     "fleetd.sidebar.width": "280",
   };
   const LOOKS = ["fleetd.sidebar.width", "fleetd.theme"];
-  const keptKeys = (stored: Map<string, string>) => [...stored.keys()].filter((k) => !k.startsWith("fleetd.web.cache")).sort();
+  /** What is kept, but for the caches and whose the messages waiting to go are, which every page says. */
+  const keptKeys = (stored: Map<string, string>) => [...stored.keys()].filter((k) => !k.startsWith("fleetd.web.cache") && k !== "fleetd.web.unsent").sort();
   /** Lea's page, open for a while: it has written what it keeps. */
   const leasPage = (stored: Map<string, string>, answer?: Parameters<typeof setup>[0]) => {
     const page = setup(answer, SESSION, stored);

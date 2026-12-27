@@ -1,6 +1,7 @@
 // Each team's offline cache in this browser: the text the renderer keeps (renderer/src/data/cache.ts, the desktop's
-// own: the bot list, the recent chats, messages waiting to go; never a secret or a vault value), so a page opened
-// again shows the bot list at once, marked offline as of when it was current, while the team's socket connects.
+// own: the bot list, the recent chats; never a secret or a vault value), so a page opened again shows the bot list at
+// once, marked offline as of when it was current, while the team's socket connects. The person's messages waiting to go
+// are kept apart from it (unsent.ts).
 // One account's only: kept under the email signed in, and gone at sign-out, when the page finds itself signed out,
 // and when another account signs in here. Several tabs share it, so each read and write first checks that the index
 // still names this page's account: a tab whose account was signed out in another, or replaced by another account,
@@ -14,41 +15,44 @@
 // stay in localStorage (under 1 KB) for synchronous boot and cross-tab ownership checks. When IndexedDB isn't
 // available (tests or restricted browsers), team payloads fall back to `storage`.
 import { SEEN_KEY, withoutUnowned } from "../shared/seenChats";
+import type { UnsentIo } from "../shared/cache";
+import { ownUnsent, UNSENT_KEYS, unsentOf, unsentOwner } from "./unsent";
 
-const PREFIX = "fleetd.web.cache";
+export const PREFIX = "fleetd.web.cache";
 export const CACHE_INDEX_KEY = PREFIX;
-const itemKey = (teamId: string) => `${PREFIX}.${teamId}`;
+export const itemKey = (teamId: string) => `${PREFIX}.${teamId}`;
 
 export const CACHE_DB_NAME = "fleetd-web-cache";
-const PREVIEWS_DB_NAME = "fleetd-previews";
+export const PREVIEWS_DB_NAME = "fleetd-previews";
 export const CACHE_STORE_NAME = "teams";
 
 export type CacheStorage = Pick<Storage, "getItem" | "setItem" | "removeItem" | "key" | "length">;
 
-interface Index {
+export interface Index {
   readonly owner: string;
   readonly teams: readonly string[];
-  /** How often each team's cache was set aside (setAside): a page from before the last time keeps it no more. */
-  readonly aside: Readonly<Record<string, number>>;
+  /** The teams whose company sign-in is due (setAside): nothing is kept of them, by a tab open since before it was either. */
+  readonly due: readonly string[];
 }
 
-const indexText = (index: Index): string => JSON.stringify({ owner: index.owner, teams: index.teams, ...(Object.keys(index.aside).length === 0 ? {} : { aside: index.aside }) });
+export const indexText = ({ owner, teams, due }: Index): string => JSON.stringify({ owner, teams, ...(due.length === 0 ? {} : { due }) });
+const ids = (list: readonly unknown[]): readonly string[] => list.filter((t): t is string => typeof t === "string");
 
-const readIndex = (storage: CacheStorage): Index | null => {
+export const readIndex = (storage: CacheStorage): Index | null => {
   try {
     const raw: unknown = JSON.parse(storage.getItem(CACHE_INDEX_KEY) ?? "null");
     if (raw === null || typeof raw !== "object") return null;
-    const { owner, teams, aside } = raw as { owner?: unknown; teams?: unknown; aside?: Record<string, number> };
+    const { owner, teams, due } = raw as { owner?: unknown; teams?: unknown; due?: unknown };
     if (typeof owner !== "string" || !Array.isArray(teams)) return null;
-    return { owner, teams: teams.filter((t): t is string => typeof t === "string"), aside: aside ?? {} };
+    return { owner, teams: ids(teams), due: Array.isArray(due) ? ids(due) : [] };
   } catch {
     return null;
   }
 };
 
-const runtimeIdb = (): IDBFactory | undefined => (globalThis as { indexedDB?: IDBFactory }).indexedDB;
+export const runtimeIdb = (): IDBFactory | undefined => (globalThis as { indexedDB?: IDBFactory }).indexedDB;
 
-const hasIdbOpen = (idb: IDBFactory | undefined): idb is IDBFactory => idb !== undefined && typeof idb.open === "function";
+export const hasIdbOpen = (idb: IDBFactory | undefined): idb is IDBFactory => idb !== undefined && typeof idb.open === "function";
 
 interface CacheDb {
   get(teamId: string): Promise<string | null>;
@@ -57,7 +61,7 @@ interface CacheDb {
   close(): void;
 }
 
-const openCacheDb = (idb: IDBFactory): CacheDb => {
+export const openCacheDb = (idb: IDBFactory): CacheDb => {
   let db: IDBDatabase | null = null;
   let opening: Promise<IDBDatabase> | null = null;
   const connect = (): Promise<IDBDatabase> => {
@@ -129,7 +133,7 @@ const takeEarlyPrefetch = (email: string, kept: readonly string[]): { readonly t
   return early.email === email && kept.includes(early.teamId) ? { teamId: early.teamId, promise: early.promise } : null;
 };
 
-const deleteIdb = (name: string, idb: IDBFactory | undefined = runtimeIdb()): void => {
+export const deleteIdb = (name: string, idb: IDBFactory | undefined = runtimeIdb()): void => {
   if (idb === undefined || typeof idb.deleteDatabase !== "function") return;
   try {
     idb.deleteDatabase(name);
@@ -162,7 +166,7 @@ export const clearWebCache = (storage: CacheStorage, idb: IDBFactory | undefined
  * app looks on this computer and what it may send from it, nothing of an account or its chats. Every other key of
  * localStorage and of the tab's sessionStorage goes, one added later too unless it is named here.
  */
-const STAYS: readonly string[] = [
+export const STAYS: readonly string[] = [
   "fleetd.theme",
   "fleetd.sidebar",
   "fleetd.sidebar.width",
@@ -187,9 +191,10 @@ const STAYS: readonly string[] = [
  * another account's sign-in clears them before the app starts. WAITING_KEY names the account they wait for; the
  * cache's index goes, as at a sign-out, so a tab still open stops keeping at once.
  */
-const WAITING_KEY = "fleetd.web.waits";
-const WAITS: readonly string[] = [
+export const WAITING_KEY = "fleetd.web.waits";
+export const WAITS: readonly string[] = [
   WAITING_KEY,
+  ...UNSENT_KEYS,
   "fleetd.drafts.v1",
   "fleetd.sidebarPins",
   "fleetd.sidebarSections",
@@ -213,7 +218,7 @@ const WAITS: readonly string[] = [
 
 const named = (key: string, names: readonly string[]): boolean => names.some((name) => (name.endsWith(".") ? key.startsWith(name) : key === name));
 
-const runtimeTab = (): CacheStorage | undefined => {
+export const runtimeTab = (): CacheStorage | undefined => {
   try {
     return (globalThis as { sessionStorage?: CacheStorage }).sessionStorage;
   } catch {
@@ -225,7 +230,7 @@ const runtimeTab = (): CacheStorage | undefined => {
 const APP_FILES = /^fleetd-(shell|assets)-v\d+$/u;
 
 /** Both storages' keys but those `names` lists. */
-const clearKeysBut = (names: readonly string[], storage: CacheStorage, tab: CacheStorage | undefined): void => {
+export const clearKeysBut = (names: readonly string[], storage: CacheStorage, tab: CacheStorage | undefined): void => {
   for (const kept of tab === undefined ? [storage] : [storage, tab]) {
     try {
       const keys = Array.from({ length: kept.length }, (_, i) => kept.key(i));
@@ -276,7 +281,7 @@ export const clearAccount = (storage: CacheStorage, idb: IDBFactory | undefined 
  * way out), all of it goes.
  */
 export const clearSignedOut = (storage: CacheStorage, idb: IDBFactory | undefined = runtimeIdb(), tab: CacheStorage | undefined = runtimeTab()): void => {
-  const owner = readIndex(storage)?.owner ?? storage.getItem(WAITING_KEY);
+  const owner = readIndex(storage)?.owner ?? storage.getItem(WAITING_KEY) ?? unsentOwner(storage);
   if (owner === null) return clearAccount(storage, idb, tab);
   clearBut([...STAYS, ...WAITS], storage, idb, tab);
   try {
@@ -288,7 +293,8 @@ export const clearSignedOut = (storage: CacheStorage, idb: IDBFactory | undefine
 
 /**
  * The teams whose cache this browser kept for `email`, once a session says who is signed in and before anything kept
- * is shown: kept for anyone else, for no one, or with a team the account no longer has, everything is cleared first.
+ * is shown: kept for anyone else, for no one, or with a team the account no longer has, everything is cleared first,
+ * but the account's own messages waiting to go.
  */
 export const claimKept = (
   storage: CacheStorage,
@@ -301,64 +307,21 @@ export const claimKept = (
   if (found?.owner === email && found.teams.every((t) => teams.includes(t))) return found.teams;
   // Back after a session that ended: what waited is theirs again.
   if (found === null && storage.getItem(WAITING_KEY) === email) return [];
-  clearAccount(storage, idb, tab);
+  clearBut(unsentOwner(storage) === email ? [...STAYS, ...UNSENT_KEYS] : STAYS, storage, idb, tab);
   return [];
 };
 
-/** A team's cache with nothing of its chats, only the person's messages waiting to go; null with none. */
-const unsentOf = (text: string | null): string | null => {
-  try {
-    const kept = JSON.parse(text ?? "null") as { readonly sends?: unknown } | null;
-    if (typeof kept?.sends !== "object" || kept.sends === null || Object.keys(kept.sends).length === 0) return null;
-    return JSON.stringify({ ...kept, projects: [], chatStates: [], chats: [], openRequests: undefined });
-  } catch {
-    return null;
-  }
-};
-
-/**
- * Before claimKept, the teams whose company sign-in is `due` again: out of reach until then, so what was kept of them
- * goes, but the person's messages waiting to go, which wait for that sign-in where they were (WebCache.read gives them
- * back). The account's other teams keep their caches; what names chats of any team goes as when a session ends. Asked
- * again by every page while one is due, so one cut short is finished.
- */
-export const setAside = async (storage: CacheStorage, email: string, due: readonly string[], idb: IDBFactory | undefined = runtimeIdb(), tab: CacheStorage | undefined = runtimeTab()): Promise<void> => {
-  const kept = readIndex(storage);
-  const gone = kept?.owner === email ? kept.teams.filter((t) => due.includes(t)) : [];
-  if (kept === null || gone.length === 0) return;
-  const aside = { ...kept.aside, ...Object.fromEntries(gone.map((t) => [t, (kept.aside[t] ?? 0) + 1])) };
-  try {
-    // First, so a tab still open on one of them writes nothing over what waits.
-    storage.setItem(CACHE_INDEX_KEY, indexText({ ...kept, aside }));
-  } catch {
-    // The browser's storage is full: said below, once there is room.
-  }
-  const db = hasIdbOpen(idb) ? openCacheDb(idb) : null;
-  for (const team of gone) {
-    try {
-      const fallback = storage.getItem(itemKey(team));
-      const unsent = unsentOf(fallback ?? (await db?.get(team)) ?? null);
-      // In place of what it is taken from, so it needs no room of its own.
-      if (fallback !== null && unsent !== null) storage.setItem(itemKey(team), unsent);
-      else storage.removeItem(itemKey(team));
-      if (fallback === null && unsent !== null) await db?.put(team, unsent);
-      else await db?.delete(team);
-    } catch {
-      // The browser wouldn't: it stays as it was, for the same account's next sign-in there.
-    }
-  }
-  db?.close();
-  deleteIdb(PREVIEWS_DB_NAME, idb);
-  clearKeysBut([...STAYS, ...WAITS, CACHE_INDEX_KEY, `${PREFIX}.`], storage, tab);
-  // The next page reads its session first, which says what is due.
-  storage.removeItem(SESSION_KEY);
-  const index = readIndex(storage);
-  if (index?.owner === email) storage.setItem(CACHE_INDEX_KEY, indexText({ owner: email, teams: index.teams.filter((t) => !gone.includes(t)), aside }));
+/** The caches kept in localStorage go, to make room; not one an older build kept, with messages waiting in it. */
+export const dropCaches = (storage: CacheStorage): void => {
+  const keys = Array.from({ length: storage.length }, (_, i) => storage.key(i));
+  for (const key of keys) if (key?.startsWith(`${PREFIX}.`) && storage.getItem(key)?.includes('"sends":{}')) storage.removeItem(key);
 };
 
 export interface WebCache {
   read(teamId: string): Promise<string | null>;
   write(teamId: string, text: string): Promise<void>;
+  /** The person's messages waiting to go to the team (unsent.ts). */
+  unsent(teamId: string): UnsentIo;
   /**
    * Clears what the account kept here (clearAccount; `ended`: clearSignedOut), and keeps the cache clear for the rest
    * of this page: a write on the way out (pagehide) is dropped.
@@ -374,9 +337,9 @@ export const webCache = (
   idb: IDBFactory | undefined = runtimeIdb(),
 ): WebCache => {
   const kept = claimKept(storage, email, teams, idb);
+  ownUnsent(storage, email);
   let cleared = false;
-  const since = readIndex(storage)?.aside ?? {};
-  const nextIndex = indexText({ owner: email, teams: kept, aside: since });
+  const nextIndex = indexText({ owner: email, teams: kept, due: (readIndex(storage)?.due ?? []).filter((t) => !teams.includes(t)) });
   if (storage.getItem(CACHE_INDEX_KEY) !== nextIndex) {
     try {
       storage.setItem(CACHE_INDEX_KEY, nextIndex);
@@ -397,16 +360,7 @@ export const webCache = (
     return null;
   };
 
-  /** The index, while this page may still keep `teamId`: not once the team was set aside after the page began. */
-  const mine = (teamId: string): Index | null => {
-    const index = own();
-    return index !== null && index.aside[teamId] === since[teamId] ? index : null;
-  };
-  /** Kept now, or waiting since its company sign-in was due: only what waited to go. */
-  const has = (teamId: string): boolean => {
-    const index = mine(teamId);
-    return index !== null && (index.teams.includes(teamId) || (index.aside[teamId] !== undefined && teams.includes(teamId)));
-  };
+  const has = (teamId: string): boolean => own()?.teams.includes(teamId) === true;
 
   // Adopt any early IndexedDB read started by first.ts on warm boot, else prefetch the first team off-thread now.
   const prefetched = new Map<string, Promise<string | null>>();
@@ -444,8 +398,8 @@ export const webCache = (
       return has(teamId) ? storage.getItem(itemKey(teamId)) : null;
     },
     write: async (teamId, text) => {
-      const index = mine(teamId);
-      if (index === null || !teams.includes(teamId)) return;
+      const index = own();
+      if (index === null || index.due.includes(teamId) || !teams.includes(teamId)) return;
       if (lastWritten.get(teamId) === text) return;
       prefetched.delete(teamId);
       if (!index.teams.includes(teamId)) {
@@ -470,7 +424,7 @@ export const webCache = (
           // Fall back to storage below if IndexedDB refuses the write.
         }
       }
-      if (mine(teamId) === null) return;
+      if (!has(teamId)) return;
       try {
         storage.setItem(itemKey(teamId), text);
         lastWritten.set(teamId, text);
@@ -478,6 +432,7 @@ export const webCache = (
         // Over the browser's quota: preserve the last committed snapshot rather than deleting it, and throw nothing.
       }
     },
+    unsent: (teamId) => unsentOf(storage, email, teamId, () => dropCaches(storage)),
     clear: (ended = false) => {
       cleared = true;
       prefetched.clear();
@@ -498,7 +453,7 @@ export interface KeptSession {
   readonly teams: ReadonlyArray<{ readonly id: string; readonly name: string; readonly url: string }>;
   readonly mark?: string | undefined;
 }
-const SESSION_KEY = `${PREFIX}.session`;
+export const SESSION_KEY = `${PREFIX}.session`;
 
 export const keepSession = (storage: CacheStorage, session: KeptSession): void => {
   const index = readIndex(storage);

@@ -158,7 +158,7 @@ export const bindHub = (api: Window["fleetd"]["hub"], id: HubId): HubApi => ({
   chat: (project) => api.chat(id, project),
   focus: (workstreamId) => api.focus(id, workstreamId),
   retryNow: () => api.retryNow(id),
-  cache: { read: () => api.cache.read(id), write: (text) => api.cache.write(id, text) },
+  cache: { read: () => api.cache.read(id), write: (text) => api.cache.write(id, text), unsent: api.cache.unsent?.(id) },
   previews: previews(),
 });
 

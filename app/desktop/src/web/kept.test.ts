@@ -1,109 +1,10 @@
 // A page opened again starts from the account this browser kept (cache.ts), and its session read decides whether it
 // goes on (session.ts afterKeptStart).
-import { describe, expect, it, vi } from "vitest";
-import { claimKept, clearAccount, clearSignedOut, clearWebCache, keepSession, keptSession, setAside, webCache, type CacheStorage, type KeptSession } from "./cache";
+import { describe, expect, it } from "vitest";
+import { claimKept, clearAccount, clearSignedOut, clearWebCache, keepSession, keptSession, webCache, type CacheStorage, type KeptSession } from "./cache";
 import { markOf, readSession } from "./session";
+import { fakeIdb, memory } from "./storage.test-util";
 
-const memory = (): CacheStorage => {
-  const kept = new Map<string, string>();
-  return {
-    getItem: (k) => kept.get(k) ?? null,
-    setItem: (k, v) => void kept.set(k, v),
-    removeItem: (k) => void kept.delete(k),
-    key: (i) => [...kept.keys()][i] ?? null,
-    get length() {
-      return kept.size;
-    },
-  };
-};
-
-/** Minimal in-memory IDBFactory matching the subset cache.ts uses (open, get, put, delete, deleteDatabase). */
-const fakeIdb = () => {
-  const dbs = new Map<string, Map<string, string>>();
-  const deleted: string[] = [];
-  let getCount = 0;
-  let putCount = 0;
-  let failPut = false;
-  let gate: (() => void) | null = null;
-  const factory = {
-    open: (name: string) => {
-      const req: { result?: unknown; onupgradeneeded?: () => void; onsuccess?: () => void; onerror?: () => void } = {};
-      queueMicrotask(() => {
-        let store = dbs.get(name);
-        const created = store === undefined;
-        if (store === undefined) {
-          store = new Map();
-          dbs.set(name, store);
-        }
-        const active = store;
-        const db = {
-          objectStoreNames: { contains: () => !created },
-          createObjectStore: () => ({}),
-          close: () => undefined,
-          transaction: () => {
-            const tx: { oncomplete?: () => void; onerror?: () => void; onabort?: () => void; objectStore: () => unknown } = {
-              objectStore: () => ({
-                get: (key: string) => {
-                  getCount++;
-                  const gReq: { result?: unknown; onsuccess?: () => void } = {};
-                  const finish = () => {
-                    gReq.result = active.get(key);
-                    gReq.onsuccess?.();
-                  };
-                  if (gate !== null) {
-                    const prev = gate;
-                    gate = () => {
-                      prev();
-                      finish();
-                    };
-                  } else queueMicrotask(finish);
-                  return gReq;
-                },
-                put: (val: string, key: string) => {
-                  putCount++;
-                  if (failPut) throw new Error("quota");
-                  active.set(key, val);
-                  queueMicrotask(() => tx.oncomplete?.());
-                },
-                delete: (key: string) => {
-                  active.delete(key);
-                  queueMicrotask(() => tx.oncomplete?.());
-                },
-              }),
-            };
-            return tx;
-          },
-        };
-        req.result = db;
-        if (created) req.onupgradeneeded?.();
-        req.onsuccess?.();
-      });
-      return req;
-    },
-    deleteDatabase: vi.fn((name: string) => {
-      deleted.push(name);
-      dbs.delete(name);
-      return {} as IDBOpenDBRequest;
-    }),
-  } as unknown as IDBFactory;
-  return {
-    factory,
-    dbs,
-    deleted,
-    counts: () => ({ getCount, putCount }),
-    setFailPut: (v: boolean) => {
-      failPut = v;
-    },
-    holdNextGet: () => {
-      gate = () => undefined;
-      return () => {
-        const fn = gate;
-        gate = null;
-        fn?.();
-      };
-    },
-  };
-};
 const LEA = { email: "lea@example.com", teams: [{ id: "t1", name: "acme", url: "https://acme.fleetd.dev" }] };
 
 describe("the kept account", () => {
@@ -211,7 +112,7 @@ describe("the kept account", () => {
     keepSession(storage, LEA);
     fill();
     clearSignedOut(storage, idb.factory, tab);
-    expect(keys(storage)).toEqual(["fleetd.drafts.v1", "fleetd.replays.stopped.3f2b", "fleetd.start.3f2b", "fleetd.theme", "fleetd.web.waits"]);
+    expect(keys(storage)).toEqual(["fleetd.drafts.v1", "fleetd.replays.stopped.3f2b", "fleetd.start.3f2b", "fleetd.theme", "fleetd.web.unsent", "fleetd.web.waits"]);
     // Found again by the next page, or by another tab: the same.
     clearSignedOut(storage, idb.factory, tab);
     expect(storage.getItem("fleetd.drafts.v1")).toBe("lea's unsent words");
@@ -250,78 +151,6 @@ describe("the kept account", () => {
     clearSignedOut(storage, idb.factory);
     claimKept(storage, "sam@example.com", [], idb.factory);
     expect(kept()).toBeNull();
-  });
-
-  it("while one workspace's company sign-in is due, keeps the messages waiting to go in each and no chat of that one", async () => {
-    const storage = memory();
-    const idb = fakeIdb();
-    const text = (team: string) => JSON.stringify({ version: 1, hub: team, asOf: "", projects: [{ title: "Bot" }], chatStates: [], chats: [{ key: "m1/inbox", messages: [`a chat of ${team}`] }], sends: { "m1/inbox": [{ text: `unsent in ${team}` }] } });
-    const before = webCache(storage, LEA.email, ["due", "other"], idb.factory);
-    for (const team of ["due", "other"]) await before.write(team, text(team));
-    storage.setItem("fleetd.drafts.v1", "lea's draft");
-    storage.setItem("fleetd.sidebarLatest", "the last line of lea's chat");
-    // Read again by the next page, as every page does while it is due.
-    for (let i = 0; i < 2; i++) {
-      await setAside(storage, LEA.email, ["due"], idb.factory);
-      expect(claimKept(storage, LEA.email, ["other"], idb.factory)).toEqual(["other"]);
-    }
-    expect(keptSession(storage)).toBeNull();
-    expect(storage.getItem("fleetd.sidebarLatest")).toBeNull();
-    expect(storage.getItem("fleetd.drafts.v1")).toBe("lea's draft");
-    const waits = idb.dbs.get("fleetd-web-cache")?.get("due") ?? "";
-    expect(waits).toContain("unsent in due");
-    expect(waits).not.toContain("a chat of due");
-    // Not now: the other workspace opens as it was.
-    expect(await webCache(storage, LEA.email, ["other"], idb.factory).read("other")).toBe(text("other"));
-    // Signed in again: what waited is there, and the workspace is kept as before.
-    const renewed = webCache(storage, LEA.email, ["due", "other"], idb.factory);
-    const back = (await renewed.read("due")) ?? "";
-    expect(back).toContain("unsent in due");
-    expect(back).not.toContain("a chat of due");
-    await renewed.write("due", text("due"));
-    expect(await webCache(storage, LEA.email, ["due", "other"], idb.factory).read("due")).toBe(text("due"));
-    // Another account's sign-in finds none of it.
-    await setAside(storage, LEA.email, ["due"], idb.factory);
-    await webCache(storage, "sam@example.com", ["due"], idb.factory).read("due");
-    expect(idb.dbs.get("fleetd-web-cache")?.get("due")).toBeUndefined();
-  });
-
-  it("a tab open since before a workspace's sign-in was due writes nothing over what waits, then or later", async () => {
-    const storage = memory();
-    const idb = fakeIdb();
-    const text = (team: string, words: string) => JSON.stringify({ projects: [], chats: [], sends: { "m1/inbox": [{ text: words }] }, hub: team });
-    const old = webCache(storage, LEA.email, ["due", "other"], idb.factory);
-    for (const team of ["due", "other"]) await old.write(team, text(team, `unsent in ${team}`));
-    await setAside(storage, LEA.email, ["due"], idb.factory);
-    webCache(storage, LEA.email, ["other"], idb.factory);
-    keepSession(storage, { email: LEA.email, teams: [{ id: "other", name: "Other", url: "https://other.example.com" }] });
-    await old.write("due", text("due", "from the old tab"));
-    // The next page starts from the other workspace alone, and clears nothing.
-    expect(await webCache(storage, LEA.email, (keptSession(storage)?.teams ?? []).map((t) => t.id), idb.factory).read("other")).toContain("unsent in other");
-    const renewed = webCache(storage, LEA.email, ["due", "other"], idb.factory);
-    expect(await renewed.read("due")).toContain("unsent in due");
-    expect(await renewed.read("other")).toContain("unsent in other");
-    await renewed.write("due", text("due", "written since"));
-    await old.write("due", text("due", "from the old tab, again"));
-    expect(await renewed.read("due")).toContain("written since");
-  });
-
-  it("keeps what waits when the browser has no room for a second copy of it", async () => {
-    const storage = memory();
-    const text = (team: string) => JSON.stringify({ projects: [], chats: ["x".repeat(1_200_000)], sends: { "m1/inbox": [{ text: `unsent in ${team} ${"a".repeat(90_000)}` }] } });
-    const teams = ["due", "b", "c", "d"];
-    const cache = webCache(storage, LEA.email, teams);
-    for (const team of teams) await cache.write(team, text(team));
-    const size = (except: string) => Array.from({ length: storage.length }, (_, i) => storage.key(i) ?? "").reduce((n, k) => n + (k === except ? 0 : k.length + (storage.getItem(k)?.length ?? 0)), 0);
-    const full = size("") + 100;
-    const set = storage.setItem;
-    storage.setItem = (k, v) => {
-      if (size(k) + k.length + v.length > full) throw new Error("quota");
-      set(k, v);
-    };
-    await setAside(storage, LEA.email, ["due"]);
-    expect(await webCache(storage, LEA.email, teams).read("due")).toContain("unsent in due");
-    expect(await webCache(storage, LEA.email, teams).read("b")).toBe(text("b"));
   });
 
   it("stops a tab still open from keeping its cache once another found the session ended", async () => {

@@ -488,6 +488,10 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
           const team = teams.get(hub);
           return team === undefined ? Promise.resolve() : cache.write(team.id, text);
         },
+        unsent: (hub) => {
+          const team = teams.get(hub);
+          return team === undefined ? undefined : cache.unsent(team.id);
+        },
       },
       connect: () => Promise.resolve({ ok: false, message: NEEDS_DESKTOP }),
       forget: () => Promise.resolve(),
