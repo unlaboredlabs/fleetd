@@ -1,5 +1,5 @@
 // The saved conversation copies from before a fresh start dropped its bot's: the update drops those whose lead started
-// fresh since, by its session's pinned first message, and keeps the ones a moved lead was, or may have been, started from.
+// fresh since, by its start's event or its session's pinned first message, and keeps the ones a moved lead was, or may have been, started from.
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { MIGRATIONS } from "../src/gen/migrations.ts";
@@ -21,7 +21,7 @@ test("the migration drops only the copy of a conversation its bot's lead started
       conn.run("INSERT INTO session_prompts (machine_id, thread_id, project_id, started_at, refs, text_sha, text) VALUES ('beta', ?, ?, '', '[]', '', ?)", [now, id, whole({ system: "You lead a bot.", first })]);
     }
     if (!started) return;
-    const event = trim({ at: "", type: "lead.started", machineId: "devbox", projectId: id, threadId: now, summary: "", data: started });
+    const event = trim({ at: "", type: "lead.started", machineId: "devbox", projectId: id, threadId: now, summary: "", data: { sessionGeneration: 2, ...started } });
     conn.run("INSERT INTO events (created_ms, type, machine_id, data) VALUES (1, 'lead.started', 'devbox', ?)", [JSON.stringify(event)]);
     return event.data;
   };
@@ -33,15 +33,18 @@ test("the migration drops only the copy of a conversation its bot's lead started
   bot("restored-no-repo", "before", leadMovedPrompt({ noRepo: true }), { restored: true });
   expect(bot("restored-24-repos", "before", moved, { restored: true, shape: JSON.stringify({ repos }) })).toEqual({ truncated: true });
   bot("restored-start-pruned", "before", moved);
-  // A lead that moved without its copy was told the same until now: it could be either.
-  bot("moved-without", "before", `${fresh}\n\n${leadMovedPrompt()}`, {});
-  bot("no-prompt", "before", undefined, {});
+  // A lead that moved without its copy was told the same until now: only its start's event, whole, tells it apart.
+  const without = `${fresh}\n\n${leadMovedPrompt()}`;
+  bot("moved-without", "before", without, {});
+  bot("moved-without-24-repos", "before", without, { shape: JSON.stringify({ repos }) });
+  bot("moved-without-no-event", "before", without);
+  bot("no-prompt-no-event", "before");
   bot("fresh", "before", fresh, {});
   expect(bot("fresh-24-repos", "before", fresh, { shape: JSON.stringify({ repos }) })).toEqual({ truncated: true });
   // Its start's event was never written, or is older than the events kept.
   bot("fresh-no-event", "before", fresh);
   migrate(conn, MIGRATIONS);
   expect(conn.query("SELECT project_id FROM lead_transcript_copies ORDER BY 1").values().flat()).toEqual([
-    "moved-without", "no-prompt", "own", "restored", "restored-24-repos", "restored-no-repo", "restored-start-pruned",
+    "moved-without-24-repos", "moved-without-no-event", "no-prompt-no-event", "own", "restored", "restored-24-repos", "restored-no-repo", "restored-start-pruned",
   ]);
 });

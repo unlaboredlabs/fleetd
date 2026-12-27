@@ -76,6 +76,8 @@ describe("hub cross-machine failover, turn-end sync, mid-move single answer, and
       restoredFolders: Map<string, Uint8Array>;
       /** Why its next `session_copy` calls fail, when they do. */
       copyFails?: string;
+      /** Why its next `session_restore` calls fail, when they do. */
+      restoreFails?: string;
       /** What its `session_copy` answers wait for. */
       copyAfter?: Promise<void>;
       disconnect(): void;
@@ -127,6 +129,7 @@ describe("hub cross-machine failover, turn-end sync, mid-move single answer, and
             return { ok: { kind: "session_copy", sessionId: call.sessionId, projectId: "p", cwd: root, sha256: sha, size: bytes.length, offset: 0, more: false, dataB64: Buffer.from(bytes).toString("base64") } };
           }
           case "session_restore": {
+            if (handle.restoreFails !== undefined) return { err: { code: "internal", message: handle.restoreFails } };
             restoredTranscripts.set(call.sessionId, new Uint8Array(Buffer.from(call.dataB64, "base64")));
             return { ok: { kind: "done" } };
           }
@@ -512,6 +515,36 @@ describe("hub cross-machine failover, turn-end sync, mid-move single answer, and
     expect(await area.checkFailover()).toBe(1);
     expect(k.beta.restoredTranscripts.size).toBe(0);
     const launch = k.beta.calls.find((c) => c.op === "launch") as Extract<SessionCall, { op: "launch" }>;
+    expect(launch.restore).toBeFalsy();
+    expect(launch.prompt).toStartWith(leadMovedPrompt({ noRepo: true, fresh: true }));
+    expect(launch.prompt).toContain("Noted: heron.");
+  });
+
+  test("a lead that moved before the update without its copy, whose restore failed, doesn't get that copy at its next move", async () => {
+    const k = await setupTwoNodes();
+    const admin = key("admin", { human: true });
+    const added = await k.ok(admin, "project_add", { create: true, title: "Notes", gitInit: false });
+    const bot = { machineId: added.machineId as string, projectId: added.projectId as string };
+    const area = leads(k.hub);
+    const before = await area.start(bot);
+    await syncAfterTurn(k.hub, bot, { machineId: "alpha", threadId: before.threadId });
+    k.beta.restoreFails = "disk full";
+    k.alpha.disconnect();
+    k.clock.ms += LEAD_MOVE_AFTER_MS;
+    using _warn = spyOn(console, "warn").mockImplementation(() => {});
+    expect(await area.checkFailover()).toBe(1);
+    expect((k.beta.calls.find((c) => c.op === "launch") as Extract<SessionCall, { op: "launch" }>).restore).toBeFalsy();
+    // As before the update: the copy stayed, and its first message has a line of the move.
+    k.hub.db.conn.query("INSERT INTO lead_transcript_copies VALUES (?, ?, ?, 'alpha', 1, 1, '', 1)").run(bot.machineId, bot.projectId, before.threadId);
+    settleCopies(k);
+    chat(k.hub).add(bot, { author: "human", text: "The code word is heron.", delivery: "turn" });
+    chat(k.hub).add(bot, { author: "lead", text: "Noted: heron." });
+    await k.alpha.reconnect();
+    k.alpha.calls.length = 0;
+    k.beta.disconnect();
+    k.clock.ms += LEAD_MOVE_AFTER_MS;
+    expect(await area.checkFailover()).toBe(1);
+    const launch = k.alpha.calls.find((c) => c.op === "launch") as Extract<SessionCall, { op: "launch" }>;
     expect(launch.restore).toBeFalsy();
     expect(launch.prompt).toStartWith(leadMovedPrompt({ noRepo: true, fresh: true }));
     expect(launch.prompt).toContain("Noted: heron.");
