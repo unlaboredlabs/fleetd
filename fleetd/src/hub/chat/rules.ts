@@ -319,8 +319,13 @@ function unanswered(messages: ChatMessage[], maskAnswered: boolean): ChatMessage
     }
     if (questions.every(({ part }) => answered.has(part))) return;
     if (maskAnswered && answered.size && bubbles) {
-      const parts = bubbles.map((part, index) => answered.has(index) && questions.some((question) => question.part === index)
-        ? { start: part.start, end: part.start, reply: "info" as const } : part);
+      const parts = bubbles.map((part, index): ChatPart => {
+        if (questions.some((question) => question.part === index)) {
+          return answered.has(index) ? { start: part.start, end: part.start, reply: "info" } : part;
+        }
+        // Hiding the last card must not turn its unmarked prose into a new question in the wake.
+        return !part.block && !part.reply ? { ...part, reply: "info" } : part;
+      });
       waiting.push({ ...m, parts });
     } else waiting.push(m);
   });

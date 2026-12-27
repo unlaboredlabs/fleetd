@@ -43,11 +43,11 @@ function countQuestions(words: string, explicit: boolean): number {
 
 export function questionParts(text: string, parts?: readonly ChatPart[]): Question[] {
   const bubbles: readonly ChatPart[] = parts?.length ? parts : [{ start: 0, end: text.length }];
-  const cards = bubbles.flatMap((bubble, part) => bubble.block?.kind === "ask" ? [{ part, count: 1 }] : []);
-  if (cards.length) return cards.filter(({ part }) => !bubbles[part]?.dismissed);
-  if (!text.includes("?") && !bubbles.some((bubble) => bubble.reply === "ask")) return [];
+  const hasCard = bubbles.some(isCard);
+  if (!hasCard && !text.includes("?") && !bubbles.some((bubble) => bubble.reply === "ask")) return [];
   return bubbles.flatMap((bubble, part) => {
-    if (bubble.block || bubble.reply === "info") return [];
+    if (isCard(bubble)) return bubble.dismissed ? [] : [{ part, count: 1 }];
+    if (bubble.block || bubble.reply === "info" || (hasCard && bubble.reply !== "ask")) return [];
     const count = countQuestions(text.slice(bubble.start, bubble.end), bubble.reply === "ask");
     return count ? [{ part, count }] : [];
   });

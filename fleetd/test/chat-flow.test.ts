@@ -178,6 +178,26 @@ test("two cards both need answers and a separate ask still needs a reply", () =>
   }
 });
 
+test("answering an inline approval leaves a separate marked question in the chat and wake", () => {
+  const { hub, done } = testHub();
+  try {
+    const c = chat(hub);
+    c.add(PROJECT, { author: "human", text: "Prepare our launch" });
+    const card = askCard("Approve the draft?", ["Approve", "Deny"]);
+    const { messageId } = c.add(PROJECT, {
+      author: "lead",
+      text: `[reply:card] Can you approve?\n\n${card}\n\nReady?\n\n[reply:ask] Which day should I publish?`,
+    }).message;
+    c.add(PROJECT, { author: "human", text: "Approve", replyTo: { messageId, part: 1 } });
+    expect(chatState(hub, PROJECT).needsYou).toBe(true);
+    expect(leads(hub).wakes.digestToSend(PROJECT).text).toContain(`- ${messageId} Which day should I publish?`);
+    c.add(PROJECT, { author: "human", text: "Monday", replyTo: { messageId, part: 3 } });
+    expect(chatState(hub, PROJECT).needsYou).toBe(false);
+  } finally {
+    done();
+  }
+});
+
 test("a card marker split across stream frames stays out of history and deltas", () => {
   const { hub, done } = testHub();
   try {

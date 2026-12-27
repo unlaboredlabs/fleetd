@@ -150,6 +150,8 @@ const shownMessage = (m: ChatMessage): ChatMessage =>
   m.author === "lead" && m.state === "streaming" ? { ...m, text: streamWords(m.text) } : m;
 
 const VISIBLE_SQL = visibleChatSql("data");
+const TAKEOVER_WAIT = `state = 'live' AND json_extract(data, '$.control') = 'agent'
+  AND json_extract(data, '$.takeoverReason') IS NOT NULL`;
 
 const key = (r: ProjectRef) => `${r.machineId}/${r.projectId}`;
 const numberOf = (id: string) => Number.parseInt(id.slice(1), 10) || 0;
@@ -178,6 +180,7 @@ const VERSIONS = `CREATE TEMP TABLE IF NOT EXISTS chat_versions (machine_id TEXT
 /** What every project's state reads from the hub's own tables, read once for all of them (`stateBatch`). */
 type StateBatch = {
   orderWaits: Map<string, string>;
+  takeovers: Set<string>;
   versions?: Map<string, number>;
   onHub: Set<string>;
   nudges: Map<string, ChatMessage[]>;
@@ -1260,7 +1263,10 @@ export class Chat {
       if (list) list.push(m);
       else nudges.set(k, [m]);
     }
-    return { orderWaits, ...(versions !== undefined ? { versions } : {}), onHub, nudges, toMerge: new ChangeRecords(this.db).toMerge() };
+    const takeovers = new Set(this.db.all<{ machine_id: string; project_id: string }>(
+      `SELECT machine_id, project_id FROM browser_sessions WHERE ${TAKEOVER_WAIT}`,
+    ).map((row) => `${row.machine_id}/${row.project_id}`));
+    return { orderWaits, takeovers, ...(versions !== undefined ? { versions } : {}), onHub, nudges, toMerge: new ChangeRecords(this.db).toMerge() };
   }
 
   /** What a project's state takes from its messages alone, read again only when they changed (`version`). */
@@ -1354,7 +1360,11 @@ export class Chat {
     const kept = rawNotice?.stop && !leadWorking ? { stop: rawNotice.stop, label: rawNotice.label, at: isoMs(rawNotice.atMs) } : undefined;
     const stopped = stoppedNow(this.hub, r, kept);
     const fixers = stopped === undefined ? [] : stopped.person !== undefined ? [stopped.person] : this.admins();
-    const waits = waitsFor(stopped && fixers.length === 0 ? [undefined] : [...parts.waiting, ...fixers], isOnHub);
+    // A takeover waits on anyone and can change without a new chat message.
+    const takeover = batch ? batch.takeovers.has(k) : this.db.conn.query(
+      `SELECT 1 FROM browser_sessions WHERE machine_id = ? AND project_id = ? AND ${TAKEOVER_WAIT} LIMIT 1`,
+    ).get(r.machineId, r.projectId);
+    const waits = waitsFor(takeover || (stopped && fixers.length === 0) ? [undefined] : [...parts.waiting, ...fixers], isOnHub);
     const waitEndedNotice: ChatWaitNotice | undefined = stopped
       ? { label: stopped.label, tone: "danger", at: stopped.since, stop: { ...stopped.stop, ...(stopped.person !== undefined ? { person: stopped.person } : {}) } }
       : !leadWorking &&
