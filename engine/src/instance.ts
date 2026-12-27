@@ -43,6 +43,7 @@ import { mcp } from "./mcp.ts";
 import { pending } from "./migrate.ts";
 import { abilities, answersDone, builtFrom, deployHeld, everyHost, noteError, operatorHost, teamsHeld, wasDeleted } from "./plugs/frame.ts";
 import { registry as registryOf, routeFor } from "./registry.ts";
+import { peerViewer, routeViewer, viewerHeader } from "./sees.ts";
 import { roleProblems } from "./schema_check.ts";
 import { PREVIEW_HOST, PREVIEW_WAIT_SECONDS, previewName } from "./share_links/host.ts";
 import { identity, PEER_NAME } from "./tls.ts";
@@ -50,6 +51,7 @@ import { type HttpFront, SOCKET_ADDRESS, startHttpFront } from "./http_front.ts"
 import { type PinBuild, pinBuild } from "./fleetd_build.ts";
 import { HSTS, teamOrigin, WEB_HOST, webOrigin } from "./web/origin.ts";
 import { plainPage } from "./web/page.ts";
+import { byKey, type Viewer, viewing } from "./viewer.ts";
 import { Waiting, WAITING_FRAME_BYTES, type WaitingCaps } from "./waiting.ts";
 import { BEAT_MS, DEAD_SECONDS } from "./liveness.ts";
 import { updateTotals } from "./app/errors.ts";
@@ -105,7 +107,7 @@ type Probe = ServerWebSocket<ProbeData>;
  * `front`: it came in through the front (`Front`), so it may be closed for the front to send its next dial elsewhere.
  * The service's own sockets to its loopback never did: closed, they would only come back here.
  */
-type HeldData = AreaData & { channel: Channel; chain: Promise<void>; waiting?: string; front?: true };
+type HeldData = AreaData & { channel: Channel; looks: Viewer | undefined; chain: Promise<void>; waiting?: string; front?: true };
 type Held = ServerWebSocket<HeldData>;
 
 export type Instance = {
@@ -285,7 +287,7 @@ export async function start(config: Config, options: Options): Promise<Instance>
     peer: (address, path, body, timeoutMs = PEER_TIMEOUT_MS) =>
       fetch(`https://${address}${path}`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", ...viewerHeader() },
         body: JSON.stringify(body),
         tls: { ...tls, serverName: PEER_NAME },
         signal: AbortSignal.timeout(timeoutMs),
@@ -293,7 +295,7 @@ export async function start(config: Config, options: Options): Promise<Instance>
     peerStream: (address, path, headers, body, signal) =>
       fetch(`https://${address}${path}`, {
         method: "POST",
-        headers,
+        headers: { ...headers, ...viewerHeader() },
         body,
         duplex: "half",
         tls: { ...tls, serverName: PEER_NAME },
@@ -375,13 +377,15 @@ export async function start(config: Config, options: Options): Promise<Instance>
   /** An area's socket: its open, then its messages, one after another; its close at once. A failed open closes it. */
   function chain(ws: Held, step: () => void | Promise<void>, opening = false): void {
     ws.data.chain = ws.data.chain
-      .then(step)
+      .then(() => viewing(ws.data.looks, step))
       .catch((error) => {
         complain("socket", error);
         if (opening) ws.close(1011, "try again");
       })
       .then(() => settle(ws));
   }
+  /** Something came from the socket's other end: its channel is told, as whoever opened it. */
+  const heardFrom = (ws: Held): void => viewing(ws.data.looks, () => ws.data.channel.heard?.(ws as AreaSocket, service));
   /** A signed-in socket that came in through the front is here: the front is told. */
   function arrived(ws: Held): void {
     if (ws.data.front && ws.data.team) options.front?.arrived?.(service, ws.data.team);
@@ -460,7 +464,7 @@ export async function start(config: Config, options: Options): Promise<Instance>
     if (entered === undefined) {
       const goneCode = "socket" in route ? route.socket.goneCode : undefined;
       if (goneCode !== undefined && (await wasDeleted(service, name))) {
-        const data: HeldData = { url, team: "", remote, connection: randomUUID(), state: undefined, channel: gone(goneCode), chain: Promise.resolve() };
+        const data: HeldData = { url, team: "", remote, connection: randomUUID(), state: undefined, channel: gone(goneCode), looks: undefined, chain: Promise.resolve() };
         return server.upgrade(request, { data }) ? undefined : text(426, "upgrade to a WebSocket");
       }
       return route.auth === "key" ? text(401, "unauthorized") : text(404, "not found");
@@ -474,15 +478,16 @@ export async function start(config: Config, options: Options): Promise<Instance>
     if (route.auth === "key" && who?.grants.length === 0) return Response.json({ code: "forbidden", message: "This key doesn't reach this." }, { status: 403 });
     const counted = route.auth === "key" || signed ? signedIn(team, url.pathname, "socket" in route) : undefined;
     if (counted) return counted;
+    const looks = routeViewer(route, who);
     const asked: Asked = { request, url, team, ...(who ? { caller: who } : {}), params, remote, ...(signed ? { took: signed.took } : {}) };
     if ("handle" in route) {
       const at = performance.now();
-      const answered = await route.handle(asked, service);
+      const answered = await viewing(looks, () => route.handle(asked, service));
       const took = performance.now() - at;
       if (took > SLOW_REQUEST_MS) console.warn(`http: ${request.method} ${route.path} of team ${team} took ${(took / 1000).toFixed(1)} s, answered ${answered.status}`);
       return answered;
     }
-    const state = await route.socket.upgrade?.(asked, service);
+    const state = await viewing(looks, () => route.socket.upgrade?.(asked, service));
     if (state instanceof Response) return state;
     // With no credential yet, a place among this instance's waiting sockets, taken before the upgrade.
     const place = route.socket.counts && !route.socket.signed?.(state) ? waiting.take(remote) : undefined;
@@ -497,6 +502,7 @@ export async function start(config: Config, options: Options): Promise<Instance>
       connection: randomUUID(),
       state,
       channel: route.socket,
+      looks,
       chain: Promise.resolve(),
       ...(place ? { waiting: place.bucket } : {}),
       ...(options.front?.caller(request) !== undefined ? { front: true as const } : {}),
@@ -562,7 +568,7 @@ export async function start(config: Config, options: Options): Promise<Instance>
     const called = await caller(request, entered.team);
     // Where an app signs in to get a key (RFC 9728 5.1): the team's own OAuth server.
     if (!called) return text(401, "unauthorized", { "www-authenticate": signInPointer(name as string, request) });
-    return signedIn(called.team, url.pathname, false) ?? (await tools(called.team, called.caller, request));
+    return signedIn(called.team, url.pathname, false) ?? (await viewing(byKey(called.caller), () => tools(called.team, called.caller, request)));
   }
 
   // ── The instance's own row ───────────────────────────────────────────────────────────────────────────────────
@@ -831,7 +837,7 @@ export async function start(config: Config, options: Options): Promise<Instance>
         // `/measure` is `/ops/measure`, by the path without its area's name.
         const taken = request.method === "POST" ? registry.peer.get(pathname === "/measure" ? "/ops/measure" : pathname) : undefined;
         if (taken) {
-          return await taken(request, service, () => server.timeout(request, 0)).catch((error) => {
+          return await viewing(peerViewer(pathname, taken, request), () => taken(request, service, () => server.timeout(request, 0))).catch((error) => {
             complain(`peer ${pathname}`, error);
             noteError(service, error, { in: "peer" });
             return text(500, "try again");
@@ -912,7 +918,7 @@ export async function start(config: Config, options: Options): Promise<Instance>
             if (mine.data.waiting !== undefined && (typeof raw === "string" ? Buffer.byteLength(raw) : raw.byteLength) > WAITING_FRAME_BYTES) {
               return void mine.close(CLOSE_TOO_BIG, "too big before the key");
             }
-            mine.data.channel.heard?.(mine as AreaSocket, service);
+            heardFrom(mine);
             return chain(mine, () => mine.data.channel.message(mine as AreaSocket, raw, service));
           }
           // A probe socket's client keeps it alive through the edge proxy with a ping now and then.
@@ -921,17 +927,18 @@ export async function start(config: Config, options: Options): Promise<Instance>
         // A client's ping or its pong to ours: Bun answers a ping itself; the channel hears both (src/app/channel.ts
         // closes a socket nothing came from in a while).
         ping(ws) {
-          if ("channel" in ws.data) ws.data.channel.heard?.(ws as AreaSocket, service);
+          if ("channel" in ws.data) heardFrom(ws as Held);
         },
         pong(ws) {
-          if ("channel" in ws.data) ws.data.channel.heard?.(ws as AreaSocket, service);
+          if ("channel" in ws.data) heardFrom(ws as Held);
         },
         close(ws, code, reason) {
           if (!("channel" in ws.data)) return void probeSockets.delete(ws as Probe);
           held.delete(ws as Held);
           settle(ws as Held, true);
           try {
-            ws.data.channel.close(ws as AreaSocket, code, reason, service);
+            const { channel, looks } = ws.data;
+            viewing(looks, () => channel.close(ws as AreaSocket, code, reason, service));
           } catch (error) {
             complain("socket", error);
           }
