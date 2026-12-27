@@ -182,6 +182,19 @@ test("a CRLF warning cannot turn a temporary filename into a permission error", 
   expect(sh(cwd, `git ls-tree --name-only ${tree}`)).toBe("a\nzz");
 });
 
+test("strict line ending checks still reject a lossy snapshot during a build", async () => {
+  const cwd = join(tmp, "strict-crlf");
+  sh(tmp, `git init -q ${cwd}`);
+  sh(cwd, `set -e
+    git config core.autocrlf input
+    git config core.safecrlf true
+    touch z.bun-build
+    echo 'a filter=build' > .git/info/attributes
+    git config filter.build.clean 'rm -f z.bun-build; cat'`);
+  writeFileSync(join(cwd, "a"), "first\r\nsecond\n");
+  await expect(snapshotTree(cwd)).rejects.toThrow("CRLF would be replaced by LF in a");
+});
+
 test("a save keeps every steady file while a build continuously replaces eight temporary files", async () => {
   const cwd = join(tmp, "churn");
   const root = join(tmp, "box-churn");
@@ -389,6 +402,9 @@ case " $* " in
       exit 1
     elif mkdir .git/copy2 2>/dev/null; then
       echo "cp: cannot open './active' for reading: Too many levels of symbolic links" >&2
+      exit 1
+    elif mkdir .git/copy3 2>/dev/null; then
+      echo "cp: readlink: ./active: Invalid argument" >&2
       exit 1
     fi;;
 esac

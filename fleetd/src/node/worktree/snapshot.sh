@@ -7,11 +7,15 @@ d=$(mktemp -d)
 trap 'rm -rf "$d"' EXIT
 export GIT_INDEX_FILE="$d/index"
 
+# Suppress line-ending warnings, including Git's default, but keep strict checks.
+crlf=()
+if [[ $(git config --default warn --get core.safecrlf) == [Ww][Aa][Rr][Nn] ]]; then crlf=(-c core.safecrlf=false); fi
+
 # Return failure only for a racing file. A truncation can kill a mapped read
 # with SIGBUS before Git gets to release the lock. Other errors end the save.
 try_git() {
   local status=0 nl=$'\n' race access err
-  git -c core.safecrlf=false "$@" 2>"$d/error" || status=$?
+  git "${crlf[@]}" "$@" 2>"$d/error" || status=$?
   err=$(<"$d/error")
   if (( status == 0 )); then
     # A successful scan can skip a directory or ignore file. Git also
@@ -19,10 +23,7 @@ try_git() {
     access="(warning: (could not open directory|unable to access)|error: cannot lstat) '.*'"
     if [[ $1 == diff-files && $err != warning:* ]]; then access='.*'; fi
     access+=': (Permission denied|Input/output error|No space left on device)'
-    if [[ $err =~ (^|$nl)$access($nl|$) ]]; then
-      cat "$d/error" >&2
-      exit 1
-    fi
+    if [[ $err =~ (^|$nl)$access($nl|$) ]]; then cat "$d/error" >&2; exit 1; fi
     return 0
   fi
   rm -f "$GIT_INDEX_FILE.lock" || exit 1
@@ -42,7 +43,7 @@ finish_git() {
   git ls-files --stage -z > "$d/entries"
   rm -f "$GIT_INDEX_FILE"
   git update-index -z --index-info < "$d/entries"
-  git -c core.safecrlf=false "$@"
+  git "${crlf[@]}" "$@"
 }
 
 # A name may trade places with a link, vanish or return at any step.
@@ -70,12 +71,18 @@ stage_one() {
     for copy in "$d/file" "$d/check"; do
       if ! cp -pP "./$path" "$copy" 2>"$d/error"; then
         case $(<"$d/error") in
-          *": No such file or directory"|*"cannot read symbolic link "*": Invalid argument"|*": Too many levels of symbolic links") continue 2;;
+          *": No such file or directory"|*": Too many levels of symbolic links") continue 2;;
+          *"cannot read symbolic link "*": Invalid argument"|"cp: readlink: "*": Invalid argument") continue 2;;
         esac
         cat "$d/error" >&2
         exit 1
       fi
-      if [[ -L $copy ]]; then continue 2; fi
+      # cp -P can capture a complete link after the live readlink missed it.
+      if [[ -L $copy ]]; then
+        oid=$(readlink -n "$copy" | git hash-object -w --stdin)
+        finish_git update-index --add --replace --cacheinfo "120000,$oid,$path"
+        return
+      fi
     done
     # Compare content even within one clock tick. A log may have grown.
     size=$(wc -c < "$d/file")
@@ -87,7 +94,7 @@ stage_one() {
     fi
     mode=100644
     if [[ -x $d/file ]]; then mode=100755; fi
-    oid=$(git -c core.safecrlf=false hash-object -w --path="$path" --stdin < "$d/file")
+    oid=$(git "${crlf[@]}" hash-object -w --path="$path" --stdin < "$d/file")
     finish_git update-index --add --replace --cacheinfo "$mode,$oid,$path"
     return
   done
