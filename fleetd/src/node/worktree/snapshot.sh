@@ -20,10 +20,14 @@ try_git() {
   exit "$status"
 }
 
-# Even writing the index can re-read a file with the same timestamp as the
-# index. Retry that write if the file was truncated during the check.
+# Even writing the index can re-read files with the index's timestamp. If
+# that races a truncation, keep the staged entries without their stat cache.
 finish_git() {
-  try_git "$@" || try_git "$@" || git "$@"
+  if try_git "$@"; then return; fi
+  git ls-files --stage -z > "$d/entries"
+  rm -f "$GIT_INDEX_FILE"
+  git update-index -z --index-info < "$d/entries"
+  git "$@"
 }
 
 # By now Git has failed on this path alone. Give a reused name another try,

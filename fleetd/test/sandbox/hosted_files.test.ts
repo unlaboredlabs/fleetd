@@ -196,13 +196,14 @@ test("a SIGBUS leaves only a private lock and a disappearing file can return bef
   sh(tmp, `git init -q -b main ${cwd}`);
   sh(cwd, "git commit -qm base --allow-empty");
   const base = await syncIn(local, opts);
-  sh(there, "echo draft > active && chmod +x active && touch .git/index.lock");
+  sh(there, "echo steady > tracked && git add tracked && echo draft > active && chmod +x active && touch .git/index.lock");
   const bin = join(tmp, "race-bin");
   mkdirSync(bin);
-  // A mapped read can die after taking its lock, even while writing the index.
+  // Every index write can die while Git rechecks a previously staged entry
+  // until the private index drops its cached worktree timestamps.
   writeFileSync(join(bin, "git"), `#!/bin/sh
 if [ "$1" = add ] || { [ "$1" = update-index ] && [ "$2" = --add ] && [ "$4" != --cacheinfo ]; } ||
-   { [ "$4" = --cacheinfo ] && mkdir .git/cache-once 2>/dev/null; } ||
+   { [ "$4" = --cacheinfo ] && "${Bun.which("git")}" ls-files --debug tracked | grep -q 'mtime: [1-9]' && touch .git/rechecked; } ||
    { [ "$1" = write-tree ] && mkdir .git/tree-once 2>/dev/null; }; then
   ulimit -c 0
   [ ! -e "$GIT_INDEX_FILE.lock" ] || exit 2
@@ -221,7 +222,8 @@ esac
 exec "${Bun.which("cp")}" "$@"`, { mode: 0o755 });
   await syncOut(local, { ...opts, base, env: { ...ENV, PATH: `${bin}:${ENV.PATH}` } });
   expect(sh(cwd, "test -x active && cat active")).toBe("draft");
-  expect(sh(there, "test -d .git/cache-once && test -d .git/tree-once && echo ok")).toBe("ok");
+  expect(sh(cwd, "cat tracked")).toBe("steady");
+  expect(sh(there, "test -f .git/rechecked && test -d .git/tree-once && echo ok")).toBe("ok");
   expect(existsSync(join(there, ".git/index.lock"))).toBe(true);
 });
 
