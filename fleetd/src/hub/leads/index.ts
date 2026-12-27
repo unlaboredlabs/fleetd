@@ -54,7 +54,7 @@ import { renderLeadStart, reposBlock, startPrompt, whole } from "./prompt.ts";
 import { ownAgain, ownFollows, ownWaiting } from "./own_turn.ts";
 import { recap, startedAgain, unanswered } from "./recap.ts";
 import { LeadRecords, type StoredLead, threadMachineOf, threadOf } from "./records.ts";
-import { drainQueuedChatWrites, prepareBotOnMachine, restoreLeadTranscript, uncloneable } from "./sync.ts";
+import { drainQueuedChatWrites, prepareBotOnMachine, restoreLeadTranscript, transcriptRestored, uncloneable } from "./sync.ts";
 import { ofChat, ofPerson, stamp } from "./zone.ts";
 
 export { leadState } from "./lead_state.ts";
@@ -1499,7 +1499,7 @@ export class Leads {
 
     let restored = false;
     if (opts.move === true && !opts.switching && executors(this.hub).isConnected(runMachine)) {
-      restored = await restoreLeadTranscript(this.hub, r, runMachine, expectedSessionId, model).catch((error) => {
+      restored = await restoreLeadTranscript(this.hub, r, runMachine, expectedSessionId, model, existing?.threadId).catch((error) => {
         console.warn(`leads: transcript restore for ${r.projectId} onto ${runMachine} failed:`, error);
         return false;
       });
@@ -1536,7 +1536,7 @@ export class Leads {
       if (opts.move === true) {
         const tail = opts.switching ? undefined : this.recentChat(r, opts.transfer?.ids);
         if (tail !== undefined) prompt = `${prompt.trimEnd()}\n\n${tail}`;
-        prompt = `${prompt.trimEnd()}\n\n${leadMovedPrompt({ noRepo, fresh: true })}`;
+        prompt = withMoved(leadMovedPrompt({ noRepo, fresh: true }), prompt);
       }
     }
     if (opts.unanswered?.length) input = { kind: "unknown", unanswered: opts.unanswered };
@@ -1628,6 +1628,7 @@ export class Leads {
     this.hub.db.transaction(() => {
       if (replaced) this.records.orphanAdd(replaced.machineId, replaced.threadId, r, launchedMs);
       this.records.leadPut(lead);
+      if (restored) transcriptRestored(this.hub, r, threadOf(lead));
       this.wakes.owe(othersOrders.map((work) => work.workstreamId));
       // Its own payer's orders its first message names are owed no turn any more; one it left out (a restored transcript,
       // or past the digest's cap) still is, and wakes it next (`wakeOwed` below).

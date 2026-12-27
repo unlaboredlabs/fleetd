@@ -247,9 +247,7 @@ export async function syncAfterTurn(hub: Hub, bot: ProjectRef, thread: ThreadRef
       try {
         await syncLeadTranscript(hub, bot, thread);
       } catch (error) {
-        if (!(error instanceof ExecutorError && error.kind === "node_failed")) {
-          console.info(`leads: transcript copy for ${bot.projectId} skipped: ${error instanceof Error ? error.message : String(error)}`);
-        }
+        console.info(`leads: transcript copy for ${bot.projectId} skipped: ${error instanceof Error ? error.message : String(error)}`);
       }
       const checkout = store(hub).checkoutGet(bot, thread.machineId, "");
       const nodeProjectId = checkout?.nodeProjectId ?? bot.projectId;
@@ -268,15 +266,21 @@ export async function syncAfterTurn(hub: Hub, bot: ProjectRef, thread: ThreadRef
 }
 
 /** Streams the workspace's saved masked transcript copy onto `targetMachine` for `sessionId` (`session_restore`), which
- * starts on `model`; false when the copy is of a conversation that model's program doesn't read. */
+ * starts on `model`; false when the copy is of another session than `from`, the one that moves, or of a conversation
+ * that model's program doesn't read. */
 export async function restoreLeadTranscript(
   hub: Hub,
   bot: ProjectRef,
   targetMachine: MachineId,
   sessionId: string,
   model: string,
+  from: string | undefined,
 ): Promise<boolean> {
   if (!link(hub).can(targetMachine, CAP_SESSION_RESTORE)) return false;
+  const copy = hub.db.conn
+    .query<{ thread_id: string }, [string, string]>("SELECT thread_id FROM lead_transcript_copies WHERE machine_id = ? AND project_id = ?")
+    .get(bot.machineId, bot.projectId);
+  if (!copy || copy.thread_id !== from) return false;
   const bytes = readTranscriptCopy(hub, bot);
   if (!bytes || bytes.length === 0 || providerOf(model) || isDatabase(bytes) !== isConnectionModel(model)) return false;
   for (let offset = 0; offset < bytes.length; offset += SESSION_COPY_PIECE) {
@@ -289,6 +293,13 @@ export async function restoreLeadTranscript(
     );
   }
   return true;
+}
+
+/** The saved copy is `thread`'s now: that session was started from it. */
+export function transcriptRestored(hub: Hub, bot: ProjectRef, thread: ThreadRef): void {
+  hub.db.conn
+    .query("UPDATE lead_transcript_copies SET thread_id = ?, thread_machine = ? WHERE machine_id = ? AND project_id = ?")
+    .run(thread.threadId, thread.machineId, bot.machineId, bot.projectId);
 }
 
 /** Streams the workspace's saved no-repo folder archive onto `targetMachine` at `destPath` (`folder_restore`). */
