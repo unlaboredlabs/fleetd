@@ -147,6 +147,37 @@ test("a save keeps every steady file while a build continuously replaces eight t
   for (let i = 0; i < 100; i++) expect(readFileSync(join(cwd, `a${i}`), "utf8")).toBe(`stable ${i}`);
 });
 
+test("a save takes a copy of a file being continuously rewritten and keeps steady edits", async () => {
+  const cwd = join(tmp, "rewriting");
+  const root = join(tmp, "box-rewriting");
+  const there = root + cwd;
+  const opts = { cwd, root, session: "rewriting", env: ENV };
+  sh(tmp, `git init -q -b main ${cwd}`);
+  sh(cwd, "echo original > tracked && git add tracked && git commit -qm base");
+  const base = await syncIn(local, opts);
+  sh(there, "echo 'active text=auto' > .gitattributes && echo edited > tracked && echo new > zz");
+  const writer = Bun.spawn([process.execPath, "-e", `
+    import { openSync, writeSync } from "node:fs";
+    const fd = openSync("active", "w");
+    const bytes = Buffer.alloc(1024 * 1024);
+    for (let i = 0; ; i++) {
+      bytes.fill(65 + i % 26);
+      writeSync(fd, bytes, 0, bytes.length, 0);
+      if (!i) console.log("ready");
+    }
+  `], { cwd: there, stdout: "pipe" });
+  try {
+    expect((await writer.stdout.getReader().read()).done).toBe(false);
+    await syncOut(local, { ...opts, base });
+    expect(writer.exitCode).toBeNull();
+  } finally {
+    writer.kill();
+    await writer.exited;
+  }
+  expect(sh(cwd, "cat tracked zz")).toBe("edited\nnew");
+  expect(readFileSync(join(cwd, "active"))).toHaveLength(1024 * 1024);
+});
+
 test("an unreadable file fails the save and comes back on the next try", async () => {
   const cwd = join(tmp, "unreadable");
   const root = join(tmp, "box-unreadable");

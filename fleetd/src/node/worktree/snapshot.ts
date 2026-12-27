@@ -1,11 +1,12 @@
-/** A worktree as a tree id, on the agent's machine or in its box. A build may remove a file
- * between git listing it and reading it. Retry only that race, always from a fresh index.
+/** A worktree as a tree id, on the agent's machine or in its box. A build can remove or
+ * rewrite a file while Git reads it. Retry those races from a fresh index.
  * A partial add could silently lose an unreadable file, so never write its tree. */
 export const SNAPSHOT_TREE = String.raw`set -e
 real=$(git rev-parse --path-format=absolute --git-path index)
 d=$(mktemp -d)
 trap 'rm -rf "$d"' EXIT
 export GIT_INDEX_FILE="$d/index"
+copy=0
 for attempt in 1 2 3 4 5; do
   if [ -e "$real" ]; then cp -p "$real" "$d/index"; else rm -f "$d/index"; fi
   if [ "$attempt" = 1 ]; then
@@ -17,17 +18,49 @@ for attempt in 1 2 3 4 5; do
     if [ "$attempt" = 2 ]; then git diff-files --diff-filter=D --name-only -z > "$d/deleted"; fi
     git update-index --force-remove -z --stdin < "$d/deleted"
     if [ "$attempt" = 2 ]; then
-      git -c core.quotePath=true ls-files --modified > "$d/new"
-      git -c core.quotePath=true ls-files --others --exclude-standard >> "$d/new"
-      # Both commands use Git's C quoting. Strip the slash on embedded repos.
-      sed 's|/$||; s|/"$|"|' "$d/new" > "$d/paths"
+      git ls-files --modified -z > "$d/paths"
+      git ls-files --others --exclude-standard -z >> "$d/paths"
     fi
-    if err=$(LC_ALL=C git update-index --add --remove --replace --stdin < "$d/paths" 2>&1); then break; else status=$?; fi
+    # Git can read a mapped file twice and see different bytes. In that case
+    # give it private copies of the regular files, preserving Git's filters.
+    if err=$(LC_ALL=C bash -e -s -- "$d" "$copy" 2>&1 <<'STAGE'
+d=$1
+if [[ $2 = 1 ]]; then rm -rf "$d/files"; fi
+: > "$d/live"
+: > "$d/copied"
+while IFS= read -r -d '' p; do
+  p=${"$"}{p%/}
+  if [[ $2 = 1 && -f $p && ! -L $p ]]; then
+    dest="$d/files/$p"
+    mkdir -p "${"$"}{dest%/*}"
+    if cp -pP "./$p" "$dest" 2>"$d/error"; then
+      printf '%s\0' "$p" >> "$d/copied"
+      continue
+    fi
+    if [[ -e $p || -L $p ]] || ! grep -q 'No such file or directory' "$d/error"; then
+      cat "$d/error" >&2
+      exit 1
+    fi
   fi
-  if [ "$attempt" = 5 ] || ! printf '%s\n' "$err" | grep -Eq '^(fatal: unable to stat |error: open\().*: No such file or directory$'; then
-    printf '%s\n' "$err" >&2
-    exit "$status"
+  printf '%s\0' "$p" >> "$d/live"
+done < "$d/paths"
+git update-index --add --remove --replace -z --stdin < "$d/live"
+if [ -s "$d/copied" ]; then
+  git --work-tree="$d/files" update-index --add --remove --replace -z --stdin < "$d/copied"
+fi
+STAGE
+    ); then break; else status=$?; fi
   fi
+  if [ "$attempt" != 5 ]; then
+    # Truncation during a mapped read can also give Git SIGBUS.
+    if [ "$status" = 135 ] || printf '%s\n' "$err" | grep -Eq '^(fatal: confused by unstable object source data for [0-9a-f]+$|error: short read while indexing )'; then
+      copy=1
+      continue
+    fi
+    if printf '%s\n' "$err" | grep -Eq '^(fatal: unable to stat |error: open\().*: No such file or directory$'; then continue; fi
+  fi
+  printf '%s\n' "$err" >&2
+  exit "$status"
 done
 git write-tree`;
 
