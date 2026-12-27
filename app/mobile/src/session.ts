@@ -1139,7 +1139,11 @@ export class Session {
     const r = await this.#client.call("hub_info", {});
     if (!r.ok) return;
     const me = r.output.me;
+    const was = this.#state.me;
     this.#dispatch({ t: "admin", admin: r.output.admin === true, me: me?.personId, meName: me?.name, meAvatar: me?.avatar, meRole: me?.role, people: r.output.people, leftOut: r.output.leftOut });
+    // An older workspace says who a key is only now, after its snapshot: what waited for them goes.
+    if (me !== undefined && me.personId !== was)
+      for (const [key, rows] of Object.entries(this.#state.sends)) this.#held.resend(key, toResend(rows.filter((row) => row.by === me.personId)));
     if (r.output.admin === true && serves(r.output, "hub_update_status")) void loadRun(this.updates);
   }
 

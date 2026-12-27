@@ -43,6 +43,9 @@ const readIndex = (storage: CacheStorage): Index | null => {
   }
 };
 
+/** The account this browser keeps its copy for; none once signed out, in any tab. */
+export const keptFor = (storage: CacheStorage): string | undefined => readIndex(storage)?.owner;
+
 const runtimeIdb = (): IDBFactory | undefined => (globalThis as { indexedDB?: IDBFactory }).indexedDB;
 
 const hasIdbOpen = (idb: IDBFactory | undefined): idb is IDBFactory => idb !== undefined && typeof idb.open === "function";

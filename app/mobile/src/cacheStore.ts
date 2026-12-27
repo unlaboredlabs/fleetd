@@ -180,5 +180,9 @@ export const forgetCache = (waiting = false): void => {
   }
 };
 
-/** Signed out of `hubs`, another stays: what waited to go to them goes too. */
-export const forgetWaiting = (hubs: readonly string[]): void => diskCache.save(withoutHubs(diskCache.load(), hubs));
+/** Disconnected from `gone`, or signed out of them: nothing of theirs stays; the `left` workspaces keep their own. */
+export const forgetHubs = (gone: readonly string[], left: number): void => {
+  if (left === 0) return forgetCache();
+  forgetPreviews(gone);
+  diskCache.save(withoutHubs(diskCache.load(), gone));
+};

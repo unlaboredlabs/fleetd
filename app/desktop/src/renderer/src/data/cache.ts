@@ -34,7 +34,7 @@ export interface HubCache {
   readonly openRequests?: readonly OpenRequest[];
   /** Who you are on the hub (DataState.me), so held marks stay yours offline; absent in an older cache. */
   readonly me?: string;
-  /** The key it was kept under (HubState.key), which `me` is; absent in an older cache, and in a browser. */
+  /** The key it was kept under (HubState.key), which `me` is; absent in an older cache. */
   readonly key?: string | undefined;
 }
 

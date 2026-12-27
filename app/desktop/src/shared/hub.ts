@@ -42,8 +42,9 @@ export type HubState = { readonly phase: "unpaired"; readonly note?: string | un
 
 /**
  * `key`: which key is in use, in every state for as long as it is: a digest, never the key itself. A key is one
- * member's, so what was written under it is theirs; absent in a browser, which signs in with a cookie. `me`: the member
- * it is, as the workspace said on connecting (its ready frame); absent until then, or on a workspace that doesn't say.
+ * member's, so what was written under it is theirs. In a browser, which signs in with a cookie: which sign-in, absent
+ * once it isn't this page's. `me`: the member it is, as the workspace said on connecting (its ready frame); absent until
+ * then, or on a workspace that doesn't say.
  */
 export type PairedState = { readonly key?: string | undefined; readonly me?: string | undefined } & (
   /**

@@ -43,7 +43,7 @@ vi.mock("expo-file-system", () => {
   return { Paths: { cache: "/cache" }, File, Directory };
 });
 
-const { diskCache, diskPreviews, forgetCache, forgetPreviews, forgetWaiting } = await import("./cacheStore");
+const { diskCache, diskPreviews, forgetCache, forgetHubs, forgetPreviews } = await import("./cacheStore");
 
 const preview = { mime: "image/png", data: "", bytes: 0 } as never;
 
@@ -105,13 +105,20 @@ describe("what waits in one workspace while another is shown", () => {
   const KEY = "m1/inbox";
   const project = { machineId: "m1", projectId: "inbox", title: "Inbox", lastActivityAt: "2026-10-28T10:00:00Z", threads: { running: 0, waiting: 0, failed: 0, idle: 0 } };
   let n = 0;
-  /** `hub` shown to `me`, on the one disk: `write`, with the link gone, waits there. */
-  const show = async (url: string, me: string, write?: string) => {
+  /**
+   * `hub` shown to `me`, on the one disk: `write`, with the link gone, waits there. `info`: an older workspace, which
+   * names the member only when asked, after its snapshot.
+   */
+  const show = async (url: string, me: string, write?: string, { key = `key_${me}`, info = false } = {}) => {
     const hub = fakeHub();
-    const session = new Session({ hub: url, key: `key_${me}`, transport: hub.transport, cache: diskCache, newId: () => `c${String(++n)}` });
+    const session = new Session({ hub: url, key, transport: hub.transport, cache: diskCache, newId: () => `c${String(++n)}` });
     session.start();
-    hub.ready(undefined, me);
+    hub.ready(undefined, info ? undefined : me);
     hub.link.frame({ t: "snapshot", cursor: 1, attention: [], machines: [], projects: [project], chats: [] });
+    if (info) {
+      hub.answer("hub_info", { me: { personId: me, name: me }, tools: [] });
+      await new Promise((r) => setTimeout(r, 1));
+    }
     const sent = hub.sentOf("call").filter((c) => c.tool === "chat_send").map((c) => { const { text, by } = c.input as Record<string, unknown>; return [text, by]; });
     if (write !== undefined) {
       hub.link.close(1006);
@@ -145,14 +152,58 @@ describe("what waits in one workspace while another is shown", () => {
 
   it("goes when that workspace is signed out of, whichever is shown, and the one that stays keeps its own", async () => {
     await show(ACME, "sam", "to acme");
-    forgetWaiting([ACME]);
+    forgetHubs([ACME], 1);
     expect(disk.get("hub.json")).not.toContain("to acme");
     await show(ACME, "sam", "to acme");
     await show(OWN, "sam2", "to my own");
-    forgetWaiting([ACME]);
+    forgetHubs([ACME], 1);
     expect(disk.get("hub.json")).not.toContain("to acme");
     expect((await show(OWN, "sam2")).sent).toEqual([["to my own", "sam2"]]);
     expect(disk.get("hub.json")).not.toContain("to acme");
     expect((await show(ACME, "sam")).sent).toEqual([]);
+  });
+
+  it("stays when the workspace shown is removed, and only that one's goes", async () => {
+    await show(ACME, "sam", "to acme");
+    await show(OWN, "sam2", "to my own");
+    diskPreviews.save(ACME, "a1", preview);
+    diskPreviews.save(OWN, "b1", preview);
+    forgetHubs([OWN], 1);
+    expect(disk.get("hub.json")).not.toContain("to my own");
+    expect([...disk.keys()].filter((name) => name.endsWith("1.json"))).toEqual([expect.stringMatching(/-a1\.json$/u)]);
+    expect((await show(ACME, "sam")).sent).toEqual([["to acme", "sam"]]);
+    // The last one: nothing is left.
+    forgetHubs([ACME], 0);
+    expect(disk.size).toBe(0);
+  });
+
+  it("stays when it was written before a new key was named, for that key alone", async () => {
+    /** Written on a key the workspace hasn't named yet. */
+    const early = async (key: string) => {
+      await show(ACME, "sam");
+      const hub = fakeHub();
+      const session = new Session({ hub: ACME, key, transport: hub.transport, cache: diskCache, newId: () => `c${String(++n)}` });
+      session.start();
+      hub.link.close(1006);
+      session.send(KEY, "from sam");
+      await new Promise((r) => setTimeout(r, 1));
+      session.sleep();
+      session.stop();
+      await show(OWN, "sam2");
+    };
+    await early("renewed");
+    expect((await show(ACME, "sam", undefined, { key: "renewed" })).sent).toEqual([["from sam", "sam"]]);
+    disk.clear();
+    forgetCache();
+    await early("renewed");
+    expect(await show(ACME, "lee", undefined, { key: "lees" })).toMatchObject({ sent: [] });
+  });
+
+  it.each(["the same key", "another workspace between", "a new key"])("goes once an older workspace says who it is, after its snapshot: %s", async (way) => {
+    await show(ACME, "sam", "to acme", { info: true });
+    if (way === "another workspace between") await show(OWN, "sam2", undefined, { info: true });
+    const key = way === "a new key" ? "renewed" : undefined;
+    expect((await show(ACME, "lee", undefined, { info: true })).sent).toEqual([]);
+    expect((await show(ACME, "sam", undefined, { info: true, ...(key === undefined ? {} : { key }) })).sent).toEqual([["to acme", "sam"]]);
   });
 });

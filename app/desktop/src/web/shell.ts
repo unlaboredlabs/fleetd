@@ -41,12 +41,12 @@ import { externalUrl } from "../main/external";
 import type { Transport } from "../main/hub/link";
 import { sessionHash } from "../shared/sessionHash";
 import { ErrorReports, reportOf, routeHub } from "../shared/errorReport";
-import { clearAccount, clearSignedOut, clearWebCache, keepSession, webCache, type CacheStorage } from "./cache";
+import { clearAccount, clearSignedOut, clearWebCache, keepSession, keptFor, webCache, type CacheStorage } from "./cache";
 import { startScreen } from "../renderer/screens/start/kept";
 import { toHash } from "../renderer/screens/shell/routes";
 import { WebHub } from "./hub";
 import { clearEnded, markEnded } from "./ended";
-import { everyTeam, readSession, teamHubId, teamHubIds, teamPath, webCall, WEB_HEADER, type Fetch, type WebSession, type WebTeam } from "./session";
+import { everyTeam, markOf, readSession, teamHubId, teamHubIds, teamPath, webCall, WEB_HEADER, type Fetch, type WebSession, type WebTeam } from "./session";
 
 const secrets = () => import("../main/secret");
 
@@ -81,6 +81,8 @@ export interface WebDeps {
   readonly random: (bytes: number) => Uint8Array;
   /** Names and colours the person gave teams in this browser, and their offline caches (cache.ts). */
   readonly storage: CacheStorage;
+  /** The page's readable cookies (session.ts markOf). */
+  readonly cookies: () => string;
   /** Runs `run` as the page is left (pagehide), after what was asked for before it. */
   readonly leaving: (run: () => void) => void;
   readonly platform: FleetdApi["platform"];
@@ -213,8 +215,11 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
   const onState = (state: HubState) => {
     if (state.phase === "refused" || state.phase === "retrying") recheck();
   };
+  // Which sign-in the page is under, in place of a key: its account and its own word (markOf), none once another tab
+  // signed out or signed someone else in, as this browser's copy is then no longer this account's.
+  const keyId = () => (keptFor(deps.storage) === session.email ? `${session.email} ${markOf(deps.cookies()) ?? ""}` : undefined);
   const hubs = new Map<HubId, WebHub>();
-  for (const [id, team] of teams) hubs.set(id, new WebHub(team.url, socketUrl(deps.origin, team.id), deps.transport, onState));
+  for (const [id, team] of teams) hubs.set(id, new WebHub(team.url, socketUrl(deps.origin, team.id), deps.transport, onState, keyId));
 
   const gone: CallOutcome = { ok: false, error: { code: "offline", message: "That workspace isn't in this account." } };
   const call = (id: HubId) => (tool: string, input: unknown, timeoutMs?: number) =>

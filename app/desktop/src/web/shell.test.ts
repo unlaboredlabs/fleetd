@@ -4,6 +4,9 @@ import type { HubFrame } from "../shared/hub";
 import type { ConnectionEvents, Transport } from "../main/hub/link";
 import { createWebShell, followBrowser, frameUrl, type WebDeps } from "./shell";
 import { type WebSession } from "./session";
+import { clearAccount } from "./cache";
+import { createDataLayer } from "../renderer/src/data/queries";
+import { snapshot } from "../renderer/src/data/fixtures.test-util";
 
 const ORIGIN = "https://app.fleetd.dev";
 const SESSION: WebSession = {
@@ -66,6 +69,7 @@ const setup = (
     notify: () => Promise.resolve(true),
     setTitle: () => undefined,
     random: (n) => new Uint8Array(n).fill(0xab),
+    cookies: () => "",
     storage: {
       getItem: (k) => stored.get(k) ?? null,
       setItem: (k, v) => {
@@ -86,7 +90,7 @@ const setup = (
   const { api, hubs } = createWebShell(session, deps);
   /** The page goes (pagehide): what it was asked to run on its way out runs, in the order asked. */
   const leave = () => leaving.forEach((run) => run());
-  return { api, hubs, calls, sockets, went, opened, saved, stored, leave, block: () => (blocked = true) };
+  return { api, hubs, calls, sockets, went, opened, saved, stored, storage: deps.storage, leave, block: () => (blocked = true) };
 };
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -112,6 +116,46 @@ describe("the web shell", () => {
     const other = setup(undefined, { ...SESSION, email: "sam@example.com" }, stored);
     expect(await other.api.hub.cache.read(ACME)).toBeNull();
     expect([...stored.values()]).not.toContain("acme's");
+  });
+
+  /** A page whose copy doesn't say who is signed in, a message written before the workspace does, and then `me` named. */
+  const early = async (stored: Map<string, string>, between: (page: ReturnType<typeof setup>) => void, me: string) => {
+    const page = setup(undefined, SESSION, stored);
+    const project = "devbox/storefront";
+    const snap = snapshot(1) as Extract<HubFrame, { t: "snapshot" }>;
+    await page.api.hub.cache.write(ACME, JSON.stringify({ version: 1, hub: "https://acme.fleetd.dev", asOf: "2026-01-01T00:00:00Z", projects: snap.snapshot.projects, chatStates: [], chats: [], sends: {} }));
+    const hub = page.hubs[0];
+    if (hub === undefined) throw new Error("no workspace");
+    const layer = createDataLayer({
+      subscribe: (l) => hub.subscribe(l),
+      call: (tool, input) => hub.call({ tool, input } as Parameters<typeof hub.call>[0]),
+      chat: () => Promise.resolve(),
+      focus: () => Promise.resolve(),
+      resync: () => Promise.resolve(),
+      cache: { read: () => page.api.hub.cache.read(ACME), write: () => Promise.resolve() },
+    });
+    const stop = layer.start();
+    await vi.advanceTimersByTimeAsync(10);
+    void layer.chat.send(project, { text: "from lea" }, "c1");
+    between(page);
+    const socket = page.sockets[0];
+    socket?.events.onOpen();
+    socket?.events.onText(JSON.stringify({ t: "ready", protocol: 1, me }));
+    socket?.events.onText(JSON.stringify({ t: "snapshot", ...snap.snapshot }));
+    await vi.advanceTimersByTimeAsync(10);
+    const rows = layer.store.getState().chatSends[project] ?? [];
+    stop();
+    return { sent: (socket?.sent ?? []).filter((c) => c["tool"] === "chat_send").map((c) => c["input"]), by: rows.map((r) => r.by) };
+  };
+
+  it("sends a message written before the workspace said who is signed in, as them", async () => {
+    expect(await early(new Map(), () => undefined, "p_lea")).toMatchObject({ sent: [{ text: "from lea", by: "p_lea" }], by: ["p_lea"] });
+  });
+
+  it("never sends it as another member, once another tab has signed out or signed someone else in", async () => {
+    const nobodys = { sent: [], by: [""] };
+    expect(await early(new Map(), (page) => clearAccount(page.storage), "p_sam")).toEqual(nobodys);
+    expect(await early(new Map(), (page) => setup(undefined, { ...SESSION, email: "sam@example.com" }, page.stored), "p_sam")).toEqual(nobodys);
   });
 
   /** What a page of Lea's keeps beside the cache: her unsent words, her chats' last lines, her own names, how it looks. */

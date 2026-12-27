@@ -108,13 +108,14 @@ export class WebHub {
 
   /**
    * `team`: the team's own address (`https://<team>.fleetd.dev`), which the screens name the hub by; `socket`: where it
-   * is dialled, `wss://<this origin>/t/<team>/app`. `onState`: every state, for a refused key's sign-in check.
+   * is dialled, `wss://<this origin>/t/<team>/app`. `onState`: every state, for a refused key's sign-in check. `keyId`:
+   * HubState's `key`, asked for each state, as another tab may sign someone else in under this one.
    */
-  constructor(team: string, socket: string, transport: Transport, onState: (state: HubState) => void) {
+  constructor(team: string, socket: string, transport: Transport, onState: (state: HubState) => void, keyId: () => string | undefined) {
     this.#onState = onState;
     // The client dials the address it is given; this one dials the team's socket on this origin instead.
     const here: Transport = (_url, events, headers) => transport(socket, events, headers);
-    this.#client = new HubClient({ hub: team, key: "", transport: here, emit: (frame) => this.#broadcast(frame), cloud: true });
+    this.#client = new HubClient({ hub: team, key: "", get keyId() { return keyId(); }, transport: here, emit: (frame) => this.#broadcast(frame), cloud: true });
     // H.264 only where this browser decodes the codec the nodes send: WebCodecs alone isn't enough (a Firefox on Linux
     // without system codecs has it, and can't).
     if (typeof VideoDecoder !== "undefined") {

@@ -146,14 +146,14 @@ const record = (v: unknown): Record<string, unknown> | undefined => (typeof v ==
 
 const NOTHING = { projects: undefined, chatStates: {}, latest: {}, sends: {}, requests: undefined, me: undefined, meName: undefined } as const;
 
-/** The messages waiting in a copy that say who wrote them, workspace by workspace, but for `gone`'s. */
+/** The messages waiting in a copy that say who wrote them, or under which key, workspace by workspace, but for `gone`'s. */
 export const waitingBy = (raw: unknown, gone: readonly string[]): readonly Waiting[] => {
   const o = record(raw);
   return [o, ...(Array.isArray(o?.others) ? (o.others as unknown[]) : [])].flatMap((w) => {
     const hub = record(w)?.hub;
     if (typeof hub !== "string" || gone.includes(hub)) return [];
     const sends = Object.entries(record(record(w)?.sends) ?? {}).flatMap(([key, all]) => {
-      const rows = Array.isArray(all) ? (all as ChatSend[]).filter((r) => typeof r.by === "string" && r.by !== "") : [];
+      const rows = Array.isArray(all) ? (all as ChatSend[]).filter((r) => (r.by ?? r.unnamed ?? "") !== "") : [];
       return rows.length === 0 ? [] : [[key, rows] as const];
     });
     return sends.length === 0 ? [] : [{ hub, sends: Object.fromEntries(sends) }];
@@ -161,7 +161,7 @@ export const waitingBy = (raw: unknown, gone: readonly string[]): readonly Waiti
 };
 
 /**
- * What stays of a copy when someone else signs in: the messages waiting there that say who wrote them, for when they are
+ * What stays of a copy when someone else signs in: the messages waiting there that say whose they are, for when they are
  * back, and nothing of what it showed. Undefined when none wait.
  */
 export const waitingIn = (raw: unknown): Cached | undefined => {
