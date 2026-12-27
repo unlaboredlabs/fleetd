@@ -256,6 +256,41 @@ test("a snapshot any call answers is sent without what is hidden, its board and 
   expect(ann.frames.map((f) => f.about ?? (f.slots as typeof output.slots).perProject.length)).toEqual([2, "secret", "open", "all"]);
 });
 
+test("an app that signs in as someone else while a call and a snapshot are under way stays theirs", async () => {
+  await own((tx) => limit(tx, ref("secret"), [ANN]));
+  let asked = 0;
+  let go = () => {};
+  const gate = new Promise<void>((done) => (go = done));
+  // Each is checked against the key it came with, and ends after the app has signed in again.
+  const held = channel(service, clock, {
+    serves: () => true,
+    call: async (_team, _caller, _tool, _input, options) => {
+      const fresh = await service.transaction(t, options!.verify!);
+      if (++asked > 1) await gate;
+      options!.onCaller!(fresh);
+      return { output: { machines: [], projects: [ref("open"), ref("secret")], attention: [], cursor: 0, chats: [] } };
+    },
+  });
+  const socket = await open(held, service, t, annKey);
+  const snapshot = held.message(socket.conn, JSON.stringify({ t: "snapshot" }));
+  await held.message(socket.conn, JSON.stringify({ t: "call", id: "1", tool: "any", input: {} }));
+  await until(() => asked === 3);
+  await held.message(socket.conn, JSON.stringify({ t: "auth", key: bobKey }));
+  await held.recheck(t);
+  socket.frames.length = 0;
+  go();
+  await snapshot;
+  await until(() => socket.frames.some((f) => f.t === "result"));
+  expect(socket.conn.caller?.person?.personId).toBe(BOB as PersonId);
+  expect(socket.snapshots()).toEqual([]);
+  await own(async (tx) => {
+    for (const bot of ["secret", "open"]) await event(tx, "project.settings", { ...ref(bot), summary: bot });
+  });
+  await held.events(t, new Set(["project.settings"]));
+  await until(() => summaries(socket).includes("open"));
+  expect(summaries(socket)).toEqual(["open"]);
+});
+
 test("a frame about a bot goes to another instance with the bot's name", async () => {
   const other = "00000000-0000-4000-8000-000000000002";
   await instanceRow(db, other, "http://127.0.0.1:2");

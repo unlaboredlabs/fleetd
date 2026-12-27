@@ -512,7 +512,7 @@ export class AppChannel {
         try {
           const [who, seq] = await this.deps.db.transaction(conn.team, (tx) => together(verify(tx, hash, now, false), head(tx)));
           fresh = who;
-          conn.caller = fresh;
+          this.checkedAs(conn, hash, fresh);
           top = seq;
         } catch (error) {
           if (error instanceof ToolError) {
@@ -539,7 +539,7 @@ export class AppChannel {
             await record(tx, who, message.focused as boolean, message.input as boolean, message.project as never, now);
             return who;
           }));
-          conn.caller = fresh;
+          this.checkedAs(conn, hash, fresh);
           this.maybeTouch(conn.team, fresh.keyId, now);
         } catch (error) {
           if (error instanceof ToolError) {
@@ -792,10 +792,15 @@ export class AppChannel {
     return {
       verify: (tx: Tx) => verify(tx, hash, now, false),
       onCaller: (fresh: Caller) => {
-        conn.caller = fresh;
+        this.checkedAs(conn, hash, fresh);
         onVerified?.(fresh);
       },
     };
+  }
+
+  /** Whose the socket is, as a check of the key of `hash` read it. One signed in again with another key meanwhile stays that key's. */
+  private checkedAs(conn: Conn, hash: string, fresh: Caller): void {
+    if (conn.keyHash === hash) conn.caller = fresh;
   }
 
   /** The key as it is now: false (the refusal sent, the socket closed) when it was refused since it authed. */
@@ -805,7 +810,7 @@ export class AppChannel {
     const now = this.deps.clock.now();
     try {
       const fresh = await verifyIn(this.deps.db, conn.team, hash, now, false);
-      conn.caller = fresh;
+      this.checkedAs(conn, hash, fresh);
       this.maybeTouch(conn.team, fresh.keyId, now);
       return true;
     } catch (error) {
@@ -865,7 +870,7 @@ export class AppChannel {
     };
     const onCaller = (fresh: Caller) => {
       if (!checkKey || hash === undefined) return;
-      conn.caller = fresh;
+      this.checkedAs(conn, hash, fresh);
       verified = fresh;
     };
     let status: CallOutcome;
@@ -895,7 +900,9 @@ export class AppChannel {
     }
     if (hidden) this.look(conn, caller, hidden, at);
     const read = hidden?.text;
-    // Signed in as someone else meanwhile, or taken off a bot since: what is newest counts, and `settle` reads again.
+    // Signed in as someone else meanwhile: this was made for the one before, and the app asks for its own.
+    if (viewerText(byKey(conn.caller as Caller)) !== viewerText(byKey(caller))) return false;
+    // Taken off a bot since: what is newest counts, and `settle` reads again.
     if (conn.hidden === undefined) {
       if (!hidden) console.error("app snapshot: what is hidden from its reader wasn't read, so it isn't sent");
       return false;
