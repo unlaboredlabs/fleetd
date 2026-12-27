@@ -90,6 +90,50 @@ test("a box turn whose work is all uncommitted comes back, and so does one that 
   expect(sh(repo, "git for-each-ref refs/fleetd")).toBe("");
 });
 
+test("both directions save every steady file while a build creates and removes files during git add", async () => {
+  const cwd = join(tmp, "changing");
+  const root = join(tmp, "box-changing");
+  const there = root + cwd;
+  const opts = { cwd, root, session: "changing", env: ENV };
+  sh(tmp, `git init -q -b main ${cwd}`);
+  sh(cwd, "echo original > tracked && git add tracked && git commit -qm base");
+  // A clean filter runs after git lists the files but before it reads z.bun-build.
+  // Removing the listed file here makes the race certain on the first attempt.
+  const build = (dir: string) => sh(dir, `set -e
+    echo staged > tracked && git add tracked && echo edited > tracked
+    echo first > a && echo last > zz && echo building > z.bun-build
+    echo 'a filter=build' >> .git/info/attributes
+    git config filter.build.clean 'for i in 1 2 3 4; do echo "$i" > z.bun-build; rm z.bun-build; done; cat'
+    git hash-object .git/index`);
+  const original = build(cwd);
+  const base = await syncIn(local, opts);
+  expect(sh(cwd, "git hash-object .git/index")).toBe(original);
+  expect(sh(there, "cat a tracked zz")).toBe("first\nedited\nlast");
+  const index = build(there);
+  sh(there, "echo new > another && echo changed > zz");
+  await syncOut(local, { ...opts, base });
+  expect(sh(there, "git hash-object .git/index")).toBe(index);
+  expect(sh(there, "git show :tracked; cat tracked")).toBe("staged\nedited");
+  expect(sh(cwd, "cat a another tracked zz")).toBe("first\nnew\nedited\nchanged");
+});
+
+test("an unreadable file fails the save and comes back on the next try", async () => {
+  const cwd = join(tmp, "unreadable");
+  const root = join(tmp, "box-unreadable");
+  const there = root + cwd;
+  const opts = { cwd, root, session: "unreadable", env: ENV };
+  sh(tmp, `git init -q -b main ${cwd}`);
+  sh(cwd, "echo original > tracked && git add tracked && git commit -qm base");
+  const base = await syncIn(local, opts);
+  sh(there, "echo changed > tracked && echo draft > new && chmod 000 new");
+  const save = () => syncOut(local, { ...opts, base });
+  await expect(save()).rejects.toThrow("Permission denied");
+  expect(sh(cwd, "cat tracked")).toBe("original");
+  sh(there, "chmod 600 new");
+  await save();
+  expect(sh(cwd, "cat tracked new")).toBe("changed\ndraft");
+});
+
 test("a bring-back that can't set the machine's worktree keeps the box's work here and says where", async () => {
   const origin = join(tmp, "origin-kept.git");
   sh(tmp, `git init -q --bare -b main ${origin}`);

@@ -19,6 +19,7 @@ import { copyFile, mkdir, mkdtemp, open, readdir, rename, rm, stat } from "node:
 import { dirname, isAbsolute, join, normalize, relative, sep } from "node:path";
 import type { ScreenControl } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
+import { snapshotTree } from "../worktree/snapshot.ts";
 import { selfArgv } from "../util.ts";
 import { discard, storageAt } from "../storage.ts";
 import { type Done, type Envelope, openAnswer, PIECE, PULL_MAX, PUSH_MAX, sealStep, type Step } from "./protocol.ts";
@@ -93,28 +94,15 @@ export async function worktreeOf(cwd: string, started: string | undefined): Prom
 
 /** The worktree's files as one commit, on its own index: the snapshot the Mac checks out (push.rs `snapshot`). */
 export async function snapshot(worktree: string, scratch: string, parent?: string): Promise<string> {
-  const index = join(scratch, "mac-push.index");
-  const real = await git(worktree, ["rev-parse", "--path-format=absolute", "--git-path", "index"]);
-  await rm(index, { force: true });
-  await copyFile(real, index).catch((e: NodeJS.ErrnoException) => {
-    // A checkout with nothing added yet has none.
-    if (e.code !== "ENOENT") throw e;
-  });
-  const env = { GIT_INDEX_FILE: index };
-  try {
-    await git(worktree, ["add", "--all", "."], env);
-    const tree = await git(worktree, ["write-tree"], env);
-    if (parent) {
-      try {
-        if ((await git(worktree, ["rev-parse", `${parent}^{tree}`])) === tree) return parent;
-      } catch {
-        // Not a commit here.
-      }
+  const tree = await snapshotTree(worktree, scratch);
+  if (parent) {
+    try {
+      if ((await git(worktree, ["rev-parse", `${parent}^{tree}`])) === tree) return parent;
+    } catch {
+      // Not a commit here.
     }
-    return await git(worktree, ["commit-tree", tree, "-m", "fleetd mac push", ...(parent ? ["-p", parent] : [])], WHO);
-  } finally {
-    await rm(index, { force: true });
   }
+  return await git(worktree, ["commit-tree", tree, "-m", "fleetd mac push", ...(parent ? ["-p", parent] : [])], WHO);
 }
 
 /** Of the snapshots the Mac holds, those this worktree has too: what a pack may leave out. */
