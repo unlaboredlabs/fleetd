@@ -14,7 +14,11 @@ try_git() {
   git "$@" 2>"$d/error" || status=$?
   # Git can skip a whole directory with just a warning, even on a successful
   # add or ls-files. Never let a racing file mask a permission failure.
-  if [[ -s $d/error ]] && grep -q ': Permission denied$' "$d/error"; then
+  # diff-files reports a bare path. In add's errors a line ending in
+  # ": Permission denied" can be part of a filename printed across lines.
+  local denied="(warning: could not open directory '.*/'|error: cannot lstat '.*'): Permission denied"
+  if [[ $1 == diff-files ]]; then denied='.*: Permission denied'; fi
+  if [[ -s $d/error && $(<"$d/error") =~ (^|$nl)$denied($nl|$) ]]; then
     cat "$d/error" >&2
     exit 1
   fi
@@ -48,7 +52,7 @@ missing() {
 # Give a reused name another try, or feed one verified copy to Git with the
 # real checkout's attributes and filters.
 stage_one() {
-  local path=$1 mode oid i size copy
+  local path=$1 mode oid i size copy probe
   for i in 1 2 3; do
     if missing "$path"; then
       finish_git update-index --force-remove -- "$path"
@@ -61,17 +65,25 @@ stage_one() {
     rm -f "$d/file" "$d/check"
     for copy in "$d/file" "$d/check"; do
       if ! cp -pP "./$path" "$copy" 2>"$d/error"; then
-        # A rename can swap a link and a file after cp decides which to read.
-        if grep -Eq 'No such file or directory$|cannot read symbolic link .*: Invalid argument$|Too many levels of symbolic links$' "$d/error"; then continue 2; fi
-        cat "$d/error" >&2
-        exit 1
+        if grep -q 'No such file or directory$' "$d/error"; then continue 2; fi
+        if ! grep -Eq 'cannot read symbolic link .*: Invalid argument$|Too many levels of symbolic links$' "$d/error"; then
+          cat "$d/error" >&2
+          exit 1
+        fi
+        # A link can replace a file between every stat and open in cp.
+        # Probe the name directly: one readlink captures a whole target.
+        copy="./$path"
+      elif [[ ! -L $copy ]]; then
+        continue
       fi
-      # Either read can capture a link. Its target is one atomic read.
-      if [[ -L $copy ]]; then
-        oid=$(readlink -n "$copy" | git hash-object -w --stdin)
-        finish_git update-index --add --replace --cacheinfo "120000,$oid,$path"
-        return
-      fi
+      for probe in 1 2 3 4 5; do
+        if readlink -n "$copy" > "$d/link"; then
+          oid=$(git hash-object -w --stdin < "$d/link")
+          finish_git update-index --add --replace --cacheinfo "120000,$oid,$path"
+          return
+        fi
+      done
+      continue 2
     done
     # Compare content even within one clock tick. A log may have grown.
     size=$(wc -c < "$d/file")

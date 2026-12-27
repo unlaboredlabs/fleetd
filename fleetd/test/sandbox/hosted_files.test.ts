@@ -146,7 +146,7 @@ test("a file disappearing under a name containing a newline leaves steady edits 
   const cwd = join(tmp, "newline");
   sh(tmp, `git init -q ${cwd}`);
   sh(cwd, `set -e
-    echo steady > a && mkdir 'z\ndir' && touch 'z\ndir/.bun-build'
+    echo steady > a && mkdir 'z: Permission denied\ndir' && touch 'z: Permission denied\ndir/.bun-build'
     echo 'a filter=build' > .git/info/attributes
     git config filter.build.clean 'rm -f z*/.bun-build; cat'`);
   const tree = await snapshotTree(cwd);
@@ -316,7 +316,7 @@ test("a SIGBUS leaves only a private lock and a disappearing file can return bef
   sh(tmp, `git init -q -b main ${cwd}`);
   sh(cwd, "git commit -qm base --allow-empty");
   const base = await syncIn(local, opts);
-  sh(there, "echo steady > tracked && git add tracked && echo draft > active && chmod +x active && touch .git/index.lock");
+  sh(there, "echo steady > tracked && git add tracked && echo draft > active && chmod +x active && ln -s missing swapped && touch .git/index.lock");
   const bin = join(tmp, "race-bin");
   mkdirSync(bin);
   // Every index write can die while Git rechecks a previously staged entry
@@ -333,6 +333,10 @@ fi
 exec "${Bun.which("git")}" "$@"`, { mode: 0o755 });
   writeFileSync(join(bin, "cp"), `#!/bin/sh
 case " $* " in
+  *./swapped*)
+    # Each time cp tries to open a regular file, a link has taken its place.
+    echo "cp: cannot open './swapped' for reading: Too many levels of symbolic links" >&2
+    exit 1;;
   *active*)
     if [ -e .git/rechecked ] && mkdir .git/copied 2>/dev/null; then
       echo "cp: cannot stat 'active': No such file or directory" >&2
@@ -347,6 +351,7 @@ case " $* " in
 esac
 exec "${Bun.which("cp")}" "$@"`, { mode: 0o755 });
   await syncOut(local, { ...opts, base, env: { ...ENV, PATH: `${bin}:${ENV.PATH}` } });
+  expect(sh(cwd, "readlink swapped")).toBe("missing");
   expect(sh(cwd, "test -x active && cat active")).toBe("draft");
   expect(sh(cwd, "cat tracked")).toBe("steady");
   expect(sh(there, "test -f .git/rechecked && test -d .git/copied && test -d .git/tree-once && echo ok")).toBe("ok");
