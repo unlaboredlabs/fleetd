@@ -688,7 +688,7 @@ export function usageBreaker(machineId: string, breaker: UsageBreaker): DoctorCh
   );
 }
 
-/** An open recovery breaker: the agents whose deaths opened it, the ones that wait, and when it closes ("10:42 UTC"). */
+/** An open recovery breaker: the agents whose deaths opened it (none when that isn't known), the ones that wait, and when it closes ("10:42 UTC"). */
 export type RecoveryPaused = { openedBy: string[]; waiting: string[]; until: string };
 
 export function recoveryBreaker(machineId: string, paused: RecoveryPaused | undefined): DoctorCheck {
@@ -696,12 +696,14 @@ export function recoveryBreaker(machineId: string, paused: RecoveryPaused | unde
     return machineEntry(machineId, "recovery", "ok", `Agents on ${machineId} that stop unexpectedly start again on their own.`);
   }
   const n = paused.waiting.length;
+  const opened = paused.openedBy.length;
+  const stopped = opened === 0 ? "agents kept stopping unexpectedly there" : `${opened} agents stopped unexpectedly there within 10 min (${paused.openedBy.join(", ")})`;
   const waiting = n === 0 ? "" : ` ${n} wait${n === 1 ? "s" : ""}: ${paused.waiting.join(", ")}.`;
   return machineEntry(
     machineId,
     "recovery",
     "warn",
-    `Restarting stopped agents is paused on ${machineId}: ${paused.openedBy.length} agents stopped unexpectedly there within 10 min (${paused.openedBy.join(", ")}).${waiting} Restarts begin again at ${paused.until} if no other agent stops there, or once one there finishes.`,
+    `Restarting stopped agents is paused on ${machineId}: ${stopped}.${waiting} Restarts begin again at ${paused.until} if no other agent stops there, or once one there finishes.`,
     manual(`Find out what stops agents on ${machineId} (its memory, its build tools); its lead can continue one now`),
   );
 }
