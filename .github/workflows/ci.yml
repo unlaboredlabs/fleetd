@@ -222,13 +222,13 @@ jobs:
       - name: PgBouncer
         if: steps.scope.outputs.run == 'true'
         run: sudo apt-get -qq update && sudo apt-get -qq install -y --no-install-recommends pgbouncer
-      # engine/scripts/testdb.ts fetches it once, checked by its sum.
+      # engine/src/self_hosted/postgres_program.ts fetches it once, checked by its sum.
       - name: The tests' Postgres, kept between runs
         if: steps.scope.outputs.run == 'true'
         uses: actions/cache@v5
         with:
           path: ~/.cache/fleetd/postgres
-          key: engine-postgres-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('engine/scripts/testdb.ts') }}
+          key: engine-postgres-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('engine/src/self_hosted/postgres_program.ts') }}
       - name: Tests, one team
         if: steps.scope.outputs.run == 'true'
         env:
