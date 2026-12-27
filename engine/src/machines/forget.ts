@@ -72,6 +72,8 @@ export const KEEPS = [
   "removed_node_keys",
   // The Usage page's counts (src/status/usage/fold.ts): what was done on it, as the orders and tasks they count.
   "usage_facts", "usage_facts_daily", "usage_tokens",
+  // Its bots limited to chosen people, and who is on them: what is kept above of a limited bot stays theirs.
+  "bot_limits", "bot_people",
 ] as const;
 
 /**

@@ -24,6 +24,8 @@ export { append, eventsFirst, type NewEvent } from "./events.ts";
 /** A team's row over one of its limits (SQLSTATE FL001), as the refusal the frame answers; for an area that answers it itself (a machine's link). */
 export { LIMIT_FIX, limitRefusal, peopleFix, refusal } from "./call.ts";
 export { acquireLease, addJob, failingJobs, type Job, jobNow, keepingLease, messageKind, releaseLease, soonKind, WALK_BUDGET_MS, walked } from "./jobs.ts";
+/** Who is looking, which decides the limited bots a transaction sees (src/viewer.ts). */
+export { byBot, byConnector, byKey, byPerson, bySystem, type Ticked, type Viewer, viewer, viewing } from "./viewer.ts";
 /** An error as a log line carries it: its kind and message, never the whole object (a Postgres error's `detail` holds row values). */
 export { failure } from "./log.ts";
 
