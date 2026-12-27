@@ -6,6 +6,7 @@
 // must never pass to another.
 import { randomBytes } from "node:crypto";
 import { readdirSync, readFileSync, renameSync } from "node:fs";
+import { isIP } from "node:net";
 import { join } from "node:path";
 import { z } from "zod";
 import type { PeopleListOutput } from "../../shared/contracts";
@@ -130,6 +131,13 @@ const sameHub = (a: string, b: string): boolean => {
   return x.ok && y.ok && x.origin === y.origin;
 };
 
+/** An address that says nothing of whose workspace it is: every self-hosted one on its own computer would be "127.0.0.1". */
+const namesNobody = (url: string): boolean => {
+  const at = hubOrigin(url);
+  const host = at.ok ? new URL(at.origin).hostname.replace(/^\[|\]$/gu, "") : "";
+  return host === "localhost" || isIP(host) !== 0;
+};
+
 export class Hubs {
   readonly #mode: HubsMode;
   /** FLEETD_HUB_URL + FLEETD_AGENT_KEY, or a fixture: nothing is saved. */
@@ -210,7 +218,7 @@ export class Hubs {
     return service;
   }
 
-  /** In sidebar order, each with its label: the person's, else its host name until they pick one. */
+  /** In sidebar order, each with its label: the person's (or the one it was paired with, connect), else its host name until they pick one. */
   list(): HubEntry[] {
     return this.#entries.map(({ id, label, color, cloud, invited }) => {
       const url = this.#services.get(id)?.url() ?? null;
@@ -245,14 +253,25 @@ export class Hubs {
 
   /**
    * A key for a hub: into the one `target` names, into a new hub under a label, or (no target) into the first, as
-   * pairing did with one hub.
+   * pairing did with one hub. `hubName` is what the hub calls itself: a hub paired for the first time without a name,
+   * at an address that names nobody, is listed under it.
    */
-  connect(request: { readonly url: string; readonly key: string }, target?: PairTarget): ConnectOutcome {
+  connect(request: { readonly url: string; readonly key: string }, target?: PairTarget, hubName = ""): ConnectOutcome {
     if (target === undefined || "hub" in target) {
-      const service = this.#services.get(target?.hub ?? this.#entries[0]?.id ?? FIRST_HUB);
+      const id = target?.hub ?? this.#entries[0]?.id ?? FIRST_HUB;
+      const service = this.#services.get(id);
       if (service === undefined) return { ok: false, message: "That workspace was removed." };
+      const isNew = service.url() === null;
       const outcome = service.connect(request);
-      if (outcome.ok) this.#changed();
+      if (!outcome.ok) return outcome;
+      const called = isNew && namesNobody(request.url) ? cleanLabel(hubName) : null;
+      const entry = this.#entries.find((e) => e.id === id);
+      if (called === null || entry === undefined || entry.label !== undefined) this.#changed();
+      else {
+        this.#entries = this.#entries.map((e) => (e === entry ? { ...e, label: called } : e));
+        // The key is kept either way: a name that couldn't be saved is only not there at the next launch.
+        this.#save();
+      }
       return outcome;
     }
     const label = cleanLabel(target.label);

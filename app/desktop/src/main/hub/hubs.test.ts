@@ -61,6 +61,38 @@ describe("hubs", () => {
     hubs.stop();
   });
 
+  it.each(["http://127.0.0.1:4790", "http://localhost:4790", "http://100.64.0.1:4790", "http://[::1]:4790"])("lists a workspace paired at %s without a name as it calls itself, across launches", (url) => {
+    const { make } = setup();
+    const hubs = make();
+    const seen: string[][] = [];
+    hubs.onChange((list) => seen.push(list.map((h) => h.label)));
+    expect(hubs.connect({ url, key: "k1" }, undefined, "devbox")).toEqual({ ok: true });
+    expect(seen).toEqual([["devbox"]]);
+    hubs.stop();
+    const again = make();
+    expect(again.list()).toEqual([{ id: "hub", label: "devbox" }]);
+    again.stop();
+  });
+
+  it("keeps a given name, a host name in the address and the name of a workspace already paired over what the workspace calls itself", () => {
+    const labels = (connect: (hubs: Hubs) => void, saved?: string): string[] => {
+      const { credentials, make } = setup();
+      if (saved !== undefined) saveCredentials(credentials, { url: saved, key: "k0" });
+      const hubs = make();
+      connect(hubs);
+      hubs.stop();
+      return hubs.list().map((h) => h.label);
+    };
+    const local = { url: "http://127.0.0.1:4790", key: "k1" };
+    expect(labels((hubs) => hubs.connect(local, { label: "Personal" }, "devbox"))).toEqual(["Personal"]);
+    expect(labels((hubs) => hubs.connect({ ...local, url: "http://studio.tail1234.ts.net:4790" }, undefined, "devbox"))).toEqual(["studio"]);
+    expect(labels((hubs) => hubs.connect(local, undefined, "devbox"), local.url)).toEqual(["127.0.0.1"]);
+    // Named before it was paired.
+    expect(labels((hubs) => (hubs.update("hub", { label: "Mine", color: null }), hubs.connect(local, { hub: "hub" }, "devbox")))).toEqual(["Mine"]);
+    // Nothing to call it by.
+    expect(labels((hubs) => hubs.connect(local))).toEqual(["127.0.0.1"]);
+  });
+
   it("removes one hub and its key, leaving the other; the last one forgets its key and starts over under a new id", () => {
     const { home, credentials, make } = setup();
     saveCredentials(credentials, { url: "http://devbox:4790", key: "k1" });

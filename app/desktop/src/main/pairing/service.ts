@@ -28,8 +28,8 @@ const PROBE_TIMEOUT_MS = 2_000;
 
 export interface PairingDeps {
   readonly fetch: Fetch;
-  /** The hubs' connect: validates, saves the key with safeStorage into the hub `target` names, connects. */
-  readonly connect: (url: string, key: string, target?: PairTarget) => ConnectOutcome;
+  /** The hubs' connect: validates, saves the key with safeStorage into the hub `target` names, connects. `hubName` is what the hub calls itself. */
+  readonly connect: (url: string, key: string, target: PairTarget | undefined, hubName: string) => ConnectOutcome;
   /** The workspace this app holds a key for at an address, and whether that key was refused. */
   readonly listed: (url: string) => { readonly id: HubId; readonly label: string; readonly refused: boolean } | null;
   /** app-pair.json pairs by itself only on first run: no key saved, none refused. */
@@ -163,7 +163,7 @@ export class PairingService {
     // The hub has used up or refused the code: the file is spent either way.
     if (fromFile && (result.ok || result.failure.code.startsWith("pair_code_"))) await this.#spend();
     if (!result.ok) return result;
-    const connected = this.#deps.connect(origin, result.paired.key, target);
+    const connected = this.#deps.connect(origin, result.paired.key, target, result.paired.hubName);
     return connected.ok
       ? { ok: true, hubName: result.paired.hubName, hub: this.#deps.listed(origin)?.id }
       : {

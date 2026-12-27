@@ -334,7 +334,7 @@ void app.whenReady().then(() => {
     const service = new Hubs(mode);
     hub = service;
     hubService = service;
-    const connect: Parameters<typeof realPairingDeps>[1] = (url, key, target) => service.connect({ url, key }, target);
+    const connect: Parameters<typeof realPairingDeps>[1] = (url, key, target, hubName) => service.connect({ url, key }, target, hubName);
     const firstRun = () => service.firstRun();
     const listed = (url: string) => {
       const at = service.heldAt(url);
