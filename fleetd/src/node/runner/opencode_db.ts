@@ -6,7 +6,7 @@ import { Database } from "bun:sqlite";
 import { copyFileSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { maskKeyText } from "../../shared/session_copy.ts";
-import { Masker } from "../mask.ts";
+import { Masker, type PicturePlaces } from "../mask.ts";
 import { DATABASE } from "./opencode_spec.ts";
 
 type Text = { r: number; v: string };
@@ -96,14 +96,22 @@ function withoutThoughts(message: string, hold: (text: string) => boolean): stri
   return JSON.stringify({ ...data, content: data.content.filter((part) => part?.type !== "reasoning" || !hold(JSON.stringify(part))) });
 }
 
+/** Where OpenCode keeps pictures, by table and column: one sent with a message and one a tool answered, in 2.6.7 and then
+ * in 1.19.6. */
+const PICTURES: Readonly<Record<string, PicturePlaces>> = {
+  "session_message.data": [["files", "*", "data"]],
+  "session_part.data": [["state", "content", "*", "uri"]],
+  "part.data": [["url"], ["state", "attachments", "*", "url"]],
+};
+
 /** Masks `secrets` in the database at `path`, and in every form a page shows them those `filled` into the session's
  * browsers; `shapes`: well-known keys as well, whoever's they are. A thought that holds one goes whole: masked, the
  * endpoint would refuse it for its signature. Throws when it can't. */
 export function mask(path: string, secrets: [string, string][], filled: [string, string][], shapes = false): void {
   const finder = Masker.thorough([...secrets, ...filled]);
   const masker = new Masker(secrets).and(Masker.thorough(filled));
-  const masked = (text: string) => {
-    const shown = finder.finds(text) ? masker.text(text) : text;
+  const maskedCell = (text: string, pictures?: PicturePlaces) => {
+    const shown = finder.finds(text) ? masker.cell(text, pictures) : text;
     return shapes ? maskKeyText(shown) : shown;
   };
   on(path, (db) => {
@@ -112,6 +120,7 @@ export function mask(path: string, secrets: [string, string][], filled: [string,
       for (const { name } of db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all()) {
         for (const column of db.query<{ name: string }, []>(`PRAGMA table_info(${quoted(name)})`).all()) {
           const [table, col] = [quoted(name), quoted(column.name)];
+          const masked = (text: string) => maskedCell(text, PICTURES[`${name}.${column.name}`]);
           for (const { r, v } of db.query<Text, []>(`SELECT rowid AS r, ${col} AS v FROM ${table} WHERE typeof(${col}) = 'text'`).all()) {
             if (masked(v) === v) continue;
             const next = masked(name === "session_message" ? withoutThoughts(v, (text) => masked(text) !== text) : v);

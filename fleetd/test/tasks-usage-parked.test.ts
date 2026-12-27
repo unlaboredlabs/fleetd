@@ -58,6 +58,34 @@ test("a breaker probe bypasses its own pause but waits for an agent slot", async
   kit.hub.shutdown.abort();
 });
 
+test("both tasks at a proxy reset can start before the next login check", async () => {
+  const kit = tasksKit();
+  const meter = usage(kit.hub);
+  kit.ports.parkedOf = parkedOf;
+  kit.ports.usageGate = () => meter.gate(kit.lead.projectRef.machineId);
+  for (const title of ["Probe", "First", "Second"]) await kit.spawn(title, "read");
+  for (const id of ["s1", "s2", "s3"]) {
+    const resumeAt = new Date(kit.clock.ms + (id === "s1" ? 3_600_000 : 90_000)).toISOString();
+    kit.thread("thread.usage_limited", id, { usageClass: "usage_limit", proxy: true, resumeAt });
+  }
+  await meter.drain();
+  await kit.t.sweep();
+  kit.clock.ms += 60_000;
+  await meter["tick"]();
+  await kit.t.sweep();
+  await kit.t.startsRecorded();
+  expect(kit.ports.sends.map(s => s.thread.threadId)).toEqual(["s1"]);
+  kit.thread("thread.started", "s1");
+  await meter.drain();
+  kit.clock.ms += 30_000;
+  await meter["tick"]();
+  await meter["tick"]();
+  await kit.t.sweep();
+  await kit.t.startsRecorded();
+  expect(kit.ports.sends.map(s => s.thread.threadId)).toEqual(["s1", "s2", "s3"]);
+  kit.hub.shutdown.abort();
+});
+
 test("a usage reset admits parked agents in order as slots free", async () => {
   const kit = tasksKit();
   const project = kit.lead.projectRef;

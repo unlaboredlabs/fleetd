@@ -10,6 +10,7 @@ import { handle, takeNodeTools, type LeadDeps } from "../../src/cli/agent_mcp/in
 import { BUILT_IN, snapshotHash, useSnapshot } from "../../src/cli/agent_mcp/tools.ts";
 import { CHECKER_TOOLS } from "../../src/hub/reviews/screens_rules.ts";
 import { LeadRelay, answerLine, type LeadSocketHooks } from "../../src/node/lead/index.ts";
+import { Masker } from "../../src/node/mask.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
 import { tempHome } from "../helpers.ts";
 import { gitRepo, hubCalls, sessionConfig, until } from "./session-kit.ts";
@@ -206,4 +207,43 @@ test("what a session is kept to is its launch's record on the node, and nothing 
   expect(service.only("check")).toEqual([...CHECKER_TOOLS]);
   expect(service.only("writer")).toBeUndefined();
   expect(service.only("no-such-session")).toBeUndefined();
+});
+
+test("a service watch never starts a second watch in the box, even if its answer is lost", async () => {
+  useSnapshot(BUILT_IN);
+  reset();
+  const watches: string[] = [];
+  const box: LeadSocketHooks = {
+    ...hooks("writer"),
+    monitor: async (id, request) => {
+      watches.push(`${id} ${request.command}`);
+      return request.command === "gh pr checks 123 --watch" ? "CI on pull request 123" : undefined;
+    },
+  };
+  const ask = async (command: string, lost = false) => {
+    const deps: LeadDeps = {
+      ...server("writer"),
+      send: async (_, frame) => {
+        const answer = await answerLine(JSON.stringify(frame), { box: "writer" }, box);
+        if (lost && answer.t === "lead_result") throw new Error("link closed");
+        return answer;
+      },
+    };
+    return (await handle("worker", { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "monitor", arguments: { command } } }, deps))!.result;
+  };
+  const ci = "gh pr checks 123 --watch";
+  expect(await ask(ci)).toMatchObject({ isError: false });
+  expect(armed).toEqual([]);
+  expect(await ask(ci, true)).toMatchObject({ isError: true });
+  expect(armed).toEqual([]);
+  expect(await ask("bun test")).toMatchObject({ isError: false });
+  expect(armed).toEqual(["bun test"]);
+  const frame = JSON.stringify({ t: "lead_call", id: "m", cwd: repo, call: { op: "monitor", command: ci } });
+  expect(await answerLine(frame, { box: "check" }, box)).toMatchObject({ error: { code: "forbidden" } });
+  expect(await answerLine(frame, { box: "writer" }, { ...box, only: () => ["mcp__fleetd__monitor"] })).toMatchObject({ result: { local: true } });
+  expect(await answerLine(JSON.stringify({ ...JSON.parse(frame), resent: true }), { box: "writer" }, box)).toHaveProperty("error");
+  const masked = { ...box, maskFor: () => new Masker([["PRIVATE", ci]]) };
+  expect(await answerLine(frame, { box: "writer" }, masked)).toMatchObject({ result: { local: true } });
+  expect(watches).toEqual([`writer ${ci}`, `writer ${ci}`, "writer bun test"]);
+  expect(hub).toEqual([]);
 });

@@ -367,6 +367,10 @@ const MEDIA =
 /** A run this long doesn't turn up in base64 by chance: once in some 300 million pictures of 1 MB. */
 const NO_CHANCE = 8;
 
+/** Where a program keeps pictures in the JSON of one column's cells: the keys down to each, "*" for all in a list. Its
+ * base64 is there alone when the last key is `data`, and else in a `data:` address. */
+export type PicturePlaces = readonly (readonly string[])[];
+
 export class Masker {
   /** Each form and what it becomes, longest first. */
   readonly patterns: [form: string, shown: string][] = [];
@@ -612,10 +616,15 @@ export class Masker {
   }
 
   text(text: string): string {
-    if (this.patterns.length === 0 && this.#fragments.size === 0) {
-      return text.includes("PRIVATE KEY-----") ? text.replace(PRIVATE_KEY, HIDDEN) : text;
-    }
-    const spans = this.#spans(text);
+    return this.#marked(text, this.#spans(text));
+  }
+
+  /** One cell of a session's database: as `text` masks it, but for the pictures the program keeps at `pictures`. */
+  cell(text: string, pictures: PicturePlaces = []): string {
+    return this.#marked(text, this.#cellSpans(text, pictures));
+  }
+
+  #marked(text: string, spans: [start: number, end: number, shown: string][]): string {
     if (spans.length === 0) {
       return text.includes("PRIVATE KEY-----") ? text.replace(PRIVATE_KEY, HIDDEN) : text;
     }
@@ -629,12 +638,13 @@ export class Masker {
     return out.includes("PRIVATE KEY-----") ? out.replace(PRIVATE_KEY, HIDDEN) : out;
   }
 
-  /** Masks any secret spans in a binary/protobuf buffer in-place with `*` bytes of equal length so wire framing stays valid. */
-  maskBytesInPlace(buf: Uint8Array): boolean {
+  /** Masks any secret spans in a binary/protobuf buffer in-place with `*` bytes of equal length so wire framing stays valid;
+   * in one that is JSON, not the pictures at `pictures`. */
+  maskBytesInPlace(buf: Uint8Array, pictures: PicturePlaces = []): boolean {
     const latin = Buffer.from(buf.buffer, buf.byteOffset, buf.byteLength).toString("latin1");
     if (!this.finds(latin)) return false;
     let changed = false;
-    for (const [start, end] of this.#spans(latin)) {
+    for (const [start, end] of this.#cellSpans(latin, pictures)) {
       buf.fill(0x2a, start, end);
       changed = true;
     }
@@ -653,9 +663,45 @@ export class Masker {
   #string(text: string): string {
     const next = this.text(text);
     if (next === text) return text;
+    return this.#byChance(text) ? text : next;
+  }
+
+  /** Whether `text` is a picture's base64 whose every match is there by chance (`#string`). */
+  #byChance(text: string): boolean {
     const media = MEDIA.exec(text)?.[1];
-    if (!media || this.#spans(text).some(([start, end]) => end - start >= NO_CHANCE)) return next;
-    return this.finds(Buffer.from(media, "base64").toString("utf8")) ? next : text;
+    if (!media || this.#spans(text).some(([start, end]) => end - start >= NO_CHANCE)) return false;
+    return !this.finds(Buffer.from(media, "base64").toString("utf8"));
+  }
+
+  /** `#spans` without those that the base64 of a picture at `pictures` holds by chance. */
+  #cellSpans(text: string, pictures: PicturePlaces): [start: number, end: number, shown: string][] {
+    const spans = this.#spans(text);
+    if (spans.length === 0 || pictures.length === 0) return spans;
+    let blanked: string;
+    try {
+      const cell = JSON.parse(text);
+      // Written back it must be the same text, or a place in the one is not that place in the other.
+      if (JSON.stringify(cell) !== text) return spans;
+      for (const place of pictures) this.#blank(cell, place);
+      blanked = JSON.stringify(cell);
+    } catch {
+      return spans;
+    }
+    // What stands in a picture alone differs in every character.
+    return spans.filter(([start, end]) => text.slice(start, end).split("").some((c, i) => c === blanked[start + i]));
+  }
+
+  /** Puts as many spaces for the base64 of each picture at `place` in `value` whose every match is there by chance. */
+  #blank(value: any, [key, ...rest]: readonly string[]): void {
+    if (key === "*") {
+      if (Array.isArray(value)) for (const inner of value) this.#blank(inner, rest);
+      return;
+    }
+    const at = value?.[key!];
+    if (rest.length > 0) return this.#blank(at, rest);
+    if (typeof at !== "string") return;
+    const base64 = at.indexOf(",") + 1;
+    if ((base64 > 0 || key === "data") && this.#byChance(at)) value[key!] = at.slice(0, base64) + " ".repeat(at.length - base64);
   }
 
   /** Every string in a JSON value, object keys included. */
