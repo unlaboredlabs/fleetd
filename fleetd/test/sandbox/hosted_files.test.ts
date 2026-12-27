@@ -148,14 +148,18 @@ test("a save keeps every steady file while a build continuously replaces eight t
   for (let i = 0; i < 100; i++) expect(readFileSync(join(cwd, `a${i}`), "utf8")).toBe(`stable ${i}`);
 });
 
-test.each(["unlink", "replace"])("a build changing symlinks leaves steady edits in the snapshot (%s)", async (change) => {
+test.each(["unlink", "replace", "dangling"])("a build changing symlinks leaves steady edits in the snapshot (%s)", async (change) => {
   const cwd = join(tmp, `links-${change}`);
   sh(tmp, `git init -q ${cwd}`);
   sh(cwd, "echo original > tracked && git add tracked && echo edited > tracked");
   const writer = Bun.spawn([process.execPath, "-e", `
     import { symlinkSync, unlinkSync, renameSync, writeFileSync } from "node:fs";
     for (let i = 0; ; i++) {
-      if ("${change}" === "replace") {
+      if ("${change}" === "dangling") {
+        if (i % 4 < 2) writeFileSync(".git/tmp", "");
+        else symlinkSync("missing", ".git/tmp");
+        renameSync(".git/tmp", "l" + i % 2);
+      } else if ("${change}" === "replace") {
         if (i % 128 < 64) writeFileSync(".git/tmp", "");
         else symlinkSync("tracked", ".git/tmp");
         renameSync(".git/tmp", "l" + i % 64);
@@ -168,9 +172,10 @@ test.each(["unlink", "replace"])("a build changing symlinks leaves steady edits 
   `], { cwd, stdout: "pipe" });
   try {
     expect((await writer.stdout.getReader().read()).done).toBe(false);
-    for (let i = 0; i < (change === "unlink" ? 30 : 10); i++) {
+    for (let i = 0; i < (change === "replace" ? 10 : 30); i++) {
       const tree = await snapshotTree(cwd);
       expect(sh(cwd, `git show ${tree}:tracked`)).toBe("edited");
+      if (change === "dangling") expect(sh(cwd, `git ls-tree --name-only ${tree}`)).toBe("l0\nl1\ntracked");
     }
     expect(writer.exitCode).toBeNull();
   } finally {

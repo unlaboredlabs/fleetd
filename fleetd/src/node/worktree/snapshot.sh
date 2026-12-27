@@ -30,12 +30,18 @@ finish_git() {
   git "$@"
 }
 
+# stat without -L checks the entry itself in one lookup. Separate -e and -L
+# tests can miss a name swapped atomically between a dangling link and a file.
+missing() {
+  ! stat "./$1" >/dev/null 2>"$d/error" && grep -q 'No such file or directory$' "$d/error"
+}
+
 # Give a reused name another try, or feed one verified copy to Git with the
 # real checkout's attributes and filters.
 stage_one() {
   local path=$1 mode oid i size copy
   for i in 1 2 3; do
-    if [[ ! -e $path && ! -L $path ]]; then
+    if missing "$path"; then
       finish_git update-index --force-remove -- "$path"
       return
     fi
@@ -70,7 +76,7 @@ stage_one() {
     finish_git update-index --add --replace --cacheinfo "$mode,$oid,$path"
     return
   done
-  if [[ ! -e $path && ! -L $path ]]; then
+  if missing "$path"; then
     finish_git update-index --force-remove -- "$path"
     return
   fi
