@@ -6,6 +6,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { snapshotTree } from "../../src/node/worktree/snapshot.ts";
 import type { RunOutcome } from "../../src/node/cmd/index.ts";
 import { named, pushedHeadInBox, readChatFile, syncIn, syncOut, type BoxFs } from "../../src/node/sandbox/remote/files.ts";
 
@@ -147,9 +148,87 @@ test("a save keeps every steady file while a build continuously replaces eight t
   for (let i = 0; i < 100; i++) expect(readFileSync(join(cwd, `a${i}`), "utf8")).toBe(`stable ${i}`);
 });
 
-test("a continuously rewritten file and reused build names leave steady edits filtered in the real checkout", async () => {
-  const cwd = join(tmp, "rewriting");
-  const root = join(tmp, "box-rewriting");
+test.each(["unlink", "replace", "dangling"])("a build changing symlinks leaves steady edits in the snapshot (%s)", async (change) => {
+  const cwd = join(tmp, `links-${change}`);
+  sh(tmp, `git init -q ${cwd}`);
+  sh(cwd, "echo original > tracked && git add tracked && echo edited > tracked");
+  const writer = Bun.spawn([process.execPath, "-e", `
+    import { symlinkSync, unlinkSync, renameSync, writeFileSync } from "node:fs";
+    for (let i = 0; ; i++) {
+      if ("${change}" === "dangling") {
+        if (i % 4 < 2) writeFileSync(".git/tmp", "");
+        else symlinkSync("missing", ".git/tmp");
+        renameSync(".git/tmp", "l" + i % 2);
+      } else if ("${change}" === "replace") {
+        if (i % 128 < 64) writeFileSync(".git/tmp", "");
+        else symlinkSync("tracked", ".git/tmp");
+        renameSync(".git/tmp", "l" + i % 64);
+      } else {
+        symlinkSync("tracked", "l" + i % 8);
+        if (i >= 4) unlinkSync("l" + (i - 4) % 8);
+      }
+      if (i === 128) console.log("ready");
+    }
+  `], { cwd, stdout: "pipe" });
+  try {
+    expect((await writer.stdout.getReader().read()).done).toBe(false);
+    for (let i = 0; i < (change === "replace" ? 10 : 30); i++) {
+      const tree = await snapshotTree(cwd);
+      expect(sh(cwd, `git show ${tree}:tracked`)).toBe("edited");
+      if (change === "dangling") expect(sh(cwd, `git ls-tree --name-only ${tree}`)).toBe("l0\nl1\ntracked");
+    }
+    expect(writer.exitCode).toBeNull();
+  } finally {
+    writer.kill();
+    await writer.exited;
+  }
+}, 30_000);
+
+test("verification drops a vanished regular file and saves its replacement link", async () => {
+  const cwd = join(tmp, "verify");
+  sh(tmp, `git init -q ${cwd}`);
+  sh(cwd, `set -e
+    echo first > active && echo second > replaced && echo steady > zz
+    echo original > a && echo original > b
+    echo 'a filter=later' > .git/info/attributes
+    echo 'zz filter=build' >> .git/info/attributes
+    git config filter.build.clean 'if test -f active; then rm -f active replaced; ln -s zz replaced; echo new > a; echo new > b; fi; cat'
+    git config filter.later.clean 'if grep -q new a; then rm -f b; fi; cat'`);
+  const tree = await snapshotTree(cwd);
+  expect(sh(cwd, `git ls-tree --name-only ${tree}`)).toBe("a\nreplaced\nzz");
+  expect(sh(cwd, `git ls-tree ${tree} replaced`)).toStartWith("120000 ");
+  expect(sh(cwd, `git show ${tree}:replaced`)).toBe("zz");
+});
+
+test("a snapshot keeps a consistent prefix of a log that is still growing", async () => {
+  const cwd = join(tmp, "appending");
+  sh(tmp, `git init -q ${cwd}`);
+  const writer = Bun.spawn([process.execPath, "-e", `
+    import { openSync, writeSync } from "node:fs";
+    const fd = openSync("log", "a");
+    const line = Buffer.alloc(4096, 65);
+    for (let i = 0; ; i++) {
+      writeSync(fd, line);
+      if (i === 255) console.log("ready");
+      if (i >= 255) Bun.sleepSync(1);
+    }
+  `], { cwd, stdout: "pipe" });
+  try {
+    expect((await writer.stdout.getReader().read()).done).toBe(false);
+    const tree = await snapshotTree(cwd);
+    expect(Number(sh(cwd, `git cat-file -s ${tree}:log`))).toBeGreaterThanOrEqual(1024 * 1024);
+    sh(cwd, `git show ${tree}:log > saved && head -c "$(wc -c < saved)" log | cmp saved -`);
+    expect(writer.exitCode).toBeNull();
+  } finally {
+    writer.kill();
+    await writer.exited;
+  }
+});
+
+test.each(["small", "filtered", "large"])("a file rewritten in place saves one version or names it for retry (%s)", async (kind) => {
+  const size = kind === "small" ? 32 * 1024 : 1024 * 1024;
+  const cwd = join(tmp, `rewriting-${kind}`);
+  const root = join(tmp, `box-rewriting-${kind}`);
   const there = root + cwd;
   const opts = { cwd, root, session: "rewriting", env: ENV };
   sh(tmp, `git init -q -b main ${cwd}`);
@@ -157,33 +236,41 @@ test("a continuously rewritten file and reused build names leave steady edits fi
     echo original > tracked && git add tracked tools && git commit -qm base`);
   const base = await syncIn(local, opts);
   sh(there, `set -e
-    echo 'active text=auto' > .gitattributes
+    echo 'active ${kind === "filtered" ? "filter=copy" : "text=auto"}' > .gitattributes
+    git config filter.copy.clean cat
     echo 'zz filter=normalize' >> .git/info/attributes
     git config filter.normalize.clean 'sh tools/normalize.sh'
     git config filter.normalize.required true
     echo edited > tracked && echo new > zz`);
   const writer = Bun.spawn([process.execPath, "-e", `
-    import { openSync, writeSync, writeFileSync, unlinkSync } from "node:fs";
+    import { openSync, writeSync } from "node:fs";
     const fd = openSync("active", "w");
-    const bytes = Buffer.alloc(1024 * 1024);
+    const bytes = Buffer.alloc(${size});
     for (let i = 0; ; i++) {
       bytes.fill(65 + i % 26);
       writeSync(fd, bytes, 0, bytes.length, 0);
-      writeFileSync("z" + i % 10 + ".bun-build", "");
-      if (i >= 4) unlinkSync("z" + (i - 4) % 10 + ".bun-build");
       if (i === 4) console.log("ready");
     }
   `], { cwd: there, stdout: "pipe" });
   try {
     expect((await writer.stdout.getReader().read()).done).toBe(false);
-    await syncOut(local, { ...opts, base });
+    const error = await syncOut(local, { ...opts, base }).then(() => undefined, (e: Error) => e);
+    if (error) {
+      expect(error.message).toContain("active");
+      expect(sh(cwd, "cat tracked")).toBe("original");
+    } else {
+      const bytes = readFileSync(join(cwd, "active"));
+      expect(bytes).toHaveLength(size);
+      expect(bytes.every((b) => b === bytes[0])).toBe(true);
+    }
     expect(writer.exitCode).toBeNull();
   } finally {
     writer.kill();
     await writer.exited;
   }
+  if (!existsSync(join(cwd, "active"))) await syncOut(local, { ...opts, base });
   expect(sh(cwd, "cat tracked zz")).toBe("edited\nNEW");
-  expect(readFileSync(join(cwd, "active"))).toHaveLength(1024 * 1024);
+  expect(readFileSync(join(cwd, "active"))).toHaveLength(size);
   sh(there, "git config filter.normalize.clean 'exit 1'");
   await expect(syncOut(local, { ...opts, base })).rejects.toThrow("clean filter 'normalize' failed");
 });
@@ -213,17 +300,23 @@ fi
 exec "${Bun.which("git")}" "$@"`, { mode: 0o755 });
   writeFileSync(join(bin, "cp"), `#!/bin/sh
 case " $* " in
-  *active*) if [ ! -e .git/copied ]; then
-    touch .git/copied
-    echo "cp: cannot stat 'active': No such file or directory" >&2
-    exit 1
-  fi;;
+  *active*)
+    if [ -e .git/rechecked ] && mkdir .git/copied 2>/dev/null; then
+      echo "cp: cannot stat 'active': No such file or directory" >&2
+      exit 1
+    elif mkdir .git/copy1 2>/dev/null; then
+      echo "cp: cannot read symbolic link './active': Invalid argument" >&2
+      exit 1
+    elif mkdir .git/copy2 2>/dev/null; then
+      echo "cp: cannot open './active' for reading: Too many levels of symbolic links" >&2
+      exit 1
+    fi;;
 esac
 exec "${Bun.which("cp")}" "$@"`, { mode: 0o755 });
   await syncOut(local, { ...opts, base, env: { ...ENV, PATH: `${bin}:${ENV.PATH}` } });
   expect(sh(cwd, "test -x active && cat active")).toBe("draft");
   expect(sh(cwd, "cat tracked")).toBe("steady");
-  expect(sh(there, "test -f .git/rechecked && test -d .git/tree-once && echo ok")).toBe("ok");
+  expect(sh(there, "test -f .git/rechecked && test -d .git/copied && test -d .git/tree-once && echo ok")).toBe("ok");
   expect(existsSync(join(there, ".git/index.lock"))).toBe(true);
 });
 

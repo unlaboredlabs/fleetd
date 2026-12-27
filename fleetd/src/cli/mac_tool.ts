@@ -84,19 +84,49 @@ export function simStartArgs(args: string[]): [string | undefined, boolean] | Er
   return device instanceof Error ? device : [device, wait];
 }
 
-/** `mac sim start`'s simulator: asked for again every ASK_EVERY while it waits in the Mac's line, its place printed
- * each time it changes. */
+/** How long a waiting `mac sim start` keeps asking a Mac that doesn't answer: an update restarts its fleetd. */
+const RIDE_OUT_MS = 5 * 60_000;
+/** Waits soon over, or about to say more: on stderr, which wakes nobody. */
+const PASSING = new Set(["boot", "failed", "setup", "turn", "freeing"]);
+/** Ends the one line a wait says on stdout. */
+const KEEPS_WAITING =
+  "This command waits and says nothing more until the simulator is yours: don't start another. Give it your tool's longest timeout, or run it in fleetd's monitor with timeout_ms 1800000, which wakes you when it's yours. If it is cut off, run it again within 2 minutes to keep your place. mac sim end leaves the line.\n";
+
 async function simStart(device: string | undefined, wait: boolean): Promise<number> {
-  let said: string | undefined;
+  const print = (text: string, to: "stdout" | "stderr") => new Promise<void>((r) => process[to].write(text, () => r()));
+  const id = crypto.randomUUID();
+  return printDone(await waitForSim((again) => call({ step: "sim_start", device: device ?? null, wait, id, again }, STEP_WAIT_MS), print));
+}
+
+/** `mac sim start`'s simulator: asked for again every ASK_EVERY while it waits in the Mac's line. Each line on stdout
+ * may wake an agent (a monitor), so all the waiting says one: the first wait that lasts, what for and who has it. Any
+ * other kind of wait (`reason`) is said once on stderr, and never a place or a number as it changes. */
+export async function waitForSim(
+  ask: (again: boolean) => Promise<Answer>,
+  print: (text: string, to: "stdout" | "stderr") => Promise<void>,
+  sleep: (ms: number) => Promise<void> = Bun.sleep,
+  now: () => number = Date.now,
+): Promise<Answer> {
+  const said = new Set<string>();
+  let told = false;
+  let answered = now();
   for (;;) {
-    const a = await call({ step: "sim_start", device: device ?? null, wait }, STEP_WAIT_MS);
-    if (!("ok" in a) || a.ok?.step !== "sim_queued") return printDone(a);
-    const now = JSON.stringify([u64OrNull(a.ok.place), a.ok.why ?? null]);
-    if (said !== now) {
-      await new Promise<void>((r) => process.stdout.write(shown(a.ok), () => r()));
-      said = now;
+    const a = await ask(said.size > 0);
+    if (!("ok" in a)) {
+      if (!a.lost || said.size === 0) return a;
+      if (now() - answered >= RIDE_OUT_MS) return { ...a, text: `${a.text}mac: you waited in line for a simulator, and the Mac hasn't answered for 5 minutes: once it's back, mac sim start joins the line again\n` };
+    } else {
+      if (a.ok?.step !== "sim_queued") return a;
+      answered = now();
+      const reason = typeof a.ok.reason === "string" ? a.ok.reason : "";
+      if (!said.has(reason)) {
+        said.add(reason);
+        const tell: boolean = !told && !PASSING.has(reason);
+        told ||= tell;
+        await print(tell ? `${shown(a.ok).trimEnd()}. ${KEEPS_WAITING}` : shown(a.ok), tell ? "stdout" : "stderr");
+      }
     }
-    await Bun.sleep(ASK_EVERY);
+    await sleep(ASK_EVERY);
   }
 }
 

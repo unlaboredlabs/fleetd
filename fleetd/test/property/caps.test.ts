@@ -288,12 +288,13 @@ describe("the Mac's simulator line", () => {
     );
   });
 
-  test("an agent that stops asking leaves the line after GONE, and what would have been its turn goes to the next", () => {
+  test("an agent that stops asking keeps its place until GONE, then leaves the line", () => {
     const q = new Queue();
     q.ask("a", 0);
     q.ask("b", 0);
     expect(q.turn("b", true, 0, 1, GONE - 1)).toEqual({ now: false, place: 2, full: false });
     expect(q.turn("b", true, 0, 1, GONE)).toEqual({ now: true });
+    expect(q.names(GONE)).toEqual(["b"]);
   });
 });
 
