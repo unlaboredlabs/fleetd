@@ -319,6 +319,10 @@ export function decodeOutput(tool: string, output: unknown): unknown {
 
 /** A node's lead call decoded against `LeadCall` (an internally tagged enum on `op`); throws a DecodeError. */
 export function decodeLeadCall(call: unknown): unknown {
+  // An older node can still send a second brief. Dropping it would start only half the work.
+  if (call && typeof call === "object" && "op" in call && call.op === "task_spawn" && "split" in call && call.split != null) {
+    return fail("Resubmit both parts in one prompt with all paths and leave out split.");
+  }
   if (call && typeof call === "object" && "op" in call && (call.op === "job_run" || call.op === "job_show") && hasLegacyJobFields(call)) {
     return fail("Unsupported job fields.");
   }
