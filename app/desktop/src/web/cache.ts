@@ -14,6 +14,7 @@
 // stay in localStorage (under 1 KB) for synchronous boot and cross-tab ownership checks. When IndexedDB isn't
 // available (tests or restricted browsers), team payloads fall back to `storage`.
 import { SEEN_KEY, withoutUnowned } from "../shared/seenChats";
+import { everyTeam, type WebSession } from "./session";
 
 const PREFIX = "fleetd.web.cache";
 export const CACHE_INDEX_KEY = PREFIX;
@@ -293,6 +294,15 @@ export const claimKept = (
   return [];
 };
 
+/**
+ * claimKept for the session just read. A workspace whose company sign-in is due is still the account's: its cache
+ * stays as it is, neither read nor written, until that sign-in.
+ */
+export const claimFor = (storage: CacheStorage, session: WebSession, idb?: IDBFactory): void => {
+  claimKept(storage, session.email, everyTeam(session), idb);
+  if ((session.renew ?? []).length > 0) keepSession(storage, session);
+};
+
 export interface WebCache {
   read(teamId: string): Promise<string | null>;
   write(teamId: string, text: string): Promise<void>;
@@ -425,10 +435,12 @@ export interface KeptSession {
 }
 const SESSION_KEY = `${PREFIX}.session`;
 
-export const keepSession = (storage: CacheStorage, session: KeptSession): void => {
+export const keepSession = (storage: CacheStorage, session: KeptSession & Pick<WebSession, "renew">): void => {
   const index = readIndex(storage);
   // Only for the account the cache is kept for (webCache wrote the index as the app started).
   if (index?.owner !== session.email) return;
+  // A workspace's company sign-in is due: none is kept, so each page asks for its session before it shows anything.
+  if ((session.renew ?? []).length > 0) return storage.removeItem(SESSION_KEY);
   const next = JSON.stringify({ email: session.email, teams: session.teams.map(({ id, name, url }) => ({ id, name, url })), ...(session.mark === undefined ? {} : { mark: session.mark }) });
   if (storage.getItem(SESSION_KEY) === next) return;
   try {

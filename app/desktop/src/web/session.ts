@@ -1,9 +1,11 @@
 // What the web app asks fleetd cloud over HTTP, on its own origin (app.fleetd.dev), the session being the cookie the
 // cloud sets at sign-in (HttpOnly, so this page never holds it, and nothing of it is kept in storage). The contract,
 // agreed with fleetd-cloud's side (the docs' Web app page has it too, docs/site/src/content/docs/web-app.md):
-//   GET  /web/session              200 { email, teams: [{ id, name, url }], invitations? } or 401 when signed out
+//   GET  /web/session              200 { email, teams: [{ id, name, url }], invitations?, renew? } or 401 when signed out
+//                                  (renew: [{ id, name }], the teams whose company sign-in is due again: not in teams until then)
 //   GET  /web/sign-in?return=<path> a top-level navigation: WorkOS's sign-in, then back to <path> signed in
-//                                  (&screen_hint=sign-up, Make an account's and the site's Sign up: WorkOS's sign-up form)
+//                                  (&screen_hint=sign-up, Make an account's and the site's Sign up: WorkOS's sign-up form;
+//                                  &company=<team id>: that team's own company sign-in, for one in renew)
 //   POST /web/sign-out             204
 //   POST /web/accept { accept }    200 { team }: an invitation joined
 //   POST /t/<team>/web/frames      200 { url }: an HTML report's page, served on the team's own address
@@ -33,13 +35,20 @@ export interface WebInvitation {
   readonly role: string;
   readonly accept: string;
 }
+/** A team that asks for its company's sign-in again (it does so on a clock): out of reach here until then. */
+export interface WebRenewal {
+  readonly id: string;
+  readonly name: string;
+}
 const text = (min: number, max: number) => (v: unknown): v is string => isText(v, min, max);
 const isTeam = (v: unknown): v is Fields => isFields(v) && isText(v["id"], 1, 64) && isText(v["name"], 1, 100) && isText(v["url"], 1, 300) && (v["later"] === undefined || v["later"] === true);
+const isRenewal = (v: unknown): v is Fields => isFields(v) && isText(v["id"], 1, 64) && isText(v["name"], 1, 100);
 const isInvitation = (v: unknown): v is Fields => isFields(v) && isText(v["name"], 1, 100) && isText(v["invitedBy"], 0, 320) && isText(v["role"], 0, 32) && isText(v["accept"], 1, 200);
 /** The session's answer, its known fields only (as a schema's parse gives them), or null. */
-const sessionOf = (v: unknown): Omit<WebSession, "invitations" | "removed"> & { invitations?: WebInvitation[]; removed?: string[] } | null => {
+const sessionOf = (v: unknown): Omit<WebSession, "invitations" | "removed" | "renew"> & { invitations?: WebInvitation[]; renew?: WebRenewal[]; removed?: string[] } | null => {
   if (!isFields(v) || !isText(v["email"], 1, 320) || !isList(v["teams"], 100, isTeam)) return null;
   if (!isOptional(v["invitations"], (x) => isList(x, 100, isInvitation)) || !isOptional(v["removed"], (x) => isList(x, 50, text(1, 100)))) return null;
+  if (!isOptional(v["renew"], (x) => isList(x, 100, isRenewal))) return null;
   const team = (t: Fields): WebTeam => ({ id: t["id"] as string, name: t["name"] as string, url: t["url"] as string, ...(t["later"] === true ? { later: true as const } : {}) });
   const invitation = (i: Fields): WebInvitation => ({ name: i["name"] as string, invitedBy: i["invitedBy"] as string, role: i["role"] as string, accept: i["accept"] as string });
   return {
@@ -47,6 +56,7 @@ const sessionOf = (v: unknown): Omit<WebSession, "invitations" | "removed"> & { 
     teams: v["teams"].map(team),
     ...(v["invitations"] === undefined ? {} : { invitations: v["invitations"].map(invitation) }),
     ...(v["removed"] === undefined ? {} : { removed: v["removed"] }),
+    ...(v["renew"] === undefined ? {} : { renew: v["renew"].map((r) => ({ id: r["id"] as string, name: r["name"] as string })) }),
     ...(isText(v["mark"], 1, 64) ? { mark: v["mark"] } : {}),
   };
 };
@@ -56,6 +66,8 @@ export interface WebSession {
   readonly invitations: readonly WebInvitation[];
   /** The teams the person was removed from since their last sign-in: said once, on the first page after it. */
   readonly removed: readonly string[];
+  /** The teams whose company sign-in is due again, which `teams` leaves out until it is done. */
+  readonly renew?: readonly WebRenewal[] | undefined;
   /**
    * The word of this sign-in's readable cookie (markOf), as the cloud said it with the session: a random word, new at
    * each sign-in and gone with it, no credential. Absent from a cloud that sets none.
@@ -148,7 +160,7 @@ export const readSession = async (fetch: Fetch): Promise<SessionRead> => {
   if (!answer.ok) return answer;
   const got = sessionOf(answer.body);
   if (got === null) return { ok: false, failure: { code: "", message: "fleetd cloud answered in a way this page doesn't read.", fix: "Reload the page." } };
-  return { ok: true, session: { email: got.email, teams: got.teams, invitations: got.invitations ?? [], removed: got.removed ?? [], ...(got.mark === undefined ? {} : { mark: got.mark }) } };
+  return { ok: true, session: { email: got.email, teams: got.teams, invitations: got.invitations ?? [], removed: got.removed ?? [], ...(got.renew === undefined ? {} : { renew: got.renew }), ...(got.mark === undefined ? {} : { mark: got.mark }) } };
 };
 
 /** How long after a team is made its session is read again, while it doesn't list a team yet: about 7.5 s in all. */
@@ -187,6 +199,21 @@ export const signInPath = (back: string, signUp = false, email?: string): string
   if (email !== undefined && email !== "") q.set("email", email);
   const query = q.toString();
   return query === "" ? "/web/sign-in" : `/web/sign-in?${query}`;
+};
+
+/** The account's teams, those whose company sign-in is due included. */
+export const everyTeam = (session: Pick<WebSession, "teams" | "renew">): readonly string[] => [...session.teams, ...(session.renew ?? [])].map((t) => t.id);
+
+/** The next team to ask for its company sign-in, but those `skipped` by Not now; `others`: there is another to go on to. */
+export const nextDue = (session: Pick<WebSession, "teams" | "renew">, skipped: ReadonlySet<string>): { readonly team: WebRenewal; readonly others: boolean } | undefined => {
+  const [team, ...rest] = (session.renew ?? []).filter((t) => !skipped.has(t.id));
+  return team === undefined ? undefined : { team, others: session.teams.length + rest.length > 0 };
+};
+
+/** Where a team's own company sign-in goes when it is due again, then back to `back`. */
+export const renewPath = (team: string, back: string): string => {
+  const path = signInPath(back);
+  return `${path}${path.includes("?") ? "&" : "?"}company=${encodeURIComponent(team)}`;
 };
 
 /**
@@ -308,13 +335,13 @@ export function removedNotice() {
 /**
  * What a page that opened from its kept account (main.tsx) does once its session is read: goes on (`keep`), starts
  * again from the session (`fresh`: signed out, another account, other teams, or something a gate says: invitations,
- * no team, a removal), or stays as it is with the cloud out of reach (`offline`: the app says so, and reconnects).
+ * a company sign-in due again, no team, a removal), or stays as it is with the cloud out of reach (`offline`: the app says so, and reconnects).
  */
 export const afterKeptStart = (kept: { readonly email: string; readonly teams: ReadonlyArray<{ readonly id: string }> }, read: SessionRead): "keep" | "fresh" | "offline" => {
   if (!read.ok) return read.signedOut === true ? "fresh" : "offline";
   const { session } = read;
   const ids = (teams: ReadonlyArray<{ readonly id: string }>) => teams.map((t) => t.id).sort().join("\n");
   if (session.email !== kept.email || ids(session.teams) !== ids(kept.teams)) return "fresh";
-  if (session.invitations.length > 0 || session.teams.length === 0 || session.removed.length > 0) return "fresh";
+  if (session.invitations.length > 0 || session.teams.length === 0 || session.removed.length > 0 || (session.renew ?? []).length > 0) return "fresh";
   return "keep";
 };

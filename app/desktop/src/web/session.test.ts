@@ -1,6 +1,6 @@
 // The web app's calls to fleetd cloud's /web/* (session.ts), with fetch faked.
 import { describe, expect, it } from "vitest";
-import { readSession, signInPath, webCall, type Fetch } from "./session";
+import { afterKeptStart, nextDue, readSession, renewPath, signInPath, webCall, type Fetch } from "./session";
 
 const answering =
   (response: () => Response, seen: Array<RequestInit | undefined> = []): Fetch =>
@@ -16,6 +16,16 @@ describe("readSession", () => {
     expect(await readSession(answering(() => Response.json({ code: "limit", message: "Too many sign-ins." }, { status: 429 })))).toEqual({ ok: false, failure: { code: "limit", message: "Too many sign-ins." } });
     const odd = await readSession(answering(() => Response.json({ email: 3 })));
     expect(!odd.ok && odd.signedOut !== true ? odd.failure.message : "").toMatch(/doesn't read/u);
+  });
+
+  it("reads the workspaces whose company sign-in is due again, which a kept page then starts over for", async () => {
+    const teams = [{ id: "t2", name: "Lea", url: "https://lea.fleetd.dev" }];
+    const due = await readSession(answering(() => Response.json({ email: "lea@acme.com", teams, renew: [{ id: "t1", name: "Acme", url: "https://acme.fleetd.dev" }] })));
+    if (!due.ok) throw new Error("the session wasn't read");
+    expect(due.session.renew).toEqual([{ id: "t1", name: "Acme" }]);
+    expect(afterKeptStart({ email: "lea@acme.com", teams }, due)).toBe("fresh");
+    const none = await readSession(answering(() => Response.json({ email: "lea@acme.com", teams })));
+    expect(afterKeptStart({ email: "lea@acme.com", teams }, none)).toBe("keep");
   });
 });
 
@@ -33,6 +43,22 @@ describe("webCall", () => {
 });
 
 describe("signInPath and teamHubId", () => {
+  it("goes to a workspace's own company sign-in, and back where the person was", () => {
+    expect(renewPath("t1", "/#/chat/devbox/c1")).toBe("/web/sign-in?return=%2F%23%2Fchat%2Fdevbox%2Fc1&company=t1");
+    expect(renewPath("t1", "/")).toBe("/web/sign-in?company=t1");
+  });
+
+  it("Not now skips one workspace's company sign-in, and the next one due is still asked for", () => {
+    const [a, b] = [{ id: "a", name: "A" }, { id: "b", name: "B" }];
+    const home = { id: "h", name: "Home", url: "https://home.fleetd.dev" };
+    expect(nextDue({ teams: [], renew: [a, b] }, new Set())).toEqual({ team: a, others: true });
+    expect(nextDue({ teams: [home], renew: [a, b] }, new Set(["a"]))).toEqual({ team: b, others: true });
+    // The last way in is never skipped.
+    expect(nextDue({ teams: [], renew: [a, b] }, new Set(["a"]))).toEqual({ team: b, others: false });
+    expect(nextDue({ teams: [home], renew: [a, b] }, new Set(["a", "b"]))).toBeUndefined();
+    expect(nextDue({ teams: [home] }, new Set())).toBeUndefined();
+  });
+
   it("comes back to a path of this origin only", () => {
     expect(signInPath("/")).toBe("/web/sign-in");
     expect(signInPath("/#/project/devbox/p1")).toBe("/web/sign-in?return=%2F%23%2Fproject%2Fdevbox%2Fp1");

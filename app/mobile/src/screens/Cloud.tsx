@@ -18,13 +18,13 @@ import { Alert, AppState, KeyboardAvoidingView, Linking, Platform, ScrollView, S
 import { useHeaderHeight } from "@react-navigation/elements";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { blockedLine, deleteAccountLines, emailMatches, inAppPage, LEGAL_PAGES } from "../accountDelete";
-import { signInAsking, type AfterSignInAsk, type HeldAccount, type SignInOutcome, type SignInPorts, type TeamOutcome } from "../cloud/account";
+import { notBack, signInAsking, type AfterSignInAsk, type HeldAccount, type KeptHub, type SignInOutcome, type SignInPorts, type TeamOutcome } from "../cloud/account";
 import { builtCloudConfig, type CloudConfig } from "../cloud/config";
 import { handoffSignIn } from "../cloud/handoff";
 import { DEVICE } from "../device";
 import { invitationLine, invitationTitle, type PairFailure } from "../desktop";
 import { deviceName } from "../hub/deviceName";
-import { useHubMeta, useSession } from "../hubContext";
+import { useHubMeta, useHubSelect, useSession } from "../hubContext";
 import { COLUMN, shape, space, TOUCH, type, useTheme } from "../theme";
 import { useAnnounce } from "../ui/announce";
 import { Button } from "../ui/Button";
@@ -142,25 +142,33 @@ export function useSignIn(onSignedIn: OnSignedIn) {
     };
   }, []);
   useAnnounce(note?.message);
-  /** Signs in on WorkOS's page, or with `review`'s address and code (App Review's way in), or with a QR code's `grant`. */
-  const run = useCallback((how: { review?: { email: string; code: string }; grant?: string }) => {
+  /**
+   * Signs in on WorkOS's page, or with `review`'s address and code (App Review's way in), or with a QR code's `grant`.
+   * `wanted`: the workspace it is for; when another one came instead, an alert says so over whatever shows then.
+   */
+  const run = useCallback((how: { review?: { email: string; code: string }; grant?: string; wanted?: KeptHub }) => {
     if (cloud === null || running.current) return;
     running.current = true;
     haptics.tap();
     setBusy(true);
     setNote(null);
+    let missing: PairFailure | null = null;
     void (how.grant === undefined ? signInAsking(ports(cloud), alertAsk, how.review) : handoffSignIn(ports(cloud), how.grant))
       .then(async (out): Promise<PairFailure | null> => {
         if (!out.ok) return out.cancelled === true ? null : out.failure;
         missed = out.teams.filter((t): t is TeamOutcome & { ok: false } => !t.ok);
         return onSignedIn(out).then(
-          () => null,
+          () => {
+            missing = how.wanted === undefined ? null : notBack(how.wanted, out.teams);
+            if (missing !== null) Alert.alert(missing.message, missing.fix);
+            return null;
+          },
           (): PairFailure => ({ code: "", message: `This ${DEVICE} couldn't keep your workspace's key in its keychain.`, fix: "Sign in again." }),
         );
       })
       .then((failure) => {
         running.current = false;
-        if (failure === null) haptics.success();
+        if (failure === null && missing === null) haptics.success();
         else haptics.warning();
         if (!mounted.current) return;
         setBusy(false);
@@ -169,7 +177,8 @@ export function useSignIn(onSignedIn: OnSignedIn) {
   }, [onSignedIn]);
   const start = useCallback((review?: { email: string; code: string }) => run(review === undefined ? {} : { review }), [run]);
   const handoff = useCallback((grant: string) => run({ grant }), [run]);
-  return { busy, note, start, handoff };
+  const again = useCallback((wanted: KeptHub) => run({ wanted }), [run]);
+  return { busy, note, start, handoff, again };
 }
 
 /** Why the last sign-in ended without connecting, in the pairing form's box. */
@@ -347,7 +356,7 @@ export function ConnectComputer() {
 /** `plain`: in Settings' document look (List.tsx). */
 export function CloudSettings({ plain = false }: { plain?: boolean }) {
   const { paired, hubs, account, switchTo, signedIn, signOutCloud, previewCloudAccount, deleteCloudAccount } = useHubMeta();
-  const { busy, note, start } = useSignIn(signedIn);
+  const { busy, note, start, again } = useSignIn(signedIn);
   const [leaving, setLeaving] = useState(false);
   const signOut = () => {
     setLeaving(true);
@@ -405,6 +414,9 @@ export function CloudSettings({ plain = false }: { plain?: boolean }) {
     );
   };
   const late = account === null ? [] : missed;
+  // The way back once this workspace's key was refused, for whom its alert's Not Now sent on.
+  const refused = useHubSelect((s) => s.hub.phase === "refused") && paired.cloud === true;
+  const why = [...(note === null ? [] : [note]), ...late.map((m) => m.failure)].map((f) => `${f.message} ${f.fix ?? ""}`.trim()).join(" ");
   return (
     <>
       {hubs.length < 2 ? null : (
@@ -424,7 +436,8 @@ export function CloudSettings({ plain = false }: { plain?: boolean }) {
           <ListRow title={busy ? "Signing In…" : "Sign In"} {...(busy ? {} : { onPress: () => start() })} chevron={false} />
         </ListSection>
       ) : (
-        <ListSection header="fleetd account" plain={plain} {...(late.length === 0 ? {} : { footer: late.map((m) => `${m.failure.message} ${m.failure.fix ?? ""}`.trim()).join(" ") })}>
+        <ListSection header="fleetd account" plain={plain} {...(why === "" ? {} : { footer: why })}>
+          {refused ? <ListRow title={busy ? "Signing In…" : `Sign In to ${paired.hubName} Again`} {...(busy ? {} : { onPress: () => again(paired) })} chevron={false} /> : null}
           <ListRow title="Email" value={account.email} selectable />
           <ListRow title={leaving ? "Signing Out…" : "Sign Out"} destructive {...(leaving ? {} : { onPress: signOut })} chevron={false} />
           {/* Asked on one of the account's workspaces: with none on this phone, there is nowhere to ask. */}

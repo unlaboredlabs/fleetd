@@ -6029,6 +6029,10 @@
     },
     "ChatSendInput": {
       "properties": {
+        "again": {
+          "description": "A human key only: the app sends this message again, as an earlier call may have delivered it before being cut off.\nSomeone who signed in again since has a new key, so the workspace then also looks for `clientRequestId` among what\nthe same person's ended keys sent here, and it lands once. Never set on a first send.",
+          "type": "boolean"
+        },
         "chips": {
           "type": "array",
           "maxItems": 32,

@@ -3748,6 +3748,12 @@ export type ChatReplyTo = {
 export type ChatRequestId = string;
 
 export type ChatSendInput = {
+  /**
+   * A human key only: the app sends this message again, as an earlier call may have delivered it before being cut off.
+   * Someone who signed in again since has a new key, so the workspace then also looks for `clientRequestId` among what
+   * the same person's ended keys sent here, and it lands once. Never set on a first send.
+   */
+  again?: boolean;
   chips?: ChatChip[];
   /** From attachment_put. */
   attachments?: AttachmentId[];

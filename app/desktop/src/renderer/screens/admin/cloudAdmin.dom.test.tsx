@@ -9,7 +9,7 @@ import { act, type ReactNode } from "react";
 import { expect, it, vi } from "vitest";
 import { BILLING_SAMPLES } from "../../../shared/billing.samples";
 import { readBilling, type BillingState, type LimitOf } from "../../../shared/billing";
-import type { SigninChange, SigninState } from "../../../shared/signin";
+import type { SigninChange, SigninCompany, SigninState } from "../../../shared/signin";
 import type { HubFrame } from "../../../shared/hub";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider, HubScope, useDataLayer } from "../../src/data/react";
@@ -37,13 +37,13 @@ const read = (sample: unknown): BillingState => {
 
 let billing: BillingState;
 let signin: SigninState;
-let asked: { signin: SigninChange[]; domain: number; limits: Array<{ of: LimitOf; cents: number | null }>; warnings: boolean[]; signinReads: number };
+let asked: { signin: SigninChange[]; domain: number; company: string[]; limits: Array<{ of: LimitOf; cents: number | null }>; warnings: boolean[]; signinReads: number };
 
 const dom = domRoot({
   before: () => {
     billing = read(BILLING_SAMPLES.warned);
     signin = { require: "google", domainJoin: true, domains: [{ domain: "acme.com", state: "verified" }, { domain: "acme.io", state: "pending" }] };
-    asked = { signin: [], domain: 0, limits: [], warnings: [], signinReads: 0 };
+    asked = { signin: [], domain: 0, company: [], limits: [], warnings: [], signinReads: 0 };
     (globalThis as { fleetd?: unknown }).fleetd = {
       platform: "linux",
       cloud: {
@@ -71,6 +71,10 @@ const dom = domRoot({
         },
         signinDomain: () => {
           asked.domain++;
+          return Promise.resolve({ ok: true });
+        },
+        signinCompany: (_hub: string, page: string) => {
+          asked.company.push(page);
           return Promise.resolve({ ok: true });
         },
       },
@@ -177,6 +181,56 @@ it("keeps joining by domain off until a domain is verified, with Add domain", as
   expect(toggle("data-domain-join")?.hasAttribute("disabled")).toBe(true);
   await click(button("Add domain"));
   expect(asked.domain).toBe(1);
+});
+
+const company = (over: Partial<SigninCompany>): SigninCompany => ({ state: "none", provider: null, testedAt: null, webHours: 24, deviceDays: 7, outside: 0, ...over });
+const companyRow = () => dom.host.querySelector<HTMLElement>("[data-company-signin]");
+
+it("says where to ask for the company's sign-in while it is off, with nothing to press and no choice for it", async () => {
+  signin = { ...signin, company: company({ state: "off" }) };
+  await render(<Signin />);
+  expect(companyRow()?.textContent).toContain("write to support@fleetd.dev");
+  expect(companyRow()?.querySelector("button")).toBeNull();
+  await expect(pick("Sign in with", "Your company's sign-in only")).rejects.toThrow("no option");
+});
+
+it("shows nothing of it on a cloud from before it", async () => {
+  await render(<Signin />);
+  expect(companyRow()).toBeNull();
+  expect(dom.host.textContent).not.toContain("Company sign-in");
+});
+
+it("connects the company's sign-in once a domain is verified, tests it and requires it", async () => {
+  signin = { require: null, domainJoin: false, domains: [], company: company({}) };
+  await render(<Signin />);
+  expect(companyRow()?.textContent).toContain("Needs a verified email domain.");
+  expect(companyRow()?.querySelector("button")).toBeNull();
+
+  dom.remount();
+  signin = { ...signin, domains: [{ domain: "acme.com", state: "verified" }] };
+  await render(<Signin />);
+  await click(button("Connect"));
+  dom.remount();
+  signin = { ...signin, company: company({ state: "connected", provider: "Okta", outside: 2 }) };
+  await render(<Signin />);
+  expect(companyRow()?.textContent).toContain("Connected. Test it before you require it.");
+  expect(companyRow()?.textContent).toContain("2 admins and members have an email outside @acme.com");
+  await click(button("Test"));
+  await click(button("Manage"));
+  expect(asked.company).toEqual(["setup", "test", "setup"]);
+
+  await pick("Sign in with", "Your company's sign-in only");
+  expect(asked.signin).toEqual([{ require: "company" }]);
+  // Someone already signed in doesn't stay so: the hint says how often they are asked again.
+  expect(dom.host.textContent).toContain("again every 24 hours in a browser and every 7 days in the apps");
+  expect(dom.host.textContent).not.toContain("anyone already signed in stays signed in");
+});
+
+it("says only owners get in when the required company's sign-in is gone", async () => {
+  signin = { ...signin, require: "company", company: company({}) };
+  await render(<Signin />);
+  expect(companyRow()?.querySelector("[role='alert']")?.textContent).toContain("only owners can sign in");
+  expect(button("Connect")).toBeDefined();
 });
 
 it("says each person's spend on People, and sets a limit from their row", async () => {
