@@ -8,6 +8,7 @@ import type { LeadOnly } from "../lead_only.ts";
 import { GATEWAY, mcpServers } from "./antigravity_spec.ts";
 import { KEY_ENV, ENDPOINT_ENV, codexModel } from "./codex_auth.ts";
 export * from "./codex_auth.ts";
+export * from "./codex_media.ts";
 export * from "./codex_release.ts";
 export { endpointProblem } from "../../shared/model_endpoint.ts";
 

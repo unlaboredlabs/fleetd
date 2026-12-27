@@ -9,6 +9,10 @@
 // start meanwhile wait for it. Without it the two took their locks in opposite orders and deadlocked: the delete the
 // team's row then each of its rows, a team's transaction one of its rows then the team's row (a foreign key's check).
 //
+// That statement also says which limited bots the transaction's viewer doesn't see (`fleetd.hidden`, worked out in the
+// database by `fleetd_hidden`): the viewer is whoever the work runs for (src/viewer.ts). With nobody named it is every
+// limited bot, and the transaction is counted by where it comes from (`unnamed`).
+//
 // The database is a few milliseconds away, so BEGIN, set_config and the first statement leave together, without
 // waiting for one another's answer: one round trip, not three. Bun's client only does that with protocol-level
 // prepared statements, which a transaction pooler tracks per client (max_prepared_statements above 0).
@@ -39,6 +43,7 @@ import { currentTrace, step } from "fleetd/shared/timing";
 import { KeptConnections } from "./kept_connections.ts";
 import { BEAT_MS } from "./liveness.ts";
 import { conflicted, failure } from "./log.ts";
+import { type Viewer, viewer, viewerText, viewing } from "./viewer.ts";
 
 export type Tx = ReservedSQL;
 
@@ -164,8 +169,23 @@ const front = new AsyncLocalStorage<"asked" | "holding" | { on: Tx; busy: boolea
 export const upFront = <T>(work: () => T): T => front.run("asked", work);
 /** Whether this runs in a person's own request, from an app that hears the team's events. */
 export const isUpFront = (): boolean => front.getStore() !== undefined;
-/** Starts `work` as none of the caller's, as `afterCommit` runs its own: no person waits on it, so it takes the shared pool. */
-export const apart = <T>(work: () => T): T => again.exit(() => turns.exit(() => front.exit(work)));
+/** Starts `work` as none of the caller's, as `afterCommit` runs its own: no person waits on it, so it takes the shared pool, and nobody is looking until it names someone. */
+export const apart = <T>(work: () => T): T => viewing(undefined, () => again.exit(() => turns.exit(() => front.exit(work))));
+
+/**
+ * How many transactions named no viewer, by where they come from: the job or tool they ran for, else the lines that
+ * opened them. In this process, since its start.
+ */
+const unnamed = new Map<string, number>();
+const count = (from: string) => void unnamed.set(from, (unnamed.get(from) ?? 0) + 1);
+export const unnamedViewers = (): ReadonlyMap<string, number> => unnamed;
+/** The same as one line for the log, the most first; undefined with none. */
+export function unnamedLine(most = 40): string | undefined {
+  if (unnamed.size === 0) return undefined;
+  const from = [...unnamed].sort((a, b) => b[1] - a[1]);
+  const shown = from.slice(0, most).map(([where, n]) => `${where} ${n}`).join("; ");
+  return `db: ${from.reduce((sum, [, n]) => sum + n, 0)} transactions named no viewer since the start, from ${from.length} places: ${shown}${from.length > most ? "; …" : ""}`;
+}
 
 /** The start of a team's fence's key (its text, for hashtextextended): this, then the team's id. */
 export const FENCE = "fleetd.team ";
@@ -278,26 +298,30 @@ export function connect(
     return { tx: answered(tx), held: false, release: () => tx.release() };
   }
 
-  async function as<T>(team: string, run: (tx: Tx) => PromiseLike<T>, single: boolean, site: Error): Promise<T> {
+  async function as<T>(team: string, who: Viewer | undefined, run: (tx: Tx) => PromiseLike<T>, single: boolean, site: Error): Promise<T> {
     if (!isUuid(team)) throw new Error("not a team's id");
+    const job = runFor.getStore();
+    if (!who) count(job ?? openedAt(site));
+    const looks = viewerText(who);
     const { tx, held, release } = await reserve();
     scopes.set(tx, { db, team });
     if (options.clock) clocks.set(tx, options.clock);
     const work = held ? (t: Tx) => front.run("holding", () => run(t)) : run;
-    const job = runFor.getStore();
     const began = performance.now();
     try {
       if (!prepare) {
-        await tx.unsafe(`BEGIN; select set_config('fleetd.team', '${team}', true), set_config('idle_in_transaction_session_timeout', '${idleInTransactionMs}', true), pg_advisory_xact_lock_shared(hashtextextended('${fence(team)}', 0))`).simple();
+        const quoted = looks === null ? "null" : `'${looks.replaceAll("'", "''")}'`;
+        await tx.unsafe(`BEGIN; select set_config('fleetd.hidden', fleetd_hidden(set_config('fleetd.team', '${team}', true)::uuid, ${quoted}::jsonb), true), set_config('idle_in_transaction_session_timeout', '${idleInTransactionMs}', true), pg_advisory_xact_lock_shared(hashtextextended('${fence(team)}', 0))`).simple();
         const result = await work(tx);
         await tx.unsafe("COMMIT");
         committed(tx, team);
         return result;
       }
+      // The team is set where `fleetd_hidden` takes it, so before that reads the team's rows.
       // Started in this order and not awaited one by one: they are on the wire before the first answer.
       const sent: PromiseLike<unknown>[] = [
         tx`BEGIN`.execute(),
-        tx`select set_config('fleetd.team', ${team}, true), set_config('idle_in_transaction_session_timeout', ${String(idleInTransactionMs)}, true), pg_advisory_xact_lock_shared(hashtextextended(${fence(team)}, 0))`.execute(),
+        tx`select set_config('fleetd.hidden', fleetd_hidden(set_config('fleetd.team', ${team}, true)::uuid, ${looks}::text::jsonb), true), set_config('idle_in_transaction_session_timeout', ${String(idleInTransactionMs)}, true), pg_advisory_xact_lock_shared(hashtextextended(${fence(team)}, 0))`.execute(),
       ];
       sent.push(single ? (work(tx) as SQL.Query<T>).execute() : work(tx));
       if (single) sent.push(tx`COMMIT`.execute());
@@ -334,14 +358,17 @@ export function connect(
 
   const db: Db = {
     sql,
-    // The call's stack is taken here, before any turn: its frames name who opened it, read only when it held long.
+    // The call's stack and its viewer are taken here, before any turn: whoever gives the turn may run for another, and the
+    // work and what it opens are the opener's.
     one: (team, statement) => {
       const site = new Error();
-      return tried(() => turned(() => as(team, statement, true, site)), site);
+      const who = viewer();
+      return tried(() => turned(() => viewing(who, () => as(team, who, statement, true, site))), site);
     },
     transaction: (team, work) => {
       const site = new Error();
-      return tried(() => turned(() => as(team, work, false, site)), site);
+      const who = viewer();
+      return tried(() => turned(() => viewing(who, () => as(team, who, work, false, site))), site);
     },
     async plain(statement) {
       const { tx, release } = await reserve();
@@ -352,7 +379,8 @@ export function connect(
       }
     },
     warm(name, call) {
-      if (prepare) turns.exit(() => kept.warm(name, (on) => front.run({ on, busy: false }, call)));
+      const who = viewer();
+      if (prepare) turns.exit(() => kept.warm(name, (on) => viewing(who, () => front.run({ on, busy: false }, call))));
     },
     async live(statement) {
       if (!own || !direct) return await statement(sql);

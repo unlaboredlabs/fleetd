@@ -18,6 +18,11 @@ one.
 with one team (`ENGINE_TEAMS=1`), as a self-hosted setup has, and with two (`ENGINE_TEAMS=2`, the default), where a
 neighbour with the same names and numbers sits in every database and a test fails if any of its rows changed.
 
+**Who is looking.** A bot may be limited to chosen people. `viewer.ts` carries who the work runs for, and every way in
+names them: a call runs as its caller, and a bot it names is looked up before the tool runs (`named.ts`). What no person
+asked for says what it sees where it is declared, `sees: "bot"` or `sees: "system"` with why (`sees.ts`): a job, a route
+without a key, a call between instances, a computer's frame. One that doesn't say finds no limited bot.
+
 ## Checks
 
 ```sh

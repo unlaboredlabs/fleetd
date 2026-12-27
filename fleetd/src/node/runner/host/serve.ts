@@ -285,7 +285,7 @@ export async function main(argv: string[]): Promise<number> {
   const fenced = fence();
   if (!fenced.fenced) warn(`the session is not fenced: its processes may signal any of this user's: ${fenced.why}`);
   let server: Server | undefined;
-  watchMemory(noteFile(dir), { agent: () => server?.session?.pid, tell: (words) => server?.session?.tell(words) });
+  watchMemory(noteFile(dir), { hosted: process.env.IS_SANDBOX === "1", agent: () => server?.session?.pid, tell: (words) => server?.session?.tell(words) });
   recordLeftIn(leftFile(dir));
   // A dev server its session shared stays through its sweeps while the link is open (../kept.ts).
   keepFor(dir, session);

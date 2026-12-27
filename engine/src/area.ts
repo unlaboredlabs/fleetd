@@ -17,6 +17,7 @@ import type { Caller } from "./auth.ts";
 import type { Config } from "./config.ts";
 import type { Db, Tx } from "./db.ts";
 import type { Job } from "./jobs.ts";
+import type { Label } from "./sees.ts";
 
 export { allows, allowsEverywhere, type Caller, isHuman, numberOf, projectExists, requireHuman, requireRole, unknownProject } from "./auth.ts";
 export { afterCommit, type Db, isUuid, scopeOf, together, type Tx, upFront } from "./db.ts";
@@ -24,6 +25,10 @@ export { append, eventsFirst, type NewEvent } from "./events.ts";
 /** A team's row over one of its limits (SQLSTATE FL001), as the refusal the frame answers; for an area that answers it itself (a machine's link). */
 export { LIMIT_FIX, limitRefusal, peopleFix, refusal } from "./call.ts";
 export { acquireLease, addJob, failingJobs, type Job, jobNow, keepingLease, messageKind, releaseLease, soonKind, WALK_BUDGET_MS, walked } from "./jobs.ts";
+/** Who is looking, which decides the limited bots a transaction sees (src/viewer.ts). */
+export { byBot, byConnector, byKey, byPerson, bySystem, type Ticked, type Viewer, viewer, viewing } from "./viewer.ts";
+/** What a job, a route without a key, a peer path or a computer's frame sees (src/sees.ts), said where it is declared. */
+export { type Label, seeing } from "./sees.ts";
 /** An error as a log line carries it: its kind and message, never the whole object (a Postgres error's `detail` holds row values). */
 export { failure } from "./log.ts";
 
@@ -211,7 +216,8 @@ export type Route = {
    * `holds` reads the session (a refusal, or undefined when it holds that team's key) while the frame checks the key.
    */
   readonly session?: (asked: Asked, service: Service) => { team: string; key: string; holds: Promise<Response | undefined> } | Response;
-} & ({ handle(asked: Asked, service: Service): Promise<Response> } | { readonly socket: Channel });
+  // Its label's own fields (src/sees.ts): of a route without a key, or of one that is the workspace's work whoever asks.
+} & (Label | { readonly sees?: undefined }) & ({ handle(asked: Asked, service: Service): Promise<Response> } | { readonly socket: Channel });
 
 /** A message from a machine, by its tag. Whoever holds `/node/link` hands each to every area that takes its tag, with
  * the link it came on (`link`: a new number each time the machine links again). */

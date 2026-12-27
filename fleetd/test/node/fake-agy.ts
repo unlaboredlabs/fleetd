@@ -77,9 +77,9 @@ async function prompt(id: unknown, sessionId: string, text: string): Promise<voi
   }
   if (text === "serves-own" || text === "tests-app") {
     // The same server run by agy itself, past the turn's end, as a script its shell becomes, so no process is named as
-    // the command is; `tests-app` starts it for a test run beside it.
+    // the command is; `tests-app` starts it for a test run beside it, which is there before the server says it is up.
     writeFileSync("server.cjs", `#!${process.execPath}\nrequire("node:net").createServer().listen(${readFileSync("port", "utf8")}, "127.0.0.1", () => require("node:fs").writeFileSync("ready", "up\\n"))`, { mode: 0o755 });
-    writeFileSync("tests.cjs", `#!${process.execPath}\nfor (const [bin, arg] of [["./server.cjs"], ["sleep", "600"]]) require("node:child_process").spawn(bin, arg ? [arg] : [])`, { mode: 0o755 });
+    writeFileSync("tests.cjs", `#!${process.execPath}\nfor (const [bin, arg] of [["sleep", "600"], ["./server.cjs"]]) require("node:child_process").spawn(bin, arg ? [arg] : [])`, { mode: 0o755 });
     const command = `cd . && NODE_ENV=test ./${text === "serves-own" ? "server.cjs" : "tests.cjs"}`;
     update(sessionId, { sessionUpdate: "tool_call", status: "in_progress", toolCallId: "serve", name: "run_command", kind: "execute", title: "Start the app", rawInput: { CommandLine: command, IsDaemon: true } });
     Bun.spawn(["bash", "-c", command], { stdio: ["ignore", "ignore", "ignore"] });

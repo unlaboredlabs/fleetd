@@ -23,7 +23,8 @@ import boot from "./boot.mjs" with { type: "text" };
 import service from "./guest_service.sh" with { type: "text" };
 
 /** Where the box keeps fleetd and the guest's files: the box user's own, outside any path the node mirrors. */
-export let BOX_DIR = "/tmp/.fleetd-box";
+const DEFAULT_BOX_DIR = "/tmp/.fleetd-box";
+export let BOX_DIR = DEFAULT_BOX_DIR;
 
 /** Tests: a stand-in box runs on the test's machine, where test runs side by side would share one BOX_DIR (its
  * sessions' bundles, which a box's sealing clears by a glob): each test process takes its own (test/preload.ts). */
@@ -70,6 +71,19 @@ function makeDirs(dirs: string[]): string[] {
 /** The systemd unit a template starts the guest with (`guestService`). */
 export const GUEST_SERVICE = "fleetd-guest";
 const UNIT = `/etc/systemd/system/${GUEST_SERVICE}.service`;
+const OOM_POLICY = "OOMPolicy=continue";
+
+/** A kept disk takes a new fleetd but keeps its original unit. At session setup, give an older unit the same
+ * policy without stopping the guest. A stand-in box must never touch this machine's unit. */
+export function updateGuestPolicy(): string {
+  const unit = BOX_DIR === DEFAULT_BOX_DIR ? UNIT : `${BOX_DIR}/${GUEST_SERVICE}.service`;
+  const dropIn = shq(`${unit}.d/oom.conf`);
+  return `if [ -f ${shq(unit)} ] && [ ! -f ${dropIn} ] && ! grep -Fxq ${shq(OOM_POLICY)} ${shq(unit)}; then
+  printf '%s\\n' '[Service]' ${shq(OOM_POLICY)} | sudo -n install -Dm644 /dev/stdin ${dropIn}
+  sudo -n systemctl daemon-reload || { sudo -n rm -f ${dropIn}; exit 1; }
+fi`;
+}
+
 /** Where the template keeps the service's script (./guest_service.sh). */
 const LAUNCHER = "/usr/local/lib/fleetd/guest-service";
 /** The box's user, whom boat's commands run as. */
@@ -111,6 +125,8 @@ export function guestService(o: { dirs?: string[]; keep: string }): string {
     `ExecStart=/bin/bash -lc 'exec ${LAUNCHER}'`,
     // Only the guest stops with the unit: the session hosts it started run on, as they do when a node starts it again.
     "KillMode=process",
+    // A command killed for memory must not make systemd stop the guest.
+    OOM_POLICY,
     "[Install]",
     "WantedBy=multi-user.target",
   ];

@@ -39,7 +39,9 @@ export async function heldBack(tx: Tx, clock: Clock, task: Task): Promise<string
   if (b.quiet(clock.now()).includes(machine) || !b.hold(machine, task.taskId)) return undefined;
   const paused = b.paused(machine);
   if (!paused) return undefined;
-  return `recovering: automatic recovery is paused on ${machine} after ${paused.openedBy.length} agents died there; resumes after ${clockTime(paused.untilMs)}`;
+  // A pause a moved workspace's log brought may not say who opened it.
+  const n = paused.openedBy.length;
+  return `recovering: automatic recovery is paused on ${machine} after ${n === 0 ? "" : `${n} `}agents died there; resumes after ${clockTime(paused.untilMs)}`;
 }
 
 /** The task goes on anyway, or is over: its lead continued it, or it ended. No breaker holds it any more. */

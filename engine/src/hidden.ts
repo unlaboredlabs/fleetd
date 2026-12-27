@@ -1,0 +1,60 @@
+// The limited bots somebody doesn't see (`fleetd_hidden`, src/viewer.ts), for what no query can leave out: an event on
+// its way to a socket, a frame, a list made in memory. A row of a table is left out where it is read.
+//
+// Most workspaces limit no bot, so the text is then `{}` for everyone: `NOTHING`, and nothing here is asked again.
+import type { ProjectRef } from "fleetd/contracts";
+import type { Tx } from "./db.ts";
+import { botKey, type Viewer, viewerText } from "./viewer.ts";
+
+/** `text` is the database's own (its keys in one order), so two of the same bots are the same text. */
+export type Hidden = { readonly text: string; readonly bots: ReadonlySet<string> };
+
+export const NOTHING: Hidden = { text: "{}", bots: new Set() };
+
+/** What `fleetd_hidden` answered. */
+export const hiddenOf = (text: string): Hidden => (text === NOTHING.text ? NOTHING : { text, bots: new Set(Object.keys(JSON.parse(text) as object)) });
+
+/** The bots hidden from this transaction's viewer. */
+export async function hiddenHere(tx: Tx): Promise<Hidden> {
+  // Sent at once, so what a caller sends after it stays after it (src/call.ts holds a savepoint there).
+  const [row] = await tx<{ hidden: string }[]>`select current_setting('fleetd.hidden') as hidden`.execute();
+  return hiddenOf(row!.hidden);
+}
+
+/**
+ * The bots hidden from each of `viewers`, whoever the transaction's own is, read in one query. A viewer it wasn't asked
+ * about has no answer: whoever asks takes that as not knowing, never as nothing hidden.
+ */
+export async function hiddenFrom(tx: Tx, viewers: readonly Viewer[]): Promise<(viewer: Viewer) => Hidden | undefined> {
+  const asked = [...new Set(viewers.map((who) => viewerText(who) as string))];
+  // No row at all while the workspace limits no bot.
+  const rows = asked.length === 0 ? [] : await tx<{ who: string; hidden: string }[]>`
+    select v.who, fleetd_hidden((nullif(current_setting('fleetd.team', true), ''))::uuid, v.who::jsonb) as hidden
+    from unnest(${tx.array(asked, "text")}) as v(who) where exists (select 1 from bot_limits)`;
+  const found = new Map(asked.map((who) => [who, NOTHING]));
+  for (const row of rows) found.set(row.who, hiddenOf(row.hidden));
+  return (viewer) => found.get(viewerText(viewer) as string);
+}
+
+/**
+ * Runs `work` in `tx` with no bot hidden, then hides them again: only for finding whose something is, to leave it out.
+ * Nothing else may be sent on `tx` meanwhile. When `work` fails, so has the transaction, or its savepoint, and the
+ * setting with it.
+ */
+export async function seeingAll<T>(tx: Tx, hidden: Hidden, work: () => Promise<T>): Promise<T> {
+  await tx`select set_config('fleetd.hidden', ${NOTHING.text}, true)`;
+  const found = await work();
+  await tx`select set_config('fleetd.hidden', ${hidden.text}, true)`;
+  return found;
+}
+
+/** In SQL: that this transaction's viewer sees the bot of the two columns (or values) `machine` and `project`. */
+export const seen = (tx: Tx, machine: unknown, project: unknown) => tx`not jsonb_exists(current_setting('fleetd.hidden')::jsonb, ${machine} || '/' || ${project})`;
+
+/** Whether this transaction's viewer sees `r`. A limited bot it doesn't see is answered as one that doesn't exist. */
+export const sees = async (tx: Tx, r: ProjectRef): Promise<boolean> => !(await hiddenHere(tx)).bots.has(botKey(r));
+
+/** In SQL: that the person of the column (or value) `person` may be on `r`: anyone on an open bot, its own people on a limited one. */
+export const onBot = (tx: Tx, person: unknown, r: ProjectRef) => tx`(
+  not exists (select 1 from bot_limits l where l.machine_id = ${r.machineId} and l.project_id = ${r.projectId})
+  or exists (select 1 from bot_people b where b.machine_id = ${r.machineId} and b.project_id = ${r.projectId} and b.person_id = ${person}))`;

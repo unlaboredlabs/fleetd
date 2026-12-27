@@ -6,8 +6,17 @@
 /** Transient status + Activity label recorded when a lead carries on on another computer (no fixed chat message). */
 export const LEAD_MOVED_ACTIVITY = "Lead moved to another computer";
 
-/** The line a moved lead's first turn opens with: why it moved and what came with it (without naming machines). */
-export function leadMovedPrompt(opts: { noRepo?: boolean } = {}): string {
+/**
+ * The line a moved lead's first turn opens with: why it moved and what came with it (without naming machines).
+ * `fresh`: its conversation didn't (its model keeps no copy, or none was saved), so the recent chat goes with this.
+ */
+export function leadMovedPrompt(opts: { noRepo?: boolean; fresh?: boolean } = {}): string {
+  if (opts.fresh) {
+    const lost = "Your working conversation isn't here: go by the state and the recent chat in this message, and look up anything else before you rely on it.";
+    return opts.noRepo
+      ? `You moved to another computer, with the bot's folder files as they were last saved. ${lost} Local tools and files outside the bot's folder stayed on the previous computer.`
+      : `You moved to another computer, with a fresh clone of the bot's repos. ${lost} Unpushed edits, local tools and files outside the repos stayed on the previous computer.`;
+  }
   if (opts.noRepo) {
     return "You moved to another computer, with this conversation and the bot's folder files as they were at the end of your last turn. Local tools and files outside the bot's folder stayed on the previous computer. If the move cut off your last reply, answer the message it was for.";
   }

@@ -93,6 +93,13 @@ export const heldAt = plug(async (_tx: Tx, _nowMs: number): Promise<string | und
 export type ComputersAllowed = { atOnce: number; largest: { cpu: number; memGb: number }; tier: string };
 export const computersAllowed = plug(async (_tx: Tx, _nowMs: number): Promise<ComputersAllowed> => ({ atOnce: Infinity, largest: { cpu: Infinity, memGb: Infinity }, tier: "" }));
 
+// ── The team's own computers ─────────────────────────────────────────────────────────────────────────────────────
+
+/** Which addresses a computer of the team's may call for a model endpoint someone added: `public`, the public internet's, and the team's own tailnet's where that is known; `as_added`, the endpoint's own address wherever it leads, for a service that runs on the team's own network. */
+export type EndpointReach = "public" | "as_added";
+/** …asked at each launch on such an endpoint (src/projects/connections.ts). Any answer but `as_added`, and none, is `public`. */
+export const endpointReach = plug((): EndpointReach => "public");
+
 // ── Ops: what the operator of many teams turned off ──────────────────────────────────────────────────────────────
 
 /** Whose previews are off: teams' ids, or `all` (src/share_links/limits.ts). Read at every beat. */

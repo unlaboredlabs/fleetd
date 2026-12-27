@@ -70,20 +70,26 @@ export function waitOf(line: string): string | undefined {
   return on ? `call ${call} ${on}` : `call ${call}`;
 }
 
-let since = 0;
-let looks = 0;
-const on = new Set<string>();
-
-function look() {
-  const wait = waitOf(readFileSync(`/proc/self/task/${process.pid}/syscall`, "latin1"));
-  if (wait !== undefined) {
-    if (!looks++) since = performance.now();
-    if (on.size < 8) on.add(wait);
-    return;
-  }
-  if (looks >= LOOKS) postMessage({ ms: Math.round(performance.now() - since), on: [...on] } satisfies Hold);
-  looks = 0;
-  on.clear();
+/** Takes the thread's line at each look and says a hold once it is over: every call it was in, a short one right beside a
+ * long one too. */
+export function looker(say: (hold: Hold) => void): (line: string, now: number) => void {
+  let since = 0;
+  let looks = 0;
+  const on = new Set<string>();
+  return (line, now) => {
+    const wait = waitOf(line);
+    if (wait !== undefined) {
+      if (!looks++) since = now;
+      if (on.size < 8) on.add(wait);
+      return;
+    }
+    if (looks >= LOOKS) say({ ms: Math.round(now - since), on: [...on] });
+    looks = 0;
+    on.clear();
+  };
 }
 
-if (!Bun.isMainThread) setInterval(look, LOOK_MS);
+if (!Bun.isMainThread) {
+  const look = looker((hold) => postMessage(hold));
+  setInterval(() => look(readFileSync(`/proc/self/task/${process.pid}/syscall`, "latin1"), performance.now()), LOOK_MS);
+}

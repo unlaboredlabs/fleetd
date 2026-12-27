@@ -3,7 +3,7 @@
 // this machine's files and runs host git or tar is ./files.ts.
 import { isAbsolute } from "node:path";
 import type { ConfinedRun, RunOutcome } from "../../cmd/run.ts";
-import { BOX_DIR } from "./bootstrap.ts";
+import { BOX_DIR, updateGuestPolicy } from "./bootstrap.ts";
 
 export type { ConfinedRun, RunOutcome } from "../../cmd/run.ts";
 
@@ -38,7 +38,7 @@ export async function prepare(box: BoxFs, dirs: string[]): Promise<void> {
   const steps = roots.map(
     (d) => `d=${q(d)}; [ -d "$d" ] || mkdir -p "$d" 2>/dev/null || sudo -n mkdir -p "$d"; [ -w "$d" ] || sudo -n chown "$(id -u):$(id -g)" "$d"`,
   );
-  await sh(box, "making the agent's dirs", ["set -e", `mkdir -p ${q(BOX_DIR)}`, ...steps].join("\n"));
+  await sh(box, "preparing the guest and the agent's dirs", ["set -e", updateGuestPolicy(), `mkdir -p ${q(BOX_DIR)}`, ...steps].join("\n"));
 }
 
 /** Unpacks `tar` in the box at the paths it holds (under `root`, for tests: a stand-in box on the same machine). */
