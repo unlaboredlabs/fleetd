@@ -105,8 +105,10 @@ async function until(what, check) {
 
 // ---- A visitor ---------------------------------------------------------------------------------------------------------
 
+/** What a page of `parts` waits for after its first section. */
+const REST = "/the-rest.js";
 /** site/ as the Worker's static files, each page ending in the inline `script`, when there is one. */
-const assets = (script) => ({
+const assets = (script, parts) => ({
   fetch(request) {
     const { pathname } = new URL(request.url);
     const library = pathname.startsWith("/posthog/") && POSTHOG_FILES[pathname.slice("/posthog/".length)];
@@ -115,13 +117,16 @@ const assets = (script) => ({
     const found = file.startsWith(SITE + path.sep) && fs.statSync(file, { throwIfNoEntry: false })?.isFile();
     const bytes = fs.readFileSync(found ? file : path.join(SITE, "404.html"));
     const page = !found || file.endsWith(".html");
-    return new Response(script && page ? bytes.toString().replace("</body>", `<script>${script}</script></body>`) : bytes, { status: found ? 200 : 404 });
+    let body = bytes;
+    if (script && page) body = body.toString().replace("</body>", `<script>${script}</script></body>`);
+    if (parts && page) body = body.toString().replace("</section>", `</section><script src="${REST}"></script>`);
+    return new Response(body, { status: found ? 200 : 404 });
   },
 });
 
 /** A new visitor, in a browser profile of their own, or another tab of the visitor `beside`: `counted` is what PostHog
- * got, `requests` every address asked for. */
-async function visitor({ agent = AGENT, posthog = () => new Response("{}"), blocked = [], before = "", script = "", size: [width, height] = [1280, 800], beside } = {}) {
+ * got, `requests` every address asked for. With `parts`, a page's rest comes once all to its first section's end is painted. */
+async function visitor({ parts = false, agent = AGENT, posthog = () => new Response("{}"), blocked = [], before = "", script = "", size: [width, height] = [1280, 800], beside } = {}) {
   const { browserContextId } = beside ?? (await cdp("Target.createBrowserContext"));
   const { targetId } = await cdp("Target.createTarget", { url: "about:blank", browserContextId });
   const { sessionId } = await cdp("Target.attachToTarget", { targetId, flatten: true });
@@ -154,11 +159,16 @@ async function visitor({ agent = AGENT, posthog = () => new Response("{}"), bloc
         await on("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" });
         return;
       }
+      if (url.pathname === REST) {
+        await until("the first part's paint", () => run("performance.getEntriesByName('first-contentful-paint').length > 0"));
+        await on("Fetch.fulfillRequest", { requestId, responseCode: 200, responseHeaders: [{ name: "content-type", value: "text/javascript" }] });
+        return;
+      }
       const response = url.hostname === "app.fleetd.dev"
         ? new Response("<title>app</title>", { headers: { "content-type": "text/html" } })
         : await serve(
             new Request(request.url, { method: request.method, headers: { ...request.headers, "cf-connecting-ip": "203.0.113.7" }, body: request.postDataEntries && Buffer.concat(request.postDataEntries.map(({ bytes }) => Buffer.from(bytes, "base64"))) }),
-            { ASSETS: assets(script) },
+            { ASSETS: assets(script, parts) },
             { waitUntil() {} },
             upstream,
           );
@@ -426,10 +436,11 @@ const checks = {
     await no.close();
   },
   async "the choice comes below what is on screen, moves nothing, and is as easy to refuse as to accept"() {
-    // Without the site's fonts: one that comes late moves the page by itself.
+    // Without the site's fonts: one that comes late moves the page by itself. In two parts, as over a slow line: the first
+    // is no higher than the screen, and the scrollbar the rest brings mustn't move it.
     const blocked = fs.readdirSync(path.join(SITE, "fonts"), { recursive: true }).map((file) => `/fonts/${file}`);
     for (const [url, ...size] of [["https://fleetd.sh/", 1280, 800], ["https://fleetd.sh/", 430, 932], ["https://fleetd.sh/", 768, 1024], ["https://fleetd.sh/pricing", 390, 844]]) {
-      const v = await visitor({ size, blocked, before: "window.shifts = []; new PerformanceObserver((l) => { for (const s of l.getEntries()) if (s.value > 0.001) shifts.push(s.value + ' ' + s.sources.map(({ node, previousRect: a, currentRect: b }) => `${node?.nodeName}.${node?.className} ${a.x},${a.y} ${a.width}x${a.height} to ${b.x},${b.y} ${b.width}x${b.height}`)); }).observe({ type: 'layout-shift', buffered: true })" });
+      const v = await visitor({ size, blocked, parts: true, before: "window.shifts = []; new PerformanceObserver((l) => { for (const s of l.getEntries()) if (s.value > 0.001) shifts.push(s.value + ' ' + s.sources.map(({ node, previousRect: a, currentRect: b }) => `${node?.nodeName}.${node?.className} ${a.x},${a.y} ${a.width}x${a.height} to ${b.x},${b.y} ${b.width}x${b.height}`)); }).observe({ type: 'layout-shift', buffered: true })" });
       await v.open(url);
       await until("the choice", () => v.run("!!document.querySelector('.replays button')"));
       const seen = await v.run(`(() => {
