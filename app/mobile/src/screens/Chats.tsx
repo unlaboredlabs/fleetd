@@ -58,10 +58,9 @@ import { Badge, EmptyState } from "../ui/States";
 import { SwipeRow, useSwipes, type SwipeAction } from "../ui/SwipeRow";
 import { Toolbar, bottomBar } from "../ui/Toolbar";
 import { unreachable } from "../link";
+import { lazyMount } from "../ui/lazy";
 import { BesideBottom, BesideTop } from "./BesideBars";
-import { ConnectComputer } from "./Cloud";
-import { FirstRun } from "./FirstRun";
-import { FoundRow, Marked, useFound } from "./Found";
+import { useFound } from "./useFound";
 import { useHubWord, useLinkDown } from "./linkHeader";
 import { newChatItem } from "./manage";
 import { setArchived } from "./manage/api";
@@ -73,6 +72,11 @@ import { useNow } from "./time";
 import { DEVICE } from "../device";
 import { markFirstScreenPainted } from "../firstScreen";
 import { perfMark, perfOn } from "../openPerf";
+
+const FirstRun = lazyMount(() => (require("./FirstRun") as typeof import("./FirstRun")).FirstRun);
+const ConnectComputer = lazyMount(() => (require("./Cloud") as typeof import("./Cloud")).ConnectComputer);
+const FoundRow = lazyMount(() => (require("./Found") as typeof import("./Found")).FoundRow);
+const Marked = lazyMount(() => (require("./Found") as typeof import("./Found")).Marked);
 
 const AVATAR = 52;
 /** From this text size on (iOS's accessibility sizes) a row's time goes under its name, as List.tsx stacks a value. */

@@ -98,12 +98,15 @@ export const policyPath = (home: string, thread: string) => join(home, "sessions
 /** Writes a session's policy file with `text` (`policy`'s). */
 export const writePolicyText = (home: string, thread: string, text: string): Promise<void> => writeInto(policyPath(home, thread), text);
 
+/** Replace the launcher on the PATH of agents that lived through a restart, before any new agent starts. */
+export function writeLauncher(home: string, port: number): void {
+  const launcher = sessionLauncher(binDir(home), port);
+  writeWrapper(home, basename(launcher.path), launcher.text, dirname(launcher.path));
+}
+
 /** A session's claude's environment for its browser: agent-browser first on PATH, at the session's proxy. */
 export function env(home: string, thread: string, cdp: string, path: string | undefined): [string, string][] {
-  const bin = binDir(home);
-  const launcher = sessionLauncher(bin);
-  writeWrapper(home, basename(launcher.path), launcher.text, dirname(launcher.path));
-  return sessionEnv({ thread, cdp, policyPath: policyPath(home, thread), bin, path });
+  return sessionEnv({ thread, cdp, policyPath: policyPath(home, thread), bin: binDir(home), path });
 }
 
 /** agent-browser's skill as a plugin, where its install made one. */
