@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { RequestMasker } from "../../mask_output.ts";
-import { withoutBrokenMedia } from "../codex_media.ts";
+import { refusedPicture, withoutBrokenMedia } from "../codex_media.ts";
 import { tagUserAgent } from "../usage_tags.ts";
 import { chatgptTokens, AUTH_ENV, CODEX_RESPONSES_URL, type CodexSpec, DEFAULT_ENDPOINT, endpointProblem, KEY_MISSING_TEXT, SIGNIN_FILE, SIGNIN_MISSING_TEXT, SIGNIN_TEXT } from "../codex_spec.ts";
 
@@ -65,6 +65,8 @@ export function sanitized(body: ReadableStream<Uint8Array> | null, redact: (text
 export function startKeyRelay(target: string, auth: string | (() => Credentials | undefined), masker?: RequestMasker, spec?: CodexSpec, tags?: string): Relay {
   const base = target.replace(/\/+$/, "");
   const prefix = `/${randomBytes(24).toString("hex")}`;
+  /** Pictures the provider refused, by hash: every later request carries them too, and leaves them out from the start. */
+  const refused = new Set<number | bigint>();
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -100,7 +102,8 @@ export function startKeyRelay(target: string, auth: string | (() => Credentials 
       if (credentials.account || spec?.apiKey === false) body.store = false;
       const current = typeof masker === "function" ? masker() : masker;
       const masked = current && !current.empty ? current.jsonValue(body) : body;
-      const text = JSON.stringify({ ...masked, input: withoutBrokenMedia(masked.input) });
+      let input = withoutBrokenMedia(masked.input, refused);
+      let text = JSON.stringify({ ...masked, input });
       const post = () => fetch(`${base}/responses`, {
         method: "POST", headers, body: text, redirect: "manual", signal: request.signal,
         ...(spec?.hostedRelay ? { timeout: 35 * 60_000 } : {}),
@@ -122,6 +125,16 @@ export function startKeyRelay(target: string, auth: string | (() => Credentials 
             headers.set("authorization", `Bearer ${fresh.token}`);
             answer = await post();
           }
+        }
+        // A good picture can still be over a limit of the provider's own. Each round leaves out one more, so this ends.
+        while ([400, 413, 422].includes(answer.status)) {
+          const picture = refusedPicture(await answer.clone().text(), input);
+          if (picture === undefined) break;
+          refused.add(Bun.hash(picture));
+          input = withoutBrokenMedia(masked.input, refused);
+          text = JSON.stringify({ ...masked, input });
+          if (spec?.hostedRelay) headers.set("x-fleetd-relay-id", crypto.randomUUID());
+          answer = await post();
         }
       } catch {
         return Response.json({ error: { message: "fleetd's OpenAI relay got no answer" } }, { status: 502 });

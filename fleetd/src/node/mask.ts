@@ -360,9 +360,11 @@ const QUICK_RE_PREFIX_LEN = 64;
 const QUICK_RE_MAX_SOURCE = 65536;
 
 /** A picture (PNG, JPEG, GIF, WebP), a PDF or a sound (WAV, MP3) as JSON carries it: base64 from its first bytes on,
- * alone or in a `data:` address. */
+ * alone or in a `data:` address, and long enough for a short value to turn up in it by chance. */
 const MEDIA =
-  /^(?:data:[\w.+-]+\/[\w.+-]+;base64,)?((?:iVBORw0KGgo|\/9j\/|R0lGOD|UklGR|JVBERi0|SUQz|\/\/[I-Po-v])[A-Za-z0-9+/]+={0,2})$/;
+  /^(?:data:[\w.+-]+\/[\w.+-]+;base64,)?((?:iVBORw0KGgo|\/9j\/|R0lGOD|UklGR|JVBERi0|SUQz|\/\/[I-Po-v])[A-Za-z0-9+/]{256,}={0,2})$/;
+/** A run this long doesn't turn up in base64 by chance: once in some 300 million pictures of 1 MB. */
+const NO_CHANCE = 8;
 
 export class Masker {
   /** Each form and what it becomes, longest first. */
@@ -644,13 +646,15 @@ export class Masker {
     return changed;
   }
 
-  /** `text`, but a picture's base64 stays as it is unless the picture's own bytes show a secret. A short value turns up
-   * by chance in a large picture's base64, and a mark there breaks the picture: a provider refuses the whole request. */
+  /** `text`, but a picture's base64 stays as it is when all it holds is a few characters that match by chance, and the
+   * picture's own bytes show no secret. A mark there breaks the picture, and a provider refuses the whole request. A
+   * saved value that is itself a picture or PDF, or a piece of one, is masked. */
   #string(text: string): string {
     const next = this.text(text);
     if (next === text) return text;
     const media = MEDIA.exec(text)?.[1];
-    return media && !this.finds(Buffer.from(media, "base64").toString("utf8")) ? text : next;
+    if (!media || this.#spans(text).some(([start, end]) => end - start >= NO_CHANCE)) return next;
+    return this.finds(Buffer.from(media, "base64").toString("utf8")) ? next : text;
   }
 
   /** Every string in a JSON value, object keys included. */

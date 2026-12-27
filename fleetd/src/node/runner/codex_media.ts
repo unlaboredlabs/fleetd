@@ -15,17 +15,33 @@ function problem(url: string, picture: boolean): string | undefined {
 }
 
 /** Puts words in place of each picture or sound OpenAI would refuse: every later request carries it too, so one would
- * end the session for good. The words depend on its data alone, so the cached part of the prompt stays the same. */
-export function withoutBrokenMedia<T>(value: T): T {
-  if (Array.isArray(value)) return value.map(withoutBrokenMedia) as T;
+ * end the session for good. The words depend on its data alone, so the cached part of the prompt stays the same.
+ * `refused`: hashes of the pictures the provider has refused before, for a limit of its own. */
+export function withoutBrokenMedia<T>(value: T, refused?: ReadonlySet<number | bigint>): T {
+  if (Array.isArray(value)) return value.map((item) => withoutBrokenMedia(item, refused)) as T;
   if (!value || typeof value !== "object") return value;
   const { type, image_url: image, audio_url: audio } = value as { type?: unknown; image_url?: unknown; audio_url?: unknown };
   const picture = type === "input_image";
   const url = picture ? image : type === "input_audio" ? audio : undefined;
   if (typeof url === "string") {
-    const why = problem(url, picture);
+    const why = problem(url, picture) ?? (picture && refused?.size && refused.has(Bun.hash(url)) ? "the model's provider refused it" : undefined);
     const text = `[A ${picture ? "picture" : "sound"} was left out here because ${why}. You have not ${picture ? "seen" : "heard"} it.]`;
     return why ? { type: "input_text", text } as T : value;
   }
-  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, withoutBrokenMedia(item)])) as T;
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, withoutBrokenMedia(item, refused)])) as T;
+}
+
+function pictures(value: unknown): string[] {
+  if (Array.isArray(value)) return value.flatMap(pictures);
+  if (!value || typeof value !== "object") return [];
+  const { type, image_url: url } = value as { type?: unknown; image_url?: unknown };
+  return type === "input_image" && typeof url === "string" ? [url] : Object.values(value).flatMap(pictures);
+}
+
+/** The picture in `input` that a provider's refusal is about: the one it points at, else the newest, as the provider
+ * took those before it. Undefined when the refusal isn't about a picture. */
+export function refusedPicture(refusal: string, input: unknown): string | undefined {
+  if (!/image(?!_generation)/i.test(refusal)) return undefined;
+  const at = /input\[(\d+)\]\.(content|output)\[(\d+)\]/.exec(refusal);
+  return pictures(at ? (input as any)?.[at[1]!]?.[at[2]!]?.[at[3]!] : input).at(-1);
 }

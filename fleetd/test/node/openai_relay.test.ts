@@ -245,7 +245,8 @@ test("an exact review never reaches the provider on a different model or effort"
 });
 
 test("a broken picture or sound in the history becomes the same words on every request, and a good one stays byte for byte", async () => {
-  const good = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  // Both hold the short value by chance.
+  const good = `data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8A${"A".repeat(400)}`;
   const received: any[] = [];
   // Refuses the whole request for one bad picture, as OpenAI does.
   const provider = Bun.serve({
@@ -263,7 +264,7 @@ test("a broken picture or sound in the history becomes the same words on every r
   const secret = Buffer.concat([Buffer.from(good.split(",")[1]!, "base64"), Buffer.from("saved-secret-value")]).toString("base64");
   const picture = (image_url: string) => ({ type: "input_image", image_url, detail: "high" });
   const sound = (audio_url: string) => ({ type: "input_audio", audio_url });
-  const wav = "data:audio/wav;base64,UklGRgAAAABXQVZFR42m";
+  const wav = `data:audio/wav;base64,UklGRgAAAABXQVZFR42m${"A".repeat(400)}`;
   const relay = startKeyRelay(provider.url.href, "fixture-key", new Masker([["PIN", "R42m"], ["KEY", "saved-secret-value"]]));
   const input = [
     { type: "message", role: "user", content: [{ type: "input_text", text: "look" }, picture(good), picture(good.replace("AAAA", "***"))] },
@@ -285,4 +286,54 @@ test("a broken picture or sound in the history becomes the same words on every r
   expect(received[0][1].output).toEqual([broken, words("it is empty"), words("it is not a PNG, JPEG, GIF or WebP"), broken]);
   expect(received[0][2].output).toEqual([sound(wav), { type: "input_text", text: "[A sound was left out here because its data is broken or held a saved secret. You have not heard it.]" }]);
   expect(received[1].slice(0, 3)).toEqual(received[0]);
+});
+
+test("a good picture the provider refuses is left out from then on, and the others stay", async () => {
+  const png = (fill: number, size: number) => `data:image/png;base64,${Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), Buffer.alloc(size, fill)]).toString("base64")}`;
+  const picture = (image_url: string) => ({ type: "input_image", image_url });
+  const [small, big, last] = [picture(png(1, 100)), picture(png(2, 5000)), picture(png(3, 100))];
+  let points = true;
+  const received: any[] = [];
+  const ids: (string | null)[] = [];
+  const provider = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    async fetch(request) {
+      const { input } = await request.json() as any;
+      received.push(input);
+      ids.push(request.headers.get("x-fleetd-relay-id"));
+      for (const [i, item] of input.entries()) for (const [j, part] of (item.content ?? item.output).entries()) {
+        if (!(part.image_url?.length > 4000)) continue;
+        const error = points ? { code: "image_too_large", param: `input[${i}].${item.content ? "content" : "output"}[${j}].image_url`, message: "Over 1 MiB" }
+          : { message: "The image is too large" };
+        return Response.json({ error: { type: "invalid_request_error", ...error } }, { status: 400 });
+      }
+      return input.length > 3 ? Response.json({ error: { message: "Unknown parameter" } }, { status: 400 }) : new Response("ok");
+    },
+  });
+  const words = { type: "input_text", text: "[A picture was left out here because the model's provider refused it. You have not seen it.]" };
+  const start = () => startKeyRelay(provider.url.href, "fixture-key", undefined, { ...launch("http://127.0.0.1"), hostedRelay: true });
+  let relay = start();
+  const ask = async (input: unknown[]) => (await fetch(`${relay.url}/responses`, { method: "POST", body: JSON.stringify({ model, input }) })).status;
+  const user = { type: "message", role: "user", content: [small] };
+  const history = [user, { type: "custom_tool_call_output", call_id: "c1", output: [big, last] }];
+  try {
+    expect(await ask(history)).toBe(200);
+    expect(received).toEqual([history, [user, { ...history[1], output: [words, last] }]]);
+    expect(ids[0] && ids[1] && ids[0] !== ids[1]).toBe(true);
+    // The next request leaves it out at once, in the same words, and a refusal about something else goes back as it is.
+    expect(await ask([...history, user])).toBe(200);
+    expect(received[2]).toEqual([...received[1], user]);
+    expect(received).toHaveLength(3);
+    expect(await ask([...history, user, user])).toBe(400);
+    expect(received).toHaveLength(4);
+    // A refusal that doesn't say which: the newest goes first.
+    relay.stop();
+    relay = start();
+    points = false;
+    expect(await ask([user, { type: "message", role: "user", content: [big] }])).toBe(200);
+    expect(received.at(-1)).toEqual([user, { type: "message", role: "user", content: [words] }]);
+  } finally {
+    relay.stop();
+    provider.stop(true);
+  }
 });
