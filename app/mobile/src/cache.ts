@@ -4,7 +4,7 @@
 // which an app iOS kills must not lose, and the chat that was open, which opens again where it was, as in Messages.
 // The snapshot and pages replace it all once the link is live. Pure, so it is unit-tested; cacheStore.ts keeps it on
 // disk.
-import { emptyChat, keptRows, settleSends, unsureOf, type BrowserSession, type Chat, type ChatMessage, type ChatSend, type HubRole, type HumanRequest, type ProjectChatState, type ProjectSummary } from "./desktop";
+import { emptyChat, keptRows, settleSends, underKey, unsureOf, type BrowserSession, type Chat, type ChatMessage, type ChatSend, type HubRole, type HumanRequest, type ProjectChatState, type ProjectSummary } from "./desktop";
 import { keptLatest, LATEST, type Key, type State } from "./store";
 
 /** Where the open chat was scrolled to, as Chat.tsx says: kept with it. */
@@ -28,6 +28,12 @@ export interface OpenChat extends OpenAt {
 const OPEN_MORE = 30;
 const OPEN_MOST = 400;
 
+/** The messages waiting to go to one workspace. */
+export interface Waiting {
+  readonly hub: string;
+  readonly sends: Readonly<Record<Key, readonly ChatSend[]>>;
+}
+
 export interface Cached {
   /** The hub it was read from (Paired.hub): another's is never shown. */
   readonly hub: string;
@@ -38,6 +44,10 @@ export interface Cached {
   readonly latest: Readonly<Record<Key, readonly ChatMessage[]>>;
   readonly sends: Readonly<Record<Key, readonly ChatSend[]>>;
   readonly requests: readonly HumanRequest[] | undefined;
+  /** Which key it was kept under (HubState.key), which `me` is; absent in an older cache. */
+  readonly key?: string | undefined;
+  /** What waits for the other workspaces of this phone, as they last kept it: they share this one file. */
+  readonly others?: readonly Waiting[] | undefined;
   readonly me: string | undefined;
   readonly meName: string | undefined;
   readonly meAvatar?: string | undefined;
@@ -81,6 +91,8 @@ export const keptOnDisk = (s: Pick<State, "latest" | "projects">): Readonly<Reco
 const screensKept = (s: Pick<State, "screens">, latest: Readonly<Record<Key, readonly ChatMessage[]>>, open: Key | undefined): Readonly<Record<Key, readonly BrowserSession[]>> =>
   Object.fromEntries(Object.entries(s.screens).filter(([k]) => k === open || (latest[k]?.length ?? 0) > LATEST));
 
+const keyIn = (s: Pick<State, "hub">): string | undefined => (s.hub.phase === "unpaired" ? undefined : s.hub.key);
+
 export const cachedOf = (hub: string, s: State, open?: { readonly key: Key; readonly at: OpenAt }): Cached => {
   const latest = keptOnDisk(s);
   return {
@@ -96,6 +108,7 @@ export const cachedOf = (hub: string, s: State, open?: { readonly key: Key; read
       return rows.length === 0 ? [] : [[key, rows.map(keptSend)]];
     })),
     requests: s.requests,
+    key: keyIn(s),
     me: s.me,
     meName: s.meName,
     meAvatar: s.meAvatar,
@@ -117,9 +130,10 @@ export const withCached = (s: State, c: Cached): State => ({
   running: c.running ?? s.running,
   latest: c.latest,
   // One the workspace has already, as the messages kept say, is done.
-  sends: Object.fromEntries(Object.entries(unsureOf(c.sends, c.me)).map(([key, rows]) => [key, settleSends(rows, [...(c.latest[key] ?? []), ...(c.open?.key === key ? c.open.messages : [])])])),
+  sends: Object.fromEntries(Object.entries(underKey(unsureOf(c.sends, c.me), keyIn(s), undefined)).map(([key, rows]) => [key, settleSends(rows, [...(c.latest[key] ?? []), ...(c.open?.key === key ? c.open.messages : [])])])),
   requests: c.requests,
-  me: c.me,
+  // Whose copy it is says who is signed in only while the key is the one it was kept under.
+  me: c.key === keyIn(s) ? c.me : undefined,
   meName: c.meName,
   meAvatar: c.meAvatar,
   meRole: c.meRole,
@@ -130,27 +144,45 @@ export const withCached = (s: State, c: Cached): State => ({
 
 const record = (v: unknown): Record<string, unknown> | undefined => (typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined);
 
+const NOTHING = { projects: undefined, chatStates: {}, latest: {}, sends: {}, requests: undefined, me: undefined, meName: undefined } as const;
+
+/** The messages waiting in a copy that say who wrote them, workspace by workspace, but for `gone`'s. */
+export const waitingBy = (raw: unknown, gone: readonly string[]): readonly Waiting[] => {
+  const o = record(raw);
+  return [o, ...(Array.isArray(o?.others) ? (o.others as unknown[]) : [])].flatMap((w) => {
+    const hub = record(w)?.hub;
+    if (typeof hub !== "string" || gone.includes(hub)) return [];
+    const sends = Object.entries(record(record(w)?.sends) ?? {}).flatMap(([key, all]) => {
+      const rows = Array.isArray(all) ? (all as ChatSend[]).filter((r) => typeof r.by === "string" && r.by !== "") : [];
+      return rows.length === 0 ? [] : [[key, rows] as const];
+    });
+    return sends.length === 0 ? [] : [{ hub, sends: Object.fromEntries(sends) }];
+  });
+};
+
 /**
  * What stays of a copy when someone else signs in: the messages waiting there that say who wrote them, for when they are
  * back, and nothing of what it showed. Undefined when none wait.
  */
 export const waitingIn = (raw: unknown): Cached | undefined => {
-  const hub = record(raw)?.hub;
-  const kept = typeof hub === "string" ? parseCached(raw, hub) : null;
-  if (kept === null) return undefined;
-  const sends = Object.fromEntries(
-    Object.entries(kept.sends).flatMap(([key, all]) => {
-      const rows = all.filter((r) => typeof r.by === "string" && r.by !== "");
-      return rows.length === 0 ? [] : [[key, rows]];
-    }),
-  );
-  return Object.keys(sends).length === 0 ? undefined : { hub: kept.hub, projects: undefined, chatStates: {}, latest: {}, sends, requests: undefined, me: undefined, meName: undefined };
+  const [first, ...others] = waitingBy(raw, []);
+  return first === undefined ? undefined : { ...NOTHING, ...first, others };
 };
 
-/** Read back from disk for `hub`: null when it is another hub's or isn't a Cached's shape. */
+/** A copy once `gone` are signed out of: nothing of theirs is left. */
+export const withoutHubs = (raw: unknown, gone: readonly string[]): Cached => {
+  const hub = record(raw)?.hub;
+  return typeof hub !== "string" || gone.includes(hub) ? { ...NOTHING, hub: "", others: waitingBy(raw, gone) } : { ...(raw as Cached), others: waitingBy(raw, [hub, ...gone]) };
+};
+
+/** Read back from disk for `hub`: of another hub's, only what waits for this one; null when nothing does, or it isn't a Cached's shape. */
 export const parseCached = (raw: unknown, hub: string): Cached | null => {
   const o = record(raw);
-  if (o === undefined || o.hub !== hub) return null;
+  if (o === undefined) return null;
+  if (o.hub !== hub) {
+    const waiting = waitingBy(raw, []).find((w) => w.hub === hub);
+    return waiting === undefined ? null : { ...NOTHING, ...waiting };
+  }
   const projects = record(o.projects);
   const chatStates = record(o.chatStates);
   const latest = record(o.latest);
@@ -165,6 +197,7 @@ export const parseCached = (raw: unknown, hub: string): Cached | null => {
     latest: lists<ChatMessage>(latest),
     sends: lists<ChatSend>(sends),
     requests: Array.isArray(o.requests) ? (o.requests as HumanRequest[]) : undefined,
+    key: typeof o.key === "string" ? o.key : undefined,
     me: typeof o.me === "string" ? o.me : undefined,
     meName: typeof o.meName === "string" ? o.meName : undefined,
     meAvatar: typeof o.meAvatar === "string" ? o.meAvatar : undefined,

@@ -5,22 +5,26 @@
 // And the avatar's bar button picture as last drawn (ui/MeImage.tsx), so the app starts with it rather than drawing it
 // again on the main thread as the first screen comes up.
 import { Directory, File, Paths } from "expo-file-system";
-import { waitingIn } from "./cache";
+import { waitingIn, withoutHubs } from "./cache";
 import type { AttachmentGetOutput } from "./desktop";
 import type { CacheStore, PreviewRef, PreviewStore } from "./session";
 
 const file = (): File => new File(Paths.cache, "hub.json");
 
+/** What the file holds, once read or written: each save starts from it (session.ts). Undefined: not read yet. */
+let held: unknown;
 export const diskCache: CacheStore = {
   load: () => {
+    if (held !== undefined) return held;
     try {
       const f = file();
-      return f.exists ? (JSON.parse(f.textSync()) as unknown) : null;
+      return (held = f.exists ? (JSON.parse(f.textSync()) as unknown) : null);
     } catch {
       return null;
     }
   },
   save: (cached) => {
+    held = cached;
     void file()
       .write(JSON.stringify(cached))
       .catch(() => undefined);
@@ -165,6 +169,7 @@ export const forgetPreviews = (hubs: readonly string[]): void => {
 export const forgetCache = (waiting = false): void => {
   previewsDirReady = false;
   const kept = waiting ? waitingIn(diskCache.load()) : undefined;
+  held = kept ?? null;
   try {
     for (const f of [file(), meFile()]) if (f.exists) f.delete();
     const d = previews();
@@ -174,3 +179,6 @@ export const forgetCache = (waiting = false): void => {
     // Nothing kept, or nothing to keep it from.
   }
 };
+
+/** Signed out of `hubs`, another stays: what waited to go to them goes too. */
+export const forgetWaiting = (hubs: readonly string[]): void => diskCache.save(withoutHubs(diskCache.load(), hubs));

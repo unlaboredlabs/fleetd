@@ -41,11 +41,11 @@ export const CONNECT_QUIET_MS = 3_000;
 export type HubState = { readonly phase: "unpaired"; readonly note?: string | undefined } | PairedState;
 
 /**
- * `me`: the member the key is, as the workspace said on connecting (its ready frame); for a new key it hasn't named
- * yet, when the key was given (ms), which tells it from the one before; absent while that isn't known: just started on
- * the saved key, or a workspace that doesn't say.
+ * `key`: which key is in use, in every state for as long as it is: a digest, never the key itself. A key is one
+ * member's, so what was written under it is theirs; absent in a browser, which signs in with a cookie. `me`: the member
+ * it is, as the workspace said on connecting (its ready frame); absent until then, or on a workspace that doesn't say.
  */
-export type PairedState = { readonly me?: string | number | undefined } & (
+export type PairedState = { readonly key?: string | undefined; readonly me?: string | undefined } & (
   /**
    * `restarting`: when the hub closed the link to restart or stop (close 1001 or 1012), epoch ms; `updatingTo`: the
    * build it restarts into when the close said it updates ("updating to <version>"). Both stay until a link is ready

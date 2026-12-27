@@ -306,8 +306,8 @@ export interface ChatSend {
   readonly uploading?: true;
   /** The member who wrote it, as the workspace named them. It never changes: theirs to see and send (mineOf). */
   readonly by?: string;
-  /** Written while the workspace hadn't named who is signed in: when their key was given (HubState.me), 0 for one kept from an earlier start. */
-  readonly unnamed?: number;
+  /** Written while the workspace hadn't named who is signed in: under which key (HubState.key; underKey). */
+  readonly unnamed?: string | undefined;
   /** One sent with no words: the names of its files that still upload, shown until they are up. */
   readonly names?: readonly string[];
 }
@@ -466,23 +466,26 @@ const NOBODY = "";
 
 /**
  * Rows of a copy from before this build, which don't say who wrote them: never sent by themselves, on any workspace.
- * `me`, whose copy it was, sees each as not sent, and nobody does when that isn't known. With a new `key` the workspace
- * hasn't named yet, those written under one before it that it never named too.
+ * `me`, whose copy it was, sees each as not sent, and nobody does when that isn't known.
  */
-export const unsureOf = (sends: Sends, me: string | undefined, key?: number): Sends =>
+export const unsureOf = (sends: Sends, me: string | undefined): Sends =>
   eachRow(sends, (r) => {
-    if (r.by !== undefined || (r.unnamed !== undefined && (key === undefined || r.unnamed === key))) return r;
-    const { unnamed: _, ...row } = r;
+    if (r.by !== undefined || r.unnamed !== undefined) return r;
     const state: SendState = r.state.t === "failed" ? r.state : { t: "failed", error: { code: UNSURE, message: "it was written before the app was updated. Try again sends it." } };
-    return { ...row, by: me ?? NOBODY, state };
+    return { ...r, by: me ?? NOBODY, state };
   });
 
-/** The rows once the workspace has named `me`: those written since their key was given are theirs. */
-export const named = (sends: Sends, me: string): Sends =>
+/**
+ * The rows while `key` is in use, which the workspace has named `me` (undefined: not yet). One written before its
+ * writer was named becomes `me`'s only when it was written under that very key. Under any other, or none known, it is
+ * nobody's: never shown, never sent.
+ */
+export const underKey = (sends: Sends, key: string | undefined, me: string | undefined): Sends =>
   eachRow(sends, (r) => {
-    if (r.by !== undefined) return r;
-    const { unnamed: _, ...row } = r;
-    return { ...row, by: me };
+    const same = r.unnamed === key;
+    if (r.by !== undefined || (same && me === undefined)) return r;
+    const { unnamed, ...row } = r;
+    return { ...row, by: (same && unnamed !== undefined ? me : undefined) ?? NOBODY };
   });
 
 /** The error of a message whose files were still uploading when the app closed, or its writer's sign-in ended: the shell's own code. */

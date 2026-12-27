@@ -27,7 +27,7 @@ import {
 } from "./chat";
 import type { AttachmentRef, ChatHistoryOutput, ChatMention, ChatMentionInput, ChatMessage, ChatReplyTo, ChatSendInput, ChatStopInput, ChatStopOutput } from "./chat-contract";
 import { lacksTool } from "./errors";
-import { chatOf, whoOf, withChatMessage, type DataState, type DataStore, type ProjectKey } from "./store";
+import { chatOf, keyOf, withChatMessage, type DataState, type DataStore, type ProjectKey } from "./store";
 
 /** "sent": the hub has it. "pending": queued, cut off or refused for the moment, it goes by itself. "failed": the hub refused
  *  it, its row says why. */
@@ -258,7 +258,8 @@ export const createChatActions = (
     };
     for (let attempt = 0; ; attempt++) {
       // Someone else signed in while it was tried: it waits for its writer.
-      if (mineOf([row], store.getState().me).length === 0) return putRow(key, parked(row));
+      const now = rowOf(key, row.clientRequestId) ?? row;
+      if (mineOf([now], store.getState().me).length === 0) return putRow(key, parked(now));
       const r = await call("chat_send", attempt > 0 || row.reached === true || row.restored === true ? { ...input, again: true } : input);
       if (!r.ok && r.error.code === "timeout" && attempt === 0) continue;
       // Cut off by a drop the link already came back from: that reconnect's resend has passed, so go again now.
@@ -304,10 +305,6 @@ export const createChatActions = (
     return left === undefined ? "sent" : left.state.t === "failed" ? "failed" : "pending";
   };
 
-  const keyOf = (s: DataState): number => {
-    const who = whoOf(s.hub);
-    return typeof who === "number" ? who : 0;
-  };
   const rowFor = (id: string, input: Parameters<ChatActions["send"]>[1], by = store.getState().me): ChatSend => ({
     clientRequestId: id,
     text: input.text,
@@ -319,7 +316,7 @@ export const createChatActions = (
     ...(input.skills !== undefined && input.skills.length > 0 ? { skills: input.skills } : {}),
     ...(input.mentions !== undefined && input.mentions.length > 0 ? { mentions: input.mentions } : {}),
     ...(input.chips?.length ? { chips: input.chips } : {}),
-    ...(by === undefined ? { unnamed: keyOf(store.getState()) } : { by }),
+    ...(by === undefined ? { unnamed: keyOf(store.getState().hub) } : { by }),
   });
 
   const hold: ChatActions["hold"] = (key, input, clientRequestId, names) =>

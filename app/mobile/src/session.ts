@@ -12,12 +12,12 @@ import type { ChatChip } from "./desktop";
 import { memoryPins, Pins, type PinStore } from "./pins";
 import { memorySections, Sections, type Section, type SectionStore } from "./sections";
 import { deviceZone } from "./zone";
-import { memoryReads, Reads, type ReadCall, type ReadStore } from "./reads";
+import { memoryReads, readOwner, Reads, type ReadCall, type ReadStore } from "./reads";
 import { registerDevice, signOut, type PushDeps } from "./push";
 import { farPageFrom, unmarked } from "./chatView";
 import { FIND_PINS } from "./messagePins";
 import { FOUND_LIMIT } from "./found";
-import { cachedOf, parseCached, withCached, type Cached, type OpenAt } from "./cache";
+import { cachedOf, parseCached, waitingBy, withCached, type Cached, type OpenAt } from "./cache";
 import { perfMark, perfOn } from "./openPerf";
 import { PartReads } from "./partReads";
 import { initial, keyOf, LATEST, reduce, refOf, effectsOf, type Action, type Key, type State } from "./store";
@@ -213,12 +213,13 @@ export class Session {
     this.#hub = options.hub;
     this.#cache = options.cache;
     this.#previewStore = options.previews;
-    const empty = initial({ phase: "connecting", hub: options.hub, attempt: 0 });
+    const keyId = readOwner(options.hub, options.key);
+    const empty = initial({ phase: "connecting", hub: options.hub, attempt: 0, key: keyId });
     const cached = options.cache === undefined ? null : parseCached(options.cache.load(), options.hub);
     this.#state = cached === null ? empty : withCached(empty, cached);
     const open = cached?.open;
     if (open !== undefined && this.#state.projects?.[open.key] !== undefined) this.#reopen = { key: open.key, at: { offset: open.offset, rows: open.rows, oldestSeq: open.oldestSeq } };
-    this.#client = new HubClient({ hub: options.hub, key: options.key, transport: options.transport, emit: (f) => this.#onFrame(f) });
+    this.#client = new HubClient({ hub: options.hub, key: options.key, keyId, transport: options.transport, emit: (f) => this.#onFrame(f) });
     this.#pins = new Pins((tool, input) => this.#client.call(tool, input), options.pins ?? memoryPins(), (key) => this.#state.projects?.[key] !== undefined);
     this.#sections = new Sections((tool, input) => this.#client.call(tool, input), options.sections ?? memorySections(), (words) => {
       for (const listener of this.#sectionsRefusedListeners) listener(words);
@@ -583,7 +584,7 @@ export class Session {
       state: { t: "sending" },
       ...(extra.replyTo === undefined ? {} : { replyTo: extra.replyTo }),
       ...(extra.chips?.length ? { chips: extra.chips } : {}),
-      ...(by === undefined ? { unnamed: 0 } : { by }),
+      ...(by === undefined ? { unnamed: readOwner(this.#hub, this.#key) } : { by }),
     };
   }
 
@@ -1368,7 +1369,10 @@ export class Session {
     if (this.#saveTimer !== null) clearTimeout(this.#saveTimer);
     this.#saveTimer = null;
     this.#cacheDirty = false;
-    this.#cache?.save(cachedOf(this.#hub, this.#state, this.#open === null ? undefined : { key: this.#open, at: this.#openAt }));
+    if (this.#cache === undefined) return;
+    const now = cachedOf(this.#hub, this.#state, this.#open === null ? undefined : { key: this.#open, at: this.#openAt });
+    // The file is every workspace's of this phone: what waits for the others stays in it.
+    this.#cache.save({ ...now, others: waitingBy(this.#cache.load(), [this.#hub]) });
   }
 
   #notify(): void {

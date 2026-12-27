@@ -54,7 +54,7 @@ import {
   clonePercent,
   deleterOf,
   type Deleter,
-  named,
+  underKey,
 } from "./desktop";
 
 
@@ -636,7 +636,7 @@ const applyFrame = (s: State, frame: HubFrame, nowMs: number): State => {
       const restart = restartAfter(s, frame.state, nowMs);
       // Live, it says whose key this is: the messages waiting here are their writer's alone (desktop.ts mineOf).
       const me = frame.state.phase === "live" ? frame.state.me : undefined;
-      if (typeof me === "string") return { ...s, hub: frame.state, restart, me, sends: named(s.sends, me) };
+      if (frame.state.phase === "live" && me !== undefined) return { ...s, hub: frame.state, restart, me, sends: underKey(s.sends, frame.state.key, me) };
       // A link that isn't live any more: what it showed stays, held, until the next snapshot and pages replace it. The
       // open requests too, so approvals keep their cards and their chats their place, till requests_list says again.
       if (frame.state.phase === "live" || s.hub.phase !== "live") return { ...s, hub: frame.state, restart };

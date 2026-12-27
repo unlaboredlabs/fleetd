@@ -8,8 +8,8 @@
 // kept apart from this file and gone with it at Forget and at sign-out.
 import type { ChatMessage, ProjectChatState, ProjectSummary } from "../../../shared/contracts";
 import { HUB_CACHE_MAX_BYTES, HUB_CACHE_VERSION } from "../../../shared/cache";
-import { CHAT_PAGE, emptyChat, keptRows, named, settleSends, unsureOf, type Chat, type ChatSend } from "./chat";
-import { projectKey, whoOf, type DataState, type DataStore, type OpenRequest, type ProjectKey } from "./store";
+import { CHAT_PAGE, emptyChat, keptRows, settleSends, underKey, unsureOf, type Chat, type ChatSend } from "./chat";
+import { keyOf, projectKey, whoOf, type DataState, type DataStore, type OpenRequest, type ProjectKey } from "./store";
 
 export interface CachedChat {
   readonly key: ProjectKey;
@@ -34,6 +34,8 @@ export interface HubCache {
   readonly openRequests?: readonly OpenRequest[];
   /** Who you are on the hub (DataState.me), so held marks stay yours offline; absent in an older cache. */
   readonly me?: string;
+  /** The key it was kept under (HubState.key), which `me` is; absent in an older cache, and in a browser. */
+  readonly key?: string | undefined;
 }
 
 /**
@@ -94,6 +96,7 @@ export const toCache = (s: DataState, hub: string, nowMs: number, focus: Project
     sends,
     ...(s.openRequests === undefined ? {} : { openRequests: s.openRequests }),
     ...(s.me === undefined ? {} : { me: s.me }),
+    key: keyOf(s.hub),
   };
 };
 
@@ -140,13 +143,14 @@ export const decodeCache = (text: string): HubCache | undefined => {
  */
 export const restoreCache = (s: DataState, cache: HubCache): DataState => {
   const who = whoOf(s.hub);
-  const mine = typeof cache.me === "string" ? cache.me : undefined;
+  // Read before the link's first state: the copy's key, until that says which is in use.
+  const hub = s.hub.phase === "connecting" && s.hub.hub === "" ? { ...s.hub, key: cache.key } : s.hub;
+  const key = keyOf(hub);
   const kept = unsureOf(
     Object.fromEntries(
       Object.entries(cache.sends).map(([key, rows]) => [key, rows.map(({ tries: _, ...r }): ChatSend => (r.state.t === "failed" ? r : { ...r, state: { t: "queued" }, restored: true }))]),
     ),
-    mine,
-    typeof who === "number" ? who : undefined,
+    cache.me,
   );
   const sends: Record<ProjectKey, readonly ChatSend[]> = { ...s.chatSends };
   for (const [key, rows] of Object.entries(kept)) {
@@ -158,18 +162,20 @@ export const restoreCache = (s: DataState, cache: HubCache): DataState => {
   Object.assign(chats, s.chats);
   // One the workspace has already, as a chat read meanwhile or kept says, is done.
   for (const [key, rows] of Object.entries(sends)) sends[key] = settleSends(rows, chats[key]?.messages ?? []);
-  const chatSends = typeof who === "string" ? named(sends, who) : sends;
-  if (s.fresh || Object.keys(s.projects).length > 0) return typeof who === "string" ? { ...s, chatSends } : s;
+  const chatSends = underKey(sends, key, who);
+  if (s.fresh || Object.keys(s.projects).length > 0) return who === undefined ? s : { ...s, chatSends };
   const asOf = Date.parse(cache.asOf);
   return {
     ...s,
+    hub,
     asOf: Number.isNaN(asOf) ? undefined : asOf,
     projects: Object.fromEntries(cache.projects.map((p) => [projectKey(p), p])),
     chatStates: Object.fromEntries(cache.chatStates.map((c) => [projectKey(c.projectRef), c])),
     chats,
     chatSends,
     openRequests: s.openRequests ?? (Array.isArray(cache.openRequests) ? cache.openRequests : undefined),
-    me: typeof who === "number" ? undefined : (who ?? s.me ?? mine),
+    // Whose copy it is says who is signed in only while the key is the one it was kept under.
+    me: who ?? s.me ?? (cache.key === key ? cache.me : undefined),
   };
 };
 

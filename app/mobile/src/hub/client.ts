@@ -118,6 +118,8 @@ export interface HubClientOptions {
   /** The hub's HTTP origin, as paired: `http://devbox:4790`. */
   readonly hub: string;
   readonly key: string;
+  /** Tells the key from any other without saying it (HubState.key). */
+  readonly keyId?: string | undefined;
   readonly transport: Transport;
   readonly emit: (frame: HubFrame) => void;
   /** Jitter source, 0 ≤ r < 1; tests pin it. */
@@ -235,7 +237,7 @@ export class HubClient {
 
   constructor(options: HubClientOptions) {
     this.#options = options;
-    this.#state = { phase: "connecting", hub: options.hub, attempt: 0 };
+    this.#state = this.#named({ phase: "connecting", hub: options.hub, attempt: 0 });
   }
 
   get state(): HubState {
@@ -736,7 +738,12 @@ export class HubClient {
     this.#connection?.send(JSON.stringify(message));
   }
 
-  #setState(state: HubState): void {
+  #named(state: HubState): HubState {
+    return state.phase === "unpaired" ? state : { ...state, key: this.#options.keyId };
+  }
+
+  #setState(next: HubState): void {
+    const state = this.#named(next);
     this.#state = state;
     this.#options.emit({ t: "state", state });
   }

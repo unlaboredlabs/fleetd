@@ -1,5 +1,5 @@
 // A message goes only as the member who wrote it: what waits in the app when someone else signs in, or the same member
-// again with a new key, and what a copy brings back (chat.ts mineOf, named).
+// again with a new key, and what a copy brings back (chat.ts mineOf, underKey).
 import { describe, expect, it } from "vitest";
 import { HubClient } from "../../../main/hub/client";
 import type { ChatMessage } from "../../../shared/contracts";
@@ -18,8 +18,8 @@ type Answer = { ok: true; output: unknown } | { ok: false; error: HubError };
 const no = (code: string, reason?: string): Answer => ({ ok: false, error: { code, message: "x", ...(reason === undefined ? {} : { reason }) } });
 const row = (id: string, patch: Partial<ChatSend> = {}): ChatSend => ({ clientRequestId: id, text: `words ${id}`, attachments: [], at: AT, state: { t: "queued" }, ...patch });
 const projects = (snapshot(1) as Extract<HubFrame, { t: "snapshot" }>).snapshot.projects;
-const copy = (me: string | undefined, rows: readonly ChatSend[], chats: HubCache["chats"] = []): string =>
-  JSON.stringify({ version: 1, hub: HUB, asOf: AT, projects, chatStates: [], chats, sends: { [KEY]: rows }, ...(me === undefined ? {} : { me }) } satisfies HubCache);
+const copy = (me: string | undefined, rows: readonly ChatSend[], chats: HubCache["chats"] = [], key?: string): string =>
+  JSON.stringify({ version: 1, hub: HUB, asOf: AT, projects, chatStates: [], chats, sends: { [KEY]: rows }, ...(me === undefined ? {} : { me }), key } satisfies HubCache);
 const settled = () => new Promise((r) => setTimeout(r, 5));
 
 /** An app on `disk`; `late`: its copy is read only when `read` is called. */
@@ -47,9 +47,9 @@ const app = (disk: { text: string | null }, late = false) => {
     () => Date.parse(AT),
   );
   const stop = layer.start();
-  const state = (s: PairedState) => listener({ t: "state", state: s });
   let n = 0;
-  let key = 0;
+  let key = 1;
+  const state = (s: PairedState) => listener({ t: "state", state: { ...s, key: `k${String(key)}` } });
   return {
     layer,
     sent,
@@ -61,7 +61,7 @@ const app = (disk: { text: string | null }, late = false) => {
     away: (me?: string) => state({ phase: "retrying", hub: HUB, reason: "closed", retryAt: 1, ...(me === undefined ? {} : { me }) }),
     refused: (me: string) => state({ phase: "refused", hub: HUB, message: "x", me }),
     /** A new key given to the app: whose it is isn't known. */
-    newKey: () => state({ phase: "connecting", hub: HUB, attempt: 0, me: ++key }),
+    newKey: () => (key++, state({ phase: "connecting", hub: HUB, attempt: 0 })),
     read: async () => (open(), settled()),
     ids: () => sent.map((c) => c.input["clientRequestId"]),
     kept: () => decodeCache(disk.text ?? "")?.sends[KEY] ?? [],
@@ -129,7 +129,7 @@ describe("a waiting message and who is signed in", () => {
   });
 
   it("on an older workspace, which names nobody on connecting: goes as before, and as another member once their own read says so", async () => {
-    const t = app({ text: copy("sam", []) });
+    const t = app({ text: copy("sam", [], [], "k1") });
     await t.read();
     await t.up();
     void t.layer.chat.send(KEY, { text: "from sam" }, "c1");
@@ -167,16 +167,17 @@ describe("a waiting message and who is signed in", () => {
     await quit.up("sam");
     quit.newKey();
     void quit.layer.chat.send(KEY, { text: "from sam" }, "c2");
-    const kept = { ...(JSON.parse(copy(undefined, [])) as HubCache), sends: { [KEY]: quit.kept() } };
+    const kept = { ...(JSON.parse(copy(undefined, [])) as HubCache), sends: { [KEY]: quit.kept() }, key: "k2" };
     for (const late of [false, true]) {
       const same = app({ text: JSON.stringify(kept) }, late);
+      same.newKey();
       if (!late) await same.read();
       await same.up("sam");
       await same.read();
       expect(same.sent.map((c) => c.input)).toEqual([expect.objectContaining({ clientRequestId: "c2", by: "sam" })]);
       const other = app({ text: JSON.stringify(kept) }, late);
       if (!late) await other.read();
-      for (let i = 0; i < 3; i++) other.newKey();
+      for (let i = 0; i < 2; i++) other.newKey();
       await other.read();
       await other.up("lee");
       expect([other.ids(), other.shown()]).toEqual([[], []]);
@@ -209,8 +210,8 @@ describe("a waiting message and who is signed in", () => {
       chat: () => Promise.resolve(),
     });
     const stop = layer.start();
-    const signIn = async (key: string, newKey?: number): Promise<Link> => {
-      client = new HubClient({ hub: "http://devbox:4710", key, newKey, transport, emit: (f) => listener(f) });
+    const signIn = async (key: string): Promise<Link> => {
+      client = new HubClient({ hub: "http://devbox:4710", key, keyId: key, transport, emit: (f) => listener(f) });
       client.start();
       const link = links.at(-1);
       if (link === undefined) throw new Error("not dialled");
@@ -228,13 +229,117 @@ describe("a waiting message and who is signed in", () => {
     first.events.onClose(4401, "");
     await settled();
     expect(layer.store.getState().chatSends[KEY]?.map((r) => r.state.t)).toEqual(["reconnecting", "queued"]);
-    const second = await signIn("k2", 1);
+    const second = await signIn("k2");
     expect(second.calls.map((c) => c.input)).toEqual([expect.objectContaining({ clientRequestId: "c1", again: true, by: "sam" })]);
     second.events.onText(JSON.stringify({ t: "error", id: second.calls[0]?.id, code: "invalid", message: "x" }));
     await settled();
     expect(second.calls.map((c) => c.input["clientRequestId"])).toEqual(["c1", "c2"]);
     client?.stop();
     stop();
+  });
+});
+
+describe("who a message written before its key was named goes out as", () => {
+  /** Main's connection, and windows that open and close over it, on one disk. */
+  const setup = () => {
+    const sent: unknown[] = [];
+    const disk: { text: string | null } = { text: null };
+    let window: ((frame: HubFrame) => void) | undefined;
+    let last: HubFrame | undefined;
+    let events: Parameters<ConstructorParameters<typeof HubClient>[0]["transport"]>[1] | undefined;
+    const signIn = (key: string) => {
+      const c = new HubClient({
+        hub: "http://devbox:4710",
+        key,
+        keyId: key,
+        transport: (_url, e) => {
+          events = e;
+          return {
+            send: (text) => {
+              const call = JSON.parse(text) as { tool?: string; input: Record<string, unknown> };
+              if (call.tool === "chat_send") sent.push([call.input["text"], call.input["by"]]);
+            },
+            ping: () => undefined,
+            close: () => undefined,
+          };
+        },
+        emit: (f) => {
+          if (f.t === "snapshot") last = f;
+          window?.(f);
+        },
+      });
+      last = undefined;
+      c.start();
+      return c;
+    };
+    let client = signIn("first");
+    return {
+      sent,
+      give: (key: string) => (client.stop(), (client = signIn(key))),
+      ready: (me: string) => {
+        events?.onOpen();
+        events?.onText(JSON.stringify({ t: "ready", protocol: 1, me }));
+        events?.onText(JSON.stringify({ t: "snapshot", ...(snapshot(1) as Extract<HubFrame, { t: "snapshot" }>).snapshot }));
+      },
+      end: () => client.stop(),
+      open: () => {
+        const layer = createDataLayer({
+          subscribe: (l) => {
+            window = l;
+            l({ t: "state", state: client.state });
+            if (last !== undefined) l(last);
+            return () => (window = undefined);
+          },
+          cache: { read: () => Promise.resolve(disk.text), write: (text) => ((disk.text = text), Promise.resolve()) },
+          call: (tool, input) => client.call({ tool, input: input as never }),
+          resync: () => Promise.resolve(),
+          focus: () => Promise.resolve(),
+          chat: () => Promise.resolve(),
+        });
+        return { layer, stop: layer.start() };
+      },
+    };
+  };
+
+  // Sam is signed in, a second key is given, and words are written before the workspace has said whose it is. With a
+  // third key given after that, `member` is who the third is; without, who the second is.
+  const table = [
+    // the window, the second key is replaced, signed in at the end, they go as
+    ["stays open", "never", "sam", "sam"],
+    ["stays open", "never", "lee", "lee"],
+    ["stays open", "before it is named", "sam", undefined],
+    ["stays open", "before it is named", "lee", undefined],
+    ["stays open", "after it is named Sam's", "sam", "sam"],
+    ["stays open", "after it is named Sam's", "lee", undefined],
+    ["is closed meanwhile", "never", "sam", "sam"],
+    ["is closed meanwhile", "never", "lee", "lee"],
+    ["is closed meanwhile", "before it is named", "sam", undefined],
+    ["is closed meanwhile", "before it is named", "lee", undefined],
+    ["is closed meanwhile", "after it is named Sam's", "sam", undefined],
+    ["is closed meanwhile", "after it is named Sam's", "lee", undefined],
+  ] as const;
+  it.each(table)("the window %s, the key is replaced %s, %s signs in: as %s", async (window, replaced, member, as) => {
+    const t = setup();
+    let w = t.open();
+    t.ready("sam");
+    await settled();
+    t.give("second");
+    void w.layer.chat.send(KEY, { text: "words" }, "c1");
+    await settled();
+    if (window !== "stays open") w.stop();
+    if (replaced === "after it is named Sam's") t.ready("sam");
+    await settled();
+    // Sent just then or not, the answer never came.
+    t.sent.length = 0;
+    if (replaced !== "never") t.give("third");
+    t.ready(member);
+    if (window !== "stays open") w = t.open();
+    await settled();
+    expect(t.sent).toEqual(as === undefined ? [] : [["words", as]]);
+    const s = w.layer.store.getState();
+    expect(selectChat(KEY)({ ...s, chats: { [KEY]: { ...emptyChat, cached: true } } })?.items ?? []).toHaveLength(as === undefined ? 0 : 1);
+    w.stop();
+    t.end();
   });
 });
 
@@ -254,8 +359,12 @@ describe("a copy from before messages said who wrote them", () => {
     const t = app({ text: copy("sam", [row("c1")]) });
     await t.read();
     await t.up();
-    expect(t.ids()).toEqual([]);
-    expect(t.shown()).toEqual([["c1", "failed"]]);
+    expect([t.ids(), t.shown()]).toEqual([[], []]);
+    const hubInfo = t.layer.queryClient.query(t.layer.toolQuery("hub_info", {}));
+    await settled();
+    t.asked.at(-1)?.({ ok: true, output: { me: { personId: "sam" } } });
+    await hubInfo;
+    expect([t.ids(), t.shown()]).toEqual([[], [["c1", "failed"]]]);
   });
 
   it("is done when the workspace has it already, read before the copy or after", () => {

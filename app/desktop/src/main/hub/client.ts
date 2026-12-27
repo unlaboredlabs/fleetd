@@ -110,8 +110,8 @@ export interface HubClientOptions {
   /** The window that shows a live screen decodes H.264 (WebCodecs): the watch asks a hub that sends it
    * (`h264_frames`). */
   readonly video?: boolean;
-  /** When the key was given (ms); absent for one read back at launch. It stands for whose it is until the workspace says (HubState.me). */
-  readonly newKey?: number | undefined;
+  /** HubState's `key`. */
+  readonly keyId?: string | undefined;
   /** A fleetd cloud workspace: a lost link is said without a machine or address of the person's own (explain.ts). */
   readonly cloud?: boolean;
 }
@@ -142,8 +142,8 @@ const fail = (code: string, message: string, fix?: string, reason?: string): Cal
 export class HubClient implements HubSource {
   readonly #options: HubClientOptions;
   #state: HubState;
-  /** HubState's `me`, in every state. */
-  #me: string | number | undefined;
+  /** HubState's `me`, in every state once said. */
+  #me: string | undefined;
   #connection: Connection | null = null;
   /** A second link dialled beside a silent live one (check()): it takes over once it opens, unless that one is heard first. */
   #spare: Dialled | null = null;
@@ -231,7 +231,6 @@ export class HubClient implements HubSource {
   constructor(options: HubClientOptions) {
     this.#options = options;
     this.#video = options.video === true;
-    this.#me = options.newKey;
     this.#state = this.#named({ phase: "connecting", hub: options.hub, attempt: 0 });
   }
 
@@ -944,7 +943,8 @@ export class HubClient implements HubSource {
   }
 
   #named(state: PairedState): PairedState {
-    return this.#me === undefined ? state : { ...state, me: this.#me };
+    const { keyId: key } = this.#options;
+    return { ...state, ...(key === undefined ? {} : { key }), ...(this.#me === undefined ? {} : { me: this.#me }) };
   }
 
   #setState(state: PairedState): void {

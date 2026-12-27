@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { chatStatus } from "./chatStatus";
-import { chatItems, deletedWords, emptyChat, leadLaneId, leadRun, leadStart, type Activity, type ChatMessage, type HumanRequest } from "./desktop";
+import { chatItems, deletedWords, emptyChat, leadLaneId, leadRun, leadStart, mineOf, type Activity, type ChatMessage, type HumanRequest } from "./desktop";
 import { botOf } from "./botState";
 import { leadActivityOf } from "./turn";
 import { chatWakeIn } from "./wake";
@@ -235,13 +235,16 @@ describe("Session", () => {
       session.resend(KEY, "c1");
       expect(sends(hub)).toMatchObject([{ input: { text: "Old words", clientRequestId: "c1", by: me } }]);
     }
-    // Nor on an older workspace, which names nobody on connecting. One it has already is done, and says nothing.
+    // Nor on an older workspace, which names nobody on connecting: it says who that is on their own read. One it has already is done, and says nothing.
     const hub = fakeHub();
     const session = new Session({ hub: "http://devbox:4790", key: "key_abc", transport: hub.transport, cache: { load: () => kept, save: () => undefined } });
     session.start();
     hub.ready();
     hub.link.frame(snapshot);
     const notSent = () => lists(session.state)?.chats.find((r) => r.key === KEY)?.notSent;
+    expect([sends(hub), notSent()]).toEqual([[], false]);
+    hub.answer("hub_info", { me: { personId: "p_samsamsa", name: "Sam" }, tools: [] });
+    await flush();
     expect([sends(hub), notSent()]).toEqual([[], true]);
     const has = message(2, "Old words", { author: "human", clientRequestId: "key_old:c1" });
     const read = reduce(session.state, { t: "history", key: KEY, page: page([has]) as never, direction: "latest" });
@@ -249,6 +252,34 @@ describe("Session", () => {
     expect(reduce(session.state, { t: "latest_batch", entries: { [KEY]: [has] } }).sends[KEY]).toEqual([]);
     const again = new Session({ hub: "http://devbox:4790", key: "key_abc", transport: hub.transport, cache: { load: () => ({ ...kept, latest: { [KEY]: [has] } }), save: () => undefined } });
     expect(again.state.sends[KEY]).toEqual([]);
+  });
+
+  // Written before the workspace said whose the key is: whoever that very key is.
+  it.each([
+    ["the same key", "k1", "p_samsamsa", ["p_samsamsa"]],
+    ["the same key", "k1", "p_leeleele", ["p_leeleele"]],
+    ["another key", "k2", "p_samsamsa", []],
+    ["another key", "k2", "p_leeleele", []],
+  ])("a message written before its key was named, then the app opened with %s, %s, of %s, goes as %j", async (_, next, me, as) => {
+    let kept: unknown = null;
+    const cache = { load: () => kept, save: (c: unknown) => void (kept = JSON.parse(JSON.stringify(c))) };
+    const open = (key: string) => {
+      const hub = fakeHub();
+      const session = new Session({ hub: "http://devbox:4790", key, transport: hub.transport, cache });
+      session.start();
+      return { hub, session };
+    };
+    const first = open("k1");
+    first.session.send(KEY, "words");
+    await flush();
+    first.session.sleep();
+    first.session.stop();
+    const { hub, session } = open(next);
+    hub.ready(undefined, me);
+    hub.link.frame(snapshot);
+    expect(hub.sentOf("call").filter((c) => c.tool === "chat_send").map((c) => (c.input as { by?: string }).by)).toEqual(as);
+    expect(mineOf(session.state.sends[KEY], session.state.me)).toHaveLength(as.length);
+    session.stop();
   });
 
   it("sends two again in order, the key refused before the first answer, once the same member is back", async () => {

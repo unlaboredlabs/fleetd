@@ -29,7 +29,7 @@ import { sendAgain } from "./src/appErrors";
 import { appErrors, catchUncaught } from "./src/appErrorsDevice";
 import { metrics } from "./src/metricsDevice";
 import { readOwner } from "./src/reads";
-import { diskCache, diskPreviews, forgetCache, forgetPreviews } from "./src/cacheStore";
+import { diskCache, diskPreviews, forgetCache, forgetPreviews, forgetWaiting } from "./src/cacheStore";
 import { watchNetwork } from "./src/networkWatch";
 import { registerFirstScreen } from "./src/firstScreen";
 import { perfMark, perfOn, recordUiFrames, startJsFrameMeter } from "./src/openPerf";
@@ -236,8 +236,12 @@ export default function App() {
       else writes.push(saveHubs(rest).then(() => setHubs(rest)));
       await Promise.all(writes);
       if (paired?.cloud === true && rest.length === 0) forgetCache();
-      // The teams' picture previews go with them; the hub that stays keeps its own.
-      else forgetPreviews(hubs.filter((h) => !rest.some((r) => r.hub === h.hub)).map((h) => h.hub));
+      else {
+        // The teams' picture previews and waiting messages go with them; the hub that stays keeps its own.
+        const gone = hubs.filter((h) => !rest.some((r) => r.hub === h.hub)).map((h) => h.hub);
+        forgetPreviews(gone);
+        forgetWaiting(gone);
+      }
     },
     [hubs, paired, show],
   );
