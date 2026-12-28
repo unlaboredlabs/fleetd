@@ -2,15 +2,17 @@
 import { chmod, lstat, mkdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { TESTED } from "../node/runner/claude_pins.ts";
-import { DOWNLOAD_WAIT_MS, ensureCodex } from "../node/runner/codex_install.ts";
+import { TESTED as AGY } from "../node/runner/antigravity_spec.ts";
+import { DOWNLOAD_WAIT_MS, ensureCodex, untar } from "../node/runner/codex_install.ts";
 import { CLAUDE_DOWNLOADS, CLAUDE_LINUX_X64 } from "../sandbox/providers/recipe.ts";
 import { fileSha256 } from "../update/index.ts";
 
 const root = "/data/programs";
 
 /** Called before mounting the program's version directory read-only in a new pair. */
-export async function ensureProgram(name: "claude" | "codex"): Promise<void> {
+export async function ensureProgram(name: "claude" | "codex" | "antigravity"): Promise<void> {
   if (name === "codex") await ensureCodex(undefined, join(root, "codex"));
+  else if (name === "antigravity") await ensureAntigravity(join(root, name));
   else await ensureClaude(join(root, "claude"));
 }
 
@@ -20,17 +22,45 @@ let verified: string | undefined;
 
 // Concurrent starts wait for the same install. A failed download can be retried on the next start.
 export function ensureClaude(dir: string, get = download, sum = CLAUDE_LINUX_X64[TESTED]) {
+  if (!sum) throw new Error(`No pinned checksum for Claude Code ${TESTED}`);
+  return ensure(dir, "claude", TESTED, sum, async temp => {
+    const response = await get(`${CLAUDE_DOWNLOADS}/${TESTED}/linux-x64/claude`);
+    if (!response.ok) throw new Error(`Claude Code ${TESTED} download failed (HTTP ${response.status})`);
+    await Bun.write(temp, response);
+  });
+}
+
+// Google's linux_amd64 release, pinned independently of the auto-updater's current manifest.
+const agy = {
+  version: "1.6.4",
+  url: "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.4-4620199824064512/linux-x64/cli_linux_x64.tar.gz",
+  archive: "67034c90fbd89a50bf474a1031c2aef8a4af9233ee9bab085a103636cd417ff0",
+  binary: "043f28fec0cb2dcf11e48e3789bef1c3588ed820a852bb0f02ddcd666132c9b9",
+};
+
+export function ensureAntigravity(dir: string, get = download, pin = agy) {
+  if (pin.version !== AGY) throw new Error(`No pinned download for Antigravity ${AGY}`);
+  return ensure(dir, "antigravity", AGY, pin.binary, async temp => {
+    const response = await get(pin.url);
+    if (!response.ok) throw new Error(`Antigravity ${AGY} download failed (HTTP ${response.status})`);
+    const archive = join(temp, "..", "agy.tar.gz");
+    await Bun.write(archive, response);
+    if (await fileSha256(archive) !== pin.archive) throw new Error("Antigravity archive failed its checksum");
+    await untar(["-xzf", archive, "-C", join(temp, ".."), "antigravity"], "Antigravity");
+  });
+}
+
+function ensure(dir: string, name: string, version: string, sum: string, fetchBinary: (path: string) => Promise<void>) {
   const running = installing.get(dir);
   if (running) return running;
-  const run = install(dir, get, sum).finally(() => installing.delete(dir));
+  const run = install(dir, name, version, sum, fetchBinary).finally(() => installing.delete(dir));
   installing.set(dir, run);
   return run;
 }
 
-async function install(dir: string, get: typeof download, sum?: string) {
-  if (!sum) throw new Error(`No pinned checksum for Claude Code ${TESTED}`);
-  const folder = join(dir, TESTED);
-  const target = join(folder, "claude");
+async function install(dir: string, name: string, version: string, sum: string, fetchBinary: (path: string) => Promise<void>) {
+  const folder = join(dir, version);
+  const target = join(folder, name);
   await mkdir(folder, { recursive: true });
 
   // Like Codex, recheck after a restart or if the file changed. Only the machine can write here.
@@ -47,16 +77,16 @@ async function install(dir: string, get: typeof download, sum?: string) {
   }
 
   // Stage outside the mount. Only a verified executable can appear in the version directory.
-  const temp = join(dir, ".staging-" + crypto.randomUUID());
+  const stage = join(dir, ".staging-" + crypto.randomUUID());
+  await mkdir(stage);
   try {
-    const response = await get(`${CLAUDE_DOWNLOADS}/${TESTED}/linux-x64/claude`);
-    if (!response.ok) throw new Error(`Claude Code ${TESTED} download failed (HTTP ${response.status})`);
-    await Bun.write(temp, response);
-    if (await fileSha256(temp) !== sum) throw new Error(`Claude Code ${TESTED} download failed its checksum`);
+    const temp = join(stage, name);
+    await fetchBinary(temp);
+    if (await fileSha256(temp) !== sum) throw new Error(`${name} ${version} download failed its checksum`);
     await chmod(temp, 0o755);
     await rename(temp, target);
     verified = await stamp();
   } finally {
-    await rm(temp, { force: true });
+    await rm(stage, { recursive: true, force: true });
   }
 }
