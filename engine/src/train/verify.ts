@@ -6,12 +6,12 @@
 // skips it); a cancelled run there is re-run, the one in the middle first, until the first red commit's parent is
 // green. Before it opens a revert, the train checks that the same test fails again on its re-run of main; a failure
 // that doesn't repeat, or a different test failing each time, is logged as flaky and reverts nothing (`confirm`): main's
-// next green run clears it. The culprit's PR gets a revert PR from GitHub, which the train lands before any other PR;
-// its writer hears it was reverted, and the lead hears once. A revert still waiting its turn when the check is green
-// again on its base's head (a later merge healed it) is closed and dropped instead (./merge.ts `dropHealed`), as
-// landing it would break the check again. What it can't pin down (no green run within `WALK`
-// commits, a commit with no PR, a failure its re-run didn't show again, one that may only repeat a job cut off at its
-// time limit, a revert GitHub refuses) opens the usual fix order.
+// next green run clears it, and while a log can't be read, neither is said. The culprit's PR gets a revert PR from
+// GitHub, which the train lands before any other PR; its writer hears it was reverted, and the lead hears once. A
+// revert still waiting its turn when the check is green again on its base's head (a later merge healed it) is closed
+// and dropped instead (./merge.ts `dropHealed`), as landing it would break the check again. What it can't pin down
+// (no green run within `WALK` commits, a commit with no PR, a failure its re-run didn't show again, one that may only
+// repeat a job cut off at its time limit, a revert GitHub refuses) opens the usual fix order.
 //
 // The hub's rules and words aren't in the package (its verify.ts imports the hub's service): they are copied here,
 // each saying so. GitHub is read with no transaction open, through the watch's pass (./fix_orders.ts `Pass`); what it
@@ -198,14 +198,15 @@ export type Confirmed = { kind: "same" } | { kind: "cut"; name: string } | { kin
  * Whether `check`, red on `w`'s commit (its checks now `runs`), failed again on the same test, before any revert; the
  * hub's rule. Judged on `check` alone: the tests its first red run's log named against its re-run's (the watch re-runs
  * a workflow run's failed jobs together: ./watch.ts), `same` when one failed in both, else a flake (`flaky`). A re-run
- * red on no named test (a lost runner, a job's timeout) is the same failure until shown otherwise, and so is a log
- * that can't be read. A first run that named no test (a build, a lint, a gate) is red twice, the same failure, unless
- * its job `needs` jobs in its workflow file (a gate, as a `check` job with `needs: part`) whose checks the watch re-ran in
- * the same workflow run and are red again: then it is theirs, `same` when one of them is, else `flaky`. A workflow
- * file, or a job in it, that can't be read leaves it on its own. Never pooled across workflow runs, nor with a check
- * that ran beside it. `check` with no newer run than the one re-run (or never re-run)
- * is `unrun`; a re-run still going is waited for. An Actions check's run id is its job's id, so a run's log reads by it.
- * `cut`: it names no test and may only report a job of the commit cut off at its time limit.
+ * red on no named test (a lost runner, a job's timeout) is the same failure until shown otherwise. A log that can't be
+ * read tells neither: `wait`, read again next pass, until the watch ends. A first run that named no test (a build, a
+ * lint, a gate) is red twice, the same failure, unless its job `needs` jobs in its workflow file (a gate, as a `check`
+ * job with `needs: part`) whose checks the watch re-ran in the same workflow run and are red again: then it is theirs,
+ * `same` when one of them is, else `flaky`. A workflow file, or a job in it, that can't be read leaves it on its own.
+ * Never pooled across workflow runs, nor with a check that ran beside it. `check` with no newer run than the one
+ * re-run (or never re-run) is `unrun`; a re-run still going is waited for. An Actions check's run id is its job's id,
+ * so a run's log reads by it. `cut`: it names no test and may only report a job of the commit cut off at its time
+ * limit.
  */
 export async function confirm(p: Pass, w: Watch, check: CheckRun, runs: CheckRun[]): Promise<Confirmed> {
   const { service, team, repo } = p;
@@ -217,7 +218,7 @@ export async function confirm(p: Pass, w: Watch, check: CheckRun, runs: CheckRun
     try {
       return failedTests(supported(await p.after.github.jobLog(service, team, repo, job), "read a job's log"));
     } catch (error) {
-      console.warn(`train: job log not read (${repo} job ${job}), so ${check.name} red twice on ${short(w.sha)} counts as the same failure: ${failure(error)}`);
+      warnHourly(service, `${team} verify.log ${repo} ${job}`, failure(error), `train: job log not read (${repo} job ${job}), so ${check.name} red twice on ${short(w.sha)} is not confirmed yet: ${failure(error)}`);
       return undefined;
     }
   };
@@ -243,10 +244,11 @@ export async function confirm(p: Pass, w: Watch, check: CheckRun, runs: CheckRun
     const job = jobOf(now);
     if (job === undefined) return unnamed;
     const was = await testsOf(first);
-    if (was === undefined) return unnamed;
+    if (was === undefined) return { kind: "wait" };
     if (was.length === 0) return { kind: "untested" };
     const is = await testsOf(job);
-    if (is === undefined || is.length === 0 || was.some((t) => is.includes(t))) return { kind: "same" };
+    if (is === undefined) return { kind: "wait" };
+    if (is.length === 0 || was.some((t) => is.includes(t))) return { kind: "same" };
     return { kind: "flaky", first: was, again: is };
   };
   const own = await byTests(mine.runId, check);
@@ -260,6 +262,7 @@ export async function confirm(p: Pass, w: Watch, check: CheckRun, runs: CheckRun
   const first: string[] = [];
   const again: string[] = [];
   let theirs = 0;
+  let unread = false;
   for (const s of others) {
     const now = runs.find((r) => r.name === s.name);
     if (!now || now.id === s.runId || workflowRun(now) !== run || !needs.some((n) => gatedName(n, s.name))) continue;
@@ -267,11 +270,16 @@ export async function confirm(p: Pass, w: Watch, check: CheckRun, runs: CheckRun
     // Green again (the gate would be too) or cancelled: not what keeps `check` red.
     if (!isRed(now) || now.conclusion === "cancelled") continue;
     const shard = await byTests(s.runId, now);
+    if (shard.kind === "wait") {
+      unread = true;
+      continue;
+    }
     if (shard.kind !== "flaky") return shard.kind === "same" ? shard : unnamed;
     theirs++;
     first.push(...shard.first.filter((t) => !first.includes(t)));
     again.push(...shard.again.filter((t) => !again.includes(t)));
   }
+  if (unread) return { kind: "wait" };
   return theirs === 0 ? unnamed : { kind: "flaky", first, again };
 }
 

@@ -169,6 +169,12 @@ export async function fixOrderAt(tx: Tx, repo: string, check: string, sha: strin
   return r?.workstream_id;
 }
 
+/** The checks with a fix order for their failure at `sha`. */
+export async function orderedAt(tx: Tx, repo: string, sha: string): Promise<Set<string>> {
+  const rows = await tx<{ check_name: string }[]>`select check_name from train_fix_orders where repo = ${repo} and sha = ${sha}`;
+  return new Set(rows.map((r) => r.check_name));
+}
+
 /** Records that `check` failing at `sha` is `order`'s to fix. */
 export async function putFixOrder(tx: Tx, repo: string, check: string, sha: string, order: string, atMs: number, commitMs = atMs): Promise<void> {
   await tx`insert into train_fix_orders (repo, check_name, sha, workstream_id, at_ms, commit_ms) values (${repo}, ${check}, ${sha}, ${order}, ${atMs}, ${commitMs}) on conflict do nothing`;
