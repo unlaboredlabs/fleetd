@@ -509,9 +509,14 @@ export function useStart(
   // ── The view ───────────────────────────────────────────────────────────────────────────────────────────────────
   // A teammate, or an owner whose workspace has a bot already and runs it: the workspace's bots.
   const teammate = !admin || (bots.length > 0 && runReady(run) && modelReady(model));
-  const known = self
+  const tells = self
     ? live && !role.pending && (!admin || modelTold)
     : cloudTeam && live && !role.pending && told(github) && (!admin || (settled && modelTold));
+  // Once told it stays while the person's role is known: a link that drops, or a read asked again, never takes the page
+  // (and its Skip for now) away.
+  const [toldOnce, setToldOnce] = useState(tells);
+  if (tells && !toldOnce) setToldOnce(true);
+  const known = (tells || toldOnce) && !role.pending && !role.offline;
   const view: StartView | null = !known
     ? null
     : teammate

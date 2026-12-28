@@ -21,7 +21,7 @@ import { asFinding, openFindings, readRoster, scopedVerdict, type Run } from "./
 import { parsePrUrl, hostOf } from "../../shared/git_host.ts";
 import { ChangeRecords } from "../train/records.ts";
 import { getCouncil } from "./council_store.ts";
-import { reviewPages, type PrReviews, type ReviewReadCall, type ReviewRound } from "./pages.ts";
+import { itemPr, reviewPages, type PrReviews, type ReviewReadCall, type ReviewRound } from "./pages.ts";
 
 export { names, type PeopleFinding, peopleFinding, type ReviewFindings } from "./findings.ts";
 
@@ -29,7 +29,7 @@ const short = (sha: string) => sha.slice(0, 12);
 
 export function reviewRead(hub: Hub, caller: LeadCaller, call: ReviewReadCall) {
   const task = caller.agent.kind === "task" ? caller.agent.taskId : undefined;
-  const picked = typeof call.pr === "string" ? call.pr.trim() : undefined;
+  const picked = typeof call.pr === "string" ? call.pr.trim() : itemPr(call);
   // The PR list is paged; an old pending decision must still be readable by URL, number, or in the queue.
   const parsed = picked && parsePrUrl(`https://${prKey(picked)}`);
   const number = parsed ? parsed.number : picked && /^#?\d+$/.test(picked) ? Number(picked.replace("#", "")) : undefined;
@@ -77,7 +77,7 @@ export function reviewRead(hub: Hub, caller: LeadCaller, call: ReviewReadCall) {
         ? "You have no PR yet: open it and the train reviews it."
         : "No PR of this bot is in the merge queue: pass pr to read an earlier one.";
   }
-  return reviewPages(call, out, rounds, reviewer);
+  return reviewPages(picked === undefined ? call : { ...call, pr: picked }, out, rounds, reviewer);
 }
 
 /**

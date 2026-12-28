@@ -14,8 +14,8 @@ import { startScreen, startsHere, writeKept } from "./kept";
 const ASK_MS = 4_000;
 const ALL = {} as const;
 
-/** Decides, then `onDone`: Get started opened (`true`), or the chat goes on (`false`). Shows nothing. */
-export function FirstOpen({ onDone }: { onDone: (start: boolean) => void }) {
+/** Opens Get started, or says with `onDone` that the chat goes on. Shows nothing. */
+export function FirstOpen({ onDone }: { onDone: () => void }) {
   const role = useHubRole();
   const hub = useHub();
   const here = startsHere(hub);
@@ -30,16 +30,16 @@ export function FirstOpen({ onDone }: { onDone: (start: boolean) => void }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   useEffect(() => {
-    const late = setTimeout(() => onDone(false), ASK_MS);
+    const late = setTimeout(onDone, ASK_MS);
     return () => clearTimeout(late);
   }, [onDone]);
   useEffect(() => {
     if (role.pending) return;
-    if (!may || status.error !== null) return onDone(false);
+    if (!may || status.error !== null) return onDone();
     if (noModel === undefined) return;
     writeKept(hub.id, { opened: true });
     if (noModel) navigate(startScreen(hub.id), { replace: true });
-    onDone(noModel);
+    else onDone();
   }, [role.pending, may, status.error, noModel, hub.id, onDone]);
   return null;
 }

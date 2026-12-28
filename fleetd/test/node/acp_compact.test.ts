@@ -1,5 +1,5 @@
-// The session host compacts a Gemini conversation at the role's size, since `agy acp` (1.5.29) compacts only past
-// about 540k and never reads AGY_CLI_AUTO_COMPACT_OVERRIDE. Shapes as `agy acp` 1.5.29 sent them on the devbox,
+// The session host compacts a Gemini conversation at the role's size on an agy before 1.5.32, whose ACP server compacts
+// only past about 540k and never reads AGY_CLI_AUTO_COMPACT_OVERRIDE; a later agy does it by itself. Shapes as `agy acp` 1.5.29 sent them on the devbox,
 // driven against a scripted Gemini endpoint whose prompt grew 40k a step: each step's `usage_update` tells the context
 // (`used`), and a `/compact` sent while a turn runs ends that turn's prompt after the step under way (an empty
 // `end_turn`), then answers once agy's continuation summary is in.
@@ -11,8 +11,9 @@ import type { RunUsage } from "../../src/shared/sessions.ts";
 const T0 = Date.parse("2026-12-11T16:50:00.000Z");
 const at = (s: number) => ({ ms: T0 + s * 1000, at: new Date(T0 + s * 1000).toISOString() });
 
-/** A driver of an agy session that is up, with a writer's size (200k) unless `compactAt` says otherwise (null: none). */
-function session(compactAt: number | null = 200_000, approval = false) {
+/** A driver of an agy session that is up, with a writer's size (200k) unless `compactAt` says otherwise (null: none).
+ * `version`: agy's own, which tells whether it compacts by itself; one that names none doesn't. */
+function session(compactAt: number | null = 200_000, approval = false, version?: string) {
   const warned: string[] = [];
   const driver = new AcpDriver(
     { cwd: "/w", addDirs: [], mcpServers: [], model: "", effort: "", approval, deny: [], allow: [], ask: [], stateFile: "/dev/null", ...(compactAt ? { compactAt } : {}) },
@@ -29,7 +30,7 @@ function session(compactAt: number | null = 200_000, approval = false) {
     for (const r of (out?.replies ?? []) as { id?: number; method?: string; params?: any }[]) {
       if (r.method === "session/prompt") prompts.push({ id: r.id!, text: r.params.prompt[0].text });
       else if (r.method === "session/cancel") cancels.push(r);
-      else if (r.method && r.id !== undefined) take(driver.line(JSON.stringify({ jsonrpc: "2.0", id: r.id, result: r.method === "session/new" ? { sessionId: "s1" } : {} }), at(0)));
+      else if (r.method && r.id !== undefined) take(driver.line(JSON.stringify({ jsonrpc: "2.0", id: r.id, result: r.method === "session/new" ? { sessionId: "s1" } : r.method === "initialize" && version ? { agentInfo: { version } } : {} }), at(0)));
     }
     events.push(...(out?.events ?? []));
   };
@@ -138,4 +139,57 @@ test("a compaction agy refuses while the turn runs ends nothing: a steer goes in
     ["run-1", { Superseded: { by: "run-2" } }],
     ["run-2", { Completed: { text: "Noted." } }],
   ]);
+});
+
+// From a writer's thread of 28 Dec 2026: agy 1.6.4 compacted between two steps, and fleetd's `/compact`, sent at the same
+// moment, summarized that fresh summary again (241 times on the devbox since 16 Dec, about 35 s each).
+test("an agy that compacts by itself gets no /compact: the turn goes on as one, and its compaction is still shown", () => {
+  const s = session(200_000, false, "1.6.4");
+  s.send(0, "run-1", "Fix the flaky test and open the PR.");
+  s.step(1, 199_000, "c1");
+  s.done(2, "c1");
+  s.step(3, 221_145, "c2");
+  s.done(4, "c2");
+  // agy compacted here, between its two steps.
+  s.step(20, 32_635, "c3");
+  s.done(21, "c3");
+  s.said(24, "Opened the PR.");
+  s.answer(24, 0, 500_000);
+  expect(texts(s)).toEqual(["Fix the flaky test and open the PR."]);
+  expect(ended(s.events)).toMatchObject([{ run_id: "run-1", outcome: { Completed: { text: "Opened the PR." } } }]);
+  const shown = s.events.flatMap((e) => (typeof e === "object" && "Item" in e && e.Item.kind.type === "compaction" ? [e.Item.kind] : []));
+  expect(shown).toEqual([{ type: "compaction", trigger: "auto", preTokens: 221_145, postTokens: 32_635 }]);
+});
+
+test("a message after such an agy's turn ended past the size goes as it is, and a /compact someone sends still reaches it", () => {
+  const s = session(200_000, false, "1.5.32");
+  s.send(0, "run-1", "Fix it.");
+  s.step(1, 221_145);
+  s.answer(2, 0, 220_000);
+  s.send(3, "run-2", "Go on.");
+  s.answer(4, 1, 220_000);
+  s.send(5, "run-3", COMPACT);
+  expect(texts(s)).toEqual(["Fix it.", "Go on.", COMPACT]);
+});
+
+test("such an agy gets no /compact either when it goes on past the role's size or is stopped before its summary's first step", () => {
+  const s = session(200_000, false, "1.6.4");
+  s.send(0, "run-1", "Fix it.");
+  s.step(1, 260_005, "c1");
+  s.done(2, "c1");
+  // Its own summary call, then a stop before the next step told the smaller context.
+  s.step(3, 303_005, "c2");
+  s.done(4, "c2");
+  s.stop(5);
+  s.answer(6, 0, 520_310, "cancelled");
+  s.send(7, "run-2", "Go on.");
+  expect(texts(s)).toEqual(["Fix it.", "Go on."]);
+});
+
+test("an agy before 1.5.32 keeps fleetd's /compact at the size", () => {
+  const s = session(200_000, false, "1.5.31");
+  s.send(0, "run-1", "Fix it.");
+  s.step(1, 200_000, "c1");
+  s.done(2, "c1");
+  expect(texts(s)).toEqual(["Fix it.", COMPACT]);
 });

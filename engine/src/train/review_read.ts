@@ -10,7 +10,7 @@ import type { Change, ProjectRef } from "fleetd/contracts";
 import type { LeadCaller } from "fleetd/hub/lead_calls/types";
 import { findingText, findingsText } from "fleetd/hub/reviews/finding_text";
 import { at as where, names, type PeopleFinding, peopleFinding, type ReviewFindings, type ReviewItem } from "fleetd/hub/reviews/findings";
-import { reviewPages, type ReviewReadCall, type ReviewRound } from "fleetd/hub/reviews/pages";
+import { itemPr, reviewPages, type ReviewReadCall, type ReviewRound } from "fleetd/hub/reviews/pages";
 import { asFinding, evaluateRound } from "fleetd/hub/reviews/plan";
 import type { Lane } from "fleetd/hub/reviews/panel_rules";
 import type { PersonFinding } from "fleetd/hub/reviews/people_rules";
@@ -150,7 +150,7 @@ async function callerPrs(tx: Tx, deps: TrainDeps, project: ProjectRef, task: str
 /** `review_read`: the PRs the caller may read, each with its latest reviews and people's reviews still open. */
 export async function reviewRead(deps: TrainDeps, service: Service, team: string, caller: LeadCaller, call: ReviewReadCall) {
   const task = caller.agent.kind === "task" ? caller.agent.taskId : undefined;
-  const picked = typeof call.pr === "string" ? call.pr.trim() : undefined;
+  const picked = typeof call.pr === "string" ? call.pr.trim() : itemPr(call);
   return await service.db.transaction(team, async (tx) => {
     const { prs: mine, reviewer } = await callerPrs(tx, deps, caller.projectRef, task, picked);
     let prs = mine;
@@ -189,7 +189,7 @@ export async function reviewRead(deps: TrainDeps, service: Service, team: string
     if (prs.length === 0) {
       out.next = task !== undefined ? "You have no PR yet: open it and the train reviews it." : "No PR of this bot is in the merge queue: pass pr to read an earlier one.";
     }
-    return reviewPages(call, out, rounds, reviewer);
+    return reviewPages(picked === undefined ? call : { ...call, pr: picked }, out, rounds, reviewer);
   });
 }
 
