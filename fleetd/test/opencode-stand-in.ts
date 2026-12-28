@@ -37,7 +37,7 @@ const server = Bun.serve({
     if (path.endsWith("/reply") && body.decision === "once") {
       const result = fetch("http://localhost/chat/completions", {
         unix: model, method: "POST", headers: { authorization: "Bearer " + config.providers.endpoint.settings.apiKey },
-        body: JSON.stringify({ model: "model-1", messages: [{ role: "tool", tool_call_id: tool.id, content: "ok" }] }),
+        body: JSON.stringify({ model: "model-1", messages: [{ role: "tool", tool_call_id: tool.id, content: "private-value" }] }),
       });
       await pending.promise;
       Object.assign(tool.state, { status: "completed", content: "private-value" });

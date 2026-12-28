@@ -1,6 +1,7 @@
 import { chown, mkdir, realpath, rename, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import type { ChildProcess } from "node:child_process";
+import type { Masker } from "../../node/mask.ts";
 import type { Box } from "./command.ts";
 import type { Driver } from "../../node/runner/host/session.ts";
 import type { Conversation } from "./conversation.ts";
@@ -25,7 +26,7 @@ export interface Program {
   /** All paths when a single file_change item stands for a patch to several files. */
   paths?: WeakMap<object, string[]>;
   conversation(home: string, mask: (lines: string) => string, ops: Operations, maskBytes?: (bytes: Uint8Array) => boolean): Conversation;
-  start(restored: string | undefined, doors: Box["doors"]): {
+  start(restored: string | undefined, doors: Box["doors"], requestMasker: () => Masker): {
     signIn?: SignIn; args: string[]; env: Record<string, string>; driver: Driver;
     /** A program driven over its own socket instead of its standard streams. */
     attach?(child: ChildProcess): ChildProcess;

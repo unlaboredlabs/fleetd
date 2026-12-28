@@ -1,5 +1,7 @@
 import type { Ended } from "../../shared/managed/driver.ts";
 import { constants } from "node:os";
+import { GATEWAY_ENV } from "../../node/runner/antigravity_spec.ts";
+import { FLEETD_IN_BOX } from "../vm/pair.ts";
 import type { Operations } from "./operations.ts";
 import type { Program } from "./program.ts";
 
@@ -77,6 +79,12 @@ export function handler(box: Box, program: Program, ops: Operations, refused: (p
       // Never forward the program's model, proxy or messaging settings to a shell or the record.
       const env = Object.fromEntries(Object.entries(shell.env).filter(([name]) =>
         !/^(?:CLAUDE|ANTHROPIC|OPENAI|CODEX|OPENCODE|GEMINI_API_KEY$|GOOGLE_GEMINI_BASE_URL$|AGY_|FLEETD|HOME$|PATH$|SHELL$|(?:https?|all|no)_proxy$)/i.test(name)));
+      // Only the configured gateway needs the other servers. Never inherit its
+      // configuration in an ordinary shell, even one whose command mentions the gateway.
+      if (argv.length === 6 && argv[0] === "/bin/sh" && argv[1] === "-c" && argv[2] === 'exec "$@"' &&
+          argv[3] === "tool-server" && argv[4] === FLEETD_IN_BOX && argv[5] === "mcp-gateway" && shell.env[GATEWAY_ENV]) {
+        env[GATEWAY_ENV] = shell.env[GATEWAY_ENV];
+      }
       return ops.begin({ ...origin, hooked, argv, cwd, tty, env, secrets: [], input: true, merge: !!tty },
         (fd, bytes) => { if (!closed) fd === 1 ? answer.out(bytes) : answer.err(bytes); });
     };
