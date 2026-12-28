@@ -4,6 +4,7 @@ import { zstdDecompressSync } from "node:zlib";
 import { BOUNDS, Server, serveSession } from "../../node/runner/host/serve.ts";
 import { spawn } from "node:child_process";
 import { Live, type Session } from "../../node/runner/host/session.ts";
+import type { Masker } from "../../node/mask.ts";
 import type { RunnerEvent, SessionCommand } from "../../node/runner/host/events.ts";
 import { type Box, handler, type Handle } from "./command.ts";
 import { modelDoor } from "./model.ts";
@@ -18,6 +19,7 @@ export interface Launch {
   /** Private session host directory outside the boxes. Also holds trusted attachment copies, if any. */
   dir: string;
   mask(lines: string): string;
+  requestMasker(): Masker;
   maskBytes?(bytes: Uint8Array): boolean;
   serveCommands(path: string, handle: Handle): Promise<{ close(): void }>;
 }
@@ -63,19 +65,21 @@ export class ProgramHost {
     this.#notice = notice;
     for (const file of start.files) await put(box.files.private, relative(start.env.HOME!, file.path), file.text, file.mode);
     const restored = await this.#conversation.restore(bytes);
-    const { args: given, env, driver, signIn } = program.start(restored);
-    const [executable, ...args] = box.program.command(given, { cwd: start.cwd });
-    if (!executable) throw new Error("no program launcher");
-    const model = modelDoor(box.doors.model, box.doors.upstream, signIn, request => this.#model(request));
+    const { args: given, env, driver, signIn, attach, relay } = program.start(restored, box.doors, this.options.requestMasker);
+    let model: ReturnType<typeof modelDoor> | undefined;
     let commands: { close(): void } | undefined;
     const cleanup = () => {
       if (this.#gone) return;
       this.#gone = true;
       commands?.close();
-      void model.stop(true);
+      relay?.stop();
+      void model?.stop(true);
     };
     const marker = crypto.randomUUID();
     try {
+      const [executable, ...args] = box.program.command(given, { cwd: start.cwd });
+      if (!executable) throw new Error("no program launcher");
+      model = modelDoor(box.doors.model, box.doors.upstream, signIn, request => this.#model(request, !!relay), relay);
       commands = await serveCommands(box.doors.commands, handler(box, program, this.#ops, paths => this.#mark(paths)));
       const child = spawn(executable, args, { env, stdio: ["pipe", "pipe", "pipe"], detached: true });
       child.once("exit", cleanup);
@@ -84,7 +88,7 @@ export class ProgramHost {
         child.once("error", reject);
       });
       // Watches and writer checks belong to the command side. No local jobs to discover or stop.
-      const live = new Live(start.sessionId, child, marker, driver, {
+      const live = new Live(start.sessionId, attach ? attach(child) : child, marker, driver, {
         stop() {}, hasActive: () => true, arm: () => ({ ok: false, error: "Monitors run on the command side." }),
       }, dir, {}, e => this.#event(e));
       const session = this.#session = live.handle(false);
@@ -242,7 +246,7 @@ export class ProgramHost {
     return true;
   }
 
-  async #model(request: Request) {
+  async #model(request: Request, relayed: boolean) {
     const epoch = this.#ops.epoch;
     const allowed = await this.#ordered(async () => {
       const bytes = new Uint8Array(await request.clone().arrayBuffer());
@@ -258,8 +262,13 @@ export class ProgramHost {
       if (this.#warning && !JSON.stringify(body ?? null).includes(JSON.stringify(this.#warning).slice(1, -1))) return false;
       if (!await this.#checkpoint(body)) return false;
       this.#requests.set(key, actions);
-      return true;
+      // OpenCode's relay reads the original prompt for steering, then applies this same
+      // live mask. Direct requests leave the machine here, including compressed Codex calls.
+      if (relayed || !json.length) return true;
+      const mask = this.options.requestMasker();
+      const masked = mask.empty ? body : mask.jsonValue(body);
+      return masked === body ? true : JSON.stringify(masked);
     });
-    return allowed && !this.#gone && !this.#ops.stopping && epoch === this.#ops.epoch;
+    return !this.#gone && !this.#ops.stopping && epoch === this.#ops.epoch && allowed;
   }
 }

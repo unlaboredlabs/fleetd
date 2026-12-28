@@ -81,7 +81,7 @@ for await (const raw of console) {
     const pending = db.query("INSERT INTO steps VALUES (132, 2, ?, 'running', NULL)").run(Buffer.from("call-1"));
     const response = fetch("http://localhost/g/v1beta/models/gemini-4-neon:streamGenerateContent?a=1", {
       unix: door, method: "POST", headers: { "x-goog-api-key": process.env.GEMINI_API_KEY!, authorization: "drop", "x-api-key": "drop" },
-      body: JSON.stringify({ contents: [{ parts: [{ functionResponse: { id: "call-1" } }] }] }),
+      body: JSON.stringify({ contents: [{ parts: [{ functionResponse: { id: "call-1", response: { output: "private-value" } } }] }] }),
     });
     await Bun.sleep(100);
     db.query("UPDATE steps SET status = ?, step_payload = ?, task_details = ? WHERE rowid = ?")

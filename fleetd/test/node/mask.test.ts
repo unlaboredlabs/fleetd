@@ -157,6 +157,16 @@ test("multi-line secrets are masked in shell-escaped, literal-newline, and wrapp
   expect(blob.toString("latin1")).not.toContain(shortSec);
 });
 
+test("a tool's JSON text can itself be a saved value or contain one outside its strings", () => {
+  const credentials = '{"user":"sample","key":"demo"}';
+  const m = new Masker([["LOGIN", credentials], ["PIN", "486271"], ["TOKEN", "private-value"]]);
+  expect(m.jsonValue(credentials)).toBe("***LOGIN***");
+  expect(m.jsonValue('{"pin":486271}')).toBe('{"pin":"***PIN***"}');
+  const mixed = `[\n  ${credentials}, 486271, "private\\u002dvalue", "keep"\n]`;
+  expect(JSON.parse(m.jsonValue(mixed))).toEqual(["***LOGIN***", "***PIN***", "***TOKEN***", "keep"]);
+  expect(m.jsonValue('{"partial":48627101,"note":"private\\u002dvalue"}')).toBe(HIDDEN);
+});
+
 test("a picture, PDF or sound whose base64 holds a short value by chance stays byte for byte, and the text around it is masked", () => {
   const m = new Masker([["PIN", "R42m"], ["KEY", "saved-value-12"], ["NAME", "pässword-12345"]]);
   const file = (start: string) => Buffer.concat([Buffer.from(start, "latin1"), Buffer.from("R42m", "base64"), Buffer.alloc(300)]).toString("base64");
