@@ -402,22 +402,23 @@ export async function skillsToCarry(tx: Tx, projects: ProjectRef[]): Promise<Car
 }
 
 /** A bundle is a compact JSON array of [path, base64] pairs. It can be larger than a JS
- * string. Only the end of a pair has an unescaped quote followed by a closing bracket:
- * quotes in a path are escaped and base64 contains neither character. */
-export async function* bundleFiles(store: Objects, sha: string | null | undefined): AsyncGenerator<[string, Uint8Array]> {
+ * string. A quote before ] ends a pair unless it is escaped inside a path or opens a
+ * path starting with ]. Base64 contains neither quotes nor brackets. */
+export async function* bundleFiles(store: Pick<Objects, "size" | "slice">, sha: string | null | undefined, missing?: () => void): AsyncGenerator<[string, Uint8Array]> {
   if (!sha) return;
   const path = bundlePath(sha);
   const size = await store.size(path);
-  if (size === undefined) return;
+  if (size === undefined) return missing?.();
   const decoder = new TextDecoder();
   let pending = "";
   for (let at = 0; at < size; ) {
     const chunk = await store.slice(path, at, 8 * 1024 ** 2, size);
-    if (!chunk?.length) throw new Error("The skill bundle ended early.");
+    if (!chunk) return missing?.();
+    if (!chunk.length) throw new Error("The skill bundle ended early.");
     at += chunk.length;
     pending += decoder.decode(chunk, { stream: at < size });
     let start = 0;
-    for (const end of pending.matchAll(/(?<!\\)"\]/g)) {
+    for (const end of pending.matchAll(/(?<![\\[])"\]/g)) {
       // Skip the array's opening bracket or the comma before the next pair.
       const [name, data] = JSON.parse(pending.slice(start + 1, end.index + 2)) as [string, string];
       start = end.index + 2;

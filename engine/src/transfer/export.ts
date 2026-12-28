@@ -171,12 +171,13 @@ async function smallRows(tx: Tx, own: boolean): Promise<Small> {
 }
 
 /** The skills' folders' files: each one's SKILL.md, its install file, and its bundle's other files from the store. */
-async function* skillFiles(store: Objects, rows: SkillRow[]): AsyncGenerator<SmallFile> {
+async function* skillFiles(store: Objects, rows: SkillRow[], skipped: string[]): AsyncGenerator<SmallFile> {
   for (const k of rows) {
     const dir = skillDir(k.machine_id, k.project_id, k.name);
     yield { name: `${dir}/${SKILL_FILE}`, bytes: utf8(k.text), modifiedMs: Number(k.updated_ms) };
     if (k.install) yield { name: `${dir}/${INSTALL_FILE}`, bytes: utf8(JSON.stringify(k.install, null, 2)) };
-    for await (const [path, bytes] of bundleFiles(store, k.bundle_sha)) yield { name: `${dir}/${path}`, bytes };
+    const missing = () => skipped.push(`files of the skill ${dir} that the workspace's store no longer has`);
+    for await (const [path, bytes] of bundleFiles(store, k.bundle_sha, missing)) yield { name: `${dir}/${path}`, bytes };
   }
 }
 
@@ -464,7 +465,16 @@ async function writeExport(service: Service, team: string, runId: string, write:
   }
 
   let n = 0;
-  const files: HubExportManifest["files"] = [];
+  const writeSmall = async (entries: AsyncIterable<SmallFile> | SmallFile[]) => {
+    const out: HubExportFile[] = [];
+    for await (const f of entries) {
+      const at = filePartPath(++n);
+      out.push({ name: f.name, path: at, ...(f.modifiedMs === undefined ? {} : { modifiedAt: new Date(f.modifiedMs).toISOString() }), ...(await tar.entry(at, f.bytes.length, f.bytes)) });
+    }
+    return out;
+  };
+  // An update can drop the old bundle. Read it beside its row, before a long attachment download.
+  const skills = await writeSmall(skillFiles(store, small.skills, skipped));
   const attached: HubExportFile[] = [];
   const recorded: HubExportFile[] = [];
   let missing = 0;
@@ -490,16 +500,13 @@ async function writeExport(service: Service, team: string, runId: string, write:
     Bun.gc(false);
   }
   if (missing > 0) skipped.push(`${plural(missing, "file")} of the attachments that the workspace's store no longer has`);
-  files.push({ area: "attachments", files: attached });
-  files.push({ area: "recordings", files: recorded });
-  for (const area of ["memory", "skills", "prompts"] as const) {
-    const out: HubExportFile[] = [];
-    for await (const f of area === "skills" ? skillFiles(store, small.skills) : small[area]) {
-      const at = filePartPath(++n);
-      out.push({ name: f.name, path: at, ...(f.modifiedMs === undefined ? {} : { modifiedAt: new Date(f.modifiedMs).toISOString() }), ...(await tar.entry(at, f.bytes.length, f.bytes)) });
-    }
-    files.push({ area, files: out });
-  }
+  const files: HubExportManifest["files"] = [
+    { area: "attachments", files: attached },
+    { area: "recordings", files: recorded },
+    { area: "memory", files: await writeSmall(small.memory) },
+    { area: "skills", files: skills },
+    { area: "prompts", files: await writeSmall(small.prompts) },
+  ];
 
   const manifest: HubExportManifest = {
     createdAt,

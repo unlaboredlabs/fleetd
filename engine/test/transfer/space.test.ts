@@ -1,15 +1,17 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { OBJECT_MAX_BYTES, objects } from "../../src/artifacts/objects.ts";
-import { skillBundles, skillsToCarry } from "../../src/artifacts/skills.ts";
+import { filePartPath, verifyExport } from "fleetd/hub/transfer/format";
+import { tarEntries } from "fleetd/hub/transfer/tar";
+import { flush, OBJECT_MAX_BYTES, objects } from "../../src/artifacts/objects.ts";
+import { bundlePath, deleteSkill, skillBundles, skillsToCarry } from "../../src/artifacts/skills.ts";
 import { importSpace } from "../../src/plugs/transfer.ts";
 import { exportTeam } from "../../src/transfer/export.ts";
 import { importBounds } from "../../src/transfer/import.ts";
 import { importsUnderWay } from "../../src/transfer/work.ts";
 import { BASE_DOMAIN, envPatch, noExtraBot, personKey, startOne, stopCluster, team, waitUntil } from "../harness.ts";
-import { exportOf, fillHub, open, place } from "./kit.ts";
+import { exportOf, fillHub, importInto, open, place } from "./kit.ts";
 
 const hub = place();
 const restore = envPatch({ OBJECTS_DIR: join(hub.dir, "files") });
@@ -170,3 +172,63 @@ test("a local skill can span more than one object's worth of files", async () =>
     source.done();
   }
 }, 60_000);
+
+test("a skill deleted during the attachment download is complete in the backup and both readers restore it", async () => {
+  const source = place();
+  const target = place();
+  const previous = headers;
+  try {
+    const teamId = await useTeam("racing");
+    importSpace.fill(() => 8 * GiB);
+    const opened = await open(source);
+    try {
+      await fillHub(source, opened);
+    } finally {
+      opened.close();
+    }
+    await exportOf(source, { secrets: false });
+    expect(await load(Bun.file(source.file))).toMatchObject({ state: "done" });
+
+    const { service } = cluster.one;
+    const chunks: Uint8Array[] = [];
+    let downloading = false;
+    let deleted = false;
+    const summary = await exportTeam(service, teamId, async (chunk) => {
+      if (downloading && !deleted) {
+        deleted = await service.db.transaction(teamId, (tx) => deleteSkill(tx, teamId, objects(service, teamId, tx), "global", undefined, "lint"));
+        await flush(service, teamId);
+      }
+      chunks.push(chunk.slice());
+    }, { progress: (p) => { downloading = p.step === "files"; } });
+    expect(deleted).toBe(true);
+    expect(summary.skipped).toEqual([]);
+    writeFileSync(target.file, Buffer.concat(chunks));
+    const backup = Bun.file(target.file);
+    const { manifest } = await verifyExport(backup.stream());
+    expect(manifest.files.map((a) => a.area)).toEqual(["attachments", "recordings", "memory", "skills", "prompts"]);
+    const paths = [];
+    for await (const entry of tarEntries(backup.stream())) if (entry.path.startsWith("files/")) paths.push(entry.path);
+    expect(paths).toEqual(manifest.files.flatMap((a) => a.files).map((_, i) => filePartPath(i + 1)));
+    const skills = manifest.files.find((a) => a.area === "skills")!.files;
+    expect(skills.map((f) => f.path)).toEqual(paths.slice(0, skills.length));
+    expect(skills.map((f) => f.name)).toContain("global/lint/rules/style.txt");
+
+    await importInto(target, target.file, { secrets: false });
+    expect(readFileSync(join(target.home, "skills/global/lint/rules/style.txt"), "utf8")).toBe("no tabs\n");
+    const restored = await useTeam("restored");
+    expect(await load(backup)).toMatchObject({ state: "done" });
+    const store = objects(service, restored);
+    const carried = await service.db.transaction(restored, (tx) => skillsToCarry(tx, []));
+    const lint = carried.find((s) => s.name === "lint")!;
+    expect((await skillBundles(store, [lint]))[0]?.files).toContainEqual({ path: "rules/style.txt", text: "no tabs\n" });
+
+    await store.drop(bundlePath(lint.bundleSha!));
+    const partial = await exportTeam(service, restored, async () => {});
+    expect(partial.skipped).toContain("files of the skill global/lint that the workspace's store no longer has");
+    expect((await skillBundles(store, [lint]))[0]?.files).toEqual([{ path: "SKILL.md", text: lint.text }]);
+  } finally {
+    headers = previous;
+    source.done();
+    target.done();
+  }
+});
