@@ -747,8 +747,8 @@ async function handleFailedCheck(
  * Whether red `check` on `w`'s commit only repeats the result of another workflow run there (the hub's `repeats`), by its
  * log, when that names no failing test. The log is read only while it matters: when no other run there could hold
  * `check` back, none it links does. One that can't be read settles nothing: `check` is run again once, which makes a new
- * log, and holds no job beside it back; red again, it waits, blamed on no merge, for the next pass to read it, until no
- * other run could hold it back or the watch ends.
+ * log, and holds no job beside it back; red again, it waits, blamed on no merge, for the next pass to read it, until the
+ * watch ends.
  */
 async function repeating(p: Pass, w: Watch, check: CheckRun, reran: boolean, runs: CheckRun[], failed: CheckRun[], events: [number, string][]): Promise<"waits" | "left" | undefined> {
   const { service, team, repo } = p;
