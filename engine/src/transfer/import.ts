@@ -477,23 +477,27 @@ function castOf(column: string, type: string): string {
 
 const jsonOf = (v: unknown) => (v instanceof Uint8Array ? Buffer.from(v).toString("base64") : typeof v === "bigint" ? v.toString() : v === null || v === undefined ? null : String(v));
 
-/** A JSON value with every NUL character taken out of its strings and keys. */
+/** A JSON value with every NUL character taken out of its strings and keys, and half a character shown as it reads: U+FFFD. */
 export function withoutNul(v: unknown): unknown {
-  if (typeof v === "string") return v.replaceAll("\0", "");
+  if (typeof v === "string") return v.replaceAll("\0", "").toWellFormed();
   if (Array.isArray(v)) return v.map(withoutNul);
-  if (v !== null && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k.replaceAll("\0", ""), withoutNul(x)]));
+  if (v !== null && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [withoutNul(k), withoutNul(x)]));
   return v;
 }
 
 /**
  * A staged text as Postgres keeps it. SQLite keeps a NUL character in a text and Postgres refuses one, in text and
  * in jsonb (as the escape \u0000) alike, so it is taken out, as the time area's ingest does; `nul` says it was.
+ * jsonb also refuses the escape of half a character, as a text cut inside an emoji leaves one: it becomes U+FFFD, the
+ * mark every app shows for it already.
  */
 export function textFor(v: string, type: string): { text: string; nul: boolean } {
-  if (type === "jsonb" && v.includes("\\u0000")) {
+  if (type === "jsonb" && /\\u(0000|d[89a-f])/i.test(v)) {
     try {
-      const text = JSON.stringify(withoutNul(JSON.parse(v)));
-      return { text, nul: text !== v };
+      // The same row is staged and loaded as it was when nothing in it has to change.
+      const value = JSON.parse(v);
+      const text = JSON.stringify(withoutNul(value));
+      return text === JSON.stringify(value) ? { text: v, nul: false } : { text, nul: v.includes("\\u0000") };
     } catch {
       return { text: v, nul: false };
     }
