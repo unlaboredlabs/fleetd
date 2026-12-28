@@ -84,6 +84,17 @@ console.log("NAME " + (await tty.readLine()));`);
   expect(ran.screen).toContain("NAME devbox");
 });
 
+test("Ctrl-C pressed while a hidden prompt asks whether its wait is over still cancels, though the answer then is that it is", async () => {
+  // Each answer takes its time, as asking whether a sign-in's program has ended does.
+  const at = atTerminal(`const tty = await import(${JSON.stringify(ttyTs)});
+const over = async () => { await Bun.sleep(600); return true; };
+console.log("RESULT " + JSON.stringify(await tty.readHiddenUntil("Code: ", over).catch((error) => (error instanceof tty.Cancelled ? "cancelled" : String(error)))));`);
+  await at.shows("Code: ");
+  await Bun.sleep(250);
+  at.type("\u0003");
+  expect((await at.done()).result).toBe("cancelled");
+});
+
 /** Claude Code's sign-in, as far as fleetd reads it: its link, then it takes the code the page shows. */
 function fakeClaude(dir: string): string {
   const script = join(dir, "fake-login.ts");

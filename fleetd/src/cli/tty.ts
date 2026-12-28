@@ -108,30 +108,39 @@ async function hidden(prompt: string, ended?: () => Promise<boolean>): Promise<{
   const reader = Bun.spawn(["/bin/cat"], { stdin: terminal(), stdout: "pipe", stderr: "ignore" });
   const keys = reader.stdout.getReader();
   let next = keys.read();
-  /** The keys that came within `ms` (any wait without it), undefined when none did. */
-  const some = async (ms?: number) => {
-    const got = await (ms === undefined ? next : Promise.race([next, Bun.sleep(ms).then(() => undefined)]));
-    if (got !== undefined) next = got.done ? next : keys.read();
+  /** The keys that came within `ms`, undefined when none did. */
+  const within = async (ms: number) => {
+    const got = await Promise.race([next, Bun.sleep(ms).then(() => undefined)]);
+    if (got !== undefined && !got.done) next = keys.read();
     return got;
   };
+  // `ended` is asked beside the keys, never in their place: an answer of its own may take a second, and a key pressed
+  // meanwhile (Ctrl-C) is read as it comes.
+  let left = false;
+  const over = (async () => {
+    while (ended !== undefined && !left) {
+      if (await ended()) return "over" as const;
+      await Bun.sleep(100);
+    }
+    return new Promise<never>(() => {});
+  })();
+  over.catch(() => {});
   try {
     out(prompt);
     // A character's bytes may come in two reads: they are put together across them.
     let decoder = new StringDecoder("utf8");
     let text = "";
     for (;;) {
-      const got = await some(ended ? 100 : undefined);
-      if (got === undefined) {
-        if (await ended!()) return { ended: true };
-        continue;
-      }
+      const got = await Promise.race([next, over]);
+      if (got === "over") return { ended: true };
       if (got.done) return { stopped: "\u0004" };
+      next = keys.read();
       const chars = [...decoder.write(Buffer.from(got.value))];
       for (const [i, ch] of chars.entries()) {
         if (ch === "\u0003" || ch === "\u0004") return { stopped: ch };
         if (ch === "\r" || ch === "\n") {
           let rest = chars.slice(i + 1).join("");
-          for (let more = await some(SAME_PASTE_MS); more !== undefined && !more.done; more = await some(SAME_PASTE_MS)) rest += decoder.write(Buffer.from(more.value));
+          for (let more = await within(SAME_PASTE_MS); more !== undefined && !more.done; more = await within(SAME_PASTE_MS)) rest += decoder.write(Buffer.from(more.value));
           if (/^[\r\n]*$/.test(rest)) return { typed: text };
           [decoder, text] = [new StringDecoder("utf8"), ""];
           out(`\n${SEVERAL_LINES}\n${prompt}`);
@@ -143,6 +152,7 @@ async function hidden(prompt: string, ended?: () => Promise<boolean>): Promise<{
       }
     }
   } finally {
+    left = true;
     reader.kill("SIGKILL");
     await reader.exited;
     process.stdin.setRawMode(false);
