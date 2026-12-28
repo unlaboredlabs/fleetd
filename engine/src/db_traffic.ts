@@ -99,6 +99,15 @@ function columns(text: string, row: unknown): number {
 
 const answering = (value: unknown) => FIELD_BYTES + (scalar(value) ?? json(value) + spaces(value));
 
+/** The same of a statement that isn't prepared, whose answer comes as text: a bytea in hex, a time to the microsecond. */
+function answeringText(value: unknown): number {
+  if (typeof value === "number") return FIELD_BYTES + String(value).length;
+  if (value instanceof Date) return FIELD_BYTES + "2026-01-01 00:00:00.000001+00".length;
+  if (value instanceof Uint8Array) return FIELD_BYTES + 2 + 2 * value.byteLength;
+  if (ArrayBuffer.isView(value)) return FIELD_BYTES + 1 + [...(value as Int32Array)].reduce((sum, one) => sum + 1 + String(one).length, 0);
+  return answering(value);
+}
+
 /** A statement just made from `args` (its text and its values), counted once Postgres answers it: one put into another never is. */
 export function carried(made: Promise<unknown>, args: readonly unknown[]): void {
   const [strings, ...rest] = args;
@@ -120,7 +129,7 @@ export function carried(made: Promise<unknown>, args: readonly unknown[]): void 
   };
   Promise.prototype.then.call(
     made,
-    (rows: unknown) => answered(ANSWER_BYTES + (text === undefined ? 0 : columns(text, Array.isArray(rows) ? rows[0] : undefined)) + (Array.isArray(rows) ? rows.reduce<number>((sum, row) => sum + ROW_BYTES + Object.values(row ?? {}).reduce<number>((own, value) => own + answering(value), 0), 0) : 0)),
+    (rows: unknown) => answered(ANSWER_BYTES + (text === undefined ? 0 : columns(text, Array.isArray(rows) ? rows[0] : undefined)) + (Array.isArray(rows) ? rows.reduce<number>((sum, row) => sum + ROW_BYTES + Object.values(row ?? {}).reduce<number>((own, value) => own + (text === undefined ? answering : answeringText)(value), 0), 0) : 0)),
     // Refused by Postgres (its error names an SQLSTATE), so it was sent; one that failed here never was.
     (error: { errno?: unknown; message?: string } | undefined) => {
       if (typeof error?.errno === "string" && /^[0-9A-Z]{5}$/.test(error.errno)) answered(ANSWER_BYTES + (error.message?.length ?? 0));

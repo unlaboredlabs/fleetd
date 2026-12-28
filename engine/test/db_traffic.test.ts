@@ -170,6 +170,9 @@ test("a statement that isn't prepared sends its text each time, and its answer i
     for (const text of [long, "select team_id, title from teams where false", "select team_id, name, title from teams", "delete from decisions where key = 'none'"]) {
       near(await both(() => tx.unsafe(text)), 0.25, 0.1);
     }
+    // Its rows come as text: a bytea takes twice its bytes.
+    near(await both(() => tx.unsafe("select 'word' as id, decode(repeat('ab', 2000), 'hex') as sealed")), 0.25);
+    near(await both(() => tx.unsafe("select i as n, i * 1234567::int8 as big, i / 7.0::float8 as part, clock_timestamp() as at, i % 2 = 0 as even, array[i, 2, 3] as list, jsonb_build_object('a', i) as data from generate_series(1, 1000) as i")));
   });
 });
 
