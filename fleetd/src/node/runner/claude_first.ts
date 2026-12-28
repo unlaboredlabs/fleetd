@@ -6,7 +6,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { notingClaude } from "../../shared/installed.ts";
-import { homeDir } from "../util.ts";
+import { headUtf16, homeDir } from "../util.ts";
 import { TESTED } from "./claude_pins.ts";
 
 /** Where Anthropic's installer puts the `claude` launcher. */
@@ -44,6 +44,14 @@ export const realInstaller: Installer = async (version) => {
   return { ok: code === 0, said: `${out}\n${err}`.trim().split("\n").slice(-2).join(" ") };
 };
 
+const INSTALL_AGAIN = "check that this machine reaches https://claude.ai and has free disk space, then try again";
+
+/** Why this node can't install Claude Code itself, in a person's words: its system lacks what the installer runs on. */
+export const cantInstall = () => {
+  const missing = ["curl", "bash"].filter((program) => Bun.which(program) === null).join(" and ");
+  return `Claude Code isn't installed on this machine, and fleetd can't install it without ${missing}. Fix: install ${missing} there, then try again`;
+};
+
 let running: Promise<string> | undefined;
 
 /**
@@ -58,7 +66,9 @@ export function ensureClaude(bin: string, install: Installer = realInstaller, ho
       const done = await install(TESTED);
       const target = installedClaude(home);
       if (!done.ok || !existsSync(target)) {
-        throw new Error(`Claude Code isn't installed on this machine and fleetd couldn't install it${done.said === "" ? "" : `: ${done.said}`}`);
+        // Short, as a node's answer is cut at 500 characters (actions/index.ts): the fix has to fit behind it.
+        const why = headUtf16(done.said, 250).replace(/\.+$/, "");
+        throw new Error(`Claude Code isn't installed on this machine and fleetd couldn't install it${why === "" ? "" : `: ${why}`}. Fix: ${INSTALL_AGAIN}`);
       }
       return target;
     } finally {

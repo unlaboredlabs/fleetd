@@ -136,7 +136,7 @@ export function register(tools: Registry): void {
     const as = input.machineId === undefined ? " under its own name" : "";
     let next = mac
       ? `Paste the line in Terminal on ${on}, logged in at its screen (an admin's account is fine): it installs fleetd and joins as the agents' Mac${as}. The code works once, until ${join.expiresAt}; the Mac must reach the workspace at ${join.hub}, and needs no claude.`
-      : `Run the line on ${on}: it installs fleetd and joins${as}. The code works once, until ${join.expiresAt}; the machine needs claude and must reach the workspace at ${join.hub}.`;
+      : `Run the line on ${on}: it installs fleetd and joins${as}. The code works once, until ${join.expiresAt}; the machine must reach the workspace at ${join.hub}.`;
     // One agents' Mac: a second joins as a machine that offers to be it (link/server.ts `welcome`).
     if (mac && anotherMac(hub, input.machineId ?? "")) {
       next += " The workspace has an agents' Mac already, so this one joins without that role: remove the old one, then machine_roles_set with macTool: true makes this one it.";
@@ -170,10 +170,11 @@ export function register(tools: Registry): void {
       throw new ToolError("failed", message, fix);
     }
     if (!answer.ok) {
+      const [message, fix] = splitFix(answer.message);
       throw new ToolError(
         "failed",
-        answer.message,
-        code === undefined ? `Check that claude runs on ${m}, then try again.` : "Start the login again: each sign-in page's code works once.",
+        message,
+        code === undefined ? (fix ?? `Check that claude runs on ${m}, then try again.`) : "Start the login again: each sign-in page's code works once.",
       );
     }
     if (answer.loginUrl !== undefined && code === undefined) {
