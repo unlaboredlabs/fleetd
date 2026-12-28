@@ -191,8 +191,10 @@ async function tried(row: Row, stream: Duplex, network: (agent: string) => Promi
     }
 
     // The first agent: the record its helper keeps to, as our service holds it, then the repository, made in its
-    // command box as a clone would be.
+    // command box as a clone would be. The helper first makes the folder as the record begins it, which is empty:
+    // what is written there before that, past the helper, it takes away.
     keeper.join(linked(s.open({ ...a, to: "hands" })));
+    await until(60_000, "the helper has made the folder as the record begins it", () => record.lot > 0 && record.us === record.lot);
     const made = repo(work);
     await put(a, [...made.files.map((one) => ({ ...one, path: `${work}/${one.path}` })), { path: `${work}/own.${row.reads}`, ...file(picture(255, 0, 0), words.own) }]);
     await done(a, "the repository's setup", ["bash", "-c", made.setup]);
