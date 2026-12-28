@@ -99,8 +99,13 @@ test("claude on a machine is logged in from the app, through whichever instance 
   const third = await node.next((f) => f.t === "node_action" && f.code === "stale");
   node.send({ t: "node_action_result", id: third.id, ok: false, message: "that code was used" });
   expect((await wrong).refused).toEqual({ code: "failed", message: "that code was used", fix: "Start the login again: each sign-in page's code works once." });
+  // A machine that couldn't install Claude Code first says what to do itself.
+  const without = login({ machineId: "devbox" });
+  const fourth = await node.next((f) => f.t === "node_action" && f.action === "claude_login" && f.id !== start.id);
+  node.send({ t: "node_action_result", id: fourth.id, ok: false, message: "fleetd couldn't install Claude Code: no network. Fix: check that this machine reaches https://claude.ai" });
+  expect((await without).refused).toEqual({ code: "failed", message: "fleetd couldn't install Claude Code: no network.", fix: "check that this machine reaches https://claude.ai" });
   const dropped = login({ machineId: "devbox" });
-  await node.next((f) => f.t === "node_action" && f.action === "claude_login" && f.id !== start.id);
+  await node.next((f) => f.t === "node_action" && f.action === "claude_login" && f.id !== start.id && f.id !== fourth.id);
   node.close();
   expect((await dropped).refused).toEqual({ code: "failed", message: expect.any(String) });
   await until(async () => (await t.link("devbox"))?.connection_id === null);
