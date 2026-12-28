@@ -25,14 +25,15 @@ export async function beforeLaunch(run: Omit<Run, "tx">, checkout: ProjectRef, o
   }
 }
 
-/** One `inject` row per session launch: the vault variables it starts with, by name. Never a value. */
-export async function injected({ tx, clock }: Pick<Run, "tx" | "clock">, r: ProjectRef, order: string | undefined, threadId: string): Promise<void> {
+/** One `inject` row per session launch: the vault variables it starts with, by name. Never a value. `on`: the machine it
+ * runs on, when that isn't its bot's. */
+export async function injected({ tx, clock }: Pick<Run, "tx" | "clock">, r: ProjectRef, order: string | undefined, threadId: string, on = r.machineId): Promise<void> {
   // A launch asked again is the same session: it has its row.
   const [had] = await tx`select 1 from vault_audit where machine_id = ${r.machineId} and project_id = ${r.projectId} and action = 'inject' and thread_id = ${threadId} limit 1`;
   if (had) return;
   // What the node holds at this version, not what the vault would give: a delivery still waiting isn't in the session.
   const rows = await tx<{ item_id: string; target: string; version: string }[]>`
-    select item_id, target, version from vault_deliveries where machine_id = ${r.machineId} and error is null`;
+    select item_id, target, version from vault_deliveries where machine_id = ${on} and error is null`;
   const held = new Set(rows.map((x) => `${x.target} ${x.item_id} ${x.version}`));
   const sets = await variablesOf(tx, r, order);
   const names = [
