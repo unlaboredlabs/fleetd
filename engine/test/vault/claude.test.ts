@@ -64,6 +64,8 @@ class Machine {
   readonly holds = new Map<string, { value: string; endpoint?: string }>();
   /** Set, a forget waits for it before the node answers. */
   slowForget?: () => Promise<void>;
+  /** What happens before it answers a sign-in's page: Claude Code's download takes its time. */
+  beforePage?: () => void;
   /** The accounts it was asked to try. */
   readonly tested: ClaudeAccount[] = [];
   /** The keys it tried before they were saved, and those its endpoint refuses. */
@@ -157,7 +159,7 @@ class Machine {
       // Sign in with Claude as fleetd's node makes it (`claude setup-token`): the page first, then the code it shows;
       // a wrong code leaves it waiting for the right one.
       const { personId, code } = call;
-      if (code === undefined) return void (this.signins.add(personId), ok({ kind: "claude_signin", loginUrl: "https://claude.ai/oauth/authorize?code=true" }));
+      if (code === undefined) return void (this.beforePage?.(), this.signins.add(personId), ok({ kind: "claude_signin", loginUrl: "https://claude.ai/oauth/authorize?code=true" }));
       if (!this.signins.has(personId)) return this.node.send({ t: "session_reply", id: f.id, result: { err: { message: "no Claude sign-in is waiting here" } } } as never);
       if (code !== "right-code") return this.node.send({ t: "session_reply", id: f.id, result: { err: { message: "Claude refused that code" } } } as never);
       this.signins.delete(personId);
@@ -472,11 +474,15 @@ test("Sign in with Claude on a computer of the team's: its page through one inst
   expect(await member.call<Refused>("claude_signin", { code: "right-code" })).toMatchObject({ refused: { code: "invalid", message: "No Claude sign-in is waiting for a code." } });
 
   const timers = spyOn(globalThis, "setTimeout");
+  devbox.beforePage = () => (clock.at += 590_000);
   expect(await member.call("claude_signin", { machineId: "devbox" })).toMatchObject({ loginUrl: "https://claude.ai/oauth/authorize?code=true" });
   // The machine may install Claude Code before it has a page.
   expect(timers.mock.calls.map(([, ms]) => ms)).toContain(600_000);
   timers.mockRestore();
   expect(devbox.signins.has(MEMBER)).toBe(true);
+  // The code has its ten minutes from the page on, however long that took.
+  clock.at += 20_000;
+  await Promise.all([one.beat(), two.beat()]);
   // A wrong code leaves it waiting there for the right one, which goes to devbox through the instance that doesn't
   // hold its link.
   expect(await (await elsewhere).call<Refused>("claude_signin", { code: "wrong-code" })).toMatchObject({ refused: { message: expect.stringContaining("Claude refused that code") } });
