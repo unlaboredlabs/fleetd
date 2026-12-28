@@ -82,6 +82,18 @@ export async function appBase(service: Service, team: string, repo: string, deps
   throw new GithubError(got.refused, 403);
 }
 
+/**
+ * The commit a base was at, at `ms`, by the history of its pushes, newest first; undefined when that doesn't say.
+ * Not `sure` when the history begins later: whether a push came before its oldest isn't known.
+ */
+export function tipIn(pushes: Push[], ms: number): { tip: string; sure: boolean } | undefined {
+  // The last push before `ms` left the branch there, and the first one after found it there.
+  const before = pushes.findIndex((p) => secs(p.timestamp) < secsOf(ms));
+  if (before < 0 && pushes.length >= PUSH_PAGES * PAGE) return undefined;
+  const tip = before >= 0 ? pushes[before]!.after : pushes.at(-1)?.before;
+  return tip === undefined || tip === NO_COMMIT ? undefined : { tip: tip.toLowerCase(), sure: before >= 0 };
+}
+
 export function baseReads({ github, auth }: At, repo: string): BaseReads {
   const root = `/repos/${encodeURIComponent(ownerOf(repo))}/${encodeURIComponent(nameOf(repo))}`;
   const get = (path: string) => github.rest("GET", `${root}${path}`, { auth, reads: true });
@@ -119,16 +131,6 @@ export function baseReads({ github, auth }: At, repo: string): BaseReads {
     histories.set(base, pushes);
     return pushes;
   };
-  /** The commit `base` was at, at `ms`; undefined when GitHub's history of its pushes doesn't say. */
-  const tipAt = async (base: string, ms: number): Promise<string | undefined> => {
-    const pushes = await pushesOf(base);
-    if (!pushes) return undefined;
-    // Newest first: the last push before `ms` left the branch there, and the first one after found it there.
-    const before = pushes.findIndex((p) => secs(p.timestamp) < secsOf(ms));
-    if (before < 0 && pushes.length >= PUSH_PAGES * PAGE) return undefined;
-    const tip = before >= 0 ? pushes[before]!.after : pushes.at(-1)?.before;
-    return tip === NO_COMMIT ? undefined : tip;
-  };
   return {
     pushes: pushesOf,
     async tip(base) {
@@ -148,9 +150,9 @@ export function baseReads({ github, auth }: At, repo: string): BaseReads {
       if (line) return { commits: line.commits, rewritten: line.rewritten, unsure: line.older };
       // A base never read has no old line whose commits a rewrite could have brought back.
       const rewritten = last !== NO_COMMIT;
-      const from = await tipAt(base, sinceMs);
-      const since = from === undefined ? undefined : await compared(from, head, sinceMs);
-      if (since) return { commits: since.commits, rewritten, unsure: since.older };
+      const from = tipIn((await pushesOf(base)) ?? [], sinceMs);
+      const since = from && (await compared(from.tip, head, sinceMs));
+      if (since) return { commits: since.commits, rewritten, unsure: since.older || !from.sure };
       const commits: Listed[] = [];
       for (let n = 1; commits.length === (n - 1) * PAGE; n++) {
         const more = await get(`/commits?sha=${head}&since=${encodeURIComponent(new Date(sinceMs).toISOString())}&per_page=${PAGE}&page=${n}`);

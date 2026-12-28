@@ -50,7 +50,7 @@ import { redact } from "fleetd/shared/redact";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
 import { jsPrefix } from "fleetd/shared/text";
 import { addJob, append, failure, type Job, type JobHandler, outsideJob, type Service, type Tx } from "../../area.ts";
-import { type BaseReads, NO_COMMIT, type Push } from "../../github/base_reads.ts";
+import { type BaseReads, NO_COMMIT, type Push, tipIn } from "../../github/base_reads.ts";
 import { GithubError, rateLimitedUntil, unanswered } from "../../github/index.ts";
 import { holdLanding, tellLandings, wakeLead } from "../../leads/lead_wakes.ts";
 import * as changes from "../../train/records.ts";
@@ -377,8 +377,14 @@ class Scanner {
     await this.tx((tx) => store.scanOk(tx, this.project));
     const cx = await this.tx((tx) => this.context(tx));
     let last = watch.lastSha;
-    // A watch a failed first read began: git says what is dated since, not where the base was then.
+    // A watch a failed first read began: GitHub's history says where the base was then, git only what is dated since.
     let missing = last === NO_COMMIT;
+    const then = missing ? tipIn((await this.pushes(cx)) ?? [], watch.sinceMs) : undefined;
+    if (then) {
+      const ancestor = await this.git(["merge-base", "--is-ancestor", then.tip, head]);
+      if (!ancestor) return false;
+      if (gitOk(ancestor)) [last, missing] = [then.tip, !then.sure];
+    }
     let read = 0;
     while (read < SCAN_MAX) {
       const listed = await this.newCommits(last, head, watch.sinceMs);
@@ -577,10 +583,9 @@ class Scanner {
     if (cx.repo !== undefined) {
       const repo = cx.repo;
       if (origin.head === undefined || origin.pr === undefined) {
-        cx.pulls ??= (await this.node.mergedPulls(this.service, this.team, repo, this.now() - MERGED_LOOKBACK_MS)) ?? [];
-        let pull = cx.pulls.find((p) => origin.pr === p.number || p.mergeSha?.toLowerCase() === commit.sha);
+        let pull = (await this.pulls(repo, cx)).find((p) => origin.pr === p.number || p.mergeSha?.toLowerCase() === commit.sha);
         // One the message names may have been merged elsewhere, or as another commit.
-        let own = pull?.base === this.scope.base && pull.mergeSha?.toLowerCase() === commit.sha;
+        let own = pull !== undefined && this.mergedAs(pull, commit.sha);
         if (!pull && route === "direct_push") {
           // A rebase merge's earlier commits: the host names only its last one as the merge commit.
           pull = ((await this.node.mergedPullsOf(this.service, this.team, repo, commit.sha)) ?? []).find((p) => p.base === this.scope.base);
@@ -631,10 +636,20 @@ class Scanner {
     return { landing, rewriteKey: rewriteKey(commit), body: commit.body, ...(mergedMs !== undefined ? { mergedMs } : {}) };
   }
 
+  /** The repo's PRs merged lately, asked for once a scan. */
+  private async pulls(repo: string, cx: Context): Promise<MergedPull[]> {
+    return (cx.pulls ??= (await this.node.mergedPulls(this.service, this.team, repo, this.now() - MERGED_LOOKBACK_MS)) ?? []);
+  }
+
+  /** The PR was merged into this base as the commit. */
+  private mergedAs(pull: MergedPull, sha: string): boolean {
+    return pull.base === this.scope.base && pull.mergeSha?.toLowerCase() === sha;
+  }
+
   /**
-   * When the commit reached the base: the claims made later are of work begun since, on a branch used again. Its PR's
-   * merge says it; else, only for a claim it would end that is younger than the commit, GitHub's history of the base's
-   * pushes. Where neither does, when it was made: a claim made after that may be of new work, so it is left alone.
+   * When the commit reached the base, asked only for one that would end a claim: the claims made later are of work begun
+   * since, on a branch used again. Its PR's merge says it, else GitHub's history of the base's pushes. Where neither
+   * does, when it was made: a claim made after that may be of new work, so it is left alone.
    * `lineOf`: the base's first-parent commits from it on. `app`: the base as this scan reads it, which fails when
    * GitHub doesn't answer now. Undefined when the node didn't answer.
    */
@@ -642,9 +657,13 @@ class Scanner {
     // git's and the hosts' times are in whole seconds: to the end of each.
     if (mergedMs !== undefined) return mergedMs + 999;
     const now = this.now();
-    const made = (parseMs(landing.at) ?? 0) + 999;
     const claims = await this.tx((tx) => store.activeIn(tx, this.scope));
-    if (!claims.some((c) => (parseMs(c.createdAt) ?? 0) > made && claimMatch(c, landing, body)?.ends !== undefined)) return now;
+    if (!claims.some((c) => claimMatch(c, landing, body)?.ends !== undefined)) return now;
+    // A message that names its PR and branch had nothing to look up until here.
+    const merged = cx.repo !== undefined && landing.prNumber !== undefined ? (await this.pulls(cx.repo, cx)).find((p) => this.mergedAs(p, landing.sha)) : undefined;
+    const mergedAt = merged && parseMs(merged.mergedAt);
+    if (mergedAt !== undefined) return mergedAt + 999;
+    const made = (parseMs(landing.at) ?? 0) + 999;
     if (cx.pushes === undefined) cx.pushes = (app ? await app.pushes(this.scope.base) : await this.pushes(cx)) ?? null;
     if (!cx.pushes?.length) return made;
     const line = await lineOf();

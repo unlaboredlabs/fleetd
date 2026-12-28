@@ -53,9 +53,10 @@ test("where the base was when its watch began is read from GitHub's history of i
     const got = await reads(all, { pushes, gone }).since("main", last, sha(4), 50_000);
     return [got.commits.length, got.rewritten, got.unsure];
   };
-  // The commit it was at is known by the push before the watch began, or by the first one after it.
+  // The commit it was at is known by the push before the watch began.
   expect(await since([pushed(60, 1, 4), pushed(40, 0, 1)])).toEqual([3, false, false]);
-  expect(await since([pushed(70, 3, 4), pushed(50, 1, 3)])).toEqual([3, false, false]);
+  // A history that begins after the watch did: a push it leaves out may have come before its oldest.
+  expect(await since([pushed(70, 3, 4), pushed(50, 1, 3)])).toEqual([3, false, true]);
   // No history, one that begins with the branch itself, one longer than is read, a refusal, and a commit there no more.
   expect(await since([])).toEqual([3, false, true]);
   expect(await since([pushed(60, 0, 4)])).toEqual([3, false, true]);
