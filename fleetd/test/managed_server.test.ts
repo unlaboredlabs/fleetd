@@ -7,11 +7,12 @@ import { join } from "node:path";
 import { fetched, pinned } from "../src/managed/server/files.ts";
 import { clock as hostClock, room as hostRoom } from "../src/managed/server/host.ts";
 import { keepLink, keptStay, readLine, serverLink } from "../src/managed/server/link.ts";
+import { vmLinks } from "../src/managed/server/vmlink.ts";
 import { FREEZE_WITHIN_MS, HOST_MB, LEAVE_WITHIN_MS, type Room, Server, VM_MB } from "../src/managed/server/server.ts";
 import { PERMIT_MS, type Poolward, poolward, type Report, type Serverward, serverward } from "../src/shared/managed/server.ts";
 import { encode, Reader } from "../src/shared/managed/wire.ts";
 import { type Faults, FakePool, link } from "./fake-managed.ts";
-import { FakeVms } from "./fake-vms.ts";
+import { FakeNets, FakeVms } from "./fake-vms.ts";
 
 const dirs: string[] = [];
 const ends: (() => void)[] = [];
@@ -41,9 +42,12 @@ function rig(stayMs?: number) {
   const time = { now: 5_000_000 };
   const clock = { boot: "this-start", now: () => time.now };
   const vms = new FakeVms();
+  const nets = new FakeNets();
   const room: Room = { memoryMb: 4096, availableMb: 4096, cpus: 4, freeCpus: 3.5, diskGb: 30 };
   const off: string[] = [];
   const log: string[] = [];
+  /** The machines whose own stream to the service is asked for now. */
+  const linked = new Set<string>();
   const pool = new FakePool(clock, stayMs);
   const files = { get: async () => ({ hypervisor: "/hypervisor", kernel: "/kernel", rootImage: "/root", code: "/code" }) };
   /** `stay`: until when it stays, on the rig's clock. A server of our own has no such time. */
@@ -56,6 +60,8 @@ function rig(stayMs?: number) {
       files: () => files.get(),
       disks: { path: async (part) => `/disks/${part}`, spare() {} },
       stay,
+      nets,
+      linked: (_, name) => (linked.add(name), () => void linked.delete(name)),
       powerOff: (why) => off.push(why),
       log: (line) => log.push(line),
     });
@@ -70,7 +76,7 @@ function rig(stayMs?: number) {
   };
   const did = (what: string) => vms.calls.filter((call) => call.startsWith(what)).length;
   const reported = (workspace: string) => pool.last?.vms.find((vm) => vm.workspace === workspace);
-  return { time, vms, room, off, log, pool, files, program, join: join_, did, reported };
+  return { time, vms, nets, linked, room, off, log, pool, files, program, join: join_, did, reported };
 }
 
 test("an order that comes twice, or late, is done once", async () => {
@@ -84,6 +90,11 @@ test("an order that comes twice, or late, is done once", async () => {
   await settle();
   expect(r.did("start")).toBe(1);
   expect(r.reported("w1")).toMatchObject({ state: "ready", memoryMb: 512 });
+  // Its network was there before it started, behind the walls, and its stream is asked for once it is ready.
+  const { name, tap } = r.vms.running[0]!;
+  expect(r.nets.calls.filter((call, i) => i === 0 || call !== "walls")).toEqual(["walls", `up ${name} 0`]);
+  expect(tap).toBe(`tap-${name}`);
+  expect([...r.linked]).toEqual([name]);
   expect(r.pool.current).toBe(false); // Its last report was sent before the repeated runs: it says how far it is.
 
   // The run of number 2 is overtaken by the end of number 2: it comes after it, with the lower count, and does nothing.
@@ -95,6 +106,7 @@ test("an order that comes twice, or late, is done once", async () => {
   expect(r.did("stop")).toBe(1);
   expect(r.vms.running).toEqual([]);
   expect(r.reported("w1")).toBeUndefined();
+  expect([[...r.nets.taps], [...r.linked]]).toEqual([[], []]); // Its tap and its stream went with it.
 
   // Ended is ended: ordered once more under a number that was ended, it is refused, and a second end does nothing.
   late = false;
@@ -174,6 +186,10 @@ test("killed and started again, it takes back what runs by its permit and stops 
   expect(r.vms.calls.filter((call) => call.startsWith("stop")).sort()).toEqual([`stop ${half}`, "stop vnobody"].sort());
   expect(r.did("start")).toBe(0);
   expect(r.vms.running.map((vm) => vm.paused)).toEqual([true]); // w1, frozen at once: its permit ran out meanwhile
+  // The walls are put up again before anything, the stopped ones' taps are gone, and the one taken back is joined again.
+  const w1 = r.vms.running[0]!.name;
+  expect(r.nets.calls.filter((call) => call === "walls").length).toBeGreaterThanOrEqual(2);
+  expect([[...r.nets.taps], [...r.linked].slice(-1)]).toEqual([[w1], [w1]]);
 
   // On its new link it goes on counting where the first stopped, and the pool's answer brings both back.
   const reports: Report[] = [];
@@ -186,6 +202,7 @@ test("killed and started again, it takes back what runs by its permit and stops 
   expect(r.reported("w2")?.state).toBe("ready");
   expect(r.did("start")).toBe(1); // w2 alone
   expect(r.vms.running.length).toBe(2);
+  expect(r.nets.calls.filter((call) => call.startsWith("up ")).map((call) => call.split(" ")[2])).toEqual(["0", "1", "2"]); // each its own network, and never the one just left
 });
 
 test("started again while a stop fails or hangs, it forgets no machine and keeps the permits", async () => {
@@ -493,26 +510,115 @@ test("a rented server stays as long as it is told, then ends its machines and sw
 
 /** The service's end of a real link: what each dial brought and said, and the sockets to answer or cut. */
 function service() {
-  const dials: { authorization: string | null; messages: Poolward[]; closed?: number; socket?: { send(b: Uint8Array): unknown; close(code?: number): void } }[] = [];
-  const at = { refuse: false };
-  const listening = Bun.serve<{ dial: (typeof dials)[number] }, never>({
+  type Socket = { send(b: Uint8Array): number; close(code?: number): void; getBufferedAmount(): number };
+  /** Dials of the server's own link, and of its machines' streams (the address has more behind it). */
+  const dials: { authorization: string | null; messages: Poolward[]; closed?: number; socket?: Socket }[] = [];
+  const streams: { path: string; authorization: string | null; got: Uint8Array[]; closed?: number; socket?: Socket }[] = [];
+  /** `first`: what a machine's stream is sent the moment it opens. */
+  const at: { refuse: boolean; first?: Uint8Array } = { refuse: false };
+  const listening = Bun.serve<{ dial?: (typeof dials)[number]; stream?: (typeof streams)[number] }, never>({
     port: 0,
     hostname: "127.0.0.1",
     fetch(request, server) {
       if (at.refuse) return new Response("no such server", { status: 401 });
-      const dial = { authorization: request.headers.get("authorization"), messages: [] };
-      dials.push(dial);
-      return server.upgrade(request, { data: { dial } }) ? undefined : new Response("", { status: 400 });
+      const path = new URL(request.url).pathname;
+      const authorization = request.headers.get("authorization");
+      const data = path.includes("/vm/") ? { stream: { path, authorization, got: [] } } : { dial: { authorization, messages: [] } };
+      if (data.stream) streams.push(data.stream);
+      else dials.push(data.dial!);
+      return server.upgrade(request, { data }) ? undefined : new Response("", { status: 400 });
     },
     websocket: {
-      open: (ws) => void (ws.data.dial.socket = ws),
-      message: (ws, data) => void ws.data.dial.messages.push(...new Reader(poolward).push(data as unknown as Uint8Array).map((m) => m.message)),
-      close: (ws, code) => void (ws.data.dial.closed = code),
+      open(ws) {
+        (ws.data.dial ?? ws.data.stream)!.socket = ws;
+        if (ws.data.stream && at.first) ws.send(at.first);
+      },
+      message(ws, data) {
+        const bytes = new Uint8Array(data as unknown as Uint8Array);
+        if (ws.data.stream) ws.data.stream.got.push(bytes);
+        else ws.data.dial!.messages.push(...new Reader(poolward).push(bytes).map((m) => m.message));
+      },
+      close: (ws, code) => void ((ws.data.dial ?? ws.data.stream)!.closed = code),
     },
   });
   ends.push(() => listening.stop(true));
-  return { dials, at, url: `ws://127.0.0.1:${listening.port}/pool/link` };
+  return { dials, streams, at, url: `ws://127.0.0.1:${listening.port}/pool/link` };
 }
+
+const size = (chunks: Uint8Array[]): number => chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+
+test("a machine's stream is joined byte for byte, made again after either end drops it, held back by a slow machine, and ended by a refusal", async () => {
+  const { streams, at, url } = service();
+  const path = join(folder(), "run", "link");
+  keepLink(path, readLine(JSON.stringify({ url, server: "s1", secret: "hunter2-hunter2" })), 0);
+  const vms = new FakeVms();
+  vms.plant("vabc");
+  const log: string[] = [];
+  ends.push(vmLinks(path, vms, 2, (line) => log.push(line))({ workspace: "w1", part: 1, number: 3 }, "vabc"));
+  const pair = async (i: number) => {
+    await until(() => streams[i]?.socket && vms.streams[i]);
+    return { service: streams[i]!, machine: vms.streams[i]!.stream };
+  };
+
+  // Dialed with the server's own sign-in to the machine's address, and joined to the port inside it.
+  let { service: there, machine } = await pair(0);
+  expect([there.path, there.authorization, vms.streams[0]!.to]).toEqual(["/pool/link/vm/w1/1/3", "Bearer s1.hunter2-hunter2", "vabc 2"]);
+  const down = new Uint8Array(300_000).map((_, i) => (i * 7) % 256);
+  const up = new Uint8Array(200_000).map((_, i) => (i * 13) % 256);
+  there.socket!.send(down.subarray(0, 1_000));
+  there.socket!.send(down.subarray(1_000));
+  machine.say(up.subarray(0, 150_000));
+  machine.say(up.subarray(150_000));
+  await until(() => size(machine.got) === down.length && size(there.got) === up.length);
+  expect(Buffer.concat(machine.got).equals(down)).toBe(true);
+  expect(Buffer.concat(there.got).equals(up)).toBe(true);
+
+  // The service drops it (a deploy): both halves are made again. What the service says the moment the new one opens,
+  // before the machine's end is there, is the first the machine gets.
+  at.first = Uint8Array.of(1, 2, 3);
+  there.socket!.close(1012);
+  ({ service: there, machine } = await pair(1));
+  at.first = undefined;
+  expect(vms.streams[0]!.stream.closed).toBe(true);
+  there.socket!.send(Uint8Array.of(4));
+  await until(() => size(machine.got) === 4);
+  expect([...Buffer.concat(machine.got)]).toEqual([1, 2, 3, 4]);
+  // Then the machine's end is over: the same.
+  machine.close();
+  ({ service: there, machine } = await pair(2));
+  expect(streams[1]!.closed).toBe(1000);
+
+  // A machine that takes nothing: the service's bytes wait at the service, not here, and none is lost when it goes on.
+  machine.stuck = true;
+  const chunk = new Uint8Array(64 << 10).fill(7);
+  let sent = 0;
+  // It sends until what it sent still waits with it a while later: the sockets between take some more at first.
+  for (;;) {
+    while (sent < 512 && there.socket!.send(chunk) !== -1) sent += 1; // -1: taken, but the other end isn't reading now
+    if (sent === 512) break;
+    sent += 1;
+    await Bun.sleep(200);
+    if (there.socket!.getBufferedAmount() > 0) break;
+  }
+  expect(sent).toBeLessThan(256); // Some 4 MB in all, what the sockets between hold; never the 32 it tried.
+  expect(machine.got.length).toBe(0);
+  expect(there.socket!.getBufferedAmount()).toBeGreaterThan(0);
+  machine.stuck = false;
+  await until(() => size(machine.got) === sent * chunk.length);
+
+  // A refusal of a sign-in that was replaced meanwhile says nothing of the new one: dialed again, with that.
+  keepLink(path, readLine(JSON.stringify({ url, server: "s1", secret: "hunter3-hunter3" })), 0);
+  there.socket!.close(4401);
+  ({ service: there, machine } = await pair(3));
+  expect(there.authorization).toBe("Bearer s1.hunter3-hunter3");
+
+  // "Not this machine any more": nothing is dialed after it.
+  there.socket!.close(4401);
+  await until(() => machine.closed);
+  await Bun.sleep(300);
+  expect(streams.length).toBe(4);
+  expect(log.join("\n")).not.toMatch(/hunter[23]/);
+}, 20_000);
 
 test("the link: its first word is a report, a cut is dialed again, an unreadable message ends it, a refusal is final", async () => {
   const r = rig();
@@ -578,7 +684,7 @@ test("join's line: what is wrong with it is said without it", () => {
 test.skipIf(process.platform !== "linux")("the commands: the secret is in no argument, environment, log or error; killed, it is started again; refused, it switches off", async () => {
   const root = folder();
   const secret = "s3cr3t-of-this-server-0123456789";
-  const { dials, at, url } = service();
+  const { dials, streams, at, url } = service();
   const env = { ...process.env, FAKE_SERVER_ROOT: root };
   const main = join(import.meta.dir, "managed_server_main.ts");
   const run = async (line: string) => {
@@ -609,6 +715,8 @@ test.skipIf(process.platform !== "linux")("the commands: the secret is in no arg
   expect(dials[0]!.authorization).toBe(`Bearer s1.${secret}`);
   dials[0]!.socket!.send(encode({ t: "run", ...W1, report: (dials[0]!.messages[0] as Report).n, order: 1 } satisfies Serverward));
   await until(() => (dials[0]!.messages.at(-1) as Report).vms[0]?.state === "ready");
+  await until(() => streams[0]?.socket); // The ready machine's own stream, with the same sign-in.
+  expect([streams[0]!.path, streams[0]!.authorization]).toEqual(["/pool/link/vm/w1/1/1", `Bearer s1.${secret}`]);
   const kept = join(root, "run/fleetd-server");
   expect(statSync(kept).mode & 0o777).toBe(0o700);
   expect(statSync(join(kept, "link")).mode & 0o777).toBe(0o600);

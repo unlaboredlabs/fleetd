@@ -14,7 +14,9 @@ import { tryLock } from "../../node/flock.ts";
 import { clock, disks, room } from "./host.ts";
 import { FIRST_STAY_MS } from "../../shared/managed/server.ts";
 import { keepLink, keptStay, readLine, serverLink } from "./link.ts";
+import type { Nets } from "./net.ts";
 import { type Options, Server, TICK_MS } from "./server.ts";
+import { vmLinks } from "./vmlink.ts";
 import type { Vms } from "./vms.ts";
 
 /** What differs between a server and a test. */
@@ -26,6 +28,9 @@ export type Parts = {
   /** The user every machine runs as, made when it isn't there. None: the caller's own. */
   user?: () => { uid: number; gid: number };
   vms(dir: string, user?: { uid: number; gid: number }): Vms;
+  nets(user?: { uid: number; gid: number }): Nets;
+  /** The port inside a machine that takes the service's stream. */
+  port: number;
   files(dir: string): Options["files"];
   powerOff(): void;
 };
@@ -78,8 +83,9 @@ export async function cli(argv: string[], parts: Parts): Promise<number> {
         log(`switching the server off: ${why}`);
         parts.powerOff();
       };
+      const vms = parts.vms(join(parts.root, "run/fleetd-vms"), user);
       const server = new Server({
-        vms: parts.vms(join(parts.root, "run/fleetd-vms"), user),
+        vms,
         clock: clock(),
         kept: join(home, "kept"),
         room: room(data),
@@ -87,6 +93,8 @@ export async function cli(argv: string[], parts: Parts): Promise<number> {
         disks: disks(join(data, "disks"), user),
         // A server begins with a time of its own, counted from its start; the line that joined it gives another, or none.
         stay: keptStay(link) === undefined ? FIRST_STAY_MS : keptStay(link)!,
+        nets: parts.nets(user),
+        linked: vmLinks(link, vms, parts.port, log),
         powerOff,
         log,
       });

@@ -3,13 +3,15 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cli } from "../src/managed/server/cli.ts";
-import { FakeVms } from "./fake-vms.ts";
+import { FakeNets, FakeVms } from "./fake-vms.ts";
 
 const root = process.env.FAKE_SERVER_ROOT!;
 cli(process.argv.slice(2), {
   self: [process.execPath, import.meta.path],
   root,
   vms: () => new FakeVms(join(root, "vms.json")),
+  nets: () => new FakeNets(),
+  port: 2,
   files: () => async () => ({ hypervisor: "/hypervisor", kernel: "/kernel", rootImage: "/root", code: "/code" }),
   powerOff: () => writeFileSync(join(root, "off"), ""),
 }).then((code) => process.exit(code));
