@@ -12,7 +12,8 @@
 // marks, a clone running onto it, and a variable an older app sealed to that computer's own key, whose value only it held.
 // The record of work done stays under the machine's id (./forget.ts KEEPS). Its agents still running there end as
 // failed, saying why, for its lead to start again. Its folder and any repo checked out only on the computer stay on that
-// computer's disk; a repo on GitHub is cloned again for the bot there, as for any bot on fleetd's computers.
+// computer's disk; a repo on GitHub is cloned again for the bot there, as for any bot on fleetd's computers, and one on
+// none was copied with its whole Git history before (./bring.ts).
 import type { Task } from "fleetd/contracts";
 import type { Clock } from "fleetd/shared/clock";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
@@ -20,6 +21,7 @@ import { ToolError } from "fleetd/shared/errors";
 import type { Tx } from "../area.ts";
 import { recordActivity } from "../chat/activity.ts";
 import { hasFolderCopy } from "../leads/folders.ts";
+import { historyGet } from "../leads/history.ts";
 import { outsideBotsMoved } from "../plugs.ts";
 import { botFolder, machineTables } from "../plugs/machines.ts";
 import { setupMoved } from "../projects/setups.ts";
@@ -61,9 +63,11 @@ export const STAYS = [
 const BY_KEY = [["requests", "project_key"], ["legacy_asks", "project_key"], ["decisions", "project_key"], ["attachments", "project"]] as const;
 
 /** What a moved bot's Activity entry says when its original machine is removed. `folder`: a bot with no GitHub repo
- * works in a folder of its own, of which fleetd has a saved copy or none; what it lacks is on that computer's disk. */
-export const movedLine = (machine: string, folder?: "saved" | "none") => {
+ * works in a folder of its own, of which fleetd has a saved copy, one with the repo's Git history, or none; what it lacks
+ * is on that computer's disk. */
+export const movedLine = (machine: string, folder?: "history" | "saved" | "none") => {
   const removed = `${machine} was removed from this workspace. This bot carries on elsewhere with its chat`;
+  if (folder === "history") return `${removed}, memory, files and Git history as last saved. Whatever wasn't saved, such as installed packages, stays on ${machine}.`;
   if (folder === "saved") return `${removed}, memory and files as last saved. Whatever wasn't saved, such as the Git history on ${machine}, stays on that computer.`;
   return `${removed} and memory.${folder === "none" ? ` fleetd has no saved copy of its files: they stay on ${machine}.` : ""}`;
 };
@@ -224,6 +228,7 @@ export async function moveBots(tx: Tx, clock: Clock, m: string): Promise<{ proje
  */
 export const sayMoved = async (tx: Tx, clock: Clock, m: string, projectId: string) => {
   const ownFolder = (await hostRepo(tx, { machineId: RUNNER_ID, projectId })) === undefined;
-  const text = movedLine(m, ownFolder ? ((await hasFolderCopy(tx, projectId)) ? "saved" : "none") : undefined);
+  const saved = async () => (!(await hasFolderCopy(tx, projectId)) ? "none" : (await historyGet(tx, projectId)) ? "history" : "saved");
+  const text = movedLine(m, ownFolder ? await saved() : undefined);
   return recordActivity(tx, clock, { machineId: RUNNER_ID, projectId }, { kind: "lead", label: `${m} removed from workspace`, detail: text, text, source: `machines:moved:${m}:${clock.now()}` }).then((r) => r.message);
 };

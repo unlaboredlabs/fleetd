@@ -469,8 +469,8 @@ export type SessionCall =
   | { op: "history_copy"; projectId: ProjectId; maxBytes: number; tips?: string; offset?: number; sha256?: string }
   /**
    * Puts such a bundle back as the `.git` of the folder at `path`, whose files are there already, in pieces as
-   * `folder_restore`. Answers whether the folder has a `.git`: it then keeps its own, and nothing more is to be sent. A
-   * call with no bytes and `more` only asks. Only nodes listing CAP_GIT_HISTORY take it.
+   * `folder_restore`, or into the repo that folder has. Answers whether its repo has this history: nothing more is to be
+   * sent then. A call with no bytes and `more` only asks. Only nodes listing CAP_GIT_HISTORY take it.
    */
   | { op: "history_restore"; projectId: ProjectId; path: string; offset: number; sha256: string; dataB64: string; more: boolean };
 

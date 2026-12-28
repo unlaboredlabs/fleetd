@@ -10,27 +10,26 @@
 // entries with `inner: "."`).
 import { slugOr } from "fleetd/hub/projects/adding";
 import { cloneUrl, githubRepoOfKey } from "fleetd/shared/git_host";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import type { ProjectRef } from "fleetd/contracts";
+import { ToolError } from "fleetd/shared/errors";
 import { FOLDER_COPY_MAX_BYTES, FOLDER_COPY_PIECE } from "fleetd/shared/folder_copy";
-import { CAP_FOLDER_COPY, CAP_FOLDER_MAKE, CAP_FOLDER_RESTORE, CAP_REPOS } from "fleetd/shared/node_link";
+import { CAP_FOLDER_COPY, CAP_FOLDER_MAKE, CAP_FOLDER_RESTORE, CAP_GIT_HISTORY, CAP_REPOS } from "fleetd/shared/node_link";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
 import type { SessionCall } from "fleetd/shared/sessions";
 import { failure, type Job, outsideJob, type Service, type Tx } from "../area.ts";
 import { objects } from "../artifacts/objects.ts";
 import { machineLink } from "../link/area.ts";
 import { cloneCall, CLONE_TIMEOUT_MS, SCAN_TIMEOUT_MS } from "../projects/discover.ts";
+import { stillKept } from "../projects/erase.ts";
 import { projectGet, repos } from "../projects/store.ts";
 import { executors, READ_TIMEOUT_MS } from "../tasks/executor/index.ts";
-import { open, seal } from "../vault/team_keys.ts";
-import { botAt, KEEP, sweep } from "./folder_copies.ts";
+import { botAt, folderPieces, genOf, KEEP, sweep, takePieces } from "./folder_copies.ts";
+import { historyGet, restoreHistory } from "./history.ts";
 import { leadGet, threadOf } from "./lead_wakes.ts";
 import { hasFallbackPlace } from "./place.ts";
 
 export const FOLDER_COPY_JOB = "leads.folder_copy";
-
-/** Maximum chunks accepted in a single folder_copy pull (128 MiB / 4 MiB = 32; cap with margin). */
-const MAX_CHUNKS = 64;
 
 /** Where own-machine no-repo folder copies are stored in object storage and `hosted_copies`. */
 export const botFolderAt = (projectId: string) => [...botAt(projectId), "folder"] as const;
@@ -84,22 +83,17 @@ export async function newestFolderCopies(service: Service, team: string, project
   return out.sort((a, b) => b.packedMs - a.packedMs);
 }
 
+/** The checksum of the newest copy kept off a computer of the team's. */
+export async function heldFolder(tx: Tx, projectId: string): Promise<string | undefined> {
+  const [row] = await tx<{ copies: StoredFolderCopy[] }[]>`select copies from hosted_copies where at = ${botFolderAt(projectId).join("/")}`;
+  return row?.copies?.[0]?.sha256;
+}
+
 /** Whether `projectId` has any kept tar folder copy in object storage (from either an own machine or fleetd's computers). */
 export async function hasFolderCopy(tx: Tx, projectId: string): Promise<boolean> {
   const rows = await tx<{ copies: StoredFolderCopy[] }[]>`
     select copies from hosted_copies where at in (${botAt(projectId).join("/")}, ${botFolderAt(projectId).join("/")})`;
   return rows.some((r) => (r.copies ?? []).some((c) => c.kind === "tar"));
-}
-
-/** Decompressed raw tar pieces of `copy`, opened with the team's key. Throws if any piece is missing or unreadable. */
-export async function* folderPieces(service: Service, team: string, copy: RankedFolderCopy): AsyncGenerator<Uint8Array> {
-  const store = objects(service, team);
-  for (let i = 0; i < copy.parts; i++) {
-    const sealed = await store.get([...copy.at, "f", copy.gen, String(i)]);
-    const zipped = sealed && (await service.db.transaction(team, (tx) => open({ tx, service }, sealed)));
-    if (!zipped) throw new Error(`folder copy piece ${i + 1} of ${copy.parts} is missing or unreadable`);
-    yield await Bun.zstdDecompress(zipped);
-  }
 }
 
 /** Sends a `folder_copy` or `folder_restore` wire call to an own machine. */
@@ -123,80 +117,47 @@ export const folderCopyJob = outsideJob(
       if (await hasGitHubRepo(tx, r)) return undefined;
       const link = await machineLink(tx, on);
       if (!link?.linked || !link.capabilities.includes(CAP_FOLDER_COPY)) return undefined;
-      const at = botFolderAt(r.projectId).join("/");
-      const [row] = await tx<{ copies: StoredFolderCopy[] }[]>`select copies from hosted_copies where at = ${at}`;
-      return { on, prevSha256: row?.copies?.[0]?.sha256, prevPackedMs: row?.copies?.[0]?.packedMs ?? 0 };
+      return { on, prevSha256: await heldFolder(tx, r.projectId) };
     });
     if (!ready) return;
-    await pullFolder(service, team, r, ready.on, ready.prevSha256);
+    await pullFolder(service, team, r, ready.on, ready.prevSha256).catch((error) =>
+      console.warn(`leads: ${team}: the bot folder of ${r.projectId} on ${ready.on} wasn't copied: ${failure(error)}`),
+    );
   },
   { key: (job) => `${FOLDER_COPY_JOB}:${(job.data as { projectRef: ProjectRef }).projectRef.machineId}/${(job.data as { projectRef: ProjectRef }).projectRef.projectId}` },
 );
 
-async function pullFolder(service: Service, team: string, r: ProjectRef, on: string, prevSha256: string | undefined): Promise<void> {
+/** The bot's folder on `on`, kept as its newest copy; nothing moves when it is the one of `prevSha256`. Throws why it couldn't be. */
+export async function pullFolder(service: Service, team: string, r: ProjectRef, on: string, prevSha256: string | undefined): Promise<void> {
   const at = botFolderAt(r.projectId);
   const atKey = at.join("/");
   const packedMs = service.clock.now();
-  const gen = `${packedMs.toString(36)}-${randomBytes(4).toString("hex")}`;
-  const store = objects(service, team);
-  const whole = createHash("sha256");
-  let offset = 0;
-  let parts = 0;
-  let expectedSize = 0;
-  let expectedSha = "";
-  let wroteAny = false;
-  try {
-    for (let n = 0; n < MAX_CHUNKS; n++) {
-      const reply = (await callFolderOp(
-        service,
-        team,
-        on,
-        "read",
-        // A piece after the first names the archive it continues (the first answer's sha256): the node goes on from
-        // `offset` only for that archive, and starts over from 0 for a call without it (fleetd's `folderCopyPiece`).
-        offset === 0 ? { op: "folder_copy", projectId: r.projectId, ...(prevSha256 ? { sha256: prevSha256 } : {}) } : { op: "folder_copy", projectId: r.projectId, offset, sha256: expectedSha },
-        READ_TIMEOUT_MS,
-      )) as FolderCopyReply | undefined;
-      if (!reply || reply.kind !== "folder_copy") return;
-      expectedSize = reply.size;
-      expectedSha = reply.sha256;
-      const chunk = reply.dataB64 ? Buffer.from(reply.dataB64, "base64") : new Uint8Array(0);
-      // Unchanged folder: node matched prevSha256 and skipped transfer.
-      if (offset === 0 && chunk.length === 0 && !reply.more && prevSha256 !== undefined && reply.sha256 === prevSha256) return;
-      if (reply.offset !== offset) throw new Error(`folder_copy answered from offset ${reply.offset}, expected ${offset}`);
-      if (chunk.length > 0) {
-        whole.update(chunk);
-        const zipped = await Bun.zstdCompress(chunk);
-        const sealed = await service.db.transaction(team, (tx) => seal({ tx, service }, zipped));
-        await store.put([...at, "f", gen, String(parts)], sealed);
-        wroteAny = true;
-        parts += 1;
-        offset += chunk.length;
-      }
-      if (!reply.more) break;
-    }
-    if (offset !== expectedSize || whole.digest("hex") !== expectedSha) {
-      throw new Error(`folder_copy mismatch (${offset} of ${expectedSize} bytes)`);
-    }
-    const copy: StoredFolderCopy = { gen, packedMs, kind: "tar", inner: ".", parts, bytes: expectedSize, sha256: expectedSha };
-    const copies = await service.db.transaction(team, async (tx) => {
-      const [row] = await tx<{ copies: StoredFolderCopy[] }[]>`select copies from hosted_copies where at = ${atKey} for update`;
-      const now = row?.copies ?? [];
-      if (now[0] && now[0].packedMs > copy.packedMs) return undefined;
-      if (now[0]?.sha256 === copy.sha256 && now[0].bytes === copy.bytes) return undefined;
-      const next = [copy, ...now.filter((c) => c.gen !== copy.gen)].slice(0, KEEP);
-      await tx`insert into hosted_copies (at, copies) values (${atKey}, ${next}) on conflict (team_id, at) do update set copies = excluded.copies`;
-      return next;
-    });
-    if (!copies) {
-      if (wroteAny) await store.deleteUnder([...at, "f", gen]).catch(() => 0);
-      return;
-    }
-    await sweep(service, team, at, copies, "leads");
-  } catch (error) {
-    if (wroteAny) await store.deleteUnder([...at, "f", gen]).catch(() => 0);
-    console.warn(`leads: ${team}: the bot folder of ${r.projectId} on ${on} wasn't copied: ${failure(error)}`);
-  }
+  const gen = genOf(packedMs);
+  const ask = async (from: { offset?: number; sha256?: string }) => {
+    const reply = (await callFolderOp(service, team, on, "read", { op: "folder_copy", projectId: r.projectId, ...from }, READ_TIMEOUT_MS)) as FolderCopyReply;
+    if (reply.kind !== "folder_copy") throw new Error(`${on} answered ${reply.kind} for folder_copy`);
+    return reply;
+  };
+  const first = await ask(prevSha256 ? { sha256: prevSha256 } : {});
+  // Unchanged folder: node matched prevSha256 and skipped transfer.
+  if (first.dataB64 === "" && !first.more && prevSha256 !== undefined && first.sha256 === prevSha256) return;
+  if (first.size > FOLDER_COPY_MAX_BYTES) throw new Error(`the folder's copy is ${first.size} bytes, more than a computer takes back`);
+  // A piece after the first names the archive it continues (the first answer's sha256): the node goes on from
+  // `offset` only for that archive, and starts over from 0 for a call without it (fleetd's `folderCopyPiece`).
+  const parts = await takePieces(service, team, at, gen, first, (offset, sha256) => ask({ offset, sha256 }));
+  const copy: StoredFolderCopy = { gen, packedMs, kind: "tar", inner: ".", parts, bytes: first.size, sha256: first.sha256 };
+  const copies = await service.db.transaction(team, async (tx) => {
+    if (!(await stillKept(tx, r))) return undefined;
+    const [row] = await tx<{ copies: StoredFolderCopy[] }[]>`select copies from hosted_copies where at = ${atKey} for update`;
+    const now = row?.copies ?? [];
+    if (now[0] && now[0].packedMs > copy.packedMs) return undefined;
+    if (now[0]?.sha256 === copy.sha256 && now[0].bytes === copy.bytes) return undefined;
+    const next = [copy, ...now.filter((c) => c.gen !== copy.gen)].slice(0, KEEP);
+    await tx`insert into hosted_copies (at, copies) values (${atKey}, ${next}) on conflict (team_id, at) do update set copies = excluded.copies`;
+    return next;
+  });
+  if (copies) await sweep(service, team, at, copies, "leads");
+  else await objects(service, team).deleteUnder([...at, "f", gen]).catch(() => 0);
 }
 
 const BLOCK = 512;
@@ -371,6 +332,7 @@ export async function ensureOnOwnMachine(
       workspaceRoot: project.workspaceRoot,
       caps: link.capabilities,
       botRepos,
+      history: await historyGet(tx, r.projectId),
       existing: existing ? { workspaceRoot: existing.workspace_root, updatedMs: Number(existing.updated_ms) } : undefined,
       existingExtras: new Map(checkouts.filter((c) => c.repo_name !== "").map((c) => [c.repo_name, c.workspace_root])),
     };
@@ -390,6 +352,11 @@ export async function ensureOnOwnMachine(
       }
     }
     return undefined;
+  }
+
+  const history = ownSlug ? undefined : info.history;
+  if (history && !info.caps.includes(CAP_GIT_HISTORY)) {
+    throw new ToolError("invalid", `fleetd on ${on} is too old to put ${info.title}'s Git history back.`, `Update fleetd on ${on}, then try again.`);
   }
 
   // Node doesn't advertise repo/folder setup capabilities (e.g. minimal unit test fake node): let launch proceed directly.
@@ -452,9 +419,10 @@ export async function ensureOnOwnMachine(
     const newest = (await newestFolderCopies(service, team, r.projectId))[0];
     if (!newest) {
       nextUpdatedMs = Math.max(lastUpdatedMs, service.clock.now());
-    } else if (lastUpdatedMs === 0 || (opts.refreshFolder && newest.packedMs > lastUpdatedMs)) {
+    } else if (lastUpdatedMs === 0 || ((opts.refreshFolder || (history && history.packedMs > lastUpdatedMs)) && newest.packedMs > lastUpdatedMs)) {
       await opts.allowed?.();
-      const outcome = await restoreFolderToNode(service, team, r.projectId, on, dest, opts.newestOnly);
+      // A `.git` made on fleetd's computers comes only into a new folder, where the kept history goes into it below.
+      const outcome = await restoreFolderToNode(service, team, r.projectId, on, dest, opts.newestOnly, history !== undefined && lastUpdatedMs > 0);
       if (outcome === "restored") {
         nextUpdatedMs = Math.max(service.clock.now(), newest.packedMs);
       } else if (outcome === "failed" && info.caps.includes(CAP_FOLDER_RESTORE)) {
@@ -464,6 +432,17 @@ export async function ensureOnOwnMachine(
     }
   } else if (lastUpdatedMs === 0) {
     nextUpdatedMs = service.clock.now();
+  }
+
+  // Its whole Git history, kept when the computer it was on left the team (./history.ts).
+  if (history) await restoreHistory(service, team, r.projectId, history, on, dest, opts.allowed);
+
+  // Before anything else can fail: a try after this one never puts the files' `.git` over the one the history is in.
+  if (nextUpdatedMs !== lastUpdatedMs) {
+    await service.db.transaction(team, (tx) =>
+      tx`update project_checkouts set updated_ms = ${nextUpdatedMs}
+        where bot_machine_id = ${r.machineId} and bot_project_id = ${r.projectId} and run_machine_id = ${on} and repo_name = ''`,
+    );
   }
 
   // Always run `project_upsert` idempotently so retries after a transient `project_upsert` failure complete registration.
@@ -504,13 +483,6 @@ export async function ensureOnOwnMachine(
         READ_TIMEOUT_MS,
       );
     }
-  }
-
-  if (nextUpdatedMs !== lastUpdatedMs) {
-    await service.db.transaction(team, (tx) =>
-      tx`update project_checkouts set updated_ms = ${nextUpdatedMs}
-        where bot_machine_id = ${r.machineId} and bot_project_id = ${r.projectId} and run_machine_id = ${on} and repo_name = ''`,
-    );
   }
 
   return dest;
