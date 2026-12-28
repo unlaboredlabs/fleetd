@@ -40,7 +40,7 @@ export const dur = {
 } as const;
 
 /** --row-rise. */
-const rise = { row: 3 } as const;
+export const rise = { row: 3 } as const;
 
 /** A reply's bubbles enter a step apart, up to this many: a long one doesn't keep you waiting for its last. */
 const MAX_STEP = 5;

@@ -61,6 +61,7 @@ import { Session } from "./src/session";
 import type { Key, State } from "./src/store";
 import { onHome, openChatKey, splitOf } from "./src/split";
 import { devicesStack, tapGoesNowhere, tappedStack } from "./src/tapped";
+import { intoField, refusalWords } from "./src/screens/inbox/takeBack";
 import { searchColors } from "./src/ui/searchColors";
 import { navigationTheme, type, useTheme, type Palette } from "./src/theme";
 import { appShown } from "./src/ui/beingLife";
@@ -68,7 +69,7 @@ import { haptics } from "./src/ui/haptics";
 import { BesideContext, PaneSide, PaneWidth, useBeside, useStrip, type Beside } from "./src/ui/pane";
 import { Caught, caught } from "./src/ui/Caught";
 import { coveredRoom as covered, coveredStripRoom } from "./src/ui/Covered";
-import { sheetRoom, stripRoom, useStripBars } from "./src/ui/StripRoom";
+import { ownRoom, sheetRoom, stripRoom, useStripBars } from "./src/ui/StripRoom";
 import { SwipeGroup, useSwipeGroup } from "./src/ui/SwipeRow";
 import { forgetPaired, forgetPush, loadAccount, loadHubs, loadPaired, loadPairedSync, pairWith, saveAccount, saveHubs, withShown } from "./src/vault";
 
@@ -641,6 +642,17 @@ function Hub({ paired, hubs, account, onForget, onRefused, onShow, onSignedIn, o
   // This phone's build goes to the workspace with each link, and again once fleetd.sh says it takes no more updates, so
   // the lead and agents see which build and update it runs (people_list). A workspace from before the tool has none.
   const behind = useNewBuild().newest;
+  // An inbox answer the hub didn't take: its words are back in its question's field.
+  useEffect(
+    () =>
+      session.onInboxRefused((key, what) => {
+        haptics.warning();
+        const { title, message, back } = refusalWords(what);
+        if (back !== undefined) intoField(key, back.id, back.text);
+        Alert.alert(title, message);
+      }),
+    [session],
+  );
   useEffect(() => {
     const report = () => void session.call("app_build_report", { app: thisBuild() }).catch(() => undefined);
     if (session.state.hub.phase === "live") report();
@@ -868,6 +880,9 @@ function Root() {
                   ...(wide ? { animation: "none" as const, ...(besideList(navigation.getState().routes, route.key) ? { gestureEnabled: false, headerBackVisible: false } : {}) } : {}),
                 })}
               />
+              {/* What waits in a chat, over it, and one question of it: the chat's own bar, strip and room (screens/inbox). */}
+              <RootStack.Screen name="Inbox" getComponent={() => (require("./src/screens/inbox/Inbox") as typeof import("./src/screens/inbox/Inbox")).Inbox} layout={ownRoom} options={{ ...chatScreenOptions(t), title: "Inbox" }} />
+              <RootStack.Screen name="InboxQuestion" getComponent={() => (require("./src/screens/inbox/Question") as typeof import("./src/screens/inbox/Question")).InboxQuestion} layout={ownRoom} options={{ ...chatScreenOptions(t), title: "" }} />
               <RootStack.Screen name="Screen" getComponent={() => (require("./src/screens/Screen") as typeof import("./src/screens/Screen")).Screen} getId={({ params }) => params.sessionId} options={{ headerShown: false, presentation: "fullScreenModal", gestureEnabled: false, contentStyle: { backgroundColor: t.dark ? "#000000" : t.grouped } }} />
               <RootStack.Screen name="ScreenList" getComponent={() => (require("./src/screens/ScreenList") as typeof import("./src/screens/ScreenList")).ScreenList} layout={sheetRoom} options={{ ...sheet(t, "Screens"), headerLargeTitleEnabled: false }} />
               <RootStack.Screen name="Phone" getComponent={() => (require("./src/screens/Phone") as typeof import("./src/screens/Phone")).Phone} layout={sheetRoom} options={{ ...sheet(t, "Phone"), headerLargeTitleEnabled: false }} />

@@ -4,7 +4,7 @@
 // goes with the next live link, so it reaches the bot once. The rules both apps share (the order, what opens next, how
 // long things stay) are the desktop's (shared/inbox.ts). Pure over the calls it is given, so it is unit-tested; the
 // session holds one and keeps its state among the rest (store.ts). Nothing here runs while the switch is off.
-import { INBOX_UNDO_MS, inboxFailed, inboxList, inboxWaits, type AttachmentRef, type ChatMessage, type HubEvent, type InboxItem, type InboxLike, type ProjectRef, type ToolInput } from "./desktop";
+import { INBOX_UNDO_MS, inboxDated, inboxFailed, inboxList, inboxWaits, type AttachmentRef, type ChatMessage, type HubEvent, type InboxItem, type InboxLike, type ProjectRef, type ToolInput } from "./desktop";
 import type { Typed } from "./hub/client";
 import { keyOf, refOf, type Key } from "./projectKey";
 
@@ -92,6 +92,13 @@ export const inboxOf = (inbox: InboxState | undefined, key: Key): readonly Inbox
 export const inboxRows = (entries: readonly InboxEntry[]): readonly InboxEntry[] => inboxList(entries);
 
 export { inboxFailed, inboxWaits };
+
+/** A row's date, only once a day has passed: "Yesterday", then "21 Dec". */
+export const inboxDay = (at: string, now: Date, locale?: string): string | undefined => {
+  if (!inboxDated(at, now)) return undefined;
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  return inboxDated(at, yesterday) ? new Date(at).toLocaleDateString(locale, { day: "numeric", month: "short" }) : "Yesterday";
+};
 
 /** A question's bubble in the chat, as the inbox knows it: by its message and part. */
 export const inboxAt = (entries: readonly InboxEntry[], messageId: string, part: number): InboxEntry | undefined =>

@@ -21,8 +21,8 @@
 import * as Clipboard from "expo-clipboard";
 import { LinearGradient } from "expo-linear-gradient";
 import { useIsFocused, useNavigation, type NavigationProp } from "@react-navigation/native";
-import type { NativeStackNavigationOptions, NativeStackScreenProps } from "@react-navigation/native-stack";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type ComponentRef } from "react";
+import type { NativeStackScreenProps } from "@react-navigation/native-stack";
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type ComponentRef } from "react";
 import { ActionSheetIOS, ActivityIndicator, Alert, AppState, FlatList, Keyboard, Linking, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View, type HostInstance, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent, type ListViewToken, type ViewStyle } from "react-native";
 import { KeyboardChatScrollView, KeyboardEvents, useReanimatedKeyboardAnimation } from "react-native-keyboard-controller";
 import { dockShift } from "../ui/dockShift";
@@ -59,6 +59,7 @@ import { useBot, useJustDone } from "../ui/botState";
 import { bubble as metrics, jumbo, threadLeast } from "../bubble";
 import { Bubble, Jumbo } from "../ui/Bubble";
 import { Button } from "../ui/Button";
+import { BAR, BAR_TOP_BARE, ChatBar, stripBar, TrayButton, type BarInbox } from "../ui/ChatBar";
 import { ConnectButton } from "../ui/ConnectButton";
 import { OpenModels, useEndsStop } from "../ui/OpenModels";
 import { DismissAsk } from "../ui/DismissAsk";
@@ -96,7 +97,13 @@ import type { VaultImportCard } from "./vault/types";
 import { artifactsShown, linkTarget, type ReportsState } from "./artifacts/model";
 import { ScreenRow, ScreensLive } from "./ScreenCards";
 import { PIN_ROOM, PinCapsuleView, PinnedSheet } from "./PinnedMessages";
-import { Symbol, useRead } from "./manage/parts";
+import { AskCard, type AskState } from "./inbox/AskCard";
+import { answerOf, answersIn, askedIn, askKey, InboxChat, sameMap, splitAsk, withoutAnswers, type InboxThread } from "./inbox/chat";
+import { takeBack } from "./inbox/takeBack";
+import { inboxCount, questionTail } from "../desktop";
+import { inboxOf, inboxWaits } from "../inbox";
+import { infoOptions } from "./manage";
+import { useRead } from "./manage/parts";
 import type { SkillSaved } from "./manage/skillsModel";
 import { setupLine } from "./setupChanged";
 import { SetupChangedLine } from "./SetupChangedLine";
@@ -112,14 +119,6 @@ import { perfMark, perfOn } from "../openPerf";
 import { PrCard } from "./pr/PrCard";
 import { ReportBlock } from "../ui/report/ReportBlock";
 
-/** The bar's height under the status bar, and its glass buttons', as iOS 26's own (Messages' are 44). */
-const BAR = 54;
-const BAR_BUTTON = 44;
-/**
- * Where the bar stands on a window with no top inset (the iPhone Duo unfolded): its buttons' middle 48 pt down, as the
- * native bars' there (measured).
- */
-const BAR_TOP_BARE = 26;
 /** How long the keyboard takes up, for a field tapped with it up already or coming. */
 const TYPED_MS = 400;
 /**
@@ -137,7 +136,7 @@ const INITIAL_ROWS = 8;
  * What a chat's thread does that its rows need: replies, the image viewer, jumping to a message, who wrote one. The
  * same object for as long as the chat is open, so rows that didn't change don't draw again.
  */
-interface ThreadActions {
+export interface ThreadActions {
   /** Nobody can write to it (archived or deleted): its questions take no answer. */
   readonly closed: boolean;
   readonly reply: (target: { readonly id: string; readonly part: number; readonly who: string; readonly quote: string }) => void;
@@ -229,7 +228,11 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   // A window still reading the page around its message isn't drawn: the chat stays as it was until the page comes.
   const opening = slice?.opening;
   const win = shownWindow(opening);
-  const items = useMemo(() => (win === undefined ? chatItems(chat, sends ?? []) : chatItems(windowChat(win), [])), [chat, sends, win]);
+  const said = useMemo(() => (win === undefined ? chatItems(chat, sends ?? []) : chatItems(windowChat(win), [])), [chat, sends, win]);
+  // With the inbox on (Settings, Experimental), a question here is its card and holds its answer: the answer's own
+  // message stays out of the thread. Off, the thread is as it always was.
+  const inboxOn = useHubSelect((s) => s.inbox?.on === true) === true;
+  const items = useMemo(() => (inboxOn ? withoutAnswers(said) : said), [inboxOn, said]);
   // A window closed from here (back to the newest, a send, a jump), as against one that joined the chat as it was read on.
   const closing = useRef(false);
   const closeWindow = useCallback(() => {
@@ -387,6 +390,12 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
     return () => clearTimeout(timer);
   }, [gone, navigation]);
 
+  // What waits for you here: its count beside Info, nothing while nothing does.
+  const waiting = useHubSelect((s) => inboxOf(s.inbox, chatKey));
+  const inboxThread = useInboxThread(inboxOn, said, waiting);
+  const waitCount = putAway || waiting === undefined ? 0 : inboxCount(waiting);
+  const barInbox = useMemo((): BarInbox | undefined => (waitCount === 0 ? undefined : { count: waitCount, open: () => navigation.navigate("Inbox", { key: chatKey }) }), [waitCount, navigation, chatKey]);
+
   const link = linkStatus(hub);
   // "Connecting…", "Updating…" while the hub restarts for an update, or nothing for a restart's first seconds (hubWord.ts).
   const linkWord = useHubWord().word;
@@ -408,8 +417,8 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   // with Messages' chevron, as Messages' does there.
   useLayoutEffect(() => {
     if (Platform.OS !== "ios") return;
-    navigation.setOptions(inStrip ? stripBar(t, () => <ChatTitle chatKey={chatKey} picture={project} bot={bot} title={title} status={status} busy={busy} onStop={titleStop} strip={strip} more={wide} onPress={openInfo} />, wide ? undefined : openInfo) : { headerShown: false });
-  }, [navigation, chatKey, inStrip, stripLeft, stripRight, t, title, status, busy, project?.avatar, bot, openInfo, wide, titleStop]);
+    navigation.setOptions(inStrip ? stripBar(t, () => <ChatTitle chatKey={chatKey} picture={project} bot={bot} title={title} status={status} busy={busy} onStop={titleStop} strip={strip} more={wide} onPress={openInfo} />, wide ? undefined : openInfo, barInbox) : { headerShown: false });
+  }, [navigation, chatKey, inStrip, stripLeft, stripRight, t, title, status, busy, project?.avatar, bot, openInfo, wide, titleStop, barInbox]);
   // Android's stack draws the bar.
   useEffect(() => {
     if (Platform.OS === "ios") return;
@@ -419,6 +428,24 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
     });
     // A picture set or removed (here or on another device) draws the header again: its id is all that changes.
   }, [navigation, chatKey, title, status, busy, project?.avatar, bot, openInfo, titleStop]);
+  // The inbox's button before Info there, for as long as something waits; Info alone (App.tsx) otherwise.
+  const trayed = useRef(false);
+  useLayoutEffect(() => {
+    if (Platform.OS === "ios" || (barInbox === undefined && !trayed.current)) return;
+    trayed.current = barInbox !== undefined;
+    const { headerRight: info } = infoOptions(t, openInfo);
+    navigation.setOptions({
+      headerRight: (props) =>
+        barInbox === undefined ? (
+          info?.(props)
+        ) : (
+          <View style={styles.androidRight}>
+            <TrayButton inbox={barInbox} color={t.label} style={styles.androidTray} />
+            {info?.(props)}
+          </View>
+        ),
+    });
+  }, [navigation, barInbox, openInfo, t]);
 
   const list = useRef<FlatList<ThreadRow>>(null);
   const [composerHeight, setComposerHeight] = useState(60);
@@ -847,31 +874,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
         return p !== undefined && me !== undefined && p.personId !== me ? p.name : "You";
       },
       answer: (text, target) => now.current.send(text, [], { ...target, quote: "" }),
-      openSkill: (name) => {
-        haptics.tap();
-        // Its Info screen under it, with its key: `initial: false` would make one without.
-        const key = now.current.chatKey;
-        navigation.navigate("ChatInfo", { state: { index: 1, routes: [{ name: "Info", params: { key } }, { name: "Skill", params: { key, origin: "project", name } }] } });
-      },
-      openArtifact: (name, version, other) => {
-        haptics.tap();
-        const key = other ?? now.current.chatKey;
-        navigation.navigate("ChatInfo", { state: { index: 1, routes: [{ name: "Info", params: { key } }, { name: "Artifact", params: { key, name, version } }] } });
-      },
-      openPr: (repo, number, title) => {
-        haptics.tap();
-        const key = now.current.chatKey;
-        navigation.navigate("ChatInfo", { state: { index: 1, routes: [{ name: "Info", params: { key } }, { name: "Pr", params: { key, repo, number, title } }] } });
-      },
-      openInfo: () => {
-        haptics.tap();
-        navigation.navigate("ChatInfo", { screen: "Info", params: { key: now.current.chatKey } });
-      },
-      openMemory: () => {
-        haptics.tap();
-        const key = now.current.chatKey;
-        navigation.navigate("ChatInfo", { state: { index: 1, routes: [{ name: "Info", params: { key } }, { name: "Memory", params: { key } }] } });
-      },
+      ...infoOpeners(navigation, () => now.current.chatKey),
       dismiss:
         canDismiss && !putAway
           ? (messageId, part) =>
@@ -1067,6 +1070,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
           <ArtifactLinks.Provider value={openLink}>
            <ReportsList.Provider value={reportsList}>
             <Typing.Provider value={onTyping}>
+            <InboxChat.Provider value={inboxThread}>
             <Animated.FlatList
               ref={list}
               inverted
@@ -1122,6 +1126,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
               ListFooterComponent={listFooter}
               renderItem={renderRow}
             />
+            </InboxChat.Provider>
             </Typing.Provider>
            </ReportsList.Provider>
           </ArtifactLinks.Provider>
@@ -1136,7 +1141,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
             fallback={<LinearGradient pointerEvents="none" colors={topFade.colors} locations={topFade.locations} style={[styles.topFade, { height: topFade.height }]} />}
           >
             {inStrip ? null : (
-              <ChatBar top={barTop} onBack={goBack} onInfo={openInfo}>
+              <ChatBar top={barTop} onBack={goBack} onInfo={openInfo} inbox={barInbox}>
                 <ChatTitle chatKey={chatKey} picture={project} bot={bot} title={title} status={status} busy={busy} onStop={titleStop} onPress={openInfo} />
               </ChatBar>
             )}
@@ -1232,6 +1237,47 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   );
 }
 
+/** What a thread's cards and lines open over its Info screen, which is under each with its key: `initial: false` would make one without. */
+export const infoOpeners = (navigation: Pick<NavigationProp<RootParams>, "navigate">, keyNow: () => Key): Pick<ThreadActions, "openSkill" | "openArtifact" | "openPr" | "openInfo" | "openMemory"> => ({
+  openSkill: (name) => {
+    haptics.tap();
+    const key = keyNow();
+    navigation.navigate("ChatInfo", { state: { index: 1, routes: [{ name: "Info", params: { key } }, { name: "Skill", params: { key, origin: "project", name } }] } });
+  },
+  openArtifact: (name, version, other) => {
+    haptics.tap();
+    const key = other ?? keyNow();
+    navigation.navigate("ChatInfo", { state: { index: 1, routes: [{ name: "Info", params: { key } }, { name: "Artifact", params: { key, name, version } }] } });
+  },
+  openPr: (repo, number, title) => {
+    haptics.tap();
+    const key = keyNow();
+    navigation.navigate("ChatInfo", { state: { index: 1, routes: [{ name: "Info", params: { key } }, { name: "Pr", params: { key, repo, number, title } }] } });
+  },
+  openInfo: () => {
+    haptics.tap();
+    navigation.navigate("ChatInfo", { screen: "Info", params: { key: keyNow() } });
+  },
+  openMemory: () => {
+    haptics.tap();
+    const key = keyNow();
+    navigation.navigate("ChatInfo", { state: { index: 1, routes: [{ name: "Info", params: { key } }, { name: "Memory", params: { key } }] } });
+  },
+});
+
+/** What the thread's bubbles know of the inbox: the same object until a question or an answer of theirs changed. */
+function useInboxThread(on: boolean, said: readonly ChatItem[], waiting: Parameters<typeof askedIn>[0] | undefined): InboxThread | undefined {
+  const kept = useRef<InboxThread>(undefined);
+  return useMemo(() => {
+    if (!on) return (kept.current = undefined);
+    const was = kept.current;
+    const replies = sameMap(was?.replies, answersIn(said));
+    const entries = sameMap(was?.entries, askedIn(waiting ?? []));
+    if (was === undefined || was.replies !== replies || was.entries !== entries) kept.current = { replies, entries };
+    return kept.current;
+  }, [on, said, waiting]);
+}
+
 /** The turn line's gap over the composer's glass (the composer's own top inset is space.sm). */
 const TURN_GAP = 6;
 /** The room the thread keeps over the composer for the turn line, whether it shows or not: the newest message ends 10 pt over it. */
@@ -1294,48 +1340,6 @@ function Starters({ starters, onPick, style }: { starters: readonly string[]; on
         </Pressable>
       ))}
     </View>
-  );
-}
-
-/**
- * iOS's bar over the thread (chatOptions): glass back and Info buttons either side of the title, as the stack's own.
- * No `onBack` beside the list (src/split.ts), where the chat has nothing behind it: its room stays, the title centred.
- * Not in the Duo's side-strip poses, where iOS's own bar holds them (stripBar).
- */
-function ChatBar({ top, onBack, onInfo, children }: { top: number; onBack: (() => void) | undefined; onInfo: () => void; children: ReactNode }) {
-  return (
-    <View style={[styles.bar, { top }]} pointerEvents="box-none">
-      {onBack === undefined ? <View style={styles.barButton} /> : <BarButton label="Back" symbol="chevron.left" onPress={onBack} />}
-      {children}
-      <BarButton label="Info" symbol="info.circle" onPress={onInfo} />
-    </View>
-  );
-}
-
-/**
- * The chat's bar in the Duo's side-strip poses: iOS's own, see-through over the thread, the title capsule in it, its
- * Back and an Info button (`onInfo`; none beside the list), which iOS stands in the strip under the status. Beside the
- * list, App.tsx hides its Back.
- */
-export const stripBar = (t: Palette, headerTitle: () => ReactNode, onInfo: (() => void) | undefined): NativeStackNavigationOptions => ({
-  headerShown: true,
-  headerTransparent: true,
-  headerShadowVisible: false,
-  headerTintColor: t.label,
-  headerBackButtonDisplayMode: "minimal",
-  headerTitle,
-  unstable_headerRightItems: () => (onInfo === undefined ? [] : [{ type: "button", label: "Info", icon: { type: "sfSymbol", name: "info.circle" }, accessibilityLabel: "Info", onPress: onInfo }]),
-});
-
-/** One of the bar's glass buttons. */
-function BarButton({ label, symbol, onPress }: { label: string; symbol: "chevron.left" | "info.circle"; onPress: () => void }) {
-  const t = useTheme();
-  return (
-    <Glass interactive style={styles.barButton}>
-      <Pressable accessibilityRole="button" accessibilityLabel={label} style={styles.barHit} onPress={onPress}>
-        <Symbol ios={symbol} android={symbol === "info.circle" ? "info" : "arrow_back"} size={symbol === "info.circle" ? 26 : 24} color={t.label} />
-      </Pressable>
-    </Glass>
   );
 }
 
@@ -1447,7 +1451,7 @@ function TimeRow({ at }: { at: string }) {
   );
 }
 
-const RowView = memo(function RowView({ row, chatKey, title, project, simple, me, canAnswer, asks, actions, lit, pinned, enter, reduce, onLayout, mark }: RowProps) {
+export const RowView = memo(function RowView({ row, chatKey, title, project, simple, me, canAnswer, asks, actions, lit, pinned, enter, reduce, onLayout, mark }: RowProps) {
   const t = useTheme();
   // Entering only as it mounts soon after it came: a row scrolled back to later shows still.
   const [motion] = useState(() => (enter !== undefined && Date.now() - enter.at < ENTER_MS ? enter : undefined));
@@ -1709,6 +1713,7 @@ function ItemView({
 }) {
   const t = useTheme();
   const session = useSession();
+  const inbox = useContext(InboxChat);
   const continuation = headed ? undefined : directReplyOf(item);
   const gap = first && !headed && continuation === undefined ? styles.groupGap : styles.tightGap;
   const inline = item.message?.item;
@@ -1854,7 +1859,7 @@ function ItemView({
           return (
             <StripView key={i} pictures={strip} chatKey={chatKey} actions={actions} when={when} said={said} mine={false} target={messageId === undefined ? undefined : { id: messageId, part: i, who }} more={more} />
           );
-        return (
+        const draw = (b: BubbleData) => (
           <BubbleView
             key={i}
             bubble={b}
@@ -1874,6 +1879,13 @@ function ItemView({
             onMentionPress={onMentionPress}
           />
         );
+        if (inbox === undefined || item.author !== "lead" || messageId === undefined || !((b.kind === "ask" && !b.connect) || b.kind === "text")) return draw(b);
+        // A part of several bubbles asks in its last one, where its words end.
+        if (b.kind === "text" && parts[i + 1]?.part === part) return draw(b);
+        const mine = item.message?.for === undefined || item.message.for.personId === me;
+        return (
+          <AskPart key={i} inbox={inbox} item={item} part={part} bubble={b} waits={mine && ((canAnswer?.has(part) ?? false) || (asks?.has(part) ?? false))} chatKey={chatKey} me={me} actions={actions} draw={draw} when={when} said={said} target={{ id: messageId, part, who }} more={more} />
+        );
       });
   const media = <SentFiles files={files} chatKey={chatKey} mine={false} actions={actions} when={when} said={said} target={messageId === undefined ? undefined : { id: messageId, part: 0, who }} more={more} />;
   // The reports its words link, each as its card under its bubbles: publishing one posts nothing in the chat by itself.
@@ -1890,6 +1902,72 @@ function ItemView({
         <SentToBots bots={sentToBots} align="left" onOpen={actions.openBot} />
       ) : null}
     </View>
+  );
+}
+
+/**
+ * A bubble that asks, with the inbox on: its question as a card, with the bot's answers and Dismiss, then what was
+ * answered and Undo; the words before the question stay a bubble over it. One that asks nothing of you is as it was.
+ */
+function AskPart({
+  inbox,
+  item,
+  part,
+  bubble,
+  waits,
+  chatKey,
+  me,
+  actions,
+  draw,
+  when,
+  said,
+  target,
+  more,
+}: {
+  inbox: InboxThread;
+  item: ChatItem;
+  part: number;
+  bubble: Extract<BubbleData, { kind: "ask" | "text" }>;
+  /** It waits for you by the chat's own words, before the inbox's list came. */
+  waits: boolean;
+  chatKey: Key;
+  me: string | undefined;
+  actions: ThreadActions;
+  draw: (bubble: BubbleData) => ReactNode;
+  when: string;
+  said: Said;
+  target: { id: string; part: number; who: string };
+  more: readonly MenuItem[] | undefined;
+}) {
+  const session = useSession();
+  const key = askKey(target.id, part);
+  const kept = item.message?.parts?.[part];
+  const reply = inbox.replies.get(key);
+  const entry = inbox.entries.get(key);
+  const words = bubble.kind === "text" ? bubble.text : bubble.question;
+  const question = bubble.kind === "ask" ? words : (entry?.item.text ?? questionTail(words) ?? words.trim());
+  const { rest, whole } = bubble.kind === "ask" ? { rest: "", whole: false } : splitAsk(words, question);
+  const over = rest === "" ? null : draw({ kind: "text", text: rest });
+  // On the question's own page its card is under the thread, and the others are what the bot said.
+  if (inbox.page !== undefined) return inbox.page.messageId === target.id && inbox.page.part === part ? over : draw({ kind: "text", text: words });
+  const open = entry?.state === "waiting" || entry?.state === "held";
+  const state: AskState | undefined =
+    entry !== undefined && open ? entry.state : reply !== undefined ? "answered" : entry !== undefined ? entry.state : kept?.dismissed === true ? (bubble.kind === "text" || kept.dismissedSeq !== undefined ? "dismissed" : "closed") : waits ? "waiting" : undefined;
+  if (state === undefined) return draw(bubble);
+  const waiting = state === "waiting" && !actions.closed;
+  const { dismiss } = actions;
+  return (
+    <>
+      {over}
+      <AskCard
+        look={{ question, options: bubble.kind === "ask" ? bubble.options : [], state, answer: open || reply === undefined ? entry?.answer : answerOf(reply, me), dismissed: entry?.dismissed, failed: waiting && kept?.failed === true }}
+        style={[styles.askCard, whole && styles.askUnder]}
+        onAnswer={!waiting ? undefined : entry === undefined ? (o) => actions.answer(o, target) : (o) => session.inbox.answer(chatKey, entry.id, { text: o })}
+        onDismiss={!waiting ? undefined : entry !== undefined && inboxWaits(entry) ? () => session.inbox.answer(chatKey, entry.id, { dismiss: true }) : dismiss === undefined ? undefined : () => dismiss(target.id, part)}
+        onUndo={entry === undefined ? undefined : () => takeBack(session, chatKey, entry)}
+        words={(node) => <HeldBubble actions={actions} mine={false} when={when} said={said} text={question} target={target} more={more} bubble={node} />}
+      />
+    </>
   );
 }
 
@@ -2523,7 +2601,7 @@ function SkillLine({ saved, onPress }: { saved: SkillSaved; onPress: () => void 
 }
 
 /** A bubble's words to select a part of, in a sheet, as chat apps' Select Text. */
-function SelectText({ text, onClose }: { text: string | null; onClose: () => void }) {
+export function SelectText({ text, onClose }: { text: string | null; onClose: () => void }) {
   const t = useTheme();
   if (text === null) return null;
   return (
@@ -2587,9 +2665,6 @@ const styles = StyleSheet.create({
   older: { paddingVertical: space.md },
   olderError: { paddingHorizontal: space.lg, textAlign: "center" },
   error: { position: "absolute", left: 0, right: 0, paddingHorizontal: space.lg, paddingVertical: space.xs, textAlign: "center" },
-  bar: { position: "absolute", left: 12, right: 12, height: BAR_BUTTON, flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 22 - BAR_BUTTON / 2 },
-  barButton: { width: BAR_BUTTON, height: BAR_BUTTON, borderRadius: BAR_BUTTON / 2 },
-  barHit: { flex: 1, alignItems: "center", justifyContent: "center" },
   titleRow: { flexDirection: "row", alignItems: "stretch", gap: 6, flexShrink: 1 },
   titleShrink: { flexShrink: 1 },
   titleGlass: { borderRadius: shape.float, borderCurve: "continuous" },
@@ -2626,6 +2701,11 @@ const styles = StyleSheet.create({
   quoteRule: { width: 3 },
   quoteText: { flexShrink: 1 },
   ask: { gap: space.sm, alignItems: "flex-start" },
+  // As wide as the thread, over the room bubbles keep at their other side.
+  askCard: { alignSelf: "stretch", marginRight: -56, marginTop: 2, marginBottom: 2 },
+  askUnder: { marginTop: 4 },
+  androidRight: { flexDirection: "row", alignItems: "center", gap: space.xs },
+  androidTray: { minHeight: 44, paddingHorizontal: space.sm },
   options: { flexDirection: "row", flexWrap: "wrap", gap: space.sm },
   card: { marginHorizontal: -2 },
   blockCard: { alignSelf: "stretch", marginVertical: 2 },

@@ -8,6 +8,7 @@
 // - Appearance: System, Light or Dark (appearance.ts).
 // - The Vault on a workspace that has one, the Agent connector on a fleetd cloud team (AgentConnector.tsx).
 // - Share usage and errors, on a fleetd cloud team, in a build that shares any (metricsDevice.ts): the desktop's switch.
+// - Experimental: what is being tried out, each off until the person switches it on, for all their devices: the Inbox.
 // - GitCafe and Origin on a self-hosted workspace that has an app there: their state, changed on the desktop app only.
 // - Flags and variables: what the coding tools start with beside fleetd's own, once one has any (toolOptions.ts); read only.
 // - Update fleetd, for an admin while an update waits, runs or just ended (UpdateFleetd.tsx), the workspace's version in it.
@@ -130,6 +131,14 @@ export function Settings() {
       .then(read);
   };
   const switches = useSwitches();
+  // What waits for the person, one button in each chat (../inbox.ts): theirs on every device, off until they switch it on.
+  const inbox = useHubSelect((s) => s.inbox);
+  const onInbox = (on: boolean) => {
+    haptics.select();
+    void session.inbox.switchTo(on, session.openKey).then((problem) => {
+      if (problem !== undefined) Alert.alert(on ? "Inbox wasn't switched on" : "Inbox wasn't switched off", problem);
+    });
+  };
   const ours = useHubSelect((s) => oursOnly(s.machines)) === true;
   // Kept on the phone at once, then sent with its registration: the workspace holds back what's off from then on.
   const onSwitch = (key: SwitchKey, on: boolean) => {
@@ -255,6 +264,14 @@ export function Settings() {
             title={SHARE_USAGE.title}
             detail={SHARE_USAGE.line}
             accessory={<Switch value={share} onValueChange={(on) => { haptics.select(); setShareUsage(on); }} trackColor={{ true: t.accentFill }} thumbColor={share ? t.onAccent : undefined} ios_backgroundColor={t.fill} accessibilityLabel={SHARE_USAGE.title} />}
+          />
+        </ListSection>
+      )}
+      {inbox?.offered !== true ? null : (
+        <ListSection header="Experimental" plain>
+          <ListRow
+            title="Inbox"
+            accessory={<Switch value={inbox.on} onValueChange={onInbox} trackColor={{ true: t.accentFill }} thumbColor={inbox.on ? t.onAccent : undefined} ios_backgroundColor={t.fill} accessibilityLabel="Inbox" />}
           />
         </ListSection>
       )}
