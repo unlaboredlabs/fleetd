@@ -1616,6 +1616,8 @@ for (const [host, key] of [["GitCafe", "git.cafe"], ["Origin", "origin.cursor.co
       at.rest = true;
       git(origin, "symbolic-ref", "HEAD", "refs/heads/main");
       git(origin, "branch", "--force", "topic", "main");
+      // The team's own pass comes due by the real clock: one within a step would bind the folder again, and ask twice.
+      await db.admin`update jobs set due_at = now() + interval '1 day' where team_id = ${a.id} and kind = 'tasks.landings'`;
       try {
         const id = `case-${CASES.findIndex((c) => c[0] === name)}-${host}`.toLowerCase();
         const { repo, root } = checkoutOf(id, key);

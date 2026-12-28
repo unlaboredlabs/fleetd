@@ -338,3 +338,46 @@ test("a folder that is no repo, or one with no commit, has nothing to bring; a r
   await expect(ok("history_restore", { projectId, path, offset: 0, sha256: "0".repeat(64), dataB64: bytes.toString("base64"), more: false })).rejects.toThrow(/checksum/);
   expect(existsSync(join(path, ".git"))).toBe(false);
 });
+
+test("a history comes into an older checkout of the same repo: nothing that is there is lost, and it is sent once", async () => {
+  const { projectId, root } = await bot();
+  commit(root, "a.txt", "one\n");
+  git(root, "branch", "ahead");
+  git(root, "branch", "apart");
+  const old = join(home.dir, "older");
+  git(home.dir, "clone", "-q", root, old);
+  git(old, "remote", "remove", "origin");
+  // The older checkout went its own way since, on a branch, in a stash and in a worktree of its own.
+  git(old, "checkout", "-q", "-b", "ahead");
+  const ahead = commit(old, "ahead.txt", "ahead\n");
+  git(old, "checkout", "-q", "-b", "apart", "main");
+  const apart = commit(old, "apart.txt", "apart\n");
+  git(old, "checkout", "-q", "main");
+  git(old, "worktree", "add", "-q", "-b", "held", join(home.dir, "held"));
+  put(old, "a.txt", "here\n");
+  git(old, "stash", "push", "-q", "-m", "here");
+
+  put(root, "a.txt", "there\n");
+  git(root, "stash", "push", "-q", "-m", "there");
+  git(root, "branch", "held");
+  git(root, "checkout", "-q", "held");
+  const held = commit(root, "held.txt", "held\n");
+  git(root, "checkout", "-q", "apart");
+  const kept = commit(root, "kept.txt", "kept\n");
+  git(root, "checkout", "-q", "main");
+  const last = commit(root, "b.txt", "two\n");
+  const { first, bytes } = await copied(projectId);
+  put(old, "b.txt", "two\n");
+  const send = (data: Buffer, more: boolean) => ok("history_restore", { projectId, path: old, offset: 0, sha256: first.sha256, dataB64: data.toString("base64"), more });
+  expect((await send(Buffer.alloc(0), true)).hasGit).toBe(false);
+  expect((await send(bytes, false)).hasGit).toBe(true);
+  expect((await send(Buffer.alloc(0), true)).hasGit).toBe(true);
+
+  expect(git(old, "rev-parse", "main", "ahead", "apart", `before-${apart.slice(0, 7)}/apart`)).toBe([last, ahead, kept, apart].join("\n"));
+  expect(git(old, "symbolic-ref", "HEAD")).toBe("refs/heads/main");
+  expect(git(old, "status", "--porcelain")).toBe("");
+  expect(git(join(home.dir, "held"), "status", "--porcelain")).toBe("");
+  expect(git(old, "for-each-ref", "--contains", held)).not.toBe("");
+  expect(git(old, "stash", "list")).toBe("stash@{0}: On main: there\nstash@{1}: On main: here");
+  expect(git(old, "for-each-ref", "refs/fleetd/kept")).toBe("");
+});

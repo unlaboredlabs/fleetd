@@ -302,13 +302,15 @@ async function usesClaude(tx: Tx): Promise<boolean> {
   return accounts?.claude !== false;
 }
 
+const NOT_LOGGED_IN = "claude is not logged in on this machine";
+
 async function verdictOf(tx: Tx, check: RunnerCheck, agentsMac: boolean): Promise<RunnerVerdict> {
   if ("problem" in check) return agentsMac ? {} : check;
   const { info } = check;
   const file = typeof info.loginFile === "string" ? { loginFile: info.loginFile } : {};
   if (agentsMac || info.login === "logged_in" || info.installsOnUse === true) return file;
   if (!(await usesClaude(tx))) return { cause: "claude_login", ...file };
-  const problem = info.problem ?? "claude is not logged in on this machine";
+  const problem = info.problem ?? NOT_LOGGED_IN;
   return info.login === "logged_out" ? { problem, cause: "claude_login", ...file } : { problem, ...file };
 }
 
@@ -336,6 +338,28 @@ export async function applyRunner(tx: Tx, clock: Clock, machineId: string, linkI
   // Before the machine is announced, so a client that hears it is online knows its login too.
   if ("info" in check) await keepLogin(tx, clock, machineId, check.info.login);
   await settle(tx, clock, row);
+}
+
+/**
+ * Holds back the computers with no Claude login of their own only while a model needs one, from the moment one is
+ * connected or removed, not from their next runner check: with an endpoint of the team's, or only another company's
+ * account, they take work; with nothing connected any more they wait for a model again. A Claude account connected
+ * later changes nothing here: the next check says whether it reached them.
+ */
+export async function loginNeeded(tx: Tx, clock: Clock): Promise<void> {
+  const [{ nothing } = { nothing: false }] = await tx<{ nothing: boolean }[]>`
+    select not exists (select 1 from claude_accounts) and not exists (select 1 from model_accounts) and not exists (select 1 from ai_connections) as nothing`;
+  if (!nothing && (await usesClaude(tx))) return;
+  const without = await tx<{ machine_id: string }[]>`
+    select machine_id from machine_links where connection_id is not null and runner ->> 'cause' = 'claude_login' and (runner ->> 'problem' is null) = ${nothing} order by machine_id`;
+  for (const { machine_id } of without) {
+    const row = await locked(tx, machine_id);
+    if (row?.runner?.cause !== "claude_login" || (row.runner.problem === undefined) !== nothing) continue;
+    const { problem: _login, ...rest } = row.runner;
+    row.runner = nothing ? { ...rest, problem: NOT_LOGGED_IN } : rest;
+    await tx`update machine_links set runner = ${row.runner}::jsonb where machine_id = ${machine_id}`;
+    await settle(tx, clock, row);
+  }
 }
 
 /**
