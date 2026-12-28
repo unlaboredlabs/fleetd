@@ -5,12 +5,13 @@
 // An order only changes what is wanted of a machine: that it is there, its memory, how long its permit lasts, that it
 // is to go. One loop per part then does the next thing that is missing, one at a time, until nothing is. So an order
 // that comes twice or late finds nothing left to do, and a program that was killed goes on from what it kept
-// (./kept.ts) and what still runs (`start`).
+// (./kept.ts) and what still runs.
 //
 // The permit is what keeps a workspace from running on two servers. Its end counts on a clock that never jumps and
-// goes on while the server sleeps. A machine past it is frozen, link or no link, and one that isn't frozen
-// FREEZE_WITHIN_MS after it, whatever holds that up, is stopped: the service starts another only REPLACE_AFTER_MS
-// after it last sent a run, which is later than both.
+// goes on while the server sleeps. A machine past it is frozen, link or no link, and one that isn't known to be
+// frozen FREEZE_WITHIN_MS after it is stopped: the service starts another only REPLACE_AFTER_MS after it last sent a
+// run, which is later than both. That stop waits for nothing else, not for the loop, an order or a start of this
+// program, and is tried again until it is done.
 import { createHash } from "node:crypto";
 import { PERMIT_MS, REPORT_EVERY_MS, type Poolward, type RefusedRun, type Report, type Run, type Serverward, type Vm } from "../../shared/managed/server.ts";
 import { PROTOCOL } from "../../shared/managed/wire.ts";
@@ -66,15 +67,17 @@ export type Options = {
 type Machine = KeptVm & {
   /** What ../vm was last asked for. Not kept: a program that starts again asks again. */
   askedMb?: number;
-  /** Not before then: the next look at its memory, or the next try to stop it. */
+  /** Not before then: the next look at its memory, or the next try to resize or stop it. */
   again?: number;
+  /** Ends the wait of a start that got no further than the files. */
+  dropped?: () => void;
 };
 
 export const partOf = (vm: Pick<Vm, "workspace" | "part">): string => `${vm.workspace}/${vm.part}`;
 const label = (vm: Vm): string => `${partOf(vm)}#${vm.number}`;
 /** What ../vm knows a machine by: short enough for a socket's path, and the same after a restart. */
 const nameOf = (vm: Vm): string => `v${createHash("sha256").update(label(vm)).digest("hex").slice(0, 24)}`;
-const reserved = (vm: Machine): number => Math.max(vm.wantMb, vm.hasMb) + VM_MB;
+const reserved = (vm: Machine): number => Math.max(vm.wantMb, vm.holdsMb) + VM_MB;
 const why = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 function within<T>(call: Promise<T>): Promise<T> {
@@ -102,26 +105,20 @@ export class Server {
     this.#o = options;
   }
 
-  /** Takes back what a program before this one left: machines that still run go on by their permits, and what
-   * nobody answers for is stopped. Before anything else. */
-  async start(): Promise<void> {
-    const { clock, vms, log } = this.#o;
+  /** Takes back what a program before this one left, and waits for nothing: every machine it kept goes on by its
+   * permit from this moment. One that was starting or ending is stopped, and stays listed until that is done. What
+   * runs without anybody answering for it, and what died meanwhile, the first look finds (`#look`). */
+  start(): void {
+    const { clock, log } = this.#o;
     this.#kept = load(this.#o.kept, clock.boot) ?? { boot: clock.boot, n: Date.now(), reports: [], order: 0, heard: clock.now(), newest: {}, vms: [] };
-    const running = new Map((await vms.list()).map((vm) => [vm.name, vm]));
-    const over: string[] = [];
+    let over = 0;
     for (const vm of this.#kept.vms as Machine[]) {
-      const runs = running.get(vm.name);
-      running.delete(vm.name);
       // One that was starting when the program died never said it was ready.
-      if (vm.state === "starting" || vm.state === "ending" || !runs) over.push(vm.name);
-      else {
-        vm.state = runs.paused ? "frozen" : "ready";
-        this.#parts.set(partOf(vm), [...(this.#parts.get(partOf(vm)) ?? []), vm]);
-      }
+      if (vm.state === "starting") vm.state = "ending";
+      if (vm.state === "ending") over += 1;
+      this.#parts.set(partOf(vm), [...(this.#parts.get(partOf(vm)) ?? []), vm]);
     }
-    over.push(...running.keys());
-    await Promise.all(over.map((name) => within(vms.stop(name)).catch((e) => log(`${name} isn't stopped: ${why(e)}`))));
-    if (this.#kept.vms.length || over.length) log(`started again: ${this.#kept.vms.length - (over.length - running.size)} machines taken back, ${over.length} stopped`);
+    if (this.#kept.vms.length) log(`started again: ${this.#kept.vms.length - over} machines taken back, ${over} to stop`);
     this.#dirty = true;
     this.tick();
   }
@@ -160,12 +157,14 @@ export class Server {
   tick(): void {
     const now = this.#o.clock.now();
     for (const vm of this.#all()) {
-      if ((vm.state === "starting" || vm.state === "ready") && now >= vm.until + FREEZE_WITHIN_MS) {
+      if (!vm.runs || now < vm.until + FREEZE_WITHIN_MS) continue;
+      if (vm.state !== "ending") {
         this.#o.log(`${label(vm)} wasn't frozen in time after its permit: stopped`);
         this.#ending(vm);
         this.#flush();
-        this.#o.vms.stop(vm.name).catch(() => {});
       }
+      // Not through the part's loop, which may be what holds it up.
+      if (now >= (vm.again ?? 0)) void this.#stop(partOf(vm), vm);
     }
     for (const part of this.#parts.keys()) void this.#work(part);
     if (this.#send) this.#kept.heard = now;
@@ -194,12 +193,13 @@ export class Server {
     const more = m.memoryMb + VM_MB - (vm ? reserved(vm) : 0);
     if (more > 0 && more > this.#free().memoryMb) return "room";
     if (vm) {
+      if (vm.wantMb !== m.memoryMb) vm.again = 0;
       vm.wantMb = m.memoryMb;
       vm.until = Math.max(vm.until, sent + PERMIT_MS);
       return;
     }
     const { workspace, number } = m;
-    const made: Machine = { workspace, part: m.part, number, name: nameOf(m), state: "starting", wantMb: m.memoryMb, hasMb: m.memoryMb, until: sent + PERMIT_MS };
+    const made: Machine = { workspace, part: m.part, number, name: nameOf(m), state: "starting", runs: true, wantMb: m.memoryMb, hasMb: m.memoryMb, holdsMb: m.memoryMb, until: sent + PERMIT_MS };
     this.#parts.set(part, [...(this.#parts.get(part) ?? []), made]);
     this.#changed();
   }
@@ -211,6 +211,7 @@ export class Server {
   #ending(vm: Machine): void {
     vm.state = "ending";
     vm.again = undefined;
+    vm.dropped?.();
     this.#changed();
   }
 
@@ -244,22 +245,29 @@ export class Server {
     if (vm.state === "starting") return () => this.#start(part, vm);
     if (vm.state === "ready" && now >= vm.until) return () => this.#turn(vm, "frozen");
     if (vm.state === "frozen" && now < vm.until) return () => this.#turn(vm, "ready");
-    if (vm.state !== "ready") return;
+    // One that was let go on and never said it did.
+    if (vm.state === "frozen" && vm.runs) return () => this.#turn(vm, "frozen");
+    // A resize that failed is tried again, and a memory that isn't what was asked yet is read again, a moment later.
+    if (vm.state !== "ready" || now < (vm.again ?? 0)) return;
     if (vm.askedMb !== vm.wantMb) return () => this.#resize(vm);
-    if (vm.hasMb !== vm.wantMb && now >= (vm.again ?? 0)) return () => this.#measure(vm);
+    if (vm.hasMb !== vm.wantMb || vm.holdsMb !== vm.wantMb) return () => this.#measure(vm);
   }
 
   async #start(part: string, vm: Machine): Promise<void> {
     const memoryMb = vm.wantMb;
+    // An end doesn't wait for the files or for the start: the stop that follows it wins over both.
+    const dropped = new Promise<undefined>((done) => (vm.dropped = () => done(undefined)));
     try {
-      const [files, dataDisk] = await Promise.all([this.#o.files(), this.#o.disks.path(part)]);
-      if (vm.state !== "starting") return;
+      const got = await Promise.race([Promise.all([this.#o.files(), this.#o.disks.path(part)]), dropped]);
+      if (!got || vm.state !== "starting") return;
+      const [files, dataDisk] = got;
       const room = this.#o.room();
       vm.askedMb = memoryMb;
-      await within(this.#o.vms.start({ name: vm.name, ...files, dataDisk, memoryMb, maxMemoryMb: Math.max(memoryMb, room.memoryMb - HOST_MB), cpus: Math.min(room.cpus, MOST_CPUS) }));
+      await Promise.race([within(this.#o.vms.start({ name: vm.name, ...files, dataDisk, memoryMb, maxMemoryMb: Math.max(memoryMb, room.memoryMb - HOST_MB), cpus: Math.min(room.cpus, MOST_CPUS) })), dropped]);
       if (vm.state !== "starting") return;
       vm.state = "ready";
       vm.hasMb = memoryMb;
+      vm.holdsMb = memoryMb;
       this.#changed();
     } catch (e) {
       // The stop clears what the start left. The report then lacks it, and the service orders again.
@@ -268,11 +276,21 @@ export class Server {
     }
   }
 
-  /** Freezes one whose permit ran out, or lets one go on that has a new one. One that does neither is stopped. */
+  /** Freezes one whose permit ran out, or lets one go on that has a new one. One that does neither is stopped. A
+   * machine counts as running from before it is let go on until its freezing is confirmed. */
   async #turn(vm: Machine, to: "frozen" | "ready"): Promise<void> {
     const from = vm.state;
     try {
+      if (to === "ready") {
+        vm.runs = true;
+        this.#dirty = true;
+        this.#flush();
+      }
       await within(to === "frozen" ? this.#o.vms.pause(vm.name) : this.#o.vms.resume(vm.name));
+      if (to === "frozen") {
+        vm.runs = false;
+        this.#dirty = true;
+      }
       if (vm.state !== from) return;
       vm.state = to;
       this.#changed();
@@ -282,22 +300,40 @@ export class Server {
     }
   }
 
+  /** What it may hold is reserved from before it is asked to grow until a reading says it holds less. */
   async #resize(vm: Machine): Promise<void> {
-    vm.askedMb = vm.wantMb;
-    vm.again = 0;
-    await within(this.#o.vms.resize(vm.name, vm.wantMb)).catch((e) => this.#o.log(`${label(vm)} isn't resized: ${why(e)}`));
+    const memoryMb = vm.wantMb;
+    if (memoryMb > vm.holdsMb) {
+      vm.holdsMb = memoryMb;
+      this.#changed();
+    }
+    this.#flush();
+    try {
+      await within(this.#o.vms.resize(vm.name, memoryMb));
+      vm.askedMb = memoryMb;
+      vm.again = 0;
+    } catch (e) {
+      this.#o.log(`${label(vm)} isn't resized: ${why(e)}`);
+      vm.again = this.#o.clock.now() + AGAIN_MS;
+    }
   }
 
   /** Only what is confirmed counts: a shrink frees its memory here, and nowhere before. */
   async #measure(vm: Machine): Promise<void> {
     vm.again = this.#o.clock.now() + AGAIN_MS;
-    const has = await within(this.#o.vms.memoryMb(vm.name)).catch(() => vm.hasMb);
-    if (has === vm.hasMb) return;
+    const asked = vm.askedMb ?? vm.wantMb;
+    const has = await within(this.#o.vms.memoryMb(vm.name)).catch(() => undefined);
+    if (has === undefined) return;
+    const holds = Math.max(has, asked);
+    if (has === vm.hasMb && holds === vm.holdsMb) return;
     vm.hasMb = has;
+    vm.holdsMb = holds;
     this.#changed();
   }
 
+  /** Also called beside the part's loop, when a permit is long over. */
   async #stop(part: string, vm: Machine): Promise<void> {
+    vm.again = this.#o.clock.now() + AGAIN_MS;
     try {
       await within(this.#o.vms.stop(vm.name));
       this.#gone(part, vm);
@@ -308,7 +344,9 @@ export class Server {
   }
 
   #gone(part: string, vm: Machine): void {
-    const rest = (this.#parts.get(part) ?? []).filter((other) => other !== vm);
+    const all = this.#parts.get(part) ?? [];
+    if (!all.includes(vm)) return;
+    const rest = all.filter((other) => other !== vm);
     if (rest.length) this.#parts.set(part, rest);
     else this.#parts.delete(part);
     this.#changed();
@@ -319,15 +357,24 @@ export class Server {
     const before = new Map([...this.#all()].map((vm) => [vm, vm.state]));
     const running = await within(this.#o.vms.list()).catch((e) => void this.#o.log(`can't list the machines: ${why(e)}`));
     if (!running) return;
-    const names = new Set(running.map((vm) => vm.name));
-    const known = new Set<string>();
+    const names = new Map(running.map((vm) => [vm.name, vm]));
+    // One that went while the list was read was answered for.
+    const known = new Set([...before.keys()].map((vm) => vm.name));
     for (const vm of this.#all()) {
       known.add(vm.name);
-      if (names.has(vm.name) || before.get(vm) !== vm.state || (vm.state !== "ready" && vm.state !== "frozen")) continue;
-      this.#o.log(`${label(vm)} is gone by itself`);
-      this.#gone(partOf(vm), vm);
+      if (before.get(vm) !== vm.state || (vm.state !== "ready" && vm.state !== "frozen")) continue;
+      const runs = names.get(vm.name);
+      if (!runs) {
+        this.#o.log(`${label(vm)} is gone by itself`);
+        this.#gone(partOf(vm), vm);
+      } else if (vm.state === "ready" && runs.paused) {
+        // A program before this one froze it and died before it could keep that.
+        vm.state = "frozen";
+        vm.runs = false;
+        this.#changed();
+      }
     }
-    for (const name of names) if (!known.has(name)) this.#o.vms.stop(name).catch(() => {});
+    for (const name of names.keys()) if (!known.has(name)) this.#o.vms.stop(name).catch(() => {});
     this.#o.disks.spare(new Set(this.#parts.keys()));
   }
 
@@ -374,7 +421,7 @@ export class Server {
   #flush(): void {
     if (!this.#dirty) return;
     this.#dirty = false;
-    this.#kept.vms = [...this.#all()].map(({ askedMb: _, again: __, ...vm }) => vm);
+    this.#kept.vms = [...this.#all()].map(({ askedMb: _, again: __, dropped: ___, ...vm }) => vm);
     save(this.#o.kept, this.#kept);
   }
 }

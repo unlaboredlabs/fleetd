@@ -10,9 +10,14 @@ export type KeptVm = Vm & {
   /** What ../vm knows it by. */
   name: string;
   state: Report["vms"][number]["state"];
-  /** What the last `run` asked, and what it has, confirmed. The larger of both is reserved. */
+  /** Something inside it may be running: from its start, and again from before it is let go on, until its freezing is
+   * confirmed. Such a one is stopped when its permit is long over, whatever its state. */
+  runs: boolean;
+  /** What the last `run` asked, what it has, confirmed, and the most it may hold: what it was asked to grow to counts
+   * until a reading says less. The larger of the first and the last is reserved. */
   wantMb: number;
   hasMb: number;
+  holdsMb: number;
   /** Its permit's end, on the clock of `boot`. */
   until: number;
 };

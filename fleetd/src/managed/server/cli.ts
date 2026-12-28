@@ -87,7 +87,7 @@ export async function cli(argv: string[], parts: Parts): Promise<number> {
         powerOff,
         log,
       });
-      await server.start();
+      server.start();
       setInterval(() => server.tick(), TICK_MS);
       serverLink(link, {
         opened: (id, send) => {

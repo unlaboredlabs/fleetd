@@ -10,9 +10,12 @@ export class FakeVms implements Vms {
   readonly calls: string[] = [];
   /** Calls of these names never answer: "pause", "start" … */
   readonly hangs = new Set<string>();
+  /** Calls of these names fail. */
+  readonly fails = new Set<string>();
   /** The next start fails. */
   failStart = false;
-  /** A shrink is confirmed only once this says so. */
+  /** A machine has grown, or shrunk, only once these say so. */
+  grows = true;
   shrinks = true;
   readonly #file: string | undefined;
   #running = new Map<string, Running>();
@@ -54,7 +57,7 @@ export class FakeVms implements Vms {
   async memoryMb(name: string): Promise<number> {
     await this.#call("memoryMb", name);
     const vm = this.#one(name);
-    if (vm.askedMb > vm.memoryMb || this.shrinks) vm.memoryMb = vm.askedMb;
+    if (vm.askedMb > vm.memoryMb ? this.grows : this.shrinks) vm.memoryMb = vm.askedMb;
     this.#keep();
     return vm.memoryMb;
   }
@@ -69,7 +72,7 @@ export class FakeVms implements Vms {
     this.#keep();
   }
   async stop(name: string): Promise<void> {
-    this.calls.push(`stop ${name}`);
+    await this.#call("stop", name);
     this.#running.delete(name);
     this.#keep();
   }
@@ -79,6 +82,7 @@ export class FakeVms implements Vms {
 
   #call(what: string, name: string, more?: number): Promise<void> {
     this.calls.push(more === undefined ? `${what} ${name}` : `${what} ${name} ${more}`);
+    if (this.fails.has(what)) return Promise.reject(new Error(`${what} failed`));
     return this.hangs.has(what) ? new Promise(() => {}) : Promise.resolve();
   }
   #one(name: string): Running {

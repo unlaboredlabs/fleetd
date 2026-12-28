@@ -4,7 +4,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fetched } from "../src/managed/server/files.ts";
+import { fetched, pinned } from "../src/managed/server/files.ts";
 import { clock as hostClock, room as hostRoom } from "../src/managed/server/host.ts";
 import { keepLink, readLine, serverLink } from "../src/managed/server/link.ts";
 import { FREEZE_WITHIN_MS, HOST_MB, QUIET_MS, type Room, Server, VM_MB } from "../src/managed/server/server.ts";
@@ -45,13 +45,14 @@ function rig() {
   const off: string[] = [];
   const log: string[] = [];
   const pool = new FakePool(clock);
+  const files = { get: async () => ({ hypervisor: "/hypervisor", kernel: "/kernel", rootImage: "/root", code: "/code" }) };
   const program = () =>
     new Server({
       vms,
       clock,
       kept: join(dir, "kept"),
       room: () => room,
-      files: async () => ({ hypervisor: "/hypervisor", kernel: "/kernel", rootImage: "/root", code: "/code" }),
+      files: () => files.get(),
       disks: { path: async (part) => `/disks/${part}`, spare() {} },
       powerOff: (why) => off.push(why),
       log: (line) => log.push(line),
@@ -67,7 +68,7 @@ function rig() {
   };
   const did = (what: string) => vms.calls.filter((call) => call.startsWith(what)).length;
   const reported = (workspace: string) => pool.last?.vms.find((vm) => vm.workspace === workspace);
-  return { time, vms, room, off, log, pool, program, join: join_, did, reported };
+  return { time, vms, room, off, log, pool, files, program, join: join_, did, reported };
 }
 
 test("an order that comes twice, or late, is done once", async () => {
@@ -185,6 +186,145 @@ test("killed and started again, it takes back what runs by its permit and stops 
   expect(r.vms.running.length).toBe(2);
 });
 
+test("started again while a stop fails or hangs, it forgets no machine and keeps the permits", async () => {
+  const r = rig();
+  const first = r.program();
+  first.start();
+  r.join(first);
+  r.pool.want(W1);
+  r.pool.want(W2);
+  await settle();
+  // w1 is told to end while nothing can be stopped, and the program dies.
+  r.vms.fails.add("stop");
+  r.pool.end(W1);
+  await settle();
+  expect(r.vms.running.length).toBe(2);
+
+  // The next one still lists it, and starts nothing on its disk until it is really gone.
+  const second = r.program();
+  second.start();
+  const reports: Report["vms"][] = [];
+  r.join(second, (head, to) => void (to === 1 && head.t === "report" && reports.push(head.vms as Report["vms"])));
+  r.pool.want({ ...W1, number: 2 });
+  await settle();
+  expect(reports[0]).toContainEqual({ workspace: "w1", part: 1, number: 1, memoryMb: 512, state: "ending" });
+  expect(r.reported("w1")).toMatchObject({ number: 1, state: "ending" });
+  expect(r.did("start")).toBe(2);
+  r.vms.fails.clear();
+  r.time.now += 1_000;
+  second.tick();
+  await settle();
+  expect(r.reported("w1")).toMatchObject({ number: 2, state: "ready" });
+  expect(r.vms.running.map((vm) => vm.dataDisk).sort()).toEqual(["/disks/w1/1", "/disks/w2/1"]);
+
+  // Killed again, with a machine nobody answers for whose stop never returns: w2's permit is kept all the same.
+  r.vms.plant("vnobody");
+  r.vms.hangs.add("stop");
+  r.time.now += PERMIT_MS - 1_000;
+  const third = r.program();
+  third.start();
+  await settle();
+  expect(r.vms.calls).toContain("stop vnobody");
+  expect(r.vms.running.find((vm) => vm.dataDisk === "/disks/w2/1")?.paused).toBe(false);
+  r.time.now += 1_000;
+  third.tick();
+  await settle();
+  expect(r.vms.running.filter((vm) => vm.dataDisk).map((vm) => vm.paused)).toEqual([true, true]);
+  expect(r.pool.mayReplace(W2)).toBe(false);
+});
+
+test("a machine long past its permit is stopped whatever holds it up, and until it is", async () => {
+  const r = rig();
+  const server = r.program();
+  server.start();
+  const late = async (ms: number) => {
+    r.time.now += ms;
+    server.tick();
+    await settle();
+  };
+  // Its freezing hangs, and then it is told to end: the end's own stop waits behind the freezing.
+  let cut = r.join(server);
+  r.pool.want(W1);
+  await settle();
+  r.vms.hangs.add("pause");
+  r.pool.wants.clear();
+  await late(PERMIT_MS);
+  expect(r.vms.calls.at(-1)).toStartWith("pause ");
+  r.pool.end(W1);
+  cut();
+  await late(FREEZE_WITHIN_MS - 1);
+  expect([r.did("stop"), r.vms.running.length]).toEqual([0, 1]);
+  await late(1);
+  expect(r.vms.running).toEqual([]);
+  expect(r.pool.mayReplace(W1)).toBe(false);
+  r.vms.hangs.clear();
+
+  // One that was frozen is let go on, and that hangs: nobody knows whether it runs.
+  cut = r.join(server);
+  r.pool.want(W2);
+  await settle();
+  cut();
+  await late(PERMIT_MS);
+  expect(r.vms.running[0]?.paused).toBe(true);
+  r.vms.hangs.add("resume");
+  cut = r.join(server);
+  await settle();
+  expect(r.vms.calls.at(-1)).toStartWith("resume ");
+  cut();
+  await late(PERMIT_MS + FREEZE_WITHIN_MS);
+  expect(r.vms.running).toEqual([]);
+  expect(r.pool.mayReplace(W2)).toBe(false);
+  r.vms.hangs.clear();
+
+  // The stop itself fails: it is tried again, and the machine stays listed until it worked.
+  r.pool.wants.clear();
+  cut = r.join(server);
+  r.pool.want({ ...W1, workspace: "w3" });
+  await settle();
+  expect(r.reported("w3")?.state).toBe("ready");
+  r.vms.hangs.add("pause");
+  r.vms.fails.add("stop");
+  cut();
+  await late(PERMIT_MS + FREEZE_WITHIN_MS);
+  const stops = r.did("stop");
+  expect(r.vms.running.length).toBe(1);
+  await late(1_000);
+  expect(r.did("stop")).toBeGreaterThan(stops);
+  r.pool.wants.clear();
+  r.join(server);
+  await settle();
+  expect(r.pool.last?.vms).toMatchObject([{ workspace: "w3", state: "ending" }]);
+  r.vms.fails.clear();
+  await late(1_000);
+  expect(r.vms.running).toEqual([]);
+  expect(r.pool.last?.vms.some((vm) => vm.state === "ending")).toBe(false);
+});
+
+test("an end doesn't wait for files that don't come or a start that doesn't answer", async () => {
+  const r = rig();
+  const server = r.program();
+  server.start();
+  r.join(server);
+  const answer = r.files.get;
+  r.files.get = () => new Promise(() => {});
+  r.pool.want(W1);
+  await settle();
+  expect(r.reported("w1")?.state).toBe("starting");
+  r.pool.end(W1);
+  await settle();
+  expect(r.pool.last).toMatchObject({ vms: [], free: { memoryMb: 4096 - HOST_MB } });
+  expect(r.did("start")).toBe(0);
+
+  r.files.get = answer;
+  r.vms.hangs.add("start");
+  r.pool.want(W2);
+  await settle();
+  r.pool.end(W2);
+  await settle();
+  expect(r.vms.calls.map((call) => call.split(" ")[0])).toEqual(["stop", "start", "stop"]);
+  expect(r.pool.last).toMatchObject({ vms: [], free: { memoryMb: 4096 - HOST_MB } });
+});
+
 test("free memory is what isn't promised, a shrink frees only what is confirmed, and no room is refused", async () => {
   const r = rig();
   const server = r.program();
@@ -202,9 +342,14 @@ test("free memory is what isn't promised, a shrink frees only what is confirmed,
   await round();
   expect(free()).toBe(4096 - HOST_MB - 1024 - VM_MB);
 
+  // A resize that fails is asked again.
+  r.vms.fails.add("resize");
   r.pool.want({ ...W1, memoryMb: 2048 });
   await round();
-  expect(r.vms.calls).toContain(`resize ${r.vms.running[0]!.name} 2048`);
+  expect(r.reported("w1")?.memoryMb).toBe(1024);
+  r.vms.fails.clear();
+  await round();
+  expect(r.vms.calls.filter((call) => call === `resize ${r.vms.running[0]!.name} 2048`).length).toBeGreaterThan(1);
   expect(r.reported("w1")?.memoryMb).toBe(2048);
   expect(free()).toBe(4096 - HOST_MB - 2048 - VM_MB);
 
@@ -219,6 +364,24 @@ test("free memory is what isn't promised, a shrink frees only what is confirmed,
   r.vms.shrinks = true;
   await round();
   expect(r.reported("w1")?.memoryMb).toBe(512);
+  expect(free()).toBe(4096 - HOST_MB - 512 - VM_MB);
+
+  // What it was asked to grow to is taken from then on, and stays taken when the growing is called off before it
+  // showed: the machine has it by then, and gives it back only when a reading says so.
+  r.vms.grows = false;
+  r.pool.want({ ...W1, memoryMb: 2048 });
+  await round();
+  expect(r.reported("w1")?.memoryMb).toBe(512);
+  expect(free()).toBe(4096 - HOST_MB - 2048 - VM_MB);
+  r.vms.grows = true;
+  await r.vms.memoryMb(r.vms.running[0]!.name);
+  r.vms.shrinks = false;
+  r.pool.want(W1);
+  await round();
+  expect(r.reported("w1")?.memoryMb).toBe(2048);
+  expect(free()).toBe(4096 - HOST_MB - 2048 - VM_MB);
+  r.vms.shrinks = true;
+  await round();
   expect(free()).toBe(4096 - HOST_MB - 512 - VM_MB);
 
   r.pool.want({ ...W2, memoryMb: 3500 });
@@ -417,7 +580,7 @@ test.skipIf(process.platform !== "linux")("the commands: the secret is in no arg
   at.refuse = true;
   dials[1]!.socket!.close(1012);
   await until(() => files(root).includes(join(root, "off")));
-  expect(readFileSync(join(root, "var/log/fleetd-server.log"), "utf8")).toContain("started again: 1 machines taken back, 0 stopped");
+  expect(readFileSync(join(root, "var/log/fleetd-server.log"), "utf8")).toContain("started again: 1 machines taken back, 0 to stop");
 }, 30_000);
 
 test("a pinned file counts only with its sum and size, is fetched once, and nothing is left of one that isn't it", async () => {
@@ -440,6 +603,48 @@ test("a pinned file counts only with its sum and size, is fetched once, and noth
   expect(statSync(path).mode & 0o777).toBe(0o755);
   expect(await fetched(dir, { url: "http://127.0.0.1:1/gone", sha256, bytes: bytes.length })).toBe(path);
   expect(asked).toBe(3);
+});
+
+test("a download that goes silent fails, and a file is fetched by one at a time though another's failure asks again", async () => {
+  const big = new Uint8Array(2 << 20).fill(1);
+  const small = new Uint8Array([7]);
+  const asked = { stall: 0, small: 0, big: 0 };
+  const from = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(request) {
+      const name = new URL(request.url).pathname.slice(1) as keyof typeof asked;
+      const first = ++asked[name] === 1;
+      // A start, and nothing after it.
+      if (name === "stall") return new Response(new ReadableStream({ start: (to) => to.enqueue(big.slice(0, 3)) }));
+      if (name === "small") return first ? (await Bun.sleep(20), new Response("", { status: 503 })) : new Response(small);
+      // Slow the first time, and wrong the second: asked again while the first still writes, it would spoil the file.
+      const parts = first ? [big.slice(0, 1 << 20), big.slice(1 << 20)] : [new Uint8Array(1 << 20), new Uint8Array(1 << 20)];
+      return new Response(
+        new ReadableStream({
+          async start(to) {
+            to.enqueue(parts[0]);
+            await Bun.sleep(first ? 100 : 150);
+            to.enqueue(parts[1]);
+            to.close();
+          },
+        }),
+      );
+    },
+  });
+  ends.push(() => from.stop(true));
+  const dir = join(folder(), "files");
+  const pin = (name: string, bytes: Uint8Array) => ({ url: `http://127.0.0.1:${from.port}/${name}`, sha256: new Bun.CryptoHasher("sha256").update(bytes).digest("hex"), bytes: bytes.length });
+
+  await expect(fetched(dir, pin("stall", big), 50)).rejects.toThrow("nothing came for 0.05 s");
+  expect(readdirSync(dir)).toEqual([]);
+
+  const files = pinned(dir, { small: pin("small", small), big: pin("big", big) });
+  await expect(files()).rejects.toThrow("answers 503");
+  const paths = await files();
+  expect(new Uint8Array(readFileSync(paths.big))).toEqual(big);
+  expect(new Uint8Array(readFileSync(paths.small))).toEqual(small);
+  expect(asked).toEqual({ stall: 1, small: 2, big: 1 });
 });
 
 test.skipIf(process.platform !== "linux")("the server's own clock and room are read from its kernel", () => {
