@@ -336,11 +336,30 @@ describe.skipIf(!cgroup)("a place where commands run", () => {
     at.keeper.input("1.1", "", true);
     expect(await at.end("1.1")).toMatchObject(OK);
     expect(at.record.output("1.1")[0].replaceAll("\r", "")).toBe("24 80\none\ngot one\ntwo\n50 132\non\n");
-    at.begin("1.2", "sleep 60", { tty: { cols: 80, rows: 24 }, input: true });
-    await waitFor(() => at.ran().includes("1.2"), 5_000);
+    // A shell that is just starting a program can miss a Ctrl-C, so not before that program answers.
+    at.begin("1.2", "cat", { tty: { cols: 80, rows: 24 }, input: true });
+    at.keeper.input("1.2", "one\n");
+    await waitFor(() => at.record.output("1.2")[0].replaceAll("\r", "") === "one\none\n", 5_000);
     at.keeper.input("1.2", "\x03");
     expect(await at.end("1.2")).toMatchObject({ result: { how: "signal", signal: "SIGINT" } });
-  });
+  }, 30_000);
+
+  // Ctrl-C does so once, right after its signal: the command may have ended by then.
+  test("sees a command end whose terminal is emptied in that moment", async () => {
+    const at = await setup();
+    at.join();
+    writeFileSync(
+      join(at.dir, "empty.ts"),
+      `import { dlopen } from "bun:ffi";
+      const { symbols } = dlopen("libc.so.6", { tcflush: { args: ["int", "int"], returns: "int" } });
+      const TCOFLUSH = 1;
+      symbols.tcflush(1, TCOFLUSH);
+      await Bun.write("emptying", "");
+      for (const end = performance.now() + 700; performance.now() < end; ) symbols.tcflush(1, TCOFLUSH);`,
+    );
+    at.begin("1.1", `trap "" HUP; ${process.execPath} ${at.dir}/empty.ts & until [ -e emptying ]; do sleep 0.01; done`, { tty: { cols: 80, rows: 24 } });
+    expect(await at.end("1.1")).toMatchObject(OK);
+  }, 30_000);
 
   test("takes more input than a command reads", async () => {
     const at = await setup();
@@ -587,8 +606,9 @@ of two lines"; head -c 20000000 /dev/urandom > big`);
   test("sees what git does, and brings an old pack back by its time alone", async () => {
     const at = await setup();
     const { b, step, sent } = await relay(at.place);
+    // Without what a commit goes on doing in the background, with a lock of its own.
     const git = (script: string) => Bun.$`/bin/sh -c ${script}`.cwd(at.work).env({ ...process.env, GIT_AUTHOR_NAME: "a", GIT_AUTHOR_EMAIL: "a@b", GIT_COMMITTER_NAME: "a", GIT_COMMITTER_EMAIL: "a@b", GIT_CONFIG_GLOBAL: "/dev/null" }).quiet();
-    await git("git init -q -b main .; head -c 3000000 /dev/urandom | base64 > data; git add .; git commit -qm one; git gc -q");
+    await git("git init -q -b main .; git config maintenance.auto false; head -c 3000000 /dev/urandom | base64 > data; git add .; git commit -qm one; git gc -q");
     await step();
     const pack = (await git("ls .git/objects/pack/*.pack")).stdout.toString().trim();
     // What git does as an object it is to write is in a pack already.

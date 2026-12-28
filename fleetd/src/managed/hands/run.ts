@@ -206,7 +206,7 @@ export class Run {
     try {
       end = another(terminals().find((one) => !before.has(one))!);
       const child = this.#start({ terminal });
-      return this.#end(child, [cut.markBy((mark) => putMark(end!, mark), child.exited)]);
+      return this.#end(child, [cut.markBy((mark, came) => putMark(end!, mark, came), child.exited)]);
     } catch (e) {
       closeQuietly(end);
       terminal.close();
@@ -248,10 +248,18 @@ const terminals = (): string[] =>
     }
   });
 
-/** Puts the mark into a pipe or terminal once there is room, and lets go of it. */
-async function putMark(fd: number, mark: Uint8Array): Promise<void> {
+/** Puts the mark into a pipe or terminal once there is room, and lets go of it. A terminal can lose it: Ctrl-C empties one
+ * right after its signal, when the command may have ended already. So there it goes in again until it `came`. */
+async function putMark(fd: number, mark: Uint8Array, came?: () => boolean): Promise<void> {
   try {
-    while (!tryWrite(fd, mark)) await Bun.sleep(2);
+    do {
+      for (let at = 0; at < mark.length; ) {
+        const some = tryWrite(fd, mark.subarray(at));
+        at += some;
+        if (!some) await Bun.sleep(2);
+      }
+      if (came) await Bun.sleep(20);
+    } while (came && !came());
   } catch {
     // Nobody reads there any more.
   } finally {
@@ -259,7 +267,7 @@ async function putMark(fd: number, mark: Uint8Array): Promise<void> {
   }
 }
 
-/** How much went in; 0 when there is no room. A mark goes in whole or not at all. */
+/** How much went in; 0 when there is no room. */
 function tryWrite(fd: number, bytes: Uint8Array): number {
   try {
     return writeSync(fd, bytes);
@@ -318,10 +326,10 @@ class Cut {
   }
 
   /** Once `when` is: puts the mark in, and waits until it came through. */
-  async markBy(put: (mark: Uint8Array) => Promise<void>, when: Promise<unknown>): Promise<void> {
+  async markBy(put: (mark: Uint8Array, came: () => boolean) => Promise<void>, when: Promise<unknown>): Promise<void> {
     await when;
     this.#marked = true;
-    void put(this.#mark);
+    void put(this.#mark, () => this.#over);
     await this.#found.promise;
   }
 }
