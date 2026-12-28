@@ -59,8 +59,9 @@ file_stamp() {
 # A name may trade places with a link, vanish or return at any step.
 # Each retry checks the entry itself, then tries every kind of file again.
 stage_one() {
-  local path=$1 mode oid i size copy before after
+  local path=$1 mode oid i size copy before after last=
   for i in {1..20}; do
+    after=
     before=$(file_stamp "$path")
     if [[ -z $before ]]; then
       finish_git update-index --force-remove -- "$path"
@@ -76,8 +77,14 @@ stage_one() {
       if try_git update-index --add --remove --replace -- "$path"; then return; fi
       continue
     fi
-    rm -f "$d/file" "$d/check"
+    # Keep one completed copy until its successor succeeds, even when the
+    # second copy missed the file and we need to reuse the first slot.
+    if [[ $last == "$d/file" ]]; then
+      mv -f "$d/file" "$d/check"
+      last="$d/check"
+    fi
     for copy in "$d/file" "$d/check"; do
+      rm -f "$copy"
       if ! cp -pP "./$path" "$copy" 2>"$d/error"; then
         case $(<"$d/error") in
           *": No such file or directory"|*": Too many levels of symbolic links") continue 2;;
@@ -92,6 +99,7 @@ stage_one() {
         finish_git update-index --add --replace --cacheinfo "120000,$oid,$path"
         return
       fi
+      last=$copy
     done
     after=$(file_stamp "$path")
     if [[ -z $after ]]; then
@@ -101,24 +109,30 @@ stage_one() {
     # Repeated overwrites can tear both reads in exactly the same place.
     # Require an unchanged stamp too, except for a growing log with a matching prefix.
     size=$(wc -c < "$d/file")
-    copy="$d/check"
     if ! head -c "$((size))" "$d/check" | cmp - "$d/file" >/dev/null; then
       # cmp exits 1 on a difference and may close the pipe early (SIGPIPE).
       [[ ${PIPESTATUS[*]} == "0 1" || ${PIPESTATUS[*]} == "141 1" ]] || exit 1
     elif [[ $size -ge ${before%% *} && ${before##* } == "${after##* }" &&
             ( $before == "$after" || ${after%% *} -gt ${before%% *} ) ]]; then
-      copy="$d/file"
+      last="$d/file"
+      break
     fi
-    # If the writer never pauses, keep the last copy and save the other edits.
-    if [[ $copy == "$d/check" && $i != 20 ]]; then sleep 0.02; continue; fi
-    mode=100644
-    if [[ -x $copy ]]; then mode=100755; fi
-    oid=$(git "${crlf[@]}" hash-object -w --path="$path" --stdin < "$copy")
-    finish_git update-index --add --replace --cacheinfo "$mode,$oid,$path"
-    return
+    if (( i < 20 )); then sleep 0.02; fi
   done
-  echo "Could not read '$path' while saving" >&2
-  exit 1
+  # A race on the last copy skips both the post-copy check and the next try.
+  if [[ -z $after ]]; then after=$(file_stamp "$path"); fi
+  if [[ -z $after ]]; then
+    finish_git update-index --force-remove -- "$path"
+    return
+  fi
+  if [[ -z $last ]]; then
+    echo "Could not read '$path' while saving" >&2
+    exit 1
+  fi
+  mode=100644
+  if [[ -x $last ]]; then mode=100755; fi
+  oid=$(git "${crlf[@]}" hash-object -w --path="$path" --stdin < "$last")
+  finish_git update-index --add --replace --cacheinfo "$mode,$oid,$path"
 }
 
 # update-index commits a batch atomically. Split only a failed batch, keeping
