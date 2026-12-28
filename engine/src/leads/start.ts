@@ -517,8 +517,9 @@ async function launchNow(service: Service, team: string, r: ProjectRef, sessionG
   });
   const { project, existing, on, away, at, set, idleSince, manual, ownWork, leadProfile, person, account, start, personal, usageTags, mcp, asking } = prepared;
   const launched = launchedOf(leadProfile);
-  // Ensure the bot's workspace and node project registration exist on an own machine other than `r.machineId` before launching.
-  if (on !== r.machineId && on !== RUNNER_ID && elsewhere === undefined) {
+  // Ensure the bot's workspace and node project registration exist on an own machine before launching: on its original
+  // one only the Git history kept while it worked elsewhere.
+  if (on !== RUNNER_ID && elsewhere === undefined) {
     await ensureOnOwnMachine(service, team, r, on);
   }
   // No transaction is open while the machine starts the session.
