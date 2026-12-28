@@ -21,10 +21,10 @@ import { ToolError } from "fleetd/shared/errors";
 import { CAP_PROJECT_ERASE, CAP_PROJECT_SETTINGS } from "fleetd/shared/node_link";
 import { jsPrefix } from "fleetd/shared/text";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
-import { addJob, append, type Caller, failure, type OutsideJob, outsideJob, requireRole, soonKind, type Tx, unknownProject } from "../area.ts";
+import { addJob, append, bySystem, type Caller, failure, type OutsideJob, outsideJob, requireRole, soonKind, type Tx, unknownProject, viewing } from "../area.ts";
 import { STOP } from "../tasks/tasks.ts";
 import { type Ctx, fromMachine, inTx, linkOf, nodeCall } from "./discover.ts";
-import { askOf, asked, awaitErase, erase, type EraseAsk, erasedSummary, thin } from "./erase.ts";
+import { addedErased, askOf, asked, awaitErase, erase, type EraseAsk, erasedSummary, thin } from "./erase.ts";
 import { otherCheckouts } from "./repos.ts";
 import type { Seams } from "./seams.ts";
 import { settleTrains, tooOld } from "./settings.ts";
@@ -98,13 +98,17 @@ export async function remove(c: Ctx, caller: Caller, input: ProjectRemoveInput):
   const r = { machineId: m, projectId: input.projectId };
   const machines = await inTx(c, (tx) => c.seams.machines.list(tx));
   if (!machines.some((x) => x.machineId === m)) {
-    return await inTx(c, async (tx) => {
-      const ask = await askFor(tx, caller, r, { removeWorktrees: false, removeFolder: false });
-      const tell = teller(c, r, ask);
-      const gone = await forgetGone(tx, c, r, ask);
-      await tell(tx);
-      return gone;
-    });
+    if ((await inTx(c, (tx) => projectGet(tx, r))) === undefined) throw unknownProject(r);
+    // For the whole workspace: a bot the caller doesn't see may hold one of its repos too, which then stays.
+    return await viewing(bySystem("what a deleted bot leaves goes from every bot, also one its remover doesn't see"), () =>
+      inTx(c, async (tx) => {
+        const ask = await askFor(tx, caller, r, { removeWorktrees: false, removeFolder: false });
+        const tell = teller(c, r, ask);
+        const gone = await forgetGone(tx, c, r, ask);
+        await tell(tx);
+        return gone;
+      }),
+    );
   }
   const link = await linkOf(c, m);
   if (!link.linked) throw offline(m);
@@ -173,13 +177,15 @@ export async function untilDeleted(c: Ctx, m: string, path: string): Promise<voi
 /** Who asked for the delete, as `project.removed` names them: a person, or a script's key by its name alone. */
 const byOf = ({ by }: EraseAsk) => (by ? { by: by.person ?? { name: by.name } } : {});
 
-/** What a delete asks, with who asked and the bot's name and other people, read before it goes. */
+/** What a delete asks, with who asked and the bot's name, other people and added repos, read before it goes. */
 async function askFor(tx: Tx, caller: Caller, r: ProjectRef, what: { removeWorktrees: boolean; removeFolder: boolean }): Promise<EraseAsk> {
   return {
     ...what,
     by: { name: caller.person?.name ?? caller.name, ...(caller.person ? { person: caller.person } : {}) },
     title: (await projectGet(tx, r))?.title ?? r.projectId,
     people: await botPeople(tx, r, caller.person?.personId),
+    // Asked for again, with those that went since.
+    added: [...new Set([...((await askOf(tx, r))?.added ?? []), ...(await otherCheckouts(tx, r)).map((x) => x.projectId)])],
   };
 }
 
@@ -227,6 +233,22 @@ export function deleteJob(seams: Seams): OutsideJob {
   );
 }
 
+/**
+ * The checkouts of the bot's added repos that no other bot holds, by their ids: they go with it. One being deleted too
+ * holds none any more, or of two deleted at once each would leave them to the other.
+ */
+async function heldAlone(tx: Tx, r: ProjectRef): Promise<string[]> {
+  const out: string[] = [];
+  for (const checkout of await otherCheckouts(tx, r)) {
+    let alone = true;
+    for (const { project } of await repos.holders(tx, checkout)) {
+      if (!(project.machineId === r.machineId && project.projectId === r.projectId) && (await askOf(tx, project)) === undefined) alone = false;
+    }
+    if (alone) out.push(checkout.projectId);
+  }
+  return out;
+}
+
 async function finishDelete(c: Ctx, r: ProjectRef, ask: EraseAsk): Promise<void> {
   const m = r.machineId;
   const machines = await inTx(c, (tx) => c.seams.machines.list(tx));
@@ -236,6 +258,7 @@ async function finishDelete(c: Ctx, r: ProjectRef, ask: EraseAsk): Promise<void>
       if ((await projectGet(tx, r)) !== undefined) await forgetGone(tx, c, r, ask);
       else if (await awaitErase(tx, r)) {
         await erase(tx, c.seams.erasing, r);
+        await addedErased(tx, c.seams.erasing, r, ask.added);
         await settleTrains(tx, [r]);
       }
       await teller(c, r, ask)(tx);
@@ -249,10 +272,6 @@ async function finishDelete(c: Ctx, r: ProjectRef, ask: EraseAsk): Promise<void>
   // one. Any displaced lead / checkouts on other machines are read before erase deletes those rows, so their sessions
   // stop too.
   const { checkouts, extras } = await inTx(c, async (tx) => {
-    const out: string[] = [];
-    for (const checkout of await otherCheckouts(tx, r)) {
-      if ((await repos.holders(tx, checkout)).every((h) => h.project.machineId === r.machineId && h.project.projectId === r.projectId)) out.push(checkout.projectId);
-    }
     const [lead] = await tx<{ on_machine: string; thread_id: string }[]>`
       select coalesce(thread_machine, machine_id) as on_machine, thread_id from leads
       where machine_id = ${r.machineId} and project_id = ${r.projectId}`;
@@ -260,7 +279,7 @@ async function finishDelete(c: Ctx, r: ProjectRef, ask: EraseAsk): Promise<void>
       select run_machine_id, node_project_id from project_checkouts
       where bot_machine_id = ${r.machineId} and bot_project_id = ${r.projectId} and run_machine_id <> ${m}`;
     return {
-      checkouts: out,
+      checkouts: await heldAlone(tx, r),
       extras: { movedLead: lead && lead.on_machine !== m ? { machineId: lead.on_machine, threadId: lead.thread_id } : undefined, otherCheckouts: otherCheckoutRows },
     };
   });
@@ -274,8 +293,9 @@ async function finishDelete(c: Ctx, r: ProjectRef, ask: EraseAsk): Promise<void>
       ...(ask.removeFolder && own ? { removeFolder: true } : {}),
     };
   };
-  // Each try asks only for what is still left.
-  const left = [r.projectId, ...checkouts];
+  // Each try asks only for what is still left. The bot goes last: once it is gone a pass erases it with its mark, and no
+  // later try would know of a checkout still left.
+  const left = [...checkouts, r.projectId];
   const take = async () => {
     while (left.length > 0) {
       await nodeCall(c, m, "project", callOf(left[0]!), REMOVE_TIMEOUT_MS);
@@ -316,6 +336,8 @@ async function finishDelete(c: Ctx, r: ProjectRef, ask: EraseAsk): Promise<void>
     if (await awaitErase(tx, r)) await erase(tx, c.seams.erasing, r);
     for (const projectId of checkouts) await removed(tx, c, { machineId: m, projectId }, false);
     await removed(tx, c, r, true);
+    // One asked for before the list was kept has only what is left of it.
+    await addedErased(tx, c.seams.erasing, r, ask.added ?? checkouts);
     // The bot and its checkouts are gone: a train one of them had goes on to a live bot of its repo (`settleTrain`).
     await settleTrains(tx, [r, ...checkouts.map((projectId) => ({ machineId: m, projectId }))]);
     await teller(c, r, ask)(tx);
@@ -327,11 +349,16 @@ async function finishDelete(c: Ctx, r: ProjectRef, ask: EraseAsk): Promise<void>
  * rows forgotten, and project.removed says so. Another machine's project under the same id stays.
  */
 async function forgetGone(tx: Tx, c: Ctx, r: ProjectRef, ask: EraseAsk): Promise<{ ok: true; next: string }> {
+  // One at a time: of two bots with the same added repo, the second finds the first gone and takes the repo with it.
+  await tx`select pg_advisory_xact_lock(hashtextextended('fleetd.forget ' || current_setting('fleetd.team'), 0))`;
   const project = await projectGet(tx, r);
   if (!project) throw unknownProject(r);
+  const checkouts = await heldAlone(tx, r);
   await erase(tx, c.seams.erasing, r);
+  for (const projectId of checkouts) await removed(tx, c, { machineId: r.machineId, projectId }, false);
   await projectForget(tx, r);
-  await settleTrains(tx, [r]);
+  await addedErased(tx, c.seams.erasing, r, ask.added ?? checkouts);
+  await settleTrains(tx, [r, ...checkouts.map((projectId) => ({ machineId: r.machineId, projectId }))]);
   await append(tx, c.clock, {
     at: isoMs(c.clock.now()),
     type: "project.removed",

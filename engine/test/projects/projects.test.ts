@@ -48,7 +48,7 @@ let cloning: PromiseWithResolvers<SessionResult> | undefined;
 let registering: PromiseWithResolvers<void> | undefined;
 let github: (path: string) => GitHubAnswer | undefined = () => undefined;
 /** What a node does when asked to remove a project, before it answers. */
-let removing: (() => Promise<void>) | undefined;
+let removing: ((projectId: string) => Promise<void>) | undefined;
 /** What each erase handed on. */
 const erasedOf: { projectId: string; skillBundles: string[] }[] = [];
 /** What an erase does at its end, its transaction still open, before it hands on. */
@@ -85,7 +85,7 @@ function answer(team: string, m: string, call: SessionCall): Promise<SessionResu
     case "project_env":
       return ok({ kind: "project_env", secrets: call.set.filter((v) => v.kind === "secret").map((v) => ({ name: v.name, fingerprint: `fp-${v.name}` })) });
     case "project_remove":
-      return (removing?.() ?? Promise.resolve()).then(() => ok({ kind: "done" }));
+      return (removing?.(call.projectId) ?? Promise.resolve()).then(() => ok({ kind: "done" }));
     case "gh_repo_list":
       return ok({ kind: "gh_repos", owners: ["acme"], repos: [{ nameWithOwner: "acme/shop", url: "https://github.com/acme/shop", isPrivate: true }] });
     default:
@@ -1137,10 +1137,8 @@ test("a deleted bot's train for a repo it held in a checkout goes to the live bo
   await repoAdd(app, { url: "acme/depot" });
   await cloned(app, "https://github.com/acme/depot", "depot");
   await db.admin`insert into trains (team_id, repo, machine_id, project_id, watch_since_ms) values (${a}, 'acme/depot', 'm9', ${web.projectId}, 1)`;
-  const order = [web.projectId, depot.projectId];
   // As the executor does on the node's project_removed, before the call's answer.
-  removing = async () => {
-    const projectId = order.shift() as string;
+  removing = async (projectId) => {
     if (projectId === depot.projectId) await Bun.sleep(500);
     await one.service.db.transaction(a, async (tx) => {
       await projectForget(tx, { machineId: "m9", projectId });
@@ -1194,11 +1192,9 @@ test("a bot deleted while another's checkout is still being taken out does not h
     await projectForget(tx, { machineId: "m7", projectId });
     await append(tx, clock, { at: new Date(now).toISOString(), type: "project.removed", machineId: "m7", projectId, summary: "removed", data: { title: "x" } });
   });
-  let k = 0;
-  removing = async () => {
-    k++;
-    if (k === 1) return void (await forget(web.projectId));
-    if (k === 2) { step.resolve(); await go.promise; await forget(yard.projectId); }
+  removing = async (projectId) => {
+    if (projectId === yard.projectId) { step.resolve(); await go.promise; }
+    if (projectId !== second.projectId) await forget(projectId);
   };
   try {
     expect((await person.call<{ ok: boolean }>("project_remove", web)).ok).toBe(true);

@@ -131,6 +131,8 @@ export type EraseAsk = {
   readonly by?: { readonly name: string; readonly person?: { readonly personId: string; readonly name: string } };
   readonly title?: string;
   readonly people?: readonly string[];
+  /** The checkouts of its added repos, by their ids, as they were before its node was asked: each goes from the list as the node lets go of it. */
+  readonly added?: readonly string[];
 };
 
 /**
@@ -245,13 +247,29 @@ export async function finishPending(inTx: <T>(work: (tx: Tx) => Promise<T>) => P
     await thin(inTx, r);
     const erased = await inTx(async (tx) => {
       if (!(await claimErase(tx, r)) || (await projectGet(tx, r)) !== undefined) return false;
+      const ask = await askOf(tx, r);
       await erase(tx, erasing, r);
+      await addedErased(tx, erasing, r, ask?.added);
       await settleTrains(tx, [r]);
       return true;
     });
     if (erased) n++;
   }
   return n;
+}
+
+/**
+ * What is stored of the folder and Git history (`hosted/b/<id>…`) of the repos `added` to the deleted bot `r`, dropped:
+ * not of one that another bot holds, nor of one that is a bot of its own. Once `r` is erased and its checkouts are
+ * forgotten, and as the whole workspace, never as one person sees it.
+ */
+export async function addedErased(tx: Tx, erasing: Erasing, r: ProjectRef, added: readonly string[] = []): Promise<void> {
+  for (const projectId of added) {
+    const at = `hosted/b/${projectId}`;
+    const gone = await tx`delete from hosted_copies where (at = ${at} or starts_with(at, ${`${at}/`}))
+      and not exists (select 1 from projects where project_id = ${projectId}) and not exists (select 1 from repos where checkout_project_id = ${projectId})`;
+    if (gone.count > 0) await erasing.erased(tx, { machineId: r.machineId, projectId }, { recordings: [], blobs: [], skillBundles: [], folderCopies: [projectId] });
+  }
 }
 
 const strings = async (rows: Promise<{ v: string }[]>) => (await rows).map((row) => row.v);
