@@ -230,7 +230,8 @@ export function vms(opts: { dir: string; user?: { uid: number; gid: number } }):
     },
     async list() {
       const all: { name: string; paused: boolean }[] = [];
-      for (const name of existsSync(opts.dir) ? readdirSync(opts.dir) : []) {
+      // By name: the folder's own order differs from disk to disk.
+      for (const name of existsSync(opts.dir) ? readdirSync(opts.dir).sort() : []) {
         if (!NAME.test(name) || pid(name) === null) continue;
         const info = (await ask(name, "vm.info").catch(() => null)) as { state: string } | null;
         if (info) all.push({ name, paused: info.state === "Paused" });
