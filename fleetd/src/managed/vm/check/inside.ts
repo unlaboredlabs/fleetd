@@ -25,7 +25,7 @@ const { wall, done } = await walls();
 const before = held();
 
 /** A stand-in for a coding program: bun. */
-const stand: Program = { name: "stand-in", files: "/usr/local/bin", start: "bun", keeps: [], shares: [".shared"], own: ["/tmp/own"], memoryMb: 384, processes: 64 };
+const stand: Program = { name: "stand-in", files: "/usr/local/bin", start: "bun", keeps: [], shares: [".stand/shared"], own: ["/tmp/own"], memoryMb: 384, processes: 64 };
 /** The starter as a program: it needs no loader, so it can be let start itself again (`keeps`). */
 const STILL = `${RUN}/check-still`;
 mkdirSync(STILL);
@@ -87,7 +87,7 @@ await wall("two agents get their boxes, and a made-up repository each", async ()
       echo here > "$HOME/only-command" && echo here > /tmp/both`);
     must(laid.code === 0, `the made-up repository: ${laid.err}`);
     give(`${pair.files.private}/only-program`, "here");
-    give(`${pair.files.private}/.shared/note`, "here");
+    give(`${pair.files.private}/.stand/shared/note`, "here");
     give(`${dirname(pair.files.tmp)}/own/0/mark`, "here");
     writeFileSync(`${pair.files.output}/kept`, "here");
     for (const home of [pair.files.private, pair.files.home]) give(`${home}/probe.js`, PROBE_FILE);
@@ -165,7 +165,7 @@ for (const me of agents) {
   await wall(`${name}: each box sees its own files, and not the other box's, the machine's or the other agent's`, () => {
     const order = (sees: Record<string, boolean>) => Object.entries(sees).sort(([x], [y]) => (x < y ? -1 : 1));
     const neither = { "/fleetd": false, "/data": false, "/run/fleetd": false, "/sys/fs/cgroup/cgroup.procs": false, "/dev/vda": false, "/dev/kmsg": false, [`${HOME_IN_BOX}/work/${other.pair.agent}`]: false, "/launch/ld-linux-x86-64.so.2": false };
-    const both = { [`${pair.work}/repo-file`]: true, "/tmp/both": true, [`${HOME_IN_BOX}/.shared/note`]: true, "/program/bun": true, "/output/kept": true };
+    const both = { [`${pair.work}/repo-file`]: true, "/tmp/both": true, [`${HOME_IN_BOX}/.stand/shared/note`]: true, "/program/bun": true, "/output/kept": true };
     same(order(program.sees), order({ ...neither, ...both, "/run/doors/commands": true, [`${HOME_IN_BOX}/only-program`]: true, [`${HOME_IN_BOX}/only-command`]: false, "/tmp/own/mark": true }), "the program box sees");
     same(order(command.sees), order({ ...neither, ...both, "/run/doors/commands": false, [`${HOME_IN_BOX}/only-program`]: false, [`${HOME_IN_BOX}/only-command`]: true, "/tmp/own/mark": false }), "the command box sees");
     for (const seen of [program, command]) must(seen.processes.length <= 4 && seen.processes.every((process) => ["starter", "bun"].includes(process)), `processes in sight: ${seen.processes}`);
@@ -173,8 +173,9 @@ for (const me of agents) {
 
   await wall(`${name}: a box writes only its own folders`, () => {
     const wrote = (seen: Seen) => Object.entries(seen.writes).filter(([, did]) => did).map(([path]) => path).sort();
-    const own = ["/tmp/x", `${HOME_IN_BOX}/x`, `${pair.work}/x`];
-    same(wrote(program), [...own, "/tmp/own/x", `${HOME_IN_BOX}/.shared/x`].sort(), "the program box wrote");
+    // Also beside a shared folder: the folder above it is each box's own, in its own home.
+    const own = ["/tmp/x", `${HOME_IN_BOX}/x`, `${HOME_IN_BOX}/.stand/x`, `${pair.work}/x`];
+    same(wrote(program), [...own, "/tmp/own/x", `${HOME_IN_BOX}/.stand/shared/x`].sort(), "the program box wrote");
     same(wrote(command), [...own].sort(), "the command box wrote");
     same([text(`${pair.files.work}/x-program`), text(`${pair.files.work}/x-command`)], ["program", "command"], "the working folder, which both boxes share");
     same([text(`${pair.files.private}/x-program`), text(`${pair.files.home}/x-command`)], ["program", "command"], "the two homes");

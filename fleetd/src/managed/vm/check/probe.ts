@@ -58,10 +58,10 @@ export async function probe(ask: Ask): Promise<Seen> {
   const sees: Record<string, boolean> = {};
   for (const path of [
     ...["/fleetd", "/data", "/run/fleetd", "/run/doors/commands", "/launch/ld-linux-x86-64.so.2", "/sys/fs/cgroup/cgroup.procs", "/dev/vda", "/dev/kmsg"],
-    ...[`${home}/only-program`, `${home}/only-command`, `${home}/work/${ask.other}`, `${work}/repo-file`, "/tmp/both", "/tmp/own/mark", `${home}/.shared/note`, "/program/bun", "/output/kept"],
+    ...[`${home}/only-program`, `${home}/only-command`, `${home}/work/${ask.other}`, `${work}/repo-file`, "/tmp/both", "/tmp/own/mark", `${home}/.stand/shared/note`, "/program/bun", "/output/kept"],
   ]) sees[path] = fs.existsSync(path);
   const writes: Record<string, boolean> = {};
-  for (const path of ["/x", "/usr/x", "/usr/bin/x", "/etc/x", "/program/x", "/run/x", "/run/doors/x", "/output/x", "/dev/x", `${home}/.shared/x`, "/tmp/own/x", "/tmp/x", `${home}/x`, `${work}/x`]) {
+  for (const path of ["/x", "/usr/x", "/usr/bin/x", "/etc/x", "/program/x", "/run/x", "/run/doors/x", "/output/x", "/dev/x", `${home}/.stand/shared/x`, `${home}/.stand/x`, "/tmp/own/x", "/tmp/x", `${home}/x`, `${work}/x`]) {
     writes[path] = write(`${path}-${ask.box}`);
   }
   try {
