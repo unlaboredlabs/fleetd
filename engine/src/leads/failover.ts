@@ -55,7 +55,7 @@ import { ensureOnOwnMachine, hasFolderCopy, hasGitHubRepo } from "./folders.ts";
 import { startedAgainText } from "./fresh.ts";
 import { leadGet, type StoredLead, threadOf } from "./lead_wakes.ts";
 import { ports } from "./ports.ts";
-import { eligiblePlaces, noPlaceOffline } from "./place.ts";
+import { noPlaceOffline, placesFor } from "./place.ts";
 import { replayTurns } from "./recovery.ts";
 import type { Origin } from "./requester.ts";
 import { launchElsewhere, locked } from "./start.ts";
@@ -129,10 +129,10 @@ export async function pickMoveTarget(tx: Tx, nowMs: number, fromMachine: string,
   // For a no-repo bot with synced folder files in object storage, prefer a target that can restore those files.
   const needsFolder = !(await hasGitHubRepo(tx, r)) && (await hasFolderCopy(tx, r.projectId));
   if (needsFolder) {
-    const withFolder = await eligiblePlaces(tx, nowMs, { exclude: [fromMachine], requireCaps: [...baseCaps, CAP_FOLDER_RESTORE] });
+    const withFolder = await placesFor(tx, nowMs, r, { exclude: [fromMachine], requireCaps: [...baseCaps, CAP_FOLDER_RESTORE] });
     if (withFolder.length > 0) return withFolder[0];
   }
-  const places = await eligiblePlaces(tx, nowMs, { exclude: [fromMachine], requireCaps: baseCaps });
+  const places = await placesFor(tx, nowMs, r, { exclude: [fromMachine], requireCaps: baseCaps });
   return places[0];
 }
 

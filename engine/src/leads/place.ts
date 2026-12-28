@@ -6,6 +6,7 @@
 // is unreachable for 2 minutes (./failover.ts) or removed, never moving back.
 import type { Machine, ProjectRef } from "fleetd/contracts";
 import { ToolError } from "fleetd/shared/errors";
+import { CAP_GIT_HISTORY } from "fleetd/shared/node_link";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
 import { together, type Tx } from "../area.ts";
 import { machineLink } from "../link/area.ts";
@@ -13,6 +14,7 @@ import { homeOnly, ownMachinesOnly } from "../machines/own.ts";
 import { cantRunAgents, ownRunners } from "../machines/own_runners.ts";
 import { providedLimits, providedOn } from "../plugs.ts";
 import { pickOf } from "../plugs/tasks.ts";
+import { keptHistory } from "./kept_history.ts";
 import { connectModel, ownNoModel } from "./no_model.ts";
 
 async function computersReadyWith(tx: Tx, nowMs: number, provided: boolean): Promise<boolean> {
@@ -93,6 +95,15 @@ export async function placeLead(tx: Tx, nowMs: number, opts: PlaceOptions = {}):
   return (await eligiblePlaces(tx, nowMs, opts))[0];
 }
 
+/**
+ * `eligiblePlaces` for bot `r`: with a Git history kept for it, those that can put it back. When none can, the rest: the
+ * lead's setup there says to update that computer and starts nothing (./folders.ts).
+ */
+export async function placesFor(tx: Tx, nowMs: number, r: ProjectRef, opts: PlaceOptions = {}): Promise<string[]> {
+  const able = (await keptHistory(tx, r)) ? await eligiblePlaces(tx, nowMs, { ...opts, requireCaps: [...(opts.requireCaps ?? []), CAP_GIT_HISTORY] }) : [];
+  return able.length > 0 ? able : await eligiblePlaces(tx, nowMs, opts);
+}
+
 /** Whether any other place exists for a lead running on `on` (another own machine, or fleetd's computers when on). */
 export async function hasFallbackPlace(tx: Tx, nowMs: number, on: string): Promise<boolean> {
   const [own, provided] = await together(ownRunners(tx), providedOn(tx));
@@ -151,14 +162,14 @@ export async function pinnedHome(tx: Tx, bot: ProjectRef): Promise<string | unde
  * Picks where a brand-new lead (no existing `leads` row) starts:
  * - While `r.machineId` itself is eligible, keep it there so existing un-messaged bots and folders just added via
  *   `project_add` with `path` run in the folder that holds their files.
- * - Otherwise place via the workspace's placement rule (`eligiblePlaces[0]`).
+ * - Otherwise place via the workspace's placement rule (`placesFor[0]`).
  * - When none takes it, throws `machine_offline` (or "Connect a model to start") if the workspace has machines or `r.machineId` is ineligible; falls
  *   back to `r.machineId` only in minimal test setups with no links/machines recorded so their own offline/mock path runs.
  */
 export async function pickForNewLead(tx: Tx, nowMs: number, r: ProjectRef): Promise<string> {
   const home = await pinnedHome(tx, r);
   if (home) return home;
-  const places = await eligiblePlaces(tx, nowMs);
+  const places = await placesFor(tx, nowMs, r);
   if (r.machineId !== RUNNER_ID && places.includes(r.machineId)) return r.machineId;
   // A check's bot must test fleetd's computers, not the workspace's preferred linked node.
   // Use only the durable marker, never the title. No hosted eligibility means no fallback to a person's machine.
@@ -201,14 +212,14 @@ export async function stickyTarget(tx: Tx, nowMs: number, existing: { projectRef
     const seen = row.last_seen ? Date.parse(row.last_seen) : Number.NaN;
     const awayLong = !linked && row.status === "offline" && !Number.isNaN(seen) && nowMs - seen >= STICKY_OFFLINE_MS;
     if (!awayLong) return current;
-    const placed = await placeLead(tx, nowMs, { exclude: [current] });
+    const [placed] = await placesFor(tx, nowMs, existing.projectRef, { exclude: [current] });
     if (placed !== undefined) return placed;
     throw noPlaceOffline();
   }
   const [anyMachine] = await tx`select 1 from machines limit 1`;
   // Minimal unit test with no machines rows: keep current.
   if (!anyMachine) return current;
-  const placed = await placeLead(tx, nowMs, { exclude: [current] });
+  const [placed] = await placesFor(tx, nowMs, existing.projectRef, { exclude: [current] });
   if (placed !== undefined) return placed;
   throw noPlaceOffline();
 }

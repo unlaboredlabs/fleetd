@@ -299,8 +299,11 @@ export function historyCopyOf(
   });
 }
 
-/** Takes one piece of `history_restore`, and with the last one puts the repo back at `path`. Answers whether the folder
- * has a `.git`: one that is there is left alone. */
+/** Named in a repo's Git directory once a kept history is in it: the bundle's checksum. */
+const PUT_BACK = "fleetd-history";
+
+/** Takes one piece of `history_restore`, and with the last one puts the repo back at `path`, or the history into the repo
+ * that is there. Answers whether the folder's repo has this history. */
 export function restoreHistoryPiece(
   home: string,
   opts: { projectId: string; path: string; offset: number; sha256: string; data: Uint8Array; more: boolean },
@@ -309,7 +312,8 @@ export function restoreHistoryPiece(
   return inTurn(turns, `${home}\0${opts.projectId}`, async () => {
     sweep(restores(home), now);
     const staged = join(restores(home), `${opts.projectId}.bundle`);
-    if (existsSync(join(opts.path, ".git"))) {
+    const own = existsSync(join(opts.path, ".git")) ? await commonDir(opts.path) : undefined;
+    if (own !== undefined && there(() => readFileSync(join(own, PUT_BACK), "utf8")) === opts.sha256) {
       rmSync(staged, { force: true });
       return true;
     }
@@ -326,7 +330,11 @@ export function restoreHistoryPiece(
       const hash = new Bun.CryptoHasher("sha256");
       for await (const chunk of Bun.file(staged).stream()) hash.update(chunk);
       if (hash.digest("hex") !== opts.sha256) throw new GitError(`the Git history sent for ${opts.projectId} isn't the one that was kept: its checksum differs`);
-      await unbundle(staged, opts.path);
+      if (own === undefined) await unbundle(staged, opts.path, opts.sha256);
+      else {
+        await merge(staged, opts.path);
+        writeFileSync(join(own, PUT_BACK), opts.sha256);
+      }
     } finally {
       rmSync(staged, { force: true });
     }
@@ -335,7 +343,7 @@ export function restoreHistoryPiece(
 }
 
 /** The repo in the bundle at `file` as `path`'s `.git`, renamed into place whole; the folder's files stay as they are. */
-async function unbundle(file: string, path: string): Promise<void> {
+async function unbundle(file: string, path: string, checksum: string): Promise<void> {
   const made = mkdtempSync(join(path, ".fleetd-history-"));
   try {
     const sha256 = /^@object-format=sha256$/m.test(stagedAt(file, 0, Math.min(statSync(file).size, 256))!.toString("latin1"));
@@ -361,8 +369,53 @@ async function unbundle(file: string, path: string): Promise<void> {
       if (back.length > 0) await git(["checkout-index", "-q", "-f", "-z", "--stdin"], `${back.join("\0")}\0`);
     }
     if (own.length > 0) await git(["update-ref", "--stdin"], own.map((r) => `delete ${r.ref}\n`).join(""));
+    writeFileSync(join(made, ".git", PUT_BACK), checksum);
     renameSync(join(made, ".git"), join(path, ".git"));
   } finally {
     rmSync(made, { recursive: true, force: true });
   }
+}
+
+/** Puts the history in the bundle at `file` into the repo already at `path`, whose files are as new as it. A branch with
+ * all its commits stays; any other becomes as it was kept, and what it had alone stays on a branch `before-<commit>/…`. */
+async function merge(file: string, path: string): Promise<void> {
+  const KEPT = "refs/fleetd/kept/";
+  const git = (args: string[]) => run(["-C", path, "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "core.hooksPath=/dev/null", ...args]);
+  const has = (sha: string, older: string) => git(["merge-base", "--is-ancestor", older, sha]).then(() => true, () => false);
+  await git(["fetch", "-q", "--prune", "--no-tags", "--no-write-fetch-head", file, `+refs/*:${KEPT}*`]);
+  const top = await realpath(path);
+  const refs = lines((await git(["for-each-ref", "--format=%(objectname) %(refname) %(worktreepath)"])).out).map((l) => {
+    const [sha, ref, ...at] = l.split(" ") as [string, string, ...string[]];
+    return { sha, ref, at: at.join(" ") };
+  });
+  const own = new Map(refs.map((r) => [r.ref, r]));
+  /** `ref` at `sha`, or, where it can't be (a worktree is on it, a name in its way), the commit alone. */
+  const put = async (ref: string, sha: string) => {
+    if (own.get(ref)?.at && own.get(ref)!.at !== top) await git(["update-ref", `${HISTORY_WORKTREE}${sha}`, sha]);
+    else await git(["update-ref", ref, sha]).catch(() => git(["update-ref", `${HISTORY_WORKTREE}${sha}`, sha]));
+  };
+  const before = (ref: string, sha: string) =>
+    git(["update-ref", ref.startsWith("refs/heads/") ? `refs/heads/before-${sha.slice(0, 7)}/${ref.slice("refs/heads/".length)}` : `${HISTORY_WORKTREE}${sha}`, sha]);
+  const kept = refs.filter((r) => r.ref.startsWith(KEPT)).map(({ sha, ref }) => ({ sha, ref: `refs/${ref.slice(KEPT.length)}` }));
+  const special = [HISTORY_HEAD, HISTORY_DETACHED, HISTORY_STASH];
+  for (const { sha, ref } of kept.filter((r) => !special.some((p) => r.ref.startsWith(p)))) {
+    const now = own.get(ref)?.sha;
+    if (now === sha || (now && (await has(now, sha)))) continue;
+    if (now && !(await has(sha, now))) await before(ref, now);
+    await put(ref, sha);
+  }
+  const stashed = lines((await git(["reflog", "show", "--format=%H", "refs/stash"]).catch(() => ({ out: "" }))).out);
+  const stashes = kept.filter((r) => r.ref.startsWith(HISTORY_STASH) && !stashed.includes(r.sha));
+  stashes.sort((a, b) => Number(b.ref.slice(HISTORY_STASH.length)) - Number(a.ref.slice(HISTORY_STASH.length)));
+  for (const { sha } of stashes) await git(["stash", "store", "-m", (await git(["log", "-1", "--format=%s", sha])).out.trim() || "stash", sha]);
+  // What was checked out: a commit on no branch stays reachable.
+  const branch = kept.find((r) => r.ref.startsWith(HISTORY_HEAD));
+  const detached = kept.find((r) => r.ref === HISTORY_DETACHED);
+  const loose = await git(["symbolic-ref", "-q", "HEAD"]).then(() => "", () => git(["rev-parse", "HEAD"]).then((r) => r.out.trim()));
+  if (loose) await before("HEAD", loose);
+  const to = branch && `refs/heads/${branch.ref.slice(HISTORY_HEAD.length)}`;
+  if (to && (!own.get(to)?.at || own.get(to)!.at === top)) await git(["symbolic-ref", "HEAD", to]);
+  else if (detached) await git(["update-ref", "--no-deref", "HEAD", detached.sha]);
+  await git(["reset", "-q"]).catch(() => {});
+  for (const { ref } of refs.filter((r) => r.ref.startsWith(KEPT))) await git(["update-ref", "-d", ref]);
 }
