@@ -47,7 +47,7 @@ import { botGone as variablesGone } from "../vault/deliver.ts";
 import type { Erasing } from "./seams.ts";
 import { setupErased } from "./setups.ts";
 import { settleTrains } from "./settings.ts";
-import { aProject, LEAVE_JOB, projectGet } from "./store.ts";
+import { aProject, LEAVE_JOB, projectGet, worktreeGoes } from "./store.ts";
 
 /** Tables with the project's rows by `machine_id` and `project_id`. */
 const BY_PROJECT = [
@@ -134,6 +134,8 @@ export type EraseAsk = {
   readonly people?: readonly string[];
   /** The checkouts of its added repos, by their ids, as they were before its node was asked: each goes from the list as the node lets go of it. */
   readonly added?: readonly string[];
+  /** The other computers whose node can't tell whether another bot works in the bot's folder there: it stays. */
+  readonly folderStays?: readonly string[];
 };
 
 /**
@@ -388,7 +390,8 @@ export async function erase(tx: Tx, erasing: Erasing, r: ProjectRef): Promise<vo
   const threads = await threadsOf(tx, r);
   // The computers it also worked on, told once this commits, or once they are back. A bot whose own computer was
   // removed has its folder there: what the delete asked of its folder and worktrees is asked there.
-  const ask = r.machineId === RUNNER_ID ? await askOf(tx, r) : undefined;
+  const asks = await askOf(tx, r);
+  const ask = r.machineId === RUNNER_ID ? asks : undefined;
   // Its lead session's copy (src/leads/copies.ts), read before its row goes.
   const leadCopies = await strings(tx<{ v: string }[]>`select thread_id as v from lead_copies where machine_id = ${m} and project_id = ${p}`);
   // What `hosted_copies` keeps of its folder off a computer of the team's, and of its Git history, dropped when no other bot shares `p`.
@@ -406,7 +409,12 @@ export async function erase(tx: Tx, erasing: Erasing, r: ProjectRef): Promise<vo
   // An agent being started either has its session in its task's row by now, or finds the row gone (../tasks/tasks.ts).
   await tx`select 1 from tasks where machine_id = ${m} and project_id = ${p} order by n for update`;
   for (const at of await elsewhere(tx, r)) {
-    await addJob(tx, LEAVE_JOB, { ...at, ...(ask?.removeWorktrees ? { removeWorktrees: true } : {}), ...(ask?.removeFolder && at.folder !== undefined ? { removeFolder: true } : {}) } satisfies Leave);
+    await addJob(tx, LEAVE_JOB, { ...at, ...(ask?.removeWorktrees ? { removeWorktrees: true } : {}), ...(ask?.removeFolder && at.folder !== undefined && !ask.folderStays?.includes(at.machineId) ? { removeFolder: true } : {}) } satisfies Leave);
+  }
+  // What one being started leaves is told as its start ends, when the ask is gone: its worktree goes only if asked.
+  if (asks?.removeWorktrees) {
+    await tx`insert into leases (name, holder, expires_at) select ${worktreeGoes("T")}::text || k.n, 'erase', now() + interval '1 day'
+      from tasks k join leases l on l.name = 'start:T' || k.n and l.expires_at > now() where k.machine_id = ${m} and k.project_id = ${p} on conflict do nothing`;
   }
   await tx`delete from queued_writes q using leads l where l.machine_id = ${m} and l.project_id = ${p}
     and l.thread_machine like 'removed:%' and q.machine_id = l.thread_machine and q.thread_id = l.thread_id`;

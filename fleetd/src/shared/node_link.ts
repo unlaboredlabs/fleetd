@@ -204,6 +204,9 @@ export const CAP_FOLDER_RESTORE = "folder_restore";
 /** Answers `history_copy` and takes `history_restore`: a bot's repo with its whole Git history, as a Git bundle in pieces
  * (shared/history_copy.ts). */
 export const CAP_GIT_HISTORY = "git_history";
+/** A removed bot's folder (`project_remove` with `removeFolder`) stays when another bot works in it, however its path is
+ * written and through links. A workspace asks for a folder's removal only of a machine whose node lists it. */
+export const CAP_FOLDER_CHECKED = "folder_checked";
 /** Takes `SessionLaunch.keyFallback`: a turn on a person's own plan that hits the plan's usage limit goes on on the
  * workspace's key, in the same session, and the session's summary says so (`SessionSummary.keyFallback`). */
 export const CAP_KEY_FALLBACK = "key_fallback";

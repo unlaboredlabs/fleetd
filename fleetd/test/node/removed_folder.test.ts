@@ -3,7 +3,9 @@
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { CAPABILITIES } from "../../src/node/index.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
+import { CAP_FOLDER_CHECKED } from "../../src/shared/node_link.ts";
 import { tempHome } from "../helpers.ts";
 import { hubCalls, sessionConfig, until } from "./session-kit.ts";
 
@@ -14,6 +16,10 @@ beforeAll(async () => void (service = await SessionService.start(sessionConfig(h
 afterAll(async () => {
   await service.stopAll();
   home.done();
+});
+
+test("a computer says that it checks this itself, which a workspace asks of it before it has a folder removed", () => {
+  expect(CAPABILITIES).toContain(CAP_FOLDER_CHECKED);
 });
 
 const OTHERS = {

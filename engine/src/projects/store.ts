@@ -602,6 +602,8 @@ export const FORGOTTEN = [
 
 /** The job that takes an erased bot off another computer of the team's it worked on (./remove.ts `leaveJob`). */
 export const LEAVE_JOB = "projects.leave";
+/** The lease that says the delete which erased `taskId` as it was being started asked for its worktree's removal too. */
+export const worktreeGoes = (taskId: string) => `worktree goes:${taskId}`;
 /** Whether an erased bot's project is still to be taken off `machineId`: what its node says of it makes no new bot. */
 export const leaving = async (tx: Tx, machineId: string, projectId: string): Promise<boolean> =>
   (await tx`select 1 from jobs where kind = ${LEAVE_JOB} and data ->> 'machineId' = ${machineId} and data ->> 'projectId' = ${projectId} limit 1`).length > 0;
