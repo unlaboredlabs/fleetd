@@ -498,6 +498,16 @@
           "const": "other_member",
           "description": "A message or file written by another member than the one whose key sends it: the app keeps it for its writer.",
           "type": "string"
+        },
+        {
+          "const": "sent",
+          "description": "inbox_undo of an answer that went out: it can't be taken back any more.",
+          "type": "string"
+        },
+        {
+          "const": "answered",
+          "description": "inbox_answer of an item that has an answer already, or no longer waits: read the list again.",
+          "type": "string"
         }
       ],
       "x-open": true
