@@ -6,8 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fetched, pinned } from "../src/managed/server/files.ts";
 import { clock as hostClock, room as hostRoom } from "../src/managed/server/host.ts";
-import { keepLink, readLine, serverLink } from "../src/managed/server/link.ts";
-import { FREEZE_WITHIN_MS, HOST_MB, QUIET_MS, type Room, Server, VM_MB } from "../src/managed/server/server.ts";
+import { keepLink, keptStay, readLine, serverLink } from "../src/managed/server/link.ts";
+import { FREEZE_WITHIN_MS, HOST_MB, LEAVE_WITHIN_MS, type Room, Server, VM_MB } from "../src/managed/server/server.ts";
 import { PERMIT_MS, type Poolward, poolward, type Report, type Serverward, serverward } from "../src/shared/managed/server.ts";
 import { encode, Reader } from "../src/shared/managed/wire.ts";
 import { type Faults, FakePool, link } from "./fake-managed.ts";
@@ -36,7 +36,7 @@ const W2 = { workspace: "w2", part: 1, number: 1, memoryMb: 512 };
 
 /** A server with stand-in machines and a clock that goes on only when told. A second `program` on the same rig is the
  * program started again: the machines and the kept file are the same. */
-function rig() {
+function rig(stayMs?: number) {
   const dir = folder();
   const time = { now: 5_000_000 };
   const clock = { boot: "this-start", now: () => time.now };
@@ -44,9 +44,10 @@ function rig() {
   const room: Room = { memoryMb: 4096, availableMb: 4096, cpus: 4, freeCpus: 3.5, diskGb: 30 };
   const off: string[] = [];
   const log: string[] = [];
-  const pool = new FakePool(clock);
+  const pool = new FakePool(clock, stayMs);
   const files = { get: async () => ({ hypervisor: "/hypervisor", kernel: "/kernel", rootImage: "/root", code: "/code" }) };
-  const program = () =>
+  /** `stay`: until when it stays, on the rig's clock. A server of our own has no such time. */
+  const program = (stay: number | null = null) =>
     new Server({
       vms,
       clock,
@@ -54,6 +55,7 @@ function rig() {
       room: () => room,
       files: () => files.get(),
       disks: { path: async (part) => `/disks/${part}`, spare() {} },
+      stay,
       powerOff: (why) => off.push(why),
       log: (line) => log.push(line),
     });
@@ -339,7 +341,7 @@ test("free memory is what isn't promised, a shrink frees only what is confirmed,
   };
   r.pool.want({ ...W1, memoryMb: 1024 });
   await round();
-  expect(free()).toBe(4096 - HOST_MB - 1024 - VM_MB);
+  expect(free()).toBe(4096 - HOST_MB - 1024);
 
   // A resize that fails is asked again.
   r.vms.fails.add("resize");
@@ -348,9 +350,9 @@ test("free memory is what isn't promised, a shrink frees only what is confirmed,
   expect(r.reported("w1")?.memoryMb).toBe(1024);
   r.vms.fails.clear();
   await round();
-  expect(r.vms.calls.filter((call) => call === `resize ${r.vms.running[0]!.name} 2048`).length).toBeGreaterThan(1);
+  expect(r.vms.calls.filter((call) => call === `resize ${r.vms.running[0]!.name} ${2048 - VM_MB}`).length).toBeGreaterThan(1);
   expect(r.reported("w1")?.memoryMb).toBe(2048);
-  expect(free()).toBe(4096 - HOST_MB - 2048 - VM_MB);
+  expect(free()).toBe(4096 - HOST_MB - 2048);
 
   // Asked to shrink, it still has what it had until the machine really gave it back.
   r.vms.shrinks = false;
@@ -359,11 +361,11 @@ test("free memory is what isn't promised, a shrink frees only what is confirmed,
   expect(r.reported("w1")?.memoryMb).toBe(2048);
   r.time.now += 10_000;
   await round();
-  expect(free()).toBe(4096 - HOST_MB - 2048 - VM_MB);
+  expect(free()).toBe(4096 - HOST_MB - 2048);
   r.vms.shrinks = true;
   await round();
   expect(r.reported("w1")?.memoryMb).toBe(512);
-  expect(free()).toBe(4096 - HOST_MB - 512 - VM_MB);
+  expect(free()).toBe(4096 - HOST_MB - 512);
 
   // What it was asked to grow to is taken from then on, and stays taken when the growing is called off before it
   // showed: the machine has it by then, and gives it back only when a reading says so.
@@ -371,17 +373,17 @@ test("free memory is what isn't promised, a shrink frees only what is confirmed,
   r.pool.want({ ...W1, memoryMb: 2048 });
   await round();
   expect(r.reported("w1")?.memoryMb).toBe(512);
-  expect(free()).toBe(4096 - HOST_MB - 2048 - VM_MB);
+  expect(free()).toBe(4096 - HOST_MB - 2048);
   r.vms.grows = true;
   await r.vms.memoryMb(r.vms.running[0]!.name);
   r.vms.shrinks = false;
   r.pool.want(W1);
   await round();
   expect(r.reported("w1")?.memoryMb).toBe(2048);
-  expect(free()).toBe(4096 - HOST_MB - 2048 - VM_MB);
+  expect(free()).toBe(4096 - HOST_MB - 2048);
   r.vms.shrinks = true;
   await round();
-  expect(free()).toBe(4096 - HOST_MB - 512 - VM_MB);
+  expect(free()).toBe(4096 - HOST_MB - 512);
 
   r.pool.want({ ...W2, memoryMb: 3500 });
   await round();
@@ -419,15 +421,74 @@ test("a machine that dies by itself is no longer reported, and a server nobody s
   await settle();
   expect(r.vms.calls.slice(-3).map((call) => call.split(" ")[0])).toEqual(["start", "stop", "start"]);
   expect(reports.map((vms) => vms.find((vm) => vm.workspace === "w2")?.state)).toEqual(["starting", "ending", undefined, "starting", "ready"]);
+});
 
-  cut();
-  r.time.now += QUIET_MS - 1;
-  server.tick();
+test("a rented server stays as long as it is told, then ends its machines and switches itself off", async () => {
+  // The line that joined it gave it ten minutes; the service gives it a minute more with each report it answers.
+  const r = rig(60_000);
+  const server = r.program(r.time.now + 600_000);
+  await server.start();
+  const pass = async (ms: number, step = 1_000) => {
+    for (let left = ms; left > 0; left -= step) {
+      r.time.now += Math.min(left, step);
+      server.tick();
+      await settle();
+    }
+  };
+  const cut = r.join(server);
+  r.pool.want(W1);
+  await settle();
+
+  // While the service answers it stays, well past the ten minutes: the newest time counts.
+  await pass(900_000, 5_000);
   expect(r.off).toEqual([]);
-  r.time.now += 1;
-  server.tick();
-  server.tick();
+  expect(r.reported("w1")?.state).toBe("ready");
+
+  // The service is gone. A minute after the last report it answered, the server leaves, whatever runs: the machine,
+  // frozen since its permit ended, is stopped, no order is taken any more, and the power goes once nothing is left.
+  cut();
+  const told = r.pool.last!;
+  await pass(49_000);
+  expect(r.off).toEqual([]);
+  expect(r.vms.running).toMatchObject([{ paused: true }]);
+  await pass(11_000);
+  expect(r.vms.running).toEqual([]);
+  await pass(1_000);
+  expect(r.off).toEqual(["its time to stay is over"]);
+  server.order({ t: "run", ...W2, report: told.n, order: 1_000_000 });
+  await pass(2_000);
+  expect(r.did("start")).toBe(1);
   expect(r.off.length).toBe(1);
+
+  // The joining line's time counts from when the line came; a line without one is a server of our own.
+  const line = { url: "wss://service.example/pool/link", server: "s1", secret: "hunter2-hunter2" };
+  const path = join(folder(), "link");
+  expect(keptStay(path)).toBeUndefined();
+  keepLink(path, readLine(JSON.stringify({ ...line, stayMs: 600_000 })), 5_000);
+  expect(keptStay(path)).toBe(605_000);
+  keepLink(path, readLine(JSON.stringify(line)), 9_000);
+  expect(keptStay(path)).toBeNull();
+
+  // With no word from the service at all it has what the joining line gave it; and a machine that can't be stopped
+  // doesn't keep the power on for long.
+  const alone = rig();
+  const lost = alone.program(alone.time.now + 600_000);
+  await lost.start();
+  const drop = alone.join(lost);
+  alone.pool.want(W1);
+  await settle();
+  drop();
+  alone.vms.hangs.add("stop");
+  const step = (ms: number) => ((alone.time.now += ms), lost.tick(), settle());
+  await step(599_999);
+  expect(alone.off).toEqual([]);
+  await step(1);
+  expect(alone.off).toEqual([]);
+  expect(alone.did("stop")).toBe(1);
+  await step(LEAVE_WITHIN_MS - 1);
+  expect(alone.off).toEqual([]);
+  await step(1);
+  expect(alone.off).toEqual(["its time to stay is over"]);
 });
 
 /** The service's end of a real link: what each dial brought and said, and the sockets to answer or cut. */
@@ -459,7 +520,7 @@ test("the link: its first word is a report, a cut is dialed again, an unreadable
   await server.start();
   const { dials, at, url } = service();
   const path = join(folder(), "run", "link");
-  keepLink(path, readLine(JSON.stringify({ url, server: "s1", secret: "hunter2-hunter2" })));
+  keepLink(path, readLine(JSON.stringify({ url, server: "s1", secret: "hunter2-hunter2" })), 0);
   let gone = 0;
   const start = () => {
     const linked = serverLink(path, { opened: (id, send) => server.opened(id, send), order: (m) => server.order(m), closed: () => server.closed(), gone: () => gone++, log: (line) => r.log.push(line) });

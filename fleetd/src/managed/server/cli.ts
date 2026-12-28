@@ -12,7 +12,8 @@ import { closeSync, mkdirSync, openSync } from "node:fs";
 import { join } from "node:path";
 import { tryLock } from "../../node/flock.ts";
 import { clock, disks, room } from "./host.ts";
-import { keepLink, readLine, serverLink } from "./link.ts";
+import { FIRST_STAY_MS } from "../../shared/managed/server.ts";
+import { keepLink, keptStay, readLine, serverLink } from "./link.ts";
 import { type Options, Server, TICK_MS } from "./server.ts";
 import type { Vms } from "./vms.ts";
 
@@ -43,7 +44,7 @@ export async function cli(argv: string[], parts: Parts): Promise<number> {
   switch (argv[0]) {
     case "join": {
       try {
-        keepLink(join(home, "link"), readLine(await Bun.stdin.text()));
+        keepLink(join(home, "link"), readLine(await Bun.stdin.text()), clock().now());
       } catch (e) {
         console.error(`fleetd-server join: ${(e as Error).message}`);
         return 2;
@@ -84,6 +85,8 @@ export async function cli(argv: string[], parts: Parts): Promise<number> {
         room: room(data),
         files: parts.files(join(data, "files")),
         disks: disks(join(data, "disks"), user),
+        // A server begins with a time of its own, counted from its start; the line that joined it gives another, or none.
+        stay: keptStay(link) === undefined ? FIRST_STAY_MS : keptStay(link)!,
         powerOff,
         log,
       });

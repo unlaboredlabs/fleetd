@@ -24,6 +24,10 @@
 // frozen FREEZE_WITHIN_MS after it is stopped: the service starts another only REPLACE_AFTER_MS after it last sent a
 // run, which is later than both. Nothing holds that up: a call that is still out for the machine is given up, and the
 // stop is tried again until it is done. The permits are looked at all along, whatever else waits.
+//
+// A server that is rented also has a time to stay: when it is over, it ends its machines and switches itself off,
+// so one that nobody reaches any more costs nothing on. That time is the only thing that turns a server off, but for
+// the service saying it no longer knows it (./link.ts).
 import { randomBytes } from "node:crypto";
 import { PERMIT_MS, REPORT_EVERY_MS, type Poolward, type RefusedRun, type Report, type Run, type Serverward, type Vm } from "../../shared/managed/server.ts";
 import { PROTOCOL } from "../../shared/managed/wire.ts";
@@ -34,11 +38,12 @@ import type { Vms, VmStart } from "./vms.ts";
 export const TICK_MS = 250;
 /** A machine that isn't frozen this long after its permit's end is stopped. */
 export const FREEZE_WITHIN_MS = 5_000;
-/** With no link and no order for this long, the server switches itself off: one that was forgotten can't cost on. */
-export const QUIET_MS = 10 * 60_000;
+/** Its time to stay over, a server ends its machines and switches itself off once they are gone, or after this long. */
+export const LEAVE_WITHIN_MS = 20_000;
 /** Memory that is never given to machines: the server's own Linux and this program. Not measured yet. */
 export const HOST_MB = 384;
-/** What one machine takes beside its own memory, for its hypervisor. Not measured yet. */
+/** What a machine's hypervisor takes of the machine's memory: an order's memory is all a machine takes on the server,
+ * so the machine itself gets this much less. Not measured yet. */
 export const VM_MB = 24;
 /** A call to ../vm that hasn't answered by then has failed. A stop or a list is tried again sooner. */
 const CALL_MS = 20_000;
@@ -73,6 +78,9 @@ export type Options = {
   /** The pinned files every machine starts from, fetched when they aren't there (./files.ts). */
   files: () => Promise<Pick<VmStart, "hypervisor" | "kernel" | "rootImage" | "code">>;
   disks: Disks;
+  /** Until when it stays, on its clock, as it was joined: FIRST_STAY_MS after its start, the time the joining line
+   * gave, or null for a server of our own, which has none. A `stay` order gives another. */
+  stay: number | null;
   powerOff: (why: string) => void;
   log: (line: string) => void;
 };
@@ -96,7 +104,7 @@ export const partOf = (vm: Pick<Vm, "workspace" | "part">): string => `${vm.work
 const label = (vm: Vm): string => `${partOf(vm)}#${vm.number}`;
 /** What ../vm knows one start of a machine by: short enough for a socket's path, and never the same twice. */
 const newName = (): string => `v${randomBytes(12).toString("hex")}`;
-const reserved = (vm: Machine): number => Math.max(vm.wantMb, vm.holdsMb) + VM_MB;
+const reserved = (vm: Machine): number => Math.max(vm.wantMb, vm.holdsMb);
 const why = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 /** Why a call is given up when its machine is to go. */
 const ENDED = new Error("it is to end");
@@ -112,6 +120,8 @@ export class Server {
   #dirty = false;
   #telling = false;
   #round = -Infinity;
+  /** Since when it is leaving: its time to stay was over. */
+  #left: number | undefined;
   #off = false;
   readonly #working = new Set<string>();
   readonly #more = new Set<string>();
@@ -136,7 +146,7 @@ export class Server {
    * orders wait, and until nothing unknown is left there is no room. */
   start(): void {
     const { clock, log } = this.#o;
-    this.#kept = load(this.#o.kept, clock.boot) ?? { boot: clock.boot, n: Date.now(), reports: [], order: 0, heard: clock.now(), newest: {}, vms: [] };
+    this.#kept = load(this.#o.kept, clock.boot) ?? { boot: clock.boot, n: Date.now(), reports: [], order: 0, stay: this.#o.stay, newest: {}, vms: [] };
     let over = 0;
     for (const vm of this.#kept.vms as Machine[]) {
       // One that was starting when the program died never said it was ready.
@@ -158,16 +168,21 @@ export class Server {
 
   closed(): void {
     this.#send = undefined;
-    this.#kept.heard = this.#o.clock.now();
   }
 
   order(m: Serverward): void {
+    if (this.#left !== undefined) return;
     if (!this.#listed) return void this.#early.push(m);
     const kept = this.#kept;
     if (m.order <= kept.order) return;
     kept.order = m.order;
-    kept.heard = this.#o.clock.now();
     this.#dirty = true;
+    if (m.t === "stay") {
+      // Counted from when its report was sent, like a permit. Of a report that isn't known any more it says nothing.
+      const sent = kept.reports.find(([n]) => n === m.report)?.[1];
+      if (sent !== undefined) kept.stay = sent + m.forMs;
+      return;
+    }
     const part = partOf(m);
     const newest = kept.newest[part] ?? { number: 0, ended: false };
     if (m.t === "end") {
@@ -189,12 +204,8 @@ export class Server {
       this.#o.log(`${label(vm)} wasn't frozen in time after its permit: stopped`);
       this.#ending(vm);
     }
+    if (this.#kept.stay !== null && now >= this.#kept.stay) this.#leave(now);
     for (const part of this.#parts.keys()) void this.#work(part);
-    if (this.#send) this.#kept.heard = now;
-    else if (now - this.#kept.heard >= QUIET_MS && !this.#off) {
-      this.#off = true;
-      this.#o.powerOff("no link and no order for ten minutes");
-    }
     if (now - this.#looked >= (this.#sure ? REPORT_EVERY_MS : AGAIN_MS)) {
       this.#looked = now;
       void this.#look();
@@ -204,6 +215,19 @@ export class Server {
       this.#report();
     }
     this.#flush();
+  }
+
+  /** Its time to stay is over, whatever runs and whether the link is open: no order is taken any more, every machine
+   * is ended, and the power goes once none is left, or after LEAVE_WITHIN_MS. */
+  #leave(now: number): void {
+    if (this.#left === undefined) {
+      this.#left = now;
+      this.#o.log("its time to stay is over: ending its machines");
+      for (const vm of this.#all()) this.#ending(vm);
+    }
+    if (this.#off || (this.#all().next().done !== true && now < this.#left + LEAVE_WITHIN_MS)) return;
+    this.#off = true;
+    this.#o.powerOff("its time to stay is over");
   }
 
   // ---- What an order changes
@@ -217,7 +241,7 @@ export class Server {
     const vm = this.#parts.get(part)?.find((vm) => vm.number === m.number);
     // One that is being stopped, its permit long over: the report shows it going, and the service orders again.
     if (vm?.state === "ending") return;
-    const more = m.memoryMb + VM_MB - (vm ? reserved(vm) : 0);
+    const more = m.memoryMb - (vm ? reserved(vm) : 0);
     if (more > 0 && more > this.#free().memoryMb) return "room";
     if (vm) {
       if (vm.wantMb !== m.memoryMb) vm.again = 0;
@@ -307,7 +331,8 @@ export class Server {
     try {
       const [files, dataDisk] = await this.#ask(Promise.all([this.#o.files(), this.#o.disks.path(part)]), vm);
       const room = this.#o.room();
-      await this.#ask(this.#o.vms.start({ name: vm.name, ...files, dataDisk, memoryMb, maxMemoryMb: Math.max(memoryMb, room.memoryMb - HOST_MB), cpus: Math.min(room.cpus, MOST_CPUS) }), vm);
+      const most = Math.max(memoryMb, room.memoryMb - HOST_MB) - VM_MB;
+      await this.#ask(this.#o.vms.start({ name: vm.name, ...files, dataDisk, memoryMb: memoryMb - VM_MB, maxMemoryMb: most, cpus: Math.min(room.cpus, MOST_CPUS) }), vm);
       if (vm.state !== "starting") return;
       vm.state = "ready";
       vm.sentMb = memoryMb;
@@ -359,7 +384,7 @@ export class Server {
     }
     this.#flush();
     try {
-      await this.#ask(this.#o.vms.resize(vm.name, memoryMb), vm, this.#soon(vm), false);
+      await this.#ask(this.#o.vms.resize(vm.name, memoryMb - VM_MB), vm, this.#soon(vm), false);
       vm.sentMb = memoryMb;
       vm.again = 0;
     } catch (e) {
@@ -373,8 +398,9 @@ export class Server {
   async #measure(vm: Machine): Promise<void> {
     vm.again = this.#o.clock.now() + AGAIN_MS;
     const sent = vm.sentMb ?? vm.holdsMb;
-    const has = await this.#ask(this.#o.vms.memoryMb(vm.name), vm, this.#soon(vm), false).catch(() => undefined);
-    if (has === undefined) return;
+    const machine = await this.#ask(this.#o.vms.memoryMb(vm.name), vm, this.#soon(vm), false).catch(() => undefined);
+    if (machine === undefined) return;
+    const has = machine + VM_MB;
     const holds = Math.max(has, sent);
     if (has === vm.hasMb && holds === vm.holdsMb) return;
     vm.hasMb = has;
@@ -474,7 +500,6 @@ export class Server {
     const now = this.#o.clock.now();
     kept.n += 1;
     kept.reports = [...kept.reports.filter(([, sent]) => now < sent + PERMIT_MS), [kept.n, now]];
-    kept.heard = now;
     this.#dirty = true;
     this.#flush();
     const vms = [...this.#all()].map(({ workspace, part, number, hasMb, state }) => ({ workspace, part, number, memoryMb: hasMb, state }));

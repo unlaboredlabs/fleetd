@@ -30,8 +30,8 @@ export type Kept = {
   reports: [n: number, sent: number][];
   /** The newest order taken in. */
   order: number;
-  /** When the service was last heard: the link was open, or an order came. */
-  heard: number;
+  /** Until when the server stays, on the clock of `boot`: then it switches itself off. Null: it has no such time. */
+  stay: number | null;
   /** By part, the newest number it was told of, and whether that was to end it. */
   newest: Record<string, { number: number; ended: boolean }>;
   vms: KeptVm[];

@@ -5,8 +5,10 @@ import { chownSync, closeSync, existsSync, ftruncateSync, mkdirSync, openSync, r
 import { join } from "node:path";
 import type { Clock, Disks, Room } from "./server.ts";
 
-/** The kernel's time since the server started, which counts on while it sleeps (/proc/uptime), unlike a process's own
- * clock: a server that was paused wakes with its machines' permits run out. */
+/** The kernel's time since the server started (/proc/uptime), which nothing sets and nothing moves back. Measured on
+ * a rented server: it stands still while the server is saved with its memory and goes on from there when it is woken,
+ * so a server that held machines must not be saved that way and woken: their permits would count on from where they
+ * were. */
 export function clock(): Clock {
   return {
     boot: readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(),

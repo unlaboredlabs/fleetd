@@ -37,7 +37,7 @@ function bare() {
   let order = 0;
   let server!: Server;
   const make = () => {
-    server = new Server({ vms, clock: { boot: "b", now: () => at.now }, kept, room: () => ({ memoryMb: TOTAL_MB, availableMb: 3500, cpus: 4, freeCpus: 4, diskGb: 30 }), files: async () => FILES, disks: { path: async (part) => part, spare() {} }, powerOff() {}, log() {} });
+    server = new Server({ vms, clock: { boot: "b", now: () => at.now }, kept, room: () => ({ memoryMb: TOTAL_MB, availableMb: 3500, cpus: 4, freeCpus: 4, diskGb: 30 }), files: async () => FILES, disks: { path: async (part) => part, spare() {} }, stay: null, powerOff() {}, log() {} });
     server.start();
     return server;
   };
@@ -61,7 +61,7 @@ function bare() {
         await Bun.sleep(1);
       }
     },
-    held: () => vms.running.reduce((sum, vm) => sum + Math.max(vm.memoryMb, vm.askedMb), 0),
+    held: () => vms.running.reduce((sum, vm) => sum + Math.max(vm.memoryMb, vm.askedMb) + VM_MB, 0),
   };
 }
 
@@ -74,7 +74,7 @@ test("memory a machine was asked to grow to stays counted, however the asking an
   await settle();
   const read = r.vms.memoryMb.bind(r.vms);
   let reads = 0;
-  r.vms.memoryMb = async (name) => (++reads === 1 ? 512 : read(name));
+  r.vms.memoryMb = async (name) => (++reads === 1 ? 512 - VM_MB : read(name));
   r.run(2048);
   await settle();
   await read(r.vms.running[0]!.name);
@@ -85,7 +85,7 @@ test("memory a machine was asked to grow to stays counted, however the asking an
   r.tick();
   await settle();
   expect(r.last().vms).toMatchObject([{ memoryMb: 2048 }]);
-  expect(r.last().free.memoryMb).toBe(TOTAL_MB - HOST_MB - 2048 - VM_MB);
+  expect(r.last().free.memoryMb).toBe(TOTAL_MB - HOST_MB - 2048);
   r.run(2400, 1, "other");
   await settle();
   expect([r.refused(), r.held()]).toEqual([["room"], 2048]);
@@ -110,12 +110,12 @@ test("memory a machine was asked to grow to stays counted, however the asking an
   r.at.now = 1_000;
   r.tick();
   await settle();
-  expect(r.vms.calls.filter((call) => call.startsWith("resize")).map((call) => call.split(" ")[2])).toEqual(["2048", "512"]);
+  expect(r.vms.calls.filter((call) => call.startsWith("resize")).map((call) => call.split(" ")[2])).toEqual([`${2048 - VM_MB}`, `${512 - VM_MB}`]);
   r.vms.grows = true;
   r.at.now = 10_000;
   r.tick();
   await settle();
-  expect([r.held(), r.last().free.memoryMb]).toEqual([512, TOTAL_MB - HOST_MB - 512 - VM_MB]);
+  expect([r.held(), r.last().free.memoryMb]).toEqual([512, TOTAL_MB - HOST_MB - 512]);
 
   // A start that waits behind another's stop is asked for more, starts with that, and is asked back meanwhile.
   r = bare();
@@ -308,7 +308,7 @@ async function wander(seed: number, steps: number): Promise<void> {
   let server!: Server;
   let cut: (() => void) | undefined;
   const make = () => {
-    server = new Server({ vms, clock, kept, room: () => ({ memoryMb: TOTAL_MB, availableMb: TOTAL_MB, cpus: 4, freeCpus: 4, diskGb: 30 }), files: async () => FILES, disks: { path: async (part) => part, spare() {} }, powerOff() {}, log() {} });
+    server = new Server({ vms, clock, kept, room: () => ({ memoryMb: TOTAL_MB, availableMb: TOTAL_MB, cpus: 4, freeCpus: 4, diskGb: 30 }), files: async () => FILES, disks: { path: async (part) => part, spare() {} }, stay: null, powerOff() {}, log() {} });
     server.start();
   };
   const join_ = () => {
@@ -394,7 +394,7 @@ async function wander(seed: number, steps: number): Promise<void> {
   for (let i = 0; i < 240; i++) await step();
   const report = pool.last!;
   const running = vms.running;
-  const counted = report.vms.reduce((sum, vm) => sum + vm.memoryMb + VM_MB, HOST_MB);
+  const counted = report.vms.reduce((sum, vm) => sum + vm.memoryMb, HOST_MB);
   try {
     in_the_end();
   } catch (e) {
@@ -405,7 +405,7 @@ async function wander(seed: number, steps: number): Promise<void> {
   expect(running.length).toBe(report.vms.length);
   for (const said of report.vms) {
     const vm = running.find((vm) => vm.dataDisk === `${said.workspace}/${said.part}`);
-    expect({ ...said, paused: vm?.paused, has: said.state === "ready" ? vm?.memoryMb : said.memoryMb }).toEqual({ ...said, paused: said.state === "frozen", has: said.memoryMb });
+    expect({ ...said, paused: vm?.paused, has: said.state === "ready" ? (vm?.memoryMb ?? 0) + VM_MB : said.memoryMb }).toEqual({ ...said, paused: said.state === "frozen", has: said.memoryMb });
   }
   expect(report.free.memoryMb).toBeLessThanOrEqual(TOTAL_MB - counted);
   if (report.vms.every((vm) => vm.state === "ready")) expect(report.free.memoryMb).toBe(TOTAL_MB - counted);
@@ -413,7 +413,7 @@ async function wander(seed: number, steps: number): Promise<void> {
     const said = report.vms.find((vm) => vm.workspace === want.workspace && vm.number === want.number);
     if (said?.memoryMb === want.memoryMb) expect(said.state).toBe("ready");
     // What isn't there as wanted didn't fit.
-    else expect(report.free.memoryMb).toBeLessThan(want.memoryMb - (said?.memoryMb ?? -VM_MB));
+    else expect(report.free.memoryMb).toBeLessThan(want.memoryMb - (said?.memoryMb ?? 0));
   }
   }
 }

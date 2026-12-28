@@ -1,5 +1,5 @@
 // The server's link to the service. The service makes it by running `fleetd-server join` on the server with one line
-// on its standard input: where to dial, the server's id, its secret. That line is kept in a file of root's in memory
+// on its standard input: where to dial, the server's id, its secret, and for a rented server how long it stays. That line is kept in a file of root's in memory
 // and nowhere else: never in an argument, the environment or a log, and no machine's user can read it.
 //
 // The server dials out, over TLS, and nothing on it listens. One binary WebSocket message is one message of
@@ -12,7 +12,13 @@ import WebSocket from "ws";
 import { type Poolward, type Serverward, serverward } from "../../shared/managed/server.ts";
 import { BadMessage, encode, ID, Reader } from "../../shared/managed/wire.ts";
 
-export type Link = { url: string; server: string; secret: string };
+export type Link = {
+  url: string;
+  server: string;
+  secret: string;
+  /** A rented server's: it stays this long after it is joined, unless a `stay` order says otherwise. */
+  stayMs?: number;
+};
 
 /** Reads `join`'s line. What it throws says what is wrong, and nothing of the line. */
 export function readLine(line: string): Link {
@@ -28,15 +34,24 @@ export function readLine(line: string): Link {
   if (url.protocol !== "wss:" && !(url.protocol === "ws:" && local)) throw new Error("the url isn't a wss:// one");
   if (typeof link.server !== "string" || !ID.test(link.server)) throw new Error("the server isn't an id");
   if (typeof link.secret !== "string" || !/^[\x21-\x7e]{1,512}$/.test(link.secret)) throw new Error("the secret isn't one line of at most 512 printable characters");
-  return { url: url.href, server: link.server, secret: link.secret };
+  if (link.stayMs !== undefined && !(Number.isSafeInteger(link.stayMs) && link.stayMs > 0)) throw new Error("stayMs isn't a whole number of milliseconds");
+  return { url: url.href, server: link.server, secret: link.secret, ...(link.stayMs === undefined ? {} : { stayMs: link.stayMs }) };
 }
 
-/** Keeps it for the program, in place of an earlier one. */
-export function keepLink(path: string, link: Link): void {
+/** Keeps it for the program, in place of an earlier one, with when it came on the server's clock. */
+export function keepLink(path: string, link: Link, at: number): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   chmodSync(dirname(path), 0o700);
-  writeFileSync(`${path}.new`, JSON.stringify(link), { mode: 0o600 });
+  writeFileSync(`${path}.new`, JSON.stringify({ ...link, at }), { mode: 0o600 });
   renameSync(`${path}.new`, path);
+}
+
+/** Until when the kept line lets the server stay, on that clock: null for a server of our own, which it gives no
+ * time, and nothing when no line is kept. */
+export function keptStay(path: string): number | null | undefined {
+  const kept = keptLink(path);
+  if (!kept) return undefined;
+  return kept.link.stayMs === undefined ? null : Number((JSON.parse(kept.raw) as { at: number }).at) + kept.link.stayMs;
 }
 
 function keptLink(path: string): { raw: string; link: Link } | undefined {
