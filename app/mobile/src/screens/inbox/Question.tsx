@@ -69,7 +69,11 @@ export function InboxQuestion({ navigation, route }: NativeStackScreenProps<Root
   const look = entry === undefined || item === undefined ? undefined : lookOf(entry, now !== undefined, uploading?.id === id ? uploading : undefined, reply === undefined ? undefined : answerOf(reply, me));
 
   // The messages before it stay as they were read; under them, what you asked back and what the bot said to it.
-  const before = useMemo(() => kept ?? (item === undefined ? [] : ((item.messageId === undefined ? undefined : beforeOf(chat.messages, item.messageId)) ?? (item.message === undefined ? [] : [item.message]))), [kept, item, chat.messages]);
+  // They begin after the last other question that waits: that one is about something else, and has its own page.
+  const others = useRef<{ readonly id: string; readonly asked: ReadonlySet<string | undefined> }>(undefined);
+  if (others.current?.id !== id && item !== undefined) others.current = { id, asked: new Set(entries.flatMap((e) => (e.id === id || e.item.messageId === item.messageId ? [] : [e.item.messageId]))) };
+  const read = useMemo(() => kept ?? (item === undefined ? [] : ((item.messageId === undefined ? undefined : beforeOf(chat.messages, item.messageId)) ?? (item.message === undefined ? [] : [item.message]))), [kept, item, chat.messages]);
+  const before = useMemo(() => read.slice(read.findLastIndex((m) => others.current?.asked.has(m.messageId) === true) + 1), [read, id]);
   const items = useMemo(() => (item === undefined ? [] : itemsOf(item, before, chatItems({ ...emptyChat, messages: chat.messages }, mineOf(sends, me)))), [item, before, chat.messages, sends, me]);
   const thread = useMemo(() => selectThread(undefined, undefined, me, [], false), [me, id]);
   const { newestFirst } = useMemo(() => thread(items), [thread, items]);

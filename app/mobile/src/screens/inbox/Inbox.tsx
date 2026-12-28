@@ -98,7 +98,7 @@ export function Inbox({ navigation, route }: NativeStackScreenProps<RootParams, 
             {...(reduce ? {} : { itemLayoutAnimation: rowMove })}
             initialNumToRender={14}
             contentInsetAdjustmentBehavior="never"
-            contentContainerStyle={{ paddingTop: page.top + 4, paddingBottom: page.bottomInset + 16 }}
+            contentContainerStyle={{ paddingTop: page.top + 12, paddingBottom: page.bottomInset + 16 }}
             scrollIndicatorInsets={{ top: page.top }}
             onTouchStart={hold}
             onTouchEnd={letGo}
@@ -116,6 +116,13 @@ export function Inbox({ navigation, route }: NativeStackScreenProps<RootParams, 
 
 const NONE: readonly InboxEntry[] = [];
 const idOf = (e: InboxEntry): string => e.id;
+/** The row's words: the question, and what the bot said before it where something failed or no job's name says what it is about. */
+const rowWords = (e: InboxEntry): string => {
+  const { item } = e;
+  const question = spokenText(item.text);
+  const before = (item.job === undefined || inboxFailed(e)) && item.line !== undefined ? spokenText(item.line) : "";
+  return before !== "" && before.length + question.length <= 120 ? `${before} ${question}` : question;
+};
 const DISMISS = [{ name: "dismiss", label: "Dismiss" }];
 const UNDO = [{ name: "undo", label: "Undo" }];
 
@@ -125,10 +132,8 @@ const Row = memo(
     const waits = inboxWaits(e);
     const name = e.item.job?.title;
     const said = waits ? undefined : saidOf(e);
-    const question = spokenText(e.item.text);
-    const line = said?.text ?? question;
+    const line = said?.text ?? rowWords(e);
     const failed = waits && inboxFailed(e);
-    const dot = failed ? <View style={[styles.dot, { backgroundColor: t.danger }]} /> : null;
     return (
       <Animated.View exiting={FadeOut.duration(dur.fast).easing(ease.snap)}>
         <SwipeRow id={e.id} leading={[]} trailing={waits ? [{ label: "Dismiss", icon: "close", color: t.accentDeep, onPress: onDismiss }] : []}>
@@ -141,29 +146,30 @@ const Row = memo(
               onPress={tap(onOpen)}
               style={({ pressed }) => [styles.row, pressed && waits && { backgroundColor: t.fillQuiet }]}
             >
-              <View style={styles.words}>
-                {name === undefined ? null : (
-                  <View style={styles.top}>
-                    {dot}
-                    <Text style={[type.headline, styles.name, waits ? { color: t.label } : [styles.done, { color: t.secondary }]]} numberOfLines={1}>
-                      {name}
-                    </Text>
-                  </View>
-                )}
-                <View style={name === undefined ? styles.top : undefined}>
-                  {name === undefined ? dot : null}
-                  <Text style={[type.subhead, name === undefined && styles.shrink, { color: waits && name === undefined ? t.label : t.secondary }]} numberOfLines={3}>
+              <View style={styles.top}>
+                {failed ? <View style={[styles.dot, { backgroundColor: t.danger }]} /> : null}
+                {name === undefined ? (
+                  <Text style={[type.subhead, styles.fill, { color: waits ? t.label : t.secondary }]} numberOfLines={3}>
                     {line}
                   </Text>
-                </View>
+                ) : (
+                  <Text style={[type.headline, styles.fill, waits ? { color: t.label } : [styles.done, { color: t.secondary }]]} numberOfLines={1}>
+                    {name}
+                  </Text>
+                )}
+                {waits ? (
+                  day === undefined ? null : <Text style={[type.subhead, styles.day, { color: t.secondary }]}>{day}</Text>
+                ) : e.state === "held" ? (
+                  <Pressable accessibilityRole="button" accessibilityLabel="Undo" hitSlop={{ top: 14, bottom: 18, left: 16, right: 20 }} onPress={onUndo} style={({ pressed }) => pressed && { opacity: PRESSED_OPACITY }}>
+                    <Text style={[type.subhead, styles.day, { color: t.label }]}>Undo</Text>
+                  </Pressable>
+                ) : null}
               </View>
-              {waits ? (
-                day === undefined ? null : <Text style={[type.subhead, styles.day, { color: t.secondary }]}>{day}</Text>
-              ) : e.state === "held" ? (
-                <Pressable accessibilityRole="button" accessibilityLabel="Undo" hitSlop={{ top: 14, bottom: 18, left: 16, right: 20 }} onPress={onUndo} style={({ pressed }) => pressed && { opacity: PRESSED_OPACITY }}>
-                  <Text style={[type.subhead, styles.day, { color: t.label }]}>Undo</Text>
-                </Pressable>
-              ) : null}
+              {name === undefined ? null : (
+                <Text style={[type.subhead, { color: t.secondary }]} numberOfLines={3}>
+                  {line}
+                </Text>
+              )}
             </Pressable>
           )}
         </SwipeRow>
@@ -175,13 +181,10 @@ const Row = memo(
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },
-  row: { flexDirection: "row", alignItems: "flex-start", gap: 12, paddingHorizontal: 20, paddingTop: 9, paddingBottom: 10 },
-  words: { flex: 1, gap: 1 },
-  top: { flexDirection: "row", alignItems: "center", gap: 7 },
-  name: { flexShrink: 1 },
-  shrink: { flexShrink: 1 },
+  row: { gap: 1, paddingHorizontal: 20, paddingTop: 9, paddingBottom: 10 },
+  top: { flexDirection: "row", alignItems: "flex-start" },
   done: { fontWeight: "500" },
-  day: { lineHeight: 22 },
-  dot: { width: 9, height: 9, borderRadius: 9 / 2 },
+  day: { lineHeight: 22, marginLeft: 12 },
+  dot: { width: 9, height: 9, borderRadius: 9 / 2, marginTop: 7, marginRight: 7 },
   empty: { textAlign: "center", marginTop: 120 },
 });
