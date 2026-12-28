@@ -26,7 +26,7 @@ test("a person signs in with Claude: the page, a refused code, then the token ke
   expect(JSON.parse(readFileSync(join(dir, "ran.json"), "utf8"))).toEqual({ oauth: null, key: null });
 
   const refused = claudeSignin(home, env, at, "p_aaaaaaaa", "bad-code");
-  await expect(refused).rejects.toThrow(/Invalid code/);
+  await expect(refused).rejects.toThrow(/That isn't Claude's full code/);
   // Still waiting for another code.
   const done = await claudeSignin(home, env, at, "p_aaaaaaaa", "good-code");
   expect(done).toEqual({ fingerprint: fingerprintOf(TOKEN) });

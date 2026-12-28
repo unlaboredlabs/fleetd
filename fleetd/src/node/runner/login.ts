@@ -16,9 +16,13 @@ const ABANDONED_MS = 600_000;
 const OUTPUT_MAX = 64 * 1024;
 /** Between the code and its Enter, as a person types them: a raw-mode terminal app takes one write as a paste. */
 const ENTER_AFTER_MS = 300;
-/** What claude says to a wrong code, then waits for another at the same prompt; since 2.1.358 only to one copied in
- * part, in its own words. */
-const REFUSED = /invalid code|(that )?doesn['’]t look like the full code/i;
+/** What claude says to a wrong code, then asks for another; since 2.1.358 only to one copied in part, in its own
+ * words. */
+const REFUSED = /invalid code|doesn['’]t look like the full code/i;
+/** What claude asks with, before each code. */
+const PROMPT = /paste code here/i;
+/** How long a refused login may take to ask again, before it is taken to have. */
+const PROMPT_WAIT_MS = 5000;
 
 /** Its last line with words, without terminal sequences. */
 export function lastWords(output: string): string {
@@ -112,18 +116,17 @@ export class Logins {
       throw new Error("no login is waiting for a code: start it again");
     }
     const said = () => lastWords(w.output.text.replaceAll(code, ""));
-    let from: number;
+    const from = w.output.text.length;
     try {
       w.terminal.write(code);
       await Bun.sleep(ENTER_AFTER_MS);
-      // After the code's own echo, which may hold any words, the refusal's too.
-      from = w.output.text.length;
       w.terminal.write("\r");
     } catch (error) {
       this.end();
       throw new Error(`couldn't give the login its code: ${(error as Error).message}`);
     }
     const until = Date.now() + this.codeWaitMs;
+    let refusedAt: number | undefined;
     for (;;) {
       if (this.#waiting !== w) throw new Error("the login was replaced by a new one");
       if (w.exited) {
@@ -136,10 +139,13 @@ export class Logins {
         throw new Error(`${w.name} failed: ${words}`);
       }
       const since = w.output.text.slice(from);
-      // The line that refused it, not the prompt claude asks again with. From its own words on: taking the code
-      // out of them instead would break them when it is a short part ("lo").
-      const refused = since.split(/\r?\n/).findLast((l) => REFUSED.test(l));
-      if (refused !== undefined) throw new Error(`${w.name} failed: ${lastWords(refused.slice(refused.search(REFUSED)))}`);
+      // In fleetd's words, never claude's: the terminal echoes the code among them, sooner or later. And only once
+      // claude asks again (a prompt more than the code holds): its answer may still be on its way when the echo reads
+      // like one, and would be taken for the answer to the next code.
+      if (REFUSED.test(since)) refusedAt ??= Date.now();
+      const asksAgain = since.split(PROMPT).length > code.split(PROMPT).length;
+      if (refusedAt !== undefined && (asksAgain || Date.now() - refusedAt >= PROMPT_WAIT_MS))
+        throw new Error(`${w.name} failed: That isn't Claude's full code. Copy all of it, including the # in the middle.`);
       if (Date.now() >= until) {
         const words = said();
         this.end();
