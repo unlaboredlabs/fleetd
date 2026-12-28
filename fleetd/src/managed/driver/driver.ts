@@ -18,6 +18,7 @@ export interface Launch {
   /** Private session host directory outside the boxes. Also holds trusted attachment copies, if any. */
   dir: string;
   mask(lines: string): string;
+  maskBytes?(bytes: Uint8Array): boolean;
   serveCommands(path: string, handle: Handle): Promise<{ close(): void }>;
 }
 
@@ -43,7 +44,7 @@ export class ProgramHost {
   #queue = Promise.resolve();
 
   constructor(readonly options: Launch) {
-    this.#conversation = options.program.conversation(options.box.files.private, options.mask, this.#ops);
+    this.#conversation = options.program.conversation(options.box.files.private, options.mask, this.#ops, options.maskBytes);
   }
 
   connect(link: Link) {
