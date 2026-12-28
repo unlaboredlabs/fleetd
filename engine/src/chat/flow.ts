@@ -158,7 +158,7 @@ async function machineAway(tx: Tx, clock: Clock, p: Ports, r: ProjectRef, person
     if (place !== undefined || hosted) return undefined;
     const [anyMachine] = await tx`select 1 from machines limit 1`;
     if (!anyMachine && r.machineId !== RUNNER_ID) return undefined;
-    return await noMachineWaiting(tx);
+    return await noMachineWaiting(tx, r);
   }
   const m = lead.on;
   if (m === RUNNER_ID) {
@@ -170,15 +170,15 @@ async function machineAway(tx: Tx, clock: Clock, p: Ports, r: ProjectRef, person
   const stored = await machine(tx, m);
   if (!stored) {
     if ((await placeLead(tx, clock.now(), { exclude: [m] })) !== undefined) return undefined;
-    return await noMachineWaiting(tx);
+    return await noMachineWaiting(tx, r);
   }
   const name = stored.name?.trim() || m;
   return `${name} isn't connected, so your message waits and goes in once it's back or the lead carries on elsewhere. If ${name} is on, Repair it in ${settingsPath()} › Machines.`;
 }
 
 /** What a message says while no machine can take its lead: no model connected, said as that, else none online. */
-const noMachineWaiting = async (tx: Tx): Promise<string> =>
-  (await ownNoModel(tx)) ? CONNECT_MODEL_WAITING : "No machine is online right now, so your message waits and goes in once a computer is ready.";
+const noMachineWaiting = async (tx: Tx, r: ProjectRef): Promise<string> =>
+  (await ownNoModel(tx, r)) ? CONNECT_MODEL_WAITING : "No machine is online right now, so your message waits and goes in once a computer is ready.";
 
 /** Whether a held message is already on its way to the lead: a resend doesn't hand it on twice. */
 async function handedOn(tx: Tx, message: ChatMessage): Promise<boolean> {

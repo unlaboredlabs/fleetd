@@ -134,7 +134,7 @@ export const noPlaceOffline = () =>
   );
 
 /** Why no computer takes a new lead: none has a model to run it on, or none is online. */
-const noPlace = async (tx: Tx): Promise<ToolError> => ((await ownNoModel(tx)) ? connectModel() : noPlaceOffline());
+const noPlace = async (tx: Tx, r: ProjectRef): Promise<ToolError> => ((await ownNoModel(tx, r)) ? connectModel() : noPlaceOffline());
 
 export class HomeWait extends ToolError {}
 
@@ -170,14 +170,14 @@ export async function pickForNewLead(tx: Tx, nowMs: number, r: ProjectRef): Prom
     }
   }
   if (places.length > 0) return places[0]!;
-  if (await explicitlyIneligible(tx, nowMs, r.machineId)) throw await noPlace(tx);
+  if (await explicitlyIneligible(tx, nowMs, r.machineId)) throw await noPlace(tx, r);
   // When `hosted` is linked and not excluded by `own_only` (e.g. its computers are held), hand off to `hosted` so the
   // person gets the specific reason rather than a generic "no machine is online".
   if (r.machineId === RUNNER_ID && (await machineLink(tx, RUNNER_ID))?.linked === true) return RUNNER_ID;
   const [anyMachine] = await tx`select 1 from machines limit 1`;
   const [anyLink] = await tx`select 1 from machine_links limit 1`;
   // A workspace with linked/known machines where none is eligible (and `r.machineId` isn't among them) has no place.
-  if (anyMachine && anyLink) throw await noPlace(tx);
+  if (anyMachine && anyLink) throw await noPlace(tx, r);
   return r.machineId;
 }
 

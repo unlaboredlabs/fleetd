@@ -14,6 +14,7 @@ import { CONNECT_MODEL_WAITING, switchOnWaiting } from "../../src/leads/no_model
 import { pickForNewLead } from "../../src/leads/place.ts";
 import { ports, STARTS } from "../../src/leads/ports.ts";
 import { statusRows } from "../../src/status/rows.ts";
+import { putHubApi, putOpenaiKey } from "../../src/vault/claude_accounts.ts";
 import { signinsChanged } from "../../src/tasks/signed_out.ts";
 import { sender } from "../../src/tasks/queue/queue.ts";
 import { database, instance, key, mcpClient, project, type TestDb, team, stopCluster } from "../harness.ts";
@@ -142,4 +143,20 @@ test("on the team's own machine with no login and nothing connected, a new bot's
   expect(await says("c-4")).toStartWith("No machine is online right now");
   await runner({ problem: "claude is not logged in on this machine", cause: "claude_login" }, false);
   expect(await says("c-5")).toStartWith("No machine is online right now");
+  // A bot kept to its own machine, which is away: signing in on another one wouldn't bring its message in.
+  const P = { machineId: "laptop", projectId: "p4" };
+  await project(db, other, P.machineId, P.projectId, "Order of p4");
+  await runner({ problem: "claude is not logged in on this machine", cause: "claude_login" });
+  const pinned = async (request: string) => (await bo.call<ChatSendOutput>("chat_send", { projectRef: P, text: "Anyone there?", clientRequestId: request })).leadWaiting;
+  expect(await pinned("c-6")).toBe(CONNECT_MODEL_WAITING);
+  await there((tx) => tx`insert into project_settings (machine_id, project_id, own_machines_only) values (${P.machineId}, ${P.projectId}, true)`);
+  expect(await pinned("c-7")).toStartWith("No machine is online right now");
+  // Models are connected, and the machine is refused one: connecting one again wouldn't mend it.
+  const sealed = { sealedOn: [{ machineId: O.machineId, version: 1, fingerprint: "f" }], updatedAt: now };
+  await there(async (tx) => {
+    await putHubApi(tx as unknown as Tx, sealed);
+    await putOpenaiKey(tx as unknown as Tx, sealed);
+  });
+  expect(await says("c-8")).toStartWith("No machine is online right now");
+  await expect(there((tx) => pickForNewLead(tx as unknown as Tx, START, O))).rejects.toThrow("No machine is online to run this bot's lead right now.");
 });
