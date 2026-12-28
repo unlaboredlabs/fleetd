@@ -4,7 +4,8 @@ import type { LeadCaller } from "fleetd/hub/lead_calls/types";
 import type { ReviewDecision } from "fleetd/hub/reviews/plan";
 import { reviewPlan } from "./decision.ts";
 import type { Service } from "../area.ts";
-import { changeEnqueue, type EnqueueCall, type TrainDeps } from "./changes.ts";
+import { holdAsked } from "fleetd/hub/train/notes";
+import { changeEnqueue, changeHold, type EnqueueCall, type TrainDeps } from "./changes.ts";
 import { TRAIN } from "./deps.ts";
 import { reviewRead } from "./review_read.ts";
 import { leadChoose } from "./council.ts";
@@ -15,7 +16,9 @@ type LeadCallHandler = (service: Service, team: string, caller: LeadCaller, call
 /** The ops with the area's deps; `LEAD_CALLS` is the service's own. */
 export const leadCalls = (deps: TrainDeps): Record<string, LeadCallHandler> => ({
   // The node checked the call against the contract (LeadCall.json), as the hub's frame decoder does.
-  change_enqueue: (service, team, caller, call) => changeEnqueue(deps, service, team, caller.projectRef, call as unknown as EnqueueCall, caller),
+  change_enqueue: (service, team, caller, call) => holdAsked(call)
+    ? changeHold(deps, service, team, caller, call)
+    : changeEnqueue(deps, service, team, caller.projectRef, call as unknown as EnqueueCall, caller),
   review_verdict: (service, team, caller, call) => reviewVerdict(deps, service, team, caller, call),
   review_plan: (service, team, caller, call) => reviewPlan(service, team, caller, call as unknown as ReviewDecision),
   review_read: (service, team, caller, call) => reviewRead(deps, service, team, caller, call),

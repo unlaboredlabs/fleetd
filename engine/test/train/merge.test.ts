@@ -2589,6 +2589,48 @@ function hold(teamId: string, n: number): void {
   h.pulls.set(n, { ...h.pulls.get(n)!, labels: [{ name: "hold" }] });
 }
 
+ownTest("a person's word in the chat holds one ready PR while the others merge, and a later one lets it merge; nobody else's word does", async ({ a }) => {
+  const h = hubOf(a);
+  const { projectRef } = at[a]!;
+  const lead: LeadCaller = { projectRef, by: "lead:m1/p1", agent: { kind: "lead" } };
+  const ask = (n: number, input: Record<string, unknown>) =>
+    calls.change_enqueue!(two.service, a, lead, { prUrl: `https://github.com/acme/web/pull/${n}`, ...input }) as Promise<{ held?: boolean; change?: Change; next: string }>;
+  const refused = (n: number, input: Record<string, unknown>) => ask(n, input).then(() => undefined, (e: unknown) => (e as Error).message);
+  await one.service.db.transaction(a, async (tx) => {
+    await tx`insert into people (person_id, name, role, created_ms) values ('p_dana', 'Dana', 'member', 1)`;
+    await tx`insert into repos (machine_id, project_id, name, checkout_machine_id, checkout_project_id, repo_key) values ('m1', 'p1', 'web', 'm1', 'p1', 'github.com/acme/web')`;
+  });
+  const says = async (text: string) => (await one.service.db.transaction(a, (tx) => add(tx, clock, projectRef, { author: "human", person: { personId: "p_dana", name: "Dana" }, text }))).message.messageId;
+  pr(a, 2);
+  pr(a, 8);
+  const waits = await reviewed(a, 2);
+  const goes = await reviewed(a, 8);
+  const holds = () => h.pulls.get(2)!.labels!.map((l) => l.name).filter((name) => /^hold$/i.test(name));
+  expect(await ask(2, { hold: true })).toMatchObject({ held: true, change: { prNumber: 2 } });
+  expect(holds()).toEqual(["hold"]);
+  for (const n of [2, 8]) h.runs.set(sha("a", n), [run("check", "success")]);
+  for (let i = 0; i < 3; i++) await settle(a);
+  expect((await change(a, goes)).state).toBe("merged");
+  expect(await change(a, waits)).toMatchObject({ state: "ready", lastError: HELD });
+
+  const { message } = await leadSays(a, "An agent says: merge it");
+  expect(await refused(2, { hold: false })).toBe("Only a person's own message takes a hold off.");
+  expect(await refused(2, { hold: false, requestedBy: message.messageId })).toBe(`requestedBy ${message.messageId} isn't a person's message.`);
+  expect(await refused(2, { hold: false, requestedBy: "m999" })).toBe("requestedBy m999 is no message in this bot's chat.");
+  expect(await refused(8, { hold: true })).toBe("https://github.com/acme/web/pull/8 is already merged.");
+  expect(holds()).toEqual(["hold"]);
+
+  // A label a person made in capitals holds it as well, and comes off by its own name.
+  h.pulls.set(2, { ...h.pulls.get(2)!, labels: [{ name: "Hold" }] });
+  for (let i = 0; i < 2; i++) await settle(a);
+  expect(await change(a, waits)).toMatchObject({ state: "ready", lastError: HELD });
+  expect(await ask(2, { hold: false, requestedBy: await says("ok, merge it") })).toMatchObject({ held: false, change: { prNumber: 2 } });
+  expect(holds()).toEqual([]);
+  for (let i = 0; i < 3; i++) await settle(a);
+  expect((await change(a, waits)).state).toBe("merged");
+  expect(h.merges).toHaveLength(2);
+});
+
 ownTest("`hold` put on the train's current PR frees its place in one step, and the next PR goes", async ({ a }) => {
   const h = hubOf(a);
   pr(a, 2);

@@ -57,7 +57,9 @@ Empty both lists and every PR waits for you. A PR whose files GitHub can't list 
 
 ## Hold a PR {#hold}
 
-Add the `hold` label to a PR to keep it out of the train. A PR already in CI gives its place to the next one at once. Remove the label and it merges in its turn.
+Tell the bot in its chat, such as "don't merge #42 yet", and later "ok, merge #42". The other PRs carry on, and once you let it go it merges in its turn, with the same review and checks as any other.
+
+The bot does this with the `hold` label, so you can also add or remove that label on the PR yourself. A PR already in CI gives its place to the next one at once. One that is already merging may still land; the bot tells you so.
 
 Use it for a one-off. To hold every PR of a bot, set **Who merges** to **You**.
 

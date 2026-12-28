@@ -15,7 +15,7 @@ import { leadReviewChoose } from "../reviews/choose.ts";
 import { reviewRead } from "../reviews/read.ts";
 import { leadReviewVerdict } from "../reviews/verdicts.ts";
 import { trainArea } from "./index.ts";
-import { changeNext } from "./notes.ts";
+import { changeNext, holdAsked, holdNext, RELEASE_FIX } from "./notes.ts";
 import type { EnqueueCall } from "./service.ts";
 
 export { changeNext } from "./notes.ts";
@@ -46,11 +46,18 @@ function enqueueCall(call: LeadCall): EnqueueCall {
   return out;
 }
 
-/** `change_enqueue`: the Change and what the lead does next. */
+/** `change_enqueue`: the Change and what the lead does next. With `hold` it puts the PR's `hold` label on or off instead. */
 export async function changeEnqueue(hub: Hub, caller: LeadCaller, call: LeadCall): Promise<Record<string, unknown>> {
   try {
     const train = trainArea(hub).train;
     const input = enqueueCall(call);
+    const asked = holdAsked(call);
+    if (asked && "wrong" in asked) throw new ToolError("invalid", asked.wrong, asked.fix);
+    if (asked) {
+      if (!asked.hold) askedBy(hub, caller.projectRef, asked.requestedBy!, RELEASE_FIX);
+      const change = await train.setHold(caller.projectRef, input.prUrl, asked.hold);
+      return { held: asked.hold, ...(change ? { change } : {}), next: holdNext(asked.hold, change, change && train.peopleMerge(change)) };
+    }
     // A lead can nominate an order for new reviewers and a writer for follow-ups. The train's own
     // continuation of an already authorized task goes straight to enqueueFrom, not through this call.
     const writer = input.taskId && TaskRecords.get(hub.db.conn, input.taskId)?.task;

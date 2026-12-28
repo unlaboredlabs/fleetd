@@ -282,6 +282,10 @@ export const UNREAD_WORKFLOW = "not read";
 /** GitHub didn't answer, or answered 5xx, through every try: nothing is wrong with what was asked. */
 export class GithubUnavailable extends Error {}
 
+/** The label that keeps a PR off the train until it is taken off. */
+export const HOLD_LABEL = "hold";
+export const isHeld = (pull: Pull): boolean => pull.labels?.some((l) => l.name.toLowerCase() === HOLD_LABEL) ?? false;
+
 /**
  * GitHub's rate limit for the workspace's App is spent until `retryAtMs` (ms since the epoch): nothing is wrong with
  * what was asked, and it is asked again then. Every caller that waits for GitHub to answer waits for this too; a job

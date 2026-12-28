@@ -79,6 +79,33 @@ export function changeNext(change: Change, peopleMerge?: boolean): string {
   }
 }
 
+/** The `hold` label as the train makes it on a repo that has none. */
+export const HOLD_LABEL_COLOR = "d93f0b";
+export const HOLD_LABEL_ABOUT = "fleetd's merge train leaves this PR alone until the label is off";
+
+/** `change_enqueue` with `hold`: what is asked of one PR's `hold` label, or what is wrong with the call. */
+export function holdAsked(call: Record<string, unknown>): { hold: boolean; requestedBy?: string } | { wrong: string; fix: string } | undefined {
+  const { hold, requestedBy } = call;
+  if (hold == null) {
+    return requestedBy == null ? undefined : { wrong: "requestedBy goes with `hold: false`.", fix: "Pass hold: false to take a hold off, or leave requestedBy out to queue the PR." };
+  }
+  if (typeof hold !== "boolean") return { wrong: "hold: expected true or false", fix: "Pass hold: true or hold: false." };
+  if (requestedBy != null && (typeof requestedBy !== "string" || !/^m[1-9]\d*$/.test(requestedBy))) return { wrong: "requestedBy: expected m<n>", fix: RELEASE_FIX };
+  if (call.taskId != null || call.workstreamId != null || call.after != null) return { wrong: "A hold takes only prUrl, hold and requestedBy.", fix: "Queue the PR in a call of its own." };
+  if (!hold && requestedBy == null) return { wrong: "Only a person's own message takes a hold off.", fix: RELEASE_FIX };
+  return { hold, ...(requestedBy == null ? {} : { requestedBy: requestedBy as string }) };
+}
+
+/** What the lead does when it may not take a hold off. */
+export const RELEASE_FIX = "Pass requestedBy: the id of the person's own message in this chat that says to merge this PR. If none says so, ask them.";
+
+/** What the lead does next once a PR's hold is on or off. `change` is the PR's place on the train, if it has one. */
+export function holdNext(hold: boolean, change: Change | undefined, peopleMerge?: boolean): string {
+  if (!hold) return change ? `the hold is off and the PR is back with the train, which reviews and checks it as any other. ${changeNext(change, peopleMerge)}` : "the hold is off. This PR isn't on the merge train: enqueue it once its work is done.";
+  if (change?.state === "merging") return "the hold is on, but the train was already merging this PR, so it may still land. Tell the person that plainly now.";
+  return "the hold is on: the train doesn't merge this PR, and the others go on. When a person says to merge it, call this again with hold: false and their message's id as requestedBy.";
+}
+
 /** What the lead hears of a bot whose Who merges is fleetd now, for PRs it was told a person merges. */
 export const FLEETD_MERGES_NOW =
   "fleetd merges this bot's PRs now (its Who merges changed): the train merges each once it is reviewed and green, a PR it held for a person included, at its next pass. Don't merge them yourself.";

@@ -110,7 +110,7 @@ it.each([["its page", detail], ["its card in the chat", card]] as const)("one pr
 });
 
 it("says why it wasn't merged, and offers it again", async () => {
-  refuse = { message: "acme/shop#31 is on hold.", fix: "Take the `hold` label off it on GitHub first." };
+  refuse = { message: "acme/shop#31 is on hold.", fix: "Tell its bot to merge it, or take the `hold` label off it on GitHub." };
   await render(detail());
   await click("Merge");
   expect(document.body.textContent).toContain("Couldn’t merge #31");

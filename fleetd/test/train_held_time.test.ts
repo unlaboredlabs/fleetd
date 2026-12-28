@@ -23,7 +23,7 @@ const MIN = 60_000;
 const HOUR = 60 * MIN;
 
 /** Only the 2-hour hold-escalation wakes (not the one-time "reviewed and green" notice). */
-const holdAsks = (wakes: string[]) => wakes.filter((w) => w.includes("Merge it (take the `hold` label off)"));
+const holdAsks = (wakes: string[]) => wakes.filter((w) => w.includes("Merge it if a person has said to (`change_enqueue` with hold: false)"));
 
 /** The change's spans in minutes, checking they follow each other with no gap or overlap. */
 function laneOf(k: Kit, began: number, changeId?: string) {
@@ -153,7 +153,7 @@ test("lead is asked once at 2 hours, not at 1:59, not twice after restart, and n
   expect(asks1[0]).toContain("#11");
   expect(asks1[0]).toContain("2h");
   expect(asks1[0]).toContain("(by alice)");
-  expect(asks1[0]).toContain("Merge it (take the `hold` label off)");
+  expect(asks1[0]).toContain("Merge it if a person has said to (`change_enqueue` with hold: false)");
   expect(asks1[0]).toContain("close it");
   expect(asks1[0]).toContain("why and what ends it");
 

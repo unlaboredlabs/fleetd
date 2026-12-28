@@ -82,7 +82,7 @@ import { fail, touch } from "../status/fresh.ts";
 import { MERGED } from "../tasks/worktrees.ts";
 import { WriteError } from "../tasks/queue/index.ts";
 import { ADMIT_JOB, backToDraft, followQueued, type TrainDeps, update } from "./changes.ts";
-import { type BaseRules, type BranchUpdate, GithubUnavailable, MergeRefused, type Pull, queueMessage, requiredOf } from "./host.ts";
+import { type BaseRules, type BranchUpdate, GithubUnavailable, isHeld, MergeRefused, type Pull, queueMessage, requiredOf } from "./host.ts";
 import * as landing from "./landing.ts";
 import { type Held, LeaseLost, take as takeLease } from "./lease.ts";
 import { BATCH_BRANCH, BATCH_MAX, batchBody, batchTitle, type Member, MEMBER_LEFT, memberLines, MERGED_ABOUT, MERGED_COLOR, MERGED_LABEL, named, NOT_CLOSED, ownWhy, withTrailers } from "./batch_text.ts";
@@ -124,8 +124,6 @@ const STEP_SECONDS = 15;
 /** How often a repo with no ready Change to take, or whose ready Changes are all held, is looked at again. */
 const HELD_SECONDS = 60;
 const STEP_WAIT = "train_step";
-/** The label a person puts on a PR to keep it from merging. */
-const HOLD_LABEL = "hold";
 /** The `train_waits` kind that keeps when a Change's head entered CI. */
 const CI_WAIT = "ci";
 /** The `train_waits` kind that keeps when a head's other checks all finished without those its repo's file added. */
@@ -1676,7 +1674,6 @@ const LABEL_TOLD_WAIT = "label_told";
 /** The `train_waits` kind of a head whose checks wait for a runner: since when. */
 const RUNNERS_WAIT = "runners";
 const labelKey = (repo: string, n: number) => `label:${repo}#${n}`;
-const isHeld = (pull: Pull) => pull.labels?.some((l) => l.name === HOLD_LABEL) ?? false;
 const hasLabel = (pull: Pull) => pull.labels?.some((l) => l.name === NEXT_LABEL) ?? false;
 
 /** Each repo's and base's workflows this instance read, with when (the hub's `NextLabels.gated`). */

@@ -750,8 +750,16 @@
           "type": "array",
           "uniqueItems": true
         },
+        "hold": {
+          "description": "Instead of queueing: `true` puts the PR's `hold` label on, `false` takes it off, which `requestedBy` has to ask for.",
+          "type": "boolean"
+        },
         "prUrl": {
           "$ref": "defs.json#/$defs/GitPrUrl"
+        },
+        "requestedBy": {
+          "$ref": "defs.json#/$defs/ChatMessageId",
+          "description": "With `hold: false`: the person's own chat message in this bot that says to merge the PR."
         },
         "taskId": {
           "$ref": "defs.json#/$defs/TaskId"
