@@ -8,7 +8,7 @@
 // a file like this one for it, named in ./run.ts: `stood` below is how a program is put in its box and how its
 // commands reach the command box.
 import { chmodSync, chownSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statfsSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
+import { connect, createServer } from "node:net";
 import { dirname } from "node:path";
 import { serveCommands } from "../guest/door.ts";
 import { DATA, GROUPS, RUN, STARTER, boot } from "../guest/machine.ts";
@@ -25,7 +25,7 @@ const { wall, done } = await walls();
 const before = held();
 
 /** A stand-in for a coding program: bun. */
-const stand: Program = { name: "stand-in", files: "/usr/local/bin", start: "bun", keeps: [], shares: [".stand/shared"], own: ["/tmp/own"], memoryMb: 384, processes: 64 };
+const stand: Program = { name: "stand-in", files: "/usr/local/bin", start: "bun", keeps: [], shares: [".stand/shared"], own: ["/tmp/own"], serves: 8809, memoryMb: 384, processes: 64 };
 /** The starter as a program: it needs no loader, so it can be let start itself again (`keeps`). */
 const STILL = `${RUN}/check-still`;
 mkdirSync(STILL);
@@ -204,6 +204,33 @@ for (const me of agents) {
 }
 
 // ---- fleetd's own program, for an agent's fleetd tools and git's hooks.
+
+await wall("a program that listens in its box is reached by the machine alone, each agent's its own", async () => {
+  /** One line to a socket of the machine's, and what came back. */
+  const said = (path: string, line: string) =>
+    new Promise<string>((resolve) => {
+      let got = "";
+      const socket = connect(path, () => socket.write(line));
+      socket.on("data", (chunk) => (got += chunk)).on("close", () => resolve(got)).on("error", (error) => resolve(`error: ${error.message}`));
+    });
+  for (const { pair } of agents) Bun.spawn(pair.program.command(["-e", `Bun.listen({ hostname: "127.0.0.1", port: ${stand.serves}, socket: { data(socket, data) { socket.end("${pair.agent} heard " + data); } } });`]), { stdio: ["ignore", "ignore", "ignore"], env: BOX_ENV });
+  try {
+    // The question the command box is asked below does find a listener that is on its own loopback.
+    const own = await shell(agents[0]!.pair, `bun -e 'Bun.listen({ hostname: "127.0.0.1", port: ${stand.serves}, socket: { data() {} } }); await Bun.sleep(3000)' & sleep 1; (exec 3<>/dev/tcp/127.0.0.1/${stand.serves}) 2>/dev/null && echo reached; kill $!`);
+    same(own.out, "reached", "a command box and a listener of its own");
+    for (const { pair } of agents) {
+      let heard = "";
+      for (const end = Date.now() + 10_000; heard !== `${pair.agent} heard this` && Date.now() < end; await Bun.sleep(50)) heard = await said(pair.doors.served!, "this");
+      same(heard, `${pair.agent} heard this`, `through the machine's socket for ${pair.agent}`);
+      // Not from the command box: its loopback is another. And the machine's socket is no door of the program box's.
+      const tried = await shell(pair, `(exec 3<>/dev/tcp/127.0.0.1/${stand.serves}) 2>/dev/null && echo reached; echo done`);
+      same(tried.out, "done", `the command box of ${pair.agent}`);
+      same((await script(pair, `console.log(require("node:fs").readdirSync("/run/doors").join())`)).out, "commands", `the doors in the program box of ${pair.agent}`);
+    }
+  } finally {
+    for (const { pair } of agents) await pair.program.stop();
+  }
+});
 
 await wall("fleetd's own program runs in each command box, can't be changed there, and is in no program box", async () => {
   for (const { pair } of agents) {

@@ -180,7 +180,7 @@ export function pairs(machine: Machine): Pairs {
       private: `${mount}/private`,
       tmp: `${mount}/tmp`,
     };
-    const doors = { model: `${own}/model`, commands: `${own}/doors/commands`, upstream: `${own}/upstream` };
+    const doors: Pair["doors"] = { model: `${own}/model`, commands: `${own}/doors/commands`, upstream: `${own}/upstream`, ...(program.serves ? { served: `${own}/served` } : {}) };
     let device = "";
     let ended: Promise<void> | undefined;
 
@@ -293,6 +293,18 @@ export function pairs(machine: Machine): Pairs {
         ],
         { stdio: ["ignore", "ignore", "ignore"], env: {} },
       );
+      // The other way, for a program that listens itself: a socket of the machine's, beside the pair's other ends
+      // and in no box's sight, whose connections go, unread, to the program's port on that same loopback.
+      if (program.serves) {
+        Bun.spawn(
+          [
+            STARTER,
+            spec(["cgroup", `${group}/keep`], ["seccomp", `${GUARD}/command.bpf`], ["enter", programBox, "n"]),
+            ...[`${TOOL}/socat`, `UNIX-LISTEN:${doors.served},fork`, `TCP:127.0.0.1:${program.serves}`],
+          ],
+          { stdio: ["ignore", "ignore", "ignore"], env: {} },
+        );
+      }
       // The command box's cable: one end in the machine, the other the box's only way anywhere.
       const net = 0x0aff0000 + number * 4;
       const address = (value: number) => [value >>> 24, (value >> 16) & 255, (value >> 8) & 255, value & 255].join(".");
