@@ -54,7 +54,7 @@ import { links, refusedFrame } from "../../link/links.ts";
 import { machine, machineLink } from "../../link/rows.ts";
 import { advice, lacking } from "../../machines/node_requires.ts";
 import { nodeUpdateRow, nodeUpdates } from "../../machines/node_update.ts";
-import { projectForget, projectsUpsert } from "../../projects/store.ts";
+import { leaving, projectForget, projectsUpsert } from "../../projects/store.ts";
 import { noNul, spansAfter } from "../../status/time/ingest.ts";
 import { FOLLOW, retryDue } from "../tasks.ts";
 import { creditsGone } from "fleetd/hub/usage/classify";
@@ -1117,6 +1117,8 @@ export class Executors {
             // A computer removed and joined again still lists the bots it had, which moved when it was removed: a second
             // bot of one id could never move, so the computer couldn't be removed any more.
             if (row?.erasing || row?.checkout || (!row?.there && (!declares || row?.moved))) return;
+            // One erased while this computer was away, and not taken off it yet (../../projects/remove.ts `leaveJob`).
+            if (!row?.there && (await leaving(tx, machineId, project.projectId))) return;
             await projectsUpsert(tx, machineId, [project]);
           },
         });
