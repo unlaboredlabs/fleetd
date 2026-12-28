@@ -222,7 +222,7 @@ async function fixture(kind: Kind, service = new Service(), auth: "key" | "accou
   service.connect(host);
   const { server, joined } = await host.start();
   // The service can replace the secrets after the program and relay have started.
-  requestMasker = new Masker([["TOKEN", "private-value"]]);
+  requestMasker = new Masker([["TOKEN", "private-value"], ["LOGIN", '{"user":"sample","key":"demo"}'], ["PIN", "486271"]]);
   expect(joined).toBe(false);
   expect((await host.start()).joined).toBe(true);
   const events: Record<string, any>[] = [];
@@ -702,6 +702,8 @@ test("OpenCode starts the server once, waits for the recorded edit and restores 
   await until(() => f.service.order.includes("turn ended"));
   expect(f.seen()).toContain("export running");
   expectMasked(f.service);
+  const result = JSON.parse(f.service.requests[0]!).messages[0].content;
+  expect(JSON.parse(result)).toEqual({ text: "***TOKEN***", login: "***LOGIN***", pin: "***PIN***" });
   expect(f.service.order).toEqual(["hello", "gate", "talk", "model", "gate", "talk", "turn ended"]);
   expect(f.events.find(e => e.Item?.status === "completed")?.Item.kind.path).toBe("/work/a");
   expect(f.service.conversation.includes("private-value")).toBe(false);

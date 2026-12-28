@@ -35,9 +35,10 @@ const server = Bun.serve({
     }
     if (path.endsWith("/interrupt")) send("session.execution.interrupted");
     if (path.endsWith("/reply") && body.decision === "once") {
+      const content = JSON.stringify({ text: "private-value", login: { user: "sample", key: "demo" }, pin: 486271 });
       const result = fetch("http://localhost/chat/completions", {
         unix: model, method: "POST", headers: { authorization: "Bearer " + config.providers.endpoint.settings.apiKey },
-        body: JSON.stringify({ model: "model-1", messages: [{ role: "tool", tool_call_id: tool.id, content: "private-value" }] }),
+        body: JSON.stringify({ model: "model-1", messages: [{ role: "tool", tool_call_id: tool.id, content }] }),
       });
       await pending.promise;
       Object.assign(tool.state, { status: "completed", content: "private-value" });
