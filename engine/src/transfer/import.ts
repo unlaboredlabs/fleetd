@@ -477,12 +477,23 @@ function castOf(column: string, type: string): string {
 
 const jsonOf = (v: unknown) => (v instanceof Uint8Array ? Buffer.from(v).toString("base64") : typeof v === "bigint" ? v.toString() : v === null || v === undefined ? null : String(v));
 
-/** A JSON value with every NUL character taken out of its strings and keys, and half a character shown as it reads: U+FFFD. */
+/**
+ * A JSON value with every NUL character taken out of its strings and keys, and half a character shown as it reads:
+ * U+FFFD. A key that so becomes one its object has already gets U+FFFD after it until it is its own: no value is lost.
+ */
 export function withoutNul(v: unknown): unknown {
   if (typeof v === "string") return v.replaceAll("\0", "").toWellFormed();
   if (Array.isArray(v)) return v.map(withoutNul);
-  if (v !== null && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [withoutNul(k), withoutNul(x)]));
-  return v;
+  if (v === null || typeof v !== "object") return v;
+  const taken = new Set(Object.keys(v).filter((k) => withoutNul(k) === k));
+  return Object.fromEntries(
+    Object.entries(v).map(([k, x]) => {
+      let key = withoutNul(k) as string;
+      if (key !== k) while (taken.has(key)) key += "\ufffd";
+      taken.add(key);
+      return [key, withoutNul(x)];
+    }),
+  );
 }
 
 /**
@@ -496,8 +507,9 @@ export function textFor(v: string, type: string): { text: string; nul: boolean }
     try {
       // The same row is staged and loaded as it was when nothing in it has to change.
       const value = JSON.parse(v);
-      const text = JSON.stringify(withoutNul(value));
-      return text === JSON.stringify(value) ? { text: v, nul: false } : { text, nul: v.includes("\\u0000") };
+      const [was, text] = [JSON.stringify(value), JSON.stringify(withoutNul(value))];
+      // After an even number of backslashes it is a NUL's escape; after an odd one, six characters somebody wrote.
+      return text === was ? { text: v, nul: false } : { text, nul: /(?<!\\)(?:\\\\)*\\u0000/.test(was) };
     } catch {
       return { text: v, nul: false };
     }

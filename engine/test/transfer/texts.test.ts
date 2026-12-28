@@ -24,3 +24,14 @@ test("a NUL is taken out and said, and a text that needs nothing is loaded byte 
   expect(textFor("x\0y", "text")).toEqual({ text: "xy", nul: true });
   for (const same of ['{"a": "\\ud83d\\ude00"}', '{"a": "\\\\ud83d and \\\\u0000"}']) expect(textFor(same, "jsonb")).toEqual({ text: same, nul: false });
 });
+
+test("keys that become the same one keep a value each, the one that needed no change its name", () => {
+  const { text } = textFor(JSON.stringify({ "k\ud83d": 1, "k\ufffd": 2, "k\udc00": 3, "a\0": 4, a: 5 }), "jsonb");
+  expect(JSON.parse(text)).toEqual({ "k\ufffd\ufffd": 1, "k\ufffd": 2, "k\ufffd\ufffd\ufffd": 3, "a\ufffd": 4, a: 5 });
+});
+
+test("only a NUL is said to be one: not its escape written out, beside half an emoji", () => {
+  const { text, nul } = textFor(JSON.stringify({ a: "\\u0000", b: "\ud83d" }), "jsonb");
+  expect({ value: JSON.parse(text), nul }).toEqual({ value: { a: "\\u0000", b: "\ufffd" }, nul: false });
+  expect(textFor(JSON.stringify({ a: "\\\0", b: "\ud83d" }), "jsonb").nul).toBe(true);
+});
