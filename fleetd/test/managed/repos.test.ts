@@ -4,7 +4,7 @@
 //   docker run --rm --privileged -v /usr:/usr:ro -v "$PWD:$PWD:ro" -w "$PWD" -v "$(realpath "$(command -v bun)"):/bun:ro" \
 //     -v "$(mktemp -d -p .)":/tmp ubuntu:24.04 /bun test test/managed/repos.test.ts
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { chmodSync, chownSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, watch, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statfsSync, statSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { plain } from "../../src/managed/repo/git.ts";
@@ -385,11 +385,7 @@ if (!root) {
     const other = commit("github.com/acme/other", { "a.txt": lines, "b.txt": `b${lines}`, "c.txt": "c" });
     const big = commit("github.com/acme/big", Object.fromEntries([..."abcdef"].map((name) => [name, name + lines])));
     const packed = commit("github.com/acme/packed", { "a.bin": Array.from({ length: 512 }, () => Buffer.from(crypto.getRandomValues(new Uint8Array(48 * 1024))).toString("base64")).join("") });
-    // A disk of 40 MB.
-    const at = join(top, "disk");
-    mkdirSync(at);
-    await Bun.$`truncate -s 40M ${at}.img && mkfs.ext4 -q -O ^has_journal ${at}.img && mount -o loop ${at}.img ${at}`.quiet();
-    try {
+    await onDisk(async (at) => {
       const m = await machine({ dir: join(at, "repos"), keep: 2 * 1024 * 1024 });
       const of = (repo: string) => ({ repo, may: [repo] });
       await m.repos.folder(m.ask("a", small, of("github.com/acme/small")));
@@ -421,10 +417,111 @@ if (!root) {
       expect(await m.repos.folder(m.ask("b", thin, of("github.com/acme/mid")))).toEqual({ ok: true, base: thin });
       expect(copies(m.repos)).toEqual([{ commit: thin, whole: true, agents: ["b"] }]);
       await m.repos.end("b");
-    } finally {
-      while (!unmount(at)) await Bun.sleep(20); // What nobody waited for is still at it.
-    }
+    });
   }, 30_000);
+
+  test("whichever step the disk fills at, idle copies go and it's done once more; with none, it's \"room\" and nothing is left", async () => {
+    const [here, there, idle] = ["github.com/acme/step", "github.com/acme/step-new", "github.com/acme/step-idle"];
+    const first = commit(here, { "a.txt": "a\n" });
+    let round = 0;
+    const unused = commit(idle, { "a.txt": "a line that packs well\n".repeat(400_000) });
+    const of = (repo: string) => ({ repo, may: [repo] });
+    await onDisk(async (at) => {
+      for (const repo of [there, here]) for (const step of ["fetch", "checkout", "lay"]) for (const spare of [true, false]) {
+        let full = false;
+        // Something else fills the disk to its last byte as the step begins.
+        const fill = () => {
+          if (full) return;
+          full = true;
+          fillUp(at);
+        };
+        const m = await machine({ dir: join(at, "repos"), keep: 2 * 1024 * 1024, guard: (argv, cwd) => (argv[1] === step && copies(m.repos).some((c) => c.agents.includes("a")) && armed && fill(), plain(OWNER)(argv, cwd)) });
+        let armed = false;
+        const name = `${step} of ${repo}, ${spare ? "an" : "no"} idle copy`;
+        await m.repos.folder(m.ask("a", first, of(here)));
+        const next = commit(repo, { "b.txt": `${round++}\n` }); // Not in the copy that is there.
+        if (spare) {
+          await m.repos.folder(m.ask("i", unused, of(idle)));
+          await m.repos.end("i");
+        }
+        if (step === "lay") {
+          await m.repos.folder(m.ask("c", next, of(repo)));
+          fill();
+        }
+        armed = true;
+        const got = await m.repos.folder({ ...m.ask("b", next, of(repo)), layer: join(at, "layer") });
+        expect([name, full, got]).toEqual([name, true, spare ? { ok: true, base: next } : { ok: false, why: "room", text: expect.any(String) }]);
+        expect([name, readdirSync(join(at, "repos/new")), copies(m.repos).some((c) => c.commit === unused)]).toEqual([name, [], false]);
+        if (spare) expect(git(m.work("b"), "status", "--porcelain")).toBe("");
+        for (const agent of ["a", "b", "c"]) await m.repos.end(agent);
+        rmSync(join(at, "else"));
+        await m.repos.free(Number.MAX_SAFE_INTEGER);
+      }
+    });
+  }, 60_000);
+
+  test("an idle copy with an idle one on it makes room for the next, whether its fetch or its files are what fills the disk", async () => {
+    const repo = "github.com/acme/stack";
+    const of = { repo, may: [repo] };
+    const text = "a line that packs well\n".repeat(800_000); // 18 MB
+    const first = commit(repo, { "big.txt": text });
+    const second = commit(repo, { "small.txt": "s\n" });
+    await onDisk(async (at) => {
+      let fill = false;
+      const guard = (argv: string[], cwd: string) => {
+        if (fill && argv[1] === "fetch") fillUp(at);
+        if (argv[1] === "fetch") fill = false;
+        return plain(OWNER)(argv, cwd);
+      };
+      const m = await machine({ dir: join(at, "repos"), keep: 2 * 1024 * 1024, guard });
+      for (const agent of ["a", "b"]) await m.repos.folder(m.ask(agent, agent === "a" ? first : second, of));
+      for (const agent of ["a", "b"]) await m.repos.end(agent);
+      expect(copies(m.repos)).toHaveLength(2);
+      rmSync(join(source(repo), "big.txt"));
+      const third = commit(repo, { "small.txt": "t\n" });
+      fill = true; // Faster than anyone looks at the room.
+      expect(await m.repos.folder(m.ask("c", third, of))).toEqual({ ok: true, base: third });
+      await m.repos.end("c");
+      rmSync(join(at, "else"));
+
+      // Beside a copy in use, and an idle one of another repository.
+      const small = commit("github.com/acme/stack-small", { "a.txt": "a\n" });
+      const other = { repo: "github.com/acme/stack-small", may: ["github.com/acme/stack-small"] };
+      await m.repos.folder(m.ask("a", first, of));
+      await m.repos.end("a");
+      await m.repos.folder(m.ask("b", small, other));
+      const large = commit("github.com/acme/stack-small", { "large.txt": `${text}${text.slice(0, 5_000_000)}` });
+      expect(await m.repos.folder(m.ask("c", large, other))).toEqual({ ok: true, base: large });
+      const grown = commit(repo, { "large.txt": `${text}${text.slice(0, 5_000_000)}` });
+      expect(await m.repos.folder(m.ask("d", grown, of))).toMatchObject({ ok: false, why: "room" });
+      for (const agent of ["b", "c"]) await m.repos.end(agent);
+    });
+  }, 30_000);
+
+  test("the host's branch has any name git takes, and it never becomes a path", async () => {
+    const repo = "github.com/acme/names";
+    const base = commit(repo, { "a.txt": "a\n" });
+    git(source(repo), "tag", "-am", "v1", "v1");
+    git(source(repo), "branch", "-m", "開発");
+    const m = await machine();
+    const ask = (agent: string, branch: string) => m.repos.folder(m.ask(agent, base, { repo, may: [repo], into: { branch, commit: base } }));
+    expect(await ask("a", "開発")).toEqual({ ok: true, base });
+    expect(git(m.work("a"), "rev-parse", "origin/開発", "origin/HEAD")).toBe(`${base}\n${base}`);
+    // Branches the copy hasn't, before, between and after those it has: git's list stays in order, and whole.
+    const names = ["-x", "a\u00a0b", "開", "開発/二", "z".repeat(200), "\u{1f600}", "%2e", "a'\"$(x)"];
+    for (const [i, name] of names.entries()) {
+      expect(await ask(`n${i}`, name)).toEqual({ ok: true, base });
+      const work = m.work(`n${i}`);
+      expect(git(work, "rev-parse", `refs/remotes/origin/${name}`, "refs/remotes/origin/開発", "v1^{commit}")).toBe(`${base}\n${base}\n${base}`);
+      expect(readdirSync(join(work, ".git/refs/remotes/origin"))).toEqual(["HEAD"]);
+    }
+    // What git refuses is refused, and only that.
+    for (const name of ["../x", "a/../../config", "a.lock", "a.lock/b", "a//b", "a/.b", "a.", "/a", "a/", "a b", "a~1", "a^", "a:b", "a?", "a*", "a[", "a\\b", "a@{1", "a\nb", "\x7f", ""]) {
+      expect([name, as(m.at, "git", "check-ref-format", `refs/heads/${name}`).code]).toEqual([name, 1]);
+      await expect(ask("bad", name)).rejects.toThrow("not a branch's name");
+    }
+    for (const name of [...names, "a./b", "@"]) expect([name, as(m.at, "git", "check-ref-format", `refs/heads/${name}`).code]).toEqual([name, 0]);
+  });
 
   test("a watcher sees every change through the layer, and times and modes are the copy's own", async () => {
     const repo = "github.com/acme/watch";
@@ -464,9 +561,29 @@ if (!root) {
     expect(performance.now() - started).toBeLessThan(500);
     expect(git(m.work("b"), "status", "--porcelain=v2", "--branch")).toBe(`# branch.oid ${base}\n# branch.head work/on/it`);
     const wrote = Bun.spawnSync(["find", join(m.ask("b", base).layer, "up"), "-type", "f", "-printf", "%P\n"]).stdout.toString().trim().split("\n");
-    expect(wrote.sort()).toEqual(["work/.git/HEAD", "work/.git/refs/heads/work/on/it", "work/.git/refs/remotes/origin/main"]);
+    expect(wrote.sort()).toEqual(["work/.git/HEAD", "work/.git/refs/heads/work/on/it"]);
     expect(git(m.work("b"), "ls-files").split("\n")).toHaveLength(files + 1);
   }, 30_000);
+
+  /** A disk of 40 MB, for as long as `fn` runs. */
+  async function onDisk(fn: (at: string) => Promise<void>): Promise<void> {
+    const at = mkdtempSync(join(top, "disk-"));
+    chmodSync(at, 0o755);
+    await Bun.$`truncate -s 40M ${at}.img && mkfs.ext4 -q -O ^has_journal ${at}.img && mount -o loop ${at}.img ${at}`.quiet();
+    try {
+      await fn(at);
+    } finally {
+      // What nobody waited for is still at it, or a test that failed left its folders.
+      for (const until = Date.now() + 5_000; !unmount(at, { inUse: Date.now() > until }); ) await Bun.sleep(20);
+    }
+  }
+
+  /** Takes all of a disk that is left, in a moment. */
+  function fillUp(at: string): void {
+    const { bavail, bsize } = statfsSync(at);
+    Bun.spawnSync(["fallocate", "--length", String((bavail - 256) * bsize), join(at, "else")]);
+    Bun.spawnSync(["dd", "if=/dev/zero", `of=${join(at, "else")}`, "bs=1k", "oflag=append", "conv=notrunc"], { stderr: "ignore" });
+  }
 
   /** Every file below the copies with its size, times and mode. */
   function tree(dir: string): string {

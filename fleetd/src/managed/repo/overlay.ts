@@ -28,7 +28,10 @@ const errno = () => getSystemErrorName(-read.i32(libc().__errno_location()!));
 export function overlay(at: string, lowers: string[], up: string, work: string): void {
   for (const path of [at, ...lowers, up, work]) if (/[\\,:\0]/.test(path)) throw new Error(`${path} can't be layered: a character in its name means something to the kernel`);
   const options = `lowerdir=${lowers.join(":")},upperdir=${up},workdir=${work},redirect_dir=on,metacopy=off,index=off,xino=auto,volatile`;
-  if (libc().mount(text("fleetd"), text(at), text("overlay"), NOSUID_NODEV_NOATIME, text(options)) !== 0) throw new Error(`${at} couldn't be layered: ${errno()}`);
+  if (libc().mount(text("fleetd"), text(at), text("overlay"), NOSUID_NODEV_NOATIME, text(options)) !== 0) {
+    const code = errno();
+    throw Object.assign(new Error(`${at} couldn't be layered: ${code}`), { code });
+  }
 }
 
 const MNT_DETACH = 2;

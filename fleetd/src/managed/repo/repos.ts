@@ -74,13 +74,21 @@ class No extends Error {
   }
 }
 
+/** The disk was short of room, for `bytes` more if that is known. Never leaves this file. */
+class Full extends Error {
+  constructor(readonly bytes = 0) {
+    super("the disk is full");
+  }
+}
+/** The host's plain answer, which more room wouldn't change. */
+const told = (error: unknown) => error instanceof No && error.why !== "host";
+
 /** A layer over a whole copy that has grown past half of it, and this, is no longer thin: the next copy is a whole one. */
 const THICK = 64 * 1024 * 1024;
 /** Files whose reading again is worth less than a second's wait, once a copy. */
 const MANY = 5_000;
 const FILE_BLOCK = 4096;
-/** The room is looked at every so often while a copy is made; a disk that fills faster says so itself. */
-const FULL = /No space left on device|unable to write file/;
+/** The room is looked at every so often while a copy is made. */
 const ROOM_EVERY_MS = 200;
 const LEAVE_MS = 2_000;
 
@@ -106,6 +114,8 @@ export class Repos {
   readonly #git: Git;
   readonly #boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
   #next = 1;
+  /** How many copies have gone. */
+  #gone = 0;
 
   private constructor(private readonly o: Options) {
     this.#git = new Git(o.guard ?? plain(o.owner), o.host?.config);
@@ -170,8 +180,8 @@ export class Repos {
         return copy && take(copy);
       };
       try {
-        const copy = find() ?? (await this.#turn(`repo ${repo}`, async () => find() ?? this.#make(ask, take)));
-        await this.#lay(this.#layers.get(agent)!, copy, ask);
+        const copy = find() ?? (await this.#turn(`repo ${repo}`, async () => find() ?? this.#roomy(() => this.#make(this.#base(repo), ask, take))));
+        await this.#roomy(() => this.#lay(this.#layers.get(agent)!, copy, ask));
         beside(this.#tidy());
         return { ok: true, base: copy.commit };
       } catch (error) {
@@ -206,7 +216,7 @@ export class Repos {
   /** Ends idle copies, the one longest unused first, until `bytes` more fit on the disk. Whether they do. */
   async free(bytes: number): Promise<boolean> {
     while (this.#disk().free < bytes + this.#keep()) {
-      const idle = [...this.#copies.values()].filter((c) => !this.#inUse(c)).sort((a, b) => a.used - b.used)[0];
+      const idle = this.#idle();
       if (!idle) return false;
       await this.#drop(idle);
     }
@@ -215,20 +225,31 @@ export class Repos {
 
   // ---- Copies
 
-  async #make(ask: Ask, take: (copy: Copy) => Copy): Promise<Copy> {
-    for (;;) {
-      const base = this.#base(ask.repo);
+  /** The one rule for a full disk: if a step fails and room was short, every copy no agent is on goes, and it is done once
+   * more from its start. Only then is there no room. */
+  async #roomy<T>(step: () => Promise<T>): Promise<T> {
+    for (let again = false; ; again = true) {
+      const before = this.#gone;
       try {
-        return await this.#makeOn(base, ask, take);
+        return await step();
       } catch (error) {
-        // The room may be what the copy below takes: if nobody else is on it, a whole new one can do without.
-        if (!(error instanceof No && error.why === "room" && base && this.#copies.has(base.n) && !this.#inUse(base))) throw error;
-        await this.#drop(base);
+        // A copy that went meanwhile may have been what the step lacked room for.
+        if (told(error) || !(error instanceof Full || this.#short(error) || this.#gone !== before)) throw error;
+        const never = error instanceof Full && error.bytes + this.#keep() > this.#disk().total;
+        for (let idle = this.#idle(); idle && !never; idle = this.#idle()) await this.#drop(idle);
+        if (!never && !again && this.#gone !== before) continue;
+        if (never || (this.#copies.size === 0 && this.#layers.size === 0 && readdirSync(this.#at("new")).length === 0)) throw new No("big", "This repository is larger than the disk of fleetd's server, so it can't be worked on there yet.");
+        throw new No("room", "There's no room for this repository on the disk of fleetd's server right now: other agents' repositories fill it.");
       }
     }
   }
 
-  async #makeOn(base: Copy | undefined, ask: Ask, take: (copy: Copy) => Copy): Promise<Copy> {
+  /** Whether the disk is short of room now. Measured: git doesn't always say why it couldn't write. */
+  #short(error: unknown): boolean {
+    return this.#disk().free <= this.#keep() || (error as { code?: unknown }).code === "ENOSPC";
+  }
+
+  async #make(base: Copy | undefined, ask: Ask, take: (copy: Copy) => Copy): Promise<Copy> {
     const { repo, commit } = ask;
     const n = this.#next++;
     const at = (...path: string[]) => this.#at("new", String(n), ...path);
@@ -257,7 +278,7 @@ export class Repos {
       await rm(at("work"), { recursive: true, force: true });
       rmdirSync(at("at"));
       copy.bytes = await size(at("files"));
-      if (full.signal.aborted || !(await this.free(0))) throw this.#noRoom(0);
+      if (full.signal.aborted || !(await this.free(0))) throw new Full();
       write(at("copy.json"), copy);
       renameSync(at(), this.#at("copies", String(n)));
       this.#copies.set(n, copy);
@@ -265,13 +286,10 @@ export class Repos {
       beside(this.#keepSafe(copy));
       return copy;
     } catch (error) {
-      // Git doesn't always say why it couldn't write: a disk that is full now is why.
-      const { free } = this.#disk();
-      const room = !(error instanceof No) && (full.signal.aborted || free <= this.#keep() || (error instanceof Error && FULL.test(error.message)));
+      const short = !told(error) && !(error instanceof Full) && (full.signal.aborted || this.#short(error));
       unmount(at("at"), { inUse: true });
       await rm(at(), { recursive: true, force: true });
-      if (room) throw this.#noRoom(0);
-      throw error;
+      throw short ? new Full() : error;
     } finally {
       done = true;
       over.resolve();
@@ -290,7 +308,6 @@ export class Repos {
       const { code, err } = await git.say(work, ["fetch", "--quiet", "--force", "--no-write-fetch-head", ...refs], signed);
       signal.throwIfAborted();
       if (code === 0) return;
-      if (FULL.test(err)) throw this.#noRoom(0);
       if (refusedByHost(err)) throw new No("access", `The host of ${repo} refused this agent's sign-in, or has no such repository.`);
       if (unknownToHost(err)) throw new No("commit", `The host of ${repo} doesn't have the commit ${wanted.slice(0, 12)}.`);
       console.warn(`repos: fetching ${repo} failed: ${lastLine(err)}`);
@@ -320,7 +337,7 @@ export class Repos {
     } else sizes = await git.must(work, ["ls-tree", "-r", "--format=%(objectsize)", commit], { signal });
     const files = sizes.split("\n");
     const bytes = files.reduce((sum, size) => sum + Math.ceil((Number(size) || 0) / FILE_BLOCK) * FILE_BLOCK + FILE_BLOCK / 4, base ? statSync(join(work, ".git", "index")).size : 0);
-    if (!(await this.free(bytes))) throw this.#noRoom(bytes);
+    if (!(await this.free(bytes))) throw new Full(bytes);
     // Which of origin's branches is its default: a clone knows.
     const head = base ? undefined : git.say(work, ["remote", "set-head", "origin", "--auto"], signed);
     try {
@@ -353,12 +370,6 @@ export class Repos {
     this.#note(copy);
   }
 
-  #noRoom(bytes: number): No {
-    const { total } = this.#disk();
-    if (bytes + this.#keep() > total || (this.#copies.size === 0 && this.#layers.size === 0)) return new No("big", "This repository is larger than the disk of fleetd's server, so it can't be worked on there yet.");
-    return new No("room", "There's no room for this repository on the disk of fleetd's server right now: other agents' repositories fill it.");
-  }
-
   /** A copy stays while an agent or another copy is on it, and the newest of its repository until space is needed. */
   async #tidy(): Promise<void> {
     for (;;) {
@@ -377,11 +388,17 @@ export class Repos {
     return this.#on(copy).length > 0 || this.#under.includes(copy.n) || [...this.#copies.values()].some((c) => c.on === copy.n);
   }
 
+  /** The copy longest unused of those that can go. */
+  #idle(): Copy | undefined {
+    return [...this.#copies.values()].filter((c) => !this.#inUse(c)).sort((a, b) => a.used - b.used)[0];
+  }
+
   async #drop(copy: Copy): Promise<void> {
     this.#copies.delete(copy.n);
     const away = this.#at("new", `gone-${copy.n}`);
     renameSync(this.#at("copies", String(copy.n)), away);
     await rm(away, { recursive: true, force: true });
+    this.#gone++;
   }
 
   // ---- Layers
@@ -389,6 +406,7 @@ export class Repos {
   async #lay(l: Layer, copy: Copy, { into, branch }: Ask): Promise<void> {
     const up = join(l.layer, "up");
     const work = join(l.layer, "work");
+    await gone(l.dir); // What a try before this one left.
     write(this.#at("layers", `${l.agent}.json`), l);
     for (const path of [up, work]) {
       rmSync(path, { recursive: true, force: true });
@@ -400,7 +418,7 @@ export class Repos {
     overlay(l.dir, [this.#files(copy.n), ...(copy.on === undefined ? [] : [this.#files(copy.on)])], up, work);
     const git = join(l.dir, "work", ".git");
     // The copy has origin's branches as they were when it was fetched.
-    this.#say(git, `refs/remotes/origin/${into.branch}`, into.commit);
+    this.#point(git, `refs/remotes/origin/${into.branch}`, into.commit);
     if (branch !== undefined) {
       // As `git checkout -b` leaves it, in no time: the files are the commit's already.
       this.#say(git, `refs/heads/${branch}`, copy.commit);
@@ -408,6 +426,20 @@ export class Repos {
     }
     l.ready = true;
     write(this.#at("layers", `${l.agent}.json`), l);
+  }
+
+  /** Has git's list of refs say `commit` for `ref`, whose name is the host's choice and so never becomes a path here. The
+   * list is in the order of the names' bytes, and read as such: a name may be in any encoding. */
+  #point(git: string, ref: string, commit: string): void {
+    const file = join(git, "packed-refs");
+    const lines = existsSync(file) ? readFileSync(file, "latin1").split("\n").slice(0, -1) : [];
+    const [name, line] = [ref, `${commit} ${ref}`].map((s) => Buffer.from(s).toString("latin1")) as [string, string];
+    const found = lines.findIndex((l) => /^[0-9a-f]/.test(l) && l.slice(l.indexOf(" ") + 1) >= name);
+    const at = found < 0 ? lines.length : found;
+    if (lines[at] === line) return;
+    lines.splice(at, lines[at]?.endsWith(` ${name}`) ? 1 : 0, line);
+    writeFileSync(file, `${lines.join("\n")}\n`, "latin1");
+    chownSync(file, this.o.owner.uid, this.o.owner.gid);
   }
 
   /** Writes one of git's refs. */
@@ -450,7 +482,9 @@ export class Repos {
 
   #disk(): { free: number; total: number } {
     const s = statfsSync(this.o.dir);
-    return { free: s.bavail * s.bsize, total: s.blocks * s.bsize };
+    const total = s.blocks * s.bsize;
+    // A disk can run out of files before it runs out of bytes: it is as full as the fuller of the two.
+    return { free: Math.min(s.bavail * s.bsize, s.files > 0 ? (s.ffree / s.files) * total : total), total };
   }
 
   #keep(): number {
@@ -474,8 +508,9 @@ function check(ask: Ask): void {
   if (!/^[A-Za-z0-9_-]{1,100}$/.test(ask.agent)) throw new Error("an agent's name that can't be a file's");
   if (repoOfKey(ask.repo) === undefined) throw new Error("not a repository's name");
   for (const id of [ask.commit, ask.into.commit]) if (!/^([a-f0-9]{40}|[a-f0-9]{64})$/.test(id)) throw new Error("not a full commit id");
-  // What git takes as a branch's name, a little narrower.
-  for (const name of [ask.into.branch, ask.branch]) if (name !== undefined && (!/^[A-Za-z0-9_][A-Za-z0-9_+=#@.\/-]{0,200}$/.test(name) || /\.\.|\/\/|\/\.|@\{|\.lock(\/|$)|\.(\/|$)|\/$/.test(name))) throw new Error("not a branch's name");
+  // The host's branch has any name git takes (git-check-ref-format); one of ours is a path too, and narrower.
+  const no = /[\x00-\x20\x7f~^:?*[\\]|\.\.|\/\/|@\{|(^|\/)\.|\.lock(\/|$)|^\/|[/.]$|^$/;
+  if (no.test(ask.into.branch) || (ask.branch !== undefined && (no.test(ask.branch) || !/^[A-Za-z0-9_][A-Za-z0-9_+=#@.\/-]{0,200}$/.test(ask.branch) || /\.\//.test(ask.branch)))) throw new Error("not a branch's name");
 }
 
 const read = <T>(file: string): T | undefined => {
