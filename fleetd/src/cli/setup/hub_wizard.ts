@@ -738,7 +738,7 @@ async function setupSteps(opts: InitOptions, ui: Ui, list: Checklist, idle: stri
     summary.connected = (await walk(opts, ui, list, client, model)) === "done";
   }
   const required = all.filter((step) => step.need?.kind === "required" && step.status !== "done" && step.id !== "claude");
-  steps.show(list, required.filter((step) => !/\bclaude is not logged in\b/i.test(String(step.said ?? ""))));
+  steps.show(list, required.filter((step) => !steps.waitsForLogin(step)));
   const failing = steps.unowned(checks, all).filter((check) => check.status === "fail");
   if (failing.length > 0) tally(list, showChecks(list, failing, idle), "other checks");
 }

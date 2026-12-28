@@ -6,6 +6,7 @@ import { Registry } from "../src/hub/api/registry.ts";
 import * as c from "../src/hub/doctor/checks.ts";
 import { guides, read as readSteps } from "../src/hub/setup/index.ts";
 import { doctor } from "../src/hub/doctor/index.ts";
+import { saidOnce } from "../src/cli/setup/steps.ts";
 import type { RunnerInfo } from "../src/shared/sessions.ts";
 import { caller, testHub } from "./hub-helpers.ts";
 
@@ -54,6 +55,23 @@ test("a machine whose node installs Claude Code itself isn't sent to its install
   const [stuck] = c.runnerChecks("devbox", { ...none, problem: "claude was not found on PATH" });
   expect(stuck).toMatchObject({ status: "fail", message: "claude is not installed on devbox, so agents can't start there." });
   expect(JSON.stringify(stuck!.fix)).toContain("install.sh");
+});
+
+test("a Claude Code that isn't there yet isn't one fleetd has yet to test", () => {
+  const { conformanceOk: _, ...none } = runner(undefined, "logged_out");
+  const ids = (info: RunnerInfo) => c.runnerChecks("devbox", info).map((check) => check.id);
+  expect(ids(none)).toEqual(["devbox/claude_version", "devbox/claude_login"]);
+  expect(ids({ ...none, version: "2.1.358" })).toContain("devbox/runner_conformance");
+});
+
+test("fleetd doctor says once that no model is connected, not as a fault of the computer too", () => {
+  const machines = { id: "machines", status: "look", said: "devbox isn't fully working: claude is not logged in on this machine." };
+  const offline = { ...machines, said: "devbox is offline (last seen today)." };
+  const model = { id: "claude", status: "todo", said: "The workspace has no Claude API key." };
+  expect(saidOnce([machines, model])).toEqual([model]);
+  expect(saidOnce([offline, model])).toEqual([offline, model]);
+  // With a model connected it is said nowhere else.
+  expect(saidOnce([machines, { ...model, status: "done" }])).toHaveLength(2);
 });
 
 // The service over a fresh hub: its probes, commands and sources faked.

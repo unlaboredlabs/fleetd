@@ -327,7 +327,7 @@ export async function doctorCommand(argv: string[]): Promise<number> {
   try {
     const found = await steps.list(client);
     if (found !== undefined) {
-      steps.show(list, found);
+      steps.show(list, steps.saidOnce(found));
       checks = steps.unowned(checks, found);
       other = "other ";
     }
