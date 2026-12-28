@@ -115,6 +115,8 @@ class Lines {
 export type Session = {
   pid: number;
   command(cmd: SessionCommand): void;
+  /** Whether it was given this run already: it does nothing with it a second time. */
+  given(runId: string): boolean;
   /** Tells the agent why its command ended, where its tool reads no note of that (./memory.ts): claude's hook does. */
   tell(words: string): void;
   /** Nobody will read its events any more: end it, sweep included. */
@@ -377,6 +379,8 @@ export class Live {
   #monitorWakes = Promise.resolve();
   #monitorEpoch = 0;
   #lastMonitor = 0;
+  /** Every run it was given: a service that can't tell whether one got here gives it again under the same id. */
+  readonly #given = new Set<string>();
   // A queued wake still owns the next turn until the hub sends it back.
   #pendingWakes = new Set<number>();
   // Background processes still running, and the ended ones no wake has told yet (`#tellEnded`): `line` goes when stopped.
@@ -431,7 +435,7 @@ export class Live {
 
   handle(readsNote: boolean): Session {
     this.#take(this.mapper.start());
-    return { pid: this.pid, command: (cmd) => this.#command(cmd), tell: (words) => readsNote || this.wakeFromMonitor(words), close: () => this.#close() };
+    return { pid: this.pid, command: (cmd) => this.#command(cmd), given: (runId) => this.#given.has(runId), tell: (words) => readsNote || this.wakeFromMonitor(words), close: () => this.#close() };
   }
 
   #stdout(lines: string[]): void {
@@ -489,6 +493,8 @@ export class Live {
       this.#take(this.mapper.stop());
     } else if ("Send" in cmd) {
       const { run_id, mode } = cmd.Send;
+      if (this.#given.has(run_id)) return;
+      this.#given.add(run_id);
       let text = cmd.Send.text;
       // A reply can be lost after the hub dispatched this wake. The local fallback and the
       // node's Send share the id. Wakes from this host are serialized in sequence order.

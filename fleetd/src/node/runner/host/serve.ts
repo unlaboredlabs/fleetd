@@ -222,7 +222,7 @@ export function serveSession(server: Server, dir: string, session: Session, mark
   server.serve(session);
   server.listen(dir);
   const own = process.pid;
-  register(dir, { protocol: PROTOCOL, leadGroup: true, liveOrderMask: true, doneAtLastEvent: true, boundaryJoins: true, routineJoins: true, hostPid: own, hostStart: startOf(own) ?? null, pid: session.pid, start: startOf(session.pid) ?? null, marker, refused: null });
+  register(dir, { protocol: PROTOCOL, leadGroup: true, liveOrderMask: true, doneAtLastEvent: true, boundaryJoins: true, routineJoins: true, takesOnce: true, hostPid: own, hostStart: startOf(own) ?? null, pid: session.pid, start: startOf(session.pid) ?? null, marker, refused: null });
 }
 
 const USAGE = `usage: fleetd ${COMMAND} <dir> <session id> -- <program> <args…>`;
