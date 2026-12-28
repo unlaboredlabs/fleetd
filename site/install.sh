@@ -1564,7 +1564,10 @@ main() {
     *) die "FLEETD_CHANNEL must be edge or stable, not $channel" ;;
   esac
   base="${FLEETD_BASE_URL:-$default_base}"
-  if [ -d "$base" ]; then base="file://$(cd "$base" && pwd)"; fi
+  if [ -d "$base" ]; then
+    base="$(cd "$base" && pwd)"
+    base="file://$(printf '%s' "$base" | sed 's/%/%25/g; s/ /%20/g; s/#/%23/g; s/?/%3F/g')"
+  fi
   header "fleetd install"
 
   if [ "$os" = darwin ]; then

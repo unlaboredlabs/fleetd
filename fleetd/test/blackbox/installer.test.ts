@@ -23,11 +23,11 @@ afterEach(() => {
 });
 
 /** A release on disk: the Bun build for each OS and arch, and their SHA256SUMS. */
-function release() {
+function release(folder = "assets") {
   const home = tempHome();
   cleanups.push(home.done);
   const dir = home.dir;
-  const assets = join(dir, "assets");
+  const assets = join(dir, folder);
   mkdirSync(assets);
   mkdirSync(join(dir, "home"));
   let sums = "";
@@ -66,10 +66,10 @@ function release() {
 }
 
 test("a copied build brings this platform's database along and checks it before replacing either file", async () => {
-  const r = release();
+  const r = release("Offline Build");
   const archive = `postgres-18.7-${process.platform}-${process.arch}.tar.gz`;
   const bin = join(r.home, ".fleetd/bin");
-  const install = () => r.sh(`PATH=${r.dir}:$PATH FLEETD_BASE_URL=${r.assets} sh "$INSTALLER" --no-app --no-init`);
+  const install = () => r.sh(`PATH="${r.dir}:$PATH" FLEETD_BASE_URL="${r.assets}" sh "$INSTALLER" --no-app --no-init`);
   script(join(r.dir, "sleep"), "");
   const build = (cli: string, database: string) => {
     writeFileSync(join(r.assets, "fleetd"), cli);
