@@ -8,7 +8,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CAP_DETACHED, CAP_EXACT_REVIEW, CAP_FOLDER_COPY, CAP_FOLDER_MAKE, CAP_FOLDER_RESTORE, CAP_GIT_HISTORY, CAP_MCP_SERVERS, CAP_PROJECT_ERASE, CAP_REPOS } from "fleetd/shared/node_link";
+import { CAP_DETACHED, CAP_EXACT_REVIEW, CAP_FOLDER_COPY, CAP_FOLDER_MAKE, CAP_FOLDER_RESTORE, CAP_GIT_HISTORY, CAP_MCP_SERVERS, CAP_PROJECT_ERASE, CAP_PROJECT_SETTINGS, CAP_REPOS } from "fleetd/shared/node_link";
 import { FOLDER_NOT_EMPTY, type SessionCall, type SessionLaunch } from "fleetd/shared/sessions";
 import { folderCopyOf, restoreFolderPiece } from "../../../fleetd/src/node/sessions/folder_copy.ts";
 import { historyCopyOf, restoreHistoryPiece } from "../../../fleetd/src/node/sessions/history_copy.ts";
@@ -1422,6 +1422,51 @@ test("the last two bots with the same added repo, deleted at once, take its stor
     expect(await db.admin`select project_id from projects where team_id = ${t.id} and project_id in ('p1', 'p2', 'x1')`).toHaveLength(0);
   }
 });
+
+for (const left of [true, false]) {
+  test(`a bot deleted ${left ? "after its computer was removed" : "while its lead ran elsewhere"} is taken off the other computer it worked on, once that is online; what another bot has there stays`, async () => {
+    const { t, remove, runOn, person } = await withAdded();
+    await added(t, "p2", "Payroll", join(dir, t.name, "devbox", "p2"));
+    await asTeam(db, t.id, (tx) => tx`insert into repos (machine_id, project_id, name, checkout_machine_id, checkout_project_id, repo_key) values ('devbox', 'p2', 'data', 'devbox', 'x1', null)`);
+    await computer(t, "devbox", [...ALL, CAP_PROJECT_ERASE, CAP_PROJECT_SETTINGS], (call) => (call.op === "project_remove" ? { kind: "done" } : undefined));
+    if (left) expect((await remove()).refused).toBeUndefined();
+    else for (const at of ["p1", "p2", "x1"]) await pullFolder(one.service, t.id, { machineId: "devbox", projectId: at }, "devbox", undefined);
+    const machineId = left ? "hosted" : "devbox";
+    const laptop = await computer(t, "laptop");
+    for (const id of ["p1", "p2"]) await runOn(id, "laptop");
+    const folders = await db.admin<{ id: string; at: string }[]>`select node_project_id as id, min(workspace_root) as at from project_checkouts where team_id = ${t.id} and run_machine_id = 'laptop' group by 1 order by 1`;
+    expect(folders.map((f) => f.id)).toEqual(["p1", "p2", "x1", "x2"]);
+    laptop.node.ws.close();
+    await laptop.node.closed;
+    await asTeam(db, t.id, (tx) => tx`insert into leads (machine_id, project_id, thread_id, thread_machine, started_at, session_generation) values (${machineId}, 'p1', 'th1', 'laptop', '2026-12-28T00:00:00Z', 1)`);
+
+    // Its own computer names one folder to delete; a bot that has none left there says it of the folder it works in.
+    const { next } = await person.call<{ next: string }>("project_remove", { machineId, projectId: "p1", removeWorktrees: true, removeFolder: true });
+    if (left) expect(next).toContain("takes it off laptop, with its folder there, as soon as that is online");
+    const bots = async () => (await db.admin<{ project_id: string }[]>`select project_id from projects where team_id = ${t.id} order by 1`).map((r) => r.project_id);
+    await waitUntil(async () => (await bots()).join() === "p2,x1", "the bot to go", { between: () => round(t) });
+    await waitUntil(async () => (await db.admin`select 1 from jobs where team_id = ${t.id} and kind = 'projects.leave' and error_kind is not null`).length === 2, "laptop to be tried", { between: () => round(t) });
+
+    const told: SessionCall[] = [];
+    const back = await computer(t, "laptop", ALL, (call) => (call.op === "project_remove" ? (told.push(call), { kind: "done" }) : call.op === "subscribe" ? undefined : { err: { code: "invalid", message: `nothing to say to ${call.op}` } }), laptop.node.key);
+    await waitUntil(() => back.calls.some((call) => call.op === "subscribe"), "laptop to be let in");
+    back.say(1, { type: "snapshot", projects: folders.map((f) => ({ projectId: f.id, title: f.id, workspaceRoot: f.at, updatedAt: "2026-12-28T12:00:00.000Z" })), sessions: [] });
+    back.say(2, { type: "caught_up" });
+    await waitUntil(async () => (await db.admin`select 1 from jobs where team_id = ${t.id} and kind = 'projects.leave'`).length === 0 && told.length > 0, "laptop to be told", {
+      between: async () => {
+        // The minute it waits for a computer that is offline is over.
+        await db.admin`update jobs set leased_until = null where team_id = ${t.id} and error_kind is not null and started_at is null`;
+        await round(t);
+      },
+    });
+    const files = left ? { removeWorktrees: true } : {};
+    expect(told.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))).toEqual([
+      { op: "project_remove", projectId: "p1", erase: true, ...files, ...(left ? { removeFolder: true } : {}) },
+      { op: "project_remove", projectId: "x2", erase: true, ...files },
+    ].sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))) as SessionCall[]);
+    expect(await bots()).toEqual(["p2", "x1"]);
+  });
+}
 
 /** How a delete of the bot goes wrong on its computer: at which folder, whether that is gone there by then, and what comes instead of the answer. */
 const WRONG = {

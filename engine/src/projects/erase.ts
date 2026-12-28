@@ -36,7 +36,8 @@
 // the projector waited on that row, would deadlock with it.
 import type { ProjectRef } from "fleetd/contracts";
 import type { Clock } from "fleetd/shared/clock";
-import type { Tx } from "../area.ts";
+import { RUNNER_ID } from "fleetd/shared/sandbox";
+import { addJob, type Tx } from "../area.ts";
 import { movesErased } from "../plugs/leads.ts";
 import { botErased } from "../plugs/machines.ts";
 import { forgetProject as forgetMetrics } from "../status/metrics/store.ts";
@@ -46,7 +47,7 @@ import { botGone as variablesGone } from "../vault/deliver.ts";
 import type { Erasing } from "./seams.ts";
 import { setupErased } from "./setups.ts";
 import { settleTrains } from "./settings.ts";
-import { aProject, projectGet } from "./store.ts";
+import { aProject, LEAVE_JOB, projectGet } from "./store.ts";
 
 /** Tables with the project's rows by `machine_id` and `project_id`. */
 const BY_PROJECT = [
@@ -290,6 +291,20 @@ async function threadsOf(tx: Tx, r: ProjectRef): Promise<string[]> {
   return [...threads].sort();
 }
 
+/** What a `LEAVE_JOB` takes off a computer: a project of its node, and the bot's lead session there, if it ran there last. */
+export type Leave = { machineId: string; projectId: string; threadId?: string; removeWorktrees?: boolean; removeFolder?: boolean };
+
+/** The bot's projects on the team's other computers: its own folder's and its added repos', where its lead ran. */
+export async function elsewhere(tx: Tx, r: ProjectRef): Promise<Leave[]> {
+  const rows = await tx<{ m: string; p: string; thread_id: string | null }[]>`
+    select x.m, x.p, max(x.thread_id) as thread_id from (
+      select run_machine_id as m, node_project_id as p, null as thread_id from project_checkouts where bot_machine_id = ${r.machineId} and bot_project_id = ${r.projectId}
+      union all
+      select thread_machine, project_id, thread_id from leads where machine_id = ${r.machineId} and project_id = ${r.projectId} and thread_machine is not null
+    ) x where x.m not in (${r.machineId}, ${RUNNER_ID}) and x.m not like 'removed:%' group by 1, 2 order by 1, 2`;
+  return rows.map((row) => ({ machineId: row.m, projectId: row.p, ...(row.thread_id === null ? {} : { threadId: row.thread_id }) }));
+}
+
 type GoneSpan = { label_id: string | null; start_ms: string };
 
 /** Uncounts the spans `gone`, then deletes each of their labels no other span uses: one statement, not a round trip each. */
@@ -360,6 +375,12 @@ export async function erase(tx: Tx, erasing: Erasing, r: ProjectRef): Promise<vo
   // Its orders, as `W<n>`.
   const orders = await strings(tx<{ v: string }[]>`select 'W' || n as v from workstreams where machine_id = ${m} and project_id = ${p}`);
   const threads = await threadsOf(tx, r);
+  // The computers it also worked on, told once this commits, or once they are back. A bot whose own computer was
+  // removed has its folder there: what the delete asked of its folder and worktrees is asked there.
+  const ask = r.machineId === RUNNER_ID ? await askOf(tx, r) : undefined;
+  for (const at of await elsewhere(tx, r)) {
+    await addJob(tx, LEAVE_JOB, { ...at, ...(ask?.removeWorktrees ? { removeWorktrees: true } : {}), ...(ask?.removeFolder && at.projectId === r.projectId ? { removeFolder: true } : {}) } satisfies Leave);
+  }
   // Its lead session's copy (src/leads/copies.ts), read before its row goes.
   const leadCopies = await strings(tx<{ v: string }[]>`select thread_id as v from lead_copies where machine_id = ${m} and project_id = ${p}`);
   // What `hosted_copies` keeps of its folder off a computer of the team's, and of its Git history, dropped when no other bot shares `p`.

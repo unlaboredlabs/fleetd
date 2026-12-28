@@ -24,11 +24,11 @@ import { RUNNER_ID } from "fleetd/shared/sandbox";
 import { addJob, append, bySystem, type Caller, failure, type OutsideJob, outsideJob, requireRole, soonKind, type Tx, unknownProject, viewing } from "../area.ts";
 import { STOP } from "../tasks/tasks.ts";
 import { type Ctx, fromMachine, inTx, linkOf, nodeCall } from "./discover.ts";
-import { addedErased, askOf, asked, awaitErase, erase, type EraseAsk, erasedSummary, thin } from "./erase.ts";
+import { addedErased, askOf, asked, awaitErase, elsewhere, erase, type EraseAsk, erasedSummary, type Leave, thin } from "./erase.ts";
 import { otherCheckouts } from "./repos.ts";
 import type { Seams } from "./seams.ts";
 import { settleTrains, tooOld } from "./settings.ts";
-import { projectAt, projectForget, projectGet, repos } from "./store.ts";
+import { LEAVE_JOB, projectAt, projectForget, projectGet, repos } from "./store.ts";
 
 /** A project's removal on its node: its worktrees and folder go only when asked. */
 export const REMOVE_TIMEOUT_MS = 70_000;
@@ -89,8 +89,9 @@ function teller(c: Ctx, r: ProjectRef, ask: EraseAsk): (tx: Tx) => Promise<void>
 
 /** The job that finishes a bot's delete after its answer: `{ machineId, projectId }`, what it asked kept with its mark. */
 export const DELETE_JOB = "projects.delete";
-// Its node's part starts as Delete commits, not at the next round of the jobs loop.
+// Its nodes' part starts as Delete commits, not at the next round of the jobs loop.
 soonKind(DELETE_JOB);
+soonKind(LEAVE_JOB);
 
 export async function remove(c: Ctx, caller: Caller, input: ProjectRemoveInput): Promise<{ ok: true; next: string }> {
   const m = input.machineId;
@@ -102,8 +103,10 @@ export async function remove(c: Ctx, caller: Caller, input: ProjectRemoveInput):
     // For the whole workspace: a bot the caller doesn't see may hold one of its repos too, which then stays.
     return await viewing(bySystem("what a deleted bot leaves goes from every bot, also one its remover doesn't see"), () =>
       inTx(c, async (tx) => {
-        const ask = await askFor(tx, caller, r, { removeWorktrees: false, removeFolder: false });
+        const ask = await askFor(tx, caller, r, { removeWorktrees: input.removeWorktrees === true, removeFolder: input.removeFolder === true });
         const tell = teller(c, r, ask);
+        // For the other computers it worked on, which the erase has told (./erase.ts).
+        await asked(tx, c.clock, r, ask);
         const gone = await forgetGone(tx, c, r, ask);
         await tell(tx);
         return gone;
@@ -249,6 +252,32 @@ async function heldAlone(tx: Tx, r: ProjectRef): Promise<string[]> {
   return out;
 }
 
+/**
+ * Takes an erased bot off another computer it worked on: its sessions, variables and what fleetd kept of it there. One
+ * that is offline is told once it is back, and one that left the team has nothing to tell. What a living bot has there
+ * under the same id (its own, or a repo both had) stays, and only the erased one's lead is stopped.
+ */
+export function leaveJob(seams: Seams): OutsideJob {
+  return outsideJob(
+    async ({ service, team }, job) => {
+      const { machineId, projectId, threadId, ...files } = job.data as Leave;
+      const c: Ctx = { service, team, seams, clock: service.clock };
+      const go = await inTx(c, async (tx) => {
+        if (!(await c.seams.machines.list(tx)).some((x) => x.machineId === machineId)) return false;
+        const living = await tx`select 1 from projects where machine_id = ${machineId} and project_id = ${projectId}
+          union all select 1 from repos where checkout_machine_id = ${machineId} and checkout_project_id = ${projectId}
+          union all select 1 from project_checkouts where run_machine_id = ${machineId} and node_project_id = ${projectId}`;
+        return living.length === 0 || threadId === undefined ? living.length === 0 : ("lead" as const);
+      });
+      if (!go) return;
+      if (!(await linkOf(c, machineId)).linked) throw Object.assign(offline(machineId), { retryAtMs: c.clock.now() + OFFLINE_AGAIN_MS });
+      if (go === "lead") await inTx(c, (tx) => addJob(tx, STOP, { thread: { machineId, threadId }, gone: true }));
+      else await nodeCall(c, machineId, "project", { op: "project_remove", projectId, erase: true, ...files }, REMOVE_TIMEOUT_MS);
+    },
+    { key: (job) => `${LEAVE_JOB} ${(job.data as Leave).machineId}/${(job.data as Leave).projectId}` },
+  );
+}
+
 async function finishDelete(c: Ctx, r: ProjectRef, ask: EraseAsk): Promise<void> {
   const m = r.machineId;
   const machines = await inTx(c, (tx) => c.seams.machines.list(tx));
@@ -269,19 +298,12 @@ async function finishDelete(c: Ctx, r: ProjectRef, ask: EraseAsk): Promise<void>
   // soon after the node is back, however long it was away.
   if (!(await linkOf(c, m)).linked) throw Object.assign(offline(m), { retryAtMs: c.clock.now() + OFFLINE_AGAIN_MS });
   // The checkouts of its other repos go with it, each a node project of its own, unless another project also holds
-  // one. Any displaced lead / checkouts on other machines are read before erase deletes those rows, so their sessions
-  // stop too.
-  const { checkouts, extras } = await inTx(c, async (tx) => {
-    const [lead] = await tx<{ on_machine: string; thread_id: string }[]>`
-      select coalesce(thread_machine, machine_id) as on_machine, thread_id from leads
-      where machine_id = ${r.machineId} and project_id = ${r.projectId}`;
-    const otherCheckoutRows = await tx<{ run_machine_id: string; node_project_id: string }[]>`
-      select run_machine_id, node_project_id from project_checkouts
-      where bot_machine_id = ${r.machineId} and bot_project_id = ${r.projectId} and run_machine_id <> ${m}`;
-    return {
-      checkouts: await heldAlone(tx, r),
-      extras: { movedLead: lead && lead.on_machine !== m ? { machineId: lead.on_machine, threadId: lead.thread_id } : undefined, otherCheckouts: otherCheckoutRows },
-    };
+  // one. Whether it ran on fleetd's computers too is read before the erase deletes those rows; the team's other
+  // computers it worked on are told after the erase (`leaveJob`).
+  const { checkouts, onHosted } = await inTx(c, async (tx) => {
+    const there = m === RUNNER_ID ? [] : await tx`select 1 from leads where machine_id = ${m} and project_id = ${r.projectId} and thread_machine = ${RUNNER_ID}
+      union all select 1 from project_checkouts where bot_machine_id = ${m} and bot_project_id = ${r.projectId} and run_machine_id = ${RUNNER_ID}`;
+    return { checkouts: await heldAlone(tx, r), onHosted: there.length > 0 };
   });
   const callOf = (projectId: string) => {
     const own = projectId === r.projectId;
@@ -301,18 +323,10 @@ async function finishDelete(c: Ctx, r: ProjectRef, ask: EraseAsk): Promise<void>
       await nodeCall(c, m, "project", callOf(left[0]!), REMOVE_TIMEOUT_MS);
       left.shift();
     }
-    // Best-effort cleanup of moved lead on fleetd's computers or checkouts on other own machines.
-    if (extras.movedLead?.machineId === RUNNER_ID && (await linkOf(c, RUNNER_ID)).linked) {
+    if (onHosted && (await linkOf(c, RUNNER_ID)).linked) {
       await nodeCall(c, RUNNER_ID, "project", { op: "project_remove", projectId: r.projectId, erase: true }, REMOVE_TIMEOUT_MS).catch((e: unknown) =>
         console.warn(`projects: ${r.projectId}'s hosted sessions weren't erased during delete: ${failure(e)}`),
       );
-    }
-    for (const oc of extras.otherCheckouts) {
-      if ((await linkOf(c, oc.run_machine_id)).linked) {
-        await nodeCall(c, oc.run_machine_id, "project", { op: "project_remove", projectId: oc.node_project_id, erase: true }, REMOVE_TIMEOUT_MS).catch((e: unknown) =>
-          console.warn(`projects: ${r.projectId}'s checkout on ${oc.run_machine_id} wasn't removed during delete: ${failure(e)}`),
-        );
-      }
     }
   };
   for (let attempt = 1; ; attempt++) {
@@ -330,9 +344,6 @@ async function finishDelete(c: Ctx, r: ProjectRef, ask: EraseAsk): Promise<void>
   // the removal and its project.erased are told only once the bot is erased.
   await thin((work) => inTx(c, work), r);
   await inTx(c, async (tx) => {
-    if (extras.movedLead && extras.movedLead.machineId !== RUNNER_ID) {
-      await addJob(tx, STOP, { thread: extras.movedLead, gone: true });
-    }
     if (await awaitErase(tx, r)) await erase(tx, c.seams.erasing, r);
     for (const projectId of checkouts) await removed(tx, c, { machineId: m, projectId }, false);
     await removed(tx, c, r, true);
@@ -354,6 +365,8 @@ async function forgetGone(tx: Tx, c: Ctx, r: ProjectRef, ask: EraseAsk): Promise
   const project = await projectGet(tx, r);
   if (!project) throw unknownProject(r);
   const checkouts = await heldAlone(tx, r);
+  const team = await c.seams.machines.list(tx);
+  const others = [...new Set((await elsewhere(tx, r)).map((x) => x.machineId))].filter((m) => team.some((x) => x.machineId === m));
   await erase(tx, c.seams.erasing, r);
   for (const projectId of checkouts) await removed(tx, c, { machineId: r.machineId, projectId }, false);
   await projectForget(tx, r);
@@ -367,5 +380,9 @@ async function forgetGone(tx: Tx, c: Ctx, r: ProjectRef, ask: EraseAsk): Promise
     summary: `Bot "${project.title}" on ${r.machineId} was forgotten: its machine was removed`,
     data: { title: project.title, ...byOf(ask) },
   });
+  if (others.length > 0) {
+    const files = ask.removeFolder ? "with its folder there" : "where its folder stays";
+    return { ok: true, next: `fleetd forgot the bot, its chat and its settings, and takes it off ${others.join(" and ")}, ${files}, as soon as that is online.` };
+  }
   return { ok: true, next: `${r.machineId} is no longer in the workspace, so no machine held its files: fleetd forgot the bot, its chat and its settings.` };
 }
