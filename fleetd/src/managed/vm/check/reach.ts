@@ -6,8 +6,8 @@ import { readFileSync } from "node:fs";
 import { cloneUrl } from "../../../shared/git_host.ts";
 import { boot } from "../guest/machine.ts";
 import { pairs } from "../guest/pairs.ts";
-import type { Pair, Program } from "../pair.ts";
-import { must, output, same, walls } from "./walls.ts";
+import { BOX_ENV, MODEL_PORT, WEB_URL, type Pair, type Program } from "../pair.ts";
+import { askWeb, must, output, same, walls } from "./walls.ts";
 
 /** Where ./out.ts listens: on the machine's gateway (the server below it) and on a private address beside that. */
 export const NEIGHBOUR = "192.168.77.1";
@@ -20,7 +20,7 @@ if (import.meta.main) {
   const all = pairs(machine);
   const { wall, done } = await walls();
   const gateway = /fleetd\.net=[^, ]+,([^, ]+)/.exec(readFileSync("/proc/cmdline", "utf8"))?.[1];
-  const stand: Program = { name: "stand-in", files: "/usr/local/bin", start: "bun", keeps: [], shares: [], own: [], memoryMb: 384, processes: 64 };
+  const stand: Program = { name: "stand-in", files: "/usr/local/bin", start: "bun", keeps: [], shares: [], own: [], web: true, memoryMb: 384, processes: 64 };
   const shell = (pair: Pair, line: string) => output(pair.command.command(["bash", "-c", line]));
   const made: Pair[] = [];
 
@@ -58,6 +58,22 @@ if (import.meta.main) {
     const ask = (url: string) => `await fetch(${JSON.stringify(url)}).then((got) => "got " + got.status, (error) => "none " + (error.code ?? error.name))`;
     const got = await output(a.program.command(["-e", `console.log(${ask("https://example.com")}, "|", ${ask("http://1.1.1.1")})`]));
     must(/^none \S+ \| none \S+$/.test(got.out), `the program box: ${JSON.stringify(got)}`);
+  });
+  await wall("a program box gets a page over https through its web door, by name", async () => {
+    const page = `await fetch("https://example.com", { proxy: ${JSON.stringify(WEB_URL)} }).then(async (got) => got.status + " " + (await got.text()).includes("Example Domain"), (error) => "none " + (error.code ?? error.name))`;
+    const got = await output(a.program.command(["-e", `console.log(${page})`]));
+    same(got.out, "200 true", `the page: ${got.err}`);
+  });
+  await wall("the web door reaches no more than the command box: not the server, a private neighbour, the supplier's own address, the other agent, the box itself or the model door", async () => {
+    const other = (await shell(b, "hostname -I")).out;
+    const own = (await shell(a, "hostname -I")).out;
+    Bun.spawn(a.command.command(["bun", "-e", `Bun.serve({ port: ${LISTENER}, hostname: "0.0.0.0", fetch: () => new Response("the box") })`]), { stdio: ["ignore", "ignore", "ignore"], env: BOX_ENV });
+    for (const host of ["127.0.0.1", own]) same((await shell(a, `curl -sS -m 5 --retry 5 --retry-connrefused http://${host}:${LISTENER}`)).out, "the box", `the box's own listener, asked there at ${host}`);
+    const through = async (lines: string[]) => JSON.parse((await output(a.program.command(["-e", askWeb(lines)]))).out) as string[];
+    same(await through(["CONNECT example.com:443 HTTP/1.1"]), ["HTTP/1.1 200 Connection established"], "a public name");
+    const hosts = [`${gateway}:${LISTENER}`, `${NEIGHBOUR}:${LISTENER}`, `${LINK_LOCAL}:${LISTENER}`, `${other}:${LISTENER}`, `${own}:${LISTENER}`, `127.0.0.1:${LISTENER}`, `localhost:${LISTENER}`, `127.0.0.1:${MODEL_PORT}`];
+    const got = await through(hosts.map((host) => `CONNECT ${host} HTTP/1.1`));
+    hosts.forEach((host, i) => same(got[i], "HTTP/1.1 502 Bad Gateway", `through the web door, ${host}`));
   });
   await wall("both agents end", async () => {
     for (const pair of made) await pair.end();

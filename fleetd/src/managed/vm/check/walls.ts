@@ -3,7 +3,7 @@
 // thing demonstrably works on its other side, so a test fails when the thing was merely "not seen".
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { DATA, GROUPS, RUN, listen } from "../guest/machine.ts";
-import { BOX_ENV } from "../pair.ts";
+import { BOX_ENV, WEB_PORT } from "../pair.ts";
 
 /** The port on which a machine under check gives its results: one JSON line each, an empty name at the end. */
 export const CHECK_PORT = 3;
@@ -22,6 +22,23 @@ export const output = async (argv: string[], input?: string): Promise<{ code: nu
   return { code, out: out.trim(), err: err.trim() };
 };
 /** A file's text, or none when it can't be read. */
+/**
+ * A script for bun in a program box: questions to its web door, each as a client asks its proxy, all at once, and
+ * the first line of each answer (or how the try ended) as a JSON list. `open` connections are held beside them,
+ * silent, while it asks.
+ */
+export const askWeb = (lines: string[], open = 0): string => `
+  const net = require("node:net");
+  const ask = (line) => new Promise((end) => {
+    let got = "";
+    const socket = net.connect(${WEB_PORT}, "127.0.0.1", () => socket.write(line + "\\r\\n\\r\\n"));
+    socket.on("data", (chunk) => (got += chunk).includes("\\r\\n\\r\\n") && end(got.split("\\r\\n")[0])).on("close", () => end("closed")).on("error", (error) => end("error " + error.code));
+  });
+  await Promise.all(Array.from({ length: ${open} }, () => new Promise((done) => net.connect(${WEB_PORT}, "127.0.0.1", done).on("error", done))));
+  await Bun.sleep(${open ? 200 : 0});
+  console.log(JSON.stringify(await Promise.all(${JSON.stringify(lines)}.map(ask))));
+  process.exit(0);
+`;
 export const text = (path: string): string => {
   try {
     return readFileSync(path, "utf8");
