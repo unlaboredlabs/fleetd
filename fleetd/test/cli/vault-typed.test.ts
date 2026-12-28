@@ -1,6 +1,6 @@
 // `fleetd vault …` asks for the vault's passphrase and its recovery code at a real pseudo-terminal: what is typed never
-// comes back on the screen, Enter and Ctrl-C leave the terminal's settings as they were, and a pipe is still read a
-// line at a time. The terminal is the system's own (Bun's `terminal`), with a shell in it that prints the settings
+// comes back on the screen, even the moment the prompt shows, Enter and Ctrl-C leave the terminal's settings as they
+// were, a passphrase is the same typed or piped, and a pipe is still read a line at a time. The terminal is the system's own (Bun's `terminal`), with a shell in it that prints the settings
 // before and after the command.
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -58,8 +58,7 @@ async function atTerminal(args: string[], steps: [shows: string, keys: string][]
   let from = 0;
   for (const [text, keys] of steps) {
     from = await shows(text, from);
-    // The prompt is written, then the terminal stops echoing: a moment for that before the keys go in.
-    await Bun.sleep(300);
+    // The keys go in the moment the prompt shows, as a paste does: the terminal has stopped echoing by then.
     proc.terminal!.write(keys);
   }
   await shows("after=", from);
@@ -149,4 +148,37 @@ test("from a pipe each is still stdin's next line, with no prompt", () => {
   expect(kept().mode).toBe("file");
   expect(piped(["restore-key"], `${code}\n`)).toEqual({ code: 0, out: "The vault key k1 is already in place.\n", err: "" });
   expect(piped(["restore-key"], "")).toEqual({ code: 1, out: "", err: "fleetd: that isn't a recovery code: check it and type it again\n" });
+});
+
+test("what goes in the moment the prompt shows is never on the screen", async () => {
+  // Each run is a paste that arrives with the prompt; nothing of it may show in any of them.
+  const marker = "PASTED-WITH-THE-PROMPT";
+  for (let run = 0; run < 16; run++) {
+    const shown = await atTerminal(["restore-key"], [["Recovery code: ", `${marker}\r`]]);
+    expect(shown.screen, `run ${run}`).toContain("fleetd: that isn't a recovery code: check it and type it again");
+    unchanged(shown, marker, marker.slice(0, 6));
+  }
+});
+
+test("a passphrase is the same pasted at the terminal as piped: letters of several bytes whole, and a tab kept", async () => {
+  // 72 bytes, more than one read of the terminal takes: a letter's bytes come in two reads. And one with a tab in it.
+  for (const pass of ["正".repeat(24), "zebra quartz\twith a tab in it"]) {
+    // Set from a pipe, it opens when pasted at the terminal.
+    expect(piped(["key", "--store", "passphrase"], `${pass}\n${pass}\n`)).toMatchObject({ code: 0, err: "" });
+    const opened = await atTerminal(["key", "--store", "file"], [["Vault passphrase: ", `${pass}\r`]]);
+    expect(opened.screen).toContain("The vault key is now kept in ");
+    expect(opened.code).toBe(0);
+    unchanged(opened, pass, pass.slice(0, 4));
+    expect(kept().mode).toBe("file");
+    // Set at the terminal, it opens from a pipe.
+    const set = await atTerminal(["key", "--store", "passphrase"], [
+      ["New passphrase (12 characters or more): ", `${pass}\r`],
+      ["Again: ", `${pass}\r`],
+    ]);
+    expect(set.code).toBe(0);
+    unchanged(set, pass, pass.slice(0, 4));
+    expect(kept().mode).toBe("passphrase");
+    expect(piped(["key", "--store", "file"], `${pass}\n`)).toMatchObject({ code: 0, err: "" });
+    expect(kept().mode).toBe("file");
+  }
 });

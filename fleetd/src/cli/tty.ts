@@ -1,6 +1,7 @@
 // The little of cliclack the CLI uses in a terminal: log lines, intro/outro, confirm, select, input, a spinner and a
 // progress bar. Plain lines and prompts read a line at a time; outside a terminal no command calls these.
 import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
+import { StringDecoder } from "node:string_decoder";
 import { isatty } from "node:tty";
 
 const bar = "\x1b[90m│\x1b[0m";
@@ -92,20 +93,24 @@ function readSome(buf: Buffer): number {
 export async function readHidden(prompt: string): Promise<string | undefined> {
   const stdin = process.stdin;
   if (!stdin.isTTY) return readLine();
-  out(prompt);
   // Raw mode only changes the terminal's settings; the keys are read as readLine reads, never through the stream.
+  // It is set before the prompt shows, so that what is typed or pasted the moment it does isn't echoed either.
   stdin.setRawMode(true);
   try {
+    out(prompt);
     const buf = Buffer.alloc(64);
+    // A character's bytes may come in two reads: they are put together across them.
+    const decoder = new StringDecoder("utf8");
     let text = "";
     for (;;) {
       const n = readSome(buf);
       if (n === 0) return undefined;
-      for (const ch of buf.subarray(0, n).toString("utf8")) {
+      for (const ch of decoder.write(buf.subarray(0, n))) {
         if (ch === "\r" || ch === "\n") return text;
         if (ch === "\u0003" || ch === "\u0004") return undefined;
         if (ch === "\u007f" || ch === "\b") text = [...text].slice(0, -1).join("");
-        else if (ch >= " ") text += ch;
+        // A tab is part of what was typed, as it is in a line from a pipe.
+        else if (ch >= " " || ch === "\t") text += ch;
       }
     }
   } finally {
