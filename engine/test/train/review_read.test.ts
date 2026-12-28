@@ -146,7 +146,9 @@ test("each page rechecks the caller, including a copied continuation and the lea
   await expect(call("writer", { pr, cursor: "invalid" })).rejects.toThrow();
   await expect(call("lead", { pr, item: "invalid" })).rejects.toThrow();
   expect(await call("unrelated", {})).toMatchObject({ prs: [] });
-  await expect(call("unrelated", { item })).rejects.toThrow();
+  // Its item says which PR it is of, so an agent needn't name the PR again: it reads what it may read with it.
+  expect(await call("unrelated", { item })).toMatchObject({ kind: "finding", item });
+  await expect(call("outside", { item })).rejects.toThrow();
   expect((await entries("unrelated", { pr })).filter((entry) => entry.kind === "finding")).toHaveLength(3);
   expect(await state()).toEqual(before);
 });
