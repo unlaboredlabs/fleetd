@@ -418,7 +418,7 @@ const PLAIN = `CI ended failure on 0123456789ab (https://github.com/${REPO}/acti
 const LINKED = `##[error]${PLAIN}`;
 const UNLINKED = `##[error]CI ended failure on 0123456789ab\n${EXIT}`;
 
-// On 2026-12-28 the re-run of `edge / ci` read the failure of a job that had not run again, and a sound merge got a revert
+// A re-run of `edge / ci` once read the failure of a job that had not run again, and a sound merge got a revert
 // (the hub's rows, in its train_verify_flow.test.ts): a check whose error links another workflow run is run again only
 // once that one passed, and never blames a merge itself. On the second merge, CI (run 12) has `tests`, red at minute 6;
 // `edge` (run 13), first in GitHub's list, reports CI's result, red at 16, beside `cli`; `engine`, cut off, is CI's: running
