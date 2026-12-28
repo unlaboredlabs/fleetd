@@ -16,8 +16,19 @@ const ABANDONED_MS = 600_000;
 const OUTPUT_MAX = 64 * 1024;
 /** Between the code and its Enter, as a person types them: a raw-mode terminal app takes one write as a paste. */
 const ENTER_AFTER_MS = 300;
-/** What claude says to a wrong code, then waits for another at the same prompt. */
-const REFUSED = /invalid code/i;
+/** What claude says to a wrong code, then asks for another; since 2.1.358 only to one copied in part, in its own
+ * words. */
+const REFUSED = /invalid code|doesn['’]t look like the full code/i;
+/** What claude asks with, before each code. */
+const PROMPT = /paste code here/i;
+/** How long a refused login may take to ask again, before it is taken to have. */
+const PROMPT_WAIT_MS = 5000;
+/** The cursor move `claude setup-token` draws between two words. It hides all but the end of what is typed, so the
+ * answers read there are its own, and it takes another code at once. */
+const COLUMN = /\x1b\[\d+G/;
+const COLUMNS = new RegExp(COLUMN, "g");
+/** What it waits with after a whole code it doesn't take: Enter starts another sign-in, at another page. */
+const ANOTHER_PAGE = /press enter to retry/i;
 
 /** Its last line with words, without terminal sequences. */
 export function lastWords(output: string): string {
@@ -101,8 +112,9 @@ export class Logins {
   }
 
   /** Types `code` into the waiting login, then Enter a moment later, and answers its last words once it ended well.
-   * Its words never repeat the code. A code it refuses throws at once, the login still waiting for another. `seen`
-   * gets all it printed once it ended well (`claude setup-token`'s token is in it), before the login is forgotten. */
+   * Its words never repeat the code. A code it refuses throws at once, the login still waiting for another unless
+   * claude takes one only from a new page. `seen` gets all it printed once it ended well (`claude setup-token`'s token
+   * is in it), before the login is forgotten. */
   async finish(rawCode: string, seen?: (output: string) => void): Promise<string> {
     const code = rawCode.trim();
     const w = this.#waiting;
@@ -112,6 +124,7 @@ export class Logins {
     }
     const said = () => lastWords(w.output.text.replaceAll(code, ""));
     const from = w.output.text.length;
+    const drawn = COLUMN.test(w.output.text);
     try {
       w.terminal.write(code);
       await Bun.sleep(ENTER_AFTER_MS);
@@ -121,6 +134,7 @@ export class Logins {
       throw new Error(`couldn't give the login its code: ${(error as Error).message}`);
     }
     const until = Date.now() + this.codeWaitMs;
+    let refusedAt: number | undefined;
     for (;;) {
       if (this.#waiting !== w) throw new Error("the login was replaced by a new one");
       if (w.exited) {
@@ -132,10 +146,18 @@ export class Logins {
         if (exit === 0) return words;
         throw new Error(`${w.name} failed: ${words}`);
       }
-      const since = w.output.text.slice(from);
-      // The line that refused it, not the prompt claude asks again with.
-      const refused = since.replaceAll(code, "").split(/\r?\n/).findLast((l) => REFUSED.test(l));
-      if (refused !== undefined) throw new Error(`${w.name} failed: ${lastWords(refused)}`);
+      const since = drawn ? w.output.text.slice(from).replace(COLUMNS, " ") : w.output.text.slice(from);
+      if (drawn && ANOTHER_PAGE.test(since)) {
+        this.end();
+        throw new Error(`${w.name} failed: Claude didn't accept that code. It may be incomplete, expired or used already: start the sign-in again to get a new one.`);
+      }
+      // In fleetd's words, never claude's: the terminal echoes the code among them, sooner or later. And only once
+      // claude asks again (a prompt more than the code holds): its answer may still be on its way when the echo reads
+      // like one, and would be taken for the answer to the next code.
+      if (REFUSED.test(since)) refusedAt ??= Date.now();
+      const asksAgain = since.split(PROMPT).length > code.split(PROMPT).length;
+      if (refusedAt !== undefined && (drawn || asksAgain || Date.now() - refusedAt >= PROMPT_WAIT_MS))
+        throw new Error(`${w.name} failed: That isn't Claude's full code. Copy all of it, including the # in the middle.`);
       if (Date.now() >= until) {
         const words = said();
         this.end();
