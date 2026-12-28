@@ -10,7 +10,8 @@ export function modelDoor(path: string, upstream: string, signIn: SignIn | undef
         return new Response(null, { status: 403 });
       }
       server.timeout(request, 0);
-      if (!await allow(request) || request.signal.aborted) return new Response(null, { status: 409 });
+      // Only a new message can resolve an edit conflict. Retrying this same call delays the warning.
+      if (!await allow(request) || request.signal.aborted) return new Response(null, { status: 409, headers: { "x-should-retry": "false" } });
       const { pathname, search } = new URL(request.url);
       const headers = new Headers(request.headers);
       // Only the checked stand-in goes on to the service, which replaces it with the real sign-in.

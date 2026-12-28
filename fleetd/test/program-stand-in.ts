@@ -24,6 +24,7 @@ async function model(text: string) {
     body: JSON.stringify({ messages: [{ role: "user", content: text }] }),
   });
   await response.body?.cancel();
+  if (response.status === 409) note("retry " + response.headers.get("x-should-retry"));
   return response.status;
 }
 
@@ -31,6 +32,7 @@ for await (const raw of console) {
   const { id, method, params, type, message, uuid, request } = JSON.parse(raw);
   if (type === "user") {
     const text = JSON.stringify(message.content);
+    note("input " + uuid);
     active = uuid;
     receive(text);
     emit({ type: "command_lifecycle", command_uuid: uuid, state: "started" });
@@ -41,7 +43,11 @@ for await (const raw of console) {
     if (text.includes("try model") || text.includes("Read them again")) {
       const status = await model(message.content);
       if (status !== 200) {
-        emit({ type: "result", subtype: "error_during_execution", is_error: true, result: "API Error: " + status, api_error_status: status, user_message_uuid: uuid });
+        emit({ type: "result", subtype: "success", terminal_reason: "api_error", is_error: true, result: "API Error: " + status, api_error_status: status, user_message_uuid: uuid });
+        active = undefined;
+        // Claude can deliver lifecycle bookkeeping in a later stdout read, after the next send.
+        await Bun.sleep(5);
+        emit({ type: "command_lifecycle", command_uuid: uuid, state: "cancelled" });
         continue;
       }
     }
@@ -50,10 +56,13 @@ for await (const raw of console) {
       emit({ type: "assistant", message: { id: "thinking", content: [{ type: "thinking", thinking: "checking" }] } });
     }
     if (text.includes("compact")) emit({ type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "manual", pre_tokens: 1200 } });
-    if (!text.includes("hold")) emit({ type: "result", subtype: "success", is_error: false, result: "done", user_message_uuid: uuid });
+    if (!text.includes("hold")) {
+      emit({ type: "result", subtype: "success", is_error: false, result: "done", user_message_uuid: uuid });
+      active = undefined;
+    }
   } else if (type === "control_request") {
     note(request.subtype);
-    if (request.subtype === "interrupt") emit({ type: "result", subtype: "error_during_execution", is_error: true, terminal_reason: "aborted_by_user", user_message_uuid: active });
+    if (request.subtype === "interrupt" && active) emit({ type: "result", subtype: "error_during_execution", is_error: true, terminal_reason: "aborted_by_user", user_message_uuid: active });
   }
   else if (method === "initialize") emit({ id, result: {} });
   else if (method === "thread/start" || method === "thread/resume") {

@@ -36,6 +36,8 @@ export class ProgramHost {
   #gone = false;
   #tools = 0;
   #active?: string;
+  #runEpoch = 0;
+  readonly #continuations = new Map<string, string>();
   readonly #requests = new Map<number | bigint, number>();
   #edits: Extract<RunnerEvent, { Item: unknown }>[] = [];
   #queue = Promise.resolve();
@@ -126,15 +128,50 @@ export class ProgramHost {
     return done;
   }
 
+  // Claude deduplicates message UUIDs and may cancel the previous input after its result.
+  // Give the warning its own input, but keep the caller's single run open until it finishes.
+  #continue(end: Extract<RunnerEvent, { RunEnded: unknown }>) {
+    // Stop can arrive while either gate is outstanding. Leave the conflict pending for the next send.
+    if (this.#closing || this.#runEpoch !== this.#ops.epoch) {
+      this.#warning = undefined;
+      end.RunEnded.outcome = "Interrupted";
+      this.#server!.event(end);
+      return;
+    }
+    const id = crypto.randomUUID();
+    this.#continuations.set(id, end.RunEnded.run_id);
+    this.#session!.command({ Send: { run_id: id, mode: "boundary", text: this.#warning! } });
+  }
+
   #event(e: RunnerEvent) {
+    const epoch = this.#ops.epoch;
     void this.#ordered(async () => {
+      const owner = (id: string) => this.#continuations.get(id) ?? id;
+      if ("RunStarted" in e) {
+        this.#active = owner(e.RunStarted.run_id);
+        this.#runEpoch = epoch;
+        if (this.#continuations.has(e.RunStarted.run_id)) return;
+      }
+      if ("Queued" in e && this.#continuations.has(e.Queued.run_id)) return;
+      if ("Joined" in e && this.#continuations.has(e.Joined.run_id)) return;
+      if ("Seen" in e) e.Seen.run_ids = e.Seen.run_ids.map(owner);
+      if ("Item" in e && e.Item.runId) e.Item.runId = owner(e.Item.runId);
+      if ("Usage" in e) e.Usage.run_id = owner(e.Usage.run_id);
+      if ("Withdrawn" in e) e.Withdrawn.run_id = owner(e.Withdrawn.run_id);
+      if ("Spans" in e) for (const span of e.Spans) if (span.runId) span.runId = owner(span.runId);
+      if ("RunEnded" in e) {
+        const id = e.RunEnded.run_id;
+        e.RunEnded.run_id = owner(id);
+        const outcome = e.RunEnded.outcome;
+        if (typeof outcome === "object" && "Superseded" in outcome) outcome.Superseded.by = owner(outcome.Superseded.by);
+        this.#continuations.delete(id);
+      }
       if ("Item" in e && (e.Item.kind.type === "file_change" ||
         (e.Item.kind.type === "tool" && e.Item.kind.toolName !== "Thinking"))) this.#tools++;
       if ("Item" in e && e.Item.kind.type === "file_change" && e.Item.status === "completed") {
         this.#edits.push(e);
         return;
       }
-      if ("RunStarted" in e) this.#active = e.RunStarted.run_id;
       // A steer takes over an existing turn. A queued send can be withdrawn without ever starting.
       if ("RunEnded" in e && e.RunEnded.run_id === this.#active &&
         !(typeof e.RunEnded.outcome === "object" && "Superseded" in e.RunEnded.outcome)) {
@@ -144,17 +181,14 @@ export class ProgramHost {
         // before continuing the same run with the warning. Never restart an interrupted run.
         const retry = this.#retry === run_id;
         this.#retry = undefined;
-        if (retry && this.#warning && !exited && !this.#closing && outcome !== "Interrupted") {
-          this.#session!.command({ Send: { run_id, mode: "boundary", text: this.#warning } });
-          return;
-        }
+        if (retry && this.#warning && !exited && outcome !== "Interrupted") return this.#continue(e);
         if (exited || outcome === "Interrupted" || !("Completed" in outcome)) {
           // A failure can precede even the first log line. Keep the last complete checkpoint.
           this.#warning = undefined;
           if (!this.#closing || this.#edits.length) this.#publish((await this.#ops.gate()).refused);
         } else {
           try {
-            if (!await this.#checkpoint(undefined, e.RunEnded.run_id)) return;
+            if (!await this.#checkpoint(undefined, true)) return this.#continue(e);
           } catch {
             // A missing log must not turn a failed save into a success or leave the caller waiting.
             this.#publish((await this.#ops.gate()).refused);
@@ -181,7 +215,7 @@ export class ProgramHost {
     for (const e of this.#edits.splice(0)) this.#server!.event(e);
   }
 
-  async #checkpoint(body?: unknown, end?: string) {
+  async #checkpoint(body: unknown, end = false) {
     // Take the snapshot first so it can never include an edit newer than the gate.
     const save = await this.#conversation.snapshot(body);
     const { refused, kept } = await this.#ops.gate();
@@ -193,15 +227,14 @@ export class ProgramHost {
       ].filter(Boolean).join("\n");
       // A talk acknowledges these paths. Leave them pending in the record until the program
       // has had the warning, so a crash here delivers it to the replacement too.
-      if (this.#warning === text && end !== undefined) throw new Error("conflict warning never reached the model");
+      if (this.#warning === text && end) throw new Error("conflict warning never reached the model");
       if (this.#warning !== text) {
         this.#warning = text;
-        if (end !== undefined) this.#session!.command({ Send: { run_id: end, mode: "boundary", text } });
-        else this.#retry = this.#active;
+        if (!end) this.#retry = this.#active;
         return false;
       }
     }
-    await save(end !== undefined);
+    await save(end);
     this.#retry = undefined;
     this.#warning = undefined;
     return true;

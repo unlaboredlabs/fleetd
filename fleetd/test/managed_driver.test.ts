@@ -328,12 +328,15 @@ test("a conflicting edit prevents a command and reaches the program even when no
   expect(result.output).toContain("/work/one");
   expect(f.service.place.ran).toHaveLength(0);
   f.service.refused.push("/work/two");
-  f.send("finish");
+  const run_id = crypto.randomUUID();
+  f.client.send({ Send: { text: "finish", run_id, mode: "plain" } });
   await until(() => f.seen().includes("/work/two"));
   await until(() => f.service.order.includes("turn ended"));
   expect(f.service.order.filter(m => m === "turn ended")).toHaveLength(1);
   expect(f.service.order.filter(m => m === "model")).toHaveLength(1);
   expect(f.service.conversation.toString()).toContain("/work/two");
+  expect(new Set(f.seen().match(/^input .+$/gm)).size).toBe(2);
+  expect(f.events.flatMap(e => e.RunEnded ?? [])).toMatchObject([{ run_id, outcome: { Completed: { text: "done" } } }]);
 }, 15000);
 
 test("the model's command is for placement only, including quotes inside Claude's shell wrapper", async () => {
@@ -371,6 +374,9 @@ test("the chat and model wait for the same edit gate, and a refused edit is repo
   f.service.through!();
   await until(() => f.events.some(e => e.RunEnded));
   expect(f.seen().match(/Read them again/g)).toHaveLength(1);
+  expect(new Set(f.seen().match(/^input .+$/gm)).size).toBe(2);
+  expect(f.events.flatMap(e => e.RunStarted ?? [])).toEqual([{ run_id }]);
+  expect(f.seen()).toContain("retry false");
   expect(f.service.order.filter(m => m === "model")).toHaveLength(1);
   expect(f.service.order.filter(m => m === "turn ended")).toHaveLength(1);
   expect(f.events.flatMap(e => e.RunEnded ?? [])).toMatchObject([{ run_id, outcome: { Completed: { text: "done" } } }]);
@@ -541,4 +547,25 @@ test("EOF waits for stdin even when both arrive before the command starts", asyn
   f.service.end!();
   expect((await command).code).toBe(0);
   expect(f.service.order.filter(m => m === "input")).toHaveLength(2);
+}, 15000);
+
+test("stop during the final edit check leaves the conflict for the next turn", async () => {
+  const f = await fixture("claude");
+  f.service.hold = true;
+  f.service.refused.push("/work/a");
+  f.send("finish");
+  await until(() => !!f.service.through);
+  f.client.send("Interrupt");
+  await until(() => f.seen().includes("interrupt"));
+  f.service.hold = false;
+  f.service.through!();
+  await until(() => f.events.some(e => e.RunEnded));
+  expect(f.events.find(e => e.RunEnded)!.RunEnded.outcome).toBe("Interrupted");
+  expect(f.seen()).not.toContain("Read them again");
+  expect(f.service.order).not.toContain("model");
+  expect(f.service.order).not.toContain("talk");
+  expect(f.service.refused).toEqual(["/work/a"]);
+  f.send("continue");
+  await until(() => f.service.order.includes("turn ended"));
+  expect(f.seen().match(/Read them again/g)).toHaveLength(1);
 }, 15000);
