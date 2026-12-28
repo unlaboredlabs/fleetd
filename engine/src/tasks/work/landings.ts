@@ -274,6 +274,9 @@ function notRead(error: GithubError): FetchError {
   return { kind, why: kind === "refused" ? error.message : kind };
 }
 
+/** A reason told before, of which only the kind is kept. */
+const lastKnown = (kind: FetchError["kind"]): FetchError => ({ kind, why: kind === "refused" ? "GitHub refused fleetd's GitHub App" : "as it last answered" });
+
 /** What one scan of a base read once and reuses for each commit. */
 type Context = {
   projects: ProjectRef[];
@@ -508,13 +511,17 @@ class Scanner {
   /** The base wasn't read for `projects`: the log says of what kind, and the leads at work in each are told once, with why. */
   private async failed(error: FetchError, projects: ProjectRef[]): Promise<void> {
     this.unread = true;
-    const line = trainLine(scanFailedLine(this.scope, this.project.machineId, this.root, error));
+    const line = (why: FetchError) => scanFailedLine(this.scope, this.project.machineId, this.root, why);
     const said = error.kind === "other" || error.kind === "not_run" || error.kind === "refused" ? ` (${unnamed(error.why)})` : "";
     for (const project of projects) console.warn(`landings: the base was not read project=${project.projectId}: ${error.kind}${said}`);
     await this.tx(async (tx) => {
-      const told = new Map<string, ProjectRef>();
-      for (const project of projects) for (const bot of await store.scanFailed(tx, project, error, this.now())) told.set(store.botKey(bot), bot);
-      for (const bot of told.values()) await wakeLead(tx, this.service.clock, bot, line);
+      const told = new Map<string, { bot: ProjectRef; text: string }>();
+      for (const project of projects) {
+        const { bots, known } = await store.scanFailed(tx, project, error, this.now());
+        const text = known ? `${line(lastKnown(known))} That is the last reason known: fleetd can't check it now.` : line(error);
+        for (const bot of bots) told.set(store.botKey(bot), { bot, text });
+      }
+      for (const { bot, text } of told.values()) await wakeLead(tx, this.service.clock, bot, trainLine(text));
     });
   }
 

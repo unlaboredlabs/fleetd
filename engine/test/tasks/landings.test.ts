@@ -1688,18 +1688,25 @@ test("a repo whose line went to its folder alone, from before its bots were told
   }
 });
 
-/** Why GitHub gives no base, as `onGitHub`'s state has it, by the scanner's kind of it. */
-const FAILS: Record<string, { down?: boolean; branch?: boolean; status?: number }> = { no_branch: { branch: false }, unanswered: { down: true, status: 503 }, rate_limited: { down: true, status: 429 }, refused: { down: true, status: 403 } };
+/** Why GitHub gives no base, as `onGitHub`'s state has it, by the scanner's kind of it; and what a lead hears of it. */
+const FAILS: Record<string, { lasts: boolean; says: string; down?: boolean; branch?: boolean; status?: number }> = {
+  no_branch: { lasts: true, says: "the repo has no branch main now", branch: false },
+  refused: { lasts: true, says: "lets fleetd's GitHub App read the repo", down: true, status: 403 },
+  unanswered: { lasts: false, says: "GitHub doesn't answer fleetd", down: true, status: 503 },
+  rate_limited: { lasts: false, says: "fleetd has spent the requests GitHub allows it for now", down: true, status: 429 },
+};
 for (const first of Object.keys(FAILS)) {
-  for (const later of Object.keys(FAILS)) {
-    test(`a bot that takes over a repo failing as ${first}, then as ${later}, is told once per outage, as each bot is`, async () => {
-      const name = `${first}-${later}`.replaceAll("_", "-");
+  for (const later of Object.keys(FAILS)) for (const end of ["back to the first", "read again"]) {
+    test(`a bot takes over a repo failing as ${first}, then as ${later}, then ${end}: each bot is told once per outage, of the reason that lasts`, async () => {
+      const name = `${first}-${later}-${end.length}`.replaceAll("_", "-");
+      const [was, is] = [FAILS[first]!, FAILS[later]!];
       const github = onGitHub(["web", name]);
       const fails = (kind?: string) => {
         const { down = false, branch = true, status = 0 } = FAILS[kind ?? ""] ?? {};
         Object.assign(github.state, { down, branch, failure: () => Response.json({ message: "Not now" }, { status, headers: status === 429 ? { "retry-after": "3600" } : {} }) });
       };
-      const told = async () => [(await heard(`${name}-one`)).length, (await heard(`${name}-two`)).length];
+      const told = async () => ({ one: await heard(`${name}-one`), two: await heard(`${name}-two`) });
+      const says = (kind: string) => expect.stringContaining(FAILS[kind]!.says);
       try {
         const own = await hosted(name, name);
         await one.service.db.transaction(a.id, (tx) => lockScope(tx, own));
@@ -1716,19 +1723,29 @@ for (const first of Object.keys(FAILS)) {
         await hours(1);
         fails(first);
         await hours(2);
-        expect(await told()).toEqual([1, 0]);
+        const holder = [says(first)];
+        expect(await told()).toEqual({ one: holder, two: [] });
         await holds(RUNNER_ID, `${name}-two`, name);
         await archive(`${name}-one`, true, RUNNER_ID);
         fails(later);
         await hours(4);
-        expect(await told()).toEqual([1, 1]);
+        // What lasts is told as the last known while a passing trouble hides it.
+        const taker = [says(was.lasts && !is.lasts ? first : later)];
+        expect(await told()).toEqual({ one: holder, two: taker });
+        if (end === "back to the first") {
+          fails(first);
+          await hours(5);
+          // Another reason that lasts than the one told is an outage of its own.
+          if (was.lasts && is.lasts && first !== later) taker.push(says(first));
+          expect(await told()).toEqual({ one: holder, two: taker });
+        }
         // Read once, and failing again: another outage.
         fails();
         await hours(1);
-        expect(await told()).toEqual([1, 1]);
+        expect(await told()).toEqual({ one: holder, two: taker });
         fails(first);
         await hours(3);
-        expect(await told()).toEqual([1, 2]);
+        expect(await told()).toEqual({ one: holder, two: [...taker, says(first)] });
       } finally {
         github.gh.stop();
         await onlyShop();
@@ -1754,7 +1771,9 @@ test("GitHub down as a new bot is told of a branch that isn't there: the branch 
     github.gh.asked.length = 0;
     for (let i = 0; i < 59; i++) await github.scan(own);
     expect(github.gh.asked.filter((q) => q.path.includes("git/ref/heads"))).toHaveLength(1);
-    expect(await heard("gone-holder")).toHaveLength(1);
+    expect(await heard("gone-holder")).toEqual([
+      "fleetd can't see what lands on main of github.com/acme/gone-head: the repo has no branch main now. Merges and pushes made outside fleetd stay unseen until it is back. That is the last reason known: fleetd can't check it now.",
+    ]);
   } finally {
     github.gh.stop();
     await onlyShop();

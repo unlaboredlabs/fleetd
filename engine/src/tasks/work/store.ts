@@ -400,24 +400,25 @@ export const botKey = (bot: ProjectRef): string => `${bot.machineId}/${bot.proje
 
 /**
  * Notes why the scanner can't read the project's base, and answers the bots whose leads are to be told: each at work in
- * its folder (`botsIn`) once per outage (`scan_failing`; `scan_told`: who was), whatever the reason is by then. An outage
+ * its folder (`botsIn`) once per outage (`scan_failing`; `scan_told`: who was), whatever the reason is by then. `known`:
+ * the `LASTING` reason told, for bots that come to it while a passing trouble hides it: they hear that one. An outage
  * is told as soon as OUTAGE_GAP_MS has passed since the last one was (`scan_failed_ms`), so one that begins right after
  * another waits for its turn, and is never passed over; a `LASTING` reason other than the one told (`scan_why`) is a new
  * one. For a told reason that `WAITS`, `scan_failed_ms` is when it was last tried: a passing trouble in between leaves
  * both where they are. None for a project no longer bound.
  */
-export async function scanFailed(tx: Tx, project: ProjectRef, { kind }: FetchError, nowMs: number): Promise<ProjectRef[]> {
-  const [before] = await tx<{ told: string | null; failing: boolean; why: string | null; who: string | null }[]>`
+export async function scanFailed(tx: Tx, project: ProjectRef, { kind }: FetchError, nowMs: number): Promise<{ bots: ProjectRef[]; known?: FetchError["kind"] }> {
+  const [before] = await tx<{ told: string | null; failing: boolean; why: FetchError["kind"] | null; who: string | null }[]>`
     select scan_failed_ms as told, scan_failing as failing, scan_why as why, scan_told as who from work_projects
     where machine_id = ${project.machineId} and project_id = ${project.projectId} for update`;
-  if (!before) return [];
+  if (!before) return { bots: [] };
   const news = !before.failing || (LASTING.includes(kind) && before.why !== kind);
-  if (news && before.told !== null && nowMs - Number(before.told) < OUTAGE_GAP_MS) return [];
+  if (news && before.told !== null && nowMs - Number(before.told) < OUTAGE_GAP_MS) return { bots: [] };
   if (news || WAITS.includes(kind)) await tx`update work_projects set scan_failing = true, scan_why = ${kind}, scan_failed_ms = ${nowMs} where machine_id = ${project.machineId} and project_id = ${project.projectId}`;
   const heard = news ? [] : (before.who ?? botKey(project)).split("\n");
   const bots = (await botsIn(tx, project)).filter((bot) => !heard.includes(botKey(bot)));
   if (news || bots.length > 0) await tx`update work_projects set scan_told = ${[...heard, ...bots.map(botKey)].join("\n")} where machine_id = ${project.machineId} and project_id = ${project.projectId}`;
-  return bots;
+  return !news && before.why && before.why !== kind && LASTING.includes(before.why) ? { bots, known: before.why } : { bots };
 }
 
 /** The scanner read the project's base. */
