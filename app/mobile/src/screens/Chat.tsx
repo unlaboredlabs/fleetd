@@ -403,11 +403,12 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   const quiet = run === "blocked" ? blockedStatus(slice?.leadActivity) : undefined;
   // Not while its lead moved to fleetd's computers: it answers from there.
   const machineOffline = slice?.machineOffline === true;
-  // The inbox's button says so itself.
+  // The inbox's button says so itself, and one just answered no longer waits while it still has its Undo.
   const needs = useHubSelect((s) => needsMe(s, chatKey));
+  const inInbox = waiting !== undefined && waiting.length > 0;
   const agents = useHubSelect((s) => s.running[chatKey]);
   const stopped = useHubSelect((s) => stoppedOf(s.chatStates[chatKey]) !== undefined) === true;
-  const { text: status, busy } = chatStatus({ link, linkWord: linkWord?.text, working, start: leadStart(working, slice?.leadActivity), machineOffline, ours: slice?.ours === true, waitsOnMe: needs === true && barInbox === undefined, stopped, agents, quiet });
+  const { text: status, busy } = chatStatus({ link, linkWord: linkWord?.text, working, start: leadStart(working, slice?.leadActivity), machineOffline, ours: slice?.ours === true, waitsOnMe: needs === true && !inInbox, stopped, agents, quiet });
   // Its bot: done a moment after the lead's turn ends, as the desktop's chat title.
   const bot = useBot(chatKey, useJustDone(working));
   const openInfo = useCallback(() => {
@@ -1949,8 +1950,11 @@ function AskPart({
   const question = bubble.kind === "ask" ? words : (entry?.item.text ?? questionTail(words) ?? words.trim());
   const { rest, whole } = bubble.kind === "ask" ? { rest: "", whole: false } : splitAsk(words, question);
   const over = rest === "" ? null : draw({ kind: "text", text: rest });
-  // On the question's own page its card is under the thread, and the others are what the bot said.
-  if (inbox.page !== undefined) return inbox.page.messageId === target.id && inbox.page.part === part ? over : draw({ kind: "text", text: words });
+  // On the question's own page its card is under the thread; one answered before it says so, and the others are what the bot said.
+  if (inbox.page !== undefined) {
+    if (inbox.page.messageId === target.id && inbox.page.part === part) return over;
+    if (reply === undefined) return draw({ kind: "text", text: words });
+  }
   const open = entry?.state === "waiting" || entry?.state === "held";
   const state: AskState | undefined =
     entry !== undefined && open ? entry.state : reply !== undefined ? "answered" : entry !== undefined ? entry.state : kept?.dismissed === true ? (bubble.kind === "text" || kept.dismissedSeq !== undefined ? "dismissed" : "closed") : waits ? "waiting" : undefined;

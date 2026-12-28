@@ -10,7 +10,7 @@ export interface InboxThread {
   readonly replies: ReadonlyMap<string, ChatMessage>;
   /** What waits or was just answered, the same way. */
   readonly entries: ReadonlyMap<string, InboxEntry>;
-  /** On a question's own page: the question, whose words its card below says. Other questions there are plain words. */
+  /** On a question's own page: the question, whose words its card below says. Other questions there are plain words, or what was answered. */
   readonly page?: { readonly messageId: string; readonly part: number } | undefined;
 }
 

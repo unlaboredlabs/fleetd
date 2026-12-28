@@ -77,7 +77,7 @@ export function InboxQuestion({ navigation, route }: NativeStackScreenProps<Root
   const items = useMemo(() => (item === undefined ? [] : itemsOf(item, before, chatItems({ ...emptyChat, messages: chat.messages }, mineOf(sends, me)))), [item, before, chat.messages, sends, me]);
   const thread = useMemo(() => selectThread(undefined, undefined, me, [], false), [me, id]);
   const { newestFirst } = useMemo(() => thread(items), [thread, items]);
-  const known = useMemo((): InboxThread => ({ replies: NO_REPLIES, entries: NO_ENTRIES, page: item === undefined || item.kind === "card" || item.messageId === undefined ? { messageId: "", part: 0 } : { messageId: item.messageId, part: item.part ?? 0 } }), [item?.kind, item?.messageId, item?.part]);
+  const known = useMemo((): InboxThread => ({ replies, entries: NO_ENTRIES, page: item === undefined || item.kind === "card" || item.messageId === undefined ? { messageId: "", part: 0 } : { messageId: item.messageId, part: item.part ?? 0 } }), [replies, item?.kind, item?.messageId, item?.part]);
 
   // ——— Moving on ———
   const list = useRef<FlatList<ThreadRow>>(null);
@@ -312,7 +312,6 @@ export function InboxQuestion({ navigation, route }: NativeStackScreenProps<Root
 }
 
 const NONE: readonly InboxEntry[] = [];
-const NO_REPLIES: InboxThread["replies"] = new Map();
 const NO_ENTRIES: InboxThread["entries"] = new Map();
 const nothing = (): void => undefined;
 const rowId = (r: ThreadRow): string => r.id;
