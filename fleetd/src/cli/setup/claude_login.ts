@@ -45,7 +45,8 @@ export async function claudeLogin(ui: Ui, list: Checklist, argv: string[], here:
   try {
     for (;;) {
       // With a screen, the sign-in ends this prompt by itself; a page that shows a code instead takes it here too.
-      const typed = await ui.lineUntil(list, browser ? "Waiting for your sign-in" : "Code the page shows", browser ? "or paste its code · Enter to skip" : "Enter to skip", ended);
+      // The code signs in to the person's Claude account: it doesn't show as it is typed or pasted.
+      const typed = await ui.secretUntil(list, browser ? "Waiting for your sign-in (or paste its code, hidden · Enter to skip): " : "Code the page shows (hidden, Enter to skip): ", ended);
       if (typed === "ended") {
         if (failure === undefined) return "in";
         list.warn("Claude sign-in", failure);
