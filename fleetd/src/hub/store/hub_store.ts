@@ -154,6 +154,7 @@ export const FORGOTTEN = [
   "artifact_versions",
   "artifact_seen",
   "chat_reads",
+  "chat_inbox_answers",
 ] as const;
 
 /**
