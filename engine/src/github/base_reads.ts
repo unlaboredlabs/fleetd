@@ -162,7 +162,9 @@ export function baseReads({ github, auth }: At, repo: string): BaseReads {
     try {
       pushes = (await github.pages(`${root}/activity?ref=${encodeURIComponent(`refs/heads/${base}`)}`, { auth }, undefined, PUSH_PAGES)) as Push[];
     } catch (error) {
-      // Not answered now: asked again at the next pass. Refused, or answered with no history: it won't say.
+      // An answer cut short has no list, and is none.
+      if (!(error instanceof GithubError)) throw new GithubError(`GitHub's history of pushes wasn't read: ${(error as Error).message}`);
+      // Not answered now: asked again at the next pass. Refused: it won't say.
       if (unanswered(error) || rateLimitedUntil(error) !== undefined) throw error;
     }
     histories.set(base, pushes);
