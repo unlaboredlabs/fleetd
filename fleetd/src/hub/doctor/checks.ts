@@ -522,7 +522,8 @@ export function runnerChecks(machineId: string, info: RunnerInfo): DoctorCheck[]
             manual(`Put the tested ${name} on ${machineId}`, guide.pinTested),
           )
         : machineEntry(machineId, "runner_conformance", "unknown", `fleetd on ${machineId} has not tested its ${name} yet.`);
-  const out = [version, login, conformance];
+  // What isn't there yet can't have been tested.
+  const out = comesByItself(info) ? [version, login] : [version, login, conformance];
   const selfUpdate = selfUpdateEntry(machineId, name, info);
   if (selfUpdate) out.push(selfUpdate);
   return out;
