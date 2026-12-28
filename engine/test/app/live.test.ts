@@ -15,7 +15,7 @@ import { bots, channel, clockAt, event, instanceRow, limit, open, person, ref, t
 
 const KINDS = (defs.$defs.HubEventType.oneOf as { const?: string; enum?: string[] }[]).flatMap((kind) => kind.enum ?? [kind.const!]);
 /** Kinds told to one person alone. */
-const OWN = ["sidebar.order", "chat.pins", "chat.reads", "chat.sections", "personal_computer.changed"];
+const OWN = ["sidebar.order", "chat.pins", "chat.reads", "chat.sections", "inbox.changed", "personal_computer.changed"];
 const ANN = "p_aaaaaaaa";
 const BOB = "p_bbbbbbbb";
 
