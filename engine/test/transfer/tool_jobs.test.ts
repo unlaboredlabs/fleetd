@@ -1,7 +1,8 @@
 // What keeps a workspace's connected tools working starts with an import, as a save and a sign-in start it otherwise:
 // the job that brings values kept in the vault to the machines, and each sign-in's own, which renews it. They are
 // queued with the row that opens the workspace, once however often it is loaded, and none for a workspace without such
-// tools; an undone move's renewals ask the service nothing. The hubs are fleetd's own code on throwaway homes
+// tools; an undone move's renewals ask the service nothing, and an answer that comes back for a sign-in another load
+// has replaced meanwhile touches nothing. The hubs are fleetd's own code on throwaway homes
 // (./kit.ts), the sign-in service the loopback stand-in of ../mcp_servers.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { join } from "node:path";
@@ -170,4 +171,66 @@ test("a sign-in the service has ended, as when the workspace the file came from 
   expect((await server(t, "tracker"))?.oauth).toMatchObject({ status: "signed_out", problem: "`127.0.0.1` ended the sign-in (refresh token reused), so you need to sign in again." });
   const row = await signIn(t, "tracker");
   expect([row?.access, row?.refresh]).toEqual([undefined, undefined]);
+});
+
+/** The team's "tracker" renewed while the service holds its answer: what ends the hold, and the renewal's own end. */
+async function renewalHeld(t: Team): Promise<{ answer: () => void; ended: Promise<void> }> {
+  const asked = oauth.refreshes;
+  let answer!: () => void;
+  const gate = new Promise<void>((r) => (answer = r));
+  oauth.hold = () => gate;
+  const ended = renewDue(cluster.one.service, t.id, GLOBAL, "tracker");
+  await waitUntil(() => oauth.refreshes === asked + 1, "the renewal to reach the service");
+  return { answer, ended };
+}
+
+/** The sign-in's tokens as the team keeps them, sealed. */
+const tokens = async (t: Team) => {
+  const row = await signIn(t, "tracker");
+  return [row?.access, row?.refresh];
+};
+
+test("a refusal that arrives after an Undo and a second load leaves the sign-in loaded in its place alone", async () => {
+  const first = await exported((sql, sealed) => signedIn(sql, sealed, "tracker", "ref-ended"));
+  oauth.good.add("ref-second");
+  const second = await exported((sql, sealed) => signedIn(sql, sealed, "tracker", "ref-second"));
+  const t = await newTeam("refused-late");
+  const run = await load(t, first);
+  const held = await renewalHeld(t);
+  expect((await t.request(`imports/${run}/undo`, "POST")).status).toBe(204);
+  await load(t, second);
+  const loaded = await tokens(t);
+  expect(loaded).not.toContain(undefined);
+  // The service refuses the first load's token only now.
+  held.answer();
+  await held.ended;
+  expect((await server(t, "tracker"))?.oauth).toMatchObject({ status: "connected" });
+  expect(await tokens(t)).toEqual(loaded);
+  expect([...oauth.good]).toContain("ref-second");
+});
+
+test("new tokens that arrive after an Undo and a second load aren't kept over the sign-in loaded in its place", async () => {
+  oauth.good.add("ref-one").add("ref-two");
+  const first = await exported((sql, sealed) => signedIn(sql, sealed, "tracker", "ref-one"));
+  const second = await exported((sql, sealed) => signedIn(sql, sealed, "tracker", "ref-two"));
+  const t = await newTeam("renewed-late");
+  const run = await load(t, first);
+  const held = await renewalHeld(t);
+  expect((await t.request(`imports/${run}/undo`, "POST")).status).toBe(204);
+  await load(t, second);
+  const loaded = await tokens(t);
+  expect(loaded).not.toContain(undefined);
+  // The service answers the first load's renewal only now, with tokens of that sign-in.
+  held.answer();
+  await held.ended;
+  expect([...oauth.good]).not.toContain("ref-one");
+  expect(await tokens(t)).toEqual(loaded);
+  expect((await server(t, "tracker"))?.oauth).toMatchObject({ status: "connected" });
+  // The second load's own renewal still goes through, with the token it brought.
+  const asked = oauth.refreshes;
+  await renewDue(cluster.one.service, t.id, GLOBAL, "tracker");
+  expect(oauth.refreshes).toBe(asked + 1);
+  expect([...oauth.good]).not.toContain("ref-two");
+  expect((await server(t, "tracker"))?.oauth).toMatchObject({ status: "connected" });
+  expect((await signIn(t, "tracker"))?.record.expiresMs ?? 0).toBeGreaterThan(Date.now());
 });
