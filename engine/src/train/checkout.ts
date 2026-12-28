@@ -12,6 +12,7 @@ import { access } from "../hosts/index.ts";
 import { machineLink } from "../link/area.ts";
 import { machine } from "../link/rows.ts";
 import { rolesOf } from "../machines/roles.ts";
+import { worksIn } from "../leads/runs_on.ts";
 import { repos } from "../projects/store.ts";
 import { HOSTS } from "../status/metrics/hosts.ts";
 import * as records from "./records.ts";
@@ -30,7 +31,9 @@ export type Checkout = { machineId: string; projectId: string; root: string | un
 
 /** `at` as the train's git runs in it. */
 export async function checkoutAt(tx: Tx, at: ProjectRef): Promise<Checkout> {
-  const [p] = await tx<{ root: string | null }[]>`select data ->> 'workspaceRoot' as root from projects where machine_id = ${at.machineId} and project_id = ${at.projectId}`;
+  // A bot's on a computer that isn't its own (../leads/runs_on.ts `worksIn`) is no project of that one's.
+  const [p] = await tx<{ root: string | null }[]>`select data ->> 'workspaceRoot' as root from projects where machine_id = ${at.machineId} and project_id = ${at.projectId}
+    union all select workspace_root from project_checkouts where run_machine_id = ${at.machineId} and node_project_id = ${at.projectId} and updated_ms > 0 limit 1`;
   const roles = await rolesOf(tx, at.machineId);
   const m = await machine(tx, at.machineId);
   return { machineId: at.machineId, projectId: at.projectId, root: p?.root ?? undefined, agents: roles.agents, machineName: m?.name ?? at.machineId };
@@ -39,7 +42,7 @@ export async function checkoutAt(tx: Tx, at: ProjectRef): Promise<Checkout> {
 /** The repo's checkout in the project `r` (the hub's `trainCheckout`), else the project itself. */
 export async function checkoutOf(tx: Tx, repo: string, r: ProjectRef): Promise<ProjectRef> {
   const own = (await repos.of(tx, r)).find((x) => x.repoKey?.toLowerCase() === repoKeyOf(repo.toLowerCase()));
-  return own?.checkout ?? r;
+  return (await worksIn(tx, r, own?.checkout ?? r)).checkout;
 }
 
 /** The checkouts of `repo` whose git may be asked, the train's own project's first, each once. */

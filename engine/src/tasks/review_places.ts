@@ -3,6 +3,7 @@ import { CAP_CODEX, CAP_DETACHED, CAP_EXACT_REVIEW, CAP_OPENCODE, CAP_XAI_KEY } 
 import { isConnectionModel } from "fleetd/shared/connections";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
 import { together, type Tx } from "../area.ts";
+import { worksIn } from "../leads/runs_on.ts";
 import { machineLink, machineLinks, type MachineLink } from "../link/rows.ts";
 import { advice, lacking, type Requirement } from "../machines/node_requires.ts";
 import { type Offer, offerTo, releasedCmp } from "../machines/node_update.ts";
@@ -59,8 +60,8 @@ async function refusal(tx: Tx, task: Task, model: string, home: string, machine:
 }
 
 export async function reviewPlaces(tx: Tx): Promise<Map<string, Places>> {
-  const rows = await tx<{ data: Task; model: string; machine: string }[]>`
-    select task.data, assignment.model, coalesce(repo.checkout_machine_id, task.machine_id) as machine
+  const rows = await tx<{ data: Task; model: string; machine: string; project: string }[]>`
+    select task.data, assignment.model, coalesce(repo.checkout_machine_id, task.machine_id) as machine, coalesce(repo.checkout_project_id, task.project_id) as project
     from tasks task join review_tasks assignment on assignment.task_id = 'T' || task.n
     left join repos repo on task.data ->> 'repoId' = 'R' || repo.n and repo.machine_id = task.machine_id and repo.project_id = task.project_id
     where task.state = 'queued' and task.thread_id is null and task.data ->> 'kind' = 'review'
@@ -68,7 +69,8 @@ export async function reviewPlaces(tx: Tx): Promise<Map<string, Places>> {
   const reviews = new Map<string, Places>();
   if (!rows.length) return reviews;
   const [links, spill] = await together(machineLinks(tx), spills(tx));
-  for (const { data, model, machine } of rows) {
+  for (const { data, model, machine: home, project } of rows) {
+    const machine = (await worksIn(tx, data.projectRef, { machineId: home, projectId: project })).checkout.machineId;
     const wait = (at: string) => refusal(tx, data, model, machine, at, links.get(at));
     const local = await wait(machine);
     const hosted = spill && machine !== RUNNER_ID ? await wait(RUNNER_ID) : local;

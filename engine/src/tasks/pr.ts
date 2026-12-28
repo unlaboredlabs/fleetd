@@ -30,6 +30,7 @@ import { hostOf, parsePrUrl } from "fleetd/shared/git_host";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
 import { addJob, failure, type Job, numberOf, outsideJob, type Run, type Service, type Tx } from "../area.ts";
 import { wakeLead } from "../leads/lead_wakes.ts";
+import { worksIn } from "../leads/runs_on.ts";
 import { retryAtOf } from "../jobs.ts";
 import { computersAt } from "../plugs.ts";
 import { projectGet, repos } from "../projects/store.ts";
@@ -111,6 +112,8 @@ async function checkoutOf(tx: Tx, task: Task): Promise<Pending["checkout"]> {
     if (!found || !same(found.project, r)) return null;
     checkout = found.repo.checkout;
   }
+  const at = await worksIn(tx, r, checkout);
+  if (at.path !== undefined) return { machineId: at.checkout.machineId, cwd: at.path };
   // After machine removal the bot keeps its history under RUNNER_ID. Without a
   // provider of computers there is no checkout there to ask for an origin.
   if (checkout.machineId === RUNNER_ID && !computersAt.filled()) return null;

@@ -6,6 +6,7 @@ import type { Clock } from "fleetd/shared/clock";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
 import { together, type Tx } from "../area.ts";
 import { isConnectionModel } from "fleetd/shared/connections";
+import { worksIn } from "../leads/runs_on.ts";
 import { cantRunAgents } from "../machines/own_runners.ts";
 import { providedOn } from "../plugs.ts";
 import { pickOf } from "../plugs/tasks.ts";
@@ -21,12 +22,13 @@ import type { Slot } from "./plan.ts";
 
 /**
  * The computer a review of the bot of `of` starts on, according to the workspace's placement pick (`pickOf`): fleetd's
- * when the bot is there, or when the workspace's agents run on fleetd's computers only, or its bot's computer can't run
+ * when the bot is there (one whose computer was removed may run where its lead does), or when the workspace's agents run on fleetd's computers only, or its bot's computer can't run
  * agents now under Your machines first; else its bot's own computer, which takes it first (../tasks/slots.ts).
  */
 export async function startsOn(tx: Tx, of: Pick<Change, "projectRef">): Promise<string> {
   const machine = of.projectRef.machineId;
-  if (machine === RUNNER_ID || !(await providedOn(tx))) return machine;
+  if (machine === RUNNER_ID) return (await worksIn(tx, of.projectRef, of.projectRef)).checkout.machineId;
+  if (!(await providedOn(tx))) return machine;
   const pick = await pickOf(tx);
   if (pick === "hosted_only") return RUNNER_ID;
   return pick === "own_first" && (await cantRunAgents(tx)).has(machine) ? RUNNER_ID : machine;

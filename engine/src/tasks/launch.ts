@@ -40,6 +40,7 @@ import { taskMemory } from "../artifacts/memory.ts";
 import { deliverAtLaunch } from "../github/index.ts";
 import { prompts } from "../leads/prompts.ts";
 import { requireOrderAccount } from "../leads/requester.ts";
+import { nowhereYet } from "../leads/place.ts";
 import { worksIn } from "../leads/runs_on.ts";
 import { homeOnly, outsideHome } from "../machines/own.ts";
 import { machineLink } from "../link/rows.ts";
@@ -127,7 +128,7 @@ async function checkoutOf(tx: Tx, task: Task): Promise<{ checkout: ProjectRef; p
   // `hosted` machine under its checkout's id, as a node runs it: its bot's, or its other repo's. Its box clones that
   // checkout's GitHub repo, and the order's token goes to it there.
   if (await spilled(tx, task)) return { checkout: { machineId: RUNNER_ID, projectId: home.projectId }, ...repo, home };
-  return { ...(task.placement === "hosted" ? { checkout: home } : await worksIn(tx, r, home)), ...repo };
+  return { ...(task.placement === "hosted" ? { checkout: home } : await worksIn(tx, r, home, task.threadRef?.machineId)), ...repo };
 }
 
 /** Whether the task's held slot is on fleetd's computers while its bot lives on a computer of the team's, only where
@@ -137,6 +138,10 @@ async function spilled(tx: Tx, task: Task): Promise<boolean> {
   const place = await placeOf(tx, task.taskId);
   return place !== undefined && isProvider(place) && (await spills(tx));
 }
+
+/** The lead of a bot with no computer of its own moved while an agent of it started, which was checked for where the
+ * lead was and has its slot there: the queue starts it again where the lead is now. */
+const leadMoved = () => new Waits("its bot's lead just moved to another computer, so it starts there next");
 
 /**
  * Why a writer doesn't start in a bot with no branch to work from (no repo, or no commit in its folder yet). `repos`:
@@ -182,8 +187,9 @@ const ms = (t: number) => Math.round(t);
 /**
  * Starts the task's thread on its machine: the thread, its branch, and where the branch started. `handoff`: a fresh
  * restart, which takes over the task's thread and its worktree, and whose agent gets the handoff after its brief.
+ * `on`: the computer its start was checked for and its slot taken on.
  */
-async function launchTask(service: Service, team: string, task: Task, holder: string, handoff?: string, steer?: HeldSteer): Promise<Launched> {
+async function launchTask(service: Service, team: string, task: Task, holder: string, on: string, handoff?: string, steer?: HeldSteer): Promise<Launched> {
   const { db, clock } = service;
   const filled = seams(service);
   const r = task.projectRef;
@@ -204,6 +210,7 @@ async function launchTask(service: Service, team: string, task: Task, holder: st
   const got = await timed("reads", () => db.transaction(team, async (tx) => {
     // Its worktree, branch and setup are its repo's: the work runs in the repo's checkout.
     const { checkout, path, repo, home } = await checkoutOf(tx, task);
+    if (r.machineId === RUNNER_ID && checkout.machineId !== on) throw leadMoved();
     if (await outsideHome(tx, r, checkout.machineId)) throw new Waits(homeOnly(r));
     if (task.placement === "hosted" && checkout.machineId !== RUNNER_ID) throw new Waits("Waiting for a slot on fleetd's computers.");
     const project = await projectGet(tx, r);
@@ -273,6 +280,8 @@ async function launchTask(service: Service, team: string, task: Task, holder: st
       place: await placeOf(tx, task.taskId),
       size: m === RUNNER_ID ? await sizeOf(tx, task.taskId) : undefined,
       spill,
+      // Its bot has no computer of its own, and it runs where the bot's lead does (`worksIn`).
+      away: path !== undefined,
       // A writer whose bot's cheap helpers are on is told when to start one (./helpers.ts).
       helpers: write && task.helperOf === undefined && (await readOr(tx, `tasks: the cheap-helpers switch was not read (${task.taskId})`, () => cheapHelpersOn(tx, r), false)),
     };
@@ -404,6 +413,8 @@ async function launchTask(service: Service, team: string, task: Task, holder: st
       role: "worker",
       isTask: true,
       took: (part, t) => void parts.push(`${part} ${ms(t)}`),
+      // Of a bot with no computer of its own, whose servers and skills are kept under its own id (./executor/sessions.ts `agentMcp`).
+      ...(got.away ? { projectRef: r } : {}),
       usageProjectRef: r,
       mcpRole: write ? "writer" : "reviewer",
       ...(access === "read" ? { repoAccess: "read" as const } : {}),
@@ -411,6 +422,7 @@ async function launchTask(service: Service, team: string, task: Task, holder: st
       ...(got.review ? { exactReview: true, model: [got.review.model, got.review.effort], reviewSpeed: got.review.speed } : {}),
       beforeDispatch: () => db.transaction(team, async (tx) => {
         if (await outsideHome(tx, r, m)) throw new Waits(homeOnly(r));
+        if (got.away && (await checkoutOf(tx, task)).checkout.machineId !== m) throw leadMoved();
         if (got.personal) await requireOrderAccount(tx, got.personal);
         const [live] = await tx<LaunchMessages[]>`select pending_message as pending, resumed from tasks, leases where n = ${numberOf("T", task.taskId) ?? 0} and state = 'queued' and cancelling is null
           and leases.name = ${`start:${task.taskId}`} and leases.holder = ${holder} for update of tasks, leases`;
@@ -520,6 +532,7 @@ export const linked = (service: Service): Machines => ({
       return task.projectRef.machineId;
     }
   },
+  nowhere: async (tx, task) => (task.placement === "hosted" ? undefined : nowhereYet(tx, service.clock.now(), task.projectRef)),
   connected: async (tx, machineId) => (await store.liveSince(tx, machineId)) !== undefined,
   spillsOffline,
   paused: async (tx, machineId) => (await machineLink(tx, machineId))?.paused,
@@ -561,7 +574,7 @@ export const linked = (service: Service): Machines => ({
     return waitWords(tx, task, machineId, reason);
   },
   // Its slot is taken for the workspace (`starts`); from here on it is its bot's.
-  launch: (team, task, handoff, steer, holder) => viewing(byBot(task.projectRef), () => reached(() => launchTask(service, team, task, holder, handoff, steer))),
+  launch: (team, task, handoff, steer, holder, on) => viewing(byBot(task.projectRef), () => reached(() => launchTask(service, team, task, holder, on, handoff, steer))),
   handoff: ready,
   since: store.liveSince,
   resume: { run: resumeRun, send: (team, task, monitor) => viewing(byBot(task.projectRef), () => reached(() => resumeTask(service, team, task, monitor))) },
