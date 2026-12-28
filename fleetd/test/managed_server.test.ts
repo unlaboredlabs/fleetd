@@ -242,7 +242,7 @@ test("a machine long past its permit is stopped whatever holds it up, and until 
     server.tick();
     await settle();
   };
-  // Its freezing hangs, and then it is told to end: the end's own stop waits behind the freezing.
+  // Its freezing hangs.
   let cut = r.join(server);
   r.pool.want(W1);
   await settle();
@@ -250,7 +250,6 @@ test("a machine long past its permit is stopped whatever holds it up, and until 
   r.pool.wants.clear();
   await late(PERMIT_MS);
   expect(r.vms.calls.at(-1)).toStartWith("pause ");
-  r.pool.end(W1);
   cut();
   await late(FREEZE_WITHIN_MS - 1);
   expect([r.did("stop"), r.vms.running.length]).toEqual([0, 1]);
@@ -410,7 +409,7 @@ test("a machine that dies by itself is no longer reported, and a server nobody s
   r.time.now += 10_000;
   server.tick();
   await settle();
-  expect(reports[0]).toEqual([]);
+  expect(reports).toContainEqual([]);
   expect(r.did("start")).toBe(2); // This pool orders it again; the real one gives its caller the next number.
 
   // A start that fails leaves nothing: what it left is stopped before it is reported gone. (This pool then orders it again.)

@@ -3,16 +3,28 @@
 // beyond what its kernel tells it, and holds machines of as many workspaces as fit.
 //
 // An order only changes what is wanted of a machine: that it is there, its memory, how long its permit lasts, that it
-// is to go. One loop per part then does the next thing that is missing, one at a time, until nothing is. So an order
+// is to go. One queue per part then does the next thing that is missing, one at a time, until nothing is. So an order
 // that comes twice or late finds nothing left to do, and a program that was killed goes on from what it kept
 // (./kept.ts) and what still runs.
+//
+// Four rules keep that true when the part that runs the machines (../vm) answers late, not at all, or for a machine
+// that is no longer meant:
+// 1. Every start of a machine has a name of its own, kept before it is used and never used again. So a call that
+//    lands late can only reach the machine it was made for.
+// 2. All that is done to a machine goes through its part's queue, in order: start, freeze, go on, resize, stop. What a
+//    list says of a machine counts only if nothing was done to that machine since the list was asked for.
+// 3. A machine's memory counts as the most it was asked to have since a reading confirmed a size, from before it is
+//    asked. It counts as less only by a reading taken after the last size was accepted; a resize that failed or got
+//    no answer is sent again.
+// 4. A program that starts takes no order before one list has come whole, and has no room to give while a machine it
+//    doesn't know isn't stopped for certain, whether its kept file is there or not.
 //
 // The permit is what keeps a workspace from running on two servers. Its end counts on a clock that never jumps and
 // goes on while the server sleeps. A machine past it is frozen, link or no link, and one that isn't known to be
 // frozen FREEZE_WITHIN_MS after it is stopped: the service starts another only REPLACE_AFTER_MS after it last sent a
-// run, which is later than both. That stop waits for nothing else, not for the loop, an order or a start of this
-// program, and is tried again until it is done.
-import { createHash } from "node:crypto";
+// run, which is later than both. Nothing holds that up: a call that is still out for the machine is given up, and the
+// stop is tried again until it is done. The permits are looked at all along, whatever else waits.
+import { randomBytes } from "node:crypto";
 import { PERMIT_MS, REPORT_EVERY_MS, type Poolward, type RefusedRun, type Report, type Run, type Serverward, type Vm } from "../../shared/managed/server.ts";
 import { PROTOCOL } from "../../shared/managed/wire.ts";
 import { type Kept, type KeptVm, load, save } from "./kept.ts";
@@ -28,8 +40,9 @@ export const QUIET_MS = 10 * 60_000;
 export const HOST_MB = 384;
 /** What one machine takes beside its own memory, for its hypervisor. Not measured yet. */
 export const VM_MB = 24;
-/** A call to ../vm that hasn't answered by then has failed. */
+/** A call to ../vm that hasn't answered by then has failed. A stop or a list is tried again sooner. */
 const CALL_MS = 20_000;
+const SOON_MS = 5_000;
 /** A machine gets the server's processors, up to this many: they are shared, memory is what is reserved. */
 const MOST_CPUS = 8;
 const AGAIN_MS = 1_000;
@@ -64,27 +77,29 @@ export type Options = {
   log: (line: string) => void;
 };
 
+/** A call that is out, and until when it is waited for, on the server's clock. */
+type Out = { until: number; fail: (e: Error) => void };
+
 type Machine = KeptVm & {
-  /** What ../vm was last asked for. Not kept: a program that starts again asks again. */
-  askedMb?: number;
+  /** The size ../vm last accepted, if nothing was asked of it since. Not kept: a program that starts again asks again. */
+  sentMb?: number;
   /** Not before then: the next look at its memory, or the next try to resize or stop it. */
   again?: number;
-  /** Ends the wait of a start that got no further than the files. */
-  dropped?: () => void;
+  /** The call that is out for it. */
+  out?: Out;
+  /** The count at which the last call ended that changes what a list says of it: whether it is there, and frozen.
+   * Without end while one is out. */
+  acted?: number;
 };
 
 export const partOf = (vm: Pick<Vm, "workspace" | "part">): string => `${vm.workspace}/${vm.part}`;
 const label = (vm: Vm): string => `${partOf(vm)}#${vm.number}`;
-/** What ../vm knows a machine by: short enough for a socket's path, and the same after a restart. */
-const nameOf = (vm: Vm): string => `v${createHash("sha256").update(label(vm)).digest("hex").slice(0, 24)}`;
+/** What ../vm knows one start of a machine by: short enough for a socket's path, and never the same twice. */
+const newName = (): string => `v${randomBytes(12).toString("hex")}`;
 const reserved = (vm: Machine): number => Math.max(vm.wantMb, vm.holdsMb) + VM_MB;
 const why = (e: unknown): string => (e instanceof Error ? e.message : String(e));
-
-function within<T>(call: Promise<T>): Promise<T> {
-  let timer: Timer;
-  const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error(`no answer in ${CALL_MS / 1000} s`)), CALL_MS)));
-  return Promise.race([call, late]).finally(() => clearTimeout(timer));
-}
+/** Why a call is given up when its machine is to go. */
+const ENDED = new Error("it is to end");
 
 export class Server {
   readonly #o: Options;
@@ -100,6 +115,16 @@ export class Server {
   #off = false;
   readonly #working = new Set<string>();
   readonly #more = new Set<string>();
+  /** Every call that is out, and a count that goes up when one for a machine begins or ends. */
+  readonly #outs = new Set<Out>();
+  #count = 0;
+  /** One list has come whole since this program started, and the orders that came before it did. */
+  #listed = false;
+  readonly #early: Serverward[] = [];
+  /** No machine it doesn't know is left, by the last list. */
+  #sure = false;
+  #looking = false;
+  #looked = -Infinity;
 
   constructor(options: Options) {
     this.#o = options;
@@ -107,7 +132,8 @@ export class Server {
 
   /** Takes back what a program before this one left, and waits for nothing: every machine it kept goes on by its
    * permit from this moment. One that was starting or ending is stopped, and stays listed until that is done. What
-   * runs without anybody answering for it, and what died meanwhile, the first look finds (`#look`). */
+   * runs without anybody answering for it, and what died meanwhile, the first look finds (`#look`): until it has,
+   * orders wait, and until nothing unknown is left there is no room. */
   start(): void {
     const { clock, log } = this.#o;
     this.#kept = load(this.#o.kept, clock.boot) ?? { boot: clock.boot, n: Date.now(), reports: [], order: 0, heard: clock.now(), newest: {}, vms: [] };
@@ -136,6 +162,7 @@ export class Server {
   }
 
   order(m: Serverward): void {
+    if (!this.#listed) return void this.#early.push(m);
     const kept = this.#kept;
     if (m.order <= kept.order) return;
     kept.order = m.order;
@@ -156,15 +183,11 @@ export class Server {
   /** Every TICK_MS. */
   tick(): void {
     const now = this.#o.clock.now();
+    for (const out of this.#outs) if (now >= out.until) out.fail(new Error("no answer in time"));
     for (const vm of this.#all()) {
-      if (!vm.runs || now < vm.until + FREEZE_WITHIN_MS) continue;
-      if (vm.state !== "ending") {
-        this.#o.log(`${label(vm)} wasn't frozen in time after its permit: stopped`);
-        this.#ending(vm);
-        this.#flush();
-      }
-      // Not through the part's loop, which may be what holds it up.
-      if (now >= (vm.again ?? 0)) void this.#stop(partOf(vm), vm);
+      if (!vm.runs || vm.state === "ending" || now < vm.until + FREEZE_WITHIN_MS) continue;
+      this.#o.log(`${label(vm)} wasn't frozen in time after its permit: stopped`);
+      this.#ending(vm);
     }
     for (const part of this.#parts.keys()) void this.#work(part);
     if (this.#send) this.#kept.heard = now;
@@ -172,9 +195,13 @@ export class Server {
       this.#off = true;
       this.#o.powerOff("no link and no order for ten minutes");
     }
+    if (now - this.#looked >= (this.#sure ? REPORT_EVERY_MS : AGAIN_MS)) {
+      this.#looked = now;
+      void this.#look();
+    }
     if (now - this.#round >= REPORT_EVERY_MS) {
       this.#round = now;
-      void this.#look().then(() => this.#report());
+      this.#report();
     }
     this.#flush();
   }
@@ -199,7 +226,7 @@ export class Server {
       return;
     }
     const { workspace, number } = m;
-    const made: Machine = { workspace, part: m.part, number, name: nameOf(m), state: "starting", runs: true, wantMb: m.memoryMb, hasMb: m.memoryMb, holdsMb: m.memoryMb, until: sent + PERMIT_MS };
+    const made: Machine = { workspace, part: m.part, number, name: newName(), state: "starting", runs: true, wantMb: m.memoryMb, hasMb: m.memoryMb, holdsMb: m.memoryMb, until: sent + PERMIT_MS };
     this.#parts.set(part, [...(this.#parts.get(part) ?? []), made]);
     this.#changed();
   }
@@ -208,11 +235,30 @@ export class Server {
     for (const vm of this.#parts.get(part) ?? []) if (vm.number <= upTo && vm.state !== "ending") this.#ending(vm);
   }
 
+  /** The stop is next in its queue: what is still out for it is waited for no longer. */
   #ending(vm: Machine): void {
     vm.state = "ending";
     vm.again = undefined;
-    vm.dropped?.();
+    vm.out?.fail(ENDED);
     this.#changed();
+  }
+
+  /** Waits for a call to ../vm, on the server's clock, and for a machine's only while it isn't to end. `listed`: it
+   * changes what a list says of the machine. */
+  #ask<T>(call: Promise<T>, vm?: Machine, until = this.#o.clock.now() + CALL_MS, listed = true): Promise<T> {
+    let out!: Out;
+    const answer = new Promise<T>((done, fail) => {
+      out = { until, fail };
+      call.then(done, fail);
+    });
+    this.#outs.add(out);
+    if (vm) vm.out = out;
+    if (vm && listed) vm.acted = Infinity;
+    return answer.finally(() => {
+      this.#outs.delete(out);
+      if (vm) vm.out = undefined;
+      if (vm && listed) vm.acted = ++this.#count;
+    });
   }
 
   // ---- Doing what is missing
@@ -249,29 +295,27 @@ export class Server {
     if (vm.state === "frozen" && vm.runs) return () => this.#turn(vm, "frozen");
     // A resize that failed is tried again, and a memory that isn't what was asked yet is read again, a moment later.
     if (vm.state !== "ready" || now < (vm.again ?? 0)) return;
-    if (vm.askedMb !== vm.wantMb) return () => this.#resize(vm);
+    if (vm.sentMb !== vm.wantMb) return () => this.#resize(vm);
     if (vm.hasMb !== vm.wantMb || vm.holdsMb !== vm.wantMb) return () => this.#measure(vm);
   }
 
   async #start(part: string, vm: Machine): Promise<void> {
     const memoryMb = vm.wantMb;
-    // An end doesn't wait for the files or for the start: the stop that follows it wins over both.
-    const dropped = new Promise<undefined>((done) => (vm.dropped = () => done(undefined)));
+    vm.holdsMb = memoryMb;
+    this.#dirty = true;
+    this.#flush();
     try {
-      const got = await Promise.race([Promise.all([this.#o.files(), this.#o.disks.path(part)]), dropped]);
-      if (!got || vm.state !== "starting") return;
-      const [files, dataDisk] = got;
+      const [files, dataDisk] = await this.#ask(Promise.all([this.#o.files(), this.#o.disks.path(part)]), vm);
       const room = this.#o.room();
-      vm.askedMb = memoryMb;
-      await Promise.race([within(this.#o.vms.start({ name: vm.name, ...files, dataDisk, memoryMb, maxMemoryMb: Math.max(memoryMb, room.memoryMb - HOST_MB), cpus: Math.min(room.cpus, MOST_CPUS) })), dropped]);
+      await this.#ask(this.#o.vms.start({ name: vm.name, ...files, dataDisk, memoryMb, maxMemoryMb: Math.max(memoryMb, room.memoryMb - HOST_MB), cpus: Math.min(room.cpus, MOST_CPUS) }), vm);
       if (vm.state !== "starting") return;
       vm.state = "ready";
+      vm.sentMb = memoryMb;
       vm.hasMb = memoryMb;
-      vm.holdsMb = memoryMb;
       this.#changed();
     } catch (e) {
       // The stop clears what the start left. The report then lacks it, and the service orders again.
-      this.#o.log(`${label(vm)} didn't start: ${why(e)}`);
+      if (e !== ENDED) this.#o.log(`${label(vm)} didn't start: ${why(e)}`);
       if (vm.state === "starting") this.#ending(vm);
     }
   }
@@ -286,7 +330,7 @@ export class Server {
         this.#dirty = true;
         this.#flush();
       }
-      await within(to === "frozen" ? this.#o.vms.pause(vm.name) : this.#o.vms.resume(vm.name));
+      await this.#ask(to === "frozen" ? this.#o.vms.pause(vm.name) : this.#o.vms.resume(vm.name), vm);
       if (to === "frozen") {
         vm.runs = false;
         this.#dirty = true;
@@ -295,47 +339,53 @@ export class Server {
       vm.state = to;
       this.#changed();
     } catch (e) {
-      this.#o.log(`${label(vm)} isn't ${to}: ${why(e)}`);
+      if (e !== ENDED) this.#o.log(`${label(vm)} isn't ${to}: ${why(e)}`);
       if (vm.state === from) this.#ending(vm);
     }
   }
 
-  /** What it may hold is reserved from before it is asked to grow until a reading says it holds less. */
+  /** A freeze doesn't wait for a resize or a reading: they are given up at the permit's end. */
+  #soon(vm: Machine): number {
+    return Math.min(this.#o.clock.now() + CALL_MS, vm.until);
+  }
+
+  /** What it is asked to grow to is reserved from before it is asked. */
   async #resize(vm: Machine): Promise<void> {
     const memoryMb = vm.wantMb;
+    vm.sentMb = undefined;
     if (memoryMb > vm.holdsMb) {
       vm.holdsMb = memoryMb;
       this.#changed();
     }
     this.#flush();
     try {
-      await within(this.#o.vms.resize(vm.name, memoryMb));
-      vm.askedMb = memoryMb;
+      await this.#ask(this.#o.vms.resize(vm.name, memoryMb), vm, this.#soon(vm), false);
+      vm.sentMb = memoryMb;
       vm.again = 0;
     } catch (e) {
-      this.#o.log(`${label(vm)} isn't resized: ${why(e)}`);
+      if (e !== ENDED) this.#o.log(`${label(vm)} isn't resized: ${why(e)}`);
       vm.again = this.#o.clock.now() + AGAIN_MS;
     }
   }
 
-  /** Only what is confirmed counts: a shrink frees its memory here, and nowhere before. */
+  /** Only what is confirmed counts: a shrink frees its memory here, and nowhere before. It is read only once the
+   * size that is wanted was accepted, so what it reads is on its way to that size and no other. */
   async #measure(vm: Machine): Promise<void> {
     vm.again = this.#o.clock.now() + AGAIN_MS;
-    const asked = vm.askedMb ?? vm.wantMb;
-    const has = await within(this.#o.vms.memoryMb(vm.name)).catch(() => undefined);
+    const sent = vm.sentMb ?? vm.holdsMb;
+    const has = await this.#ask(this.#o.vms.memoryMb(vm.name), vm, this.#soon(vm), false).catch(() => undefined);
     if (has === undefined) return;
-    const holds = Math.max(has, asked);
+    const holds = Math.max(has, sent);
     if (has === vm.hasMb && holds === vm.holdsMb) return;
     vm.hasMb = has;
     vm.holdsMb = holds;
     this.#changed();
   }
 
-  /** Also called beside the part's loop, when a permit is long over. */
   async #stop(part: string, vm: Machine): Promise<void> {
-    vm.again = this.#o.clock.now() + AGAIN_MS;
+    const now = this.#o.clock.now();
     try {
-      await within(this.#o.vms.stop(vm.name));
+      await this.#ask(this.#o.vms.stop(vm.name), vm, now + SOON_MS);
       this.#gone(part, vm);
     } catch (e) {
       this.#o.log(`${label(vm)} isn't stopped: ${why(e)}`);
@@ -344,38 +394,51 @@ export class Server {
   }
 
   #gone(part: string, vm: Machine): void {
-    const all = this.#parts.get(part) ?? [];
-    if (!all.includes(vm)) return;
-    const rest = all.filter((other) => other !== vm);
+    const rest = (this.#parts.get(part) ?? []).filter((other) => other !== vm);
     if (rest.length) this.#parts.set(part, rest);
     else this.#parts.delete(part);
     this.#changed();
   }
 
-  /** What died by itself is no longer reported, and what runs without anybody answering for it is stopped. */
+  /** What died by itself is no longer reported, and what runs without anybody answering for it is stopped. A list
+   * says nothing of a machine that something was done to since it was asked for: the next one does. */
   async #look(): Promise<void> {
-    const before = new Map([...this.#all()].map((vm) => [vm, vm.state]));
-    const running = await within(this.#o.vms.list()).catch((e) => void this.#o.log(`can't list the machines: ${why(e)}`));
-    if (!running) return;
-    const names = new Map(running.map((vm) => [vm.name, vm]));
-    // One that went while the list was read was answered for.
-    const known = new Set([...before.keys()].map((vm) => vm.name));
-    for (const vm of this.#all()) {
-      known.add(vm.name);
-      if (before.get(vm) !== vm.state || (vm.state !== "ready" && vm.state !== "frozen")) continue;
-      const runs = names.get(vm.name);
-      if (!runs) {
-        this.#o.log(`${label(vm)} is gone by itself`);
-        this.#gone(partOf(vm), vm);
-      } else if (vm.state === "ready" && runs.paused) {
-        // A program before this one froze it and died before it could keep that.
-        vm.state = "frozen";
-        vm.runs = false;
-        this.#changed();
+    if (this.#looking) return;
+    this.#looking = true;
+    try {
+      const asked = this.#count;
+      // One that goes while the list is read was answered for.
+      const known = new Set([...this.#all()].map((vm) => vm.name));
+      const running = await this.#ask(this.#o.vms.list(), undefined, this.#o.clock.now() + SOON_MS).catch((e) => void this.#o.log(`can't list the machines: ${why(e)}`));
+      if (!running) return;
+      const names = new Map(running.map((vm) => [vm.name, vm]));
+      for (const vm of this.#all()) {
+        known.add(vm.name);
+        if ((vm.acted ?? 0) > asked || (vm.state !== "ready" && vm.state !== "frozen")) continue;
+        const runs = names.get(vm.name);
+        if (!runs) {
+          this.#o.log(`${label(vm)} is gone by itself`);
+          this.#gone(partOf(vm), vm);
+        } else if (vm.state === "ready" && runs.paused) {
+          // A program before this one froze it and died before it could keep that.
+          vm.state = "frozen";
+          vm.runs = false;
+          this.#changed();
+        }
       }
+      const stopped = [...names.keys()]
+        .filter((name) => !known.has(name))
+        .map((name) => this.#ask(this.#o.vms.stop(name), undefined, this.#o.clock.now() + SOON_MS).then(() => true, (e) => (this.#o.log(`a machine nobody answers for isn't stopped: ${why(e)}`), false)));
+      const sure = (await Promise.all(stopped)).every((gone) => gone);
+      if (sure !== this.#sure) this.#changed();
+      this.#sure = sure;
+      if (sure) this.#o.disks.spare(new Set(this.#parts.keys()));
+      if (this.#listed) return;
+      this.#listed = true;
+      for (const m of this.#early.splice(0)) this.order(m);
+    } finally {
+      this.#looking = false;
     }
-    for (const name of names.keys()) if (!known.has(name)) this.#o.vms.stop(name).catch(() => {});
-    this.#o.disks.spare(new Set(this.#parts.keys()));
   }
 
   // ---- Telling
@@ -384,8 +447,10 @@ export class Server {
     for (const vms of this.#parts.values()) yield* vms;
   }
 
-  /** True free room: what isn't reserved for a machine, and never more than the kernel can really give. */
+  /** True free room: what isn't reserved for a machine, and never more than the kernel can really give. None while
+   * a machine it doesn't know may hold some. */
   #free(): Report["free"] {
+    if (!this.#sure) return { memoryMb: 0, cpus: 0, diskGb: 0 };
     const room = this.#o.room();
     let taken = HOST_MB;
     for (const vm of this.#all()) taken += reserved(vm);
@@ -421,7 +486,7 @@ export class Server {
   #flush(): void {
     if (!this.#dirty) return;
     this.#dirty = false;
-    this.#kept.vms = [...this.#all()].map(({ askedMb: _, again: __, dropped: ___, ...vm }) => vm);
+    this.#kept.vms = [...this.#all()].map(({ sentMb: _, again: __, out: ___, acted: ____, ...vm }) => vm);
     save(this.#o.kept, this.#kept);
   }
 }

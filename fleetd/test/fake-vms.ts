@@ -3,6 +3,10 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import type { Vms, VmStart } from "../src/managed/server/vms.ts";
 
+/** What becomes of one call, for a test that decides each: when it is done (as it is made, as its answer comes, or
+ * never), and its answer: whether it worked, or none ever. One made before `sever` never answers. */
+export type Fate = { done: "now" | "answer" | "never"; answer?: Promise<boolean> };
+
 type Running = { name: string; paused: boolean; memoryMb: number; askedMb: number; dataDisk: string };
 
 export class FakeVms implements Vms {
@@ -17,6 +21,10 @@ export class FakeVms implements Vms {
   /** A machine has grown, or shrunk, only once these say so. */
   grows = true;
   shrinks = true;
+  /** Decides each call that neither hangs nor fails by the above. */
+  fate: ((what: string, name: string) => Fate | undefined) | undefined;
+  #program = 0;
+  #waiting = new Set<() => void>();
   readonly #file: string | undefined;
   #running = new Map<string, Running>();
 
@@ -39,51 +47,82 @@ export class FakeVms implements Vms {
     this.#keep();
   }
 
-  async start(vm: VmStart): Promise<void> {
-    await this.#call("start", vm.name);
-    if (this.failStart) {
-      this.failStart = false;
-      throw new Error("the hypervisor didn't come up");
-    }
-    if (this.#running.has(vm.name)) throw new Error(`${vm.name} runs already`);
-    this.#running.set(vm.name, { name: vm.name, paused: false, memoryMb: vm.memoryMb, askedMb: vm.memoryMb, dataDisk: vm.dataDisk });
-    this.#keep();
-  }
-  async resize(name: string, memoryMb: number): Promise<void> {
-    await this.#call("resize", name, memoryMb);
-    this.#one(name).askedMb = memoryMb;
-    this.#keep();
-  }
-  async memoryMb(name: string): Promise<number> {
-    await this.#call("memoryMb", name);
-    const vm = this.#one(name);
-    if (vm.askedMb > vm.memoryMb ? this.grows : this.shrinks) vm.memoryMb = vm.askedMb;
-    this.#keep();
-    return vm.memoryMb;
-  }
-  async pause(name: string): Promise<void> {
-    await this.#call("pause", name);
-    this.#one(name).paused = true;
-    this.#keep();
-  }
-  async resume(name: string): Promise<void> {
-    await this.#call("resume", name);
-    this.#one(name).paused = false;
-    this.#keep();
-  }
-  async stop(name: string): Promise<void> {
-    await this.#call("stop", name);
-    this.#running.delete(name);
-    this.#keep();
-  }
-  async list(): Promise<{ name: string; paused: boolean }[]> {
-    return this.running.map(({ name, paused }) => ({ name, paused }));
+  /** The program that made the calls died: none of them answers any more. What was to be done as an answer came is
+   * done now. */
+  sever(): void {
+    this.#program += 1;
+    for (const done of [...this.#waiting]) done();
   }
 
-  #call(what: string, name: string, more?: number): Promise<void> {
-    this.calls.push(more === undefined ? `${what} ${name}` : `${what} ${name} ${more}`);
-    if (this.fails.has(what)) return Promise.reject(new Error(`${what} failed`));
-    return this.hangs.has(what) ? new Promise(() => {}) : Promise.resolve();
+  start(vm: VmStart): Promise<void> {
+    return this.#call("start", vm.name, undefined, () => {
+      if (this.failStart) {
+        this.failStart = false;
+        throw new Error("the hypervisor didn't come up");
+      }
+      if (this.#running.has(vm.name)) throw new Error(`${vm.name} runs already`);
+      this.#running.set(vm.name, { name: vm.name, paused: false, memoryMb: vm.memoryMb, askedMb: vm.memoryMb, dataDisk: vm.dataDisk });
+    });
+  }
+  resize(name: string, memoryMb: number): Promise<void> {
+    return this.#call("resize", name, memoryMb, () => void (this.#one(name).askedMb = memoryMb));
+  }
+  memoryMb(name: string): Promise<number> {
+    return this.#call("memoryMb", name, undefined, () => {
+      const vm = this.#one(name);
+      if (vm.askedMb > vm.memoryMb ? this.grows : this.shrinks) vm.memoryMb = vm.askedMb;
+      return vm.memoryMb;
+    });
+  }
+  pause(name: string): Promise<void> {
+    return this.#call("pause", name, undefined, () => void (this.#one(name).paused = true));
+  }
+  resume(name: string): Promise<void> {
+    return this.#call("resume", name, undefined, () => void (this.#one(name).paused = false));
+  }
+  stop(name: string): Promise<void> {
+    return this.#call("stop", name, undefined, () => void this.#running.delete(name));
+  }
+  list(): Promise<{ name: string; paused: boolean }[]> {
+    const list = () => this.running.map(({ name, paused }) => ({ name, paused }));
+    return this.fate ? this.#call("list", "", undefined, list) : Promise.resolve(list());
+  }
+
+  async #call<T>(what: string, name: string, more: number | undefined, does: () => T): Promise<T> {
+    if (what !== "list") this.calls.push(more === undefined ? `${what} ${name}` : `${what} ${name} ${more}`);
+    if (this.fails.has(what)) throw new Error(`${what} failed`);
+    if (this.hangs.has(what)) return new Promise(() => {});
+    const fate = this.fate?.(what, name);
+    const done = (): T => {
+      try {
+        return does();
+      } finally {
+        this.#keep();
+      }
+    };
+    if (!fate) {
+      await undefined;
+      return done();
+    }
+    const program = this.#program;
+    let did: { it: T } | { failed: unknown } | undefined;
+    const once = () => {
+      this.#waiting.delete(once);
+      if (did) return;
+      try {
+        did = { it: done() };
+      } catch (failed) {
+        did = { failed };
+      }
+    };
+    if (fate.done === "now") once();
+    else if (fate.done === "answer") this.#waiting.add(once);
+    const ok = fate.answer ? await fate.answer : await new Promise<never>(() => {});
+    if (program !== this.#program) return new Promise(() => {});
+    if (fate.done === "answer") once();
+    if (!ok || !did) throw new Error(`${what} failed`);
+    if ("failed" in did) throw did.failed;
+    return did.it;
   }
   #one(name: string): Running {
     const vm = this.#running.get(name);
