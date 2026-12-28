@@ -96,6 +96,8 @@ export interface TrainHost {
   /** The project's write tasks that are running or done, with their branches. */
   writers(projectRef: ProjectRef): [string, string][];
   prWriters(change: Change, after: number): { taskId: string; pr?: string | null; prUrl?: string | null; createdAt?: string }[];
+  /** The newest write task of the project that has the PR as its own, whatever became of it: for a PR not on the train. */
+  prTask?(projectRef: ProjectRef, prUrl: string): string | undefined;
   /** Why the agent hasn't begun what it was last told, and its title: queued, or its computer not up; undefined once it runs. */
   notStarted?(taskId: string): { title: string; why: string } | undefined;
   /** Tasks.message from `by`; throws its message. */

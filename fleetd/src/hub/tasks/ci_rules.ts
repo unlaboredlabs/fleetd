@@ -76,7 +76,8 @@ export type Merge =
   /** Neither merged nor failed: in the train's line or CI, back with its writer, or not on the train yet. */
   | { kind: "pending" }
   | { kind: "merged" }
-  /** It failed on the train, why ("its CI failed"): its writer fixes it, so the wait goes on. */
+  /** It failed on the train, why ("its CI failed"), and its own writer waits; or somebody else's PR has nobody on it any
+   * more (next_rules.ts `adrift`). The wait goes on. */
   | { kind: "failed"; why: string }
   /** It won't merge, why: closed unmerged. */
   | { kind: "over"; why: string; disconnected?: boolean };
@@ -168,7 +169,9 @@ const OWN_PR =
 /** wait_ci's `next`; `own` when the PR is the task's own. */
 export const waitNext = (merged: boolean, own = false) =>
   merged
-    ? `Waiting. End your turn now if you have nothing else to do: this thread continues when the PR merges, or if it fails on the merge train or is closed unmerged.${own ? `${OWN_PR} unless your brief checks something live after it lands or a PR of yours builds on it.` : ""}`
+    ? own
+      ? `Waiting. End your turn now if you have nothing else to do: this thread continues when the PR merges, or if it fails on the merge train or is closed unmerged.${OWN_PR} unless your brief checks something live after it lands or a PR of yours builds on it.`
+      : "Waiting. End your turn now if you have nothing else to do: this thread continues when the PR merges, or once nobody works on it any more: it is closed unmerged, off the merge train or on hold, its order is closed, or its writer is gone. A failure its writer is fixing doesn't wake you."
     : `Waiting. End your turn now if you have nothing else to do: when it finishes, this thread continues with the outcome and the failing jobs.${own ? `${OWN_PR}, and this wait ends without waking you once it has passed review and its checks pass.` : ""}`;
 
 /** A PR's train states once it passed review: in the train's line, being merged, or merged. */
@@ -193,8 +196,11 @@ const inspect = (url: string) => waitHost(url).id === "github" ? "`gh`" : "`pull
 export const unreadLine = (url: string, why: string) =>
   `CI you waited on (wait_ci) could not be read: ${waitHost(url).name} failed ${READ_TRIES} times in a row for ${url} (${why}). Look at it with ${inspect(url)}, or call wait_ci again.`;
 
-/** The task's line for a merge wait's PR that failed on the train, merged, or won't merge; undefined while pending. */
-export function mergeLine(url: string, m: Merge): string | undefined {
+/** The task's line for a merge wait's PR (`own`: the task's) that failed on the train, merged, or won't merge; undefined while pending. */
+export function mergeLine(url: string, m: Merge, own: boolean): string | undefined {
+  if (m.kind === "failed" && !own) {
+    return `A PR you waited on to merge (wait_ci merged) won't merge as things stand: ${url}: ${m.why}. Ask your lead who takes it on, or what to build on instead; you still wait on it, and are woken when it merges.`;
+  }
   if (m.kind === "failed") {
     return `A PR you waited on to merge (wait_ci merged) failed on the merge train: ${url}: ${m.why}. Its writer gets it back to fix; you still wait on it, and are woken when it merges or fails again.`;
   }
