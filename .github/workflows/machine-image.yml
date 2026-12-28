@@ -10,6 +10,12 @@
 # holds the image back like a wall that fell; a test that is listed as missing doesn't, it only keeps that program to
 # our own repositories (proven.ts there).
 #
+# Beside them, the walls a server puts around its machines' network (fleetd/src/managed/server/net.ts) are tried with
+# the programs a server has: an older `nft` reads less than a runner's, and takes a rule the newer one wrote for
+# granted as a mistake. The test is the one every pull request runs where it can (fleetd/test/managed_net.test.ts);
+# here it runs in Debian 12 with that system's own nft, ip and conntrack, the oldest a server of ours has, and may
+# not be skipped.
+#
 # The build is fleetd/src/managed/vm/image/build.ts, which fails when what it made is not the image its pins name. The
 # built folder is kept between runs under a key of everything the build reads, so an unchanged image isn't built
 # again: build.ts then only sums the files it finds.
@@ -46,6 +52,9 @@ on:
       - fleetd/src/node/runner/codex_install.ts
       - fleetd/src/node/runner/codex_spec.ts
       - fleetd/src/sandbox/providers/recipe.ts
+      # The test of the server's walls.
+      - fleetd/test/managed_net.test.ts
+      - fleetd/test/managed_net_main.ts
       # Ubuntu's day and the pins of bun, node and gh, which the image shares with the agents' computers.
       - fleetd/src/sandbox/image/Dockerfile
       - .github/workflows/machine-image.yml
@@ -62,6 +71,8 @@ on:
       - fleetd/src/node/runner/codex_install.ts
       - fleetd/src/node/runner/codex_spec.ts
       - fleetd/src/sandbox/providers/recipe.ts
+      - fleetd/test/managed_net.test.ts
+      - fleetd/test/managed_net_main.ts
       - fleetd/src/sandbox/image/Dockerfile
       - .github/workflows/machine-image.yml
   workflow_dispatch:
@@ -203,6 +214,31 @@ jobs:
         with:
           path: ${{ runner.temp }}/machine-programs
           key: ${{ steps.fetched.outputs.cache-primary-key }}
+
+  server-walls:
+    name: server walls (Debian 12)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.3
+      - run: bun install --frozen-lockfile
+        working-directory: fleetd
+      # The container is root of namespaces of its own, which the test makes; nothing of the runner's network is
+      # touched. The packages are Debian 12's as they are that day, as on a server set up that day.
+      - name: The walls test with Debian 12's nft, ip and conntrack
+        run: |
+          docker run --rm --privileged -e WALLS_MUST_RUN=1 \
+            -v "$GITHUB_WORKSPACE:/repo:ro" -v "$(command -v bun):/usr/local/bin/bun:ro" -w /repo/fleetd \
+            debian:12-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c sh -ec '
+              apt-get -qq -o Acquire::Retries=5 update
+              apt-get -qq -o Acquire::Retries=5 install -y --no-install-recommends nftables iproute2 conntrack > /dev/null
+              nft --version && conntrack --version && ip -V
+              bun test test/managed_net.test.ts'
 
   publish:
     name: machine image (publish)
