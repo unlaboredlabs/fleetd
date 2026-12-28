@@ -20,6 +20,8 @@ export type Start = {
 export type SignIn = { header: "authorization" | "x-api-key"; value: string };
 
 export interface Program {
+  /** All paths when a single file_change item stands for a patch to several files. */
+  paths?: WeakMap<object, string[]>;
   conversation(home: string, mask: (lines: string) => string, ops: Operations): Conversation;
   start(restored: string | undefined): { signIn?: SignIn; args: string[]; env: Record<string, string>; driver: Driver };
   /** Only for placement. The original argv always goes to the command helper. */

@@ -29,7 +29,8 @@ export class Operations {
   #link?: Link;
   #open = new Map<string, Running>();
   #next = 0;
-  #gates = new Map<number, (answer: Through) => void>();
+  #gates = new Map<number, PromiseWithResolvers<Through>>();
+  #shutdown?: PromiseWithResolvers<void>;
   #ready: PromiseWithResolvers<Restore> | undefined = Promise.withResolvers<Restore>();
 
   async restore() {
@@ -43,7 +44,7 @@ export class Operations {
   #online = false;
   #pieces: Uint8Array[] = [];
   #offset = 0;
-  #talk?: { at: number; bytes: Uint8Array; turnEnded: boolean; saved: () => void };
+  #talk?: { at: number; bytes: Uint8Array; turnEnded: boolean; saved: PromiseWithResolvers<void> };
 
   connect(link: Link): void {
     this.#link?.close();
@@ -61,13 +62,29 @@ export class Operations {
         } catch {
           // A malformed or incompatible stream ends this link alone. No command has an exit until
           // a complete end arrives, even if the connection closed in its last byte.
-          if (this.#link === link) this.#link = undefined;
+          this.#disconnected(link);
           link.close();
         }
       },
-      closed: () => { if (this.#link === link) this.#link = undefined; },
+      closed: () => this.#disconnected(link),
     });
     link.send(encode({ t: "hello", protocol: PROTOCOL, have } satisfies Serviceward));
+  }
+
+  #disconnected(link: Link) {
+    if (this.#link !== link) return;
+    this.#link = undefined;
+    this.#online = false;
+    if (this.#shutdown) this.#abandon();
+  }
+
+  // With the host shutting down there will be no reconnect. Leave open commands in
+  // the service for recovery. Never fabricate an end or acknowledge a pending save.
+  #abandon() {
+    this.#shutdown!.resolve();
+    const error = new Error("service disconnected during shutdown");
+    for (const gate of this.#gates.values()) gate.reject(error);
+    this.#talk?.saved.reject(error);
   }
 
   #resume() {
@@ -88,10 +105,11 @@ export class Operations {
   // the service already has it. A driver starting over gets only whole, committed conversations.
   talk(at: number, bytes: Uint8Array, turnEnded: boolean): Promise<void> {
     if (this.#talk) throw new Error("conversation save still in flight");
-    return new Promise((saved) => {
-      this.#talk = { at, bytes, turnEnded, saved };
-      this.#sendTalk();
-    });
+    const saved = Promise.withResolvers<void>();
+    this.#talk = { at, bytes, turnEnded, saved };
+    this.#sendTalk();
+    if (this.#shutdown && !this.#online) this.#abandon();
+    return saved.promise;
   }
 
   #sendTalk() {
@@ -106,10 +124,11 @@ export class Operations {
 
   gate(): Promise<Through> {
     const n = ++this.#next;
-    return new Promise((resolve) => {
-      this.#gates.set(n, resolve);
-      this.#send({ t: "gate", n });
-    });
+    const gate = Promise.withResolvers<Through>();
+    this.#gates.set(n, gate);
+    this.#send({ t: "gate", n });
+    if (this.#shutdown && !this.#online) this.#abandon();
+    return gate.promise;
   }
 
   commands = 0;
@@ -159,13 +178,20 @@ export class Operations {
   async stop(shutdown: boolean) {
     this.epoch++;
     this.stopping = true;
-    await Promise.all([...this.#open.values()].map((run) => {
+    if (shutdown) this.#shutdown ??= Promise.withResolvers<void>();
+    const ended = Promise.all([...this.#open.values()].map((run) => {
       // A turn interrupt must leave the program's tool servers up for the next turn.
       if (run.begin.by && !shutdown) return;
       this.#control(run, { t: "signal", op: run.begin.op, name: "SIGKILL", seq: ++run.seq });
       return run.done.promise;
     }));
-    this.stopping = false;
+    if (this.#shutdown) {
+      if (!this.#online) this.#abandon();
+      await Promise.race([ended, this.#shutdown.promise]);
+    } else {
+      await ended;
+      if (!this.#shutdown) this.stopping = false;
+    }
   }
 
   #receive(m: Driverward, data: Uint8Array) {
@@ -193,11 +219,11 @@ export class Operations {
       if (!talk || m.length !== talk.at + talk.bytes.length) throw new Error("unexpected conversation length");
       this.#have = m.length;
       this.#talk = undefined;
-      talk.saved();
+      talk.saved.resolve();
       return;
     }
     if (m.t === "gated") {
-      this.#gates.get(m.n)?.(m);
+      this.#gates.get(m.n)?.resolve(m);
       this.#gates.delete(m.n);
       return;
     }
@@ -243,7 +269,9 @@ export class Operations {
         }
         this.#open.delete(op);
         this.#send({ t: "saved", op });
-        run.writing?.taken();
+        const write = run.writing;
+        run.writing = undefined;
+        write?.taken();
         run.done.resolve(m);
     }
   }

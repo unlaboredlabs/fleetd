@@ -39,6 +39,8 @@ class Service {
   stopped?: () => void;
   refused: string[] = [];
   end?: () => void;
+  disconnect?: () => void;
+  take?: () => void;
 
   constructor() {
     const [keeper, place] = link();
@@ -88,6 +90,9 @@ class Service {
                 send({ t: "end", op: m.op, ...end, output: [0, 0] });
               };
               break;
+            case "input":
+              this.take = () => send({ t: "taken", op: m.op, input: m.at + data.length, closed: m.last, seq: 0 });
+              break;
             case "signal":
               this.keeper.signal(m.op, m.name);
               break;
@@ -96,6 +101,7 @@ class Service {
       },
       closed() {},
     });
+    this.disconnect = service.close;
     host.connect(driver);
   }
 }
@@ -155,7 +161,7 @@ async function fixture(kind: Kind, service = new Service(), auth: "key" | "accou
       files: { private: home }, doors,
       program: { alive: () => alive, command(args) {
         argv = args;
-        return [process.execPath, join(import.meta.dir, "program-stand-in.ts"), home, file, thread];
+        return [process.execPath, join(import.meta.dir, "program-stand-in.ts"), home, file, thread, doors.model];
       } },
       command: { command() { throw new Error("unexpected hook lookup"); } },
     },
@@ -179,23 +185,28 @@ async function fixture(kind: Kind, service = new Service(), auth: "key" | "accou
   const seen = () => existsSync(join(home, "seen")) ? readFileSync(join(home, "seen"), "utf8") : "";
   const send = (text: string, mode: "boundary" | "plain" = "plain") => client.send({ Send: { text, run_id: crypto.randomUUID(), mode } });
   let closeShell: () => void;
-  const command = async () => {
+  const command = async (argv = ["bash", "-c", "ls"], input?: string) => {
     let output = "";
     const ended = Promise.withResolvers<number>();
-    const stream = shell({ exe: "/bin/bash", argv: ["bash", "-c", "ls"], cwd: "/work", env: {
+    const stream = shell({ exe: "/bin/bash", argv, cwd: "/work", env: {
       LANG: "C", CLAUDE_CODE_MESSAGING_TOKEN: "omitted", CLAUDE_CODE_MESSAGING_SOCKET: "/tmp/cc-socks/agent",
       HTTP_PROXY: "local", https_proxy: "local", NO_PROXY: "localhost", ANTHROPIC_API_KEY: "local", CLAUDE_CODE_OAUTH_TOKEN: "local", [codex.AUTH_ENV]: "local",
     } }, {
       out() {}, err(bytes) { output += Buffer.from(bytes); }, exit: ended.resolve,
     });
     closeShell = () => stream.closed();
+    if (input) {
+      const writing = stream.input(Buffer.from(input));
+      stream.end();
+      await writing;
+    }
     const code = await ended.promise;
     return { code, output };
   };
   const request = (body: object, key: string = local) => fetch("http://localhost/model?a=1", {
     unix: doors.model, method: "POST", headers: apiKey ? { "x-api-key": key } : { authorization: `Bearer ${key}`, "anthropic-beta": "account" }, body: JSON.stringify(body),
   });
-  return { service, dir, upstream, argv, events, client, request, seen, send, command, native, program, closeShell: () => closeShell() };
+  return { service, server, dir, upstream, argv, events, client, request, seen, send, command, native, program, closeShell: () => closeShell() };
 }
 
 for (const kind of ["claude", "codex"] as const) {
@@ -321,8 +332,7 @@ test("a conflicting edit prevents a command and reaches the program even when no
   await until(() => f.seen().includes("/work/two"));
   await until(() => f.service.order.includes("turn ended"));
   expect(f.service.order.filter(m => m === "turn ended")).toHaveLength(1);
-  expect(f.service.order.filter(m => m === "gate")).toHaveLength(2);
-  expect(f.service.order.filter(m => m === "talk")).toHaveLength(1);
+  expect(f.service.order.filter(m => m === "model")).toHaveLength(1);
   expect(f.service.conversation.toString()).toContain("/work/two");
 }, 15000);
 
@@ -343,20 +353,27 @@ test("the model's command is for placement only, including quotes inside Claude'
 test("the chat and model wait for the same edit gate, and a refused edit is reported once", async () => {
   const f = await fixture("claude");
   const statuses = () => f.events.filter(e => e.Item?.kind.type === "file_change").map(e => e.Item.status);
-  f.send("hold edit");
-  await until(() => statuses().length > 0);
   f.service.hold = true;
   f.service.refused.push("/work/a");
-  const pending = f.request({ messages: [] });
-  await until(() => !!f.service.through);
+  const run_id = crypto.randomUUID();
+  f.client.send({ Send: { text: "hold edit, try model", run_id, mode: "plain" } });
+  await until(() => !!f.service.through && statuses().length > 0);
   expect(statuses()).toEqual(["running"]);
   expect(f.service.order).not.toContain("model");
+  const first = f.service.through!;
+  first();
+  await until(() => f.service.through !== first);
+  expect(statuses()).toEqual(["running", "failed"]);
+  expect(f.service.order).not.toContain("talk");
+  expect(f.events.some(e => e.RunEnded)).toBe(false);
+  expect(f.service.refused).toEqual(["/work/a"]);
   f.service.hold = false;
   f.service.through!();
-  expect((await pending).status).toBe(409);
-  expect(statuses()).toEqual(["running", "failed"]);
-  await until(() => f.seen().includes("Read them again"));
-  expect(f.service.order).not.toContain("model");
+  await until(() => f.events.some(e => e.RunEnded));
+  expect(f.seen().match(/Read them again/g)).toHaveLength(1);
+  expect(f.service.order.filter(m => m === "model")).toHaveLength(1);
+  expect(f.service.order.filter(m => m === "turn ended")).toHaveLength(1);
+  expect(f.events.flatMap(e => e.RunEnded ?? [])).toMatchObject([{ run_id, outcome: { Completed: { text: "done" } } }]);
 }, 15000);
 
 test("restoring a private log never writes outside the program home or through a link left behind", async () => {
@@ -466,4 +483,62 @@ test("a multi-file patch fails as a whole when its second path is refused", asyn
   expect((await f.request({ input: [] })).status).toBe(409);
   await until(() => f.events.some(e => e.Item?.id === "patch"));
   expect(f.events.find(e => e.Item?.id === "patch")!.Item.status).toBe("failed");
+}, 15000);
+
+test("an interrupt leaves a conflict pending without restarting the run", async () => {
+  const f = await fixture("claude");
+  f.send("hold");
+  await until(() => f.seen().includes("hold"));
+  f.service.refused.push("/work/a");
+  f.client.send("Interrupt");
+  await until(() => f.events.some(e => e.RunEnded));
+  expect(f.events.find(e => e.RunEnded)!.RunEnded.outcome).toBe("Interrupted");
+  expect(f.seen()).not.toContain("Read them again");
+  expect(f.service.order).not.toContain("talk");
+}, 15000);
+
+test("a failed Codex turn before the first log leaves the host usable", async () => {
+  const f = await fixture("codex");
+  f.send("failure before log");
+  await until(() => f.events.some(e => e.RunEnded?.outcome.Failed));
+  expect(f.service.order).not.toContain("talk");
+  f.send("finish");
+  await until(() => f.service.order.includes("turn ended"));
+}, 15000);
+
+test("a thinking item does not make a model retry unsafe", async () => {
+  const f = await fixture("claude");
+  f.send("hold thinking retry");
+  await until(() => f.events.some(e => e.Item?.kind.toolName === "Thinking"));
+  const response = await f.request({ messages: [{ role: "user", content: JSON.stringify("hold thinking retry") }] });
+  expect(response.status).toBe(200);
+  await response.body?.cancel();
+}, 15000);
+
+test("shutdown with a disconnected tool server can still stop the host", async () => {
+  const f = await fixture("claude");
+  f.send("hold");
+  await until(() => f.seen().includes("hold"));
+  void f.command(["/bin/sh", "-c", 'exec "$@"', "tool-server", "test-tools"]);
+  await until(() => !!f.service.end);
+  f.service.disconnect!();
+  f.server.stop();
+  await f.server.done;
+  expect(f.events.some(e => e.Exited)).toBe(true);
+  expect(f.service.order).not.toContain("saved");
+}, 10000);
+
+test("EOF waits for stdin even when both arrive before the command starts", async () => {
+  const f = await fixture("claude");
+  const command = f.command(["bash", "-c", "cat"], "data");
+  await until(() => !!f.service.take);
+  const first = f.service.take!;
+  expect(f.service.order.filter(m => m === "input")).toHaveLength(1);
+  first();
+  await until(() => f.service.take !== first);
+  f.service.take!();
+  f.service.place.running(f.service.place.ran[0]!).exit(0);
+  f.service.end!();
+  expect((await command).code).toBe(0);
+  expect(f.service.order.filter(m => m === "input")).toHaveLength(2);
 }, 15000);

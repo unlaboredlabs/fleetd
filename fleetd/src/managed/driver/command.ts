@@ -87,9 +87,15 @@ export function handler(box: Box, program: Program, ops: Operations, refused: (p
       if (end.result.how === "not run") refused(end.refused ?? []);
       if (!closed) finish(answer, end);
     });
+    // EOF can arrive while a hook lookup or the last input acknowledgement is pending.
+    let writes = Promise.resolve();
+    const write = (bytes: Uint8Array, last = false) => writes = writes.then(async () => {
+      const pipe = await begun;
+      if (pipe) await pipe.write(bytes, last);
+    });
     return {
-      async input(bytes) { const pipe = await begun; if (pipe) await pipe.write(bytes); },
-      async end() { const pipe = await begun; if (pipe) await pipe.write(new Uint8Array(), true); },
+      input: bytes => write(bytes),
+      end: () => write(new Uint8Array(), true),
       async signal(number) {
         const name = Object.entries(constants.signals).find(([, n]) => n === number)?.[0];
         const pipe = await begun;

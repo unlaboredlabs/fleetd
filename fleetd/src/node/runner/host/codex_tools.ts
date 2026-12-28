@@ -65,7 +65,7 @@ function shellDecision(cmd: string, policy: Policy) {
   return any(policy.ask) || (policy.approval && !allowed) ? "ask" : "accept";
 }
 
-function files(item: Wire): Call[] {
+export function files(item: Wire): Call[] {
   const calls: Call[] = [];
   for (const change of item.changes ?? []) {
     for (const path of [change.path, change.kind?.move_path]) {
@@ -86,9 +86,7 @@ function describe(item: Wire): { name: string; title: string; kind: ItemKind; in
       const changes = files(item);
       const first = changes[0];
       if (!first) return;
-      const paths = changes.map(c => c.summary);
-      return { name: first.toolName, title: paths.join(", "), input: first.input,
-        kind: { type: "file_change", toolName: first.toolName, path: first.summary, ...(paths.length > 1 ? { paths } : {}) } };
+      return { name: first.toolName, title: changes.map((c) => c.summary).join(", "), input: first.input, kind: { type: "file_change", toolName: first.toolName, path: first.summary } };
     }
     case "mcpToolCall": {
       // Older hubs label actions from the title, not the structured tool name.

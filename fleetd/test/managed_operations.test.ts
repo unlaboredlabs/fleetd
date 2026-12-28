@@ -109,3 +109,29 @@ test("interrupting a turn leaves its tool server open until shutdown", async () 
   service.send({ t: "end", op, output: [0, 0], result: { how: "signal", signal: "SIGKILL" } });
   await shutdown;
 });
+
+test("a command exiting during input accepts a late EOF", async () => {
+  const ops = new Operations();
+  const service = connect(ops);
+  service.send({ t: "ready", holder: 1, length: 0 });
+  const pipe = ops.begin(shell, () => {});
+  const start = service.sent.at(-1)!;
+  if (start.t !== "begin") throw new Error("no command");
+  const { op } = start;
+  const input = pipe.write(Buffer.from("data"));
+  service.send({ t: "end", op, output: [0, 0], result: { how: "exit", code: 0 } });
+  await input;
+  await pipe.write(new Uint8Array(), true);
+  expect((await pipe.end).result).toEqual({ how: "exit", code: 0 });
+});
+
+test("shutdown stops waiting for a command if the service disconnects during the stop", async () => {
+  const ops = new Operations();
+  const service = connect(ops);
+  service.send({ t: "ready", holder: 1, length: 0 });
+  ops.begin(shell, () => {});
+  const shutdown = ops.stop(true);
+  service.close();
+  await shutdown;
+  expect(service.sent.some(m => m.t === "saved")).toBe(false);
+});

@@ -332,47 +332,30 @@ export async function startSession(program: string, given: string[], sessionId: 
     : spec
       ? acpDriver(sessionId, spec, monitors.sockPath, env, opencode)
       : claudeDriver(mapper ?? new StreamMapper(sessionId, classify, warn, ...coldStart(env, args, process.cwd()), args.includes("--resume")));
-  live = await startHostProgram({
-    program, args, sessionId, marker, driver, monitors, cwd, onEvent,
+  const child = spawn(program, args, {
     env: { ...env, [SESSION_MARKER]: marker, [MONITOR_SOCK_ENV]: monitors.sockPath },
-    cleanup: () => { monitors.stop(); relay?.stop(); },
-  });
-  // Only a local Claude session gets the hook that reads the host's memory note.
-  return live.handle(!codex && !spec && env.IS_SANDBOX !== "1");
-}
-
-/** The stdio session, including its event mapping and shutdown, with the program and protocol already chosen.
- * When commands run elsewhere there is no local Monitor socket or local git work to do. */
-export async function startHostProgram(o: {
-  program: string;
-  args: string[];
-  sessionId: string;
-  marker: string;
-  driver: Driver;
-  monitors?: HostMonitors;
-  cwd: string;
-  env: Record<string, string | undefined>;
-  onEvent(event: RunnerEvent): void;
-  cleanup?(): void;
-}) {
-  const child = spawn(o.program, o.args, {
-    env: o.env,
     stdio: ["pipe", "pipe", "pipe"],
     // A group of its own, so the ladder signals the agent's whole group and never the host's.
     detached: true,
   });
-  if (o.cleanup) child.once("exit", o.cleanup);
+  child.once("exit", () => {
+    monitors.stop();
+    relay?.stop();
+  });
   await new Promise<void>((resolve, reject) => {
     child.once("spawn", resolve);
     child.once("error", (error) => {
-      o.cleanup?.();
+      monitors.stop();
+      relay?.stop();
       reject(error);
     });
   });
-  return new Live(o.sessionId, child, o.marker, o.driver, o.monitors, o.cwd, o.env, o.onEvent);
+  live = new Live(sessionId, child, marker, driver, monitors, cwd, env, onEvent);
+  // Only a local Claude session gets the hook that reads the host's memory note.
+  return live.handle(!codex && !spec && env.IS_SANDBOX !== "1");
 }
 
-class Live {
+export class Live {
   readonly pid: number;
   #phase: Phase = "running";
   #timer: ReturnType<typeof setTimeout> | undefined;
@@ -419,7 +402,7 @@ class Live {
     readonly child: ChildProcess,
     readonly marker: string,
     readonly mapper: Driver,
-    readonly monitors: HostMonitors | undefined,
+    readonly monitors: Pick<HostMonitors, "stop" | "hasActive" | "arm">,
     readonly cwd: string,
     env: Record<string, string | undefined>,
     readonly onEvent: (event: RunnerEvent) => void,
@@ -428,7 +411,7 @@ class Live {
     this.#allowed = sessionCgroups(new Set([sessionId]));
     this.#nodeSocket = env.FLEETD_THREAD_ID === sessionId ? env.FLEETD_NODE_SOCK : undefined;
     this.#taskMonitors = env.FLEETD_TASK_MONITORS === "1";
-    this.#writer = !!monitors && isWriterSession(cwd, env);
+    this.#writer = isWriterSession(cwd, env);
     this.#sessionStartHead = this.#writer ? gitHead(cwd) : undefined;
     track(this.pid);
     child.on("error", (e) => warn(`claude: ${e.message}`));
@@ -571,7 +554,7 @@ class Live {
   }
 
   #close(): void {
-    this.monitors?.stop();
+    this.monitors.stop();
     this.#eventsOpen = false;
     this.#queue = [];
     this.#pendingDelta = undefined;
@@ -589,7 +572,7 @@ class Live {
   }
 
   #shutdown(grace: number): void {
-    this.monitors?.stop();
+    this.monitors.stop();
     if (this.#phase !== "running") return;
     if (this.mapper.hasOpenRun() || this.mapper.summarizing?.()) for (const line of this.mapper.interrupt()) this.#write(line);
     this.mapper.stopping();
@@ -671,7 +654,7 @@ class Live {
       if (item.kind.type === "tool") {
         if (item.kind.toolName === "mcp__fleetd__ask_lead" || item.kind.toolName === "ask_lead") {
           this.#askedLeadInRun = true;
-        } else if (item.kind.toolName === "mcp__fleetd__monitor" && this.monitors && !this.monitors.hasActive()) {
+        } else if (item.kind.toolName === "mcp__fleetd__monitor" && !this.monitors.hasActive()) {
           // A fast command can exit (WatchEnded "*") before the agent reports the call completed. The node
           // records the watch on this item, so close it after the item too or a restart reports a lost Monitor.
           this.#queue.push({ WatchEnded: { tool_use_id: item.id } });
@@ -725,7 +708,7 @@ class Live {
     for (const [id, until] of this.#claudeWatches) {
       if (until <= nowMs) this.#claudeWatches.delete(id);
     }
-    return this.#pendingWakes.size > 0 || this.#endedDetached.length > 0 || this.monitors?.hasActive() || this.#claudeWatches.size > 0;
+    return this.#pendingWakes.size > 0 || this.#endedDetached.length > 0 || this.monitors.hasActive() || this.#claudeWatches.size > 0;
   }
 
   /** One wake for every background process that ended since the last. */
@@ -783,7 +766,7 @@ class Live {
     const askedLead = this.#askedLeadInRun;
     this.#askedLeadInRun = false;
 
-    if (!this.monitors || this.#phase !== "running" || !completed || untold > 0 || this.mapper.hasOpenRun()) {
+    if (this.#phase !== "running" || !completed || untold > 0 || this.mapper.hasOpenRun()) {
       this.#queue.push(event);
       return;
     }

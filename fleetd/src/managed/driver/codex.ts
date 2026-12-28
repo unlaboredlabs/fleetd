@@ -1,5 +1,7 @@
 import { AUTH_ENV, TESTED, SPEC_ENV, type CodexSpec } from "../../node/runner/codex_spec.ts";
 import { CodexDriver } from "../../node/runner/host/codex.ts";
+import { files } from "../../node/runner/host/codex_tools.ts";
+import type { Now } from "../../node/runner/host/mapper.ts";
 import { jsonLines } from "./conversation.ts";
 import { type Program, shell, type Start } from "./program.ts";
 
@@ -15,7 +17,21 @@ export const codex = {
 function codexApp(options: Start, _attachments: string, modelUrl: string): Program {
   const { sessionId, cwd } = options;
   let thread: string | undefined;
+  const paths = new WeakMap<object, string[]>();
+  // The host shows the first path in chat. Keep the rest privately for the edit gate.
+  class ManagedCodex extends CodexDriver {
+    override line(raw: string, now: Now) {
+      const out = super.line(raw, now);
+      for (const e of out?.events ?? []) {
+        if (!("Item" in e) || e.Item.kind.type !== "file_change") continue;
+        const item = JSON.parse(raw).params?.item;
+        if (item?.changes?.length) paths.set(e.Item.kind, files(item).map(c => c.summary));
+      }
+      return out;
+    }
+  }
   return {
+    paths,
     conversation: jsonLines({
       accepts: (name) => rollout.test(name),
       async file(home) {
@@ -46,7 +62,7 @@ function codexApp(options: Start, _attachments: string, modelUrl: string): Progr
       return {
         args: options.args, env,
         signIn: env[AUTH_ENV] ? { header: "authorization", value: `Bearer ${env[AUTH_ENV]}` } : undefined,
-        driver: new CodexDriver(spec, thread, (id) => { thread = id; }, sessionId),
+        driver: new ManagedCodex(spec, thread, (id) => { thread = id; }, sessionId),
       };
     },
     command(argv) {

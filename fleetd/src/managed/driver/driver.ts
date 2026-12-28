@@ -2,7 +2,8 @@ import { under } from "../../shared/managed/files.ts";
 import { relative, resolve } from "node:path";
 import { zstdDecompressSync } from "node:zlib";
 import { BOUNDS, Server, serveSession } from "../../node/runner/host/serve.ts";
-import { type Session, startHostProgram } from "../../node/runner/host/session.ts";
+import { spawn } from "node:child_process";
+import { Live, type Session } from "../../node/runner/host/session.ts";
 import type { RunnerEvent, SessionCommand } from "../../node/runner/host/events.ts";
 import { type Box, handler, type Handle } from "./command.ts";
 import { modelDoor } from "./model.ts";
@@ -29,6 +30,8 @@ export class ProgramHost {
   #server?: Server;
   #notice?: string;
   #warning?: string;
+  #retry?: string;
+  #closing = false;
   #commands = Promise.resolve();
   #gone = false;
   #tools = 0;
@@ -71,14 +74,27 @@ export class ProgramHost {
     const marker = crypto.randomUUID();
     try {
       commands = serveCommands(box.doors.commands, handler(box, program, this.#ops, paths => this.#mark(paths)));
-      const live = await startHostProgram({
-        program: executable, args, marker, sessionId: start.sessionId, driver, cwd: dir, env,
-        onEvent: (e) => this.#event(e), cleanup,
+      const child = spawn(executable, args, { env, stdio: ["pipe", "pipe", "pipe"], detached: true });
+      child.once("exit", cleanup);
+      await new Promise<void>((resolve, reject) => {
+        child.once("spawn", resolve);
+        child.once("error", reject);
       });
+      // Watches and writer checks belong to the command side. No local jobs to discover or stop.
+      const live = new Live(start.sessionId, child, marker, driver, {
+        stop() {}, hasActive: () => true, arm: () => ({ ok: false, error: "Monitors run on the command side." }),
+      }, dir, {}, e => this.#event(e));
       const session = this.#session = live.handle(false);
       const server = this.#server = new Server(BOUNDS);
       serveSession(server, dir, { ...session, command: (cmd) => {
-        this.#commands = this.#commands.then(() => this.#command(session, cmd));
+        if (this.#closing) return;
+        // Shutdown must also reach the child if an interrupt is waiting on a lost link.
+        if (cmd !== "Interrupt" && "Shutdown" in cmd) {
+          this.#closing = true;
+          void this.#ops.stop(true).then(() => session.command(cmd), () => session.command(cmd));
+          return;
+        }
+        this.#commands = this.#commands.then(() => this.#command(session, cmd)).catch(() => server.stop());
       } }, marker);
       return server;
     } catch (e) {
@@ -90,8 +106,11 @@ export class ProgramHost {
   }
 
   async #command(session: Session, cmd: SessionCommand) {
-    if (cmd === "Interrupt" || "Shutdown" in cmd || ("Send" in cmd && cmd.Send.mode === "now")) {
-      await this.#ops.stop(cmd !== "Interrupt" && "Shutdown" in cmd);
+    if (this.#closing) return;
+    if (cmd === "Interrupt" || ("Send" in cmd && cmd.Send.mode === "now")) {
+      this.#retry = undefined;
+      await this.#ops.stop(false);
+      if (this.#closing) return;
     }
     if (typeof cmd === "object" && "Send" in cmd && this.#notice) {
       cmd = { Send: { ...cmd.Send, text: this.#notice + "\n\n" + cmd.Send.text } };
@@ -109,7 +128,8 @@ export class ProgramHost {
 
   #event(e: RunnerEvent) {
     void this.#ordered(async () => {
-      if ("Item" in e && ["file_change", "tool"].includes(e.Item.kind.type)) this.#tools++;
+      if ("Item" in e && (e.Item.kind.type === "file_change" ||
+        (e.Item.kind.type === "tool" && e.Item.kind.toolName !== "Thinking"))) this.#tools++;
       if ("Item" in e && e.Item.kind.type === "file_change" && e.Item.status === "completed") {
         this.#edits.push(e);
         return;
@@ -118,11 +138,20 @@ export class ProgramHost {
       // A steer takes over an existing turn. A queued send can be withdrawn without ever starting.
       if ("RunEnded" in e && e.RunEnded.run_id === this.#active &&
         !(typeof e.RunEnded.outcome === "object" && "Superseded" in e.RunEnded.outcome)) {
+        const { run_id, outcome, exited } = e.RunEnded;
         this.#active = undefined;
-        // A crash leaves the previous checkpoint and the work since it for recovery. Never commit
-        // the program's unfinished answer as a completed conversation.
-        if (e.RunEnded.exited) {
-          this.#publish((await this.#ops.gate()).refused);
+        // A conflict denied the model request. Wait for the program to end that attempt
+        // before continuing the same run with the warning. Never restart an interrupted run.
+        const retry = this.#retry === run_id;
+        this.#retry = undefined;
+        if (retry && this.#warning && !exited && !this.#closing && outcome !== "Interrupted") {
+          this.#session!.command({ Send: { run_id, mode: "boundary", text: this.#warning } });
+          return;
+        }
+        if (exited || outcome === "Interrupted" || !("Completed" in outcome)) {
+          // A failure can precede even the first log line. Keep the last complete checkpoint.
+          this.#warning = undefined;
+          if (!this.#closing || this.#edits.length) this.#publish((await this.#ops.gate()).refused);
         } else {
           try {
             if (!await this.#checkpoint(undefined, e.RunEnded.run_id)) return;
@@ -142,7 +171,7 @@ export class ProgramHost {
     for (const e of this.#edits) {
       const { kind } = e.Item;
       if (kind.type !== "file_change") continue;
-      const paths = kind.paths ?? [kind.path];
+      const paths = this.options.program.paths?.get(kind) ?? [kind.path];
       if (refused.includes("/") || paths.some(path => under(resolve(this.options.start.cwd, path), refused))) e.Item.status = "failed";
     }
   }
@@ -164,13 +193,16 @@ export class ProgramHost {
       ].filter(Boolean).join("\n");
       // A talk acknowledges these paths. Leave them pending in the record until the program
       // has had the warning, so a crash here delivers it to the replacement too.
+      if (this.#warning === text && end !== undefined) throw new Error("conflict warning never reached the model");
       if (this.#warning !== text) {
         this.#warning = text;
-        this.#session!.command({ Send: { run_id: end ?? crypto.randomUUID(), mode: "boundary", text } });
+        if (end !== undefined) this.#session!.command({ Send: { run_id: end, mode: "boundary", text } });
+        else this.#retry = this.#active;
         return false;
       }
     }
     await save(end !== undefined);
+    this.#retry = undefined;
     this.#warning = undefined;
     return true;
   }
