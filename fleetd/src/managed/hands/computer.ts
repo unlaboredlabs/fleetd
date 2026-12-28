@@ -1,0 +1,240 @@
+// `fleetd managed-commands --disk <name> --work <folder>`: a `Place` on an agent's own computer, in a process of its own.
+// The service calls it after every start, wake and cut of the computer, always the same way, and gets one line:
+//
+//   0  {"port": n, "key": "…"}  It runs, and is on this port of the loopback. What dials it sends the key and a line
+//                               end, and then the link's bytes go both ways. A newer link takes the older one's place.
+//   3  {"lost": "…"}            This disk can't be used under its name again: the service goes on with another.
+//   1  {"error": "…"}           It didn't come up, or not yet: the same call may be made again.
+//   2                           Called wrongly.
+//
+// One process runs on a computer, for one disk, and until the computer ends. The call that finds it for its disk
+// changes nothing; one for another disk stops it first. It is in a cgroup of its own, out of its caller's, so it lives
+// past the call, and whether it runs is that cgroup's to say: no pid is kept that could be another's by now.
+//
+// It is root's, for the cgroups, and keeps what is its own where the commands' user can't write. The commands run as
+// the user whose the work folder is.
+import { timingSafeEqual } from "node:crypto";
+import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer, type Socket } from "node:net";
+import { dirname, join } from "node:path";
+import { concat } from "../../shared/bytes.ts";
+import { ID } from "../../shared/managed/wire.ts";
+import { tryLock } from "../../node/flock.ts";
+import { Leaf } from "./leaf.ts";
+import { Place } from "./place.ts";
+import { type Launch, launchHere } from "./run.ts";
+import { onSocket } from "./socket.ts";
+import { Lost } from "./state.ts";
+
+/** What differs between a computer and a test. */
+export type Parts = {
+  /** What starts this program again, up to its arguments. */
+  self: string[];
+  /** Its cgroup, made here. */
+  cgroup: string;
+  /** Where it keeps its things, on the mount of the work folder. */
+  dir: (work: string) => string;
+  /** Whether it needs root, and its commands another user. */
+  root: boolean;
+};
+
+const CGROUPS = "/sys/fs/cgroup";
+export const computer = (self: string[]): Parts => ({ self, cgroup: join(CGROUPS, "fleetd-commands"), dir: (work) => join(mountOf(work, readFileSync("/proc/self/mountinfo", "utf8")), ".fleetd-commands"), root: true });
+
+/** The image's own variables, which every command on a computer has. */
+const IMAGE_ENV = "/etc/fleetd/guest.env";
+/** The service gives a call 20 s, but can't end one that is root's: it ends by itself before. */
+const CALL_MS = 15_000;
+const STOP_MS = 8_000;
+const KEY_MS = 10_000;
+/** One watch for each folder, and one notice for each change until it is read. */
+const NOTICES = { max_user_watches: 524_288, max_queued_events: 65_536 };
+
+type Line = { port: number; key: string } | { lost: string } | { error: string };
+/** What the process says of itself, once it knows. */
+type Said = { disk: string; work: string; line: Line };
+
+export async function main(argv: string[], parts: Parts): Promise<number> {
+  const keep = argv[0] === "keep";
+  const [a, disk = "", b, work = "", ...more] = keep ? argv.slice(1) : argv;
+  if (a !== "--disk" || b !== "--work" || more.length || !ID.test(disk) || !work.startsWith("/")) {
+    console.error("usage: fleetd managed-commands --disk <name> --work <folder>");
+    return 2;
+  }
+  if (parts.root && process.getuid?.() !== 0) return asRoot([...parts.self, ...argv]);
+  let line: Line;
+  try {
+    const real = realpathSync(work);
+    const dir = parts.dir(real);
+    if (keep) return await run(disk, work, real, dir, parts);
+    line = await call(disk, work, dir, parts);
+  } catch (e) {
+    line = { error: (e as Error).message };
+  }
+  console.log(JSON.stringify(line));
+  return "port" in line ? 0 : "lost" in line ? 3 : 1;
+}
+
+/** The same call through sudo, which a computer's user has. What sudo itself says is told only when the call says nothing. */
+async function asRoot(argv: string[]): Promise<number> {
+  const child = Bun.spawn(["sudo", "-n", ...argv], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const [out, err] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()]);
+  process.stdout.write(out || `${JSON.stringify({ error: err.trim() || "sudo said nothing" })}\n`);
+  return out ? await child.exited : 1;
+}
+
+/** The mount that the folder is on: files are moved into it whole, which only works within one. */
+export function mountOf(folder: string, mountinfo: string): string {
+  let mount = "/";
+  for (const line of mountinfo.trim().split("\n")) {
+    const at = line.split(" ")[4]!.replace(/\\([0-7]{3})/g, (_, code: string) => String.fromCharCode(Number.parseInt(code, 8)));
+    if (at === folder) throw new Error(`${folder} is a mount of its own`);
+    if (at.length > mount.length && folder.startsWith(`${at}/`)) mount = at;
+  }
+  return mount;
+}
+
+// ---- The call
+
+async function call(disk: string, work: string, dir: string, parts: Parts): Promise<Line> {
+  const until = Date.now() + CALL_MS;
+  // Commands may go through it to their whole outputs, and see nothing else of it.
+  mkdirSync(dir, { recursive: true });
+  chmodSync(dir, 0o711);
+  // One call at a time. The lock is this process's, and goes with it.
+  const lock = openSync(join(dir, "lock"), "a", 0o600);
+  try {
+    while (!tryLock(lock)) {
+      if (Date.now() > until) throw new Error("another call is still at it");
+      await Bun.sleep(20);
+    }
+    for (const at of [dirname(parts.cgroup), parts.cgroup]) {
+      mkdirSync(at, { recursive: true });
+      const children = join(at, "cgroup.subtree_control");
+      if (!readFileSync(children, "utf8").split(/\s/).includes("memory")) writeFileSync(children, "+memory");
+    }
+    const helper = new Leaf(parts.cgroup, "helper");
+    const said = join(dir, "said");
+    const has = (): Said | undefined => {
+      try {
+        return JSON.parse(readFileSync(said, "utf8")) as Said;
+      } catch {
+        return undefined;
+      }
+    };
+    /** What it says, for as long as it runs and this call may take. */
+    const hear = async (): Promise<Said | undefined> => {
+      for (;;) {
+        const runs = helper.running();
+        const now = has();
+        if (now || !runs) return now;
+        if (Date.now() > until) throw new Error("it is still reading the work folder");
+        await Bun.sleep(20);
+      }
+    };
+    if (helper.running()) {
+      const now = await hear();
+      if (now?.disk === disk && now.work === work && "port" in now.line && helper.running()) return now.line;
+      helper.signal("SIGTERM");
+      if (!(await helper.empty(STOP_MS))) helper.signal("SIGKILL");
+      if (!(await helper.empty(STOP_MS))) throw new Error("the one before can't be stopped");
+    }
+    helper.remove();
+    rmSync(said, { force: true });
+    helper.make();
+    const log = openSync(join(dir, "log"), "w", 0o600);
+    // It is in its cgroup before it is this program: from then on that is what says whether it runs.
+    const child = Bun.spawn(["/bin/sh", "-c", 'echo 0 > "$0/cgroup.procs" && echo in && exec "$@" >&2', helper.dir, ...parts.self, "keep", "--disk", disk, "--work", work], { cwd: "/", stdin: "ignore", stdout: "pipe", stderr: log, detached: true });
+    closeSync(log);
+    const started = await new Response(child.stdout).text();
+    // Only now: this process waits for nothing that is let go of, and would end here without a word.
+    child.unref();
+    if (!started) throw new Error(`it can't be started in ${helper.dir}`);
+    const now = await hear();
+    return now?.line ?? { error: `it ended at once: ${readFileSync(join(dir, "log"), "utf8").slice(-1_000)}` };
+  } finally {
+    closeSync(lock);
+  }
+}
+
+// ---- The process that stays
+
+async function run(disk: string, work: string, real: string, dir: string, parts: Parts): Promise<number> {
+  process.umask(0o022);
+  const say = (line: Line) => {
+    const file = join(dir, "said");
+    writeFileSync(`${file}.new`, JSON.stringify({ disk, work, line } satisfies Said), { mode: 0o600 });
+    renameSync(`${file}.new`, file);
+  };
+  // One that a call started and didn't live to see may still be on its way in: the first of two stays.
+  if (!tryLock(openSync(join(dir, "running"), "a", 0o600))) return 0;
+  try {
+    const commands = join(parts.cgroup, "run");
+    mkdirSync(commands, { recursive: true });
+    writeFileSync(join(commands, "cgroup.subtree_control"), "+memory");
+    if (parts.root) {
+      for (const [name, least] of Object.entries(NOTICES)) {
+        const file = join("/proc/sys/fs/inotify", name);
+        if (Number(readFileSync(file, "utf8")) < least) writeFileSync(file, String(least));
+      }
+    }
+    const own = join(dir, "disks", disk);
+    mkdirSync(own, { recursive: true, mode: 0o700 });
+    const output = join(dir, "output");
+    const { uid, gid } = statSync(real);
+    const place = await Place.open({
+      disk,
+      state: join(own, "state"),
+      files: [{ path: work, dir: real }],
+      cgroup: commands,
+      output: { path: output, dir: output },
+      // Here everything comes back.
+      returnBytes: Number.POSITIVE_INFINITY,
+      ...(parts.root ? { owner: { uid, gid }, launch: as(uid, gid) } : {}),
+    });
+    const key = Buffer.from(crypto.randomUUID());
+    const server = createServer((socket) => greet(socket, key, place));
+    // The disk is good for the next one only when it is closed.
+    const stop = () => {
+      server.close();
+      void place.close().finally(() => process.exit(0));
+    };
+    process.once("SIGTERM", stop).once("SIGINT", stop);
+    await new Promise<void>((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+    say({ port: (server.address() as { port: number }).port, key: key.toString() });
+    return await new Promise<number>(() => {});
+  } catch (e) {
+    console.error(e);
+    say(e instanceof Lost ? { lost: e.message } : { error: (e as Error).message });
+    return 1;
+  }
+}
+
+/** Hands on a connection that begins with the key. Every other one is closed, without a word. */
+function greet(socket: Socket, key: Buffer, place: Place): void {
+  let head = new Uint8Array(0) as Uint8Array;
+  const late = setTimeout(() => socket.destroy(), KEY_MS);
+  const read = (chunk: Uint8Array) => {
+    head = concat(head, chunk);
+    const end = head.indexOf(10);
+    if (end < 0 && head.length <= key.length) return;
+    clearTimeout(late);
+    socket.off("data", read);
+    if (end !== key.length || !timingSafeEqual(head.subarray(0, end), key)) return void socket.destroy();
+    place.join(onSocket(socket, head.subarray(end + 1)));
+  };
+  socket.setNoDelay(true);
+  socket.on("error", () => {}).on("close", () => clearTimeout(late)).on("data", read);
+}
+
+/** As a user, with the image's variables, which stand over those the command came with as in any session here. What is root's until then is found by its
+ * full path, never on the command's own. */
+function as(uid: number, gid: number): Launch {
+  let text = "";
+  try {
+    text = readFileSync(IMAGE_ENV, "utf8");
+  } catch {}
+  const image = Object.fromEntries([...text.matchAll(/^([A-Za-z_]\w*)=(.*)$/gm)].map(([, name, value]) => [name, value]));
+  return ({ argv, env, cwd, tty }, leaf) =>
+    launchHere({ argv: [...(tty ? ["/usr/bin/setsid", "-c"] : []), "/usr/bin/setpriv", `--reuid=${uid}`, `--regid=${gid}`, "--init-groups", "--", ...argv], env: { ...env, ...image }, cwd, tty: false }, leaf);
+}
