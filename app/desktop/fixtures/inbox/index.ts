@@ -96,12 +96,12 @@ const inbox = (base: Fixture, name: string, note: string, said: readonly Said[],
   const items = drafts.flatMap((d, i): JsonObject[] => {
     const m = messages[i];
     if (m === undefined) return [];
-    const id = m["messageId"] ?? "";
+    const { messageId: id } = m as { messageId: string };
     if (d.item !== undefined) return [{ id, at: m["createdAt"] ?? "", kind: "card", text: "Allow this command?", messageId: id, message: m }];
     if (d.asks === undefined) return [];
     const { job, failed } = obj(d.parts?.[1]);
     return [{
-      id: `${String(id as string)}.1`,
+      id: `${id}.1`,
       at: m["createdAt"] ?? "",
       kind: "question",
       text: d.asks.question,

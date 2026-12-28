@@ -126,7 +126,7 @@
 .slot {
   --gutter: calc(var(--sidebar-w) - 100%);
   display: grid;
-  grid-template-rows: 1fr;
+  grid-template: 1fr / minmax(0, 1fr);
   padding-inline: max(var(--space-2), var(--gutter)) max(0px, var(--space-2) - var(--gutter));
 }
 .slot[data-phase="in"] {
@@ -234,6 +234,10 @@
   margin-inline-end: -1px;
   border-radius: 50%;
   background: var(--danger-fill, var(--danger));
+}
+/* Answered, it stays as a mark without its colour: taking it away would move the words beside it. */
+.dot[data-done] {
+  background: var(--faint);
 }
 .top:has(> .words) > .dot {
   align-self: flex-start;
@@ -386,6 +390,7 @@
 }
 /* As high as the answer that takes their place, so nothing around it moves. */
 .answers > button {
+  height: auto;
   min-height: 32px;
   padding-block: 5px;
   line-height: 20px;
@@ -468,6 +473,20 @@
 }
 .last {
   padding-bottom: var(--space-1);
+}
+/* Under what brings its own buttons (an approval, a screen): Dismiss, or that it was. */
+.aside {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 32px;
+  color: var(--quiet);
+  font-size: var(--text-md);
+  line-height: 20px;
+}
+/* Its words start where the card above does. */
+.aside > [data-answers] {
+  margin-inline-start: calc(-1 * var(--space-3) - 3px);
 }
 /* In the title while something is open (ChatScreen): back to the chat. */
 svg[data-inbox-back] {

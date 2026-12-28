@@ -12,7 +12,8 @@ import { prepareRows, type RowsInput } from "../chat/model";
 import { ScreenCard } from "../chat/ScreenCard";
 import { InlineChatItem } from "../inline";
 import { ProjectAvatar } from "../projects/ProjectAvatar";
-import { Card, YES_NO, type CardState } from "./Card";
+import { useSessions } from "../sessions/hub";
+import { Aside, Card, YES_NO, type CardState } from "./Card";
 import { askKey, type Entry, type Inbox } from "./inbox";
 import { focusBox } from "./keys";
 import type { InboxView } from "./on";
@@ -61,10 +62,14 @@ function Item({ inbox, entry, input, actions, active }: { inbox: Inbox; entry: E
     () => (messageId === undefined ? [] : about(here ? input.items : (page?.messages.map(pageItem) ?? []), messageId, item.text, others)),
     [here, input, page, messageId, item.text, others],
   );
+  // An approval and a screen are drawn as the chat draws them, last.
+  const card = item.kind === "card" ? (items.find((i) => i.id === messageId)?.message?.item ?? item.message?.item) : undefined;
+  const screen = useSessions(project).find((x) => x.id === item.sessionId)?.id;
+  const own = card !== undefined || screen !== undefined;
   const only = askKey(messageId ?? "", item.part);
   const rows = useMemo(
-    () => prepareRows(undefined, { items, hasOlder: false, loadingOlder: false, me: input.me, names: input.names, nowMs: input.nowMs }).rows.filter((r) => r.kind !== "top" && r.kind !== "wake" && r.kind !== "starters"),
-    [items, input.me, input.names, input.nowMs],
+    () => prepareRows(undefined, { items: own ? items.filter((i) => i.id !== messageId) : items, hasOlder: false, loadingOlder: false, me: input.me, names: input.names, nowMs: input.nowMs }).rows.filter((r) => r.kind !== "top" && r.kind !== "wake" && r.kind !== "starters"),
+    [items, own, messageId, input.me, input.names, input.nowMs],
   );
   const inside = useMemo((): BubbleActions => ({ ...actions, inbox: { only }, reply: focusBox, shown: undefined }), [actions, only]);
   const block = items.find((i) => i.id === messageId)?.message?.parts?.[item.part ?? 0]?.block;
@@ -97,19 +102,30 @@ function Item({ inbox, entry, input, actions, active }: { inbox: Inbox; entry: E
             {rows.map((r) => (
               <RowView key={r.key} row={r} project={project} mineLatest={false} enter={undefined} active={active} onLoadOlder={none} onLoadNewer={none} />
             ))}
+            {card === undefined && screen === undefined ? null : (
+              <div data-own="">
+                {card === undefined ? null : (
+                  <div className={v.message}>
+                    <InlineChatItem item={card} face={bot === undefined ? null : <ProjectAvatar project={bot} size={20} />} />
+                  </div>
+                )}
+                {screen === undefined ? null : <ScreenCard project={project} sessionId={screen} />}
+              </div>
+            )}
             <div className={cx(v.message, s.last)}>
-              {item.kind === "card" && item.message?.item !== undefined ? <InlineChatItem item={item.message.item} face={bot === undefined ? null : <ProjectAvatar project={bot} size={20} />} /> : null}
-              <Card
-                inbox={inbox}
-                id={entry.id}
-                project={project}
-                question={item.text}
-                options={ask ? (item.options ?? (block?.kind === "ask" ? (block.options ?? YES_NO) : [])) : []}
-                state={state}
-                failed={entry.failed}
-              >
-                {item.kind === "screen" && item.sessionId !== undefined ? <ScreenCard project={project} sessionId={item.sessionId} /> : null}
-              </Card>
+              {own ? (
+                <Aside inbox={inbox} id={entry.id} state={state} />
+              ) : (
+                <Card
+                  inbox={inbox}
+                  id={entry.id}
+                  project={project}
+                  question={item.text}
+                  options={ask ? (item.options ?? (block?.kind === "ask" ? (block.options ?? YES_NO) : [])) : []}
+                  state={state}
+                  failed={entry.failed}
+                />
+              )}
             </div>
           </div>
         </BubbleActionsContext.Provider>

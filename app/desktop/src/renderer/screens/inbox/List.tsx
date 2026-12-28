@@ -121,7 +121,7 @@ function Row({ inbox, entry, phase, current, over }: { inbox: Inbox; entry: Entr
       Undo
     </button>
   ) : null;
-  const dot = waits && entry.failed === true ? <span className={s.dot} role="img" aria-label="Failed" /> : null;
+  const dot = entry.failed === true ? <span className={s.dot} data-done={!waits || undefined} role="img" aria-label="Failed" /> : null;
   return (
     <div className={s.slot} data-phase={phase === "there" ? undefined : phase} inert={phase === "out"}>
       <div className={s.clip}>

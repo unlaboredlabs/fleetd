@@ -51,7 +51,7 @@ export function useKeys(inbox: Inbox, open: boolean): void {
         return;
       }
       if (e.key === "Enter" && inBox && empty && !e.shiftKey) {
-        const first = document.querySelector<HTMLElement>("[data-item-card] [data-answers] button:not(:disabled)");
+        const first = (document.querySelector("[data-own]") ?? document.querySelector("[data-item-card] [data-answers]"))?.querySelector<HTMLElement>("button:not(:disabled)") ?? null;
         if (first === null) return;
         take();
         if (!e.repeat) first.focus();
