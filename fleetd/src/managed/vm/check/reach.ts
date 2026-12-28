@@ -3,6 +3,7 @@
 // may and what it must not: a command box gets out to public addresses by name and to nothing below or beside its
 // machine; a program box gets nowhere. What is refused is first shown to answer when the machine itself asks.
 import { readFileSync } from "node:fs";
+import { Masker } from "../../../node/mask.ts";
 import { cloneUrl } from "../../../shared/git_host.ts";
 import { programs } from "../../driver/index.ts";
 import { boot } from "../guest/machine.ts";
@@ -63,7 +64,8 @@ if (import.meta.main) {
   });
   await wall("a program started as Claude Code is gets a page over https through its web door, by name, and its model door as before", async () => {
     // The stand-in runs with what Claude Code's own row gives the program: nothing here names the door.
-    const { env } = programs.claude.prepare(ROWS.find((row) => row.name === "claude")!.start(a.work, crypto.randomUUID()), "", MODEL_URL).start(undefined);
+    const start = ROWS.find((row) => row.name === "claude")!.start(a.work, crypto.randomUUID());
+    const { env } = programs.claude.prepare(start, "", MODEL_URL).start(undefined, a.doors, () => new Masker());
     const model = Bun.serve({ unix: a.doors.model, fetch: () => new Response("the model door") });
     const ask = (url: string) => `await fetch(${url}).then(async (got) => got.status + " " + (await got.text()).includes("Example Domain"), (error) => "none " + (error.code ?? error.name))`;
     const code = `console.log(${ask(`"https://example.com"`)}, "|", await fetch(process.env.ANTHROPIC_BASE_URL).then((got) => got.text(), (error) => "none " + (error.code ?? error.name)))`;
