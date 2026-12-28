@@ -38,8 +38,8 @@ export type ActionHooks = {
   unhostedMidStep?: () => number;
   /** Whether this machine's session hosts start in systemd scopes of their own, which outlive the node (scope.ts). */
   scoped?: () => Promise<boolean>;
-  /** The machine's Claude Code, and its login, with the runner's environment. */
-  claude?: { installer: Claude; binary: string; env: () => Env; logins: Logins; reprobe: () => Promise<{ login: string }> };
+  /** The machine's Claude Code (installed first where there is none), and its login, with the runner's environment. */
+  claude?: { installer: Claude; binary: () => Promise<string>; env: () => Env; logins: Logins; reprobe: () => Promise<{ login: string }> };
   /** Antigravity's sign-in from the app: its agy (installed first where there is none), the agy already here if any
    * (`antigravity_status`, which installs nothing), the runner's environment. */
   antigravity?: { binary: () => Promise<string>; found: () => string | undefined; env: () => Env; logins: Logins };
@@ -99,7 +99,7 @@ export async function runNodeAction(frame: NodeAction, hooks: ActionHooks): Prom
     case "claude_login": {
       if (!hooks.claude) return answer(frame.id, false, "this node doesn't log Claude Code in");
       try {
-        const url = await hooks.claude.logins.start([hooks.claude.binary, "auth", "login"], hooks.claude.env());
+        const url = await hooks.claude.logins.start([await hooks.claude.binary(), "auth", "login"], hooks.claude.env());
         return answer(frame.id, true, "sign in at the URL, then give the code it shows", { login_url: headUtf16(url, 4000) });
       } catch (error) {
         return answer(frame.id, false, (error as Error).message);

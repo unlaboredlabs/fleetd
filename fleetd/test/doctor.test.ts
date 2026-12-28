@@ -34,6 +34,24 @@ const runner = (version: string | undefined, login: RunnerInfo["login"], proxy?:
   ...(proxy === undefined ? {} : { proxy }),
 });
 
+test("a machine whose node installs Claude Code itself isn't sent to its installer, before or after Claude is connected", () => {
+  const { conformanceOk: _, ...none } = runner(undefined, "logged_out");
+  const connect = { label: "Connect Claude in Settings › AI & models" };
+  const [version, login] = c.runnerChecks("devbox", none);
+  expect(version).toMatchObject({ status: "ok", message: "Claude Code isn't on devbox yet: fleetd installs it there once Claude is connected." });
+  expect(login).toMatchObject({ status: "unknown", message: "devbox has no Claude login. Only Claude's models need one.", fix: connect });
+  expect(c.runnerFix("devbox", none)).toMatchObject(connect);
+
+  const [, connected] = c.runnerChecks("devbox", { ...none, installsOnUse: true });
+  expect(connected).toMatchObject({ status: "ok", message: "Agents on devbox sign in with the workspace's Claude account." });
+  expect(connected!.fix).toBeUndefined();
+
+  // One that can't says so, and is.
+  const [stuck] = c.runnerChecks("devbox", { ...none, problem: "claude was not found on PATH" });
+  expect(stuck).toMatchObject({ status: "fail", message: "claude is not installed on devbox, so agents can't start there." });
+  expect(JSON.stringify(stuck!.fix)).toContain("install.sh");
+});
+
 // The service over a fresh hub: its probes, commands and sources faked.
 
 let cleanup: (() => void) | undefined;

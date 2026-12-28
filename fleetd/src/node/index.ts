@@ -682,7 +682,7 @@ export async function startNode(
           scoped: async () => (await currentScope()) !== undefined,
           claude: {
             installer: new RealClaude(sessions.config.claudeBin, runnerEnv(sessions.config)),
-            binary: sessions.config.claudeBin,
+            binary: () => sessions.claude(),
             env: () => runnerEnv(sessions.config),
             logins: LOGINS,
             reprobe: () => sessions.reprobe(),

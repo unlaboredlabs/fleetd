@@ -44,14 +44,14 @@ function done(personId: string): void {
 }
 
 /**
- * `claude_signin`: without `code`, a new sign-in started (any waiting one ends) and the page to sign in at; with
+ * `claude_signin`: without `code`, a new sign-in started in the program `claude` answers (any waiting one ends) and the page to sign in at; with
  * `code`, that sign-in finished and the subscription's fingerprint. A code Claude refuses leaves the sign-in waiting for
  * another.
  */
 export async function claudeSignin(
   home: string,
   env: Env,
-  claudeBin: string,
+  claude: () => Promise<string>,
   personId: string,
   code: string | undefined,
 ): Promise<{ loginUrl?: string; fingerprint?: string }> {
@@ -66,7 +66,7 @@ export async function claudeSignin(
     const runEnv: Env = { ...env, CLAUDE_CONFIG_DIR: dir, DISABLE_AUTOUPDATER: "1" };
     for (const name of ACCOUNT_CLEARS) delete runEnv[name];
     try {
-      return { loginUrl: await login.start([claudeBin, "setup-token"], runEnv) };
+      return { loginUrl: await login.start([await claude(), "setup-token"], runEnv) };
     } catch (error) {
       done(personId);
       throw new Error(hidden((error as Error).message));

@@ -1046,6 +1046,7 @@ export class SessionService {
       home: this.home,
       ...(this.config.boxKey ? { boxKey: this.config.boxKey } : {}),
       claudeBin: this.config.claudeBin,
+      claude: () => this.claude(),
       projectRoot: (projectId) => this.#projectRoot(projectId),
       sessionCwd: (sessionId) => this.sessionCwd(sessionId),
       sessionScratch: (sessionId) => this.sessionScratch(sessionId),
@@ -2777,7 +2778,7 @@ export class SessionService {
       const found = claudeAt(this.config.claudeBin);
       if (found === undefined && installsItself()) {
         try {
-          this.config.claudeBin = await ensureClaude(this.config.claudeBin);
+          await this.claude();
         } catch (error) {
           throw new Refusal("runner_unavailable", (error as Error).message);
         }
@@ -5008,6 +5009,12 @@ exec /bin/sh "$@"
   async runnerInfo(): Promise<RunnerInfo> {
     const cached = this.#health.nextProbeIn(Date.now()) === 0 ? undefined : this.#health.info();
     return cached ?? this.#probing ?? this.reprobe();
+  }
+
+  /** Claude Code's program on this machine, installed first where there is none and the node can: for what needs it now. */
+  async claude(): Promise<string> {
+    if (claudeAt(this.config.claudeBin) !== undefined || installsItself()) this.config.claudeBin = await ensureClaude(this.config.claudeBin);
+    return this.config.claudeBin;
   }
 
   /** Probes the runner now, whatever the last probe said (after Claude Code was installed). One probe at a time. */
