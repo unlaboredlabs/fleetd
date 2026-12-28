@@ -14,6 +14,7 @@
 // in the erase's own transaction, where the hub waits for the node's `project_removed` report: so the project is
 // gone on every instance when the job ends, and the report that follows finds nothing left to tell. In that
 // transaction the erase goes first, then the cache and the events (./erase.ts, lock order).
+import { posix } from "node:path";
 import { offline } from "fleetd/hub/api/refusals";
 import type { ProjectRef, ProjectRemoveInput } from "fleetd/contracts";
 import { isoMs } from "fleetd/hub/store/time";
@@ -251,36 +252,46 @@ async function heldAlone(tx: Tx, r: ProjectRef): Promise<string[]> {
   return out;
 }
 
-/** Tries at the worktrees of an erased bot's sessions their computer won't remove yet (a command still runs in one). */
-const WORKTREE_TRIES = 8;
+/**
+ * Tries at the worktrees of an erased bot's sessions that their computer won't remove yet: a command still runs in one, or
+ * it has commits that are nowhere else, which a node keeps for seven days before it puts them aside. A minute apart,
+ * then twice as long each time, at most a day: about ten days in all.
+ */
+const WORKTREE_TRIES = 20;
+const DAY_SECONDS = 24 * 60 * 60;
+
+/** Whether `path` is the folder `root` or in it, however each is written. A link is known to their computer alone. */
+const isWithin = (root: string, path: string): boolean => {
+  const from = posix.relative(root, path);
+  return from !== ".." && !from.startsWith("../");
+};
 
 /**
  * Takes an erased bot off another computer it worked on: its sessions, variables and what fleetd kept of it there. One
  * that is offline is told once it is back, and one that left the team has nothing to tell. What a living bot has there
  * under the same id (its own, or a repo both have) stays, and only the erased one's sessions are stopped; so does a
- * folder another bot works in.
+ * folder another bot works in. A job without a `projectId` is of sessions alone.
  */
 export function leaveJob(seams: Seams): OutsideJob {
   return outsideJob(
     async ({ service, team }, job) => {
-      const { machineId, projectId, folder = "", threads, removeWorktrees, removeFolder } = job.data as Leave;
+      const { machineId, projectId, folder, threads, removeWorktrees, removeFolder, tries = 0 } = job.data as Leave;
       const c: Ctx = { service, team, seams, clock: service.clock };
       const go = await inTx(c, async (tx) => {
-        if (!(await c.seams.machines.list(tx)).some((x) => x.machineId === machineId)) return undefined;
+        if (machineId !== RUNNER_ID && !(await c.seams.machines.list(tx)).some((x) => x.machineId === machineId)) return undefined;
+        if (projectId === undefined) return { stays: true, used: false };
         // A repo taken out of a bot leaves that bot's checkout of it behind, which holds it no longer.
         const living = await tx`select 1 from projects where machine_id = ${machineId} and project_id = ${projectId}
           union all select 1 from repos where checkout_machine_id = ${machineId} and checkout_project_id = ${projectId}
           union all select 1 from project_checkouts c where run_machine_id = ${machineId} and node_project_id = ${projectId} and (repo_name = ''
             or exists (select 1 from repos k where k.machine_id = c.bot_machine_id and k.project_id = c.bot_project_id and k.checkout_project_id = c.node_project_id))`;
-        const used = await tx`select 1 from (
-            select data ->> 'workspaceRoot' as root from projects where machine_id = ${machineId}
-            union all select workspace_root from project_checkouts where run_machine_id = ${machineId} and node_project_id <> ${projectId}
-          ) x where root = ${folder} or starts_with(root, ${`${folder}/`})`;
-        return { stays: living.length > 0, used: used.length > 0 };
+        const others = await tx<{ root: string }[]>`select data ->> 'workspaceRoot' as root from projects where machine_id = ${machineId}
+          union all select workspace_root from project_checkouts where run_machine_id = ${machineId} and node_project_id <> ${projectId}`;
+        return { stays: living.length > 0, used: folder !== undefined && others.some(({ root }) => isWithin(folder, root)) };
       });
       if (!go || (go.stays && threads.length === 0)) return;
       if (!(await linkOf(c, machineId)).linked) throw Object.assign(offline(machineId), { retryAtMs: c.clock.now() + OFFLINE_AGAIN_MS });
-      if (!go.stays) {
+      if (projectId !== undefined && !go.stays) {
         const files = { ...(removeWorktrees ? { removeWorktrees } : {}), ...(removeFolder && !go.used ? { removeFolder } : {}) };
         await nodeCall(c, machineId, "project", { op: "project_remove", projectId, erase: true, ...files }, REMOVE_TIMEOUT_MS);
         return;
@@ -290,11 +301,15 @@ export function leaveJob(seams: Seams): OutsideJob {
       // A session's worktree goes only once nothing runs in it.
       for (const threadId of threads) await stopThread(service, team, { machineId, threadId }, false, false, true);
       if (!removeWorktrees) return;
-      const kept = (await Promise.allSettled(threads.map((threadId) => stopThread(service, team, { machineId, threadId }, true)))).find((x) => x.status === "rejected");
-      if (kept && job.attempts < WORKTREE_TRIES) throw kept.reason;
-      if (kept) console.warn(`projects: a worktree of ${projectId}'s erased bot stays on ${machineId}: ${failure(kept.reason)}`);
+      const asked = await Promise.allSettled(threads.map((threadId) => stopThread(service, team, { machineId, threadId }, true)));
+      const kept = threads.filter((_, i) => asked[i]!.status === "rejected");
+      if (kept.length === 0) return;
+      const why = failure(asked.find((x) => x.status === "rejected")!.reason);
+      console.warn(`projects: an erased bot's worktrees stay on ${machineId}${tries < WORKTREE_TRIES ? " for now" : ""} (${kept.join(", ")}): ${why}`);
+      // A job of its own, for what is left: a wait, not a failing job, and the bots' repo there is no business of it.
+      if (tries < WORKTREE_TRIES) await inTx(c, (tx) => addJob(tx, LEAVE_JOB, { machineId, threads: kept, removeWorktrees, tries: tries + 1 } satisfies Leave, Math.min(60 * 2 ** tries, DAY_SECONDS)));
     },
-    { key: (job) => `${LEAVE_JOB} ${(job.data as Leave).machineId}/${(job.data as Leave).projectId}` },
+    { key: (job) => { const { machineId, projectId, threads } = job.data as Leave; return `${LEAVE_JOB} ${machineId}/${projectId ?? threads.join()}`; } },
   );
 }
 

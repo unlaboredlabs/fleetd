@@ -73,6 +73,8 @@ import type { Paused } from "../link/rows.ts";
 import { homeOnly } from "../machines/own.ts";
 import { sizeRefused, slotWait } from "../plugs/tasks.ts";
 import type { CapacitySwitch } from "../projects/capacity.ts";
+import type { Leave } from "../projects/erase.ts";
+import { LEAVE_JOB } from "../projects/store.ts";
 import { failure } from "../log.ts";
 import * as breaker from "./breaker_holds.ts";
 import { asking } from "./calls/question.ts";
@@ -875,8 +877,10 @@ export function tasks(
       const mine = await tx`delete from leases where name = ${lease} and holder = ${holder} returning 1`;
       if (!task || mine.length === 0 || task.state !== "queued" || task.attempt !== reservedTask.attempt) {
         // It was cancelled while this start was with its machine (./cancel.ts): what that started is stopped.
-        const thread = started instanceof Error ? undefined : started ? { machineId: started.machineId ?? reserved.machine, threadId: started.threadId } : task?.threadRef;
+        const thread = started instanceof Error ? undefined : started ? { machineId: started.machineId ?? reserved.machine, threadId: started.threadId } : (task ?? reservedTask).threadRef;
         if (task?.state === "cancelled" && thread) await addJob(tx, STOP, { thread, ...(task.kind !== "write" ? { removes: taskId } : {}) });
+        // Its bot was deleted meanwhile, its row gone with it (../projects/erase.ts): the computer keeps a worktree with work in it.
+        if (!task && thread) await addJob(tx, LEAVE_JOB, { machineId: thread.machineId, threads: [thread.threadId], removeWorktrees: true } satisfies Leave);
         return { task, freed: false };
       }
       if (started instanceof Error) {

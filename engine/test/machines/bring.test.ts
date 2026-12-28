@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { CAP_DETACHED, CAP_EXACT_REVIEW, CAP_FOLDER_COPY, CAP_FOLDER_MAKE, CAP_FOLDER_RESTORE, CAP_GIT_HISTORY, CAP_MCP_SERVERS, CAP_PROJECT_ERASE, CAP_PROJECT_SETTINGS, CAP_REPOS } from "fleetd/shared/node_link";
 import { FOLDER_NOT_EMPTY, type SessionCall, type SessionLaunch } from "fleetd/shared/sessions";
 import { folderCopyOf, restoreFolderPiece } from "../../../fleetd/src/node/sessions/folder_copy.ts";
@@ -1468,18 +1468,22 @@ for (const left of [true, false]) {
   });
 }
 
-/** Two bots with the added repo `data`, whose computer was removed and which both work on the laptop now. */
-async function onLaptop() {
+/**
+ * Two bots with the added repo `data`, whose computer was removed and which both work on the laptop now. That refuses to
+ * remove a worktree `busy` times, and answers a launch once `launching` is done.
+ */
+async function onLaptop(busy = 1, launching: () => Promise<void> = async () => {}) {
   const made = await withAdded();
   const { t } = made;
   await added(t, "p2", "Payroll", join(dir, t.name, "devbox", "p2"));
   await asTeam(db, t.id, (tx) => tx`insert into repos (machine_id, project_id, name, checkout_machine_id, checkout_project_id, repo_key) values ('devbox', 'p2', 'data', 'devbox', 'x1', null)`);
   await computer(t, "devbox");
   expect((await made.remove()).refused).toBeUndefined();
-  let busy = 1;
-  const laptop = await computer(t, "laptop", [...ALL, CAP_DETACHED], (call) =>
-    call.op === "stop" && call.removeWorktree && busy-- > 0 ? { err: { code: "invalid", message: "a command is still using its home" } }
-    : call.op === "project_remove" || call.op === "stop" ? { kind: "done" } : undefined);
+  const laptop = await computer(t, "laptop", [...ALL, CAP_DETACHED], async (call) => {
+    if (call.op === "launch") await launching();
+    return call.op === "stop" && call.removeWorktree && busy-- > 0 ? { err: { code: "invalid", message: "a command is still using its home" } }
+      : call.op === "project_remove" || call.op === "stop" ? { kind: "done" } : undefined;
+  });
   for (const id of ["p1", "p2"]) await made.runOn(id, "laptop");
   await leadGone(t, "laptop");
   /** Deletes the bot with its folder and worktrees; what the laptop was told of it. */
@@ -1496,23 +1500,46 @@ async function onLaptop() {
   return { ...made, laptop, deleted };
 }
 
-test("a deleted bot's agents in a repo another bot has too are stopped there, their worktrees gone once nothing runs in them", async () => {
-  const { t, laptop, deleted } = await onLaptop();
+/** An agent of Notes in `data`, which Payroll has too. */
+async function inShared(t: TestTeam, kind: "read" | "write" = "read") {
   const [repo] = await db.admin<{ n: string }[]>`select n from repos where team_id = ${t.id} and name = 'data' and project_id = 'p1'`;
-  const task = await starts(one.service).create(t.id, { ...(await project(db, t.id, "hosted", "p1")), title: "Read", kind: "read", prompt: "Read it", repoId: `R${repo!.n}` });
+  return await starts(one.service).create(t.id, { ...(await project(db, t.id, "hosted", "p1")), title: "Read", kind, prompt: "Read it", repoId: `R${repo!.n}` });
+}
+
+// Commits that are nowhere else keep a worktree there for days, before the computer puts them aside.
+for (const busy of [1, 12]) test(`a deleted bot's agents in a repo another bot has too are stopped there, their worktrees gone after ${busy} refusals`, async () => {
+  const { t, laptop, deleted } = await onLaptop(busy);
+  const task = await inShared(t);
   const { threadId } = (await starts(one.service).start(t.id, task.taskId))!.threadRef!;
   expect(laptop.calls.findLast((call) => call.op === "launch")).toMatchObject({ sessionId: threadId, projectId: "x1" });
   const told = await deleted("p1");
   const stop = (removeWorktree: boolean) => ({ op: "stop" as const, sessionId: threadId, removeWorktree });
-  expect(told.filter((call) => call.op === "stop")).toEqual([stop(false), stop(true), stop(false), stop(true)]);
+  expect(told.filter((call) => call.op === "stop")).toEqual(Array.from({ length: busy + 1 }, () => [stop(false), stop(true)]).flat());
   expect(told.flatMap((call) => (call.op === "project_remove" ? [call.projectId] : [])).sort()).toEqual(["p1", "x2"]);
 });
 
-test("a deleted bot's folder on another computer stays while another bot works in it", async () => {
+test("an agent that was being started in a shared repo as its bot was deleted is stopped once it runs", async () => {
+  const [asked, answer] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  const { t, laptop, deleted } = await onLaptop(0, async () => {
+    asked.resolve();
+    await answer.promise;
+  });
+  const task = await inShared(t, "write");
+  const starting = starts(one.service).start(t.id, task.taskId);
+  await asked.promise;
+  expect((await deleted("p1")).filter((call) => call.op === "stop")).toEqual([]);
+  answer.resolve();
+  expect(await starting).toBeUndefined();
+  const { sessionId } = laptop.calls.findLast((call) => call.op === "launch") as { sessionId: string };
+  await waitUntil(() => laptop.calls.some((call) => call.op === "stop" && call.removeWorktree), "the laptop to be told", { between: () => round(t) });
+  expect(laptop.calls.filter((call) => call.op === "stop")).toEqual([false, true].map((removeWorktree) => ({ op: "stop", sessionId, removeWorktree })));
+});
+
+for (const [how, written] of [["in it", (root: string) => root], ["in it, its path written another way", (root: string) => `${dirname(root)}/./${basename(root)}`], ["in a folder of it", (root: string) => `${root}/site`]] as const) test(`a deleted bot's folder on another computer stays while another bot works ${how}`, async () => {
   const { t, laptop, deleted } = await onLaptop();
   const [at] = await db.admin<{ root: string }[]>`select workspace_root as root from project_checkouts where team_id = ${t.id} and run_machine_id = 'laptop' and node_project_id = 'p1'`;
   await asTeam(db, t.id, (tx) => tx`insert into projects (machine_id, project_id, search, last_activity_at, data)
-    values ('laptop', 'p3', 'p3', '', ${{ machineId: "laptop", projectId: "p3", title: "Same folder", workspaceRoot: at!.root, threads: { running: 0, waiting: 0, idle: 0, failed: 0 }, lastActivityAt: "" }}::jsonb)`);
+    values ('laptop', 'p3', 'p3', '', ${{ machineId: "laptop", projectId: "p3", title: "Same folder", workspaceRoot: written(at!.root), threads: { running: 0, waiting: 0, idle: 0, failed: 0 }, lastActivityAt: "" }}::jsonb)`);
   await deleted("p1");
   expect(laptop.calls.filter((call) => call.op === "project_remove" && call.projectId === "p1")).toEqual([{ op: "project_remove", projectId: "p1", erase: true, removeWorktrees: true }]);
 });

@@ -293,9 +293,10 @@ async function threadsOf(tx: Tx, r: ProjectRef): Promise<string[]> {
 
 /**
  * What a `LEAVE_JOB` takes off a computer: a project of its node, the erased bot's folder there when that is one, and the
- * bot's sessions in it: its lead's, if it ran there last, and its agents' that have a worktree still.
+ * bot's sessions in it: its lead's, if it ran there last, and its agents' that have a worktree still. Without a
+ * `projectId` only the sessions, `tries` counting those at worktrees the computer kept.
  */
-export type Leave = { machineId: string; projectId: string; folder?: string; threads: string[]; removeWorktrees?: boolean; removeFolder?: boolean };
+export type Leave = { machineId: string; projectId?: string; folder?: string; threads: string[]; removeWorktrees?: boolean; removeFolder?: boolean; tries?: number };
 
 /** The bot's projects on the team's other computers: its own folder's and its added repos', where its lead or an agent ran. */
 export async function elsewhere(tx: Tx, r: ProjectRef): Promise<Leave[]> {
@@ -388,9 +389,6 @@ export async function erase(tx: Tx, erasing: Erasing, r: ProjectRef): Promise<vo
   // The computers it also worked on, told once this commits, or once they are back. A bot whose own computer was
   // removed has its folder there: what the delete asked of its folder and worktrees is asked there.
   const ask = r.machineId === RUNNER_ID ? await askOf(tx, r) : undefined;
-  for (const at of await elsewhere(tx, r)) {
-    await addJob(tx, LEAVE_JOB, { ...at, ...(ask?.removeWorktrees ? { removeWorktrees: true } : {}), ...(ask?.removeFolder && at.folder !== undefined ? { removeFolder: true } : {}) } satisfies Leave);
-  }
   // Its lead session's copy (src/leads/copies.ts), read before its row goes.
   const leadCopies = await strings(tx<{ v: string }[]>`select thread_id as v from lead_copies where machine_id = ${m} and project_id = ${p}`);
   // What `hosted_copies` keeps of its folder off a computer of the team's, and of its Git history, dropped when no other bot shares `p`.
@@ -405,6 +403,11 @@ export async function erase(tx: Tx, erasing: Erasing, r: ProjectRef): Promise<vo
   );
   // The time writers' turn, before the first row it deletes (see the lock order above).
   await lockTimeWriter(tx);
+  // An agent being started either has its session in its task's row by now, or finds the row gone (../tasks/tasks.ts).
+  await tx`select 1 from tasks where machine_id = ${m} and project_id = ${p} order by n for update`;
+  for (const at of await elsewhere(tx, r)) {
+    await addJob(tx, LEAVE_JOB, { ...at, ...(ask?.removeWorktrees ? { removeWorktrees: true } : {}), ...(ask?.removeFolder && at.folder !== undefined ? { removeFolder: true } : {}) } satisfies Leave);
+  }
   await tx`delete from queued_writes q using leads l where l.machine_id = ${m} and l.project_id = ${p}
     and l.thread_machine like 'removed:%' and q.machine_id = l.thread_machine and q.thread_id = l.thread_id`;
   await tx`delete from steers where machine_id like 'removed:%' and workstream_id in (select jsonb_array_elements_text(${ordersJson}::text::jsonb))`;
