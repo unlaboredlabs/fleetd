@@ -4,6 +4,7 @@ import { afterEach, expect, test } from "bun:test";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import { Registry } from "../src/hub/api/registry.ts";
 import * as c from "../src/hub/doctor/checks.ts";
+import { guides, read as readSteps } from "../src/hub/setup/index.ts";
 import { doctor } from "../src/hub/doctor/index.ts";
 import type { RunnerInfo } from "../src/shared/sessions.ts";
 import { caller, testHub } from "./hub-helpers.ts";
@@ -32,6 +33,27 @@ const runner = (version: string | undefined, login: RunnerInfo["login"], proxy?:
   login,
   conformanceOk: true,
   ...(proxy === undefined ? {} : { proxy }),
+});
+
+test("a machine whose node installs Claude Code itself isn't sent to its installer, before or after Claude is connected", () => {
+  const { conformanceOk: _, ...none } = runner(undefined, "logged_out");
+  const connect = { label: "Connect Claude in Settings › AI & models" };
+  const [version, login] = c.runnerChecks("devbox", none);
+  expect(version).toMatchObject({ status: "ok", message: "Claude Code isn't on devbox yet: fleetd installs it there once Claude is connected." });
+  expect(login).toMatchObject({ status: "unknown", message: "devbox has no Claude login. Only Claude's models need one.", fix: connect });
+  expect(c.runnerFix("devbox", none)).toMatchObject(connect);
+
+  const [, connected] = c.runnerChecks("devbox", { ...none, installsOnUse: true });
+  expect(connected).toMatchObject({ status: "unknown", message: "devbox has no Claude login of its own: agents there use a Claude account connected in fleetd." });
+  expect(connected!.fix).toBeUndefined();
+  // The account it holds may be one member's plan, which no one else's work runs on: the model step isn't done by it.
+  const checks = [...c.modelChecks({ configured: true, owner: ["Owner"], machines: ["devbox"] }), ...c.runnerChecks("devbox", { ...none, installsOnUse: true })];
+  expect(readSteps(guides("http://devbox:4790"), checks).find((step) => step.id === "claude")!.status).not.toBe("done");
+
+  // One that can't says so, and is.
+  const [stuck] = c.runnerChecks("devbox", { ...none, problem: "claude was not found on PATH" });
+  expect(stuck).toMatchObject({ status: "fail", message: "claude is not installed on devbox, so agents can't start there." });
+  expect(JSON.stringify(stuck!.fix)).toContain("install.sh");
 });
 
 // The service over a fresh hub: its probes, commands and sources faked.

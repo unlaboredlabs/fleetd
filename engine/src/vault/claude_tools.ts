@@ -393,6 +393,7 @@ export const tools: NonNullable<Area["tools"]> = labelled(REMOVED, ["claude_hub_
     });
     if (code === undefined) {
       if (typeof answer.loginUrl !== "string") throw new ToolError("failed", `${m} gave no page to sign in at.`, SIGN_IN_AGAIN);
+      await within(out, (tx) => slots.pageCame(tx, "claude", p.personId, pending, out.clock.now() + SIGNIN_WAIT_MS));
       return { loginUrl: answer.loginUrl, next: SIGNIN_NEXT } as never;
     }
     const fingerprint = fingerprintOf(answer);

@@ -12,7 +12,7 @@
 // machine isn't linked (`offline`), its link dropped while the command ran (`lost`: also a holder that didn't take
 // the request within 2 s, drained, or died, which the asker finds at its next beat), or no answer in time
 // (`no_reply`). Nothing here is retried: whoever asked decides, as on the hub.
-import { NodeCommandError, type NodeCommandErrorReason, NodeCommands } from "fleetd/hub/link/commands";
+import { CLAUDE_PAGE_WAIT_SEC, NodeCommandError, type NodeCommandErrorReason, NodeCommands } from "fleetd/hub/link/commands";
 import { step } from "fleetd/shared/timing";
 import { CLOSE, type HubFrame, type NodeFrame, removedReason, REPLY_OF, type RequestTag } from "fleetd/shared/node_link";
 import type { HubToNodeTag } from "fleetd/shared/wire_tags";
@@ -68,7 +68,9 @@ function defaultWait(frame: HubFrame): number {
       switch (frame.action) {
         case "claude":
           return 45 * 60 + 60;
+        // Its node may install Claude Code before the page.
         case "claude_login":
+          return CLAUDE_PAGE_WAIT_SEC;
         case "claude_login_code":
           return 90;
         case "update":

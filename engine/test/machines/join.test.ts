@@ -1,7 +1,7 @@
 // Adding a machine from the app: machine_join's line and code, with which fleetd's fake node then links, and
 // machine_claude_login and machine_antigravity_login through whichever instance holds the machine's link. Two
 // instances on one database.
-import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { FakeNode } from "fleetd/fakes/node";
 import type { MachineClaudeLoginOutput, MachineJoinOutput } from "fleetd/contracts";
 import type { Instance } from "../../src/instance.ts";
@@ -72,8 +72,12 @@ test("claude on a machine is logged in from the app, through whichever instance 
   // Linked to instance one; the app asks instance two.
   const node = new FakeNode(t.at(0).link, { machineId: "devbox", key: old.key, capabilities: ["claude_login"] });
   await until(async () => (await t.holder("devbox")) === "one");
+  const timers = spyOn(globalThis, "setTimeout");
   const starting = login({ machineId: "devbox" });
   const start = await node.next((f) => f.t === "node_action");
+  // The machine may install Claude Code before it has a page.
+  expect(timers.mock.calls.map(([, ms]) => ms)).toContain(600_000);
+  timers.mockRestore();
   expect(start).toMatchObject({ action: "claude_login" });
   node.send({ t: "node_action_result", id: start.id, ok: true, message: "open the page", login_url: "https://claude.example/login" });
   expect(await starting).toEqual({

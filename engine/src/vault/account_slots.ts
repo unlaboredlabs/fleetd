@@ -52,6 +52,12 @@ export async function waiting(tx: Tx, provider: string, person: string, now: num
   return row;
 }
 
+/** Its page came: the code is waited for from now on, however long the machine took to get Claude Code. */
+export async function pageCame(tx: Tx, provider: string, person: string, pending: Pending, until: number) {
+  const kept = await tx`update model_signin_on set until_ms = ${until} where provider = ${provider} and person_id = ${person} and attempt is not distinct from ${pending.attempt} returning 1`;
+  if (!kept.length) throw new ToolError("invalid", "This sign-in has been replaced. Start it again.");
+}
+
 export async function completed(tx: Tx, provider: string, person: string, pending: Pending) {
   const gone = await tx`delete from model_signin_on where provider = ${provider} and person_id = ${person} and attempt is not distinct from ${pending.attempt} returning 1`;
   if (!gone.length) throw new ToolError("invalid", "This sign-in has been replaced. Start it again.");

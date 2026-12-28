@@ -53,6 +53,7 @@ const ctx = (): CallContext => ({
   home,
   boxKey: machine(),
   claudeBin: "claude",
+  claude: async () => "claude",
   projectRoot: (id) => {
     if (id === "p1" || id === "p2") return join(home, "work", id);
     throw new CallRefusal("not_found", `no bot ${id} on this machine`);
