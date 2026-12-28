@@ -6,6 +6,7 @@
 // DEPS first, from a file that imports none of the others: areas this one reaches read them as they load, before
 // the rest of this file has run.
 export { appFrom, APP_VARIABLES, DEPS, endpointsFrom } from "./deps.ts";
+import limitedUntil from "../../migrations/202612281400_github_limited_until.sql" with { type: "text" };
 import { type Area, outside } from "../area.ts";
 import type { Deps } from "./app.ts";
 import { DEPS } from "./deps.ts";
@@ -29,6 +30,7 @@ const ACCOUNTS_HOST = "accounts";
 export function githubArea(deps: Deps): Area {
   return {
     name: "github",
+    migrations: [{ name: "202612281400_github_limited_until", sql: limitedUntil }],
     tools: labelled(REMOVED, ["github_app_remove", "github_disconnect"], {
       github_app_get: ({ tx, caller }) => githubAppGet(deps, tx, caller),
       github_app_test: outside((call) => githubAppTest(deps, call)),

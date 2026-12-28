@@ -723,9 +723,9 @@ function onGitHub(names: string[]) {
   return {
     gh,
     state,
-    scan: async (own: { repoKey: string; base: string }) => {
+    scan: async (own: { repoKey: string; base: string }, service = one.service) => {
       clock.at += 60_000;
-      await scanJob(node).outside({ service: one.service, team: a.id, clock }, { jobId: "scan", kind: "tasks.scan", data: own, attempts: 1 });
+      await scanJob(node).outside({ service, team: a.id, clock }, { jobId: "scan", kind: "tasks.scan", data: own, attempts: 1 });
     },
   };
 }
@@ -1038,6 +1038,92 @@ test("a merge read long after it landed ends the claim it had then, not one made
     github.gh.stop();
     await onlyShop();
   }
+});
+
+test("a merge ends the claim its branch had when it was pushed, however new or old it is when read: on fleetd's own computers and on a machine", async () => {
+  const github = onGitHub(["web", "pushed", "pushed-here", "quiet-here"]);
+  try {
+    clock.at += 2 * 86_400_000;
+    for (const name of ["pushed", "pushed-here"]) {
+      const own = name === "pushed" ? await hosted(name, name) : (await bot(name)).scope;
+      await one.service.db.transaction(a.id, (tx) => lockScope(tx, own));
+      const claimed = async (branch: string) => (await agent.call<WorkClaimOutput>("work_claim", { repo: own.repoKey, title: `Work on ${branch}`, branch })).claim as Claim;
+      if (name === "pushed") {
+        github.state.down = true;
+        await github.scan(own);
+      }
+      // Made two days before its branch was claimed, and pushed while it was.
+      const then = await claimed(`feat/${name}`);
+      clock.at += 60_000;
+      const old = oldMerge(`feat/${name}`);
+      // Made and pushed a minute before its branch was claimed again.
+      const short = await push(`Merge branch 'release/${name}'`, `${name}.txt`, clock.at);
+      clock.at += 60_000;
+      const since = await claimed(`release/${name}`);
+      github.state.down = false;
+      github.gh.asked.length = 0;
+      await github.scan(own);
+      await github.scan(own);
+      expect(await recorded(own.repoKey)).toEqual([old, short]);
+      expect([await stateOf(a, then.claimId), await stateOf(a, since.claimId)]).toEqual(["landed", "active"]);
+      expect(github.gh.asked.filter((ask) => ask.path.includes("/activity"))).toHaveLength(1);
+      const next = await ada.call<WorkClaimOutput>("work_claim", { repo: own.repoKey, title: "The next work there", branch: `feat/${name}` });
+      expect(next.status).toBe("claimed");
+    }
+  } finally {
+    github.gh.stop();
+    await onlyShop();
+  }
+});
+
+test("GitHub's limit spent at the first read of an installation two bots share: the other instance says it too, with no ask of its own", async () => {
+  const github = onGitHub(["web", "first-app", "second-app"]);
+  try {
+    clock.at += 2 * 86_400_000;
+    const [first, second] = [await hosted("first-app", "first-app"), await hosted("second-app", "second-app")];
+    for (const own of [first, second]) await one.service.db.transaction(a.id, (tx) => lockScope(tx, own));
+    await db.admin`update github_installations set read_ms = null, failed_ms = null, repos = '[]' where team_id = ${a.id}`;
+    github.gh.asked.length = 0;
+    github.gh.failNext = [{ status: 429, headers: { "retry-after": "3600" }, body: { message: "API rate limit exceeded" } }];
+    expect(await logged(() => github.scan(first))).toEqual(["landings: the base was not read project=first-app: rate_limited"]);
+    clock.at -= 50_000;
+    expect(await logged(() => github.scan(second, two.service))).toEqual(["landings: the base was not read project=second-app: rate_limited"]);
+    expect(github.gh.asked.map((ask) => ask.path)).toEqual(["/app/installations/11"]);
+    // Read once GitHub answers: nothing is left of the limit.
+    clock.at += 60_000;
+    expect(await logged(() => github.scan(second, two.service))).toEqual([]);
+    expect(await db.admin`select 1 from github_installations where team_id = ${a.id} and limited_until_ms is not null`).toHaveLength(0);
+  } finally {
+    github.gh.stop();
+    await onlyShop();
+  }
+});
+
+test("a machine's repo with no commit yet is asked for its branches once a scan; one with more than an answer keeps is asked for its base too", async () => {
+  const { root, scope: own } = await bot("empty");
+  const scan = () => scanJob(LINKED).outside({ service: one.service, team: a.id, clock }, { jobId: "scan", kind: "tasks.scan", data: own, attempts: 1 });
+  const bare = join(dir, "empty.git");
+  git(dir, "init", "--quiet", "--bare", "--initial-branch=main", bare);
+  git(root, "config", "--unset", `url.${origin}.insteadOf`);
+  git(root, "config", `url.${bare}.insteadOf`, "https://github.com/acme/empty.git");
+  await db.admin`delete from landing_watch where team_id = ${a.id} and repo_key = ${own.repoKey}`;
+  asks.length = 0;
+  const asked = () => asks.filter((ask) => ask.cwd === root).map((ask) => ask.git);
+  expect(await logged(async () => {
+    for (let n = 0; n < 3; n++) {
+      clock.at += 60_000;
+      await scan();
+    }
+  })).toEqual([]);
+  expect(asked()).toEqual(["ls-remote", "ls-remote", "ls-remote"]);
+
+  const head = git(mine, "rev-parse", "HEAD");
+  git(mine, "push", "--quiet", bare, "main", ...Array.from({ length: 40 }, (_, n) => `main:refs/heads/z${n}`));
+  asks.length = 0;
+  await scan();
+  expect(asked()).toEqual(["ls-remote", "ls-remote"]);
+  expect(await watches(own.repoKey)).toEqual([{ base: "main", last_sha: head }]);
+  await onlyShop();
 });
 
 test("GitHub's limit spent at the first read of the App's installation: that is the reason said, at the next tries too", async () => {

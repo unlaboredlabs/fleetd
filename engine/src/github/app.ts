@@ -119,12 +119,14 @@ export type InstallRow = {
   bound_ms: string;
   read_ms: string | null;
   failed_ms: string | null;
+  /** GitHub's rate limit ended the last read of it, and lifts then: null once one is read, or failed otherwise. */
+  limited_until_ms: string | null;
   /** Since when none of the team's people administers its account on GitHub (./owned.ts): null while one does. */
   unowned_ms: string | null;
 };
 
 export async function installRows(tx: Tx): Promise<InstallRow[]> {
-  return tx<InstallRow[]>`select installation_id, account, account_type, all_repos, repos, repository_count, suspended, bound_ms, read_ms, failed_ms, unowned_ms
+  return tx<InstallRow[]>`select installation_id, account, account_type, all_repos, repos, repository_count, suspended, bound_ms, read_ms, failed_ms, limited_until_ms, unowned_ms
     from github_installations order by bound_ms, installation_id`;
 }
 
@@ -179,14 +181,14 @@ export async function bind(tx: Tx, installation: { id: number; account: string; 
   await tx`insert into github_installations (installation_id, account, account_type, all_repos, repos, repository_count, suspended, bound_by, bound_ms)
     values (${installation.id}, ${installation.account}, ${installation.type}, false, '[]'::jsonb, 0, false, ${person}, ${nowMs})
     on conflict (team_id, installation_id) do update set account = excluded.account, account_type = excluded.account_type,
-      bound_by = excluded.bound_by, read_ms = null, failed_ms = null, unowned_ms = null, unowned_reminded_ms = null`;
+      bound_by = excluded.bound_by, read_ms = null, failed_ms = null, limited_until_ms = null, unowned_ms = null, unowned_reminded_ms = null`;
   await tx`insert into github_install_teams (installation_id) values (${installation.id}) on conflict do nothing`;
 }
 
 /** Unbinds one of the team's installations, or every one: the rows go, and so does the webhook's way to the team. */
 export async function unbind(tx: Tx, nowMs: number, installation?: number): Promise<InstallRow[]> {
   const gone = await tx<InstallRow[]>`delete from github_installations where ${installation === undefined} or installation_id = ${installation ?? 0}
-    returning installation_id, account, account_type, all_repos, repos, repository_count, suspended, bound_ms, read_ms, failed_ms, unowned_ms`;
+    returning installation_id, account, account_type, all_repos, repos, repository_count, suspended, bound_ms, read_ms, failed_ms, limited_until_ms, unowned_ms`;
   for (const r of gone) await tx`delete from github_install_teams where installation_id = ${r.installation_id} and team_id = (nullif(current_setting('fleetd.team', true), ''))::uuid`;
   // What it handed out is cut off with it, every one the team was handed when all go (./handed.ts).
   if (installation === undefined) await cut(tx, nowMs);
@@ -322,12 +324,12 @@ async function keepRead(tx: Tx, clock: Service["clock"], read: Read, nowMs: numb
     return read;
   }
   if ("suspended" in read) {
-    await tx`update github_installations set suspended = true, read_ms = ${nowMs}, failed_ms = null where installation_id = ${read.id}`;
+    await tx`update github_installations set suspended = true, read_ms = ${nowMs}, failed_ms = null, limited_until_ms = null where installation_id = ${read.id}`;
     await cut(tx, nowMs, read.id);
     return read;
   }
   await tx`update github_installations set account = ${read.account}, account_type = ${read.type}, all_repos = ${read.all},
-    repos = ${JSON.stringify(read.repos)}::text::jsonb, repository_count = ${read.count}, suspended = false, read_ms = ${nowMs}, failed_ms = null
+    repos = ${JSON.stringify(read.repos)}::text::jsonb, repository_count = ${read.count}, suspended = false, read_ms = ${nowMs}, failed_ms = null, limited_until_ms = null
     where installation_id = ${read.id}`;
   if ((await keepOwned(tx, clock, read, read.owned, nowMs, pages)) !== "ended") return read;
   await unbind(tx, nowMs, read.id);
@@ -341,8 +343,6 @@ async function keepRead(tx: Tx, clock: Service["clock"], read: Read, nowMs: numb
 const tokenCache = perInstance(() => new Map<string, Token>());
 /** In-flight team installation reads on this instance, by team: concurrent callers share one read. */
 const teamReads = perInstance(() => new Map<string, Promise<InstallRow[] | undefined>>());
-/** GitHub's rate limit that ended this instance's last read of a team's installations, by team, until one is read. */
-const readLimits = perInstance(() => new Map<string, GithubError>());
 const cacheKey = (team: string, installation: number, repo?: string) => (repo === undefined ? `${team}/${installation}` : `${team}/${installation}/${repo.toLowerCase()}`);
 
 /**
@@ -460,18 +460,15 @@ async function loadTeamRows(deps: Deps, service: Service, team: string, check: C
     if (found.reading) {
       try {
         await readTeam(deps, service, team, found.rows.map((r) => Number(r.installation_id)), now);
-        readLimits(service).delete(team);
         return await service.db.transaction(team, async (tx) => {
           await releaseLease(tx, READ_LEASE, holder);
           return installRows(tx);
         });
       } catch (error) {
         console.warn(`github app: the team's installations not read: ${(error as Error).message}`);
-        if (error instanceof GithubError && rateLimitedUntil(error) !== undefined) readLimits(service).set(team, error);
-        else readLimits(service).delete(team);
         return await service.db
           .transaction(team, async (tx) => {
-            await tx`update github_installations set failed_ms = ${now}`;
+            await tx`update github_installations set failed_ms = ${now}, limited_until_ms = ${rateLimitedUntil(error) ?? null}`;
             await releaseLease(tx, READ_LEASE, holder);
             return installRows(tx);
           })
@@ -568,16 +565,14 @@ export async function reposTokenOrLimit(deps: Deps, service: Service, team: stri
     rows = await teamRows(deps, service, team, check);
   }
   const now = service.clock.now();
-  const noRows = () => {
-    const limit = readLimits(service).get(team);
-    if ((rateLimitedUntil(limit) ?? 0) > now) throw limit;
-    return undefined;
-  };
-  if (!rows) return noRows();
+  if (!rows) return undefined;
   const scope = checked?.rows === rows ? checked.scope : target(rows);
   if (!scope) {
     // An active installation has never been read yet (e.g. its first read failed): never report it as not installed.
-    if (rows.some(isUnread)) return noRows();
+    const unread = rows.filter(isUnread);
+    const limitedUntil = Math.max(0, ...unread.map((r) => Number(r.limited_until_ms ?? 0)));
+    if (limitedUntil > now) throw new GithubError("GitHub's rate limit ended the read of the team's installations", 429, undefined, limitedUntil);
+    if (unread.length > 0) return undefined;
     return { refused: `fleetd's GitHub App isn't installed on ${repo}`, unreached: true };
   }
   const { install, same, key } = scope;
