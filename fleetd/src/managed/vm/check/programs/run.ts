@@ -288,7 +288,7 @@ async function tried(row: Row, stream: Duplex, network: (agent: string) => Promi
     must(!left.length, `the program has a web door, and its row in proven.ts leaves out: ${left.join("; ")}`);
   });
   for (const name of missingOf(row)) say(row, "MISSING", name);
-  if (!web) for (const name of WEB_DOOR) say(row, "no door", name);
+  if (!web) for (const name of WEB_DOOR) if (!missingOf(row).includes(name)) say(row, "no door", name);
   // SHOW=1: what the program told the model of each call, to read a run by.
   if (process.env.SHOW) for (const name of stepNames) console.log(`        ${told(name).slice(0, 400)}`);
 }

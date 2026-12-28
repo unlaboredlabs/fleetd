@@ -27,7 +27,8 @@ export type Name = "claude" | "codex" | "opencode" | "antigravity" | "grok";
 export type Proof = { version: string; missing: string[] };
 
 export const PROVEN: Partial<Record<Name, Proof>> = {
-  claude: { version: "2.1.358", missing: [NOT_RUN] },
+  // Its row in the driver's table gets a web door: the four are listed before it does, so either order holds.
+  claude: { version: "2.1.358", missing: [NOT_RUN, ...WEB_DOOR] },
   codex: { version: "0.180.0", missing: [] },
 };
 
