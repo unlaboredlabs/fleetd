@@ -17,7 +17,7 @@ import type { RepoFacts, SessionCall } from "fleetd/shared/sessions";
 import { runCmdCheck } from "../../../fleetd/src/node/cmd/index.ts";
 import { inspect as inspectFolder } from "../../../fleetd/src/node/repos/index.ts";
 import type { Deps } from "../../src/github/app.ts";
-import { appBase } from "../../src/github/base_reads.ts";
+import { appBase, NO_COMMIT, type Push } from "../../src/github/base_reads.ts";
 import type { Instance } from "../../src/instance.ts";
 import { access, type HostClient } from "../../src/hosts/index.ts";
 import { scopeOf } from "../../src/projects/store.ts";
@@ -64,12 +64,12 @@ function gitAt(ms: number | undefined, cwd: string, ...args: string[]): string {
 }
 
 /** Each push to origin's main by the tests, newest first, as GitHub's history of a branch has it. */
-const pushes: { before: string; after: string; timestamp: string }[] = [];
+const pushes: Push[] = [];
 /** Pushes the person's own main, over what is there with `force`. */
 function pushMain(...force: ["--force"] | []): void {
   const before = git(origin, "rev-parse", "main");
   git(mine, "push", "--quiet", ...force, "origin", "main");
-  pushes.unshift({ before, after: git(mine, "rev-parse", "HEAD"), timestamp: isoMs(clock.at) });
+  pushes.unshift({ before, after: git(mine, "rev-parse", "HEAD"), timestamp: isoMs(clock.at), activity_type: force.length ? "force_push" : "push" });
 }
 
 /** A commit pushed to origin's main from the person's own clone, outside fleetd: its sha. `ms`: when it was made. */
@@ -1280,6 +1280,77 @@ test("GitHub's history of the pushes begins after the base's watch: what it has 
       await github.scan(own);
       expect(await recorded(own.repoKey)).toEqual(shas);
       expect((await heard(name)).slice(1)).toEqual([expect.stringContaining(`can't tell all that landed there since ${since}`), ...shas.map((sha) => expect.stringContaining(sha.slice(0, 7)))]);
+    }
+  } finally {
+    github.gh.stop();
+    await onlyShop();
+  }
+});
+
+test("the base rolled back, created again or left with a gap while its first read fails: each merge pushed onto it since is recorded once, however old it is, and none that was rolled back", async () => {
+  /** Pushes a commit that is rolled back later. */
+  const discard = () => push("Rolled back later", "discard.txt", clock.at);
+  const rollBack = () => {
+    git(mine, "reset", "--quiet", "--hard", "HEAD~1");
+    pushMain("--force");
+  };
+  // Each: before the outage, during it, how much of the history GitHub keeps, and whether more may be missing. Every
+  // merge was made two days before it was pushed, so its date doesn't tell.
+  const cases: Record<string, { first?: () => Promise<unknown>; during: (merge: () => string) => Promise<string[]>; kept?: number; missing: boolean }> = {
+    "rollback-first": { during: async (merge) => (await discard(), rollBack(), [merge()]), kept: 2, missing: true },
+    "creation-first": {
+      during: async (merge) => {
+        merge();
+        Object.assign(pushes[0]!, { before: NO_COMMIT, activity_type: "branch_creation" });
+        return [merge()];
+      },
+      kept: 2,
+      missing: true,
+    },
+    "rollback-between": { during: async (merge) => [merge(), await discard(), (rollBack(), merge())].filter((_, i) => i !== 1), kept: 4, missing: true },
+    "gap-between": {
+      during: async (merge) => {
+        const shas = [merge(), merge(), merge()];
+        pushes.splice(1, 1);
+        return shas;
+      },
+      kept: 2,
+      missing: true,
+    },
+    "rolled-below": { first: discard, during: async (merge) => (rollBack(), [merge(), merge()]), missing: false },
+  };
+  const github = onGitHub(["web", ...Object.keys(cases).flatMap((name) => [name, `${name}-here`])]);
+  try {
+    clock.at += 2 * 86_400_000;
+    for (const [name, { first, during, kept = 100, missing }] of Object.entries(cases)) {
+      for (const repo of [name, `${name}-here`]) {
+        await first?.();
+        clock.at += 60_000;
+        const here = repo === name ? undefined : await bot(repo);
+        const own = here?.scope ?? (await hosted(repo, repo));
+        if (here) {
+          await db.admin`delete from landing_watch where team_id = ${a.id} and repo_key = ${own.repoKey}`;
+          renameSync(here.root, `${here.root}.away`);
+        } else await one.service.db.transaction(a.id, (tx) => lockScope(tx, own));
+        github.state.down = true;
+        github.state.kept = kept;
+        await github.scan(own);
+        clock.at += 60_000;
+        let n = 0;
+        const shas = await during(() => {
+          clock.at += 60_000;
+          return oldMerge(`feat/${repo}-${n++}`);
+        });
+        if (here) renameSync(`${here.root}.away`, here.root);
+        github.state.down = false;
+        clock.at += 3_600_000;
+        for (let i = 0; i < 3; i++) await github.scan(own);
+        const told = [...(missing ? ["can't tell all that landed there since"] : []), ...shas.map((sha) => sha.slice(0, 7))];
+        expect([repo, (await recorded(own.repoKey)).map((sha) => sha.slice(0, 7))]).toEqual([repo, shas.map((sha) => sha.slice(0, 7))]);
+        expect([repo, ...(await heard(repo)).slice(1)]).toEqual([repo, ...told.map((words) => expect.stringContaining(words))]);
+        expect(await db.admin`select 1 from landings where team_id = ${a.id} and repo_key = ${own.repoKey}`).toHaveLength(shas.length);
+        await onlyShop();
+      }
     }
   } finally {
     github.gh.stop();

@@ -17,6 +17,8 @@ export const NO_COMMIT = "0".repeat(40);
 const PAGE = 100;
 /** Pages of a branch's history of pushes read at most, to find where it was at a time. */
 const PUSH_PAGES = 10;
+/** Runs of pushes looked at most, the newest, when a branch was rewritten that often: before them, dates decide. */
+const RUNS = 10;
 
 export type BaseReads = {
   /** The commit the branch is at; undefined where the repo has no such branch, null where it has no commit yet. */
@@ -41,7 +43,7 @@ type Listed = {
   commit: { message: string; author?: { email?: string; date?: string } | null; committer?: { date?: string } | null };
 };
 /** One push to a branch, as GitHub's history of them has it. */
-export type Push = { before: string; after: string; timestamp: string };
+export type Push = { before: string; after: string; timestamp: string; activity_type?: string };
 type Compared = { merge_base_commit?: { sha?: string }; total_commits?: number; commits?: Listed[] } | null;
 
 const secsOf = (ms: number) => Math.floor(ms / 1000);
@@ -82,21 +84,52 @@ export async function appBase(service: Service, team: string, repo: string, deps
   throw new GithubError(got.refused, 403);
 }
 
+/** The line of first parents a base's head has, as git on a machine or GitHub reads it. */
+export type Line<C> = {
+  /** Its commits that `sha` hasn't, oldest first, and whether the head still has `sha`; undefined when `sha` is gone. */
+  after(sha: string): Promise<{ commits: C[]; on: boolean } | undefined>;
+  /** Its commits up to `sha`, or the head, as far back as each is dated since the time asked for, oldest first. */
+  dated(sha?: string): Promise<C[]>;
+};
+
 /**
- * The commit a base was at, at `ms`: where the last push before then left it, by the history of its pushes, newest
- * first. Not `sure` when that begins later: it is where its oldest push found the base, and one may have come before.
+ * What landed on a base since `sinceMs`, oldest first, by the history of its pushes, newest first. What the head has
+ * after a commit the base was at since then landed since, however old it is. That holds from where the last push before
+ * then left the base, else from where a run of pushes in the history begins: at its oldest, and after a forced push, a
+ * creation of the branch or a gap. Below that a commit's date decides, and it is `unsure` when one may be left out.
  */
-export function tipIn(pushes: Push[], ms: number): { tip: string; sure: boolean } | undefined {
-  const before = pushes.find((p) => secs(p.timestamp) < secsOf(ms));
-  const tip = (before ? before.after : pushes.at(-1)?.before)?.toLowerCase();
-  return tip === undefined || tip === NO_COMMIT ? undefined : { tip, sure: before !== undefined };
+export async function landedSince<C extends { sha: string; atSecs: number }>(pushes: Push[], sinceMs: number, line: Line<C>): Promise<{ commits: C[]; unsure: boolean }> {
+  const from = secsOf(sinceMs);
+  const before = pushes.findIndex((p) => secs(p.timestamp) < from);
+  const tip = before < 0 ? NO_COMMIT : pushes[before]!.after.toLowerCase();
+  const all = tip === NO_COMMIT ? undefined : await line.after(tip);
+  if (all && (all.on || all.commits.every((c) => c.atSecs >= from))) return { commits: all.commits, unsure: false };
+  const starts: string[] = [];
+  let at = tip;
+  for (const push of pushes.slice(0, before < 0 ? undefined : before).reverse()) {
+    const [was, is] = [push.before.toLowerCase(), push.after.toLowerCase()];
+    if (was === NO_COMMIT || push.activity_type === "force_push") starts.push(is);
+    else if (was !== at) starts.push(was);
+    at = is;
+  }
+  // The lowest of them the head still has.
+  let run: { start: string; commits: C[] } | undefined;
+  for (const start of starts.slice(-RUNS).reverse()) {
+    if (start === NO_COMMIT || start === run?.start || run?.commits.some((c) => c.sha === start)) continue;
+    const after = await line.after(start);
+    if (after?.on && after.commits.length >= (run?.commits.length ?? 0)) run = { start, commits: after.commits };
+  }
+  if (!all) return { commits: [...(await line.dated(run?.start)), ...(run?.commits ?? [])], unsure: true };
+  const sure = new Set(run?.commits.map((c) => c.sha));
+  const commits = all.commits.filter((c) => sure.has(c.sha) || c.atSecs >= from);
+  return { commits, unsure: commits.length < all.commits.length };
 }
 
 export function baseReads({ github, auth }: At, repo: string): BaseReads {
   const root = `/repos/${encodeURIComponent(ownerOf(repo))}/${encodeURIComponent(nameOf(repo))}`;
   const get = (path: string) => github.rest("GET", `${root}${path}`, { auth, reads: true });
-  /** The first-parent commits `head` has and `from` doesn't, `older` when a rewrite left some out; undefined when GitHub no longer has `from`. */
-  const compared = async (from: string, head: string, sinceMs: number) => {
+  /** The first-parent commits `head` has and `from` doesn't, and whether it has `from`; undefined when GitHub no longer does. */
+  const compared = async (from: string, head: string) => {
     const page = async (n: number) => (await get(`/compare/${from}...${head}?per_page=${PAGE}&page=${n}`)) as Compared;
     let first: Compared;
     try {
@@ -110,11 +143,7 @@ export function baseReads({ github, auth }: At, repo: string): BaseReads {
     const total = first.total_commits ?? 0;
     for (let n = 2; n <= Math.ceil(total / PAGE); n++) listed.push(...((await page(n))?.commits ?? []));
     if (listed.length < total) throw new GithubError(`GitHub's comparison had ${listed.length} of its ${total} commits`);
-    const rewritten = first.merge_base_commit?.sha?.toLowerCase() !== from.toLowerCase();
-    const line = firstParents(listed, head);
-    // After a rewrite, nothing older than the watch is new.
-    const commits = line.filter((c) => !rewritten || c.atSecs >= secsOf(sinceMs));
-    return { commits, rewritten, older: commits.length < line.length };
+    return { commits: firstParents(listed, head), on: first.merge_base_commit?.sha?.toLowerCase() === from.toLowerCase() };
   };
   /** The first-parent commits up to `head` as far back as each is dated since. */
   const dated = async (head: string, sinceMs: number) => {
@@ -154,16 +183,15 @@ export function baseReads({ github, auth }: At, repo: string): BaseReads {
       }
     },
     async since(base, last, head, sinceMs) {
-      const line = last === NO_COMMIT ? undefined : await compared(last, head, sinceMs);
-      if (line) return { commits: line.commits, rewritten: line.rewritten, unsure: line.older };
+      const line = last === NO_COMMIT ? undefined : await compared(last, head);
+      if (line) {
+        // After a rewrite, nothing older than the watch is new.
+        const commits = line.commits.filter((c) => line.on || c.atSecs >= secsOf(sinceMs));
+        return { commits, rewritten: !line.on, unsure: commits.length < line.commits.length };
+      }
+      const found = await landedSince((await pushesOf(base)) ?? [], sinceMs, { after: (sha) => compared(sha, head), dated: (sha = head) => dated(sha, sinceMs) });
       // A base never read has no old line whose commits a rewrite could have brought back.
-      const rewritten = last !== NO_COMMIT;
-      const from = tipIn((await pushesOf(base)) ?? [], sinceMs);
-      const since = from && (await compared(from.tip, head, sinceMs));
-      if (since && from.sure) return { commits: since.commits, rewritten, unsure: since.older };
-      // What the history has, after what is dated since up to where it begins.
-      if (since && !since.rewritten) return { commits: [...(await dated(from.tip, sinceMs)), ...since.commits], rewritten, unsure: true };
-      return { commits: await dated(head, sinceMs), rewritten, unsure: true };
+      return { ...found, rewritten: last !== NO_COMMIT };
     },
     async paths(sha) {
       const commit = (await get(`/commits/${sha}`)) as { files?: { filename: string; previous_filename?: string }[] } | null;

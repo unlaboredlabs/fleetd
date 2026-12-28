@@ -50,7 +50,7 @@ import { redact } from "fleetd/shared/redact";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
 import { jsPrefix } from "fleetd/shared/text";
 import { addJob, append, failure, type Job, type JobHandler, outsideJob, type Service, type Tx } from "../../area.ts";
-import { type BaseReads, NO_COMMIT, type Push, tipIn } from "../../github/base_reads.ts";
+import { type BaseReads, landedSince, NO_COMMIT, type Push } from "../../github/base_reads.ts";
 import { GithubError, rateLimitedUntil, unanswered } from "../../github/index.ts";
 import { holdLanding, tellLandings, wakeLead } from "../../leads/lead_wakes.ts";
 import * as changes from "../../train/records.ts";
@@ -377,25 +377,20 @@ class Scanner {
     await this.tx((tx) => store.scanOk(tx, this.project));
     const cx = await this.tx((tx) => this.context(tx));
     let last = watch.lastSha;
-    // A watch a failed first read began: GitHub's history says where the base was then, git only what is dated since.
-    let missing = last === NO_COMMIT;
-    if (missing) cx.pushes = (await this.pushes(cx)) ?? null;
-    const then = tipIn((missing && cx.pushes) || [], watch.sinceMs);
-    // Where the history begins too late: what is dated since up to there first, then all it has.
-    let upTo = head;
-    if (then) {
-      const ancestor = await this.git(["merge-base", "--is-ancestor", then.tip, head]);
-      if (!ancestor) return false;
-      if (gitOk(ancestor) && then.sure) [last, missing] = [then.tip, false];
-      else if (gitOk(ancestor)) upTo = then.tip;
+    let missing = false;
+    // For a watch a failed first read began.
+    let first: string[] | undefined;
+    if (last === NO_COMMIT) {
+      const found = await this.sinceFailed(head, watch.sinceMs, cx);
+      if (!found) return false;
+      [first, missing] = [found.shas, found.unsure];
     }
     let read = 0;
     while (read < SCAN_MAX) {
-      const listed = await this.newCommits(last, upTo, watch.sinceMs);
+      const listed: [string[], boolean] | undefined = first ? [first.slice(0, SCAN_MAX), false] : await this.newCommits(last, head, watch.sinceMs);
       if (!listed) return false;
       const [shas, rewritten] = listed;
-      if (shas.length === 0 && upTo !== head) [last, upTo] = [upTo, head];
-      else if (shas.length === 0) {
+      if (shas.length === 0) {
         await this.moveTo(head, cx, missing ? watch.sinceMs : undefined);
         await this.tell();
         break;
@@ -415,6 +410,9 @@ class Scanner {
         last = sha;
         read++;
       }
+      // More than one scan reads: the next goes on from the last recorded.
+      if (first && read === first.length) last = head;
+      first = undefined;
     }
     return true;
   }
@@ -534,7 +532,7 @@ class Scanner {
 
   /**
    * The base's first-parent commits after `last` that aren't recorded yet, oldest first, as many as the node's output
-   * kept, and whether the base was rewritten (one never read wasn't). Undefined when the node didn't answer.
+   * kept, and whether the base was rewritten. Undefined when the node didn't answer.
    */
   private async newCommits(last: string, head: string, sinceMs: number): Promise<[string[], boolean] | undefined> {
     const ancestor = await this.git(["merge-base", "--is-ancestor", last, head]);
@@ -559,7 +557,7 @@ class Scanner {
       .filter((l) => l.length === head.length && /^[0-9a-fA-F]+$/.test(l))
       .reverse();
     const recorded = await this.tx((tx) => store.landed(tx, this.scope, shas));
-    return [shas.filter((sha) => !recorded.has(sha)), !gitOk(ancestor) && last !== NO_COMMIT];
+    return [shas.filter((sha) => !recorded.has(sha)), !gitOk(ancestor)];
   }
 
   /** The landing `sha` is, with its route and links; undefined when the node didn't answer. */
@@ -684,17 +682,50 @@ class Scanner {
   /** The base's first-parent commits from `sha` to `head`, oldest first; undefined when the node didn't answer. */
   private async lineOf(sha: string, head: string, cx: Context): Promise<string[] | undefined> {
     if (!cx.line) {
-      const line: string[] = [];
-      // As many at a time as the node's answer keeps.
-      const each = Math.floor(OUTPUT_TAIL_MAX / (sha.length + 1));
-      for (let shas = [""]; shas.length > 0; line.push(...shas)) {
-        const listed = await this.git(["rev-list", "--first-parent", `--max-count=${each}`, `--skip=${line.length}`, `${sha}..${head}`]);
-        if (!listed || !gitOk(listed)) return undefined;
-        shas = listed.out.split("\n").filter(Boolean);
-      }
-      cx.line = [...line, sha].reverse();
+      const line = await this.firstParents(`${sha}..${head}`);
+      if (!line) return undefined;
+      cx.line = [sha, ...line.map((c) => c.sha)];
     }
     return cx.line.slice(cx.line.indexOf(sha));
+  }
+
+  /** The first-parent commits of `range`, oldest first, with when each was made; undefined when the node didn't answer. */
+  private async firstParents(range: string, ...only: string[]): Promise<{ sha: string; atSecs: number }[] | undefined> {
+    const line: { sha: string; atSecs: number }[] = [];
+    // As many at a time as the node's answer keeps: a time, a sha of up to 64 and two separators each.
+    const each = Math.floor(OUTPUT_TAIL_MAX / 78);
+    for (let read = each; read === each; ) {
+      const listed = await this.git(["rev-list", "--first-parent", "--timestamp", `--max-count=${each}`, `--skip=${line.length}`, ...only, range]);
+      if (!listed || !gitOk(listed)) return undefined;
+      const rows = listed.out.split("\n").filter(Boolean).map((row) => row.trim().split(" "));
+      line.push(...rows.map(([at, sha]) => ({ sha: sha!, atSecs: Number(at) })));
+      read = rows.length;
+    }
+    return line.reverse();
+  }
+
+  /** What landed on a base never read since its first read failed, as git here lists it by GitHub's history of its pushes; undefined when the node didn't answer. */
+  private async sinceFailed(head: string, sinceMs: number, cx: Context): Promise<{ shas: string[]; unsure: boolean } | undefined> {
+    cx.pushes = (await this.pushes(cx)) ?? null;
+    let silent = false;
+    const listed = async (range: string, ...only: string[]) => {
+      const line = await this.firstParents(range, ...only);
+      silent ||= line === undefined;
+      return line ?? [];
+    };
+    const { commits, unsure } = await landedSince(cx.pushes ?? [], sinceMs, {
+      after: async (sha) => {
+        const on = await this.git(["merge-base", "--is-ancestor", sha, head]);
+        silent ||= on === undefined;
+        // 1: on another line. Else git here doesn't have it.
+        return on && (gitOk(on) || on.code === 1) ? { commits: await listed(`${sha}..${head}`), on: gitOk(on) } : undefined;
+      },
+      dated: (sha = head) => listed(sha, `--since=${Math.floor(sinceMs / 1000)}`),
+    });
+    if (silent) return undefined;
+    const shas = commits.map((c) => c.sha);
+    const recorded = await this.tx((tx) => store.landed(tx, this.scope, shas));
+    return { shas: shas.filter((sha) => !recorded.has(sha)), unsure };
   }
 
   /** GitHub's history of the base's pushes, for a base git on a machine reads; undefined when GitHub can't be asked. */
