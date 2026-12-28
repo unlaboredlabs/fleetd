@@ -12,7 +12,7 @@ function fakeClaude(dir: string): string {
     script,
     `process.stdout.write("Opening browser to sign in…\\nIf the browser didn't open, visit: https://claude.com/cai/oauth/authorize?code=true&x=1\\nPaste code here if prompted > ");
     let got = ""; process.stdin.setRawMode?.(true);
-    process.stdin.on("data", (d) => { got += d.toString().replace(/[\\x03\\x04\\x1b]/g, "");
+    process.stdin.on("data", (d) => { process.stdout.write(d); got += d.toString().replace(/[\\x03\\x04\\x1b]/g, "");
       while (got.includes("\\r")) { const [code] = got.split("\\r"); got = got.slice(code.length + 1);
         if (code.trim() === "good-code") { process.stdout.write("\\nLogin successful.\\n"); process.exit(0); }
         if (["half-code", "lo"].includes(code.trim())) { process.stdout.write("That doesn't look like the full code. Copy all of it, including the # in the middle.\\n"); continue; }
@@ -66,5 +66,12 @@ test.skipIf(!linux)("a wrong code can be pasted again; the right one signs in", 
 test.skipIf(!linux)("a code copied in part is refused at once, and can be pasted again", async () => {
   const ran = await run("half-code\nlo\ngood-code\n");
   expect(count(ran.said, "That doesn't look like the full code. Copy all of it")).toBe(2);
+  expect(ran.result).toBe("in");
+}, 20_000);
+
+test.skipIf(!linux)("a pasted text with the refusal's words in it is not taken for the refusal, nor said back", async () => {
+  const ran = await run("Invalid code. EXAMPLE_INPUT\ngood-code\n");
+  expect(ran.said).toContain("Invalid code. Please make sure the full code was copied.");
+  expect(ran.said).not.toContain("EXAMPLE_INPUT");
   expect(ran.result).toBe("in");
 }, 20_000);

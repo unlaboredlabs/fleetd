@@ -112,10 +112,12 @@ export class Logins {
       throw new Error("no login is waiting for a code: start it again");
     }
     const said = () => lastWords(w.output.text.replaceAll(code, ""));
-    const from = w.output.text.length;
+    let from: number;
     try {
       w.terminal.write(code);
       await Bun.sleep(ENTER_AFTER_MS);
+      // After the code's own echo, which may hold any words, the refusal's too.
+      from = w.output.text.length;
       w.terminal.write("\r");
     } catch (error) {
       this.end();
@@ -134,8 +136,8 @@ export class Logins {
         throw new Error(`${w.name} failed: ${words}`);
       }
       const since = w.output.text.slice(from);
-      // The line that refused it, not the prompt claude asks again with. From its own words on, so without the code
-      // echoed before them; taking the code out instead would break the words when it is a short part ("lo").
+      // The line that refused it, not the prompt claude asks again with. From its own words on: taking the code
+      // out of them instead would break them when it is a short part ("lo").
       const refused = since.split(/\r?\n/).findLast((l) => REFUSED.test(l));
       if (refused !== undefined) throw new Error(`${w.name} failed: ${lastWords(refused.slice(refused.search(REFUSED)))}`);
       if (Date.now() >= until) {
