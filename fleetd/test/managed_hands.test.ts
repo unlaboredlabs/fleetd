@@ -675,7 +675,8 @@ of two lines"; head -c 20000000 /dev/urandom > big`);
             `head -c ${pick(300_000)} /dev/zero >> ${a}`,
             `ln -s ${at.file(folder())} ${a}`,
             `chmod 7${pick(8)}0 ${d}`,
-            `cp -rp ${d} ${b}`,
+            // Nothing sets a file's mode or time alone: FakeKeeper closes the link when that comes for one it has just removed.
+            `cp -r ${d} ${b}`,
           ];
           return acts[pick(acts.length)];
         }).join("; ");
