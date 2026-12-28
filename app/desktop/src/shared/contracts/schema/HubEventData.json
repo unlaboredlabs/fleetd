@@ -650,6 +650,9 @@
         "hub.update": {
           "$ref": "defs.json#/$defs/HubUpdateData"
         },
+        "inbox.changed": {
+          "$ref": "#/$defs/InboxChangedData"
+        },
         "machine.claude_login": {
           "$ref": "#/$defs/MachineClaudeLoginData"
         },
@@ -835,6 +838,7 @@
         "checklist.changed",
         "ci.main",
         "hub.update",
+        "inbox.changed",
         "machine.claude_login",
         "machine.guard",
         "machine.recovery_paused",
@@ -889,6 +893,22 @@
         "workstream.done",
         "workstream.running",
         "workstream.state"
+      ],
+      "type": "object"
+    },
+    "InboxChangedData": {
+      "description": "`inbox.changed`: whose inbox, and in which bot.",
+      "properties": {
+        "personId": {
+          "$ref": "defs.json#/$defs/PersonId"
+        },
+        "projectRef": {
+          "$ref": "defs.json#/$defs/ProjectRef",
+          "description": "The bot whose list changed. Absent: the switch did."
+        }
+      },
+      "required": [
+        "personId"
       ],
       "type": "object"
     },
