@@ -1,0 +1,401 @@
+import { afterEach, expect, test } from "bun:test";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type Launch, ProgramHost, programs } from "../src/managed/driver/index.ts";
+import { checkHooks } from "../src/managed/driver/command.ts";
+import { put, type Start } from "../src/managed/driver/program.ts";
+import { HostLink } from "../src/node/runner/host.ts";
+import * as claude from "../src/node/runner/claude_spec.ts";
+import * as codex from "../src/node/runner/codex_spec.ts";
+import { type Driverward, serviceward } from "../src/shared/managed/driver.ts";
+import { encode, Reader } from "../src/shared/managed/wire.ts";
+import { FakeDisk, FakeKeeper, FakePlace, FakeRecord, link } from "./fake-managed.ts";
+
+const thread = "11223344-1122-3344-aabb-223344556677";
+const tools = JSON.stringify({ mcpServers: { tools: { command: "/bin/sh", args: ["-c", 'exec "$@"', "tool-server", "test-tools"] } } });
+const cleanup: (() => Promise<void>)[] = [];
+afterEach(async () => { for (const stop of cleanup.splice(0)) await stop(); });
+
+async function until(ready: () => boolean) {
+  const deadline = Date.now() + 4000;
+  while (!ready()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${ready}`);
+    await Bun.sleep(5);
+  }
+}
+
+class Service {
+  readonly record = new FakeRecord("box");
+  readonly keeper = new FakeKeeper(this.record);
+  readonly place = new FakePlace(new FakeDisk("box"), c => {
+    if (c.signals().length) this.stopped = () => c.exit({ how: "signal", signal: "SIGKILL" });
+  });
+  readonly order: string[] = [];
+  conversation = Buffer.alloc(0);
+  notice?: string;
+  hold = false;
+  through?: () => void;
+  stopped?: () => void;
+  refused: string[] = [];
+  end?: () => void;
+
+  constructor() {
+    const [keeper, place] = link();
+    this.keeper.join(keeper);
+    this.place.join(place);
+  }
+
+  connect(host: ProgramHost) {
+    const [driver, service] = link();
+    const reader = new Reader(serviceward);
+    const send = <M extends Driverward>(m: M, data?: Uint8Array) => service.send(encode(m, data));
+    service.listen({
+      bytes: (chunk) => {
+        for (const { message: m, data } of reader.push(chunk)) {
+          this.order.push(m.t);
+          switch (m.t) {
+            case "hello":
+              if (this.conversation.length) send({ t: "talk", at: 0 }, this.conversation);
+              send({ t: "ready", holder: 1, length: this.conversation.length, notice: this.notice });
+              break;
+            case "gate": {
+              const gate = this.keeper.gate();
+              expect(this.keeper.gated.has(gate)).toBe(true);
+              this.through = () => send({ t: "gated", n: m.n, refused: [...this.refused], kept: [] });
+              if (!this.hold) this.through();
+              break;
+            }
+            case "talk":
+              this.conversation = Buffer.concat([this.conversation.subarray(0, m.at), data]);
+              if (m.turnEnded) this.order.push("turn ended");
+              if (m.last) {
+                this.refused = [];
+                send({ t: "talked", length: this.conversation.length });
+              }
+              break;
+            case "begin":
+              expect(m.env).toEqual({ LANG: "C" });
+              if (this.refused.length) {
+                send({ t: "end", op: m.op, result: { how: "not run", why: "edit conflict" }, refused: this.refused.splice(0), output: [0, 0] });
+                break;
+              }
+              this.keeper.gate();
+              this.keeper.begin(m.op, m.argv);
+              send({ t: "taken", op: m.op, input: 0, closed: false, seq: 0 });
+              this.end = () => {
+                const end = this.record.ops.get(m.op)!.end!;
+                send({ t: "end", op: m.op, ...end, output: [0, 0] });
+              };
+              break;
+            case "signal":
+              this.keeper.signal(m.op, m.name);
+              break;
+          }
+        }
+      },
+      closed() {},
+    });
+    host.connect(driver);
+  }
+}
+
+type Kind = "claude" | "codex";
+async function fixture(kind: Kind, service = new Service()) {
+  const dir = mkdtempSync(join(tmpdir(), "driver-"));
+  const home = join(dir, "home");
+  mkdirSync(home);
+  const isClaude = kind === "claude";
+  const file = isClaude ? ".claude/projects/-work/example.jsonl" : `.codex/sessions/2026/01/02/rollout-2026-01-02T03-04-05-${thread}.jsonl`;
+  const native = join(home, file);
+  const base = { cwd: "/work", sessionId: "example", addDirs: [], effort: "high" as const, model: "gpt-6.3-astra", mcpConfig: tools };
+  const path = "/home/fleetd/spec.json";
+  const start: Start = {
+    ...base, program: "/program/" + kind, transcript: file,
+    args: isClaude ? claude.args({
+      ...base, runtimeMode: "full-access", allowedTools: [], disallowedTools: [], allowedOnly: false, pluginDirs: [],
+      strictMcp: true, resume: false, mustResume: false, isolated: true, env: {},
+    }) : codex.args(),
+    env: { HOME: "/home/fleetd", ...(!isClaude ? { [codex.SPEC_ENV]: path } : {}) },
+    files: isClaude ? [] : [{ path, text: JSON.stringify(codex.spec({
+      ...base, stateFile: "", apiKey: false, approval: false, ask: [], deny: [], allow: [],
+    })) }],
+  };
+  const program = programs[kind].prepare(start, dir, "http://127.0.0.1:8080");
+  let local = "";
+  const launch = program.start;
+  program.start = (file, word) => {
+    const prepared = launch(file, word);
+    local = prepared.env[isClaude ? "ANTHROPIC_API_KEY" : "CODEX_LOCAL_KEY"]!;
+    return prepared;
+  };
+  const doors = { upstream: join(dir, "upstream"), commands: join(dir, "commands"), model: join(dir, "model") };
+  const model = doors.upstream;
+  const upstream = Bun.serve({
+    unix: model,
+    async fetch(request) {
+      expect(request.headers.get("authorization")).toBeNull();
+      expect(request.headers.get("x-api-key")).toBeNull();
+      expect(new URL(request.url).search).toBe("?a=1");
+      await request.json();
+      service.order.push("model");
+      return new Response(new ReadableStream({ start(c) { c.enqueue(Buffer.from("half")); } }));
+    },
+  });
+  let shell!: Parameters<Launch["serveCommands"]>[1];
+  let alive = true;
+  let argv: string[] = [];
+  const host = new ProgramHost({
+    box: {
+      files: { private: home }, doors,
+      program: { alive: () => alive, command(args) {
+        argv = args;
+        return [process.execPath, join(import.meta.dir, "program-stand-in.ts"), home, file, thread];
+      } },
+      command: { command() { throw new Error("unexpected hook lookup"); } },
+    },
+    program, start, dir, mask: text => text.replaceAll("private-value", "[hidden]"),
+    serveCommands: (_, command) => { shell = command; return { close() { alive = false; } }; },
+  });
+  service.connect(host);
+  const { server, joined } = await host.start();
+  expect(joined).toBe(false);
+  expect((await host.start()).joined).toBe(true);
+  const events: Record<string, any>[] = [];
+  const publish = server.event.bind(server);
+  server.event = e => { events.push(e); publish(e); };
+  const client = await HostLink.connect(dir);
+  cleanup.push(async () => {
+    await upstream.stop(true);
+    server.stop();
+    await server.done;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const seen = () => existsSync(join(home, "seen")) ? readFileSync(join(home, "seen"), "utf8") : "";
+  const send = (text: string, mode: "boundary" | "plain" = "plain") => client.send({ Send: { text, run_id: crypto.randomUUID(), mode } });
+  let closeShell: () => void;
+  const command = async () => {
+    let output = "";
+    const ended = Promise.withResolvers<number>();
+    const stream = shell({ exe: "/bin/bash", argv: ["bash", "-c", "ls"], cwd: "/work", env: {
+      LANG: "C", CLAUDE_CODE_MESSAGING_TOKEN: "omitted", CLAUDE_CODE_MESSAGING_SOCKET: "/tmp/cc-socks/agent",
+      HTTP_PROXY: "local", https_proxy: "local", NO_PROXY: "localhost", ANTHROPIC_API_KEY: "local", CODEX_LOCAL_KEY: "local",
+    } }, {
+      out() {}, err(bytes) { output += Buffer.from(bytes); }, exit: ended.resolve,
+    });
+    closeShell = () => stream.closed();
+    const code = await ended.promise;
+    return { code, output };
+  };
+  const request = (body: object, key = local) => fetch("http://localhost/model?a=1", {
+    unix: doors.model, method: "POST", headers: isClaude ? { "x-api-key": key } : { authorization: `Bearer ${key}` }, body: JSON.stringify(body),
+  });
+  return { service, dir, upstream, argv, events, client, request, seen, send, command, native, program, closeShell: () => closeShell() };
+}
+
+for (const kind of ["claude", "codex"] as const) {
+  test(`${kind}: existing host passes tools and images, gates the end, and restores a compacted conversation`, async () => {
+    const f = await fixture(kind);
+    const { service } = f;
+    service.hold = true;
+    const image = ".fleetd/attachments/images/test.png";
+    mkdirSync(join(f.dir, ".fleetd/attachments/images"), { recursive: true });
+    writeFileSync(join(f.dir, image), Buffer.from("89504e470d0a1a0a", "hex"));
+    f.send(`private-value\n  - ${image} (F1, an image, image/png);`);
+    await until(() => !!service.through);
+    expect(f.seen()).toContain("iVBOR");
+    expect(kind === "claude" ? f.argv.join(" ") : f.seen()).toContain("test-tools");
+    expect(service.conversation.length).toBe(0);
+    service.hold = false;
+    service.through!();
+    await until(() => service.order.includes("turn ended"));
+    expect(service.conversation.toString()).toContain("[hidden]");
+    f.send("compact");
+    await until(() => service.conversation.toString().includes("short"));
+    expect(service.conversation.toString()).not.toContain("[hidden]");
+    expect(service.order.filter(m => m === "turn ended")).toHaveLength(2);
+    service.notice = "Previous command finished. Check the files.";
+    const resumed = await fixture(kind, service);
+    expect(readFileSync(resumed.native, "utf8")).toBe('{"summary":"short"}\n');
+    resumed.send("continue");
+    await until(() => resumed.seen().includes("continue"));
+    expect(resumed.seen().indexOf("Previous command")).toBeGreaterThanOrEqual(0);
+    expect(resumed.seen().indexOf("Previous command")).toBeLessThan(resumed.seen().indexOf("continue"));
+    expect(kind === "claude" ? resumed.argv.join(" ") : resumed.seen()).toContain(kind === "claude" ? "--resume" : "thread/resume");
+  }, 15000);
+
+  test(`${kind}: edits and tool results are saved before a model request, a crash after half an answer never replays work`, async () => {
+    const f = await fixture(kind);
+    const { service } = f;
+    f.send("hold");
+    await until(() => f.seen().includes("hold"));
+    service.place.change("/work/a", "new");
+    const result = kind === "claude"
+      ? { message: { content: [{ type: "tool_result", tool_use_id: "call" }] } }
+      : { payload: { type: "function_call_output", call_id: "call" } };
+    const body = kind === "claude" ? { messages: [result.message] } : { input: [result.payload] };
+    expect((await f.request(body, "another-start")).status).toBe(403);
+    expect(service.order).not.toContain("gate");
+    const pending = f.request(body);
+    service.hold = true;
+    await Bun.sleep(25);
+    expect(service.order).not.toContain("model");
+    appendFileSync(f.native, JSON.stringify(result) + "\n");
+    await until(() => !!service.through);
+    expect(service.record.text("/work/a")).toBe("new");
+    service.hold = false;
+    service.through!();
+    const answer = await pending;
+    const stream = answer.body!.getReader();
+    expect((await stream.read()).value).toEqual(Buffer.from("half"));
+    expect(service.order.slice(-3)).toEqual(["gate", "talk", "model"]);
+    const shell = f.command();
+    await until(() => !!service.end);
+    service.place.running(service.place.ran[0]!).exit(0);
+    service.end!();
+    expect((await shell).code).toBe(0);
+    await f.upstream.stop(true);
+    await expect(stream.read()).rejects.toThrow();
+    expect((await f.request(body)).status).toBe(409);
+    f.send("crash", "boundary");
+    await until(() => f.seen().includes("crash"));
+    for (;;) {
+      const e = await f.client.next();
+      if (!e) throw new Error("host disappeared without exit");
+      f.client.applied++;
+      if (typeof e === "object" && e.Exited) break;
+    }
+    expect(service.conversation.toString()).not.toContain("unfinished");
+    service.notice = "One command ended after the last checkpoint. Do not run it again.";
+    const resumed = await fixture(kind, service);
+    resumed.send("verify");
+    await until(() => resumed.seen().includes("verify"));
+    expect(resumed.seen()).toContain("One command ended");
+    expect(service.place.ran).toHaveLength(1);
+    expect(service.order.filter(m => m === "model")).toHaveLength(1);
+  }, 15000);
+
+  test(`${kind}: steering leaves a command alone, stop waits for its saved end before interrupting`, async () => {
+    const f = await fixture(kind);
+    f.send("hold");
+    await until(() => f.seen().includes("hold"));
+    const command = f.command();
+    await until(() => !!f.service.end);
+    f.send("hold steering", "boundary");
+    await until(() => f.seen().includes("steering"));
+    expect(f.service.stopped).toBeUndefined();
+    f.client.send("Interrupt");
+    await until(() => !!f.service.stopped);
+    expect(f.seen()).not.toContain("interrupt");
+    f.service.stopped!();
+    f.service.end!();
+    expect((await command).code).toBe(137);
+    await until(() => f.seen().includes("interrupt"));
+  }, 15000);
+}
+
+test("a conflicting edit prevents a command and reaches the program even when no command follows", async () => {
+  const f = await fixture("claude");
+  f.service.refused.push("/work/one");
+  const result = await f.command();
+  expect(result.code).toBe(1);
+  expect(result.output).toContain("/work/one");
+  expect(f.service.place.ran).toHaveLength(0);
+  f.service.refused.push("/work/two");
+  f.send("finish");
+  await until(() => f.seen().includes("/work/two"));
+  await until(() => f.service.order.includes("turn ended"));
+  expect(f.service.order.filter(m => m === "turn ended")).toHaveLength(1);
+  expect(f.service.order.filter(m => m === "gate")).toHaveLength(2);
+  expect(f.service.order.filter(m => m === "talk")).toHaveLength(1);
+  expect(f.service.conversation.toString()).toContain("/work/two");
+}, 15000);
+
+test("the model's command is for placement only, including quotes inside Claude's shell wrapper", async () => {
+  const { program } = await fixture("claude");
+  const input = "rg -n 'some text' src | head";
+  for (const escape of ["'\\''", "'\"'\"'"]) {
+    const script = `source /tmp/wrap && eval '${input.replaceAll("'", escape)}' < /dev/null && pwd -P >| /tmp/here`;
+    const argv = ["/bin/bash", "-c", script];
+    expect(program.command(argv)).toEqual({ command: input });
+    expect(argv[2]).toBe(script);
+  }
+  expect(program.command(["bash", "script.sh"])).toEqual({ command: "" });
+  expect(program.command(["/bin/sh", "-c", 'exec "$@"', "tool-server", "test-tools"])).toEqual({ by: "program" });
+  expect(program.command(["git", "status"])).toEqual({ by: "program" });
+});
+
+test("the chat and model wait for the same edit gate, and a refused edit is reported once", async () => {
+  const f = await fixture("claude");
+  const statuses = () => f.events.filter(e => e.Item?.kind.type === "file_change").map(e => e.Item.status);
+  f.send("hold edit");
+  await until(() => statuses().length > 0);
+  f.service.hold = true;
+  f.service.refused.push("/work/a");
+  const pending = f.request({ messages: [] });
+  await until(() => !!f.service.through);
+  expect(statuses()).toEqual(["running"]);
+  expect(f.service.order).not.toContain("model");
+  f.service.hold = false;
+  f.service.through!();
+  expect((await pending).status).toBe(409);
+  expect(statuses()).toEqual(["running", "failed"]);
+  await until(() => f.seen().includes("Read them again"));
+  expect(f.service.order).not.toContain("model");
+}, 15000);
+
+test("restoring a private log never writes outside the program home or through a link left behind", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "restore-"));
+  const home = join(dir, "home");
+  mkdirSync(home);
+  try {
+    const other = join(dir, "other");
+    writeFileSync(other, "original");
+    symlinkSync(dir, join(home, "linked"));
+    symlinkSync(other, join(home, "log"));
+    for (const path of ["../other", other, "linked/other", "linked/new/file"]) {
+      await expect(put(home, path, "replaced")).rejects.toThrow();
+    }
+    await put(home, "log", "restored");
+    expect(readFileSync(join(home, "log"), "utf8")).toBe("restored");
+    expect(readFileSync(other, "utf8")).toBe("original");
+    expect(existsSync(join(dir, "new"))).toBe(false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the command box checks executable hooks from the repository root without running them", () => {
+  const dir = mkdtempSync(join(tmpdir(), "hooks-"));
+  const run = (argv: string[], cwd = dir) => {
+    const child = Bun.spawnSync(argv, { cwd, env: { PATH: "/usr/bin:/bin", HOME: dir } });
+    expect(child.exitCode).toBe(0);
+    return child.stdout.toString();
+  };
+  try {
+    run(["git", "init", "-q"]);
+    run(["git", "config", "core.hooksPath", ".hooks"]);
+    mkdirSync(join(dir, "src"));
+    mkdirSync(join(dir, ".hooks"));
+    writeFileSync(join(dir, ".hooks", "pre-push"), "#!/bin/sh\ntouch ran", { mode: 0o700 });
+    writeFileSync(join(dir, ".hooks", "pre-commit"), "#!/bin/sh\ntouch ran", { mode: 0o600 });
+    expect(run(["/bin/sh", "-c", checkHooks], join(dir, "src"))).toBe("push\n");
+    expect(existsSync(join(dir, "ran"))).toBe(false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a shell lost with its program leaves the command running for recovery", async () => {
+  const f = await fixture("claude");
+  f.send("hold");
+  await until(() => f.seen().includes("hold"));
+  void f.command();
+  await until(() => !!f.service.end);
+  f.send("crash", "boundary");
+  await until(() => f.events.some(e => e.Exited));
+  await f.closeShell();
+  expect(f.service.order).not.toContain("signal");
+  f.service.place.running(f.service.place.ran[0]!).exit(0);
+  f.service.end!();
+}, 15000);
