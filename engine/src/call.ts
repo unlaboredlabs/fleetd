@@ -141,6 +141,7 @@ const PIPELINED_READ_TOOLS = new Set([
   "chat_history",
   "chat_message_pins",
   "chat_mentions",
+  "inbox_list",
   "events_list",
   "workstream_list",
   "requests_list",

@@ -34,6 +34,7 @@ import { mentionsPr } from "../train/held_rules.ts";
 import { OFFER_SOURCE } from "../watchers/checkin.ts";
 import { parts as split } from "./parts.ts";
 
+export { greeting };
 export const CHAT_TEXT_MAX = 100_000;
 export const CHAT_PAGE_MAX = 100;
 export const CHAT_OPEN_ITEMS_MAX = 20;

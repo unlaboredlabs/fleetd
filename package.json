@@ -233,6 +233,7 @@
     "./hub/intake/office": "./fleetd/src/hub/intake/office.ts",
     "./hub/intake/preview": "./fleetd/src/hub/intake/preview.ts",
     "./hub/intake/zip": "./fleetd/src/hub/intake/zip.ts",
+    "./hub/inbox/rules": "./fleetd/src/hub/inbox/rules.ts",
     "./hub/integrations/policy": "./fleetd/src/hub/integrations/policy.ts",
     "./hub/issues/rules": "./fleetd/src/hub/issues/rules.ts",
     "./hub/lead_calls/cwd": "./fleetd/src/hub/lead_calls/cwd.ts",
