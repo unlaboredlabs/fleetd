@@ -346,7 +346,7 @@ async function stopAgents(home: string, sessions: SessionService): Promise<void>
 
 /** What a node its workspace removed says, at the refusal and at each start after it. */
 export const removedLine = (config: { machineId: string; hub: string }) =>
-  `${config.machineId} was removed from ${config.hub}, so this node stays stopped. To work for it again, join with a new code (fleetd init --join, or Set up this Mac in the app); to take fleetd off this machine, run fleetd uninstall`;
+  `${config.machineId} was removed from ${config.hub}, so this node stays stopped. To work for it again, join with a new code (fleetd init --join${process.platform === "darwin" ? ", or Set up this Mac in the app" : ""}); to take fleetd off this machine, run fleetd uninstall`;
 
 /** Keeps the link up for a node that has joined. */
 export async function run(args: { home?: string }): Promise<number> {

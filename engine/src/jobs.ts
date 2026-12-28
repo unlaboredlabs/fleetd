@@ -128,7 +128,8 @@ export const WAIT_WHILE_IDLE: ReadonlySet<string> = new Set([
   "tasks.sweep",
   // A machine whose instance went with its socket, marked offline within 45 s of its last heartbeat (src/link/rows.ts).
   "link.silence",
-  // The metrics' catch-up and the hosts' sweep, and the spans past retention: no new events while idle (src/status).
+  // The metrics' catch-up and the hosts' sweep, and agent time's upkeep: no new events while idle (src/status). What is
+  // past its time goes by a job that doesn't wait, `status.time_prune`.
   "status.metrics",
   "status.time",
   // The landing scanner's pass, through the team's machines (src/tasks/work/landings.ts).

@@ -232,6 +232,8 @@ export const HUB_CAP_MACHINE_LEAVE = "machine_leave";
 export const HUB_CAP_BROWSER_GONE = "browser_gone";
 export const HUB_CAP_TASK_PLACEMENT = "task_placement";
 export const HUB_CAP_TASK_SIZE = "task_size";
+/** The workspace runs work only on its own machines. */
+export const HUB_CAP_OWN_ONLY = "own_machines_only";
 
 /** A node's first frame (`NodeHello`). */
 export type NodeHello = {

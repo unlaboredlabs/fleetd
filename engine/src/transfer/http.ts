@@ -39,6 +39,7 @@
 import { type Asked, type Service, together, type Tx } from "../area.ts";
 import { addJob } from "../area.ts";
 import { audit } from "../audit/record.ts";
+import { DiskFull } from "../artifacts/disk_store.ts";
 import { landedPut, NotAsGiven, NotSigned, objects, putThen, room, signPut, STORAGE_FULL } from "../artifacts/objects.ts";
 import { MIGRATIONS } from "fleetd/gen/migrations";
 import { HEADER_PATH, readHeader, TransferError } from "fleetd/hub/transfer/format";
@@ -47,10 +48,11 @@ import { bodyBytes, TarError, tarEntries } from "fleetd/hub/transfer/tar";
 import { ToolError } from "fleetd/shared/errors";
 import { isoMs } from "fleetd/hub/store/time";
 import { createEnrollToken, nodeKey } from "../link/area.ts";
+import { diskBytes } from "../plugs/transfer.ts";
 import { seal } from "../vault/team_keys.ts";
 import { exportDownload, shortPassphrase } from "./export.ts";
 import { KDF_P, KDF_R, openSecrets } from "./kdf.ts";
-import { emptyUndone, hasData, HISTORY_TABLES, historyTakes, holds, piecePath, pieces, problemOf, ROWS_PACKED_MAX, takesMove, undoMove } from "./import.ts";
+import { emptyUndone, hasData, HISTORY_TABLES, historyTakes, holds, noDiskSpace, piecePath, pieces, problemOf, ROWS_PACKED_MAX, takesMove, undoMove } from "./import.ts";
 import { isMovedInto, told } from "./moving.ts";
 import { beginRun, bytesAfter, endRun, getRun, kdfTurn, Problem, type Reason, REASONS, renew, requireOwner } from "./runs.ts";
 import { IMPORT_JOB } from "./work.ts";
@@ -73,8 +75,8 @@ export const PIECE_BYTES = 16 * 1024 * 1024;
  * avoid serializing uploads behind per-request round-trip latency.
  */
 export const PIECES_AHEAD = 16;
-/** Past its rows, the most of a file `maxBytes` allows for its attachments, recordings and other files. */
-const MAX_FILES_BYTES = 4 * 1024 * 1024 * 1024;
+/** The shared limit allows 4 GiB past the rows for attachments, recordings and other files. */
+const MAX_UPLOAD_BYTES = ROWS_PACKED_MAX + 4 * 1024 ** 3;
 const PASSPHRASE_HEADER = "fleetd-export-passphrase";
 
 const json = (status: number, body: unknown) => Response.json(body, { status });
@@ -119,7 +121,7 @@ export function exportRoute(asked: Asked, service: Service): Promise<Response> {
  * The most a file may be: the team's room, as its files take it once loaded, and never past what an import reads. The
  * pieces waiting beside them don't count against the team's storage (src/artifacts/objects.ts), and are held to it.
  */
-const maxBytesOf = (free: number) => Math.max(0, Math.min(free, ROWS_PACKED_MAX + MAX_FILES_BYTES));
+const maxBytesOf = (service: Service, free: number) => Math.max(0, Math.min(free, diskBytes(service, 0) ?? MAX_UPLOAD_BYTES));
 
 /** The begin's body: `{historyOf}`, a moved workspace's older history after that import of it; else a whole one. */
 async function historyOfAsked(asked: Asked): Promise<string | undefined> {
@@ -148,7 +150,7 @@ export function importBegin(asked: Asked, service: Service): Promise<Response> {
       return { runId, free: await room(tx, asked.team) };
     });
     await bytesAfter(service, asked.team);
-    return json(201, { runId, pieceBytes: PIECE_BYTES, piecesAhead: PIECES_AHEAD, maxBytes: maxBytesOf(free), migrations: MIGRATIONS.map((m) => m.name), direct: true, history: true, historyTables: HISTORY_TABLES });
+    return json(201, { runId, pieceBytes: PIECE_BYTES, piecesAhead: PIECES_AHEAD, maxBytes: maxBytesOf(service, free), migrations: MIGRATIONS.map((m) => m.name), direct: true, history: true, historyTables: HISTORY_TABLES });
   });
 }
 
@@ -176,7 +178,7 @@ export function importCheck(asked: Asked, service: Service): Promise<Response> {
       const why = effectiveHeld.length > 0 ? "not_empty" : runningRows.length > 0 ? "busy" : undefined;
       // `resumes`: a move stopped part way into it, and one again goes on into it.
       const resumes = effectiveHeld.length === 0 && movedInto;
-      return { empty: why === undefined, ...(why ? { why } : {}), ...(resumes ? { resumes } : {}), maxBytes: maxBytesOf(free) };
+      return { empty: why === undefined, ...(why ? { why } : {}), ...(resumes ? { resumes } : {}), maxBytes: maxBytesOf(service, free) };
     });
     if (answer.why === "forbidden") return json(200, answer);
     return json(200, { ...answer, pieceBytes: PIECE_BYTES, piecesAhead: PIECES_AHEAD, migrations: MIGRATIONS.map((m) => m.name), direct: true, history: true, historyTables: HISTORY_TABLES });
@@ -185,14 +187,14 @@ export function importCheck(asked: Asked, service: Service): Promise<Response> {
 
 /** A piece the team hasn't room for: the run's pieces together are held to what the team's files may take. */
 async function roomFor(service: Service, team: string, runId: string, n: number, size: number): Promise<void> {
-  const over = await service.db.transaction(team, async (tx) => {
+  await service.db.transaction(team, async (tx) => {
     const [run] = await tx<{ bytes: string }[]>`select bytes from transfer_runs where run_id = ${runId}`;
     const [was] = await tx<{ bytes: string }[]>`select bytes from stored_objects where path = ${piecePath(runId, n).join("/")}`;
-    const after = Number(run?.bytes ?? 0) - Number(was?.bytes ?? 0) + size;
-    const most = maxBytesOf(await room(tx, team));
-    return after > most;
+    const uploaded = Number(run?.bytes ?? 0);
+    const after = uploaded - Number(was?.bytes ?? 0) + size;
+    checkFileSize(service, uploaded, after);
+    if (after > (await room(tx, team))) throw storageFull();
   });
-  if (over) throw fullOr(new ToolError("failed", STORAGE_FULL, ""));
 }
 
 /** The run, the caller's team's and still taking pieces; refused otherwise. */
@@ -224,17 +226,25 @@ async function missingPieces(tx: Tx, runId: string, count: number): Promise<numb
 const tooLarge = () => new Problem(413, "invalid", `A piece is at most ${PIECE_BYTES} bytes.`, "Split the file in smaller pieces.");
 
 /** The team's storage full: the hub is larger than the team takes. The upload stays, for the hub to give it up. */
+const storageFull = () => new Problem(413, "invalid", "That workspace is larger than this one's storage takes.", `Write to ${SUPPORT_EMAIL} for room to move a workspace this large.`, "too_large");
+
 function fullOr(error: unknown): unknown {
-  if (error instanceof ToolError && error.message === STORAGE_FULL) {
-    return new Problem(413, "invalid", "That workspace is larger than this one's storage takes.", `Write to ${SUPPORT_EMAIL} for room to move a workspace this large.`, "too_large");
-  }
+  if (error instanceof DiskFull) return noDiskSpace();
+  if (error instanceof ToolError && error.message === STORAGE_FULL) return storageFull();
   return error;
 }
 
+function checkFileSize(service: Service, uploaded: number, total: number): void {
+  const disk = diskBytes(service, uploaded);
+  if (total > (disk ?? MAX_UPLOAD_BYTES)) throw disk === undefined ? storageFull() : noDiskSpace();
+}
+
 /** Counts a piece in its run, in the transaction its object's row commits in: one sent again replaces its bytes. */
-async function countPiece(tx: Tx, runId: string, n: number, size: number): Promise<void> {
+async function countPiece(service: Service, tx: Tx, runId: string, n: number, size: number): Promise<void> {
   const [was] = await tx<{ bytes: string }[]>`select bytes from stored_objects where path = ${piecePath(runId, n).join("/")}`;
-  await tx`update transfer_runs set pieces = greatest(pieces, ${n}), bytes = bytes + ${size} - ${Number(was?.bytes ?? 0)} where run_id = ${runId}`;
+  const [run] = await tx<{ bytes: string }[]>`update transfer_runs set pieces = greatest(pieces, ${n}), bytes = bytes + ${size} - ${Number(was?.bytes ?? 0)} where run_id = ${runId} returning bytes`;
+  const total = Number(run?.bytes ?? 0);
+  checkFileSize(service, total, total);
 }
 
 export function importPiece(asked: Asked, service: Service): Promise<Response> {
@@ -264,7 +274,7 @@ export function importPiece(asked: Asked, service: Service): Promise<Response> {
     // The piece is written with no transaction open; its row and the run's count commit together after it.
     await roomFor(service, asked.team, run.runId, n, size);
     try {
-      await putThen(service, asked.team, [{ path: piecePath(run.runId, n), data: bytes }], (tx) => countPiece(tx, run.runId, n, size));
+      await putThen(service, asked.team, [{ path: piecePath(run.runId, n), data: bytes }], (tx) => countPiece(service, tx, run.runId, n, size));
     } catch (error) {
       throw fullOr(error);
     }
@@ -309,7 +319,7 @@ export function importPieceDone(asked: Asked, service: Service): Promise<Respons
     const n = pieceNumber(asked, run);
     const bytes = await sizeOf(asked);
     try {
-      await landedPut(service, asked.team, { path: piecePath(run.runId, n), length: bytes }, (tx) => countPiece(tx, run.runId, n, bytes));
+      await landedPut(service, asked.team, { path: piecePath(run.runId, n), length: bytes }, (tx) => countPiece(service, tx, run.runId, n, bytes));
     } catch (error) {
       if (error instanceof NotAsGiven) throw new Problem(409, "conflict", `Piece ${n} isn't in the store as ${bytes} bytes.`, `PUT piece ${n} to its address again, or ask for a new address.`, "damaged");
       if (error instanceof NotSigned) throw new Problem(409, "conflict", `Piece ${n} has no address open: it was never asked for, or too long ago.`, `Ask for piece ${n}'s address again and send it.`);

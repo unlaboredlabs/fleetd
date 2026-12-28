@@ -19,6 +19,11 @@ each("ready PRs merge one by one, the second rebased by git onto the first and p
   h.open(2);
   const before = h.head(2);
   await k.take(1, 2);
+  // Held until both are ready: a step between the two would take the first alone.
+  for (const n of [1, 2]) h.pulls.get(n)!.labels = ["hold"];
+  await settle(1);
+  for (const n of [1, 2]) expect(await k.state(n)).toStartWith("ready: ");
+  for (const n of [1, 2]) h.pulls.get(n)!.labels = [];
   h.checks = (sha) => [h.check(sha, "ci")];
   await settle(1);
   expect(await k.state(2)).toBe(`ready: not in this batch: X1 goes first: ${h.name} has no way to test PRs together, so they merge one by one`);
