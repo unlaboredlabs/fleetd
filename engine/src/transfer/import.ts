@@ -35,7 +35,6 @@ import {
   damaged,
   decodeValue,
   HEADER_PATH,
-  MANIFEST_MAX as HUB_MANIFEST_MAX,
   MANIFEST_PATH,
   MANIFEST_SUM_PATH,
   readHeader,
@@ -58,7 +57,7 @@ import { RECORDING_FILES, RECORDING_PART_BYTES, type RecordingFileName } from "f
 import { limitRefusal, perInstance, type Service, type Tx } from "../area.ts";
 import { DiskFull } from "../artifacts/disk_store.ts";
 import { migrateInstructionsToMemory } from "../artifacts/memory.ts";
-import { type ObjectPath, objects, type Objects, type Put, putThen, type Streamed } from "../artifacts/objects.ts";
+import { type ObjectPath, objects, type Objects, type Put, putThen } from "../artifacts/objects.ts";
 import { loops } from "../browser/jobs.ts";
 import { pieceOf } from "../browser/store.ts";
 import { refill } from "../chat/find.ts";
@@ -126,7 +125,7 @@ export const importBounds = perInstance(() => ({
 }));
 /** The most a file read whole is (an attachment, a memory, skill or prompt file): the hub's cap on an attachment. */
 const FILE_MAX = ATTACHMENT_MAX_BYTES;
-/** Memory, skill and prompt files held in memory together on the shared service. */
+/** Memory, skill and prompt files together, which are held until the rows are in. */
 const SMALL_MAX = 64 * 1024 * 1024;
 /** The header and the manifest, each read whole. */
 const HEADER_MAX = 1024 * 1024;
@@ -300,7 +299,7 @@ const notAnExport = () => new TransferError("not_an_export", "That file isn't a 
 /**
  * Step 1: every byte of the file checked, changing nothing, and what it holds within this service's bounds. The walk
  * is the package's `verifyExport`, from the package's own pieces (its tar reader, header, manifest and their checks),
- * with the same manifest limit as the hub when the workspace has its own disk.
+ * with a header and a manifest held to HEADER_MAX and MANIFEST_MAX.
  */
 export async function checkUpload(source: AsyncIterable<Uint8Array>, unpackedMax = ROWS_UNPACKED_MAX, disk?: number): Promise<Verified> {
   const seen = new Map<string, { bytes: number; sha256: string }>();
@@ -318,7 +317,7 @@ export async function checkUpload(source: AsyncIterable<Uint8Array>, unpackedMax
       else if (manifestBytes) {
         if (entry.path !== MANIFEST_SUM_PATH) throw damaged(`${entry.path} comes after its manifest`);
         sum = Buffer.from(await bodyBytes(entry, 128)).toString("utf8");
-      } else if (entry.path === MANIFEST_PATH) manifestBytes = await bodyBytes(entry, disk === undefined ? MANIFEST_MAX : HUB_MANIFEST_MAX);
+      } else if (entry.path === MANIFEST_PATH) manifestBytes = await bodyBytes(entry, MANIFEST_MAX);
       else {
         if (seen.has(entry.path)) throw damaged(`${entry.path} is there twice`);
         const hash = createHash("sha256");
@@ -366,7 +365,7 @@ export async function checkUpload(source: AsyncIterable<Uint8Array>, unpackedMax
     if (large) throw damaged(`${large.name} in its ${area.area} is larger than a workspace keeps one (${FILE_MAX} bytes)`);
     if (area.area !== "attachments") small += area.files.reduce((n, f) => n + f.bytes, 0);
   }
-  if (small > (disk ?? SMALL_MAX)) throw disk !== undefined ? noDiskSpace() : tooMany(`${small} bytes of memory, skills and prompts`);
+  if (small > SMALL_MAX) throw tooMany(`${small} bytes of memory, skills and prompts`);
   return { header, manifest, manifestSha256 };
 }
 
@@ -1022,20 +1021,10 @@ export async function importTeam(
               if (!ATTACHMENT.test(file.file.name)) throw damaged(`an attachment's name isn't one: ${JSON.stringify(file.file.name)}`);
               step(`writing ${entry.path} (an attachment)`);
               await attachments.add([{ path: ["attachments", file.file.name], data: bytes, same: true }], bytes.length);
-            } else {
-              // Local imports can hold more than SMALL_MAX. Keep a slice of the checked copy until this file is used.
-              const data = disk === undefined ? bytes : Bun.file(copy).slice(entry.offset, entry.offset + entry.size);
-              small[file.area].push({ name: file.file.name, data, sha256: file.file.sha256, ...(file.file.modifiedAt ? { modifiedMs: Date.parse(file.file.modifiedAt) } : {}) });
-            }
+            } else small[file.area].push({ name: file.file.name, bytes, ...(file.file.modifiedAt ? { modifiedMs: Date.parse(file.file.modifiedAt) } : {}) });
           }
-          const list = placed.get(file.area) ?? [];
-          list.push(file.file);
-          placed.set(file.area, list);
-        } else if (entry.path === MANIFEST_PATH) {
-          const hash = createHash("sha256");
-          for await (const chunk of entry.body()) hash.update(chunk);
-          sum = hash.digest("hex");
-        }
+          placed.set(file.area, [...(placed.get(file.area) ?? []), file.file]);
+        } else if (entry.path === MANIFEST_PATH) sum = sha256Hex(await bodyBytes(entry, entry.size));
       }
       step("writing the attachments still on their way");
       await attachments.settled();
@@ -1057,8 +1046,9 @@ export async function importTeam(
     const projects = stage.query<{ machine_id: string; project_id: string }, []>("SELECT machine_id, project_id FROM projects").all();
     // The prompts a release renamed, old id first, as the hub's migrations list them for its start to move the files.
     const renamed = new Map(stage.query<{ old_id: string; new_id: string }, []>("SELECT old_id, new_id FROM prompt_renames").all().map((r) => [r.old_id, r.new_id]));
+    const skills = skillFolders(projects, small.skills, skipped);
     step("writing the skills' bundles");
-    const skills = await skillFolders(projects, small.skills, skipped, write, disk === undefined ? Infinity : BATCH_CHARS);
+    await write(skills.flatMap((k) => (k.bundle ? [{ path: ["skills", k.bundle.sha], data: k.bundle.json, type: "application/json", same: true }] : [])));
 
     const staged = tablesOf(stage);
     // A history's: its own tables only, whatever rows the stage's migrations put in the others.
@@ -1474,9 +1464,8 @@ async function placePrompts(tx: Tx, staged: Staged[], prompts: Small[], renamed:
   const projects = new Map(staged.map((p) => [projectKey(p.machine_id, p.project_id), { machineId: p.machine_id, projectId: p.project_id }]));
   const names = new Set(prompts.map((p) => p.name));
   let lost = 0;
-  for (const prompt of prompts) {
-    const { name, modifiedMs } = prompt;
-    const text = new TextDecoder().decode(await readSmall(prompt));
+  for (const { name, bytes, modifiedMs } of prompts) {
+    const text = new TextDecoder().decode(bytes);
     const global = /^([A-Za-z0-9._-]+)\.md$/.exec(name);
     const scoped = /^projects\/([0-9a-f]{16})\/([A-Za-z0-9._-]+)\.md$/.exec(name);
     const project = scoped ? projects.get(scoped[1] as string) : undefined;
@@ -1502,15 +1491,7 @@ async function placePrompts(tx: Tx, staged: Staged[], prompts: Small[], renamed:
   if (lost > 0) skipped.push(`${plural(lost, "prompt file")} of a bot the export doesn't hold`);
 }
 
-type Small = { name: string; data: Uint8Array | Blob; sha256: string; modifiedMs?: number };
-
-async function readSmall(file: Small): Promise<Uint8Array> {
-  if (file.data instanceof Uint8Array) return file.data;
-  const bytes = await file.data.bytes();
-  if (sha256Hex(bytes) !== file.sha256) throw damaged(`${file.name} changed since it was checked`);
-  return bytes;
-}
-
+type Small = { name: string; bytes: Uint8Array; modifiedMs?: number };
 type Staged = { machine_id: string; project_id: string };
 
 /** The project a hub's folder `<machine>/<project dir>` is, among the file's projects. */
@@ -1587,45 +1568,21 @@ async function placeMemory(tx: Tx, staged: Staged[], files: Small[], now: number
     }
     const [m, p, person, name] = key;
     await tx`insert into memory_files (machine_id, project_id, person_id, name, text, updated_ms)
-      values (${m}, ${p}, ${person}, ${name}, ${new TextDecoder().decode(await readSmall(f))}, ${Number.isFinite(f.modifiedMs) ? (f.modifiedMs as number) : now})
+      values (${m}, ${p}, ${person}, ${name}, ${new TextDecoder().decode(f.bytes)}, ${Number.isFinite(f.modifiedMs) ? (f.modifiedMs as number) : now})
       on conflict (team_id, machine_id, project_id, person_id, name) do update set text = excluded.text, updated_ms = excluded.updated_ms`;
   }
   if (lost > 0) skipped.push(`${plural(lost, "memory file")} of a bot the export doesn't hold`);
 }
 
-/** The usual JSON array of [name, base64] pairs. A local folder larger than a batch is
- * counted and hashed a file at a time, then read the same way for the disk store. */
-async function skillBundle(files: Small[], batchBytes: number): Promise<{ sha256: string; data: Uint8Array | Streamed }> {
-  async function* chunks() {
-    yield Buffer.from("[");
-    for (const [i, file] of files.entries()) {
-      if (i) yield Buffer.from(",");
-      yield Buffer.from(JSON.stringify([file.name, Buffer.from(await readSmall(file)).toString("base64")]));
-    }
-    yield Buffer.from("]");
-  }
-  const hash = createHash("sha256");
-  let length = 0;
-  let held: Uint8Array[] | undefined = [];
-  for await (const chunk of chunks()) {
-    hash.update(chunk);
-    length += chunk.length;
-    if (length > batchBytes) held = undefined;
-    held?.push(chunk);
-  }
-  const sha256 = hash.digest("hex");
-  return { sha256, data: held ? Buffer.concat(held) : { sha256, length, chunks } };
-}
-
 /** A skill folder of the file, as a row of `skills` and its other files' bundle. */
-type SkillFolder = { m: string; p: string; name: string; md: Small; install: unknown; files: string[]; bundle?: string };
+type SkillFolder = { m: string; p: string; name: string; text: string; install: unknown; files: string[]; modifiedMs?: number; bundle?: { sha: string; json: string } };
 
 /**
  * The hub's skill folders (`global/<name>/…`, `projects/<machine>/<project dir>/<name>/…`) as the artifacts area keeps
  * skills: the SKILL.md in the row, where it was installed from, and the other files one object (`skills/<sha256 of
  * the bundle>`). Their versions come with the rows of skill_versions.
  */
-async function skillFolders(staged: Staged[], files: Small[], skipped: string[], write: (puts: Put[]) => Promise<void>, batchBytes: number): Promise<SkillFolder[]> {
+function skillFolders(staged: Staged[], files: Small[], skipped: string[]): SkillFolder[] {
   const folders = new Map<string, { m: string; p: string; name: string; files: Small[] }>();
   let lost = 0;
   for (const f of files) {
@@ -1646,8 +1603,6 @@ async function skillFolders(staged: Staged[], files: Small[], skipped: string[],
     folder.files.push({ ...f, name: at.rest.join("/") });
   }
   const out: SkillFolder[] = [];
-  let bundles: Put[] = [];
-  let bytes = 0;
   for (const k of folders.values()) {
     const md = k.files.find((f) => f.name === SKILL_FILE);
     if (!md) {
@@ -1659,25 +1614,23 @@ async function skillFolders(staged: Staged[], files: Small[], skipped: string[],
     let install: unknown = null;
     if (installFile) {
       try {
-        install = JSON.parse(new TextDecoder().decode(await readSmall(installFile)));
+        install = JSON.parse(new TextDecoder().decode(installFile.bytes));
       } catch {
         throw damaged(`the skill ${k.name}'s ${INSTALL_FILE} isn't JSON`);
       }
     }
-    const folder: SkillFolder = { m: k.m, p: k.p, name: k.name, md, install, files: others.map((f) => f.name) };
-    out.push(folder);
-    if (others.length === 0) continue;
-    const { sha256, data } = await skillBundle(others, batchBytes);
-    folder.bundle = sha256;
-    bundles.push({ path: ["skills", sha256], data, type: "application/json", same: true });
-    bytes += data.length;
-    if (bytes >= batchBytes) {
-      await write(bundles);
-      bundles = [];
-      bytes = 0;
-    }
+    const json = others.length > 0 ? JSON.stringify(others.map((f) => [f.name, Buffer.from(f.bytes).toString("base64")])) : undefined;
+    out.push({
+      m: k.m,
+      p: k.p,
+      name: k.name,
+      text: new TextDecoder().decode(md.bytes),
+      install,
+      files: others.map((f) => f.name),
+      ...(md.modifiedMs === undefined ? {} : { modifiedMs: md.modifiedMs }),
+      ...(json === undefined ? {} : { bundle: { sha: createHash("sha256").update(json).digest("hex"), json } }),
+    });
   }
-  if (bundles.length) await write(bundles);
   if (lost > 0) skipped.push(`${plural(lost, "skill file")} of a bot the export doesn't hold, or of no skill`);
   return out;
 }
@@ -1685,9 +1638,8 @@ async function skillFolders(staged: Staged[], files: Small[], skipped: string[],
 /** The skill folders' rows, their bundles already in the store. */
 async function placeSkills(tx: Tx, folders: SkillFolder[], now: number): Promise<void> {
   for (const k of folders) {
-    const text = new TextDecoder().decode(await readSmall(k.md));
     await tx`insert into skills (machine_id, project_id, name, text, install, files, bundle_sha, updated_ms)
-      values (${k.m}, ${k.p}, ${k.name}, ${text}, ${k.install}::jsonb, ${JSON.stringify(k.files)}::text::jsonb, ${k.bundle ?? null},
-        ${Number.isFinite(k.md.modifiedMs) ? (k.md.modifiedMs as number) : now})`;
+      values (${k.m}, ${k.p}, ${k.name}, ${k.text}, ${k.install}::jsonb, ${JSON.stringify(k.files)}::text::jsonb, ${k.bundle?.sha ?? null},
+        ${Number.isFinite(k.modifiedMs) ? (k.modifiedMs as number) : now})`;
   }
 }

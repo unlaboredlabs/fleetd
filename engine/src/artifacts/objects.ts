@@ -41,9 +41,8 @@ import { addJob, type Asked, isUuid, perInstance, type Run, type Service, type T
 import { pruneSoon } from "../browser/store.ts";
 import { everPaid, keepOf, settleCopies } from "../plugs/machines.ts";
 import { copyFolders, uncountedFolders } from "../plugs/objects.ts";
-import { diskBytes } from "../plugs/transfer.ts";
 import { storageFullFix } from "../plugs/words.ts";
-import { DiskFull, diskStore } from "./disk_store.ts";
+import { diskStore } from "./disk_store.ts";
 import { clientFromEnv, s3Store } from "./s3_store.ts";
 import { type Checked, failed, PLAIN_NAME, type Store } from "./store.ts";
 
@@ -450,13 +449,7 @@ type Write = Put & { readonly id: string; readonly key: string; readonly name: s
 export async function putThen<T>(service: Service, team: string, puts: readonly Put[], commit: (tx: Tx) => Promise<T>): Promise<T> {
   const writes: Write[] = puts.map((p) => {
     const length = lengthOf(p.data);
-    // A local import can stream a whole skill folder to disk, checked against its name as it lands.
-    if (length > OBJECT_MAX_BYTES) {
-      const skill = p.path.length === 2 && p.path[0] === "skills" && typeof p.data === "object" && "chunks" in p.data && p.data.sha256 === p.path[1];
-      const disk = skill && storeOf(service).answer ? diskBytes(service) : undefined;
-      if (disk === undefined) checkLength(length);
-      else if (length > disk) throw new DiskFull();
-    }
+    checkLength(length);
     return { ...p, id: crypto.randomUUID(), key: keyOf(team, p.path), name: p.path.join("/"), length, skip: false, growth: 0 };
   });
   const store = writes.length > 0 ? storeOf(service) : undefined;

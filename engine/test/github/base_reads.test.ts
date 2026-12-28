@@ -75,3 +75,10 @@ test("a base whose last commit GitHub no longer has, or that was never read, is 
     expect(await subjects(reads(all), NO_COMMIT, count + 1)).toEqual(want);
   }
 });
+
+test("a branch that isn't there and a repo with no commit yet are told apart", async () => {
+  const tip = (status: number) =>
+    baseReads({ github: { rest: async () => { throw new GithubError("no", status); } }, auth: {} } as unknown as At, "acme/shop").tip("main");
+  expect(await tip(404)).toBeUndefined();
+  expect(await tip(409)).toBeNull();
+});

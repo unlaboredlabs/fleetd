@@ -45,7 +45,6 @@ import { INSTALL_FILE } from "fleetd/hub/skills/kept";
 import { RECORDING_FILES, type RecordingFileName } from "fleetd/shared/screens_wire";
 import type { Service, Tx } from "../area.ts";
 import { objects, type Objects } from "../artifacts/objects.ts";
-import { bundleFiles } from "../artifacts/skills.ts";
 import { pieceOf } from "../browser/store.ts";
 import { builtFrom, serviceName } from "../plugs/frame.ts";
 import { lockUsage } from "../status/usage/fold.ts";
@@ -140,7 +139,7 @@ async function sealedRow(at: { tx: Tx; service: Service }, table: string, spec: 
 }
 
 type SmallFile = { name: string; bytes: Uint8Array; modifiedMs?: number };
-type Small = { memory: SmallFile[]; skills: SkillRow[]; prompts: SmallFile[] };
+type Small = { memory: SmallFile[]; skills: SmallFile[]; prompts: SmallFile[] };
 type Recording = { name: string; session: string; file: RecordingFileName; pieces: { offset: number; bytes: number }[]; bytes: number };
 
 const utf8 = (text: string) => new TextEncoder().encode(text);
@@ -152,7 +151,7 @@ type SkillRow = { machine_id: string; project_id: string; name: string; text: st
  * folders (`skills/`, a folder's other files from its bundle object) and prompt overrides (`prompts/`). The rows are
  * read in `tx`; the skills' bundles come from the store once it has ended (`skillFiles`).
  */
-async function smallRows(tx: Tx, own: boolean): Promise<Small> {
+async function smallRows(tx: Tx, own: boolean): Promise<{ memory: SmallFile[]; skills: SkillRow[]; prompts: SmallFile[] }> {
   const memory = (await tx.unsafe<{ machine_id: string; project_id: string; person_id: string; name: string; text: string; updated_ms: string }[]>(
     `select machine_id, project_id, person_id, name, text, updated_ms from memory_files x ${own ? `where ${ownMemory()}` : ""} order by machine_id, project_id, person_id, name`,
   )).map((m) => ({
@@ -171,14 +170,18 @@ async function smallRows(tx: Tx, own: boolean): Promise<Small> {
 }
 
 /** The skills' folders' files: each one's SKILL.md, its install file, and its bundle's other files from the store. */
-async function* skillFiles(store: Objects, rows: SkillRow[], skipped: string[]): AsyncGenerator<SmallFile> {
+async function skillFiles(store: Objects, rows: SkillRow[]): Promise<SmallFile[]> {
+  const skills: SmallFile[] = [];
   for (const k of rows) {
     const dir = skillDir(k.machine_id, k.project_id, k.name);
-    yield { name: `${dir}/${SKILL_FILE}`, bytes: utf8(k.text), modifiedMs: Number(k.updated_ms) };
-    if (k.install) yield { name: `${dir}/${INSTALL_FILE}`, bytes: utf8(JSON.stringify(k.install, null, 2)) };
-    const missing = () => skipped.push(`files of the skill ${dir} that the workspace's store no longer has`);
-    for await (const [path, bytes] of bundleFiles(store, k.bundle_sha, missing)) yield { name: `${dir}/${path}`, bytes };
+    skills.push({ name: `${dir}/${SKILL_FILE}`, bytes: utf8(k.text), modifiedMs: Number(k.updated_ms) });
+    if (k.install) skills.push({ name: `${dir}/${INSTALL_FILE}`, bytes: utf8(JSON.stringify(k.install, null, 2)) });
+    const bundle = k.bundle_sha ? await store.get(["skills", k.bundle_sha]) : undefined;
+    for (const [path, b64] of bundle ? (JSON.parse(new TextDecoder().decode(bundle)) as [string, string][]) : []) {
+      skills.push({ name: `${dir}/${path}`, bytes: new Uint8Array(Buffer.from(b64, "base64")) });
+    }
   }
+  return skills;
 }
 
 /** The recorded sessions' files, as `<session>/<file>`, each its pieces end to end; one with a gap (an upload never finished) is left behind. */
@@ -432,6 +435,7 @@ async function writeExport(service: Service, team: string, runId: string, write:
       tables.push({ name, columns, rows, parts });
     }
     // Read after every row: each table's counter is past every id carried.
+    let skills: SkillRow[] = [];
     await read(async (tx) => {
       // After a lost lease another instance could have resumed folding between
       // the queue and the sums. Never finish a file with that ambiguous snapshot.
@@ -447,7 +451,9 @@ async function writeExport(service: Service, team: string, runId: string, write:
         if (value !== undefined) t.sequence = value;
       }
       machines = (await tx<{ data: { machineId: string; name: string } }[]>`select data from machines order by machine_id`).map(({ data }) => ({ machineId: data.machineId, name: data.name }));
-      small = await smallRows(tx, own);
+      const rows = await smallRows(tx, own);
+      small = { memory: rows.memory, skills: [], prompts: rows.prompts };
+      skills = rows.skills;
       recordings = await recordingsOf(tx);
       if (options.recordings === false) {
         recordingsLeft = { files: recordings.length, bytes: recordings.reduce((sum, r) => sum + r.bytes, 0) };
@@ -460,21 +466,13 @@ async function writeExport(service: Service, team: string, runId: string, write:
       if (own) leftOut = await leftOutLines(tx);
       skipped.push(...(await githubLines(tx)));
     });
+    small.skills = await skillFiles(store, skills);
   } finally {
     made?.key.fill(0);
   }
 
   let n = 0;
-  const writeSmall = async (entries: AsyncIterable<SmallFile> | SmallFile[]) => {
-    const out: HubExportFile[] = [];
-    for await (const f of entries) {
-      const at = filePartPath(++n);
-      out.push({ name: f.name, path: at, ...(f.modifiedMs === undefined ? {} : { modifiedAt: new Date(f.modifiedMs).toISOString() }), ...(await tar.entry(at, f.bytes.length, f.bytes)) });
-    }
-    return out;
-  };
-  // An update can drop the old bundle. Read it beside its row, before a long attachment download.
-  const skills = await writeSmall(skillFiles(store, small.skills, skipped));
+  const files: HubExportManifest["files"] = [];
   const attached: HubExportFile[] = [];
   const recorded: HubExportFile[] = [];
   let missing = 0;
@@ -500,13 +498,16 @@ async function writeExport(service: Service, team: string, runId: string, write:
     Bun.gc(false);
   }
   if (missing > 0) skipped.push(`${plural(missing, "file")} of the attachments that the workspace's store no longer has`);
-  const files: HubExportManifest["files"] = [
-    { area: "attachments", files: attached },
-    { area: "recordings", files: recorded },
-    { area: "memory", files: await writeSmall(small.memory) },
-    { area: "skills", files: skills },
-    { area: "prompts", files: await writeSmall(small.prompts) },
-  ];
+  files.push({ area: "attachments", files: attached });
+  files.push({ area: "recordings", files: recorded });
+  for (const area of ["memory", "skills", "prompts"] as const) {
+    const out: HubExportFile[] = [];
+    for (const f of small[area]) {
+      const at = filePartPath(++n);
+      out.push({ name: f.name, path: at, ...(f.modifiedMs === undefined ? {} : { modifiedAt: new Date(f.modifiedMs).toISOString() }), ...(await tar.entry(at, f.bytes.length, f.bytes)) });
+    }
+    files.push({ area, files: out });
+  }
 
   const manifest: HubExportManifest = {
     createdAt,

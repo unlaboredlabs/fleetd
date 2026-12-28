@@ -9,9 +9,10 @@
 //   instances raise triggers or run jobs.
 // - The quiet lines held for the next wake: trigger rows marked quiet, which add no job and go with the next flush.
 // - One flush at a time in the process. Here a flush holds the project's `lead_wakes` row, which keeps when the last
-//   wake went and the idle stretch the lead was shown. Only a flush locks it: whoever raises a trigger takes no lock a
-//   flush holds, so a caller that appends its own event first (and takes the team's events counter) never waits on a
-//   flush that holds the row and appends `lead.woken`.
+//   wake went and the idle stretch the lead was shown. Only a flush locks it, and what holds landings back
+//   (`holdLanding`), before it appends any event: whoever else raises a trigger takes no lock a flush holds, so a
+//   caller that appends its own event first (and takes the team's events counter) never waits on a flush that holds
+//   the row and appends `lead.woken`.
 // - A wake held by a usage pause waits on a promise for the hold to clear. Here its triggers stay and the flush looks
 //   again in HELD_RETRY_SECONDS.
 // - A lead whose start didn't come up, started again by itself once its wait is over (the hub's leads/start_retry.ts
@@ -19,7 +20,7 @@
 //   the failed start's event; how many starts in a row failed is read off the event log (`failedStarts`), as the hub's.
 import { OWED_LINE, wakeFacts } from "fleetd/hub/leads/owed_rules";
 import type { ChatMessage, HubEvent, ProjectRef, ProjectSummary, ThreadRef, Workstream } from "fleetd/contracts";
-import { type LineKind, quiet as hubQuiet, type ReviewLimitNotice, type Trigger as HubTrigger } from "fleetd/hub/api/lead_lines";
+import { type LineKind, quiet as hubQuiet, type ReviewLimitNotice, trainLine, type Trigger as HubTrigger } from "fleetd/hub/api/lead_lines";
 import { idleLine, renderLeadDigest, type WorkstreamFacts } from "fleetd/hub/leads/digest";
 import { end, failedRun, RETRY_LINE, retryWaitMs } from "fleetd/hub/leads/cut_off";
 import { type AgentsLine, agentsLineText, renderEvent } from "fleetd/hub/leads/events";
@@ -27,6 +28,7 @@ import { leadState } from "fleetd/hub/leads/lead_state";
 import type { StoredLead as HubStoredLead } from "fleetd/hub/leads/stored";
 import type { PromptSet } from "fleetd/hub/prompts/set";
 import { isoMs } from "fleetd/hub/store/time";
+import { type HeldLandings, landingLines, LANDINGS_TOLD } from "fleetd/hub/work/landing_rules";
 import type { Clock } from "fleetd/shared/clock";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
 import { addJob, append, eventsFirst, type Job, type Run, type Service, together, type Tx } from "../area.ts";
@@ -58,7 +60,7 @@ export type { LineKind };
 type Line = Omit<Extract<HubTrigger, { kind: "line" }>, "reviewLimit">;
 /** Task follow-ups carry the stored order separately from their rendered text. */
 /** `changeId`: the train change a `train` line is about, never authority beyond that change (./requester.ts). */
-export type Trigger = (Extract<HubTrigger, { kind: "intent" }> | Line) & { workstreamId?: string; changeId?: string; reviewLimit?: LimitTrigger | ReviewLimitNotice; funding?: (string | null)[]; researchResult?: string; followUp?: Evidence[]; retrySeq?: number; freshJobId?: string };
+export type Trigger = (Extract<HubTrigger, { kind: "intent" }> | Line) & { workstreamId?: string; changeId?: string; reviewLimit?: LimitTrigger | ReviewLimitNotice; funding?: (string | null)[]; researchResult?: string; followUp?: Evidence[]; retrySeq?: number; freshJobId?: string; held?: HeldLandings };
 const quiet = ({ reviewLimit: _, ...trigger }: Trigger) => hubQuiet(trigger);
 
 export const WAKE_DEBOUNCE_MS = 10_000;
@@ -259,6 +261,39 @@ export async function wakeLead(tx: Tx, clock: Clock, r: ProjectRef, trigger: Tri
   const delay = Math.max(Math.min(due, firstMs + WAKE_MAX_WAIT_MS) - at, 0);
   await addJob(tx, FLUSH_JOB, { projectRef: r, n: Number(row?.n) }, delay / 1000);
 }
+
+/**
+ * Holds a line on what landed on `scope` for the end of the read that finds it (`tellLandings`), with those held
+ * before: a long read, of several scans too, wakes the lead once. They are one quiet trigger, so a wake that goes
+ * meanwhile takes them along. The project's wake row is locked, so none is both in that wake and still held: called
+ * before the caller's first event (`leadStill` says the order).
+ */
+export async function holdLanding(tx: Tx, clock: Clock, r: ProjectRef, scope: LandScope, add: { line: string } | { unsure: string }): Promise<void> {
+  await lockWakes(tx, r);
+  const fold = landingFold(scope);
+  const [row] = await tx<{ held: HeldLandings }[]>`
+    select trigger -> 'held' as held from lead_triggers where machine_id = ${r.machineId} and project_id = ${r.projectId} and quiet and trigger ->> 'fold' = ${fold}`;
+  const before = row?.held ?? { count: 0, newest: [] };
+  const held = "line" in add ? { ...before, count: before.count + 1, newest: [...before.newest, add.line].slice(-LANDINGS_TOLD) } : { ...before, unsure: add.unsure };
+  await wakeLead(tx, clock, r, { kind: "line", line: "quiet", text: landingLines(scope, held).join("\n"), fold, held });
+}
+
+/** Wakes each lead landings on `scope` are held for with them. */
+export async function tellLandings(tx: Tx, clock: Clock, scope: LandScope): Promise<void> {
+  const fold = landingFold(scope);
+  const waiting = await tx<{ machine_id: string; project_id: string }[]>`
+    select machine_id, project_id from lead_triggers where quiet and trigger ->> 'fold' = ${fold} order by machine_id, project_id`;
+  for (const { machine_id, project_id } of waiting) {
+    const r = { machineId: machine_id, projectId: project_id };
+    await lockWakes(tx, r);
+    const [row] = await tx<{ held: HeldLandings }[]>`
+      delete from lead_triggers where machine_id = ${machine_id} and project_id = ${project_id} and quiet and trigger ->> 'fold' = ${fold} returning trigger -> 'held' as held`;
+    if (row) for (const line of landingLines(scope, row.held)) await wakeLead(tx, clock, r, trainLine(line));
+  }
+}
+
+type LandScope = { repoKey: string; base: string };
+const landingFold = (scope: LandScope) => `landings:${scope.repoKey}:${scope.base}`;
 
 /**
  * A section another area's rows give: one whose read fails is warned about and left out, and the wake goes on, as the
