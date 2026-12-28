@@ -27,6 +27,7 @@ import { capSignins, hasSignins, mergeSignins, parseSignins, type SavedSignins, 
 import { ToolError } from "fleetd/shared/errors";
 import type { Service, Tx } from "../area.ts";
 import { machineBoxKey } from "../link/area.ts";
+import { bySystem, viewing } from "../viewer.ts";
 import { boxPublicKey, open, openBox, openUnderVault, openWithVault, seal, sealUnderVault, sealWithVault, type TeamKey, vaultKey, vaultShut } from "../vault/team_keys.ts";
 
 type LeadCallHandler = (service: Service, team: string, caller: LeadCaller, call: Record<string, unknown>) => Promise<Record<string, unknown>>;
@@ -110,11 +111,13 @@ const get: LeadCallHandler = (service, team, caller) =>
   service.db.transaction(team, async (tx) => {
     agentsOnly(caller);
     const at = { tx, service };
+    // The key before the row, as a save does: a vault key rotation under way ends first, so the row read is under the
+    // key had, never one from before it.
+    const keep = await keeper(at);
     const row = await rowOf(tx, caller.projectRef);
     const out: Record<string, unknown> = { sealTo: await boxPublicKey(at), epoch: row?.epoch ?? 0 };
     // A set the vault doesn't give now is said to be held, so the session says why it starts signed out, not that
     // the bot has none.
-    const keep = await keeper(at);
     if (!keep) return row?.sealed ? { ...out, held: HELD } : out;
     // A set that won't open, or has nothing in it, is as none: nothing to restore.
     const set = await stored(keep, row);
@@ -187,7 +190,7 @@ const resealed = (tx: Tx, row: Sealed, sealed: Uint8Array) =>
  * For a service that keeps sets under the vault key: the team's sets still under its `seal` key (kept before it did)
  * go under its vault key, all in the caller's transaction, so stopped anywhere each set opens with exactly one of the
  * two. Only the sealing changes: no set, version or epoch. `left`: sets neither key opens, or every one while the
- * vault is locked.
+ * vault is locked. Of the bots its caller's transaction sees: `keepAllWithVault` sees every bot.
  */
 export async function keepWithVault(at: At): Promise<{ moved: number; left: number }> {
   if (!withVault(at.service)) return { moved: 0, left: 0 };
@@ -220,12 +223,12 @@ export async function keepWithVault(at: At): Promise<{ moved: number; left: numb
   return { moved, left };
 }
 
-/** `keepWithVault` for every team, one transaction each. */
+/** `keepWithVault` for every team, one transaction each, and for every bot: one limited to some people too, whoever's work this runs within. */
 export async function keepAllWithVault(service: Service): Promise<{ moved: number; left: number }> {
   const total = { moved: 0, left: 0 };
   if (!withVault(service)) return total;
   for (const { team } of await service.db.sql<{ team: string }[]>`select team_id::text as team from teams`) {
-    const done = await service.db.transaction(team, (tx) => keepWithVault({ tx, service }));
+    const done = await viewing(bySystem("a workspace's saved browser sign-ins go under its vault key for every bot"), () => service.db.transaction(team, (tx) => keepWithVault({ tx, service })));
     total.moved += done.moved;
     total.left += done.left;
   }

@@ -17,7 +17,7 @@ import type { Instance } from "../../src/instance.ts";
 import { OPS } from "../../src/leads/calls.ts";
 import { MasterKey } from "../../src/vault/master_key.ts";
 import { open, openWithVault } from "../../src/vault/team_keys.ts";
-import { database, instance, key, mcpClient, project, type TestDb, team, stopCluster } from "../harness.ts";
+import { database, instance, key, limitBot, mcpClient, project, type TestDb, team, stopCluster, waitUntil } from "../harness.ts";
 
 const NOW = Date.UTC(2031, 4, 6, 7, 8, 9);
 const clock = { now: () => NOW };
@@ -51,6 +51,7 @@ const own = new Uint8Array(randomBytes(32));
 const P1 = { machineId: "m1", projectId: "p1" };
 const P2 = { machineId: "m1", projectId: "p2" };
 const P3 = { machineId: "m1", projectId: "p3" };
+const P4 = { machineId: "m1", projectId: "p4" };
 // Made-up values, long and distinctive enough that finding one anywhere is a leak.
 const SID = "made-up-session-cookie-51c0aa3e97d4";
 const OLD = "made-up-cookie-kept-before-8b2f6610ce";
@@ -99,7 +100,7 @@ beforeAll(async () => {
   console.error = (...args: unknown[]) => void said.push(args.join(" "));
   await db.admin`insert into people (team_id, person_id, name, role, created_ms) values (${a}, 'p-owner', 'Ada', 'owner', 0)`;
   owner = await mcpClient([withVault.httpPort], "a", await key(db, a, "owner", { role: "admin", human: true, person: "p-owner" }));
-  for (const p of [P1, P2, P3]) await project(db, a, p.machineId, p.projectId, p.projectId);
+  for (const p of [P1, P2, P3, P4]) await project(db, a, p.machineId, p.projectId, p.projectId);
   await db.admin.begin(async (tx) => {
     await tx`select set_config('fleetd.team', ${a}, true)`;
     await tx`insert into machines (machine_id, data) values ('m1', ${{ machineId: "m1", boxPubKey: Buffer.from(publicKeyOf(own)).toString("base64") }}::jsonb)`;
@@ -185,6 +186,41 @@ test("a vault key rotation takes the sets with it, one still under the seal key 
   expect(values(await call(withVault, "browser_signins_get", caller(P1)))).toEqual([`later=${LATER}`, `sid=${SID}`]);
   expect(values(await call(withVault, "browser_signins_get", caller(P2)))).toEqual([`old=${OLD}`]);
   expect(values(await call(withVault, "browser_signins_get", caller(P3)))).toEqual([`old=${OLD}`]);
+});
+
+test("the set of a bot limited to some people goes under the vault key too, though the move runs as nobody's work", async () => {
+  expect(await put(plain, caller(P4), [cookie("old", OLD, NOW - 400)])).toEqual({ saved: true, cookies: 1 });
+  await limitBot(db, a, P4, ["p-owner"]);
+  expect(await under(withVault.service, P4)).toEqual(["seal"]);
+  expect(await keepAllWithVault(withVault.service)).toEqual({ moved: 1, left: 0 });
+  expect(await under(withVault.service, P4)).toEqual(["vault"]);
+  await limitBot(db, a, P4);
+  expect(values(await call(withVault, "browser_signins_get", caller(P4)))).toEqual([`old=${OLD}`]);
+});
+
+test("a session that starts while the vault key is rotated gets its bot's set: it reads the row under the key it has", async () => {
+  const stuck = (on: string) =>
+    waitUntil(async () => (await db.admin`select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query ilike ${`%${on}%`}`).length > 0, `a call to wait for a lock on ${on}`);
+  // The bot's row is held, so the rotation, which has the vault key by then, waits for it.
+  let release = (): void => {};
+  let holds = (): void => {};
+  const held = new Promise<void>((done) => (holds = done));
+  const holder = db.admin.begin(async (tx) => {
+    await tx`select 1 from browser_signins where team_id = ${a} and machine_id = ${P1.machineId} and project_id = ${P1.projectId} for update`;
+    holds();
+    await new Promise<void>((done) => (release = done));
+  });
+  await held;
+  const rotation = owner.call<{ keyId: string }>("vault_rotate");
+  await stuck("browser_signins");
+  // A session starts meanwhile: it waits for the vault key.
+  const got = call(withVault, "browser_signins_get", caller(P1));
+  await stuck("vault_team_keys");
+  release();
+  await holder;
+  expect((await rotation).keyId).toBe("k3");
+  expect(values(await got)).toEqual([`later=${LATER}`, `sid=${SID}`]);
+  expect(values(await call(withVault, "browser_signins_get", caller(P1)))).toEqual([`later=${LATER}`, `sid=${SID}`]);
 });
 
 test("no value is in a row in the clear, an event, an answer's words or a log line", async () => {
