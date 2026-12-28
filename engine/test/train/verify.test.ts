@@ -424,7 +424,7 @@ const UNLINKED = `##[error]CI ended failure on 0123456789ab\n${EXIT}`;
 // `edge` (run 13), first in GitHub's list, reports CI's result, red at 16, beside `cli`; `engine`, cut off, is CI's: running
 // it again alone carries `tests` over into the new attempt: a new id, its old times, not run. `compile` has a workflow of its
 // own; `nightly`, a scheduled run whose other job goes on. How each job's runs end: `ok`, `cut` or red with this in its log.
-for (const { what, tests = [TEST, "ok"], edge = [], says = LINKED, unread, cli, compile, engine, nightly, before, refused, did, asked } of [
+for (const { what, tests = [TEST, "ok"], edge = [], says = LINKED, unread, of = 5000, cli, compile, engine, nightly, before, refused, did, asked } of [
   { what: "passes when run again", engine: ["cut", "ok"], did: [[], []], asked: ["engine", "tests", "edge"] },
   { what: "fails again", engine: ["cut", "ok"], tests: [TEST, TEST], did: [["#2"], []], asked: ["engine", "tests"] },
   { what: "fails on another test", tests: [TEST, OTHER], did: [[], []], asked: ["tests"] },
@@ -439,11 +439,14 @@ for (const { what, tests = [TEST, "ok"], edge = [], says = LINKED, unread, cli, 
   { what: "passes, the link in plain output", says: PLAIN, did: [[], []], asked: ["tests", "edge"] },
   // Nothing tells a report that names no run from a failure of its own: judged as one, the merge is taken back.
   { what: "passes, the check linking no run", says: UNLINKED, did: [["#2"], []], asked: ["edge", "tests"] },
-  // A log GitHub doesn't give settles nothing: the check waits, unjudged, until it is read or the watch ends.
-  { what: "passes, the check's log not to be had at first", unread: 2, did: [[], []], asked: ["tests", "edge"] },
-  { what: "fails on another test, the check's log never to be had", unread: Infinity, tests: [TEST, OTHER], did: [[], []], asked: ["tests"] },
-  { what: "fails again, the check's log never to be had", unread: Infinity, tests: [TEST, TEST], did: [["#2"], []], asked: ["tests"] },
-] as { what: string; tests?: Ends; edge?: Ends; says?: string; unread?: number; cli?: Ends; compile?: Ends; engine?: Ends; nightly?: true; before?: string; refused?: true; did: [string[], string[]]; asked: string[] }[]) {
+  // A log GitHub doesn't give settles nothing: its job goes again once, then waits, unjudged, until it is read or the watch ends.
+  { what: "passes, the check's log not to be had at first", unread: 2, did: [[], []], asked: ["edge", "tests"] },
+  { what: "fails on another test, the check's log never to be had", unread: Infinity, tests: [TEST, OTHER], did: [[], []], asked: ["edge", "tests"] },
+  { what: "fails again, the check's log never to be had", unread: Infinity, tests: [TEST, TEST], did: [["#2"], []], asked: ["edge", "tests"] },
+  // Nor does one hold back the job that really failed, or that job itself: CI and the check would wait for each other.
+  { what: "fails again, the log of a job beside it never to be had", unread: Infinity, of: 1000, tests: [TEST, TEST], engine: ["##[error]lost runner", "ok"], did: [["#2"], []], asked: ["12"] },
+  { what: "passes, its own log never to be had", unread: Infinity, of: 2000, did: [[], []], asked: ["tests", "edge"] },
+] as { what: string; tests?: Ends; edge?: Ends; says?: string; unread?: number; of?: number; cli?: Ends; compile?: Ends; engine?: Ends; nightly?: true; before?: string; refused?: true; did: [string[], string[]]; asked: string[] }[]) {
   ownTest(`a check that reports another workflow's run, whose red job ${what}`, async ({ a, time }) => {
     await mergedInTurn(a, [1, 2]);
     const h = hubOf(a);
@@ -454,7 +457,7 @@ for (const { what, tests = [TEST, "ok"], edge = [], says = LINKED, unread, cli, 
     if (refused) h.down.rerun = Infinity;
     if (nightly) h.events = [[15, "schedule"]];
     let asks = 0;
-    if (unread) h.unread = (id) => id >= 5000 && ++asks <= unread;
+    if (unread) h.unread = (id) => id >= of && id < of + 1000 && ++asks <= unread;
     const start = time.ms - 16 * MINUTE;
     const jobs: { name: string; run: number; ends: Ends; shown: CheckRun[]; n: number }[] = [];
     const show = (j: (typeof jobs)[number], id: number, endMs: number) => {
@@ -499,7 +502,7 @@ for (const { what, tests = [TEST, "ok"], edge = [], says = LINKED, unread, cli, 
     const orders = (await fixOrders(a)).map((o: unknown) => /`(tests|engine|edge|cli|compile)`/.exec(JSON.stringify(o))![1]!);
     expect([h.reverts.map((r) => r.split(":")[0]!), orders]).toEqual(did);
     expect(order).toEqual(asked);
-    if (unread !== Infinity || did[0].length > 0) return;
+    if (unread !== Infinity || of !== 5000 || did[0].length > 0) return;
     // The watch's six hours end the wait too.
     const watched = () => db.admin`select 1 from train_watches where team_id = ${a} and sha = ${sha("c", 2)}`;
     expect(await watched()).toHaveLength(1);

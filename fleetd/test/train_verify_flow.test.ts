@@ -391,13 +391,16 @@ test.each([
   { what: "passes, the link in plain output", kit: { says: PLAIN }, did: [[], []], asked: [1111, 2222] },
   // Nothing tells a report that names no run from a failure of its own: judged as one, the merge is taken back.
   { what: "passes, the check linking no run", kit: { says: UNLINKED }, did: [[1], []], asked: [2222, 1111] },
-  // A log GitHub doesn't give settles nothing: the check waits, unjudged, until it is read or the watch ends.
-  { what: "passes, the check's log not to be had at first", unread: 6, kit: {}, did: [[], []], asked: [1111, 2222] },
-  { what: "fails on another test, the check's log never to be had", unread: Infinity, kit: { tests: [TEST, OTHER] }, did: [[], []], asked: [1111] },
-  { what: "fails again, the check's log never to be had", unread: Infinity, kit: { tests: [TEST, TEST] }, did: [[1], []], asked: [1111] },
-] as { what: string; refused?: true; unread?: number; kit: Parameters<typeof reportedKit>[0] & { before?: Ends }; did: [number[], string[]]; asked: number[] }[])("a check that reports another workflow's run, whose red job $what", async ({ refused, unread, kit: given, did, asked }) => {
+  // A log GitHub doesn't give settles nothing: its job goes again once, then waits, unjudged, until it is read or the watch ends.
+  { what: "passes, the check's log not to be had at first", unread: 6, kit: {}, did: [[], []], asked: [2222, 1111] },
+  { what: "fails on another test, the check's log never to be had", unread: Infinity, kit: { tests: [TEST, OTHER] }, did: [[], []], asked: [2222, 1111] },
+  { what: "fails again, the check's log never to be had", unread: Infinity, kit: { tests: [TEST, TEST] }, did: [[1], []], asked: [2222, 1111] },
+  // Nor does one hold back the job that really failed, or that job itself: CI and the check would wait for each other.
+  { what: "fails again, the log of a job beside it never to be had", unread: Infinity, of: 100, kit: { tests: [TEST, TEST], engine: ["##[error]lost runner", "ok"] }, did: [[1], []], asked: [1111] },
+  { what: "passes, its own log never to be had", unread: Infinity, of: 200, kit: {}, did: [[], []], asked: [1111, 2222] },
+] as { what: string; refused?: true; unread?: number; of?: number; kit: Parameters<typeof reportedKit>[0] & { before?: Ends }; did: [number[], string[]]; asked: number[] }[])("a check that reports another workflow's run, whose red job $what", async ({ refused, unread, of = 500, kit: given, did, asked }) => {
   const k = reportedKit(given);
-  if (unread) failing(k, "jobs/500", unread);
+  if (unread) failing(k, `jobs/${of}`, unread);
   if (refused) failing(k, "runs/1111/rerun-failed-jobs", Infinity);
   k.pr(1, "fleetd/T1-a", { "a.txt": "a\n" });
   await k.enqueue(1);
@@ -410,7 +413,7 @@ test.each([
   const orders = k.host.orders.map((o) => /`(tests|engine|edge|cli|compile)`/.exec(JSON.stringify(o))![1]!);
   expect([k.gh.reverted, orders]).toEqual(did);
   expect(k.gh.log.flatMap((l) => /^rerun (?:failed jobs of run )?(\d+)$/.exec(l)?.[1] ?? []).map(Number)).toEqual(asked);
-  if (unread !== Infinity || did[0]!.length > 0) return;
+  if (unread !== Infinity || of !== 500 || did[0]!.length > 0) return;
   // The watch's six hours end the wait too.
   expect(k.train.records.watches(REPO)).not.toEqual([]);
   k.clock.ms += 6 * 60 * 60_000;

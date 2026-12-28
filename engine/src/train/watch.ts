@@ -746,8 +746,9 @@ async function handleFailedCheck(
 /**
  * Whether red `check` on `w`'s commit only repeats the result of another workflow run there (the hub's `repeats`), by its
  * log, when that names no failing test. The log is read only while it matters: when no other run there could hold
- * `check` back, none it links does. One that can't be read leaves it open: `check` waits, neither run again nor blamed
- * on a merge, for the next pass to read it, until no other run could hold it back or the watch ends.
+ * `check` back, none it links does. One that can't be read settles nothing: `check` is run again once, which makes a new
+ * log, and holds no job beside it back; red again, it waits, blamed on no merge, for the next pass to read it, until no
+ * other run could hold it back or the watch ends.
  */
 async function repeating(p: Pass, w: Watch, check: CheckRun, reran: boolean, runs: CheckRun[], failed: CheckRun[], events: [number, string][]): Promise<"waits" | "left" | undefined> {
   const { service, team, repo } = p;
@@ -761,8 +762,8 @@ async function repeating(p: Pass, w: Watch, check: CheckRun, reran: boolean, run
     return comes(failedTests(log).length > 0 ? [] : linkedRuns(log));
   } catch (error) {
     if (error instanceof LeaseLost) throw error;
-    warnHourly(service, `${team} watch.repeating ${repo} ${w.sha} ${check.name}`, failure(error), `train: the log of ${check.name} on ${repo}@${short(w.sha)} not read for the workflow run it may report; looked at again next pass: ${failure(error)}`);
-    return "waits";
+    warnHourly(service, `${team} watch.repeating ${repo} ${w.sha} ${check.name}`, failure(error), `train: the log of ${check.name} on ${repo}@${short(w.sha)} not read for the workflow run it may report; ${reran ? "looked at again next pass" : "run again first"}: ${failure(error)}`);
+    return reran ? "waits" : undefined;
   }
 }
 
