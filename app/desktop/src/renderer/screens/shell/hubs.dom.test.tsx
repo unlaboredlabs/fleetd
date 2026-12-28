@@ -14,6 +14,7 @@ import { UiProvider } from "../../ui";
 import { domRoot, settle } from "../dom.test-util";
 import { closeConnections } from "../connections/state";
 import { closeAddProject } from "../projects/store";
+import { forgetSkips } from "../start/kept";
 import { currentRoute, navigate } from "./navigation";
 import { Shell } from "./Shell";
 import { resetHubSwipe } from "./hubSwipe";
@@ -26,8 +27,8 @@ interface FakeHub {
 }
 
 const fake = vi.hoisted(() => {
-  // `discover`, `add`, `sections`, `reads` and `status`: what project_discover, project_add, chat_sections_get, chat_reads_get, requests_list and status_get answer, when a test sets them.
-  const hubs = new Map<string, { listeners: Set<(frame: unknown) => void>; calls: Array<{ tool: string; input: unknown }>; discover?: unknown; add?: unknown; sections?: unknown; reads?: unknown; requests?: unknown; status?: unknown; history?: (input: ChatHistoryInput) => unknown }>();
+  // `discover`, `add`, `sections`, `reads` and `status`: what project_discover, project_add, chat_sections_get, chat_reads_get, requests_list and status_get answer, when a test sets them; `answers`: any other tool's, by its name.
+  const hubs = new Map<string, { listeners: Set<(frame: unknown) => void>; calls: Array<{ tool: string; input: unknown }>; discover?: unknown; add?: unknown; sections?: unknown; reads?: unknown; requests?: unknown; status?: unknown; answers?: Record<string, unknown>; history?: (input: ChatHistoryInput) => unknown }>();
   const badge: number[] = [];
   // The chat each hub streams, as the page last asked (hub.chat): a project, or null for none.
   const chats: Array<[string, unknown]> = [];
@@ -73,6 +74,8 @@ const fake = vi.hoisted(() => {
         if (tool === "project_add" && add !== undefined) return Promise.resolve({ ok: true, output: add });
         const status = of(id).status;
         if (tool === "status_get" && status !== undefined) return Promise.resolve({ ok: true, output: status });
+        const answer = of(id).answers?.[tool];
+        if (answer !== undefined) return Promise.resolve({ ok: true, output: answer });
         const sections = of(id).sections;
         if (tool === "chat_sections_get" && sections !== undefined) return Promise.resolve({ ok: true, output: { sections } });
         const requests = of(id).requests;
@@ -137,8 +140,8 @@ const empty: HubFrame = (() => {
 })();
 
 /** A hub with a machine and no bot yet. */
-const machineOnly = (machineId: string): HubFrame => {
-  const frame = project(machineId, "unused");
+const machineOnly = (machineId: string, machine: Record<string, unknown> = {}): HubFrame => {
+  const frame = project(machineId, "unused", machine);
   if (frame.t !== "snapshot") throw new Error("not a snapshot");
   return { t: "snapshot", snapshot: { ...frame.snapshot, projects: [], chats: [] } };
 };
@@ -153,6 +156,7 @@ const dom = domRoot({
     resetSidebarView();
     resetFolded();
     resetHubSwipe();
+    forgetSkips();
   },
   after: () => {
     // New bot's state outlives the window, as it does the dialog: the next test opens a fresh one.
@@ -707,4 +711,64 @@ it("dismisses the questions of another hub's bot from its row, and marks it unre
   const projectRef = { machineId: "laptop", projectId: "billing" };
   expect(asked("a1b2")).toEqual([{ reads: [{ projectRef, seq: 1, unread: true }] }, { projectRef, through: 1 }]);
   expect(asked("hub")).toEqual([]);
+});
+
+/** A machine with no model connected, as `fleetd init` leaves it, and what its workspace says of a bot on it. */
+const LOGGED_OUT = { status: "degraded", claudeLogin: "logged_out", degradedReason: "claude is not logged in" };
+const noModel = () => {
+  const projectRef = { machineId: "devbox", projectId: "storefront" };
+  fake.of("hub").requests = [];
+  const person = { personId: "p_aaaaaaaa", name: "Sam" };
+  const accounts = { leadsRunOn: { kind: "machine_login" }, settings: { membersUseHubApi: true }, me: { person, mayUseHubApi: false, runsOn: { kind: "machine_login" } } };
+  fake.of("hub").answers = {
+    hub_info: { version: "0.9.0", protocol: 1, busy: [], admin: true, me: { ...person, role: "owner", createdAt: AT } },
+    claude_accounts_get: { ...accounts, people: [] },
+    model_accounts_get: accounts,
+    antigravity_status: { machines: [], keyIn: [] },
+    openai_status: { keyIn: [] },
+    xai_status: { keyIn: [] },
+    ai_chip_catalog: { models: [] },
+    profiles_list: { profiles: [] },
+    setup_list: { steps: [], requiredLeft: 0 },
+  };
+  fake.of("hub").status = { rows: [{ projectRef, title: "storefront", asOf: AT, agentsRunning: 0, state: "blocked", blockedReason: "No model connected", blockedFix: "connect_model" }] };
+};
+const skip = () => [...dom.host.querySelectorAll("button")].find((b) => b.textContent === "Skip for now");
+/** The frame hidden while it asks whether Get started opens (shell.module.css data-asking). */
+const hidden = () => dom.host.querySelector("[data-screen='shell'][data-asking]") !== null;
+const say = async (...frames: HubFrame[]) => {
+  act(() => frames.forEach((f) => hub("hub").send(f)));
+  await settle();
+};
+
+it.each(["before", "after"])("shows the bot's chat once Get started is skipped, the bot made %s it opened", async (made) => {
+  noModel();
+  const bot = project("devbox", "storefront", LOGGED_OUT);
+  await mount([{ id: "hub", label: "Personal" }]);
+  await say(live(), made === "before" ? bot : machineOnly("devbox", LOGGED_OUT));
+  await until(() => skip() !== undefined && window.location.hash === "#/start");
+  // Made by `fleetd init` or another window while Get started is open.
+  if (made === "after") await say(bot);
+  expect(skip()).toBeDefined();
+  act(() => skip()?.click());
+  await until(() => window.location.hash === "#/project/devbox/storefront" && !hidden());
+  // Whatever still asks has had its say.
+  for (let i = 0; i < 5; i++) await settle();
+  expect(window.location.hash).toBe("#/project/devbox/storefront");
+  expect(hidden()).toBe(false);
+});
+
+it("keeps Get started, and says the workspace is out of reach, while its link is down", async () => {
+  noModel();
+  await mount([{ id: "hub", label: "Personal" }]);
+  await say(live(), machineOnly("devbox", LOGGED_OUT));
+  await until(() => skip() !== undefined);
+  await say({ t: "state", state: { phase: "retrying", hub: "devbox:4710", reason: "The workspace isn't answering", retryAt: Date.now() + 5000 } });
+  expect(dom.host.querySelector("[data-banner='reconnecting']")?.textContent).toContain("Retry now");
+  expect(skip()).toBeDefined();
+  act(() => skip()?.click());
+  await until(() => window.location.hash === "#/");
+  await settle();
+  expect(dom.host.querySelector("[data-banner='reconnecting']")).not.toBeNull();
+  expect(dom.host.querySelector("aside, nav")).not.toBeNull();
 });
