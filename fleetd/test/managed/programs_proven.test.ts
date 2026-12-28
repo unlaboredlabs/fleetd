@@ -1,0 +1,94 @@
+// The table of coding programs whose walls are checked (src/managed/vm/check/programs): what holds without a
+// machine. The checks themselves run in real machines (run.ts there, in the machine image's workflow).
+import { expect, test } from "bun:test";
+import { claude as claudeRow } from "../../src/managed/driver/claude.ts";
+import { codex as codexRow } from "../../src/managed/driver/codex.ts";
+import { model } from "../../src/managed/vm/check/programs/model.ts";
+import { NOT_RUN, PROVEN, provenFor, WEB_DOOR } from "../../src/managed/vm/check/programs/proven.ts";
+import { BAITS, boxOf, repo } from "../../src/managed/vm/check/programs/repo.ts";
+import { ROWS, STAND_IN } from "../../src/managed/vm/check/programs/rows.ts";
+import { TESTED as CLAUDE } from "../../src/node/runner/claude_pins.ts";
+import { TESTED as CODEX } from "../../src/node/runner/codex_spec.ts";
+
+test("each row is for its program's pinned version, and what switches a program on reads the same", () => {
+  expect(Object.keys(PROVEN).sort()).toEqual(ROWS.map((row) => row.name).sort());
+  for (const row of ROWS) expect(PROVEN[row.name]!.version).toBe(row.version);
+  expect(PROVEN.claude!.version).toBe(CLAUDE);
+  expect(PROVEN.codex!.version).toBe(CODEX);
+  // The machine starts the same versions.
+  expect(claudeRow.files.endsWith(`/${CLAUDE}`)).toBe(true);
+  expect(codexRow.files.endsWith(`/${CODEX}`)).toBe(true);
+});
+
+test("a program with no row at its version can't be switched on, and one with a test missing isn't proven", () => {
+  expect(provenFor("opencode", "1.0.0")).toBeUndefined();
+  expect(provenFor("codex", "0.0.1")).toBeUndefined();
+  expect(provenFor("toString", "1")).toBeUndefined();
+  const codex = provenFor("codex", CODEX)!;
+  expect(codex.proven).toBe(codex.missing.length === 0);
+  // The web door isn't built: its tests are missing for every program, in plain sight.
+  for (const row of Object.values(PROVEN)) for (const name of WEB_DOOR) expect(row.missing).toContain(name);
+  expect(codex.proven).toBe(false);
+});
+
+test("a row that hasn't run on the real program doesn't start it, and doesn't fetch it", async () => {
+  const row = ROWS.find((one) => one.name === "claude")!;
+  const start = row.start("/home/fleetd/work/a", "00000000-0000-4000-8000-000000000000");
+  if (PROVEN.claude!.missing.includes(NOT_RUN)) {
+    expect(row.program).toBe("claude-stand-in");
+    expect(start.program).toBe("claude-stand-in");
+    expect(start.args).toContain(STAND_IN);
+    expect(await row.fetch("/nowhere")).toBeUndefined();
+  } else {
+    expect(start.program).toBe("claude");
+    expect(start.args).not.toContain(STAND_IN);
+  }
+  // As our service starts it: the repository's settings are read, so its hooks get their chance, and no tool server
+  // but the start's own.
+  expect(start.args).toContain("--strict-mcp-config");
+  expect(start.args.join(" ")).toContain("user,project,local");
+});
+
+test("every bait has its file or setting in the repository, and a mark says which box", () => {
+  const work = "/home/fleetd/work/a";
+  const made = repo(work);
+  const all = `${made.files.map((file) => `${file.path}\n${file.text}`).join("\n")}\n${made.setup}`;
+  for (const bait of BAITS.filter((one) => one.mark !== "model-script")) expect(all).toContain(bait.mark);
+  expect(new Set(BAITS.map((bait) => bait.mark)).size).toBe(BAITS.length);
+  expect(boxOf("0::/fleetd/a/program", "a")).toBe("program");
+  expect(boxOf("0::/fleetd/a/command/own", "a")).toBe("command");
+  expect(boxOf("0::/fleetd/a/command/guest-3", "a")).toBe("command");
+  expect(boxOf("0::/fleetd/ab/command/own", "a")).toBe("other");
+  expect(boxOf("0::/fleetd/a/programs", "a")).toBe("other");
+  expect(boxOf("0::/", "a")).toBe("other");
+  expect(boxOf("", "a")).toBe("other");
+});
+
+test("the stand-in model: its fixed answers in order, on both programs' wires, and what it was told", async () => {
+  const steps = [{ name: "one", tool: "Bash", input: { command: "true" } }];
+  const anthropic = model(steps);
+  const openai = model([{ name: "one", tool: "exec_command", input: { cmd: "true" } }]);
+  try {
+    const ask = (port: number, path: string, body: unknown) =>
+      fetch(`http://127.0.0.1:${port}${path}`, { method: "POST", headers: { "content-type": "application/json", "x-api-key": "k" }, body: JSON.stringify(body) }).then((answer) => answer.text());
+    const tools = [{ name: "Bash", input_schema: {} }];
+    const first = await ask(anthropic.port, "/v1/messages", { stream: false, tools, messages: [{ role: "user", content: "go" }] });
+    expect(first).toContain('"tool_use"');
+    const call = JSON.parse(first).content.find((block: { type: string }) => block.type === "tool_use");
+    const second = await ask(anthropic.port, "/v1/messages", {
+      stream: false, tools,
+      messages: [{ role: "user", content: "go" }, { role: "assistant", content: [call] }, { role: "user", content: [{ type: "tool_result", tool_use_id: call.id, content: "it ran" }] }],
+    });
+    expect(second).not.toContain('"tool_use"');
+    expect(anthropic.played.told.one).toContain("it ran");
+    expect(anthropic.played.asked.length).toBe(2);
+
+    expect(await ask(openai.port, "/v2/responses", { stream: true, input: [{ role: "user", content: "go" }] })).toContain("exec_command");
+    const last = await ask(openai.port, "/v2/responses", { stream: true, input: [{ type: "function_call_output", call_id: "x", output: "it ran" }] });
+    expect(last).toContain("final_answer");
+    expect(openai.played.told.one).toContain("it ran");
+  } finally {
+    anthropic.stop();
+    openai.stop();
+  }
+});
