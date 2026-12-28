@@ -85,7 +85,7 @@ function driven(channel: Duplex, keeper: FakeKeeper, saw: { conversation: Buffer
 
 /** Makes one agent on the machine at the other end of `stream`, has it do its job, and ends it. */
 export async function joined(stream: Duplex): Promise<void> {
-  const a = { agent: "a", make: 1 };
+  const [a, w] = [{ agent: "a", make: 1 }, { agent: "w", make: 1 }];
   const work = workInBox(a.agent);
   const secret = "sesame-0123456789-open";
   /** What the pair's own doors brought: the model calls as the service gets them, and what a tool said. */
@@ -163,18 +163,37 @@ export async function joined(stream: Duplex): Promise<void> {
     must(conversation.startsWith(`${JSON.stringify(file)}\n`) && conversation.includes("given.txt says: the word is") && conversation.includes("TOKEN"), `the saved conversation: ${conversation}`);
     must(!conversation.includes(secret), "the saved conversation has the secret's value");
 
+    // Another channel to the same program is told that it joined it, whatever it asked for.
+    for (const first of [{ join: true }, { start: program }]) {
+      const again = s.open({ ...a, to: "session" });
+      const told = lines(again);
+      again.write(`${JSON.stringify(first)}\n`);
+      same(JSON.parse((await told()) ?? "{}"), { joined: true, host: begun.host }, `a later session that said ${Object.keys(first).join()}`);
+      again.destroy();
+    }
+
     // The service's own command in the command box, and a tool there reaching the service.
     const [answer, ...out] = (await s.talk({ ...a, to: "guest" }, `${JSON.stringify({ argv: ["sh", "-c", "cat made.txt; cat >&2; exit 3"] })}\ninput`)).split("\n");
     same([JSON.parse(answer!) as Ran, out.join("\n")], [{ code: 3, err: "input" }, `made from: the word is ${secret}\n`], "a command of the service's: its answer and its output");
+    // One that ends with most of its input still to come: it has its answer, and the machine goes on.
+    const [short, some] = (await s.talk({ ...a, to: "guest" }, `${JSON.stringify({ argv: ["head", "-c", "5"] })}\n${"x".repeat(300_000)}`)).split("\n");
+    same([JSON.parse(short!) as Ran, some], [{ code: 0, err: "" }, "xxxxx"], "a command that ended before its input did");
     const tool = `const to = require("node:net").connect(process.env.HOME + "/.fleetd/node/node.sock"); to.write("a tool"); to.pipe(process.stdout);`;
     const told = (await s.talk({ ...a, to: "guest" }, `${JSON.stringify({ argv: ["bun", "-e", tool] })}\n`)).split("\n");
     same([JSON.parse(told[0]!) as Ran, told[1]], [{ code: 0, err: "" }, `${JSON.stringify({ ...a, to: "node" })} heard a tool`], "a tool in the command box reaching the service");
+
+    // An agent whose program still waits for its driver's link, which never comes, ends all the same.
+    await s.ask({ ask: "make", ...w, program: "stand-in", disk: "disk-w" });
+    s.open({ ...w, to: "session" }).write(`${JSON.stringify({ start: { ...program, cwd: workInBox(w.agent) } })}\n`);
+    await Bun.sleep(500);
+    same(await Promise.race([s.ask({ ask: "end", ...w }), Bun.sleep(20_000).then(() => "no answer in 20 s")]), true, "the end of an agent whose program never got its driver");
+    same(await s.ask({ ask: "pairs" }), [a], "the pairs after it");
 
     session.write(`${JSON.stringify({ command: { Shutdown: { grace: { secs: 0, nanos: 0 } } } })}\n`);
     same([await s.ask({ ask: "end", ...a }), await s.ask({ ask: "end", ...a }), await s.ask({ ask: "pairs" })], [true, true, []], "the end, twice, and the pairs after");
   } finally {
     // Also after a failure, so the machine's own wall can tell what was left and doesn't wait for an end.
-    await s.ask({ ask: "end", ...a }).catch(() => {});
+    for (const agent of [a, w]) await Promise.race([s.ask({ ask: "end", ...agent }).catch(() => {}), Bun.sleep(5_000)]);
     s.cut();
   }
 }

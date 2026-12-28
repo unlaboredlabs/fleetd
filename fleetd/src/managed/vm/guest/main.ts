@@ -126,9 +126,11 @@ async function room(make: Make, row: Row, pair: Pair, door: Parameters<Plan["sta
     try {
       const { line, rest } = await firstLine(near);
       const ask = JSON.parse(line) as Begin;
+      // Joined: the program was there before this channel asked, so nothing this channel said started it.
+      const was = !!host;
       if ("start" in ask && !host) start(ask.start);
       if (!host) return void near.end(say({ none: true }));
-      const { joined } = await host.started;
+      const joined = (await host.started).joined || was;
       const socket = connect(join(dir, "sock"));
       await new Promise<void>((resolve, reject) => socket.once("connect", resolve).once("error", reject));
       near.write(say({ joined, host: JSON.parse(readFileSync(join(dir, "host.json"), "utf8")) as unknown }));
@@ -160,8 +162,19 @@ async function room(make: Make, row: Row, pair: Pair, door: Parameters<Plan["sta
         ran.timedOut = true;
         end();
       }, ask.timeoutMs ?? GUEST_MS);
-      child.stdin.write(rest);
-      near.on("data", (chunk: Buffer) => void child.stdin.write(chunk)).on("end", () => void child.stdin.end()).resume();
+      // A command may end, or close its input, with input still to come: what it didn't take is dropped.
+      let shut = false;
+      const feed = (chunk?: Uint8Array) => {
+        if (shut) return;
+        try {
+          const done = chunk ? child.stdin.write(chunk) : child.stdin.end();
+          if (done instanceof Promise) done.catch(() => void (shut = true));
+        } catch {
+          shut = true;
+        }
+      };
+      feed(rest);
+      near.on("data", feed).on("end", () => feed()).resume();
       const out: Uint8Array[] = [];
       let size = 0;
       const [err] = await Promise.all([
@@ -217,9 +230,10 @@ async function room(make: Make, row: Row, pair: Pair, door: Parameters<Plan["sta
       early?.close();
       const last = host;
       host = undefined;
-      const server = await last?.started.then(({ server }) => server, () => undefined);
-      server?.stop();
-      await Promise.race([server?.done, Bun.sleep(LAST_MS)]);
+      // One that still waits for its driver's link has started nothing, and no link can come to it any more: it isn't
+      // waited for.
+      const over = last?.started.then(({ server }) => (server.stop(), server.done), () => {});
+      await Promise.race([over, Bun.sleep(LAST_MS)]);
       await place.close();
     },
   };
