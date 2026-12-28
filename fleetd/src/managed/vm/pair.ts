@@ -49,6 +49,8 @@ export type Program = {
   shares: string[];
   /** Folders in the shared /tmp that are the program's alone: the command box sees an empty one in their place. */
   own: string[];
+  /** A port on its box's own loopback where the program itself listens for the machine: `doors.served` leads there. */
+  serves?: number;
   memoryMb: number;
   processes: number;
 };
@@ -127,6 +129,11 @@ export type Pair = {
     commands: string;
     /** A unix socket path the machine serves, outside every box: what the driver lets through goes on to our service. */
     upstream: string;
+    /**
+     * Only for a program that `serves`: a unix socket path the machine listens on, outside every box. Each connection
+     * is passed, unread, to the program's port in its box. No box reaches it, the program's own neither.
+     */
+    served?: string;
   };
   /** Ends both boxes and removes the agent's disk: no process, mount, group, address or file of it is left. */
   end(): Promise<void>;
