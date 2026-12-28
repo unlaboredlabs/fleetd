@@ -228,9 +228,11 @@ int main(int argc, char **argv) {
   if (rules >= 0) MUST(syscall(SYS_landlock_restrict_self, rules, 0));
   if (guard.len) MUST(syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &guard));
   if (argc < 3) {
+    // Told that its children's ends don't interest it, the kernel takes each in at once, also one that became this
+    // process's only later: a background job that has ended never counts against the box's processes.
+    signal(SIGCHLD, SIG_IGN);
     dprintf(1, "ready\n");
-    for (;;)
-      if (wait(NULL) < 0 && errno == ECHILD) pause();
+    for (;;) pause();
   }
   if (from && !strncmp(argv[2], to, strlen(to))) {
     // The program keeps the name it will have (below <to>) while it is started from where it lies now.

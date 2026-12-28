@@ -15,5 +15,5 @@ export const HYPERVISOR = {
 /** The machine's two files as ./build.ts makes them from ./Dockerfile, ./kernel.config, ./init and ../native. */
 export const IMAGE = {
   kernel: { sha256: "ab6256e81f9cf15b13031c81105865121f096ee141992104dfb6c58a9e2590e2", bytes: 18359304 },
-  root: { sha256: "baa5abec0f68eec5cc9c3c653c9557a2e87354fd4d9988616fb36f3edfc40ae7", bytes: 127107072 },
+  root: { sha256: "a9d6f96c3ac6f10f0dc93db675f879b4d237693995af0796d83dc13e75836c8a", bytes: 127107072 },
 } as const;
