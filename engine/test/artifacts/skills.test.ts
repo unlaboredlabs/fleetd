@@ -7,13 +7,28 @@ import type { SkillGetOutput, SkillInstallOutput, SkillSetOutput, SkillsListOutp
 import { fetchSeam } from "../../src/artifacts/fetch.ts";
 import { objects } from "../../src/artifacts/objects.ts";
 import { skillSources } from "../../src/artifacts/skill_source.ts";
-import { skillBundles, skillsToCarry } from "../../src/artifacts/skills.ts";
+import { bundleFiles, skillBundles, skillsToCarry } from "../../src/artifacts/skills.ts";
 import type { Instance } from "../../src/instance.ts";
 import { serviceLabel } from "../../src/plugs/words.ts";
 import { instance, key, mcpClient, project, type TestDb, team, envPatch, startTeamsPair, stopCluster } from "../harness.ts";
 import { until as eventually } from "../link/fixtures.ts";
 import { s3StandIn } from "./s3.ts";
 import { type Entry, tarball } from "./tarball.ts";
+
+test("streamed skill files match the whole JSON bundle at every kind of path boundary", async () => {
+  const names = ["].txt", '"].txt', "\\", "a\\", '["]', "empty", "日本語/é.txt"];
+  const json = JSON.stringify(names.map((name) => [name, Buffer.from(name === "empty" ? "" : name).toString("base64")]));
+  const bytes = Buffer.from(json);
+  for (const limit of [1, 2, 3, 7, Infinity]) {
+    const store = {
+      size: async () => bytes.length,
+      slice: async (_path: readonly string[], at: number, length: number) => bytes.subarray(at, at + Math.min(limit, length)),
+    };
+    const read = [];
+    for await (const [name, data] of bundleFiles(store, "sha")) read.push([name, Buffer.from(data).toString("base64")]);
+    expect(read).toEqual(JSON.parse(json));
+  }
+});
 
 const NOW = Date.UTC(2031, 4, 6, 7, 8, 9);
 const AT = "2031-05-06T07:08:09.000Z";
