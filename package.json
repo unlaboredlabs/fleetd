@@ -141,6 +141,7 @@
     "./shared/sessions": "./fleetd/src/shared/sessions.ts",
     "./shared/session_copy": "./fleetd/src/shared/session_copy.ts",
     "./shared/folder_copy": "./fleetd/src/shared/folder_copy.ts",
+    "./shared/history_copy": "./fleetd/src/shared/history_copy.ts",
     "./shared/settings_path": "./fleetd/src/shared/settings_path.ts",
     "./shared/signins": "./fleetd/src/shared/signins.ts",
     "./shared/tailnet": "./fleetd/src/shared/tailnet.ts",

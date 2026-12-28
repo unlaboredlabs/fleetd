@@ -38,6 +38,7 @@ import { Masking } from "./masking.ts";
 import type { Conversation } from "./scrub.ts";
 import { COPIED_ROLES, dropStaged, placeRestored, stagedPath, stagePiece, staged } from "./copy.ts";
 import { folderCopyOf, restoreFolderPiece } from "./folder_copy.ts";
+import { historyCopyOf, restoreHistoryPiece } from "./history_copy.ts";
 import type { Saved } from "./saved_request.ts";
 import * as claude from "../runner/claude.ts";
 import * as grok from "../runner/grok_spec.ts";
@@ -233,6 +234,13 @@ class Refusal extends Error {
   }
 }
 const invalid = (m: string) => new Refusal("invalid", m);
+/** A folder a call names, its `~` this user's home. */
+const fullPath = (path: unknown): string => {
+  if (typeof path !== "string" || path === "") throw invalid("path is required");
+  const dir = expandHome(path);
+  if (!isAbsolute(dir) || dir.split("/").some((p) => p === "." || p === "..")) throw invalid(`${path} is not a full path: start it with / or ~/`);
+  return dir;
+};
 /** The class of a run that `error` failed. */
 const failureOf = (error: unknown): FailureClass => (error instanceof Refusal && error.failure) || "other";
 const notFound = (m: string) => new Refusal("not_found", m);
@@ -1619,9 +1627,7 @@ export class SessionService {
       }
       case "folder_restore": {
         if (typeof c.projectId !== "string" || !pathSafe(c.projectId)) throw invalid(`bot id ${c.projectId} has characters a path can't hold`);
-        if (typeof c.path !== "string" || c.path === "") throw invalid("path is required");
-        const dir = expandHome(c.path);
-        if (!isAbsolute(dir) || dir.split("/").some((p) => p === "." || p === "..")) throw invalid(`${c.path} is not a full path: start it with / or ~/`);
+        const dir = fullPath(c.path);
         if (typeof c.sha256 !== "string") throw invalid("sha256 is required");
         try {
           restoreFolderPiece(this.home, {
@@ -1637,6 +1643,28 @@ export class SessionService {
           throw invalid((error as Error).message);
         }
         return { kind: "done" };
+      }
+      case "history_copy": {
+        const root = this.#projectRoot(c.projectId);
+        if (typeof c.projectId !== "string" || !pathSafe(c.projectId)) throw invalid(`bot id ${c.projectId} has characters a path can't hold`);
+        if (typeof c.maxBytes !== "number") throw invalid("maxBytes is required");
+        try {
+          return { kind: "history_copy", ...await historyCopyOf(this.home, c.projectId, root, { ...c, maxBytes: c.maxBytes }) };
+        } catch (error) {
+          throw invalid((error as Error).message);
+        }
+      }
+      case "history_restore": {
+        if (typeof c.projectId !== "string" || !pathSafe(c.projectId)) throw invalid(`bot id ${c.projectId} has characters a path can't hold`);
+        if (typeof c.sha256 !== "string") throw invalid("sha256 is required");
+        const path = fullPath(c.path);
+        try {
+          const data = Buffer.from(String(c.dataB64 ?? ""), "base64");
+          const hasGit = await restoreHistoryPiece(this.home, { projectId: c.projectId, path, offset: c.offset, sha256: c.sha256, data, more: Boolean(c.more) });
+          return { kind: "history_restore", hasGit };
+        } catch (error) {
+          throw invalid((error as Error).message);
+        }
       }
       case "read_item": {
         const item = await this.store.readItem(c.sessionId, c.itemId);
@@ -1903,8 +1931,7 @@ export class SessionService {
   }
 
   async #folderMake(path: string, gitInit: boolean, dryRun: boolean): Promise<SessionOutput> {
-    const dir = expandHome(path);
-    if (!isAbsolute(dir) || dir.split("/").some((p) => p === "." || p === "..")) throw invalid(`${path} is not a full path: start it with / or ~/`);
+    const dir = fullPath(path);
     if (existsSync(dir)) {
       if (!statSync(dir).isDirectory()) throw invalid(`${dir} is a file`);
       if (readdirSync(dir).length) throw invalid(`${FOLDER_NOT_EMPTY}${dir}`);

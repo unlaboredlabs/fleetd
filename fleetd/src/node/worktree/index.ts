@@ -19,7 +19,7 @@ const LS_REMOTE_TIMEOUT_MS = 10_000;
 const FETCH_TIMEOUT_MS = 20_000;
 const HEAD_FRESH_MS = 3600_000;
 
-const gitEnv = (extra: Record<string, string> = {}) => ({
+export const gitEnv = (extra: Record<string, string> = {}) => ({
   ...process.env,
   GIT_TERMINAL_PROMPT: "0",
   GCM_INTERACTIVE: "never",
