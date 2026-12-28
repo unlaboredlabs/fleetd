@@ -38,6 +38,8 @@ export class Files {
   /** The number that lots up to are sent, or being sent: what changes now belongs to a later one. */
   #sealed: number;
   #busy: Promise<unknown> = Promise.resolve();
+  /** Files that are open: they may be written to with no notice. */
+  #open = new Set<string>();
   readonly #get;
   readonly #put;
   readonly #names;
@@ -123,6 +125,8 @@ export class Files {
     for (let round = 0; round < 2; round++) {
       const at = Date.now();
       this.notices.read();
+      this.#open = this.notices.open();
+      for (const path of this.#open) this.notices.add(path, NAMED);
       if (this.notices.lost && all) {
         this.notices.lost = false;
         this.notices.paths.clear();
@@ -200,6 +204,8 @@ export class Files {
     }
     const sameTimes = sameFile && was.mtime === st.mtimeMs && was.ctime === st.ctimeMs && (kind === "link" || was.mode === mode);
     if (sameTimes && !(was.young && change !== TOUCHED)) return false;
+    // Its time is read, its bytes aren't yet: what is written in between comes again, and nothing is missed.
+    if (this.#open.has(path)) this.tree.writeOut(path);
     if (sameFile && change === TOUCHED) {
       // Its rights or time, or only how many names it has.
       if (was.mode !== mode || was.mtime !== st.mtimeMs) next.lot = lot();

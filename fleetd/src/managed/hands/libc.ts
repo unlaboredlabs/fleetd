@@ -8,6 +8,7 @@ const open = () =>
     pipe2: { args: [pointer, i32], returns: i32 },
     inotify_init1: { args: [i32], returns: i32 },
     inotify_add_watch: { args: [i32, pointer, u32], returns: i32 },
+    sync_file_range: { args: [i32, i64, i64, u32], returns: i32 },
     // glibc has no name for openat2 yet.
     syscall: { args: [i64, i64, pointer, pointer, u64], returns: i64 },
   }).symbols;
@@ -47,6 +48,14 @@ export const self = (fd: number): string => `/proc/self/fd/${fd}`;
 /** The write end of what `fd` writes to, opened anew and never waiting, whatever the one who has `fd` does with his. */
 export const another = (fd: number | string): number => openSync(typeof fd === "number" ? self(fd) : fd, O_WRONLY | O_CLOEXEC | O_NONBLOCK | O_NOCTTY);
 
+/** Starts to write out what a file has in memory only, and doesn't wait for the disk. A page on its way out can't be
+ * written to through a memory map but by asking first, and that gives the file a new time. */
+export function writeOut(fd: number): void {
+  const WAIT_BEFORE = 1;
+  const WRITE = 2;
+  libc().sync_file_range(fd, 0, 0, WAIT_BEFORE | WRITE);
+}
+
 export function closeQuietly(fd: number | undefined): void {
   if (fd === undefined) return;
   try {
@@ -58,6 +67,8 @@ export const IN = {
   MODIFY: 0x2,
   ATTRIB: 0x4,
   CLOSE_WRITE: 0x8,
+  CLOSE_NOWRITE: 0x10,
+  OPEN: 0x20,
   MOVED_FROM: 0x40,
   MOVED_TO: 0x80,
   CREATE: 0x100,
@@ -65,6 +76,7 @@ export const IN = {
   Q_OVERFLOW: 0x4000,
   IGNORED: 0x8000,
   ONLYDIR: 0x1000000,
+  ISDIR: 0x40000000,
 } as const;
 
 export function inotify(): number {

@@ -501,9 +501,33 @@ of two lines"; head -c 20000000 /dev/urandom > big`);
     // The same size and time, by one who sets the time back.
     await sh("echo 2 > t; touch -r old t; mv t old; mkdir -p q/w; chmod 555 q/w");
     await same();
-    // A file mapped into memory: no write of it is seen, only that it was let go of.
+    // A file mapped into memory: no write of it is seen, only its new time, and that it is let go of.
     await Bun.$`${process.execPath} -e ${'const m = Bun.mmap("hard"); m[5] = 88'}`.cwd(at.work).quiet();
     await same();
+  }, 30_000);
+
+  test("brings back what a program writes through a memory map, also while it still has the file", async () => {
+    const at = await setup();
+    const { b, step } = await relay(at.place);
+    writeFileSync(at.file("map"), "-".repeat(100_000));
+    await step();
+    // The system says nothing of these writes: only that the file was opened, and long after that it was closed.
+    const script = 'const m = Bun.mmap("map"); for await (const line of console) { m[5] = line.charCodeAt(0); console.log(line); }';
+    const child = Bun.spawn([process.execPath, "-e", script], { cwd: at.work, stdin: "pipe", stdout: "pipe" });
+    const says = child.stdout.getReader();
+    for (const letter of ["a", "b", "c"]) {
+      child.stdin.write(`${letter}\n`);
+      await says.read();
+      // Longer than two changes can have the same time.
+      await Bun.sleep(50);
+      await step();
+      expect(readFileSync(join(b.work, "map"), "utf8").slice(0, 7)).toBe(`-----${letter}-`);
+    }
+    child.stdin.write("d\n");
+    child.stdin.end();
+    await child.exited;
+    await step();
+    expect(tree(b.work)).toEqual(tree(at.work));
   }, 30_000);
 
   test("sees what git does, and brings an old pack back by its time alone", async () => {

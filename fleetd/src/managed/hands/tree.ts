@@ -6,7 +6,7 @@
 // found by the kernel below ours without following a link, and the file is named from the folder held.
 import { chmodSync, chownSync, closeSync, constants, fstatSync, lchownSync, lstatSync, mkdirSync, openSync, readdirSync, renameSync, rmdirSync, type Stats, unlinkSync, utimesSync } from "node:fs";
 import { BadMessage } from "../../shared/managed/wire.ts";
-import { closeQuietly, folderBeneath, O_CLOEXEC, O_PATH, self } from "./libc.ts";
+import { closeQuietly, folderBeneath, O_CLOEXEC, O_PATH, self, writeOut } from "./libc.ts";
 
 /** A folder as messages name it, and where it is for this process. */
 export type Root = { path: string; dir: string };
@@ -138,6 +138,14 @@ export class Tree {
     } finally {
       closeSync(held);
     }
+  }
+
+  /** From here on, whoever writes to it through a memory map changes its time. */
+  writeOut(path: string): void {
+    const file = this.open(path);
+    if (!file) return;
+    writeOut(file.fd);
+    closeSync(file.fd);
   }
 
   /** Takes away what is named `path`, with all that is in it. */
