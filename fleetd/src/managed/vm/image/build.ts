@@ -2,7 +2,9 @@
 //
 //   bun src/managed/vm/image/build.ts <folder> [--pin]
 //
-// The folder then holds `vmlinux`, `root.squashfs` and `cloud-hypervisor`. Files already there with the pinned
+// The folder then holds `vmlinux`, `root.squashfs` and `cloud-hypervisor`, and for whoever publishes them what they
+// are made of: `kernel.config`, `packages.txt` (each package with its version and its source's), `notices.tar` (their
+// licence texts) and `inputs.txt` (each pinned download). Files already there with the pinned
 // checksums are kept, so a second run costs nothing (CI keeps the folder between runs, keyed on the inputs). The
 // build is ./Dockerfile, with nothing taken from this computer but the files beside it: the same inputs give the
 // same bytes anywhere, and a build that gives other bytes fails here rather than reaching a server. `--pin` writes
@@ -95,8 +97,11 @@ export async function build(dir: string, pin = false): Promise<void> {
   const made = async () => ({ kernel: await sum(join(dir, "vmlinux")), root: await sum(join(dir, "root.squashfs")) });
   const same = (now: Awaited<ReturnType<typeof made>>) =>
     now.kernel?.sha256 === IMAGE.kernel.sha256 && now.root?.sha256 === IMAGE.root.sha256;
+  const args: Record<string, string> = { ...(await shared()), KERNEL_URL: KERNEL.url, KERNEL_SHA256: KERNEL.sha256 };
+  const input = (name: string, pin: string): string => `${name} ${args[`${pin}_URL`]} ${args[`${pin}_SHA256`]}`;
+  const inputs = [`ubuntu ${args.SNAPSHOT}`, input("linux", "KERNEL"), input("bun", "BUN"), input("node", "NODE"), input("gh", "GH")];
+  await writeFile(join(dir, "inputs.txt"), `${inputs.join("\n")}\n`);
   if (!pin && same(await made())) return;
-  const args = { ...(await shared()), KERNEL_URL: KERNEL.url, KERNEL_SHA256: KERNEL.sha256 };
   const jobs = process.env.MAKEFLAGS?.match(/-j\s*(\d+)/)?.[1] ?? String(navigator.hardwareConcurrency);
   await run([
     ...["docker", "build", "--file", join(here, "Dockerfile"), "--output", `type=local,dest=${dir}`],

@@ -103,6 +103,22 @@ RUN cd /root-fs \
  && mkdir /out && mksquashfs /root-fs /out/root.squashfs -comp zstd -Xcompression-level 19 -b 262144 -all-root -no-xattrs \
       -mkfs-time "$EPOCH" -all-time "$EPOCH" -noappend -quiet -no-progress
 
+# What is in the root and on which terms, beside it and not in it (so the root stays small): a line for each package
+# unpacked, with its version and the source it was built from, and every package's copyright file with the licences
+# they name, node's and gh's too. Whoever passes the image on passes these on with it.
+FROM root AS notices
+ARG EPOCH
+RUN mkdir -p /notices/usr/share /out \
+ && for deb in $(ls /debs/*.deb | LC_ALL=C sort); do \
+      dpkg-deb -W --showformat='${Package} ${Version} ${source:Package} ${source:Version}\n' "$deb" >> /out/packages.txt \
+      && dpkg-deb --fsys-tarfile "$deb" | tar -x -C /notices ./usr/share/doc || exit 1; \
+    done \
+ && find /notices/usr/share/doc -type f ! -name copyright -delete && find /notices/usr/share/doc -depth -type d -empty -delete \
+ && [ -f /usr/share/common-licenses/GPL-2 ] && cp -a /usr/share/common-licenses /notices/usr/share/ \
+ && install -D -m 0644 /tmp/node/LICENSE /notices/node/LICENSE && install -D -m 0644 /tmp/gh/LICENSE /notices/gh/LICENSE \
+ && tar --sort=name --mtime="@$EPOCH" --owner=0 --group=0 --numeric-owner -cf /out/notices.tar -C /notices .
+
 FROM scratch
 COPY --from=kernel /out/vmlinux /out/kernel.config /
 COPY --from=root /out/root.squashfs /
+COPY --from=notices /out/packages.txt /out/notices.tar /

@@ -5,15 +5,21 @@
 //
 //   bun src/managed/vm/check/run.ts <folder of the built image> [--two]
 //
+// Before that, ./stream.ts is the machine's program: the machine's end of the stream to our service, checked from
+// inside and then once more from here, through the machine's real port.
+//
 // It needs /dev/kvm. A coding program's own check is one more file like ./inside.ts, named in ENTRIES.
 import { existsSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Duplex } from "node:stream";
 import { codeDisk } from "../code.ts";
-import { STATUS_PORT, vms, type Status } from "../hypervisor.ts";
+import { LINK_PORT, STATUS_PORT, vms, type Status } from "../hypervisor.ts";
+import { service } from "./service.ts";
 import { CHECK_PORT, type Result } from "./walls.ts";
 
-const ENTRIES = [join(import.meta.dir, "inside.ts")];
+const STREAM = join(import.meta.dir, "stream.ts");
+const ENTRIES = [STREAM, join(import.meta.dir, "inside.ts")];
 const MOST_MS = Number(process.env.MOST_MS ?? 240_000);
 
 const image = process.argv[2];
@@ -45,7 +51,7 @@ const start = async (name: string, code: string) => {
   const dataDisk = join(dir, `${name}.disk`);
   writeFileSync(dataDisk, "");
   truncateSync(dataDisk, 4 * 2 ** 30);
-  await all.start({ name, hypervisor: join(image, "cloud-hypervisor"), kernel: join(image, "vmlinux"), rootImage: join(image, "root.squashfs"), code, dataDisk, memoryMb: 1024, maxMemoryMb: 2048, cpus: 2 });
+  await all.start({ name, hypervisor: join(image, "cloud-hypervisor"), kernel: join(image, "vmlinux"), rootImage: join(image, "root.squashfs"), code, dataDisk, memoryMb: 1024, maxMemoryMb: 2000, cpus: 2 });
 };
 
 /** Runs one program's walls in a machine of its own, and leaves the machine running. */
@@ -71,18 +77,53 @@ async function machine(name: string, entry: string): Promise<void> {
   throw new Error(`machine ${name} ended before its check did`);
 }
 
+/** As the server below does it: the stream's bytes to the machine's port, and an agent made, spoken to and ended. */
+async function overPort(name: string): Promise<void> {
+  const port = await all.connect(name, LINK_PORT);
+  const stream = new Duplex({
+    read() {},
+    write(chunk: Buffer, _encoding, done) {
+      port.write(chunk).then(() => done(), done);
+    },
+    destroy(error, done) {
+      port.close();
+      done(error);
+    },
+  });
+  void (async () => {
+    for await (const chunk of port) stream.push(Buffer.from(chunk));
+    stream.push(null);
+  })().catch(() => stream.destroy());
+  const s = service(stream);
+  const h = { agent: "h", make: 1 };
+  const much = "y".repeat(300_000);
+  const all_ = (async () => {
+    must(JSON.stringify(await s.ask({ ask: "pairs" })) === "[]", "it has pairs before any was made");
+    await s.ask({ ask: "make", ...h, program: "stand-in" });
+    must((await s.talk({ ...h, to: "session" }, much)) === `h/1/session\n${much}`, "300,000 bytes didn't come back whole");
+    await s.ask({ ask: "end", ...h });
+    must(JSON.stringify(await s.ask({ ask: "pairs" })) === "[]", "a pair is left");
+  })();
+  const ran = await late(60_000, all_.then(() => "done" as const));
+  s.cut();
+  must(ran === "done", "not done in time");
+}
+
 const console_ = (name: string) => readFileSync(join(dir, "vms", name, "console"), "utf8").trim().split("\n").slice(-30).join("\n");
 const names = process.argv.includes("--two") ? ["one", "two"] : ["one"];
 try {
   for (const entry of ENTRIES) {
     const ran = await late(MOST_MS, Promise.all(names.map((name) => machine(name, entry))).then(() => "done", (error: Error) => error));
     if (ran !== "done") say(false, `the check in a machine: ${entry}`, `${typeof ran === "string" ? "not done in time" : ran.message}\n${names.map(console_).join("\n")}`);
+    else if (entry === STREAM) for (const name of names) await wall(`${name}: the stream reaches the machine through its real port`, () => overPort(name));
     if (entry !== ENTRIES.at(-1)) await Promise.all(names.map((name) => all.stop(name)));
   }
   const [one, two] = names as [string, string?];
 
   await wall("a machine's memory grows when asked", async () => {
     await within(10_000, "the 1024 MB it started with", async () => (await status(one)).memoryMb === 1024);
+    // Between two of the hypervisor's blocks is the lower one, and the same size asked again is done already.
+    await all.resize(one, 1537);
     await all.resize(one, 1536);
     must((await all.memoryMb(one)) === 1536, "more memory counts from the moment it is asked for");
     await within(10_000, "the machine has 1536 MB", async () => (await status(one)).memoryMb === 1536);

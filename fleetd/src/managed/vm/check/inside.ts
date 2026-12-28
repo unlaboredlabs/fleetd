@@ -16,29 +16,12 @@ import { pairs } from "../guest/pairs.ts";
 import { BOX_ENV, BOX_USER, HOME_IN_BOX, MODEL_URL, type Limits, type Make, type Pair, type Program } from "../pair.ts";
 import { COMMAND_PROGRAMS } from "../programs.ts";
 import { PROBE_FILE, type Ask, type Seen, type Started } from "./probe.ts";
-import { must, same, walls } from "./walls.ts";
+import { held, must, output, same, text, walls } from "./walls.ts";
 
 const machine = await boot();
 const all = pairs(machine);
 const { wall, done } = await walls();
 
-/** What the machine holds of agents: taken before the first pair and after the last, it must be the same. */
-const held = () => ({
-  running: readdirSync("/proc").filter((pid) => /^\d+$/.test(pid) && /^0::\/fleetd\//.test(text(`/proc/${pid}/cgroup`))),
-  // What is mounted where, without the options: a tmpfs names a size that follows the machine's memory.
-  mounts: text("/proc/mounts").trim().split("\n").map((line) => line.split(" ").slice(0, 3).join(" ")),
-  cables: readdirSync("/sys/class/net").sort(),
-  groups: readdirSync(GROUPS, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name),
-  disks: readdirSync("/sys/block").filter((name) => existsSync(`/sys/block/${name}/loop/backing_file`)),
-  files: [`${DATA}/agents`, `${RUN}/agents`, `${RUN}/pairs`].flatMap((dir) => readdirSync(dir)),
-});
-const text = (path: string): string => {
-  try {
-    return readFileSync(path, "utf8");
-  } catch {
-    return "";
-  }
-};
 const before = held();
 
 /** A stand-in for a coding program: bun. */
@@ -49,12 +32,6 @@ mkdirSync(STILL);
 copyFileSync(STARTER, `${STILL}/starter`);
 const still = (keeps: string[]): Program => ({ name: "still", files: STILL, start: "starter", keeps, shares: [], own: [], memoryMb: 64, processes: 16 });
 
-type Ended = { code: number; out: string; err: string };
-const output = async (argv: string[], input?: string): Promise<Ended> => {
-  const child = Bun.spawn(argv, { stdio: [input === undefined ? "ignore" : Buffer.from(input), "pipe", "pipe"], env: BOX_ENV });
-  const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
-  return { code, out: out.trim(), err: err.trim() };
-};
 const give = (path: string, content: string) => {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, content);
@@ -262,6 +239,16 @@ await wall("a box has no more processes than its limit", async () => {
   const many = await shell(pair, "for i in $(seq 100); do sleep 1 & done; wait");
   must(events(pair.command.cgroup, "pids.events", "max") > 0 && /fork/.test(many.err), `100 processes at once in a box of 48: ${many.err.slice(0, 200)}`);
   must(Number(text(`${pair.command.cgroup}/pids.peak`)) <= 48, "more than 48 ran");
+});
+
+await wall("background jobs that have ended don't count against a box", async () => {
+  const { pair } = small!;
+  const now = (): string => text(`${pair.command.cgroup}/pids.current`).trim();
+  const before = now();
+  // Each is left behind by the shell that started it, so the box's first process is the one to take it in.
+  const ran = await shell(pair, "for i in $(seq 200); do (true &); done; sleep 1; echo went on");
+  same([ran.out, ran.err], ["went on", ""], "200 short jobs, one after the other, in a box of 48");
+  same(now(), before, "the box's processes after them");
 });
 
 await wall("an agent fills only its own disk", async () => {
