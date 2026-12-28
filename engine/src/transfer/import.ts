@@ -477,23 +477,39 @@ function castOf(column: string, type: string): string {
 
 const jsonOf = (v: unknown) => (v instanceof Uint8Array ? Buffer.from(v).toString("base64") : typeof v === "bigint" ? v.toString() : v === null || v === undefined ? null : String(v));
 
-/** A JSON value with every NUL character taken out of its strings and keys. */
-function withoutNul(v: unknown): unknown {
-  if (typeof v === "string") return v.replaceAll("\0", "");
+/**
+ * A JSON value with every NUL character taken out of its strings and keys, and half a character shown as it reads:
+ * U+FFFD. A key that so becomes one its object has already gets U+FFFD after it until it is its own: no value is lost.
+ */
+export function withoutNul(v: unknown): unknown {
+  if (typeof v === "string") return v.replaceAll("\0", "").toWellFormed();
   if (Array.isArray(v)) return v.map(withoutNul);
-  if (v !== null && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k.replaceAll("\0", ""), withoutNul(x)]));
-  return v;
+  if (v === null || typeof v !== "object") return v;
+  const taken = new Set(Object.keys(v).filter((k) => withoutNul(k) === k));
+  return Object.fromEntries(
+    Object.entries(v).map(([k, x]) => {
+      let key = withoutNul(k) as string;
+      if (key !== k) while (taken.has(key)) key += "\ufffd";
+      taken.add(key);
+      return [key, withoutNul(x)];
+    }),
+  );
 }
 
 /**
  * A staged text as Postgres keeps it. SQLite keeps a NUL character in a text and Postgres refuses one, in text and
  * in jsonb (as the escape \u0000) alike, so it is taken out, as the time area's ingest does; `nul` says it was.
+ * jsonb also refuses the escape of half a character, as a text cut inside an emoji leaves one: it becomes U+FFFD, the
+ * mark every app shows for it already.
  */
-function textFor(v: string, type: string): { text: string; nul: boolean } {
-  if (type === "jsonb" && v.includes("\\u0000")) {
+export function textFor(v: string, type: string): { text: string; nul: boolean } {
+  if (type === "jsonb" && /\\u(0000|d[89a-f])/i.test(v)) {
     try {
-      const text = JSON.stringify(withoutNul(JSON.parse(v)));
-      return { text, nul: text !== v };
+      // The same row is staged and loaded as it was when nothing in it has to change.
+      const value = JSON.parse(v);
+      const [was, text] = [JSON.stringify(value), JSON.stringify(withoutNul(value))];
+      // After an even number of backslashes it is a NUL's escape; after an odd one, six characters somebody wrote.
+      return text === was ? { text: v, nul: false } : { text, nul: /(?<!\\)(?:\\\\)*\\u0000/.test(was) };
     } catch {
       return { text: v, nul: false };
     }
@@ -505,7 +521,7 @@ function textFor(v: string, type: string): { text: string; nul: boolean } {
  * A staged table's rows from its `from`th on, in the batches a statement each: the statement, its rows, how many held
  * a NUL. `keep`: a row the table holds already stays, and the file's is left out.
  */
-function* batchesOf(stage: Database, name: string, stageColumns: string[], cloud: CloudTable, from = 0, keep = false, most = { rows: BATCH_ROWS, chars: BATCH_CHARS }): Generator<{ sql: string; rows: Record<string, unknown>[]; nul: number }> {
+export function* batchesOf(stage: Database, name: string, stageColumns: string[], cloud: CloudTable, from = 0, keep = false, most = { rows: BATCH_ROWS, chars: BATCH_CHARS }): Generator<{ sql: string; rows: Record<string, unknown>[]; nul: number }> {
   const columns = stageColumns.filter((c) => {
     const col = cloud.columns.get(c);
     return col !== undefined && !col.generated;
@@ -558,7 +574,7 @@ async function copyTable(tx: Tx, stage: Database, name: string, stageColumns: st
 }
 
 /** The numbers the hub counts in sqlite_sequence: the table's counter here, never below what it gave out. */
-async function countersOf(tx: Tx, stage: Database, name: string, table: CloudTable): Promise<void> {
+export async function countersOf(tx: Tx, stage: Database, name: string, table: CloudTable): Promise<void> {
   const counter = [...table.columns.values()].find((c) => c.counter);
   if (!counter?.counter) return;
   const seq = stage.query<{ seq: number }, [string]>("SELECT seq FROM sqlite_sequence WHERE name = ?").get(name)?.seq ?? 0;
@@ -637,7 +653,7 @@ const MAIN_PASSED: string = "train_main_passed";
  * The staged MAIN_PASSED rows into the team's `train_main_ci`, emptied first: what the train last read of main is read
  * again, but a check main's newest commit skips isn't, so its pass comes from the file.
  */
-async function placePassed(tx: Tx, stage: Database): Promise<void> {
+export async function placePassed(tx: Tx, stage: Database): Promise<void> {
   await tx`delete from train_main_ci`;
   if (!tablesOf(stage).has(MAIN_PASSED)) return;
   const rows = stage.query<{ repo: string; check_name: string; sha: string; at_ms: number }, []>(`SELECT repo, check_name, sha, at_ms FROM ${MAIN_PASSED}`).all();
@@ -1407,13 +1423,13 @@ async function relabel(service: Service, team: string, stage: Database, signal: 
  * held, a project's requests closed), and must not again. The usage gate's state is made again from the log, as the
  * hub's start makes it.
  */
-async function followFromHead(tx: Tx): Promise<void> {
+export async function followFromHead(tx: Tx): Promise<void> {
   const [head] = await tx<{ seq: string }[]>`select coalesce(max(seq), 0) as seq from events`;
   await followFrom(tx, Number(head?.seq ?? 0));
 }
 
 /** Whose folders and repositories the moved work names, for what a limited bot did before the move (fleetd engine/migrations, `bot_places`). */
-const placesFound = (tx: Tx) => tx`select fleetd_bot_places_found((nullif(current_setting('fleetd.team', true), ''))::uuid)`;
+export const placesFound = (tx: Tx) => tx`select fleetd_bot_places_found((nullif(current_setting('fleetd.team', true), ''))::uuid)`;
 
 /**
  * The time and metrics writers' turns, before a load's transaction empties or fills a table: the carried tables
@@ -1421,7 +1437,7 @@ const placesFound = (tx: Tx) => tx`select fleetd_bot_places_found((nullif(curren
  * before metrics as a bot's erase does (src/projects/erase.ts). A closed team runs no other job, but one let in just
  * before it closed may still be writing.
  */
-async function writersTurn(tx: Tx): Promise<void> {
+export async function writersTurn(tx: Tx): Promise<void> {
   await lockTimeWriter(tx);
   await lockMetricsWriter(tx);
 }
@@ -1468,7 +1484,7 @@ async function adoptOwner(tx: Tx, before: { person_id: string; name: string; rol
  * `moveRenamed`); unless the export has one under the new id at the same level, which is the one in effect, and the
  * old one stays as it is.
  */
-async function placePrompts(tx: Tx, staged: Staged[], prompts: Small[], renamed: ReadonlyMap<string, string>, nowMs: number, skipped: string[]): Promise<void> {
+export async function placePrompts(tx: Tx, staged: Staged[], prompts: Small[], renamed: ReadonlyMap<string, string>, nowMs: number, skipped: string[]): Promise<void> {
   if (prompts.length === 0) return;
   const projectList = staged.map((p) => ({ machineId: p.machine_id, projectId: p.project_id }));
   const projects = new Map(staged.map((p) => [projectKey(p.machine_id, p.project_id), { machineId: p.machine_id, projectId: p.project_id }]));
@@ -1502,7 +1518,7 @@ async function placePrompts(tx: Tx, staged: Staged[], prompts: Small[], renamed:
   if (lost > 0) skipped.push(`${plural(lost, "prompt file")} of a bot the export doesn't hold`);
 }
 
-type Small = { name: string; data: Uint8Array | Blob; sha256: string; modifiedMs?: number };
+export type Small = { name: string; data: Uint8Array | Blob; sha256: string; modifiedMs?: number };
 
 async function readSmall(file: Small): Promise<Uint8Array> {
   if (file.data instanceof Uint8Array) return file.data;
@@ -1520,7 +1536,7 @@ function projectAt(staged: Staged[], machineId: string, dirName: string): { mach
 }
 
 /** A piece of a recording, written to the store, its row to come with the import's rows. */
-type Piece = { session: string; file: RecordingFileName; offset: number; bytes: number };
+export type Piece = { session: string; file: RecordingFileName; offset: number; bytes: number };
 /** A recording's pieces written at a time, each RECORDING_PART_BYTES. */
 const PIECES_AT_ONCE = 8;
 
@@ -1529,7 +1545,7 @@ const PIECES_AT_ONCE = 8;
  * against the manifest as it goes by: their objects written now, a few at a time, their rows returned for the import's
  * transaction.
  */
-async function placeRecording(write: (puts: Put[]) => Promise<void>, session: string, kind: RecordingFileName, path: string, f: HubExportFile, body: AsyncGenerator<Uint8Array>): Promise<Piece[]> {
+export async function placeRecording(write: (puts: Put[]) => Promise<void>, session: string, kind: RecordingFileName, path: string, f: HubExportFile, body: AsyncGenerator<Uint8Array>): Promise<Piece[]> {
   const hash = createHash("sha256");
   const pieces: Piece[] = [];
   let batch: Put[] = [];
@@ -1568,7 +1584,7 @@ async function placeRecording(write: (puts: Put[]) => Promise<void>, session: st
  * The hub's memory files as rows of memory_files: `user.md` and `user/<topic>.md`, `people/<person>.md` and
  * `people/<person>/<topic>.md` (a user topic's row named `topics/<topic>.md`), `<machine>/<project dir>/<name>`.
  */
-async function placeMemory(tx: Tx, staged: Staged[], files: Small[], now: number, skipped: string[]): Promise<void> {
+export async function placeMemory(tx: Tx, staged: Staged[], files: Small[], now: number, skipped: string[]): Promise<void> {
   let lost = 0;
   for (const f of files) {
     const parts = f.name.split("/");
@@ -1618,14 +1634,14 @@ async function skillBundle(files: Small[], batchBytes: number): Promise<{ sha256
 }
 
 /** A skill folder of the file, as a row of `skills` and its other files' bundle. */
-type SkillFolder = { m: string; p: string; name: string; md: Small; install: unknown; files: string[]; bundle?: string };
+export type SkillFolder = { m: string; p: string; name: string; md: Small; install: unknown; files: string[]; bundle?: string };
 
 /**
  * The hub's skill folders (`global/<name>/…`, `projects/<machine>/<project dir>/<name>/…`) as the artifacts area keeps
  * skills: the SKILL.md in the row, where it was installed from, and the other files one object (`skills/<sha256 of
  * the bundle>`). Their versions come with the rows of skill_versions.
  */
-async function skillFolders(staged: Staged[], files: Small[], skipped: string[], write: (puts: Put[]) => Promise<void>, batchBytes: number): Promise<SkillFolder[]> {
+export async function skillFolders(staged: Staged[], files: Small[], skipped: string[], write: (puts: Put[]) => Promise<void>, batchBytes: number): Promise<SkillFolder[]> {
   const folders = new Map<string, { m: string; p: string; name: string; files: Small[] }>();
   let lost = 0;
   for (const f of files) {
@@ -1683,7 +1699,7 @@ async function skillFolders(staged: Staged[], files: Small[], skipped: string[],
 }
 
 /** The skill folders' rows, their bundles already in the store. */
-async function placeSkills(tx: Tx, folders: SkillFolder[], now: number): Promise<void> {
+export async function placeSkills(tx: Tx, folders: SkillFolder[], now: number): Promise<void> {
   for (const k of folders) {
     const text = new TextDecoder().decode(await readSmall(k.md));
     await tx`insert into skills (machine_id, project_id, name, text, install, files, bundle_sha, updated_ms)
