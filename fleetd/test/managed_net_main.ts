@@ -20,15 +20,17 @@ if (mode === "listen") {
   }
   console.log("up");
 } else if (mode === "answer-later") {
-  // Hears one datagram on 9000, and answers where it came from only when told to on its standard input.
+  // Hears datagrams on 9000, and answers where the first came from only when told to on its standard input.
   let from: { port: number; address: string } | undefined;
   const socket = await Bun.udpSocket({
     port: 9000,
     socket: {
       data(_socket, _bytes, port, address) {
-        from = { port, address };
+        from ??= { port, address };
         console.log(`from ${address}`);
       },
+      // An answer nobody takes any more is refused by the server, as any closed port's is.
+      error() {},
     },
   });
   console.log("up");
@@ -141,22 +143,19 @@ if (mode === "listen") {
     out.without = walls();
 
     // A machine that went leaves the kernel's memory of what it began, and the next one gets its slot and address:
-    // an answer to the first is not for the second, not even once the second has sent from the same port to the same
-    // place. (Asked of the walls first, then without them, where it is.)
-    // Each asking on a slot of its own: under the walls a slot's remembered connections stay the first machine's, so
-    // a later asking on the same one wouldn't even be heard outside.
-    const after = async (slot: number, walled: boolean, sends = false) => {
+    // an answer to the first is not for the second, because setting up the second's tap has the kernel forget, and
+    // not even once the second has sent from the same port to the same place, because that leaves the server from
+    // another port than the first's did. (Then with a tap set up by hand behind the same walls, where nothing is
+    // forgotten and the answer arrives.) Each asking on a slot and a port of its own.
+    await network.walls();
+    const after = async (slot: number, forgets: boolean, sends = false) => {
       const one = "v4444444444444444444444dd";
       const two = "v5555555555555555555555ee";
+      let net: Awaited<ReturnType<typeof network.up>> | undefined;
       const machine = async (ns: string, name: string) => {
         sh(`ip netns add ${ns} && ip link add ${tapOf(name)} type veth peer name eth0 netns ${ns} && ip -n ${ns} link set lo up`);
-        const net = await network.up(name, slot);
-        // Making a tap puts the walls up, too: without them, only the way out is kept.
-        if (!walled) {
-          sh("nft delete table inet fleetd_vms");
-          const bare = "table ip bare\ndelete table ip bare\ntable ip bare { chain leaving { type nat hook postrouting priority srcnat; ip saddr 10.213.0.0/16 masquerade; }; }\n";
-          if (Bun.spawnSync(["nft", "-f", "-"], { stdin: Buffer.from(bare) }).exitCode !== 0) throw new Error("no way out without the walls");
-        }
+        if (net && !forgets) sh(`ip addr replace ${net.gateway}/30 dev ${tapOf(name)} && ip link set ${tapOf(name)} up`);
+        else net = await network.up(name, slot);
         sh(`ip -n ${ns} addr add ${net.address} dev eth0 && ip -n ${ns} link set eth0 up && ip -n ${ns} route add default via ${net.gateway}`);
       };
       const lines = (child: Bun.Subprocess<"pipe" | "ignore", "pipe", "inherit">) => {
@@ -168,7 +167,7 @@ if (mode === "listen") {
       listeners.push(outside);
       const said = lines(outside);
       await said();
-      sh(`ip netns exec old ${process.execPath} -e 'const s = await Bun.udpSocket({ port: 7777 }); s.send("hi", 9000, "44.0.0.2"); await Bun.sleep(50); s.close()'`);
+      sh(`ip netns exec old ${process.execPath} -e 'const s = await Bun.udpSocket({ port: ${7000 + slot} }); s.send("hi", 9000, "44.0.0.2"); await Bun.sleep(50); s.close()'`);
       const heard = await said();
       // What stands for its tap goes with the namespace, a moment later.
       const gone = async (name: string) => {
@@ -177,10 +176,12 @@ if (mode === "listen") {
       sh("ip netns del old");
       await gone(one);
       await machine("new", two);
-      const next = Bun.spawn(inside("new", ...self, "hear", "7777", ...(sends ? ["44.0.0.2"] : [])), { stdin: "ignore", stdout: "pipe", stderr: "inherit" });
+      const next = Bun.spawn(inside("new", ...self, "hear", String(7000 + slot), ...(sends ? ["44.0.0.2"] : [])), { stdin: "ignore", stdout: "pipe", stderr: "inherit" });
       listeners.push(next);
       const got = lines(next);
       await got();
+      // The next one's own message is heard outside before the answer to the first is sent.
+      if (sends) await said();
       outside.stdin.write("now\n");
       while (!(await said()).includes("sent"));
       const reached = (await got()) === "heard";
@@ -188,10 +189,9 @@ if (mode === "listen") {
       await outside.exited;
       sh("ip netns del new");
       await gone(two);
-      if (!walled) sh("nft delete table ip bare");
       return { "the first was heard outside": heard.startsWith("from "), "its answer reached the next": reached };
     };
-    out.after = { walled: await after(20, true), "walled, the next sending as the first did": await after(21, true, true), without: await after(22, false, true) };
+    out.after = { forgotten: await after(20, true), "forgotten, the next sending as the first did": await after(21, true, true), remembered: await after(22, false, true) };
 
     // A machine that went takes its tap with it; a real tap is made for one that has none, and goes the same way.
     const third = "v3333333333333333333333cc";
