@@ -64,7 +64,7 @@ export type Found = {
   /** Brings the order's variables on the machine up to date before its session starts, with no transaction held. Vault. */
   beforeLaunch?(service: Service, team: string, r: ProjectRef, orderId: string | undefined): Promise<boolean | void>;
   /** Notes the vault variables the launched session starts with. Vault. */
-  injected?(tx: Tx, r: ProjectRef, orderId: string | undefined, threadId: string): Promise<void>;
+  injected?(tx: Tx, r: ProjectRef, orderId: string | undefined, threadId: string, on: string): Promise<void>;
 };
 
 export const found = perInstance(
@@ -74,7 +74,7 @@ export const found = perInstance(
     mcp: sessionConfig,
     // The pass's transactions are its own: what it delivered stays on record whatever the launch comes to.
     beforeLaunch: (_service, team, r, order) => beforeLaunch({ team, clock: service.clock, service }, r, order),
-    injected: (tx, r, orderId, threadId) => injected({ tx, clock: service.clock }, r, orderId, threadId),
+    injected: (tx, r, orderId, threadId, on) => injected({ tx, clock: service.clock }, r, orderId, threadId, on),
   }),
 );
 
@@ -301,7 +301,7 @@ export async function launch(
   }
   if (!options.isolated) {
     try {
-      await service.db.transaction(team, async (tx) => seams.injected?.(tx, bot, options.orderId, call.sessionId));
+      await service.db.transaction(team, async (tx) => seams.injected?.(tx, bot, options.orderId, call.sessionId, m));
     } catch (error) {
       console.warn(`vault: a launch's inject row not written: ${(error as Error).message}`);
     }
