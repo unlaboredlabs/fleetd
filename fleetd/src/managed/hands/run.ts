@@ -11,7 +11,7 @@ import { type Command, fresh, type Result, type Two } from "../../shared/managed
 import { LIMITS } from "../../shared/managed/wire.ts";
 import { Leaf } from "./leaf.ts";
 import { another, closeQuietly, pipe } from "./libc.ts";
-import type { Owner } from "./tree.ts";
+import type { Owner } from "./user.ts";
 
 /** What to start for a command, so that it is in its box and in the cgroup `leaf` before anything of it runs. It must
  * hand on the three streams, take the command's place, or end as it does. With `tty` they are a terminal, and the

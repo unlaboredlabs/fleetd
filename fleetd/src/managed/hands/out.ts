@@ -1,10 +1,11 @@
 // Our lots on their way out. None is kept: a lot is a number and what the index says has changed since the one the keeper
 // has, read from the disk as it goes. So a file that a command wrote ten times goes once, and after a cut link one lot
 // has all that the keeper lacks.
-import { closeSync, readlinkSync, readSync } from "node:fs";
+import { closeSync, readSync } from "node:fs";
 import type { Entry, Lot } from "../../shared/managed/files.ts";
 import { type Framed, LIMITS } from "../../shared/managed/wire.ts";
 import type { Files } from "./files.ts";
+import { denied } from "./libc.ts";
 import { split, type Tree } from "./tree.ts";
 
 /** Below the messages' limits, so that other messages of the link aren't held up for long. */
@@ -29,13 +30,26 @@ function read(fd: number, size: number): Uint8Array {
 
 const hashed = (bytes: Uint8Array, seed: bigint): bigint => Bun.hash.wyhash(bytes, seed);
 
-/** The hash of a file's bytes, as `outgoing` makes it. */
-export function hashOf(tree: Tree, path: string): string | undefined {
+/** What nobody may look at is told of by the next look. */
+function attempt<T>(work: () => T): T | undefined {
+  try {
+    return work();
+  } catch (e) {
+    if (denied(e)) return undefined;
+    throw e;
+  }
+}
+
+/** The hash of a file's bytes, as `outgoing` makes it, a piece at a time. */
+export function* hashOf(tree: Tree, path: string): Generator<void, string | undefined> {
   const file = tree.open(path);
   if (!file) return undefined;
   try {
     let hash = 0n;
-    for (let left = file.stat.size; left > 0; left -= PIECE_BYTES) hash = hashed(read(file.fd, Math.min(left, PIECE_BYTES)), hash);
+    for (let left = file.stat.size; left > 0; left -= PIECE_BYTES) {
+      hash = hashed(read(file.fd, Math.min(left, PIECE_BYTES)), hash);
+      yield;
+    }
     return hash.toString(16);
   } finally {
     closeSync(file.fd);
@@ -68,7 +82,7 @@ export function* outgoing(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after
   for (const path of files.changes(lot.after)) {
     // As it is by now: what changed once more comes again with its next lot.
     const row = files.get(path);
-    if (!row || row.held) continue;
+    if (!row || (row.held && row.kind !== "dir")) continue;
     if (entries.length >= LIMITS.entries || head >= PIECE_HEAD || bytes >= PIECE_BYTES) {
       yield cut(false);
       tree.forget();
@@ -79,12 +93,12 @@ export function* outgoing(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after
     } else if (row.kind === "dir") {
       add({ path, kind: "dir", mode: row.mode, size: 0 });
     } else if (row.kind === "link") {
-      const target = link(tree, path);
+      const target = attempt(() => tree.link(path));
       if (target) {
         add({ path, kind: "link", size: target.length }, target);
         none.add(path);
       }
-      if (tree.stat(path)?.ino !== row.ino) files.unsure(row);
+      if (attempt(() => tree.stat(path))?.ino !== row.ino) files.unsure(row);
     } else if (row.bytes <= lot.after) {
       add({ path, kind: "same", mode: row.mode, mtime: Math.round(row.mtime), size: 0 });
     } else {
@@ -113,13 +127,4 @@ export function* outgoing(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after
     }
   }
   yield cut(true);
-}
-
-function link(tree: Tree, path: string): Uint8Array | undefined {
-  const at = tree.at(path);
-  try {
-    return at === undefined ? undefined : readlinkSync(at, { encoding: "buffer" });
-  } catch {
-    return undefined;
-  }
 }
