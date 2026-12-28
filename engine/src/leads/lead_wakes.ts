@@ -755,7 +755,7 @@ async function flush(run: Run, r: ProjectRef, rows: { n: string; trigger: Trigge
   const key = `${r.machineId}/${r.projectId}`;
   if (await sources.archived(tx, r)) {
     await validRedTriggers(tx, r, all, true);
-    console.info(`lead wake of ${key} dropped: archived`);
+    console.info(`lead wake of ${key} dropped: its folder is another bot's repo`);
     return false;
   }
   // Read without a lock: `leadStill` holds it before anything written for it commits.
@@ -773,6 +773,7 @@ async function flush(run: Run, r: ProjectRef, rows: { n: string; trigger: Trigge
   // An archived project's lead takes no turns.
   if ((await sources.project(tx, r))?.archivedAt !== undefined) {
     await validRedTriggers(tx, r, all, true);
+    console.info(`lead wake of ${key} dropped: archived`);
     return false;
   }
   const thread = threadOf(lead);

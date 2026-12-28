@@ -3,7 +3,8 @@
 // its way back to the list in the project's settings. A row opens one agent's live work, one PR or the decisions in the
 // list's place, with a way back above it; one screen takes the whole tab, its way back in its own line. Tabs, rows and
 // Back are all routes (shell/routes.ts), so links from the chat, Status and the palette open the same views. Only the
-// open tab's pane is mounted and reads from the hub; the counts on the tabs read only what is cheap.
+// open tab's pane is mounted and reads from the hub; the counts on the tabs read only what is cheap. A simple bot has no
+// tabs but one page (SimplePanel.tsx), and what it opens takes that page's place.
 import { ChevronLeft, Settings } from "lucide-react";
 
 import { Boundary } from "../../src/Boundary";
@@ -16,7 +17,7 @@ import { usePhoneMacs } from "../phone/usePhones";
 import { listOf, sectionOf, SECTIONS, SectionTabs, servedSection, SKILL } from "./Sections";
 import { PANEL_TABS, served, tabEntry, type CountProps, type PanelTab, type PanelTabEntry, type PaneProps } from "./tabs";
 import s from "./panel.module.css";
-import { SimplePanel } from "./SimplePanel";
+import { current, SimplePanel } from "./SimplePanel";
 
 // Each tab's pane and count, loaded once the app has shown and is idle, so the first click on a tab draws its list on
 // the next frame: a plain lazy() suspended on that first render, even with the chunk loaded, and the tab stood blank
@@ -66,7 +67,7 @@ export function ProjectPanel({ project, view: routed, onWide }: { project: Proje
     </div>
   );
   const presentation = panelPresentation(view, simple);
-  if (presentation === "simple") return <SimplePanel key={projectKey(project)} project={project} files={has} />;
+  if (presentation === "simple") return <SimplePanel key={projectKey(project)} project={project} files={has || !served("artifacts", features) || current(artifacts) ? has : undefined} />;
   if (presentation === "detail" || (presentation === "saved" && back)) return body;
   if (presentation === "saved") {
     return (
