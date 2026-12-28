@@ -11,7 +11,7 @@ The web app is for fleetd cloud only. A workspace you run yourself uses the [des
 
 ## Get started {#get-started}
 
-Sign in with Google, GitHub or a code sent by email. A new workspace opens on **Get started**, three steps:
+Sign in with Google, GitHub, Apple or a code sent by email. A new workspace opens on **Get started**, three steps:
 
 1. **Pick a repo**: connect GitHub and pick a repo fleetd may work on, or start without one.
 2. **Connect a model**: the same providers as Settings › AI & models: **Claude**, **Google Antigravity**, **OpenAI** and
@@ -46,7 +46,8 @@ Notifications use the browser's: allow them for app.fleetd.dev. The web app upda
 ## Sign out {#sign-out}
 
 Settings › Account › fleetd account › **Sign out**. Signing out clears the bots and chats the browser kept, so
-nothing stays on a shared computer. A session lasts at most seven days.
+nothing stays on a shared computer. A session lasts at most seven days. A workspace that requires its
+[company's sign-in](/docs/company-sign-in) asks again in a browser 24 hours after your last sign-in to it on any device.
 
 You can also sign a browser out from another device, in [Devices](/docs/mobile#devices).
 
