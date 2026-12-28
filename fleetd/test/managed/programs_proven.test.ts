@@ -4,9 +4,9 @@ import { expect, test } from "bun:test";
 import { claude as claudeRow } from "../../src/managed/driver/claude.ts";
 import { codex as codexRow } from "../../src/managed/driver/codex.ts";
 import { model } from "../../src/managed/vm/check/programs/model.ts";
-import { NOT_RUN, PROVEN, provenFor, WEB_DOOR } from "../../src/managed/vm/check/programs/proven.ts";
+import { NOT_RUN, owed, PROVEN, provenFor, WEB_DOOR } from "../../src/managed/vm/check/programs/proven.ts";
 import { BAITS, boxOf, repo } from "../../src/managed/vm/check/programs/repo.ts";
-import { ROWS, STAND_IN } from "../../src/managed/vm/check/programs/rows.ts";
+import { hasWebDoor, ROWS, STAND_IN } from "../../src/managed/vm/check/programs/rows.ts";
 import { TESTED as CLAUDE } from "../../src/node/runner/claude_pins.ts";
 import { TESTED as CODEX } from "../../src/node/runner/codex_spec.ts";
 
@@ -24,11 +24,20 @@ test("a program with no row at its version can't be switched on, and one with a 
   expect(provenFor("opencode", "1.0.0")).toBeUndefined();
   expect(provenFor("codex", "0.0.1")).toBeUndefined();
   expect(provenFor("toString", "1")).toBeUndefined();
-  const codex = provenFor("codex", CODEX)!;
-  expect(codex.proven).toBe(codex.missing.length === 0);
-  // The web door isn't built: its tests are missing for every program, in plain sight.
-  for (const row of Object.values(PROVEN)) for (const name of WEB_DOOR) expect(row.missing).toContain(name);
-  expect(codex.proven).toBe(false);
+  for (const row of ROWS) {
+    const got = provenFor(row.name, row.version)!;
+    expect(got.proven).toBe(got.missing.length === 0);
+  }
+  expect(provenFor("claude", CLAUDE)!.proven).toBe(!PROVEN.claude!.missing.includes(NOT_RUN));
+});
+
+test("a program with a web door owes the door's four tests: its row lists them missing, or the check is red", () => {
+  expect(owed({ version: "1", missing: [] }, true)).toEqual(WEB_DOOR);
+  expect(owed({ version: "1", missing: [NOT_RUN, ...WEB_DOOR.slice(1)] }, true)).toEqual(WEB_DOOR.slice(0, 1));
+  expect(owed({ version: "1", missing: [...WEB_DOOR] }, true)).toEqual([]);
+  expect(owed({ version: "1", missing: [] }, false)).toEqual([]);
+  // The driver's own table says which program has one: none may get its door without them.
+  for (const row of ROWS) expect(owed(PROVEN[row.name]!, hasWebDoor(row.name))).toEqual([]);
 });
 
 test("a row that hasn't run on the real program doesn't start it, and doesn't fetch it", async () => {
