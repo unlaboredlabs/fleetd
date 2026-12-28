@@ -1,11 +1,12 @@
 // `history_copy` and `history_restore`: a bot's repo with its whole Git history as one Git bundle, so a repo with no
 // remote outlives its computer (shared/history_copy.ts). Git streams it to and from a file under the node's home: a repo
 // of several GB is never in memory.
-import { appendFileSync, closeSync, existsSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { accessSync, appendFileSync, closeSync, constants, existsSync, lstatSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { realpath } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { shouldExcludePath } from "../../shared/folder_copy.ts";
 import {
+  awayRemotes,
   HISTORY_DETACHED,
   HISTORY_HEAD,
   HISTORY_PIECE,
@@ -59,17 +60,54 @@ const firstError = (err: string): string => {
 
 const lines = (text: string) => text.split("\n").filter(Boolean);
 
+/** What `look` reads, or undefined when it isn't there. Throws when it is, but can't be read. */
+const there = <T>(look: () => T): T | undefined => {
+  try {
+    return look();
+  } catch (error) {
+    if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return undefined;
+    throw new GitError(`a part of its repo can't be read: ${(error as Error).message}`);
+  }
+};
+const listed = (dir: string) => there(() => readdirSync(dir, { withFileTypes: true })) ?? [];
+const readable = (path: string) => there(() => accessSync(path, constants.R_OK));
+
+/** Throws when a branch, a stash or a worktree in the Git directory `common` can't be read: git leaves it out of its
+ * lists and says nothing. */
+function allReadable(common: string): void {
+  const under = (dir: string): void => {
+    for (const x of listed(dir)) {
+      if (x.isDirectory()) under(join(dir, x.name));
+      else readable(join(dir, x.name));
+    }
+  };
+  under(join(common, "refs"));
+  readable(join(common, "logs/refs/stash"));
+  for (const x of listed(join(common, "worktrees"))) readable(join(common, "worktrees", x.name, "HEAD"));
+}
+
+const commonDir = async (root: string) => (await run(["-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"])).out.trimEnd();
+
+/** The top of the repo `dir` is in, undefined when it is in none. Throws when `dir` has a repo of its own that git can't
+ * open: git takes that for none, or for a part of the repo around it. */
+async function topOf(dir: string): Promise<string | undefined> {
+  const own = there(() => lstatSync(join(dir, ".git"))) !== undefined;
+  let top: string | undefined;
+  try {
+    top = await realpath((await run(["-C", dir, "rev-parse", "--show-toplevel"])).out.trimEnd());
+  } catch (error) {
+    if (!/not a git repository \(or any/.test((error as Error).message)) throw error;
+  }
+  if (own && top !== (await realpath(dir))) throw new GitError(`git can't open its repo: ${join(dir, ".git")} is unreadable or damaged`);
+  return top;
+}
+
 /** Every ref the bundle of the repo at `root` holds, as "sha ref", or none when there is no repo or no commit. Throws
  * why it can't be copied whole. */
 async function refsOf(root: string): Promise<string[]> {
-  let top: string;
-  try {
-    top = (await run(["-C", root, "rev-parse", "--show-toplevel"])).out.trimEnd();
-  } catch (error) {
-    if (/not a git repository \(or any/.test((error as Error).message)) return [];
-    throw error;
-  }
-  if ((await realpath(top)) !== (await realpath(root))) {
+  const top = await topOf(root);
+  if (top === undefined) return [];
+  if (top !== (await realpath(root))) {
     // A plain folder that happens to be inside a repo, as under a home directory kept in Git, has no history there.
     if ((await run(["-C", root, "ls-files", "."])).out === "") return [];
     throw new GitError(`its folder is a part of a larger Git repo, ${top}`);
@@ -77,11 +115,12 @@ async function refsOf(root: string): Promise<string[]> {
   if ((await run(["-C", root, "rev-parse", "--is-shallow-repository"])).out.trim() === "true") {
     throw new GitError("its repo is a shallow clone, so its older commits aren't on this computer");
   }
+  allReadable(await commonDir(root));
   const refs = new Map<string, string>();
-  const listed = await run(["-C", root, "for-each-ref", "--format=%(objectname) %(refname) %(symref)"]);
-  const broken = /ignoring (?:broken|dangling|ref with broken name)[^\n]*/.exec(listed.err);
+  const known = await run(["-C", root, "for-each-ref", "--format=%(objectname) %(refname) %(symref)"]);
+  const broken = /ignoring (?:broken|dangling|ref with broken name)[^\n]*/.exec(known.err);
   if (broken) throw new GitError(`its repo is damaged: ${broken[0]}`);
-  for (const line of lines(listed.out)) {
+  for (const line of lines(known.out)) {
     const [sha, ref, symref] = line.split(" ") as [string, string, string | undefined];
     if (symref || ref === "refs/stash" || ref === HISTORY_DETACHED) continue;
     if ([HISTORY_HEAD, HISTORY_STASH, "refs/worktree/", "refs/bisect/", "refs/rewritten/"].some((p) => ref.startsWith(p))) continue;
@@ -90,12 +129,15 @@ async function refsOf(root: string): Promise<string[]> {
   const quiet = (args: string[]) => run(["-C", root, ...args]).then((r) => r.out, () => "");
   const stash = (await quiet(["rev-parse", "-q", "--verify", "refs/stash"])).trim();
   if (stash) {
-    const entries = lines(await quiet(["reflog", "show", "--format=%H", "refs/stash"]));
+    const entries = lines((await run(["-C", root, "reflog", "show", "--format=%H", "refs/stash"])).out);
     (entries.length > 0 ? entries : [stash]).forEach((sha, i) => refs.set(`${HISTORY_STASH}${i}`, sha));
   }
   const head = (await quiet(["rev-parse", "-q", "--verify", "HEAD"])).trim();
   const branch = (await quiet(["symbolic-ref", "-q", "HEAD"])).trim();
-  if (head) refs.set(branch.startsWith("refs/heads/") ? `${HISTORY_HEAD}${branch.slice("refs/heads/".length)}` : HISTORY_DETACHED, head);
+  // A branch with no commit yet is told by any commit, as the bundle holds no name without one.
+  const at = head || [...refs.values()].sort()[0];
+  if (at && branch.startsWith("refs/heads/")) refs.set(`${HISTORY_HEAD}${branch.slice("refs/heads/".length)}`, at);
+  else if (head) refs.set(HISTORY_DETACHED, head);
   for (const tree of (await run(["-C", root, "worktree", "list", "--porcelain"])).out.split("\n\n")) {
     const sha = /^HEAD (\w+)$/m.exec(tree)?.[1];
     if (sha && !NO_SHA.test(sha) && /^detached$/m.test(tree) && sha !== refs.get(HISTORY_DETACHED)) refs.set(`${HISTORY_WORKTREE}${sha}`, sha);
@@ -103,27 +145,51 @@ async function refsOf(root: string): Promise<string[]> {
   return [...refs].map(([ref, sha]) => `${sha} ${ref}`).sort();
 }
 
-/** What of the repo at `root` its bundle doesn't hold, in words: large files kept beside Git, and the repos inside it
- * (submodules) with commits only this computer has. */
+/** What of the repo at `root` its bundle doesn't hold, in words: refs under the names it uses itself, large files kept
+ * beside Git, and the repos inside it (submodules, also one no longer checked out) with commits only this computer has. */
 async function leftOf(root: string): Promise<string | undefined> {
   const left: string[] = [];
-  const lfs = (await run(["-C", root, "rev-parse", "--path-format=absolute", "--git-path", "lfs/objects"])).out.trimEnd();
-  if (existsSync(lfs) && readdirSync(lfs).length > 0) left.push("the older versions of its Git LFS files");
+  const taken = lines((await run(["-C", root, "for-each-ref", "--format=%(refname)", HISTORY_HEAD, HISTORY_DETACHED, HISTORY_STASH, "refs/worktree/"])).out);
+  if (taken.length > 0) left.push(`its refs ${taken.join(", ")}`);
+  const common = await commonDir(root);
+  const lfs = (await run(["-C", root, "config", "--type=path", "--get", "lfs.storage"]).catch(() => ({ out: "" }))).out.trimEnd();
+  if (listed(join(resolve(common, lfs || "lfs"), "objects")).length > 0) left.push("the older versions of its Git LFS files");
+
+  const seen = new Set<string>();
+  /** Counts what only the repo git finds with `at` has; `common` is its Git directory. */
+  const count = async (at: string[], common: string, name: string): Promise<void> => {
+    seen.add(await realpath(common));
+    allReadable(common);
+    const urls = (await run([...at, "config", "-z", "--get-regexp", "^remote\\..*\\.url$"]).catch(() => ({ out: "" }))).out;
+    const head = await run([...at, "rev-parse", "-q", "--verify", "HEAD"]).then(() => ["HEAD"], () => []);
+    const only = Number((await run([...at, "rev-list", "--count", ...head, "--all", "--not", ...awayRemotes(urls).map((r) => `--remotes=${r}`)])).out.trim());
+    if (only > 0) left.push(`${only} ${only === 1 ? "commit" : "commits"} of the repo inside it at ${name}`);
+  };
   const inner = async (repo: string, at: string): Promise<void> => {
     const links = (await run(["-C", repo, "ls-files", "-s", "-z"])).out.split("\0").filter((l) => l.startsWith("160000 "));
     for (const path of links.map((l) => l.slice(l.indexOf("\t") + 1))) {
       const dir = join(repo, path);
-      if (!existsSync(join(dir, ".git"))) continue;
-      const name = `${at}${path}`;
-      const remotes = lines((await run(["-C", dir, "config", "--get-regexp", "^remote\\..*\\.url$"]).catch(() => ({ out: "" }))).out);
-      // A path or a file:// address is on this computer, and goes with it.
-      const away = remotes.some((l) => /\s(?!file:)[\w+.-]+:\/\/|\s[^/\s]+:(?!\/\/)/.test(l));
-      const only = Number((await run(["-C", dir, "rev-list", "--count", "HEAD", "--all", "--not", ...(away ? ["--remotes"] : [])])).out.trim());
-      if (only > 0) left.push(`${only} ${only === 1 ? "commit" : "commits"} of the repo inside it at ${name}`);
-      await inner(dir, `${name}/`);
+      if (there(() => lstatSync(join(dir, ".git"))) === undefined) continue;
+      await topOf(dir);
+      await count(["-C", dir], await commonDir(dir), `${at}${path}`);
+      await inner(dir, `${at}${path}/`);
     }
   };
   await inner(root, "");
+  // Git keeps the repo of a submodule that isn't checked out any more, under its name, which may hold a "/".
+  const kept = async (modules: string, at: string): Promise<void> => {
+    for (const x of listed(modules)) {
+      const dir = join(modules, x.name);
+      if (!x.isDirectory()) continue;
+      if (there(() => lstatSync(join(dir, "HEAD"))) === undefined) {
+        await kept(dir, `${at}${x.name}/`);
+        continue;
+      }
+      if (!seen.has(await realpath(dir))) await count([`--git-dir=${dir}`, `--work-tree=${dir}`], dir, `${at}${x.name}`);
+      await kept(join(dir, "modules"), `${at}${x.name}/`);
+    }
+  };
+  for (const dir of [common, ...listed(join(common, "worktrees")).map((x) => join(common, "worktrees", x.name))]) await kept(join(dir, "modules"), "");
   return left.length > 0 ? left.join(", and ") : undefined;
 }
 
@@ -254,7 +320,7 @@ export function restoreHistoryPiece(
       const hash = new Bun.CryptoHasher("sha256");
       for await (const chunk of Bun.file(staged).stream()) hash.update(chunk);
       if (hash.digest("hex") !== opts.sha256) throw new GitError(`the Git history sent for ${opts.projectId} isn't the one that was kept: its checksum differs`);
-      await unbundle(staged, opts.path);
+      await unbundle(staged, opts.path, opts.sha256);
     } finally {
       rmSync(staged, { force: true });
     }
@@ -263,8 +329,9 @@ export function restoreHistoryPiece(
 }
 
 /** The repo in the bundle at `file` as `path`'s `.git`, renamed into place whole; the folder's files stay as they are. */
-async function unbundle(file: string, path: string): Promise<void> {
-  const made = join(path, ".fleetd-history");
+async function unbundle(file: string, path: string, checksum: string): Promise<void> {
+  // The bundle's own name: nothing but a try before this one can have made it.
+  const made = join(path, `.fleetd-history-${checksum}`);
   rmSync(made, { recursive: true, force: true });
   try {
     const sha256 = /^@object-format=sha256$/m.test(stagedAt(file, 0, Math.min(statSync(file).size, 256))!.toString("latin1"));

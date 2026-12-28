@@ -3,7 +3,7 @@
 // leaves out; what can't be copied is said, never skipped.
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { loadOrCreateBoxKey } from "../../src/node/identity.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
@@ -135,7 +135,6 @@ test("a history the caller has isn't sent again, and one put off goes on without
   const { projectId, root } = await bot();
   // Too big for one piece, and nothing to compress.
   mkdirSync(join(root, "node_modules"));
-  writeFileSync(join(root, "node_modules/blob"), crypto.getRandomValues(Buffer.alloc(HISTORY_PIECE + 10_000).subarray(0, 65_536)));
   writeFileSync(join(root, "node_modules/blob"), Buffer.concat(Array.from({ length: 70 }, () => crypto.getRandomValues(Buffer.alloc(65_536)))));
   git(root, "add", "-f", "node_modules/blob");
   git(root, "commit", "-q", "-m", "blob");
@@ -174,6 +173,75 @@ test("a history over the limit, a missing object, an unreadable one and a shallo
   await expect(ok("history_copy", { projectId: shallow.projectId, maxBytes: HISTORY_MAX_BYTES })).rejects.toThrow(/shallow clone/);
 });
 
+// Root reads everything.
+test.skipIf(process.getuid?.() === 0)("a part of the repo that can't be read is said, where git says nothing", async () => {
+  const cut = async (path: string, make: (root: string) => void, says: RegExp) => {
+    const { projectId, root } = await bot();
+    make(root);
+    const mode = path.endsWith("/") || path === ".git" ? 0o700 : 0o600;
+    chmodSync(join(root, path), 0);
+    try {
+      await expect(ok("history_copy", { projectId, maxBytes: HISTORY_MAX_BYTES })).rejects.toThrow(says);
+    } finally {
+      chmodSync(join(root, path), mode);
+    }
+    expect((await copied(projectId)).first.size).toBeGreaterThan(0);
+  };
+  await cut(".git/HEAD", () => {}, /git can't open its repo/);
+  await cut(".git", () => {}, /git can't open its repo/);
+  await cut(".git/refs/heads/feature/", (root) => void git(root, "branch", "feature/local"), /can't be read: .*refs\/heads\/feature/);
+  await cut(".git/logs/refs/stash", (root) => {
+    commit(root, "a.txt", "one\n");
+    for (const text of ["older", "newer"]) {
+      put(root, "a.txt", `${text}\n`);
+      git(root, "stash", "push", "-q", "-m", text);
+    }
+  }, /can't be read: .*logs\/refs\/stash/);
+  await cut(".git/worktrees/loose/HEAD", (root) => void git(root, "worktree", "add", "-q", "--detach", `${root}-loose/loose`), /can't be read: .*worktrees\/loose\/HEAD/);
+  // One inside another's repo is no plain folder of that one.
+  const outer = await bot();
+  const inner = { projectId: `${outer.projectId}-inner`, root: join(outer.root, "inner") };
+  gitRepo(inner.root);
+  await ok("project_upsert", { projectId: inner.projectId, title: "Inner", workspaceRoot: inner.root });
+  rmSync(join(inner.root, ".git/HEAD"));
+  await expect(ok("history_copy", { projectId: inner.projectId, maxBytes: HISTORY_MAX_BYTES })).rejects.toThrow(/git can't open its repo/);
+});
+
+test("a repo's own refs under the names the bundle uses are named", async () => {
+  const { projectId, root } = await bot();
+  const sha = commit(root, "a.txt", "one\n");
+  git(root, "update-ref", "refs/fleetd/detached", sha);
+  git(root, "update-ref", "refs/fleetd/stash/0", sha);
+  git(root, "reset", "-q", "--hard", "HEAD~1");
+  expect((await copied(projectId)).first.left).toBe("its refs refs/fleetd/detached, refs/fleetd/stash/0");
+});
+
+test("a repo on a branch with no commit yet comes back on it, and a file named like fleetd's own stays", async () => {
+  const { projectId, root } = await bot();
+  commit(root, "a.txt", "one\n");
+  git(root, "checkout", "-q", "--orphan", "wip");
+  git(root, "rm", "-rq", "--cached", ".");
+  put(root, ".fleetd-history/notes", "mine\n");
+  const back = await restored(projectId, await copied(projectId));
+  expect(git(back, "symbolic-ref", "HEAD")).toBe("refs/heads/wip");
+  expect(git(back, "status", "--porcelain")).toBe(git(root, "status", "--porcelain"));
+  expect(refsOf(back)).toBe(refsOf(root));
+  expect(git(back, "for-each-ref", "refs/fleetd")).toBe("");
+  expect(readFileSync(join(back, ".fleetd-history/notes"), "utf8")).toBe("mine\n");
+});
+
+test("older versions of Git LFS files are named from a worktree and from a store elsewhere too", async () => {
+  const { projectId, root } = await bot();
+  const tree = await bot((dir) => void git(root, "worktree", "add", "-q", "--detach", dir));
+  expect((await copied(tree.projectId)).first.left).toBeUndefined();
+  put(root, ".git/lfs/objects/ab/cd/abcd", "big\n");
+  for (const id of [projectId, tree.projectId]) expect((await copied(id)).first.left).toBe("the older versions of its Git LFS files");
+  rmSync(join(root, ".git/lfs"), { recursive: true });
+  git(root, "config", "lfs.storage", "store");
+  put(root, ".git/store/objects/ab/cd/abcd", "big\n");
+  expect((await copied(projectId)).first.left).toBe("the older versions of its Git LFS files");
+});
+
 test("commits only a submodule here has are named, and those its remote has aren't", async () => {
   const lib = join(home.dir, "lib");
   gitRepo(lib);
@@ -186,6 +254,20 @@ test("commits only a submodule here has are named, and those its remote has aren
   expect((await copied(projectId)).first.left).toBeUndefined();
   commit(join(root, "libs/lib"), "b.txt", "two\n");
   expect((await copied(projectId)).first.left).toBe("1 commit of the repo inside it at libs/lib");
+  // A remote elsewhere says nothing of what came from one here, whatever that one's path looks like.
+  const sub = join(root, "libs/lib");
+  git(sub, "remote", "add", "upstream", "https://git.example.com/up.git");
+  for (const here of [lib, "/srv/dir a:b", `file://${lib}`]) {
+    git(sub, "remote", "set-url", "origin", here);
+    expect((await copied(projectId)).first.left).toBe("2 commits of the repo inside it at libs/lib");
+  }
+  // On a branch with no commit yet, and no longer checked out: its commits are still here.
+  git(sub, "checkout", "-q", "--orphan", "wip");
+  git(sub, "rm", "-rqf", ".");
+  expect((await copied(projectId)).first.left).toBe("2 commits of the repo inside it at libs/lib");
+  git(root, "submodule", "deinit", "-q", "-f", "libs/lib");
+  expect(existsSync(join(sub, ".git"))).toBe(false);
+  expect((await copied(projectId)).first.left).toBe("2 commits of the repo inside it at libs/lib");
 });
 
 test("a folder that is no repo, or one with no commit, has nothing to bring; a repo that is there is never replaced", async () => {
