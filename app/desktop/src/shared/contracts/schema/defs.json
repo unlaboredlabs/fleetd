@@ -389,6 +389,13 @@
           ],
           "type": "string"
         },
+        "failed": {
+          "description": "The question is about something that went wrong.",
+          "enum": [
+            true
+          ],
+          "type": "boolean"
+        },
         "options": {
           "items": {
             "maxLength": 80,
@@ -399,6 +406,11 @@
           "maxItems": 6,
           "minItems": 2,
           "type": "array"
+        },
+        "order": {
+          "description": "The order the question is about, by its id: the hub checks it is this bot's and shows its title.",
+          "pattern": "^W[1-9][0-9]*$",
+          "type": "string"
         },
         "question": {
           "maxLength": 300,
@@ -1411,6 +1423,23 @@
       ],
       "x-open": true
     },
+    "ChatJob": {
+      "description": "An order, by its title when it was named.",
+      "properties": {
+        "title": {
+          "maxLength": 200,
+          "type": "string"
+        },
+        "workstreamId": {
+          "$ref": "#/$defs/WorkstreamId"
+        }
+      },
+      "required": [
+        "workstreamId",
+        "title"
+      ],
+      "type": "object"
+    },
     "ChatItem": {
       "description": "The two things a chat can't carry as plain text, shown inline in place of the message text.",
       "oneOf": [
@@ -1606,6 +1635,13 @@
         "history": {
           "$ref": "#/$defs/ChatHistorySource",
           "description": "From before the chat: where this history message came from."
+        },
+        "inbox": {
+          "description": "A human message sent by answering in the inbox: an app with the inbox on shows the answer at its question.",
+          "enum": [
+            true
+          ],
+          "type": "boolean"
         },
         "interrupted": {
           "description": "A person's message sent with Send Now while the lead worked: their earlier messages the lead's running turn held that no reply had answered yet, which that turn may have stopped on. Only a reply naming one answers it; one no reply names when a later turn ends with the person answered is said once in the chat's activity and taken off.",
@@ -1908,6 +1944,17 @@
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer"
+        },
+        "failed": {
+          "description": "A question the lead marked as being about something that went wrong.",
+          "enum": [
+            true
+          ],
+          "type": "boolean"
+        },
+        "job": {
+          "$ref": "#/$defs/ChatJob",
+          "description": "A question's order, as the lead named it. Absent: not known."
         },
         "reply": {
           "description": "Whether the lead requests a reply to this bubble. Absent: infer from its words.",
@@ -3297,6 +3344,11 @@
         {
           "const": "chat.reads",
           "description": "A person's read marks moved, on one of their devices; `data` is `people::ChatReadsData`. Only that person's own\ndevices see it; chat_reads_get reads the marks.",
+          "type": "string"
+        },
+        {
+          "const": "inbox.changed",
+          "description": "A person's inbox was switched on or off (no `data.projectRef`), or an answer of theirs in one bot is held, undone\nor failed; `data` is `people::InboxChangedData`. Only that person's own devices see it; hub_info and inbox_list read\nthe rest.",
           "type": "string"
         },
         {

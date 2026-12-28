@@ -1682,7 +1682,11 @@ export type AskBlock = {
    * the card says so and the lead is woken; no answer is sent.
    */
   connect?: "github" | "google" | "notion" | "paper";
+  /** The question is about something that went wrong. */
+  failed?: true;
   options?: string[];
+  /** The order the question is about, by its id: the hub checks it is this bot's and shows its title. */
+  order?: string;
   question: string;
   /** With `connect: "github"`, the repository the bot waits for: the card is done once GitHub reaches it. */
   repo?: GitHubRepo;
@@ -3398,6 +3402,8 @@ export type ChatMessage = {
   for?: PersonRef;
   /** From before the chat: where this history message came from. */
   history?: ChatHistorySource;
+  /** A human message sent by answering in the inbox: an app with the inbox on shows the answer at its question. */
+  inbox?: true;
   /**
    * A person's message sent with Send Now while the lead worked: their earlier messages the lead's running turn held
    * that no reply had answered yet, which that turn may have stopped on. Only a reply naming one answers it; one no reply
@@ -3652,9 +3658,19 @@ export type ChatPart = {
   /** Chat sequence when a person pressed Dismiss on this ask; absent when closed by the lead or a merge. */
   dismissedSeq?: number;
   end: number;
+  /** A question the lead marked as being about something that went wrong. */
+  failed?: true;
+  /** A question's order, as the lead named it. Absent: not known. */
+  job?: ChatJob;
   /** Whether the lead requests a reply to this bubble. Absent: infer from its words. */
   reply?: "ask" | "info";
   start: number;
+};
+
+/** An order, by its title when it was named. */
+export type ChatJob = {
+  title: string;
+  workstreamId: WorkstreamId;
 };
 
 /** `chat.pins`: whose pinned chats changed. */
@@ -4688,7 +4704,7 @@ export type EnvVarSet = {
 export type ErrorCode = "machine_offline" | "not_found" | "forbidden" | "invalid" | "failed";
 
 /** A refusal an app acts on. */
-export type KnownErrorReason = "no_project" | "same_repo_there" | "needs_https" | "claude_signin_needs_credits" | "not_now" | "other_member";
+export type KnownErrorReason = "no_project" | "same_repo_there" | "needs_https" | "claude_signin_needs_credits" | "not_now" | "other_member" | "sent" | "answered";
 /** `project_repo_add` of a url whose folder already holds that repo, used by no bot: add it as it is (`useExisting`) or as a separate copy (`copy`). */
 export const SAME_REPO_THERE = "same_repo_there" satisfies KnownErrorReason;
 /** `mcp_oauth_start` of a service that takes only an https sign-in address, from a workspace without one: the app offers `https_address_add`. */
@@ -4698,6 +4714,10 @@ export const CLAUDE_SIGNIN_NEEDS_CREDITS = "claude_signin_needs_credits" satisfi
 export const NOT_NOW = "not_now" satisfies KnownErrorReason;
 /** A message or file written by another member than the one whose key sends it: the app keeps it for its writer. */
 export const OTHER_MEMBER = "other_member" satisfies KnownErrorReason;
+/** `inbox_undo` of an answer that went out: it can't be taken back any more. */
+export const SENT = "sent" satisfies KnownErrorReason;
+/** `inbox_answer` of an item that has an answer already, or no longer waits: read the list again. */
+export const ANSWERED = "answered" satisfies KnownErrorReason;
 /** KnownErrorReason, or a value from a newer hub. */
 export type ErrorReason = KnownErrorReason | (string & {});
 
@@ -5701,6 +5721,7 @@ export type KnownHubEventType =
   | "chat.pins"
   | "chat.reads"
   | "chat.sections"
+  | "inbox.changed"
   | "chat.message_pins"
   | "chat.mention"
   | "machine_add.step"
@@ -5885,6 +5906,8 @@ export type HubInfoOutput = {
   busy: HubBusyItem[];
   /** Absent for a local build. */
   channel?: HubChannel;
+  /** The caller's Inbox (Settings, General, Experimental) is on: inbox_set. */
+  inbox?: true;
   /**
    * The contract's tools this hub doesn't serve, by name (fleetd cloud's self-update, restart, doctor, setup and
    * SSH machine add): the apps hide their controls. Absent: it serves every one, as every self-run hub does. An app
@@ -6279,6 +6302,120 @@ export type IconColor = KnownIconColor | (string & {});
 export type KnownIconFace = "mo" | "wee" | "peep" | "nap" | "cy" | "wink" | "joy" | "huh" | "wow";
 /** KnownIconFace, or a value from a newer hub. */
 export type IconFace = KnownIconFace | (string & {});
+
+/** One answer to an inbox item, or its dismissal. The server keeps it some seconds, in which `inbox_undo` takes it back, and then sends it. */
+export type InboxAnswerInput = {
+  /** From attachment_put. */
+  attachments?: AttachmentId[];
+  /** Where it is answered. Absent means the app. */
+  client?: ChatClient;
+  /** The same one again gives the same result, also once the answer went out: it reaches the bot once. */
+  clientRequestId: string;
+  /** Put the item away unanswered: every kind can be. In place of `text` and `attachments`. */
+  dismiss?: true;
+  /** The item's `id`. */
+  id: string;
+  projectRef: ProjectRef;
+  /** The answer to a question, a button's label or the person's own words. */
+  text?: string;
+  /** As chat_send's. */
+  tz?: string;
+};
+
+export type InboxAnswerOutput = {
+  /** Absent: it went out already. */
+  held?: InboxHeld;
+  next?: string;
+  truncated?: boolean;
+};
+
+/** `inbox.changed`: whose inbox, and in which bot. */
+export type InboxChangedData = {
+  personId: PersonId;
+  /** The bot whose list changed. Absent: the switch did. */
+  projectRef?: ProjectRef;
+};
+
+/** An answer the server still holds. */
+export type InboxHeld = {
+  attachments?: AttachmentRef[];
+  /** Who gave it. */
+  by?: PersonRef;
+  dismiss?: true;
+  text?: string;
+  /** When it goes out; until then it can be undone. */
+  until: Timestamp;
+};
+
+/** One thing that waits for the caller in a bot's chat. */
+export type InboxItem = {
+  at: Timestamp;
+  /** Something went wrong: a failure, or a question the bot marked as being about one. */
+  failed?: true;
+  /** An answer on its way. Absent: the item waits. */
+  held?: InboxHeld;
+  /** Stable; what inbox_answer and inbox_undo take. */
+  id: string;
+  /** The order it is about, when that is certain. */
+  job?: ChatJob;
+  kind: InboxItemKind;
+  /** One line more, when the message says more than its question. */
+  line?: string;
+  /** A card: the message that shows it. */
+  message?: ChatMessage;
+  messageId?: ChatMessageId;
+  options?: string[];
+  /** The bubble of `messageId` that asks. */
+  part?: number;
+  /** A screen: the browser that asks to be taken over. */
+  sessionId?: BrowserSessionId;
+  /** The question in full; for a failure, what went wrong. */
+  text: string;
+};
+
+/**
+ * What an inbox item is: a question of the bot, answered in words or by a button; a card (a secret, a sign-in, an
+ * approval, an import or a Connect card), which has its own calls; a browser an agent asked a person to take over; or
+ * a failure, where the bot can't go on until the person acts.
+ */
+export type KnownInboxItemKind = "question" | "card" | "screen" | "failure";
+/** KnownInboxItemKind, or a value from a newer hub. */
+export type InboxItemKind = KnownInboxItemKind | (string & {});
+
+export type InboxListInput = {
+  projectRef: ProjectRef;
+};
+
+export type InboxListOutput = {
+  /** Oldest first, all of them. */
+  items: InboxItem[];
+  next?: string;
+  truncated?: boolean;
+};
+
+export type InboxSetInput = {
+  on: boolean;
+};
+
+export type InboxSetOutput = {
+  next?: string;
+  on: boolean;
+  truncated?: boolean;
+};
+
+export type InboxUndoInput = {
+  id: string;
+  projectRef: ProjectRef;
+};
+
+export type InboxUndoOutput = {
+  attachments?: AttachmentRef[];
+  dismiss?: true;
+  next?: string;
+  /** The words back, for the field they were typed in. */
+  text?: string;
+  truncated?: boolean;
+};
 
 export type Insight = {
   /**
@@ -15179,6 +15316,10 @@ export interface ToolMap {
   hub_update: { input: HubUpdateInput; output: HubUpdateOutput };
   hub_update_settings: { input: HubUpdateSettingsInput; output: HubUpdateOutput };
   hub_update_status: { input: HubUpdateStatusInput; output: HubUpdateOutput };
+  inbox_answer: { input: InboxAnswerInput; output: InboxAnswerOutput };
+  inbox_list: { input: InboxListInput; output: InboxListOutput };
+  inbox_set: { input: InboxSetInput; output: InboxSetOutput };
+  inbox_undo: { input: InboxUndoInput; output: InboxUndoOutput };
   invite_create: { input: InviteCreateInput; output: InviteCreateOutput };
   invite_revoke: { input: InviteRevokeInput; output: InviteRevokeOutput };
   lead_start: { input: LeadStartInput; output: LeadStartOutput };
@@ -15387,6 +15528,7 @@ export interface HubEventDataMap {
   "chat.message_pins": ChatMessagePinsEventData;
   "chat.pins": ChatPinsData;
   "chat.reads": ChatReadsData;
+  "inbox.changed": InboxChangedData;
   "chat.sections": ChatSectionsData;
   "chat.waiting": ProjectChatState;
   "checklist.changed": ChecklistChangedData;
