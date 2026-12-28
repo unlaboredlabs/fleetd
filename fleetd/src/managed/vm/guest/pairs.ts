@@ -1,0 +1,358 @@
+// Makes, ends and clears an agent's pair of boxes inside the machine (what a pair is: ../pair.ts).
+//
+// A box is a first process of its own (the starter, idle, as nobody) in namespaces of its own: its own view of the
+// files, its own processes, its own network, its own shared memory. Everything else in a box is started from the
+// machine and joins it. What makes each wall:
+//
+//   - files: a box's root is a bare folder of mount points; only what is named below is shown in it, the image's
+//     programs read-only. No path leads to the machine, to another agent or to the other box's own folders.
+//   - processes: a box sees and signals only its own.
+//   - network: the program box has no cable at all, only its own loopback, on which the one model door listens.
+//     The command box has a cable to the machine, which passes its packets on by the machine's rules
+//     (./machine.ts) and answers none itself.
+//   - limits: each box's processes are in a group with its memory and process limits.
+//   - rights: every process in a box is one plain user with no capability and no way to gain one, behind the
+//     box's system-call guard (./seccomp.ts).
+//   - what may be started (program box only): the stand-in shell and the program's own files, by Landlock.
+//
+// All agents' files belong to that one user: an agent's files are apart from another's because no box is shown
+// them, not by their owner.
+import { chmodSync, chownSync, copyFileSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, rmSync, rmdirSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { BOX_USER, HOME_IN_BOX, MODEL_PORT, OUTPUT_IN_BOX, PROGRAM_IN_BOX, workInBox, type Files, type Make, type Pair, type Where } from "../pair.ts";
+import { DATA, GROUPS, RUN, SHELL, STARTER, TOOL, run, spec, type Machine } from "./machine.ts";
+import { guard } from "./seccomp.ts";
+
+const MS = { RDONLY: 1, NOSUID: 2, NODEV: 4, NOEXEC: 8, REMOUNT: 32, BIND: 4096 } as const;
+/** How a folder shows in a box: read-only, or written but never started from (the program box), or plainly. */
+const READ = MS.RDONLY | MS.NOSUID | MS.NODEV;
+const DATA_ONLY = MS.NOSUID | MS.NODEV | MS.NOEXEC;
+const PLAIN = MS.NOSUID | MS.NODEV;
+/** The boxes' idle first process, and the machine's relay to the model door: nobody. */
+const NOBODY = 65534;
+
+/** The shell under every name a command box has, in one folder: what the program box has in place of programs. */
+const FORWARD = `${RUN}/forward`;
+/** What a program is started from, and what is gone the moment it runs: the loader, and a place for its files. */
+const LAUNCH = `${RUN}/launch`;
+const LOADER = "ld-linux-x86-64.so.2";
+const GUARD = `${RUN}/guard`;
+const EMPTY = `${RUN}/empty`;
+/** Each agent's disk, as a file on the machine's, and where it is mounted. */
+const DISKS = `${DATA}/agents`;
+const MOUNTS = `${RUN}/agents`;
+const PAIRS = `${RUN}/pairs`;
+
+const ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/;
+/** A path inside a folder: no step out of it. */
+const inside = (path: string) => path !== "" && !path.startsWith("/") && !path.split("/").some((part) => part === "" || part === "." || part === "..");
+
+const bind = (from: string, to: string, flags: number) => [
+  ["mount", from, to, "", MS.BIND, ""],
+  ["mount", "", to, "", MS.BIND | MS.REMOUNT | flags, ""],
+];
+const populated = (group: string) => existsSync(group) && /^populated 1$/m.test(readFileSync(`${group}/cgroup.events`, "utf8"));
+const until = async (done: () => boolean, what: string, ms = 10_000) => {
+  for (const end = Date.now() + ms; !done(); await Bun.sleep(5)) if (Date.now() > end) throw new Error(`still there: ${what}`);
+};
+const folder = (path: string, mode: number, owner?: { uid: number; gid: number }) => {
+  mkdirSync(path, { recursive: true });
+  chmodSync(path, mode);
+  if (owner) chownSync(path, owner.uid, owner.gid);
+};
+/** Removes a group and all below it. Nothing may run in them any more. */
+const ungroup = (group: string) => {
+  if (!existsSync(group)) return;
+  for (const below of readdirSync(group, { withFileTypes: true })) if (below.isDirectory()) ungroup(join(group, below.name));
+  rmdirSync(group);
+};
+
+export type Pairs = {
+  /** Makes an agent's pair, with a new, empty disk. Throws when it has one, or when its `fill` throws. */
+  make(make: Make): Promise<Pair>;
+  get(agent: string): Pair | undefined;
+  all(): Pair[];
+  /**
+   * The words that run one of the machine's own tools (git fetching into the shared copies) as the boxes' user
+   * behind a command box's guard, in the machine itself and not in a box: for the machine's own work only, never
+   * for anything a repository names.
+   */
+  guarded(argv: string[], where: { cwd: string; cgroup?: string }): string[];
+};
+
+/** Once per machine, after `boot`. Whatever a machine that stopped hard left of its agents is cleared here. */
+export function pairs(machine: Machine): Pairs {
+  const made = new Map<string, Pair>();
+  const numbers = new Set<number>();
+
+  for (const dir of [FORWARD, `${LAUNCH}/program`, GUARD, EMPTY, MOUNTS, PAIRS]) folder(dir, 0o755);
+  rmSync(DISKS, { recursive: true, force: true });
+  folder(DISKS, 0o700);
+  const names = new Set([...readdirSync("/usr/bin"), ...readdirSync("/usr/local/bin")]);
+  copyFileSync(SHELL, `${FORWARD}/bash`);
+  chmodSync(`${FORWARD}/bash`, 0o755);
+  for (const name of names) if (name !== "bash") linkSync(`${FORWARD}/bash`, `${FORWARD}/${name}`);
+  copyFileSync(`/usr/lib/x86_64-linux-gnu/${LOADER}`, `${LAUNCH}/${LOADER}`);
+  chmodSync(`${LAUNCH}/${LOADER}`, 0o755);
+  for (const box of ["program", "command"] as const) writeFileSync(`${GUARD}/${box}.bpf`, guard(box));
+
+  /** A box's root: mount points and links, and nothing else. Root's, so no box changes it. */
+  const skeleton = (root: string, box: "program" | "command", resolvers: string[]) => {
+    for (const dir of ["usr", "etc", "proc", "sys", "dev/pts", "dev/shm", "run", "tmp", "home", HOME_IN_BOX, PROGRAM_IN_BOX, OUTPUT_IN_BOX]) folder(join(root, dir), 0o755);
+    for (const dir of ["bin", "lib", "sbin"]) symlinkSync(`usr/${dir}`, join(root, dir));
+    for (const device of ["null", "zero", "full", "random", "urandom", "tty"]) writeFileSync(join(root, "dev", device), "");
+    symlinkSync("pts/ptmx", join(root, "dev/ptmx"));
+    symlinkSync("/proc/self/fd", join(root, "dev/fd"));
+    ["stdin", "stdout", "stderr"].forEach((name, fd) => symlinkSync(`/proc/self/fd/${fd}`, join(root, "dev", name)));
+    writeFileSync(join(root, "run/resolv.conf"), resolvers.map((server) => `nameserver ${server}\n`).join(""));
+    if (box === "command") return symlinkSync("usr/lib64", join(root, "lib64"));
+    // Where every program looks for its loader leads to the launch folder: there only while a program starts.
+    folder(join(root, "lib64"), 0o755);
+    symlinkSync(`/launch/${LOADER}`, join(root, "lib64", LOADER));
+    for (const dir of ["launch", "run/doors"]) folder(join(root, dir), 0o755);
+  };
+
+  /** Starts a box's first process, and resolves with its process number once the box stands. */
+  const keeper = async (group: string, root: string, mounts: (string | number)[][]): Promise<number> => {
+    const keeper = Bun.spawn(
+      [
+        STARTER,
+        spec(
+          ["cgroup", group],
+          ["unshare", "mpni"],
+          ["fork", "pid"],
+          ...mounts,
+          ...["null", "zero", "full", "random", "urandom", "tty"].flatMap((device) => bind(`/dev/${device}`, `${root}/dev/${device}`, MS.NOSUID | MS.NOEXEC)),
+          ["mount", "proc", `${root}/proc`, "proc", DATA_ONLY, ""],
+          ["mount", "devpts", `${root}/dev/pts`, "devpts", MS.NOSUID | MS.NOEXEC, "newinstance,ptmxmode=0666,mode=0620"],
+          ["mount", "tmpfs", `${root}/dev/shm`, "tmpfs", DATA_ONLY, "mode=1777"],
+          ["root", root],
+          ["user", NOBODY, NOBODY],
+        ),
+      ],
+      { stdio: ["ignore", "pipe", "pipe"], env: {} },
+    );
+    let said = "";
+    for await (const chunk of keeper.stdout) {
+      said += Buffer.from(chunk).toString();
+      if (said.endsWith("ready\n")) return Number(said.split("\n")[0]);
+    }
+    throw new Error(`a box did not start: ${(await new Response(keeper.stderr).text()).trim()}`);
+  };
+  /** Runs one of the machine's tools on a box's network. */
+  const onNetwork = (pid: number, argv: string[], input?: string) => run([STARTER, spec(["enter", pid, "n"]), ...argv], input);
+
+  const guarded: Pairs["guarded"] = (argv, where) => [
+    STARTER,
+    spec(...(where.cgroup ? [["cgroup", where.cgroup]] : []), ["seccomp", `${GUARD}/command.bpf`], ["user", BOX_USER.uid, BOX_USER.gid], ["cwd", where.cwd]),
+    ...argv,
+  ];
+
+  const make = async (order: Make): Promise<Pair> => {
+    const { agent, program } = order;
+    if (!ID.test(agent)) throw new Error(`not an agent's id: ${agent}`);
+    if (made.has(agent)) throw new Error(`agent ${agent} has its boxes already`);
+    if (![program.start, ...program.keeps, ...program.shares].every(inside)) throw new Error(`program ${program.name}: a file outside its folder`);
+    if (!program.own.every((path) => path.startsWith("/tmp/") && inside(path.slice(5)))) throw new Error(`program ${program.name}: its own folders lie in /tmp`);
+    const work = order.work ?? workInBox(agent);
+    if (!work.startsWith(`${HOME_IN_BOX}/`) || !inside(work.slice(HOME_IN_BOX.length + 1))) throw new Error(`agent ${agent}: its folder lies in ${HOME_IN_BOX}`);
+    let number = 1;
+    while (numbers.has(number)) number++;
+    numbers.add(number);
+
+    const group = `${GROUPS}/${agent}`;
+    const disk = `${DISKS}/${agent}.disk`;
+    const mount = `${MOUNTS}/${agent}`;
+    const own = `${PAIRS}/${agent}`;
+    const cable = `vb${number}`;
+    const files: Files = {
+      layer: `${mount}/layer`,
+      dir: `${mount}/folder`,
+      work: `${mount}/folder/work`,
+      state: `${mount}/folder/state`,
+      home: `${mount}/folder/home`,
+      output: `${mount}/folder/output`,
+      private: `${mount}/private`,
+      tmp: `${mount}/tmp`,
+    };
+    const doors = { model: `${own}/model`, commands: `${own}/doors/commands`, upstream: `${own}/upstream` };
+    let device = "";
+    let ended: Promise<void> | undefined;
+
+    const clear = async () => {
+      // Everything of the agent that runs is in its group: the boxes' first processes too, and a box ends with its.
+      if (existsSync(group)) {
+        writeFileSync(`${group}/cgroup.kill`, "1");
+        await until(() => !populated(group), `processes of agent ${agent}`);
+        ungroup(group);
+      }
+      // The command box's cable goes with its network, a moment after its last process.
+      await until(() => !existsSync(`/sys/class/net/${cable}`), `the cable of agent ${agent}`);
+      await order.emptied?.();
+      if (device) {
+        // A box that is just going may still hold the disk for a moment.
+        await until(() => Bun.spawnSync([`${TOOL}/umount`, mount], { env: {} }).exitCode === 0 || !readFileSync("/proc/mounts", "utf8").includes(` ${mount} `), `the disk of agent ${agent}`);
+        run([`${TOOL}/losetup`, "-d", device]);
+        await until(() => !existsSync(`/sys/block/${device.slice(5)}/loop/backing_file`), `the disk of agent ${agent}`);
+      }
+      for (const path of [disk, mount, own]) rmSync(path, { recursive: true, force: true });
+      numbers.delete(number);
+      made.delete(agent);
+    };
+
+    try {
+      // The disk: a file as big as the agent may fill, which takes room only as it is filled.
+      writeFileSync(disk, "", { mode: 0o600 });
+      truncateSync(disk, order.diskGb * 2 ** 30);
+      run([`${TOOL}/mkfs.ext4`, "-q", "-F", "-m", "0", "-O", "^has_journal", "-E", "lazy_itable_init=1,nodiscard", disk]);
+      folder(mount, 0o700);
+      device = run([`${TOOL}/losetup`, "--find", "--show", "--direct-io=on", disk]).trim();
+      run([`${TOOL}/mount`, "-t", "ext4", "-o", "nosuid,nodev,noatime", device, mount]);
+      rmSync(`${mount}/lost+found`, { recursive: true, force: true });
+      folder(mount, 0o700);
+      for (const dir of [files.layer, files.dir]) folder(dir, 0o755);
+      folder(files.private, 0o700, BOX_USER);
+      folder(files.tmp, 0o1777);
+      await order.fill?.(files);
+      for (const dir of [files.work, files.home]) if (!existsSync(dir)) folder(dir, 0o755, BOX_USER);
+      if (!existsSync(files.output)) folder(files.output, 0o755);
+      if (!existsSync(files.state)) folder(files.state, 0o700);
+
+      // Mount points that lie in the agent's own folders: its working folder below each home, the program's
+      // shared folders in the command box's home, and the program's own places in the shared /tmp.
+      const below = work.slice(HOME_IN_BOX.length + 1);
+      for (const home of [files.private, files.home]) {
+        for (let at = join(home, below); at !== home; at = dirname(at)) folder(at, 0o755, BOX_USER);
+      }
+      for (const share of program.shares) for (const home of [files.private, files.home]) folder(join(home, share), 0o755, BOX_USER);
+      program.own.forEach((path, i) => {
+        folder(join(files.tmp, path.slice(5)), 0o755, BOX_USER);
+        folder(`${mount}/own/${i}`, 0o700, BOX_USER);
+      });
+
+      folder(group, 0o755);
+      writeFileSync(`${group}/cgroup.subtree_control`, "+memory +pids +cpu");
+      const limit = (dir: string, limits: { memoryMb: number; processes: number; cpus?: number }) => {
+        folder(dir, 0o755);
+        writeFileSync(`${dir}/memory.max`, String(limits.memoryMb * 2 ** 20));
+        writeFileSync(`${dir}/pids.max`, String(limits.processes));
+        if (limits.cpus) writeFileSync(`${dir}/cpu.max`, `${Math.round(limits.cpus * 100_000)} 100000`);
+      };
+      limit(`${group}/keep`, { memoryMb: 64, processes: 64 });
+      limit(`${group}/program`, program);
+      // A program that runs out of memory ends whole, not one process of it at the kernel's choice.
+      writeFileSync(`${group}/program/memory.oom.group`, "1");
+      limit(`${group}/command`, order.limits);
+      writeFileSync(`${group}/command/cgroup.subtree_control`, "+memory +pids");
+      folder(`${group}/command/own`, 0o755);
+
+      folder(own, 0o700);
+      folder(`${own}/doors`, 0o755);
+      skeleton(`${own}/program`, "program", []);
+      skeleton(`${own}/command`, "command", machine.dns);
+      const shared = (root: string, flags: number) => [
+        ...bind("/etc", `${root}/etc`, READ),
+        ...bind(files.tmp, `${root}/tmp`, flags),
+        ...bind(files.output, `${root}${OUTPUT_IN_BOX}`, READ),
+      ];
+      const programBox = await keeper(`${group}/keep`, `${own}/program`, [
+        ...bind("/usr", `${own}/program/usr`, READ),
+        ...bind(FORWARD, `${own}/program/usr/bin`, READ),
+        ...bind(FORWARD, `${own}/program/usr/local/bin`, READ),
+        ...shared(`${own}/program`, DATA_ONLY),
+        ...bind(files.private, `${own}/program${HOME_IN_BOX}`, DATA_ONLY),
+        ...bind(files.work, `${own}/program${work}`, DATA_ONLY),
+        ...program.own.flatMap((path, i) => bind(`${mount}/own/${i}`, `${own}/program${path}`, DATA_ONLY)),
+        ...bind(`${own}/doors`, `${own}/program/run/doors`, READ),
+      ]);
+      const commandBox = await keeper(`${group}/keep`, `${own}/command`, [
+        ...bind("/usr", `${own}/command/usr`, READ),
+        ...shared(`${own}/command`, PLAIN),
+        ...bind(program.files, `${own}/command${PROGRAM_IN_BOX}`, READ),
+        ...bind(files.home, `${own}/command${HOME_IN_BOX}`, PLAIN),
+        ...bind(files.work, `${own}/command${work}`, PLAIN),
+        ...program.shares.flatMap((share) => bind(join(files.private, share), `${own}/command${HOME_IN_BOX}/${share}`, READ)),
+        ...program.own.flatMap((path) => bind(EMPTY, `${own}/command${path}`, READ)),
+      ]);
+
+      // The program box's one address: its own loopback, where the model door listens and passes every
+      // connection, unread, to the socket the driver serves.
+      onNetwork(programBox, [`${TOOL}/ip`, "link", "set", "lo", "up"]);
+      Bun.spawn(
+        [
+          STARTER,
+          spec(["cgroup", `${group}/keep`], ["seccomp", `${GUARD}/command.bpf`], ["enter", programBox, "n"]),
+          ...[`${TOOL}/socat`, `TCP-LISTEN:${MODEL_PORT},bind=127.0.0.1,reuseaddr,fork`, `UNIX-CONNECT:${doors.model}`],
+        ],
+        { stdio: ["ignore", "ignore", "ignore"], env: {} },
+      );
+      // The command box's cable: one end in the machine, the other the box's only way anywhere.
+      const net = 0x0aff0000 + number * 4;
+      const address = (value: number) => [value >>> 24, (value >> 16) & 255, (value >> 8) & 255, value & 255].join(".");
+      run([`${TOOL}/ip`, "link", "add", cable, "type", "veth", "peer", "name", "eth0", "netns", String(commandBox)]);
+      run([`${TOOL}/ip`, "-batch", "-"], `addr add ${address(net + 1)}/30 dev ${cable}\nlink set ${cable} up\n`);
+      onNetwork(commandBox, [`${TOOL}/ip`, "-batch", "-"], `link set lo up\naddr add ${address(net + 2)}/30 dev eth0\nlink set eth0 up\nroute add default via ${address(net + 1)}\n`);
+
+      const box = (cgroup: string) => ({
+        cgroup,
+        alive: () => populated(cgroup),
+        gone: () => until(() => !populated(cgroup), "", Infinity),
+        stop: async () => {
+          writeFileSync(`${cgroup}/cgroup.kill`, "1");
+          await until(() => !populated(cgroup), `processes of agent ${agent}`);
+        },
+      });
+      const start = (where: Where) => [...(where.tty ? [["session"]] : []), ["user", BOX_USER.uid, BOX_USER.gid], ["cwd", where.cwd ?? work]];
+      const pair: Pair = {
+        agent,
+        files,
+        work,
+        owner: BOX_USER,
+        doors,
+        program: {
+          ...box(`${group}/program`),
+          command: (args, where = {}) => [
+            STARTER,
+            spec(
+              ["cgroup", `${group}/program`],
+              ["seccomp", `${GUARD}/program.bpf`],
+              ["tree", LAUNCH],
+              ["tree", program.files],
+              ["enter", programBox, "minp"],
+              // A copy of the box's mounts for this start alone: the program's files come into it, and go with it.
+              ["unshare", "m"],
+              ["place", 0, "/launch"],
+              ["place", 1, "/launch/program"],
+              ["fork", "launch", "/launch/program", PROGRAM_IN_BOX, "/launch"],
+              ...start(where),
+              ["allow", "/launch"],
+              ...program.keeps.map((keep) => ["allow", `/launch/program/${keep}`]),
+              ["allow", "/usr/bin/bash"],
+            ),
+            `${PROGRAM_IN_BOX}/${program.start}`,
+            ...args,
+          ],
+        },
+        command: {
+          ...box(`${group}/command`),
+          command: (argv, where = {}) => {
+            if (where.cgroup !== undefined && dirname(where.cgroup) !== `${group}/command`) throw new Error(`agent ${agent}: a group outside its command box`);
+            return [
+              STARTER,
+              spec(["cgroup", where.cgroup ?? `${group}/command/own`], ["seccomp", `${GUARD}/command.bpf`], ["enter", commandBox, "minp"], ["fork"], ...start(where)),
+              ...argv,
+            ];
+          },
+        },
+        end: () => (ended ??= clear()),
+      };
+      made.set(agent, pair);
+      return pair;
+    } catch (error) {
+      await clear().catch(() => {});
+      throw error;
+    }
+  };
+
+  return { make, guarded, get: (agent) => made.get(agent), all: () => [...made.values()] };
+}
