@@ -2,7 +2,8 @@
 export { ProgramHost, type Launch } from "./driver.ts";
 export type { Start } from "./program.ts";
 export type { Link } from "./operations.ts";
+import { antigravity } from "./antigravity.ts";
 import { claude } from "./claude.ts";
 import { codex } from "./codex.ts";
 
-export const programs = { claude, codex };
+export const programs = { claude, codex, antigravity };
