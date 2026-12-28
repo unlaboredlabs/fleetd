@@ -27,7 +27,7 @@ interface FakeHub {
 }
 
 const fake = vi.hoisted(() => {
-  // `discover`, `add`, `sections`, `reads` and `status`: what project_discover, project_add, chat_sections_get, chat_reads_get, requests_list and status_get answer, when a test sets them; `answers`: any other tool's, by its name.
+  // `discover`, `add`, `sections`, `reads` and `status`: what project_discover, project_add, chat_sections_get, chat_reads_get, requests_list and status_get answer, when a test sets them; `answers`: any other tool's, by its name (a promise: the whole outcome, once it settles).
   const hubs = new Map<string, { listeners: Set<(frame: unknown) => void>; calls: Array<{ tool: string; input: unknown }>; discover?: unknown; add?: unknown; sections?: unknown; reads?: unknown; requests?: unknown; status?: unknown; answers?: Record<string, unknown>; history?: (input: ChatHistoryInput) => unknown }>();
   const badge: number[] = [];
   // The chat each hub streams, as the page last asked (hub.chat): a project, or null for none.
@@ -75,6 +75,7 @@ const fake = vi.hoisted(() => {
         const status = of(id).status;
         if (tool === "status_get" && status !== undefined) return Promise.resolve({ ok: true, output: status });
         const answer = of(id).answers?.[tool];
+        if (answer instanceof Promise) return answer;
         if (answer !== undefined) return Promise.resolve({ ok: true, output: answer });
         const sections = of(id).sections;
         if (tool === "chat_sections_get" && sections !== undefined) return Promise.resolve({ ok: true, output: { sections } });
@@ -179,12 +180,12 @@ const mount = async (entries: HubEntry[]) => {
 };
 
 /**
- * Settles until `done` holds, at most 2 s: for what the hub's answers decide, which the data layer hands the screens on
+ * Settles until `done` holds, at most `ms`: for what the hub's answers decide, which the data layer hands the screens on
  * its next frame (queries.ts nextFrame, a frame or its 100 ms fallback), so no fixed number of ticks covers it on a busy
  * machine. The assertions after it say what was expected.
  */
-const until = async (done: () => boolean) => {
-  const end = performance.now() + 2000;
+const until = async (done: () => boolean, ms = 2000) => {
+  const end = performance.now() + ms;
   while (!done() && performance.now() < end) await act(() => new Promise((r) => setTimeout(r, 5)));
 };
 // The shell loads the first run and Get started as chunks of their own (Shell.tsx's lazy FirstRun, screens.tsx's
@@ -772,3 +773,35 @@ it("keeps Get started, and says the workspace is out of reach, while its link is
   expect(dom.host.querySelector("[data-banner='reconnecting']")).not.toBeNull();
   expect(dom.host.querySelector("aside, nav")).not.toBeNull();
 });
+
+it("says the workspace is slow to answer, with a way to try again, when Get started has nothing to show", async () => {
+  const logged = vi.spyOn(window.fleetd.app, "logError");
+  noModel();
+  await mount([{ id: "hub", label: "Personal" }]);
+  await say(live(), empty);
+  await until(() => skip() !== undefined);
+  act(() => skip()?.click());
+  await until(() => window.location.hash === "#/" && dom.host.querySelector("aside, nav") !== null);
+  // The app closed and opened again: a workspace with no computer opens on Get started, and one of its reads never answers.
+  dom.remount();
+  forgetSkips();
+  fake.hubs.clear();
+  window.location.hash = "#/";
+  noModel();
+  fake.of("hub").answers = { ...fake.of("hub").answers, ai_chip_catalog: new Promise(() => undefined) };
+  await mount([{ id: "hub", label: "Personal" }]);
+  await say(live(), empty);
+  const again = () => [...dom.host.querySelectorAll("button")].find((b) => b.textContent === "Try again");
+  await until(() => again() !== undefined, 6000);
+  expect(window.location.hash).toBe("#/start");
+  expect(dom.host.textContent).toContain("The workspace is slow to answer");
+  expect(skip()).toBeDefined();
+  expect(logged).toHaveBeenCalledTimes(1);
+  expect(logged.mock.calls[0]?.[0].message).toContain("ai_chip_catalog");
+  // Asked again, it answers.
+  noModel();
+  act(() => again()?.click());
+  await until(() => dom.host.querySelector("[data-screen^='start.']") !== null);
+  expect(dom.host.querySelector("[data-screen^='start.']")).not.toBeNull();
+  expect(dom.host.textContent).not.toContain("slow to answer");
+}, 15_000);
