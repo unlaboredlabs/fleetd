@@ -55,6 +55,7 @@ import { isSkillName, SKILL_FILE } from "fleetd/hub/skills/frontmatter";
 import { INSTALL_FILE } from "fleetd/hub/skills/kept";
 import { RECORDING_FILES, RECORDING_PART_BYTES, type RecordingFileName } from "fleetd/shared/screens_wire";
 import { limitRefusal, perInstance, type Service, type Tx } from "../area.ts";
+import { DiskFull } from "../artifacts/disk_store.ts";
 import { migrateInstructionsToMemory } from "../artifacts/memory.ts";
 import { type ObjectPath, objects, type Objects, type Put, putThen } from "../artifacts/objects.ts";
 import { loops } from "../browser/jobs.ts";
@@ -64,6 +65,7 @@ import { lockWriter as lockMetricsWriter } from "../status/metrics/store.ts";
 import { changedHours, lockWriter as lockTimeWriter } from "../status/time/store.ts";
 import { scheduleBotHours } from "../status/time/upkeep.ts";
 import { accountMoved, strayAccounts } from "../plugs/frame.ts";
+import { diskBytes } from "../plugs/transfer.ts";
 import { serviceLabel } from "../plugs/words.ts";
 import { dropMissingRuns, lockUsage, scheduleUsageBackfill } from "../status/usage/fold.ts";
 import { restore as restoreBreakers } from "../tasks/breaker.ts";
@@ -299,7 +301,7 @@ const notAnExport = () => new TransferError("not_an_export", "That file isn't a 
  * is the package's `verifyExport`, from the package's own pieces (its tar reader, header, manifest and their checks),
  * with a header and a manifest held to HEADER_MAX and MANIFEST_MAX.
  */
-export async function checkUpload(source: AsyncIterable<Uint8Array>, unpackedMax = ROWS_UNPACKED_MAX): Promise<Verified> {
+export async function checkUpload(source: AsyncIterable<Uint8Array>, unpackedMax = ROWS_UNPACKED_MAX, disk?: number): Promise<Verified> {
   const seen = new Map<string, { bytes: number; sha256: string }>();
   let header: HubExportHeader | undefined;
   let manifestBytes: Uint8Array | undefined;
@@ -351,9 +353,11 @@ export async function checkUpload(source: AsyncIterable<Uint8Array>, unpackedMax
     packed += t.parts.reduce((n, p) => n + p.bytes, 0);
     rows += t.rows;
   }
-  if (packed > ROWS_PACKED_MAX || rows > ROWS_MAX) throw tooMany(`${rows} rows in ${packed} bytes`);
+  if (disk === undefined) {
+    if (packed > ROWS_PACKED_MAX || rows > ROWS_MAX) throw tooMany(`${rows} rows in ${packed} bytes`);
+  } else if (packed > disk) throw noDiskSpace();
   const parts = manifest.tables.reduce((n, t) => n + t.parts.length, 0);
-  if (parts > Math.ceil(unpackedMax / PART_BYTES) + manifest.tables.length) throw tooMany(`${parts} parts of rows`);
+  if (parts > Math.ceil(unpackedMax / PART_BYTES) + manifest.tables.length) throw disk === undefined ? tooMany(`${parts} parts of rows`) : noDiskSpace();
   let small = 0;
   for (const area of manifest.files) {
     if (area.area === "recordings") continue;
@@ -363,6 +367,15 @@ export async function checkUpload(source: AsyncIterable<Uint8Array>, unpackedMax
   }
   if (small > SMALL_MAX) throw tooMany(`${small} bytes of memory, skills and prompts`);
   return { header, manifest, manifestSha256 };
+}
+
+export const noDiskSpace = () =>
+  new Problem(413, "invalid", "There isn't enough free disk space to import this workspace. Nothing was changed.", "Free space on the computer running fleetd, then import the file again.", "too_large");
+
+/** A write can run out of space between measurements, in the store, the temporary stage or Postgres. */
+function diskFull(error: unknown): boolean {
+  const e = error as { code?: string; errno?: string } | undefined;
+  return error instanceof DiskFull || e?.code === "ENOSPC" || e?.code === "EDQUOT" || e?.code === "SQLITE_FULL" || e?.errno === "53100";
 }
 
 const tooMany = (what: string) =>
@@ -815,17 +828,33 @@ export async function importTeam(
   progress: (p: Progress) => void = () => {},
 ): Promise<ImportSummary> {
   const bounds = importBounds(service);
-  const noRoom = () => new Problem(503, "failed", "This server hasn't the room to stage that import now. Nothing was changed.", `Start the import again in a while; if it stays, write to ${SUPPORT_EMAIL}.`);
+  const disk = diskBytes(service);
+  const unpackedMax = disk ?? bounds.unpackedMax;
+  // A local workspace needs room for its files and database as well as the stage, which can be on another disk.
+  const checkSpace = (needed = 1) => {
+    if (disk !== undefined && (diskBytes(service) ?? 0) < needed) throw noDiskSpace();
+  };
+  const noRoom = () => disk !== undefined
+    ? noDiskSpace()
+    : new Problem(503, "failed", "This server hasn't the room to stage that import now. Nothing was changed.", `Start the import again in a while; if it stays, write to ${SUPPORT_EMAIL}.`);
   // The file is read from the store once: checked as it is copied to the run's own disk, and staged from that copy.
-  const dir = mkdtempSync(join(tmpdir(), "fleetd-transfer-"));
-  const copy = join(dir, "upload.tar");
+  checkSpace();
+  let dir: string | undefined;
+  let copy: string;
   let checked: Verified;
   try {
     step("checking the file");
-    checked = await checkUpload(copied(source(), copy, () => bounds.freeDisk(dir) >= DISK_MARGIN, noRoom), bounds.unpackedMax);
+    const folder = mkdtempSync(join(tmpdir(), "fleetd-transfer-"));
+    dir = folder;
+    copy = join(folder, "upload.tar");
+    const room = () => {
+      checkSpace();
+      return bounds.freeDisk(folder) >= DISK_MARGIN;
+    };
+    checked = await checkUpload(copied(source(), copy, room, noRoom), unpackedMax, disk);
   } catch (error) {
-    rmSync(dir, { recursive: true, force: true });
-    throw error;
+    if (dir) rmSync(dir, { recursive: true, force: true });
+    throw disk !== undefined && diskFull(error) ? noDiskSpace() : error;
   }
   const { manifest, manifestSha256 } = checked;
   const history = run.historyOf !== undefined;
@@ -851,7 +880,7 @@ export async function importTeam(
   // writes a part (PART_BYTES), twice over; and before each part, the margin still free, since a part of other
   // languages' text unpacks to more.
   const parts = manifest.tables.reduce((n, t) => n + t.parts.length, 0);
-  if (bounds.freeDisk(dir) < Math.min(bounds.unpackedMax, parts * PART_BYTES) * STAGE_OVERHEAD + DISK_MARGIN) {
+  if (bounds.freeDisk(dir) < Math.min(unpackedMax, parts * PART_BYTES) * STAGE_OVERHEAD + DISK_MARGIN) {
     rmSync(dir, { recursive: true, force: true });
     throw noRoom();
   }
@@ -861,11 +890,18 @@ export async function importTeam(
   // one transaction at the end.
   const put: ObjectPath[] = [];
   const write = async (puts: Put[]) => {
+    if (disk !== undefined) checkSpace(puts.reduce((n, p) => n + (typeof p.data === "string" ? Buffer.byteLength(p.data) : p.data.length), 0));
     for (const p of puts) put.push(p.path);
     await putThen(service, team, puts, async () => undefined);
   };
   const attachments = writesAtOnce(write);
-  const stage = new Database(join(dir, "stage.sqlite"), { create: true, strict: true });
+  let stage: Database;
+  try {
+    stage = new Database(join(dir, "stage.sqlite"), { create: true, strict: true });
+  } catch (error) {
+    rmSync(dir, { recursive: true, force: true });
+    throw disk !== undefined && diskFull(error) ? noDiskSpace() : error;
+  }
   // Whether the rows' transaction began: one cut off at its commit may have committed, and its files stay with them.
   let loading = false;
   try {
@@ -923,7 +959,8 @@ export async function importTeam(
           if (gz.length !== part.bytes || sha256Hex(gz) !== part.sha256) throw damaged(`${entry.path} changed since it was checked`);
           if (bounds.freeDisk(dir) < DISK_MARGIN) throw noRoom();
           unpacked += unpackedSize(entry.path, gz);
-          if (unpacked > bounds.unpackedMax) throw tooMany(`more than ${bounds.unpackedMax} bytes of rows`);
+          if (unpacked > unpackedMax) throw disk === undefined ? tooMany(`more than ${unpackedMax} bytes of rows`) : noDiskSpace();
+          checkSpace();
           await breathe();
           const began = performance.now();
           const rows = readPart(entry.path, gz);
@@ -947,6 +984,7 @@ export async function importTeam(
                 for (const v of values) insert.run(...v);
               })();
             } catch (e) {
+              if (disk !== undefined && diskFull(e)) throw noDiskSpace();
               throw damaged(`${entry.path} holds a row fleetd's table refuses (${(e as Error).message})`);
             }
             bounds.staged(t.name, values.length);
@@ -1021,6 +1059,7 @@ export async function importTeam(
     // The events the hub already acted on: the followers start past them before any of them lands.
     const head = staged.get("events")?.columns.includes("seq") ? (stage.query<{ n: number | null }, []>("SELECT max(seq) AS n FROM events").get()?.n ?? 0) : 0;
 
+    checkSpace();
     if (history) {
       loading = true;
       return await loadHistory(service, team, run, stage, names, staged, counts, placed, skipped, signal, step, progress);
@@ -1063,6 +1102,7 @@ export async function importTeam(
           done += batch.rows.length;
           progress({ step: "loading", done, total });
           await bounds.landed(name);
+          checkSpace();
         }
         await countersOf(tx, stage, name, table);
       }
@@ -1134,6 +1174,7 @@ export async function importTeam(
       await scheduleUsageBackfill(tx);
       await placesFound(tx);
       // Ended with the rows' last, and the team open with it: never one without the other.
+      checkSpace();
       await open(tx, team);
       if (!(await endRun(tx, service.clock.now(), run.runId, { summary }, run.worker))) throw new Lost(run.runId);
       return summary;
@@ -1150,11 +1191,12 @@ export async function importTeam(
     // What it put in the store goes, once the rows surely aren't in: a refusal rolled their transaction back. Not
     // under another instance's feet either: one that took the run over writes the same paths again.
     // A history's rows commit batch by batch, and may name its attachments: they stay, and its retry writes them again.
-    const rolledBack = !history && (!loading || error instanceof Problem) || error instanceof TransferError || limitRefusal(error) !== undefined;
+    const full = disk !== undefined && diskFull(error);
+    const rolledBack = !history && (!loading || error instanceof Problem || full) || error instanceof TransferError || limitRefusal(error) !== undefined;
     // The attachments still being written end first, so none lands after its drop.
     await attachments.settled().catch(() => {});
-    if (rolledBack && !signal?.aborted && !(error instanceof Lost)) for (const path of put) await store.drop(path).catch(() => {});
-    throw error;
+    if (rolledBack && !signal?.aborted && !(error instanceof Lost)) await store.dropAll(put).catch(() => {});
+    throw full ? noDiskSpace() : error;
   } finally {
     stage.close();
     rmSync(dir, { recursive: true, force: true });
