@@ -5,30 +5,37 @@
 import { afterAll, afterEach, beforeAll, expect, mock, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CAP_FOLDER_COPY, CAP_FOLDER_MAKE, CAP_FOLDER_RESTORE, CAP_GIT_HISTORY, CAP_REPOS } from "fleetd/shared/node_link";
-import type { SessionCall } from "fleetd/shared/sessions";
+import { CAP_DETACHED, CAP_FOLDER_COPY, CAP_FOLDER_MAKE, CAP_FOLDER_RESTORE, CAP_GIT_HISTORY, CAP_REPOS } from "fleetd/shared/node_link";
+import { FOLDER_NOT_EMPTY, type SessionCall, type SessionLaunch } from "fleetd/shared/sessions";
 import { folderCopyOf, restoreFolderPiece } from "../../../fleetd/src/node/sessions/folder_copy.ts";
 import { historyCopyOf, restoreHistoryPiece } from "../../../fleetd/src/node/sessions/history_copy.ts";
 import type { Instance } from "../../src/instance.ts";
 import { botAt, takePieces } from "../../src/leads/folder_copies.ts";
 import { ensureOnOwnMachine, pullFolder } from "../../src/leads/folders.ts";
 import { pullHistory } from "../../src/leads/history.ts";
+import { reposBlock } from "fleetd/hub/leads/prompt";
+import type { Caller } from "../../src/area.ts";
 import { pickMoveTarget } from "../../src/leads/failover.ts";
 import { pickForNewLead } from "../../src/leads/place.ts";
+import { reposOn } from "../../src/leads/runs_on.ts";
+import { start } from "../../src/leads/start.ts";
 import { WAIT } from "../../src/machines/bring.ts";
 import * as plugs from "../../src/plugs/machines.ts";
 import { erase } from "../../src/projects/erase.ts";
 import { ERASED } from "../../src/projects/erased.ts";
 import { STAND_INS } from "../../src/projects/seams.ts";
-import { projectForget } from "../../src/projects/store.ts";
+import { list } from "../../src/projects/repos.ts";
+import { projectForget, repos } from "../../src/projects/store.ts";
+import { follower } from "../../src/tasks/follow.ts";
+import { starts } from "../../src/tasks/launch.ts";
 import { s3StandIn } from "../artifacts/s3.ts";
-import { asTeam, envPatch, key, mcpClient, startPair, stopTeamsCluster, type TestDb } from "../harness.ts";
+import { asTeam, envPatch, key, mcpClient, project, startPair, stopTeamsCluster, type TestDb, waitUntil } from "../harness.ts";
 import { clock, fresh, type TestTeam } from "../link/fixtures.ts";
 import { standIn } from "../stand_in.ts";
-import { type Answer, type Machine, online } from "../tasks/machine.ts";
+import { type Answer, type Machine, online, running } from "../tasks/machine.ts";
 
 setDefaultTimeout(60_000);
 const s3 = s3StandIn();
@@ -74,6 +81,12 @@ const newRepo = (at: string) => {
   commit(at, "README.md", "hello");
 };
 
+/** The repo's `main` is on its host, at `url`. */
+const pushed = (at: string, url: string) => {
+  git(at, "remote", "add", "origin", url);
+  git(at, "update-ref", "refs/remotes/origin/main", "main");
+};
+
 const COPIES = [CAP_FOLDER_COPY, CAP_GIT_HISTORY];
 const ALL = [...COPIES, CAP_FOLDER_RESTORE, CAP_FOLDER_MAKE, CAP_REPOS];
 
@@ -82,15 +95,17 @@ const ALL = [...COPIES, CAP_FOLDER_RESTORE, CAP_FOLDER_MAKE, CAP_REPOS];
 function computer(t: TestTeam, machineId: string, capabilities = ALL, before: (call: SessionCall, m: Machine) => Answer | Promise<Answer> = () => undefined, key?: Machine["node"]["key"], run?: () => undefined): Promise<Machine> {
   const home = join(dir, t.name, machineId);
   mkdirSync(home, { recursive: true });
+  const folders = new Map<string, string>();
+  const folder = (id: string) => folders.get(id) ?? join(home, id);
   const answer = async (call: SessionCall, m: Machine): Promise<Answer> => {
     const given = await before(call, m);
     if (given) return given;
     try {
       switch (call.op) {
         case "folder_copy":
-          return { kind: "folder_copy", ...(await folderCopyOf(call.projectId, join(home, call.projectId), call.sha256 ? { sha256: call.sha256, ...(call.offset ? { offset: call.offset } : {}) } : undefined)) };
+          return { kind: "folder_copy", ...(await folderCopyOf(call.projectId, folder(call.projectId), call.sha256 ? { sha256: call.sha256, ...(call.offset ? { offset: call.offset } : {}) } : undefined)) };
         case "history_copy":
-          return { kind: "history_copy", ...(await historyCopyOf(home, call.projectId, join(home, call.projectId), call)) };
+          return { kind: "history_copy", ...(await historyCopyOf(home, call.projectId, folder(call.projectId), call)) };
         case "folder_restore":
           restoreFolderPiece(home, { ...call, data: Buffer.from(call.dataB64, "base64") });
           return { kind: "done" };
@@ -99,9 +114,20 @@ function computer(t: TestTeam, machineId: string, capabilities = ALL, before: (c
         case "repo_scan":
           return { kind: "repos", cloneRoot: home, projectsRoot: home, repos: [] } as Answer;
         case "folder_make":
+          if (existsSync(call.path) && readdirSync(call.path).length > 0) throw new Error(`${FOLDER_NOT_EMPTY}${call.path}`);
           mkdirSync(call.path, { recursive: true });
           return { kind: "folder", path: call.path } as Answer;
+        case "repo_clone":
+          if (existsSync(call.dest)) return { kind: "done" };
+          newRepo(call.dest);
+          pushed(call.dest, call.url);
+          return { kind: "done" };
+        case "launch":
+          return { kind: "launched", summary: running(call.sessionId, call.runId) };
+        case "default_branch":
+          return { kind: "default_branch", branch: "main" };
         case "project_upsert":
+          folders.set(call.projectId, call.workspaceRoot);
           return { kind: "done" };
         default:
           return undefined;
@@ -505,6 +531,433 @@ test("a repo made anew on fleetd's computers never takes the place of the kept h
   expect(git(back, "rev-parse", "main")).toBe(real);
   expect(git(back, "branch", "--format=%(refname:short)", "--contains", theirs)).toBe(`before-${theirs.slice(0, 7)}/main`);
   expect(readFileSync(join(back, "box.md"), "utf8")).toBe("from a box");
+});
+
+/** `withBots`' bot "Notes" with the repos `data`, on no host, and `web`, on GitHub, added to it. */
+async function withAdded() {
+  const made = await withBots([["p1", "Notes"], ["x1", "data"], ["x2", "web"]]);
+  pushed(made.root("x2"), "https://github.com/acme/web.git");
+  await asTeam(db, made.t.id, async (tx) => {
+    await tx`delete from repos where project_id in ('x1', 'x2')`;
+    await tx`insert into repos (machine_id, project_id, name, checkout_machine_id, checkout_project_id, repo_key) values
+      ('devbox', 'p1', 'data', 'devbox', 'x1', null), ('devbox', 'p1', 'web', 'devbox', 'x2', 'github.com/acme/web')`;
+  });
+  /** Where the bot has `data` on `on`. */
+  const dataOn = async (on: string) =>
+    (await db.admin<{ workspace_root: string }[]>`select workspace_root from project_checkouts where team_id = ${made.t.id} and run_machine_id = ${on} and repo_name = 'data'`)[0]?.workspace_root;
+  return { ...made, dataOn };
+}
+
+test("a repo with no host added to a bot is back with every branch and its files on the bot's next computer, and on the one after that", async () => {
+  const { t, root, remove, kept, runOn, dataOn } = await withAdded();
+  git(root("x1"), "checkout", "-q", "-b", "idea");
+  const idea = commit(root("x1"), "idea.md", "an idea");
+  git(root("x1"), "checkout", "-q", "main");
+  const last = commit(root("x1"), "rows.csv", "1,2");
+  writeFileSync(join(root("x1"), "draft.md"), "not committed yet");
+  await computer(t, "devbox");
+  expect((await remove()).refused).toBeUndefined();
+  expect([kept("x1").length, kept("x2").length]).toEqual([1, 0]);
+
+  // One too old to put a history back isn't chosen while another can.
+  await computer(t, "a-laptop", ALL.filter((cap) => cap !== CAP_GIT_HISTORY));
+  const laptop = await computer(t, "laptop");
+  expect(await one.service.db.transaction(t.id, (tx) => pickForNewLead(tx, clock.now(), { machineId: "hosted", projectId: "p1" }))).toBe("laptop");
+  await runOn("p1", "laptop");
+  const back = (await dataOn("laptop"))!;
+  expect(git(back, "rev-parse", "main", "idea")).toBe([last, idea].join("\n"));
+  expect(git(back, "status", "--porcelain")).toBe("?? draft.md");
+  expect(readFileSync(join(back, "draft.md"), "utf8")).toBe("not committed yet");
+  expect(laptop.calls).toContainEqual(expect.objectContaining({ op: "project_upsert", projectId: "x1", workspaceRoot: back }));
+
+  // Asked again, nothing is put over what was done there since.
+  const later = commit(back, "rows.csv", "3,4");
+  await runOn("p1", "laptop");
+  expect(git(back, "rev-parse", "main")).toBe(later);
+  expect(readFileSync(join(back, "rows.csv"), "utf8")).toBe("3,4");
+
+  // That computer leaves too: what was done on it comes along, and the first one, joined again, keeps the folder it had.
+  await asTeam(db, t.id, (tx) => tx`insert into leads (machine_id, project_id, thread_id, thread_machine, started_at, session_generation) values ('hosted', 'p1', 'th1', 'laptop', '2026-12-28T00:00:00Z', 1)`);
+  writeFileSync(join(back, "draft.md"), "still not committed");
+  expect((await remove({ machineId: "laptop" })).refused).toBeUndefined();
+  for (const on of ["tower", "laptop"]) {
+    await computer(t, on);
+    await runOn("p1", on);
+    const next = (await dataOn(on))!;
+    expect(next === back).toBe(false);
+    expect(git(next, "rev-parse", "main", "idea")).toBe([later, idea].join("\n"));
+    expect(readFileSync(join(next, "draft.md"), "utf8")).toBe("still not committed");
+  }
+});
+
+const NOTES = { machineId: "hosted", projectId: "p1" };
+/** What the bot's lead on `on` is told of its repos, and what project_repo_list answers. */
+const toldOn = (t: TestTeam, on: string) =>
+  one.service.db.transaction(t.id, async (tx) => [
+    reposBlock(NOTES, await reposOn(tx, NOTES, await repos.of(tx, NOTES), on)) ?? "",
+    JSON.stringify(await list(tx, { grants: [{ role: "admin", machines: "*" }] } as unknown as Caller, NOTES)),
+  ]);
+const leadGone = (t: TestTeam, on: string) =>
+  asTeam(db, t.id, (tx) => tx`insert into leads (machine_id, project_id, thread_id, thread_machine, started_at, session_generation) values ('hosted', 'p1', 'th1', ${on}, '2026-12-28T00:00:00Z', 1)
+    on conflict (team_id, machine_id, project_id) do update set thread_machine = excluded.thread_machine`);
+
+test("once put back beside a folder left there before, the lead is told where its repos are, and its agents work in them there", async () => {
+  const { t, remove, runOn, dataOn } = await withAdded();
+  await computer(t, "devbox");
+  expect((await remove()).refused).toBeUndefined();
+  let laptop = await computer(t, "laptop");
+  await runOn("p1", "laptop");
+  await leadGone(t, "laptop");
+  expect((await remove({ machineId: "laptop" })).refused).toBeUndefined();
+  laptop = await computer(t, "laptop", [...ALL, CAP_DETACHED]);
+  await start(one.service, t.id, NOTES);
+  const data = (await dataOn("laptop"))!;
+  expect(data).not.toEndWith("/data-x1");
+  const launched = () => laptop.calls.filter((call) => call.op === "launch") as (SessionLaunch & { op: "launch" })[];
+  expect(launched()[0]!.prompt).toContain(`\`data\`: ${data}, no remote`);
+  for (const told of await toldOn(t, "laptop")) expect(told).toContain(data);
+
+  // Its original place is what a self-hosted fleetd has no computer for.
+  const order = await project(db, t.id, "hosted", "p1");
+  const [repo] = await db.admin<{ n: string }[]>`select n from repos where team_id = ${t.id} and name = 'data'`;
+  for (const [i, more] of [{ repoId: `R${repo!.n}` as const }, {}].entries()) {
+    const task = await starts(one.service).create(t.id, { ...order, title: `Read ${i}`, kind: "read", prompt: "Read it", ...more });
+    await starts(one.service).start(t.id, task.taskId);
+    expect(launched().at(-1)).toMatchObject({ projectId: i === 0 ? "x1" : "p1" });
+    expect(launched()).toHaveLength(i + 2);
+  }
+  // They count there, so a full laptop makes the next one wait, and one that waits itself leaves its place to it.
+  await asTeam(db, t.id, (tx) => tx`insert into slot_machine_caps (machine_id, name, auto, why, max_agents) values ('laptop', 'laptop', 2, 'test', 2)
+    on conflict (team_id, machine_id) do update set max_agents = 2`);
+  const task = await starts(one.service).create(t.id, { ...order, title: "Read more", kind: "read", prompt: "Read it" });
+  expect(await starts(one.service).start(t.id, task.taskId)).toMatchObject({ state: "queued", queuedReason: expect.stringContaining("2 of 2 running on laptop") });
+  // Also once the lead itself is elsewhere.
+  await leadGone(t, "tower");
+  const [first] = await db.admin<{ holder: string; thread_id: string }[]>`select holder, thread_id from slot_claims where team_id = ${t.id} and state = 'held' order by order_n`;
+  expect(first!.thread_id).toBeString();
+  const event = (type: string) => one.service.db.transaction(t.id, (tx) =>
+    follower(clock, one.service).apply(tx, { type: type as "thread.waiting", at: new Date(clock.now()).toISOString(), machineId: "laptop", threadId: first!.thread_id, summary: "", seq: 100 }));
+  await event("thread.waiting");
+  const state = async () => (await db.admin<{ state: string }[]>`select state from slot_claims where team_id = ${t.id} and holder = ${first!.holder}`)[0]!.state;
+  expect(await state()).toBe("idle");
+  await leadGone(t, "laptop");
+  expect(await starts(one.service).start(t.id, task.taskId)).toMatchObject({ state: "running" });
+});
+
+test("files changed but not committed come along to a computer the bot worked on before", async () => {
+  const { t, remove, runOn, dataOn } = await withAdded();
+  await computer(t, "devbox");
+  expect((await remove()).refused).toBeUndefined();
+  for (const on of ["tower", "laptop"]) {
+    await computer(t, on);
+    await runOn("p1", on);
+    clock.at += 1_000;
+  }
+  await leadGone(t, "laptop");
+  const own = await runOn("p1", "laptop");
+  for (const at of [own, (await dataOn("laptop"))!]) writeFileSync(join(at, "README.md"), "latest");
+  expect((await remove({ machineId: "laptop" })).refused).toBeUndefined();
+  clock.at += 1_000;
+  const back = await runOn("p1", "tower");
+  for (const at of [back, (await dataOn("tower"))!]) {
+    expect(readFileSync(join(at, "README.md"), "utf8")).toBe("latest");
+    // With its lead there, what it does since stays.
+    writeFileSync(join(at, "README.md"), "since");
+  }
+  await leadGone(t, "tower");
+  await runOn("p1", "tower");
+  for (const at of [back, (await dataOn("tower"))!]) expect(readFileSync(join(at, "README.md"), "utf8")).toBe("since");
+});
+
+test("back on the bot's original computer an added repo gets its kept history and files too, and that computer can be removed after", async () => {
+  const { t, root, remove, runOn, dataOn } = await withAdded();
+  const only = commit(root("x2"), "only.md", "never pushed");
+  const m = await computer(t, "devbox");
+  // Refused for the other repo; what was kept of this one stays.
+  expect((await remove()).refused!.message).toContain("1 commit in");
+  await computer(t, "laptop");
+  await runOn("p1", "laptop");
+  await leadOn(t, "laptop");
+  const there = (await dataOn("laptop"))!;
+  const last = commit(there, "rows.csv", "1,2");
+  writeFileSync(join(there, "draft.md"), "not committed yet");
+  clock.at += 1_000;
+  expect((await remove({ machineId: "laptop" })).refused).toBeUndefined();
+
+  // Too old for it, that is said before work starts there.
+  const start = () => ensureOnOwnMachine(one.service, t.id, { machineId: "devbox", projectId: "p1" }, "devbox");
+  await asTeam(db, t.id, (tx) => tx`update machine_links set capabilities = capabilities - ${CAP_GIT_HISTORY}::text where machine_id = 'devbox'`);
+  await expect(start()).rejects.toThrow("fleetd on devbox is too old to put Notes's Git history back.");
+  await asTeam(db, t.id, (tx) => tx`update machine_links set capabilities = capabilities || to_jsonb(${CAP_GIT_HISTORY}::text) where machine_id = 'devbox'`);
+  await start();
+  const [{ at }] = (await db.admin<{ at: string }[]>`select data ->> 'workspaceRoot' as at from projects where team_id = ${t.id} and project_id = 'x1'`) as [{ at: string }];
+  expect(m.calls).toContainEqual(expect.objectContaining({ op: "project_upsert", projectId: "x1", title: "data", workspaceRoot: at }));
+  expect(git(at, "rev-parse", "main")).toBe(last);
+  expect(readFileSync(join(at, "draft.md"), "utf8")).toBe("not committed yet");
+  writeFileSync(join(at, "draft.md"), "since");
+  await start();
+  expect(readFileSync(join(at, "draft.md"), "utf8")).toBe("since");
+  expect(m.calls.filter((call) => call.op === "folder_restore" && call.projectId === "x1" && !call.more)).toHaveLength(1);
+
+  // Nothing there is copied: named each time, whatever is in it, until the person says so or deletes it.
+  git(root("x2"), "update-ref", "refs/remotes/origin/main", only);
+  const why = `Notes: its earlier folder ${root("x1")} isn't copied: delete it once nothing in it is needed.`;
+  for (let i = 0; i < 2; i++) expect((await remove()).refused!.message).toBe(`Nothing was removed yet: some work may be only on devbox. ${why}`);
+  const gone = await remove({ force: true });
+  expect(gone.refused).toBeUndefined();
+  expect(JSON.stringify(gone)).toContain(why.slice(0, -1));
+});
+
+test("files changed but not committed come along to an older folder also when the lead starts fresh there", async () => {
+  const { t, root, remove, runOn, dataOn } = await withAdded();
+  await computer(t, "devbox");
+  expect((await remove()).refused).toBeUndefined();
+  for (const on of ["tower", "laptop"]) {
+    await computer(t, on, [...ALL, CAP_DETACHED]);
+    await runOn("p1", on);
+    clock.at += 1_000;
+  }
+  const older = (await dataOn("tower"))!;
+  await leadGone(t, "laptop");
+  for (const at of [await runOn("p1", "laptop"), (await dataOn("laptop"))!]) writeFileSync(join(at, "README.md"), "latest");
+  expect((await remove({ machineId: "laptop" })).refused).toBeUndefined();
+  clock.at += 1_000;
+  await asTeam(db, t.id, (tx) => tx`delete from leads`);
+  await start(one.service, t.id, NOTES);
+  const now = (await dataOn("tower"))!;
+  expect(readFileSync(join(now, "README.md"), "utf8")).toBe("latest");
+  const own = (await db.admin<{ at: string }[]>`select workspace_root as at from project_checkouts where team_id = ${t.id} and run_machine_id = 'tower' and repo_name = ''`)[0]!.at;
+  expect(readFileSync(join(own, "README.md"), "utf8")).toBe("latest");
+  // The folder it had there stays as it was.
+  expect(now === older).toBe(false);
+  expect(readFileSync(join(older, "README.md"), "utf8")).toBe(readFileSync(join(root("x1"), "README.md"), "utf8"));
+});
+
+/** `withAdded`, its bot gone from devbox, which stays for an unpushed commit, to laptop, where it goes on in `data`: that
+ * last commit, and laptop removed. */
+async function backFromLaptop(change: (there: string) => void = () => {}) {
+  const made = await withAdded();
+  const only = commit(made.root("x2"), "only.md", "never pushed");
+  let refuse: (call: SessionCall) => boolean = () => false;
+  const devbox = await computer(made.t, "devbox", ALL, (call) => (refuse(call) ? { err: { code: "invalid", message: "out of space" } } : undefined));
+  expect((await made.remove()).refused!.message).toContain("1 commit in");
+  await computer(made.t, "laptop");
+  await made.runOn("p1", "laptop");
+  await leadOn(made.t, "laptop");
+  const there = (await made.dataOn("laptop"))!;
+  const last = commit(there, "rows.csv", "1,2");
+  change(there);
+  clock.at += 1_000;
+  expect((await made.remove({ machineId: "laptop" })).refused).toBeUndefined();
+  /** Where `data` is on devbox now. */
+  const now = async () => (await db.admin<{ at: string }[]>`select data ->> 'workspaceRoot' as at from projects where team_id = ${made.t.id} and project_id = 'x1'`)[0]!.at;
+  return { ...made, only, devbox, last, now, refusing: (when: typeof refuse) => void (refuse = when) };
+}
+
+test("back on the original computer, what was changed or committed in the added repo there meanwhile stays, the lead is told of it, and the next removal names it", async () => {
+  const { t, root, remove, runOn, last, now, only, devbox } = await backFromLaptop();
+  const older = root("x1");
+  const mine = commit(older, "mine.md", "only here");
+  git(older, "checkout", "-q", "--detach");
+  writeFileSync(join(older, "README.md"), "unique local draft");
+  await runOn("p1", "devbox");
+  expect(git(await now(), "rev-parse", "main")).toBe(last);
+  expect(readFileSync(join(older, "README.md"), "utf8")).toBe("unique local draft");
+  expect(git(older, "rev-parse", "main")).toBe(mine);
+  await asTeam(db, t.id, (tx) => tx`delete from leads`);
+  await asTeam(db, t.id, (tx) => tx`update machine_links set capabilities = capabilities || to_jsonb(${CAP_DETACHED}::text) where machine_id = 'devbox'`);
+  await start(one.service, t.id, { machineId: "devbox", projectId: "p1" });
+  const launch = devbox.calls.findLast((call) => call.op === "launch") as SessionLaunch | undefined;
+  expect(launch!.prompt).toContain(await now());
+  expect(launch!.prompt).toContain(older);
+
+  git(root("x2"), "update-ref", "refs/remotes/origin/main", only);
+  expect((await remove()).refused!.message).toContain(`its earlier folder ${older} isn't copied`);
+  rmSync(older, { recursive: true });
+  expect((await remove()).refused).toBeUndefined();
+});
+
+test("a removal writes nothing into the added repo in use: what is committed there on any branch between two tries comes along", async () => {
+  const { t, root, remove, runOn, now, only, dataOn } = await backFromLaptop();
+  await runOn("p1", "devbox");
+  const here = await now();
+  const refs = () => git(here, "for-each-ref", "--format=%(refname)");
+  const were = refs();
+  expect((await remove()).refused!.message).toContain("1 commit in");
+  expect(refs()).toBe(were);
+  git(here, "checkout", "-q", "-b", "earlier-idea");
+  const mine = commit(here, "mine.md", "between the two");
+  git(here, "checkout", "-q", "main");
+  git(root("x2"), "update-ref", "refs/remotes/origin/main", only);
+  rmSync(root("x1"), { recursive: true });
+  clock.at += 1_000;
+  expect((await remove()).refused).toBeUndefined();
+  await computer(t, "tower");
+  await runOn("p1", "tower");
+  expect(git((await dataOn("tower"))!, "rev-parse", "earlier-idea")).toBe(mine);
+});
+
+test("an earlier folder whose only work is in a repo inside it is named", async () => {
+  const { root, remove, runOn, only } = await backFromLaptop();
+  newRepo(join(root("x1"), "inner"));
+  git(root("x1"), "add", "inner");
+  git(root("x1"), "commit", "-q", "-m", "a repo inside");
+  await runOn("p1", "devbox");
+  git(root("x2"), "update-ref", "refs/remotes/origin/main", only);
+  expect((await remove()).refused!.message).toContain(`its earlier folder ${root("x1")} isn't copied`);
+});
+
+test("once the bot works elsewhere, a computer it came back to is removed as soon as the earlier folder there is deleted", async () => {
+  const { t, root, remove, runOn, only } = await backFromLaptop();
+  await runOn("p1", "devbox");
+  await computer(t, "tower");
+  await runOn("p1", "tower");
+  await leadOn(t, "tower");
+  git(root("x2"), "update-ref", "refs/remotes/origin/main", only);
+  expect((await remove()).refused!.message).toBe(`Nothing was removed yet: some work may be only on devbox. Notes: its earlier folder ${root("x1")} isn't copied: delete it once nothing in it is needed.`);
+  rmSync(root("x1"), { recursive: true });
+  expect((await remove()).refused).toBeUndefined();
+});
+
+test("what the bot's original computer says of the added repo is still taken in once it is back there", async () => {
+  const { t, runOn, now, devbox } = await backFromLaptop();
+  await runOn("p1", "devbox");
+  devbox.say(1, { type: "snapshot", projects: [{ projectId: "x1", title: "data-renamed", workspaceRoot: await now(), updatedAt: "2026-12-28T12:00:00.000Z" }], sessions: [] });
+  devbox.say(2, { type: "caught_up" });
+  await waitUntil(async () => (await db.admin`select 1 from projects where team_id = ${t.id} and project_id = 'x1' and data ->> 'title' = 'data-renamed'`).length > 0, "the new title");
+});
+
+test("an added repo's history sent in pieces, the answer to the last one lost, is there at the next start", async () => {
+  const { t, remove, runOn, dataOn, root } = await withAdded();
+  let last: Answer;
+  await computer(t, "devbox", ALL, async (call) => {
+    if (call.op !== "history_copy" || call.projectId !== "x1") return undefined;
+    if (call.offset) return last;
+    const whole = await historyCopyOf(join(dir, t.name, "devbox"), "x1", root("x1"), call);
+    if (whole.size === 0) return { kind: "history_copy", ...whole };
+    const data = Buffer.from(whole.dataB64, "base64");
+    last = { kind: "history_copy", ...whole, offset: 100, dataB64: data.subarray(100).toString("base64") };
+    return { kind: "history_copy", ...whole, more: true, dataB64: data.subarray(0, 100).toString("base64") };
+  });
+  expect((await remove()).refused).toBeUndefined();
+  let lost = false;
+  await computer(t, "laptop", ALL, async (call) => {
+    if (call.op !== "history_restore" || call.projectId !== "x1" || call.more || lost) return undefined;
+    lost = true;
+    await restoreHistoryPiece(join(dir, t.name, "laptop"), { ...call, data: Buffer.from(call.dataB64, "base64") });
+    return { err: { code: "invalid", message: "the link closed before the answer" } };
+  });
+  await expect(runOn("p1", "laptop")).rejects.toThrow();
+  expect(lost).toBe(true);
+  await runOn("p1", "laptop");
+  expect(git((await dataOn("laptop"))!, "rev-parse", "main")).toBe(git(root("x1"), "rev-parse", "main"));
+});
+
+test("an added repo is put back whole or not at all: one that doesn't take its newest files is tried again, never filled with older ones", async () => {
+  const { t, root, runOn, now, last, refusing } = await backFromLaptop((there) => {
+    writeFileSync(join(there, "draft.md"), "latest");
+    // A file here, a folder of files there.
+    rmSync(join(there, "README.md"));
+    mkdirSync(join(there, "README.md"));
+    writeFileSync(join(there, "README.md", "notes"), "split up");
+  });
+  refusing((call) => call.op === "folder_restore" && call.projectId === "x1");
+  await expect(runOn("p1", "devbox")).rejects.toThrow();
+  expect(await now()).toBe(root("x1"));
+  refusing((call) => call.op === "history_restore" && call.projectId === "x1" && !call.more);
+  await expect(runOn("p1", "devbox")).rejects.toThrow();
+  expect(await now()).toBe(root("x1"));
+  refusing(() => false);
+  await runOn("p1", "devbox");
+  const at = await now();
+  expect(git(at, "rev-parse", "main")).toBe(last);
+  expect(readFileSync(join(at, "draft.md"), "utf8")).toBe("latest");
+  expect(readFileSync(join(at, "README.md", "notes"), "utf8")).toBe("split up");
+  // The tries that failed left no folder of their own.
+  expect(readdirSync(join(dir, t.name, "devbox")).filter((name) => name.startsWith("data-"))).toHaveLength(1);
+});
+
+test("files that couldn't be copied at the removal are those of the last commit after, never older ones over it", async () => {
+  const { t, remove, runOn, dataOn } = await withAdded();
+  await computer(t, "devbox");
+  expect((await remove()).refused).toBeUndefined();
+  await computer(t, "laptop", ALL, (call) => (call.op === "folder_copy" ? { err: { code: "invalid", message: "too big" } } : undefined));
+  await runOn("p1", "laptop");
+  await leadGone(t, "laptop");
+  const last = commit((await dataOn("laptop"))!, "README.md", "as committed last");
+  clock.at += 1_000;
+  expect((await remove({ machineId: "laptop" })).refused!.message).toContain("its files as they are now couldn't be copied");
+  expect((await remove({ machineId: "laptop", force: true })).refused).toBeUndefined();
+  await computer(t, "tower");
+  await runOn("p1", "tower");
+  const at = (await dataOn("tower"))!;
+  expect(git(at, "rev-parse", "main")).toBe(last);
+  expect(git(at, "status", "--porcelain")).toBe("");
+  expect(readFileSync(join(at, "README.md"), "utf8")).toBe("as committed last");
+});
+
+test("a repo added under the name of one taken out gets a folder of its own, whether it has a host or not", async () => {
+  const { t, remove, runOn, dataOn } = await withAdded();
+  await computer(t, "devbox");
+  expect((await remove()).refused).toBeUndefined();
+  const laptop = await computer(t, "laptop");
+  await runOn("p1", "laptop");
+  const old = (await dataOn("laptop"))!;
+  await asTeam(db, t.id, (tx) => tx`update repos set checkout_project_id = 'x3', repo_key = 'github.com/acme/data' where name = 'data'`);
+  await runOn("p1", "laptop");
+  const now = laptop.calls.filter((call) => call.op === "project_upsert" && call.projectId === "x3").map((call) => (call as { workspaceRoot: string }).workspaceRoot);
+  expect(now).toHaveLength(1);
+  expect(now[0] === old).toBe(false);
+  expect(await dataOn("laptop")).toBe(now[0]!);
+});
+
+test("an added repo with no host that can't be copied is named and stops the removal, also on a computer that is offline or was only its next one", async () => {
+  const { t, root, remove, runOn, dataOn, at } = await withAdded();
+  expect((await remove()).refused!.message).toContain("Notes: the Git history of its repo data couldn't be copied: devbox is offline.");
+  rmSync(join(root("x1"), ".git/objects"), { recursive: true });
+  await computer(t, "devbox");
+  expect((await remove()).refused!.message).toStartWith("Nothing was removed yet: some work may be only on devbox. Notes: the Git history of its repo data couldn't be copied: ");
+  expect(await at()).toEqual(["devbox", "devbox", "devbox"]);
+
+  rmSync(join(root("x1"), ".git"), { recursive: true });
+  newRepo(root("x1"));
+  expect((await remove()).refused).toBeUndefined();
+  await computer(t, "laptop");
+  await runOn("p1", "laptop");
+  await asTeam(db, t.id, (tx) => tx`insert into leads (machine_id, project_id, thread_id, thread_machine, started_at, session_generation) values ('hosted', 'p1', 'th1', 'laptop', '2026-12-28T00:00:00Z', 1)`);
+  rmSync(join((await dataOn("laptop"))!, ".git/objects"), { recursive: true });
+  expect((await remove({ machineId: "laptop" })).refused!.message).toStartWith("Nothing was removed yet: some work may be only on laptop. Notes: the Git history of its repo data couldn't be copied: ");
+  expect((await t.machine("laptop"))?.status).toBe("online");
+});
+test("of two bots with the same added repo on no host, the second to come to a computer works in the first one's folder and puts nothing over it", async () => {
+  const { t, remove, runOn, dataOn } = await withAdded();
+  await added(t, "p2", "Shop", join(dir, t.name, "devbox", "p2"));
+  await asTeam(db, t.id, (tx) => tx`insert into repos (machine_id, project_id, name, checkout_machine_id, checkout_project_id, repo_key) values ('devbox', 'p2', 'data', 'devbox', 'x1', null)`);
+  await computer(t, "devbox");
+  expect((await remove()).refused).toBeUndefined();
+  await computer(t, "laptop");
+  await runOn("p1", "laptop");
+  const data = (await dataOn("laptop"))!;
+  writeFileSync(join(data, "README.md"), "changed since");
+  await runOn("p2", "laptop");
+  const rows = await db.admin<{ workspace_root: string }[]>`select workspace_root from project_checkouts where team_id = ${t.id} and repo_name = 'data'`;
+  expect(rows.map((row) => row.workspace_root)).toEqual([data, data]);
+  expect(readFileSync(join(data, "README.md"), "utf8")).toBe("changed since");
+});
+
+test("two bots that come to a computer at once with the same added repo on no host end up in one folder of it, the one the computer knows", async () => {
+  const { t, remove, runOn } = await withAdded();
+  await added(t, "p2", "Shop", join(dir, t.name, "devbox", "p2"));
+  await asTeam(db, t.id, (tx) => tx`insert into repos (machine_id, project_id, name, checkout_machine_id, checkout_project_id, repo_key) values ('devbox', 'p2', 'data', 'devbox', 'x1', null)`);
+  await computer(t, "devbox");
+  expect((await remove()).refused).toBeUndefined();
+  const laptop = await computer(t, "laptop");
+  await Promise.all([runOn("p1", "laptop"), runOn("p2", "laptop")]);
+  const rows = await db.admin<{ at: string; ms: string }[]>`select workspace_root as at, updated_ms as ms from project_checkouts where team_id = ${t.id} and node_project_id = 'x1'`;
+  expect(rows).toHaveLength(2);
+  expect(rows[0]).toEqual(rows[1]!);
+  const known = laptop.calls.findLast((call) => call.op === "project_upsert" && call.projectId === "x1") as { workspaceRoot: string };
+  expect(known.workspaceRoot).toBe(rows[0]!.at);
 });
 
 test("a limited bot's added repo is told only to those who see the bot, and a bot being deleted stops nothing", async () => {

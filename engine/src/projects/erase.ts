@@ -391,7 +391,7 @@ export async function erase(tx: Tx, erasing: Erasing, r: ProjectRef): Promise<vo
   await movesErased(tx, r);
   await tx`delete from lead_unsent_messages where bot_machine_id = ${m} and bot_project_id = ${p}`;
   if (folderCopies.length > 0) {
-    await tx`delete from hosted_copies where at in (${folderAt}, ${historyAt})
+    await tx`delete from hosted_copies where (at in (${folderAt}, ${historyAt}) or starts_with(at, ${`hosted/b/${p}/old/`}) or starts_with(at, ${`hosted/b/${p}/new/`}))
       and not exists (select 1 from projects where project_id = ${p} and not (machine_id = ${m} and project_id = ${p}))`;
   }
   // Its landed changes, the person's touches on it, its checkout's origin, and each repo nothing else has (metrics).

@@ -72,13 +72,14 @@ import { followEarlyEnd } from "./follow.ts";
 import { replayLater, waitingForReply } from "./recovery.ts";
 import { leadOf } from "./leads.ts";
 import { folderHeads, folderPaths } from "./folder_copies.ts";
-import { ensureOnOwnMachine } from "./folders.ts";
+import { earlierFolders, ensureOnOwnMachine } from "./folders.ts";
 import { connectModel, hostedNoModel, noModelOn, switchOnModel } from "./no_model.ts";
 import { HomeWait, pickForNewLead, stickyTarget } from "./place.ts";
 import { type LeadProfile, ports } from "./ports.ts";
 import { servedModels } from "../projects/models.ts";
 import { giveRulesAtStart } from "../projects/setups.ts";
 import { prompts } from "./prompts.ts";
+import { reposOn } from "./runs_on.ts";
 
 /** How long a start holds the project's lease: a launch is shorter than this, or a second start may begin. */
 const LOCK_SECONDS = 120;
@@ -253,6 +254,21 @@ async function roleOf(tx: Tx, r: ProjectRef, project: ProjectSummary, on = r.mac
   return { link, manual, ownWork: manual && (project.repos ?? []).length === 0 };
 }
 
+/** The bot's repos as its lead on `on` is told them, with the folders there that another took the place of. */
+async function reposTold(tx: Tx, r: ProjectRef, project: ProjectSummary, on: string): Promise<string | undefined> {
+  const list = await reposOn(tx, r, project.repos ?? [], on);
+  const block = reposBlock(r, list);
+  if (block === undefined) return undefined;
+  const earlier: string[] = [];
+  for (const repo of list) {
+    if (repo.repoKey !== undefined || repo.checkout.projectId === r.projectId) continue;
+    for (const path of await earlierFolders(tx, repo.checkout.projectId, on)) {
+      earlier.push(`\`${repo.name}\` has an earlier folder at ${path}, left as it was when newer work came from another computer. What was changed or committed only there isn't in its folder above: look there before you call work of this repo lost.`);
+    }
+  }
+  return [block, ...earlier].join("\n\n");
+}
+
 /** What a lead's start hangs on besides the digest: its role, its bot's repos, usage tags and the
  * model its agents are pinned to (`agentsPin`). */
 const shapeOf = (r: ProjectRef, project: ProjectSummary, ownWork: boolean, usageTags: boolean, pin: { agents?: string }) =>
@@ -295,7 +311,7 @@ async function aheadChange(tx: Tx, service: Service, lead: StoredLead): Promise<
   }
   if ((was.usageTags === true) !== usageTags) return { restart: "usage tags" };
   if (was.agents !== pin.agents) return { restart: "agents' model" };
-  return was.ownWork !== ownWork ? { restart: "role" } : { repos: reposBlock(lead.projectRef, project.repos ?? []) ?? null };
+  return was.ownWork !== ownWork ? { restart: "role" } : { repos: (await reposTold(tx, lead.projectRef, project, threadOf(lead).machineId)) ?? null };
 }
 
 /**
@@ -478,7 +494,7 @@ async function launchNow(service: Service, team: string, r: ProjectRef, sessionG
     const root = checkout?.workspace_root ?? project.workspaceRoot;
     const start = renderLeadStart(set, r, project.title, ownWork ? await assistantModels(tx, r) : models, state, memory.text, people, ownWork ? root : undefined);
     let prompt = start.first;
-    const repos = reposBlock(r, project.repos ?? []);
+    const repos = await reposTold(tx, r, project, on);
     if (repos !== undefined) prompt = `${prompt.trimEnd()}\n\n${repos}`;
     if (waiting.text !== undefined) prompt = `${prompt.trimEnd()}\n\n${waiting.text}`;
     // A first turn can carry several pending intents. Neither a person nor an automation speaks for them all.
@@ -513,14 +529,18 @@ async function launchNow(service: Service, team: string, r: ProjectRef, sessionG
     const intents = new Set(waiting.included);
     for (const line of results ?? []) if (line.kind === "intent" && line.workstreamId) intents.add(line.workstreamId);
     const usageTags = ahead && await usageTagsEnabled(tx, r);
-    return { input, group, intents: [...intents], drafts: waiting.drafts, project, existing, on, away, at, set, idleSince, manual, ownWork, leadProfile, person, account: offClaude(model) ? undefined : account, start: { ...start, first: prompt }, personal: memory.personal, usageTags, pin, mcp, asking };
+    return { input, group, intents: [...intents], drafts: waiting.drafts, project, existing, on, away, at, set, idleSince, manual, ownWork, leadProfile, person, account: offClaude(model) ? undefined : account, start: { ...start, first: prompt }, repos, personal: memory.personal, usageTags, pin, mcp, asking };
   });
   const { project, existing, on, away, at, set, idleSince, manual, ownWork, leadProfile, person, account, start, personal, usageTags, mcp, asking } = prepared;
   const launched = launchedOf(leadProfile);
   // Ensure the bot's workspace and node project registration exist on an own machine before launching: on its original
-  // one only the Git history kept while it worked elsewhere.
+  // one only what was kept while it worked elsewhere.
   if (on !== RUNNER_ID && elsewhere === undefined) {
     await ensureOnOwnMachine(service, team, r, on);
+    // Only now is it known where its repos are there.
+    const { repos } = prepared;
+    const told = repos && (await db.transaction(team, async (tx) => reposTold(tx, r, (await sources.project(tx, r)) ?? project, on)));
+    if (repos !== undefined && told !== undefined) start.first = start.first.replace(repos, () => told);
   }
   // No transaction is open while the machine starts the session.
   const clientRequestId = change ? `fleetd-switch:${team}:${change.id}` : elsewhere?.clientRequestId ?? `fleetd-lead:${team}:${key(r)}:${sessionGeneration}:${clock.now()}`;
