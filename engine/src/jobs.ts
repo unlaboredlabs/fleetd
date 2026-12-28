@@ -225,6 +225,8 @@ function kindsIn(sql: Pick<Tx, "unsafe">, kinds: string) {
  * The pick is a MATERIALIZED step of its own, run once: a pick written as `where … in (select … limit n for update
  * skip locked)` may be run again for each row the UPDATE scans (a small table's plan does), and each run then skips
  * the rows the statement already took and answers the next tied one, so one claim took every job due at that time.
+ * Jobs due at the same time (one transaction's) go in the order they lie in the table, so as a rule the one added
+ * first, and not in the order of their kinds' names, which the plan's index would give.
  */
 export async function claimJobs(tx: Tx, limit: number, leaseSeconds: number, kinds?: readonly string[] | string, dueBy?: string, controlFirst = false, beginKinds: readonly string[] | string = ""): Promise<Claimed[]> {
   // No kind holds a comma (src/registry.ts).
@@ -241,7 +243,7 @@ export async function claimJobs(tx: Tx, limit: number, leaseSeconds: number, kin
       where due_at <= now() ${dueBy === undefined ? tx`` : tx`and due_at <= ${dueBy}::timestamptz`}
         and (leased_until is null or leased_until < now())
         ${only === null ? tx`` : tx`and kind = any (${kindsIn(tx, only)})`}
-      order by ${first} due_at limit ${limit} for update skip locked)
+      order by ${first} due_at, ctid limit ${limit} for update skip locked)
     update jobs set leased_until = now() + make_interval(secs => ${leaseSeconds}), claim = gen_random_uuid(),
       attempts = jobs.attempts + picked.ready::int, started_at = case when picked.ready then now() else jobs.started_at end
     from picked where jobs.team_id = picked.team_id and jobs.job_id = picked.job_id

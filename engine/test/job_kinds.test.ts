@@ -19,6 +19,9 @@ const area = (ran: (kind: string, n: number) => void, inline: string[], outside:
   },
 });
 
+/** As many kinds as the real areas have. */
+const many = Array.from({ length: 150 }, (_, i) => `work.a_kind_of_some_length_${String.fromCharCode(97 + (i % 26), 97 + Math.floor(i / 26))}`);
+
 test("an older and a newer instance side by side: every job runs once, on one that knows its kind, and one nobody knows waits untouched", async () => {
   const db = await database();
   const teams = [await team(db, "a"), await team(db, "b"), await team(db, "c")];
@@ -52,7 +55,6 @@ test("a claim's values name no kinds but its own job's, and the lists are writte
   const db = await database();
   const between = recorder(db.pooledUrl);
   const a = await team(db, "a");
-  const many = Array.from({ length: 150 }, (_, i) => `work.a_kind_of_some_length_${String.fromCharCode(97 + (i % 26), 97 + Math.floor(i / 26))}`);
   let ran = 0;
   const one = await instance({ ...db, pooledUrl: between.url }, "one", { areas: [area(() => void ran++, ["work.near", ...many], ["work.far"])] });
   try {
@@ -75,6 +77,31 @@ test("a claim's values name no kinds but its own job's, and the lists are writte
   } finally {
     await one.stop();
     between.stop();
+    await db.drop();
+  }
+}, 60_000);
+
+test("tied jobs competing for the last outside slot go in the order they were added, whatever their kinds are called", async () => {
+  const db = await database();
+  const a = await team(db, "a");
+  let ran: string[] = [];
+  const one = await instance(db, "one", { config: { poolMax: 1 }, areas: [area((kind) => void ran.push(kind), many, ["work.first", "work.a_poll", "work.the_launch"])] });
+  const add = (...kinds: string[]) => one.service.db.transaction(a, async (tx) => {
+    for (const kind of kinds) await addJob(tx, kind, { n: 0 });
+  });
+  try {
+    for (let i = 0; i < 15; i++) {
+      ran = [];
+      await add("work.first");
+      await add("work.the_launch", "work.a_poll");
+      // A team has two outside places a round.
+      await one.jobs();
+      expect([i, ...ran.sort()]).toEqual([i, "work.first", "work.the_launch"]);
+      await one.jobs();
+      expect(ran).toContain("work.a_poll");
+    }
+  } finally {
+    await one.stop();
     await db.drop();
   }
 }, 60_000);
