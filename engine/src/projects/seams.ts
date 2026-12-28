@@ -76,7 +76,7 @@ export type Erased = {
   skillBundles: string[];
   /** The lead sessions the workspace kept a copy of (src/leads/copies.ts `copyPath`). */
   leadCopies?: string[];
-  /** Own-machine no-repo bot folder copies kept in object storage (`hosted/b/<projectId>/folder`). */
+  /** The bots and added repos whose folder's copies are kept in object storage (`hosted/b/<projectId>`). */
   folderCopies?: string[];
 };
 

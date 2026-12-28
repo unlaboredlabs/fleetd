@@ -8,10 +8,12 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CAP_DETACHED, CAP_FOLDER_COPY, CAP_FOLDER_MAKE, CAP_FOLDER_RESTORE, CAP_GIT_HISTORY, CAP_REPOS } from "fleetd/shared/node_link";
+import { CAP_DETACHED, CAP_FOLDER_COPY, CAP_FOLDER_MAKE, CAP_FOLDER_RESTORE, CAP_GIT_HISTORY, CAP_PROJECT_ERASE, CAP_REPOS } from "fleetd/shared/node_link";
 import { FOLDER_NOT_EMPTY, type SessionCall, type SessionLaunch } from "fleetd/shared/sessions";
 import { folderCopyOf, restoreFolderPiece } from "../../../fleetd/src/node/sessions/folder_copy.ts";
 import { historyCopyOf, restoreHistoryPiece } from "../../../fleetd/src/node/sessions/history_copy.ts";
+import { objects } from "../../src/artifacts/objects.ts";
+import { append, type Tx } from "../../src/area.ts";
 import type { Instance } from "../../src/instance.ts";
 import { botAt, takePieces } from "../../src/leads/folder_copies.ts";
 import { ensureOnOwnMachine, pullFolder } from "../../src/leads/folders.ts";
@@ -26,6 +28,8 @@ import { WAIT } from "../../src/machines/bring.ts";
 import * as plugs from "../../src/plugs/machines.ts";
 import { erase } from "../../src/projects/erase.ts";
 import { ERASED } from "../../src/projects/erased.ts";
+import { pass } from "../../src/projects/loops.ts";
+import { REMOVE_WAIT } from "../../src/projects/remove.ts";
 import { STAND_INS } from "../../src/projects/seams.ts";
 import { list } from "../../src/projects/repos.ts";
 import { projectForget, repos } from "../../src/projects/store.ts";
@@ -147,9 +151,18 @@ function computer(t: TestTeam, machineId: string, capabilities = ALL, before: (c
   });
 }
 
+/** One of the workspace's own rounds: its projects' background pass, and every job it has, due or not. */
+const round = async (t: TestTeam) => {
+  await pass(one.service, STAND_INS, t.id);
+  await db.admin`update jobs set due_at = now() - interval '1 second' where team_id = ${t.id}`;
+  await Promise.all([one.jobs(), two.jobs()]);
+};
+
 let names = 0;
 /** A team, its owner's client, and bots on "devbox": each `[id, title, repo key]` in a new repo of its own. */
 async function withBots(bots: [string, string, string?][]) {
+  // Alive still, however slow the tests before were: an instance's computers go with it.
+  await Promise.all([one.beat(), two.beat()]);
   const t = await fresh(db, `bring${++names}`, [one.httpPort, two.httpPort], one);
   teams.push(t);
   const root = (id: string) => join(dir, t.name, "devbox", id);
@@ -173,7 +186,7 @@ async function withBots(bots: [string, string, string?][]) {
   const kept = (id: string) => [...s3.objects.keys()].filter((k) => k.startsWith(`t/${t.id}/hosted/b/${id}/history/`));
   /** Which computer each bot is on, to see that nothing moved. */
   const at = async () => (await db.admin<{ machine_id: string }[]>`select machine_id from projects where team_id = ${t.id} order by project_id`).map((r) => r.machine_id);
-  return { t, root, remove, at, runOn, kept };
+  return { t, root, remove, at, runOn, kept, person };
 }
 
 test("a bot's repo that is on no host comes along with every branch, tag, stash and worktree's commit, and is put back on its next computer", async () => {
@@ -211,11 +224,7 @@ test("a bot's repo that is on no host comes along with every branch, tag, stash 
     await erase(tx, { ...STAND_INS.erasing, ...ERASED }, gone);
     await projectForget(tx, gone);
   });
-  for (let i = 0; i < 2; i++) {
-    await db.admin`update jobs set due_at = now() - interval '1 second' where team_id = ${t.id}`;
-    await Promise.all([one.jobs(), two.jobs()]);
-  }
-  expect(kept()).toBe(0);
+  await waitUntil(() => kept() === 0, "its copy to go", { between: () => round(t) });
 });
 
 test("of two bots on it, the one whose history can't be read is named with why and nothing is removed; asked again once it can, both come along", async () => {
@@ -1178,4 +1187,141 @@ test("a kept history, with no copy of the files too, goes to a computer that can
   await computer(t, "beta");
   expect(await picks()).toEqual(["beta", "beta"]);
   expect(git(await runOn("p1", "beta"), "rev-parse", "main")).toBe(real);
+});
+
+/** What is stored of a bot or an added repo: its rows and its objects. */
+const stored = async (t: TestTeam, id: string) => ({
+  rows: (await db.admin<{ at: string }[]>`select at from hosted_copies where team_id = ${t.id} and (at = ${`hosted/b/${id}`} or starts_with(at, ${`hosted/b/${id}/`})) order by at`).map((r) => r.at.slice(`hosted/b/${id}`.length)),
+  objects: [...s3.objects.keys()].filter((k) => k.startsWith(`t/${t.id}/hosted/b/${id}/`)).length,
+});
+/** Waits until nothing is stored of any of `ids`: a job the instances' own loop has taken ends when it does. */
+const gone = (t: TestTeam, ...ids: string[]) =>
+  waitUntil(async () => (await Promise.all(ids.map((id) => stored(t, id)))).every((s) => s.rows.length + s.objects === 0), `what is stored of ${ids.join(", ")} to go`, { between: () => round(t) });
+
+/** A piece of `id`'s folder as fleetd's computers store it. */
+const fromComputers = async (t: TestTeam, id: string) => {
+  await objects(one.service, t.id).put([...botAt(id), "f", "box", "0"], "x", "application/octet-stream");
+  await asTeam(db, t.id, (tx) => tx`insert into hosted_copies (at, copies) values (${botAt(id).join("/")}, ${[{ gen: "box", packedMs: 1, kind: "repo", inner: ".", parts: 1, bytes: 1, sha256: "x" }]})`);
+};
+
+test("deleting a bot also erases its added repos' stored copies; one that another bot holds, seen or not, stays until that one goes", async () => {
+  const { t, remove, person } = await withAdded();
+  await added(t, "p2", "Payroll", join(dir, t.name, "devbox", "p2"));
+  await added(t, "x3", "plans", join(dir, t.name, "devbox", "x3"));
+  await asTeam(db, t.id, async (tx) => {
+    await tx`delete from repos where project_id = 'x3'`;
+    await tx`insert into repos (machine_id, project_id, name, checkout_machine_id, checkout_project_id, repo_key) values ('devbox', 'p2', 'data', 'devbox', 'x1', null), ('devbox', 'p1', 'plans', 'devbox', 'x3', null)`;
+  });
+  await computer(t, "devbox");
+  expect((await remove()).refused).toBeUndefined();
+  await fromComputers(t, "x3");
+  expect(await stored(t, "x3")).toEqual({ rows: ["", "/folder", "/history"], objects: 3 });
+  const data = await stored(t, "x1");
+  expect(data).toEqual({ rows: ["/folder", "/history"], objects: 2 });
+  // Whoever deletes the first doesn't see the second.
+  await asTeam(db, t.id, (tx) => tx`insert into bot_limits (machine_id, project_id, limited_by, limited_ms) values ('hosted', 'p2', 'ann', 1)`);
+  await person.call("project_remove", { machineId: "hosted", projectId: "p1" });
+  await gone(t, "p1", "x3");
+  expect(await stored(t, "x1")).toEqual(data);
+  const left = await db.admin<{ project_id: string }[]>`select project_id from projects where team_id = ${t.id} order by project_id`;
+  expect(left.map((r) => r.project_id)).toEqual(["p2", "x1"]);
+
+  await db.admin`delete from bot_limits where team_id = ${t.id}`;
+  await person.call("project_remove", { machineId: "hosted", projectId: "p2" });
+  await gone(t, "p2", "x1");
+});
+
+test("the last two bots with the same added repo, deleted at once, take its stored copies with them, on a computer that left as on one that is here", async () => {
+  for (const left of [true, false]) {
+    const { t, remove, person } = await withAdded();
+    await added(t, "p2", "Payroll", join(dir, t.name, "devbox", "p2"));
+    await asTeam(db, t.id, (tx) => tx`insert into repos (machine_id, project_id, name, checkout_machine_id, checkout_project_id, repo_key) values ('devbox', 'p2', 'data', 'devbox', 'x1', null)`);
+    const both = Promise.withResolvers<void>();
+    // Here, neither delete goes on before the other was asked for too.
+    await computer(t, "devbox", [...ALL, CAP_PROJECT_ERASE], (call) => (call.op === "project_remove" ? both.promise.then((): Answer => ({ kind: "done" })) : undefined));
+    if (left) expect((await remove()).refused).toBeUndefined();
+    else for (const at of ["p1", "p2", "x1"]) await pullFolder(one.service, t.id, { machineId: "devbox", projectId: at }, "devbox", undefined);
+    expect((await stored(t, "x1")).objects).toBeGreaterThan(0);
+    const machineId = left ? "hosted" : "devbox";
+    const answers = await Promise.all(["p1", "p2"].map((projectId) => person.call<{ ok: boolean }>("project_remove", { machineId, projectId })));
+    expect(answers.map((a) => a.ok)).toEqual([true, true]);
+    both.resolve();
+    await gone(t, "p1", "p2", "x1");
+    expect(await db.admin`select project_id from projects where team_id = ${t.id} and project_id in ('p1', 'p2', 'x1')`).toHaveLength(0);
+  }
+});
+
+/** How a delete of the bot goes wrong on its computer: at which folder, whether that is gone there by then, and what comes instead of the answer. */
+const WRONG = {
+  "a later repo can't be taken out": { at: "x2", took: false, link: true },
+  "the answer about a repo is lost": { at: "x1", took: true, link: true },
+  "the computer goes away before it answers about a repo": { at: "x1", took: true, link: false },
+  "the answer about the bot itself is lost": { at: "p1", took: true, link: true },
+};
+for (const [why, wrong] of Object.entries(WRONG)) {
+  test(`a delete goes on until the bot, its added repos and all their stored copies are gone, when ${why}`, async () => {
+    const again = { ...REMOVE_WAIT };
+    REMOVE_WAIT.againMs = 10;
+    try {
+      const { t, root, remove, person } = await withAdded();
+      // What isn't pushed keeps the computer here, with the copies made already.
+      commit(root("x2"), "page.html", "not pushed");
+      let fails = wrong.link ? REMOVE_WAIT.tries : 1;
+      const asked = new Set<string>();
+      const answer = async (call: SessionCall, m: Machine): Promise<Answer> => {
+        if (call.op !== "project_remove") return undefined;
+        const { projectId } = call;
+        asked.add(projectId);
+        const fail = projectId === wrong.at && fails-- > 0;
+        // As the computer's own word on it is taken in, before its answer.
+        if (!fail || wrong.took) {
+          await asTeam(db, t.id, async (tx) => {
+            await projectForget(tx as unknown as Tx, { machineId: "devbox", projectId });
+            await append(tx as unknown as Tx, clock, { at: new Date(1).toISOString(), type: "project.removed", machineId: "devbox", projectId, summary: `Bot "${projectId}" on devbox was removed`, data: { title: projectId } });
+          });
+        }
+        if (!fail) return { kind: "done" };
+        if (!wrong.link) m.node.ws.close();
+        return { err: { code: "invalid", message: "the disk is busy" } };
+      };
+      const m = await computer(t, "devbox", [...ALL, CAP_PROJECT_ERASE], answer);
+      expect((await remove()).refused).toBeDefined();
+      expect((await stored(t, "x1")).rows).toEqual(["/folder", "/history"]);
+      expect((await person.call<{ ok: boolean }>("project_remove", { machineId: "devbox", projectId: "p1" })).ok).toBe(true);
+      await waitUntil(() => fails <= 0, "the computer to fail", { between: () => round(t) });
+      if (!wrong.link) {
+        await m.node.closed;
+        await computer(t, "devbox", [...ALL, CAP_PROJECT_ERASE], answer, m.node.key);
+      }
+      // Asked for again meanwhile, it goes on from what the first one had.
+      if (wrong.link && wrong.at !== "p1") expect((await person.call<{ ok: boolean }>("project_remove", { machineId: "devbox", projectId: "p1" })).ok).toBe(true);
+      const left = async () => (await db.admin`select 1 from projects where team_id = ${t.id} union all select 1 from project_erases where team_id = ${t.id} union all select 1 from jobs where team_id = ${t.id} and kind = 'projects.delete'`).length;
+      await waitUntil(async () => (await left()) === 0, "the delete to end", {
+        between: async () => {
+          // The job's wait after its failed try is over.
+          await db.admin`update jobs set leased_until = null where team_id = ${t.id} and error_kind is not null and started_at is null`;
+          await round(t);
+        },
+      });
+      await gone(t, "p1", "x1", "x2");
+      expect(asked).toEqual(new Set(["p1", "x1", "x2"]));
+    } finally {
+      Object.assign(REMOVE_WAIT, again);
+    }
+  });
+}
+
+test("a repo taken out of its bot keeps its stored copies as the bot of its own it is then, and they go when that is deleted", async () => {
+  const { t, remove, person } = await withAdded();
+  await computer(t, "devbox");
+  expect((await remove()).refused).toBeUndefined();
+  const data = await stored(t, "x1");
+  await person.call("project_repo_remove", { machineId: "hosted", projectId: "p1", name: "data" });
+  for (let i = 0; i < 3; i++) await round(t);
+  expect(await stored(t, "x1")).toEqual(data);
+  await person.call("project_remove", { machineId: "hosted", projectId: "p1" });
+  await gone(t, "p1");
+  expect(await stored(t, "x1")).toEqual(data);
+  await person.call("project_remove", { machineId: "hosted", projectId: "x1" });
+  await gone(t, "x1");
 });

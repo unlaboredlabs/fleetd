@@ -49,13 +49,13 @@ export const eraseObjects: JobHandler = async ({ tx, team, service }, job) => {
   // Its lead sessions' copies (src/leads/copies.ts `copyPath`), unless a bot's copy names that session again.
   const heldCopies = new Set((await tx<{ thread_id: string }[]>`select thread_id from lead_copies where thread_id = any (${tx.array(leadCopies, "text")}::text[])`).map((r) => r.thread_id));
   for (const thread of leadCopies) if (!heldCopies.has(thread) && SEGMENT.test(thread)) await store.dropUnder(["leads", "copy", thread]);
-  // Its folder's copies off a computer of the team's, and its Git history (`hosted/b/<projectId>/folder` and `/history`),
+  // What is stored of its folder and its Git history (`hosted/b/<projectId>`), and of an added repo's that went with it,
   // unless another bot still shares that id.
   for (const projectId of folderCopies) {
     if (!SEGMENT.test(projectId)) continue;
     const [still] = await tx`select 1 from projects where project_id = ${projectId} limit 1`;
     if (still) continue;
-    for (const kept of ["folder", "history"]) await store.dropUnder(["hosted", "b", projectId, kept]);
+    await store.dropUnder(["hosted", "b", projectId]);
   }
 };
 
