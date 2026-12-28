@@ -24,12 +24,16 @@ const codeOf = (error: unknown) => String((error as { code?: unknown } | undefin
 const isMissing = (error: unknown) => ["ENOENT", "ENOTDIR", "EISDIR"].includes(codeOf(error));
 const isFull = (error: unknown) => ["ENOSPC", "EDQUOT"].includes(codeOf(error));
 
-const diskIsFull = () => new ToolError("failed", "The workspace's disk is full, so this can't be saved.", "Free space on the workspace's machine, then try again.");
+export class DiskFull extends ToolError {
+  constructor() {
+    super("failed", "The workspace's disk is full, so this can't be saved.", "Free space on the workspace's machine, then try again.");
+  }
+}
 /** A write's failure: a full disk in words of its own. */
 function notWritten(error: unknown): never {
   if (!isFull(error)) failed("put", error);
   console.error("object store: put failed (the disk is full)");
-  throw diskIsFull();
+  throw new DiskFull();
 }
 
 /** Undefined for what isn't there; the store's own failure otherwise. */
@@ -234,7 +238,7 @@ export function diskStore(dir: string, secret: string): Store {
       await place(await written(body()), path);
     } catch (error) {
       if (error instanceof OtherLength) return plain(403, "This address takes another number of bytes.");
-      if (isFull(error)) return plain(507, diskIsFull().message);
+      if (isFull(error)) return plain(507, new DiskFull().message);
       console.error(`object store: put failed (${codeOf(error) || (error as Error).name})`);
       return plain(500, "It couldn't be saved.");
     }
