@@ -8,8 +8,10 @@ import type { ChatSendOutput } from "fleetd/contracts";
 import { noModelOnSaid } from "fleetd/hub/leads/placement";
 import { CAP_CONNECTIONS } from "fleetd/shared/node_link";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
+import type { Tx } from "../../src/area.ts";
 import type { Instance } from "../../src/instance.ts";
 import { CONNECT_MODEL_WAITING, switchOnWaiting } from "../../src/leads/no_model.ts";
+import { pickForNewLead } from "../../src/leads/place.ts";
 import { ports, STARTS } from "../../src/leads/ports.ts";
 import { statusRows } from "../../src/status/rows.ts";
 import { signinsChanged } from "../../src/tasks/signed_out.ts";
@@ -110,4 +112,34 @@ test("on the team's own machine with no Claude login, an endpoint whose models a
   expect(await held()).toBe(0);
   // The machine's own row still says its Claude login went, as the hub's does.
   expect((await own())?.blockedFix).toBe("connect_model");
+});
+
+test("on the team's own machine with no login and nothing connected, a new bot's message says Connect a model, not that no machine is online", async () => {
+  const other = await team(db, "b");
+  const [O, now] = [{ machineId: "devbox", projectId: "p3" }, iso(START)];
+  const there = <T>(work: (tx: Bun.SQL) => Promise<T>): Promise<T> =>
+    db.admin.begin(async (tx) => {
+      await tx`select set_config('fleetd.team', ${other}, true)`;
+      return await work(tx as unknown as Bun.SQL);
+    });
+  await db.admin`insert into people (team_id, person_id, name, role, created_ms) values (${other}, 'p_bbbbbbbb', 'Bo', 'owner', 0)`;
+  const bo = await mcpClient([one.httpPort], "b", await key(db, other, "desk", { role: "admin", human: true, person: "p_bbbbbbbb" }));
+  await project(db, other, O.machineId, O.projectId, "Order of p3");
+  const runner = (verdict: object | null, linked = true) =>
+    there(async (tx) => {
+      const [c] = await tx<{ connection_id: string }[]>`insert into connections (connection_id, instance_id, kind, subject) values (gen_random_uuid(), ${one.id}, 'node', ${O.machineId}) returning connection_id`;
+      await tx`delete from machine_links`;
+      await tx`insert into machine_links (machine_id, connection_id, link_id, seen_ms, runner, capabilities) values (${O.machineId}, ${linked ? (c?.connection_id ?? null) : null}, 3, 0, ${verdict}::jsonb, ${[CAP_CLAUDE_ACCOUNTS]})`;
+      await tx`insert into machines (machine_id, data) values (${O.machineId}, ${{ machineId: O.machineId, name: "devbox", status: linked ? "degraded" : "offline", lastSeenAt: now }}::jsonb)
+        on conflict (team_id, machine_id) do update set data = excluded.data`;
+    });
+  const says = async (request: string) => (await bo.call<ChatSendOutput>("chat_send", { projectRef: O, text: "Anyone there?", clientRequestId: request })).leadWaiting;
+  await runner({ problem: "claude is not logged in on this machine", cause: "claude_login" });
+  expect(await says("c-3")).toBe(CONNECT_MODEL_WAITING);
+  await expect(there((tx) => pickForNewLead(tx as unknown as Tx, START, O))).rejects.toThrow("Connect a model to start.");
+  // Any other problem, and a machine that is away, are no model's to fix.
+  await runner({ problem: "claude is broken" });
+  expect(await says("c-4")).toStartWith("No machine is online right now");
+  await runner({ problem: "claude is not logged in on this machine", cause: "claude_login" }, false);
+  expect(await says("c-5")).toStartWith("No machine is online right now");
 });

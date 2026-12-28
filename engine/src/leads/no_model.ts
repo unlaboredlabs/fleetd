@@ -8,12 +8,28 @@ import { ToolError } from "fleetd/shared/errors";
 import type { AiCompany, ProjectRef } from "fleetd/contracts";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
 import { together, type Tx } from "../area.ts";
+import { ownRunners } from "../machines/own_runners.ts";
 import { AI_SETTINGS } from "../settings_path.ts";
 
 export { CONNECT_MODEL };
 
 /** What a message waiting for a model says (the hub's chat/flow.ts `noMachineWaiting`): Connect goes beside it. */
-export const CONNECT_MODEL_WAITING = `${CONNECT_MODEL}. Your message goes in by itself once one is connected.`;
+export const CONNECT_MODEL_WAITING = `${CONNECT_MODEL}. Sign in to one in ${AI_SETTINGS}; your message goes in by itself then.`;
+
+/**
+ * Whether no computer of the team's own takes a lead only for want of a model (the hub's leads/placement.ts
+ * `leadBlocker` "model"): one that runs agents is linked, and its node says no login reaches it, with none of the
+ * team's connected in its place (src/link/rows.ts `verdictOf`). Asked once nothing else can take the lead.
+ */
+export async function ownNoModel(tx: Tx): Promise<boolean> {
+  const [own, rows] = await together(
+    ownRunners(tx),
+    tx<{ machine_id: string }[]>`
+      select machine_id from machine_links
+      where connection_id is not null and runner ->> 'problem' is not null and runner ->> 'cause' = 'claude_login'`,
+  );
+  return rows.some((r) => own.includes(r.machine_id));
+}
 
 /**
  * Whether no model reaches the lead of each of `refs` on fleetd's computers: the company of the model its Leads pick

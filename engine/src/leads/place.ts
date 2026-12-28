@@ -13,6 +13,7 @@ import { homeOnly, ownMachinesOnly } from "../machines/own.ts";
 import { cantRunAgents, ownRunners } from "../machines/own_runners.ts";
 import { providedLimits, providedOn } from "../plugs.ts";
 import { pickOf } from "../plugs/tasks.ts";
+import { connectModel, ownNoModel } from "./no_model.ts";
 
 async function computersReadyWith(tx: Tx, nowMs: number, provided: boolean): Promise<boolean> {
   if (!provided) return false;
@@ -132,6 +133,9 @@ export const noPlaceOffline = () =>
     "Bring a machine online or check Settings › Machines; your message waits until one is ready.",
   );
 
+/** Why no computer takes a new lead: none has a model to run it on, or none is online. */
+const noPlace = async (tx: Tx): Promise<ToolError> => ((await ownNoModel(tx)) ? connectModel() : noPlaceOffline());
+
 export class HomeWait extends ToolError {}
 
 export async function pinnedHome(tx: Tx, bot: ProjectRef): Promise<string | undefined> {
@@ -148,7 +152,7 @@ export async function pinnedHome(tx: Tx, bot: ProjectRef): Promise<string | unde
  * - While `r.machineId` itself is eligible, keep it there so existing un-messaged bots and folders just added via
  *   `project_add` with `path` run in the folder that holds their files.
  * - Otherwise place via the workspace's placement rule (`eligiblePlaces[0]`).
- * - When none is online, throws `machine_offline` if the workspace has machines or `r.machineId` is ineligible; falls
+ * - When none takes it, throws `machine_offline` (or "Connect a model to start") if the workspace has machines or `r.machineId` is ineligible; falls
  *   back to `r.machineId` only in minimal test setups with no links/machines recorded so their own offline/mock path runs.
  */
 export async function pickForNewLead(tx: Tx, nowMs: number, r: ProjectRef): Promise<string> {
@@ -166,14 +170,14 @@ export async function pickForNewLead(tx: Tx, nowMs: number, r: ProjectRef): Prom
     }
   }
   if (places.length > 0) return places[0]!;
-  if (await explicitlyIneligible(tx, nowMs, r.machineId)) throw noPlaceOffline();
+  if (await explicitlyIneligible(tx, nowMs, r.machineId)) throw await noPlace(tx);
   // When `hosted` is linked and not excluded by `own_only` (e.g. its computers are held), hand off to `hosted` so the
   // person gets the specific reason rather than a generic "no machine is online".
   if (r.machineId === RUNNER_ID && (await machineLink(tx, RUNNER_ID))?.linked === true) return RUNNER_ID;
   const [anyMachine] = await tx`select 1 from machines limit 1`;
   const [anyLink] = await tx`select 1 from machine_links limit 1`;
   // A workspace with linked/known machines where none is eligible (and `r.machineId` isn't among them) has no place.
-  if (anyMachine && anyLink) throw noPlaceOffline();
+  if (anyMachine && anyLink) throw await noPlace(tx);
   return r.machineId;
 }
 
