@@ -520,6 +520,9 @@ const flushDrafts = (): void => {
   for (const flush of held.values()) flush();
 };
 
+/** A box's project: a question's own box (inbox/on.ts ComposerAim) is `project#item`. */
+const projectOf = (key: string): string => key.split("#", 1)[0] ?? key;
+
 /**
  * A hub left the app (signed out of, removed, another paired in its place): the words and files kept for its projects
  * go with it, from every box and from `storage`, whether a chat was opened or not. They are kept by project alone, so
@@ -527,12 +530,12 @@ const flushDrafts = (): void => {
  */
 export function leaveDrafts(stay: ReadonlySet<string>, storage: Pick<Storage, "getItem" | "setItem" | "removeItem"> = window.localStorage, boxes: ReadonlyMap<Drafts, () => void> = held): void {
   for (const [drafts, flush] of boxes) {
-    for (const key of new Set([...Object.keys(drafts.store.getState()), ...Object.keys(drafts.allTexts())])) if (!stay.has(key)) drafts.set(key, () => emptyDraft);
+    for (const key of new Set([...Object.keys(drafts.store.getState()), ...Object.keys(drafts.allTexts())])) if (!stay.has(projectOf(key))) drafts.set(key, () => emptyDraft);
     flush();
   }
   try {
     const saved = Object.entries(readSaved(storage));
-    const kept = saved.filter(([key]) => stay.has(key));
+    const kept = saved.filter(([key]) => stay.has(projectOf(key)));
     if (kept.length === saved.length) return;
     if (kept.length === 0) storage.removeItem(STORAGE_KEY);
     else storage.setItem(STORAGE_KEY, JSON.stringify(Object.fromEntries(kept)));
@@ -546,8 +549,10 @@ if (typeof window !== "undefined") {
   window.addEventListener("beforeunload", flushDrafts);
 }
 
-export function useDrafts(): Drafts {
-  const layer = useDataLayer();
+export const useDrafts = (): Drafts => draftsOf(useDataLayer());
+
+/** A hub's drafts in this window. */
+export function draftsOf(layer: DataLayer): Drafts {
   let d = all.get(layer);
   if (d === undefined) {
     d = createDrafts(layer, readSaved(window.localStorage));

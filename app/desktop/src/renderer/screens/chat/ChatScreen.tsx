@@ -9,7 +9,7 @@
 // an empty chat asks what to do. It opens where you stopped reading, under a "New" divider.
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BubbleActionsContext, type BubbleActions, type ReplyTarget } from "./actions";
-import { Square } from "lucide-react";
+import { ChevronLeft, Square } from "lucide-react";
 import { Button, ContextMenuItem, FrameTitle, IdChip, markShown, onPhone, preloadable, preloadWhenIdle, StatusChip, Text, toast } from "../../ui";
 import { hubKey, useCloudTeam, useData, useDataLayer } from "../../src/data/react";
 import { selectCanStop, selectLeadAtWork, selectNeedsYou } from "../../src/data/selectors";
@@ -37,6 +37,7 @@ import type { ProjectRef } from "./slots";
 import { useAsOfWords } from "../shell/offline";
 import { ProjectAvatar } from "../projects/ProjectAvatar";
 import { staysCard } from "../inline/local";
+import { InboxItem, InboxTray, useInboxOn, useInboxView, withoutReplies } from "../inbox/on";
 import { useJustDone } from "../projects/botState";
 import { archivedWords, deletedWords, isArchived } from "../projects/model";
 import { navigate } from "../shell/navigation";
@@ -198,12 +199,14 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
       foldRuns(withScreens(rows, screenTimes, { hasOlder: older, newer: windowedRows }), (row) => staysCard(`${hubName}/${localIdOf(row) ?? ""}`)),
     [screenTimes, older, windowedRows, hubName],
   );
+  const inboxOn = useInboxOn();
+  const inbox = useInboxView(key);
   const input = useMemo(
     () =>
       view === undefined
         ? undefined
         : {
-            items: view.items,
+            items: inboxOn ? withoutReplies(view.items) : view.items,
             display: displayRows,
             hasOlder: view.hasOlder,
             loadingOlder: view.loadingOlder,
@@ -219,7 +222,7 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
             // eslint-disable-next-line react-hooks/purity
             nowMs: Date.now(),
           },
-    [view, worked, seenSeq, me, names, displayRows],
+    [view, inboxOn, worked, seenSeq, me, names, displayRows],
   );
   // Rows that say what they said keep their object, so a streamed word draws its own row and not the whole list.
   const [kept, setKept] = useState<PreparedRows>();
@@ -527,8 +530,9 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
       lookAt: activeLookAt,
       seen,
       pins: pinActions,
+      inbox: inboxOn ? {} : undefined,
     }),
-    [project, simple, putAway, me, onSent, layer, key, mark, activeLookAt, seen, pinActions],
+    [project, simple, putAway, me, onSent, layer, key, mark, activeLookAt, seen, pinActions, inboxOn],
   );
 
   const findOn = findPins && view !== undefined && !data.missing;
@@ -572,8 +576,21 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
           // A removed bot, or one whose name isn't known yet (offline, before the chat loads), has nothing to show: no
           // empty pill in the top row.
           glass={!data.missing && (title !== "" || summary !== undefined)}
-          title={title || undefined}
-          lead={summary === undefined || data.missing ? undefined : <ProjectAvatar project={summary} size={20} own={bot} />}
+          title={(inbox?.title ?? title) || undefined}
+          before={
+            inboxOn ? (
+              <Suspense fallback={null}>
+                <InboxTray project={project} items={items} />
+              </Suspense>
+            ) : undefined
+          }
+          lead={
+            inbox !== undefined ? (
+              <ChevronLeft size={16} className={s.back} aria-hidden />
+            ) : summary === undefined || data.missing ? undefined : (
+              <ProjectAvatar project={summary} size={20} own={bot} />
+            )
+          }
           menu={{
             disabled: !stoppable,
             items: () => (
@@ -583,7 +600,9 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
             ),
           }}
           press={
-            summary === undefined || data.missing || panel === null
+            inbox !== undefined
+              ? { onPress: () => inbox.inbox.close(), pressed: false, label: `${inbox.title ?? title}: back to the chat`, tip: "Back to the chat", opens: "inbox", back: true }
+              : summary === undefined || data.missing || panel === null
               ? undefined
               : {
                   onPress: panel.toggle,
@@ -618,7 +637,7 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
           </Button>
         </div>
       ) : null}
-      <div ref={stage} className={s.stage}>
+      <div ref={stage} className={s.stage} data-inbox={inbox !== undefined || undefined}>
         {(data.missing && rows === undefined) || (putAway && empty) ? (
           <div className={s.loading} />
         ) : rows === undefined && data.loadError !== undefined ? (
@@ -665,6 +684,11 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
             />
           </BubbleActionsContext.Provider>
         )}
+        {inbox !== undefined && input !== undefined ? (
+          <Suspense fallback={null}>
+            <InboxItem view={inbox} input={input} actions={actions} active={active} />
+          </Suspense>
+        ) : null}
         <div className={s.fade} aria-hidden />
         {data.missing ? (
           // Listed while open and gone since (the shell sends a bot its hub never listed home instead): what was read
@@ -694,7 +718,7 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
                 {view?.held === true && !(view.offline && starting) ? <StatusChip tone="quiet">{heldLabel(view.offline, asOf, cloud)}</StatusChip> : null}
                 {active ? (
                   <AttentionLine
-                    waiting={simple && panel?.shown && barWaiting?.question ? undefined : barWaiting}
+                    waiting={inboxOn || (simple && panel?.shown && barWaiting?.question) ? undefined : barWaiting}
                     // As the held chip says: a held chat doesn't say what the project is now.
                     blocked={view?.held === true || putAway || askedModel ? undefined : data.blocked}
                     which={showing >= 0 && targets !== undefined && targets.length > 1 ? `${String(showing + 1)} of ${String(targets.length)}` : undefined}
@@ -721,10 +745,11 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
               <ChatComposer
                 project={project}
                 autoFocus
-                recall={recall?.text}
+                recall={inbox === undefined ? recall?.text : undefined}
                 recallChips={recall?.chips}
                 onSent={onSent}
-                replyTo={replyTo}
+                replyTo={inbox === undefined ? replyTo : undefined}
+                aim={inbox?.aim}
                 onCancelReply={cancelReply}
                 active={active}
               />

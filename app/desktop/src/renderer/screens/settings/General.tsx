@@ -9,9 +9,10 @@ import { SHARE_USAGE } from "../../../shared/shareUsage";
 import { knownVersion, versionLabel } from "../../../shared/updates";
 import { useAnalytics } from "../../src/analytics";
 import { useReplays } from "../../src/replay/Replays";
-import { useData, useHasData, useHub } from "../../src/data/react";
+import { useData, useDataLayer, useHasData, useHub } from "../../src/data/react";
 import { canSeeThrough, Segmented, THEME_MODES, useSeeThrough, useTheme } from "../../ui";
 import { useServes } from "../admin/role";
+import { switchInbox, useInboxOn, useInboxServed } from "../inbox/on";
 import { useUpdateStatus } from "../updates/hooks";
 import { useAppUpdate } from "../updates/state";
 import { UpdateStatus } from "../updates/UpdateStatus";
@@ -44,6 +45,7 @@ export function General() {
         {onWeb() ? null : <PersonalComputerSection />}
         <Notifications />
         <Update />
+        <Experimental />
         <Foot />
       </div>
     </div>
@@ -75,6 +77,24 @@ function Update() {
  * The page's foot, one quiet line: which fleetd this is, for support and to check an update came through (this app's
  * own, and the workspace's as its ready frame says it; nothing for a local build), then fleetd's own pages.
  */
+/** What isn't settled yet, each a switch of the person's own: it follows them to their other devices. */
+function Experimental() {
+  const layer = useDataLayer();
+  const on = useInboxOn();
+  if (!useInboxServed()) return null;
+  return (
+    <SettingsSection title="Experimental">
+      <SwitchRow
+        reveal="general.inbox"
+        title="Inbox"
+        hint="Answer what a bot asks you one after the other."
+        checked={on}
+        onCheckedChange={(next) => void switchInbox(layer, next)}
+      />
+    </SettingsSection>
+  );
+}
+
 function Foot() {
   // Search's Version and About land here: the line comes to view and takes the focus, or the first link does.
   const version = useReveal<HTMLDivElement>("general.updates", true);

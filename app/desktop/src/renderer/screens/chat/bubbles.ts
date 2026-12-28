@@ -5,7 +5,7 @@
 // so every client (the CLI too) shows it as it is, and names the bubble (`replyTo`), which the lead reads whole.
 import { blockText } from "../../../shared/blockText";
 import type { ChatAnswers, ChatBlock } from "../../../shared/contracts";
-import { CONNECT_LABELS, connectedLine } from "../../../shared/contracts/connectAsk";
+import { CONNECT_LABELS, connectAsk, connectedLine } from "../../../shared/contracts/connectAsk";
 import type { ChatItem } from "../../src/data/chat";
 
 /** The block schema this build reads (the hub's BLOCK_VERSION). A newer one shows as its text. */
@@ -104,6 +104,12 @@ export function unshownOnly(text: string): boolean {
   return only && blockText(lines.slice(1, closed ? -1 : undefined).join("\n")) === undefined;
 }
 const FENCE_LINE = /^ {0,3}(`{3,}|~{3,})/;
+
+/** Whether a lead's bubble may be a question the inbox knows, so its card is asked for (inbox/kit.tsx). */
+export const mayAsk = (item: ChatItem, b: Bubble): boolean => {
+  if (b.kind === "block") return b.block.kind === "ask" && connectAsk(b.block) === undefined;
+  return item.message?.parts?.[Number(b.key)]?.reply === "ask" || b.text.includes("?");
+};
 
 /** Blocks that take the column's width rather than a bubble's. */
 export const isWide = (b: Bubble): boolean => b.kind === "block" && (b.block.kind === "chart" || b.block.kind === "table" || b.block.kind === "diff" || b.block.kind === "ask" || b.block.kind === "preview");
