@@ -5,7 +5,7 @@
 import type { Commit } from "fleetd/hub/work/landing_rules";
 import { nameOf, ownerOf } from "fleetd/shared/git_host";
 import type { Service } from "../area.ts";
-import { type Deps, reposToken } from "./app.ts";
+import { type Deps, reposTokenOrLimit } from "./app.ts";
 import { GithubError, rateLimitedUntil, unanswered } from "./client.ts";
 import { DEPS } from "./deps.ts";
 import { repoClient } from "./index.ts";
@@ -19,8 +19,8 @@ const PAGE = 100;
 const PUSH_PAGES = 10;
 
 export type BaseReads = {
-  /** The commit the branch is at; undefined where the repo has no such branch, or no commit yet. */
-  tip(base: string): Promise<string | undefined>;
+  /** The commit the branch is at; undefined where the repo has no such branch, null where it has no commit yet. */
+  tip(base: string): Promise<string | undefined | null>;
   /**
    * The first-parent commits `head`, the tip of `base`, has and `last` doesn't, oldest first, and whether the branch
    * was rewritten since `last`, when none is older than `sinceMs`. Every page is read, or it throws: a page left out
@@ -69,11 +69,11 @@ function firstParents(listed: Listed[], head: string): Commit[] {
 
 /**
  * A repo's base as the team's App reads it; undefined when none of the team's installations reaches the repo, which
- * GitHub not answering never reads as: that is thrown, as GitHub's refusal of a token is. Never in a transaction.
+ * GitHub not answering never reads as: that is thrown, as GitHub's refusal of a token and its rate limit are. Never in a transaction.
  */
 export async function appBase(service: Service, team: string, repo: string, deps: Deps = DEPS): Promise<BaseReads | undefined> {
   if (!deps.app) return undefined;
-  const got = await reposToken(deps, service, team, [repo]);
+  const got = await reposTokenOrLimit(deps, service, team, [repo]);
   if (!got) throw new GithubError("GitHub gave fleetd no token");
   if ("token" in got) return baseReads(repoClient(service, team, repo, got.token, deps), repo);
   if (got.unreached) return undefined;
@@ -128,7 +128,8 @@ export function baseReads({ github, auth }: At, repo: string): BaseReads {
         return ref.object.sha.toLowerCase();
       } catch (error) {
         // 404: no such branch. 409: a repo with no commit yet.
-        if (error instanceof GithubError && (error.status === 404 || error.status === 409)) return undefined;
+        if (error instanceof GithubError && error.status === 404) return undefined;
+        if (error instanceof GithubError && error.status === 409) return null;
         throw error;
       }
     },

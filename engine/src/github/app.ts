@@ -22,7 +22,7 @@ import type { GithubApp, GithubInstallation } from "fleetd/contracts";
 import { GITHUB_APP_PERMISSIONS, jwt, readTest, testSaid } from "fleetd/hub/github_app/app_rules";
 import { isoMs, parseMs } from "fleetd/hub/store/time";
 import { acquireLease, perInstance, releaseLease, type Service, type Tx } from "../area.ts";
-import { type Endpoints, Github, GithubError, unanswered } from "./client.ts";
+import { type Endpoints, Github, GithubError, rateLimitedUntil, unanswered } from "./client.ts";
 import type { Login } from "./login.ts";
 import type { Ports } from "./ports.ts";
 import type { Sealing } from "./sealing.ts";
@@ -529,7 +529,17 @@ export async function stillForRepos(tx: Tx, key: string, repos: readonly string[
  * computer, so it holds what that kind of work needs and no more (`mint`), kept and recorded apart from the
  * service's own (`handedScope`); absent, the service's own, for its own calls alone.
  */
-export async function reposToken(deps: Deps, service: Service, team: string, repos: readonly string[], marginMs = TOKEN_MARGIN_MS, access?: RepoAccess): Promise<Minted | undefined> {
+export async function reposToken(...args: Parameters<typeof reposTokenOrLimit>): Promise<Minted | undefined> {
+  try {
+    return await reposTokenOrLimit(...args);
+  } catch (error) {
+    if (rateLimitedUntil(error) === undefined) throw error;
+    return undefined;
+  }
+}
+
+/** As `reposToken`, but GitHub's rate limit on the mint is thrown, for a caller that says why it has no token. */
+export async function reposTokenOrLimit(deps: Deps, service: Service, team: string, repos: readonly string[], marginMs = TOKEN_MARGIN_MS, access?: RepoAccess): Promise<Minted | undefined> {
   const app = deps.app;
   const repo = repos[0];
   if (!app || repo === undefined || !repos.every(isGitHubRepo)) return undefined;
@@ -576,6 +586,7 @@ export async function reposToken(deps: Deps, service: Service, team: string, rep
     minted = await mint(githubOf(deps, service, team), app, install.id, now, same, undefined, access);
   } catch (error) {
     console.warn(`github app: no token for ${same.join(", ")}: ${(error as Error).message}`);
+    if (rateLimitedUntil(error) !== undefined) throw error;
     return error instanceof GithubError && accessGone(error) ? { refused: `GitHub turned fleetd's token for ${same.join(", ")} down (${error.message.replace(/^GitHub refused \((\w+)\): /, "$1: ")})` } : undefined;
   }
   // Recorded before it is handed (./handed.ts), so a cut on any instance revokes it; one that isn't is revoked now.

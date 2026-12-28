@@ -954,6 +954,98 @@ test("a force push during an outage that brings a merge older than the watch: it
   }
 });
 
+test("a hosted bot's base whose reads all failed before a failed read began a watch: what landed since the bot was bound is recorded and told once", async () => {
+  const github = onGitHub(["web", "before", "moved"]);
+  try {
+    clock.at += 2 * 86_400_000;
+    // As the scanner before left it: it asked the bot's computer for git, was refused every time, and kept no watch.
+    const refused = async (name: string, boundMs: number) => {
+      const own = await hosted(name, name);
+      await one.service.db.transaction(a.id, (tx) => lockScope(tx, own));
+      await db.admin`update work_projects set updated_ms = ${boundMs}, scan_failing = true, scan_why = 'refused', scan_failed_ms = ${clock.at} where team_id = ${a.id} and project_id = ${name}`;
+      return own;
+    };
+    const boundMs = clock.at;
+    clock.at += 60_000;
+    const shas = [oldMerge("feat/before"), await push("Before the new scanner", "before.txt", clock.at)];
+    clock.at += 60_000;
+    const own = await refused("before", boundMs);
+    await github.scan(own);
+    await github.scan(own);
+    expect(await recorded(own.repoKey)).toEqual(shas);
+    expect(await heard("before")).toEqual(shas.map((sha) => expect.stringContaining(sha.slice(0, 7))));
+    // One bound to this base only after its last failure: nothing of it was missed.
+    const moved = await refused("moved", clock.at + 1);
+    await github.scan(moved);
+    expect(await heard("moved")).toEqual([]);
+    expect(await watches(moved.repoKey)).toEqual([{ base: "main", last_sha: shas[1]! }]);
+  } finally {
+    github.gh.stop();
+    await onlyShop();
+  }
+});
+
+test("a hosted bot's branch that isn't there at the first read: its lead hears so once, and what lands as it is back is recorded and told", async () => {
+  const github = onGitHub(["web", "absent"]);
+  try {
+    clock.at += 2 * 86_400_000;
+    const own = await hosted("absent", "absent");
+    await one.service.db.transaction(a.id, (tx) => lockScope(tx, own));
+    github.state.branch = false;
+    const lines = await logged(async () => {
+      for (let i = 0; i < 3; i++) await github.scan(own);
+    });
+    expect(lines).toEqual(["landings: the base was not read project=absent: no_branch"]);
+    const sha = await push("As the branch is back", "absent.txt", clock.at);
+    github.state.branch = true;
+    clock.at += 3_600_000;
+    await github.scan(own);
+    await github.scan(own);
+    expect(await recorded(own.repoKey)).toEqual([sha]);
+    expect(await heard("absent")).toEqual([expect.stringContaining("the repo has no branch main on GitHub any more"), expect.stringContaining(sha.slice(0, 7))]);
+  } finally {
+    github.gh.stop();
+    await onlyShop();
+  }
+});
+
+test("a machine's folder gone before the base's first read: what lands until it is back is recorded, and its lead hears once that more may be missing", async () => {
+  const { root, scope: own } = await bot("late");
+  await db.admin`delete from landing_watch where team_id = ${a.id} and repo_key = ${own.repoKey}`;
+  renameSync(root, `${root}.away`);
+  await pass();
+  const since = isoMs(clock.at);
+  const sha = await push("While the folder was away", "late.txt", clock.at);
+  renameSync(`${root}.away`, root);
+  clock.at += 3_600_000;
+  await pass();
+  await pass();
+  expect(await recorded(own.repoKey)).toEqual([sha]);
+  expect(await heard("late")).toEqual([expect.stringContaining("doesn't exist on devbox any more"), expect.stringContaining(`can't tell all that landed there since ${since}`), expect.stringContaining(sha.slice(0, 7))]);
+  await onlyShop();
+});
+
+test("GitHub's limit spent as the App asks for its token: that is the reason said, not that GitHub doesn't answer", async () => {
+  const github = onGitHub(["web", "mint"]);
+  try {
+    clock.at += 2 * 86_400_000;
+    // The installation read, so the token is all that is asked for next.
+    const web = await hosted("web", "web");
+    await one.service.db.transaction(a.id, (tx) => lockScope(tx, web));
+    await github.scan(web);
+    const own = await hosted("mint", "mint");
+    await one.service.db.transaction(a.id, (tx) => lockScope(tx, own));
+    github.gh.asked.length = 0;
+    github.gh.failNext = [{ status: 429, headers: { "retry-after": "3600" }, body: { message: "API rate limit exceeded" } }];
+    expect(await logged(() => github.scan(own))).toEqual(["landings: the base was not read project=mint: rate_limited"]);
+    expect(github.gh.asked.map((ask) => ask.path)).toEqual(["/app/installations/11/access_tokens"]);
+    expect(await heard("mint")).toEqual([expect.stringContaining("fleetd has spent the requests GitHub allows it for now")]);
+  } finally {
+    github.gh.stop();
+    await onlyShop();
+  }
+});
+
 test("GitHub's limit spent, then its refusal of the App: the refusal is told too, once", async () => {
   const github = onGitHub(["web", "spent"]);
   try {
@@ -1014,7 +1106,7 @@ test("a hosted bot's reason that changes is told too, once: GitHub down, then th
   }
 });
 
-test("a repo on fleetd's own computers that fleetd's GitHub App doesn't reach: said once, and tried once an hour; one on another host isn't read", async () => {
+test("a repo on fleetd's own computers that fleetd's GitHub App doesn't reach: said once, and tried once an hour; so is that one on another host isn't read", async () => {
   const github = onGitHub(["web"]);
   try {
     const own = await hosted("apart", "apart");
@@ -1028,10 +1120,19 @@ test("a repo on fleetd's own computers that fleetd's GitHub App doesn't reach: s
     expect(await logged(() => github.scan(own))).toHaveLength(1);
     expect(await heard("apart")).toHaveLength(1);
 
-    const cafe = { repoKey: "git.cafe/acme/apart", base: "main" };
-    await db.admin`update work_projects set repo_key = ${cafe.repoKey} where team_id = ${a.id} and project_id = 'apart'`;
-    await one.service.db.transaction(a.id, (tx) => lockScope(tx, cafe));
-    expect(await logged(() => github.scan(cafe))).toEqual([]);
+    for (const [name, host] of [["cafe-hosted", "git.cafe"], ["cursor-hosted", "origin.cursor.com"]] as const) {
+      await hosted(name, name);
+      const other = { repoKey: `${host}/acme/${name}`, base: "main" };
+      await db.admin`update work_projects set repo_key = ${other.repoKey} where team_id = ${a.id} and project_id = ${name}`;
+      await one.service.db.transaction(a.id, (tx) => lockScope(tx, other));
+      const said = await logged(async () => {
+        for (let i = 0; i < 5; i++) await github.scan(other);
+      });
+      expect(said).toEqual([`landings: the base was not read project=${name}: not_read`]);
+      clock.at += 3_600_000;
+      expect(await logged(() => github.scan(other))).toHaveLength(1);
+      expect(await heard(name)).toEqual([`fleetd can't see what lands on main of ${other.repoKey}: fleetd reads the branch itself only on GitHub, or from a checkout on a computer of yours. Merges and pushes made outside fleetd stay unseen until a bot on a computer of yours works in the repo too.`]);
+    }
   } finally {
     github.gh.stop();
     await onlyShop();

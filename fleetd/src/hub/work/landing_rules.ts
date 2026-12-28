@@ -96,9 +96,10 @@ export const LOCK_RETRY_MS = [1_000, 4_000];
  * Why a base wasn't read. Of git on a machine: `gone` when the folder isn't there any more, `not_run` when the machine
  * ran no git in it. Of a host asked as fleetd's App, with no machine between (a bot on fleetd's own computers):
  * `no_app` when the App doesn't reach the repo, `no_branch` when the base is gone from it, `unanswered`,
- * `rate_limited` when the App has asked too often, and `refused` in the host's words.
+ * `rate_limited` when the App has asked too often, `refused` in the host's words, and `not_read` on a host other than
+ * GitHub, which isn't read that way.
  */
-export type FetchError = { kind: "offline" | "busy" | "no_ssh" | "auth" | "no_access" | "gone" | "not_run" | "no_app" | "no_branch" | "unanswered" | "rate_limited" | "refused" | "other"; why: string };
+export type FetchError = { kind: "offline" | "busy" | "no_ssh" | "auth" | "no_access" | "gone" | "not_run" | "no_app" | "no_branch" | "unanswered" | "rate_limited" | "refused" | "not_read" | "other"; why: string };
 
 /** Why a fetch failed, from git's output (node/worktree.rs `FetchError::of_text`), and its words. */
 export function fetchError(text: string): FetchError {
@@ -184,6 +185,8 @@ export function scanFailedLine(scope: WorkScope, machine: string, root: string, 
       return `${unseen}fleetd has spent the requests GitHub allows it for now. ${until} GitHub allows more.`;
     case "refused":
       return `${unseen}${error.why}. ${until} it lets fleetd's GitHub App read the repo.`;
+    case "not_read":
+      return `${unseen}fleetd reads the branch itself only on GitHub, or from a checkout on a computer of yours. ${until} a bot on a computer of yours works in the repo too.`;
     case "other":
       return `${unseen}git on ${machine} failed to read origin from ${root} (${error.why}). ${until} it can.`;
   }

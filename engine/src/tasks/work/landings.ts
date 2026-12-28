@@ -171,7 +171,13 @@ export function scanJob(node: WorkNode) {
   return outsideJob(
     async ({ team, service, clock }, job) => {
       const scope = job.data as WorkScope;
-      const roots = await service.db.transaction(team, (tx) => store.rootsIn(tx, scope, clock.now()));
+      // Before the first ask: what lands while a read is failing is of the watch it begins.
+      const started = clock.now();
+      const roots = await service.db.transaction(team, async (tx) => {
+        await store.watchFailing(tx, scope, NO_COMMIT);
+        return store.rootsIn(tx, scope, started);
+      });
+      let unread = false;
       const hosted = roots.filter((r) => r.project.machineId === RUNNER_ID).map((r) => r.project);
       // Whether git on each machine this scan asked reached GitHub: one answer from it is enough.
       const reach = new Map<string, boolean>();
@@ -181,14 +187,21 @@ export function scanJob(node: WorkNode) {
           if (project.machineId === RUNNER_ID) {
             // One read for all of them, and the last: they come after every machine's.
             await scanner.scanApp(hosted);
+            unread = scanner.unread;
             break;
           }
-          if (await scanner.scan()) break;
+          if (await scanner.scan()) {
+            unread = false;
+            break;
+          }
+          unread ||= scanner.unread;
         } catch (error) {
           console.warn(`landings: scan failed: ${failure(error)}`);
           break;
         }
       }
+      // The watch of a base never read starts here, so what lands from now on is told once it is.
+      if (unread) await service.db.transaction(team, (tx) => store.startWatch(tx, scope, NO_COMMIT, started));
       for (const [machine, reached] of reach) {
         try {
           if (reached) await found(service, team, node, machine, true);
@@ -272,6 +285,9 @@ type Context = {
 type Read = { landing: Landing; rewriteKey: string; body: string };
 
 class Scanner {
+  /** This scan said why the base wasn't read. */
+  unread = false;
+
   constructor(
     private readonly service: Service,
     private readonly team: string,
@@ -337,7 +353,7 @@ class Scanner {
     await this.tx((tx) => store.scanOk(tx, this.project));
     const cx = await this.tx((tx) => this.context(tx));
     let last = watch.lastSha;
-    // A watch the App's failed first read began: git says what is dated since, not where the base was then.
+    // A watch a failed first read began: git says what is dated since, not where the base was then.
     let missing = last === NO_COMMIT;
     let read = 0;
     while (read < SCAN_MAX) {
@@ -364,23 +380,21 @@ class Scanner {
 
   /**
    * The base read as the team's App, for `projects`, the bots on fleetd's own computers whose work lands there: what
-   * `scan` does with git, with GitHub's own comparison in place of a fetch. A repo of another host isn't read.
+   * `scan` does with git, with GitHub's own comparison in place of a fetch. A repo of another host isn't read, which is said.
    */
   async scanApp(projects: ProjectRef[]): Promise<void> {
     const repo = repoOfKey(this.scope.repoKey);
-    if (repo === undefined || !onGithub(this.scope)) return;
-    // Before the first ask: what lands while GitHub is still answering, or failing to, is of this watch.
+    if (repo === undefined || !onGithub(this.scope)) return await this.failed({ kind: "not_read", why: "not_read" }, projects);
+    // Before the first ask: what lands while GitHub is still answering is of this watch.
     const started = this.now();
     try {
       const app = await this.node.app(this.service, this.team, repo);
-      if (!app) return await this.unread({ kind: "no_app", why: "no_app" }, projects, started);
+      if (!app) return await this.failed({ kind: "no_app", why: "no_app" }, projects);
       const head = await app.tip(this.scope.base);
       const watch = await this.tx((tx) => store.watch(tx, this.scope));
-      if (head === undefined) {
-        // A repo with no commit yet has nothing to read; a branch that had one is gone.
-        if (watch && watch.lastSha !== NO_COMMIT) await this.failed({ kind: "no_branch", why: "no_branch" }, projects);
-        return;
-      }
+      // A repo with no commit yet has nothing to read; one that had one lost the branch.
+      if (head === null && (!watch || watch.lastSha === NO_COMMIT)) return;
+      if (!head) return await this.failed({ kind: "no_branch", why: "no_branch" }, projects);
       if (watch && watch.lastSha !== head) {
         const { commits, rewritten, unsure } = await app.since(this.scope.base, watch.lastSha, head, watch.sinceMs);
         const recorded = await this.tx((tx) => store.landed(tx, this.scope, commits.map((c) => c.sha)));
@@ -403,14 +417,8 @@ class Scanner {
     } catch (error) {
       if (!(error instanceof GithubError)) throw error;
       const kind = unanswered(error) ? "unanswered" : rateLimitedUntil(error) !== undefined ? "rate_limited" : "refused";
-      await this.unread({ kind, why: kind === "refused" ? error.message : kind }, projects, started);
+      await this.failed({ kind, why: kind === "refused" ? error.message : kind }, projects);
     }
-  }
-
-  /** GitHub didn't let the App read the base. The watch of one never read starts at `started`, so what lands from then on is told. */
-  private async unread(error: FetchError, projects: ProjectRef[], started: number): Promise<void> {
-    await this.tx((tx) => store.startWatch(tx, this.scope, NO_COMMIT, started));
-    await this.failed(error, projects);
   }
 
   /** Moves the watch to `head`. `unsureSinceMs`: as `land`'s. */
@@ -442,6 +450,7 @@ class Scanner {
 
   /** The base wasn't read for `projects`: the log says of what kind, and each one's lead is told once, with why. */
   private async failed(error: FetchError, projects: ProjectRef[]): Promise<void> {
+    this.unread = true;
     const line = trainLine(scanFailedLine(this.scope, this.project.machineId, this.root, error));
     const said = error.kind === "other" || error.kind === "not_run" || error.kind === "refused" ? ` (${unnamed(error.why)})` : "";
     for (const project of projects) console.warn(`landings: the base was not read project=${project.projectId}: ${error.kind}${said}`);
