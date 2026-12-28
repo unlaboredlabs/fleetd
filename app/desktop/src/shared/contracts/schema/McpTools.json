@@ -10352,6 +10352,13 @@
           "$ref": "#/$defs/HubChannel",
           "description": "Absent for a local build."
         },
+        "inbox": {
+          "description": "The caller's Inbox (Settings, General, Experimental) is on: inbox_set.",
+          "enum": [
+            true
+          ],
+          "type": "boolean"
+        },
         "leftOut": {
           "description": "The contract's tools this hub doesn't serve, by name (fleetd cloud's self-update, restart, doctor, setup and\nSSH machine add): the apps hide their controls. Absent: it serves every one, as every self-run hub does. An app\nignores a name it doesn't know.",
           "items": {
@@ -10955,6 +10962,314 @@
         "totalMs",
         "n"
       ],
+      "type": "object"
+    },
+    "InboxAnswerInput": {
+      "description": "One answer to an inbox item, or its dismissal. The server keeps it some seconds, in which `inbox_undo` takes it back, and then sends it.",
+      "properties": {
+        "attachments": {
+          "description": "From attachment_put.",
+          "items": {
+            "$ref": "defs.json#/$defs/AttachmentId"
+          },
+          "maxItems": 20,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "client": {
+          "$ref": "defs.json#/$defs/ChatClient",
+          "description": "Where it is answered. Absent means the app."
+        },
+        "clientRequestId": {
+          "description": "The same one again gives the same result, also once the answer went out: it reaches the bot once.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "dismiss": {
+          "description": "Put the item away unanswered: every kind can be. In place of `text` and `attachments`.",
+          "enum": [
+            true
+          ],
+          "type": "boolean"
+        },
+        "id": {
+          "maxLength": 80,
+          "minLength": 1,
+          "type": "string",
+          "description": "The item's `id`."
+        },
+        "projectRef": {
+          "$ref": "defs.json#/$defs/ProjectRef"
+        },
+        "text": {
+          "description": "The answer to a question, a button's label or the person's own words.",
+          "maxLength": 100000,
+          "type": "string"
+        },
+        "tz": {
+          "description": "As chat_send's.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "projectRef",
+        "id",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    "InboxAnswerOutput": {
+      "properties": {
+        "held": {
+          "$ref": "#/$defs/InboxHeld",
+          "description": "Absent: it went out already."
+        },
+        "next": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "InboxHeld": {
+      "description": "An answer the server still holds.",
+      "properties": {
+        "attachments": {
+          "items": {
+            "$ref": "defs.json#/$defs/AttachmentRef"
+          },
+          "maxItems": 20,
+          "type": "array"
+        },
+        "by": {
+          "$ref": "defs.json#/$defs/PersonRef",
+          "description": "Who gave it."
+        },
+        "dismiss": {
+          "enum": [
+            true
+          ],
+          "type": "boolean"
+        },
+        "text": {
+          "type": "string"
+        },
+        "until": {
+          "$ref": "defs.json#/$defs/Timestamp",
+          "description": "When it goes out; until then it can be undone."
+        }
+      },
+      "required": [
+        "until"
+      ],
+      "type": "object"
+    },
+    "InboxItem": {
+      "description": "One thing that waits for the caller in a bot's chat.",
+      "properties": {
+        "at": {
+          "$ref": "defs.json#/$defs/Timestamp"
+        },
+        "failed": {
+          "description": "Something went wrong: a failure, or a question the bot marked as being about one.",
+          "enum": [
+            true
+          ],
+          "type": "boolean"
+        },
+        "held": {
+          "$ref": "#/$defs/InboxHeld",
+          "description": "An answer on its way. Absent: the item waits."
+        },
+        "id": {
+          "maxLength": 80,
+          "minLength": 1,
+          "type": "string",
+          "description": "Stable; what inbox_answer and inbox_undo take."
+        },
+        "job": {
+          "$ref": "defs.json#/$defs/ChatJob",
+          "description": "The order it is about, when that is certain."
+        },
+        "kind": {
+          "$ref": "#/$defs/InboxItemKind"
+        },
+        "line": {
+          "description": "One line more, when the message says more than its question.",
+          "type": "string"
+        },
+        "message": {
+          "$ref": "defs.json#/$defs/ChatMessage",
+          "description": "A card: the message that shows it."
+        },
+        "messageId": {
+          "$ref": "defs.json#/$defs/ChatMessageId"
+        },
+        "options": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 6,
+          "type": "array"
+        },
+        "part": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer",
+          "description": "The bubble of `messageId` that asks."
+        },
+        "sessionId": {
+          "$ref": "defs.json#/$defs/BrowserSessionId",
+          "description": "A screen: the browser that asks to be taken over."
+        },
+        "text": {
+          "description": "The question in full; for a failure, what went wrong.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "at",
+        "text"
+      ],
+      "type": "object"
+    },
+    "InboxItemKind": {
+      "description": "What an inbox item is.",
+      "oneOf": [
+        {
+          "const": "question",
+          "description": "A question of the bot, answered in words or by a button.",
+          "type": "string"
+        },
+        {
+          "const": "card",
+          "description": "A secret, a sign-in, an approval, an import or a Connect card, which has its own calls.",
+          "type": "string"
+        },
+        {
+          "const": "screen",
+          "description": "A browser an agent asked a person to take over.",
+          "type": "string"
+        },
+        {
+          "const": "failure",
+          "description": "The bot can't go on until the person acts.",
+          "type": "string"
+        }
+      ],
+      "x-open": true
+    },
+    "InboxListInput": {
+      "properties": {
+        "projectRef": {
+          "$ref": "defs.json#/$defs/ProjectRef"
+        }
+      },
+      "required": [
+        "projectRef"
+      ],
+      "type": "object"
+    },
+    "InboxListOutput": {
+      "properties": {
+        "items": {
+          "description": "Oldest first, all of them.",
+          "items": {
+            "$ref": "#/$defs/InboxItem"
+          },
+          "type": "array"
+        },
+        "next": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "type": "object"
+    },
+    "InboxSetInput": {
+      "properties": {
+        "on": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "on"
+      ],
+      "type": "object"
+    },
+    "InboxSetOutput": {
+      "properties": {
+        "on": {
+          "type": "boolean"
+        },
+        "next": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "on"
+      ],
+      "type": "object"
+    },
+    "InboxUndoInput": {
+      "properties": {
+        "id": {
+          "maxLength": 80,
+          "minLength": 1,
+          "type": "string"
+        },
+        "projectRef": {
+          "$ref": "defs.json#/$defs/ProjectRef"
+        }
+      },
+      "required": [
+        "projectRef",
+        "id"
+      ],
+      "type": "object"
+    },
+    "InboxUndoOutput": {
+      "properties": {
+        "attachments": {
+          "items": {
+            "$ref": "defs.json#/$defs/AttachmentRef"
+          },
+          "maxItems": 20,
+          "type": "array"
+        },
+        "dismiss": {
+          "enum": [
+            true
+          ],
+          "type": "boolean"
+        },
+        "text": {
+          "description": "The words back, for the field they were typed in.",
+          "type": "string"
+        },
+        "next": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
       "type": "object"
     },
     "Insight": {
@@ -13767,6 +14082,30 @@
         "hub_update_status.output": {
           "$ref": "#/$defs/HubUpdateOutput"
         },
+        "inbox_answer.input": {
+          "$ref": "#/$defs/InboxAnswerInput"
+        },
+        "inbox_answer.output": {
+          "$ref": "#/$defs/InboxAnswerOutput"
+        },
+        "inbox_list.input": {
+          "$ref": "#/$defs/InboxListInput"
+        },
+        "inbox_list.output": {
+          "$ref": "#/$defs/InboxListOutput"
+        },
+        "inbox_set.input": {
+          "$ref": "#/$defs/InboxSetInput"
+        },
+        "inbox_set.output": {
+          "$ref": "#/$defs/InboxSetOutput"
+        },
+        "inbox_undo.input": {
+          "$ref": "#/$defs/InboxUndoInput"
+        },
+        "inbox_undo.output": {
+          "$ref": "#/$defs/InboxUndoOutput"
+        },
         "invite_create.input": {
           "$ref": "#/$defs/InviteCreateInput"
         },
@@ -15171,6 +15510,14 @@
         "hub_update_settings.output",
         "hub_update_status.input",
         "hub_update_status.output",
+        "inbox_answer.input",
+        "inbox_answer.output",
+        "inbox_list.input",
+        "inbox_list.output",
+        "inbox_set.input",
+        "inbox_set.output",
+        "inbox_undo.input",
+        "inbox_undo.output",
         "invite_create.input",
         "invite_create.output",
         "invite_revoke.input",
