@@ -22,6 +22,7 @@ import { register as r11 } from "../executor/tools.ts";
 import { register as rFind } from "../find/tools.ts";
 import { register as r12 } from "../github_app/tools.ts";
 import { register as rHostApps } from "../host_apps/tools.ts";
+import { register as rInbox } from "../inbox/tools.ts";
 import { register as r14 } from "../info/tools.ts";
 import { register as registerJobs } from "../jobs/tools.ts";
 import { register as r15 } from "../leads/tools.ts";
@@ -89,6 +90,7 @@ export function registerAll(tools: Registry): void {
   rFind(tools); // hub/find
   r12(tools); // hub/github_app
   rHostApps(tools); // hub/host_apps
+  rInbox(tools); // hub/inbox
   r14(tools); // hub/info
   registerJobs(tools);
   r15(tools); // hub/leads

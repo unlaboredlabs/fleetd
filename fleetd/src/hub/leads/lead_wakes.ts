@@ -328,6 +328,7 @@ export class LeadWakes {
       workstreams,
       openRequests: requests,
       questions: chat(this.hub).questions(r),
+      ...(chat(this.hub).inboxes().length > 0 ? { inbox: true } : {}),
       decisions,
       ...(agents ? { agents } : {}),
       ...(idle === undefined ? {} : { idle }),
