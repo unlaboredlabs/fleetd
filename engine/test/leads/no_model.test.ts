@@ -13,11 +13,13 @@ import type { Instance } from "../../src/instance.ts";
 import { CONNECT_MODEL_WAITING, switchOnWaiting } from "../../src/leads/no_model.ts";
 import { pickForNewLead } from "../../src/leads/place.ts";
 import { ports, STARTS } from "../../src/leads/ports.ts";
+import { signedInAgain } from "../../src/leads/signed_in.ts";
 import { statusRows } from "../../src/status/rows.ts";
 import { putHubApi, putOpenaiKey } from "../../src/vault/claude_accounts.ts";
 import { signinsChanged } from "../../src/tasks/signed_out.ts";
 import { sender } from "../../src/tasks/queue/queue.ts";
 import { database, instance, key, mcpClient, project, type TestDb, team, stopCluster } from "../harness.ts";
+import { until } from "../link/fixtures.ts";
 import { settleLeadJobs } from "./turn.ts";
 
 const START = Date.UTC(2031, 4, 6, 7, 0, 0);
@@ -159,4 +161,44 @@ test("on the team's own machine with no login and nothing connected, a new bot's
   });
   expect(await says("c-8")).toStartWith("No machine is online right now");
   await expect(there((tx) => pickForNewLead(tx as unknown as Tx, START, O))).rejects.toThrow("No machine is online to run this bot's lead right now.");
+});
+
+test("a machine with no Claude login takes work from the moment an endpoint is added, and waits for a model again from its removal, both before its next runner check", async () => {
+  const other = await team(db, "c");
+  const now = iso(START);
+  const there = <T>(work: (tx: Bun.SQL) => Promise<T>): Promise<T> =>
+    db.admin.begin(async (tx) => {
+      await tx`select set_config('fleetd.team', ${other}, true)`;
+      return await work(tx as unknown as Bun.SQL);
+    });
+  await db.admin`insert into people (team_id, person_id, name, role, created_ms) values (${other}, 'p_cccccccc', 'Cy', 'owner', 0)`;
+  const cy = await mcpClient([one.httpPort], "c", await key(db, other, "desk", { role: "admin", human: true, person: "p_cccccccc" }));
+  await there(async (tx) => {
+    const [c] = await tx<{ connection_id: string }[]>`insert into connections (connection_id, instance_id, kind, subject) values (gen_random_uuid(), ${one.id}, 'node', 'devbox') returning connection_id`;
+    await tx`insert into machines (machine_id, data) values ('devbox', ${{ machineId: "devbox", name: "devbox", status: "degraded", lastSeenAt: now }}::jsonb)`;
+    await tx`insert into machine_links (machine_id, connection_id, link_id, seen_ms, runner, capabilities)
+      values ('devbox', ${c?.connection_id ?? null}, 4, 0, ${{ problem: "claude is not logged in on this machine", cause: "claude_login" }}::jsonb, ${[CAP_CLAUDE_ACCOUNTS, CAP_CONNECTIONS]})`;
+  });
+  const status = async () => (await db.admin<{ status: string }[]>`select data ->> 'status' as status from machines where team_id = ${other}`)[0]?.status;
+  const before = launched.length;
+  /** Why a message to a bot of its own waits, and how many leads started by then. */
+  const says = async (projectId: string) => {
+    await project(db, other, "devbox", projectId, `Order of ${projectId}`);
+    const sent = await cy.call<ChatSendOutput>("chat_send", { projectRef: { machineId: "devbox", projectId }, text: "Anyone there?", clientRequestId: projectId });
+    await settleLeadJobs(db, [one], other, "chat.%");
+    return [sent.leadWaiting, launched.length - before];
+  };
+
+  await there(async (tx) => {
+    await tx`insert into ai_connections (id, name, address, kinds, key_header, has_key, sealed_on, tested_at, created_at, updated_at, updated_by)
+      values ('c2c2c2c2', 'Acme', 'https://models.example/v1', '["chat"]', 'bearer', 0, '[]', ${now}, ${now}, ${now}, '{}')`;
+    await tx`insert into ai_connection_models (connection_id, id, facts, enabled, updated_at) values ('c2c2c2c2', 'acme/big', '{"context":200000}', 1, ${now})`;
+  });
+  await signedInAgain({ service: one.service, team: other, clock });
+  expect(await status()).toBe("online");
+  expect(await says("q1")).toEqual([undefined, 1]);
+
+  expect(await cy.call("ai_connection_remove", { connectionId: "c2c2c2c2" })).not.toHaveProperty("refused");
+  await until(async () => (await status()) === "degraded");
+  expect(await says("q2")).toEqual([CONNECT_MODEL_WAITING, 1]);
 });
