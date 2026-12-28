@@ -53,8 +53,36 @@ export function questionParts(text: string, parts?: readonly ChatPart[]): Questi
   });
 }
 
-/** Opening marks the hub reads when it gets the whole reply. */
-const marker = /\[(?:(?:closes )?m[1-9][0-9]*|reply:ask|reply:info|reply:card)\]/;
+/** Where a new sentence starts within a line: past an end mark, before a capital, a number or an opening quote or mark. */
+const sentenceStart = /(?<!\b(?:e\.g|i\.e|vs|etc))[.!?][*_`)"]*\s+(?=[*_`("'[]*[A-Z0-9\u00c0-\uffff])/g;
+
+/**
+ * The end of a bubble of words that is its question, for the inbox and the card that stands for it: from the first list
+ * item that asks, else from the question its last asking line ends with (several in a row stay together). Always the
+ * exact end of `text`, trailing space aside. Undefined when nothing there reads as a question.
+ */
+export function questionTail(text: string): string | undefined {
+  const words = text.trimEnd();
+  let at = 0;
+  const lines = words.split("\n").map((line) => {
+    const start = at;
+    at += line.length + 1;
+    return { start, line };
+  });
+  const item = lines.find(({ line }) => listItem.test(line.trim()) && questionMark.test(line));
+  if (item) return words.slice(item.start).trimStart();
+  const asks = lines.findLast(({ line }) => !/^\s*(?:>|\|)/.test(line) && endsInQuestion(line));
+  if (!asks) return undefined;
+  const starts = [0, ...[...asks.line.matchAll(sentenceStart)].map((hit) => hit.index + hit[0].length)];
+  let first = starts.length - 1;
+  while (first > 0 && endsInQuestion(asks.line.slice(starts[first - 1], starts[first]))) first--;
+  const tail = words.slice(asks.start + (starts[first] ?? 0)).trimStart();
+  // Bold that opened earlier in the line would be cut in two.
+  return tail.split("**").length % 2 === 1 ? tail : words.slice(asks.start).trimStart();
+}
+
+/** Opening marks the hub reads when it gets the whole reply. `[reply:ask W12 failed]`: which order asks, and that something failed. */
+const marker = /\[(?:(?:closes )?m[1-9][0-9]*|reply:ask(?: W[1-9][0-9]*)?(?: failed)?|reply:info|reply:card)\]/;
 export const MARKERS = new RegExp(String.raw`^\s*(?:,\s*)?(?:${marker.source}[ \t]*,?\s*)+`, "u");
 
 const lineMarkers = new RegExp(String.raw`^([ \t]*)(?:${marker.source}[ \t]*,?[ \t]*)+`, "gmu");
@@ -65,6 +93,7 @@ export function streamWords(text: string): string {
   const last = words.slice(words.lastIndexOf("\n") + 1).trimStart();
   if (!last.startsWith("[")) return words;
   const partial = ["[reply:ask]", "[reply:info]", "[reply:card]", "[closes m"].some((mark) => mark.startsWith(last)) ||
-    /^\[(?:closes )?m(?:[1-9][0-9]*)?$/.test(last);
+    /^\[(?:closes )?m(?:[1-9][0-9]*)?$/.test(last) ||
+    /^\[reply:ask (?:W(?:[1-9][0-9]*)?(?: [a-z]*)?|[a-z]*)$/.test(last);
   return partial ? words.slice(0, -last.length) : words;
 }
