@@ -161,9 +161,9 @@ export type Machines = {
   /**
    * Starts the task's thread on its machine, however long that takes: the start's lease is kept meanwhile.
    * `handoff`: a fresh restart, which takes over the task's thread and its worktree, and whose agent gets the handoff
-   * after its brief.
+   * after its brief. `on`: the machine it was checked for and has its slot on.
    */
-  launch(team: string, task: Task, handoff: string | undefined, steer: HeldSteer | undefined, holder: string): Promise<Launched>;
+  launch(team: string, task: Task, handoff: string | undefined, steer: HeldSteer | undefined, holder: string, on: string): Promise<Launched>;
   /**
    * The handoff of a task whose recovery restarts it in a fresh thread, for its attempt; undefined while it is read
    * off the earlier thread's node, after which the queue is tried. Without it such a task stays queued.
@@ -441,12 +441,12 @@ export async function resumed(tx: Tx, clock: Clock, task: Task, monitor?: Monito
     const { nextAt: _n, ...kept } = task.recovery;
     next.recovery = { ...kept, resumedAt: at };
   }
+  await write(tx, next);
   // From here the slot follows the thread, known where the task's claim is (its bot's machine, ./slots.ts).
   await change(tx, clock, (board) => {
     board.bind(task.taskId, countsOn(task, thread.machineId), thread.threadId);
     return [undefined, false];
   });
-  await write(tx, next);
   if (monitor) {
     await tx`update tasks set monitor_wakes = monitor_wakes - 0 where n = ${numberOf("T", task.taskId) ?? null} and monitor_wakes #>> '{0,runId}' = ${monitor.runId}`;
   } else {
@@ -706,7 +706,16 @@ export function tasks(
       // coming back and `usage.resumed` each have the queue tried.
       const cannot = async (): Promise<[kind: string, reason: string] | undefined> => {
         const nowhere = machine === RUNNER_ID && !thread ? await machines.nowhere?.(tx, task) : undefined;
-        if (nowhere !== undefined) return ["offline", nowhere];
+        if (nowhere !== undefined) {
+          // Queued where the lead was, it may have been given a slot since where the lead is now, which it can't use.
+          const [claim] = await tx`select 1 from slot_claims where holder = ${taskId}`;
+          const freed = claim && (await change(tx, clock, (board) => {
+            const was = board.release(taskId);
+            return [was, was];
+          }));
+          if (freed) await retryDue(tx);
+          return ["offline", nowhere];
+        }
         if (!(await machines.connected(tx, machine)) && !(await machines.spillsOffline?.(tx, machine))) return ["offline", `machine ${machine} is offline`];
         const paused = await machines.usagePaused?.(tx, task, machine);
         return paused === undefined ? undefined : ["usage", paused];
@@ -852,7 +861,7 @@ export function tasks(
     const keep = setInterval(() => {
       kept = db.transaction(team, (tx) => tx`update leases set expires_at = now() + make_interval(secs => ${START_SECONDS}) where name = ${lease} and holder = ${holder}`).catch(() => {});
     }, options.keepMs ?? KEEP_MS);
-    const started = await (reserved.resumes && resume ? resume.send(team, reservedTask, reserved.monitor).then(() => undefined) : machines.launch(team, reservedTask, reserved.handoff, reserved.steer, holder)).catch((error: unknown) =>
+    const started = await (reserved.resumes && resume ? resume.send(team, reservedTask, reserved.monitor).then(() => undefined) : machines.launch(team, reservedTask, reserved.handoff, reserved.steer, holder, reserved.machine)).catch((error: unknown) =>
       error instanceof Error ? error : new Error(String(error)),
     );
     clearInterval(keep);
@@ -942,12 +951,12 @@ export function tasks(
         const { nextAt: _n, ...kept } = running.recovery;
         running.recovery = { ...kept, resumedAt: at };
       }
-      // From here the slot follows the thread.
+      await write(tx, running);
+      // From here the slot follows the thread: where the row just written says it is, also when the lead moved meanwhile.
       await change(tx, clock, (board) => {
         board.bind(taskId, countsOn(reservedTask, started.machineId ?? reserved.machine), started.threadId);
         return [undefined, false];
       });
-      await write(tx, running);
       if (running.threadRef) {
         if (reserved.switched) {
           const { recordActivity } = await import("../chat/activity.ts");

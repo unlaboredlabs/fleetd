@@ -49,14 +49,14 @@ export async function followsLead(tx: Tx): Promise<boolean> {
 /**
  * Where an agent in `checkout` works, the bot's own folder or that of a repo added to it: there, or, for a bot with no
  * computer of its own (it was removed) that fleetd's computers don't take, in the bot's checkout of it on the computer
- * the lead runs on (`path`).
+ * the lead runs on (`path`). `thread`: the computer its thread is on, which it stays on wherever the lead went.
  */
-export async function worksIn(tx: Tx, r: ProjectRef, checkout: ProjectRef): Promise<{ checkout: ProjectRef; path?: string }> {
+export async function worksIn(tx: Tx, r: ProjectRef, checkout: ProjectRef, thread?: string): Promise<{ checkout: ProjectRef; path?: string }> {
   if (checkout.machineId !== RUNNER_ID) return { checkout };
-  const on = (await leadTarget(tx, r)).machineId;
+  const on = thread ?? (await leadTarget(tx, r)).machineId;
   if (on === RUNNER_ID) return { checkout };
   const path = (await checkoutsOn(tx, r, on)).get(checkout.projectId);
-  return path === undefined || !(await followsLead(tx)) ? { checkout } : { checkout: { machineId: on, projectId: checkout.projectId }, path };
+  return path === undefined || !(thread !== undefined || (await followsLead(tx))) ? { checkout } : { checkout: { machineId: on, projectId: checkout.projectId }, path };
 }
 
 /**

@@ -112,7 +112,7 @@ async function load(tx: Tx, nowMs: number, resume?: Continuation, own?: string):
     tx<MachineRow[]>`select machine_id, name, auto, why, max_agents, disk_room, sandboxes, places, places_ms, trouble from slot_machine_caps order by machine_id`,
     // `countsOn`: where its agent's thread is, or, before it has one, where the bot's lead is (`runMachine` below).
     tx<ClaimRow[]>`select holder, machine_id, project_id, priority, thread_id, state, order_n, granted_ms, place, hostable, size, provider,
-      case when away.is then (select t.data #>> '{threadRef,machineId}' from tasks t where c.holder = 'T' || t.n and t.thread_id = c.thread_id) end as thread_on,
+      case when away.is then (select t.data #>> '{threadRef,machineId}' from tasks t where c.holder = 'T' || t.n and (t.thread_id = c.thread_id or (c.thread_id is null and t.state = 'running'))) end as thread_on,
       case when away.is then (select l.thread_machine from leads l where l.machine_id = c.machine_id and l.project_id = c.project_id) end as lead_on
       from slot_claims c cross join lateral (select c.machine_id = ${RUNNER_ID} and exists (select 1 from project_checkouts k
         where k.bot_machine_id = c.machine_id and k.bot_project_id = c.project_id and k.run_machine_id <> ${RUNNER_ID}) as is) away
