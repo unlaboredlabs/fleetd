@@ -44,7 +44,7 @@ import * as claude from "../runner/claude.ts";
 import * as grok from "../runner/grok_spec.ts";
 import * as grokInstall from "../runner/grok_install.ts";
 import * as antigravity from "../runner/antigravity.ts";
-import { claudeAt, ensureClaude, installsItself } from "../runner/claude_first.ts";
+import { cantInstall, claudeAt, ensureClaude, installsItself } from "../runner/claude_first.ts";
 import { ensureGh, ghMissing, githubCheckout } from "../runner/gh_first.ts";
 import * as codex from "../runner/codex_spec.ts";
 import * as installation from "../runner/codex_install.ts";
@@ -5041,6 +5041,7 @@ exec /bin/sh "$@"
   /** Claude Code's program on this machine, installed first where there is none and the node can: for what needs it now. */
   async claude(): Promise<string> {
     if (claudeAt(this.config.claudeBin) !== undefined || installsItself()) this.config.claudeBin = await ensureClaude(this.config.claudeBin);
+    else if (process.env.FLEETD_CLAUDE_BIN === undefined) throw new Error(cantInstall());
     return this.config.claudeBin;
   }
 
