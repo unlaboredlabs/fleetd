@@ -32,6 +32,9 @@ export function owner(onComputer: Iterable<{ ended: boolean; left: boolean }>): 
   return "box";
 }
 
+/** The record's first line: what its files are built on. A new disk that is made with that holds our lots up to here. */
+export const BASE = 1;
+
 /** One file as it is now. Everything named `path` that isn't this is gone: a folder's place taken by a file, say. A lot's
  * entries are applied in their order, and one path may come twice: a folder `gone`, then what is in it now. */
 export type Entry = {

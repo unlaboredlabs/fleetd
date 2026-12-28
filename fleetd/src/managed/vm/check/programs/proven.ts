@@ -9,7 +9,11 @@
 //  - a row with nothing missing: on any.
 // A new program is a row here and a row in ./rows.ts.
 
-/** The web door's tests: listed for every program until the door is built and they run. */
+/**
+ * The web door's tests. A program without a web door has nothing they could try: ./run.ts shows instead that its
+ * box has no way out but the model door, and prints these as "no door yet", which is no pass. A program whose row
+ * in the driver's table has a web door owes all four (`owed`).
+ */
 export const WEB_DOOR = [
   "the web door refuses private, loopback and metadata addresses",
   "the web door refuses them after a redirect",
@@ -23,9 +27,16 @@ export type Name = "claude" | "codex" | "opencode" | "antigravity" | "grok";
 export type Proof = { version: string; missing: string[] };
 
 export const PROVEN: Partial<Record<Name, Proof>> = {
+  // Its row in the driver's table gets a web door: the four are listed before it does, so either order holds.
   claude: { version: "2.1.358", missing: [NOT_RUN, ...WEB_DOOR] },
-  codex: { version: "0.180.0", missing: WEB_DOOR },
+  codex: { version: "0.180.0", missing: [] },
 };
+
+/**
+ * The web door's tests a row leaves out although its program has a web door. None of the four runs yet, so such a
+ * row must list them all as missing: until it does, the check is red, in a machine and without one.
+ */
+export const owed = (proof: Proof, web: boolean): string[] => (web ? WEB_DOOR.filter((name) => !proof.missing.includes(name)) : []);
 
 /** What the check says of `program` at `version`. Undefined: it has no row, so it can't be switched on. */
 export function provenFor(program: string, version: string): { proven: boolean; missing: string[] } | undefined {
