@@ -101,16 +101,23 @@ export type Launch = {
   env: Env;
   /** This machine's scope (scope.ts `current`), when systemd answers. */
   scope?: Scope;
+  /** How long the host may take to register: START_TIMEOUT_MS. */
+  startTimeoutMs?: number;
 };
 
 export class LaunchError extends Error {
   constructor(
     message: string,
     readonly refused?: { message: string; missing: boolean },
+    /** The machine was too busy to start it: nothing is wrong with the start itself, and nothing of it is left running. */
+    readonly busy = false,
   ) {
     super(message);
   }
 }
+
+/** Whether a program didn't start as the machine had no process or memory left for it. */
+const noRoom = (error: unknown) => ["EAGAIN", "ENOMEM"].includes((error as NodeJS.ErrnoException).code ?? "");
 
 /**
  * Starts a session's host detached from the node (a session and, with `scope`, a scope of its own that the node's unit
@@ -123,7 +130,7 @@ export async function launch(l: Launch): Promise<HostLink> {
   try {
     child = await startHost(l, log.fd);
   } catch (error) {
-    throw new LaunchError(`no host came up: it didn't start: ${(error as Error).message}`);
+    throw new LaunchError(`no host came up: it didn't start: ${(error as Error).message}`, undefined, noRoom(error));
   } finally {
     await log.close();
   }
@@ -134,15 +141,17 @@ export async function launch(l: Launch): Promise<HostLink> {
     exited = `it exited at once (${signal ?? `exit status: ${code}`})`;
     if (!connected || signal) killHostScope(scope, l.sessionId);
   });
-  child.on("error", (e) => (exited = `it didn't start: ${e.message}`));
   child.unref();
-  const deadline = Date.now() + START_TIMEOUT_MS;
+  const timeoutMs = l.startTimeoutMs ?? START_TIMEOUT_MS;
+  const deadline = Date.now() + timeoutMs;
   let registration: Registration | undefined;
   while (!(registration = readRegistration(l.dir))) {
+    const failed = notSpawned.get(child);
+    if (failed) throw new LaunchError(`no host came up: it didn't start: ${failed.message}`, undefined, noRoom(failed));
     if (exited) throw new LaunchError(`no host came up: ${exited}`);
     if (Date.now() >= deadline) {
       child.kill("SIGKILL");
-      throw new LaunchError(`no host came up: it hadn't started claude after ${START_TIMEOUT_MS / 1000} s`);
+      throw new LaunchError(`no host came up: it hadn't started claude after ${timeoutMs / 1000} s`, undefined, true);
     }
     await Bun.sleep(2);
   }
@@ -156,6 +165,9 @@ export async function launch(l: Launch): Promise<HostLink> {
   }
 }
 
+/** Why a host's process could not be made: told on the next tick, before the launch that asked has the child. */
+const notSpawned = new WeakMap<ChildProcess, Error>();
+
 /**
  * The host's process, its stderr to `log`: detached (a session of its own), at the agents' OOM score, and in a scope of
  * its own that isn't `PartOf=` the node's unit when `l.scope` works, else without one (scope.ts says so once).
@@ -166,15 +178,18 @@ export async function startHost(l: Launch, log: number): Promise<ChildProcess> {
     l.fleetd[0]!,
     [...l.fleetd.slice(1), COMMAND, l.dir, l.sessionId, "--", l.program, ...l.args],
     l.sessionId,
-    (program, argv, scope) =>
+    (program, argv, scope) => {
       // A session's whole tree goes before the node and the hub when memory runs out.
-      spawn(...agentSpawn(program, argv), {
+      const child = spawn(...agentSpawn(program, argv), {
         cwd: l.cwd,
         env: { ...l.env, ...scope?.env },
         stdio: ["ignore", "ignore", log],
         // A session of its own: no signal for the node's group or terminal reaches it.
         detached: true,
-      }),
+      });
+      child.on("error", (error) => void notSpawned.set(child, error));
+      return child;
+    },
   );
   if (started.failed !== undefined) scopeFailed(started.failed);
   return started.child;

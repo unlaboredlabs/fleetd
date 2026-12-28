@@ -757,6 +757,9 @@ export type FailureClass =
   | "process_exited"
   /** The agent's hosted sandbox didn't come up, so its claude never started. */
   | "sandbox"
+  /** The agent's program didn't come up in time on a machine too busy to start it: the turn never began, and nothing of
+   * it runs there. */
+  | "busy"
   /** The model declined to answer the turn (the API's stop reason `refusal`): the node drops that turn from the
    * session's conversation before its next turn, which the same request would be refused again in. */
   | "refused"
@@ -766,6 +769,9 @@ export type FailureClass =
    * go on on there (SessionLaunch.keyFallback): it goes on once a sign-in or the key is back. */
   | "signed_out"
   | "other";
+
+/** Failures of a turn whose agent's program never began: its node keeps the message for the session's next start. */
+export const neverBegan = (failure: { class: string } | undefined): boolean => failure?.class === "sandbox" || failure?.class === "busy";
 
 /** What a node retry sends, with `--resume`, so the agent picks the turn back up. */
 export const RETRY_MESSAGE = "Continue where you left off.";

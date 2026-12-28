@@ -1,6 +1,6 @@
 // The contributors to a provider turn, independently of the accounting run still active.
 import { companyOf } from "./ai_models.ts";
-import type { RunInfo } from "./sessions.ts";
+import { neverBegan, type RunInfo } from "./sessions.ts";
 
 export function endedTurnInputs(runs: RunInfo[], runId: string): Set<string> {
   const turn = new Set([runId]);
@@ -49,7 +49,7 @@ export function turnInputs(model: string, runs: RunInfo[]): string[] {
   if (legacy.length) {
     const from = Math.min(...legacy.map((r) => r.ordinal)) - 1;
     const preserved = (r: RunInfo) =>
-      r.failure?.class === "sandbox" || (!r.startedAt && (r.status === "failed" || r.status === "interrupted"));
+      neverBegan(r.failure) || (!r.startedAt && (r.status === "failed" || r.status === "interrupted"));
     if (runs.some((r) => r.ordinal >= from && !included.has(r.id) && preserved(r))) return [];
   }
   const ids = new Set<string>();

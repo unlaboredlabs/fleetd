@@ -29,6 +29,9 @@ if (!dir || !session) {
 }
 // As the Rust host: its dir is the node's to make (launch makes it); one swept away is no host.
 if (!existsSync(dir)) process.exit(1);
+// A machine too busy to get here: while the test holds starts back, this host never registers.
+while (existsSync(join(dir, "../../held-starts"))) await Bun.sleep(20);
+if (!existsSync(dir)) process.exit(1);
 if (session === "devbox-mcp") {
   const { fleetd } = JSON.parse(readFileSync(flag("--mcp-config")!, "utf8")).mcpServers;
   const server = Bun.spawn([process.execPath, join(import.meta.dir, "../../src/main.ts"), ...fleetd.args], {

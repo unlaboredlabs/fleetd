@@ -27,7 +27,7 @@ import { diskFull } from "../../shared/errors.ts";
 import { personGroup } from "../../shared/lead_groups.ts";
 import type { LoginLimit } from "../../shared/node_link.ts";
 import { askRules } from "../../hub/integrations/policy.ts";
-import { keptTo, RETRY_MESSAGE, type MachineEvent, type McpSessionConfig, type ModelAccount, type SkillBundle } from "../../shared/sessions.ts";
+import { keptTo, neverBegan, RETRY_MESSAGE, type MachineEvent, type McpSessionConfig, type ModelAccount, type SkillBundle } from "../../shared/sessions.ts";
 import type { NodeBoxKey } from "../identity.ts";
 import { type LeadRelay, leadSocketPath } from "../lead/index.ts";
 import { dispatchMonitor } from "../monitor_wake.ts";
@@ -299,6 +299,8 @@ export type SessionConfig = {
   /** How long a node that starts waits for the hub's subscription before it wakes the agents whose Monitors were lost
    * in its restart: HELD_WAKE_MS. */
   heldWakeMs?: number;
+  /** How long an agent's program may take to come up: the host's START_TIMEOUT_MS. */
+  startTimeoutMs?: number;
   /** When a login Claude refused is tried again on the endpoint's free model list: first, then every: AUTH_CHECK_MS. */
   authCheckMs?: [first: number, every: number];
 };
@@ -633,7 +635,7 @@ function takeAccount({ row }: Change, runId: string): void {
 
 function pausedLegacy({ row, runs }: Change): RunInfo[] {
   const held = row.local.legacyWaiting;
-  return held ? runs.filter(run => run.status === "failed" && run.failure?.class === "sandbox" && !run.startedAt && held.ids.includes(run.id)) : [];
+  return held ? runs.filter(run => run.status === "failed" && neverBegan(run.failure) && !run.startedAt && held.ids.includes(run.id)) : [];
 }
 
 function joinedRuns(runs: RunInfo[], runId: string): RunInfo[] {
@@ -699,7 +701,7 @@ export class SessionService {
   /** The sessions whose conversations are being changed (`#alone`). */
   readonly #scrubs = new Map<string, Promise<unknown>>();
   /** Launches under way, by session: a retry that comes while one fetches or makes its worktree shares its outcome. */
-  #launching = new Map<string, { result: Promise<SessionOutput>; assignment?: string; from?: string }>();
+  #launching = new Map<string, { result: Promise<SessionOutput>; assignment?: string; from?: string; stopped?: true }>();
   #files = new Map<string, { at: number; paths: string[] }>();
   readonly #health = new Health();
   #probing: Promise<RunnerInfo> | undefined;
@@ -2114,6 +2116,7 @@ export class SessionService {
     // A retry that arrived while this one fetched.
     const raced = this.store.session(id);
     if (raced) return { kind: "launched", summary: raced.summary };
+    this.#stillWanted(id);
     const path = join(this.#worktreesDir(launch.projectId), id);
     let prompt = launch.prompt;
     let readerPlan: setup.Plan | undefined;
@@ -2252,6 +2255,9 @@ export class SessionService {
     if (taken) this.#takeOver(scratchOwner(taken), id);
     if (launch.restore) dropStaged(this.home, id);
     stages.done("store");
+    // Stopped while its folder was made: the row stays for that folder's clean-up, and nothing ever starts there.
+    if (this.#launching.get(id)?.stopped) this.update(id, (c) => void (c.row.local.superseded = true));
+    this.#stillWanted(id);
     // A new worktree is set up first, while the run shows as starting; the brief goes to claude once it is done. One
     // started ahead starts claude now, unasked: a start that fails says nothing, and the first send starts it again.
     if (launch.ahead) {
@@ -2275,6 +2281,11 @@ export class SessionService {
     stages.end();
     const reported = base && { ref: base.baseRef, sha: base.sha, ...(base.fetchedAt ? { fetchedAt: base.fetchedAt } : {}), ...(base.error ? { error: base.error } : {}) };
     return { kind: "launched", summary: this.#session(id).summary, ...(reported ? { base: reported } : {}) };
+  }
+
+  /** Refuses the launch under way that was stopped meanwhile. */
+  #stillWanted(id: string): void {
+    if (this.#launching.get(id)?.stopped) throw invalid(`session ${id} was stopped before it started`);
   }
 
   /** Refuses the launch whose session's process didn't start in time, in words for the person who asked for it (the log
@@ -2389,9 +2400,13 @@ export class SessionService {
     // The worktree is still being set up: the message goes once that has ended and the brief has gone.
     const settingUp = this.#settingUp.get(id);
     if (settingUp) {
+      const first = this.#setupCancel.get(id)?.runId;
       void settingUp.then(async (started) => {
         if (started) await this.#dispatch(id, { Send: { run_id: runId, text, mode } }).catch((e) => this.#failRun(id, runId, failureOf(e), (e as Error).message));
         else {
+          // Claude didn't come up for the message ahead of this one: both wait for its next start.
+          const ahead = this.store.runs(id).find((run) => run.id === first)?.failure;
+          if (ahead?.class === "busy") return this.#failRun(id, runId, "busy", ahead.message);
           const why = "the session did not start: its worktree setup failed or was stopped";
           this.#failRun(id, runId, "other", why);
         }
@@ -2410,8 +2425,11 @@ export class SessionService {
         await this.#dispatch(id, { Send: { run_id: runId, text, mode } });
       } catch (error) {
         const message = error instanceof Refusal ? error.message : (error as Error).message;
-        this.#failRun(id, runId, failureOf(error), message);
-        throw error;
+        const cls = failureOf(error);
+        this.#failRun(id, runId, cls, message);
+        // The session and its message are kept, and only the start waits for the machine to have room: the launch or
+        // send is answered as taken, and the run's failure says the rest.
+        if (cls !== "busy") throw error;
       }
     };
     // A hosted session with no claude running makes its box first (a template's first build takes minutes): the
@@ -2535,17 +2553,17 @@ export class SessionService {
     };
   }
 
-  /** `unsent`: what a `sandbox` failure kept for claude's next start, else the run's own message. */
+  /** `unsent`: what a failure before claude began (`neverBegan`) kept for its next start, else the run's own message. */
   #failRun(id: string, runId: string, cls: FailureClass, message: string, unsent?: string): void {
     try {
-      const text = cls === "sandbox" ? (unsent ?? this.#unreadInput(id, runId)) : undefined;
+      const text = neverBegan({ class: cls }) ? (unsent ?? this.#unreadInput(id, runId)) : undefined;
       this.update(id, (c) => {
         const run = c.runs.find((r) => r.id === runId && isActive(r.status));
         if (!run) return;
         markFailed(c, run, cls, message);
         for (const joined of joinedRuns(c.runs, runId)) markFailed(c, joined, cls, message);
-        // Its hosted box didn't come up, so claude never got the message: the recovery's resume, wherever it runs,
-        // brings it along; and setup, which ran in no box, is due again.
+        // Its hosted box didn't come up, or a machine too busy didn't start claude in time, so claude never got the
+        // message: the recovery's resume, wherever it runs, brings it along; and setup that ran in no box is due again.
         if (text) this.#keepUnsent(c, run, text);
       });
     } catch {}
@@ -2846,6 +2864,7 @@ export class SessionService {
       env: withVariables(agent?.env ?? claude.spawnEnv(spec, mark), given.variables),
       // A binary that isn't there is reported as missing below, not as a scope that failed to start it.
       ...(existsSync(agent?.program ?? this.config.claudeBin) ? { scope: await currentScope() } : {}),
+      ...(this.config.startTimeoutMs !== undefined ? { startTimeoutMs: this.config.startTimeoutMs } : {}),
     };
     // A hosted box that came up but where the session couldn't start (Claude out of its reach, fleetd's host not up in
     // it, the box gone meanwhile): a lead tries once more in a new box after a while; a task's recovery does that.
@@ -2869,7 +2888,7 @@ export class SessionService {
         if (!(error instanceof LaunchError)) console.warn(`${nowIso()} WARN a hosted session didn't start in its box {"sessionId":"${id}","error":${JSON.stringify((error as Error).message)}}`);
         throw new Refusal("runner_unavailable", said, undefined, error instanceof HostedDown || notReady(error) ? "sandbox" : undefined);
       }
-      throw new Refusal("runner_unavailable", `could not start ${agent?.program ?? this.config.claudeBin}: ${(error as Error).message} (cwd ${spec.cwd})`);
+      throw new Refusal("runner_unavailable", `could not start ${agent?.program ?? this.config.claudeBin}: ${(error as Error).message} (cwd ${spec.cwd})`, undefined, error instanceof LaunchError && error.busy ? "busy" : undefined);
     }
     stages.done("session host");
     const paid = paidOf(row, agent?.teamKey);
@@ -4326,8 +4345,10 @@ exec /bin/sh "$@"
       await this.#dispatch(id, { Send: { run_id: runId, text: message, mode } });
       return true;
     } catch (error) {
-      // Setup's note says only that its box didn't come up: the next start's setup says what it did.
-      this.#failRun(id, runId, failureOf(error), (error as Error).message, rebuilt ? `${rebuilt}\n\n${text}` : text);
+      // Setup's note says only that its box didn't come up: the next start's setup says what it did. On a machine too
+      // busy to start claude it did run, and isn't due again.
+      const cls = failureOf(error);
+      this.#failRun(id, runId, cls, (error as Error).message, cls === "busy" ? message : rebuilt ? `${rebuilt}\n\n${text}` : text);
       return false;
     }
   }
@@ -4555,7 +4576,7 @@ exec /bin/sh "$@"
       } catch (error) {
         if (diskFull(error)) return this.#resend(id, runId, REFUSED_RETRY_MS, unread, instead, uncounted);
         this.#retries.delete(runId);
-        this.#failRun(id, runId, failureOf(error), (error as Error).message);
+        this.#failRun(id, runId, failureOf(error), (error as Error).message, unread ? undefined : text);
       }
     };
     this.#retryWaits.set(runId, { sessionId: id, timer: setTimeout(() => void fire(), delayMs), fire: () => void fire() });
@@ -4741,6 +4762,14 @@ exec /bin/sh "$@"
   }
 
   async #stop(id: string, removeWorktree: boolean | "release", why = "stopped", superseded = false): Promise<SessionOutput> {
+    // A launch still under way, its session not made yet: it ends by itself at its next step and never starts an agent,
+    // so the stop is good at once, however long that step takes on a busy machine.
+    const starting = this.#launching.get(id);
+    if (starting && !this.store.session(id)) {
+      starting.stopped = true;
+      starting.result.catch(() => {});
+      return { kind: "done" };
+    }
     const row = this.store.session(id);
     if (!removeWorktree && (!row || row.local.baseRef)) return this.#stopSession(id, false, why, superseded);
     if (!row) throw invalid(`session ${id} not removed: cannot verify its working folder`);
@@ -4835,8 +4864,7 @@ exec /bin/sh "$@"
         this.#cancelPending(c);
       });
     }
-    const live = this.#live.get(id);
-    if (live) {
+    const end = async (live: Live) => {
       live.ending = { kind: "requested", why };
       live.closing = true;
       live.link.send(shutdown(STOP_GRACE_MS));
@@ -4847,7 +4875,10 @@ exec /bin/sh "$@"
         } catch {}
         await Promise.race([live.exited, Bun.sleep(5_000)]);
       }
-    }
+    };
+    const live = this.#live.get(id);
+    const spawning = live ? undefined : this.#spawning.get(id);
+    if (live) await end(live);
     // Clear armed Monitors and close any remaining active runs (e.g. a stopped stale session with no live host).
     if ((row.local.monitors?.length ?? 0) > 0 || (!live && this.store.runs(id).some((r) => isActive(r.status)))) {
       this.update(id, (c) => {
@@ -4857,6 +4888,12 @@ exec /bin/sh "$@"
           this.#cancelPending(c);
         }
       });
+    }
+    // Its claude was still coming up: what it would have been asked ended above, and so does it once it is there.
+    if (spawning) {
+      await Promise.race([spawning.catch(() => {}), Bun.sleep(EXIT_WAIT_MS)]);
+      const up = this.#live.get(id);
+      if (up && !this.store.runs(id).some((r) => isActive(r.status))) await end(up);
     }
     // A task's stop is its end: what its session's tree left running in any of its turns goes now.
     if (row.local.role === "worker") {
