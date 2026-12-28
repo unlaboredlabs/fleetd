@@ -49,7 +49,7 @@ export const KEY_CREATE = "fleetd workspace key create --human --name <device>";
 /** The form a screen opens with. A link only fills it; nothing pairs until the person clicks Connect. */
 export const initialForm = (
   state: HubState,
-  link: { hub?: string | undefined; code?: string | undefined; useKey?: boolean | undefined; another?: boolean | undefined },
+  link: { hub?: string | undefined; code?: string | undefined; useKey?: boolean | undefined; another?: boolean | undefined; add?: boolean | undefined },
 ): Form => {
   const linked = link.hub !== undefined && link.code !== undefined;
   return {
@@ -61,8 +61,9 @@ export const initialForm = (
     busy: false,
     status: linked ? "Check this is your workspace, then connect." : null,
     setupHere: false,
+    // One more workspace: the refusal is of the one on screen, and says nothing of this one.
     error:
-      state.phase === "refused"
+      state.phase === "refused" && link.add !== true
         ? { code: "", message: state.message, fix: "Pair again with a code from `fleetd pair` on the workspace, or use another key." }
         : null,
     notice: state.phase === "unpaired" ? (state.note ?? null) : null,

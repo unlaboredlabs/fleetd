@@ -118,7 +118,7 @@ export const requireChoices = (state: SigninState): readonly RequireChoice[] => 
 export const requireChoice = (r: SigninRequire): RequireChoice["value"] => r ?? "any";
 export const requireOf = (choice: string): SigninRequire => (choice === "google" || choice === "company" ? choice : null);
 
-const anyMethod = "Everyone signs in with Google, GitHub or an emailed code.";
+const anyMethod = "Everyone signs in with Google, GitHub, Apple or an emailed code.";
 const times = (n: number, one: string): string => `${n} ${one}${n === 1 ? "" : "s"}`;
 
 /**
@@ -128,7 +128,7 @@ const times = (n: number, one: string): string => `${n} ${one}${n === 1 ? "" : "
 export const requireLine = (state: SigninState): string =>
   state.require === "company" && state.company !== undefined
     ? `Admins and members sign in through your company only, and again every ${times(state.company.webHours, "hour")} in a browser and every ${times(state.company.deviceDays, "day")} in the apps. Owners can still sign in another way, and the audit log records it.`
-    : `${state.require === "google" ? "Admins and members sign in with their Google account only; any other way is refused." : state.company?.state === "connected" ? "Everyone signs in with Google, GitHub, an emailed code or your company's sign-in." : anyMethod} Owners are let in however they sign in, so nobody gets locked out. A change applies from each person's next sign-in; anyone already signed in stays signed in.`;
+    : `${state.require === "google" ? "Admins and members sign in with their Google account only; any other way is refused." : state.company?.state === "connected" ? "Everyone signs in with Google, GitHub, Apple, an emailed code or your company's sign-in." : anyMethod} Owners are let in however they sign in, so nobody gets locked out. A change applies from each person's next sign-in; anyone already signed in stays signed in.`;
 
 /** The connection as its row says it. Off: where to ask, as fleetd's team switches it on for each workspace. */
 export const companyLine = (state: SigninState, company: SigninCompany, day: (iso: string) => string): string => {

@@ -69,7 +69,15 @@ it("a workspace whose company sign-in is due again: on to it, or put off while t
   await press("Not now");
   expect(actions.renewLater).toHaveBeenCalledWith(team);
   await show({ at: "renew", team, others: false });
-  expect([...document.body.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Continue with your company's sign-in", "Sign out"]);
+  expect([...document.body.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Continue with your company's sign-in", "Sign out", "Sign in another way"]);
+});
+
+it("an owner whose company sign-in is down or isn't theirs signs in another way from where it is asked again", async () => {
+  await show({ at: "renew", team: { id: "t1", name: "Lantern Workshop" }, others: false });
+  expect(document.body.textContent).toContain("Are you an owner?");
+  await press("Sign in another way");
+  expect(actions.signIn).toHaveBeenCalledOnce();
+  expect(actions.renew).not.toHaveBeenCalled();
 });
 
 it("no workspace: Delete account reads what goes, asks for the email typed back, and starts the page over", async () => {

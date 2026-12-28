@@ -4,7 +4,7 @@ import { expect, it, vi } from "vitest";
 import type { CloudState, FinishOutcome, SignInOutcome } from "../../../shared/cloud";
 import type { HubFrame } from "../../../shared/hub";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
-import { DataProvider } from "../../src/data/react";
+import { DataProvider, HubScope, useDataLayer } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { domRoot, settle } from "../dom.test-util";
 import { resetCloud } from "./cloud";
@@ -165,4 +165,47 @@ it("offers two ways in on a Mac too, none of them for its agents", async () => {
   expect(screen()).toBe("onboarding.ways");
   expect(dom.host.textContent).not.toContain("for agents");
   (window.fleetd as { platform: string }).platform = "linux";
+});
+
+const refused = (message = "The workspace refused the key (unauthorized)."): HubFrame => ({ t: "state", state: { phase: "refused", hub: "https://acme.fleetd.dev", message } });
+function Theirs({ codePaired }: { codePaired?: true }) {
+  const layer = useDataLayer();
+  return (
+    <HubScope hub={{ id: layer.hub, label: "Lantern Workshop", layer, cloud: true, ...(codePaired === undefined ? {} : { codePaired }) }}>
+      <OnboardingScreen />
+    </HubScope>
+  );
+}
+
+it("a fleetd cloud workspace that ended this app's sign-in asks to sign in again, not for a pairing code", async () => {
+  await mount(<Theirs />, refused());
+  expect(screen()).toBe("onboarding.again");
+  expect(dom.host.querySelector("h1")?.textContent).toBe("Sign in to Lantern Workshop again");
+  expect(dom.host.textContent).not.toContain("fleetd pair");
+  click("Sign in again");
+  expect(screen()).toBe("onboarding.signin");
+  await act(async () => {
+    cloud.arrive({ ok: false, failure: { code: "refused", message: "The browser came back without signing you in.", fix: "Nothing was changed. Sign in again." } });
+    await new Promise((r) => setTimeout(r, 0));
+  });
+  expect(screen()).toBe("onboarding.again");
+  expect(dom.host.textContent).toContain("The browser came back without signing you in.");
+  click("Sign in again");
+  await act(async () => {
+    cloud.arrive({ ok: true, arrival: { email: "sam@example.com", invitations: [] } });
+    await new Promise((r) => setTimeout(r, 0));
+  });
+  expect(cloud.finish).toHaveBeenCalledWith([]);
+});
+
+it("a refused key still asks for a pairing code where one made it", async () => {
+  await mount(<Theirs codePaired />, refused());
+  expect(screen()).toBe("onboarding");
+  expect(dom.host.textContent).toContain("fleetd pair");
+});
+
+it("a refused key still asks for a pairing code where this build has no fleetd cloud", async () => {
+  cloud.available = false;
+  await mount(<Theirs />, refused());
+  expect(screen()).toBe("onboarding");
 });

@@ -178,6 +178,30 @@ export function Ways({ note, onSignIn, onOwn, onBack }: { note: SignInNote | nul
   );
 }
 
+/** The app's one workspace, fleetd cloud's, ended its sign-in (a company's own sign-in is asked again now and then): signed in again here, with no code to pair with. */
+export function Again({ name, note, onSignIn, onOwn }: { name: string; note: SignInNote | null; onSignIn: () => void; onOwn: () => void }) {
+  return (
+    <Stage id="onboarding.again">
+      <Bot state={note !== null && !note.quiet ? "error" : "idle"} size={64} />
+      <Text as="h1" size="xl" strong className={s.title}>
+        {`Sign in to ${name} again`}
+      </Text>
+      <Text as="p" tone="quiet" className={s.lede}>
+        This app’s sign-in ended. Sign in again to go on where you were.
+      </Text>
+      <div className={s.main}>
+        {note === null ? null : <Note note={note} />}
+        <Button variant="primary" className={s.signIn} onClick={onSignIn}>
+          Sign in again
+        </Button>
+      </div>
+      <Button variant="quiet" className={s.away} onClick={onOwn}>
+        {WAYS.own.name}
+      </Button>
+    </Stage>
+  );
+}
+
 /** The browser has the sign-in page: say so, and offer the page again, its link, or the way back. */
 export function Waiting({ onCancel }: { onCancel: () => void }) {
   const [copied, setCopied] = useState(false);
