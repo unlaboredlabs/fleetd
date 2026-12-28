@@ -208,14 +208,32 @@ test.concurrent("a call that hangs is cut off and tried again, and the releases 
   expect([last > 0, last < lists]).toEqual([true, true]);
 });
 
-test.concurrent("a call GitHub never answers ends the publish after three tries, and nothing is listed that isn't there", async () => {
+test.concurrent("an upload GitHub never answers ends the publish after four tries, and nothing is listed that isn't there", async () => {
   const stuck = await publish("stuck", ["half 99 release upload edge */next-*-fleetd-linux-x64 "]);
   expect(stuck.status).toBe(1);
-  expect(stuck.calls.filter((c) => /^ask release upload edge .*-fleetd-linux-x64 /.test(c))).toHaveLength(3);
+  expect(stuck.calls.filter((c) => /^ask release upload edge .*-fleetd-linux-x64 /.test(c))).toHaveLength(4);
   // Edge still has the file of the build before, whole.
   expect(stuck.releases.edge!["fleetd-linux-x64"]).toBe("the CLI of 0.9.11\n");
   // The build was listed before edge's own copy, and is whole; edge's lists stay the build before's.
   expect(consistent(stuck)).toMatchObject({ release: { build: "0.9.11" }, builds: ["0.9.12", "0.9.11"] });
+});
+
+test.concurrent("an upload GitHub stalls three times running is still published, by a fourth try that outlasts a stall", async () => {
+  const stalled = await publish("stalled", ["half 3 release upload edge */next-*-fleetd-linux-x64 "]);
+  expect([stalled.status, consistent(stalled).builds]).toEqual([0, ["0.9.12", "0.9.11"]]);
+  expect(stalled.releases.edge!["fleetd-linux-x64"]).toBe("the CLI of 0.9.12\n");
+  // The limit of each try of a call that is always cut off, as net.sh asks `timeout` for it.
+  const limits = async (call: string, env: Record<string, string> = {}) => {
+    const script = `. "${ROOT}/.github/release/net.sh"; timeout() { echo "$3" >&3; return 124; }; ${call} 3>&1 2>/dev/null; echo "ended $?"`;
+    const run = Bun.spawn(["bash", "-c", script], { env: { PATH: process.env.PATH ?? "/usr/bin:/bin", ...env }, stdout: "pipe", stderr: "ignore" });
+    return (await new Response(run.stdout).text()).trim().split("\n");
+  };
+  const upload = "gh release upload edge ./file --clobber";
+  expect(await limits(upload)).toEqual(["30", "30", "30", "100", "ended 124"]);
+  // A caller's shorter limit holds for every try, and no try goes past the time a publish has left.
+  expect(await limits(upload, { NET_TRY: "20" })).toEqual(["20", "20", "20", "20", "ended 124"]);
+  expect(Number((await limits(upload, { NET_BUDGET: "60" }))[3])).toBeLessThanOrEqual(60);
+  expect(await limits("gh release download edge -p file")).toEqual(["45", "45", "45", "ended 124"]);
 });
 
 test.concurrent("a publish that can't read what the build before holds puts nothing up: it is no first build", async () => {
@@ -225,7 +243,7 @@ test.concurrent("a publish that can't read what the build before holds puts noth
   expect(existsSync(join(blind.dir, "releases/build-0.9.12"))).toBe(false);
 });
 
-test.concurrent("default cut-offs cut hung uploads at <= 45 s (<= 20 s for small files and reads) so 3 hangs fit in one publish", async () => {
+test.concurrent("default cut-offs cut hung uploads at <= 30 s (<= 20 s for small files and reads) so 3 hangs fit in one publish", async () => {
   const dir = join(home.dir, "default-limits");
   const releases = join(dir, "releases");
   for (const d of ["bin", "dist", "home", "releases/edge"]) mkdirSync(join(dir, d), { recursive: true });
@@ -308,11 +326,11 @@ exit "$rc"
   expect(largeCuts).toHaveLength(3);
   expect(smallCuts).toHaveLength(1);
   expect(viewLimits.length).toBeGreaterThan(0);
-  for (const s of largeCuts) expect(s).toBeLessThanOrEqual(45);
+  for (const s of largeCuts) expect(s).toBeLessThanOrEqual(30);
   for (const s of [...smallCuts, ...viewLimits]) expect(s).toBeLessThanOrEqual(20);
   // Three hung large uploads plus a clean publish (~162 s) stay well under NET_BUDGET (360 s); at 90 s each it was 432 s.
   const threeHangSeconds = largeCuts.reduce((a, b) => a + b, 0);
-  expect(threeHangSeconds).toBeLessThanOrEqual(135);
+  expect(threeHangSeconds).toBeLessThanOrEqual(90);
   expect(162 + threeHangSeconds).toBeLessThan(360);
   const held = Object.fromEntries(readdirSync(releases).map((tag) => [tag, Object.fromEntries(readdirSync(join(releases, tag)).map((f) => [f, readFileSync(join(releases, tag, f), "latin1")]))]));
   expect(consistent({ status: ran.exitCode, log: ran.log, releases: held, calls: [], dir }).builds).toEqual(["0.9.12", "0.9.11"]);
