@@ -72,7 +72,7 @@ import { followEarlyEnd } from "./follow.ts";
 import { replayLater, waitingForReply } from "./recovery.ts";
 import { leadOf } from "./leads.ts";
 import { folderHeads, folderPaths } from "./folder_copies.ts";
-import { ensureOnOwnMachine } from "./folders.ts";
+import { earlierFolders, ensureOnOwnMachine } from "./folders.ts";
 import { connectModel, hostedNoModel, noModelOn, switchOnModel } from "./no_model.ts";
 import { HomeWait, pickForNewLead, stickyTarget } from "./place.ts";
 import { type LeadProfile, ports } from "./ports.ts";
@@ -254,8 +254,20 @@ async function roleOf(tx: Tx, r: ProjectRef, project: ProjectSummary, on = r.mac
   return { link, manual, ownWork: manual && (project.repos ?? []).length === 0 };
 }
 
-/** The bot's repos as its lead on `on` is told them. */
-const reposTold = async (tx: Tx, r: ProjectRef, project: ProjectSummary, on: string) => reposBlock(r, await reposOn(tx, r, project.repos ?? [], on));
+/** The bot's repos as its lead on `on` is told them, with the folders there that another took the place of. */
+async function reposTold(tx: Tx, r: ProjectRef, project: ProjectSummary, on: string): Promise<string | undefined> {
+  const list = await reposOn(tx, r, project.repos ?? [], on);
+  const block = reposBlock(r, list);
+  if (block === undefined) return undefined;
+  const earlier: string[] = [];
+  for (const repo of list) {
+    if (repo.repoKey !== undefined || repo.checkout.projectId === r.projectId) continue;
+    for (const path of await earlierFolders(tx, repo.checkout.projectId, on)) {
+      earlier.push(`\`${repo.name}\` has an earlier folder at ${path}, left as it was when newer work came from another computer. What was changed or committed only there isn't in its folder above: look there before you call work of this repo lost.`);
+    }
+  }
+  return [block, ...earlier].join("\n\n");
+}
 
 /** What a lead's start hangs on besides the digest: its role, its bot's repos, usage tags and the
  * model its agents are pinned to (`agentsPin`). */
@@ -522,12 +534,12 @@ async function launchNow(service: Service, team: string, r: ProjectRef, sessionG
   const { project, existing, on, away, at, set, idleSince, manual, ownWork, leadProfile, person, account, start, personal, usageTags, mcp, asking } = prepared;
   const launched = launchedOf(leadProfile);
   // Ensure the bot's workspace and node project registration exist on an own machine before launching: on its original
-  // one only the Git history kept while it worked elsewhere.
+  // one only what was kept while it worked elsewhere.
   if (on !== RUNNER_ID && elsewhere === undefined) {
     await ensureOnOwnMachine(service, team, r, on);
     // Only now is it known where its repos are there.
     const { repos } = prepared;
-    const told = repos === undefined || on === r.machineId ? repos : await db.transaction(team, (tx) => reposTold(tx, r, project, on));
+    const told = repos && (await db.transaction(team, async (tx) => reposTold(tx, r, (await sources.project(tx, r)) ?? project, on)));
     if (repos !== undefined && told !== undefined) start.first = start.first.replace(repos, () => told);
   }
   // No transaction is open while the machine starts the session.

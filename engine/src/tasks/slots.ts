@@ -95,6 +95,11 @@ const PICKED: Record<AgentsOn, string> = { own_only: "ours_only", own_first: "ou
 
 const localCheckout = (spill: boolean, place: string | null | undefined) => !spill || !place || !isProvider(place);
 
+/** The machine whose place the task's agent takes when it runs on `on`: its bot's, also for one that spilled onto fleetd's
+ * computers. With none of those, a bot whose own computer was removed has none, and its agents count where they run. */
+export const countsOn = (task: Pick<Task, "projectRef">, on: string): string =>
+  task.projectRef.machineId === RUNNER_ID && !computersAt.filled() ? on : task.projectRef.machineId;
+
 type Continuation = Pick<Claim, "holder" | "projectRef" | "priority"> & { thread: ThreadRef; hostable: boolean };
 
 /** `own`: the task being placed. The slot already taken for it (`homeSlot`) is its own try's, never one before it. */
@@ -104,10 +109,11 @@ async function load(tx: Tx, nowMs: number, resume?: Continuation, own?: string):
     tx<{ value: string }[]>`select value from slot_settings where key = 'cap'`,
     tx<{ machine_id: string; project_id: string; share: string }[]>`select machine_id, project_id, share from slot_shares order by machine_id, project_id`,
     tx<MachineRow[]>`select machine_id, name, auto, why, max_agents, disk_room, sandboxes, places, places_ms, trouble from slot_machine_caps order by machine_id`,
-    // With no fleetd's computers, one of a bot whose own computer was removed runs where its lead does
-    // (../leads/runs_on.ts `worksIn`).
+    // `countsOn`: where its agent's thread is, or, before it has one, where the bot's lead is (../leads/runs_on.ts `worksIn`).
     tx<ClaimRow[]>`select holder, machine_id, project_id, priority, thread_id, state, order_n, granted_ms, place, hostable, size, provider,
-      (select l.thread_machine from leads l where ${!computersAt.filled()} and c.machine_id = ${RUNNER_ID} and l.machine_id = c.machine_id and l.project_id = c.project_id) as run_machine
+      case when ${!computersAt.filled()} and c.machine_id = ${RUNNER_ID} then coalesce(
+        (select t.data #>> '{threadRef,machineId}' from tasks t where c.holder = 'T' || t.n and t.thread_id = c.thread_id),
+        (select l.thread_machine from leads l where l.machine_id = c.machine_id and l.project_id = c.project_id)) end as run_machine
       from slot_claims c order by order_n`,
     // The hosted runner takes no roles or max of its own (src/machines/roles.ts, ./cap.ts): one set before is not read.
     tx<{ machine_id: string }[]>`select machine_id from machine_roles where agents = 0 and machine_id <> ${RUNNER_ID}`,

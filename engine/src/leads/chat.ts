@@ -353,7 +353,7 @@ export async function deliverHeld(service: Service, team: string, d: MessageData
             on conflict (team_id, bot_machine_id, bot_project_id, run_machine_id, repo_name) do nothing`,
         );
       } else {
-        await ensureOnOwnMachine(service, team, r, placeOn).catch((error: unknown) =>
+        await ensureOnOwnMachine(service, team, r, placeOn, { ownOnly: true }).catch((error: unknown) =>
           console.warn(`chat: ${team}: target setup on ${placeOn} before placing attachments of ${r.projectId} failed: ${failure(error)}`),
         );
       }

@@ -80,7 +80,7 @@ import { answerLater } from "./helper_answer.ts";
 import type { MonitorWake, Told } from "./resume.ts";
 import { SIGNED_OUT } from "./signed_out.ts";
 import { thread } from "./executor/store.ts";
-import { change, HOSTED } from "./slots.ts";
+import { change, countsOn, HOSTED } from "./slots.ts";
 import { type HeldSteer, steers } from "./steers.ts";
 
 /** How long after its instance last kept a start's lease another instance may start the task again. */
@@ -441,7 +441,7 @@ export async function resumed(tx: Tx, clock: Clock, task: Task, monitor?: Monito
   }
   // From here the slot follows the thread, known where the task's claim is (its bot's machine, ./slots.ts).
   await change(tx, clock, (board) => {
-    board.bind(task.taskId, task.projectRef.machineId, thread.threadId);
+    board.bind(task.taskId, countsOn(task, thread.machineId), thread.threadId);
     return [undefined, false];
   });
   await write(tx, next);
@@ -774,7 +774,7 @@ export function tasks(
       const requested = task.placement === "hosted" && !thread;
       const guard = only ? { holder: taskId, text: "its work is on fleetd's computers" } : requested ? { holder: taskId, text: "the lead requested fleetd's computers" } : paused && { holder: taskId, text: paused.text };
       const priority = task.kind === "review" ? "review" : "work";
-      const continuing = thread && !fresh && !rebuild && (only || thread.machineId === task.projectRef.machineId)
+      const continuing = thread && !fresh && !rebuild && (only || thread.machineId === countsOn(task, thread.machineId))
         ? { holder: taskId, projectRef: task.projectRef, priority, thread, hostable } as const : undefined;
       const size = row?.requested_size ?? task.size ?? "2/4";
       let hosted = false;
@@ -940,7 +940,7 @@ export function tasks(
       }
       // From here the slot follows the thread.
       await change(tx, clock, (board) => {
-        board.bind(taskId, reservedTask.projectRef.machineId, started.threadId);
+        board.bind(taskId, countsOn(reservedTask, started.machineId ?? reserved.machine), started.threadId);
         return [undefined, false];
       });
       await write(tx, running);
