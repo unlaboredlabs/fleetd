@@ -75,14 +75,17 @@ for await (const raw of console) {
     note(params.prompt[0].text);
     const db = new Database(path);
     db.run("PRAGMA journal_mode = WAL");
-    db.run("CREATE TABLE IF NOT EXISTS steps (step_type INTEGER, status INTEGER, step_payload BLOB, label TEXT)");
-    db.query("INSERT INTO steps VALUES (15, 3, ?, ?)").run(Buffer.from("call-1"), "private-value");
+    db.run("CREATE TABLE IF NOT EXISTS steps (step_type INTEGER, status INTEGER, step_payload BLOB, label TEXT, task_details BLOB)");
+    db.query("INSERT INTO steps VALUES (15, 3, ?, ?, NULL)").run(Buffer.from("call-1"), "private-value");
+    const status = ({ stopped: 6, failed: 7, background: 2 } as Record<string, number>)[params.prompt[0].text] ?? 3;
+    const pending = db.query("INSERT INTO steps VALUES (132, 2, ?, 'running', NULL)").run(Buffer.from("call-1"));
     const response = fetch("http://localhost/g/v1beta/models/gemini-4-neon:streamGenerateContent?a=1", {
       unix: door, method: "POST", headers: { "x-goog-api-key": process.env.GEMINI_API_KEY!, authorization: "drop", "x-api-key": "drop" },
       body: JSON.stringify({ contents: [{ parts: [{ functionResponse: { id: "call-1" } }] }] }),
     });
     await Bun.sleep(100);
-    db.query("INSERT INTO steps VALUES (132, 3, ?, ?)").run(Buffer.from("call-1:private-value:ok"), "done");
+    db.query("UPDATE steps SET status = ?, step_payload = ?, task_details = ? WHERE rowid = ?")
+      .run(status, Buffer.from("call-1:private-value:ok"), status === 2 ? Buffer.from("task") : null, pending.lastInsertRowid);
     const answer = await response;
     await answer.body?.cancel();
     db.close();

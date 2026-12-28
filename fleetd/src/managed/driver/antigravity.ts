@@ -135,7 +135,11 @@ async function snapshot(source: string, dir: string, ids: string[], mask: (text:
       db.run("PRAGMA trusted_schema = OFF");
       // 1.6.4 stores the call id in both the model's step (15) and the tool's result.
       // Neither a user prompt (14) nor the model asking for a tool proves its result is saved.
-      const result = db.query("SELECT 1 FROM steps WHERE step_type NOT IN (14, 15) AND status IN (3,4) AND instr(step_payload, ?) > 0");
+      // Cancelled (6) and failed (7) are final too. A running tool (2) has a saved
+      // background reply only once Antigravity has written its task details.
+      const result = db.query(`SELECT 1 FROM steps WHERE step_type NOT IN (14, 15)
+        AND (status IN (3, 4, 6, 7) OR (status = 2 AND length(task_details) > 0))
+        AND instr(step_payload, ?) > 0`);
       if (ids.some(id => !result.get(id))) return;
       db.run("PRAGMA journal_mode = DELETE");
       db.transaction(() => scrub(db, mask, maskBytes))();

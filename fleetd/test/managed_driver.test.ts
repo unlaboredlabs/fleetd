@@ -613,6 +613,15 @@ test("Antigravity saves the masked WAL result before the model, then resumes wit
   expect(next.seen()).toContain(service.notice + "\n\ncontinue");
 });
 
+for (const outcome of ["failed", "stopped", "background"]) {
+  test(`Antigravity waits for the saved ${outcome} reply and lets the model continue`, async () => {
+    const f = await fixture("antigravity");
+    f.send(outcome);
+    await until(() => f.service.order.includes("turn ended"));
+    expect(f.service.order).toEqual(["hello", "gate", "talk", "model", "gate", "talk", "turn ended"]);
+  });
+}
+
 test("managed Antigravity refuses account sign-in before writing any program file", () => {
   expect(() => programs.antigravity.prepare({
     cwd: "/work", sessionId: "id", program: "antigravity", args: ["acp"], transcript: "",
