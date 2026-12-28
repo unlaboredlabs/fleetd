@@ -160,25 +160,8 @@ export async function servingPort(stdout: ReadableStream<Uint8Array>): Promise<n
   }
 }
 
-/**
- * Ends the daemon `pid` once this process is gone, whether it stopped it or was killed: a watcher of its own, detached
- * as the daemon is, so the kill of a timed-out test's children doesn't reach it, waits for this process's pid to go
- * and then stops the daemon, only if that pid's command line still names `marker` (the daemon's own config, in a
- * folder this run made), and removes that folder. It never stops a daemon while this process lives, and never one
- * by its name.
- */
-export function endsWithMe(pid: number, marker: string): void {
-  const watch = [
-    'parent=$1; daemon=$2; marker=$3',
-    'while kill -0 "$parent" 2>/dev/null; do sleep 0.5; done',
-    'case "$(ps -o args= -p "$daemon" 2>/dev/null)" in *"$marker"*) kill "$daemon"; rm -rf "$(dirname "$marker")";; esac',
-  ].join("\n");
-  const started = Bun.spawnSync(["sh", "-c", `(${watch}) </dev/null >/dev/null 2>&1 &`, "watch", String(process.pid), String(pid), marker], { env: testEnv() });
-  if (started.exitCode !== 0) throw new Error("the pooler's watcher didn't start");
-}
-
 async function pooler(binary: string, postgres: URL, password: string): Promise<{ port: number; stop(): Promise<void> }> {
-  const dir = mkdtempSync(join(tmpdir(), "fleetd-engine-pooler-"));
+  const dir = mkdtempSync(join(process.env.TEST_POOLERS ?? tmpdir(), "fleetd-engine-pooler-"));
   const port = await freePort();
   writeFileSync(join(dir, "users.txt"), `"${SERVICE_ROLE}" "${password}"\n`);
   chmodSync(join(dir, "users.txt"), 0o600);
@@ -204,8 +187,8 @@ async function pooler(binary: string, postgres: URL, password: string): Promise<
   );
   // Started as a daemon (-d): bun test kills every child process still running when a test times out, and the
   // pooler is the whole file's, not the test's. As a daemon it is no child of this process, and a test that times
-  // out leaves it to the tests after it. It is stopped by its pid, and ends with this process if this process ends
-  // without stopping it (`endsWithMe`).
+  // out leaves it to the tests after it. It is stopped by its pid; one its process left is stopped as the run ends, by
+  // the pid file in its folder (scripts/testdb.ts `watch`).
   const starter: Subprocess = Bun.spawn([binary, "-d", join(dir, "pgbouncer.ini")], { env: testEnv(), stdout: "ignore", stderr: "ignore" });
   if ((await starter.exited) !== 0) throw new Error("pgbouncer didn't start");
   // The daemon writes its pid once it has left the process that started it.
@@ -215,7 +198,6 @@ async function pooler(binary: string, postgres: URL, password: string): Promise<
     pid = existsSync(join(dir, "pgbouncer.pid")) ? Number(readFileSync(join(dir, "pgbouncer.pid"), "utf8").trim()) || 0 : 0;
     if (pid === 0) await Bun.sleep(50);
   }
-  endsWithMe(pid, join(dir, "pgbouncer.ini"));
   const running = () => {
     try {
       process.kill(pid, 0);

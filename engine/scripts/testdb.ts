@@ -19,7 +19,8 @@
 // watcher it started stops the server it left, and the next run removes the files. Only the server this script
 // started is ever stopped, by the pid in its own data directory.
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Build, build as pinned, postgres as program } from "../src/self_hosted/postgres_program.ts";
 import { testEnv } from "../test/env.ts";
@@ -96,21 +97,45 @@ function claim(): void {
   writeFileSync(owner, `${process.pid}\n`);
 }
 
-/** Stops the server when this process is gone, if it is still the one on `data`. It never removes a file. */
-function watch(pid: number): void {
-  const script = [
-    'parent=$1; server=$2; data=$3',
-    'while kill -0 "$parent" 2>/dev/null; do sleep 1; done',
-    'case "$(ps -o args= -p "$server" 2>/dev/null)" in *"$data"*) kill -QUIT "$server";; esac',
-  ].join("\n");
-  // Detached into its own process group so a process-group SIGKILL (e.g. killing a background job) still stops Postgres.
-  Bun.spawn(["sh", "-c", script, "watch", String(process.pid), String(pid), data], {
-    env: testEnv(),
-    stdin: "ignore",
-    stdout: "ignore",
-    stderr: "ignore",
-    detached: true,
-  }).unref();
+/**
+ * Stops the poolers whose folders are in $1 (test/harness.ts `pooler`), each only while the pid in its folder is still
+ * the process started on the config beside it.
+ */
+const STOP_POOLERS = `for file in "$1"/*/pgbouncer.pid; do
+  [ -f "$file" ] || continue
+  pid=$(cat "$file")
+  case "$(ps -o args= -p "$pid" 2>/dev/null)" in *"\${file%.pid}.ini"*) kill "$pid";; esac
+done`;
+
+/**
+ * The run's one watcher: when this process is gone, killed outright too, it stops `server`, if that
+ * is still the one on its data, and every pooler left in `poolers`, and removes that folder. It waits on a named pipe only
+ * this process holds open, so the system wakes it and until then it does nothing. The function returned lets it go once
+ * all is stopped.
+ */
+export function watch(poolers: string, server?: { pid: number; data: string }): () => void {
+  const pipe = join(poolers, "ends");
+  if (Bun.spawnSync(["mkfifo", pipe], { env: testEnv() }).exitCode !== 0) throw new Error(`couldn't make ${pipe}`);
+  const held = openSync(pipe, "r+");
+  // A second look for a pooler that was just starting.
+  const script = `read -r _
+case "$(ps -o args= -p "$2" 2>/dev/null)" in *"$3"*) kill -QUIT "$2";; esac
+${STOP_POOLERS}
+sleep 2
+${STOP_POOLERS}
+rm -rf "$1"`;
+  // A process group of its own, so a kill of the run's whole group (a background job's) leaves it; and no child of this
+  // process, as bun test kills its children when a test times out.
+  const started = Bun.spawnSync(["sh", "-c", `exec 3<"$1/ends"; (${script}) <&3 3<&- >/dev/null 2>&1 &`, "watch", poolers, String(server?.pid ?? 0), server?.data ?? ""], { env: testEnv(), detached: true });
+  if (started.exitCode !== 0) throw new Error("the test run's watcher didn't start");
+  return () => closeSync(held);
+}
+
+/** Where a run on a database of the caller's own (TEST_DATABASE_URL) keeps its poolers, watched as `up` watches its. */
+export function watchedPoolers(): Record<string, string> {
+  const poolers = mkdtempSync(join(tmpdir(), "fleetd-poolers-"));
+  watch(poolers);
+  return { TEST_POOLERS: poolers };
 }
 
 /** The locale CI's Postgres runs in (the postgres:18 image's LANG). */
@@ -155,7 +180,7 @@ function stopServer(pid: number): void {
 }
 
 export type Testdb = {
-  /** What a command run on it needs: TEST_DATABASE_URL, TMPDIR in `.testdb/`, and TEST_PGBOUNCER when there is one. */
+  /** What a command run on it needs: TEST_DATABASE_URL, TMPDIR and TEST_POOLERS in `.testdb/`, and TEST_PGBOUNCER when there is one. */
   env: Record<string, string>;
   /** Stops the server and removes `.testdb/`; once is enough, a second call does nothing. */
   stop(): void;
@@ -173,27 +198,44 @@ export async function up(): Promise<Testdb> {
     fail((error as Error).message);
   }
   claim();
+  // A name of its own: the watcher of a run killed here a moment ago still removes that run's.
+  const poolers = mkdtempSync(join(dir, "poolers-"));
   const password = randomBytes(24).toString("hex");
   let pid = 0;
+  let letGo = () => {};
   const stop = () => {
     if (pid) stopServer(pid);
     pid = 0;
+    // A test process that crashed left its own.
+    Bun.spawnSync(["sh", "-c", STOP_POOLERS, "stop", poolers], { env: testEnv() });
     rmSync(dir, { recursive: true, force: true });
+    letGo();
+    letGo = () => {};
   };
   try {
     const started = startServer(bin, password);
     pid = started.pid;
-    watch(pid);
+    letGo = watch(poolers, { pid, data });
     const bouncer = pgbouncer();
     say(`postgres ${started.version} on 127.0.0.1:${started.port}${bouncer ? `, pgbouncer ${bouncer}` : ""}`);
     if (!bouncer) say("no pgbouncer on PATH: the tests run without a pooler (CI runs them through one)");
-    const env: Record<string, string> = { TEST_DATABASE_URL: `postgres://postgres:${password}@127.0.0.1:${started.port}/postgres`, TMPDIR: join(dir, "tmp") };
+    const env: Record<string, string> = { TEST_DATABASE_URL: `postgres://postgres:${password}@127.0.0.1:${started.port}/postgres`, TMPDIR: join(dir, "tmp"), TEST_POOLERS: poolers };
     if (bouncer) env.TEST_PGBOUNCER = bouncer;
     return { env, stop };
   } catch (error) {
     stop();
     throw error;
   }
+}
+
+/** How many of the test files here `command` runs, when it is a test run: those its arguments name, or all of them. */
+export function testFiles(command: string[]): number {
+  const at = command.findIndex((arg) => arg === "test");
+  if (at === -1) return 0;
+  const names = command.slice(at + 1).filter((arg, i, all) => !/^-|^\d+$/.test(arg) && !/^(-t|--test-name-pattern)$/.test(all[i - 1] ?? ""));
+  const files = [...new Bun.Glob("test/**/*.test.ts").scanSync(root)];
+  const named = files.filter((file) => names.some((name) => file.includes(name.replace(`${root}/`, "").replace(/^\.\//, ""))));
+  return (named.length > 0 ? named : files).length;
 }
 
 if (import.meta.main) {
@@ -206,6 +248,11 @@ if (import.meta.main) {
     for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => child.kill(signal));
     process.exit(await child.exited);
   }
+
+  // A run of more than two files takes one of the machine's places for heavy runs first, as many at once overload it: it
+  // becomes that command, which starts it again once a place is free. One or two files go at once.
+  const queue = process.env.FLEETD_HEAVY_SLOT === undefined && Bun.which("fleetd-heavy");
+  if (queue && testFiles(command) > 2) process.execve?.(queue, [queue, process.execPath, import.meta.path, ...args], process.env as Record<string, string>);
 
   let db: Testdb | undefined;
   let child: ReturnType<typeof Bun.spawn> | undefined;

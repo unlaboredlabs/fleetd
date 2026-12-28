@@ -33,7 +33,8 @@ ENGINE_TEAMS=1 bun scripts/testdb.ts -- bun test --parallel=2 --timeout=20000   
 ```
 
 `scripts/testdb.ts` fetches a Postgres 18 once per machine and runs a throwaway server for the command. Install
-`pgbouncer` too: without it the tests connect straight to the server. CI's `fleetd engine` job runs all of this.
+`pgbouncer` too: without it the tests connect straight to the server. On a fleetd machine a `bun test` of more than
+two files waits its turn for one of its heavy-run slots (`fleetd-heavy`). CI's `fleetd engine` job runs all of this.
 
 ## Contributing
 
