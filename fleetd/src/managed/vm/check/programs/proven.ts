@@ -8,6 +8,9 @@
 //  - a row with something missing: it works on our own repositories only;
 //  - a row with nothing missing: on any.
 // A new program is a row here and a row in ./rows.ts.
+//
+// A row counts from a green run of the check on main: nothing reaches our cloud before its pin of this repository
+// moves, and the pin waits for that run.
 
 /**
  * The web door's tests. A program without a web door has nothing they could try: ./run.ts shows instead that its

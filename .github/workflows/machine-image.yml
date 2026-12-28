@@ -51,6 +51,10 @@ on:
       - fleetd/src/node/runner/codex_release.ts
       - fleetd/src/node/runner/codex_install.ts
       - fleetd/src/node/runner/codex_spec.ts
+      # What Codex is started without (its hooks and plugins among them), and what sends it its settings.
+      - app/desktop/src/shared/toolOptions.ts
+      - fleetd/src/shared/tool_options.ts
+      - fleetd/src/node/runner/host/codex.ts
       - fleetd/src/sandbox/providers/recipe.ts
       # The test of the server's walls.
       - fleetd/test/managed_net.test.ts
@@ -70,6 +74,10 @@ on:
       - fleetd/src/node/runner/codex_release.ts
       - fleetd/src/node/runner/codex_install.ts
       - fleetd/src/node/runner/codex_spec.ts
+      # What Codex is started without (its hooks and plugins among them), and what sends it its settings.
+      - app/desktop/src/shared/toolOptions.ts
+      - fleetd/src/shared/tool_options.ts
+      - fleetd/src/node/runner/host/codex.ts
       - fleetd/src/sandbox/providers/recipe.ts
       - fleetd/test/managed_net.test.ts
       - fleetd/test/managed_net_main.ts
