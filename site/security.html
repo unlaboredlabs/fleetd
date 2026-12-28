@@ -66,7 +66,7 @@
   </nav>
   <article class="doc" aria-labelledby="h">
     <h1 id="h">Security</h1>
-    <p class="when">Updated November 28, 2026</p>
+    <p class="when">Updated December 28, 2026</p>
     <p>How fleetd cloud (app.fleetd.dev) is run and what protects your workspace: where it runs, how your data is encrypted, what fleetd’s staff can see, what agents can reach, and what we do when something goes wrong. If you run fleetd yourself, read <a href="/docs/security">Security in the docs</a> instead: your workspace then runs on your own machines and none of this applies.</p>
 
     <ul class="facts">
@@ -116,7 +116,7 @@
       <li>A restore drill puts the newest copy into an empty database and fails unless every table holds every row and workspaces are still kept apart. It ran on the real backups on November 26, 2026, and passed.</li>
       <li>At worst, a full loss of the database host would lose up to a day of changes.</li>
       <li>The copies are in the same Cloudflare account as the originals. Losing that account would leave only the database provider’s own backups.</li>
-      <li>The backup and the drill run on Blacksmith’s CI runners, started by GitHub Actions, so a copy of the database passes through a runner while the job runs.</li>
+      <li>The backup and the drill run on Jog’s CI runners, started by GitHub Actions, so a copy of the database passes through a runner while the job runs.</li>
     </ul>
 
     <h2 id="staff">What fleetd’s staff can see</h2>
