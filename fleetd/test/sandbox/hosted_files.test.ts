@@ -329,7 +329,7 @@ exec "${Bun.which("cp")}" "$@"`, { mode: 0o755 });
   expect(sh(cwd, "cat active zz")).toBe("AAAA\nsteady");
 });
 
-test.each(["replacement", "deletion"])("the last copy handles a build's final %s", async (change) => {
+test.each(["replacement", "deletion", "recreation"])("the last copy handles a build's final %s", async (change) => {
   const cwd = join(tmp, change);
   const root = join(tmp, `box-${change}`);
   const bin = join(tmp, `${change}-bin`);
@@ -341,27 +341,35 @@ test.each(["replacement", "deletion"])("the last copy handles a build's final %s
   sh(there, `set -e
     echo initial > active && echo steady > zz
     echo 'zz filter=build' > .git/info/attributes
-    git config filter.build.clean 'echo first > active; cat'`);
+    git config filter.build.clean 'if mkdir .git/once 2>/dev/null; then echo first > active; fi; cat'`);
   const replacement = Buffer.alloc(3 * 1024 * 1024, 65);
   writeFileSync(join(there, ".git/ready"), replacement, { mode: 0o755 });
   mkdirSync(bin);
   // Replace the file between the two real copies on every try. The build
-  // installs its executable or removes the file on the last one and stops.
+  // can put the file back after the last cp has already missed it.
   writeFileSync(join(bin, "cp"), `#!/bin/sh
 set -e
-"${Bun.which("cp")}" "$@"
+"${Bun.which("cp")}" "$@" || {
+  status=$?
+  if [ "${change}" = recreation ]; then mv .git/ready active; fi
+  exit "$status"
+}
 case "$2:$3" in
   ./active:*/file)
     i=0
     if [ -f .git/i ]; then i=$(cat .git/i); fi
     echo $((i+1)) > .git/i
-    if [ "$i" = 19 ]; then ${change === "deletion" ? "rm active" : "mv .git/ready active"}
+    if [ "$i" = 19 ]; then ${change === "replacement" ? "mv .git/ready active" : "rm active"}
     else echo "rewrite $i" > .git/next && mv .git/next active; fi;;
 esac`, { mode: 0o755 });
   await syncOut(local, { ...opts, base, env: { ...ENV, PATH: `${bin}:${ENV.PATH}` } });
   expect(sh(cwd, "cat zz")).toBe("steady");
   if (change === "deletion") expect(existsSync(join(cwd, "active"))).toBe(false);
   else {
+    if (change === "recreation") {
+      expect(sh(cwd, "test ! -x active && cat active")).toBe("rewrite 18");
+      await syncOut(local, { ...opts, base });
+    }
     expect(readFileSync(join(cwd, "active")).equals(replacement)).toBe(true);
     sh(cwd, "test -x active");
   }
