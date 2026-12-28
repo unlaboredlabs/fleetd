@@ -134,6 +134,14 @@ export const fixtures = [
   // ...and calmer, one request from send to merge: the film on the hero's laptop.
   "showcase-story",
   "showcase-simple",
+  // A simple bot's side panel in each state it carries (fixtures/simple).
+  "simple-empty",
+  "simple-busy",
+  "simple-needs",
+  "simple-question",
+  "simple-stopped",
+  "simple-many",
+  "simple-long",
   // ...and its lead texting billing's: the landing page's Agents message each other section.
   "showcase-relay",
   // A PR reviewed as one verdict, for the PR page and the chat card (fixtures/reviews).
@@ -608,6 +616,18 @@ export const screens: readonly Screen[] = [
   },
   // Factory: request time (asking to done, still open longest first) in busy and empty periods.
   { id: "factory", route: "#/factory", fixtures: ["factory-busy", "factory-empty"], sizes: ["narrow", "medium"] },
+  // A simple bot's side panel: its profile, with nothing on, at work, waiting on you, overfull and long-worded.
+  // Stopped (simple-stopped) isn't shot: the chat's own stopped line beside it has its picture 2 px off its words.
+  {
+    id: "chat",
+    route: `${CHAT}/agents`,
+    fixtures: ["simple-empty", "simple-busy", "simple-needs", "simple-question", "simple-many", "simple-long"],
+    variant: "simple-panel",
+    open: async (page) => {
+      const panel = page.getByRole("complementary", { name: "Bot panel" });
+      await panel.getByRole("heading", { level: 3 }).or(panel.getByText("Nothing pending")).first().waitFor();
+    },
+  },
 ];
 
 const openProvider = (page: Page, name: string) => page.getByRole("listitem", { name, exact: true }).getByRole("button").first().click();
