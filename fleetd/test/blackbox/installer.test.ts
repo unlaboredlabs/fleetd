@@ -65,6 +65,29 @@ function release() {
   return { dir, assets, home: join(dir, "home"), sh, fleetdArgs };
 }
 
+test("a copied build brings this platform's database along and checks it before replacing either file", async () => {
+  const r = release();
+  const archive = `postgres-18.7-${process.platform}-${process.arch}.tar.gz`;
+  const bin = join(r.home, ".fleetd/bin");
+  const install = () => r.sh(`PATH=${r.dir}:$PATH FLEETD_BASE_URL=${r.assets} sh "$INSTALLER" --no-app --no-init`);
+  script(join(r.dir, "sleep"), "");
+  const build = (cli: string, database: string) => {
+    writeFileSync(join(r.assets, "fleetd"), cli);
+    writeFileSync(join(r.assets, archive), database);
+    writeFileSync(join(r.assets, "SHA256SUMS"), `${sha256(cli)}  fleetd\n${sha256(database)}  ${archive}\n`);
+  };
+  build(STUB, "first");
+  const ok = await install();
+  expect(ok.code, ok.stderr).toBe(0);
+  build(STUB + "# next", "second");
+  writeFileSync(join(r.assets, archive), "damaged");
+  expect((await install()).stderr).toContain(`checksum mismatch for ${archive}`);
+  expect(readFileSync(join(bin, "fleetd"), "utf8")).toBe(STUB);
+  expect(readFileSync(join(bin, archive), "utf8")).toBe("first");
+  writeFileSync(join(r.assets, "SHA256SUMS"), `${sha256(STUB)}  fleetd\n`);
+  expect((await install()).code).toBe(1);
+});
+
 // A release going up replaces its assets before its SHA256SUMS: a mismatch reads the sums again before refusing, so an
 // install in that window gets the new build; a mismatch that stays is still refused, with nothing installed.
 test("a release going up mid-install is read again, and a wrong sum still refused", async () => {

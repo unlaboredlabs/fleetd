@@ -9,6 +9,7 @@ import type { Deps } from "../../src/github/app.ts";
 import { githubArea } from "../../src/github/area.ts";
 import { forRepo } from "../../src/github/index.ts";
 import type { Instance } from "../../src/instance.ts";
+import { moveBots } from "../../src/machines/move.ts";
 import { FOUND_JOB, lookUpPr, PR_JOB, prJobs } from "../../src/tasks/pr.ts";
 import { prPorts } from "../../src/tasks/pr_ports.ts";
 import { HOST, REVIEW_TASKS } from "../../src/train/host.ts";
@@ -152,6 +153,15 @@ async function work(via: Instance, kinds = "tasks.pr%"): Promise<void> {
 
 /** The team's PR lookups whose backoff is over, as if their wait had passed. */
 const due = (t: TestTeam) => db.admin`update jobs set leased_until = null, claim = null where team_id = ${t.id} and kind like 'tasks.pr%'`;
+
+test("removing a writer's computer before its PR lookup leaves no node to retry", async () => {
+  const t = await a("removed-writer");
+  const task = await t.ended("Verify", "fleetd/T1-verify");
+  await one.service.db.transaction(t.id, (tx) => moveBots(tx, clock, "devbox"));
+  await work(two);
+  expect(await t.lookups()).toEqual([]);
+  expect(Number((await t.task(task.taskId))?.pr_lookup)).toBe(0);
+});
 
 test("the repo's open PRs not read (GitHub down, then its branch's PRs too): the lookup is tried again, never with a link in the report, and finds the second PR", async () => {
   const t = await a("open-down");
