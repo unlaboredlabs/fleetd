@@ -139,6 +139,10 @@ function computer(t: TestTeam, machineId: string, capabilities = ALL, before: (c
         case "project_upsert":
           folders.set(call.projectId, call.workspaceRoot);
           return { kind: "done" };
+        case "repo_inspect":
+        case "send":
+          // Refused at once: the job that asks would wait for an answer, and with it the round it runs in.
+          return { err: { code: "invalid", message: `nothing to say to ${call.op}` } };
         default:
           return undefined;
       }
