@@ -20,7 +20,7 @@ function rig() {
   const { hub, clock, done } = testHub(NOW);
   const { workstreamId, projectRef } = workstream(hub, { machineId: "lab-a", projectId: "p1" }, "Ship web");
   const { train } = trainArea(hub);
-  const pull = { state: "open", merged: false };
+  const pull = { state: "open", merged: false, mergeable: true };
   train.github.pull = async (_, number) => ({ number, title: "Web", draft: false, ...pull, head: { ref: "web", sha: "a".repeat(40) }, base: { ref: "main" }, labels: [] });
   start(hub);
   /** A writer in `state`, which it ended `ago` ms before now. */
@@ -35,8 +35,8 @@ function rig() {
       ...(lastError ? { lastError } : {}), ...(task ? { taskId: task.taskId } : {}), reviews: [], createdAt: at(NOW - 2 * BACK_IDLE_MS), updatedAt: at(NOW - BACK_IDLE_MS),
     });
   const closeOrder = () => hub.db.conn.run("UPDATE workstreams SET state = 'done', data = json_set(data, '$.state', 'done')");
-  const heard = (own = false) => mergeOf(taskHooks(hub).train?.merges, projectRef, TARGET, own);
-  return { hub, clock, pull, writer, change, closeOrder, heard, done };
+  const heard = (own = false, ref = projectRef) => mergeOf(taskHooks(hub).train?.merges, ref, TARGET, own);
+  return { hub, train, projectRef, clock, pull, writer, change, closeOrder, heard, done };
 }
 let r: ReturnType<typeof rig>;
 beforeEach(() => void (r = rig()));
@@ -117,6 +117,34 @@ test("a PR whose ended writer waits for its lead's answer", async () => {
   expect(await r.heard()).toEqual(PENDING);
   r.hub.db.conn.run("DELETE FROM task_questions");
   expect(await r.heard()).toEqual(LEFT);
+});
+
+test("a PR whose ended writer has a helper at work on it, heard from another bot", async () => {
+  const writer = r.writer("done");
+  r.change("ci_failed", "unit is red", writer);
+  const other = { ...r.projectRef, projectId: "p2" };
+  const helper = r.writer("running", 0, { kind: "read", helperOf: writer.taskId });
+  expect(await r.heard(false, other)).toEqual(PENDING);
+  r.hub.db.conn.run("DELETE FROM tasks WHERE n = ?", [Number(helper.taskId.slice(1))]);
+  expect(await r.heard(false, other)).toEqual(failed("its CI failed, and its writer ended without fixing it"));
+});
+
+test("a PR whose ended writer waits on its checks, once its base no longer conflicts with the same head", async () => {
+  const writer = r.writer("done");
+  const change = r.change("ci_failed", "unit is red", writer);
+  r.hub.db.conn.run("INSERT INTO ci_waits (task_id, url, created_ms, merged) VALUES (?, ?, ?, NULL)", [writer.taskId, PR, NOW]);
+  r.train.github.checkRuns = async () => [];
+  const read = async (mergeable: boolean) => {
+    r.pull.mergeable = mergeable;
+    r.train.invalidatePull(change.repo, 7);
+    r.clock.ms += 60_000;
+    await r.train.refresh(change.repo);
+    return r.heard();
+  };
+  const left = failed("its CI failed, and its writer ended without fixing it");
+  expect(await read(false)).toEqual(left);
+  expect(await read(true)).toEqual(PENDING);
+  expect(await read(false)).toEqual(left);
 });
 
 test("a PR whose people's reviews couldn't be read yet has nothing for its writer to fix", async () => {

@@ -68,7 +68,8 @@ export async function observeStranded(train: Train, change: Change, pull: Pull, 
   const conflict = conflicts(pull) || conflicting(change);
   if (!blocked || !isBack(change) || (timedOut(change) && back?.head !== change.headSha) || pull.draft || held(pull) ||
       since === undefined || now - since < BACK_IDLE_MS || !reason(records, change, now, conflict)) {
-    if (state && !state.inactive) records.setWait(change.changeId, STRANDED, change.headSha, JSON.stringify({ ...state, inactive: true }));
+    // `inConflict` reads the flag of an inactive one too.
+    if (state && (!state.inactive || (state.conflict === true) !== conflict)) records.setWait(change.changeId, STRANDED, change.headSha, JSON.stringify({ ...state, conflict, inactive: true }));
     return;
   }
   const key = blocker(change);

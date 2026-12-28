@@ -347,7 +347,7 @@ function inHand(t: Train, r: ProjectRef, url: string, latest: Change | undefined
   const orderClosed = order !== undefined && t.host.workstream(order)?.open === false;
   const fixingMs = latest && t.records.wait(latest.changeId, WAIT_FIXING)?.sinceMs;
   if (!task) return { orderClosed, fixingMs };
-  if (!writerReason(t.records, { projectRef: r, prUrl: url }, task, t.nowMs(), latest !== undefined && inConflict(t.records, latest))) return { working: true };
+  if (!writerReason(t.records, { projectRef: task.projectRef, prUrl: url }, task, t.nowMs(), latest !== undefined && inConflict(t.records, latest))) return { working: true };
   return { orderClosed, fixingMs, ended: { state: task.state, atMs: parseMs(task.endedAt ?? "") ?? 0 } };
 }
 
