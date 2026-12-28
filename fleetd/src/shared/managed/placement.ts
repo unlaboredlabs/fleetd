@@ -49,6 +49,32 @@ const shells = new Set(["sh", "bash", "zsh", "ash", "dash", "rbash", "ksh", "eva
 // xargs can fill in a program or subcommand from stdin. Only accept targets that take plain file names.
 const files = new Set(["wc", "cat", "head", "tail", "ls", "rm", "stat", "du"]);
 
+// These tools take programs or script files through options, including abbreviations of long options.
+// Recognize only plain options and literal arguments. A single quoted word can contain a pattern,
+// but an expansion, a glob or several pieces of a word could become a different option.
+const flags = {
+  rg: new Set("-n -i -l -c -g -t -e -F -w -U -C -A -B -m -o -v -S --files --hidden --no-ignore --glob --type --fixed-strings --stats --".split(" ")),
+  jq: new Set("-r -c -e -s -n -R -S -rc -cr -re -er --arg --argjson --raw-output --".split(" ")),
+  find: new Set("-name -iname -path -type -maxdepth -mindepth -print -print0 -not -o -a -prune -size -mtime -newer".split(" ")),
+  sed: new Set(["-n", "-E"]),
+  awk: new Set(["-F:", "-F,", "-F="]),
+};
+
+function plain(name: keyof typeof flags, args: string[]): boolean {
+  let script: string | undefined;
+  for (const word of args) {
+    const value = /^'[^']*'$/.test(word) || /^"[^"$\\]*"$/.test(word) ? word.slice(1, -1) : word;
+    if (value === word && /['"$\\*?[{~]/.test(word)) return false;
+    if (value.startsWith("-")) {
+      if (!flags[name].has(value)) return false;
+    } else script ??= value;
+  }
+  // Only literal line selections and field prints. More general programs can run other commands.
+  if (name === "sed") return /^(?:\d+(?:,(?:\d+|\$))?)?p$/.test(script ?? "");
+  if (name === "awk") return /^\{\s*print(?:\s*\$(?:\d+|NF))?\s*\}$/.test(script ?? "");
+  return true;
+}
+
 function fits(words: string[], programs: ReadonlySet<string>, hooked: ReadonlySet<string>, inline: boolean): boolean {
   let i = 0;
   while (i < words.length) {
@@ -83,13 +109,11 @@ function fits(words: string[], programs: ReadonlySet<string>, hooked: ReadonlySe
         if (arg === "-n" && /^\d+$/.test(words[i + 1] ?? "")) i += 2;
         return files.has(words[i]!) && programs.has(words[i]!);
       case "rg":
-        return !words.some(w => w.includes("--pre") || w.startsWith("$"));
+      case "find":
       case "awk":
       case "sed":
       case "jq":
-        return !words.some(w => /^['"]?-(?:[a-zA-Z]*f|-file)/.test(w) || w.startsWith("$"));
-      case "find":
-        return !words.some((w) => /-(?:exec|ok)/.test(w) || w.includes("$"));
+        return plain(name, words.slice(i));
       case "git":
         while (words[i] === "-C" || words[i] === "-c" || words[i] === "--no-pager") {
           if (words[i] === "-c" && !/^color\./i.test(words[i + 1] ?? "")) return false;

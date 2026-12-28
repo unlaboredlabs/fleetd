@@ -71,3 +71,20 @@ test("an installed command can still run another program or a script file", () =
     "dash build.sh", "rbash run.sh", "ash -c make", "ksh check", "trap 'bun test' EXIT", "enable -f file name", "fc",
   ]) expect(commandPlace(command, box, new Set(["push"]), false), command).toBe("computer");
 });
+
+test("search and editing options must be literal and known", () => {
+  for (const command of [
+    'opt=--pre; rg "$opt" convert text', 'opt=-f; sed "$opt" a.sed file', 'opt=-f; awk "$opt" a.awk file',
+    'opt=-f; jq "$opt" a.jq file', "sed --fi=a.sed file", "jq --from-file=filter.jq input",
+    "awk -E lint.awk", "awk -i helpers '{print}'", "awk --include=helpers '{print}'",
+    "rg --unknown text", "sed '-f' file", "jq \"-f\" file", "rg --p''re convert", "sed -\\f file",
+    "rg $flags text", "rg ${opt} text", "rg $(echo --pre) convert", "rg * text", "rg -? text",
+    'find . "$opt" make', "find . -e''xec make {} +", "find . -delete",
+    "sed 'e make' file", "sed 's/a/b/e' file", "sed -n 'w result' file", "sed -e '1p' -e 'e make' file",
+    "awk '{system($0)}'", "awk '{print | cmd}'", "awk 'cmd | getline'", "awk '{print > file}'",
+  ]) expect(commandPlace(command, programs, none, false), command).toBe("computer");
+  for (const command of [
+    "rg -n -g '*.ts' 'a|b' src", "sed -n '45,80p' file", "awk '{print $NF}' file", "jq -r '.[] | .name' data",
+    "find . -maxdepth 2 -type f -name '*.ts'",
+  ]) expect(commandPlace(command, programs, none, false), command).toBe("box");
+});
