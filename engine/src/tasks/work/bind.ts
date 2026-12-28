@@ -83,7 +83,7 @@ export function askedOfHost(machineId: string, repoKey: string): { repo: string;
  * The commit the base of a GitCafe or Origin repo being added is at now, as its host tells the workspace's own app:
  * where its watch starts. "unread" when the host didn't say. Undefined where nothing starts here: a repo the scan
  * reads with no token of the workspace's (GitHub's, or a host it hasn't connected), whose first scan waits for none and
- * starts the watch as ever; one on fleetd's computers, which are never scanned; a base already watched, or with no
+ * starts the watch as ever; one on fleetd's computers, which is never scanned on these two hosts; a base already watched, or with no
  * commit yet. `background`: for a bind, not a person's add, with the background's tokens.
  */
 export async function baseNow(service: Service, team: string, machineId: string, scope: WorkScope, background = false): Promise<{ sha: string } | "unread" | undefined> {

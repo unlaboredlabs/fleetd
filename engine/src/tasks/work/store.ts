@@ -9,8 +9,9 @@
 // with its connection. A claim's number is the team's next (`work_claims`, locked until commit).
 import type { Change, Claim, LandingRoute, ProjectRef, Task } from "fleetd/contracts";
 import { parseMs } from "fleetd/hub/store/time";
+import { RUNNER_ID } from "fleetd/shared/sandbox";
 import { addJob, next, type Tx } from "../../area.ts";
-import type { Landing } from "fleetd/hub/work/landing_rules";
+import type { FetchError, Landing } from "fleetd/hub/work/landing_rules";
 import type { Confirmed } from "../../projects/store.ts";
 import { type Landed, LANDINGS_SHOWN_MS, type WorkScope } from "./rules.ts";
 
@@ -297,13 +298,28 @@ export async function activeIn(tx: Tx, scope: WorkScope): Promise<Claim[]> {
 /** A project's own checkout: where git runs for it. */
 export type Root = { project: ProjectRef; root: string };
 
-/** The projects whose own work lands on the scope, with their roots as their nodes last said, in a stable order. */
-export async function rootsIn(tx: Tx, scope: WorkScope): Promise<Root[]> {
+/** Why a base wasn't read that won't pass by itself (`fetchError`'s kinds): each is told, one that follows another too. */
+const LASTING: string[] = ["gone", "no_app", "no_branch", "no_ssh", "auth", "no_access", "refused"] satisfies FetchError["kind"][];
+/** Those of them that nothing but a person's change ends, tried once an hour once told: the folder, the App's reach or the branch is gone. */
+const WAITS: string[] = ["gone", "no_app", "no_branch"] satisfies FetchError["kind"][];
+/** The least time between two lines to a lead that its base can't be read, and between two tries of one that `WAITS`. */
+const OUTAGE_GAP_MS = 3_600_000;
+
+/** Whether the project (`w`'s row) is in the archive: its base is left unread, its watch where it is, until it is taken out. */
+const inArchive = (tx: Tx) => tx`exists (select 1 from project_settings s where s.machine_id = w.machine_id and s.project_id = w.project_id and s.archived_ms is not null)`;
+
+/**
+ * The projects whose own work lands on the scope and which aren't in the archive, with their roots as their nodes last
+ * said, in a stable order: those on fleetd's own computers last, as no machine there has a checkout. One that waits for
+ * a person (`WAITS`) is left out for OUTAGE_GAP_MS after each try.
+ */
+export async function rootsIn(tx: Tx, scope: WorkScope, nowMs: number): Promise<Root[]> {
   const rows = await tx<{ machine_id: string; project_id: string; root: string | null }[]>`
     select w.machine_id, w.project_id, p.data ->> 'workspaceRoot' as root from work_projects w
       join projects p on p.machine_id = w.machine_id and p.project_id = w.project_id
-    where w.repo_key = ${scope.repoKey} and w.base = ${scope.base}
-    order by w.machine_id, w.project_id`;
+    where w.repo_key = ${scope.repoKey} and w.base = ${scope.base} and not ${inArchive(tx)}
+      and not (w.scan_failing and w.scan_why = any (string_to_array(${WAITS.join(",")}, ',')) and w.scan_failed_ms > ${nowMs - OUTAGE_GAP_MS})
+    order by w.machine_id = ${RUNNER_ID}, w.machine_id, w.project_id`;
   return rows.flatMap((r) => (r.root ? [{ project: { machineId: r.machine_id, projectId: r.project_id }, root: r.root }] : []));
 }
 
@@ -336,29 +352,36 @@ export async function unbind(tx: Tx, project: ProjectRef): Promise<void> {
   await tx`delete from work_projects where machine_id = ${project.machineId} and project_id = ${project.projectId}`;
 }
 
-/** Every scope some project's own work lands on. */
+/** Every scope the own work of some project that isn't in the archive lands on. */
 export async function scopes(tx: Tx): Promise<WorkScope[]> {
-  return scopesOf(await tx<ScopeRow[]>`select distinct repo_key, base from work_projects order by repo_key, base`);
+  return scopesOf(await tx<ScopeRow[]>`select distinct repo_key, base from work_projects w where not ${inArchive(tx)} order by repo_key, base`);
 }
 
-/** The scopes the machine's projects' work lands on. */
+/** The scopes the machine's projects' work lands on, but for those in the archive. */
 export async function scopesOn(tx: Tx, machineId: string): Promise<WorkScope[]> {
-  return scopesOf(await tx<ScopeRow[]>`select distinct repo_key, base from work_projects where machine_id = ${machineId} order by repo_key, base`);
+  return scopesOf(await tx<ScopeRow[]>`select distinct repo_key, base from work_projects w where machine_id = ${machineId} and not ${inArchive(tx)} order by repo_key, base`);
 }
 
 const scopesOf = (rows: ScopeRow[]) => rows.flatMap((r) => scopeRow(r) ?? []);
 
 /**
- * Notes why the scanner can't read the project's base. True when this starts an outage (none before, or the last an
- * OUTAGE_GAP_MS ago), and its lead is told. False for a project no longer bound.
+ * Notes why the scanner can't read the project's base. True when its lead is to be told: once per outage
+ * (`scan_failing`: this one was), and once more when the reason becomes another `LASTING` one than told (`scan_why`, the
+ * kind told), each as soon as OUTAGE_GAP_MS has passed since the last line (`scan_failed_ms`), so one that begins right
+ * after another waits for its turn, and is never passed over. For a told reason that `WAITS`, `scan_failed_ms` is when
+ * it was last tried. False for a project no longer bound.
  */
-export async function scanFailed(tx: Tx, project: ProjectRef, why: string, nowMs: number, gapMs: number): Promise<boolean> {
-  const [before] = await tx<{ failed: string | null }[]>`
-    select scan_failed_ms as failed from work_projects where machine_id = ${project.machineId} and project_id = ${project.projectId} for update`;
+export async function scanFailed(tx: Tx, project: ProjectRef, { kind }: FetchError, nowMs: number): Promise<boolean> {
+  const [before] = await tx<{ told: string | null; failing: boolean; why: string | null }[]>`
+    select scan_failed_ms as told, scan_failing as failing, scan_why as why from work_projects
+    where machine_id = ${project.machineId} and project_id = ${project.projectId} for update`;
   if (!before) return false;
-  await tx`update work_projects set scan_why = ${why}, scan_failed_ms = ${nowMs}, scan_failing = true
-    where machine_id = ${project.machineId} and project_id = ${project.projectId}`;
-  return before.failed === null || nowMs - Number(before.failed) >= gapMs;
+  const news = !before.failing || (LASTING.includes(kind) && before.why !== kind);
+  const tell = news && (before.told === null || nowMs - Number(before.told) >= OUTAGE_GAP_MS);
+  // A passing trouble in between leaves the reason told where it is, so its return is no news.
+  if (tell) await tx`update work_projects set scan_failing = true, scan_why = ${kind}, scan_failed_ms = ${nowMs} where machine_id = ${project.machineId} and project_id = ${project.projectId}`;
+  else if (!news && WAITS.includes(kind)) await tx`update work_projects set scan_failed_ms = ${nowMs} where machine_id = ${project.machineId} and project_id = ${project.projectId}`;
+  return tell;
 }
 
 /** The scanner read the project's base. */

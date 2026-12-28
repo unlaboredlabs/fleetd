@@ -20,7 +20,8 @@
 // - Its bounds: SCAN_MAX commits per base per scan, each answer of a node its last OUTPUT_TAIL_MAX characters, so no
 //   history is ever read whole.
 // - The failures to read a project's base (`scanFailures`): columns of its `work_projects` row, so its lead is told
-//   once per outage whichever instance scans.
+//   once per outage whichever instance scans, and at most once in OUTAGE_GAP_MS (./store.ts `scanFailed`). The hub
+//   starts that wait again at each failure, so an outage that begins within an hour of another is never told there.
 // - Whether git on a machine reaches GitHub (`down`, and the link's own flag): one column of the machine's link row,
 //   changed under that row's lock (./seams.ts `githubReached`), so the agents running there are told once
 //   (`githubReach`) whichever instances scan.
@@ -33,21 +34,34 @@
 // - Its probe of the machines no scan asked (`askTheRest`), while they have running agents or were found down: the
 //   pass queues `tasks.reach` for each machine found down, and for each with running agents that is the first root
 //   of no GitHub scope (a scan asks its scope's first root, and the next only when that one doesn't answer).
+//
+// What the hub has none of:
+// - Projects in the archive aren't read. The watch of their base stays where it is, so one taken out again goes on
+//   from there.
+// - A repo that only bots on fleetd's own computers work in has no checkout on any machine to run git in. One on GitHub
+//   is read as the team's App (`Scanner.scanApp`), at the same pace: one conditional read a pass, which GitHub doesn't
+//   count while nothing landed. One on GitCafe or Origin isn't read.
 import { prUrl as hostPrUrl, repoOfKey } from "fleetd/shared/git_host";
 import type { Change, Claim, LandingRoute, ProjectRef, Task } from "fleetd/contracts";
 import { trainLine } from "fleetd/hub/api/lead_lines";
 import { isoMs, parseMs } from "fleetd/hub/store/time";
 import { isLine, isWorkPath } from "fleetd/hub/work/view";
+import { redact } from "fleetd/shared/redact";
+import { RUNNER_ID } from "fleetd/shared/sandbox";
 import { jsPrefix } from "fleetd/shared/text";
 import { addJob, append, failure, type Job, type JobHandler, outsideJob, type Service, type Tx } from "../../area.ts";
+import { NO_COMMIT } from "../../github/base_reads.ts";
+import { GithubError, rateLimitedUntil, unanswered } from "../../github/index.ts";
 import { wakeLead } from "../../leads/lead_wakes.ts";
 import * as changes from "../../train/records.ts";
 import { runsOn } from "../github_reach.ts";
 import { BIND_JOB, git } from "./bind.ts";
 import {
   claimMatch,
+  type Commit,
   COMMIT_FORMAT,
   cutLines,
+  type FetchError,
   fetchError,
   type GitOut,
   gitOk,
@@ -68,6 +82,7 @@ import {
   SCAN_EVERY_MS,
   SCAN_MAX,
   scanFailedLine,
+  unsureLine,
   wakeLine,
 } from "fleetd/hub/work/landing_rules";
 import { end, renew } from "./ledger.ts";
@@ -80,8 +95,6 @@ export { SCAN_JOB } from "./store.ts";
 export const REACH_JOB = "tasks.reach";
 /** How many of a machine's repos one ask of it tries: its git is offline for all of GitHub or for none. */
 const REACH_ASKS = 3;
-/** A failure after this long without one is a new outage, told to the lead again (the hub's OUTAGE_GAP_MS). */
-const OUTAGE_GAP_MS = 3_600_000;
 
 /**
  * Starts the team's pass unless one is queued or under way (the follower's row names its job, and the job still
@@ -117,14 +130,14 @@ async function queueReach(tx: Tx, machineId: string, but?: WorkScope): Promise<v
  * follower's row no longer names (a chain replaced while this one waited out its backoff) ends without one.
  */
 export function passJob(node: WorkNode): JobHandler {
-  return async ({ tx }, job) => {
+  return async ({ tx, clock }, job) => {
     const [row] = await tx<{ pass_job: string | null }[]>`select pass_job from work_follow for update`;
     if (row?.pass_job !== job.jobId) return;
     const machines = await tx<{ machine_id: string }[]>`select distinct machine_id from projects order by machine_id`;
     for (const { machine_id } of machines) await queueBind(tx, machine_id);
     const scopes = await store.scopes(tx);
     for (const scope of scopes) await store.queueScan(tx, scope);
-    await askTheRest(tx, node, scopes);
+    await askTheRest(tx, node, scopes, clock.now());
     const next = machines.length > 0 ? await addJob(tx, PASS_JOB, {}, SCAN_EVERY_MS / 1000) : null;
     await tx`update work_follow set pass_job = ${next}`;
   };
@@ -135,12 +148,13 @@ export function passJob(node: WorkNode): JobHandler {
  * while it has running agents: else its agents would never hear that GitHub is down, or that it is back. One found
  * down is asked whatever its scans do: a scan whose git fails for another reason says nothing of GitHub.
  */
-async function askTheRest(tx: Tx, node: WorkNode, scopes: WorkScope[]): Promise<void> {
+async function askTheRest(tx: Tx, node: WorkNode, scopes: WorkScope[], nowMs: number): Promise<void> {
   const scanned = new Set<string>();
   const machines = new Set<string>();
   for (const scope of scopes) {
     if (!onGithub(scope)) continue;
-    const roots = await store.rootsIn(tx, scope);
+    // On fleetd's own computers no scan runs git, so none says what git there reaches.
+    const roots = (await store.rootsIn(tx, scope, nowMs)).filter((r) => r.project.machineId !== RUNNER_ID);
     if (roots[0]) scanned.add(roots[0].project.machineId);
     for (const { project } of roots) machines.add(project.machineId);
   }
@@ -149,17 +163,27 @@ async function askTheRest(tx: Tx, node: WorkNode, scopes: WorkScope[]): Promise<
   }
 }
 
-/** `tasks.scan`: the scope's base read once, through the first of its projects whose node answers. */
+/**
+ * `tasks.scan`: the scope's base read once, through the first of its projects whose node answers; where none of a
+ * machine of the team's does, for those on fleetd's own computers, as the team's App.
+ */
 export function scanJob(node: WorkNode) {
   return outsideJob(
-    async ({ team, service }, job) => {
+    async ({ team, service, clock }, job) => {
       const scope = job.data as WorkScope;
-      const roots = await service.db.transaction(team, (tx) => store.rootsIn(tx, scope));
+      const roots = await service.db.transaction(team, (tx) => store.rootsIn(tx, scope, clock.now()));
+      const hosted = roots.filter((r) => r.project.machineId === RUNNER_ID).map((r) => r.project);
       // Whether git on each machine this scan asked reached GitHub: one answer from it is enough.
       const reach = new Map<string, boolean>();
       for (const { project, root } of roots) {
         try {
-          if (await new Scanner(service, team, node, scope, project, root, reach).scan()) break;
+          const scanner = new Scanner(service, team, node, scope, project, root, reach);
+          if (project.machineId === RUNNER_ID) {
+            // One read for all of them, and the last: they come after every machine's.
+            await scanner.scanApp(hosted);
+            break;
+          }
+          if (await scanner.scan()) break;
         } catch (error) {
           console.warn(`landings: scan failed: ${failure(error)}`);
           break;
@@ -229,6 +253,9 @@ const scanKey = (job: Job) => {
 function note(reach: Map<string, boolean>, machine: string, reached: boolean): void {
   reach.set(machine, (reach.get(machine) ?? reached) || reached);
 }
+
+/** git's or a host's words for the log, with nothing in them that names a repo, a folder or a login. */
+const unnamed = (why: string) => jsPrefix(redact(why).replace(/'[^']*'|"[^"]*"|\S*[/@\\]\S*/g, "…"), 200);
 
 /** What one scan of a base read once and reuses for each commit. */
 type Context = {
@@ -310,13 +337,15 @@ class Scanner {
     await this.tx((tx) => store.scanOk(tx, this.project));
     const cx = await this.tx((tx) => this.context(tx));
     let last = watch.lastSha;
+    // A watch the App's failed first read began: git says what is dated since, not where the base was then.
+    let missing = last === NO_COMMIT;
     let read = 0;
     while (read < SCAN_MAX) {
       const listed = await this.newCommits(last, head, watch.sinceMs);
       if (!listed) return false;
       const [shas, rewritten] = listed;
       if (shas.length === 0) {
-        await this.tx((tx) => store.watchAt(tx, this.scope, head, this.now()));
+        await this.moveTo(head, cx, missing ? watch.sinceMs : undefined);
         break;
       }
       for (const sha of shas) {
@@ -324,7 +353,8 @@ class Scanner {
         if (!one) return false;
         // Likely the train's own merge, not recorded yet: the next scan reads it again.
         if (cx.merging && one.landing.route !== "train") return true;
-        await this.land(one, cx, rewritten);
+        await this.land(one, cx, rewritten, missing ? watch.sinceMs : undefined);
+        missing = false;
         last = sha;
         read++;
       }
@@ -332,14 +362,91 @@ class Scanner {
     return true;
   }
 
-  /** Git on this project's machine can't read the base: its lead is told once, with why. */
+  /**
+   * The base read as the team's App, for `projects`, the bots on fleetd's own computers whose work lands there: what
+   * `scan` does with git, with GitHub's own comparison in place of a fetch. A repo of another host isn't read.
+   */
+  async scanApp(projects: ProjectRef[]): Promise<void> {
+    const repo = repoOfKey(this.scope.repoKey);
+    if (repo === undefined || !onGithub(this.scope)) return;
+    // Before the first ask: what lands while GitHub is still answering, or failing to, is of this watch.
+    const started = this.now();
+    try {
+      const app = await this.node.app(this.service, this.team, repo);
+      if (!app) return await this.unread({ kind: "no_app", why: "no_app" }, projects, started);
+      const head = await app.tip(this.scope.base);
+      const watch = await this.tx((tx) => store.watch(tx, this.scope));
+      if (head === undefined) {
+        // A repo with no commit yet has nothing to read; a branch that had one is gone.
+        if (watch && watch.lastSha !== NO_COMMIT) await this.failed({ kind: "no_branch", why: "no_branch" }, projects);
+        return;
+      }
+      if (watch && watch.lastSha !== head) {
+        const { commits, rewritten, unsure } = await app.since(this.scope.base, watch.lastSha, head, watch.sinceMs);
+        const recorded = await this.tx((tx) => store.landed(tx, this.scope, commits.map((c) => c.sha)));
+        const fresh = commits.filter((c) => !recorded.has(c.sha));
+        const cx = await this.tx((tx) => this.context(tx));
+        let missing = unsure;
+        for (const commit of fresh.slice(0, SCAN_MAX)) {
+          const one = await this.landingOf(commit, await app.paths(commit.sha), cx);
+          // Likely the train's own merge, not recorded yet: the next scan reads it again.
+          if (cx.merging && one.landing.route !== "train") return;
+          await this.land(one, cx, rewritten, missing ? watch.sinceMs : undefined);
+          missing = false;
+        }
+        // The rest at the next scan, from the last one recorded.
+        if (fresh.length <= SCAN_MAX) await this.moveTo(head, cx, missing ? watch.sinceMs : undefined);
+      } else if (!watch) await this.tx((tx) => store.watchAt(tx, this.scope, head, started));
+      await this.tx(async (tx) => {
+        for (const project of projects) await store.scanOk(tx, project);
+      });
+    } catch (error) {
+      if (!(error instanceof GithubError)) throw error;
+      const kind = unanswered(error) ? "unanswered" : rateLimitedUntil(error) !== undefined ? "rate_limited" : "refused";
+      await this.unread({ kind, why: kind === "refused" ? error.message : kind }, projects, started);
+    }
+  }
+
+  /** GitHub didn't let the App read the base. The watch of one never read starts at `started`, so what lands from then on is told. */
+  private async unread(error: FetchError, projects: ProjectRef[], started: number): Promise<void> {
+    await this.tx((tx) => store.startWatch(tx, this.scope, NO_COMMIT, started));
+    await this.failed(error, projects);
+  }
+
+  /** Moves the watch to `head`. `unsureSinceMs`: as `land`'s. */
+  private moveTo(head: string, cx: Context, unsureSinceMs: number | undefined): Promise<void> {
+    return this.tx(async (tx) => {
+      await store.watchAt(tx, this.scope, head, this.now());
+      await this.unsure(tx, cx, unsureSinceMs);
+    });
+  }
+
+  /**
+   * Tells every lead on the scope that what landed since `sinceMs` may not all be recorded, in the transaction that
+   * moves the watch off the commit it couldn't be read from: once.
+   */
+  private async unsure(tx: Tx, cx: Context, sinceMs: number | undefined): Promise<void> {
+    if (sinceMs === undefined) return;
+    for (const project of cx.projects) {
+      console.warn(`landings: what landed since ${isoMs(sinceMs)} may not all be recorded project=${project.projectId}`);
+      await wakeLead(tx, this.service.clock, project, trainLine(unsureLine(this.scope, isoMs(sinceMs))));
+    }
+  }
+
+  /** Git on this project's machine can't read the base. */
   private async unreachable(out: GitOut): Promise<void> {
     const error = fetchError(out.out);
     if (error.kind === "offline") this.reached(false);
-    console.warn(`landings: the base was not read project=${this.project.projectId}: ${error.kind}`);
-    const line = scanFailedLine(this.scope, this.project.machineId, this.root, error);
+    await this.failed(error, [this.project]);
+  }
+
+  /** The base wasn't read for `projects`: the log says of what kind, and each one's lead is told once, with why. */
+  private async failed(error: FetchError, projects: ProjectRef[]): Promise<void> {
+    const line = trainLine(scanFailedLine(this.scope, this.project.machineId, this.root, error));
+    const said = error.kind === "other" || error.kind === "not_run" || error.kind === "refused" ? ` (${unnamed(error.why)})` : "";
+    for (const project of projects) console.warn(`landings: the base was not read project=${project.projectId}: ${error.kind}${said}`);
     await this.tx(async (tx) => {
-      if (await store.scanFailed(tx, this.project, error.why, this.now(), OUTAGE_GAP_MS)) await wakeLead(tx, this.service.clock, this.project, trainLine(line));
+      for (const project of projects) if (await store.scanFailed(tx, project, error, this.now())) await wakeLead(tx, this.service.clock, project, line);
     });
   }
 
@@ -366,7 +473,7 @@ class Scanner {
 
   /**
    * The base's first-parent commits after `last` that aren't recorded yet, oldest first, as many as the node's output
-   * kept, and whether the base was rewritten. Undefined when the node didn't answer.
+   * kept, and whether the base was rewritten (one never read wasn't). Undefined when the node didn't answer.
    */
   private async newCommits(last: string, head: string, sinceMs: number): Promise<[string[], boolean] | undefined> {
     const ancestor = await this.git(["merge-base", "--is-ancestor", last, head]);
@@ -391,7 +498,7 @@ class Scanner {
       .filter((l) => l.length === head.length && /^[0-9a-fA-F]+$/.test(l))
       .reverse();
     const recorded = await this.tx((tx) => store.landed(tx, this.scope, shas));
-    return [shas.filter((sha) => !recorded.has(sha)), !gitOk(ancestor)];
+    return [shas.filter((sha) => !recorded.has(sha)), !gitOk(ancestor) && last !== NO_COMMIT];
   }
 
   /** The landing `sha` is, with its route and links; undefined when the node didn't answer. */
@@ -408,6 +515,11 @@ class Scanner {
       if (!diff) return undefined;
       if (gitOk(diff)) paths = cutLines(diff.out);
     }
+    return await this.landingOf(commit, paths, cx);
+  }
+
+  /** The landing `commit` is, with its route and links. */
+  private async landingOf(commit: Commit, paths: string[], cx: Context): Promise<Read> {
     const origin = originOf(commit.subject, commit.body);
     let change = cx.merged.find((c) => c.mergedSha === commit.sha);
     let route: LandingRoute = change ? "train" : origin.pr !== undefined ? "pr_outside" : "direct_push";
@@ -469,13 +581,15 @@ class Scanner {
    * author's push goes on with, and wakes the scope's leads for an outside route. A commit rewritten from one already
    * recorded (after a force push) only moves the watch. A commit recorded already, by a scan before this one, ends
    * nothing again. The scope's row is locked first, as a claim's decision does (./ledger.ts says the order).
+   * `unsureSinceMs`: when what landed since then couldn't all be found, which is told too.
    */
-  private async land(read: Read, cx: Context, rewritten: boolean): Promise<void> {
+  private async land(read: Read, cx: Context, rewritten: boolean, unsureSinceMs?: number): Promise<void> {
     const { clock } = this.service;
     const landing = read.landing;
     await this.tx(async (tx) => {
       await store.lockScope(tx, this.scope);
       await store.watchAt(tx, this.scope, landing.sha, this.now());
+      await this.unsure(tx, cx, unsureSinceMs);
       if (rewritten && (await store.rewriteOf(tx, this.scope, read.rewriteKey, landing.prNumber))) return;
       const ending: [Claim, string][] = [];
       const renewing: Claim[] = [];
