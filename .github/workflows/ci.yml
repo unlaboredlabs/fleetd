@@ -190,14 +190,16 @@ jobs:
   fleetd-engine:
     # The engine (engine/: the service on Postgres) with the parts of fleetd it imports: its type check, and its tests on
     # a Postgres of their own, once with one team in every database and once with two, where a neighbour's rows must stay
-    # as they were, side by side. Runs when engine/ or something fleetd-build reads changed.
-    name: fleetd engine (teams ${{ matrix.teams }})
+    # as they were, each split over three runners. Runs when engine/, something fleetd-build reads or an app file the
+    # engine reads changed.
+    name: fleetd engine (teams ${{ matrix.teams }}, ${{ matrix.shard }}/3)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         teams: [1, 2]
+        shard: [1, 2, 3]
     defaults:
       run:
         working-directory: engine
@@ -208,7 +210,17 @@ jobs:
       - name: Scope
         id: scope
         working-directory: ${{ github.workspace }}
-        run: .github/fleetd-scope.sh engine
+        # The app files it reads: what the apps share, and the two screens' code its tests hold the service against, with
+        # what those import (fleetd/test/ci_scope.test.ts fails when one is left out).
+        run: >-
+          .github/fleetd-scope.sh engine app/desktop/src/shared
+          app/desktop/src/renderer/src/data/effects.ts
+          app/desktop/src/renderer/screens/prs/listModel.ts
+          app/desktop/src/renderer/screens/prs/words.ts
+          app/desktop/src/renderer/screens/prs/councilWords.ts
+          app/desktop/src/renderer/screens/train/model.ts
+          app/desktop/src/renderer/ui/primitives/profiles.ts
+          app/desktop/src/renderer/ui/primitives/roles.ts
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         if: steps.scope.outputs.run == 'true'
         with:
@@ -217,7 +229,7 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         working-directory: fleetd
       - name: Type check (tsc-rs, tsc)
-        if: steps.scope.outputs.run == 'true' && matrix.teams == 1
+        if: steps.scope.outputs.run == 'true' && matrix.teams == 1 && matrix.shard == 1
         run: ../fleetd/node_modules/.bin/tsc-rs -p tsconfig.json && ../fleetd/node_modules/.bin/tsc -p tsconfig.json
       - name: PgBouncer
         if: steps.scope.outputs.run == 'true'
@@ -233,7 +245,7 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         env:
           ENGINE_TEAMS: ${{ matrix.teams }}
-        run: bun scripts/testdb.ts -- bun test --parallel=4 --timeout=20000
+        run: bun scripts/testdb.ts -- bun test --parallel=4 --shard=${{ matrix.shard }}/3 --timeout=20000
 
   fleetd:
     # fleetd's check: passes when fleetd-build, fleetd-engine and every shard of fleetd-tests passed (each reports success at once when
