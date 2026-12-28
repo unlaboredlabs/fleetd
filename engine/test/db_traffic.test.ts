@@ -144,6 +144,35 @@ test("a statement of no team is counted by the line that made it, whichever way 
   expect((await service.sql.unsafe<{ n: number }[]>("select $1::int as n", [3]))[0]?.n).toBe(3);
 });
 
+test("a transaction of no team is measured, by the job it runs for, also when it waited for the connection", async () => {
+  const words = "z".repeat(5_000);
+  const write = () => forJob("test.begin", () => service.sql.begin(async (tx) => {
+    await tx`select ${words}::text as words from teams limit 1`;
+    await tx.unsafe("select $1::text as words from instances", [words]);
+  }));
+  near(await both(write), 4);
+  const n = () => counted("job test.begin · from teams")?.n ?? 0;
+  const was = n();
+  await Promise.all([service.sql`select pg_sleep(0.1)`, write(), write()]);
+  expect(n() - was).toBe(2 * SAMPLE);
+  // What it is opened with goes on, and a throw still undoes it.
+  await expect(service.sql.begin("read only", (tx) => tx`delete from teams`)).rejects.toThrow("read-only");
+  await expect(service.sql.begin(async (tx) => {
+    await tx`delete from teams`;
+    throw new Error("undone");
+  })).rejects.toThrow("undone");
+  expect(await service.sql`select 1 from teams where team_id = ${a}`).toHaveLength(1);
+});
+
+test("a statement that isn't prepared sends its text each time, and its answer its columns", async () => {
+  const long = `select 1 as n from teams where title <> '${"t".repeat(3_000)}'`;
+  await service.transaction(a, async (tx) => {
+    for (const text of [long, "select team_id, title from teams where false", "select team_id, name, title from teams", "delete from decisions where key = 'none'"]) {
+      near(await both(() => tx.unsafe(text)), 0.25, 0.1);
+    }
+  });
+});
+
 test("a statement Postgres refuses was sent, and counts as sent", async () => {
   const refused = () =>
     service.one(a, (tx) => tx`insert into decisions (team_id, key, scope_kind, scope_id, state, source, at_ms, data)

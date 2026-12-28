@@ -3,14 +3,17 @@
 // statements carry the traffic, which a host's counts by address can't. Names only: never a value, nor a statement's text.
 //
 // One transaction in SAMPLE is measured, every statement of it, and counted SAMPLE times: its values as Bun binds them
-// and its rows as Postgres answers them. TLS, packets, and a statement's text and its columns' names, which pass once
-// per connection, aren't in it. A row doesn't say its columns' types: a small whole number counts as an int4 even from
+// and its rows as Postgres answers them. TLS, packets, and a prepared statement's text and its columns' names, which pass
+// once per connection, aren't in it; those of one made by `unsafe` without values pass every time, and are. A row doesn't say its columns' types: a small whole number counts as an int4 even from
 // a float8, and an array as jsonb's.
 import { AsyncLocalStorage } from "node:async_hooks";
 
 export const SAMPLE = 16;
 /** Bind with the prepared statement's name, Execute, Flush and Sync, less the values. */
 const STATEMENT_BYTES = 76;
+/** A statement that isn't prepared, as Query and Sync, less its text; and each column its answer names, less the name. */
+const TEXT_BYTES = 11;
+const COLUMN_BYTES = 19;
 /** A value's length and its format, before the value. */
 const VALUE_BYTES = 6;
 /** An answer to a statement, less its rows. */
@@ -88,6 +91,12 @@ function spaces(value: unknown): number {
   return Math.max(0, within.length - 1) + (Array.isArray(value) ? 0 : within.length) + within.reduce<number>((sum, one) => sum + spaces(one), 0);
 }
 
+/** The columns an answer to `text` names, when it isn't prepared: its first row's, else those the statement itself lists. */
+function columns(text: string, row: unknown): number {
+  const names = row !== null && typeof row === "object" ? Object.keys(row) : (/^\s*select\s+(.+?)\s+from\b/is.exec(text)?.[1]?.split(/,\s*/) ?? []);
+  return names.length && ROW_BYTES + names.reduce((sum, name) => sum + COLUMN_BYTES + Buffer.byteLength(name), 0);
+}
+
 const answering = (value: unknown) => FIELD_BYTES + (scalar(value) ?? json(value) + spaces(value));
 
 /** A statement just made from `args` (its text and its values), counted once Postgres answers it: one put into another never is. */
@@ -98,7 +107,8 @@ export function carried(made: Promise<unknown>, args: readonly unknown[]): void 
   parts.set(made, values);
   const whom = measured.getStore();
   if (whom === undefined) return;
-  const sent = STATEMENT_BYTES + values.reduce<number>((sum, value) => sum + sending(value), 0);
+  const text = typeof strings === "string" && values.length === 0 ? strings : undefined;
+  const sent = (text === undefined ? STATEMENT_BYTES : TEXT_BYTES + Buffer.byteLength(text)) + values.reduce<number>((sum, value) => sum + sending(value), 0);
   const answered = (received: number) => {
     const name = `${whom} · ${named(typeof strings === "string" ? strings : strings.join(" "))}`;
     const key = counts.has(name) || counts.size < NAMES ? name : "other";
@@ -110,7 +120,7 @@ export function carried(made: Promise<unknown>, args: readonly unknown[]): void 
   };
   Promise.prototype.then.call(
     made,
-    (rows: unknown) => answered(ANSWER_BYTES + (Array.isArray(rows) ? rows.reduce<number>((sum, row) => sum + ROW_BYTES + Object.values(row ?? {}).reduce<number>((own, value) => own + answering(value), 0), 0) : 0)),
+    (rows: unknown) => answered(ANSWER_BYTES + (text === undefined ? 0 : columns(text, Array.isArray(rows) ? rows[0] : undefined)) + (Array.isArray(rows) ? rows.reduce<number>((sum, row) => sum + ROW_BYTES + Object.values(row ?? {}).reduce<number>((own, value) => own + answering(value), 0), 0) : 0)),
     // Refused by Postgres (its error names an SQLSTATE), so it was sent; one that failed here never was.
     (error: { errno?: unknown; message?: string } | undefined) => {
       if (typeof error?.errno === "string" && /^[0-9A-Z]{5}$/.test(error.errno)) answered(ANSWER_BYTES + (error.message?.length ?? 0));
