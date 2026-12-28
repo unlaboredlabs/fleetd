@@ -43,6 +43,11 @@ export type VmStart = {
   /** The most `resize` is to give this machine: any number from `memoryMb` up. */
   maxMemoryMb: number;
   cpus: number;
+  /**
+   * fleetd's own tools for the machine's command boxes: one bundled file as `code` is (./code.ts), of the same commit.
+   * Without it the boxes have none.
+   */
+  tools?: string;
   /** Its way out: a tap device that exists and is the caller's to wall in. Without one it has no network. */
   net?: { tap: string; address: string; gateway: string; dns: string[] };
 };
@@ -174,7 +179,7 @@ export function vms(opts: { dir: string; user?: { uid: number; gid: number } }):
         ...["--memory", more > 0 ? `size=${BOOT_MB}M,hotplug_method=virtio-mem,hotplug_size=${more}M` : `size=${BOOT_MB}M`],
         // Pages the machine has freed go back to the server without anyone asking.
         ...["--balloon", "size=0,free_page_reporting=on"],
-        ...["--disk", `path=${vm.rootImage},readonly=on,image_type=raw`, `path=${vm.code},readonly=on,image_type=raw`, `path=${vm.dataDisk},image_type=raw`],
+        ...["--disk", `path=${vm.rootImage},readonly=on,image_type=raw`, `path=${vm.code},readonly=on,image_type=raw`, `path=${vm.dataDisk},image_type=raw`, ...(vm.tools ? [`path=${vm.tools},readonly=on,image_type=raw`] : [])],
         ...["--vsock", `cid=3,socket=${join(dir, "vsock")}`],
         ...(vm.net ? ["--net", `tap=${vm.net.tap},mac=${mac}`] : []),
         ...["--serial", `file=${join(dir, "console")}`, "--console", "off"],

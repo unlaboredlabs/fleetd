@@ -19,8 +19,8 @@
 // them, not by their owner.
 import { chmodSync, chownSync, copyFileSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, rmSync, rmdirSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { BOX_USER, HOME_IN_BOX, MODEL_PORT, OUTPUT_IN_BOX, PROGRAM_IN_BOX, workInBox, type Files, type Make, type Pair, type Where } from "../pair.ts";
-import { DATA, GROUPS, RUN, SHELL, STARTER, TOOL, run, spec, type Machine } from "./machine.ts";
+import { BOX_USER, HOME_IN_BOX, MODEL_PORT, OUTPUT_IN_BOX, PROGRAM_IN_BOX, TOOLS_IN_BOX, workInBox, type Files, type Make, type Pair, type Where } from "../pair.ts";
+import { DATA, GROUPS, RUN, SHELL, STARTER, TOOL, TOOLS, run, spec, type Machine } from "./machine.ts";
 import { guard } from "./seccomp.ts";
 
 const MS = { RDONLY: 1, NOSUID: 2, NODEV: 4, NOEXEC: 8, REMOUNT: 32, BIND: 4096 } as const;
@@ -105,7 +105,10 @@ export function pairs(machine: Machine): Pairs {
     symlinkSync("/proc/self/fd", join(root, "dev/fd"));
     ["stdin", "stdout", "stderr"].forEach((name, fd) => symlinkSync(`/proc/self/fd/${fd}`, join(root, "dev", name)));
     writeFileSync(join(root, "run/resolv.conf"), resolvers.map((server) => `nameserver ${server}\n`).join(""));
-    if (box === "command") return symlinkSync("usr/lib64", join(root, "lib64"));
+    if (box === "command") {
+      folder(join(root, TOOLS_IN_BOX), 0o755);
+      return symlinkSync("usr/lib64", join(root, "lib64"));
+    }
     // Where every program looks for its loader leads to the launch folder: there only while a program starts.
     folder(join(root, "lib64"), 0o755);
     symlinkSync(`/launch/${LOADER}`, join(root, "lib64", LOADER));
@@ -271,6 +274,7 @@ export function pairs(machine: Machine): Pairs {
         ...bind("/usr", `${own}/command/usr`, READ),
         ...shared(`${own}/command`, PLAIN),
         ...bind(program.files, `${own}/command${PROGRAM_IN_BOX}`, READ),
+        ...bind(TOOLS, `${own}/command${TOOLS_IN_BOX}`, READ),
         ...bind(files.home, `${own}/command${HOME_IN_BOX}`, PLAIN),
         ...bind(files.work, `${own}/command${work}`, PLAIN),
         ...program.shares.flatMap((share) => bind(join(files.private, share), `${own}/command${HOME_IN_BOX}/${share}`, READ)),

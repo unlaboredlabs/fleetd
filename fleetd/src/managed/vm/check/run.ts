@@ -27,6 +27,9 @@ const MOST_MS = Number(process.env.MOST_MS ?? 240_000);
 const image = process.argv[2];
 if (!image) throw new Error("usage: run.ts <folder of the built image> [--two]");
 const dir = mkdtempSync(join(tmpdir(), "walls-"));
+// fleetd's own tools, as a machine's command boxes get them: this commit's.
+const tools = join(dir, "tools");
+await codeDisk(join(import.meta.dir, "../../../main.ts"), tools);
 const all = vms({ dir: join(dir, "vms") });
 const failed: string[] = [];
 const say = (ok: boolean, name: string, why?: string) => {
@@ -53,7 +56,7 @@ const start = async (name: string, code: string) => {
   const dataDisk = join(dir, `${name}.disk`);
   writeFileSync(dataDisk, "");
   truncateSync(dataDisk, 4 * 2 ** 30);
-  await all.start({ name, hypervisor: join(image, "cloud-hypervisor"), kernel: join(image, "vmlinux"), rootImage: join(image, "root.squashfs"), code, dataDisk, memoryMb: 1024, maxMemoryMb: 2000, cpus: 2 });
+  await all.start({ name, hypervisor: join(image, "cloud-hypervisor"), kernel: join(image, "vmlinux"), rootImage: join(image, "root.squashfs"), code, tools, dataDisk, memoryMb: 1024, maxMemoryMb: 2000, cpus: 2 });
 };
 
 /** Runs one program's walls in a machine of its own, and leaves the machine running. */

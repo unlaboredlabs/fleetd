@@ -26,6 +26,9 @@ export const BOX_ENV = {
 export const OUTPUT_IN_BOX = "/output";
 /** Where a program finds its own files, and where the command box sees them (read-only). */
 export const PROGRAM_IN_BOX = "/program";
+/** fleetd's own program in every command box, read-only: what an agent's fleetd tools and git's hooks start. */
+export const TOOLS_IN_BOX = "/fleetd-tools";
+export const FLEETD_IN_BOX = `${TOOLS_IN_BOX}/fleetd`;
 /** The model door: the only address the program box can reach. It leads to `doors.model` and nowhere else. */
 export const MODEL_PORT = 8080;
 export const MODEL_URL = `http://127.0.0.1:${MODEL_PORT}`;
