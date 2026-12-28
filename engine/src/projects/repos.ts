@@ -31,6 +31,7 @@ import { unbind } from "../tasks/work/store.ts";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
 import { endRemovedRepos } from "../leads/follow.ts";
 import { leadGet, wakeLead } from "../leads/lead_wakes.ts";
+import { leadTarget, reposOn } from "../leads/runs_on.ts";
 import { webGithubPath } from "../github/install.ts";
 import { settingsPath } from "../settings_path.ts";
 import { webAddress } from "../web/origin.ts";
@@ -447,7 +448,7 @@ export async function list(tx: Tx, caller: Caller, input: { machineId: MachineId
   const [proj, got] = await together(projectGet(tx, r), repos.of(tx, r));
   if (!proj) throw unknownProject(r);
   const next = got.length === 0 ? "A plain folder: project_repo_add adds a repo by path or GitHub URL." : "project_repo_add adds another; project_repo_remove takes one out.";
-  return { repos: got, next };
+  return { repos: await reposOn(tx, r, got, (await leadTarget(tx, r)).machineId), next };
 }
 
 export async function remove(tx: Tx, c: Dropping, caller: Caller, input: { machineId: MachineId; projectId: string; name: RepoName }): Promise<ProjectRepoRemoveOutput> {

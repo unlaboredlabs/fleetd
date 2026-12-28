@@ -25,7 +25,7 @@ import { stillKept } from "../projects/erase.ts";
 import { projectGet, repos } from "../projects/store.ts";
 import { ExecutorError, executors, READ_TIMEOUT_MS } from "../tasks/executor/index.ts";
 import { botAt, folderPieces, genOf, KEEP, sweep, takePieces } from "./folder_copies.ts";
-import { hasHistory, restoreHistory } from "./history.ts";
+import { hasHistory, leadsAt, restoreHistory } from "./history.ts";
 import { hasGitHubRepo, historyGet, keptHistory, type StoredHistory } from "./kept_history.ts";
 import { leadGet, threadOf } from "./lead_wakes.ts";
 import { hasFallbackPlace } from "./place.ts";
@@ -306,8 +306,8 @@ export async function restoreFolderToNode(service: Service, team: string, projec
 }
 
 /** A folder a bot works in: its own, or that of a repo with no host added to it (`repo`, its name there), which is kept
- * and put back the same way, under `projectId`, the repo's own. */
-type Folder = { bot: ProjectRef; repo: string; projectId: string };
+ * and put back the same way, under `ref`, the repo's own. */
+type Folder = { bot: ProjectRef; repo: string; ref: ProjectRef };
 
 /** Records that the folder on `on` is as new as `ms`. */
 const setUp = (service: Service, team: string, { bot, repo }: Folder, on: string, ms: number) =>
@@ -323,7 +323,7 @@ const setUp = (service: Service, team: string, { bot, repo }: Folder, on: string
  * none ended; the original one has none. `ownGit`: its `.git` is the bot's real one.
  *
  * A copy made on `on`, or put there before, is never newer than what is there now and never goes over it, so the files
- * are recorded before the history goes in. A new folder is recorded only once it has both: until then no bot worked
+ * are recorded before the history goes in. Nor does any while a lead works there, but for one that moves. A new folder is recorded only once it has both: until then no bot worked
  * there. So a run after one cut off, or whose answer was lost, ends as one clean run does.
  */
 async function bringBack(
@@ -336,23 +336,24 @@ async function bringBack(
   since: number | undefined,
   opts: { refreshFolder?: boolean; newestOnly?: boolean; allowed?: () => Promise<void> },
 ): Promise<void> {
+  const { projectId } = r.ref;
   const fresh = since === 0;
-  const missing = wanted && !(await hasHistory(service, team, r.projectId, wanted, on, dest)) ? wanted : undefined;
-  if (since === undefined && !opts.refreshFolder && !missing) return;
+  const missing = wanted && !(await hasHistory(service, team, projectId, wanted, on, dest)) ? wanted : undefined;
+  if (!fresh && !opts.refreshFolder && !missing && (await service.db.transaction(team, (tx) => leadsAt(tx, r.ref))).includes(on)) return;
 
-  const newest = (await newestFolderCopies(service, team, r.projectId))[0];
+  const newest = (await newestFolderCopies(service, team, projectId))[0];
   let now = since;
   if (!newest) now = Math.max(since ?? 0, service.clock.now());
   else {
     // Of an own machine's copy that doesn't say where it was made, only a move knows it wasn't here.
-    const elsewhere = newest.from === undefined ? opts.refreshFolder || newest.at.length === botAt(r.projectId).length : newest.from !== on;
-    if (fresh || ((opts.refreshFolder || missing) && elsewhere && (since === undefined ? newest.laidOn !== on : newest.packedMs > since))) {
+    const elsewhere = newest.from === undefined ? opts.refreshFolder || newest.at.length === botAt(projectId).length : newest.from !== on;
+    if (fresh || (elsewhere && (since === undefined ? newest.laidOn !== on : newest.packedMs > since))) {
       await opts.allowed?.();
       // A `.git` made on fleetd's computers comes only into a new folder, where the kept history goes into it below.
-      const outcome = await restoreFolderToNode(service, team, r.projectId, on, dest, opts.newestOnly, ownGit && !(fresh && missing));
+      const outcome = await restoreFolderToNode(service, team, projectId, on, dest, opts.newestOnly, ownGit && !(fresh && missing));
       if (outcome === "restored") now = Math.max(service.clock.now(), newest.packedMs);
       // Throw so `leads.move` retries instead of silently starting in an empty folder.
-      else if (outcome === "failed" && caps.includes(CAP_FOLDER_RESTORE)) throw new Error(`folder_restore failed for ${r.projectId} on ${on}`);
+      else if (outcome === "failed" && caps.includes(CAP_FOLDER_RESTORE)) throw new Error(`folder_restore failed for ${projectId} on ${on}`);
     }
   }
   const record = async () => {
@@ -363,7 +364,7 @@ async function bringBack(
   if (!fresh) await record();
   if (missing) {
     await opts.allowed?.();
-    await restoreHistory(service, team, r.projectId, missing, on, dest);
+    await restoreHistory(service, team, projectId, missing, on, dest);
   }
   if (fresh) await record();
 }
@@ -395,20 +396,20 @@ export async function ensureOnOwnMachine(
     const link = await machineLink(tx, on);
     if (!project || !link?.linked) return undefined;
     const botRepos = await repos.of(tx, r);
-    const checkouts = await tx<{ repo_name: string; workspace_root: string; updated_ms: string }[]>`
-      select repo_name, workspace_root, updated_ms from project_checkouts
+    const checkouts = await tx<{ repo_name: string; node_project_id: string; workspace_root: string; updated_ms: string }[]>`
+      select repo_name, node_project_id, workspace_root, updated_ms from project_checkouts
       where bot_machine_id = ${r.machineId} and bot_project_id = ${r.projectId} and run_machine_id = ${on}`;
     const existing = checkouts.find((c) => c.repo_name === "");
     // Those of its added repos on no host of which something is kept: no computer can clone them.
     const added = [];
-    for (const { name, repoKey, checkout } of botRepos) {
+    for (const { name, repoKey, checkout, path } of botRepos) {
       if (repoKey !== undefined || checkout.projectId === r.projectId) continue;
       const history = await keptHistory(tx, checkout);
       // Another bot that has the repo too may have it there already.
       const [there] = await tx<{ workspace_root: string; updated_ms: string }[]>`select workspace_root, updated_ms from project_checkouts
         where run_machine_id = ${on} and node_project_id = ${checkout.projectId} order by updated_ms desc limit 1`;
       if (there || history || (await hasFolderCopy(tx, checkout.projectId))) {
-        added.push({ name, projectId: checkout.projectId, history, there: there && { workspaceRoot: there.workspace_root, updatedMs: Number(there.updated_ms) } });
+        added.push({ name, ref: checkout, path, history, there: there && { workspaceRoot: there.workspace_root, updatedMs: Number(there.updated_ms) } });
       }
     }
     return {
@@ -419,7 +420,7 @@ export async function ensureOnOwnMachine(
       added,
       history: await keptHistory(tx, r),
       existing: existing ? { workspaceRoot: existing.workspace_root, updatedMs: Number(existing.updated_ms) } : undefined,
-      existingExtras: new Map(checkouts.filter((c) => c.repo_name !== "").map((c) => [c.repo_name, c.workspace_root])),
+      existingExtras: new Map(checkouts.filter((c) => c.repo_name !== "").map((c) => [`${c.repo_name}\n${c.node_project_id}`, c.workspace_root])),
     };
   });
   if (!info) return undefined;
@@ -429,17 +430,21 @@ export async function ensureOnOwnMachine(
   const original = on === r.machineId;
   const { history } = info;
   // One made of the repo here has nothing to give it, unless the folder is new.
-  const wanted = history && (history.from !== on || (!original && !info.existing?.updatedMs)) ? history : undefined;
-  const added = info.added.map((x) => ({ ...x, wanted: x.history && (x.history.from !== on || !x.there?.updatedMs) ? x.history : undefined }));
-  if ((wanted || (!original && added.some((x) => x.wanted))) && !info.caps.includes(CAP_GIT_HISTORY)) {
+  const toPut = (kept: StoredHistory | undefined, there: { updatedMs: number } | undefined) => (kept && (kept.from !== on || (!original && !there?.updatedMs)) ? kept : undefined);
+  const wanted = toPut(history, info.existing);
+  const added = info.added.map((x) => ({ ...x, wanted: toPut(x.history, x.there) }));
+  if ((wanted || added.some((x) => x.wanted)) && !info.caps.includes(CAP_GIT_HISTORY)) {
     throw new ToolError("invalid", `fleetd on ${on} is too old to put ${info.title}'s Git history back.`, `Update fleetd on ${on}, then try again.`);
   }
   const ownGit = history !== undefined || (original && info.botRepos.some((x) => x.checkout.projectId === r.projectId && x.repoKey === undefined));
-  const own: Folder = { bot: r, repo: "", projectId: r.projectId };
+  const own: Folder = { bot: r, repo: "", ref: r };
   const back = (dest: string, since?: number) => bringBack(service, team, own, on, dest, { caps: info.caps, wanted, ownGit }, since, opts);
-  // The bot's original machine: its folder and project are there already.
+  // The bot's original machine: its folder and project are there already, and so are its added repos'.
   if (original) {
     if (!ownSlug && info.workspaceRoot) await back(info.workspaceRoot);
+    for (const { name, ref, path, wanted } of added) {
+      if (ref.machineId === on && path) await bringBack(service, team, { bot: r, repo: name, ref }, on, path, { caps: info.caps, wanted, ownGit: true }, undefined, opts);
+    }
     return undefined;
   }
 
@@ -488,7 +493,7 @@ export async function ensureOnOwnMachine(
         values (${r.machineId}, ${r.projectId}, ${on}, ${repo}, ${projectId}, ${path}, ${ms})
         on conflict (team_id, bot_machine_id, bot_project_id, run_machine_id, repo_name)
         do update set node_project_id = excluded.node_project_id, workspace_root = excluded.workspace_root,
-          updated_ms = greatest(project_checkouts.updated_ms, excluded.updated_ms)`,
+          updated_ms = case when project_checkouts.node_project_id = excluded.node_project_id then greatest(project_checkouts.updated_ms, excluded.updated_ms) else excluded.updated_ms end`,
     );
   const register = (projectId: string, title: string, workspaceRoot: string) =>
     executors(service).call(team, on, "project", { op: "project_upsert", projectId, title, workspaceRoot }, READ_TIMEOUT_MS);
@@ -516,7 +521,7 @@ export async function ensureOnOwnMachine(
       if (extra.checkout.projectId === r.projectId) continue;
       const extraSlug = githubRepoOfKey(extra.repoKey);
       if (!extraSlug) continue;
-      let extraDest = info.existingExtras.get(extra.name);
+      let extraDest = info.existingExtras.get(`${extra.name}\n${extra.checkout.projectId}`);
       if (!extraDest) {
         extraDest = await cloned(extra.checkout.projectId, extraSlug, `${slugOr(extra.name, "repo")}-${shortOf(extra.checkout.projectId, "repo")}`);
         await checkedOut(extra.name, extra.checkout.projectId, extraDest, service.clock.now());
@@ -527,11 +532,12 @@ export async function ensureOnOwnMachine(
 
   // And put back those on no host, as the bot's own folder is.
   if (info.caps.includes(CAP_FOLDER_MAKE)) {
-    for (const { name, projectId, history, there, wanted } of added) {
+    for (const { name, ref, history, there, wanted } of added) {
+      const { projectId } = ref;
       const path = there?.workspaceRoot ?? (await makeFolder(`${slugOr(name, "repo")}-${shortOf(projectId, "repo")}`));
       const since = there?.updatedMs ?? 0;
       await checkedOut(name, projectId, path, since);
-      await bringBack(service, team, { bot: r, repo: name, projectId }, on, path, { caps: info.caps, wanted, ownGit: history !== undefined }, since, opts);
+      await bringBack(service, team, { bot: r, repo: name, ref }, on, path, { caps: info.caps, wanted, ownGit: history !== undefined }, since, opts);
       await register(projectId, name, path);
     }
   }

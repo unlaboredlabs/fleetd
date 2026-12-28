@@ -25,6 +25,7 @@ import type { SandboxTrouble } from "fleetd/shared/node_link";
 import { afterCommit, type Db, next, together, type Tx } from "../area.ts";
 import { type Hidden, hiddenHere, NOTHING } from "../hidden.ts";
 import { cantRunAgents } from "../machines/own_runners.ts";
+import { computersAt } from "../plugs.ts";
 import { type AgentsOn, hostedRoom, pickOf, spills } from "../plugs/tasks.ts";
 import { botKey } from "../viewer.ts";
 import type { Machines } from "./tasks.ts";
@@ -33,6 +34,8 @@ type ClaimRow = {
   holder: string;
   machine_id: string;
   project_id: string;
+  /** Where it runs, when not on its bot's computer (`load`). */
+  run_machine?: string | null;
   priority: string;
   thread_id: string | null;
   state: string;
@@ -101,7 +104,11 @@ async function load(tx: Tx, nowMs: number, resume?: Continuation, own?: string):
     tx<{ value: string }[]>`select value from slot_settings where key = 'cap'`,
     tx<{ machine_id: string; project_id: string; share: string }[]>`select machine_id, project_id, share from slot_shares order by machine_id, project_id`,
     tx<MachineRow[]>`select machine_id, name, auto, why, max_agents, disk_room, sandboxes, places, places_ms, trouble from slot_machine_caps order by machine_id`,
-    tx<ClaimRow[]>`select holder, machine_id, project_id, priority, thread_id, state, order_n, granted_ms, place, hostable, size, provider from slot_claims order by order_n`,
+    // With no fleetd's computers, one of a bot whose own computer was removed runs where its lead does
+    // (../leads/runs_on.ts `worksIn`).
+    tx<ClaimRow[]>`select holder, machine_id, project_id, priority, thread_id, state, order_n, granted_ms, place, hostable, size, provider,
+      (select l.thread_machine from leads l where ${!computersAt.filled()} and c.machine_id = ${RUNNER_ID} and l.machine_id = c.machine_id and l.project_id = c.project_id) as run_machine
+      from slot_claims c order by order_n`,
     // The hosted runner takes no roles or max of its own (src/machines/roles.ts, ./cap.ts): one set before is not read.
     tx<{ machine_id: string }[]>`select machine_id from machine_roles where agents = 0 and machine_id <> ${RUNNER_ID}`,
     hostedRoom(tx, nowMs),
@@ -129,7 +136,8 @@ async function load(tx: Tx, nowMs: number, resume?: Continuation, own?: string):
   const settling = new Map<string, number>();
   for (const c of claims) {
     if (c.holder === own && c.thread_id === null) continue;
-    if (c.granted_ms !== null && localCheckout(spill, c.place) && nowMs - Number(c.granted_ms) < SETTLE_MS) settling.set(c.machine_id, (settling.get(c.machine_id) ?? 0) + 1);
+    const m = c.run_machine ?? c.machine_id;
+    if (c.granted_ms !== null && localCheckout(spill, c.place) && nowMs - Number(c.granted_ms) < SETTLE_MS) settling.set(m, (settling.get(m) ?? 0) + 1);
   }
   const board = new Board(
     cap ? Number(cap.value) : undefined,
@@ -156,6 +164,7 @@ async function load(tx: Tx, nowMs: number, resume?: Continuation, own?: string):
         return {
         holder: r.holder,
         projectRef: { machineId: r.machine_id, projectId: r.project_id },
+        ...(r.run_machine ? { runMachine: r.run_machine } : {}),
         priority: parsePriority(r.priority),
         ...(r.thread_id !== null ? { threadId: r.thread_id } : {}),
         state: parseClaimState(r.state),

@@ -8,27 +8,33 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CAP_FOLDER_COPY, CAP_FOLDER_MAKE, CAP_FOLDER_RESTORE, CAP_GIT_HISTORY, CAP_REPOS } from "fleetd/shared/node_link";
-import { FOLDER_NOT_EMPTY, type SessionCall } from "fleetd/shared/sessions";
+import { CAP_DETACHED, CAP_FOLDER_COPY, CAP_FOLDER_MAKE, CAP_FOLDER_RESTORE, CAP_GIT_HISTORY, CAP_REPOS } from "fleetd/shared/node_link";
+import { FOLDER_NOT_EMPTY, type SessionCall, type SessionLaunch } from "fleetd/shared/sessions";
 import { folderCopyOf, restoreFolderPiece } from "../../../fleetd/src/node/sessions/folder_copy.ts";
 import { historyCopyOf, restoreHistoryPiece } from "../../../fleetd/src/node/sessions/history_copy.ts";
 import type { Instance } from "../../src/instance.ts";
 import { botAt, takePieces } from "../../src/leads/folder_copies.ts";
 import { ensureOnOwnMachine, pullFolder } from "../../src/leads/folders.ts";
 import { pullHistory } from "../../src/leads/history.ts";
+import { reposBlock } from "fleetd/hub/leads/prompt";
+import type { Caller } from "../../src/area.ts";
 import { pickMoveTarget } from "../../src/leads/failover.ts";
 import { pickForNewLead } from "../../src/leads/place.ts";
+import { reposOn } from "../../src/leads/runs_on.ts";
+import { start } from "../../src/leads/start.ts";
 import { WAIT } from "../../src/machines/bring.ts";
 import * as plugs from "../../src/plugs/machines.ts";
 import { erase } from "../../src/projects/erase.ts";
 import { ERASED } from "../../src/projects/erased.ts";
 import { STAND_INS } from "../../src/projects/seams.ts";
-import { projectForget } from "../../src/projects/store.ts";
+import { list } from "../../src/projects/repos.ts";
+import { projectForget, repos } from "../../src/projects/store.ts";
+import { starts } from "../../src/tasks/launch.ts";
 import { s3StandIn } from "../artifacts/s3.ts";
-import { asTeam, envPatch, key, mcpClient, startPair, stopTeamsCluster, type TestDb } from "../harness.ts";
+import { asTeam, envPatch, key, mcpClient, project, startPair, stopTeamsCluster, type TestDb } from "../harness.ts";
 import { clock, fresh, type TestTeam } from "../link/fixtures.ts";
 import { standIn } from "../stand_in.ts";
-import { type Answer, type Machine, online } from "../tasks/machine.ts";
+import { type Answer, type Machine, online, running } from "../tasks/machine.ts";
 
 setDefaultTimeout(60_000);
 const s3 = s3StandIn();
@@ -115,6 +121,10 @@ function computer(t: TestTeam, machineId: string, capabilities = ALL, before: (c
           newRepo(call.dest);
           pushed(call.dest, call.url);
           return { kind: "done" };
+        case "launch":
+          return { kind: "launched", summary: running(call.sessionId, call.runId) };
+        case "default_branch":
+          return { kind: "default_branch", branch: "main" };
         case "project_upsert":
           folders.set(call.projectId, call.workspaceRoot);
           return { kind: "done" };
@@ -577,6 +587,121 @@ test("a repo with no host added to a bot is back with every branch and its files
     expect(git(next, "rev-parse", "main", "idea")).toBe([later, idea].join("\n"));
     expect(readFileSync(join(next, "draft.md"), "utf8")).toBe("still not committed");
   }
+});
+
+const NOTES = { machineId: "hosted", projectId: "p1" };
+/** What the bot's lead on `on` is told of its repos, and what project_repo_list answers. */
+const toldOn = (t: TestTeam, on: string) =>
+  one.service.db.transaction(t.id, async (tx) => [
+    reposBlock(NOTES, await reposOn(tx, NOTES, await repos.of(tx, NOTES), on)) ?? "",
+    JSON.stringify(await list(tx, { grants: [{ role: "admin", machines: "*" }] } as unknown as Caller, NOTES)),
+  ]);
+const leadGone = (t: TestTeam, on: string) =>
+  asTeam(db, t.id, (tx) => tx`insert into leads (machine_id, project_id, thread_id, thread_machine, started_at, session_generation) values ('hosted', 'p1', 'th1', ${on}, '2026-12-28T00:00:00Z', 1)
+    on conflict (team_id, machine_id, project_id) do update set thread_machine = excluded.thread_machine`);
+
+test("once put back beside a folder left there before, the lead is told where its repos are, and its agents work in them there", async () => {
+  const { t, remove, runOn, dataOn } = await withAdded();
+  await computer(t, "devbox");
+  expect((await remove()).refused).toBeUndefined();
+  let laptop = await computer(t, "laptop");
+  await runOn("p1", "laptop");
+  await leadGone(t, "laptop");
+  expect((await remove({ machineId: "laptop" })).refused).toBeUndefined();
+  laptop = await computer(t, "laptop", [...ALL, CAP_DETACHED]);
+  await start(one.service, t.id, NOTES);
+  const data = (await dataOn("laptop"))!;
+  expect(data).not.toEndWith("/data-x1");
+  const launched = () => laptop.calls.filter((call) => call.op === "launch") as (SessionLaunch & { op: "launch" })[];
+  expect(launched()[0]!.prompt).toContain(`\`data\`: ${data}, no remote`);
+  for (const told of await toldOn(t, "laptop")) expect(told).toContain(data);
+
+  // Its original place is what a self-hosted fleetd has no computer for.
+  const order = await project(db, t.id, "hosted", "p1");
+  const [repo] = await db.admin<{ n: string }[]>`select n from repos where team_id = ${t.id} and name = 'data'`;
+  for (const [i, more] of [{ repoId: `R${repo!.n}` as const }, {}].entries()) {
+    const task = await starts(one.service).create(t.id, { ...order, title: `Read ${i}`, kind: "read", prompt: "Read it", ...more });
+    await starts(one.service).start(t.id, task.taskId);
+    expect(launched().at(-1)).toMatchObject({ projectId: i === 0 ? "x1" : "p1" });
+    expect(launched()).toHaveLength(i + 2);
+  }
+  // They count there, so a full laptop makes the next one wait.
+  await asTeam(db, t.id, (tx) => tx`insert into slot_machine_caps (machine_id, name, auto, why, max_agents) values ('laptop', 'laptop', 2, 'test', 2)
+    on conflict (team_id, machine_id) do update set max_agents = 2`);
+  const task = await starts(one.service).create(t.id, { ...order, title: "Read more", kind: "read", prompt: "Read it" });
+  expect(await starts(one.service).start(t.id, task.taskId)).toMatchObject({ state: "queued", queuedReason: expect.stringContaining("2 of 2 running on laptop") });
+});
+
+test("files changed but not committed come along to a computer the bot worked on before", async () => {
+  const { t, remove, runOn, dataOn } = await withAdded();
+  await computer(t, "devbox");
+  expect((await remove()).refused).toBeUndefined();
+  for (const on of ["tower", "laptop"]) {
+    await computer(t, on);
+    await runOn("p1", on);
+    clock.at += 1_000;
+  }
+  await leadGone(t, "laptop");
+  const own = await runOn("p1", "laptop");
+  for (const at of [own, (await dataOn("laptop"))!]) writeFileSync(join(at, "README.md"), "latest");
+  expect((await remove({ machineId: "laptop" })).refused).toBeUndefined();
+  clock.at += 1_000;
+  const back = await runOn("p1", "tower");
+  for (const at of [back, (await dataOn("tower"))!]) {
+    expect(readFileSync(join(at, "README.md"), "utf8")).toBe("latest");
+    // With its lead there, what it does since stays.
+    writeFileSync(join(at, "README.md"), "since");
+  }
+  await leadGone(t, "tower");
+  await runOn("p1", "tower");
+  for (const at of [back, (await dataOn("tower"))!]) expect(readFileSync(join(at, "README.md"), "utf8")).toBe("since");
+});
+
+test("back on the bot's original computer an added repo gets its kept history and files too, and that computer can be removed after", async () => {
+  const { t, root, remove, runOn, dataOn } = await withAdded();
+  const only = commit(root("x2"), "only.md", "never pushed");
+  const m = await computer(t, "devbox");
+  // Refused for the other repo; what was kept of this one stays.
+  expect((await remove()).refused!.message).toContain("1 commit in");
+  await computer(t, "laptop");
+  await runOn("p1", "laptop");
+  await leadOn(t, "laptop");
+  const there = (await dataOn("laptop"))!;
+  const last = commit(there, "rows.csv", "1,2");
+  writeFileSync(join(there, "draft.md"), "not committed yet");
+  clock.at += 1_000;
+  expect((await remove({ machineId: "laptop" })).refused).toBeUndefined();
+
+  // Too old for it, that is said before work starts there.
+  const start = () => ensureOnOwnMachine(one.service, t.id, { machineId: "devbox", projectId: "p1" }, "devbox");
+  await asTeam(db, t.id, (tx) => tx`update machine_links set capabilities = capabilities - ${CAP_GIT_HISTORY}::text where machine_id = 'devbox'`);
+  await expect(start()).rejects.toThrow("fleetd on devbox is too old to put Notes's Git history back.");
+  await asTeam(db, t.id, (tx) => tx`update machine_links set capabilities = capabilities || to_jsonb(${CAP_GIT_HISTORY}::text) where machine_id = 'devbox'`);
+  await start();
+  expect(git(root("x1"), "rev-parse", "main")).toBe(last);
+  expect(readFileSync(join(root("x1"), "draft.md"), "utf8")).toBe("not committed yet");
+  writeFileSync(join(root("x1"), "draft.md"), "since");
+  await start();
+  expect(readFileSync(join(root("x1"), "draft.md"), "utf8")).toBe("since");
+  expect(m.calls.filter((call) => call.op === "folder_restore" && call.projectId === "x1" && !call.more)).toHaveLength(1);
+
+  git(root("x2"), "update-ref", "refs/remotes/origin/main", only);
+  expect((await remove()).refused).toBeUndefined();
+});
+
+test("a repo added under the name of one taken out gets a folder of its own, whether it has a host or not", async () => {
+  const { t, remove, runOn, dataOn } = await withAdded();
+  await computer(t, "devbox");
+  expect((await remove()).refused).toBeUndefined();
+  const laptop = await computer(t, "laptop");
+  await runOn("p1", "laptop");
+  const old = (await dataOn("laptop"))!;
+  await asTeam(db, t.id, (tx) => tx`update repos set checkout_project_id = 'x3', repo_key = 'github.com/acme/data' where name = 'data'`);
+  await runOn("p1", "laptop");
+  const now = laptop.calls.filter((call) => call.op === "project_upsert" && call.projectId === "x3").map((call) => (call as { workspaceRoot: string }).workspaceRoot);
+  expect(now).toHaveLength(1);
+  expect(now[0] === old).toBe(false);
+  expect(await dataOn("laptop")).toBe(now[0]!);
 });
 
 test("an added repo with no host that can't be copied is named and stops the removal, also on a computer that is offline or was only its next one", async () => {

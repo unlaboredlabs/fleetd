@@ -788,7 +788,8 @@ export function tasks(
         if (paused && prior === "started") return [board.placeOf(taskId) === LOCAL ? { granted: true } : { granted: false, reason: paused.text }, false];
         if (paused && !spill) return [{ granted: false, reason: paused.text }, false];
         if (paused && board.placeOf(taskId) === LOCAL) board.release(taskId);
-        const runMachine = only && (fresh || !thread) && board.machineCap(task.projectRef.machineId) > 0 ? RUNNER_ID : undefined;
+        const runMachine = only && (fresh || !thread) && board.machineCap(task.projectRef.machineId) > 0 ? RUNNER_ID
+          : task.projectRef.machineId === RUNNER_ID && machine !== RUNNER_ID ? machine : undefined; // its bot's computer was removed (`worksIn`)
         const linked = spill && continuing && continuing.thread.machineId !== RUNNER_ID;
         const computer = spill ? { size: computerSize(size), ...(only ? { provider: HOSTED } : {}) } : undefined;
         const acquire = () => {

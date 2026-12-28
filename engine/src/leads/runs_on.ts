@@ -2,10 +2,12 @@
 // its lead moves (`leads.thread_machine`), into a checkout of its own on the machine it moved to (`project_checkouts`,
 // repo_name ''). An approved command runs on the bot's own machine all the same (`homeRun`). The hub's approvals
 // `runTarget`, `resolveBot` and `threadMachine` (approvals/wire.ts), over Postgres.
-import type { ProjectRef } from "fleetd/contracts";
+import type { ProjectRef, ProjectRepo } from "fleetd/contracts";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
 import type { Tx } from "../area.ts";
+import { computersAt } from "../plugs.ts";
 import { botFolderThere } from "../plugs/leads.ts";
+import { repos } from "../projects/store.ts";
 
 /** The machine the bot's lead runs on now, and the bot's id there: the bot itself while its lead never moved. */
 export async function leadTarget(tx: Tx, r: ProjectRef): Promise<ProjectRef> {
@@ -14,6 +16,36 @@ export async function leadTarget(tx: Tx, r: ProjectRef): Promise<ProjectRef> {
     from (select coalesce((select coalesce(thread_machine, machine_id) from leads where machine_id = ${r.machineId} and project_id = ${r.projectId}), ${r.machineId}) as run) l
     left join project_checkouts c on c.bot_machine_id = ${r.machineId} and c.bot_project_id = ${r.projectId} and c.run_machine_id = l.run and c.repo_name = ''`;
   return { machineId: row?.machine_id ?? r.machineId, projectId: row?.node_project_id ?? r.projectId };
+}
+
+/** The bot's checkouts set up on `on`, a computer that isn't its own: their folders by the project each is of. */
+async function checkoutsOn(tx: Tx, r: ProjectRef, on: string): Promise<Map<string, string>> {
+  const rows = await tx<{ id: string; path: string }[]>`select node_project_id as id, workspace_root as path from project_checkouts
+    where bot_machine_id = ${r.machineId} and bot_project_id = ${r.projectId} and run_machine_id = ${on} and updated_ms > 0`;
+  return new Map(rows.map((row) => [row.id, row.path]));
+}
+
+/** The bot's `list` of repos, each with its folder on `on`, where the bot's lead runs, when it was set up there. */
+export async function reposOn(tx: Tx, r: ProjectRef, list: ProjectRepo[], on: string): Promise<ProjectRepo[]> {
+  if (on === r.machineId) return list;
+  const there = await checkoutsOn(tx, r, on);
+  return list.map((repo) => {
+    const path = there.get(repo.checkout.projectId);
+    return path === undefined ? repo : { ...repo, path };
+  });
+}
+
+/**
+ * Where an agent in `checkout` works, the bot's own folder or that of a repo added to it: there, or, once its computer
+ * was removed and with no fleetd's computers to carry on, in the bot's checkout of it where the lead runs (`path`).
+ * Only of one on no host, which nothing but that checkout has now.
+ */
+export async function worksIn(tx: Tx, r: ProjectRef, checkout: ProjectRef): Promise<{ checkout: ProjectRef; path?: string }> {
+  if (checkout.machineId !== RUNNER_ID || computersAt.filled()) return { checkout };
+  if ((await repos.of(tx, r)).some((x) => x.checkout.projectId === checkout.projectId && x.repoKey !== undefined)) return { checkout };
+  const on = (await leadTarget(tx, r)).machineId;
+  const path = (await checkoutsOn(tx, r, on)).get(checkout.projectId);
+  return path === undefined ? { checkout } : { checkout: { machineId: on, projectId: checkout.projectId }, path };
 }
 
 /**
