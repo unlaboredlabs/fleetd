@@ -90,6 +90,10 @@ test("a sign-in where Claude Code can't be installed says why, and what to do", 
     "Claude Code isn't installed on this machine and fleetd couldn't install it: curl: (6) Could not resolve host: claude.ai. Fix: check that this machine reaches https://claude.ai and has free disk space, then try again";
   expect(app).toMatchObject({ ok: false, message: why });
   expect(own.err?.message).toBe(why);
+  // A web filter's page in the installer's place: bash repeats its one long line, and what to do still fits behind it.
+  const page = await signIns(`echo '<html><style>${"p{color:red}".repeat(80)}</style></html>'`);
+  expect(page.app.message).toStartWith("Claude Code isn't installed on this machine and fleetd couldn't install it: bash: ");
+  expect(page.app.message).toEndWith(". Fix: check that this machine reaches https://claude.ai and has free disk space, then try again");
   const without = await signIns(undefined);
   const missing = "Claude Code isn't installed on this machine, and fleetd can't install it without curl and bash. Fix: install curl and bash there, then try again";
   expect(without.app).toMatchObject({ ok: false, message: missing });

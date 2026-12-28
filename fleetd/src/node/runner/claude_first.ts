@@ -6,7 +6,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { notingClaude } from "../../shared/installed.ts";
-import { homeDir } from "../util.ts";
+import { headUtf16, homeDir } from "../util.ts";
 import { TESTED } from "./claude_pins.ts";
 
 /** Where Anthropic's installer puts the `claude` launcher. */
@@ -66,7 +66,8 @@ export function ensureClaude(bin: string, install: Installer = realInstaller, ho
       const done = await install(TESTED);
       const target = installedClaude(home);
       if (!done.ok || !existsSync(target)) {
-        const why = done.said.replace(/\.+$/, "");
+        // Short, as a node's answer is cut at 500 characters (actions/index.ts): the fix has to fit behind it.
+        const why = headUtf16(done.said, 250).replace(/\.+$/, "");
         throw new Error(`Claude Code isn't installed on this machine and fleetd couldn't install it${why === "" ? "" : `: ${why}`}. Fix: ${INSTALL_AGAIN}`);
       }
       return target;
