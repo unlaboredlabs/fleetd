@@ -110,6 +110,23 @@ jobs:
           # For each program checked in a machine. A machine inside a runner's own is slower than on a server.
           MOST_MS: "600000"
         run: bun src/managed/vm/check/run.ts "$IMAGE" --two
+      # One machine on a real network: what each kind of box reaches of it and what it doesn't. The check makes a
+      # cable and passes packets on, so it gets a network of its own to change, a container. That one is made of the
+      # machine's own root, which has `ip` and `nft` as pinned (in /fleetd/bin, where the machine keeps its own
+      # tools): nothing is fetched to run it. What it asks of the outside (two public name servers, a few public
+      # sites) is the check's own to say.
+      - name: The way out, on a real network
+        working-directory: ${{ github.workspace }}
+        env:
+          MOST_MS: "600000"
+        run: |
+          sudo mkdir -p /mnt/machine-root
+          sudo mount -o loop,ro "$IMAGE/root.squashfs" /mnt/machine-root
+          sudo tar -C /mnt/machine-root -c . | docker import - machine-root
+          sudo umount /mnt/machine-root
+          docker run --rm --cap-add NET_ADMIN --device /dev/kvm --device /dev/net/tun --sysctl net.ipv4.ip_forward=1 \
+            -e MOST_MS -e PATH=/fleetd/bin:/usr/local/bin:/usr/bin -v "$PWD":/repo:ro -v "$IMAGE":/image:ro -v "$(command -v bun)":/usr/local/bin/bun:ro \
+            -w /repo/fleetd machine-root bun src/managed/vm/check/out.ts /image
 
   publish:
     name: machine image (publish)
