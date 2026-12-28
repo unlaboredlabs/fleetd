@@ -14,7 +14,7 @@ import { Arriving, preloadable, usePhone, useShownYet } from "../../ui";
 import { goBack, navigate } from "./navigation";
 import { ResizeEdge } from "./ResizeEdge";
 import { shownWidth, usePanelWidths, useWindowWidth, widthBounds, type PanelMode, type SavedWidths } from "./panelWidth";
-import { backView, listView, panelPresentation, panelRoute, projectSkills, type PanelView, type ProjectKey, type Screen } from "./routes";
+import { backView, hasItem, listView, panelPresentation, panelRoute, projectSkills, type PanelView, type ProjectKey, type Screen } from "./routes";
 import { usePanel } from "./sidebarState";
 import s from "./shell.module.css";
 
@@ -41,7 +41,8 @@ export interface ProjectPanelState {
   readonly open: boolean;
   readonly view: PanelView;
   readonly toggle: () => void;
-  /** Wide while what is in it needs the room (a page, a PR's changes), and its two widths (panelWidth.ts). */
+  /** Wide while what is in it needs the room (a page, a PR's changes), narrow on a simple bot's page, and its widths
+   * (panelWidth.ts). */
   readonly mode: PanelMode;
   readonly onWide: (wide: boolean) => void;
   readonly widths: SavedWidths;
@@ -99,7 +100,10 @@ export function useProjectPanel(screen: Screen, phone = false): ProjectPanelStat
   }, [phone, project, shown, view, panel.toggle]); // eslint-disable-line react-hooks/exhaustive-deps
   // Here rather than in the panel: the frame folds the sidebar by them (Shell.tsx), and the panel loads later.
   const [wide, onWide] = useState(false);
-  const mode: PanelMode = wide ? "wide" : "normal";
+  // A simple bot's page, and the two lists it opens, are narrow; what opens from them is as wide as any bot's.
+  const presentation = panelPresentation(view, simple);
+  const narrow = presentation === "simple" || (presentation === "saved" && !hasItem(view));
+  const mode: PanelMode = wide ? "wide" : narrow ? "simple" : "normal";
   const [widths, setWidth] = usePanelWidths();
   return useMemo(() => ({ project, shown, open, view, toggle, mode, onWide, widths, setWidth }), [project, shown, open, view, toggle, mode, widths, setWidth]);
 }

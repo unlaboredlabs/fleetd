@@ -1,12 +1,13 @@
 // Waking a project's lead on two instances: triggers raised in other areas' transactions, on either instance, are
 // coalesced into one wake, sent once through the write queue (a fake that records it) whichever instances run the
 // flush jobs, and a team's wakes never reach another team's lead.
-import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { append } from "../../src/area.ts";
 import type { Instance } from "../../src/instance.ts";
 import { FLUSH_JOB, type LineKind, type Trigger, wakeLead } from "../../src/leads/lead_wakes.ts";
 import { ports } from "../../src/leads/ports.ts";
 import { intake } from "../../src/orders/workstreams.ts";
+import { repos } from "../../src/projects/store.ts";
 import { instance, project, type TestDb, team, stopCluster, startTeamsPair } from "../harness.ts";
 
 const START = Date.UTC(2031, 4, 6, 7, 0, 0);
@@ -202,4 +203,27 @@ test("news of an order a new mail started wakes the lead apart from another orde
   now += 60_000;
   await flushAll();
   expect(sent.map((wake) => [wake.message.includes("the contract is written"), wake.message.includes("the invoice was found")])).toEqual([[true, false], [false, true]]);
+});
+
+test("a dropped wake's log tells an archived bot from the folder of another bot's repo", async () => {
+  const info = spyOn(console, "info").mockImplementation(() => {});
+  const said = () => info.mock.calls.map(([line]) => String(line)).filter((line) => line.startsWith("lead wake of"));
+  try {
+    await db.admin`insert into project_settings (team_id, machine_id, project_id, archived_ms) values (${a}, 'm1', 'p1', ${now})`;
+    await raise(one, a, line("- #20 merged", "train"));
+    await flushAll();
+    expect(said()).toEqual(["lead wake of m1/p1 dropped: archived"]);
+
+    await db.admin`delete from project_settings where team_id = ${a} and project_id = 'p1'`;
+    await project(db, a, "m1", "holder");
+    await one.service.db.transaction(a, (tx) => repos.attach(tx, { machineId: "m1", projectId: "holder" }, "p1", P1));
+    info.mockClear();
+    await raise(one, a, line("- #21 merged", "train"));
+    await flushAll();
+    expect(said()).toEqual(["lead wake of m1/p1 dropped: its folder is another bot's repo"]);
+    expect(sent).toEqual([]);
+  } finally {
+    info.mockRestore();
+    await db.admin`delete from repos where team_id = ${a}`;
+  }
 });
