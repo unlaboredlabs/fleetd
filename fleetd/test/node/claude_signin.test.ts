@@ -38,3 +38,20 @@ test("a person signs in with Claude: the page, a refused code, then the token ke
   await expect(claudeSignin(home, env, at, "p_aaaaaaaa", "good-code")).rejects.toThrow("no Claude sign-in is waiting on this machine any more");
   await expect(claudeSignin(home, env, at, "nobody", undefined)).rejects.toThrow("nobody is no person's id");
 }, 30_000);
+
+test("a sign-in started again while Claude Code installs runs once: the newer one, whose code is taken", async () => {
+  const installed = Promise.withResolvers<string>();
+  let started = 0;
+  const counted = join(home, "counted");
+  writeFileSync(counted, `#!/bin/sh\necho x >> '${join(home, "starts")}'\nexec '${bin}' "$@"\n`);
+  chmodSync(counted, 0o755);
+  const slow = () => (started++, installed.promise);
+  const first = claudeSignin(home, env, slow, "p_bbbbbbbb", undefined);
+  const second = claudeSignin(home, env, slow, "p_bbbbbbbb", undefined);
+  installed.resolve(counted);
+  await expect(first).rejects.toThrow("a newer sign-in took this one's place");
+  expect(await second).toHaveProperty("loginUrl");
+  expect(started).toBe(2);
+  expect(readFileSync(join(home, "starts"), "utf8")).toBe("x\n");
+  expect(await claudeSignin(home, env, at, "p_bbbbbbbb", "good-code")).toEqual({ fingerprint: fingerprintOf(TOKEN) });
+}, 30_000);

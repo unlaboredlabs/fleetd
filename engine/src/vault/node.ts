@@ -3,7 +3,7 @@
 // machine's link, whichever instance holds it, and fails as the hub's executor does (ExecutorError), so a tool
 // words it with the hub's `fromExecutor`.
 import { ExecutorError, type NodeOperation } from "fleetd/hub/executor/error";
-import { NodeCommandError } from "fleetd/hub/link/commands";
+import { CLAUDE_PAGE_WAIT_SEC, NodeCommandError } from "fleetd/hub/link/commands";
 import { fromExecutor } from "fleetd/hub/link/node_errors";
 import type { SessionResult } from "fleetd/shared/sessions";
 import type { Service, Tx } from "../area.ts";
@@ -71,7 +71,9 @@ const CALLS: Record<string, [NodeOperation, number]> = {
 
 /** One session call from a tool to `m`'s node, outside any transaction: its output, or a ToolError in the executor's words. */
 export async function sessionCall({ service, team }: { service: Service; team: string }, m: string, call: { op: string } & Record<string, unknown>): Promise<Record<string, unknown>> {
-  const [operation, waitMs] = CALLS[call.op] ?? ["read", 15_000];
+  const [operation, usual] = CALLS[call.op] ?? ["read", 15_000];
+  // A sign-in's page: the machine may install Claude Code first.
+  const waitMs = call.op === "claude_signin" && call.code === undefined ? CLAUDE_PAGE_WAIT_SEC * 1000 : usual;
   try {
     return await nodeCall(service, team, m, operation, call, waitMs);
   } catch (e) {

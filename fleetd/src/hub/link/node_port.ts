@@ -5,6 +5,7 @@
 import type { Hub } from "../api/hub.ts";
 import { ExecutorError, executors, type NodeOperation } from "../executor/index.ts";
 import { link } from "./index.ts";
+import { CLAUDE_PAGE_WAIT_SEC } from "./commands.ts";
 import type { PendingPermission } from "../approvals/ports.ts";
 import { fromExecutor } from "./node_errors.ts";
 
@@ -63,7 +64,7 @@ const CALLS: Record<string, [NodeOperation, number]> = {
   model_signin: ["read", 120_000],
   // The workspace renews a ChatGPT sign-in at OpenAI (node/actions/model_signin.ts renewSignin).
   model_signin_renew: ["read", 90_000],
-  // claude setup-token's page in 30 s, or its token within a minute of its code (node/actions/claude_signin.ts).
+  // claude setup-token's token, within a minute of its code (node/actions/claude_signin.ts); its page waits longer.
   claude_signin: ["read", 100_000],
   gemini_key_test: ["read", 30_000],
   openai_key_test: ["read", 30_000],
@@ -82,7 +83,8 @@ const CALLS: Record<string, [NodeOperation, number]> = {
 
 /** One session call to `m`'s node: its output, or a ToolError in the executor's words. */
 export async function sessionCall(hub: Hub, m: string, call: { op: string } & Record<string, unknown>): Promise<Record<string, unknown>> {
-  const [operation, waitMs] = CALLS[call.op] ?? ["read", 15_000];
+  const [operation, usual] = CALLS[call.op] ?? ["read", 15_000];
+  const waitMs = call.op === "claude_signin" && call.code === undefined ? CLAUDE_PAGE_WAIT_SEC * 1000 : usual;
   try {
     return await nodePort(hub).call(m, operation, call, waitMs);
   } catch (e) {

@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, spyOn, test } from "bun:test";
 import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
 import { ConnectionStore } from "../src/hub/connections/store.ts";
 import { executors } from "../src/hub/executor/index.ts";
@@ -370,3 +370,19 @@ test("a machine that holds bots doesn't leave by itself, whatever its hello says
   expect(store(hub).projectsList("worker-claims-mac")).toHaveLength(1);
 });
 
+test("a machine has ten minutes to give Claude's sign-in page, as it may install Claude Code first, and 90 s for the code", async () => {
+  const node = await linked("signs-in");
+  const timers = spyOn(globalThis, "setTimeout");
+  try {
+    for (const [code, ms] of [[undefined, 600_000], ["the-code", 90_000]] as const) {
+      const asked = link(hub).commands.claudeLogin("signs-in", code);
+      expect(timers.mock.calls.map(([, wait]) => wait)).toContain(ms);
+      const frame = await node.next((f) => f.t === "node_action" && f.action === (code === undefined ? "claude_login" : "claude_login_code"));
+      node.send({ t: "node_action_result", id: frame.id, ok: true, message: "" });
+      await asked;
+    }
+  } finally {
+    timers.mockRestore();
+    node.ws.close();
+  }
+});

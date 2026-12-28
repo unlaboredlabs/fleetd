@@ -502,7 +502,8 @@ export function runnerChecks(machineId: string, info: RunnerInfo): DoctorCheck[]
   }
   const login = comesByItself(info)
     ? info.installsOnUse === true
-      ? machineEntry(machineId, loginCheck, "ok", `Agents on ${machineId} sign in with the workspace's Claude account.`)
+      ? // Whose account it holds isn't known here, so it is no login that every agent there can use.
+        machineEntry(machineId, loginCheck, "unknown", `${machineId} has no Claude login of its own: agents there use a Claude account connected in fleetd.`)
       : machineEntry(machineId, loginCheck, "unknown", `${machineId} has no Claude login. Only Claude's models need one.`, CONNECT_CLAUDE)
     : info.login === "logged_in"
       ? machineEntry(machineId, loginCheck, "ok", `${machineId}: ${setup}.`)
