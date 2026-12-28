@@ -64,10 +64,10 @@ function gitAt(ms: number | undefined, cwd: string, ...args: string[]): string {
 
 /** Each push to origin's main by the tests, newest first, as GitHub's history of a branch has it. */
 const pushes: { before: string; after: string; timestamp: string }[] = [];
-/** Pushes the person's own main. */
-function pushMain(): void {
+/** Pushes the person's own main, over what is there with `force`. */
+function pushMain(...force: ["--force"] | []): void {
   const before = git(origin, "rev-parse", "main");
-  git(mine, "push", "--quiet", "origin", "main");
+  git(mine, "push", "--quiet", ...force, "origin", "main");
   pushes.unshift({ before, after: git(mine, "rev-parse", "HEAD"), timestamp: isoMs(clock.at) });
 }
 
@@ -915,6 +915,40 @@ test("where a base never read was can't be told, by GitHub or by git on a machin
     expect(await recorded(both.repoKey)).toEqual(shas);
     for (const name of ["both", "both-hosted"]) expect((await heard(name)).slice(1)).toEqual([missing("both", began), ...shas.map((each) => expect.stringContaining(each.slice(0, 7)))]);
   } finally {
+    github.gh.stop();
+    await onlyShop();
+  }
+});
+
+test("a force push during an outage that brings a merge older than the watch: its lead hears once that a landing may be missing", async () => {
+  const github = onGitHub(["web", "forced"]);
+  const was = git(mine, "rev-parse", "HEAD");
+  try {
+    clock.at += 2 * 86_400_000;
+    const own = await hosted("forced", "forced");
+    await one.service.db.transaction(a.id, (tx) => lockScope(tx, own));
+    await github.scan(own);
+    const since = isoMs(clock.at);
+    expect(await watches(own.repoKey)).toEqual([{ base: "main", last_sha: was }]);
+    github.state.down = true;
+    await github.scan(own);
+    // The commit last read is off the branch, but GitHub still has it to compare with.
+    git(mine, "reset", "--quiet", "--hard", "HEAD~1");
+    const made = clock.at - 86_400_000 * 2;
+    git(mine, "switch", "--quiet", "-c", "feat/forced");
+    gitAt(made, mine, "commit", "--quiet", "--allow-empty", "-m", "Work on feat/forced");
+    git(mine, "switch", "--quiet", "main");
+    gitAt(made, mine, "merge", "--quiet", "--no-ff", "-m", "Merge branch 'feat/forced'", "feat/forced");
+    pushMain("--force");
+    github.state.down = false;
+    await github.scan(own);
+    await github.scan(own);
+    expect(await recorded(own.repoKey)).toEqual([]);
+    expect(await watches(own.repoKey)).toEqual([{ base: "main", last_sha: git(mine, "rev-parse", "HEAD") }]);
+    expect((await heard("forced")).slice(1)).toEqual([expect.stringContaining(`can't tell all that landed there since ${since}`)]);
+  } finally {
+    git(mine, "reset", "--quiet", "--hard", was);
+    pushMain("--force");
     github.gh.stop();
     await onlyShop();
   }

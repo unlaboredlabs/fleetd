@@ -25,8 +25,8 @@ export type BaseReads = {
    * The first-parent commits `head`, the tip of `base`, has and `last` doesn't, oldest first, and whether the branch
    * was rewritten since `last`, when none is older than `sinceMs`. Every page is read, or it throws: a page left out
    * could hold a landing nobody would hear of. When GitHub no longer has `last`, or it is `NO_COMMIT`: those since
-   * where the branch was at `sinceMs`, by GitHub's own history of its pushes. `unsure` when that doesn't say, and they
-   * are only the ones dated since: a commit made before and pushed after is missing.
+   * where the branch was at `sinceMs`, by GitHub's own history of its pushes. `unsure` when that doesn't say, or a
+   * rewrite brought commits older than `sinceMs`: those are left out, though one may have been pushed since.
    */
   since(base: string, last: string, head: string, sinceMs: number): Promise<{ commits: Commit[]; rewritten: boolean; unsure: boolean }>;
   /** The files the commit changed against its first parent, a renamed one under both names. */
@@ -134,7 +134,7 @@ export function baseReads({ github, auth }: At, repo: string): BaseReads {
     },
     async since(base, last, head, sinceMs) {
       const line = last === NO_COMMIT ? undefined : await compared(last, head, sinceMs);
-      if (line) return { commits: line.commits, rewritten: line.rewritten, unsure: false };
+      if (line) return { commits: line.commits, rewritten: line.rewritten, unsure: line.older };
       // A base never read has no old line whose commits a rewrite could have brought back.
       const rewritten = last !== NO_COMMIT;
       const from = await tipAt(base, sinceMs);
