@@ -209,24 +209,18 @@ export async function outsideLandings(tx: Tx, scope: WorkScope, nowMs: number, l
 // ---- The landing scanner's rows (the hub's hub/work/store.ts `landing_watch` and `landings`), and what it kept in
 // memory beside them.
 
-/** How far a watched base has been read: its newest commit seen, when the watch started, and when it was last read to its end. */
-export type Watch = { lastSha: string; sinceMs: number; readMs?: number };
+/** How far a watched base has been read: its newest commit seen, and when the watch started. */
+export type Watch = { lastSha: string; sinceMs: number };
 
 export async function watch(tx: Tx, scope: WorkScope): Promise<Watch | undefined> {
-  const [row] = await tx<{ last_sha: string; since_ms: string; read_ms: string | null }[]>`
-    select last_sha, since_ms, read_ms from landing_watch where repo_key = ${scope.repoKey} and base = ${scope.base}`;
-  return row ? { lastSha: row.last_sha, sinceMs: Number(row.since_ms), ...(row.read_ms === null ? {} : { readMs: Number(row.read_ms) }) } : undefined;
+  const [row] = await tx<{ last_sha: string; since_ms: string }[]>`select last_sha, since_ms from landing_watch where repo_key = ${scope.repoKey} and base = ${scope.base}`;
+  return row ? { lastSha: row.last_sha, sinceMs: Number(row.since_ms) } : undefined;
 }
 
 /** Starts the watch at `lastSha`, or moves it there. */
 export async function watchAt(tx: Tx, scope: WorkScope, lastSha: string, nowMs: number): Promise<void> {
   await tx`insert into landing_watch (repo_key, base, last_sha, since_ms) values (${scope.repoKey}, ${scope.base}, ${lastSha}, ${nowMs})
     on conflict (team_id, repo_key, base) do update set last_sha = excluded.last_sha`;
-}
-
-/** The base was read to its end at `readMs`: all that was on it by then is recorded. */
-export async function readAt(tx: Tx, scope: WorkScope, readMs: number): Promise<void> {
-  await tx`update landing_watch set read_ms = ${readMs} where repo_key = ${scope.repoKey} and base = ${scope.base}`;
 }
 
 /** Starts the watch at `lastSha`, where the base was as its repo was added; one already on goes on from where it is. */

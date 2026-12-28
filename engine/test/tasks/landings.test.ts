@@ -1042,19 +1042,15 @@ test("a merge read long after it landed ends the claim it had then, not one made
   }
 });
 
-test("a merge ends the claim its branch had when it was pushed, however new or old it is when read: on fleetd's own computers and on a machine, where GitHub says when it was and where it doesn't", async () => {
-  const github = onGitHub(["web", "pushed", "pushed-here", "unsaid", "unsaid-here"]);
+test("a merge ends the claim its branch had when it was pushed, however new or old it is when read: on fleetd's own computers and on a machine", async () => {
+  const github = onGitHub(["web", "pushed", "pushed-here"]);
   try {
     clock.at += 2 * 86_400_000;
-    for (const name of ["pushed", "pushed-here", "unsaid", "unsaid-here"]) {
-      const machine = name.endsWith("-here");
-      github.state.history = name.startsWith("pushed");
-      const own = machine ? (await bot(name)).scope : await hosted(name, name);
+    for (const name of ["pushed", "pushed-here"]) {
+      const own = name === "pushed" ? await hosted(name, name) : (await bot(name)).scope;
       await one.service.db.transaction(a.id, (tx) => lockScope(tx, own));
       const claimed = async (branch: string) => (await agent.call<WorkClaimOutput>("work_claim", { repo: own.repoKey, title: `Work on ${branch}`, branch })).claim as Claim;
-      if (!machine) {
-        // With no history, a merge older than a base never read is only said to be missing.
-        if (!github.state.history) await github.scan(own);
+      if (name === "pushed") {
         github.state.down = true;
         await github.scan(own);
       }
@@ -1076,6 +1072,40 @@ test("a merge ends the claim its branch had when it was pushed, however new or o
       const next = await ada.call<WorkClaimOutput>("work_claim", { repo: own.repoKey, title: "The next work there", branch: `feat/${name}` });
       expect(next.status).toBe("claimed");
     }
+  } finally {
+    github.gh.stop();
+    await onlyShop();
+  }
+});
+
+test("where nothing says when a merge was pushed, it ends the claims made before it was, to the second, and leaves those made after, also as it is being read", async () => {
+  const github = onGitHub(["web", "unsaid"]);
+  try {
+    clock.at = Math.ceil(clock.at / 1000) * 1000 + 2 * 86_400_000;
+    github.state.history = false;
+    const { scope: own } = await bot("unsaid");
+    const claimed = async (branch: string) => (await agent.call<WorkClaimOutput>("work_claim", { repo: own.repoKey, title: `Work on ${branch}`, branch })).claim as Claim;
+    // 400 ms before the merge, whose own time is in whole seconds.
+    clock.at += 60_200;
+    const before = await claimed("feat/unsaid");
+    clock.at += 400;
+    const first = await push("Merge branch 'feat/unsaid'", "unsaid.txt", clock.at);
+    const recent = await push("Merge branch 'release/recent'", "unsaid.txt", clock.at);
+    const old = oldMerge("release/old");
+    const reading = oldMerge("release/reading");
+    clock.at += 60_000;
+    const since = [await claimed("release/recent"), await claimed("release/old")];
+    const resume = Promise.withResolvers<void>();
+    held.set(reading, resume.promise);
+    const scan = github.scan(own);
+    while (held.has(reading)) await Promise.race([scan, Bun.sleep(5)]);
+    since.push(await claimed("release/reading"));
+    resume.resolve();
+    await scan;
+    await github.scan(own);
+    expect(await recorded(own.repoKey)).toEqual([first, recent, old, reading]);
+    expect(await stateOf(a, before.claimId)).toBe("landed");
+    expect(await Promise.all(since.map((c) => stateOf(a, c.claimId)))).toEqual(["active", "active", "active"]);
   } finally {
     github.gh.stop();
     await onlyShop();

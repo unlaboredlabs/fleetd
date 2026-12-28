@@ -8,7 +8,6 @@
 // are ./calls/ and ./ci_wait.ts, which the leads area answers through ./lead_calls.ts; another agent's message to a
 // done task that still waits wakes it by ./message_wake.ts.
 import monitorMigration from "../../migrations/202612271911_tasks_monitor.sql" with { type: "text" };
-import landingRead from "../../migrations/202612281500_tasks_landing_read.sql" with { type: "text" };
 import { CAP_GATED_TASK_RUN, HUB_CAP_TASK_SIZE } from "fleetd/shared/node_link";
 import type { MachineEventFrame, ThreadEventFrame } from "fleetd/shared/sessions";
 import { type Area, failure, type NodeHandler } from "../area.ts";
@@ -51,10 +50,7 @@ const answered: NodeHandler = () => {};
 
 export const area: Area = {
   name: "tasks",
-  migrations: [
-    { name: "202612271911_tasks_monitor", sql: monitorMigration },
-    { name: "202612281500_tasks_landing_read", sql: landingRead },
-  ],
+  migrations: [{ name: "202612271911_tasks_monitor", sql: monitorMigration }],
   abilities: [QUEUED_WAKES, HUB_CAP_TASK_SIZE, CAP_GATED_TASK_RUN],
   tools: {
     tasks_list: ({ tx, caller }, input) => tasksList(tx, caller, input),
