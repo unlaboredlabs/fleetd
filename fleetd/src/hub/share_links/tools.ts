@@ -12,7 +12,8 @@ import { ToolError } from "../../shared/errors.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Caller, Registry } from "../api/registry.ts";
-import { isHuman, requireRole } from "../api/grants.ts";
+import { isHuman, readable, requireRole } from "../api/grants.ts";
+import { allows } from "../auth/allows.ts";
 import { actorOf, botOf } from "../audit/record.ts";
 import { auditLog } from "../audit/store.ts";
 import { sessionOf } from "../intake/chat_file.ts";
@@ -219,11 +220,11 @@ async function agentShare(hub: Hub, caller: LeadCaller, call: Record<string, unk
   };
 }
 
-/** `share_link_open`'s answer while the port answers nothing: whether a Restart can start it, and after one, why not. */
-async function openOrStopped(hub: Hub, l: Held, restart: boolean): Promise<ShareLinkOpenOutput | undefined> {
+/** `share_link_open`'s answer while the port answers nothing: whether the caller's Restart can start it, and after one, why not. */
+async function openOrStopped(hub: Hub, caller: Caller, l: Held, restart: boolean): Promise<ShareLinkOpenOutput | undefined> {
   const out = await served(hub, l, restart);
   if (out === undefined || out.answering) return undefined;
-  const restartable = l.command !== undefined && l.threadId !== undefined;
+  const restartable = l.command !== undefined && l.threadId !== undefined && allows(caller, "operate", l.machineId);
   return { stopped: true, restartable, ...(restart && out.why ? { why: out.why } : {}) };
 }
 
@@ -250,10 +251,10 @@ export function register(tools: Registry): void {
     requireRole(caller, "operate", input.machineId);
     return { link: share(hub, { machineId: input.machineId, port: input.port, minutes: input.minutes, label: input.label, actor: { kind: "person", ...who } }) };
   });
-  tools.add("share_links_list", (hub) => {
+  tools.add("share_links_list", (hub, caller) => {
     const sl = shareLinks(hub);
     const url = sl.setting("preview_url");
-    return { enabled: sl.enabled(), links: url ? sl.open().map((l) => shown(l, url)) : [], ...(url ? { previewUrl: url } : {}) };
+    return { enabled: sl.enabled(), links: url ? sl.open().filter((l) => readable(caller, l.machineId)).map((l) => shown(l, url)) : [], ...(url ? { previewUrl: url } : {}) };
   });
   tools.add("share_link_renew", (hub, caller, input) => {
     const l = openLink(hub, input.name);
@@ -278,7 +279,9 @@ export function register(tools: Registry): void {
     const who = member(hub, caller);
     if (!shareLinks(hub).enabled()) throw off();
     const l = openLink(hub, input.name);
-    const stopped = await openOrStopped(hub, l, input.restart === true);
+    // A restart runs the link's command on its machine.
+    requireRole(caller, input.restart === true ? "operate" : "read", l.machineId);
+    const stopped = await openOrStopped(hub, caller, l, input.restart === true);
     if (stopped) return stopped;
     const code = newToken();
     codes(hub).put(code, { name: l.name, personId: who.personId, untilMs: hub.clock.now() + CODE_MS }, hub.clock.now());

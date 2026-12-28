@@ -15,7 +15,7 @@ import { keptOn } from "../src/hub/share_links/kept.ts";
 import { shareLinks } from "../src/hub/share_links/store.ts";
 import { dial, type Reach } from "../src/node/share/index.ts";
 import net from "node:net";
-import { testHub } from "./people-kit.ts";
+import { refusal, testHub } from "./people-kit.ts";
 import { addMachine, agent, FakeLink } from "./screens_helpers.ts";
 
 const dev = Bun.serve({
@@ -166,4 +166,17 @@ test("an agent's link opens for a signed-in member, HTTP and hot reload alike", 
     ["share_link.open", "Bob", `Opened the share link of port ${DEV} on devbox`],
     ["share_link.create", "An agent", `Shared port ${DEV} on devbox for 120 minutes`],
   ]);
+});
+
+test("a device opens, and lists, the links of the machines it reads", async () => {
+  const mine = await agentShares();
+  addMachine(t.hub, "box2");
+  const other = shareLinks(t.hub).create({ machineId: "box2", port: DEV, createdBy: { kind: "agent", name: "An agent" }, expiresMs: t.clock.now() + 60_000 });
+  const reader = t.device([{ role: "read", machines: ["devbox"] }], t.bob.personId, "tablet");
+  const names = async (caller: typeof reader) => (await t.call<{ links: ShareLink[] }>(caller, "share_links_list")).links.map((l) => l.name).sort();
+  expect(await names(reader)).toEqual([mine.link.name]);
+  expect(await names(t.bobsPhone)).toEqual([mine.link.name, other.name].sort());
+  expect((await t.call<ShareLinkOpenOutput>(reader, "share_link_open", { name: mine.link.name })).url).toContain(mine.link.url.split("//")[1]!);
+  const no = await refusal(t.call(reader, "share_link_open", { name: other.name }));
+  expect([no.code, no.message]).toEqual(["forbidden", "This key has no read grant on machine box2."]);
 });

@@ -135,6 +135,23 @@ test("a node too old to make a folder or read repos is told to update; a read ke
   expect(found.machines[0].problem).toMatchObject({ code: "node_too_old" });
 });
 
+test("project_discover answers of the machines its caller reads, the best one and gh's list included", async () => {
+  const k = kit();
+  const listed = { ok: { kind: "gh_repos", owners: ["acme"], repos: [] } } as never;
+  const devbox = await node(k, ["repos"], (call) => (call.op === "gh_repo_list" ? listed : undefined));
+  const box2 = await node(k, [], undefined, "box2");
+  gh(k, {});
+  const found = async (machines: "*" | string[], input = {}) => {
+    devbox.calls.length = 0;
+    const out = await k.ok(key("read", { machines }), "project_discover", input);
+    return { machines: out.machines.map((m: { machineId: string }) => m.machineId).sort(), best: out.best, asked: devbox.calls.map((c) => c.op) };
+  };
+  expect(await found(["box2"])).toEqual({ machines: ["box2"], best: undefined, asked: [] });
+  expect(await found(["box2"], { machineId: "devbox" })).toEqual({ machines: [], best: undefined, asked: [] });
+  expect(await found("*")).toEqual({ machines: ["box2", "devbox"], best: "devbox", asked: ["repo_scan", "gh_repo_list"] });
+  expect(box2.calls).toEqual([]);
+});
+
 test("removing a bot checks its gates, then removes it and the checkouts only it holds, and erases it", async () => {
   const k = kit();
   const app = { machineId: "devbox", projectId: "app" };
