@@ -13,6 +13,7 @@ import type { Instance } from "../../src/instance.ts";
 import { CONNECT_MODEL_WAITING, switchOnWaiting } from "../../src/leads/no_model.ts";
 import { pickForNewLead } from "../../src/leads/place.ts";
 import { ports, STARTS } from "../../src/leads/ports.ts";
+import { signedInAgain } from "../../src/leads/signed_in.ts";
 import { statusRows } from "../../src/status/rows.ts";
 import { putHubApi, putOpenaiKey } from "../../src/vault/claude_accounts.ts";
 import { signinsChanged } from "../../src/tasks/signed_out.ts";
@@ -138,6 +139,19 @@ test("on the team's own machine with no login and nothing connected, a new bot's
   await runner({ problem: "claude is not logged in on this machine", cause: "claude_login" });
   expect(await says("c-3")).toBe(CONNECT_MODEL_WAITING);
   await expect(there((tx) => pickForNewLead(tx as unknown as Tx, START, O))).rejects.toThrow("Connect a model to start.");
+  // An endpoint added needs no Claude login: the machine takes the lead at once, not at its next runner check.
+  await there(async (tx) => {
+    await tx`insert into ai_connections (id, name, address, kinds, key_header, has_key, sealed_on, tested_at, created_at, updated_at, updated_by)
+      values ('c2', 'Acme', 'https://models.example/v1', '["chat"]', 'bearer', 0, '[]', ${now}, ${now}, ${now}, '{}')`;
+    await tx`insert into ai_connection_models (connection_id, id, facts, enabled, updated_at) values ('c2', 'acme/big', '{"context":200000}', 1, ${now})`;
+  });
+  await signedInAgain({ service: one.service, team: other, clock });
+  expect(await there((tx) => pickForNewLead(tx as unknown as Tx, START, O))).toBe(O.machineId);
+  expect(await says("c-3b")).toBeUndefined();
+  const status = () => there((tx) => tx<{ status: string }[]>`select data ->> 'status' as status from machines`);
+  expect((await status())[0]?.status).toBe("online");
+  // Its last endpoint gone, a login is missing again.
+  await there((tx) => tx`delete from ai_connections`);
   // Any other problem, and a machine that is away, are no model's to fix.
   await runner({ problem: "claude is broken" });
   expect(await says("c-4")).toStartWith("No machine is online right now");

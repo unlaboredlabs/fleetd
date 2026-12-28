@@ -339,6 +339,24 @@ export async function applyRunner(tx: Tx, clock: Clock, machineId: string, linkI
 }
 
 /**
+ * Computers held back only for their own Claude login take work as soon as a model that needs none is connected (an
+ * endpoint of the team's, another company's account), not at their next runner check.
+ */
+export async function loginNotNeeded(tx: Tx, clock: Clock): Promise<void> {
+  if (await usesClaude(tx)) return;
+  const held = await tx<{ machine_id: string }[]>`
+    select machine_id from machine_links where connection_id is not null and runner ->> 'problem' is not null and runner ->> 'cause' = 'claude_login' order by machine_id`;
+  for (const { machine_id } of held) {
+    const row = await locked(tx, machine_id);
+    if (row?.runner?.problem === undefined || row.runner.cause !== "claude_login") continue;
+    const { problem: _login, ...rest } = row.runner;
+    row.runner = rest;
+    await tx`update machine_links set runner = ${rest}::jsonb where machine_id = ${machine_id}`;
+    await settle(tx, clock, row);
+  }
+}
+
+/**
  * The hub's `forgetIfRevoked`: true when link `linkId` is still the machine's but its node key is gone, removed
  * since its hello, so the link ends. With its machine record gone too, what its link wrote since is forgotten
  * again (the machines area's forget). Its holder runs this at the link's next heartbeat, and at once when the
