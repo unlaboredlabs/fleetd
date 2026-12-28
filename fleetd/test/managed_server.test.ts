@@ -592,13 +592,19 @@ test("a machine's stream is joined byte for byte, made again after either end dr
   machine.stuck = true;
   const chunk = new Uint8Array(64 << 10).fill(7);
   let sent = 0;
-  while (sent < 512 && there.socket!.send(chunk) !== -1) sent += 1; // -1: taken, but the other end is no longer reading
+  // It sends until what it sent still waits with it a while later: the sockets between take some more at first.
+  for (;;) {
+    while (sent < 512 && there.socket!.send(chunk) !== -1) sent += 1; // -1: taken, but the other end isn't reading now
+    if (sent === 512) break;
+    sent += 1;
+    await Bun.sleep(200);
+    if (there.socket!.getBufferedAmount() > 0) break;
+  }
   expect(sent).toBeLessThan(256); // Some 4 MB in all, what the sockets between hold; never the 32 it tried.
-  await Bun.sleep(200);
   expect(machine.got.length).toBe(0);
   expect(there.socket!.getBufferedAmount()).toBeGreaterThan(0);
   machine.stuck = false;
-  await until(() => size(machine.got) === (sent + 1) * chunk.length);
+  await until(() => size(machine.got) === sent * chunk.length);
 
   // A refusal of a sign-in that was replaced meanwhile says nothing of the new one: dialed again, with that.
   keepLink(path, readLine(JSON.stringify({ url, server: "s1", secret: "hunter3-hunter3" })), 0);
