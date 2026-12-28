@@ -1,109 +1,238 @@
+/* A simple bot's page (SimplePanel.tsx): a narrow profile. Its face and name stand in the middle, what waits on you is
+   a card each, and the rest is open rows under quiet labels, on one left edge. */
 .page {
+  --edge: 20px;
+  --bar: 10px; /* the scrollbar's own room (base.css), kept on both sides so the page never moves as it starts to scroll */
   position: relative;
+  isolation: isolate;
   flex: 1;
+  display: flex;
   min-width: 0;
-  padding: var(--space-6) var(--space-6) var(--space-10);
-  overflow: auto;
-  overflow-wrap: anywhere;
-  font-size: var(--text-body);
-  line-height: 1.48;
+  min-height: 0;
   color: var(--text);
 }
-.page .settings {
+/* The top row, as tall as the window's beside it: settings and close over what scrolls under them. The rows fade out
+   there (.shade); the face and the name pass between the two buttons, over it. */
+.bar,
+.shade {
   position: absolute;
-  top: var(--space-4);
-  right: var(--space-4);
-  color: var(--quiet);
+  inset: 0 0 auto;
+  height: var(--top-bar-height);
 }
-.page section + section { margin-top: var(--space-8); }
-.page h2 {
+.bar {
+  z-index: 3;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding-inline: var(--space-3);
+  pointer-events: none;
+}
+.bar > * {
+  width: 32px;
+  height: 32px;
+  pointer-events: auto;
+}
+.bar svg {
+  width: 18px;
+  height: 18px;
+  stroke-width: 1.75;
+}
+.shade {
+  z-index: 1;
+  background: linear-gradient(var(--panel) 60%, transparent);
+  -webkit-app-region: drag;
+}
+.scroll {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden auto;
+  scrollbar-gutter: stable both-edges;
+  overflow-wrap: anywhere;
+  padding: 52px calc(var(--edge) - var(--bar)) var(--space-8);
+  font-size: var(--text-body);
+  line-height: var(--leading-body);
+}
+.who {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-3);
+}
+.who h2 {
+  margin: 0;
+  max-width: calc(100% - var(--space-12));
+  font-size: var(--text-xl);
+  line-height: var(--leading-xl);
+  font-weight: var(--weight-medium);
+  letter-spacing: -0.015em;
+  text-align: center;
+  text-wrap: balance;
+}
+.groups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  margin-top: var(--space-8);
+}
+.page h3 {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
-  margin: 0 0 var(--space-2);
-  font-size: var(--text-lg);
-  letter-spacing: -0.02em;
-  font-weight: 600;
-}
-.page section:first-of-type h2 { padding-inline-end: var(--space-8); }
-.needs h2 {
+  gap: 6px;
+  margin: 0 0 var(--space-1);
   font-size: var(--text-md);
-  color: var(--warning);
-  letter-spacing: 0;
+  line-height: var(--leading-md);
+  font-weight: var(--weight-regular);
+  color: var(--quiet);
+}
+.count {
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
 }
 .dot {
   flex: none;
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   background: var(--warning);
 }
-.row, .scheduled {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-3);
-  padding: var(--space-2);
-  margin-inline: calc(-1 * var(--space-2));
-  border-radius: var(--radius-row);
-  list-style: none;
+.page p {
+  margin: 0;
 }
-.row > svg {
-  flex: none;
-  width: 17px;
-  height: 17px;
-  margin-top: 3px;
-  color: var(--success);
-}
-.row:is([data-work="todo"], [data-work="paused"]) > svg { color: var(--quiet); }
-.page small, .page p {
+.page small {
   display: block;
   color: var(--quiet);
   font-size: var(--text-md);
+  line-height: var(--leading-md);
 }
-.page summary { cursor: pointer; }
-.page summary:hover { background: var(--hover); }
-.scheduled { padding-block: var(--space-3); }
-.scheduled > span:first-child { flex: 0 0 34%; font-size: var(--text-md); font-variant-numeric: tabular-nums; }
-.scheduled > span:last-child { flex: 1; display: flex; justify-content: space-between; font-weight: 500; }
-.scheduled svg { flex: none; margin-top: 3px; width: 15px; height: 15px; margin-left: var(--space-2); color: var(--quiet); }
-.detail { margin-inline-start: calc(34% + var(--space-3)); }
-.request {
+.page ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.nothing {
+  color: var(--quiet);
+  text-align: center;
+}
+
+/* A row: its mark on its first line's middle, its words on one edge, its hover box a step past both. */
+.row {
   display: flex;
-  align-items: flex-start;
-  margin-top: var(--space-3);
-  gap: var(--space-2);
-  flex-direction: column;
+  gap: 10px;
+  width: calc(100% + 2 * var(--space-2));
+  margin-inline: calc(-1 * var(--space-2));
+  padding: 7px var(--space-2);
   border: none;
-  color: inherit;
+  border-radius: var(--radius-row);
   background: none;
-  text-align: left;
+  color: inherit;
   font: inherit;
-  font-size: var(--text-xl);
-  font-weight: 500;
-  line-height: 1.32;
-  letter-spacing: -0.025em;
-  max-width: 100%;
-  overflow-wrap: anywhere;
+  text-align: start;
+  list-style: none;
 }
-.request + .request { margin-top: var(--space-6); }
-.request small { font-weight: 400; line-height: 1.5; letter-spacing: 0; }
+summary.row:hover,
+button.row:hover {
+  background: var(--hover);
+}
+.mark,
+.more {
+  flex: none;
+  width: 16px;
+  height: var(--leading-body);
+}
+.mark {
+  display: grid;
+  place-items: center;
+}
+.mark svg,
+.more {
+  color: var(--quiet);
+  stroke-width: 1.75;
+}
+.mark svg {
+  width: 16px;
+  height: 16px;
+}
+.mark :global([data-state="working"]) {
+  color: var(--success);
+}
+.words {
+  flex: 1;
+  min-width: 0;
+}
+.more {
+  color: var(--faint);
+}
+/* A schedule's way into its details shows with the pointer or the keys on it, and turns once they are open. */
+summary .more {
+  opacity: 0;
+}
+:is(summary:hover, summary:focus-visible, [open] > summary) .more,
+:root[data-touch] .more {
+  opacity: 1;
+}
+[open] > summary .more {
+  transform: rotate(90deg);
+}
+.detail {
+  padding: var(--space-1) 0 var(--space-3) 26px;
+  color: var(--quiet);
+  font-size: var(--text-md);
+  line-height: var(--leading-md);
+}
+.detail p {
+  margin-bottom: var(--space-3);
+}
+
+/* One thing that waits on you. */
+.request {
+  margin-top: var(--space-2);
+  padding: 14px var(--space-4) var(--space-4);
+  border-radius: var(--radius-card);
+  background: var(--inset);
+}
+.request p {
+  font-weight: var(--weight-medium);
+}
+.request small {
+  margin-top: 2px;
+}
 .choices {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
-  margin-top: var(--space-2);
-  max-width: 100%;
+  margin-top: var(--space-3);
 }
-.choices button {
-  min-height: 34px;
-  border-radius: var(--radius-bubble);
-  letter-spacing: 0;
+
+/* The screens it has open now, live. */
+.screens {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: var(--space-2);
+  margin-block: var(--space-2);
 }
-.request svg { width: 15px; height: 15px; }
+.screens > .screen {
+  border-radius: var(--radius-card);
+}
+
 :root[data-phone] {
-  .page { padding: calc(var(--top-bar-height) + var(--space-4)) var(--space-6) var(--space-6); font-size: 16px; }
-  .page section + section { margin-top: var(--space-10); }
-  .row { padding-block: var(--space-3); }
-  .page button { min-height: 44px; min-width: 44px; }
-  .page section:first-of-type h2 { padding-inline-end: 0; }
+  .scroll {
+    padding-top: calc(var(--top-bar-height) + var(--space-4));
+    font-size: 16px;
+  }
+  /* Its Back is the way out, in the row's start. */
+  .bar {
+    justify-content: flex-end;
+  }
+  .close {
+    display: none;
+  }
+  .row {
+    padding-block: 11px;
+  }
+  .page button {
+    min-width: 44px;
+    min-height: 44px;
+  }
 }

@@ -6,30 +6,38 @@ import { AT, card, lane, live, liveLane, project, snapshot } from "../../src/dat
 import { createDataLayer } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
-import { UiProvider } from "../../ui";
+import { markShown, UiProvider } from "../../ui";
 import { domRoot, fakeHub, settle, type Call } from "../dom.test-util";
+import { PanelHandleProvider } from "../shell/panel";
 import { panelPresentation } from "../shell/routes";
 import { SimplePanel } from "./SimplePanel";
 
 vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "linux", fixture: null }));
 const dom = domRoot();
 
-const show = async (items: unknown[], automations: unknown[], more: { prs?: unknown[]; state?: object; orders?: unknown[]; waiting?: unknown[]; admin?: boolean; features?: string[]; calls?: Call[] } = {}) => {
+const show = async (items: unknown[], automations: unknown[], more: { prs?: unknown[]; state?: object; orders?: unknown[]; waiting?: unknown[]; admin?: boolean; features?: string[]; calls?: Call[]; files?: boolean; pins?: unknown[]; screens?: unknown[]; /** A read that waits, and who gets its release. */ hold?: string; held?: (go: () => void) => void; panel?: { shown: boolean; toggle: () => void } } = {}) => {
   const state = { projectRef: project, lastSeq: 0, needsYou: false, leadWorking: false, ...more.state };
   const answers: Record<string, unknown> = {
     orders_board: { orders: more.orders ?? [] },
     chat_history: { messages: more.waiting ?? [], moreBefore: false, moreAfter: false, state },
+    chat_message_pins: { pins: more.pins ?? [] },
+    browser_sessions: { sessions: more.screens ?? [] },
     pr_list: { prs: more.prs ?? [] },
     checklist_get: { projectRef: project, items, updatedAt: AT },
     automation_list: { automations },
     hub_info: { version: "0.9.0", protocol: 1, busy: [], admin: more.admin ?? false, people: 3, me: { personId: "p_me", name: "Sam", role: more.admin ? "owner" : "member", createdAt: AT } },
   };
-  const { hub, push } = fakeHub((tool) => Promise.resolve(tool in answers ? { ok: true as const, output: answers[tool] } : { ok: false as const, error: { code: "not_found", message: tool } }), more.calls);
+  const { hub, push } = fakeHub(async (tool) => {
+    if (tool === more.hold) await new Promise<void>((go) => more.held?.(go));
+    return tool in answers ? { ok: true as const, output: answers[tool] } : { ok: false as const, error: { code: "not_found", message: tool } };
+  }, more.calls);
   const layer = createDataLayer(hub);
   await dom.render(
     <UiProvider>
       <DataProvider layer={layer}>
-        <SimplePanel project={project} files={false} />
+        <PanelHandleProvider value={more.panel ?? null}>
+          <SimplePanel project={project} files={more.files ?? false} />
+        </PanelHandleProvider>
       </DataProvider>
     </UiProvider>,
   );
@@ -41,6 +49,67 @@ const show = async (items: unknown[], automations: unknown[], more: { prs?: unkn
   for (let i = 0; i < 6; i++) await settle();
   return push;
 };
+
+/** The groups on the page, in order. */
+const groups = () => [...dom.host.querySelectorAll("h3")].map((x) => x.textContent);
+const press = (name: string) => act(() => [...dom.host.querySelectorAll<HTMLElement>("button")].find((x) => (x.getAttribute("aria-label") ?? x.textContent) === name)?.click());
+
+it("opens on the bot: its face and name, its settings and Close", async () => {
+  const toggle = vi.fn();
+  await show([], [], { panel: { shown: true, toggle } });
+  expect(dom.host.querySelector("header h2")?.textContent).toBe("storefront");
+  expect(dom.host.querySelector("header [data-avatar]")?.getAttribute("data-avatar")).toBe("bot");
+  press("Bot settings");
+  expect(window.location.hash).toContain("settings");
+  expect(toggle).not.toHaveBeenCalled();
+  press("Close");
+  expect(toggle).toHaveBeenCalledTimes(1);
+});
+
+it("puts what waits on you first, then what it does, what is to do and what comes up, then its files and pins", async () => {
+  const todo = (id: number, state: string, text: string) => ({ id, state, text, updatedAt: AT });
+  const pin = { messageId: "M9", seq: 9, author: "lead", text: "The menu", createdAt: AT, pinnedAt: AT, pinnedBy: { personId: "p_me", name: "Sam" } };
+  await show(
+    [todo(1, "todo", "Book the hall"), todo(2, "doing", "Compare caterers")],
+    [{ automationId: "a1", projectRef: project, name: "Check prices", prompt: "Check prices", createdBy: "human", paused: false, nextRunAt: new Date(Date.now() + 3_600_000).toISOString() }],
+    {
+      files: true,
+      pins: [pin],
+      features: ["chat_find_pins"],
+      state: { needsYou: true, lastSeq: 1, waitEndedNotice: { at: AT, label: "Stopped", tone: "danger", stop: { why: "credit", provider: "Claude", line: "Claude key is out of credit" } } },
+      waiting: [{ messageId: "M1", projectRef: project, seq: 1, author: "lead", state: "final", text: "Which hall?", createdAt: AT }],
+    },
+  );
+  act(markShown);
+  for (let i = 0; i < 3; i++) await settle();
+  expect(groups()).toEqual(["Stopped", "Needs you", "Paused", "To do", "Coming up"]);
+  const rows = [...dom.host.querySelectorAll("section:last-of-type button")].map((x) => x.textContent);
+  expect(rows).toEqual(["Files and reports", "Pinned messages"]);
+  expect(dom.host.textContent).not.toContain("Nothing pending");
+  press("Files and reports");
+  expect(window.location.hash).toMatch(/\/artifacts$/);
+  press("Pinned messages");
+  expect(window.location.hash).toMatch(/\/pinned$/);
+});
+
+it("shows a live screen in progress to watch, and one that asks under what needs you, to take over", async () => {
+  const screen = (sessionId: string, more: object) => ({ sessionId, projectRef: project, laneId: "lead:devbox/storefront", state: "live", purpose: "Compare venues", createdAt: AT, updatedAt: AT, ...more });
+  await show([], [], { features: ["browser_sessions"], screens: [screen("B1", {}), screen("B2", { takeoverRequested: true, takeoverReason: "It wants a code" })] });
+  expect(groups()).toEqual(["Needs you", "In progress"]);
+  expect([...dom.host.querySelectorAll("section")].map((x) => x.textContent)).toEqual(["Needs youIt wants a codeTake over", "In progress"]);
+  const links = [...dom.host.querySelectorAll<HTMLAnchorElement>("section a")];
+  expect(links.map((x) => x.getAttribute("href"))).toEqual([expect.stringMatching(/\/sessions\/B1$/)]);
+});
+
+it("holds its groups until the page's first read is in, so they come together", async () => {
+  let release = (): void => undefined;
+  await show([{ id: 1, state: "todo", text: "Book the hall", updatedAt: AT }], [], { hold: "automation_list", held: (go) => (release = go) });
+  expect(dom.host.querySelector("header h2")?.textContent).toBe("storefront");
+  expect(groups()).toEqual([]);
+  act(release);
+  for (let i = 0; i < 6; i++) await settle();
+  expect(groups()).toEqual(["To do"]);
+});
 
 it("shows what the bot promised: its open to-dos, and the daily check it makes", async () => {
   const todo = (id: number, state: string, text: string) => ({ id, state, text, updatedAt: AT });
@@ -55,10 +124,10 @@ it("shows what the bot promised: its open to-dos, and the daily check it makes",
   expect(dom.host.textContent).not.toContain("Nothing pending");
 });
 
-it("says of an empty page what a new bot can do, with or without a repo", async () => {
+it("says in two words that nothing is on, with no group and nothing to explain", async () => {
   await show([], []);
-  expect(dom.host.textContent).toContain("Nothing pending");
-  expect(dom.host.textContent).toContain("to build a small tool, research something, or check a page every morning. You’ll see it here.");
+  expect(groups()).toEqual([]);
+  expect(dom.host.querySelector("header")?.nextElementSibling?.textContent).toBe("Nothing pending");
 });
 
 it("says what an order's agent does from the moment it starts, with a usual time only once one was measured", async () => {
@@ -74,7 +143,7 @@ it("says what an order's agent does from the moment it starts, with a usual time
     expect(dom.host.textContent).toContain("In progressA page that turns CSV into a table");
     expect(line()).toEqual(["Starting its computer"]);
     says({ ...starting, usualMs: 40_000 });
-    expect(line()).toEqual(["Starting its computer · usually about 40 seconds"]);
+    expect(line()).toEqual(["Starting its computer, usually about 40 seconds"]);
     says({ kind: "edit", path: "index.html" });
     expect(line()).toEqual(["Editing code"]);
   } finally {
@@ -117,7 +186,7 @@ it.each([["owner", true, ["Open AI & models"]], ["member", false, []]] as const)
   const orders = [{ workstreamId: "W1", projectRef: project, title: "Build the seating chart", state: "open", lanes: [], prs: [] }];
   await show([], [], { state, orders, admin });
   const [first] = dom.host.querySelectorAll("section");
-  expect(first?.querySelector("h2")?.textContent).toBe("Stopped");
+  expect(first?.querySelector("h3")?.textContent).toBe("Stopped");
   expect(first?.textContent).toContain(stop.line);
   expect([...(first?.querySelectorAll("button") ?? [])].map((x) => x.textContent)).toEqual(buttons);
   expect(dom.host.textContent).not.toContain("In progress");
@@ -127,7 +196,7 @@ it.each([["owner", true, ["Open AI & models"]], ["member", false, []]] as const)
 it("repeats only the question of a long bubble", async () => {
   const text = "I can't look at it yet: the App has no access to `acme/shop`. Is that the exact name?";
   await show([], [], { state: { needsYou: true, lastSeq: 1 }, waiting: [{ messageId: "M1", projectRef: project, seq: 1, author: "lead", state: "final", text, createdAt: AT }] });
-  expect(dom.host.querySelector("section")?.textContent).toBe("Needs youIs that the exact name?Reply in chat ");
+  expect(dom.host.querySelector("section")?.textContent).toBe("Needs youIs that the exact name?Reply in chat");
 });
 
 it("dismisses a question the bot asked in its own words, on a hub that can", async () => {
@@ -148,7 +217,7 @@ it("lists a change only this person may merge under what needs them, with a way 
   const pr = (number: number, more: object) => ({ repo: "acme/shop", number, title: `Change ${String(number)}`, state: "open", url: `https://github.com/acme/shop/pull/${String(number)}`, author: { name: "Fleetd" }, review: {}, createdAt: AT, updatedAt: AT, ...more });
   await show([], [], { calls, features: ["questions_dismiss"], state: { toMerge: 1 }, prs: [pr(7, { queue: { state: "ready", canMerge: true } }), pr(8, { queue: { state: "waiting" } }), pr(6, { state: "merged", queue: { state: "ready", canMerge: true } })] });
   const [first] = dom.host.querySelectorAll("section");
-  expect(first?.textContent).toBe("Needs youA change to mergeChange 7Open change ");
+  expect(first?.textContent).toBe("Needs youA change to mergeChange 7Open change");
   act(() => first?.querySelector("button")?.click());
   expect(window.location.hash).toContain("acme/shop");
   expect(window.location.hash).toContain("7");
