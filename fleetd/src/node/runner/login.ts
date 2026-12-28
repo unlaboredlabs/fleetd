@@ -18,7 +18,7 @@ const OUTPUT_MAX = 64 * 1024;
 const ENTER_AFTER_MS = 300;
 /** What claude says to a wrong code, then waits for another at the same prompt; since 2.1.358 only to one copied in
  * part, in its own words. */
-const REFUSED = /invalid code|doesn['’]t look like the full code/i;
+const REFUSED = /invalid code|(that )?doesn['’]t look like the full code/i;
 
 /** Its last line with words, without terminal sequences. */
 export function lastWords(output: string): string {
@@ -134,9 +134,10 @@ export class Logins {
         throw new Error(`${w.name} failed: ${words}`);
       }
       const since = w.output.text.slice(from);
-      // The line that refused it, not the prompt claude asks again with.
-      const refused = since.replaceAll(code, "").split(/\r?\n/).findLast((l) => REFUSED.test(l));
-      if (refused !== undefined) throw new Error(`${w.name} failed: ${lastWords(refused)}`);
+      // The line that refused it, not the prompt claude asks again with. From its own words on, so without the code
+      // echoed before them; taking the code out instead would break the words when it is a short part ("lo").
+      const refused = since.split(/\r?\n/).findLast((l) => REFUSED.test(l));
+      if (refused !== undefined) throw new Error(`${w.name} failed: ${lastWords(refused.slice(refused.search(REFUSED)))}`);
       if (Date.now() >= until) {
         const words = said();
         this.end();
