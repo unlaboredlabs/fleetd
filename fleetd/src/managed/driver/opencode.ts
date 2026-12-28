@@ -10,6 +10,7 @@ import { isCompact } from "../../node/runner/host/lead_inputs.ts";
 import type { OpencodeSession } from "../../node/runner/host/opencode.ts";
 import { opencodeRelay } from "../../node/runner/host/opencode_relay.ts";
 import { acpDriver } from "../../node/runner/host/session.ts";
+import { WEB_ENV } from "../vm/pair.ts";
 import { modelDoor } from "./model.ts";
 import { type Program, put, shell, type Start } from "./program.ts";
 
@@ -19,7 +20,7 @@ type Json = Record<string, any>;
 
 export const opencode = {
   name: "opencode", files: `/data/programs/opencode/${TESTED}`, start: "opencode", keeps: [],
-  shares: [], own: [], memoryMb: 1024, processes: 256, serves: port,
+  shares: [], own: [], memoryMb: 1024, processes: 256, serves: port, web: true,
   prepare,
 };
 
@@ -72,7 +73,7 @@ function prepare(start: Start, dir: string, modelUrl: string): Program {
       const relay = opencodeRelay({ auth, hostedRelay, connection: { ...connection, reach: undefined, address: `http://127.0.0.1:${bridge.port}/x` } }, requestMasker);
       return {
         args: ["serve", "--stdio", "--port", String(port)],
-        env: { ...env, PATH: "/usr/bin:/usr/local/bin", OPENCODE_PASSWORD: api.password },
+        env: { ...env, PATH: "/usr/bin:/usr/local/bin", OPENCODE_PASSWORD: api.password, ...WEB_ENV },
         signIn: connection.kind === "messages" ? { header: "x-api-key", value: token } : { header: "authorization", value: "Bearer " + token },
         relay: { url: relay.url, token: relay.token, stop() { relay.stop(); void bridge.stop(true); } },
         // The session cwd is inside the box. Only the host holds trusted attachment copies.
