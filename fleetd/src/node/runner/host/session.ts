@@ -355,7 +355,7 @@ export async function startSession(program: string, given: string[], sessionId: 
   return live.handle(!codex && !spec && env.IS_SANDBOX !== "1");
 }
 
-class Live {
+export class Live {
   readonly pid: number;
   #phase: Phase = "running";
   #timer: ReturnType<typeof setTimeout> | undefined;
@@ -402,7 +402,7 @@ class Live {
     readonly child: ChildProcess,
     readonly marker: string,
     readonly mapper: Driver,
-    readonly monitors: HostMonitors,
+    readonly monitors: Pick<HostMonitors, "stop" | "hasActive" | "arm">,
     readonly cwd: string,
     env: Record<string, string | undefined>,
     readonly onEvent: (event: RunnerEvent) => void,

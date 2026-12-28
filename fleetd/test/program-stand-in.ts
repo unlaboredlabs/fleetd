@@ -1,0 +1,90 @@
+// Both stdio protocols, without a model or a sign-in.
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+
+const [home, file, thread, door] = Bun.argv.slice(2) as string[];
+const path = join(home!, file!);
+const note = (s: string) => appendFileSync(join(home!, "seen"), s + "\n");
+const emit = (value: unknown) => console.log(JSON.stringify(value));
+mkdirSync(dirname(path), { recursive: true });
+function receive(text: string) {
+  note(text);
+  if (text.includes("crash")) {
+    appendFileSync(path, '{"unfinished":');
+    process.exit(1);
+  }
+  if (text.includes("compact")) writeFileSync(path, '{"summary":"short"}\n');
+  else appendFileSync(path, JSON.stringify({ text }) + "\n");
+}
+
+let active: string | undefined;
+async function model(text: string) {
+  const response = await fetch("http://localhost/model?a=1", {
+    unix: door, method: "POST", headers: { "x-api-key": process.env.ANTHROPIC_API_KEY! },
+    body: JSON.stringify({ messages: [{ role: "user", content: text }] }),
+  });
+  await response.body?.cancel();
+  if (response.status === 409) note("retry " + response.headers.get("x-should-retry"));
+  return response.status;
+}
+
+for await (const raw of console) {
+  const { id, method, params, type, message, uuid, request } = JSON.parse(raw);
+  if (type === "user") {
+    const text = JSON.stringify(message.content);
+    note("input " + uuid);
+    active = uuid;
+    receive(text);
+    emit({ type: "command_lifecycle", command_uuid: uuid, state: "started" });
+    if (text.includes("hold edit")) {
+      emit({ type: "assistant", message: { id: "reply", content: [{ type: "tool_use", id: "write", name: "Write", input: { file_path: "/work/a", content: "x" } }] } });
+      emit({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "write", content: "ok" }] } });
+    }
+    if (text.includes("try model") || text.includes("Read them again")) {
+      const status = await model(message.content);
+      if (status !== 200) {
+        emit({ type: "result", subtype: "success", terminal_reason: "api_error", is_error: true, result: "API Error: " + status, api_error_status: status, user_message_uuid: uuid });
+        active = undefined;
+        // Claude can deliver lifecycle bookkeeping in a later stdout read, after the next send.
+        await Bun.sleep(5);
+        emit({ type: "command_lifecycle", command_uuid: uuid, state: "cancelled" });
+        continue;
+      }
+    }
+    if (text.includes("thinking retry")) {
+      await model(text);
+      emit({ type: "assistant", message: { id: "thinking", content: [{ type: "thinking", thinking: "checking" }] } });
+    }
+    if (text.includes("compact")) emit({ type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "manual", pre_tokens: 1200 } });
+    if (!text.includes("hold")) {
+      emit({ type: "result", subtype: "success", is_error: false, result: "done", user_message_uuid: uuid });
+      active = undefined;
+    }
+  } else if (type === "control_request") {
+    note(request.subtype);
+    if (request.subtype === "interrupt" && active) emit({ type: "result", subtype: "error_during_execution", is_error: true, terminal_reason: "aborted_by_user", user_message_uuid: active });
+  }
+  else if (method === "initialize") emit({ id, result: {} });
+  else if (method === "thread/start" || method === "thread/resume") {
+    note(method);
+    note(JSON.stringify(params.config.mcp_servers));
+    note(JSON.stringify(params.config.model_providers));
+    emit({ id, result: {
+      modelProvider: "fleetd", model: params.model, approvalPolicy: "untrusted", approvalsReviewer: "user", thread: { id: thread, cliVersion: "1" },
+    } });
+  } else if (method === "turn/start" || method === "turn/steer") {
+    const text = JSON.stringify(params.input);
+    if (!text.includes("before log")) receive(text);
+    emit({ id, result: method === "turn/steer" ? { turnId: "turn" } : { turn: { id: "turn" } } });
+    emit({ method: "item/completed", params: { threadId: thread, turnId: "turn", item: {
+      id: params.clientUserMessageId, type: "userMessage", clientId: params.clientUserMessageId,
+    } } });
+    if (text.includes("hold patch")) emit({ method: "item/completed", params: { threadId: thread, turnId: "turn", item: {
+      id: "patch", type: "fileChange", status: "completed", changes: ["/work/a", "/work/b"].map(path => ({ path, kind: { type: "update" } })),
+    } } });
+    if (text.includes("compact")) emit({ method: "item/completed", params: { threadId: thread, turnId: "turn", item: { id: "compact", type: "contextCompaction" } } });
+    if (!text.includes("hold")) emit({ method: "turn/completed", params: { threadId: thread, turnId: "turn", turn: {
+      id: "turn", status: text.includes("failure") ? "failed" : "completed", items: [{ type: "agentMessage", id: "result", phase: "final_answer", text: "done" }],
+    } } });
+  } else if (method === "turn/interrupt") note("interrupt");
+}
