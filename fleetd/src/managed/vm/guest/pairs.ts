@@ -135,7 +135,9 @@ export function pairs(machine: Machine): Pairs {
     let said = "";
     for await (const chunk of keeper.stdout) {
       said += Buffer.from(chunk).toString();
-      if (said.endsWith("ready\n")) return Number(said.split("\n")[0]);
+      // The starter says the number and the box's first process "ready", each when it gets to it: in either order.
+      const number = /^\d+$/m.exec(said)?.[0];
+      if (number && /^ready$/m.test(said) && said.endsWith("\n")) return Number(number);
     }
     throw new Error(`a box did not start: ${(await new Response(keeper.stderr).text()).trim()}`);
   };
