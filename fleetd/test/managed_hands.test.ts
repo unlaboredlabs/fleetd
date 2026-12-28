@@ -355,6 +355,69 @@ describe.skipIf(!cgroup)("a place where commands run", () => {
     expect(at.record.output("1.2")[0]).toBe("0123");
   });
 
+  test("says when there is room for more input, though nothing else comes", async () => {
+    const at = await setup();
+    at.join();
+    at.begin("1.1", "sleep 0.5; wc -c", { input: true });
+    const some = "x".repeat(1 << 20);
+    for (let i = 0; i < 4; i++) {
+      at.keeper.input("1.1", some, i === 3);
+      await Bun.sleep(20);
+    }
+    expect(await at.end("1.1")).toMatchObject(OK);
+    expect(at.record.output("1.1")[0].trim()).toBe(String(4 << 20));
+  });
+
+  test("the end of a command that wasn't run comes after all of the files that are the reason", async () => {
+    const at = await setup();
+    at.join();
+    at.keeper.edit({ [at.file("a")]: "0" });
+    // More than one message, and the file it is about in the last of them.
+    at.begin("1.1", "head -c 20000000 /dev/zero > a; echo there >> a; echo > ok; sleep 60 & wait");
+    at.join((head, to) => (to === 0 && head.t === "lot" ? "drop" : undefined));
+    await waitFor(() => existsSync(at.file("ok")), 5_000);
+    await Bun.sleep(300);
+    at.keeper.edit({ [at.file("a")]: "here" });
+    await waitFor(() => at.record.refused.size > 0, 5_000, "the refusal");
+    let before: number | undefined;
+    at.begin("2.1", "cat a", { edits: { after: 1, to: at.record.lot } });
+    at.join((head) => {
+      if (head.t === "end" && (head as { op?: string }).op === "2.1") before ??= at.has("a")?.length;
+      return undefined;
+    });
+    expect((await at.end("2.1")).result).toMatchObject({ how: "not run" });
+    expect(before).toBe(20_000_006);
+  });
+
+  test("removed here while only its time changed there: it stays gone, and what comes after is taken", async () => {
+    const at = await setup();
+    at.join();
+    at.keeper.edit({ [at.file("a")]: "1", [at.file("d/b")]: "1", [at.file("c")]: "1" });
+    at.begin("1.1", "rm -r a d; echo > ok; sleep 60 & wait");
+    at.join((head, to) => (to === 0 && head.t === "lot" ? "drop" : undefined));
+    await waitFor(() => existsSync(at.file("ok")), 5_000);
+    const { place } = at;
+    const [mine, its] = link();
+    const got: { no: number; refused: string[] }[] = [];
+    let closed = false;
+    const reader = new Reader(keeperward);
+    mine.listen({ closed: () => (closed = true), bytes: (chunk) => reader.push(chunk).forEach(({ message: m }) => m.t === "got" && got.push(m)) });
+    place.join(its);
+    const { disk, own } = at.record;
+    const us = at.record.lot;
+    const head = { t: "lot", seen: own, piece: 0, last: true } as const;
+    const same = (name: string) => ({ path: at.file(name), kind: "same", mode: 0o600, mtime: 1_000, size: 0 }) as const;
+    mine.send(encode({ t: "hello", protocol: PROTOCOL, holder: 9, disk, us, own }));
+    mine.send(encode({ ...head, no: us + 1, after: us, entries: [same("a"), same("d/b"), same("c")] }));
+    mine.send(encode({ ...head, no: us + 2, after: us + 1, entries: [{ path: at.file("e"), kind: "file", mode: 0o644, mtime: 1_000, size: 1 }] }, new Uint8Array([49])));
+    await waitFor(() => closed || got.some((m) => m.no === us + 2), 5_000, "both lots to be taken");
+    expect(got.find((m) => m.no === us + 1)?.refused).toEqual([at.file("a"), at.file("d/b")]);
+    expect([existsSync(at.file("a")), existsSync(at.file("d")), at.read("e")]).toEqual([false, false, "1"]);
+    // One nobody removed is another copy than the sender thinks.
+    mine.send(encode({ ...head, no: us + 3, after: us + 2, entries: [same("never")] }));
+    await waitFor(() => closed, 5_000, "the link to be closed");
+  });
+
   test("both wrote one file: what is there stands, and the command that needed the edit doesn't run", async () => {
     const at = await setup();
     at.join();
@@ -368,10 +431,10 @@ describe.skipIf(!cgroup)("a place where commands run", () => {
     expect([...at.record.refused.values()]).toEqual([[at.file("a"), at.file("d/one")]]);
     expect([at.read("a"), existsSync(at.file("d")), at.read("other")]).toEqual(["there\n", false, "o"]);
     at.keeper.begin("2.1", ["/bin/sh", "-c", "echo no"], { cwd: at.work, edits: { after: 1, to: at.record.lot } });
+    // Its version comes with the next link, and before the end. The refusal is still known after a restart.
+    at.join();
     await at.end("2.1");
     expect(at.op("2.1").end!.result).toEqual({ how: "not run", why: "files changed there since" });
-    // Its version comes, on this link or the next. The refusal is still known after a restart.
-    at.join();
     await waitFor(() => at.has("a") === "there\n" && at.has("d/one") === undefined, 5_000);
     at.keeper.signal("1.1", "SIGKILL");
     await at.end("1.1");
@@ -675,7 +738,8 @@ of two lines"; head -c 20000000 /dev/urandom > big`);
             `head -c ${pick(300_000)} /dev/zero >> ${a}`,
             `ln -s ${at.file(folder())} ${a}`,
             `chmod 7${pick(8)}0 ${d}`,
-            // Nothing sets a file's mode or time alone: FakeKeeper closes the link when that comes for one it has just removed.
+            `chmod 7${pick(8)}0 ${a}`,
+            `touch -c ${b}`,
             `cp -r ${d} ${b}`,
           ];
           return acts[pick(acts.length)];

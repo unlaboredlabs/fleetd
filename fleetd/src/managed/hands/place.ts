@@ -231,7 +231,7 @@ export class Place {
     if (m.t === "follow") {
       this.#follow(asked, m.op, m.from);
     } else if (at instanceof Run) {
-      // While its input is full nothing is said: `more` says when there is room, and what is missing comes again.
+      // While its input is full nothing is said. Once there is room, `taken` is, and what is missing comes again.
       if (m.t === "input" && !at.write(m.at, data, m.last)) return;
       if (m.t === "signal") at.signal(m.seq, m.name);
       if (m.t === "resize") at.resize(m.seq, m.cols, m.rows);
@@ -317,8 +317,9 @@ export class Place {
     this.#follow(asked, m.op, [0, 0]);
   }
 
+  /** Its end goes out after what stands here, which may be the reason. */
   #notRun(op: string, why: string): void {
-    this.#state.ended({ t: "end", op, result: { how: "not run", why }, output: [0, 0], lot: 0 });
+    this.#state.ended({ t: "end", op, result: { how: "not run", why }, output: [0, 0], lot: this.#state.meta.own });
   }
 
   #run({ t: _, disk: __, edits: ___, ...command }: Begin): void {
@@ -341,6 +342,7 @@ export class Place {
           memory: options.memory,
           outputBytes: options.outputBytes ?? OUTPUT_BYTES,
           more: () => this.#asked?.wake(),
+          room: () => this.#taken(command.op),
           full: (passed) => this.#state.passed(command.op, passed),
         },
       );
