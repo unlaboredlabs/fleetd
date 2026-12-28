@@ -16,8 +16,9 @@ const ABANDONED_MS = 600_000;
 const OUTPUT_MAX = 64 * 1024;
 /** Between the code and its Enter, as a person types them: a raw-mode terminal app takes one write as a paste. */
 const ENTER_AFTER_MS = 300;
-/** What claude says to a wrong code, then waits for another at the same prompt. */
-const REFUSED = /invalid code/i;
+/** What claude says to a wrong code, then waits for another at the same prompt; since 2.1.358 only to one copied in
+ * part, in its own words. */
+const REFUSED = /invalid code|doesn['’]t look like the full code/i;
 
 /** Its last line with words, without terminal sequences. */
 export function lastWords(output: string): string {
