@@ -13,7 +13,7 @@
 // of the lead's calls is answered (src/leads/calls.ts), so any instance reads the same turn. No message is
 // about an order: whom it is for is all that is kept.
 import type { ChatMessage, HumanRequest, PersonRef, ProjectRef, Workstream, WorkstreamId } from "fleetd/contracts";
-import { answerFor, answerIds, answerMarker, answerShown, markAnswers } from "fleetd/hub/chat/answers";
+import { answerFor, answerIds, answerMarker, answerShown, askedOrders, markAnswers } from "fleetd/hub/chat/answers";
 import { parts } from "fleetd/hub/chat/parts";
 import { parseMs } from "fleetd/hub/store/time";
 import type { Clock } from "fleetd/shared/clock";
@@ -279,7 +279,8 @@ export function addressedIds(m: ChatMessage): string[] | undefined {
  */
 async function answer(tx: Tx, m: ChatMessage, keep = false): Promise<void> {
   const ids = answerIds(m);
-  if (ids.length === 0) return markAnswers(m, () => undefined, keep);
+  const titles = await jobsNamed(tx, m);
+  if (ids.length === 0) return markAnswers(m, () => undefined, keep, titles);
   // An id past what a row number holds names no message; its marker still goes.
   const ns = [...new Set(ids.filter((id) => id.length <= 16).map((id) => id.slice(1)))];
   const r = m.projectRef;
@@ -299,7 +300,19 @@ async function answer(tx: Tx, m: ChatMessage, keep = false): Promise<void> {
       where machine_id = ${r.machineId} and project_id = ${r.projectId} and data ->> 'author' = 'human' and data -> 'history' is null`;
     many = Number(people?.n ?? 0) > 1;
   }
-  markAnswers(m, (id) => answerFor(m, byId.get(id), latest, many), keep);
+  markAnswers(m, (id) => answerFor(m, byId.get(id), latest, many), keep, titles);
+}
+
+/** The titles of those orders `m`'s questions name that are its own bot's. Reads nothing when they name none. */
+async function jobsNamed(tx: Tx, m: ChatMessage): Promise<Map<string, string> | undefined> {
+  const orders = askedOrders(m);
+  if (orders.length === 0) return undefined;
+  const { machineId, projectId } = m.projectRef;
+  // An id past what a row number holds names no order.
+  const ns = orders.filter((id) => id.length <= 16).map((id) => id.slice(1));
+  const rows = await tx<{ n: string; title: string }[]>`select n, data ->> 'title' as title from workstreams
+    where machine_id = ${machineId} and project_id = ${projectId} and n = any(${tx.array(ns, "text")}::bigint[])`;
+  return new Map(rows.map((row) => [`W${row.n}`, row.title]));
 }
 
 /**

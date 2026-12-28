@@ -32,7 +32,7 @@ import { oneStatement } from "./forget.ts";
 /** Tables with a bot's rows by machine and project that move with it. */
 export const MOVES = [
   "projects", "project_settings", "project_avatars", "project_icons", "project_profiles", "ai_picks", "project_approvals", "project_auto_approved",
-  "project_sites", "project_setup_changes", "prompt_overrides", "repos", "work_projects", "chat_projects", "chat_reads", "chat_messages", "chat_activity", "memory_changes",
+  "project_sites", "project_setup_changes", "prompt_overrides", "repos", "work_projects", "chat_projects", "chat_reads", "chat_inbox_answers", "chat_messages", "chat_activity", "memory_changes",
   "chat_message_pins", "chat_find_words", "chat_find_filled", "doc_find_words", "chat_said", "chat_status_lines", "chat_unanswered", "chat_touches", "checklists", "memory_files", "memory_lines",
   "memory_refresh_lines", "skills", "skill_versions", "skill_uses", "artifact_versions", "artifact_seen", "browser_sessions", "browser_signins", "mcp_servers",
   "mcp_oauth", "mcp_secret_forgets", "mcp_failed_tests", "automations", "workstreams", "research_owed", "tasks", "agent_messages", "issue_orders", "order_env",
@@ -199,7 +199,7 @@ export async function moveBots(tx: Tx, clock: Clock, m: string): Promise<{ proje
           or (kind = 'leads.fresh' and exists (select 1 from workstreams w where w.machine_id = $2
             and w.project_id = jobs.data #>> '{projectRef,projectId}' and w.draft_event is not null
             and jobs.data -> 'triggers' @> jsonb_build_array(jsonb_build_object('kind', 'intent', 'workstreamId', 'W' || w.n))))
-          or kind = 'leads.wake_flush')
+          or kind in ('leads.wake_flush', 'chat.inbox_answer'))
         and data #>> '{projectRef,machineId}' = $1 and ${of("data #>> '{projectRef,projectId}'")}`,
       // Preserve leads already running on another machine (re-keyed without interrupting them), and leads that were
       // running on `m` with a session copy in `lead_copies` (kept with `thread_machine = m` for immediate `leads.move`).

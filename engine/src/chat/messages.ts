@@ -48,9 +48,13 @@ import {
   itemOpen,
   jsTake,
   MERGE_READY_SOURCE,
+  greeting,
+  mayAsk,
   mergeAskOver,
   type NewMessage,
   nudgeWaiting,
+  offersConnect,
+  openQuestions,
   PENDING_MS,
   parse,
   postedByHub,
@@ -81,6 +85,7 @@ import {
   waitEndedMany,
   waitEndedOf,
 } from "./activity.ts";
+import { hiddenHere, seeingAll } from "../hidden.ts";
 import { privateMemory } from "./memory_events.ts";
 import { keepWords, newChat } from "./find.ts";
 import type { Attachments } from "./ports.ts";
@@ -137,7 +142,7 @@ const readQuoted = async (tx: Tx, rows: Row[]) => {
 };
 
 /** The project's chat is read in, and its row locked until the transaction ends: its writes go one at a time. */
-async function lock(tx: Tx, r: ProjectRef): Promise<void> {
+export async function lock(tx: Tx, r: ProjectRef): Promise<void> {
   await tx`select 1 from chat_projects where machine_id = ${r.machineId} and project_id = ${r.projectId} for update`;
 }
 
@@ -168,8 +173,8 @@ async function insert(tx: Tx, clock: Clock, r: ProjectRef, n: NewMessage, attach
   if (existing) return { message: plain(existing.data), created: false };
   const createdMs = n.createdMs ?? clock.now();
   const [row] = await tx<{ n: string; seq: string }[]>`
-    insert into chat_messages (machine_id, project_id, seq, created_ms, request, source, held, data)
-    select ${r.machineId}, ${r.projectId}, coalesce(max(seq), 0) + 1, ${createdMs}, ${n.request ?? null}, ${n.source ?? null}, ${n.held ? 1 : 0}, '{}'::jsonb
+    insert into chat_messages (machine_id, project_id, seq, created_ms, request, source, held, may_ask, data)
+    select ${r.machineId}, ${r.projectId}, coalesce(max(seq), 0) + 1, ${createdMs}, ${n.request ?? null}, ${n.source ?? null}, ${n.held ? 1 : 0}, ${n.author === "lead" ? 1 : 0}, '{}'::jsonb
     from chat_messages where machine_id = ${r.machineId} and project_id = ${r.projectId}
     returning n, seq`;
   const author = n.author ?? "system";
@@ -196,6 +201,7 @@ async function insert(tx: Tx, clock: Clock, r: ProjectRef, n: NewMessage, attach
   if (n.mentionFrom !== undefined) message.mentionFrom = n.mentionFrom;
   if (n.client !== undefined) message.client = n.client;
   if (n.replyTo !== undefined) message.replyTo = n.replyTo;
+  if (n.inbox) message.inbox = true;
   if (n.item !== undefined) message.item = n.item;
   if (n.history !== undefined) message.history = n.history;
   if (n.remembered !== undefined) message.remembered = n.remembered;
@@ -234,6 +240,7 @@ async function insert(tx: Tx, clock: Clock, r: ProjectRef, n: NewMessage, attach
     message.updatedAt = isoMs(clock.now());
   }
   await put(tx, message);
+  if (author === "human" && message.replyTo) await settled(tx, r, message.replyTo.messageId);
   // chat.message already tells the sender's other devices. Streaming updates never come through insert.
   if (message.person && wroteHere(message, message.person.personId)) {
     await tx`insert into chat_reads (person_id, machine_id, project_id, seq)
@@ -244,11 +251,11 @@ async function insert(tx: Tx, clock: Clock, r: ProjectRef, n: NewMessage, attach
   return { message: canonical(message), created: true };
 }
 
-/** Writes `message` with its words for the search (./find.ts). */
+/** Writes `message` with its words for the search (./find.ts). Its `may_ask` (./inbox.ts) falls to 0 once it asks nothing, and never rises again. */
 async function put(tx: Tx, message: ChatMessage): Promise<void> {
   const n = nOf(message.messageId) ?? 0;
   const m = canonical(message);
-  await together(tx`update chat_messages set data = ${m}::jsonb where n = ${n}`, keepWords(tx, n, m));
+  await together(tx`update chat_messages set data = ${m}::jsonb, may_ask = case when ${mayAsk(m)} then may_ask else 0 end where n = ${n}`, keepWords(tx, n, m));
 }
 
 /** Adds a message and announces it. The same request or source returns the stored message, announced once. */
@@ -884,36 +891,101 @@ async function asked(tx: Tx, r: ProjectRef): Promise<ChatMessage[]> {
   return [...read(earlier), ...tail];
 }
 
-/** Whether a part offers a Connect button: words connect no service, so its card stays until it is connected, dismissed or taken back. */
-const offersConnect = (part: ChatPart): boolean => part.block?.kind === "ask" && part.block.connect !== undefined && part.dismissed !== true;
-
 /** Stored message `m`'s parts once what `open`, the same message as `questions` gives it, still asks waits for no answer: what was answered before stays as it was. */
 function openOver(m: ChatMessage, open: ChatMessage): ChatMessage["parts"] {
   const over = asksOver(open);
   return over && (m.parts?.map((part, i) => (over[i] === undefined || over[i] === open.parts?.[i] ? part : over[i])) ?? over);
 }
 
-/** The questions of `messages` still open, oldest first: those that wait for an answer, and each Connect card still offered, whatever was said since. A part of the same message that was answered is left empty. */
-function openQuestions(messages: ChatMessage[]): ChatMessage[] {
-  const waiting = new Map(waitingQuestions(messages).map((m) => [m.messageId, m]));
-  return messages.flatMap((m) => {
-    const waits = waiting.get(m.messageId);
-    if (m.author !== "lead" || m.state !== "final" || !m.parts?.some(offersConnect)) return waits ?? [];
-    const rest = (part: ChatPart, i: number): ChatPart => (waits ? (waits.parts?.[i] ?? part) : { start: part.start, end: part.start, reply: "info" });
-    return { ...m, parts: m.parts.map((part, i) => (offersConnect(part) ? part : rest(part, i))) };
+type Inboxes = { readonly people: ReadonlySet<string>; readonly on: readonly { personId: string; sinceMs: number }[] };
+
+/** The team's people who are on it now, and which of them have the inbox on (./inbox.ts), since when. */
+export async function inboxes(tx: Tx): Promise<Inboxes> {
+  const rows = await tx<{ person_id: string; inbox_ms: string | null }[]>`select person_id, inbox_ms from people where removed_ms is null`;
+  return { people: new Set(rows.map((p) => p.person_id)), on: rows.flatMap((p) => (p.inbox_ms === null ? [] : [{ personId: p.person_id, sinceMs: Number(p.inbox_ms) }])) };
+}
+
+/**
+ * The questions open for `person`, or for anyone, by the inbox's rule (the hub's `staying`): one asked since they
+ * switched it on, or open for them then (`may_ask` 2), stays until it is answered, dismissed or taken back, whatever
+ * else is written and however long ago it was. Nothing is read while nobody it waits on has the inbox on.
+ */
+export async function staying(tx: Tx, r: ProjectRef, { people, on }: Inboxes, person?: string): Promise<ChatMessage[]> {
+  const theirs = person === undefined ? on : on.filter((p) => p.personId === person);
+  if (theirs.length === 0) return [];
+  // `may_ask > 0` stands beside each value as `chat_open_asks` says it, so the index serves a statement prepared for any.
+  const rows = await tx<{ created_ms: string; may_ask: number; data: ChatMessage }[]>`
+    select created_ms, may_ask, data from chat_messages where machine_id = ${r.machineId} and project_id = ${r.projectId} and may_ask > 0 and may_ask = 2
+    union all select created_ms, may_ask, data from chat_messages where machine_id = ${r.machineId} and project_id = ${r.projectId} and may_ask > 0 and may_ask = 1
+      and created_ms >= ${Math.min(...theirs.map((p) => p.sinceMs))}`;
+  const asks = rows.flatMap((row) => {
+    const m = plain(row.data);
+    const who = m.for && people.has(m.for.personId) ? m.for.personId : undefined;
+    return mayAsk(m) && theirs.some((p) => (who === undefined || who === p.personId) && (Number(row.may_ask) === 2 || Number(row.created_ms) >= p.sinceMs)) ? [m] : [];
   });
+  if (asks.length === 0) return [];
+  const [replies, first] = await together(
+    repliesTo(tx, r, asks),
+    // A bot's hello waits for nobody; which message is one shows in the chat's first lines.
+    asks.some((m) => m.seq <= 2)
+      ? tx<Row[]>`select data from chat_messages where machine_id = ${r.machineId} and project_id = ${r.projectId} and data -> 'history' is null order by seq limit 20`
+      : Promise.resolve([] as Row[]),
+  );
+  return openQuestions([...asks, ...replies].sort((a, b) => a.seq - b.seq), greeting(read(first)) ?? "");
+}
+
+/** Every message that replies to one of `asks`, by the replies' own index. */
+const repliesTo = async (tx: Tx, r: ProjectRef, asks: readonly ChatMessage[]): Promise<ChatMessage[]> =>
+  read(await tx<Row[]>`select data from chat_messages where machine_id = ${r.machineId} and project_id = ${r.projectId}
+    and data ? 'replyTo' and seq > ${Math.min(...asks.map((m) => m.seq))}
+    and data #>> '{replyTo,messageId}' = any(string_to_array(${asks.map((m) => m.messageId).join(",")}, ','))`);
+
+/** `open` with the questions that stay for someone, in the chat's order. */
+async function withStaying(tx: Tx, r: ProjectRef, open: ChatMessage[], who: Inboxes): Promise<ChatMessage[]> {
+  const stay = await staying(tx, r, who);
+  return stay.length === 0 ? open : [...new Map([...open, ...stay].map((m) => [m.messageId, m])).values()].sort((a, b) => a.seq - b.seq);
+}
+
+/** The questions a dismissal or a merge can end: those of today's rule, and those that stay. */
+async function waitingAll(tx: Tx, r: ProjectRef): Promise<ChatMessage[]> {
+  const [messages, who] = await together(asked(tx, r), inboxes(tx));
+  return await withStaying(tx, r, waitingQuestions(messages), who);
+}
+
+/** A reply answered message `id`: once nothing in it waits, no inbox's read looks at it again. Reads one row, none while nobody has the inbox on. */
+async function settled(tx: Tx, r: ProjectRef, id: string): Promise<void> {
+  const [m] = read(await tx<Row[]>`select data from chat_messages where n = ${nOf(id) ?? 0} and may_ask > 0
+    and exists (select 1 from people where inbox_ms is not null and removed_ms is null)`);
+  if (!m || m.author !== "lead" || m.state !== "final") return;
+  const replies = (await repliesTo(tx, r, [m])).sort((a, b) => a.seq - b.seq);
+  if (openQuestions([m, ...replies], "").length === 0) await tx`update chat_messages set may_ask = 0 where n = ${nOf(id) ?? 0}`;
+}
+
+/** The questions of `ids` stay, whenever they were asked. */
+const stay = (tx: Tx, ids: readonly string[]) =>
+  tx`update chat_messages set may_ask = 2 where n = any(string_to_array(${ids.map((id) => nOf(id) ?? 0).join(",")}, ',')::bigint[]) and may_ask = 1`;
+
+/** `person` switches the inbox on: what is open for them now stays, with everything asked from now on (the hub's `openInbox`). */
+export async function openInbox(tx: Tx, person: string): Promise<void> {
+  const { people, on } = await inboxes(tx);
+  // What stayed for someone who has since switched it off, in every bot.
+  if (on.length === 0) await seeingAll(tx, await hiddenHere(tx), () => tx`update chat_messages set may_ask = 1 where may_ask > 0 and may_ask = 2`);
+  const bots = await tx<{ machine_id: string; project_id: string }[]>`select machine_id, project_id from projects`;
+  const chats = await together(...bots.map((b) => asked(tx, { machineId: b.machine_id, projectId: b.project_id })));
+  const open = chats.flatMap((messages) => openQuestions(messages)).filter(({ for: who }) => who === undefined || who.personId === person || !people.has(who.personId));
+  if (open.length > 0) await stay(tx, open.map((m) => m.messageId));
 }
 
 /** Dismisses what part `part` of `message` still asks, a card or the lead's own words. The words of it, none when it no longer waits. */
-export async function dismissAsk(tx: Tx, clock: Clock, message: ChatMessage, part: number): Promise<string[]> {
+export async function dismissAsk(tx: Tx, clock: Clock, message: ChatMessage, part: number, inbox = false): Promise<string[]> {
   await eventsFirst(tx);
   await lock(tx, message.projectRef);
   // Read again under the lock: another device may have dismissed it, or the service been connected, meanwhile.
   const now = await byId(tx, message.messageId);
   const own = now?.parts?.[part];
   // An offered Connect card shows its button however much was written since.
-  const open = own && offersConnect(own) ? now : waitingQuestions(await asked(tx, message.projectRef)).find((m) => m.messageId === message.messageId);
-  return open ? await dismiss(tx, clock, open, part) : [];
+  const open = own && offersConnect(own) ? now : (await waitingAll(tx, message.projectRef)).find((m) => m.messageId === message.messageId);
+  return open ? await dismiss(tx, clock, open, part, inbox) : [];
 }
 
 /**
@@ -931,8 +1003,8 @@ export async function dismissQuestions(tx: Tx, clock: Clock, r: ProjectRef, thro
 }
 
 /** Marks what `open`, a message as `waitingQuestions` gives it, still asks (in part `only`) dismissed. The words of each. */
-async function dismiss(tx: Tx, clock: Clock, open: ChatMessage, only?: number): Promise<string[]> {
-  const { words, over } = putAway(open, only);
+async function dismiss(tx: Tx, clock: Clock, open: ChatMessage, only?: number, inbox = false): Promise<string[]> {
+  const { words, over } = putAway(open, only, inbox);
   if (words.length === 0) return [];
   const changed = await update(tx, open.messageId, (m) => {
     m.parts = over(m);
@@ -953,7 +1025,11 @@ export async function closeConnects(tx: Tx, clock: Clock, r: ProjectRef, has: (a
     const ask = part.block?.kind === "ask" && part.dismissed !== true ? connectAsk(part.block) : undefined;
     return ask !== undefined && has(ask) ? ask : undefined;
   };
-  const open = async () => (await asked(tx, r)).filter((m) => m.author === "lead" && m.state === "final" && m.parts?.some((p) => asks(p) !== undefined));
+  const chat = async () => {
+    const [messages, who] = await together(asked(tx, r), inboxes(tx));
+    return await withStaying(tx, r, messages, who);
+  };
+  const open = async () => (await chat()).filter((m) => m.author === "lead" && m.state === "final" && m.parts?.some((p) => asks(p) !== undefined));
   // Read once with no lock: most bots have no such card, and a save looks at every bot's chat.
   if ((await open()).length === 0) return [];
   await eventsFirst(tx);
@@ -978,8 +1054,14 @@ export async function closeConnects(tx: Tx, clock: Clock, r: ProjectRef, has: (a
   return [...got.values()];
 }
 
-/** The lead's questions still open in the chat, oldest first (the hub's `questions`): what it may take back. */
-export const questions = async (tx: Tx, r: ProjectRef): Promise<ChatMessage[]> => openQuestions(await asked(tx, r));
+/**
+ * The lead's questions still open in the chat, oldest first (the hub's `questions`): what it may take back, those that
+ * stay for someone among them. `inbox`: whether anyone has the inbox on.
+ */
+export async function questions(tx: Tx, r: ProjectRef): Promise<{ open: ChatMessage[]; inbox: boolean }> {
+  const [messages, who] = await together(asked(tx, r), inboxes(tx));
+  return { open: await withStaying(tx, r, openQuestions(messages), who), inbox: who.on.length > 0 };
+}
 
 /** Those of `asks` that `over` answers new parts for wait for no answer, nor for a look, and are sent out again. True when one did. */
 async function closeQuestions(tx: Tx, clock: Clock, asks: ChatMessage[], over: (m: ChatMessage, open: ChatMessage) => ChatMessage["parts"]): Promise<boolean> {
@@ -1007,14 +1089,14 @@ async function closeQuestions(tx: Tx, clock: Clock, asks: ChatMessage[], over: (
 async function takenBack(tx: Tx, clock: Clock, said: ChatMessage, text: string): Promise<void> {
   if (said.author !== "lead" || said.state !== "final" || said.history !== undefined || !text.includes("[closes m")) return;
   const ids = closedIds({ text, parts: partsOf(text) });
-  if (ids.length > 0) await closeQuestions(tx, clock, await questions(tx, said.projectRef), (m, open) => (ids.includes(m.messageId) && m.seq < said.seq ? openOver(m, open) : undefined));
+  if (ids.length > 0) await closeQuestions(tx, clock, (await questions(tx, said.projectRef)).open, (m, open) => (ids.includes(m.messageId) && m.seq < said.seq ? openOver(m, open) : undefined));
 }
 
 /** PR `number` merged or closed: what the lead still asked the person about merging it waits for no answer, nor for a look (the hub's `mergeOver`). True when something did. */
 export async function mergeOver(tx: Tx, clock: Clock, r: ProjectRef, number: number, prUrl: string): Promise<boolean> {
   await eventsFirst(tx);
   await lock(tx, r);
-  return await closeQuestions(tx, clock, waitingQuestions(await asked(tx, r)), (m) => mergeAskOver(m, number, prUrl));
+  return await closeQuestions(tx, clock, await waitingAll(tx, r), (m) => mergeAskOver(m, number, prUrl));
 }
 
 // Keep these in step with isWaitingChatItem and the chat_waiting_cards partial index.
@@ -1673,14 +1755,22 @@ export async function handOn(tx: Tx, personId: string, now: number): Promise<voi
   // A card or question is a lead's: each bot with one.
   const projects = await tx<{ machine_id: string; project_id: string }[]>`select machine_id, project_id from leads`;
   const { wakeLead } = await import("../leads/lead_wakes.ts");
+  const who = await inboxes(tx);
   for (const { machine_id: machineId, project_id: projectId } of projects) {
     const r: ProjectRef = { machineId, projectId };
     const [open, messages] = await Promise.all([openItems(tx, r), asked(tx, r)]);
     const theirs = (m: ChatMessage) => m.for?.personId === personId;
     const waiting = waitingIn(messages, open).filter(theirs);
+    const there = new Set(waiting.map((m) => m.messageId));
+    for (const { messageId } of (await staying(tx, r, who)).filter(theirs)) {
+      const kept = there.has(messageId) ? undefined : await byId(tx, messageId);
+      if (kept) waiting.push(kept);
+    }
     if (waiting.length === 0) continue;
     const to = await owner(tx, r);
     if (!to) continue;
+    // Asked before the new person switched the inbox on, they are still theirs.
+    if (who.on.length > 0) await stay(tx, waiting.map((m) => m.messageId));
     for (const m of waiting) {
       await rewrite(tx, clock, m, (x) => {
         x.for = to;

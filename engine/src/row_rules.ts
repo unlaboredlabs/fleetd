@@ -117,7 +117,7 @@ export const RULES: Record<string, RowRule> = {
   // The bot it is about, by its own computer and id.
   ...each(
     `agent_messages ai_picks artifact_seen artifact_versions automations bot_folder_copies browser_sessions browser_signins changes chat_activity
-     chat_find_filled chat_find_words chat_message_pins chat_messages chat_projects chat_reads chat_said chat_status_lines chat_touches chat_unanswered
+     chat_find_filled chat_find_words chat_inbox_answers chat_message_pins chat_messages chat_projects chat_reads chat_said chat_status_lines chat_touches chat_unanswered
      checklists doc_find_words github_order_read_tokens github_order_tokens host_order_read_tokens host_order_tokens issue_orders lead_carried lead_copies
      lead_follow_up lead_mcp lead_moves lead_owed lead_run_inputs lead_transcript_copies lead_triggers lead_unanswered lead_wakes leads mcp_failed_tests
      mcp_oauth mcp_secret_forgets mcp_servers memory_changes memory_files memory_lines memory_refresh_lines memory_refreshes metric_origin_asks
