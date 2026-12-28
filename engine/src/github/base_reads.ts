@@ -6,7 +6,7 @@ import type { Commit } from "fleetd/hub/work/landing_rules";
 import { nameOf, ownerOf } from "fleetd/shared/git_host";
 import type { Service } from "../area.ts";
 import { type Deps, reposToken } from "./app.ts";
-import { GithubError } from "./client.ts";
+import { GithubError, rateLimitedUntil, unanswered } from "./client.ts";
 import { DEPS } from "./deps.ts";
 import { repoClient } from "./index.ts";
 import type { At } from "./login.ts";
@@ -15,16 +15,20 @@ import type { At } from "./login.ts";
 export const NO_COMMIT = "0".repeat(40);
 /** Commits asked for at once: GitHub's most. */
 const PAGE = 100;
+/** Pages of a branch's history of pushes read at most, to find where it was at a time. */
+const PUSH_PAGES = 10;
 
 export type BaseReads = {
   /** The commit the branch is at; undefined where the repo has no such branch, or no commit yet. */
   tip(base: string): Promise<string | undefined>;
   /**
-   * The first-parent commits `head` has and `last` doesn't, oldest first, and whether the branch was rewritten since
-   * `last`, when none is older than `sinceMs`. When GitHub no longer has `last`, or it is `NO_COMMIT`: all since
-   * `sinceMs`. Every page is read, or it throws: a page left out could hold a landing nobody would hear of.
+   * The first-parent commits `head`, the tip of `base`, has and `last` doesn't, oldest first, and whether the branch
+   * was rewritten since `last`, when none is older than `sinceMs`. Every page is read, or it throws: a page left out
+   * could hold a landing nobody would hear of. When GitHub no longer has `last`, or it is `NO_COMMIT`: those since
+   * where the branch was at `sinceMs`, by GitHub's own history of its pushes. `unsure` when that doesn't say, and they
+   * are only the ones dated since: a commit made before and pushed after is missing.
    */
-  since(last: string, head: string, sinceMs: number): Promise<{ commits: Commit[]; rewritten: boolean }>;
+  since(base: string, last: string, head: string, sinceMs: number): Promise<{ commits: Commit[]; rewritten: boolean; unsure: boolean }>;
   /** The files the commit changed against its first parent, a renamed one under both names. */
   paths(sha: string): Promise<string[]>;
 };
@@ -34,8 +38,11 @@ type Listed = {
   parents?: { sha: string }[];
   commit: { message: string; author?: { email?: string; date?: string } | null; committer?: { date?: string } | null };
 };
+/** One push to a branch, as GitHub's history of them has it. */
+type Push = { before: string; after: string; timestamp: string };
 type Compared = { merge_base_commit?: { sha?: string }; total_commits?: number; commits?: Listed[] } | null;
 
+const secsOf = (ms: number) => Math.floor(ms / 1000);
 const secs = (date: string | undefined) => Math.floor((Date.parse(date ?? "") || 0) / 1000);
 
 /** The commit as `git show` words it: the subject is the message's first paragraph on one line, the body the rest. */
@@ -76,6 +83,43 @@ export async function appBase(service: Service, team: string, repo: string, deps
 export function baseReads({ github, auth }: At, repo: string): BaseReads {
   const root = `/repos/${encodeURIComponent(ownerOf(repo))}/${encodeURIComponent(nameOf(repo))}`;
   const get = (path: string) => github.rest("GET", `${root}${path}`, { auth, reads: true });
+  /** The first-parent commits `head` has and `from` doesn't, `older` when a rewrite left some out; undefined when GitHub no longer has `from`. */
+  const compared = async (from: string, head: string, sinceMs: number) => {
+    const page = async (n: number) => (await get(`/compare/${from}...${head}?per_page=${PAGE}&page=${n}`)) as Compared;
+    let first: Compared;
+    try {
+      first = await page(1);
+    } catch (error) {
+      if (error instanceof GithubError && error.status === 404) return undefined;
+      throw error;
+    }
+    if (!Array.isArray(first?.commits)) throw new GithubError("GitHub's comparison had no commits");
+    const listed = [...first.commits];
+    const total = first.total_commits ?? 0;
+    for (let n = 2; n <= Math.ceil(total / PAGE); n++) listed.push(...((await page(n))?.commits ?? []));
+    if (listed.length < total) throw new GithubError(`GitHub's comparison had ${listed.length} of its ${total} commits`);
+    const rewritten = first.merge_base_commit?.sha?.toLowerCase() !== from.toLowerCase();
+    const line = firstParents(listed, head);
+    // After a rewrite, nothing older than the watch is new.
+    const commits = line.filter((c) => !rewritten || c.atSecs >= secsOf(sinceMs));
+    return { commits, rewritten, older: commits.length < line.length };
+  };
+  /** The commit `base` was at, at `ms`; undefined when GitHub's history of its pushes doesn't say. */
+  const tipAt = async (base: string, ms: number): Promise<string | undefined> => {
+    let pushes: Push[];
+    try {
+      pushes = (await github.pages(`${root}/activity?ref=${encodeURIComponent(`refs/heads/${base}`)}`, { auth }, undefined, PUSH_PAGES)) as Push[];
+    } catch (error) {
+      // Not answered now: asked again at the next pass. Refused, or answered with no history: it won't say.
+      if (unanswered(error) || rateLimitedUntil(error) !== undefined) throw error;
+      return undefined;
+    }
+    // Newest first: the last push before `ms` left the branch there, and the first one after found it there.
+    const before = pushes.findIndex((p) => secs(p.timestamp) < secsOf(ms));
+    if (before < 0 && pushes.length >= PUSH_PAGES * PAGE) return undefined;
+    const tip = before >= 0 ? pushes[before]!.after : pushes.at(-1)?.before;
+    return tip === NO_COMMIT ? undefined : tip;
+  };
   return {
     async tip(base) {
       try {
@@ -88,33 +132,21 @@ export function baseReads({ github, auth }: At, repo: string): BaseReads {
         throw error;
       }
     },
-    async since(last, head, sinceMs) {
-      const page = async (n: number) => (await get(`/compare/${last}...${head}?per_page=${PAGE}&page=${n}`)) as Compared;
-      const listed = async () => {
-        const commits: Listed[] = [];
-        for (let n = 1; commits.length === (n - 1) * PAGE; n++) {
-          const more = await get(`/commits?sha=${head}&since=${encodeURIComponent(new Date(sinceMs).toISOString())}&per_page=${PAGE}&page=${n}`);
-          if (!Array.isArray(more)) throw new GithubError("GitHub's list of commits had none");
-          commits.push(...(more as Listed[]));
-        }
-        return { commits: firstParents(commits, head), rewritten: true };
-      };
-      if (last === NO_COMMIT) return await listed();
-      let first: Compared;
-      try {
-        first = await page(1);
-      } catch (error) {
-        if (!(error instanceof GithubError && error.status === 404)) throw error;
-        return await listed();
+    async since(base, last, head, sinceMs) {
+      const line = last === NO_COMMIT ? undefined : await compared(last, head, sinceMs);
+      if (line) return { commits: line.commits, rewritten: line.rewritten, unsure: false };
+      // A base never read has no old line whose commits a rewrite could have brought back.
+      const rewritten = last !== NO_COMMIT;
+      const from = await tipAt(base, sinceMs);
+      const since = from === undefined ? undefined : await compared(from, head, sinceMs);
+      if (since) return { commits: since.commits, rewritten, unsure: since.older };
+      const commits: Listed[] = [];
+      for (let n = 1; commits.length === (n - 1) * PAGE; n++) {
+        const more = await get(`/commits?sha=${head}&since=${encodeURIComponent(new Date(sinceMs).toISOString())}&per_page=${PAGE}&page=${n}`);
+        if (!Array.isArray(more)) throw new GithubError("GitHub's list of commits had none");
+        commits.push(...(more as Listed[]));
       }
-      if (!Array.isArray(first?.commits)) throw new GithubError("GitHub's comparison had no commits");
-      const commits = [...first.commits];
-      const total = first.total_commits ?? 0;
-      for (let n = 2; n <= Math.ceil(total / PAGE); n++) commits.push(...((await page(n))?.commits ?? []));
-      if (commits.length < total) throw new GithubError(`GitHub's comparison had ${commits.length} of its ${total} commits`);
-      const rewritten = first.merge_base_commit?.sha?.toLowerCase() !== last.toLowerCase();
-      // After a rewrite, nothing older than the watch is new.
-      return { commits: firstParents(commits, head).filter((c) => !rewritten || c.atSecs >= Math.floor(sinceMs / 1000)), rewritten };
+      return { commits: firstParents(commits, head), rewritten, unsure: true };
     },
     async paths(sha) {
       const commit = (await get(`/commits/${sha}`)) as { files?: { filename: string; previous_filename?: string }[] } | null;

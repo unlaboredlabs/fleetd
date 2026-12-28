@@ -95,10 +95,10 @@ export const LOCK_RETRY_MS = [1_000, 4_000];
 /**
  * Why a base wasn't read. Of git on a machine: `gone` when the folder isn't there any more, `not_run` when the machine
  * ran no git in it. Of a host asked as fleetd's App, with no machine between (a bot on fleetd's own computers):
- * `no_app` when the App doesn't reach the repo, `no_branch` when the base is gone from it, `unanswered`, and `refused`
- * in the host's words.
+ * `no_app` when the App doesn't reach the repo, `no_branch` when the base is gone from it, `unanswered`,
+ * `rate_limited` when the App has asked too often, and `refused` in the host's words.
  */
-export type FetchError = { kind: "offline" | "busy" | "no_ssh" | "auth" | "no_access" | "gone" | "not_run" | "no_app" | "no_branch" | "unanswered" | "refused" | "other"; why: string };
+export type FetchError = { kind: "offline" | "busy" | "no_ssh" | "auth" | "no_access" | "gone" | "not_run" | "no_app" | "no_branch" | "unanswered" | "rate_limited" | "refused" | "other"; why: string };
 
 /** Why a fetch failed, from git's output (node/worktree.rs `FetchError::of_text`), and its words. */
 export function fetchError(text: string): FetchError {
@@ -180,12 +180,18 @@ export function scanFailedLine(scope: WorkScope, machine: string, root: string, 
       return `${unseen}the repo has no branch ${scope.base} on GitHub any more. ${until} it is back.`;
     case "unanswered":
       return `${unseen}GitHub doesn't answer fleetd. ${until} it does.`;
+    case "rate_limited":
+      return `${unseen}fleetd has spent the requests GitHub allows it for now. ${until} GitHub allows more.`;
     case "refused":
       return `${unseen}${error.why}. ${until} it lets fleetd's GitHub App read the repo.`;
     case "other":
       return `${unseen}git on ${machine} failed to read origin from ${root} (${error.why}). ${until} it can.`;
   }
 }
+
+/** The lead's line when the scanner reads `scope`'s base again but can't tell all that landed there since `since`. */
+export const unsureLine = (scope: WorkScope, since: string) =>
+  `fleetd reads ${scope.base} of ${scope.repoKey} again, but can't tell all that landed there since ${since}: a merge or push made outside fleetd since then may be missing from what it told you. Check the branch's history.`;
 
 /** The lead's line: "abc1234 "feat: dark mode" was pushed straight to main by ada@example.com; it ended claim C7." */
 export function wakeLine(l: Landing): string {

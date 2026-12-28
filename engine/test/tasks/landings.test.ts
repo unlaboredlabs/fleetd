@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Claim, ProjectAddOutput, WorkClaimOutput } from "fleetd/contracts";
 import type { Frame } from "fleetd/fakes/node";
+import { isoMs } from "fleetd/hub/store/time";
 import { CAP_GIT_HOSTS, CAP_REPOS, type CmdCheck } from "fleetd/shared/node_link";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
 import type { RepoFacts, SessionCall } from "fleetd/shared/sessions";
@@ -61,13 +62,22 @@ function gitAt(ms: number | undefined, cwd: string, ...args: string[]): string {
   return run.stdout.toString().trim();
 }
 
+/** Each push to origin's main by the tests, newest first, as GitHub's history of a branch has it. */
+const pushes: { before: string; after: string; timestamp: string }[] = [];
+/** Pushes the person's own main. */
+function pushMain(): void {
+  const before = git(origin, "rev-parse", "main");
+  git(mine, "push", "--quiet", "origin", "main");
+  pushes.unshift({ before, after: git(mine, "rev-parse", "HEAD"), timestamp: isoMs(clock.at) });
+}
+
 /** A commit pushed to origin's main from the person's own clone, outside fleetd: its sha. `ms`: when it was made. */
 async function push(subject: string, file: string, ms?: number): Promise<string> {
   git(mine, "pull", "--quiet", "--ff-only");
   await Bun.write(join(mine, file), subject);
   git(mine, "add", file);
   gitAt(ms, mine, "commit", "--quiet", "-m", subject);
-  git(mine, "push", "--quiet", "origin", "main");
+  pushMain();
   return git(mine, "rev-parse", "HEAD");
 }
 
@@ -649,15 +659,32 @@ function onGitHub(names: string[]) {
   const gh = standIn();
   gh.installs = [{ id: 11, account: "acme", all: false, repos: names.map((name) => `acme/${name}`) }];
   gh.tokenEndsMs = () => clock.at + 3_600_000;
-  const state = { down: false, branch: true, unchanged: 0 };
+  const state = {
+    down: false,
+    /** What GitHub answers while it is down. */
+    failure: () => Response.json({ message: "Service Unavailable" }, { status: 503 }),
+    /** Done once, while the next answer of a GitHub that is down is awaited. */
+    during: undefined as (() => Promise<unknown>) | undefined,
+    branch: true,
+    /** Whether GitHub has the history of the branch's pushes. */
+    history: true,
+    /** The commits a PR was merged as, by rebase. */
+    rebased: new Set<string>(),
+    unchanged: 0,
+  };
   const said = (sha: string) => {
     const [parents, email, authored, committed, ...message] = git(origin, "show", "-s", "--format=%P%n%ae%n%aI%n%cI%n%B", sha).split("\n");
     return { sha, parents: parents!.split(" ").filter(Boolean).map((p) => ({ sha: p })), commit: { message: message.join("\n").trim(), author: { email, date: authored }, committer: { date: committed } } };
   };
-  gh.extra = (request, url) => {
+  gh.extra = async (request, url) => {
     const m = /^\/repos\/acme\/([^/]+)\/(.+)$/.exec(url.pathname);
     if (!m || request.method !== "GET") return undefined;
-    if (state.down) return Response.json({ message: "Service Unavailable" }, { status: 503 });
+    if (state.down) {
+      const during = state.during;
+      state.during = undefined;
+      await during?.();
+      return state.failure();
+    }
     const path = decodeURIComponent(m[2]!);
     if (path === "git/ref/heads/main") {
       if (!state.branch) return Response.json({ message: "Not Found" }, { status: 404 });
@@ -680,6 +707,7 @@ function onGitHub(names: string[]) {
     if (one) return Response.json({ ...said(one[1]!), files: git(origin, "show", "--name-only", "--format=", "-m", "--first-parent", one[1]!).split("\n").map((filename) => ({ filename })) });
     const page = Number(url.searchParams.get("page") ?? 1);
     if (path === "commits") return Response.json(git(origin, "rev-list", "--topo-order", `--since=${url.searchParams.get("since")}`, url.searchParams.get("sha")!).split("\n").filter(Boolean).slice((page - 1) * 100, page * 100).map(said));
+    if (path === "activity") return Response.json(state.history && url.searchParams.get("ref") === "refs/heads/main" ? pushes.slice(0, 100) : []);
     if (path === "pulls" || path.endsWith("/pulls")) return Response.json([]);
     return undefined;
   };
@@ -690,6 +718,7 @@ function onGitHub(names: string[]) {
     ...LINKED,
     git: async (service, team, machine, cwd, args, repo) => (machine === RUNNER_ID ? { code: null, out: refused } : await LINKED.git(service, team, machine, cwd, args, repo)),
     app: (service, team, repo) => appBase(service, team, repo, deps),
+    mergedPullsOf: async (_service, _team, _repo, sha) => (state.rebased.has(sha) ? [{ number: 9, mergedAt: isoMs(clock.at), base: "main", head: "feat/two" }] : []),
   };
   return {
     gh,
@@ -796,6 +825,116 @@ test("GitHub down at the first read of a hosted bot's base: what lands meanwhile
     expect(await recorded(own.repoKey)).toEqual([sha]);
     expect((await heard("fresh")).slice(1)).toEqual([expect.stringContaining(sha.slice(0, 7))]);
     expect(await watches(own.repoKey)).toEqual([{ base: "main", last_sha: sha }]);
+  } finally {
+    github.gh.stop();
+    await onlyShop();
+  }
+});
+
+/** A branch merged by hand on the person's own computer, two days before it is pushed: the merge's sha. */
+function oldMerge(name: string): string {
+  const made = clock.at - 2 * 86_400_000;
+  git(mine, "switch", "--quiet", "-c", name);
+  gitAt(made, mine, "commit", "--quiet", "--allow-empty", "-m", `Work on ${name}`);
+  git(mine, "switch", "--quiet", "main");
+  gitAt(made, mine, "merge", "--quiet", "--no-ff", "-m", `Merge branch '${name}'`, name);
+  pushMain();
+  return git(mine, "rev-parse", "HEAD");
+}
+
+test("GitHub down at the first read: what is pushed while that read waits, a merge made days before, and each commit of a rebased PR are all recorded", async () => {
+  const github = onGitHub(["web", "waits"]);
+  try {
+    clock.at += 2 * 86_400_000;
+    const own = await hosted("waits", "waits");
+    await one.service.db.transaction(a.id, (tx) => lockScope(tx, own));
+    const shas: string[] = [];
+    github.state.down = true;
+    github.state.during = async () => {
+      clock.at += 5_000;
+      shas.push(await push("Pushed while the read waits", "waits.txt", clock.at));
+      clock.at += 5_000;
+    };
+    await github.scan(own);
+    shas.push(oldMerge("feat/old"));
+    for (const step of ["one", "two"]) shas.push(await push(`Rebased ${step}`, "waits.txt", clock.at));
+    for (const sha of shas.slice(-2)) github.state.rebased.add(sha);
+    github.state.down = false;
+    await github.scan(own);
+    await github.scan(own);
+    expect(await recorded(own.repoKey)).toEqual(shas);
+    expect((await heard("waits")).slice(1)).toEqual(shas.map((sha) => expect.stringContaining(sha.slice(0, 7))));
+
+    // The same for a base rewritten since, whose commit last read is gone from GitHub.
+    await db.admin`update landing_watch set last_sha = ${"d".repeat(40)} where team_id = ${a.id} and repo_key = ${own.repoKey}`;
+    shas.push(oldMerge("feat/older"));
+    expect(await logged(() => github.scan(own))).toEqual([]);
+    expect(await recorded(own.repoKey)).toEqual(shas);
+  } finally {
+    github.gh.stop();
+    await onlyShop();
+  }
+});
+
+test("where a base never read was can't be told, by GitHub or by git on a machine: every lead on it hears once that a landing may be missing", async () => {
+  const github = onGitHub(["web", "unsure", "both"]);
+  try {
+    clock.at += 2 * 86_400_000;
+    const own = await hosted("unsure", "unsure");
+    await one.service.db.transaction(a.id, (tx) => lockScope(tx, own));
+    github.state.down = true;
+    github.state.history = false;
+    await github.scan(own);
+    const since = isoMs(clock.at);
+    oldMerge("feat/unseen");
+    const sha = await push("After the unseen one", "unsure.txt", clock.at);
+    github.state.down = false;
+    const lines = await logged(async () => {
+      for (let i = 0; i < 3; i++) await github.scan(own);
+    });
+    const missing = (repo: string, at: string) => `fleetd reads main of github.com/acme/${repo} again, but can't tell all that landed there since ${at}: a merge or push made outside fleetd since then may be missing from what it told you. Check the branch's history.`;
+    expect(lines).toEqual([`landings: what landed since ${since} may not all be recorded project=unsure`]);
+    expect(await recorded(own.repoKey)).toEqual([sha]);
+    expect((await heard("unsure")).slice(1)).toEqual([missing("unsure", since), expect.stringContaining(sha.slice(0, 7))]);
+
+    // A base that a machine's checkout reads after GitHub was down for the App.
+    const { root, scope: both } = await bot("both");
+    await hosted("both-hosted", "both");
+    await db.admin`delete from landing_watch where team_id = ${a.id} and repo_key = ${both.repoKey}`;
+    renameSync(root, `${root}.away`);
+    github.state.down = true;
+    await github.scan(both);
+    const began = isoMs(clock.at);
+    const shas: string[] = [];
+    for (const step of ["one", "two"]) shas.push(await push(`Rebased ${step}`, "both.txt", clock.at));
+    for (const each of shas) github.state.rebased.add(each);
+    renameSync(`${root}.away`, root);
+    clock.at += 3_600_000;
+    await github.scan(both);
+    await github.scan(both);
+    expect(await recorded(both.repoKey)).toEqual(shas);
+    for (const name of ["both", "both-hosted"]) expect((await heard(name)).slice(1)).toEqual([missing("both", began), ...shas.map((each) => expect.stringContaining(each.slice(0, 7)))]);
+  } finally {
+    github.gh.stop();
+    await onlyShop();
+  }
+});
+
+test("GitHub's limit spent, then its refusal of the App: the refusal is told too, once", async () => {
+  const github = onGitHub(["web", "spent"]);
+  try {
+    clock.at += 3_600_000;
+    const own = await hosted("spent", "spent");
+    await one.service.db.transaction(a.id, (tx) => lockScope(tx, own));
+    github.state.down = true;
+    github.state.failure = () => Response.json({ message: "API rate limit exceeded" }, { status: 429, headers: { "retry-after": "3600" } });
+    expect(await logged(() => github.scan(own))).toEqual(["landings: the base was not read project=spent: rate_limited"]);
+    github.state.failure = () => Response.json({ message: "Resource not accessible by integration" }, { status: 403 });
+    clock.at += 2 * 3_600_000;
+    await github.scan(own);
+    clock.at += 86_400_000;
+    await github.scan(own);
+    expect(await heard("spent")).toEqual([expect.stringContaining("fleetd has spent the requests GitHub allows it for now"), expect.stringContaining("Resource not accessible by integration")]);
   } finally {
     github.gh.stop();
     await onlyShop();

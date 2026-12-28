@@ -51,7 +51,7 @@ import { RUNNER_ID } from "fleetd/shared/sandbox";
 import { jsPrefix } from "fleetd/shared/text";
 import { addJob, append, failure, type Job, type JobHandler, outsideJob, type Service, type Tx } from "../../area.ts";
 import { NO_COMMIT } from "../../github/base_reads.ts";
-import { GithubError, unanswered } from "../../github/index.ts";
+import { GithubError, rateLimitedUntil, unanswered } from "../../github/index.ts";
 import { wakeLead } from "../../leads/lead_wakes.ts";
 import * as changes from "../../train/records.ts";
 import { runsOn } from "../github_reach.ts";
@@ -82,6 +82,7 @@ import {
   SCAN_EVERY_MS,
   SCAN_MAX,
   scanFailedLine,
+  unsureLine,
   wakeLine,
 } from "fleetd/hub/work/landing_rules";
 import { end, renew } from "./ledger.ts";
@@ -336,13 +337,15 @@ class Scanner {
     await this.tx((tx) => store.scanOk(tx, this.project));
     const cx = await this.tx((tx) => this.context(tx));
     let last = watch.lastSha;
+    // A watch the App's failed first read began: git says what is dated since, not where the base was then.
+    let missing = last === NO_COMMIT;
     let read = 0;
     while (read < SCAN_MAX) {
       const listed = await this.newCommits(last, head, watch.sinceMs);
       if (!listed) return false;
       const [shas, rewritten] = listed;
       if (shas.length === 0) {
-        await this.tx((tx) => store.watchAt(tx, this.scope, head, this.now()));
+        await this.moveTo(head, cx, missing ? watch.sinceMs : undefined);
         break;
       }
       for (const sha of shas) {
@@ -350,7 +353,8 @@ class Scanner {
         if (!one) return false;
         // Likely the train's own merge, not recorded yet: the next scan reads it again.
         if (cx.merging && one.landing.route !== "train") return true;
-        await this.land(one, cx, rewritten);
+        await this.land(one, cx, rewritten, missing ? watch.sinceMs : undefined);
+        missing = false;
         last = sha;
         read++;
       }
@@ -365,9 +369,11 @@ class Scanner {
   async scanApp(projects: ProjectRef[]): Promise<void> {
     const repo = repoOfKey(this.scope.repoKey);
     if (repo === undefined || !onGithub(this.scope)) return;
+    // Before the first ask: what lands while GitHub is still answering, or failing to, is of this watch.
+    const started = this.now();
     try {
       const app = await this.node.app(this.service, this.team, repo);
-      if (!app) return await this.unread({ kind: "no_app", why: "no_app" }, projects);
+      if (!app) return await this.unread({ kind: "no_app", why: "no_app" }, projects, started);
       const head = await app.tip(this.scope.base);
       const watch = await this.tx((tx) => store.watch(tx, this.scope));
       if (head === undefined) {
@@ -376,32 +382,55 @@ class Scanner {
         return;
       }
       if (watch && watch.lastSha !== head) {
-        const { commits, rewritten } = await app.since(watch.lastSha, head, watch.sinceMs);
+        const { commits, rewritten, unsure } = await app.since(this.scope.base, watch.lastSha, head, watch.sinceMs);
         const recorded = await this.tx((tx) => store.landed(tx, this.scope, commits.map((c) => c.sha)));
         const fresh = commits.filter((c) => !recorded.has(c.sha));
         const cx = await this.tx((tx) => this.context(tx));
+        let missing = unsure;
         for (const commit of fresh.slice(0, SCAN_MAX)) {
           const one = await this.landingOf(commit, await app.paths(commit.sha), cx);
           // Likely the train's own merge, not recorded yet: the next scan reads it again.
           if (cx.merging && one.landing.route !== "train") return;
-          await this.land(one, cx, rewritten);
+          await this.land(one, cx, rewritten, missing ? watch.sinceMs : undefined);
+          missing = false;
         }
         // The rest at the next scan, from the last one recorded.
-        if (fresh.length <= SCAN_MAX) await this.tx((tx) => store.watchAt(tx, this.scope, head, this.now()));
-      } else if (!watch) await this.tx((tx) => store.watchAt(tx, this.scope, head, this.now()));
+        if (fresh.length <= SCAN_MAX) await this.moveTo(head, cx, missing ? watch.sinceMs : undefined);
+      } else if (!watch) await this.tx((tx) => store.watchAt(tx, this.scope, head, started));
       await this.tx(async (tx) => {
         for (const project of projects) await store.scanOk(tx, project);
       });
     } catch (error) {
       if (!(error instanceof GithubError)) throw error;
-      await this.unread(unanswered(error) ? { kind: "unanswered", why: "unanswered" } : { kind: "refused", why: error.message }, projects);
+      const kind = unanswered(error) ? "unanswered" : rateLimitedUntil(error) !== undefined ? "rate_limited" : "refused";
+      await this.unread({ kind, why: kind === "refused" ? error.message : kind }, projects, started);
     }
   }
 
-  /** GitHub didn't let the App read the base. The watch of one never read starts now, so what lands until it does is told. */
-  private async unread(error: FetchError, projects: ProjectRef[]): Promise<void> {
-    await this.tx((tx) => store.startWatch(tx, this.scope, NO_COMMIT, this.now()));
+  /** GitHub didn't let the App read the base. The watch of one never read starts at `started`, so what lands from then on is told. */
+  private async unread(error: FetchError, projects: ProjectRef[], started: number): Promise<void> {
+    await this.tx((tx) => store.startWatch(tx, this.scope, NO_COMMIT, started));
     await this.failed(error, projects);
+  }
+
+  /** Moves the watch to `head`. `unsureSinceMs`: as `land`'s. */
+  private moveTo(head: string, cx: Context, unsureSinceMs: number | undefined): Promise<void> {
+    return this.tx(async (tx) => {
+      await store.watchAt(tx, this.scope, head, this.now());
+      await this.unsure(tx, cx, unsureSinceMs);
+    });
+  }
+
+  /**
+   * Tells every lead on the scope that what landed since `sinceMs` may not all be recorded, in the transaction that
+   * moves the watch off the commit it couldn't be read from: once.
+   */
+  private async unsure(tx: Tx, cx: Context, sinceMs: number | undefined): Promise<void> {
+    if (sinceMs === undefined) return;
+    for (const project of cx.projects) {
+      console.warn(`landings: what landed since ${isoMs(sinceMs)} may not all be recorded project=${project.projectId}`);
+      await wakeLead(tx, this.service.clock, project, trainLine(unsureLine(this.scope, isoMs(sinceMs))));
+    }
   }
 
   /** Git on this project's machine can't read the base. */
@@ -444,7 +473,7 @@ class Scanner {
 
   /**
    * The base's first-parent commits after `last` that aren't recorded yet, oldest first, as many as the node's output
-   * kept, and whether the base was rewritten. Undefined when the node didn't answer.
+   * kept, and whether the base was rewritten (one never read wasn't). Undefined when the node didn't answer.
    */
   private async newCommits(last: string, head: string, sinceMs: number): Promise<[string[], boolean] | undefined> {
     const ancestor = await this.git(["merge-base", "--is-ancestor", last, head]);
@@ -469,7 +498,7 @@ class Scanner {
       .filter((l) => l.length === head.length && /^[0-9a-fA-F]+$/.test(l))
       .reverse();
     const recorded = await this.tx((tx) => store.landed(tx, this.scope, shas));
-    return [shas.filter((sha) => !recorded.has(sha)), !gitOk(ancestor)];
+    return [shas.filter((sha) => !recorded.has(sha)), !gitOk(ancestor) && last !== NO_COMMIT];
   }
 
   /** The landing `sha` is, with its route and links; undefined when the node didn't answer. */
@@ -552,13 +581,15 @@ class Scanner {
    * author's push goes on with, and wakes the scope's leads for an outside route. A commit rewritten from one already
    * recorded (after a force push) only moves the watch. A commit recorded already, by a scan before this one, ends
    * nothing again. The scope's row is locked first, as a claim's decision does (./ledger.ts says the order).
+   * `unsureSinceMs`: when what landed since then couldn't all be found, which is told too.
    */
-  private async land(read: Read, cx: Context, rewritten: boolean): Promise<void> {
+  private async land(read: Read, cx: Context, rewritten: boolean, unsureSinceMs?: number): Promise<void> {
     const { clock } = this.service;
     const landing = read.landing;
     await this.tx(async (tx) => {
       await store.lockScope(tx, this.scope);
       await store.watchAt(tx, this.scope, landing.sha, this.now());
+      await this.unsure(tx, cx, unsureSinceMs);
       if (rewritten && (await store.rewriteOf(tx, this.scope, read.rewriteKey, landing.prNumber))) return;
       const ending: [Claim, string][] = [];
       const renewing: Claim[] = [];
