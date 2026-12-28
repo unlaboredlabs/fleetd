@@ -15,6 +15,20 @@ const refusal = (fn: () => unknown) => {
 };
 
 describe("agent-mcp", () => {
+  test("a reviewer can send every resolution the report tool offers through the hub", () => {
+    const report = (status: string) => ({
+      summary: "Checked the earlier finding and the updated implementation.",
+      findings: [],
+      resolved: [{ id: "M1", status, why: "The issue is outside this change." }],
+    });
+    for (const status of ["fixed", "open", "note"]) {
+      const input = report(status);
+      const call = decodeLeadCall(callOf("worker", "report", input));
+      expect(readVerdict(call as Record<string, unknown>)).toMatchObject(input);
+    }
+    expect(() => decodeLeadCall({ op: "review_verdict", ...report("unknown") })).toThrow("unknown variant");
+  });
+
   test("only a lead waiting for the person gets a card reminder", () => {
     const heard = (op: string, role: "lead" | "worker", requestId?: string) =>
       browserResult({ result: { op, requestId, message: "OK" } }, role).content[0]?.text;

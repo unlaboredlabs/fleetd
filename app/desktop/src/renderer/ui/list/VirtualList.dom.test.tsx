@@ -118,6 +118,21 @@ it.each(["temporary width", "stale height on restore"])("keeps the newest messag
   expect(scroller.scrollTop + scroller.clientHeight).toBe(bottom);
 });
 
+it("keeps every card mounted when placeholders grow but the chat still fits", () => {
+  // Four 20 px placeholders become 60 px cards. The browser clamps every scroll write to zero without a scroll event.
+  vi.spyOn(proto, "clientHeight", "get").mockReturnValue(300);
+  vi.spyOn(proto, "scrollHeight", "get").mockReturnValue(300);
+  vi.spyOn(proto, "scrollTop", "set").mockImplementation(() => {});
+  const show = (items: string[]) => act(() => {
+    root.render(
+      <VirtualList items={items} getKey={(_, i) => i} estimateSize={20} overscan={0} startAtEnd followOutput renderItem={(text) => <span>{text}</span>} />,
+    );
+  });
+  show(["a", "b", "c", "d"]);
+  show(["a tall", "b tall", "c tall", "d tall"]);
+  expect(host.querySelectorAll("[role=listitem]")).toHaveLength(4);
+});
+
 it("syncs scrollOffset when a taller viewport clamps scrollTop on mount or resize", () => {
   const observers = new Map<Element, ResizeObserverCallback>();
   class TrackingResizeObserver {

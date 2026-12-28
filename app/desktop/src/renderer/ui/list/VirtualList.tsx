@@ -618,6 +618,9 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
         if (list.style.transform !== t) list.style.transform = t;
       }
     }
+    // Following the end adds a growing row's height delta to the virtual offset. When the rows still fit,
+    // the browser stays at zero without a scroll event, leaving the first rows unmounted until we sync it.
+    if ((virtualizer.scrollOffset ?? 0) > 0 && virtualizer.getTotalSize() <= view) holdScroll(virtualizer);
     props.onLayout?.();
     const curOffset = virtualizer.scrollOffset ?? 0;
     const curHeight = Math.max(virtualizer.getTotalSize(), view);
