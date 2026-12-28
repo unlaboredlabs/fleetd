@@ -5,7 +5,8 @@
 /** One thing that waits for you, as far as these rules read it. */
 export interface InboxLike {
   readonly id: string;
-  readonly kind: string;
+  /** The red dot: something failed, or the bot marked its question so. */
+  readonly failed?: boolean | undefined;
   /** When it was asked, ISO. */
   readonly at: string;
   /** `held`: answered or dismissed, and can still be undone; it isn't sent yet. */
@@ -22,7 +23,7 @@ export const INBOX_LAST_MS = 2_600;
 export const INBOX_ARM_MS = 250;
 
 export const inboxWaits = (item: InboxLike): boolean => item.state === "waiting";
-export const inboxFailed = (item: InboxLike): boolean => item.kind === "failure";
+export const inboxFailed = (item: InboxLike): boolean => item.failed === true;
 
 /** The button's number. */
 export const inboxCount = (items: readonly InboxLike[]): number => items.reduce((n, item) => n + (inboxWaits(item) ? 1 : 0), 0);
