@@ -63,7 +63,7 @@ export const area: Area = {
   sends: ["spans_ack"],
   jobs: each(everyBot("the workspace's time, costs and counts are added up over every bot"), {
     [UPKEEP_KIND]: (run) => upkeep(run),
-    [PRUNE_KIND]: (run) => pruneDay(run),
+    [PRUNE_KIND]: (run, job) => pruneDay(run, job.data),
     [BOT_HOURS_KIND]: (run) => botHours(run),
     [HOUR_COMMANDS_KIND]: (run) => botHours(run, HOUR_COMMANDS_KIND),
     [FRESH_KIND]: (run, job) => follow(run, job),

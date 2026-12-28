@@ -29,8 +29,8 @@ export async function scheduleBotHours(tx: Tx): Promise<void> {
 }
 
 /**
- * Deletes what is past its time and a window of labels no span names: "more" while some is left. "unfolded", and
- * nothing deleted, while a run that would go isn't in the usage totals yet: their fold is queued.
+ * Deletes the spans past their time: "more" while some are left. "unfolded", and nothing deleted,
+ * while a run that would go isn't in the usage totals yet: their fold is queued.
  */
 async function pruneOld(tx: Tx, nowMs: number): Promise<"done" | "more" | "unfolded"> {
   // An import or the first backfill can still be reading the oldest runs and their lead
@@ -49,7 +49,6 @@ async function pruneOld(tx: Tx, nowMs: number): Promise<"done" | "more" | "unfol
   }
   let more = true;
   for (let i = 0; i < BATCHES && more; i++) more = await prune(tx, nowMs);
-  await sweepLabels(tx, nowMs);
   return more ? "more" : "done";
 }
 
@@ -59,15 +58,20 @@ export async function upkeep({ tx, clock }: Run): Promise<void> {
   for (let i = 0; i < BATCHES && (await projectPage(tx)); i++) {}
   const pruned = await pruneOld(tx, clock.now());
   if (pruned !== "unfolded") {
+    await sweepLabels(tx, clock.now());
     await recount(tx, clock.now());
     await scheduleBotHours(tx);
   }
   await addJob(tx, UPKEEP_KIND, {}, pruned === "done" ? EVERY_SECONDS : 60);
 }
 
-/** `status.time_prune`: only deletes, so an idle team's costs little. */
-export async function pruneDay({ tx, clock }: Run): Promise<void> {
+/**
+ * `status.time_prune`: only deletes, so an idle team's costs little. Once the spans past their time are gone it goes
+ * through every label from the first, a window a minute (`walking`), so none outlives its spans by weeks.
+ */
+export async function pruneDay({ tx, clock }: Run, data: unknown): Promise<void> {
   await lockWriter(tx);
   const pruned = await pruneOld(tx, clock.now());
-  await addJob(tx, PRUNE_KIND, {}, pruned === "done" ? PRUNE_EVERY_SECONDS : pruned === "more" ? 60 : EVERY_SECONDS);
+  const walking = pruned === "done" && (await sweepLabels(tx, clock.now(), (data as { walking?: true }).walking !== true));
+  await addJob(tx, PRUNE_KIND, walking ? { walking } : {}, pruned === "unfolded" ? EVERY_SECONDS : pruned === "more" || walking ? 60 : PRUNE_EVERY_SECONDS);
 }

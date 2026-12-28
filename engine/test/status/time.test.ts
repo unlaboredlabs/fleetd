@@ -17,7 +17,7 @@ import { downlink } from "../../src/status/time/ingest.ts";
 import { closeLeft, projectPage } from "../../src/status/time/project.ts";
 import { MAX_ROWS } from "fleetd/hub/time/stats";
 import { timeSpans } from "../../src/status/time/reads.ts";
-import { lockWriter, tryLockPage, write } from "../../src/status/time/store.ts";
+import { LABELS_SWEPT, lockWriter, tryLockPage, write } from "../../src/status/time/store.ts";
 import { PRUNE_KIND, UPKEEP_KIND } from "../../src/status/time/upkeep.ts";
 import { database, instance, jobsUntil, key, mcpClient, noExtraBot, project, type TestDb, team, whole } from "../harness.ts";
 
@@ -466,8 +466,6 @@ test("a team idle for 40 days keeps no row past its time, with its hourly upkeep
     expect(await kept()).toEqual({ spans: 3, labels: 3, hours: 1, totals: true });
     later = 40 * DAY;
     await due();
-    // The labels' walk was at its end: the next run starts it again.
-    await due();
     // The day's totals are kept 400 days.
     expect(await kept()).toEqual({ spans: 0, labels: 0, hours: 0, totals: true });
     later = 402 * DAY;
@@ -478,6 +476,30 @@ test("a team idle for 40 days keeps no row past its time, with its hourly upkeep
   }
   const jobs = await db.admin<{ kind: string; parked: boolean }[]>`select kind, due_at = 'infinity' as parked from jobs where team_id = ${a} and kind in (${UPKEEP_KIND}, ${PRUNE_KIND}) order by kind`;
   expect(jobs).toEqual([{ kind: UPKEEP_KIND, parked: true }, { kind: PRUNE_KIND, parked: false }]);
+});
+
+test("the daily prune goes through every label the same day, however many an idle team left", async () => {
+  const a = await team(db, "idle-many-labels");
+  expect(await send(one, a, "m1", { fromRid: 1, toRid: 1, spans: [span(1)] })).toEqual({ upto: 1 });
+  await db.admin`insert into time_labels (team_id, id, hash, family, text)
+    select ${a}::uuid, 10 + n, decode(md5('many' || n), 'hex'), 'bun', 'bun test ' || n from generate_series(1, ${2 * LABELS_SWEPT}) n`;
+  // Where the hourly upkeep's walk rests at its end, past every label.
+  await db.admin`insert into time_cursors (team_id, source, value) values (${a}, 'labels', ${10 + 2 * LABELS_SWEPT})`;
+  const labels = async () => (await db.admin<{ n: number }[]>`select count(*)::int as n from time_labels where team_id = ${a}`)[0]?.n;
+  const wait = async () => (await db.admin<{ s: number }[]>`select extract(epoch from due_at - now())::int as s from jobs where team_id = ${a} and kind = ${PRUNE_KIND}`)[0]?.s ?? 0;
+  const left: (number | undefined)[] = [];
+  try {
+    later = 40 * DAY;
+    do {
+      await db.admin`update jobs set due_at = now() where team_id = ${a} and kind = ${PRUNE_KIND}`;
+      await jobsUntil(db, one, [PRUNE_KIND]);
+      left.push(await labels());
+    } while ((await wait()) <= 60 && left.length < 10);
+  } finally {
+    later = 0;
+  }
+  expect(left).toEqual([LABELS_SWEPT + 1, 1, 0]);
+  expect(await wait()).toBeGreaterThan(80_000);
 });
 
 test("the change that brings the daily prune gives it to a team whose hourly upkeep waits, and to none without one", async () => {
