@@ -29,9 +29,18 @@ export const PROGRAM_IN_BOX = "/program";
 /** fleetd's own program in every command box, read-only: what an agent's fleetd tools and git's hooks start. */
 export const TOOLS_IN_BOX = "/fleetd-tools";
 export const FLEETD_IN_BOX = `${TOOLS_IN_BOX}/fleetd`;
-/** The model door: the only address the program box can reach. It leads to `doors.model` and nowhere else. */
+/** The model door: where the program box sends its model calls. It leads to `doors.model` and nowhere else. */
 export const MODEL_PORT = 8080;
 export const MODEL_URL = `http://127.0.0.1:${MODEL_PORT}`;
+/**
+ * The web door, for a program that fetches pages itself: what its row gives it as its proxy for https, and nothing
+ * else gets. It leads out through that agent's command box, to what that box may reach and no more
+ * (./guest/web.ts).
+ */
+export const WEB_PORT = 8081;
+export const WEB_URL = `http://127.0.0.1:${WEB_PORT}`;
+/** What a row with `web` gives its program, and nothing else gets: https goes to the web door, the model door stays direct. */
+export const WEB_ENV = { HTTPS_PROXY: WEB_URL, NO_PROXY: "127.0.0.1,localhost" };
 
 /** A coding program, as its box needs to know it. The table of programs is the driver's. */
 export type Program = {
@@ -51,6 +60,8 @@ export type Program = {
   own: string[];
   /** A port on its box's own loopback where the program itself listens for the machine: `doors.served` leads there. */
   serves?: number;
+  /** Whether the program fetches web pages itself: its pair then has the web door. Without it there is none. */
+  web?: boolean;
   memoryMb: number;
   processes: number;
 };
