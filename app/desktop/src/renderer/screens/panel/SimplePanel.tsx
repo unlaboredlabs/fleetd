@@ -171,7 +171,8 @@ export function SimplePanel({ project, files }: { project: ProjectKey; files: bo
   const [known, setKnown] = useState(false);
   if (!known && live && !pending && files !== undefined && asks.every(current)) setKnown(true);
   // Never against what the chat's state says already, while what it means is being read.
-  const nothing = known && (!merging || current(changes)) && (state?.needsYou === false || done(waiting)) && !failed && !board.isError && !scheduled.isError && !checklist.isError && !stopped && !count && !work.working.length && !work.todo.length && !upcomingTasks.length && !watch.length;
+  const sure = known && (!merging || current(changes)) && (state?.needsYou === false || done(waiting));
+  const empty = !failed && !board.isError && !scheduled.isError && !checklist.isError && !stopped && !count && !work.working.length && !work.todo.length && !upcomingTasks.length && !watch.length;
   const close = () => {
     panel?.toggle();
     document.querySelector<HTMLElement>('[data-opens="panel"]')?.focus();
@@ -286,7 +287,8 @@ export function SimplePanel({ project, files }: { project: ProjectKey; files: bo
               </Group>
             ) : null}
             {board.isError || scheduled.isError || checklist.isError ? <p role="alert">Some tasks couldn’t load.</p> : null}
-            {nothing ? <p className={styles.nothing}>Nothing pending</p> : null}
+            {/* Its line is kept until it can be said, so what is under it doesn't move. */}
+            {empty ? <p className={styles.nothing}>{sure ? "Nothing pending" : "\u00a0"}</p> : null}
             {(known || files !== undefined) && (files || pins.length) ? (
               <section>
                 <ul>

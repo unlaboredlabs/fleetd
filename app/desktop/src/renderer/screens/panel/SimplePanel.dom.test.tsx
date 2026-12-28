@@ -150,6 +150,24 @@ it("shows its ways to files and pins together, so neither moves as the files are
   expect(ways()).toEqual(["Files and reports", "Pinned messages"]);
 });
 
+it("keeps its ways to files and pins where they are while an empty page is read again", async () => {
+  let release = (): void => undefined;
+  const pin = { messageId: "M9", seq: 9, author: "lead", text: "The menu", createdAt: AT, pinnedAt: AT, pinnedBy: { personId: "p_me", name: "Sam" } };
+  const more: More = { whole: true, pins: [pin], features: ["chat_find_pins", "artifacts"], held: (go) => (release = go) };
+  act(markShown);
+  const push = await show([], [], more);
+  await again(null);
+  more.hold = "automation_list";
+  act(() => push(event(2, "memory.changed")));
+  await vi.waitFor(() => expect(data.queryClient.getQueryCache().findAll({ queryKey: ["call", "automation_list"] })[0]?.state.isInvalidated).toBe(true));
+  await again(<ProjectPanel project={project} view={listView("agents")} onWide={() => undefined} />);
+  const parts = () => [...(dom.host.querySelector("header")?.nextElementSibling?.children ?? [])].map((x) => [x.tagName, x.textContent]);
+  expect(parts()).toEqual([["P", "\u00a0"], ["SECTION", "Files and reportsPinned messages"]]);
+  act(release);
+  for (let i = 0; i < 6; i++) await settle();
+  expect(parts()).toEqual([["P", "Nothing pending"], ["SECTION", "Files and reportsPinned messages"]]);
+});
+
 it("doesn't go by what it read before it was closed: a change now ready to merge, or a first report", async () => {
   let release = (): void => undefined;
   const pr = { repo: "acme/shop", number: 7, title: "Price update", state: "open", url: "https://github.com/acme/shop/pull/7", author: { name: "Fleetd" }, review: {}, createdAt: AT, updatedAt: AT, queue: { state: "waiting", canMerge: false } };
