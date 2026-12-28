@@ -22,7 +22,6 @@ import { CAP_PROJECT_ERASE, CAP_PROJECT_SETTINGS } from "fleetd/shared/node_link
 import { jsPrefix } from "fleetd/shared/text";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
 import { addJob, append, bySystem, type Caller, failure, type OutsideJob, outsideJob, requireRole, soonKind, type Tx, unknownProject, viewing } from "../area.ts";
-import { STOP } from "../tasks/tasks.ts";
 import { type Ctx, fromMachine, inTx, linkOf, nodeCall } from "./discover.ts";
 import { addedErased, askOf, asked, awaitErase, elsewhere, erase, type EraseAsk, erasedSummary, type Leave, thin } from "./erase.ts";
 import { otherCheckouts } from "./repos.ts";
@@ -252,27 +251,48 @@ async function heldAlone(tx: Tx, r: ProjectRef): Promise<string[]> {
   return out;
 }
 
+/** Tries at the worktrees of an erased bot's sessions their computer won't remove yet (a command still runs in one). */
+const WORKTREE_TRIES = 8;
+
 /**
  * Takes an erased bot off another computer it worked on: its sessions, variables and what fleetd kept of it there. One
  * that is offline is told once it is back, and one that left the team has nothing to tell. What a living bot has there
- * under the same id (its own, or a repo both had) stays, and only the erased one's lead is stopped.
+ * under the same id (its own, or a repo both have) stays, and only the erased one's sessions are stopped; so does a
+ * folder another bot works in.
  */
 export function leaveJob(seams: Seams): OutsideJob {
   return outsideJob(
     async ({ service, team }, job) => {
-      const { machineId, projectId, threadId, ...files } = job.data as Leave;
+      const { machineId, projectId, folder = "", threads, removeWorktrees, removeFolder } = job.data as Leave;
       const c: Ctx = { service, team, seams, clock: service.clock };
       const go = await inTx(c, async (tx) => {
-        if (!(await c.seams.machines.list(tx)).some((x) => x.machineId === machineId)) return false;
+        if (!(await c.seams.machines.list(tx)).some((x) => x.machineId === machineId)) return undefined;
+        // A repo taken out of a bot leaves that bot's checkout of it behind, which holds it no longer.
         const living = await tx`select 1 from projects where machine_id = ${machineId} and project_id = ${projectId}
           union all select 1 from repos where checkout_machine_id = ${machineId} and checkout_project_id = ${projectId}
-          union all select 1 from project_checkouts where run_machine_id = ${machineId} and node_project_id = ${projectId}`;
-        return living.length === 0 || threadId === undefined ? living.length === 0 : ("lead" as const);
+          union all select 1 from project_checkouts c where run_machine_id = ${machineId} and node_project_id = ${projectId} and (repo_name = ''
+            or exists (select 1 from repos k where k.machine_id = c.bot_machine_id and k.project_id = c.bot_project_id and k.checkout_project_id = c.node_project_id))`;
+        const used = await tx`select 1 from (
+            select data ->> 'workspaceRoot' as root from projects where machine_id = ${machineId}
+            union all select workspace_root from project_checkouts where run_machine_id = ${machineId} and node_project_id <> ${projectId}
+          ) x where root = ${folder} or starts_with(root, ${`${folder}/`})`;
+        return { stays: living.length > 0, used: used.length > 0 };
       });
-      if (!go) return;
+      if (!go || (go.stays && threads.length === 0)) return;
       if (!(await linkOf(c, machineId)).linked) throw Object.assign(offline(machineId), { retryAtMs: c.clock.now() + OFFLINE_AGAIN_MS });
-      if (go === "lead") await inTx(c, (tx) => addJob(tx, STOP, { thread: { machineId, threadId }, gone: true }));
-      else await nodeCall(c, machineId, "project", { op: "project_remove", projectId, erase: true, ...files }, REMOVE_TIMEOUT_MS);
+      if (!go.stays) {
+        const files = { ...(removeWorktrees ? { removeWorktrees } : {}), ...(removeFolder && !go.used ? { removeFolder } : {}) };
+        await nodeCall(c, machineId, "project", { op: "project_remove", projectId, erase: true, ...files }, REMOVE_TIMEOUT_MS);
+        return;
+      }
+      // Loaded when it runs: it reaches areas that load this one.
+      const { stopThread } = await import("../tasks/follow.ts");
+      // A session's worktree goes only once nothing runs in it.
+      for (const threadId of threads) await stopThread(service, team, { machineId, threadId }, false, false, true);
+      if (!removeWorktrees) return;
+      const kept = (await Promise.allSettled(threads.map((threadId) => stopThread(service, team, { machineId, threadId }, true)))).find((x) => x.status === "rejected");
+      if (kept && job.attempts < WORKTREE_TRIES) throw kept.reason;
+      if (kept) console.warn(`projects: a worktree of ${projectId}'s erased bot stays on ${machineId}: ${failure(kept.reason)}`);
     },
     { key: (job) => `${LEAVE_JOB} ${(job.data as Leave).machineId}/${(job.data as Leave).projectId}` },
   );
@@ -381,7 +401,7 @@ async function forgetGone(tx: Tx, c: Ctx, r: ProjectRef, ask: EraseAsk): Promise
     data: { title: project.title, ...byOf(ask) },
   });
   if (others.length > 0) {
-    const files = ask.removeFolder ? "with its folder there" : "where its folder stays";
+    const files = ask.removeFolder ? "with its folder there unless another bot works in it" : "where its folder stays";
     return { ok: true, next: `fleetd forgot the bot, its chat and its settings, and takes it off ${others.join(" and ")}, ${files}, as soon as that is online.` };
   }
   return { ok: true, next: `${r.machineId} is no longer in the workspace, so no machine held its files: fleetd forgot the bot, its chat and its settings.` };

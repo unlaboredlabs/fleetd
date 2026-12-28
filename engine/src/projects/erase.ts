@@ -291,18 +291,28 @@ async function threadsOf(tx: Tx, r: ProjectRef): Promise<string[]> {
   return [...threads].sort();
 }
 
-/** What a `LEAVE_JOB` takes off a computer: a project of its node, and the bot's lead session there, if it ran there last. */
-export type Leave = { machineId: string; projectId: string; threadId?: string; removeWorktrees?: boolean; removeFolder?: boolean };
+/**
+ * What a `LEAVE_JOB` takes off a computer: a project of its node, the erased bot's folder there when that is one, and the
+ * bot's sessions in it: its lead's, if it ran there last, and its agents' that have a worktree still.
+ */
+export type Leave = { machineId: string; projectId: string; folder?: string; threads: string[]; removeWorktrees?: boolean; removeFolder?: boolean };
 
-/** The bot's projects on the team's other computers: its own folder's and its added repos', where its lead ran. */
+/** The bot's projects on the team's other computers: its own folder's and its added repos', where its lead or an agent ran. */
 export async function elsewhere(tx: Tx, r: ProjectRef): Promise<Leave[]> {
-  const rows = await tx<{ m: string; p: string; thread_id: string | null }[]>`
-    select x.m, x.p, max(x.thread_id) as thread_id from (
-      select run_machine_id as m, node_project_id as p, null as thread_id from project_checkouts where bot_machine_id = ${r.machineId} and bot_project_id = ${r.projectId}
+  const rows = await tx<{ m: string; p: string; folder: string | null; threads: string[] }[]>`
+    select x.m, x.p, max(x.folder) as folder, coalesce(jsonb_agg(distinct x.thread) filter (where x.thread is not null), '[]') as threads from (
+      select run_machine_id as m, node_project_id as p, case when repo_name = '' then workspace_root end as folder, null as thread
+      from project_checkouts where bot_machine_id = ${r.machineId} and bot_project_id = ${r.projectId}
       union all
-      select thread_machine, project_id, thread_id from leads where machine_id = ${r.machineId} and project_id = ${r.projectId} and thread_machine is not null
+      select thread_machine, project_id, null, thread_id from leads where machine_id = ${r.machineId} and project_id = ${r.projectId} and thread_machine is not null
+      union all
+      -- One just launched, of which its computer said nothing yet, is in its task's repo.
+      select k.data #>> '{threadRef,machineId}', coalesce(h.project_id, a.checkout_project_id, k.project_id), null, k.thread_id
+      from tasks k left join threads h on h.team_id = k.team_id and h.thread_id = k.thread_id and h.machine_id = k.data #>> '{threadRef,machineId}'
+        left join repos a on a.team_id = k.team_id and k.data ->> 'repoId' = 'R' || a.n
+      where k.machine_id = ${r.machineId} and k.project_id = ${r.projectId} and k.thread_id is not null and k.worktree is distinct from 'removed'
     ) x where x.m not in (${r.machineId}, ${RUNNER_ID}) and x.m not like 'removed:%' group by 1, 2 order by 1, 2`;
-  return rows.map((row) => ({ machineId: row.m, projectId: row.p, ...(row.thread_id === null ? {} : { threadId: row.thread_id }) }));
+  return rows.map((row) => ({ machineId: row.m, projectId: row.p, ...(row.folder === null ? {} : { folder: row.folder }), threads: row.threads }));
 }
 
 type GoneSpan = { label_id: string | null; start_ms: string };
@@ -379,7 +389,7 @@ export async function erase(tx: Tx, erasing: Erasing, r: ProjectRef): Promise<vo
   // removed has its folder there: what the delete asked of its folder and worktrees is asked there.
   const ask = r.machineId === RUNNER_ID ? await askOf(tx, r) : undefined;
   for (const at of await elsewhere(tx, r)) {
-    await addJob(tx, LEAVE_JOB, { ...at, ...(ask?.removeWorktrees ? { removeWorktrees: true } : {}), ...(ask?.removeFolder && at.projectId === r.projectId ? { removeFolder: true } : {}) } satisfies Leave);
+    await addJob(tx, LEAVE_JOB, { ...at, ...(ask?.removeWorktrees ? { removeWorktrees: true } : {}), ...(ask?.removeFolder && at.folder !== undefined ? { removeFolder: true } : {}) } satisfies Leave);
   }
   // Its lead session's copy (src/leads/copies.ts), read before its row goes.
   const leadCopies = await strings(tx<{ v: string }[]>`select thread_id as v from lead_copies where machine_id = ${m} and project_id = ${p}`);
