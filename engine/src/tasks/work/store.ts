@@ -317,8 +317,15 @@ const WAITS: string[] = ["gone", "no_app", "no_branch", "not_read"] satisfies Fe
 /** The least time between two lines to a lead that its base can't be read, and between two tries of one that `WAITS`. */
 const OUTAGE_GAP_MS = 3_600_000;
 
-/** Whether the project (`w`'s row) is in the archive: its base is left unread, its watch where it is, until it is taken out. */
-const inArchive = (tx: Tx) => tx`exists (select 1 from project_settings s where s.machine_id = w.machine_id and s.project_id = w.project_id and s.archived_ms is not null)`;
+/**
+ * Whether every bot that works in the project's folder (`w`'s row) is in the archive: its base is left unread, its watch
+ * where it is, until one is taken out. A folder bots hold as a repo they added is theirs, whether or not the bot it once
+ * was is in the archive; any other is its own bot's.
+ */
+const inArchive = (tx: Tx) => tx`coalesce(
+  (select bool_and(s.archived_ms is not null) from repos r left join project_settings s on s.team_id = r.team_id and s.machine_id = r.machine_id and s.project_id = r.project_id
+    where r.checkout_machine_id = w.machine_id and r.checkout_project_id = w.project_id and not (r.machine_id = w.machine_id and r.project_id = w.project_id)),
+  exists (select 1 from project_settings s where s.machine_id = w.machine_id and s.project_id = w.project_id and s.archived_ms is not null))`;
 
 /**
  * The projects whose own work lands on the scope and which aren't in the archive, with their roots as their nodes last
@@ -377,7 +384,7 @@ export async function scopesOn(tx: Tx, machineId: string): Promise<WorkScope[]> 
 const scopesOf = (rows: ScopeRow[]) => rows.flatMap((r) => scopeRow(r) ?? []);
 
 /**
- * Notes why the scanner can't read the project's base. True when its lead is to be told: once per outage
+ * Notes why the scanner can't read the project's base. True when the leads that work in it are to be told: once per outage
  * (`scan_failing`: this one was), and once more when the reason becomes another `LASTING` one than told (`scan_why`, the
  * kind told), each as soon as OUTAGE_GAP_MS has passed since the last line (`scan_failed_ms`), so one that begins right
  * after another waits for its turn, and is never passed over. For a told reason that `WAITS`, `scan_failed_ms` is when

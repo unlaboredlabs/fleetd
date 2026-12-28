@@ -36,7 +36,7 @@
 //   of no GitHub scope (a scan asks its scope's first root, and the next only when that one doesn't answer).
 //
 // What the hub has none of:
-// - Projects in the archive aren't read. The watch of their base stays where it is, so one taken out again goes on
+// - A base every bot of which is in the archive isn't read. Its watch stays where it is, so a bot taken out again goes on
 //   from there.
 // - A repo that only bots on fleetd's own computers work in has no checkout on any machine to run git in. One on GitHub
 //   is read as the team's App (`Scanner.scanApp`), at the same pace: one conditional read a pass, which GitHub doesn't
@@ -53,6 +53,7 @@ import { addJob, append, failure, type Job, type JobHandler, outsideJob, type Se
 import { type BaseReads, landedSince, NO_COMMIT, type Push } from "../../github/base_reads.ts";
 import { GithubError, rateLimitedUntil, unanswered } from "../../github/index.ts";
 import { holdLanding, tellLandings, wakeLead } from "../../leads/lead_wakes.ts";
+import { repos } from "../../projects/store.ts";
 import * as changes from "../../train/records.ts";
 import { runsOn } from "../github_reach.ts";
 import { BIND_JOB, git } from "./bind.ts";
@@ -505,14 +506,23 @@ class Scanner {
     await this.failed(error, [this.project]);
   }
 
-  /** The base wasn't read for `projects`: the log says of what kind, and each one's lead is told once, with why. */
+  /**
+   * The base wasn't read for `projects`: the log says of what kind, and each one's lead is told once, with why. One that
+   * is the folder of a repo bots added has no lead of its own: those bots are told, each once.
+   */
   private async failed(error: FetchError, projects: ProjectRef[]): Promise<void> {
     this.unread = true;
     const line = trainLine(scanFailedLine(this.scope, this.project.machineId, this.root, error));
     const said = error.kind === "other" || error.kind === "not_run" || error.kind === "refused" ? ` (${unnamed(error.why)})` : "";
     for (const project of projects) console.warn(`landings: the base was not read project=${project.projectId}: ${error.kind}${said}`);
     await this.tx(async (tx) => {
-      for (const project of projects) if (await store.scanFailed(tx, project, error, this.now())) await wakeLead(tx, this.service.clock, project, line);
+      const told = new Map<string, ProjectRef>();
+      for (const project of projects) {
+        if (!(await store.scanFailed(tx, project, error, this.now()))) continue;
+        const holders = (await repos.holders(tx, project)).map((held) => held.project);
+        for (const bot of holders.length > 0 ? holders : [project]) told.set(`${bot.machineId}/${bot.projectId}`, bot);
+      }
+      for (const bot of told.values()) await wakeLead(tx, this.service.clock, bot, line);
     });
   }
 

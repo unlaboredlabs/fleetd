@@ -20,7 +20,7 @@ import type { Deps } from "../../src/github/app.ts";
 import { appBase, NO_COMMIT, type Push } from "../../src/github/base_reads.ts";
 import type { Instance } from "../../src/instance.ts";
 import { access, type HostClient } from "../../src/hosts/index.ts";
-import { scopeOf } from "../../src/projects/store.ts";
+import { repos, scopeOf } from "../../src/projects/store.ts";
 import { check } from "../../src/tasks/work/follow.ts";
 import { queueBind, scanJob } from "../../src/tasks/work/landings.ts";
 import { LINKED, type WorkNode } from "../../src/tasks/work/seams.ts";
@@ -1631,6 +1631,60 @@ test("a hosted bot's reason that changes is told too, once: GitHub down, then th
     github.gh.stop();
     await onlyShop();
   }
+});
+
+/** Has the bot hold the project's folder as a repo it added. */
+const holds = (machineId: string, name: string, folder: string) =>
+  one.service.db.transaction(a.id, (tx) => repos.attach(tx, { machineId, projectId: name }, folder, { machineId, projectId: folder }));
+
+test("a repo bots added whose base can't be read: each bot is told once what to do, also where an earlier fleetd told only the folder", async () => {
+  const github = onGitHub(["web"]);
+  const line = expect.stringContaining("fleetd's GitHub App doesn't reach the repo. Merges and pushes made outside fleetd stay unseen until it does: add the repo to the App's installation on GitHub.");
+  try {
+    const own = await hosted("added", "added");
+    await hosted("added-two", "added");
+    for (const name of ["holder", "holder-two"]) {
+      await project(db, a.id, RUNNER_ID, name);
+      await holds(RUNNER_ID, name, "added");
+    }
+    await holds(RUNNER_ID, "holder", "added-two");
+    await one.service.db.transaction(a.id, (tx) => lockScope(tx, own));
+    const day = async () => {
+      for (let i = 0; i < 24; i++) {
+        await github.scan(own);
+        clock.at += 3_600_000;
+      }
+    };
+    await day();
+    expect([await heard("holder"), await heard("holder-two"), await heard("added"), await heard("added-two")]).toEqual([[line], [line], [], []]);
+
+    await db.admin.unsafe(await Bun.file(new URL("../../migrations/202612281500_tasks_unread_told.sql", import.meta.url)).text());
+    await day();
+    expect([await heard("holder"), await heard("holder-two"), await heard("added"), await heard("added-two")]).toEqual([[line, line], [line, line], [], []]);
+  } finally {
+    github.gh.stop();
+    await onlyShop();
+  }
+});
+
+test("an archived bot's folder that another bot added as its repo is read for as long as a bot that holds it isn't archived", async () => {
+  const { root, scope: own } = await bot("taken-over");
+  await project(db, a.id, "devbox", "taker");
+  await archive("taken-over", true);
+  await holds("devbox", "taker", "taken-over");
+  const first = await push("Pushed for the taker", "taken-over.txt");
+  await pass();
+  expect(await recorded(own.repoKey)).toEqual([first]);
+  expect(await heard("taker")).toEqual([expect.stringContaining(first.slice(0, 7))]);
+
+  await archive("taken-over", false);
+  await archive("taker", true);
+  asks.length = 0;
+  await push("Pushed for nobody", "taken-over.txt");
+  await pass();
+  expect(asks.filter((ask) => ask.cwd === root && ask.git === "ls-remote")).toEqual([]);
+  expect(await recorded(own.repoKey)).toEqual([first]);
+  await onlyShop();
 });
 
 test("a repo on fleetd's own computers that fleetd's GitHub App doesn't reach: said once, and tried once an hour; so is that one on another host isn't read", async () => {
