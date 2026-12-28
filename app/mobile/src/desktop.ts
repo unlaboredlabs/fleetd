@@ -8,6 +8,7 @@
 // events and errors PostHog gets with their one list of what may leave (analytics.ts). Pure modules that import no packages, so Metro and vitest read them as they are (metro.config.js); ci.yml
 // runs this app's checks when they change.
 export { BOTS_EACH, botsOf, withBotOrders } from "../../desktop/src/shared/bots";
+export { asksBack, INBOX_ARM_MS, INBOX_LAST_MS, INBOX_NEXT_MS, INBOX_UNDO_MS, inboxCount, inboxDated, inboxFailed, inboxLabel, inboxList, inboxNext, inboxWaits, type InboxLike } from "../../desktop/src/shared/inbox";
 export { twinLines } from "../../desktop/src/shared/twins";
 export { inARow } from "../../desktop/src/shared/inARow";
 export { cardOpen, CHAT_UNREAD, QUESTIONS_DISMISS, wroteHere } from "../../desktop/src/shared/chatUnseen";
@@ -69,6 +70,7 @@ export type {
   FleetStatus,
   HubRole,
   HubEvent,
+  InboxItem,
   HubRestartOutput,
   HubUpdateData,
   HumanRequest,

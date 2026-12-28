@@ -5,6 +5,7 @@
 // The snapshot and pages replace it all once the link is live. Pure, so it is unit-tested; cacheStore.ts keeps it on
 // disk.
 import { emptyChat, keptRows, settleSends, underKey, unsureOf, type BrowserSession, type Chat, type ChatMessage, type ChatSend, type HubRole, type HumanRequest, type ProjectChatState, type ProjectSummary } from "./desktop";
+import { keptInbox, parseInbox, type InboxState } from "./inbox";
 import { keptLatest, LATEST, type Key, type State } from "./store";
 
 /** Where the open chat was scrolled to, as Chat.tsx says: kept with it. */
@@ -55,6 +56,8 @@ export interface Cached {
   /** hub_info's `leftOut`, so a cloud team paired with a code opens as a team before the hub answers again. */
   readonly leftOut?: readonly string[] | undefined;
   readonly open?: OpenChat | undefined;
+  /** The experimental inbox (inbox.ts): what waited, so its button and pages are there from the first frame, and the answers still to go. */
+  readonly inbox?: InboxState | undefined;
   /** The screens of the chats kept a screenful deep, so each card is in its place from the chat's first frame. */
   readonly screens?: Readonly<Record<Key, readonly BrowserSession[]>> | undefined;
 }
@@ -114,6 +117,7 @@ export const cachedOf = (hub: string, s: State, open?: { readonly key: Key; read
     meAvatar: s.meAvatar,
     meRole: s.meRole,
     leftOut: s.leftOut,
+    inbox: keptInbox(s.inbox),
     open: open === undefined || s.chats[open.key] === undefined ? undefined : openChatOf(open.key, s.chats[open.key]!, open.at),
   };
 };
@@ -138,6 +142,8 @@ export const withCached = (s: State, c: Cached): State => ({
   meAvatar: c.meAvatar,
   meRole: c.meRole,
   leftOut: c.leftOut ?? s.leftOut,
+  // Theirs alone, as `me` is: the switch and the answers waiting.
+  ...(c.inbox === undefined || c.key !== keyIn(s) ? {} : { inbox: c.inbox }),
   screens: c.screens ?? s.screens,
   chats: c.open === undefined ? s.chats : { ...s.chats, [c.open.key]: { ...emptyChat, messages: c.open.messages, hasOlder: c.open.hasOlder, cached: true } },
 });
@@ -204,6 +210,7 @@ export const parseCached = (raw: unknown, hub: string): Cached | null => {
     meRole: o.meRole === "owner" || o.meRole === "admin" || o.meRole === "member" ? o.meRole : undefined,
     leftOut: Array.isArray(o.leftOut) ? o.leftOut.filter((t): t is string => typeof t === "string") : undefined,
     open: openOf(o.open),
+    inbox: parseInbox(o.inbox),
     screens: lists<BrowserSession>(record(o.screens) ?? {}),
   };
 };
