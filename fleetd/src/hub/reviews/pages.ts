@@ -3,11 +3,13 @@ import { ToolError } from "../../shared/errors.ts";
 import type { StoredFinding } from "./council_view.ts";
 import type { PeopleFinding, ReviewFindings } from "./findings.ts";
 import type { Run } from "./plan.ts";
+import { parsePrUrl } from "../../shared/git_host.ts";
+import { prKey } from "./verdict_input.ts";
 
 export type ReviewReadCall = { op?: unknown; pr?: unknown; index?: unknown; item?: unknown; cursor?: unknown };
 export type PrReviews = { pr: string; open?: StoredFinding[]; decision?: unknown; reviews: ReviewFindings[]; people?: PeopleFinding[] };
 export type ReviewRound = { run?: Run; headSha?: string; patchId?: string; changeId?: string };
-type Entry = { row: { kind: string; item: string; pr: string }; value: unknown };
+type Entry = { row: { kind: string; item: string; pr: string; id?: string }; value: unknown };
 
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 32);
 const MCP_ENVELOPE_BYTES = 512;
@@ -15,6 +17,9 @@ const PAGE_BYTES = 8 * 1024 - MCP_ENVELOPE_BYTES;
 const encodedBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(JSON.stringify(value)));
 const preview = (value: string) => Array.from(value).slice(0, 80).join("");
 const stale = () => new ToolError("invalid", "Unknown or stale review item or cursor. Read review_read with index:true again.");
+
+/** The PR's number an item, or the cursor of a long one, starts with: an agent often names it without the PR it came from. */
+export const itemPr = (call: ReviewReadCall) => /^(\d+)-[0-9a-f]{32}(?:\.|$)/.exec(String(call.item ?? call.cursor ?? ""))?.[1];
 
 function incomplete(run: Run, result: PrReviews) {
   return !run.settled || result.reviews.length < run.slots.length;
@@ -30,8 +35,9 @@ function entries(result: PrReviews, round: ReviewRound): Entry[] {
     ...(headSha && headSha !== run.headSha ? { currentHeadSha: headSha } : {}),
   } : { headSha };
   const list: Entry[] = [];
+  const number = parsePrUrl(`https://${prKey(pr)}`)?.number;
   const add = (kind: string, key: unknown, value: unknown, label: object) => {
-    const item = digest([revision, kind, key, value]);
+    const item = `${number === undefined ? "" : `${number}-`}${digest([revision, kind, key, value])}`;
     const row = { pr, ...status, kind, item, ...label };
     list.push({ row, value });
   };
@@ -68,11 +74,15 @@ export function reviewPages(call: ReviewReadCall, result: { prs: PrReviews[]; ne
   }
   if (reviewer) throw new ToolError("forbidden", "Review independently. Leave out index, item and cursor to read earlier findings.");
 
-  const scope = typeof call.pr === "string" ? { pr: call.pr.trim() } : {};
   const all = result.prs.flatMap((row, position) => entries(row, rounds[position]!));
-  const match = cursor === undefined ? undefined : /^(index|[0-9a-f]{32})\.(\d{1,10})\.([0-9a-f]{32})$/.exec(cursor);
+  const match = cursor === undefined ? undefined : /^(index|(?:\d+-)?[0-9a-f]{32})\.(\d{1,10})\.([0-9a-f]{32})$/.exec(cursor);
   if (cursor !== undefined && !match) throw stale();
-  const key = match?.[1] ?? item ?? "index";
+  // A must-fix's own id ("M1") names it too, within one PR.
+  const byId = item !== undefined && result.prs.length === 1 ? all.find(entry => entry.row.id === item) : undefined;
+  const key = match?.[1] ?? byId?.row.item ?? item ?? "index";
+  // An item opened without its PR, by its id too, goes on under the PR its own cursor names.
+  const picked = typeof call.pr === "string" ? call.pr.trim() : itemPr({ item: key });
+  const scope = picked === undefined ? {} : { pr: picked };
   const start = Number(match?.[2] ?? 0);
   const version = key === "index" ? digest(all.map(entry => entry.row)) : key;
   const nextCall = (offset: number) => ({ ...scope, cursor: `${key}.${offset}.${digest([scope, version, offset])}` });
