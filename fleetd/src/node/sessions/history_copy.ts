@@ -1,7 +1,7 @@
 // `history_copy` and `history_restore`: a bot's repo with its whole Git history as one Git bundle, so a repo with no
 // remote outlives its computer (shared/history_copy.ts). Git streams it to and from a file under the node's home: a repo
 // of several GB is never in memory.
-import { accessSync, appendFileSync, closeSync, constants, existsSync, lstatSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { accessSync, appendFileSync, closeSync, constants, existsSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { shouldExcludePath } from "../../shared/folder_copy.ts";
@@ -102,14 +102,14 @@ async function topOf(dir: string): Promise<string | undefined> {
   return top;
 }
 
-/** Every ref the bundle of the repo at `root` holds, as "sha ref", or none when there is no repo or no commit. Throws
- * why it can't be copied whole. */
-async function refsOf(root: string): Promise<string[]> {
+/** Every ref the bundle of the repo at `root` holds, as "sha ref", or undefined when there is no repo. Throws why it
+ * can't be copied whole. */
+async function refsOf(root: string): Promise<string[] | undefined> {
   const top = await topOf(root);
-  if (top === undefined) return [];
+  if (top === undefined) return undefined;
   if (top !== (await realpath(root))) {
     // A plain folder that happens to be inside a repo, as under a home directory kept in Git, has no history there.
-    if ((await run(["-C", root, "ls-files", "."])).out === "") return [];
+    if ((await run(["-C", root, "ls-files", "."])).out === "") return undefined;
     throw new GitError(`its folder is a part of a larger Git repo, ${top}`);
   }
   if ((await run(["-C", root, "rev-parse", "--is-shallow-repository"])).out.trim() === "true") {
@@ -140,7 +140,11 @@ async function refsOf(root: string): Promise<string[]> {
   else if (head) refs.set(HISTORY_DETACHED, head);
   for (const tree of (await run(["-C", root, "worktree", "list", "--porcelain"])).out.split("\n\n")) {
     const sha = /^HEAD (\w+)$/m.exec(tree)?.[1];
-    if (sha && !NO_SHA.test(sha) && /^detached$/m.test(tree) && sha !== refs.get(HISTORY_DETACHED)) refs.set(`${HISTORY_WORKTREE}${sha}`, sha);
+    if (!sha || NO_SHA.test(sha) || !/^detached$/m.test(tree) || sha === refs.get(HISTORY_DETACHED)) continue;
+    let ref = `${HISTORY_WORKTREE}${sha}`;
+    // A ref of the repo's own may have that name for another commit.
+    while ((refs.get(ref) ?? sha) !== sha) ref += "-";
+    refs.set(ref, sha);
   }
   return [...refs].map(([ref, sha]) => `${sha} ${ref}`).sort();
 }
@@ -153,16 +157,17 @@ async function leftOf(root: string): Promise<string | undefined> {
   if (taken.length > 0) left.push(`its refs ${taken.join(", ")}`);
   const common = await commonDir(root);
   const lfs = (await run(["-C", root, "config", "--type=path", "--get", "lfs.storage"]).catch(() => ({ out: "" }))).out.trimEnd();
-  if (listed(join(resolve(common, lfs || "lfs"), "objects")).length > 0) left.push("the older versions of its Git LFS files");
+  // Git LFS leaves what it had where it was when it is told to keep its files elsewhere.
+  if (["lfs", lfs || "lfs"].some((dir) => listed(join(resolve(common, dir), "objects")).length > 0)) left.push("the older versions of its Git LFS files");
 
   const seen = new Set<string>();
   /** Counts what only the repo git finds with `at` has; `common` is its Git directory. */
   const count = async (at: string[], common: string, name: string): Promise<void> => {
     seen.add(await realpath(common));
     allReadable(common);
-    const urls = (await run([...at, "config", "-z", "--get-regexp", "^remote\\..*\\.url$"]).catch(() => ({ out: "" }))).out;
+    const remotes = (await run([...at, "remote", "-v"])).out;
     const head = await run([...at, "rev-parse", "-q", "--verify", "HEAD"]).then(() => ["HEAD"], () => []);
-    const only = Number((await run([...at, "rev-list", "--count", ...head, "--all", "--not", ...awayRemotes(urls).map((r) => `--remotes=${r}`)])).out.trim());
+    const only = Number((await run([...at, "rev-list", "--count", ...head, "--all", "--not", ...awayRemotes(remotes).map((r) => `--remotes=${r}`)])).out.trim());
     if (only > 0) left.push(`${only} ${only === 1 ? "commit" : "commits"} of the repo inside it at ${name}`);
   };
   const inner = async (repo: string, at: string): Promise<void> => {
@@ -276,12 +281,13 @@ export function historyCopyOf(
       return answer(staged, opts.offset);
     }
 
-    const refs = await refsOf(root);
+    const own = await refsOf(root);
+    const refs = own ?? [];
     const tips = new Bun.CryptoHasher("sha256").update(refs.join("\n")).digest("hex");
     const nothing = { projectId, tips, offset: 0, size: 0, sha256: "", dataB64: "", more: false };
-    if (refs.length === 0) return nothing;
+    if (!own) return nothing;
     const left = await leftOf(root);
-    if (tips === opts.tips) return { ...nothing, ...(left ? { left } : {}) };
+    if (refs.length === 0 || tips === opts.tips) return { ...nothing, ...(left ? { left } : {}) };
     let staged = held();
     if (staged?.tips !== tips) {
       for (const file of [notes, path]) rmSync(file, { force: true });
@@ -320,7 +326,7 @@ export function restoreHistoryPiece(
       const hash = new Bun.CryptoHasher("sha256");
       for await (const chunk of Bun.file(staged).stream()) hash.update(chunk);
       if (hash.digest("hex") !== opts.sha256) throw new GitError(`the Git history sent for ${opts.projectId} isn't the one that was kept: its checksum differs`);
-      await unbundle(staged, opts.path, opts.sha256);
+      await unbundle(staged, opts.path);
     } finally {
       rmSync(staged, { force: true });
     }
@@ -329,10 +335,8 @@ export function restoreHistoryPiece(
 }
 
 /** The repo in the bundle at `file` as `path`'s `.git`, renamed into place whole; the folder's files stay as they are. */
-async function unbundle(file: string, path: string, checksum: string): Promise<void> {
-  // The bundle's own name: nothing but a try before this one can have made it.
-  const made = join(path, `.fleetd-history-${checksum}`);
-  rmSync(made, { recursive: true, force: true });
+async function unbundle(file: string, path: string): Promise<void> {
+  const made = mkdtempSync(join(path, ".fleetd-history-"));
   try {
     const sha256 = /^@object-format=sha256$/m.test(stagedAt(file, 0, Math.min(statSync(file).size, 256))!.toString("latin1"));
     await run(["init", "-q", ...(sha256 ? ["--object-format=sha256"] : []), made]);

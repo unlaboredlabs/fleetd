@@ -24,13 +24,13 @@ export const historySize = (bytes: number): string => {
   return mb >= 1024 ? `${Number((mb / 1024).toFixed(1))} GB` : `${Math.floor(mb)} MB`;
 };
 
-/** The remotes not on the computer itself, from `git config -z --get-regexp '^remote\\..*\\.url$'`: a path or a file://
- * address goes with the computer. */
-export const awayRemotes = (config: string): string[] => {
+/** The remotes not on the computer itself, from `git remote -v`, which gives the addresses git really uses: a path or a
+ * file:// address goes with the computer, for a fetch as for a push. */
+export const awayRemotes = (listed: string): string[] => {
   const remotes = new Map<string, boolean>();
-  for (const entry of config.split("\0").filter(Boolean)) {
-    const [key, url] = [entry.slice(0, entry.indexOf("\n")), entry.slice(entry.indexOf("\n") + 1)];
-    const name = key.slice("remote.".length, -".url".length);
+  for (const line of listed.split("\n").filter(Boolean)) {
+    const name = line.split("\t", 1)[0]!;
+    const url = /\t(.*) \((?:fetch|push)\)/.exec(line)?.[1] ?? "";
     // As git tells them apart: `scheme://`, or `host:path` with no slash before the colon.
     remotes.set(name, remotes.get(name) !== false && !/^file:/i.test(url) && /^[^/]+:/.test(url));
   }

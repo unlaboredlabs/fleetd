@@ -214,6 +214,23 @@ test("a repo's own refs under the names the bundle uses are named", async () => 
   git(root, "update-ref", "refs/fleetd/stash/0", sha);
   git(root, "reset", "-q", "--hard", "HEAD~1");
   expect((await copied(projectId)).first.left).toBe("its refs refs/fleetd/detached, refs/fleetd/stash/0");
+  // Also with nothing else to pack.
+  git(root, "checkout", "-q", "--orphan", "wip");
+  git(root, "branch", "-q", "-D", "main");
+  expect((await copied(projectId)).first).toMatchObject({ size: 0, left: "its refs refs/fleetd/detached, refs/fleetd/stash/0" });
+});
+
+test("a repo's own ref named as a worktree's commit would be stays, beside that commit", async () => {
+  const { projectId, root } = await bot();
+  const loose = join(home.dir, "loose-named");
+  git(root, "worktree", "add", "-q", "--detach", loose);
+  const detached = commit(loose, "loose.txt", "loose\n");
+  const mine = commit(root, "a.txt", "one\n");
+  git(root, "update-ref", `refs/fleetd/archive/${detached}`, mine);
+  git(root, "reset", "-q", "--hard", "HEAD~1");
+  const back = await restored(projectId, await copied(projectId));
+  expect(git(back, "rev-parse", `refs/fleetd/archive/${detached}`)).toBe(mine);
+  expect(git(back, "for-each-ref", "--contains", detached)).not.toBe("");
 });
 
 test("a repo on a branch with no commit yet comes back on it, and a file named like fleetd's own stays", async () => {
@@ -221,13 +238,16 @@ test("a repo on a branch with no commit yet comes back on it, and a file named l
   commit(root, "a.txt", "one\n");
   git(root, "checkout", "-q", "--orphan", "wip");
   git(root, "rm", "-rq", "--cached", ".");
-  put(root, ".fleetd-history/notes", "mine\n");
+  // Files of the folder's own don't change the bundle, whose checksum they may be named after.
+  const names = [".fleetd-history", `.fleetd-history-${(await copied(projectId)).first.sha256}`];
+  for (const name of names) put(root, `${name}/notes`, "mine\n");
   const back = await restored(projectId, await copied(projectId));
   expect(git(back, "symbolic-ref", "HEAD")).toBe("refs/heads/wip");
   expect(git(back, "status", "--porcelain")).toBe(git(root, "status", "--porcelain"));
   expect(refsOf(back)).toBe(refsOf(root));
   expect(git(back, "for-each-ref", "refs/fleetd")).toBe("");
-  expect(readFileSync(join(back, ".fleetd-history/notes"), "utf8")).toBe("mine\n");
+  for (const name of names) expect(readFileSync(join(back, name, "notes"), "utf8")).toBe("mine\n");
+  expect(readdirSync(back).sort()).toEqual([...names, ".git", "a.txt"].sort());
 });
 
 test("older versions of Git LFS files are named from a worktree and from a store elsewhere too", async () => {
@@ -236,8 +256,11 @@ test("older versions of Git LFS files are named from a worktree and from a store
   expect((await copied(tree.projectId)).first.left).toBeUndefined();
   put(root, ".git/lfs/objects/ab/cd/abcd", "big\n");
   for (const id of [projectId, tree.projectId]) expect((await copied(id)).first.left).toBe("the older versions of its Git LFS files");
-  rmSync(join(root, ".git/lfs"), { recursive: true });
+  // Told to keep them elsewhere, Git LFS moves none.
   git(root, "config", "lfs.storage", "store");
+  expect((await copied(projectId)).first.left).toBe("the older versions of its Git LFS files");
+  rmSync(join(root, ".git/lfs"), { recursive: true });
+  expect((await copied(projectId)).first.left).toBeUndefined();
   put(root, ".git/store/objects/ab/cd/abcd", "big\n");
   expect((await copied(projectId)).first.left).toBe("the older versions of its Git LFS files");
 });
@@ -261,6 +284,15 @@ test("commits only a submodule here has are named, and those its remote has aren
     git(sub, "remote", "set-url", "origin", here);
     expect((await copied(projectId)).first.left).toBe("2 commits of the repo inside it at libs/lib");
   }
+  // Nor does an address git turns into one here, to fetch from or to push to.
+  git(sub, "remote", "set-url", "origin", "https://git.example.com/lib.git");
+  expect((await copied(projectId)).first.left).toBe("1 commit of the repo inside it at libs/lib");
+  for (const rule of ["insteadOf", "pushInsteadOf"]) {
+    git(sub, "config", `url.${lib}.${rule}`, "https://git.example.com/lib.git");
+    expect((await copied(projectId)).first.left).toBe("2 commits of the repo inside it at libs/lib");
+    git(sub, "config", "--unset", `url.${lib}.${rule}`);
+  }
+  git(sub, "remote", "set-url", "origin", lib);
   // On a branch with no commit yet, and no longer checked out: its commits are still here.
   git(sub, "checkout", "-q", "--orphan", "wip");
   git(sub, "rm", "-rqf", ".");
@@ -268,6 +300,21 @@ test("commits only a submodule here has are named, and those its remote has aren
   git(root, "submodule", "deinit", "-q", "-f", "libs/lib");
   expect(existsSync(join(sub, ".git"))).toBe(false);
   expect((await copied(projectId)).first.left).toBe("2 commits of the repo inside it at libs/lib");
+});
+
+test("a submodule's commits are named while the repo around it has no commit yet", async () => {
+  const lib = join(home.dir, "lib-early");
+  gitRepo(lib);
+  const { projectId, root } = await bot((dir) => {
+    mkdirSync(dir, { recursive: true });
+    git(dir, "init", "-q");
+  });
+  git(root, "submodule", "add", "-q", lib, "sub");
+  commit(join(root, "sub"), "b.txt", "two\n");
+  const said = { size: 0, left: "2 commits of the repo inside it at sub" };
+  expect((await copied(projectId)).first).toMatchObject(said);
+  git(root, "submodule", "deinit", "-q", "-f", "sub");
+  expect((await copied(projectId)).first).toMatchObject(said);
 });
 
 test("a folder that is no repo, or one with no commit, has nothing to bring; a repo that is there is never replaced", async () => {
