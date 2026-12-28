@@ -62,7 +62,6 @@ import { type ObjectPath, objects, type Objects, type Put, putThen, type Streame
 import { loops } from "../browser/jobs.ts";
 import { pieceOf } from "../browser/store.ts";
 import { refill } from "../chat/find.ts";
-import { startJobs } from "../mcp_servers/jobs.ts";
 import { lockWriter as lockMetricsWriter } from "../status/metrics/store.ts";
 import { changedHours, lockWriter as lockTimeWriter } from "../status/time/store.ts";
 import { scheduleBotHours } from "../status/time/upkeep.ts";
@@ -1153,9 +1152,6 @@ export async function importTeam(
       for (const p of recorded) await tx`insert into browser_pieces (session_id, file, "offset", bytes) values (${p.session}, ${p.file}, ${p.offset}, ${p.bytes}) on conflict do nothing`;
       // The screens' chains, which a team's first screen starts otherwise: the sessions it brought are pruned as kept.
       if ((await tx`select 1 from browser_sessions limit 1`).length === 1) await loops(tx);
-      // The connected tools' jobs, which a save and a sign-in start otherwise: without them a value kept in the vault
-      // reaches no machine and no sign-in is renewed. As any job of the team, they run once it is open.
-      await startJobs(tx);
       await placePassed(tx, stage);
       await placeMemory(tx, projects, small.memory, service.clock.now(), skipped);
       await placeSkills(tx, skills, service.clock.now());

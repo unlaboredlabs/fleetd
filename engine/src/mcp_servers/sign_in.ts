@@ -710,7 +710,7 @@ export type Renewed = "yes" | "later" | "signed_out";
 async function renew(service: Service, team: string, scope: McpScope, name: string, wanted: (row: Row) => Renewed | undefined): Promise<Renewed> {
   const { db, clock } = service;
   const at = clock.now();
-  type Read = { done: Renewed } | { client: Client; tokenClient: oauth.Client; refresh: string; sealed: Uint8Array };
+  type Read = { done: Renewed } | { client: Client; tokenClient: oauth.Client; refresh: string };
   const read = await db.transaction(team, async (tx): Promise<Read> => {
     const row = await getRow(tx, scope, name);
     if (!row) return { done: "signed_out" };
@@ -726,12 +726,9 @@ async function renew(service: Service, team: string, scope: McpScope, name: stri
       }
       return { done: "later" };
     }
-    return { client, tokenClient: await tokenClient(tx, service, client), refresh: await openOwn(tx, service, row.refresh), sealed: row.refresh };
+    return { client, tokenClient: await tokenClient(tx, service, client), refresh: await openOwn(tx, service, row.refresh) };
   });
   if ("done" in read) return read.done;
-  // The service's answer is for the refresh token that was sent. A sign-in that came in its place meanwhile (signed in
-  // again, or loaded again after an Undo) is another one: the answer neither ends it nor replaces its tokens.
-  const replaced = (row: Row) => !sameBytes(row.refresh, read.sealed);
   const host = oauth.hostOf(read.client.issuer);
   let tokens: oauth.Tokens;
   try {
@@ -745,7 +742,6 @@ async function renew(service: Service, team: string, scope: McpScope, name: stri
     return db.transaction(team, async (tx): Promise<Renewed> => {
       const row = await locked(tx, scope, name);
       if (!row) return "signed_out";
-      if (replaced(row)) return "later";
       if (failure.kind === "refused") {
         await signOut(tx, service, row, `${host} ended the sign-in (${failure.message}), so you need to sign in again.`);
         return "signed_out";
@@ -773,7 +769,6 @@ async function renew(service: Service, team: string, scope: McpScope, name: stri
   const kept = await db.transaction(team, async (tx) => {
     const row = await locked(tx, scope, name);
     if (!row) return false;
-    if (replaced(row)) return "replaced";
     const told = row.record.told ?? false;
     await keepTokens(tx, service, row, tokens, at);
     await putRow(tx, row);
@@ -786,7 +781,6 @@ async function renew(service: Service, team: string, scope: McpScope, name: stri
     return true;
   });
   if (!kept) return "signed_out";
-  if (kept === "replaced") return "later";
   try {
     await push(service, team, scope, name);
   } catch (e) {
