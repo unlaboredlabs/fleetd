@@ -1,27 +1,9 @@
 // A stand-in for our service's end of a machine's stream, for the checks: it asks the questions of
 // ../../../shared/managed/machine.ts, opens channels to a pair's ends, and takes the channels a pair opens.
-import { Duplex } from "node:stream";
+import type { Duplex } from "node:stream";
 import { Mux, NODE_CHANNELS, type Target as MuxTarget } from "../../../node/sandbox/mux.ts";
 import type { Target } from "../../../shared/managed/machine.ts";
-
-/** Two ends of one stream in memory: what one writes the other reads, and its end is the other's. */
-export function ends(): [Duplex, Duplex] {
-  const end = (other: () => Duplex): Duplex =>
-    new Duplex({
-      read() {},
-      write(chunk: Buffer, _encoding, done) {
-        other().push(chunk);
-        done();
-      },
-      final(done) {
-        other().push(null);
-        done();
-      },
-    });
-  const a: Duplex = end(() => b);
-  const b: Duplex = end(() => a);
-  return [a, b];
-}
+import { ends } from "../guest/link.ts";
 
 /** All a channel says until it ends. */
 export async function said(channel: Duplex): Promise<string> {

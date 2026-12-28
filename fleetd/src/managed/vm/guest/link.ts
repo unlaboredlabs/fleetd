@@ -7,14 +7,14 @@
 // its own channels, and the machine gives it for a pair's (from the socket the connection came in on).
 import { Duplex } from "node:stream";
 import { CHUNK, Mux, NODE_CHANNELS, type Target as MuxTarget } from "../../../node/sandbox/mux.ts";
-import { ENDS, type Door, type End, type Make, type PairName } from "../../../shared/managed/machine.ts";
+import { ENDS, type Door, type End, type Folder, type Make, type PairName, type Secret } from "../../../shared/managed/machine.ts";
 
 /** What does the questions, and has the pairs' ends. */
 export type Asked = {
   pairs(): PairName[];
   make(make: Make): Promise<void>;
   end(pair: PairName): Promise<void>;
-  secrets(pair: PairName, values: string[]): void;
+  secrets(pair: PairName, values: Secret[]): void;
   /** The machine's end of a channel to one end of a pair. Undefined (no such pair, no such end) ends the channel. */
   open(pair: PairName, to: End): Duplex | undefined;
 };
@@ -62,13 +62,76 @@ class Pieces extends Duplex {
   }
 }
 
+/**
+ * Two ends of one stream in memory: what one writes the other reads, no faster than it reads it, and the end of one
+ * is the end of the other. An end that closed after saying all it had leaves the other to read it to its last byte.
+ */
+export function ends(): [Duplex, Duplex] {
+  class End extends Duplex {
+    other!: End;
+    /** A write of the other end's that waits until this one is read further. */
+    held?: () => void;
+    private go(): void {
+      const held = this.held;
+      this.held = undefined;
+      held?.();
+    }
+    override _read(): void {
+      this.go();
+    }
+    override _write(chunk: Buffer, _encoding: BufferEncoding, done: (error?: Error | null) => void): void {
+      if (this.other.destroyed) done(new Error("the other end is gone"));
+      else if (this.other.push(chunk)) done();
+      else this.other.held = done;
+    }
+    override _final(done: (error?: Error | null) => void): void {
+      this.other.push(null);
+      done();
+    }
+    override _destroy(error: Error | null, done: (error?: Error | null) => void): void {
+      this.go();
+      if (!this.writableFinished) this.other.destroy();
+      done(error);
+    }
+  }
+  const [a, b] = [new End(), new End()];
+  [a.other, b.other] = [b, a];
+  return [a, b];
+}
+
+/** One end of a channel as the link a driver or a helper speaks on: whole messages out, any pieces in. */
+export function linked(near: Duplex) {
+  let over = false;
+  near.on("error", () => {});
+  return {
+    // While the stream is behind, whoever sends is held: a helper with many files to tell of waits here.
+    send: (bytes: Uint8Array): void | Promise<void> => {
+      if (near.writableEnded || near.destroyed || near.write(bytes)) return;
+      return new Promise<void>((go) => void near.once("drain", go).once("close", go));
+    },
+    close: () => {
+      near.removeAllListeners("data").resume();
+      near.end();
+    },
+    listen: (on: { bytes(chunk: Uint8Array): void; closed(): void }) => {
+      const closed = () => {
+        if (over) return;
+        over = true;
+        on.closed();
+      };
+      near.on("data", on.bytes).on("end", closed).on("close", closed);
+    },
+  };
+}
+
 const named = (q: Record<string, unknown>): PairName => {
   if (typeof q.agent !== "string" || !Number.isSafeInteger(q.make) || (q.make as number) < 1) throw new Error("a pair is named by its agent and the number of its making");
   return { agent: q.agent, make: q.make as number };
 };
-const strings = (value: unknown, what: string): string[] => {
-  if (!Array.isArray(value) || value.some((each) => typeof each !== "string")) throw new Error(`${what}: a list of strings`);
-  return value as string[];
+const secrets = (value: unknown, what: string): Secret[] => {
+  const pair = (each: unknown) => Array.isArray(each) && each.length === 2 && each.every((word) => typeof word === "string");
+  if (!Array.isArray(value) || !value.every(pair)) throw new Error(`${what}: a list of names with their values`);
+  return value as Secret[];
 };
 
 export function link(asked: Asked): Link {
@@ -79,9 +142,21 @@ export function link(asked: Asked): Link {
     if (q.ask === "make") {
       if (typeof q.program !== "string") throw new Error("program: its name");
       if (q.memoryMb !== undefined && !(Number.isSafeInteger(q.memoryMb) && (q.memoryMb as number) > 0)) throw new Error("memoryMb: a whole number of megabytes");
-      await asked.make({ ...named(q), program: q.program, memoryMb: q.memoryMb as number | undefined, secrets: q.secrets === undefined ? undefined : strings(q.secrets, "secrets") });
+      if (typeof q.disk !== "string" || !q.disk) throw new Error("disk: its name");
+      if (q.base !== undefined && !(Number.isSafeInteger(q.base) && (q.base as number) >= 0)) throw new Error("base: a lot's number");
+      // What the folder is made of is checked by what makes it.
+      if (q.folder !== undefined && (q.folder === null || typeof q.folder !== "object")) throw new Error("folder: a repository at a commit");
+      await asked.make({
+        ...named(q),
+        program: q.program,
+        memoryMb: q.memoryMb as number | undefined,
+        secrets: q.secrets === undefined ? undefined : secrets(q.secrets, "secrets"),
+        disk: q.disk,
+        base: q.base as number | undefined,
+        folder: q.folder as Folder | undefined,
+      });
     } else if (q.ask === "end") await asked.end(named(q));
-    else if (q.ask === "secrets") asked.secrets(named(q), strings(q.values, "values"));
+    else if (q.ask === "secrets") asked.secrets(named(q), secrets(q.values, "values"));
     else throw new Error("a machine isn't asked that");
     return true;
   };
@@ -92,7 +167,7 @@ export function link(asked: Asked): Link {
         // An answer for a stream that is gone goes nowhere: the service asks again on the next.
         control: (q) => void answer(q).then(
           (ok) => mine.control({ id: q.id, ok }),
-          (error: Error) => mine.control({ id: q.id, error: error.message }),
+          (error: Error & { why?: string }) => mine.control({ id: q.id, error: error.message, ...(error.why ? { why: error.why } : {}) }),
         ),
         open: (channel, target) => {
           const to = target as unknown as Record<string, unknown> | null;
