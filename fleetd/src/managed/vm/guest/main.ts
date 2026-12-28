@@ -79,6 +79,13 @@ async function room(make: Make, row: Row, pair: Pair, door: Parameters<Plan["sta
     return maskTranscript(maskKeyShapes(lines, (text) => finder.finds(text)), secrets);
   };
 
+  // Antigravity keeps protobuf fields. Match UTF-8 bytes in the masker's one-character-per-byte view.
+  let binary: Masker | undefined;
+  const maskBytes = (bytes: Uint8Array) => {
+    binary ??= Masker.thorough(secrets).and(new Masker(secrets.map(([name, value]) => [name, Buffer.from(value).toString("latin1")])));
+    return binary.maskBytesInPlace(bytes);
+  };
+
   // The helper: each command in a group of its own below the command box's, started through the box's own door.
   const place = await Place.open({
     disk: make.disk,
@@ -110,7 +117,7 @@ async function room(make: Make, row: Row, pair: Pair, door: Parameters<Plan["sta
   const start = (given: Start) => {
     if (given.cwd !== pair.work && !given.cwd.startsWith(`${pair.work}/`)) throw new Error(`a program starts in its agent's folder, ${pair.work}`);
     const from = { ...given, env: { ...BOX_ENV, ...given.env, HOME: HOME_IN_BOX } };
-    const program = new ProgramHost({ start: from, program: row.prepare(from, dir, MODEL_URL), box: pair, dir, mask, serveCommands });
+    const program = new ProgramHost({ start: from, program: row.prepare(from, dir, MODEL_URL), box: pair, dir, mask, maskBytes, serveCommands });
     if (early) program.connect(early);
     early = undefined;
     const mine = { program, started: program.start() };
@@ -224,7 +231,10 @@ async function room(make: Make, row: Row, pair: Pair, door: Parameters<Plan["sta
       else void guest(near);
       return far;
     },
-    secrets: (values) => void (secrets = values),
+    secrets(values) {
+      secrets = values;
+      binary = undefined;
+    },
     close: async () => {
       node.close();
       early?.close();
