@@ -1580,13 +1580,19 @@ test("a deleted bot's folder stays on a computer whose fleetd can't tell that an
   expect(said()).toContain("takes it off laptop, where its folder stays, as soon as that is online. Its folder on laptop stays: fleetd is too old there");
 });
 
-test("a bot deleted with its folder on its own computer keeps the folder when fleetd there is too old to check it, and the answer says so", async () => {
+test("a bot isn't deleted with its folder while fleetd on its own computer is too old to check the folder: it is refused, with nothing gone", async () => {
   for (const old of [true, false]) {
     const { t, person } = await withBots([["p1", "Notes"]]);
     const devbox = await computer(t, "devbox", [...ALL, CAP_PROJECT_ERASE].filter((cap) => !old || cap !== CAP_FOLDER_CHECKED), (call) => (call.op === "project_remove" ? { kind: "done" } : undefined));
-    const { next } = await person.call<{ next: string }>("project_remove", { machineId: "devbox", projectId: "p1", removeFolder: true });
-    if (old) expect(next).toContain("stay on the machine. Its folder on devbox stays: fleetd is too old there");
-    else expect(next).toContain("and its folder with everything in it");
+    const remove = (removeFolder: boolean) => person.call<{ next: string; refused?: { message: string } }>("project_remove", { machineId: "devbox", projectId: "p1", removeFolder });
+    if (old) {
+      expect((await remove(true)).refused?.message).toBe("Update fleetd on devbox first: it is too old to check that no other bot works in this folder, so nothing was deleted");
+      expect(await db.admin`select 1 from projects where team_id = ${t.id} and project_id = 'p1'`).toHaveLength(1);
+      expect(await db.admin`select 1 from jobs where team_id = ${t.id} and kind = 'projects.delete'`).toHaveLength(0);
+    }
+    // Without its folder it goes on the old one too.
+    const { next } = await remove(!old);
+    expect(next).toContain(old ? "Its folder, files and branches stay on the machine." : "and its folder with everything in it");
     await waitUntil(() => devbox.calls.some((call) => call.op === "project_remove"), "devbox to be told", { between: () => round(t) });
     expect(devbox.calls.filter((call) => call.op === "project_remove")).toEqual([{ op: "project_remove", projectId: "p1", erase: true, ...(old ? {} : { removeFolder: true }) }]);
   }

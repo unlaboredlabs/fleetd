@@ -120,11 +120,13 @@ export async function remove(c: Ctx, caller: Caller, input: ProjectRemoveInput):
   // Every project is erased on its node too, which must know how; its folder goes only
   // if asked.
   const hosted = m === RUNNER_ID;
-  // Its folder stays where the node can't tell whether another bot works in it too.
-  const folderStays = input.removeFolder === true && !hosted && !link.can(CAP_FOLDER_CHECKED);
-  const removeFolder = input.removeFolder === true && !folderStays;
+  const removeFolder = input.removeFolder === true;
   if (!link.can(CAP_PROJECT_ERASE)) {
     throw new ToolError("invalid", `Update fleetd on ${m} first: its node is too old to erase a bot, so nothing was deleted`, `Run fleetd update on ${m}, then delete it again.`);
+  }
+  // Nor is its folder kept behind a delete that went through, where its node can't tell whether another bot works in it.
+  if (removeFolder && !hosted && !link.can(CAP_FOLDER_CHECKED)) {
+    throw new ToolError("invalid", `Update fleetd on ${m} first: it is too old to check that no other bot works in this folder, so nothing was deleted`, `Run fleetd update on ${m}, then delete it again, or delete the bot without its folder.`);
   }
   // Marked first, with what was asked and who to tell (its name and people read now, before its node takes it out):
   // from here on it is in no list, and the job finishes it. A second Delete while one goes on adds nothing.
@@ -145,7 +147,7 @@ export async function remove(c: Ctx, caller: Caller, input: ProjectRemoveInput):
     ? `${ERASED}, its computers, and its folder on fleetd's computers with everything in it. It can't be brought back.${staysOn(ask.folderStays)}`
     : removeFolder
       ? `${ERASED}, and its folder with everything in it.`
-      : `${ERASED}. Its folder, files and branches stay on the machine.${staysOn(folderStays ? [m] : [])}`;
+      : `${ERASED}. Its folder, files and branches stay on the machine.`;
   return { ok: true, next };
 }
 
