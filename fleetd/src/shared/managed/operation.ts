@@ -38,11 +38,9 @@ export type Hello = {
   own: number;
 };
 
-/** Run this once. Saved in the record before it is sent, and never changed after. */
-export type Begin = {
-  t: "begin";
+/** What a command is, whoever asks for it. */
+export type Command = {
   op: string;
-  disk: string;
   argv: string[];
   cwd: string;
   env: Record<string, string>;
@@ -54,6 +52,12 @@ export type Begin = {
   /** Input will come. Without it the command reads the end of its input at once. */
   input: boolean;
   timeoutMs?: number;
+};
+
+/** Run this once. Saved in the record before it is sent, and never changed after. */
+export type Begin = Command & {
+  t: "begin";
+  disk: string;
   /** Our lots it needs: it runs only if the place holds them up to `to` and refused no path in those past `after`. */
   edits: { after: number; to: number };
 };
@@ -62,7 +66,7 @@ export type Begin = {
 export type Follow = { t: "follow"; op: string; from: Two };
 /** Bytes for its input, which come as the data; `last` closes it. */
 export type Input = { t: "input"; op: string; at: number; last: boolean };
-/** Signals and new sizes share one count, from 1. */
+/** Signals and new sizes share one count, from 1, and each is taken only after the one before it. */
 export type Signal = { t: "signal"; op: string; seq: number; name: string };
 export type Resize = { t: "resize"; op: string; seq: number; cols: number; rows: number };
 /** Its end and all output are in the record, so the place may let them go. The name stays. */
@@ -92,9 +96,9 @@ export type Ready = {
   left: string[];
 };
 
-/** Begun, and how much input and which signal it has: the answer to `begin`, `follow`, `input`, `signal` and `resize`.
- * A keeper whose input isn't all in sends the rest from there. */
-export type Taken = { t: "taken"; op: string; input: number; seq: number };
+/** Begun, with how much input it has, whether that was the last, and its newest signal: the answer to `begin`,
+ * `follow`, `input`, `signal` and `resize`. A keeper that has more sends it from there. */
+export type Taken = { t: "taken"; op: string; input: number; closed: boolean; seq: number };
 /** Bytes it wrote, which come as the data; `at` counts per stream. */
 export type Output = { t: "output"; op: string; fd: 1 | 2; at: number };
 
@@ -106,22 +110,24 @@ export type Result =
   /** It had started when the place itself went down. */
   | { how: "unknown" };
 
-/** Sent once all its output and every lot up to `lot` were. Sent again on `begin` and `follow` until `saved`. */
-export type End = {
-  t: "end";
+/** What came of a command, whoever is told. */
+export type Outcome = {
   op: string;
   result: Result;
   /** What stopped it, if a limit did. */
-  limit?: "time" | "memory";
+  limit?: (typeof LIMIT)[number];
   /** How much output was passed on. */
   output: Two;
-  /** More than LIMITS.outputBytes: the file there that holds all of it, and its size. */
-  over?: { path: string; size: number };
-  /** The place's newest lot with its changes. 0 where files aren't kept in step: the command box. */
-  lot: number;
+  /** Each stream that wasn't passed on in whole, LIMITS.outputBytes being reached: the file there with all of it. */
+  over?: { fd: 1 | 2; path: string; size: number }[];
   /** It left the files there: something it started still runs, or what it made is too large to bring back. */
   left?: "running" | "size";
 };
+const LIMIT = ["time", "memory", "output"] as const;
+
+/** Sent once all its output and every lot up to `lot` were, which hold all its changes. Sent again on `begin` and
+ * `follow` until `saved`. */
+export type End = Outcome & { t: "end"; lot: number };
 
 /** This disk never heard of it. */
 export type Unknown = { t: "unknown"; op: string };
@@ -165,25 +171,25 @@ const two = (v: unknown, what: string): Two => {
 const cells = (m: In): { cols: number; rows: number } => ({ cols: whole(m.cols, "cols", 1, 10_000), rows: whole(m.rows, "rows", 1, 10_000) });
 const ids = (v: unknown, what: string): string[] => list(v, what, id);
 
-function begin(m: In): Begin {
+export function command(m: In): Command {
   const argv = list(m.argv, "argv", string);
   if (!argv[0]) throw new BadMessage("a begin with no command");
-  const edits = record(m.edits, "edits");
-  const to = whole(edits.to, "edits.to");
   return {
-    t: "begin",
     op: id(m.op, "op"),
-    disk: id(m.disk, "disk"),
     argv,
-    cwd: path(m.cwd, "cwd"),
+    cwd: m.cwd === "/" ? "/" : path(m.cwd, "cwd"),
     env: Object.fromEntries(Object.entries(record(m.env, "env")).map(([k, v]) => [variable(k, "env"), string(v, `env.${k}`)])),
     secrets: list(m.secrets, "secrets", variable),
     ...maybe(m, "tty", (v, what) => cells(record(v, what))),
     merge: yes(m.merge, "merge"),
     input: yes(m.input, "input"),
     ...maybe(m, "timeoutMs", (v, what) => whole(v, what, 1)),
-    edits: { after: whole(edits.after, "edits.after", 0, to), to },
   };
+}
+function begin(m: In): Begin {
+  const edits = record(m.edits, "edits");
+  const to = whole(edits.to, "edits.to");
+  return { t: "begin", ...command(m), disk: id(m.disk, "disk"), edits: { after: whole(edits.after, "edits.after", 0, to), to } };
 }
 const variable = (v: unknown, what: string): string => {
   const name = string(v, what);
@@ -229,20 +235,27 @@ function result(v: unknown): Result {
   return { how };
 }
 
-function end(m: In): End {
+const stream = (v: unknown, what: string): 1 | 2 => whole(v, what, 1, 2) as 1 | 2;
+
+export function outcome(m: In): Outcome {
   const output = two(m.output, "output");
   if (output[0] + output[1] > LIMITS.outputBytes) throw new BadMessage("more output than is passed on");
   return {
-    t: "end",
     op: id(m.op, "op"),
     result: result(m.result),
-    ...maybe(m, "limit", (v, what) => oneOf(v, ["time", "memory"], what)),
+    ...maybe(m, "limit", (v, what) => oneOf(v, LIMIT, what)),
     output,
-    ...maybe(m, "over", (v, what) => {
-      const over = record(v, what);
-      return { path: path(over.path, "over.path"), size: whole(over.size, "over.size") };
-    }),
-    lot: whole(m.lot, "lot"),
+    ...maybe(m, "over", (v, what) =>
+      list(
+        v,
+        what,
+        (one, which) => {
+          const over = record(one, which);
+          return { fd: stream(over.fd, `${which}.fd`), path: path(over.path, `${which}.path`), size: whole(over.size, `${which}.size`) };
+        },
+        2,
+      ),
+    ),
     ...maybe(m, "left", (v, what) => oneOf(v, ["running", "size"], what)),
   };
 }
@@ -267,13 +280,11 @@ export function keeperward(m: In, data: Uint8Array): Keeperward {
         left: ids(m.left, "left"),
       };
     case "taken":
-      return { t: "taken", op: id(m.op, "op"), input: whole(m.input, "input"), seq: whole(m.seq, "seq") };
-    case "output": {
-      const fd = whole(m.fd, "fd", 1, 2) as 1 | 2;
-      return { t: "output", op: id(m.op, "op"), fd, at: whole(m.at, "at", 0, LIMITS.outputBytes - data.length) };
-    }
+      return { t: "taken", op: id(m.op, "op"), input: whole(m.input, "input"), closed: yes(m.closed, "closed"), seq: whole(m.seq, "seq") };
+    case "output":
+      return { t: "output", op: id(m.op, "op"), fd: stream(m.fd, "fd"), at: whole(m.at, "at", 0, LIMITS.outputBytes - data.length) };
     case "end":
-      return end(m);
+      return { t: "end", ...outcome(m), lot: whole(m.lot, "lot") };
     case "unknown":
       return { t: "unknown", op: id(m.op, "op") };
     case "home":

@@ -1,4 +1,4 @@
-// How the messages of ./operation.ts, ./files.ts and ./server.ts travel: one message is a JSON head and, for output,
+// How the messages of ./operation.ts, ./files.ts, ./driver.ts and ./server.ts travel: one message is a JSON head and, for output,
 // input and files, the bytes that go with it. Over any stream that keeps its order (a channel of a box's link:
 // ../../node/sandbox/mux.ts, a WebSocket, a socket):
 //
@@ -48,7 +48,7 @@ const text = new TextEncoder();
 const untext = new TextDecoder("utf-8", { fatal: true });
 
 /** A message's bytes. Throws for one past LIMITS, which its sender should have split. */
-export function encode(message: Head, data: Uint8Array = NONE): Uint8Array {
+export function encode<M extends Head>(message: M, data: Uint8Array = NONE): Uint8Array {
   if (data.length > LIMITS.dataBytes) throw new BadMessage(`${data.length} bytes of data in one message`);
   const small = data.length >= PACK_FROM ? zstdCompressSync(data, { params: { 100: 1 } }) : data;
   const packed = small.length < data.length;
@@ -63,7 +63,7 @@ export function encode(message: Head, data: Uint8Array = NONE): Uint8Array {
 }
 
 /** Reads a stream of messages: `check` says whether a head with its data is one its side takes (`placeward`,
- * `keeperward`, `serverward`, `poolward`). Throws BadMessage, after which the link is closed. */
+ * `keeperward`, `serviceward`, `driverward`, `serverward`, `poolward`). Throws BadMessage, after which the link is closed. */
 export class Reader<M extends Head> {
   #parts: Uint8Array[] = [];
   #have = 0;
@@ -107,7 +107,7 @@ export class Reader<M extends Head> {
   }
 }
 
-// What the checks of the three message files are made of. Each throws BadMessage, naming the field.
+// What the checks of the four message files are made of. Each throws BadMessage, naming the field.
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
