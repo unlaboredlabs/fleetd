@@ -33,7 +33,7 @@ import { PERMIT_MS, REPORT_EVERY_MS, type Poolward, type RefusedRun, type Report
 import { PROTOCOL } from "../../shared/managed/wire.ts";
 import { type Kept, type KeptVm, load, save } from "./kept.ts";
 import { type Nets, SLOTS } from "./net.ts";
-import type { Vms, VmStart } from "./vms.ts";
+import type { Vms, VmStart } from "../vm/hypervisor.ts";
 
 /** How often it looks at the permits. */
 export const TICK_MS = 250;

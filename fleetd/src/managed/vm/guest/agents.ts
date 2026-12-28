@@ -7,7 +7,7 @@
 // (`doors.upstream`), and each connection there becomes one channel that names this pair, whatever was sent on it.
 import { createServer } from "node:net";
 import type { Duplex } from "node:stream";
-import type { Door, End, Make, PairName } from "../../../shared/managed/machine.ts";
+import type { Door, End, Make, PairName, Secret } from "../../../shared/managed/machine.ts";
 import type { Files, Limits, Pair, Program } from "../pair.ts";
 import type { Asked } from "./link.ts";
 import type { Pairs } from "./pairs.ts";
@@ -16,8 +16,8 @@ import type { Pairs } from "./pairs.ts";
 export type Room = {
   /** The machine's end of a channel the service opened to `to`; undefined when nothing takes it. */
   open(to: End): Duplex | undefined;
-  /** The secrets' values now. */
-  secrets(values: string[]): void;
+  /** The secrets now. */
+  secrets(values: Secret[]): void;
   /** Before the boxes end: nothing of the room goes on after. */
   close(): Promise<void>;
 };

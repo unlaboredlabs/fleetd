@@ -14,12 +14,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Duplex } from "node:stream";
 import { codeDisk } from "../code.ts";
-import { LINK_PORT, STATUS_PORT, vms, type Status } from "../hypervisor.ts";
+import { LINK_PORT, STATUS_PORT, vms, type Status, type Stream } from "../hypervisor.ts";
+import { joined } from "./joined.ts";
 import { service } from "./service.ts";
 import { CHECK_PORT, type Result } from "./walls.ts";
 
 const STREAM = join(import.meta.dir, "stream.ts");
-const ENTRIES = [STREAM, join(import.meta.dir, "inside.ts")];
+const AGENT = join(import.meta.dir, "agent.ts");
+const ENTRIES = [STREAM, AGENT, join(import.meta.dir, "inside.ts")];
 const MOST_MS = Number(process.env.MOST_MS ?? 240_000);
 
 const image = process.argv[2];
@@ -63,7 +65,7 @@ async function machine(name: string, entry: string): Promise<void> {
   const ready = Math.round(performance.now() - began);
   const holds = Number(/^VmRSS:\s+(\d+) kB/m.exec(readFileSync(`/proc/${readFileSync(join(dir, "vms", name, "pid"), "utf8")}/status`, "utf8"))?.[1]) >> 10;
   console.log(`machine ${name}: ready ${ready} ms after its start, and its hypervisor holds ${holds} MB`);
-  const stream = await all.connect(name, CHECK_PORT);
+  const stream = await reach(name, CHECK_PORT);
   let text = "";
   for await (const chunk of stream) {
     text += Buffer.from(chunk).toString();
@@ -77,9 +79,18 @@ async function machine(name: string, entry: string): Promise<void> {
   throw new Error(`machine ${name} ended before its check did`);
 }
 
-/** As the server below does it: the stream's bytes to the machine's port, and an agent made, spoken to and ended. */
-async function overPort(name: string): Promise<void> {
-  const port = await all.connect(name, LINK_PORT);
+/** A port of a machine that is starting: tried until something listens there. */
+async function reach(name: string, port: number): Promise<Stream> {
+  for (const end = Date.now() + 30_000; ; await Bun.sleep(50)) {
+    const stream = await all.connect(name, port).catch((error: Error) => error);
+    if (!(stream instanceof Error)) return stream;
+    if (Date.now() > end) throw stream;
+  }
+}
+
+/** The machine's stream as the server below passes it on: its bytes to the machine's port, and back. */
+async function streamTo(name: string): Promise<Duplex> {
+  const port = await reach(name, LINK_PORT);
   const stream = new Duplex({
     read() {},
     write(chunk: Buffer, _encoding, done) {
@@ -94,12 +105,17 @@ async function overPort(name: string): Promise<void> {
     for await (const chunk of port) stream.push(Buffer.from(chunk));
     stream.push(null);
   })().catch(() => stream.destroy());
-  const s = service(stream);
+  return stream;
+}
+
+/** An agent made, spoken to and ended through the machine's real port. */
+async function overPort(name: string): Promise<void> {
+  const s = service(await streamTo(name));
   const h = { agent: "h", make: 1 };
   const much = "y".repeat(300_000);
   const all_ = (async () => {
     must(JSON.stringify(await s.ask({ ask: "pairs" })) === "[]", "it has pairs before any was made");
-    await s.ask({ ask: "make", ...h, program: "stand-in" });
+    await s.ask({ ask: "make", ...h, program: "stand-in", disk: "d" });
     must((await s.talk({ ...h, to: "session" }, much)) === `h/1/session\n${much}`, "300,000 bytes didn't come back whole");
     await s.ask({ ask: "end", ...h });
     must(JSON.stringify(await s.ask({ ask: "pairs" })) === "[]", "a pair is left");
@@ -113,7 +129,9 @@ const console_ = (name: string) => readFileSync(join(dir, "vms", name, "console"
 const names = process.argv.includes("--two") ? ["one", "two"] : ["one"];
 try {
   for (const entry of ENTRIES) {
-    const ran = await late(MOST_MS, Promise.all(names.map((name) => machine(name, entry))).then(() => "done", (error: Error) => error));
+    // The whole agent is driven from here, while its machine tells what only it can see.
+    const agent = (name: string) => wall(`${name}: one agent reads, edits, runs a command, asks the model and ends, all over the stream`, async () => joined(await streamTo(name)));
+    const ran = await late(MOST_MS, Promise.all(names.flatMap((name) => [machine(name, entry), ...(entry === AGENT ? [agent(name)] : [])])).then(() => "done", (error: Error) => error));
     if (ran !== "done") say(false, `the check in a machine: ${entry}`, `${typeof ran === "string" ? "not done in time" : ran.message}\n${names.map(console_).join("\n")}`);
     else if (entry === STREAM) for (const name of names) await wall(`${name}: the stream reaches the machine through its real port`, () => overPort(name));
     if (entry !== ENTRIES.at(-1)) await Promise.all(names.map((name) => all.stop(name)));

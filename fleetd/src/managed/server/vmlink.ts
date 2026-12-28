@@ -13,7 +13,7 @@
 // unless the server's own sign-in was replaced meanwhile, which that answer says nothing of.
 import type { Vm } from "../../shared/managed/server.ts";
 import { dial, type Dial, keptLink, type Open } from "./link.ts";
-import type { Stream, Vms } from "./vms.ts";
+import type { Stream, Vms } from "../vm/hypervisor.ts";
 
 /** With this much on its way to an end that doesn't take it, the other end is held back. */
 const HOLD_AT = 256 << 10;
