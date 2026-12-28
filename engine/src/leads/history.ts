@@ -11,10 +11,17 @@ import { ExecutorError, executors, READ_TIMEOUT_MS } from "../tasks/executor/ind
 import { folderPieces, genOf, sweep, takePieces } from "./folder_copies.ts";
 import { botHistoryAt, historyGet, type StoredHistory } from "./kept_history.ts";
 
-/** Whether the bot works on `on`: where its lead is or last was, with no lead yet the computer it was made on. */
+/** Whether the bot works on `on`: where its lead is or last was, with no lead yet the computer it was made on. A repo
+ * added to bots is worked on where one of them works, once it was put there. */
 export async function worksOn(tx: Tx, r: ProjectRef, on: string): Promise<boolean> {
-  const [lead] = await tx<{ at: string }[]>`select coalesce(thread_machine, machine_id) as at from leads where machine_id = ${r.machineId} and project_id = ${r.projectId}`;
-  return (lead?.at ?? r.machineId) === on;
+  const at = await tx<{ at: string }[]>`
+    select coalesce(thread_machine, machine_id) as at from leads where machine_id = ${r.machineId} and project_id = ${r.projectId}
+    union select c.run_machine_id from repos b
+      join leads l on l.machine_id = b.machine_id and l.project_id = b.project_id
+      join project_checkouts c on c.bot_machine_id = b.machine_id and c.bot_project_id = b.project_id and c.repo_name = b.name
+        and c.run_machine_id = coalesce(l.thread_machine, l.machine_id)
+      where b.checkout_machine_id = ${r.machineId} and b.checkout_project_id = ${r.projectId} and c.repo_name <> ''`;
+  return at.length > 0 ? at.some((x) => x.at === on) : r.machineId === on;
 }
 
 /** What the node says of a bundle past the size asked for, and of one another copy made anew or took first. */

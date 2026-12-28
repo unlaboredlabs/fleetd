@@ -10,20 +10,20 @@
 // entries with `inner: "."`).
 import { slugOr } from "fleetd/hub/projects/adding";
 import { cloneUrl, githubRepoOfKey } from "fleetd/shared/git_host";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type { ProjectRef } from "fleetd/contracts";
 import { ToolError } from "fleetd/shared/errors";
 import { FOLDER_COPY_MAX_BYTES, FOLDER_COPY_PIECE } from "fleetd/shared/folder_copy";
 import { CAP_FOLDER_COPY, CAP_FOLDER_MAKE, CAP_FOLDER_RESTORE, CAP_GIT_HISTORY, CAP_REPOS } from "fleetd/shared/node_link";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
-import type { SessionCall } from "fleetd/shared/sessions";
+import { FOLDER_NOT_EMPTY, type SessionCall } from "fleetd/shared/sessions";
 import { failure, type Job, outsideJob, type Service, type Tx } from "../area.ts";
 import { objects } from "../artifacts/objects.ts";
 import { machineLink } from "../link/area.ts";
 import { cloneCall, CLONE_TIMEOUT_MS, SCAN_TIMEOUT_MS } from "../projects/discover.ts";
 import { stillKept } from "../projects/erase.ts";
 import { projectGet, repos } from "../projects/store.ts";
-import { executors, READ_TIMEOUT_MS } from "../tasks/executor/index.ts";
+import { ExecutorError, executors, READ_TIMEOUT_MS } from "../tasks/executor/index.ts";
 import { botAt, folderPieces, genOf, KEEP, sweep, takePieces } from "./folder_copies.ts";
 import { hasHistory, restoreHistory } from "./history.ts";
 import { hasGitHubRepo, historyGet, keptHistory, type StoredHistory } from "./kept_history.ts";
@@ -305,15 +305,19 @@ export async function restoreFolderToNode(service: Service, team: string, projec
   return "failed";
 }
 
-/** Records that the bot's checkout on `on` is as new as `ms`. */
-const setUp = (service: Service, team: string, r: ProjectRef, on: string, ms: number) =>
+/** A folder a bot works in: its own, or that of a repo with no host added to it (`repo`, its name there), which is kept
+ * and put back the same way, under `projectId`, the repo's own. */
+type Folder = { bot: ProjectRef; repo: string; projectId: string };
+
+/** Records that the folder on `on` is as new as `ms`. */
+const setUp = (service: Service, team: string, { bot, repo }: Folder, on: string, ms: number) =>
   service.db.transaction(team, (tx) =>
     tx`update project_checkouts set updated_ms = ${ms}
-      where bot_machine_id = ${r.machineId} and bot_project_id = ${r.projectId} and run_machine_id = ${on} and repo_name = ''`,
+      where bot_machine_id = ${bot.machineId} and bot_project_id = ${bot.projectId} and run_machine_id = ${on} and repo_name = ${repo}`,
   );
 
 /**
- * Brings the bot's folder `dest` on `on` up to what is kept of it: the newest copy of its files, and the whole Git
+ * Brings the folder `dest` of a bot on `on` up to what is kept of it: the newest copy of its files, and the whole Git
  * history kept when a computer it worked on left the team (`wanted`, ./history.ts), when it isn't in there yet. The one
  * way back, to its original computer as to any other. `since`: how new the folder is by an earlier run of this, 0 when
  * none ended; the original one has none. `ownGit`: its `.git` is the bot's real one.
@@ -325,7 +329,7 @@ const setUp = (service: Service, team: string, r: ProjectRef, on: string, ms: nu
 async function bringBack(
   service: Service,
   team: string,
-  r: ProjectRef,
+  r: Folder,
   on: string,
   dest: string,
   { caps, wanted, ownGit }: { caps: readonly string[]; wanted?: StoredHistory; ownGit: boolean },
@@ -369,7 +373,7 @@ async function bringBack(
  * - For repo bots: clones fresh via `repo_clone` (if not already present) and registers via `project_upsert`.
  * - For no-repo bots: creates folder via `folder_make(gitInit: false)`, restores newest stored folder copy via
  *   `folder_restore` (only advancing `project_checkouts.updated_ms` when restore succeeds or there is no copy), and
- *   registers via `project_upsert`.
+ *   registers via `project_upsert`. So for each repo added to a bot that is on no host and of which something is kept.
  * - Always records `project_checkouts` BEFORE `project_upsert` so the node's `project_upserted` / `snapshot` frames
  *   never create duplicate bot rows in `projects`, and runs `project_upsert` + missing extra repo clones idempotently
  *   on retry even when `project_checkouts` was already inserted by an earlier interrupted attempt.
@@ -395,11 +399,24 @@ export async function ensureOnOwnMachine(
       select repo_name, workspace_root, updated_ms from project_checkouts
       where bot_machine_id = ${r.machineId} and bot_project_id = ${r.projectId} and run_machine_id = ${on}`;
     const existing = checkouts.find((c) => c.repo_name === "");
+    // Those of its added repos on no host of which something is kept: no computer can clone them.
+    const added = [];
+    for (const { name, repoKey, checkout } of botRepos) {
+      if (repoKey !== undefined || checkout.projectId === r.projectId) continue;
+      const history = await keptHistory(tx, checkout);
+      // Another bot that has the repo too may have it there already.
+      const [there] = await tx<{ workspace_root: string; updated_ms: string }[]>`select workspace_root, updated_ms from project_checkouts
+        where run_machine_id = ${on} and node_project_id = ${checkout.projectId} order by updated_ms desc limit 1`;
+      if (there || history || (await hasFolderCopy(tx, checkout.projectId))) {
+        added.push({ name, projectId: checkout.projectId, history, there: there && { workspaceRoot: there.workspace_root, updatedMs: Number(there.updated_ms) } });
+      }
+    }
     return {
       title: project.title,
       workspaceRoot: project.workspaceRoot,
       caps: link.capabilities,
       botRepos,
+      added,
       history: await keptHistory(tx, r),
       existing: existing ? { workspaceRoot: existing.workspace_root, updatedMs: Number(existing.updated_ms) } : undefined,
       existingExtras: new Map(checkouts.filter((c) => c.repo_name !== "").map((c) => [c.repo_name, c.workspace_root])),
@@ -413,11 +430,13 @@ export async function ensureOnOwnMachine(
   const { history } = info;
   // One made of the repo here has nothing to give it, unless the folder is new.
   const wanted = history && (history.from !== on || (!original && !info.existing?.updatedMs)) ? history : undefined;
-  if (wanted && !info.caps.includes(CAP_GIT_HISTORY)) {
+  const added = info.added.map((x) => ({ ...x, wanted: x.history && (x.history.from !== on || !x.there?.updatedMs) ? x.history : undefined }));
+  if ((wanted || (!original && added.some((x) => x.wanted))) && !info.caps.includes(CAP_GIT_HISTORY)) {
     throw new ToolError("invalid", `fleetd on ${on} is too old to put ${info.title}'s Git history back.`, `Update fleetd on ${on}, then try again.`);
   }
   const ownGit = history !== undefined || (original && info.botRepos.some((x) => x.checkout.projectId === r.projectId && x.repoKey === undefined));
-  const back = (dest: string, since?: number) => bringBack(service, team, r, on, dest, { caps: info.caps, wanted, ownGit }, since, opts);
+  const own: Folder = { bot: r, repo: "", projectId: r.projectId };
+  const back = (dest: string, since?: number) => bringBack(service, team, own, on, dest, { caps: info.caps, wanted, ownGit }, since, opts);
   // The bot's original machine: its folder and project are there already.
   if (original) {
     if (!ownSlug && info.workspaceRoot) await back(info.workspaceRoot);
@@ -436,57 +455,60 @@ export async function ensureOnOwnMachine(
     return out;
   };
 
-  const clone = async (projectId: string, repo: string, path: string) => {
-    const call = await cloneCall(service, team, on, `lead-place:${projectId}:${on}`, `${cloneUrl(repo)}.git`, path);
-    await opts.allowed?.();
-    await executors(service).call(team, on, "project", call, CLONE_TIMEOUT_MS);
+  const shortOf = (projectId: string, or: string) => projectId.replace(/[^a-zA-Z0-9]/g, "").slice(0, 8) || or;
+  const cloned = async (projectId: string, repo: string, name: string): Promise<string> => {
+    const scanned = await getScan();
+    const path = `${scanned.cloneRoot.replace(/\/+$/, "")}/${name}`;
+    if (!scanned.repos.some((sr) => sr.path.replace(/\/+$/, "") === path)) {
+      const call = await cloneCall(service, team, on, `lead-place:${projectId}:${on}`, `${cloneUrl(repo)}.git`, path);
+      await opts.allowed?.();
+      await executors(service).call(team, on, "project", call, CLONE_TIMEOUT_MS);
+    }
+    return path;
   };
+  const makeFolder = async (name: string): Promise<string> => {
+    const { projectsRoot, cloneRoot } = await getScan();
+    const path = `${(projectsRoot ?? cloneRoot).replace(/\/+$/, "")}/${name}`;
+    const make = async (at: string): Promise<string> => {
+      await opts.allowed?.();
+      const made = await executors(service).call(team, on, "project", { op: "folder_make", path: at, gitInit: false, dryRun: false }, SCAN_TIMEOUT_MS);
+      if (made.kind !== "folder") throw new Error(`node ${on} didn't return folder path`);
+      return made.path;
+    };
+    return await make(path).catch((error: unknown) => {
+      // The one from before this computer left the team and joined again: what is in it stays as it is.
+      if (error instanceof ExecutorError && error.extra.nodeMessage?.includes(FOLDER_NOT_EMPTY)) return make(`${path}-${randomBytes(3).toString("hex")}`);
+      throw error;
+    });
+  };
+  /** Recorded before the node hears of the project, so its word on it never makes a bot of it. */
+  const checkedOut = (repo: string, projectId: string, path: string, ms: number) =>
+    service.db.transaction(team, (tx) =>
+      tx`insert into project_checkouts (bot_machine_id, bot_project_id, run_machine_id, repo_name, node_project_id, workspace_root, updated_ms)
+        values (${r.machineId}, ${r.projectId}, ${on}, ${repo}, ${projectId}, ${path}, ${ms})
+        on conflict (team_id, bot_machine_id, bot_project_id, run_machine_id, repo_name)
+        do update set node_project_id = excluded.node_project_id, workspace_root = excluded.workspace_root,
+          updated_ms = greatest(project_checkouts.updated_ms, excluded.updated_ms)`,
+    );
+  const register = (projectId: string, title: string, workspaceRoot: string) =>
+    executors(service).call(team, on, "project", { op: "project_upsert", projectId, title, workspaceRoot }, READ_TIMEOUT_MS);
 
   let dest: string;
 
   if (info.existing) {
     dest = info.existing.workspaceRoot;
   } else {
-    const scanned = await getScan();
-    const slug = slugOr(info.title, "bot");
-    const shortId = r.projectId.replace(/[^a-zA-Z0-9]/g, "").slice(0, 8) || "bot";
-    if (ownSlug) {
-      dest = `${scanned.cloneRoot.replace(/\/+$/, "")}/${slug}-${shortId}`;
-      const already = scanned.repos.some((sr) => sr.path.replace(/\/+$/, "") === dest);
-      if (!already) await clone(r.projectId, ownSlug, dest);
-    } else {
-      const root = (scanned.projectsRoot ?? scanned.cloneRoot).replace(/\/+$/, "");
-      await opts.allowed?.();
-      const made = await executors(service).call(
-        team,
-        on,
-        "project",
-        { op: "folder_make", path: `${root}/${slug}-${shortId}`, gitInit: false, dryRun: false },
-        SCAN_TIMEOUT_MS,
-      );
-      if (made.kind !== "folder") throw new Error(`node ${on} didn't return folder path`);
-      dest = made.path;
-    }
-    // Record checkout immediately (updated_ms = 0) so retries reuse `dest` and `project_upserted` never duplicates the bot.
-    await service.db.transaction(team, (tx) =>
-      tx`insert into project_checkouts (bot_machine_id, bot_project_id, run_machine_id, repo_name, node_project_id, workspace_root, updated_ms)
-        values (${r.machineId}, ${r.projectId}, ${on}, '', ${r.projectId}, ${dest}, 0)
-        on conflict (team_id, bot_machine_id, bot_project_id, run_machine_id, repo_name)
-        do update set node_project_id = excluded.node_project_id, workspace_root = excluded.workspace_root`,
-    );
+    const name = `${slugOr(info.title, "bot")}-${shortOf(r.projectId, "bot")}`;
+    dest = ownSlug ? await cloned(r.projectId, ownSlug, name) : await makeFolder(name);
+    // Recorded at once, as not set up yet, so retries reuse `dest`.
+    await checkedOut("", r.projectId, dest, 0);
   }
 
   if (!ownSlug) await back(dest, info.existing?.updatedMs ?? 0);
-  else if (!info.existing?.updatedMs) await setUp(service, team, r, on, service.clock.now());
+  else if (!info.existing?.updatedMs) await setUp(service, team, own, on, service.clock.now());
 
   // Always run `project_upsert` idempotently so retries after a transient `project_upsert` failure complete registration.
-  await executors(service).call(
-    team,
-    on,
-    "project",
-    { op: "project_upsert", projectId: r.projectId, title: info.title, workspaceRoot: dest },
-    READ_TIMEOUT_MS,
-  );
+  await register(r.projectId, info.title, dest);
 
   // Clone and register any additional GitHub repos attached to the bot (idempotent on retry).
   if (info.caps.includes(CAP_REPOS)) {
@@ -496,26 +518,21 @@ export async function ensureOnOwnMachine(
       if (!extraSlug) continue;
       let extraDest = info.existingExtras.get(extra.name);
       if (!extraDest) {
-        const scanned = await getScan();
-        const extraShort = extra.checkout.projectId.replace(/[^a-zA-Z0-9]/g, "").slice(0, 8) || "repo";
-        extraDest = `${scanned.cloneRoot.replace(/\/+$/, "")}/${slugOr(extra.name, "repo")}-${extraShort}`;
-        if (!scanned.repos.some((sr) => sr.path.replace(/\/+$/, "") === extraDest)) {
-          await clone(extra.checkout.projectId, extraSlug, extraDest);
-        }
-        await service.db.transaction(team, (tx) =>
-          tx`insert into project_checkouts (bot_machine_id, bot_project_id, run_machine_id, repo_name, node_project_id, workspace_root, updated_ms)
-            values (${r.machineId}, ${r.projectId}, ${on}, ${extra.name}, ${extra.checkout.projectId}, ${extraDest}, ${service.clock.now()})
-            on conflict (team_id, bot_machine_id, bot_project_id, run_machine_id, repo_name)
-            do update set node_project_id = excluded.node_project_id, workspace_root = excluded.workspace_root, updated_ms = excluded.updated_ms`,
-        );
+        extraDest = await cloned(extra.checkout.projectId, extraSlug, `${slugOr(extra.name, "repo")}-${shortOf(extra.checkout.projectId, "repo")}`);
+        await checkedOut(extra.name, extra.checkout.projectId, extraDest, service.clock.now());
       }
-      await executors(service).call(
-        team,
-        on,
-        "project",
-        { op: "project_upsert", projectId: extra.checkout.projectId, title: extra.name, workspaceRoot: extraDest },
-        READ_TIMEOUT_MS,
-      );
+      await register(extra.checkout.projectId, extra.name, extraDest);
+    }
+  }
+
+  // And put back those on no host, as the bot's own folder is.
+  if (info.caps.includes(CAP_FOLDER_MAKE)) {
+    for (const { name, projectId, history, there, wanted } of added) {
+      const path = there?.workspaceRoot ?? (await makeFolder(`${slugOr(name, "repo")}-${shortOf(projectId, "repo")}`));
+      const since = there?.updatedMs ?? 0;
+      await checkedOut(name, projectId, path, since);
+      await bringBack(service, team, { bot: r, repo: name, projectId }, on, path, { caps: info.caps, wanted, ownGit: history !== undefined }, since, opts);
+      await register(projectId, name, path);
     }
   }
 

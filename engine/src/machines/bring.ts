@@ -49,19 +49,20 @@ type Link = { linked: boolean; capabilities: readonly string[] } | undefined;
 
 type Row = {
   machine_id: string; project_id: string; title: string | null; root: string | null;
-  owner_machine: string | null; owner_project: string | null; owner_title: string | null; repo: string | null;
+  owner_machine: string | null; owner_project: string | null; owner_title: string | null; repo: string | null; repo_key: string | null;
 };
 
 /** Every folder of a bot on `m`, a repo added to a bot with the bot it is of (`owner_*`). None of a bot being deleted. */
 const onIt = (tx: Tx, m: string) => tx<Row[]>`
   select p.machine_id, p.project_id, p.data ->> 'title' as title,
     case when p.machine_id = ${m} then p.data ->> 'workspaceRoot' else c.workspace_root end as root,
-    r.machine_id as owner_machine, r.project_id as owner_project, r.name as repo,
+    r.machine_id as owner_machine, r.project_id as owner_project, r.name as repo, r.repo_key,
     (select o.data ->> 'title' from projects o where o.machine_id = r.machine_id and o.project_id = r.project_id) as owner_title
   from projects p
   left join leads l on l.machine_id = p.machine_id and l.project_id = p.project_id
-  left join project_checkouts c on c.bot_machine_id = p.machine_id and c.bot_project_id = p.project_id and c.run_machine_id = ${m} and c.repo_name = ''
   left join repos r on r.checkout_machine_id = p.machine_id and r.checkout_project_id = p.project_id and not (r.machine_id = p.machine_id and r.project_id = p.project_id)
+  left join project_checkouts c on c.run_machine_id = ${m} and ((c.bot_machine_id = p.machine_id and c.bot_project_id = p.project_id and c.repo_name = '')
+    or (c.bot_machine_id = r.machine_id and c.bot_project_id = r.project_id and c.repo_name = r.name))
   where (p.machine_id = ${m} or c.run_machine_id is not null or l.thread_machine = ${m})
     and not exists (select 1 from project_erases e where (e.machine_id = p.machine_id and e.project_id = p.project_id) or (e.machine_id = r.machine_id and e.project_id = r.project_id))
   order by p.data ->> 'title', p.project_id`;
@@ -85,8 +86,11 @@ async function there(tx: Tx, caller: Call["caller"], m: string): Promise<{ bots:
     const { row, ref } = x;
     const list = await repos.of(tx, ref);
     const own = list.find((r) => r.checkout.projectId === ref.projectId);
-    const extras = await tx<{ repo_name: string; workspace_root: string }[]>`select repo_name, workspace_root from project_checkouts
-      where bot_machine_id = ${ref.machineId} and bot_project_id = ${ref.projectId} and run_machine_id = ${m} and repo_name <> ''`;
+    const added = own === undefined && row.repo !== null;
+    // One of its added repos on no host is a folder of its own here.
+    const extras = await tx<{ workspace_root: string }[]>`select workspace_root from project_checkouts c
+      where bot_machine_id = ${ref.machineId} and bot_project_id = ${ref.projectId} and run_machine_id = ${m} and repo_name <> ''
+        and not exists (select 1 from repos r where r.machine_id = c.bot_machine_id and r.project_id = c.bot_project_id and r.name = c.repo_name and r.repo_key is null)`;
     const hosted = [
       ...(own?.repoKey && row.root ? [row.root] : []),
       ...list.flatMap((r) => (r !== own && r.repoKey && r.checkout.machineId === m && r.path ? [r.path] : [])),
@@ -98,7 +102,7 @@ async function there(tx: Tx, caller: Call["caller"], m: string): Promise<{ bots:
       seen: seen(x),
       history: row.repo ? `the Git history of its repo ${row.repo}` : "its Git history",
       hosted,
-      ...(own?.repoKey ? {} : { folder: { repo: own !== undefined, before: !(await worksOn(tx, ref, m)), ...(row.root ? { path: row.root } : {}) } }),
+      ...(own?.repoKey || (added && row.repo_key) ? {} : { folder: { repo: own !== undefined || added, before: !(await worksOn(tx, ref, m)), ...(row.root ? { path: row.root } : {}) } }),
     });
   }
   return { bots, link: await machineLink(tx, m), looked: new Set(rows.map((x) => keyOf(x.row))) };
