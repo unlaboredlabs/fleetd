@@ -77,6 +77,9 @@ async function finish(tx: Tx, clock: Clock, task: Task, { by, reason, fromDone }
   await answerLater(tx, next, false);
   // A reader's or a review's worktree goes with it; a writer's stays for whoever takes its branch over.
   if (task.kind !== "write" && task.threadRef) await addJob(tx, STOP, { thread: task.threadRef, removes: task.taskId, keeps: task.taskId });
+  // A writer cancelled while it waited to go on in its thread: nothing stopped its last run when it was queued, as it was
+  // to resume (./follow.ts), and one that stalled may still go on, its computer up for it.
+  else if (task.state === "queued" && task.threadRef) await addJob(tx, STOP, { thread: task.threadRef, task: task.taskId, keeps: task.taskId });
   await retryDue(tx);
   return next;
 }
