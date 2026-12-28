@@ -11,7 +11,6 @@ import type { ItemRow } from "fleetd/hub/vault/item";
 import { type Reach, shadowed as lost } from "fleetd/hub/vault/share";
 import { ToolError } from "fleetd/shared/errors";
 import { allows, allowsEverywhere, type Area, type Call, type Caller, isHuman, outside, projectExists, requireRole, together, unknownProject } from "../area.ts";
-import { rekey as rekeySignins } from "../browser/signins.ts";
 import { everyBot, hiddenFrom, labelled, REMOVED } from "../seeing.ts";
 import { byKey } from "../viewer.ts";
 import { canEdit, canReveal, canSee, used, type Viewer, viewer, visible } from "./access.ts";
@@ -317,8 +316,6 @@ export const tools: NonNullable<Area["tools"]> = labelled(REMOVED, ["vault_delet
     let rewrapped = 0;
     const key = await rotateVaultKey(call, async (from, to) => {
       rewrapped = await rewrapAll(call.tx, from, to);
-      // What a service keeps with the vault goes under the new key with its items (src/browser/signins.ts).
-      await rekeySignins(call, from, to);
     });
     await used(call, {
       atMs: call.clock.now(),
