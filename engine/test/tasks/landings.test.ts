@@ -1637,34 +1637,78 @@ test("a hosted bot's reason that changes is told too, once: GitHub down, then th
 const holds = (machineId: string, name: string, folder: string) =>
   one.service.db.transaction(a.id, (tx) => repos.attach(tx, { machineId, projectId: name }, folder, { machineId, projectId: folder }));
 
-test("a repo bots added whose base can't be read: each bot is told once what to do, also where an earlier fleetd told only the folder", async () => {
+test("a repo bots added whose base can't be read: each bot is told once what to do, not the folder, whose own lead takes no turn", async () => {
   const github = onGitHub(["web"]);
   const line = expect.stringContaining("fleetd's GitHub App doesn't reach the repo. Merges and pushes made outside fleetd stay unseen until it does: add the repo to the App's installation on GitHub.");
   try {
     const own = await hosted("added", "added");
     await hosted("added-two", "added");
-    for (const name of ["holder", "holder-two"]) {
-      await project(db, a.id, RUNNER_ID, name);
-      await holds(RUNNER_ID, name, "added");
-    }
+    for (const name of ["holder", "holder-two", "holder-late"]) await project(db, a.id, RUNNER_ID, name);
+    for (const name of ["holder", "holder-two"]) await holds(RUNNER_ID, name, "added");
     await holds(RUNNER_ID, "holder", "added-two");
     await one.service.db.transaction(a.id, (tx) => lockScope(tx, own));
-    const day = async () => {
-      for (let i = 0; i < 24; i++) {
+    const hours = async (n: number) => {
+      for (let i = 0; i < n; i++) {
         await github.scan(own);
         clock.at += 3_600_000;
       }
     };
-    await day();
+    await hours(24);
     expect([await heard("holder"), await heard("holder-two"), await heard("added"), await heard("added-two")]).toEqual([[line], [line], [], []]);
-
-    await db.admin.unsafe(await Bun.file(new URL("../../migrations/202612281500_tasks_unread_told.sql", import.meta.url)).text());
-    await day();
-    expect([await heard("holder"), await heard("holder-two"), await heard("added"), await heard("added-two")]).toEqual([[line, line], [line, line], [], []]);
+    // One that adds it while it fails is told too, and it alone.
+    await holds(RUNNER_ID, "holder-late", "added");
+    await hours(24);
+    expect([await heard("holder-late"), await heard("holder"), await heard("holder-two"), await heard("added")]).toEqual([[line], [line], [line], []]);
   } finally {
     github.gh.stop();
     await onlyShop();
   }
+});
+
+test("a repo whose line went to its folder alone, from before its bots were told, is told to them, though GitHub limits fleetd all along", async () => {
+  const github = onGitHub(["web", "limited-on"]);
+  try {
+    const own = await hosted("limited-on", "limited-on");
+    await project(db, a.id, RUNNER_ID, "limited-holder");
+    await holds(RUNNER_ID, "limited-holder", "limited-on");
+    await db.admin`update work_projects set scan_failing = true, scan_why = 'rate_limited', scan_failed_ms = ${clock.at}, scan_told = null where team_id = ${a.id} and project_id = 'limited-on'`;
+    await one.service.db.transaction(a.id, (tx) => lockScope(tx, own));
+    for (let i = 0; i < 3; i++) {
+      clock.at += 2 * 3_600_000;
+      await db.admin`update github_installations set read_ms = null, failed_ms = null, repos = '[]' where team_id = ${a.id}`;
+      github.gh.failNext = Array.from({ length: 20 }, () => ({ status: 429, headers: { "retry-after": "3600" }, body: { message: "API rate limit exceeded" } }));
+      await github.scan(own);
+    }
+    expect(await heard("limited-holder")).toEqual([expect.stringContaining("fleetd has spent the requests GitHub allows it for now")]);
+    expect(await heard("limited-on")).toEqual([]);
+  } finally {
+    github.gh.failNext = [];
+    github.gh.stop();
+    await onlyShop();
+  }
+});
+
+test("a bot that takes over an archived bot's folder already failing is told why within the hour, and what lands is read as soon as it can be", async () => {
+  const { root, scope: own } = await bot("no-login");
+  privately.add(root);
+  await pass();
+  expect(await heard("no-login")).toEqual([expect.stringContaining("origin doesn't show the repo to git on devbox")]);
+  await archive("no-login", true);
+  await project(db, a.id, "devbox", "heir");
+  await holds("devbox", "heir", "no-login");
+  for (let i = 0; i < 3; i++) {
+    clock.at += 3_600_000;
+    await pass();
+  }
+  expect(await heard("heir")).toEqual([expect.stringContaining("origin doesn't show the repo to git on devbox")]);
+  expect(await heard("no-login")).toHaveLength(1);
+  // Back a minute after its last failed try: no hour to wait.
+  privately.delete(root);
+  const sha = await push("Pushed for the heir", "no-login.txt");
+  clock.at += 60_000;
+  await pass();
+  expect(await recorded(own.repoKey)).toEqual([sha]);
+  await onlyShop();
 });
 
 test("an archived bot's folder that another bot added as its repo is read for as long as a bot that holds it isn't archived", async () => {

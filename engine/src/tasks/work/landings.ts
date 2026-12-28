@@ -53,7 +53,6 @@ import { addJob, append, failure, type Job, type JobHandler, outsideJob, type Se
 import { type BaseReads, landedSince, NO_COMMIT, type Push } from "../../github/base_reads.ts";
 import { GithubError, rateLimitedUntil, unanswered } from "../../github/index.ts";
 import { holdLanding, tellLandings, wakeLead } from "../../leads/lead_wakes.ts";
-import { repos } from "../../projects/store.ts";
 import * as changes from "../../train/records.ts";
 import { runsOn } from "../github_reach.ts";
 import { BIND_JOB, git } from "./bind.ts";
@@ -506,10 +505,7 @@ class Scanner {
     await this.failed(error, [this.project]);
   }
 
-  /**
-   * The base wasn't read for `projects`: the log says of what kind, and each one's lead is told once, with why. One that
-   * is the folder of a repo bots added has no lead of its own: those bots are told, each once.
-   */
+  /** The base wasn't read for `projects`: the log says of what kind, and the leads at work in each are told once, with why. */
   private async failed(error: FetchError, projects: ProjectRef[]): Promise<void> {
     this.unread = true;
     const line = trainLine(scanFailedLine(this.scope, this.project.machineId, this.root, error));
@@ -517,11 +513,7 @@ class Scanner {
     for (const project of projects) console.warn(`landings: the base was not read project=${project.projectId}: ${error.kind}${said}`);
     await this.tx(async (tx) => {
       const told = new Map<string, ProjectRef>();
-      for (const project of projects) {
-        if (!(await store.scanFailed(tx, project, error, this.now()))) continue;
-        const holders = (await repos.holders(tx, project)).map((held) => held.project);
-        for (const bot of holders.length > 0 ? holders : [project]) told.set(`${bot.machineId}/${bot.projectId}`, bot);
-      }
+      for (const project of projects) for (const bot of await store.scanFailed(tx, project, error, this.now())) told.set(store.botKey(bot), bot);
       for (const bot of told.values()) await wakeLead(tx, this.service.clock, bot, line);
     });
   }
