@@ -703,3 +703,32 @@ test("after an Undo, a sign-in the cloud renewed in between is refused here and 
   expect(s.renewals).toEqual(["rt-0"]);
   expect(signIn(k)).toMatchObject({ status: "signed_out", problem: "`127.0.0.1` ended the sign-in (revoked), so you need to sign in again." });
 });
+
+test("a move stopped during the check before the pack ends at once: it doesn't wait for a renewal under way", async () => {
+  const k = await kit();
+  const s = signedIn(k);
+  let answer!: () => void;
+  s.wait = new Promise<void>((r) => (answer = r));
+  const round = renewDue(k.o.hub);
+  for (let i = 0; s.renewals.length === 0; i++) {
+    if (i > 2000) throw new Error("the renewal never reached the service");
+    await Bun.sleep(1);
+  }
+  try {
+    const go = cloudHeld(k);
+    start(k);
+    mover(k.o.hub).cancel();
+    go();
+    // The check is answered after the Stop: the service still holds the renewal's answer, and the pause is lifted.
+    const stopped = await until(k, ended, "the stopped move's end");
+    expect(s.renewals).toEqual(["rt-0"]);
+    expect(refreshOf(k.o.hub)).toBe("rt-0");
+    expect(stopped.paused).toBeUndefined();
+    expect(mover(k.o.hub).hold()).toBeUndefined();
+  } finally {
+    s.wait = undefined;
+    answer();
+    await round;
+  }
+  expect(refreshOf(k.o.hub)).toBe("rt-1");
+});

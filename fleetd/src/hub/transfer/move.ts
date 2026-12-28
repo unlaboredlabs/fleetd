@@ -541,7 +541,8 @@ export class Mover {
     this.phase = "packing";
     // The connected tools' sign-ins rest from the pause on (mcp_oauth). A renewal that was under way when it began ends
     // and is saved first, so the file carries the sign-in it left and not the one the service has just replaced.
-    await Promise.race([signInsSettled(this.hub), new Promise<void>((done) => signal.addEventListener("abort", () => done(), { once: true }))]);
+    // A move stopped already, as during the check before the pack, waits for none: its signal says so only once.
+    if (!signal.aborted) await Promise.race([signInsSettled(this.hub), new Promise<void>((done) => signal.addEventListener("abort", () => done(), { once: true }))]);
     if (signal.aborted) throw stop("cancelled", "The move was stopped.", "Press Move to start again.");
     const v = vault(this.hub);
     const items = this.hub.db.conn.query<{ n: number }, []>("SELECT count(*) AS n FROM vault_items").get()?.n ?? 0;
