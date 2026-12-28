@@ -27,9 +27,11 @@ import { type BranchPrError, PR_ACTIONS, PR_LOOKUP_GIVE_UP_MS, PR_LOOKUP_TIMEOUT
 import { taskPrLines, taskPrSkippedLines } from "fleetd/hub/tasks/render";
 import { prRefused } from "fleetd/hub/train/events";
 import { hostOf, parsePrUrl } from "fleetd/shared/git_host";
+import { RUNNER_ID } from "fleetd/shared/sandbox";
 import { addJob, failure, type Job, numberOf, outsideJob, type Run, type Service, type Tx } from "../area.ts";
 import { wakeLead } from "../leads/lead_wakes.ts";
 import { retryAtOf } from "../jobs.ts";
+import { computersAt } from "../plugs.ts";
 import { projectGet, repos } from "../projects/store.ts";
 import { READY_JOB } from "../train/ready.ts";
 import { rememberWriter } from "../train/records.ts";
@@ -109,6 +111,9 @@ async function checkoutOf(tx: Tx, task: Task): Promise<Pending["checkout"]> {
     if (!found || !same(found.project, r)) return null;
     checkout = found.repo.checkout;
   }
+  // After machine removal the bot keeps its history under RUNNER_ID. Without a
+  // provider of computers there is no checkout there to ask for an origin.
+  if (checkout.machineId === RUNNER_ID && !computersAt.filled()) return null;
   const project = await projectGet(tx, checkout);
   return project ? { machineId: checkout.machineId, cwd: project.workspaceRoot } : null;
 }

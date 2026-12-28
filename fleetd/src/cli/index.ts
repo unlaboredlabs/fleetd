@@ -149,7 +149,7 @@ async function longRunning(command: string, rest: string[]): Promise<number | un
 }
 
 /** Runs `argv` (without the binary's name) and returns the exit code. */
-export async function main(argv: string[]): Promise<number> {
+export async function main(argv: string[], usage = usageText): Promise<number> {
   keepRunningBinary();
   const [command, sub] = argv;
   const rest = argv.slice(1);
@@ -202,7 +202,7 @@ export async function main(argv: string[]): Promise<number> {
       case "help":
       case "--help":
       case "-h":
-        process.stdout.write(usageText());
+        process.stdout.write(usage());
         return 0;
       case "pair":
         return emit(await (await import("./pair.ts")).pairCommand(rest));
@@ -224,10 +224,10 @@ export async function main(argv: string[]): Promise<number> {
       case "hub":
         if (sub === "key") return emit((await import("./hub_key.ts")).hubKey(argv.slice(2)));
         if (sub === "stop" || sub === "restart") return await (await import("./workspace.ts")).serviceCommand(sub, argv.slice(2));
-        process.stderr.write(`fleetd: unknown workspace command '${sub ?? ""}'\n\n${usageText()}`);
+        process.stderr.write(`fleetd: unknown workspace command '${sub ?? ""}'\n\n${usage()}`);
         return 2;
       default:
-        process.stderr.write(`fleetd: unknown command '${command}'\n\n${usageText()}`);
+        process.stderr.write(`fleetd: unknown command '${command}'\n\n${usage()}`);
         return 2;
     }
   } catch (error) {
