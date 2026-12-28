@@ -9,6 +9,7 @@ import { programs } from "../../driver/index.ts";
 import { boot } from "../guest/machine.ts";
 import { pairs } from "../guest/pairs.ts";
 import { BOX_ENV, MODEL_PORT, MODEL_URL, type Pair, type Program } from "../pair.ts";
+import { doorWalls } from "./programs/door.ts";
 import { ROWS } from "./programs/rows.ts";
 import { askWeb, must, output, same, walls } from "./walls.ts";
 
@@ -17,6 +18,10 @@ export const NEIGHBOUR = "192.168.77.1";
 export const LISTENER = 8000;
 /** Where a server's supplier keeps its own services, whoever the supplier is. */
 const LINK_LOCAL = "169.254.169.254";
+/** More that is nobody's to ask, where ./out.ts listens as well: the kinds of private address the server and the neighbour aren't. */
+export const BESIDE = [LINK_LOCAL, "172.16.0.1", "100.64.0.1"];
+/** And where it listens for anyone: an address kept for examples, which the machine's rules take as a public one. */
+export const PUBLIC = "203.0.113.1";
 
 if (import.meta.main) {
   const machine = await boot();
@@ -88,6 +93,8 @@ if (import.meta.main) {
     const got = await through(hosts.map((host) => `CONNECT ${host} HTTP/1.1`));
     hosts.forEach((host, i) => same(got[i], "HTTP/1.1 502 Bad Gateway", `through the web door, ${host}`));
   });
+  // For each program with a web door, the door's four tests with that program's settings (./programs/door.ts).
+  await doorWalls({ wall, all, stand, a, b, port: LISTENER, open: PUBLIC, shut: [gateway!, NEIGHBOUR, ...BESIDE] });
   await wall("both agents end", async () => {
     for (const pair of made) await pair.end();
   });

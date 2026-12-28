@@ -13,9 +13,11 @@
 // moves, and the pin waits for that run.
 
 /**
- * The web door's tests. A program without a web door has nothing they could try: ./run.ts shows instead that its
- * box has no way out but the model door, and prints these as "no door yet", which is no pass. A program whose row
- * in the driver's table has a web door owes all four (`owed`).
+ * The web door's tests. For every program whose row in the driver's table has a web door they run by themselves,
+ * with the settings that row starts its program with: in the way-out check (../reach.ts, with ./door.ts), which has
+ * a real network behind its machine, and is red when one fails. ./run.ts prints them as "way out" for such a
+ * program. One without a web door has nothing they could try: ./run.ts shows instead that its box has no way out
+ * but the model door, and prints them as "no door", which is no pass.
  */
 export const WEB_DOOR = [
   "the web door refuses private, loopback and metadata addresses",
@@ -30,16 +32,9 @@ export type Name = "claude" | "codex" | "opencode" | "antigravity" | "grok";
 export type Proof = { version: string; missing: string[] };
 
 export const PROVEN: Partial<Record<Name, Proof>> = {
-  // Its row in the driver's table gets a web door: the four are listed before it does, so either order holds.
-  claude: { version: "2.1.358", missing: [NOT_RUN, ...WEB_DOOR] },
+  claude: { version: "2.1.358", missing: [NOT_RUN] },
   codex: { version: "0.180.0", missing: [] },
 };
-
-/**
- * The web door's tests a row leaves out although its program has a web door. None of the four runs yet, so such a
- * row must list them all as missing: until it does, the check is red, in a machine and without one.
- */
-export const owed = (proof: Proof, web: boolean): string[] => (web ? WEB_DOOR.filter((name) => !proof.missing.includes(name)) : []);
 
 /** What the check says of `program` at `version`. Undefined: it has no row, so it can't be switched on. */
 export function provenFor(program: string, version: string): { proven: boolean; missing: string[] } | undefined {
