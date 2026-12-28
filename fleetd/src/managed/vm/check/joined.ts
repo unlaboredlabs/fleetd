@@ -12,17 +12,17 @@ import type { Begun, Program, Ran, Target } from "../../../shared/managed/machin
 import { encode, Reader } from "../../../shared/managed/wire.ts";
 import { sessionFileAt } from "../../../shared/session_copy.ts";
 import { linked } from "../guest/link.ts";
-import { HOME_IN_BOX, workInBox } from "../pair.ts";
+import { FLEETD_IN_BOX, HOME_IN_BOX, workInBox } from "../pair.ts";
 import { COMMAND } from "./program.ts";
 import { service } from "./service.ts";
 import { must, same } from "./walls.ts";
 
-const until = async (ms: number, what: string, there: () => boolean) => {
+export const until = async (ms: number, what: string, there: () => boolean) => {
   for (const end = Date.now() + ms; !there(); await Bun.sleep(20)) must(Date.now() < end, `not within ${ms} ms: ${what}`);
 };
 
 /** A channel's lines, one at a time; undefined once it has ended. */
-function lines(channel: Duplex): () => Promise<string | undefined> {
+export function lines(channel: Duplex): () => Promise<string | undefined> {
   const got: string[] = [];
   let text = "";
   let over = false;
@@ -41,7 +41,7 @@ function lines(channel: Duplex): () => Promise<string | undefined> {
 }
 
 /** The service's side of a driver's link: the conversation is kept, and a command goes to the keeper and comes back. */
-function driven(channel: Duplex, keeper: FakeKeeper, saw: { conversation: Buffer; asked: string[] }): void {
+export function driven(channel: Duplex, keeper: FakeKeeper, saw: { conversation: Buffer; asked: string[] }): void {
   const end = linked(channel);
   const reader = new Reader(serviceward);
   const send = (message: Driverward, data?: Uint8Array) => void end.send(encode(message, data));
@@ -181,6 +181,11 @@ export async function joined(stream: Duplex): Promise<void> {
     const tool = `const to = require("node:net").connect(process.env.HOME + "/.fleetd/node/node.sock"); to.write("a tool"); to.pipe(process.stdout);`;
     const told = (await s.talk({ ...a, to: "guest" }, `${JSON.stringify({ argv: ["bun", "-e", tool] })}\n`)).split("\n");
     same([JSON.parse(told[0]!) as Ran, told[1]], [{ code: 0, err: "" }, `${JSON.stringify({ ...a, to: "node" })} heard a tool`], "a tool in the command box reaching the service");
+
+    // fleetd's own tools, started as an agent's coding program starts them: the tool server answers from the box.
+    const hello = { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "check", version: "1" } } };
+    const [served, answered] = (await s.talk({ ...a, to: "guest" }, `${JSON.stringify({ argv: [FLEETD_IN_BOX, "agent-mcp", "--role", "worker"] })}\n${JSON.stringify(hello)}\n`)).split("\n");
+    same([(JSON.parse(served!) as Ran).code, (JSON.parse(answered!) as { result: { serverInfo: { name: string } } }).result.serverInfo.name], [0, "fleetd"], "fleetd's tool server in the command box");
 
     // An agent whose program still waits for its driver's link, which never comes, ends all the same.
     await s.ask({ ask: "make", ...w, program: "stand-in", disk: "disk-w" });
