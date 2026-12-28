@@ -3,7 +3,7 @@
 // `machine` filter, `role` filter, and 7d / 30d comparisons for both `time_breakdown` and `time_insights`.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { performance } from "node:perf_hooks";
-import type { Area, Caller } from "../../src/area.ts";
+import type { Area, Caller, Run } from "../../src/area.ts";
 import { connect, type Db } from "../../src/db.ts";
 import type { Instance } from "../../src/instance.ts";
 import { BOT_HOURS_KIND, botHours, maybeFoldDay } from "../../src/status/time/hours.ts";
@@ -11,7 +11,8 @@ import { MAX_ROWS } from "fleetd/hub/time/stats";
 import { keptPaths, timeBreakdown, timeInsights } from "../../src/status/time/reads.ts";
 import { lockWriter, write } from "../../src/status/time/store.ts";
 import { type Bucket, buildExtras, buildInsights, type DetailSpanRow } from "../../src/status/time/summary.ts";
-import { database, instance, type TestDb, team } from "../harness.ts";
+import { each, everyBot } from "../../src/seeing.ts";
+import { database, instance, type TestDb, team, whole } from "../harness.ts";
 
 const DAY = 86_400_000;
 const HOUR = 3_600_000;
@@ -35,7 +36,7 @@ beforeAll(async () => {
   db = await database();
   service = connect(db.pooledUrl, { max: 6, prepare: true });
   // Only the job that builds the summaries runs here.
-  const status: Area = { name: "status", jobs: { [BOT_HOURS_KIND]: (run) => botHours(run) } };
+  const status: Area = { name: "status", jobs: each(everyBot("a summary is of every bot's work"), { [BOT_HOURS_KIND]: (run: Run) => botHours(run) }) };
   one = await instance(db, "one", { areas: [status], clock: { now: () => NOW } });
 });
 
@@ -67,7 +68,7 @@ async function measure<T>(teamId: string, fn: (tx: Parameters<Parameters<Db["tra
   const queries: { sql?: string; args?: unknown[]; strings?: TemplateStringsArray; vals?: unknown[] }[] = [];
   const t0 = performance.now();
   let out!: T;
-  await service.transaction(teamId, async (tx) => {
+  await whole(service, teamId, async (tx) => {
     const wrapped = new Proxy(tx, {
       apply(target, thisArg, argArray) {
         queries.push({ strings: argArray[0] as TemplateStringsArray, vals: argArray.slice(1) });
@@ -89,7 +90,7 @@ async function measure<T>(teamId: string, fn: (tx: Parameters<Parameters<Db["tra
   const wallMs = performance.now() - t0;
 
   let rowsRead = 0;
-  await service.transaction(teamId, async (tx) => {
+  await whole(service, teamId, async (tx) => {
     for (const q of queries) {
       let res: unknown;
       if (q.strings && q.vals) {
@@ -111,7 +112,7 @@ test("hour and finished-day summaries give the same answers as the spans across 
   const id = await team(db, "summary-parity");
   const baseDay = Math.floor(NOW / DAY) * DAY; // today 00:00 UTC
 
-  await service.transaction(id, async (tx) => {
+  await whole(service, id, async (tx) => {
     await lockWriter(tx);
     let seq = 0;
     const add = async (
@@ -226,7 +227,7 @@ test("hour and finished-day summaries give the same answers as the spans across 
   // Capture reference answers from the spans, before any summary is folded.
   const before = new Map<string, unknown>();
   for (const q of queries) {
-    before.set(q.name, await service.transaction(id, q.run));
+    before.set(q.name, await whole(service, id, q.run));
   }
 
   // Fold all finished hours and finished UTC days through the real `status.bot_hours` job (1 hour per run).
@@ -243,12 +244,12 @@ test("hour and finished-day summaries give the same answers as the spans across 
 
   // Every query gives the same answer from the summaries.
   for (const q of queries) {
-    const after = await service.transaction(id, q.run);
+    const after = await whole(service, id, q.run);
     expect(after, q.name).toEqual(before.get(q.name));
   }
 
   // A late write into a folded UTC day invalidates that day, and the answer stays exact.
-  await service.transaction(id, async (tx) => {
+  await whole(service, id, async (tx) => {
     await lockWriter(tx);
     await write(tx, {
       src: "n:devbox-1",
@@ -262,10 +263,10 @@ test("hour and finished-day summaries give the same answers as the spans across 
       label: "late-cmd",
     });
   });
-  const dirtyBreakdown = await service.transaction(id, queries[0]!.run);
+  const dirtyBreakdown = await whole(service, id, queries[0]!.run);
   // Reset summaries to compare against the spans after the late write
   await db.admin`update time_hours set summary_version = null, project_version = null where team_id = ${id}::uuid`;
-  const rawAfterLate = await service.transaction(id, queries[0]!.run);
+  const rawAfterLate = await whole(service, id, queries[0]!.run);
   expect(dirtyBreakdown).toEqual(rawAfterLate);
 
   // Also verify batched `keptOrderPaths` reuses cached running-order paths in 1 staleness check instead of N
@@ -423,7 +424,7 @@ async function seedBusyWorkspace(teamId: string, oldSpans: number, recentSpans: 
             as v(m text, p text, h bigint, data jsonb, extras jsonb, insights jsonb, span_n int, cmd_n int, lead_cmd_n int)`;
         }
       });
-      if (d < curDay) await service.transaction(teamId, (tx) => maybeFoldDay(tx, d));
+      if (d < curDay) await whole(service, teamId, (tx) => maybeFoldDay(tx, d));
     };
     for (let i = 0; i < days.length; i += 6) await Promise.all(days.slice(i, i + 6).map(foldOneDay));
     await db.admin`analyze time_hours, time_project_hours, time_days, time_project_days`;
@@ -492,7 +493,7 @@ test("quiet 23:00 UTC hour day folds after midnight, idle days emit no live time
     const id = await team(db, "quiet-hour-23");
     const dayStart = Math.floor(NOW / DAY) * DAY - 3 * DAY;
     const dayNum = Math.floor(dayStart / DAY);
-    await service.transaction(id, async (tx) => {
+    await whole(service, id, async (tx) => {
       await lockWriter(tx);
       for (let h = 0; h < 23; h++) {
         const t = dayStart + h * HOUR + 5_000;
@@ -511,7 +512,7 @@ test("quiet 23:00 UTC hour day folds after midnight, idle days emit no live time
     const runBotHoursAt = async (nowMs: number) => {
       for (let i = 0; i < 40; i++) {
         let ran = false;
-        await service.transaction(id, async (tx) => {
+        await whole(service, id, async (tx) => {
           const before = await tx`select 1 from jobs where kind = 'status.bot_hours'`;
           await botHours({ tx, clock: { now: () => nowMs } } as Parameters<typeof botHours>[0]);
           const after = await tx`select 1 from jobs where kind = 'status.bot_hours'`;
@@ -537,7 +538,7 @@ test("quiet 23:00 UTC hour day folds after midnight, idle days emit no live time
   {
     const id = await team(db, "idle-days");
     const day0 = Math.floor(NOW / DAY) * DAY;
-    await service.transaction(id, async (tx) => {
+    await whole(service, id, async (tx) => {
       await lockWriter(tx);
       for (let d = 2; d <= 28; d += 2) {
         const t = day0 - d * DAY + 10 * HOUR;
@@ -559,12 +560,12 @@ test("quiet 23:00 UTC hour day folds after midnight, idle days emit no live time
     const untilAligned = day0;
     const sinceAligned = day0 - 30 * DAY;
     const args = { scope: { kind: "fleet" } as const, since: iso(sinceAligned), until: iso(untilAligned) };
-    const raw = await service.transaction(id, (tx) => timeInsights(tx, caller, args, untilAligned));
+    const raw = await whole(service, id, (tx) => timeInsights(tx, caller, args, untilAligned));
 
     // Fold all 14 active days.
     for (let i = 0; i < 40; i++) {
       let more = false;
-      await service.transaction(id, async (tx) => {
+      await whole(service, id, async (tx) => {
         await botHours({ tx, clock: { now: () => NOW } } as Parameters<typeof botHours>[0]);
         const jobs = await tx`delete from jobs where kind = 'status.bot_hours' returning 1`;
         more = jobs.length > 0;
@@ -574,7 +575,7 @@ test("quiet 23:00 UTC hour day folds after midnight, idle days emit no live time
     expect(await db.admin`select day from time_days where team_id = ${id}::uuid and data is not null`).toHaveLength(14);
 
     const liveQueries: string[] = [];
-    const fast = await service.transaction(id, (tx) => {
+    const fast = await whole(service, id, (tx) => {
       const observed = new Proxy(tx, {
         get(target, prop) {
           if (prop === "unsafe") {
@@ -598,7 +599,7 @@ test("quiet 23:00 UTC hour day folds after midnight, idle days emit no live time
   {
     const id = await team(db, "compare-interior");
     const day0 = Math.floor(NOW / DAY) * DAY;
-    await service.transaction(id, async (tx) => {
+    await whole(service, id, async (tx) => {
       await lockWriter(tx);
       // Compare period (days -14..-7): th-target has dropped interior n=2 (2 x 5s = 10s) on day -10 and kept n=1 (1s) on day -9.
       const d10 = day0 - 10 * DAY + 3 * HOUR;
@@ -637,17 +638,17 @@ test("quiet 23:00 UTC hour day folds after midnight, idle days emit no live time
       until: iso(day0),
       compare: { since: iso(day0 - 14 * DAY), until: iso(day0 - 7 * DAY) },
     };
-    const raw = await service.transaction(id, (tx) => timeInsights(tx, caller, args, NOW));
+    const raw = await whole(service, id, (tx) => timeInsights(tx, caller, args, NOW));
     for (let i = 0; i < 20; i++) {
       let more = false;
-      await service.transaction(id, async (tx) => {
+      await whole(service, id, async (tx) => {
         await botHours({ tx, clock: { now: () => NOW } } as Parameters<typeof botHours>[0]);
         const jobs = await tx`delete from jobs where kind = 'status.bot_hours' returning 1`;
         more = jobs.length > 0;
       });
       if (!more) break;
     }
-    const fast = await service.transaction(id, (tx) => timeInsights(tx, caller, args, NOW));
+    const fast = await whole(service, id, (tx) => timeInsights(tx, caller, args, NOW));
     expect(fast).toEqual(raw);
     expect(fast.insights[0]).toMatchObject({
       rule: "repeat_no_change",
@@ -678,13 +679,13 @@ test("quiet 23:00 UTC hour day folds after midnight, idle days emit no live time
       values (${id}::uuid, ${Math.floor(hStart / HOUR)}::bigint, 8193)`;
 
     const args = { scope: { kind: "lead", projectRef: { machineId: "devbox-1", projectId: "bot-1" } } as const, since: iso(day0 - 3 * DAY), until: iso(day0) };
-    const raw = await service.transaction(id, (tx) => timeInsights(tx, caller, args, NOW));
+    const raw = await whole(service, id, (tx) => timeInsights(tx, caller, args, NOW));
     expect(raw.insights).toHaveLength(1);
 
     let rounds = 0;
     for (; rounds < 10; rounds++) {
       let more = false;
-      await service.transaction(id, async (tx) => {
+      await whole(service, id, async (tx) => {
         await botHours({ tx, clock: { now: () => NOW } } as Parameters<typeof botHours>[0]);
         const jobs = await tx`delete from jobs where kind = 'status.bot_hours' returning 1`;
         more = jobs.length > 0;
@@ -695,7 +696,7 @@ test("quiet 23:00 UTC hour day folds after midnight, idle days emit no live time
     const [row] = await db.admin<{ lead_cmd_n: number; insights: unknown }[]>`
       select lead_cmd_n, insights from time_project_hours where team_id = ${id}::uuid`;
     expect(row).toEqual({ lead_cmd_n: 4, insights: false });
-    const fast = await service.transaction(id, (tx) => timeInsights(tx, caller, args, NOW));
+    const fast = await whole(service, id, (tx) => timeInsights(tx, caller, args, NOW));
     expect(fast).toEqual(raw);
     expect(fast.insights).toHaveLength(1);
   }

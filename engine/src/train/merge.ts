@@ -69,7 +69,7 @@ import {
   type Workflows,
 } from "fleetd/hub/train/next_rules";
 import { goneText } from "fleetd/hub/train/other_ci";
-import { HEAD_STATES, isDraft, READY_TO_MERGE, WAIT_HOLD, WAIT_LANDING, WAIT_MERGE, WAIT_PERSON, WAIT_RULES, WAIT_UNSTARTED } from "fleetd/hub/train/states";
+import { HEAD_STATES, isDraft, READY_TO_MERGE, WAIT_FIXING, WAIT_HOLD, WAIT_LANDING, WAIT_MERGE, WAIT_PERSON, WAIT_RULES, WAIT_UNSTARTED } from "fleetd/hub/train/states";
 import { NEXT_LABEL, TRAIN_CONTEXT } from "fleetd/hub/train/text";
 import { ToolError } from "fleetd/shared/errors";
 import { addJob, append, outsideJob, perInstance, type Service, type Tx } from "../area.ts";
@@ -372,7 +372,7 @@ async function finishMerged(at: At, change: Change, sha: string, batchPr?: numbe
     return { ...rest, state: "merged", mergedSha: sha.toLowerCase(), ...(hand !== undefined ? { byHand: true } : {}) };
   });
   if (!merged) return;
-  await at.tx`delete from train_waits where change_id = ${merged.changeId} and kind in (${REFUSED_WAIT}, ${ALONE_WAIT}, ${MERGE_RETRY_WAIT}, ${LABEL_TOLD_WAIT}, ${RUNNERS_WAIT}, ${WAIT_MERGE}, ${WAIT_LANDING}, ${WAIT_RULES}, ${WAIT_HOLD})`;
+  await at.tx`delete from train_waits where change_id = ${merged.changeId} and kind in (${REFUSED_WAIT}, ${ALONE_WAIT}, ${MERGE_RETRY_WAIT}, ${LABEL_TOLD_WAIT}, ${RUNNERS_WAIT}, ${WAIT_MERGE}, ${WAIT_LANDING}, ${WAIT_RULES}, ${WAIT_HOLD}, ${WAIT_FIXING})`;
   const noCi = await at.tx<{ state: string }[]>`delete from train_waits where change_id = ${merged.changeId} and kind = ${NO_CI_WAIT} returning state`;
   await reruns.forget(at.tx, merged.changeId);
   const data: Record<string, unknown> = { changeId: merged.changeId, workstreamId: merged.workstreamId, repo: merged.repo, prNumber: merged.prNumber, mergedSha: merged.mergedSha };

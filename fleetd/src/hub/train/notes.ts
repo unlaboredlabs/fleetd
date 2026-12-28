@@ -43,9 +43,12 @@ export const GOT_HOLD = "got the `hold` label";
 /** The reviews' note on a Change its findings block (reviews/service.rs `BLOCKED`). */
 export const BLOCKED_PREFIX = "waiting for a new head: ";
 
-/** Whether a Change in review is back with its writer for what was found, by the reviews or by people on its host. */
+/** A Change held until people's reviews of it are read, on a host that may not hold a merge for them itself. */
+export const peopleUnread = (repo: string) => `${peopleHold(repo)}not read yet`;
+
+/** Whether a Change in review is back with its writer for what was found, by the reviews or by people on its host; one whose people's reviews aren't read yet has nothing to fix. */
 export const beingFixed = (c: Change): boolean =>
-  c.state === "reviewing" && (c.lastError?.startsWith(BLOCKED_PREFIX) === true || c.lastError?.startsWith(peopleHold(c.repo)) === true);
+  c.state === "reviewing" && c.lastError !== peopleUnread(c.repo) && (c.lastError?.startsWith(BLOCKED_PREFIX) === true || c.lastError?.startsWith(peopleHold(c.repo)) === true);
 
 /** A Change in `ci_failed` because its CI timed out, not because a check went red. */
 export const timedOut = (change: Change) => change.state === "ci_failed" && (change.lastError?.startsWith(CI_TIMED_OUT) ?? false);

@@ -8,22 +8,27 @@
 // them. A PR stacked on a writer's open PR gets that PR in its `after` by itself (`stack`); one based on a branch that
 // landed goes into that branch's base (restack.ts).
 import { prUrl } from "../../shared/git_host.ts";
-import type { Change, ChangeState } from "../../shared/contracts.ts";
+import type { Change, ChangeState, ProjectRef } from "../../shared/contracts.ts";
+import { parseMs } from "../store/time.ts";
+import { TaskRecords } from "../tasks/records.ts";
 import { prNote } from "./events.ts";
 import { type CheckRun, GhError, jobOf, NEXT_LABEL, type Pull, workflowRun } from "./github.ts";
 import { hostApi, supported } from "./host_api.ts";
 import { rerunsJobs } from "./host_rules.ts";
 import { askAgain } from "./rerun.ts";
 import { waitsForLimit } from "./budget.ts";
-import { HEAD_STATES, QUEUED_STATES } from "./records.ts";
+import { HEAD_STATES, QUEUED_STATES, WAIT_FIXING } from "./records.ts";
 import { errorText } from "./records.ts";
 import type { Train } from "./service.ts";
+import { inConflict, writerReason } from "./stranded.ts";
 import {
+  adrift,
   asksGitHub,
   type BatchSkip,
   batchSkipped,
   type Gate,
   gatedName,
+  type InHand,
   jobChecks,
   jobFiles,
   LABEL_ABOUT,
@@ -32,6 +37,7 @@ import {
   type Labelled,
   loopsBackVia,
   mergeAfter,
+  needsHand,
   noRerun,
   type Reran,
   RERUN_BACKOFF_MS,
@@ -322,6 +328,27 @@ export async function upstream(t: Train, url: string): Promise<Waiting | undefin
   const n = p.number;
   const latest = t.records.latestFor(repo, n);
   return upstreamOf(repo, n, latest, asksGitHub(latest) ? await upstreamPull(t, url, repo, n) : undefined);
+}
+
+/** The same as an agent of the bot `r` that waits on somebody else's PR hears of it: failed only once nobody works on it (`adrift`). */
+export async function upstreamForOthers(t: Train, r: ProjectRef, url: string): Promise<Waiting | undefined> {
+  const waiting = await upstream(t, url);
+  const p = t.parsePr(url);
+  if (!waiting || !p) return waiting;
+  const latest = t.records.latestFor(p.repo.toLowerCase(), p.number);
+  return adrift(latest, waiting, needsHand(latest, waiting) ? inHand(t, r, url, latest) : {}, t.nowMs());
+}
+
+/** Who is behind the PR: its writer, as a push or a new agent for it may have changed that, and its order. */
+function inHand(t: Train, r: ProjectRef, url: string, latest: Change | undefined): InHand {
+  const id = latest ? t.withWriter(latest).taskId : t.host.prTask?.(r, url);
+  const task = id === undefined ? undefined : TaskRecords.get(t.records.db.conn, id)?.task;
+  const order = latest?.workstreamId ?? task?.workstreamId;
+  const orderClosed = order !== undefined && t.host.workstream(order)?.open === false;
+  const fixingMs = latest && t.records.wait(latest.changeId, WAIT_FIXING)?.sinceMs;
+  if (!task) return { orderClosed, fixingMs };
+  if (!writerReason(t.records, { projectRef: task.projectRef, prUrl: url }, task, t.nowMs(), latest !== undefined && inConflict(t.records, latest))) return { working: true };
+  return { orderClosed, fixingMs, ended: { state: task.state, atMs: parseMs(task.endedAt ?? "") ?? 0 } };
 }
 
 /** The task that wrote the PR, as its newest Change on the train has it. */
