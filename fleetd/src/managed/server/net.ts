@@ -17,7 +17,7 @@
 // the program looks at its machines, so there is no moment between two rules. A tap is walled from the moment it
 // exists until it is removed, and hears nothing back before it is in the list.
 import { existsSync, writeFileSync } from "node:fs";
-import type { VmStart } from "./vms.ts";
+import type { VmStart } from "../vm/hypervisor.ts";
 
 export type Net = NonNullable<VmStart["net"]>;
 

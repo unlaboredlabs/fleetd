@@ -225,11 +225,12 @@ export function pairs(machine: Machine): Pairs {
 
       // Mount points that lie in the agent's own folders: its working folder below each home, the program's
       // shared folders in the command box's home, and the program's own places in the shared /tmp.
-      const below = work.slice(HOME_IN_BOX.length + 1);
+      // Every folder on the way to one is the box's user's as well, so a program makes its other folders beside it.
       for (const home of [files.private, files.home]) {
-        for (let at = join(home, below); at !== home; at = dirname(at)) folder(at, 0o755, BOX_USER);
+        for (const below of [work.slice(HOME_IN_BOX.length + 1), ...program.shares]) {
+          for (let at = join(home, below); at !== home; at = dirname(at)) folder(at, 0o755, BOX_USER);
+        }
       }
-      for (const share of program.shares) for (const home of [files.private, files.home]) folder(join(home, share), 0o755, BOX_USER);
       program.own.forEach((path, i) => {
         folder(join(files.tmp, path.slice(5)), 0o755, BOX_USER);
         folder(`${mount}/own/${i}`, 0o700, BOX_USER);
