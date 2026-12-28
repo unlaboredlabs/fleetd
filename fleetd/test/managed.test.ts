@@ -393,6 +393,7 @@ describe("the files", () => {
     { ours: { "/work/d": "a file" }, theirs: { "/work/d/x": "2" }, stands: { ...start, "/work/d/x": "2" } },
     { ours: { "/work/d/y": "2" }, theirs: { "/work/d": null }, stands: {} },
     { ours: { "/work/d/y": "2" }, theirs: { "/work/d": "a file" }, stands: { "/work/d": "a file" } },
+    { ours: { "/work/d/y": "2" }, theirs: { "/work/d": null, "/work/d/b": "2" }, stands: { "/work/d/b": "2" } },
     { ours: { "/work/d/a": null }, theirs: { "/work/d/a": "2" }, stands: { ...start, "/work/d/a": "2" } },
     { ours: { "/work/d": null, "/work/d/a": "3" }, theirs: { "/work/d/x": "2" }, stands: { "/work/d/a": "3", "/work/d/b": "1", "/work/d/x": "2" } },
   ];
@@ -426,6 +427,25 @@ describe("the files", () => {
       }
     });
   }
+
+  test("what both sides made the same isn't refused, but our next change there is until the place's was seen", () => {
+    for (const made of [null, "2"]) {
+      const { disk, record, place, keeper } = pair();
+      keeper.edit({ "/work/a": "1" });
+      join(keeper, place);
+      place.change("/work/a", made);
+      // Its lot is lost, so our side makes both of its changes without it.
+      join(keeper, place, once("lot", "drop"));
+      keeper.gate();
+      keeper.edit({ "/work/a": made });
+      expect(record.refused.size).toBe(0);
+      keeper.edit({ "/work/a": "3" });
+      expect([...record.refused.values()]).toEqual([["/work/a"]]);
+      join(keeper, place);
+      keeper.gate();
+      expect([disk.text("/work/a"), record.text("/work/a")]).toEqual([made ?? undefined, made ?? undefined]);
+    }
+  });
 
   test("a lot's entries are applied in their order: a folder gone, then a file in it", () => {
     const { disk, place, keeper } = pair();

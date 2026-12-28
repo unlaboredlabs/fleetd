@@ -353,9 +353,15 @@ export class FakePlace {
         if (what === "again") return m.last ? this.#answer(m) : undefined;
         const changes = what === "take" ? this.#aside.add({ message: m, data }) : undefined;
         if (!changes) return;
-        const now = (path: string) => ({ path, kind: disk.files.has(path) ? ("file" as const) : [...disk.files.keys()].some((f) => under(f, [path])) ? ("dir" as const) : ("gone" as const) });
+        // A folder that went and was made again counts as gone: the lot that says so removes what the record has in it.
+        const now = (path: string) => ({ path, kind: disk.files.has(path) ? ("file" as const) : ("gone" as const) });
         const own = [...disk.unsent.keys(), ...[...disk.changed].filter(([, no]) => no > m.seen).map(([path]) => path)].map(now);
-        const refused = [...changes].filter(([path, data]) => own.some((o) => meets(o, { path, kind: data ? "file" : "gone" }))).map(([path]) => path);
+        const already = (path: string, data: Uint8Array | null | "same") => {
+          if (data === null) return ![...disk.files.keys()].some((f) => under(f, [path]));
+          const here = disk.files.get(path);
+          return data !== "same" && !!here && Buffer.compare(data, here) === 0;
+        };
+        const refused = [...changes].filter(([path, data]) => !already(path, data) && own.some((o) => meets(o, { path, kind: data ? "file" : "gone" }))).map(([path]) => path);
         for (const path of refused) changes.delete(path);
         if (m.after === 0) disk.files.clear();
         apply(disk.files, changes);

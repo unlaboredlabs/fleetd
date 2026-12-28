@@ -16,7 +16,9 @@
 // read, and the agent is told. What our side passes on is what stands. A place decides only one thing: it refuses a
 // path where it has a change that the lot's sender hadn't seen. That whole path as it is there, a folder with all that
 // is in it, then belongs to its next lot, though nothing else changed: what the change alone says can be less than what
-// stayed there, and both sides have to end the same.
+// stayed there, and both sides have to end the same. A path that both made the same isn't refused, but the place still
+// has a change there that the sender hadn't seen, and refuses the next one made without it. A folder that went there
+// and was made again counts as removed.
 import { BadMessage, LIMITS, list, oneOf, record, whole, yes } from "./wire.ts";
 
 /** Who owns the files. The computer does from the saved `begin` of an operation there until its end is saved with
