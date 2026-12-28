@@ -335,6 +335,8 @@ export function identityText(spec: Pick<AcpSpec, "model" | "agent" | "opencode">
 export const COMPACT = "/compact";
 /** The prompt a turn a mid-turn compaction ended goes on with, as the same run. */
 export const CARRY_ON = "fleetd compacted your conversation to save context. Carry on with the task from where you left off; if it is already done, end your turn.";
+/** The first agy whose ACP server compacts at the size it is given (AGY_CLI_AUTO_COMPACT_OVERRIDE). */
+const COMPACTS_ITSELF = "1.5.32";
 /** How often agy may refuse a run's `/compact` (it refuses one while the turn waits on a permission's answer) before
  * that run tries no other. */
 const COMPACT_REFUSALS = 3;
@@ -397,9 +399,9 @@ export class AcpDriver {
   #stderrTail = "";
   #runStderr = "";
   #startError: string | undefined;
-  /** The context agy last told (`usage_update`'s `used`) is past the role's size (`spec.compactAt`): fleetd compacts
-   * it at the turn's next call, else before the next turn's prompt. agy alone compacts a Gemini conversation only
-   * near 540k, whatever AGY_CLI_AUTO_COMPACT_OVERRIDE says (`agy acp` never reads it). */
+  /** The context agy last told (`usage_update`'s `used`) is past the role's size (`spec.compactAt`): fleetd
+   * compacts it at the turn's next call, else before the next turn's prompt. Never for an agy that does by itself
+   * (COMPACTS_ITSELF), as a `/compact` beside its own would summarize its fresh summary again. */
   #over = false;
   /** A `/compact` fleetd sent for run `runId`: `then` goes as that run's prompt once the compaction and the run's
    * prompt it ended (`running` until it answers) have both answered (`done`), so the run goes on as one. */
@@ -1219,7 +1221,7 @@ export class AcpDriver {
         // A woken turn has no prompt whose answer ends it: a step that tells its usage with no call open is its last,
         // and it ends once agy goes quiet (`quiet`). A call that follows, as agy may send a step's usage first, undoes it.
         if (this.#woken !== undefined && this.#woken === runId && ![...this.#tools.values()].some((t) => t.runId === runId)) this.#wokeDone = true;
-        if (this.spec.compactAt !== undefined && typeof u.used === "number") this.#over = u.used >= this.spec.compactAt;
+        if (this.spec.compactAt !== undefined && typeof u.used === "number" && !Bun.semver.satisfies(this.#version, `>=${COMPACTS_ITSELF}`)) this.#over = u.used >= this.spec.compactAt;
         return;
       }
     }
