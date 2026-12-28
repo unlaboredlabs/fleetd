@@ -3,7 +3,7 @@ import { answerLine, LeadRelay } from "fleetd/box/lead";
 import { Masker } from "fleetd/box/mask";
 import type { LeadCallFrame } from "fleetd/hub/lead_calls/types";
 import { prKey } from "fleetd/hub/reviews/verdict_input";
-import { handle } from "../../node_modules/fleetd/fleetd/src/cli/agent_mcp/index.ts";
+import { handle } from "../../../fleetd/src/cli/agent_mcp/index.ts";
 import type { Instance } from "../../src/instance.ts";
 import { answer } from "../../src/leads/calls.ts";
 import { runOf, saveRun, wait, type Run } from "../../src/train/plan.ts";

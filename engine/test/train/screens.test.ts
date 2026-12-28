@@ -171,7 +171,7 @@ test(
     expect(row.queue?.reason).toContain("screen check failed twice");
     expect(row.review.state).toBe("changes_requested");
     expect(row.checks?.passed).toBe(1);
-    const { openGroup } = await import(`${import.meta.dir}/../../node_modules/fleetd/app/desktop/src/renderer/screens/prs/listModel.ts`);
+    const { openGroup } = await import(`${import.meta.dir}/../../../app/desktop/src/renderer/screens/prs/listModel.ts`);
     expect(openGroup(row)).toBe("look");
     expect(openGroup(pending)).toBe("look");
     expect(pending.council?.lanes[0]?.verdict).toBe("reviewing");

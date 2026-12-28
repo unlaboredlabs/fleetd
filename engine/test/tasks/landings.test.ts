@@ -11,8 +11,8 @@ import type { Claim, ProjectAddOutput, WorkClaimOutput } from "fleetd/contracts"
 import type { Frame } from "fleetd/fakes/node";
 import { CAP_GIT_HOSTS, CAP_REPOS, type CmdCheck } from "fleetd/shared/node_link";
 import type { RepoFacts, SessionCall } from "fleetd/shared/sessions";
-import { runCmdCheck } from "../../node_modules/fleetd/fleetd/src/node/cmd/index.ts";
-import { inspect as inspectFolder } from "../../node_modules/fleetd/fleetd/src/node/repos/index.ts";
+import { runCmdCheck } from "../../../fleetd/src/node/cmd/index.ts";
+import { inspect as inspectFolder } from "../../../fleetd/src/node/repos/index.ts";
 import type { Instance } from "../../src/instance.ts";
 import { access, type HostClient } from "../../src/hosts/index.ts";
 import { scopeOf } from "../../src/projects/store.ts";

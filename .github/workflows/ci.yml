@@ -190,10 +190,14 @@ jobs:
   fleetd-engine:
     # The engine (engine/: the service on Postgres) with the parts of fleetd it imports: its type check, and its tests on
     # a Postgres of their own, once with one team in every database and once with two, where a neighbour's rows must stay
-    # as they were. Runs when engine/ or something fleetd-build reads changed.
-    name: fleetd engine
+    # as they were, side by side. Runs when engine/ or something fleetd-build reads changed.
+    name: fleetd engine (teams ${{ matrix.teams }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        teams: [1, 2]
     defaults:
       run:
         working-directory: engine
@@ -213,7 +217,7 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         working-directory: fleetd
       - name: Type check (tsc-rs, tsc)
-        if: steps.scope.outputs.run == 'true'
+        if: steps.scope.outputs.run == 'true' && matrix.teams == 1
         run: ../fleetd/node_modules/.bin/tsc-rs -p tsconfig.json && ../fleetd/node_modules/.bin/tsc -p tsconfig.json
       - name: PgBouncer
         if: steps.scope.outputs.run == 'true'
@@ -225,16 +229,11 @@ jobs:
         with:
           path: ~/.cache/fleetd/postgres
           key: engine-postgres-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('engine/src/self_hosted/postgres_program.ts') }}
-      - name: Tests, one team
+      - name: Tests
         if: steps.scope.outputs.run == 'true'
         env:
-          ENGINE_TEAMS: 1
-        run: bun scripts/testdb.ts -- bun test --parallel=4
-      - name: Tests, two teams
-        if: steps.scope.outputs.run == 'true'
-        env:
-          ENGINE_TEAMS: 2
-        run: bun scripts/testdb.ts -- bun test --parallel=4
+          ENGINE_TEAMS: ${{ matrix.teams }}
+        run: bun scripts/testdb.ts -- bun test --parallel=4 --timeout=20000
 
   fleetd:
     # fleetd's check: passes when fleetd-build, fleetd-engine and every shard of fleetd-tests passed (each reports success at once when

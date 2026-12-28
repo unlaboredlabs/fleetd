@@ -4,20 +4,20 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ProjectRef, ProjectSummary, Task } from "fleetd/contracts";
-import { publish } from "../../node_modules/fleetd/fleetd/src/hub/artifacts/index.ts";
-import { chat } from "../../node_modules/fleetd/fleetd/src/hub/chat/index.ts";
-import { answer } from "../../node_modules/fleetd/fleetd/src/hub/checklist/calls.ts";
-import { claim } from "../../node_modules/fleetd/fleetd/src/hub/intake/attachments.ts";
-import type { LeadCall, LeadCaller } from "../../node_modules/fleetd/fleetd/src/hub/leads/seams.ts";
-import { people } from "../../node_modules/fleetd/fleetd/src/hub/people/store.ts";
-import { answer as purchaseCall } from "../../node_modules/fleetd/fleetd/src/hub/project_lead/purchases.ts";
-import { store } from "../../node_modules/fleetd/fleetd/src/hub/store/hub_store.ts";
-import { TaskRecords } from "../../node_modules/fleetd/fleetd/src/hub/tasks/records.ts";
-import { loadOrCreateBoxKey, publicKeyOf, seal } from "../../node_modules/fleetd/fleetd/src/shared/sealed_box.ts";
-import { AT, type Opened, type Place } from "../../node_modules/fleetd/fleetd/test/transfer-kit.ts";
+import { publish } from "../../../fleetd/src/hub/artifacts/index.ts";
+import { chat } from "../../../fleetd/src/hub/chat/index.ts";
+import { answer } from "../../../fleetd/src/hub/checklist/calls.ts";
+import { claim } from "../../../fleetd/src/hub/intake/attachments.ts";
+import type { LeadCall, LeadCaller } from "../../../fleetd/src/hub/leads/seams.ts";
+import { people } from "../../../fleetd/src/hub/people/store.ts";
+import { answer as purchaseCall } from "../../../fleetd/src/hub/project_lead/purchases.ts";
+import { store } from "../../../fleetd/src/hub/store/hub_store.ts";
+import { TaskRecords } from "../../../fleetd/src/hub/tasks/records.ts";
+import { loadOrCreateBoxKey, publicKeyOf, seal } from "../../../fleetd/src/shared/sealed_box.ts";
+import { AT, type Opened, type Place } from "../../../fleetd/test/transfer-kit.ts";
 
-export { AT, exportOf, importInto, open, type Opened, PASS, place, type Place, rewritten, textOf } from "../../node_modules/fleetd/fleetd/test/transfer-kit.ts";
-export { loadOrCreateBoxKey, openSealed } from "../../node_modules/fleetd/fleetd/src/shared/sealed_box.ts";
+export { AT, exportOf, importInto, open, type Opened, PASS, place, type Place, rewritten, textOf } from "../../../fleetd/test/transfer-kit.ts";
+export { loadOrCreateBoxKey, openSealed } from "../../../fleetd/src/shared/sealed_box.ts";
 
 export const M = "devbox";
 export const PROJECT: ProjectRef = { machineId: M, projectId: "p1" };

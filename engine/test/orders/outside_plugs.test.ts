@@ -4,7 +4,7 @@ import { expect, test } from "bun:test";
 import type * as Plugs from "../../src/plugs.ts";
 
 test("outside-agent plugs default to no connections before the host service fills them", async () => {
-  const file = "../../node_modules/fleetd/engine/src/plugs.ts?unfilled";
+  const file = "../../src/plugs.ts?unfilled";
   const plugs = (await import(file)) as typeof Plugs;
   const unused = {} as never;
   const ref = { machineId: "m1", projectId: "p1" };

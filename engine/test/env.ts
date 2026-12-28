@@ -6,6 +6,7 @@ export function testEnv(scope: "child" | "runner" = "child"): Record<string, str
   if (scope === "runner") names.push(
     "HOME", "XDG_CACHE_HOME", "CI", "BUN_TEST_WORKER_ID", "TEST_DATABASE_URL", "TEST_PGBOUNCER",
     "ENGINE_TEAMS",
+    "TEST_LIMITED_BOT", // test/harness.ts `EXTRA_LIMITED_BOT`
   );
   for (const name of names) {
     const value = process.env[name];

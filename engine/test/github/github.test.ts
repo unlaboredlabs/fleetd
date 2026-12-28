@@ -11,7 +11,7 @@ import type { GithubAppGetOutput, GithubAppTestOutput, GithubConnectOutput, Gith
 import { openSealed, publicKeyOf } from "fleetd/shared/sealed_box_core";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
 import type { SessionCall } from "fleetd/shared/sessions";
-import { GIT_TOKEN_ENV, withGithubTokens } from "../../node_modules/fleetd/fleetd/src/node/repos/github.ts";
+import { GIT_TOKEN_ENV, withGithubTokens } from "../../../fleetd/src/node/repos/github.ts";
 import { type Deps, installationToken, reaches } from "../../src/github/app.ts";
 import { cut } from "../../src/github/handed.ts";
 import { appFrom, githubArea } from "../../src/github/area.ts";

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import type { MachineEvent, SessionCall, SessionSummary, SteerReceipt } from "fleetd/shared/sessions";
-import { NodeStore } from "../../node_modules/fleetd/fleetd/src/node/sessions/store.ts";
+import { NodeStore } from "../../../fleetd/src/node/sessions/store.ts";
 import type { Instance } from "../../src/instance.ts";
 import { executors, REPLAY_MAX } from "../../src/tasks/executor/index.ts";
 import * as store from "../../src/tasks/executor/store.ts";

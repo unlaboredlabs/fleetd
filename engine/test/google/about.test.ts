@@ -7,7 +7,7 @@ import type { HumanRequest, McpServer, ThreadSummary, ToolPreview } from "fleetd
 import { LOOK_UP_MS } from "fleetd/hub/approvals/permissions";
 import { composio as client, composioUser, GOOGLE_SCOPES } from "fleetd/hub/google/composio";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
-import { askSheet, googleAsk } from "../../node_modules/fleetd/app/desktop/src/shared/googleAsk.ts";
+import { askSheet, googleAsk } from "../../../app/desktop/src/shared/googleAsk.ts";
 import type { Job, Tx } from "../../src/area.ts";
 import { area as chat } from "../../src/chat/area.ts";
 import { PROMPT_JOB, promptJob } from "../../src/chat/prompts.ts";

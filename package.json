@@ -257,6 +257,7 @@
     "./hub/mcp_servers/rules": "./fleetd/src/hub/mcp_servers/rules.ts",
     "./hub/memory/hold_rules": "./fleetd/src/hub/memory/hold_rules.ts",
     "./hub/memory/import_rules": "./fleetd/src/hub/memory/import_rules.ts",
+    "./hub/memory/render": "./fleetd/src/hub/memory/render.ts",
     "./hub/memory/redact": "./fleetd/src/hub/memory/redact.ts",
     "./hub/memory/refresh_rules": "./fleetd/src/hub/memory/refresh_rules.ts",
     "./hub/memory/target": "./fleetd/src/hub/memory/target.ts",

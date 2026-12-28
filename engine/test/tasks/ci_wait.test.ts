@@ -201,7 +201,7 @@ test("a linked machine's task waits on a run: refused outside its project's repo
   expect(line).toBe("CI you waited on (wait_ci) finished: https://github.com/acme/shop/actions/runs/42 (ci) ended failure: 2 of 5 jobs failed: rust, bun.");
   expect(sent).toEqual([]);
   expect((await taskOf(t.id))?.pending).toBe(line);
-  await as(t.id, tx => follower(clock, two.service).apply(tx, { type: "thread.completed", at: AT, machineId: "devbox", threadId: "th-1", summary: "Done", seq: 100 }));
+  await two.service.db.transaction(t.id, (tx) => follower(clock, two.service).apply(tx, { type: "thread.completed", at: AT, machineId: "devbox", threadId: "th-1", summary: "Done", seq: 100 }));
   await db.admin`update machine_links set live_link = link_id, live_since_ms = ${NOW} where team_id = ${t.id} and machine_id = 'devbox'`;
   await starts(two.service).retry(t.id);
   expect((await taskOf(t.id))?.data).toMatchObject({ state: "running" });

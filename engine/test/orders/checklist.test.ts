@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import type { ChecklistGetOutput, ChecklistRemoveOutput, ProjectRef, TodoItem } from "fleetd/contracts";
 import * as rules from "fleetd/hub/checklist/list";
-import { effectsOf } from "../../node_modules/fleetd/app/desktop/src/renderer/src/data/effects.ts";
+import { effectsOf } from "../../../app/desktop/src/renderer/src/data/effects.ts";
 import { type Instance } from "../../src/instance.ts";
 import { factoryStatus } from "../../src/orders/bridge.ts";
 import { checklistCall, digestFor, read } from "../../src/orders/checklist.ts";

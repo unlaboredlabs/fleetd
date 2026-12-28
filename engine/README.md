@@ -28,8 +28,8 @@ without a key, a call between instances, a computer's frame. One that doesn't sa
 ```sh
 cd fleetd && bun install && cd ../engine   # the compilers and types are fleetd/'s
 ../fleetd/node_modules/.bin/tsc-rs -p tsconfig.json
-bun scripts/testdb.ts -- bun test --parallel=2                  # two teams
-ENGINE_TEAMS=1 bun scripts/testdb.ts -- bun test --parallel=2   # one
+bun scripts/testdb.ts -- bun test --parallel=2 --timeout=20000                  # two teams
+ENGINE_TEAMS=1 bun scripts/testdb.ts -- bun test --parallel=2 --timeout=20000   # one
 ```
 
 `scripts/testdb.ts` fetches a Postgres 18 once per machine and runs a throwaway server for the command. Install

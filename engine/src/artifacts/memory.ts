@@ -33,8 +33,7 @@ import type {
   RememberedItem,
 } from "fleetd/contracts";
 import { redact } from "fleetd/hub/memory/redact";
-// The fleetd package doesn't export its memory renderer.
-import { renderMemory } from "../../node_modules/fleetd/fleetd/src/hub/memory/render.ts";
+import { renderMemory } from "fleetd/hub/memory/render";
 import { isoMs } from "fleetd/hub/store/time";
 import type { Clock } from "fleetd/shared/clock";
 import { ToolError } from "fleetd/shared/errors";
