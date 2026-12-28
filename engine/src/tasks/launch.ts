@@ -40,6 +40,7 @@ import { taskMemory } from "../artifacts/memory.ts";
 import { deliverAtLaunch } from "../github/index.ts";
 import { prompts } from "../leads/prompts.ts";
 import { requireOrderAccount } from "../leads/requester.ts";
+import { worksIn } from "../leads/runs_on.ts";
 import { homeOnly, outsideHome } from "../machines/own.ts";
 import { machineLink } from "../link/rows.ts";
 import { lacking as nodeLacks } from "../machines/node_requires.ts";
@@ -114,9 +115,9 @@ const same = (a: ProjectRef, b: ProjectRef) => a.machineId === b.machineId && a.
 /**
  * The node checkout a task works in: its repo's when that is one of the project's others, else the project's own
  * directory. `home`: for one the board placed on fleetd's computers, the checkout on its bot's computer its work is
- * bound to.
+ * bound to. `path`: its folder, where that isn't the project's.
  */
-async function checkoutOf(tx: Tx, task: Task): Promise<{ checkout: ProjectRef; repo?: string; home?: ProjectRef }> {
+async function checkoutOf(tx: Tx, task: Task): Promise<{ checkout: ProjectRef; path?: string; repo?: string; home?: ProjectRef }> {
   const r = task.projectRef;
   const found = task.repoId === undefined ? undefined : await repos.get(tx, task.repoId);
   if (task.repoId !== undefined && (!found || !same(found.project, r))) throw new StartError(false, `its repo ${task.repoId} was removed from the bot`);
@@ -126,7 +127,7 @@ async function checkoutOf(tx: Tx, task: Task): Promise<{ checkout: ProjectRef; r
   // `hosted` machine under its checkout's id, as a node runs it: its bot's, or its other repo's. Its box clones that
   // checkout's GitHub repo, and the order's token goes to it there.
   if (await spilled(tx, task)) return { checkout: { machineId: RUNNER_ID, projectId: home.projectId }, ...repo, home };
-  return { checkout: home, ...repo };
+  return { ...(task.placement === "hosted" ? { checkout: home } : await worksIn(tx, r, home)), ...repo };
 }
 
 /** Whether the task's held slot is on fleetd's computers while its bot lives on a computer of the team's, only where
@@ -202,14 +203,14 @@ async function launchTask(service: Service, team: string, task: Task, holder: st
   const reviewChoices = task.kind === "review" && !task.screens ? await servedModels(service, team, { checked: true }) : undefined;
   const got = await timed("reads", () => db.transaction(team, async (tx) => {
     // Its worktree, branch and setup are its repo's: the work runs in the repo's checkout.
-    const { checkout, repo, home } = await checkoutOf(tx, task);
+    const { checkout, path, repo, home } = await checkoutOf(tx, task);
     if (await outsideHome(tx, r, checkout.machineId)) throw new Waits(homeOnly(r));
     if (task.placement === "hosted" && checkout.machineId !== RUNNER_ID) throw new Waits("Waiting for a slot on fleetd's computers.");
     const project = await projectGet(tx, r);
     if (!project) throw gone(r);
     // A spilled agent's checkout is in a box of the `hosted` machine: no bot of that machine's.
     const spill = home !== undefined;
-    const at = same(checkout, r) || spill ? project : await projectGet(tx, checkout);
+    const at = same(checkout, r) || spill ? project : path !== undefined ? { workspaceRoot: path } : await projectGet(tx, checkout);
     if (!at) throw gone(checkout);
     const m = checkout.machineId;
     const order = await workstreamGet(tx, task.workstreamId);

@@ -14,7 +14,7 @@ import { homeOnly, ownMachinesOnly } from "../machines/own.ts";
 import { cantRunAgents, ownRunners } from "../machines/own_runners.ts";
 import { providedLimits, providedOn } from "../plugs.ts";
 import { pickOf } from "../plugs/tasks.ts";
-import { keptHistory } from "./kept_history.ts";
+import { keepsHistory } from "./kept_history.ts";
 import { connectModel, ownNoModel } from "./no_model.ts";
 
 async function computersReadyWith(tx: Tx, nowMs: number, provided: boolean): Promise<boolean> {
@@ -100,7 +100,7 @@ export async function placeLead(tx: Tx, nowMs: number, opts: PlaceOptions = {}):
  * lead's setup there says to update that computer and starts nothing (./folders.ts).
  */
 export async function placesFor(tx: Tx, nowMs: number, r: ProjectRef, opts: PlaceOptions = {}): Promise<string[]> {
-  const able = (await keptHistory(tx, r)) ? await eligiblePlaces(tx, nowMs, { ...opts, requireCaps: [...(opts.requireCaps ?? []), CAP_GIT_HISTORY] }) : [];
+  const able = (await keepsHistory(tx, r)) ? await eligiblePlaces(tx, nowMs, { ...opts, requireCaps: [...(opts.requireCaps ?? []), CAP_GIT_HISTORY] }) : [];
   return able.length > 0 ? able : await eligiblePlaces(tx, nowMs, opts);
 }
 

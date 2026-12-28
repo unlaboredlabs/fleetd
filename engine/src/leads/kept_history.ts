@@ -26,3 +26,12 @@ export async function hasGitHubRepo(tx: Tx, r: ProjectRef): Promise<boolean> {
 /** The Git history kept for a bot (./history.ts), which whatever computer it runs on next has to put back; none for one
  * on GitHub, cloned from there. */
 export const keptHistory = async (tx: Tx, r: ProjectRef): Promise<StoredHistory | undefined> => ((await hasGitHubRepo(tx, r)) ? undefined : await historyGet(tx, r.projectId));
+
+/** Whether a Git history is kept for the bot or for a repo with no host added to it. */
+export const keepsHistory = async (tx: Tx, r: ProjectRef): Promise<boolean> => {
+  if (await keptHistory(tx, r)) return true;
+  for (const { repoKey, checkout } of await repos.of(tx, r)) {
+    if (repoKey === undefined && checkout.projectId !== r.projectId && (await historyGet(tx, checkout.projectId))) return true;
+  }
+  return false;
+};

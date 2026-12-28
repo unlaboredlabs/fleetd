@@ -9,7 +9,7 @@ import { awayRemotes } from "fleetd/shared/history_copy";
 import { CAP_FOLDER_COPY, CAP_GIT_HISTORY } from "fleetd/shared/node_link";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
 import { byKey, type Call, failure, perInstance, type Tx } from "../area.ts";
-import { heldFolder, pullFolder } from "../leads/folders.ts";
+import { earlierFolders, heldFolder, pullFolder } from "../leads/folders.ts";
 import { pullHistory, worksOn } from "../leads/history.ts";
 import { machineLink } from "../link/area.ts";
 import { repos } from "../projects/store.ts";
@@ -38,8 +38,8 @@ type Bot = {
   title: string;
   seen: boolean;
   /** Its own folder there, when it is a repo with no host or none known: `repo` once the workspace knew it as one,
-   * `before` when the bot works elsewhere since. */
-  folder?: { repo: boolean; before: boolean; path?: string };
+   * `before` when the bot works elsewhere since, `earlier` those it took the place of there. */
+  folder?: { repo: boolean; before: boolean; path?: string; earlier: string[] };
   /** Whose history it is, in words: a repo added to a bot is named. */
   history: string;
   /** The folders there of its repos with a host. */
@@ -49,19 +49,20 @@ type Link = { linked: boolean; capabilities: readonly string[] } | undefined;
 
 type Row = {
   machine_id: string; project_id: string; title: string | null; root: string | null;
-  owner_machine: string | null; owner_project: string | null; owner_title: string | null; repo: string | null;
+  owner_machine: string | null; owner_project: string | null; owner_title: string | null; repo: string | null; repo_key: string | null;
 };
 
 /** Every folder of a bot on `m`, a repo added to a bot with the bot it is of (`owner_*`). None of a bot being deleted. */
 const onIt = (tx: Tx, m: string) => tx<Row[]>`
   select p.machine_id, p.project_id, p.data ->> 'title' as title,
     case when p.machine_id = ${m} then p.data ->> 'workspaceRoot' else c.workspace_root end as root,
-    r.machine_id as owner_machine, r.project_id as owner_project, r.name as repo,
+    r.machine_id as owner_machine, r.project_id as owner_project, r.name as repo, r.repo_key,
     (select o.data ->> 'title' from projects o where o.machine_id = r.machine_id and o.project_id = r.project_id) as owner_title
   from projects p
   left join leads l on l.machine_id = p.machine_id and l.project_id = p.project_id
-  left join project_checkouts c on c.bot_machine_id = p.machine_id and c.bot_project_id = p.project_id and c.run_machine_id = ${m} and c.repo_name = ''
   left join repos r on r.checkout_machine_id = p.machine_id and r.checkout_project_id = p.project_id and not (r.machine_id = p.machine_id and r.project_id = p.project_id)
+  left join project_checkouts c on c.run_machine_id = ${m} and ((c.bot_machine_id = p.machine_id and c.bot_project_id = p.project_id and c.repo_name = '')
+    or (c.bot_machine_id = r.machine_id and c.bot_project_id = r.project_id and c.repo_name = r.name))
   where (p.machine_id = ${m} or c.run_machine_id is not null or l.thread_machine = ${m})
     and not exists (select 1 from project_erases e where (e.machine_id = p.machine_id and e.project_id = p.project_id) or (e.machine_id = r.machine_id and e.project_id = r.project_id))
   order by p.data ->> 'title', p.project_id`;
@@ -85,8 +86,11 @@ async function there(tx: Tx, caller: Call["caller"], m: string): Promise<{ bots:
     const { row, ref } = x;
     const list = await repos.of(tx, ref);
     const own = list.find((r) => r.checkout.projectId === ref.projectId);
-    const extras = await tx<{ repo_name: string; workspace_root: string }[]>`select repo_name, workspace_root from project_checkouts
-      where bot_machine_id = ${ref.machineId} and bot_project_id = ${ref.projectId} and run_machine_id = ${m} and repo_name <> ''`;
+    const added = own === undefined && row.repo !== null;
+    // One of its added repos on no host is a folder of its own here.
+    const extras = await tx<{ workspace_root: string }[]>`select workspace_root from project_checkouts c
+      where bot_machine_id = ${ref.machineId} and bot_project_id = ${ref.projectId} and run_machine_id = ${m} and repo_name <> ''
+        and not exists (select 1 from repos r where r.machine_id = c.bot_machine_id and r.project_id = c.bot_project_id and r.name = c.repo_name and r.repo_key is null)`;
     const hosted = [
       ...(own?.repoKey && row.root ? [row.root] : []),
       ...list.flatMap((r) => (r !== own && r.repoKey && r.checkout.machineId === m && r.path ? [r.path] : [])),
@@ -98,7 +102,7 @@ async function there(tx: Tx, caller: Call["caller"], m: string): Promise<{ bots:
       seen: seen(x),
       history: row.repo ? `the Git history of its repo ${row.repo}` : "its Git history",
       hosted,
-      ...(own?.repoKey ? {} : { folder: { repo: own !== undefined, before: !(await worksOn(tx, ref, m)), ...(row.root ? { path: row.root } : {}) } }),
+      ...(own?.repoKey || (added && row.repo_key) ? {} : { folder: { repo: own !== undefined || added, before: !(await worksOn(tx, ref, m)), ...(row.root ? { path: row.root } : {}), earlier: await earlierFolders(tx, ref.projectId, m) } }),
     });
   }
   return { bots, link: await machineLink(tx, m), looked: new Set(rows.map((x) => keyOf(x.row))) };
@@ -111,6 +115,14 @@ const reason = (error: unknown): string => {
 };
 
 const counts = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : what === "stash" ? "es" : "s"}`;
+
+/** The folder `earlier`, whose place `path` took on `m` (../leads/folders.ts `putBack`), in words: nothing of it is copied,
+ * whatever is in it. Undefined only once the person deleted it. */
+async function stillThere(call: Omit<Call, "tx">, m: string, path: string, earlier: string, until: number): Promise<string | undefined> {
+  const out = await within(LINKED.git(call.service, call.team, m, path, ["-c", "alias.there=!LC_ALL=C ls -d --", "there", earlier]), Math.max(0, Math.min(COUNT_MS, until - Date.now()))).catch(() => undefined);
+  if (out && out.code !== 0 && out.out.includes("No such file or directory")) return undefined;
+  return `its earlier folder ${earlier} isn't copied: delete it once nothing in it is needed`;
+}
 
 /** What the repo in `path` on `m` has that may not be on its host, in words; undefined when nothing. */
 async function unpushed(call: Omit<Call, "tx">, m: string, path: string, until: number): Promise<string | undefined> {
@@ -164,7 +176,7 @@ async function keep(call: Omit<Call, "tx">, m: string, { ref, folder, history }:
   if (folder.before || (again && !pulled.moved)) return { ...left, moved: pulled.moved };
   try {
     if (!link.capabilities.includes(CAP_FOLDER_COPY)) throw new Error(`fleetd on ${m} is too old for that: update it first`);
-    await pullFolder(service, team, ref, m, await service.db.transaction(team, (tx) => heldFolder(tx, ref.projectId, m)));
+    await pullFolder(service, team, ref, m, await service.db.transaction(team, (tx) => heldFolder(tx, ref.projectId, m)), true);
   } catch (error) {
     return { moved: pulled.moved, files: true, why: `its files as they are now couldn't be copied: ${reason(error)}` };
   }
@@ -195,13 +207,14 @@ export async function bring(call: Omit<Call, "tx">, m: string): Promise<Brought>
       });
       joined.set(key, copying);
       void copying.finally(() => joined.get(key) === copying && joined.delete(key)).catch(() => {});
-      const [kept, ...hosted] = await Promise.all([
+      const [kept, ...others] = await Promise.all([
         within(copying, until - Date.now()),
         ...bot.hosted.map((path) => (link?.linked ? unpushed(call, m, path, until) : `whether everything in ${path} is on the repo's host couldn't be checked: ${m} is offline`)),
+        ...(bot.folder?.earlier ?? []).map((earlier) => stillThere(call, m, bot.folder?.path ?? earlier, earlier, until)),
       ]);
       if (kept?.moved) moved = true;
       if (kept && !kept.files) copied.add(key);
-      const whys = [kept ? kept.why : `its files and Git history are still being copied: ${LATER}`, ...hosted].filter((why) => why !== undefined);
+      const whys = [kept ? kept.why : `its files and Git history are still being copied: ${LATER}`, ...others].filter((why) => why !== undefined);
       if (whys.length > 0) told.set(key, whys);
       else told.delete(key);
       return whys;

@@ -91,7 +91,7 @@ import { decide as decideSignedOut, isSignedOut as signedOutEnd } from "./signed
 import { climbProfile } from "./ladder.ts";
 import { answerLater } from "./helpers.ts";
 import { openHelpers, reviewContinues } from "./message_wake.ts";
-import { change } from "./slots.ts";
+import { change, countsOn } from "./slots.ts";
 import { steers } from "./steers.ts";
 import { noteRun } from "../projects/connection_follow.ts";
 import { servedBy } from "../projects/connections.ts";
@@ -237,9 +237,7 @@ async function onEvent(tx: Tx, clock: Clock, event: HubEvent, service?: Service)
   if (await onTaskEvent(tx, clock, task, thread, event, service) === "earlier") return;
   // The slot follows the thread, whatever the task made of the event.
   const freed = await change(tx, clock, (board) => {
-    // The board knows a thread where its task's claim is: its bot's machine, also for an agent that spilled onto
-    // fleetd's computers.
-    const was = board.observe(task.projectRef.machineId, thread.threadId, event.type === "thread.started", {
+    const was = board.observe(countsOn(task, thread.machineId), thread.threadId, event.type === "thread.started", {
       holder: task.taskId, projectRef: task.projectRef, priority: task.kind === "review" ? "review" : "work",
     });
     return [was, was];

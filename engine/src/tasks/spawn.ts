@@ -50,6 +50,7 @@ import { refusal as githubRefusal } from "../github/sessions.ts";
 import { hasFolderCopy } from "../leads/folders.ts";
 import { keepSpawn } from "../leads/once.ts";
 import { orderSender, requireOrderAccount } from "../leads/requester.ts";
+import { worksIn } from "../leads/runs_on.ts";
 import { orderAssignment } from "../orders/workstreams.ts";
 import { providedOn } from "../plugs.ts";
 import { heldNow, hostedRefusal, spawnedInLine, stoppedFor } from "../plugs/tasks.ts";
@@ -304,7 +305,7 @@ async function refusals(tx: Tx, clock: Clock, r: ProjectRef, input: SpawnInput, 
   const legacy = input.spawnKey && await legacySpawn(tx, clock, r, input, { repo, profile, chips });
   if (legacy) return legacy;
   if (!ws.startedBy && sender !== undefined) {
-    const machineId = input.placement === "hosted" ? RUNNER_ID : repo?.checkout.machineId ?? r.machineId;
+    const machineId = input.placement === "hosted" ? RUNNER_ID : (await worksIn(tx, r, repo?.checkout ?? r)).checkout.machineId;
     await requireOrderAccount(tx, ws, sender, { machineId, profile });
   }
   // The team's board, held from here to the insert: the next spawn counts this one's task and finds its work.
