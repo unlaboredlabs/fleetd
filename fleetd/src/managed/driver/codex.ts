@@ -25,10 +25,9 @@ function codexApp(options: Start, _attachments: string, modelUrl: string): Progr
         }
       },
       results(body: any) {
-        const ids: string[] = [];
+        // A steer can follow one or more results before the next request.
         const input = body?.input;
-        if (Array.isArray(input)) for (let i = input.length - 1; i >= 0 && output(input[i]); i--) ids.push(input[i].call_id);
-        return ids;
+        return Array.isArray(input) ? input.filter(output).map(item => item.call_id) : [];
       },
       recorded: (line: any) => output(line.payload) ? [line.payload.call_id] : [],
     }),

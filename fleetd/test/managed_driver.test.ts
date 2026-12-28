@@ -192,7 +192,7 @@ async function fixture(kind: Kind, service = new Service(), auth: "key" | "accou
     const code = await ended.promise;
     return { code, output };
   };
-  const request = (body: object, key = local) => fetch("http://localhost/model?a=1", {
+  const request = (body: object, key: string = local) => fetch("http://localhost/model?a=1", {
     unix: doors.model, method: "POST", headers: apiKey ? { "x-api-key": key } : { authorization: `Bearer ${key}`, "anthropic-beta": "account" }, body: JSON.stringify(body),
   });
   return { service, dir, upstream, argv, events, client, request, seen, send, command, native, program, closeShell: () => closeShell() };
@@ -242,12 +242,13 @@ for (const kind of ["claude", "codex"] as const) {
     const result = kind === "claude"
       ? { message: { content: [{ type: "tool_result", tool_use_id: "call" }] } }
       : { payload: { type: "function_call_output", call_id: "call" } };
-    const body = kind === "claude" ? { messages: [result.message] } : { input: [result.payload] };
+    const body = kind === "claude" ? { messages: [result.message] } : { input: [result.payload, { type: "message", role: "user", content: "follow-up" }] };
     expect((await f.request(body, "another-start")).status).toBe(403);
     expect(service.order).not.toContain("gate");
     const pending = f.request(body);
     service.hold = true;
     await Bun.sleep(25);
+    expect(service.through).toBeUndefined();
     expect(service.order).not.toContain("model");
     appendFileSync(f.native, JSON.stringify(result) + "\n");
     await until(() => !!service.through);
@@ -263,6 +264,11 @@ for (const kind of ["claude", "codex"] as const) {
     service.place.running(service.place.ran[0]!).exit(0);
     service.end!();
     expect((await shell).code).toBe(0);
+    if (kind === "claude") {
+      const background = await f.request({ messages: [{ role: "user", content: "title" }] });
+      expect(background.status).toBe(200);
+      await background.body?.cancel();
+    }
     await f.upstream.stop(true);
     await expect(stream.read()).rejects.toThrow();
     expect((await f.request(body)).status).toBe(409);
@@ -281,7 +287,7 @@ for (const kind of ["claude", "codex"] as const) {
     await until(() => resumed.seen().includes("verify"));
     expect(resumed.seen()).toContain("One command ended");
     expect(service.place.ran).toHaveLength(1);
-    expect(service.order.filter(m => m === "model")).toHaveLength(1);
+    expect(service.order.filter(m => m === "model")).toHaveLength(kind === "claude" ? 2 : 1);
   }, 15000);
 
   test(`${kind}: steering leaves a command alone, stop waits for its saved end before interrupting`, async () => {
@@ -425,3 +431,39 @@ test("signed-out Claude starts without an invented key and the door lets no requ
   expect((await f.request({})).status).toBe(403);
   expect(f.service.order).not.toContain("model");
 });
+
+test("a missing tool result still prevents a checkpoint when Codex reports a failed turn", async () => {
+  const f = await fixture("codex");
+  f.send("hold");
+  await until(() => f.seen().includes("hold"));
+  const body = { input: [{ type: "function_call_output", call_id: "missing" }] };
+  expect((await f.request(body)).status).toBe(502);
+  f.send("failure", "boundary");
+  await until(() => f.events.some(e => e.RunEnded?.outcome.Failed));
+  expect(f.service.order).not.toContain("talk");
+}, 15000);
+
+test("Codex keeps the same turn through a steer and a queued withdrawal", async () => {
+  const f = await fixture("codex");
+  f.send("hold");
+  await until(() => f.seen().includes("hold"));
+  f.send("hold steer", "boundary");
+  await until(() => f.events.some(e => e.RunEnded?.outcome.Superseded));
+  f.client.send({ Send: { run_id: "queued", mode: "plain", text: "waiting" } });
+  f.client.send({ Withdraw: { run_id: "queued" } });
+  await until(() => f.events.some(e => e.RunEnded?.run_id === "queued"));
+  expect(f.service.order).not.toContain("turn ended");
+  f.send("finish", "boundary");
+  await until(() => f.service.order.includes("turn ended"));
+  expect(f.service.order.filter(e => e === "turn ended")).toHaveLength(1);
+}, 15000);
+
+test("a multi-file patch fails as a whole when its second path is refused", async () => {
+  const f = await fixture("codex");
+  f.send("hold patch");
+  await until(() => f.seen().includes("hold patch"));
+  f.service.refused.push("/work/b");
+  expect((await f.request({ input: [] })).status).toBe(409);
+  await until(() => f.events.some(e => e.Item?.id === "patch"));
+  expect(f.events.find(e => e.Item?.id === "patch")!.Item.status).toBe("failed");
+}, 15000);

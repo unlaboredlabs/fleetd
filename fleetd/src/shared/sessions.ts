@@ -942,7 +942,7 @@ export type ToolClass =
 export type ItemKind =
   /** `background`: the command is still running. `waitForExit`: the host is keeping a wake for it like a Monitor. */
   | { type: "command"; command: string; timeoutMs?: number; output?: string; outputOmitted?: boolean; exitCode?: number; background?: boolean; waitForExit?: true }
-  | { type: "file_change"; toolName: string; path: string }
+  | { type: "file_change"; toolName: string; path: string; paths?: string[] }
   | { type: "tool"; toolName: string; input: unknown; output?: string; outputOmitted?: boolean; class?: ToolClass }
   | { type: "permission"; requestId: string; toolName: string; summary: string; decision?: PermissionDecision }
   | { type: "compaction"; trigger: string; preTokens?: number; postTokens?: number }

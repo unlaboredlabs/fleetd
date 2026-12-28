@@ -32,7 +32,8 @@ export class ProgramHost {
   #commands = Promise.resolve();
   #gone = false;
   #tools = 0;
-  #request?: { key: number | bigint; actions: number };
+  #active?: string;
+  readonly #requests = new Map<number | bigint, number>();
   #edits: Extract<RunnerEvent, { Item: unknown }>[] = [];
   #queue = Promise.resolve();
 
@@ -113,7 +114,11 @@ export class ProgramHost {
         this.#edits.push(e);
         return;
       }
-      if ("RunEnded" in e) {
+      if ("RunStarted" in e) this.#active = e.RunStarted.run_id;
+      // A steer takes over an existing turn. A queued send can be withdrawn without ever starting.
+      if ("RunEnded" in e && e.RunEnded.run_id === this.#active &&
+        !(typeof e.RunEnded.outcome === "object" && "Superseded" in e.RunEnded.outcome)) {
+        this.#active = undefined;
         // A crash leaves the previous checkpoint and the work since it for recovery. Never commit
         // the program's unfinished answer as a completed conversation.
         if (e.RunEnded.exited) {
@@ -135,7 +140,10 @@ export class ProgramHost {
 
   #mark(refused: string[]) {
     for (const e of this.#edits) {
-      if (e.Item.kind.type === "file_change" && (refused.includes("/") || under(resolve(this.options.start.cwd, e.Item.kind.path), refused))) e.Item.status = "failed";
+      const { kind } = e.Item;
+      if (kind.type !== "file_change") continue;
+      const paths = kind.paths ?? [kind.path];
+      if (refused.includes("/") || paths.some(path => under(resolve(this.options.start.cwd, path), refused))) e.Item.status = "failed";
     }
   }
 
@@ -177,10 +185,12 @@ export class ProgramHost {
       // stream broke halfway through. A fresh process gets that work in its recovery notice.
       const key = Bun.hash(JSON.stringify(body?.messages ?? body?.input ?? body ?? null));
       const actions = this.#ops.commands + this.#tools;
-      if (this.#request?.key === key && this.#request.actions !== actions) return false;
+      // A background request (e.g. for a session title) can intervene before a retry.
+      const prior = this.#requests.get(key);
+      if (prior !== undefined && prior !== actions) return false;
       if (this.#warning && !JSON.stringify(body ?? null).includes(JSON.stringify(this.#warning).slice(1, -1))) return false;
       if (!await this.#checkpoint(body)) return false;
-      this.#request = { key, actions };
+      this.#requests.set(key, actions);
       return true;
     });
     return allowed && !this.#gone && !this.#ops.stopping && epoch === this.#ops.epoch;

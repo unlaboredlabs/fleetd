@@ -29,6 +29,7 @@ export function jsonLines(log: Log) {
 
 class LineLog implements Conversation {
   #size = 0;
+  readonly #wanted = new Set<string>();
   #hash = hash(new Uint8Array());
 
   constructor(
@@ -77,14 +78,16 @@ class LineLog implements Conversation {
 
   async snapshot(request: unknown) {
     // The program may still be flushing its most recent tool results. Never checkpoint a partial line.
-    const wanted = new Set(this.log.results(request));
-    const deadline = Date.now() + 5000;
+    // A failed request can be followed by a failed turn. Its end must still require the missing results.
+    for (const id of this.log.results(request)) this.#wanted.add(id);
+    const deadline = Date.now() + (request === undefined && this.#wanted.size ? 0 : 5000);
     for (;;) {
-      const bytes = await this.#read(wanted);
+      const bytes = await this.#read(this.#wanted);
       if (bytes) {
         const at = bytes.length >= this.#size && hash(bytes.subarray(0, this.#size)) === this.#hash ? this.#size : 0;
         return async (turnEnded: boolean) => {
           await this.ops.talk(at, bytes.subarray(at), turnEnded);
+          this.#wanted.clear();
           this.#size = bytes.length;
           this.#hash = hash(bytes);
         };

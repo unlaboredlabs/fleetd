@@ -86,7 +86,9 @@ function describe(item: Wire): { name: string; title: string; kind: ItemKind; in
       const changes = files(item);
       const first = changes[0];
       if (!first) return;
-      return { name: first.toolName, title: changes.map((c) => c.summary).join(", "), input: first.input, kind: { type: "file_change", toolName: first.toolName, path: first.summary } };
+      const paths = changes.map(c => c.summary);
+      return { name: first.toolName, title: paths.join(", "), input: first.input,
+        kind: { type: "file_change", toolName: first.toolName, path: first.summary, ...(paths.length > 1 ? { paths } : {}) } };
     }
     case "mcpToolCall": {
       // Older hubs label actions from the title, not the structured tool name.

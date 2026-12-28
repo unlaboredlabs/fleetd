@@ -41,13 +41,16 @@ for await (const raw of console) {
   } else if (method === "turn/start" || method === "turn/steer") {
     const text = JSON.stringify(params.input);
     receive(text);
-    emit({ id, result: { turn: { id: "turn" } } });
+    emit({ id, result: method === "turn/steer" ? { turnId: "turn" } : { turn: { id: "turn" } } });
     emit({ method: "item/completed", params: { threadId: thread, turnId: "turn", item: {
       id: params.clientUserMessageId, type: "userMessage", clientId: params.clientUserMessageId,
     } } });
+    if (text.includes("hold patch")) emit({ method: "item/completed", params: { threadId: thread, turnId: "turn", item: {
+      id: "patch", type: "fileChange", status: "completed", changes: ["/work/a", "/work/b"].map(path => ({ path, kind: { type: "update" } })),
+    } } });
     if (text.includes("compact")) emit({ method: "item/completed", params: { threadId: thread, turnId: "turn", item: { id: "compact", type: "contextCompaction" } } });
     if (!text.includes("hold")) emit({ method: "turn/completed", params: { threadId: thread, turnId: "turn", turn: {
-      id: "turn", status: "completed", items: [{ type: "agentMessage", id: "result", phase: "final_answer", text: "done" }],
+      id: "turn", status: text.includes("failure") ? "failed" : "completed", items: [{ type: "agentMessage", id: "result", phase: "final_answer", text: "done" }],
     } } });
   } else if (method === "turn/interrupt") note("interrupt");
 }
