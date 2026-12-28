@@ -90,6 +90,8 @@ export const APP_FEATURES = [
   "questions_dismiss",
   // chat_reads_set keeps a chat marked unread by hand, on each of the person's devices.
   "chat_unread",
+  // inbox_set, inbox_list, inbox_answer and inbox_undo: a person's inbox, which they switch on.
+  "inbox",
 ] as const;
 export const APP_DEFLATE = "deflate";
 /** The upgrade's `auth`: the key as `Authorization: Bearer`, the features comma-separated in this header. */

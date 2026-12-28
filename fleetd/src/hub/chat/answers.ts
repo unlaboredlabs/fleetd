@@ -12,12 +12,25 @@ const CLOSES_ID = /\[closes (m[1-9][0-9]*)\]/g;
 /** The longest quote, in characters; a longer first line is cut between words. */
 export const ANSWER_QUOTE_MAX = 90;
 
-/** A bubble's opening markers in any order: the messages it answers, whether it asks for a reply, and the lead's own questions it closes. */
-export function bubbleMarker(bubble: string): { cut: number; messageIds: string[]; closes: string[]; reply?: ChatPart["reply"] } | undefined {
+/** What a bubble that asks says of its question: the order it is about, and that something went wrong. */
+const ASKS = /\[reply:ask(?: (W[1-9][0-9]*))?( failed)?\]/;
+
+type Marker = { cut: number; messageIds: string[]; closes: string[]; reply?: ChatPart["reply"]; order?: string; failed?: true };
+
+/** A bubble's opening markers in any order: the messages it answers, whether it asks for a reply (and about which order), and the lead's own questions it closes. */
+export function bubbleMarker(bubble: string): Marker | undefined {
   const hit = MARKERS.exec(bubble);
   if (!hit) return undefined;
-  const reply = hit[0].includes("[reply:ask]") ? "ask" : hit[0].includes("[reply:info]") || hit[0].includes("[reply:card]") ? "info" : undefined;
-  return { cut: hit[0].length, messageIds: [...hit[0].matchAll(MARKER_ID)].map((m) => m[1] as string), closes: [...hit[0].matchAll(CLOSES_ID)].map((m) => m[1] as string), reply };
+  const asks = ASKS.exec(hit[0]);
+  const reply = asks ? "ask" : hit[0].includes("[reply:info]") || hit[0].includes("[reply:card]") ? "info" : undefined;
+  return { cut: hit[0].length, messageIds: [...hit[0].matchAll(MARKER_ID)].map((m) => m[1] as string), closes: [...hit[0].matchAll(CLOSES_ID)].map((m) => m[1] as string), reply, ...(asks?.[1] ? { order: asks[1] } : {}), ...(asks?.[2] ? { failed: true } : {}) };
+}
+
+/** The orders `m`'s questions name, as its lead wrote them (a mark, or a card's `order`). Read before `markAnswers` strips the marks. */
+export function askedOrders(m: Pick<ChatMessage, "text" | "parts">): string[] {
+  if (!m.parts?.some((p) => p.block?.kind === "ask") && !m.text.includes("[reply:ask W")) return [];
+  const orders = (m.parts ?? [{ start: 0, end: m.text.length }]).map((p) => (p.block === undefined ? bubbleMarker(m.text.slice(p.start, p.end))?.order : p.block.kind === "ask" ? p.block.order : undefined));
+  return [...new Set(orders.filter((id) => id !== undefined))];
 }
 
 export function answerMarker(bubble: string): { cut: number; messageIds: string[] } | undefined {
@@ -157,9 +170,16 @@ export function answerIds(m: ChatMessage): string[] {
 /**
  * Strips opening ids and reply intent from `m`'s bubbles in place, and sets each marked bubble's `answers` to the first its
  * ids' `find` gives (on the message, for one of a single bubble). A marker `find` refuses still goes: the person never
- * reads one. `keep`: a bubble that has answers keeps them, and `find` sets them only for one without.
+ * reads one. `keep`: a bubble that has answers keeps them, and `find` sets them only for one without. `titles`: this
+ * bot's own orders among those its questions name (`askedOrders`); any other is dropped, as a wrong job is worse than none.
  */
-export function markAnswers(m: ChatMessage, find: (messageId: string) => ChatAnswers | undefined, keep = false): void {
+export function markAnswers(m: ChatMessage, find: (messageId: string) => ChatAnswers | undefined, keep = false, titles?: ReadonlyMap<string, string>): void {
+  const about = (p: ChatPart, order: string | undefined, failed: boolean | undefined): void => {
+    const title = order === undefined ? undefined : titles?.get(order);
+    if (order !== undefined && title !== undefined) p.job = { title, workstreamId: order };
+    if (failed) p.failed = true;
+  };
+  for (const p of m.parts ?? []) if (p.block?.kind === "ask") about(p, p.block.order, p.block.failed);
   const bubbles: ChatPart[] = m.parts ?? [{ start: 0, end: m.text.length }];
   const found = bubbles.map((p) => (p.block !== undefined ? undefined : bubbleMarker(m.text.slice(p.start, p.end))));
   if (found.every((f) => f === undefined)) return;
@@ -174,6 +194,7 @@ export function markAnswers(m: ChatMessage, find: (messageId: string) => ChatAns
     if (keep && had) out.answers = had;
     if (f) {
       if (f.reply) out.reply = f.reply;
+      about(out, f.order, f.failed);
       text += m.text.slice(at, p.start);
       at = p.start + f.cut;
       shift += f.cut;
