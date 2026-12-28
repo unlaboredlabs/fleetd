@@ -10,10 +10,9 @@
 // the red check and its run instead; any other non-default branch opens nothing. Runs a person or a schedule started on
 // the commit aren't the merge's: the watch leaves them. Nor does it open one for a failure a fix is already under way
 // for: an open PR or a write task under way that names the failing test or the run. A job cut off at its time limit reads
-// cancelled: it is re-run once too, before anything red beside it, which may only report it (`cutOff`). A check red after
-// one of another workflow run is, may only repeat it too (one that reports what CI ended as): it is re-run only once the
-// watch is done with that one, green again or judged on its own second run (`mayRepeat`). What it did is kept per commit, so
-// a restart re-runs nothing twice. A watch ends once every check on the commit has finished, no re-run is still to
+// cancelled: it is re-run once too, before anything red beside it, which may only report it (`cutOff`). A check whose error
+// links another workflow run of the commit only reports that run's result (`repeats`): it is re-run once that run passed on
+// its own re-run, and never blamed on a merge while it hasn't. What it did is kept per commit, so a restart re-runs nothing twice. A watch ends once every check on the commit has finished, no re-run is still to
 // show, and after `WATCH_MAX_MS` at most.
 import { prUrl as buildPrUrl } from "../../shared/git_host.ts";
 import type { ProjectRef } from "../../shared/contracts.ts";
@@ -24,12 +23,12 @@ import { type CheckRun, jobOf, TRAIN_CONTEXT, workflowRun } from "./github.ts";
 import { hostApi, supported } from "./host_api.ts";
 import { pastRerun, rerunsJobs } from "./host_rules.ts";
 import { batchNames, defaultBase, gatedName, workflows } from "./next.ts";
-import { checkOutcomes, mayRepeat, NOT_THE_MERGES } from "./main_ci.ts";
+import { checkOutcomes, linkedRuns, NOT_THE_MERGES, repeats } from "./main_ci.ts";
 import type { Watch } from "./records.ts";
 import { askAgain } from "./rerun.ts";
 import { type Fast, isRed, short } from "./rules.ts";
 import { TRAIN_BY, type Train, writersBranch } from "./service.ts";
-import { blame, CUT, FLAKY, repoVerifying } from "./verify.ts";
+import { blame, CUT, repoVerifying } from "./verify.ts";
 
 /** A merged commit is watched at least this long, so checks that start late are seen. */
 const WATCH_SETTLE_MS = 5 * 60_000;
@@ -45,6 +44,8 @@ const RECOVERED = "recovered";
 const MANUAL = "manual";
 /** A fix already under way named its failure: kept once per check and commit, as run 0. */
 const FIXING = "fixing";
+/** In "Merge, then verify", its failure didn't repeat on the re-run (verify.ts `confirm`): kept as run 0, and left. */
+const FLAKY = "flaky";
 /** On another open PR's branch, its writer was told of the failure: kept once per check and commit, as run 0. */
 const TOLD = "told";
 /** On a non-default branch with no open PR or no writer task: no order opened, kept once per check and commit, as run 0. */
@@ -290,19 +291,13 @@ export async function watchPass(t: Train, repo: string): Promise<void> {
       const thisRed = new Set<string>();
       const thisOrdered = new Set<string>();
       const reds = failed.map(([r]) => r);
-      const ordered = new Set(reds.map((r) => r.name).filter((name) => t.records.fixOrderAt(repo, name, w.sha) !== undefined));
       for (const [check, onBatch] of failed) {
         // Red beside a job that runs again: maybe only for it, as a check that reports CI's result. It is looked at after.
         if (cut?.waiting && check.conclusion !== "cancelled") {
           thisRed.add(check.name);
           continue;
         }
-        if (mayRepeat(check, runs, reds, t.records.watchChecks(repo, w.sha), ordered)) {
-          waiting = true;
-          thisRed.add(check.name);
-          continue;
-        }
-        if (await failedCheck(t, w, check, onBatch, runs, events, reranNow, true, undefined, newerPending, newerRed, rerunningChecks, newerOrdered, thisRed, thisOrdered)) waiting = true;
+        if (await failedCheck(t, w, check, onBatch, runs, events, reranNow, true, undefined, newerPending, newerRed, rerunningChecks, newerOrdered, thisRed, thisOrdered, reds)) waiting = true;
       }
       for (const name of thisRed) newerRed.add(name);
       for (const name of thisOrdered) newerOrdered.add(name);
@@ -535,6 +530,7 @@ async function failedCheck(
   newerOrdered?: ReadonlySet<string>,
   thisRed?: Set<string>,
   thisOrdered?: Set<string>,
+  reds: CheckRun[] = [],
 ): Promise<boolean> {
   const { repo, sha } = w;
   const name = check.name;
@@ -611,6 +607,23 @@ async function failedCheck(
       return fixOrder(t, w, check, reran, onBatch, true, thisOrdered);
     }
   }
+  // Its workflow run's failed jobs go again together: with one that repeats another run's result, once that run is done.
+  const going = run === undefined ? [check] : runs.filter((r) => workflowRun(r) === run && isRed(r) && r.conclusion !== "cancelled");
+  if (isDefault && run !== undefined) {
+    for (const r of reran ? [check] : going) {
+      const what = await repeating(t, w, r, reran, runs, reds, events.read ?? []);
+      if (what === "waits") {
+        thisRed?.add(name);
+        return true;
+      }
+      if (what === "left" && r === check) {
+        console.info(`train: ${name} failed after the merge of ${repo}@${sha} only for another workflow run's result; left to that`);
+        t.records.putWatchCheck(repo, sha, name, 0, SKIPPED, now);
+        thisRed?.add(name);
+        return false;
+      }
+    }
+  }
   if (reran) {
     thisRed?.add(name);
     return report(true);
@@ -625,16 +638,15 @@ async function failedCheck(
     // Asked for before, it reads as failed only with a red result since, or none in time (`unshown`).
     if (t.records.askedAgain(repo, sha, "asked").has(name)) return report(true);
     // Which checks were red is kept before the request goes out, as the request is.
-    const beside = run === undefined ? [check] : runs.filter((r) => workflowRun(r) === run && isRed(r) && r.conclusion !== "cancelled");
-    for (const r of beside) t.records.putWatchCheck(repo, sha, r.name, r.id, RERAN, now);
+    for (const r of going) t.records.putWatchCheck(repo, sha, r.name, r.id, RERAN, now);
     const out = await askAgain(t, repo, [check], runs);
     // A request with no answer may have been taken: its result is waited for as well.
     if (!out.now && !t.records.askedAgain(repo, sha, "asked").has(name)) {
-      for (const r of beside) t.records.dropWatchCheck(repo, sha, r.name, r.id, RERAN);
+      for (const r of going) t.records.dropWatchCheck(repo, sha, r.name, r.id, RERAN);
       return out.busy || report(false);
     }
     if (run !== undefined) reranNow.add(run);
-    if (isDefault) for (const r of beside) rerunningChecks?.add(r.name);
+    if (isDefault) for (const r of going) rerunningChecks?.add(r.name);
     thisRed?.add(name);
     return true;
   }
@@ -654,15 +666,36 @@ async function failedCheck(
     thisRed?.add(name);
     return report(false);
   }
-  const again = run === undefined ? [check] : runs.filter((r) => workflowRun(r) === run && isRed(r) && r.conclusion !== "cancelled");
   console.info(`train: ${name} failed after the merge of ${repo}@${sha}; re-ran ${run !== undefined ? `the failed jobs of workflow run ${run}` : `job ${job}`} once`);
-  for (const r of again) {
+  for (const r of going) {
     if (!t.records.watchChecks(repo, sha).some((s) => s.name === r.name && s.did === RERAN)) t.records.putWatchCheck(repo, sha, r.name, r.id, RERAN, now);
     if (isDefault) rerunningChecks?.add(r.name);
   }
   if (run !== undefined) reranNow.add(run);
   thisRed?.add(name);
   return true;
+}
+
+/**
+ * Whether red `check` on `w`'s commit only repeats the result of another workflow run there (main_ci.ts `repeats`), by
+ * its log, when that names no failing test. Before its re-run, the log is read only while another run there is red or
+ * still going: with none, it waits for none. One that can't be read says nothing, as for `confirm`.
+ */
+async function repeating(t: Train, w: Watch, check: CheckRun, reran: boolean, runs: CheckRun[], failed: CheckRun[], events: [number, string][]): Promise<"waits" | "left" | undefined> {
+  const { repo, sha } = w;
+  const job = jobOf(check);
+  const beside = runs.some((r) => workflowRun(r) !== workflowRun(check) && (r.status !== "completed" || isRed(r)));
+  if (job === undefined || (!reran && !beside)) return undefined;
+  let linked: number[];
+  try {
+    const log = supported(await hostApi(t, repo).jobLog(repo, job), "show the log of a check");
+    linked = failedTests(log).length > 0 ? [] : linkedRuns(log);
+  } catch (error) {
+    console.warn(`train: the log of ${check.name} on ${repo}@${short(sha)} not read for the workflow run it may report: ${(error as Error).message}`);
+    return undefined;
+  }
+  const ordered = new Set(runs.map((r) => r.name).filter((n) => t.records.fixOrderAt(repo, n, sha) !== undefined));
+  return repeats(linked, check, reran, runs, failed, events, t.records.watchChecks(repo, sha), ordered);
 }
 
 export async function attachFailure(t: Train, repo: string, sha: string, checks: string[], { projectRef, workstreamId: order }: WorkstreamView, commitMs = t.nowMs()): Promise<void> {

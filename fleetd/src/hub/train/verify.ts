@@ -8,8 +8,8 @@
 // failure must repeat: a test its first red run named (or, for a gate job, the test jobs it reports) fails again on
 // the train's re-run (`confirm`). One that doesn't, or a different test failing each time, is flaky: a line in the
 // log, and nothing opens. What it can't pin down or confirm (no green run within `WALK` commits, no re-run to compare,
-// a commit with no PR, a revert GitHub refuses, a failure that may only repeat a job cut off at its time limit or a
-// flaky check of another workflow run) opens the usual fix order.
+// a commit with no PR, a revert GitHub refuses, a failure that may only repeat a job cut off at its time limit) opens
+// the usual fix order.
 import { prUrl } from "../../shared/git_host.ts";
 import type { Change, ProjectRef } from "../../shared/contracts.ts";
 import { prNote } from "./events.ts";
@@ -30,9 +30,6 @@ const PROBE = "probe:";
 
 /** What the watch records about a job cut off at its time limit, which it re-ran once (watch.ts `cutOff`). */
 export const CUT = "cut_off";
-
-/** What it records about a check whose failure didn't repeat on its re-run (`confirm`): as run 0, and left. */
-export const FLAKY = "flaky";
 
 /** The check on one commit, as the bisect reads it. */
 export type Seen = "green" | "red" | "pending" | "cancelled" | "none";
@@ -192,7 +189,7 @@ export type Reran = { name: string; runId: number };
  * as before, unless it waited on test jobs of its own workflow run (they finished before it started) that are red
  * again too: then it is theirs, and repeats when one of their tests does. `flaky`, logged, when it doesn't; `order`
  * when `check` has no newer run to compare, or names no test and may only report a job cut off at its time limit
- * (`cutOffBefore`) or a flaky check of another workflow run, still red when it ran again; `waiting` while a re-run is still going. A log not read counts as
+ * (`cutOffBefore`); `waiting` while a re-run is still going. A log not read counts as
  * repeated: it never makes a real failure look flaky.
  */
 async function confirm(t: Train, w: Watch, check: CheckRun, reran: Reran[]): Promise<Blame | undefined> {
@@ -242,10 +239,8 @@ async function confirm(t: Train, w: Watch, check: CheckRun, reran: Reran[]): Pro
     after.push(...theirs.after.filter((n) => !after.includes(n)));
   }
   if (mine.repeats || before.length === 0) {
-    const seen = t.records.watchChecks(repo, sha);
-    const flaky = runs.find((r) => isRed(r) && workflowRun(r) !== workflowRun(check) && Date.parse(r.completed_at ?? "") <= Date.parse(check.started_at ?? "") && seen.some((s) => s.name === r.name && s.did === FLAKY));
-    if (cut === undefined && flaky === undefined) return undefined;
-    console.info(`train: ${check.name} red on ${repo}@${short(sha)} may only report ${cut !== undefined ? `${cut}, cut off at its time limit` : `${flaky!.name}, which is flaky`}; a fix order instead`);
+    if (cut === undefined) return undefined;
+    console.info(`train: ${check.name} red on ${repo}@${short(sha)} may only report ${cut}, cut off at its time limit; a fix order instead`);
     return "order";
   }
   console.info(flakyLine(check.name, repo, sha, before, after));

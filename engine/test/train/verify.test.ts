@@ -45,6 +45,8 @@ type Hub = {
   /** The jobs and workflow runs re-run, and each job's log by its id. */
   reruns: number[];
   logs: Map<number, string>;
+  /** The event of each workflow run no push started. */
+  events?: [number, string][];
   /** No log can be read. */
   unread?: boolean;
   /** The jobs GitHub cut off at their time limit: each reads cancelled, as one somebody stopped does. */
@@ -128,7 +130,7 @@ const logsAt = logs({ now: () => clock.now() }, (t, job) => (hubOf(t).unread ? {
 const afterGithub: AfterGithub = {
   defaultBranch: async () => "main",
   checkRuns: async (_s, t, _repo, ref) => hubOf(t).base.get(ref) ?? [],
-  shaRunEvents: async () => [],
+  shaRunEvents: async (_s, t) => hubOf(t).events ?? [],
   rerunJob: async (_s, t, _repo, job) => {
     if (hubOf(t).down.rerun-- > 0) throw new GithubError("This workflow run is in progress", 403);
     hubOf(t).reruns.push(job);
@@ -382,7 +384,7 @@ const CASES: Case[] = [
   { ends: ["cut", "failure", "failure"], did: [2, ["#2"], []] },
   { ends: ["failure", "success"], did: [1, [], []] },
   { ends: ["failure", "failure"], did: [1, ["#2"], []] },
-  { ends: ["failure", "cut", "success"], did: [2, [], []] },
+  { ends: ["failure", "cut", "success"], did: [2, [], ["edge"]] },
   { ends: ["failure", "cut", "cut"], did: [2, [], BOTH] },
   { ends: ["failure", "cut", "stopped"], did: [2, [], ["edge"]] },
   { ends: ["failure", "cut", "failure"], did: [2, ["#2"], []] },
@@ -407,47 +409,83 @@ for (const c of CASES) {
   });
 }
 
+type Ends = string[];
+const TEST = "(fail) guard > counts the commits [5028.00ms]";
+const OTHER = "(fail) breaker > follows [12.00ms]";
+const LINK = `CI ended failure on 0123456789ab (https://github.com/${REPO}/actions/runs/12)`;
+
 // On 2026-12-28 the re-run of `edge / ci` read the failure of a job that had not run again, and a sound merge got a revert
-// (the hub's rows, in its train_verify_flow.test.ts). CI (run 12) has `tests`, red at minute 6, and `engine`, cut off at
-// 15; running `engine` again alone carries `tests` over into the new attempt: a new id, the same times, not run.
-for (const { what, again, did } of [
-  { what: "passes", again: undefined, did: [[], []] },
-  { what: "fails again", again: "guard > counts the commits", did: [["#2"], []] },
-  // Which of the two kept `edge` red isn't known: its lead looks.
-  { what: "fails on another test", again: "breaker > follows", did: [[], ["edge"]] },
-] as { what: string; again?: string; did: [string[], string[]] }[]) {
-  ownTest(`a red job runs again itself before the check of another workflow that repeats it, and ${what}`, async ({ a, time }) => {
+// (the hub's rows, in its train_verify_flow.test.ts): a check whose error links another workflow run is run again only
+// once that one passed, and never blames a merge itself. On the second merge, CI (run 12) has `tests`, red at minute 6;
+// `edge` (run 13), first in GitHub's list, reports CI's result, red at 16, beside `cli`; `engine`, cut off, is CI's: running
+// it again alone carries `tests` over into the new attempt: a new id, its old times, not run. `compile` has a workflow of its
+// own; `nightly`, a scheduled run whose other job goes on. How each job's runs end: `ok`, `cut` or red with this in its log.
+for (const { what, tests = [TEST, "ok"], edge = [], cli, compile, engine, nightly, before, refused, did, asked } of [
+  { what: "passes when run again", engine: ["cut", "ok"], did: [[], []], asked: ["engine", "tests", "edge"] },
+  { what: "fails again", engine: ["cut", "ok"], tests: [TEST, TEST], did: [["#2"], []], asked: ["engine", "tests"] },
+  { what: "fails on another test", tests: [TEST, OTHER], did: [[], []], asked: ["tests"] },
+  { what: "isn't run again, as GitHub refuses", refused: true, did: [[], ["tests"]], asked: [] },
+  { what: "passes, a job beside the check red first", cli: ["##[error]no space left", "ok"], did: [[], []], asked: ["tests", "13"] },
+  { what: "passes, the check itself cut off first", edge: ["cut"], did: [[], []], asked: ["edge", "tests", "edge"] },
+  { what: "passes, and the check then fails by itself", edge: [`##[error]${LINK}`, "##[error]no space left"], did: [["#2"], []], asked: ["tests", "edge"] },
+  { what: "fails again, a nightly there still going", nightly: true, tests: [TEST, TEST], did: [["#2"], []], asked: ["tests"] },
+  { what: "is flaky, a build broken beside it", tests: [TEST, OTHER], compile: ["error TS2304", "error TS2304"], did: [["#2"], []], asked: ["compile", "tests"] },
+  { what: "fails again since the merge before", tests: [TEST, TEST], before: "failure", did: [["#1"], []], asked: ["tests", "90"] },
+  { what: "fails on another test, the merge before green", tests: [TEST, OTHER], before: "success", did: [[], []], asked: ["tests", "90"] },
+] as { what: string; tests?: Ends; edge?: Ends; cli?: Ends; compile?: Ends; engine?: Ends; nightly?: true; before?: string; refused?: true; did: [string[], string[]]; asked: string[] }[]) {
+  ownTest(`a check that reports another workflow's run, whose red job ${what}`, async ({ a, time }) => {
     await mergedInTurn(a, [1, 2]);
     const h = hubOf(a);
-    h.base.set(sha("c", 1), [job(101, 11, "tests", "success"), job(102, 11, "engine", "success"), job(103, 10, "edge", "success")]);
-    const seen = time.ms;
-    const ran = (minute: number, run: CheckRun) => ranTo(seen + (minute - 16) * MINUTE, run);
-    h.timedOut.add(110);
-    for (const id of [120, 121]) h.logs.set(id, "(fail) guard > counts the commits [5028.00ms]");
-    if (again !== undefined) h.logs.set(122, `(fail) ${again} [5028.00ms]`);
-    let engine = ran(15, job(110, 12, "engine", "cancelled"));
-    let tests = ran(6, job(120, 12, "tests", "failure"));
-    let edge = ran(16, job(130, 13, "edge", "failure"));
+    const names = ["tests", "engine", "edge", "cli", "compile"];
+    const green = names.map((name, i) => job(20 + i, 10, name, "success"));
+    if (before) h.base.set(BASE, green);
+    h.base.set(sha("c", 1), before ? [job(90, 11, "tests", "cancelled")] : green);
+    if (refused) h.down.rerun = Infinity;
+    if (nightly) h.events = [[15, "schedule"]];
+    const start = time.ms - 16 * MINUTE;
+    const jobs: { name: string; run: number; ends: Ends; shown: CheckRun[]; n: number }[] = [];
+    const show = (j: (typeof jobs)[number], id: number, endMs: number) => {
+      const reads = j.name === "edge" && j.n >= j.ends.length;
+      const red = jobs.some((x) => x.run === 12 && x.shown.at(-1)?.conclusion !== "success");
+      const end = reads ? (red ? `##[error]${LINK}: this build publishes nothing\n##[error]Process completed with exit code 1.` : "ok") : j.ends[Math.min(j.n++, j.ends.length - 1)]!;
+      if (end === "cut") h.timedOut.add(id);
+      const conclusion = end === "ok" ? "success" : end === "cut" ? "cancelled" : "failure";
+      if (conclusion === "failure") h.logs.set(id, end);
+      j.shown.push(ranTo(endMs, job(id, j.run, j.name, conclusion)));
+      h.attempts.set(id, j.shown.at(-1)!);
+    };
+    const again = (j: (typeof jobs)[number]) => show(j, j.shown.at(-1)!.id + 1, time.ms);
+    for (const [name, run, id, minute, ends] of [["engine", 12, 1000, 15, engine], ["tests", 12, 2000, 6, tests], ["compile", 14, 3000, 9, compile], ["cli", 13, 4000, 3, cli], ["edge", 13, 5000, 16, edge]] as [string, number, number, number, Ends?][]) {
+      if (!ends) continue;
+      jobs.push({ name, run, ends, shown: [], n: 0 });
+      show(jobs.at(-1)!, id, start + minute * MINUTE);
+    }
+    const order: string[] = [];
     let read = 0;
-    for (let i = 0; i < 10; i++) {
-      for (const r of [engine, tests, edge]) h.attempts.set(r.id, r);
-      // `edge` first in GitHub's list, `unit` CI's last job.
-      h.base.set(sha("c", 2), [edge, ran(16, job(140, 14, "unit", "success")), engine, tests]);
+    for (let i = 0; i < 14; i++) {
+      const extra = nightly ? [ranTo(start + MINUTE, job(6000, 15, "fast", "failure")), job(6001, 15, "slow", null)] : [];
+      h.base.set(sha("c", 2), [...extra, ...[...jobs].reverse().map((j) => j.shown.at(-1)!)]);
       time.ms += 5 * MINUTE;
       await settle(a);
       for (const id of h.reruns.slice(read)) {
-        if (id === 110) {
-          engine = ran(20, job(111, 12, "engine", "success"));
-          tests = ran(6, job(121, 12, "tests", "failure"));
-        } else if (id === 121 || id === 12) tests = ran(24, job(122, 12, "tests", again === undefined ? "success" : "failure"));
-        else edge = ran(26, job(131, 13, "edge", tests.conclusion!));
+        const of = jobs.find((j) => j.shown.some((r) => r.id === id));
+        order.push(of?.name ?? String(id));
+        if (id === 90) h.base.set(sha("c", 1), [job(91, 11, "tests", before!)]);
+        else if (of) {
+          again(of);
+          for (const j of jobs.filter((x) => x !== of && x.run === of.run)) {
+            const was = j.shown.at(-1)!;
+            j.shown.push({ ...was, id: was.id + 1 });
+            h.logs.set(was.id + 1, h.logs.get(was.id) ?? "");
+            h.attempts.set(was.id + 1, j.shown.at(-1)!);
+          }
+        } else for (const j of jobs.filter((x) => x.run === id && x.shown.at(-1)!.conclusion !== "success")) again(j);
       }
       read = h.reruns.length;
     }
-    const orders = (await fixOrders(a)).map((o: unknown) => /`(tests|engine|edge)`/.exec(JSON.stringify(o))![1]!);
+    const orders = (await fixOrders(a)).map((o: unknown) => /`(tests|engine|edge|cli|compile)`/.exec(JSON.stringify(o))![1]!);
     expect([h.reverts.map((r) => r.split(":")[0]!), orders]).toEqual(did);
-    // `tests` ran again once, and `edge` once after it.
-    expect(h.reruns).toEqual([110, 121, 130]);
+    expect(order).toEqual(asked);
   });
 }
 
