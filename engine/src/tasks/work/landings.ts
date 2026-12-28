@@ -379,11 +379,12 @@ class Scanner {
     let last = watch.lastSha;
     // A watch a failed first read began: GitHub's history says where the base was then, git only what is dated since.
     let missing = last === NO_COMMIT;
-    const then = missing ? tipIn((await this.pushes(cx)) ?? [], watch.sinceMs) : undefined;
-    if (then) {
-      const ancestor = await this.git(["merge-base", "--is-ancestor", then.tip, head]);
+    if (missing) cx.pushes = (await this.pushes(cx)) ?? null;
+    const then = tipIn((missing && cx.pushes) || [], watch.sinceMs);
+    if (then !== undefined) {
+      const ancestor = await this.git(["merge-base", "--is-ancestor", then, head]);
       if (!ancestor) return false;
-      if (gitOk(ancestor)) [last, missing] = [then.tip, !then.sure];
+      if (gitOk(ancestor)) [last, missing] = [then, false];
     }
     let read = 0;
     while (read < SCAN_MAX) {

@@ -83,15 +83,12 @@ export async function appBase(service: Service, team: string, repo: string, deps
 }
 
 /**
- * The commit a base was at, at `ms`, by the history of its pushes, newest first; undefined when that doesn't say.
- * Not `sure` when the history begins later: whether a push came before its oldest isn't known.
+ * The commit a base was at, at `ms`: where the last push before then left it, by the history of its pushes, newest
+ * first. Undefined when that begins later: whether a push came before its oldest isn't known.
  */
-export function tipIn(pushes: Push[], ms: number): { tip: string; sure: boolean } | undefined {
-  // The last push before `ms` left the branch there, and the first one after found it there.
-  const before = pushes.findIndex((p) => secs(p.timestamp) < secsOf(ms));
-  if (before < 0 && pushes.length >= PUSH_PAGES * PAGE) return undefined;
-  const tip = before >= 0 ? pushes[before]!.after : pushes.at(-1)?.before;
-  return tip === undefined || tip === NO_COMMIT ? undefined : { tip: tip.toLowerCase(), sure: before >= 0 };
+export function tipIn(pushes: Push[], ms: number): string | undefined {
+  const tip = pushes.find((p) => secs(p.timestamp) < secsOf(ms))?.after.toLowerCase();
+  return tip === NO_COMMIT ? undefined : tip;
 }
 
 export function baseReads({ github, auth }: At, repo: string): BaseReads {
@@ -151,8 +148,8 @@ export function baseReads({ github, auth }: At, repo: string): BaseReads {
       // A base never read has no old line whose commits a rewrite could have brought back.
       const rewritten = last !== NO_COMMIT;
       const from = tipIn((await pushesOf(base)) ?? [], sinceMs);
-      const since = from && (await compared(from.tip, head, sinceMs));
-      if (since) return { commits: since.commits, rewritten, unsure: since.older || !from.sure };
+      const since = from === undefined ? undefined : await compared(from, head, sinceMs);
+      if (since) return { commits: since.commits, rewritten, unsure: since.older };
       const commits: Listed[] = [];
       for (let n = 1; commits.length === (n - 1) * PAGE; n++) {
         const more = await get(`/commits?sha=${head}&since=${encodeURIComponent(new Date(sinceMs).toISOString())}&per_page=${PAGE}&page=${n}`);

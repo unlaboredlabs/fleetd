@@ -1234,11 +1234,16 @@ test("a machine's folder gone before the base's first read, and a merge older th
     renameSync(root, `${root}.away`);
     await github.scan(own);
     clock.at += 60_000;
+    const claimed = (await agent.call<WorkClaimOutput>("work_claim", { repo: own.repoKey, title: "The older part", branch: "feat/older-tip" })).claim as Claim;
     const shas = [await push("While the folder was away", "older-tip.txt", clock.at), oldMerge("feat/older-tip")];
     renameSync(`${root}.away`, root);
     clock.at += 3_600_000;
+    github.gh.asked.length = 0;
     await github.scan(own);
     await github.scan(own);
+    expect(await stateOf(a, claimed.claimId)).toBe("landed");
+    // The one history says where the base was, and when the merge that ends the claim was pushed.
+    expect(github.gh.asked.filter((ask) => ask.path.includes("/activity"))).toHaveLength(1);
     expect(await recorded(own.repoKey)).toEqual(shas);
     expect((await heard("older-tip")).slice(1)).toEqual(shas.map((sha) => expect.stringContaining(sha.slice(0, 7))));
   } finally {
@@ -1247,25 +1252,32 @@ test("a machine's folder gone before the base's first read, and a merge older th
   }
 });
 
-test("GitHub's history of the pushes begins after the base's watch: what it has is recorded, and the lead hears once that more may be missing", async () => {
-  const github = onGitHub(["web", "short-history"]);
+test("GitHub's history of the pushes begins after the base's watch: what is dated since is recorded, and the lead hears once that more may be missing", async () => {
+  const github = onGitHub(["web", "short-history", "short-here"]);
   try {
     clock.at += 2 * 86_400_000;
-    const own = await hosted("short-history", "short-history");
-    await one.service.db.transaction(a.id, (tx) => lockScope(tx, own));
-    github.state.down = true;
-    await github.scan(own);
-    const since = isoMs(clock.at);
-    clock.at += 60_000;
-    oldMerge("feat/unlisted");
-    clock.at += 7 * 86_400_000;
-    const sha = await push("The only push listed", "short-history.txt", clock.at);
-    github.state.down = false;
-    github.state.kept = 1;
-    await github.scan(own);
-    await github.scan(own);
-    expect(await recorded(own.repoKey)).toEqual([sha]);
-    expect((await heard("short-history")).slice(1)).toEqual([expect.stringContaining(`can't tell all that landed there since ${since}`), expect.stringContaining(sha.slice(0, 7))]);
+    for (const name of ["short-history", "short-here"]) {
+      const here = name === "short-here" ? await bot(name) : undefined;
+      const own = here?.scope ?? (await hosted(name, name));
+      if (here) {
+        await db.admin`delete from landing_watch where team_id = ${a.id} and repo_key = ${own.repoKey}`;
+        renameSync(here.root, `${here.root}.away`);
+      } else await one.service.db.transaction(a.id, (tx) => lockScope(tx, own));
+      github.state.down = true;
+      github.state.kept = 1;
+      await github.scan(own);
+      const since = isoMs(clock.at);
+      clock.at += 60_000;
+      const shas = [await push("Before the history begins", `${name}.txt`, clock.at)];
+      clock.at += 7 * 86_400_000;
+      shas.push(await push("The only push listed", `${name}.txt`, clock.at));
+      if (here) renameSync(`${here.root}.away`, here.root);
+      github.state.down = false;
+      await github.scan(own);
+      await github.scan(own);
+      expect(await recorded(own.repoKey)).toEqual(shas);
+      expect((await heard(name)).slice(1)).toEqual([expect.stringContaining(`can't tell all that landed there since ${since}`), ...shas.map((sha) => expect.stringContaining(sha.slice(0, 7)))]);
+    }
   } finally {
     github.gh.stop();
     await onlyShop();
