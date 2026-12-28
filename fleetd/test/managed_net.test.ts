@@ -38,6 +38,7 @@ test.skipIf(!way)("a machine reaches the public internet and nothing else, and n
     // A slot used again: what the kernel remembers of the machine before isn't let through to the one after.
     after: {
       walled: { "the first was heard outside": true, "its answer reached the next": false },
+      "walled, the next sending as the first did": { "the first was heard outside": true, "its answer reached the next": false },
       without: { "the first was heard outside": true, "its answer reached the next": true },
     },
     taps: { made: ["vm1", "vm2", "vm3"], "the third is a tap": true, "after two went": ["vm1"] },

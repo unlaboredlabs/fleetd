@@ -8,9 +8,10 @@
 //
 // The walls are one table that names the taps by their prefix, the same whatever machines there are, but for one
 // list in it: each tap with the number the kernel gave it. A connection is marked with the number of the tap it began
-// on, and its answers pass only to the tap that has both that name and that number. A slot's addresses are used again
-// when its machine is gone, and the kernel remembers connections for longer than that: without the mark, an answer
-// to the machine before would reach the one after. A tap's number is never given twice.
+// on, keeps that mark as long as the kernel remembers it, and passes only from and to the tap that has both that name
+// and that number. A slot's addresses are used again in the end, and the kernel remembers connections for longer than
+// a machine lives: without the mark, an answer to the machine before would reach the one after, at once or after
+// that one sent from the same port to the same place. A tap's number is never given twice.
 //
 // They are put up whole in one step before the first machine starts, again with each tap that is made, and whenever
 // the program looks at its machines, so there is no moment between two rules. A tap is walled from the moment it
@@ -56,7 +57,10 @@ table inet fleetd_vms {
     type filter hook forward priority filter; policy drop;
     iifname "${TAP}*" oifname "${TAP}*" drop
     iifname "${TAP}*" ip daddr @walled drop
-    iifname "${TAP}*" ct mark set meta iif accept
+    # A connection belongs to the tap it began on for as long as the kernel remembers it: another tap can't take it
+    # over by sending as the same addresses and ports, and so never gets what was meant for the first.
+    iifname "${TAP}*" ct mark 0 ct mark set meta iif
+    iifname "${TAP}*" iifname . ct mark @theirs accept
     oifname "${TAP}*" ct state established,related oifname . ct mark @theirs accept
   }
   chain leaving {

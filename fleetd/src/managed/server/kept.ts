@@ -36,6 +36,8 @@ export type Kept = {
   stay: number | null;
   /** By part, the newest number it was told of, and whether that was to end it. */
   newest: Record<string, { number: number; ended: boolean }>;
+  /** The network the next machine gets: each in turn, so that one just left isn't the next machine's (./net.ts). */
+  slot: number;
   vms: KeptVm[];
 };
 
@@ -43,7 +45,7 @@ export type Kept = {
 export function load(path: string, boot: string): Kept | undefined {
   try {
     const kept = JSON.parse(readFileSync(path, "utf8")) as Kept;
-    return kept.boot === boot && Array.isArray(kept.vms) && Array.isArray(kept.reports) && typeof kept.newest === "object" ? kept : undefined;
+    return kept.boot === boot && Array.isArray(kept.vms) && Array.isArray(kept.reports) && typeof kept.newest === "object" && Number.isInteger(kept.slot) ? kept : undefined;
   } catch {
     return undefined;
   }

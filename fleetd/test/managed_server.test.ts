@@ -202,7 +202,7 @@ test("killed and started again, it takes back what runs by its permit and stops 
   expect(r.reported("w2")?.state).toBe("ready");
   expect(r.did("start")).toBe(1); // w2 alone
   expect(r.vms.running.length).toBe(2);
-  expect(r.nets.calls.filter((call) => call.startsWith("up ")).map((call) => call.split(" ")[2])).toEqual(["0", "1", "1"]); // each its own network
+  expect(r.nets.calls.filter((call) => call.startsWith("up ")).map((call) => call.split(" ")[2])).toEqual(["0", "1", "2"]); // each its own network, and never the one just left
 });
 
 test("started again while a stop fails or hangs, it forgets no machine and keeps the permits", async () => {
@@ -550,7 +550,7 @@ const size = (chunks: Uint8Array[]): number => chunks.reduce((sum, chunk) => sum
 test("a machine's stream is joined byte for byte, made again after either end drops it, held back by a slow machine, and ended by a refusal", async () => {
   const { streams, at, url } = service();
   const path = join(folder(), "run", "link");
-  keepLink(path, readLine(JSON.stringify({ url, server: "s1", secret: "hunter2-hunter2" })));
+  keepLink(path, readLine(JSON.stringify({ url, server: "s1", secret: "hunter2-hunter2" })), 0);
   const vms = new FakeVms();
   vms.plant("vabc");
   const log: string[] = [];
@@ -601,7 +601,7 @@ test("a machine's stream is joined byte for byte, made again after either end dr
   await until(() => size(machine.got) === (sent + 1) * chunk.length);
 
   // A refusal of a sign-in that was replaced meanwhile says nothing of the new one: dialed again, with that.
-  keepLink(path, readLine(JSON.stringify({ url, server: "s1", secret: "hunter3-hunter3" })));
+  keepLink(path, readLine(JSON.stringify({ url, server: "s1", secret: "hunter3-hunter3" })), 0);
   there.socket!.close(4401);
   ({ service: there, machine } = await pair(3));
   expect(there.authorization).toBe("Bearer s1.hunter3-hunter3");

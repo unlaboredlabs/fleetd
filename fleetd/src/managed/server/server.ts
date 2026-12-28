@@ -154,7 +154,7 @@ export class Server {
    * orders wait, and until nothing unknown is left there is no room. */
   start(): void {
     const { clock, nets, log } = this.#o;
-    this.#kept = load(this.#o.kept, clock.boot) ?? { boot: clock.boot, n: Date.now(), reports: [], order: 0, stay: this.#o.stay, newest: {}, vms: [] };
+    this.#kept = load(this.#o.kept, clock.boot) ?? { boot: clock.boot, n: Date.now(), reports: [], order: 0, stay: this.#o.stay, newest: {}, slot: 0, vms: [] };
     // A machine that still runs has its walls back, and none starts without them.
     this.#walled = nets.walls();
     this.#walled.catch((e) => log(`the machines' walls aren't up: ${why(e)}`));
@@ -264,8 +264,9 @@ export class Server {
       return;
     }
     const { workspace, number } = m;
-    let slot = 0;
-    while (taken.has(slot)) slot += 1;
+    let slot = this.#kept.slot % SLOTS;
+    while (taken.has(slot)) slot = (slot + 1) % SLOTS;
+    this.#kept.slot = slot + 1;
     const made: Machine = { workspace, part: m.part, number, name: newName(), state: "starting", runs: true, wantMb: m.memoryMb, hasMb: m.memoryMb, holdsMb: m.memoryMb, until: sent + PERMIT_MS, slot };
     this.#parts.set(part, [...(this.#parts.get(part) ?? []), made]);
     this.#changed();
