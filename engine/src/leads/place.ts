@@ -10,12 +10,15 @@ import { CAP_GIT_HISTORY } from "fleetd/shared/node_link";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
 import { together, type Tx } from "../area.ts";
 import { machineLink } from "../link/area.ts";
+import { machine } from "../link/rows.ts";
 import { homeOnly, ownMachinesOnly } from "../machines/own.ts";
 import { cantRunAgents, ownRunners } from "../machines/own_runners.ts";
-import { providedLimits, providedOn } from "../plugs.ts";
+import { computersAt, providedLimits, providedOn } from "../plugs.ts";
 import { pickOf } from "../plugs/tasks.ts";
+import { settingsPath } from "../settings_path.ts";
 import { keepsHistory } from "./kept_history.ts";
 import { connectModel, ownNoModel } from "./no_model.ts";
+import { followsLead } from "./runs_on.ts";
 
 async function computersReadyWith(tx: Tx, nowMs: number, provided: boolean): Promise<boolean> {
   if (!provided) return false;
@@ -110,6 +113,23 @@ export async function hasFallbackPlace(tx: Tx, nowMs: number, on: string): Promi
   if (own.some((m) => m !== on)) return true;
   if (on !== RUNNER_ID && provided && (await pickOf(tx)) !== "own_only" && (await computersReadyWith(tx, nowMs, true))) return true;
   return false;
+}
+
+/**
+ * Why a new agent of `r`, a bot with no computer of its own, starts nowhere yet though it would run where the lead does
+ * (./runs_on.ts `worksIn`), and what starts it. Undefined for a lead on fleetd's computers, and, where the service has
+ * those, while none of the team's can take the bot: the board's own words say what to do then.
+ */
+export async function nowhereYet(tx: Tx, nowMs: number, r: ProjectRef): Promise<string | undefined> {
+  if (r.machineId !== RUNNER_ID) return undefined;
+  const [lead] = await tx<{ on: string }[]>`select coalesce(thread_machine, machine_id) as on from leads where machine_id = ${r.machineId} and project_id = ${r.projectId}`;
+  if (lead?.on === RUNNER_ID || !(await followsLead(tx))) return undefined;
+  const why = computersAt.filled() ? "its bot has no computer now" : "its bot's computer was removed";
+  const runs = lead && (await machine(tx, lead.on));
+  if (runs) return `${why}, and its repo isn't set up on ${runs.name} yet: restart the bot's lead to set it up there`;
+  const [next] = await placesFor(tx, nowMs, r, { ownOnly: true });
+  if (next !== undefined) return `${why}: send the bot a message, and once its lead runs on ${(await machine(tx, next))?.name ?? next} this agent starts there`;
+  return computersAt.filled() ? undefined : `${why}, and no other that can run it is online: bring one online or add one in ${settingsPath()} › Machines, then send the bot a message`;
 }
 
 /** Whether machine `m` is explicitly ineligible to run a lead (offline, unlinked, agentsMac, screens-only, runner problem, or excluded by pick). */

@@ -40,6 +40,7 @@ import { taskMemory } from "../artifacts/memory.ts";
 import { deliverAtLaunch } from "../github/index.ts";
 import { prompts } from "../leads/prompts.ts";
 import { requireOrderAccount } from "../leads/requester.ts";
+import { nowhereYet } from "../leads/place.ts";
 import { worksIn } from "../leads/runs_on.ts";
 import { homeOnly, outsideHome } from "../machines/own.ts";
 import { machineLink } from "../link/rows.ts";
@@ -520,6 +521,7 @@ export const linked = (service: Service): Machines => ({
       return task.projectRef.machineId;
     }
   },
+  nowhere: async (tx, task) => (task.placement === "hosted" ? undefined : nowhereYet(tx, service.clock.now(), task.projectRef)),
   connected: async (tx, machineId) => (await store.liveSince(tx, machineId)) !== undefined,
   spillsOffline,
   paused: async (tx, machineId) => (await machineLink(tx, machineId))?.paused,

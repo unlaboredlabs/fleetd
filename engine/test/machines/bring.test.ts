@@ -2,7 +2,7 @@
 // whole Git history, and is put back on the next computer the bot runs on. What can't be brought is named, bot by bot,
 // before anything is removed. Over the real link: fleetd's fake node answers with the real node's own copies
 // (fleetd/src/node/sessions) of real repos.
-import { afterAll, afterEach, beforeAll, expect, mock, setDefaultTimeout, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, mock, setDefaultTimeout, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -22,10 +22,12 @@ import { reposBlock } from "fleetd/hub/leads/prompt";
 import type { Caller } from "../../src/area.ts";
 import { pickMoveTarget } from "../../src/leads/failover.ts";
 import { pickForNewLead } from "../../src/leads/place.ts";
-import { reposOn } from "../../src/leads/runs_on.ts";
+import { reposOn, worksIn } from "../../src/leads/runs_on.ts";
 import { start } from "../../src/leads/start.ts";
 import { WAIT } from "../../src/machines/bring.ts";
+import * as provided from "../../src/plugs.ts";
 import * as plugs from "../../src/plugs/machines.ts";
+import * as where from "../../src/plugs/tasks.ts";
 import { erase } from "../../src/projects/erase.ts";
 import { ERASED } from "../../src/projects/erased.ts";
 import { pass } from "../../src/projects/loops.ts";
@@ -35,6 +37,9 @@ import { list } from "../../src/projects/repos.ts";
 import { projectForget, repos } from "../../src/projects/store.ts";
 import { follower } from "../../src/tasks/follow.ts";
 import { starts } from "../../src/tasks/launch.ts";
+import { HOSTED } from "../../src/tasks/slots.ts";
+import { type PrPorts, prNow } from "../../src/tasks/pr.ts";
+import { checkoutAt, checkoutOf } from "../../src/train/checkout.ts";
 import { s3StandIn } from "../artifacts/s3.ts";
 import { asTeam, envPatch, key, mcpClient, project, startPair, stopTeamsCluster, type TestDb, waitUntil } from "../harness.ts";
 import { clock, fresh, type TestTeam } from "../link/fixtures.ts";
@@ -651,6 +656,54 @@ test("once put back beside a folder left there before, the lead is told where it
   expect(await state()).toBe("idle");
   await leadGone(t, "laptop");
   expect(await starts(one.service).start(t.id, task.taskId)).toMatchObject({ state: "running" });
+});
+
+test("agents of a bot with a repo on GitHub follow its lead to another computer, and until then say why they wait and what starts them", async () => {
+  const { t, root, remove, runOn } = await withBots([["p1", "Shop", "github.com/acme/shop"], ["x2", "web"]]);
+  pushed(root("p1"), "https://github.com/acme/shop.git");
+  pushed(root("x2"), "https://github.com/acme/web.git");
+  await asTeam(db, t.id, (tx) => tx`update repos set project_id = 'p1', name = 'web', repo_key = 'github.com/acme/web' where project_id = 'x2'`);
+  await computer(t, "devbox");
+  expect((await remove()).refused).toBeUndefined();
+
+  const order = await project(db, t.id, "hosted", "p1");
+  const [web] = await db.admin<{ n: string }[]>`select n from repos where team_id = ${t.id} and name = 'web'`;
+  const [own, added] = await Promise.all([{}, { repoId: `R${web!.n}` as const }].map((more, i) => starts(one.service).create(t.id, { ...order, title: `Fix ${i}`, kind: "write", prompt: "Fix it", ...more })));
+  const tried = async (task = own!) => (await starts(one.service).start(t.id, task.taskId))!;
+  expect((await tried()).queuedReason).toBe("its bot's computer was removed, and no other that can run it is online: bring one online or add one in Settings › Workspace › Machines, then send the bot a message");
+  const laptop = await computer(t, "laptop", [...ALL, CAP_DETACHED]);
+  expect((await tried()).queuedReason).toBe("its bot's computer was removed: send the bot a message, and once its lead runs on laptop this agent starts there");
+
+  await start(one.service, t.id, NOTES);
+  for (const task of [own!, added!]) expect(await tried(task)).toMatchObject({ state: "running", threadRef: { machineId: "laptop" } });
+  const folders = await db.admin<{ id: string; at: string }[]>`select node_project_id as id, workspace_root as at from project_checkouts where team_id = ${t.id} and run_machine_id = 'laptop'`;
+  const at = (id: string) => folders.find((f) => f.id === id)!.at;
+  const launched = laptop.calls.filter((call) => call.op === "launch") as (SessionLaunch & { op: "launch" })[];
+  expect(launched.slice(1).map((call) => call.projectId)).toEqual(["p1", "x2"]);
+
+  // So do its pull request's lookup and the merge train's git.
+  const asked: string[] = [];
+  await prNow({ origin: async (_service, _team, machineId, cwd) => (asked.push(`${machineId}:${cwd}`), null) } as PrPorts, one.service, t.id, { ...(await tried(added!)), branch: "fix" });
+  expect(asked).toEqual([`laptop:${at("x2")}`]);
+  expect(await one.service.db.transaction(t.id, async (tx) => checkoutAt(tx, await checkoutOf(tx, "acme/web", NOTES)))).toMatchObject({ machineId: "laptop", root: at("x2") });
+
+  // A repo that isn't there yet.
+  await asTeam(db, t.id, (tx) => tx`delete from project_checkouts where run_machine_id = 'laptop' and repo_name = ''`);
+  const late = await starts(one.service).create(t.id, { ...order, title: "Late", kind: "read", prompt: "Read it" });
+  expect((await tried(late)).queuedReason).toBe("its bot's computer was removed, and its repo isn't set up on laptop yet: restart the bot's lead to set it up there");
+  await runOn("p1", "laptop");
+  expect(await tried(late)).toMatchObject({ state: "running" });
+
+  // Where the service has fleetd's computers, agents go there by the team's pick, and only while they take any.
+  spyOn(provided.computersAt, "filled").mockReturnValue(true);
+  const on = async (pick: where.AgentsOn, max?: number) => {
+    standIn(where, "pickOf", async () => pick);
+    standIn(provided, "providedLimits", async () => (max === undefined ? [] : [{ provider: HOSTED, max }]));
+    return (await one.service.db.transaction(t.id, (tx) => worksIn(tx, NOTES, NOTES))).checkout.machineId;
+  };
+  expect([await on("own_only", 1), await on("own_first"), await on("own_first", 0), await on("own_first", 1), await on("hosted_only")]).toEqual(["laptop", "laptop", "laptop", "hosted", "hosted"]);
+  await leadGone(t, "hosted");
+  expect(await on("own_only")).toBe("hosted");
 });
 
 test("files changed but not committed come along to a computer the bot worked on before", async () => {

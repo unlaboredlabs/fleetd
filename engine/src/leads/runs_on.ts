@@ -5,9 +5,9 @@
 import type { ProjectRef, ProjectRepo } from "fleetd/contracts";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
 import type { Tx } from "../area.ts";
-import { computersAt } from "../plugs.ts";
+import { computersAt, providedLimits } from "../plugs.ts";
 import { botFolderThere } from "../plugs/leads.ts";
-import { repos } from "../projects/store.ts";
+import { type AgentsOn, pickOf } from "../plugs/tasks.ts";
 
 /** The machine the bot's lead runs on now, and the bot's id there: the bot itself while its lead never moved. */
 export async function leadTarget(tx: Tx, r: ProjectRef): Promise<ProjectRef> {
@@ -35,17 +35,28 @@ export async function reposOn(tx: Tx, r: ProjectRef, list: ProjectRepo[], on: st
   });
 }
 
+/** Whether fleetd's computers take no agent of a team with this pick and these limits, so that one of a bot with no
+ * computer of its own runs where the bot's lead does. */
+export const noneOfOurs = (pick: AgentsOn, limits: readonly { max: number }[]): boolean =>
+  pick === "own_only" || (pick === "own_first" && !limits.some((l) => l.max > 0));
+
+export async function followsLead(tx: Tx): Promise<boolean> {
+  if (!computersAt.filled()) return true;
+  const pick = await pickOf(tx);
+  return noneOfOurs(pick, pick === "own_first" ? await providedLimits(tx, Date.now()) : []);
+}
+
 /**
- * Where an agent in `checkout` works, the bot's own folder or that of a repo added to it: there, or, once its computer
- * was removed and with no fleetd's computers to carry on, in the bot's checkout of it where the lead runs (`path`).
- * Only of one on no host, which nothing but that checkout has now.
+ * Where an agent in `checkout` works, the bot's own folder or that of a repo added to it: there, or, for a bot with no
+ * computer of its own (it was removed) that fleetd's computers don't take, in the bot's checkout of it on the computer
+ * the lead runs on (`path`).
  */
 export async function worksIn(tx: Tx, r: ProjectRef, checkout: ProjectRef): Promise<{ checkout: ProjectRef; path?: string }> {
-  if (checkout.machineId !== RUNNER_ID || computersAt.filled()) return { checkout };
-  if ((await repos.of(tx, r)).some((x) => x.checkout.projectId === checkout.projectId && x.repoKey !== undefined)) return { checkout };
+  if (checkout.machineId !== RUNNER_ID) return { checkout };
   const on = (await leadTarget(tx, r)).machineId;
+  if (on === RUNNER_ID) return { checkout };
   const path = (await checkoutsOn(tx, r, on)).get(checkout.projectId);
-  return path === undefined ? { checkout } : { checkout: { machineId: on, projectId: checkout.projectId }, path };
+  return path === undefined || !(await followsLead(tx)) ? { checkout } : { checkout: { machineId: on, projectId: checkout.projectId }, path };
 }
 
 /**

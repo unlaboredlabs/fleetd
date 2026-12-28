@@ -24,8 +24,8 @@ import type { Clock } from "fleetd/shared/clock";
 import type { SandboxTrouble } from "fleetd/shared/node_link";
 import { afterCommit, type Db, next, together, type Tx } from "../area.ts";
 import { type Hidden, hiddenHere, NOTHING } from "../hidden.ts";
+import { noneOfOurs } from "../leads/runs_on.ts";
 import { cantRunAgents } from "../machines/own_runners.ts";
-import { computersAt } from "../plugs.ts";
 import { type AgentsOn, hostedRoom, pickOf, spills } from "../plugs/tasks.ts";
 import { botKey } from "../viewer.ts";
 import type { Machines } from "./tasks.ts";
@@ -34,8 +34,9 @@ type ClaimRow = {
   holder: string;
   machine_id: string;
   project_id: string;
-  /** Where it runs, when not on its bot's computer (`load`). */
-  run_machine?: string | null;
+  /** Of a bot with no computer of its own: the computer its agent's thread is on, and the one the bot's lead runs on. */
+  thread_on?: string | null;
+  lead_on?: string | null;
   priority: string;
   thread_id: string | null;
   state: string;
@@ -96,9 +97,9 @@ const PICKED: Record<AgentsOn, string> = { own_only: "ours_only", own_first: "ou
 const localCheckout = (spill: boolean, place: string | null | undefined) => !spill || !place || !isProvider(place);
 
 /** The machine whose place the task's agent takes when it runs on `on`: its bot's, also for one that spilled onto fleetd's
- * computers. With none of those, a bot whose own computer was removed has none, and its agents count where they run. */
+ * computers. A bot whose own computer was removed has none, and its agents count where they run. */
 export const countsOn = (task: Pick<Task, "projectRef">, on: string): string =>
-  task.projectRef.machineId === RUNNER_ID && !computersAt.filled() ? on : task.projectRef.machineId;
+  task.projectRef.machineId === RUNNER_ID ? on : task.projectRef.machineId;
 
 type Continuation = Pick<Claim, "holder" | "projectRef" | "priority"> & { thread: ThreadRef; hostable: boolean };
 
@@ -109,18 +110,21 @@ async function load(tx: Tx, nowMs: number, resume?: Continuation, own?: string):
     tx<{ value: string }[]>`select value from slot_settings where key = 'cap'`,
     tx<{ machine_id: string; project_id: string; share: string }[]>`select machine_id, project_id, share from slot_shares order by machine_id, project_id`,
     tx<MachineRow[]>`select machine_id, name, auto, why, max_agents, disk_room, sandboxes, places, places_ms, trouble from slot_machine_caps order by machine_id`,
-    // `countsOn`: where its agent's thread is, or, before it has one, where the bot's lead is (../leads/runs_on.ts `worksIn`).
+    // `countsOn`: where its agent's thread is, or, before it has one, where the bot's lead is (`runMachine` below).
     tx<ClaimRow[]>`select holder, machine_id, project_id, priority, thread_id, state, order_n, granted_ms, place, hostable, size, provider,
-      case when ${!computersAt.filled()} and c.machine_id = ${RUNNER_ID} then coalesce(
-        (select t.data #>> '{threadRef,machineId}' from tasks t where c.holder = 'T' || t.n and t.thread_id = c.thread_id),
-        (select l.thread_machine from leads l where l.machine_id = c.machine_id and l.project_id = c.project_id)) end as run_machine
-      from slot_claims c order by order_n`,
+      case when away.is then (select t.data #>> '{threadRef,machineId}' from tasks t where c.holder = 'T' || t.n and t.thread_id = c.thread_id) end as thread_on,
+      case when away.is then (select l.thread_machine from leads l where l.machine_id = c.machine_id and l.project_id = c.project_id) end as lead_on
+      from slot_claims c cross join lateral (select c.machine_id = ${RUNNER_ID} and exists (select 1 from project_checkouts k
+        where k.bot_machine_id = c.machine_id and k.bot_project_id = c.project_id and k.run_machine_id <> ${RUNNER_ID}) as is) away
+      order by order_n`,
     // The hosted runner takes no roles or max of its own (src/machines/roles.ts, ./cap.ts): one set before is not read.
     tx<{ machine_id: string }[]>`select machine_id from machine_roles where agents = 0 and machine_id <> ${RUNNER_ID}`,
     hostedRoom(tx, nowMs),
     tx<{ machine_id: string; project_id: string }[]>`select machine_id, project_id from project_settings where own_machines_only order by machine_id, project_id`,
     tx<{ thread_id: string }[]>`select thread_id from leads where coalesce(thread_machine, machine_id) = ${RUNNER_ID} and thread_id is not null`,
   );
+  const follows = noneOfOurs(pick, limits);
+  const runMachine = (c: ClaimRow) => c.thread_on ?? (follows ? c.lead_on : undefined) ?? undefined;
   if (spill && resume && (resume.thread.machineId !== RUNNER_ID || (resume.hostable && limits.some((limit) => limit.provider === HOSTED && limit.max > 0)))) {
     const prior = claims.find((claim) => claim.holder === resume.holder);
     const place = resume.thread.machineId === RUNNER_ID ? HOSTED : null;
@@ -128,6 +132,7 @@ async function load(tx: Tx, nowMs: number, resume?: Continuation, own?: string):
       claims.push({
         holder: resume.holder, machine_id: resume.projectRef.machineId, project_id: resume.projectRef.projectId,
         priority: resume.priority, thread_id: resume.thread.threadId, state: "idle", order_n: "0", granted_ms: null, place, hostable: "0", size: null, provider: null,
+        thread_on: resume.projectRef.machineId === RUNNER_ID ? resume.thread.machineId : null,
       });
     } else if (prior.state !== "held") {
       prior.thread_id ??= resume.thread.threadId;
@@ -142,7 +147,7 @@ async function load(tx: Tx, nowMs: number, resume?: Continuation, own?: string):
   const settling = new Map<string, number>();
   for (const c of claims) {
     if (c.holder === own && c.thread_id === null) continue;
-    const m = c.run_machine ?? c.machine_id;
+    const m = runMachine(c) ?? c.machine_id;
     if (c.granted_ms !== null && localCheckout(spill, c.place) && nowMs - Number(c.granted_ms) < SETTLE_MS) settling.set(m, (settling.get(m) ?? 0) + 1);
   }
   const board = new Board(
@@ -167,10 +172,11 @@ async function load(tx: Tx, nowMs: number, resume?: Continuation, own?: string):
     claims.map(
       (r): Claim => {
         const size = parseSize(r.size);
+        const on = runMachine(r);
         return {
         holder: r.holder,
         projectRef: { machineId: r.machine_id, projectId: r.project_id },
-        ...(r.run_machine ? { runMachine: r.run_machine } : {}),
+        ...(on ? { runMachine: on } : {}),
         priority: parsePriority(r.priority),
         ...(r.thread_id !== null ? { threadId: r.thread_id } : {}),
         state: parseClaimState(r.state),
@@ -194,6 +200,7 @@ async function load(tx: Tx, nowMs: number, resume?: Continuation, own?: string):
 export async function needsHosted(tx: Tx, nowMs: number, task: Task, machines: Machines): Promise<boolean | undefined> {
   const machine = (await machines.runsOn?.(tx, task)) ?? task.projectRef.machineId;
   if (machine === RUNNER_ID) return true;
+  if (task.projectRef.machineId === RUNNER_ID) return false; // where its bot's lead runs (`worksIn`)
   const { board, spill, pick } = await load(tx, nowMs);
   if (!spill || pick === "own_only" || board.ownMachinesOnly(task.projectRef)) return false;
   const hostable = await machines.hostable?.(tx, task, machine);

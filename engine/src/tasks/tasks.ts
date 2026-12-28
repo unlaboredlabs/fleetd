@@ -135,6 +135,8 @@ async function linkedLaunch(tx: Tx, task: Task, machine: string): Promise<"start
 export type Machines = {
   /** The machine the task runs on, when that isn't its project's: its repo checkout's. */
   runsOn?(tx: Tx, task: Task): Promise<string>;
+  /** Why a new task whose bot has no computer of its own starts nowhere yet, and what starts it. */
+  nowhere?(tx: Tx, task: Task): Promise<string | undefined>;
   /** Whether the machine's link is up, read in the start's own transaction. */
   connected(tx: Tx, machineId: string): Promise<boolean>;
   /** Whether the machine, offline, has its agents run on fleetd's computers meanwhile: its lead moved there
@@ -703,6 +705,8 @@ export function tasks(
       // Checked before the slot. An offline machine takes nothing, and a paused login no new turn: the machine's
       // coming back and `usage.resumed` each have the queue tried.
       const cannot = async (): Promise<[kind: string, reason: string] | undefined> => {
+        const nowhere = machine === RUNNER_ID && !thread ? await machines.nowhere?.(tx, task) : undefined;
+        if (nowhere !== undefined) return ["offline", nowhere];
         if (!(await machines.connected(tx, machine)) && !(await machines.spillsOffline?.(tx, machine))) return ["offline", `machine ${machine} is offline`];
         const paused = await machines.usagePaused?.(tx, task, machine);
         return paused === undefined ? undefined : ["usage", paused];
