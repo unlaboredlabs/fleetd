@@ -14,6 +14,9 @@ import { join } from "node:path";
 
 /** What every machine starts with, and never goes below. */
 export const BOOT_MB = 256;
+/** The hypervisor's own steps: of the part of a machine's memory that can grow, and of what is given or taken at once. */
+const GROW_STEP_MB = 128;
+const BLOCK_MB = 2;
 /** The port on which a machine says whether it is ready and what memory it holds (one line, then closes). */
 export const STATUS_PORT = 1;
 /** The port of the one stream between a machine and our service. */
@@ -37,7 +40,7 @@ export type VmStart = {
   /** A file as big as the disk is to be: the machine makes its file system on first use and keeps it after. */
   dataDisk: string;
   memoryMb: number;
-  /** The most `resize` can ever give this machine. */
+  /** The most `resize` is to give this machine: any number from `memoryMb` up. */
   maxMemoryMb: number;
   cpus: number;
   /** Its way out: a tap device that exists and is the caller's to wall in. Without one it has no network. */
@@ -47,6 +50,7 @@ export type VmStart = {
 export interface Vms {
   /** Resolves once the machine's program is ready. A machine that doesn't get there is ended, and this throws. */
   start(vm: VmStart): Promise<void>;
+  /** In the hypervisor's blocks of 2 MB: a size between two is the lower one. Safe to ask again. */
   resize(name: string, memoryMb: number): Promise<void>;
   /** What the machine holds now. */
   memoryMb(name: string): Promise<number>;
@@ -125,11 +129,10 @@ export function vms(opts: { dir: string; user?: { uid: number; gid: number } }):
     for await (const chunk of stream) text += Buffer.from(chunk).toString();
     return JSON.parse(text) as Status;
   };
-  /** The size last asked for, kept beside the machine so it is known while the machine is frozen. */
-  const asked = (name: string, set?: number): number => {
-    const path = join(at(name), "asked");
-    if (set !== undefined) writeFileSync(path, String(set));
-    return Number(readFileSync(path, "utf8"));
+  /** The size last asked for, as the hypervisor itself holds it (also while the machine is frozen), and its state. */
+  const asked = async (name: string): Promise<{ mb: number; paused: boolean }> => {
+    const info = (await ask(name, "vm.info")) as { state: string; config: { memory: { size: number; hotplugged_size?: number } } };
+    return { mb: (info.config.memory.size + (info.config.memory.hotplugged_size ?? 0)) / 1048576, paused: info.state === "Paused" };
   };
 
   const stop = (name: string): Promise<void> => {
@@ -162,7 +165,8 @@ export function vms(opts: { dir: string; user?: { uid: number; gid: number } }):
       const net = vm.net ? ` fleetd.net=${vm.net.address},${vm.net.gateway},${vm.net.dns.join("+")}` : "";
       // The same network card address for a name each time, in the range that is nobody's product.
       const mac = [2, ...createHash("sha256").update(vm.name).digest().subarray(0, 5)].map((byte) => byte.toString(16).padStart(2, "0")).join(":");
-      const more = vm.maxMemoryMb - BOOT_MB;
+      // The hypervisor takes the part that can grow in whole steps of its own: up to the next, which costs nothing unused.
+      const more = Math.ceil((vm.maxMemoryMb - BOOT_MB) / GROW_STEP_MB) * GROW_STEP_MB;
       const argv = [
         ...[vm.hypervisor, "--api-socket", `path=${join(dir, "api")}`, "--kernel", vm.kernel],
         ...["--cmdline", `console=ttyS0 root=/dev/vda ro rootfstype=squashfs quiet memhp_default_state=online memory_hotplug.online_policy=auto-movable${net} init=/fleetd/init`],
@@ -187,7 +191,6 @@ export function vms(opts: { dir: string; user?: { uid: number; gid: number } }):
         throw new Error(`machine ${vm.name}: the hypervisor did not start`);
       }
       writeFileSync(join(dir, "pid"), String(child.pid));
-      asked(vm.name, BOOT_MB);
       const until = Date.now() + READY_MS;
       for (;;) {
         const ready = await status(vm.name).then((now) => now.ready, () => false);
@@ -209,17 +212,18 @@ export function vms(opts: { dir: string; user?: { uid: number; gid: number } }):
     },
     async resize(name, memoryMb) {
       if (memoryMb < BOOT_MB) throw new Error(`machine ${name}: no machine goes below ${BOOT_MB} MB`);
-      await ask(name, "vm.resize", { desired_ram: memoryMb * 1048576 });
-      asked(name, memoryMb);
+      // Memory comes in blocks: a size between two is the lower one. Asked again for what it was asked, the
+      // hypervisor refuses, and whoever asks can't know its last ask arrived: so that is done, with nothing asked.
+      const mb = memoryMb - ((memoryMb - BOOT_MB) % BLOCK_MB);
+      if ((await asked(name)).mb !== mb) await ask(name, "vm.resize", { desired_ram: mb * 1048576 });
     },
     async memoryMb(name) {
-      const want = asked(name);
+      const want = await asked(name);
       const held = join(at(name), "held");
       // A frozen machine answers nothing, and changes nothing: it holds what it held.
-      const info = (await ask(name, "vm.info")) as { state: string };
-      const has = info.state === "Paused" ? Number(readFileSync(held, "utf8")) : (await status(name)).memoryMb;
-      writeFileSync(held, String(Math.max(want, has)));
-      return Math.max(want, has);
+      const has = want.paused ? Number(readFileSync(held, "utf8")) : (await status(name)).memoryMb;
+      writeFileSync(held, String(Math.max(want.mb, has)));
+      return Math.max(want.mb, has);
     },
     async pause(name) {
       await this.memoryMb(name);

@@ -51,7 +51,7 @@ const start = async (name: string, code: string) => {
   const dataDisk = join(dir, `${name}.disk`);
   writeFileSync(dataDisk, "");
   truncateSync(dataDisk, 4 * 2 ** 30);
-  await all.start({ name, hypervisor: join(image, "cloud-hypervisor"), kernel: join(image, "vmlinux"), rootImage: join(image, "root.squashfs"), code, dataDisk, memoryMb: 1024, maxMemoryMb: 2048, cpus: 2 });
+  await all.start({ name, hypervisor: join(image, "cloud-hypervisor"), kernel: join(image, "vmlinux"), rootImage: join(image, "root.squashfs"), code, dataDisk, memoryMb: 1024, maxMemoryMb: 2000, cpus: 2 });
 };
 
 /** Runs one program's walls in a machine of its own, and leaves the machine running. */
@@ -122,6 +122,8 @@ try {
 
   await wall("a machine's memory grows when asked", async () => {
     await within(10_000, "the 1024 MB it started with", async () => (await status(one)).memoryMb === 1024);
+    // Between two of the hypervisor's blocks is the lower one, and the same size asked again is done already.
+    await all.resize(one, 1537);
     await all.resize(one, 1536);
     must((await all.memoryMb(one)) === 1536, "more memory counts from the moment it is asked for");
     await within(10_000, "the machine has 1536 MB", async () => (await status(one)).memoryMb === 1536);
