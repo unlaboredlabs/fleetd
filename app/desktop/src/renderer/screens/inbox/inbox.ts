@@ -103,6 +103,7 @@ export class Inbox {
   /** The last word on each item, for one still open after it left the list. */
   private readonly seen = new Map<string, Entry>();
   private replies: ReadonlyMap<string, ChatItem> = new Map();
+  private restored = false;
   private over = false;
   private shownAt = 0;
   private lastOp: string | undefined;
@@ -118,11 +119,18 @@ export class Inbox {
     readonly key: string,
     readonly projectRef: ProjectRef,
   ) {
-    for (const k of readKept()[this.keptUnder()] ?? []) {
-      this.ops.set(k.item.id, { item: k.item, want: k.want, at: k.at, acked: false, sent: false, until: undefined, mark: undefined, pushing: false });
-    }
     this.settle();
-    for (const id of this.ops.keys()) void this.push(id);
+  }
+
+  /** What an earlier start left unsent, once it is known whose it is. */
+  private restore(): void {
+    if (this.restored || this.layer.store.getState().me === undefined) return;
+    this.restored = true;
+    for (const k of readKept()[this.keptUnder()] ?? []) {
+      if (this.ops.has(k.item.id)) continue;
+      this.ops.set(k.item.id, { item: k.item, want: k.want, at: k.at, acked: false, sent: false, until: undefined, mark: undefined, pushing: false });
+      void this.push(k.item.id);
+    }
   }
 
   readonly watch = (onChange: () => void): (() => void) => {
@@ -143,6 +151,7 @@ export class Inbox {
     if (items === this.items && readNo === this.readNo) return;
     this.items = items;
     this.readNo = readNo;
+    this.restore();
     this.settle();
   }
 
@@ -510,6 +519,8 @@ export class Inbox {
 
   /** What the hub hasn't taken yet, for the next start. */
   private keep(): void {
+    this.restore();
+    if (!this.restored) return;
     const mine = [...this.ops.values()]
       .filter((op) => !op.acked && !op.sent && (op.want !== undefined || op.at !== undefined) && !(op.want?.files instanceof Promise))
       .map((op): Kept => ({ item: op.item, want: op.want, at: op.at }));

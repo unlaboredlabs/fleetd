@@ -144,6 +144,9 @@ export const fixtures = [
   "simple-long",
   // ...and its lead texting billing's: the landing page's Agents message each other section.
   "showcase-relay",
+  // The inbox of Settings, Experimental: an afternoon's questions, and forty with long names, a card and a screen (fixtures/inbox).
+  "inbox-shop",
+  "inbox-many",
   // A PR reviewed as one verdict, for the PR page and the chat card (fixtures/reviews).
   "reviews-council",
   // Connections: two Google accounts, nothing connected, a failure on its row, and many (fixtures/connections).
@@ -626,6 +629,17 @@ export const screens: readonly Screen[] = [
     open: async (page) => {
       const panel = page.getByRole("complementary", { name: "Bot panel" });
       await panel.getByRole("heading", { level: 3 }).or(panel.getByText("Nothing pending")).first().waitFor();
+    },
+  },
+  // The inbox, switched on in Settings, Experimental: what waits in the bots' place, and the first of it open.
+  {
+    id: "chat",
+    route: CHAT,
+    fixtures: ["inbox-shop", "inbox-many"],
+    variant: "inbox",
+    open: async (page) => {
+      await page.locator("[data-tray]").click();
+      await page.locator("[data-item-card]").waitFor();
     },
   },
 ];

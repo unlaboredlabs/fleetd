@@ -2,16 +2,13 @@
 // said about it since, and its card at the end, where the box answers it.
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { pageItem, type ChatItem } from "../../src/data/chat";
-import { useData, useToolQuery } from "../../src/data/react";
-import { projectKey } from "../../src/data/store";
+import { useToolQuery } from "../../src/data/react";
 import { cx } from "../../ui";
 import { BubbleActionsContext, type BubbleActions } from "../chat/actions";
 import { quoteOf, replyOf } from "../chat/bubbles";
 import { RowView } from "../chat/ChatList";
-import { prepareRows, type RowsInput } from "../chat/model";
+import { prepareRows, type Row, type RowsInput } from "../chat/model";
 import { ScreenCard } from "../chat/ScreenCard";
-import { InlineChatItem } from "../inline";
-import { ProjectAvatar } from "../projects/ProjectAvatar";
 import { useSessions } from "../sessions/hub";
 import { Aside, Card, YES_NO, type CardState } from "./Card";
 import { askKey, type Entry, type Inbox } from "./inbox";
@@ -53,7 +50,6 @@ function Item({ inbox, entry, input, actions, active }: { inbox: Inbox; entry: E
   const { item } = entry;
   const { project } = actions;
   const { messageId } = item;
-  const bot = useData((d) => d.projects[projectKey(project)]);
   const here = messageId !== undefined && input.items.some((i) => i.id === messageId);
   const page = useToolQuery("chat_history", useMemo(() => ({ projectRef: project, around: messageId ?? "", limit: 2 * BEFORE + 1 }), [project, messageId]), { enabled: messageId !== undefined && !here }).data;
   // As they were when it opened: answering another one meanwhile moves nothing here.
@@ -62,15 +58,17 @@ function Item({ inbox, entry, input, actions, active }: { inbox: Inbox; entry: E
     () => (messageId === undefined ? [] : about(here ? input.items : (page?.messages.map(pageItem) ?? []), messageId, item.text, others)),
     [here, input, page, messageId, item.text, others],
   );
-  // An approval and a screen are drawn as the chat draws them, last.
-  const card = item.kind === "card" ? (items.find((i) => i.id === messageId)?.message?.item ?? item.message?.item) : undefined;
   const screen = useSessions(project).find((x) => x.id === item.sessionId)?.id;
-  const own = card !== undefined || screen !== undefined;
   const only = askKey(messageId ?? "", item.part);
-  const rows = useMemo(
-    () => prepareRows(undefined, { items: own ? items.filter((i) => i.id !== messageId) : items, hasOlder: false, loadingOlder: false, me: input.me, names: input.names, nowMs: input.nowMs }).rows.filter((r) => r.kind !== "top" && r.kind !== "wake" && r.kind !== "starters"),
-    [items, own, messageId, input.me, input.names, input.nowMs],
-  );
+  const { rows, card } = useMemo(() => {
+    const rowsOf = (of: readonly ChatItem[]) =>
+      prepareRows(undefined, { items: of, hasOlder: false, loadingOlder: false, me: input.me, names: input.names, nowMs: input.nowMs }).rows.filter((r) => r.kind !== "top" && r.kind !== "wake" && r.kind !== "starters");
+    // What brings its own buttons (an approval, a login to save) is drawn as the chat draws it, last.
+    const asked = item.kind === "card" ? (items.find((i) => i.id === messageId) ?? (item.message === undefined ? undefined : pageItem(item.message))) : undefined;
+    const drawn = asked === undefined ? [] : rowsOf([asked]).filter((r) => r.kind !== "day" && r.kind !== "time");
+    return { rows: rowsOf(drawn.length === 0 ? items : items.filter((i) => i !== asked)), card: drawn };
+  }, [items, item, messageId, input.me, input.names, input.nowMs]);
+  const own = card.length > 0 || screen !== undefined;
   const inside = useMemo((): BubbleActions => ({ ...actions, inbox: { only }, reply: focusBox, shown: undefined }), [actions, only]);
   const block = items.find((i) => i.id === messageId)?.message?.parts?.[item.part ?? 0]?.block;
   const reply = useOf(inbox, useCallback((i) => i.replyTo(only), [only]));
@@ -87,6 +85,7 @@ function Item({ inbox, entry, input, actions, active }: { inbox: Inbox; entry: E
   }, [rows, entry]);
 
   const ask = item.kind === "question";
+  const draw = (r: Row) => <RowView key={r.key} row={r} project={project} mineLatest={false} enter={undefined} active={active} onLoadOlder={none} onLoadNewer={none} />;
   return (
     <div className={cx(v.log, s.item)} data-inbox-item="">
       <div
@@ -99,19 +98,13 @@ function Item({ inbox, entry, input, actions, active }: { inbox: Inbox; entry: E
       >
         <BubbleActionsContext.Provider value={inside}>
           <div className={s.rows}>
-            {rows.map((r) => (
-              <RowView key={r.key} row={r} project={project} mineLatest={false} enter={undefined} active={active} onLoadOlder={none} onLoadNewer={none} />
-            ))}
-            {card === undefined && screen === undefined ? null : (
+            {rows.map(draw)}
+            {own ? (
               <div data-own="">
-                {card === undefined ? null : (
-                  <div className={v.message}>
-                    <InlineChatItem item={card} face={bot === undefined ? null : <ProjectAvatar project={bot} size={20} />} />
-                  </div>
-                )}
+                {card.map(draw)}
                 {screen === undefined ? null : <ScreenCard project={project} sessionId={screen} />}
               </div>
-            )}
+            ) : null}
             <div className={cx(v.message, s.last)}>
               {own ? (
                 <Aside inbox={inbox} id={entry.id} state={state} />
