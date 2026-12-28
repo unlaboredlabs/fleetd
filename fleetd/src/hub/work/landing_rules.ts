@@ -178,7 +178,7 @@ export function scanFailedLine(scope: WorkScope, machine: string, root: string, 
     case "no_app":
       return `${unseen}fleetd's GitHub App doesn't reach the repo. ${until} it does: add the repo to the App's installation on GitHub.`;
     case "no_branch":
-      return `${unseen}the repo has no branch ${scope.base} on GitHub any more. ${until} it is back.`;
+      return `${unseen}the repo has no branch ${scope.base} now. ${until} it is back.`;
     case "unanswered":
       return `${unseen}GitHub doesn't answer fleetd. ${until} it does.`;
     case "rate_limited":
@@ -195,6 +195,17 @@ export function scanFailedLine(scope: WorkScope, machine: string, root: string, 
 /** The lead's line when the scanner reads `scope`'s base again but can't tell all that landed there since `since`. */
 export const unsureLine = (scope: WorkScope, since: string) =>
   `fleetd reads ${scope.base} of ${scope.repoKey} again, but can't tell all that landed there since ${since}: a merge or push made outside fleetd since then may be missing from what it told you. Check the branch's history.`;
+
+/** How many landings a read tells one by one; of more, it tells the count and this many of the newest. */
+export const LANDINGS_TOLD = 5;
+/** What a read found landed outside the train, for one lead: how many, the newest ones' lines, and `unsureLine`'s when it applies. */
+export type HeldLandings = { count: number; newest: string[]; unsure?: string };
+
+/** The lead's lines on what one read found. */
+export function landingLines(scope: WorkScope, { count, newest, unsure }: HeldLandings): string[] {
+  const many = `${count} commits reached ${scope.base} of ${scope.repoKey} outside the merge train since fleetd last told you of any. All are recorded; the newest ${newest.length}:`;
+  return [...(unsure === undefined ? [] : [unsure]), ...(count > newest.length ? [[many, ...newest].join("\n  ")] : newest)];
+}
 
 /** The lead's line: "abc1234 "feat: dark mode" was pushed straight to main by ada@example.com; it ended claim C7." */
 export function wakeLine(l: Landing): string {

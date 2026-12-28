@@ -179,10 +179,10 @@ beforeAll(async () => {
   git(dir, "clone", "--quiet", origin, checkout);
 
   ({ db, one, two } = await startPair({ clock }));
-  // Every line a lead is sent, kept: a wake takes its lines out of `lead_triggers`.
+  // Every line that wakes a lead, kept: a wake takes its lines out of `lead_triggers`.
   await db.admin.unsafe(`create table heard (n bigint, project_id text, text text);
     create function hear() returns trigger language plpgsql security definer set search_path = public as $$ begin insert into heard values (new.n, new.project_id, new.trigger ->> 'text'); return null; end $$;
-    create trigger hear after insert on lead_triggers for each row execute function hear()`);
+    create trigger hear after insert on lead_triggers for each row when (not new.quiet) execute function hear()`);
   const ports = [one.httpPort, two.httpPort];
   a = await fresh(db, "acme", ports, one);
   b = await fresh(db, "bravo", ports, one);
@@ -220,7 +220,7 @@ afterAll(async () => {
 test("a commit pushed outside fleetd ends its claim once, whichever instance scans, and another team's is untouched", async () => {
   const ours = await claim(agent, "Dark mode", "feat/dark");
   const theirs = await claim(bea, "Dark mode", "feat/dark");
-  const sha = await push("Merge branch 'feat/dark'", "dark.css");
+  const sha = await push("Merge branch 'feat/dark'", "dark.css", clock.at);
   await scanNow();
   await settle();
   expect(await stateOf(a, ours.claimId)).toBe("landed");
@@ -985,6 +985,108 @@ test("a hosted bot's base whose reads all failed before a failed read began a wa
   }
 });
 
+test("a gap of more commits than one scan reads: each is recorded, and the lead hears of them in one line, with their number and the newest five", async () => {
+  const github = onGitHub(["web", "gap"]);
+  try {
+    clock.at += 2 * 86_400_000;
+    const own = await hosted("gap", "gap");
+    await one.service.db.transaction(a.id, (tx) => lockScope(tx, own));
+    await db.admin`update work_projects set updated_ms = ${clock.at}, scan_failing = true, scan_why = 'refused', scan_failed_ms = ${clock.at + 1} where team_id = ${a.id} and project_id = 'gap'`;
+    clock.at += 60_000;
+    git(mine, "pull", "--quiet", "--ff-only");
+    for (let i = 1; i <= 203; i++) gitAt(clock.at, mine, "commit", "--quiet", "--allow-empty", "-m", `Gap ${i}`);
+    pushMain();
+    await github.scan(own);
+    expect(await recorded(own.repoKey)).toHaveLength(200);
+    expect(await heard("gap")).toEqual([]);
+    await github.scan(own);
+    await github.scan(own);
+    const shas = await recorded(own.repoKey);
+    expect(shas).toHaveLength(203);
+    const line = (sha: string, i: number) => `  ${sha.slice(0, 7)} "Gap ${199 + i}" was pushed straight to main by ada@example.com.`;
+    expect(await heard("gap")).toEqual([["203 commits reached main of github.com/acme/gap outside the merge train since fleetd last told you of any. All are recorded; the newest 5:", ...shas.slice(-5).map(line)].join("\n")]);
+  } finally {
+    github.gh.stop();
+    await onlyShop();
+  }
+});
+
+test("a merge read long after it landed ends the claim it had then, not one made since on the same branch", async () => {
+  const github = onGitHub(["web", "reused"]);
+  try {
+    clock.at += 2 * 86_400_000;
+    const own = await hosted("reused", "reused");
+    await one.service.db.transaction(a.id, (tx) => lockScope(tx, own));
+    const claimed = async (branch: string) => (await agent.call<WorkClaimOutput>("work_claim", { repo: own.repoKey, title: `Work on ${branch}`, branch })).claim as Claim;
+    await github.scan(own);
+    github.state.down = true;
+    const [then, reused] = [await claimed("feat/then"), await claimed("feat/reused")];
+    clock.at += 60_000;
+    await push("Merge branch 'feat/then'", "then.txt", clock.at);
+    await push("Merge branch 'feat/reused'", "reused.txt", clock.at);
+    // Its work is over, and the branch is used again.
+    await db.admin`update work_claims set state = 'released' where team_id = ${a.id} and data ->> 'claimId' = ${reused.claimId}`;
+    clock.at += 3 * 3_600_000;
+    const since = await claimed("feat/reused");
+    github.state.down = false;
+    await github.scan(own);
+    await github.scan(own);
+    expect(await recorded(own.repoKey)).toHaveLength(2);
+    expect(await stateOf(a, then.claimId)).toBe("landed");
+    expect(await stateOf(a, since.claimId)).toBe("active");
+  } finally {
+    github.gh.stop();
+    await onlyShop();
+  }
+});
+
+test("GitHub's limit spent at the first read of the App's installation: that is the reason said, at the next tries too", async () => {
+  const github = onGitHub(["web", "unread-app"]);
+  try {
+    clock.at += 2 * 86_400_000;
+    const own = await hosted("unread-app", "unread-app");
+    await one.service.db.transaction(a.id, (tx) => lockScope(tx, own));
+    await db.admin`update github_installations set read_ms = null, failed_ms = null, repos = '[]' where team_id = ${a.id}`;
+    github.gh.asked.length = 0;
+    github.gh.failNext = [{ status: 429, headers: { "retry-after": "3600" }, body: { message: "API rate limit exceeded" } }];
+    expect(await logged(() => github.scan(own))).toEqual(["landings: the base was not read project=unread-app: rate_limited"]);
+    clock.at -= 60_000;
+    expect(await logged(() => github.scan(own))).toEqual(["landings: the base was not read project=unread-app: rate_limited"]);
+    expect(github.gh.asked.map((ask) => ask.path)).toEqual(["/app/installations/11"]);
+    expect(await heard("unread-app")).toEqual([expect.stringContaining("fleetd has spent the requests GitHub allows it for now")]);
+  } finally {
+    github.gh.stop();
+    await onlyShop();
+  }
+});
+
+test("a machine's first read of a base that gets no answer, or finds no such branch: what lands from then on is recorded and told", async () => {
+  for (const why of ["dropped", "no-branch"]) {
+    const { scope: own } = await bot(why);
+    await db.admin`delete from landing_watch where team_id = ${a.id} and repo_key = ${own.repoKey}`;
+    let dropped = why === "dropped";
+    const job = scanJob({ ...LINKED, git: async (...ask) => (dropped ? undefined : await LINKED.git(...ask)) });
+    const scan = () => job.outside({ service: one.service, team: a.id, clock }, { jobId: "scan", kind: "tasks.scan", data: own, attempts: 1 });
+    if (!dropped) git(origin, "branch", "-m", "main", "other");
+    const since = isoMs(clock.at);
+    const lines = await logged(scan);
+    if (!dropped) git(origin, "branch", "-m", "other", "main");
+    dropped = false;
+    expect(lines).toEqual(why === "dropped" ? [] : ["landings: the base was not read project=no-branch: no_branch"]);
+    const sha = await push(`After ${why}`, "first-read.txt", clock.at);
+    clock.at += 3_600_000;
+    await scan();
+    await scan();
+    expect(await recorded(own.repoKey)).toEqual([sha]);
+    expect(await heard(why)).toEqual([
+      ...(why === "dropped" ? [] : [expect.stringContaining("the repo has no branch main now")]),
+      expect.stringContaining(`can't tell all that landed there since ${since}`),
+      expect.stringContaining(sha.slice(0, 7)),
+    ]);
+    await onlyShop();
+  }
+});
+
 test("a hosted bot's branch that isn't there at the first read: its lead hears so once, and what lands as it is back is recorded and told", async () => {
   const github = onGitHub(["web", "absent"]);
   try {
@@ -1002,7 +1104,7 @@ test("a hosted bot's branch that isn't there at the first read: its lead hears s
     await github.scan(own);
     await github.scan(own);
     expect(await recorded(own.repoKey)).toEqual([sha]);
-    expect(await heard("absent")).toEqual([expect.stringContaining("the repo has no branch main on GitHub any more"), expect.stringContaining(sha.slice(0, 7))]);
+    expect(await heard("absent")).toEqual([expect.stringContaining("the repo has no branch main now"), expect.stringContaining(sha.slice(0, 7))]);
   } finally {
     github.gh.stop();
     await onlyShop();
@@ -1094,7 +1196,7 @@ test("a hosted bot's reason that changes is told too, once: GitHub down, then th
     await day();
     github.state.down = false;
     await day();
-    const gone = "fleetd can't see what lands on main of github.com/acme/turns: the repo has no branch main on GitHub any more. Merges and pushes made outside fleetd stay unseen until it is back.";
+    const gone = "fleetd can't see what lands on main of github.com/acme/turns: the repo has no branch main now. Merges and pushes made outside fleetd stay unseen until it is back.";
     expect((await heard("turns")).slice(1)).toEqual([gone]);
     github.gh.installs = [{ id: 11, account: "acme", all: false, repos: ["acme/web"] }];
     await day();

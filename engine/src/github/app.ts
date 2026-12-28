@@ -341,6 +341,8 @@ async function keepRead(tx: Tx, clock: Service["clock"], read: Read, nowMs: numb
 const tokenCache = perInstance(() => new Map<string, Token>());
 /** In-flight team installation reads on this instance, by team: concurrent callers share one read. */
 const teamReads = perInstance(() => new Map<string, Promise<InstallRow[] | undefined>>());
+/** GitHub's rate limit that ended this instance's last read of a team's installations, by team, until one is read. */
+const readLimits = perInstance(() => new Map<string, GithubError>());
 const cacheKey = (team: string, installation: number, repo?: string) => (repo === undefined ? `${team}/${installation}` : `${team}/${installation}/${repo.toLowerCase()}`);
 
 /**
@@ -458,12 +460,15 @@ async function loadTeamRows(deps: Deps, service: Service, team: string, check: C
     if (found.reading) {
       try {
         await readTeam(deps, service, team, found.rows.map((r) => Number(r.installation_id)), now);
+        readLimits(service).delete(team);
         return await service.db.transaction(team, async (tx) => {
           await releaseLease(tx, READ_LEASE, holder);
           return installRows(tx);
         });
       } catch (error) {
         console.warn(`github app: the team's installations not read: ${(error as Error).message}`);
+        if (error instanceof GithubError && rateLimitedUntil(error) !== undefined) readLimits(service).set(team, error);
+        else readLimits(service).delete(team);
         return await service.db
           .transaction(team, async (tx) => {
             await tx`update github_installations set failed_ms = ${now}`;
@@ -538,7 +543,7 @@ export async function reposToken(...args: Parameters<typeof reposTokenOrLimit>):
   }
 }
 
-/** As `reposToken`, but GitHub's rate limit on the mint is thrown, for a caller that says why it has no token. */
+/** As `reposToken`, but GitHub's rate limit, on the installations' first read or on the mint, is thrown, for a caller that says why it has no token. */
 export async function reposTokenOrLimit(deps: Deps, service: Service, team: string, repos: readonly string[], marginMs = TOKEN_MARGIN_MS, access?: RepoAccess): Promise<Minted | undefined> {
   const app = deps.app;
   const repo = repos[0];
@@ -562,12 +567,17 @@ export async function reposTokenOrLimit(deps: Deps, service: Service, team: stri
   if (rows?.some((r) => isUnread(r) && isDue(r, service.clock.now()))) {
     rows = await teamRows(deps, service, team, check);
   }
-  if (!rows) return undefined;
   const now = service.clock.now();
+  const noRows = () => {
+    const limit = readLimits(service).get(team);
+    if ((rateLimitedUntil(limit) ?? 0) > now) throw limit;
+    return undefined;
+  };
+  if (!rows) return noRows();
   const scope = checked?.rows === rows ? checked.scope : target(rows);
   if (!scope) {
     // An active installation has never been read yet (e.g. its first read failed): never report it as not installed.
-    if (rows.some(isUnread)) return undefined;
+    if (rows.some(isUnread)) return noRows();
     return { refused: `fleetd's GitHub App isn't installed on ${repo}`, unreached: true };
   }
   const { install, same, key } = scope;
