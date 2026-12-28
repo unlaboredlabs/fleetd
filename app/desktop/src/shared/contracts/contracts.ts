@@ -12643,8 +12643,27 @@ export type Task = {
   taskId: TaskId;
   threadRef?: ThreadRef;
   title: string;
+  /** A start its machine hasn't answered, which may still come up there. */
+  unanswered?: UnansweredStart;
   workstreamId: WorkstreamId;
   worktreePath?: string;
+};
+
+/**
+ * A start its machine was too busy to answer: the same one is asked for again, never another, until the machine says
+ * what became of it or its agent shows up.
+ */
+export type UnansweredStart = {
+  /** The branch its new worktree is on. */
+  branch?: string;
+  /** When it is asked for again; absent once fleetd gave up on it. */
+  nextAt?: Timestamp;
+  /** The run it starts. */
+  runId: string;
+  /** Where its agent shows up if it does. */
+  thread: ThreadRef;
+  /** How often it was asked for. */
+  tries: number;
 };
 
 /** How a check on screens starts its app (`Task.screens`), each a command run in its worktree on the PR's head. */

@@ -6113,6 +6113,10 @@
           "pattern": "^[^\\r\\n]*$",
           "type": "string"
         },
+        "unanswered": {
+          "$ref": "#/$defs/UnansweredStart",
+          "description": "A start its machine hasn't answered, which may still come up there."
+        },
         "workstreamId": {
           "$ref": "#/$defs/WorkstreamId"
         },
@@ -6852,6 +6856,39 @@
       "required": [
         "repo",
         "queue"
+      ],
+      "type": "object"
+    },
+    "UnansweredStart": {
+      "description": "A start its machine was too busy to answer: the same one is asked for again, never another, until the machine says\nwhat became of it or its agent shows up.",
+      "properties": {
+        "branch": {
+          "description": "The branch its new worktree is on.",
+          "type": "string"
+        },
+        "nextAt": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When it is asked for again; absent once fleetd gave up on it."
+        },
+        "runId": {
+          "description": "The run it starts.",
+          "type": "string"
+        },
+        "thread": {
+          "$ref": "#/$defs/ThreadRef",
+          "description": "Where its agent shows up if it does."
+        },
+        "tries": {
+          "description": "How often it was asked for.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "runId",
+        "thread",
+        "tries"
       ],
       "type": "object"
     },
