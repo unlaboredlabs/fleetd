@@ -166,7 +166,10 @@ async function fixture(kind: Kind, service = new Service(), auth: "key" | "accou
       command: { command() { throw new Error("unexpected hook lookup"); } },
     },
     program, start, dir, mask: text => text.replaceAll("private-value", "[hidden]"),
-    serveCommands: (_, command) => { shell = command; return { close() { alive = false; } }; },
+    serveCommands: async (_, command) => {
+      shell = command;
+      return { close() { alive = false; } };
+    },
   });
   service.connect(host);
   const { server, joined } = await host.start();
@@ -181,6 +184,7 @@ async function fixture(kind: Kind, service = new Service(), auth: "key" | "accou
     server.stop();
     await server.done;
     rmSync(dir, { recursive: true, force: true });
+    expect(alive).toBe(false);
   });
   const seen = () => existsSync(join(home, "seen")) ? readFileSync(join(home, "seen"), "utf8") : "";
   const send = (text: string, mode: "boundary" | "plain" = "plain") => client.send({ Send: { text, run_id: crypto.randomUUID(), mode } });

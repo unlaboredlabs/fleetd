@@ -18,7 +18,7 @@ export interface Launch {
   /** Private session host directory outside the boxes. Also holds trusted attachment copies, if any. */
   dir: string;
   mask(lines: string): string;
-  serveCommands(path: string, handle: Handle): { close(): void };
+  serveCommands(path: string, handle: Handle): Promise<{ close(): void }>;
 }
 
 /** One per pair. A service reconnect replaces the two links, leaving the program and its pipes alone. */
@@ -75,7 +75,7 @@ export class ProgramHost {
     };
     const marker = crypto.randomUUID();
     try {
-      commands = serveCommands(box.doors.commands, handler(box, program, this.#ops, paths => this.#mark(paths)));
+      commands = await serveCommands(box.doors.commands, handler(box, program, this.#ops, paths => this.#mark(paths)));
       const child = spawn(executable, args, { env, stdio: ["pipe", "pipe", "pipe"], detached: true });
       child.once("exit", cleanup);
       await new Promise<void>((resolve, reject) => {
