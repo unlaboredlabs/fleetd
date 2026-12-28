@@ -36,7 +36,8 @@
 // the projector waited on that row, would deadlock with it.
 import type { ProjectRef } from "fleetd/contracts";
 import type { Clock } from "fleetd/shared/clock";
-import type { Tx } from "../area.ts";
+import { RUNNER_ID } from "fleetd/shared/sandbox";
+import { addJob, type Tx } from "../area.ts";
 import { movesErased } from "../plugs/leads.ts";
 import { botErased } from "../plugs/machines.ts";
 import { forgetProject as forgetMetrics } from "../status/metrics/store.ts";
@@ -46,7 +47,7 @@ import { botGone as variablesGone } from "../vault/deliver.ts";
 import type { Erasing } from "./seams.ts";
 import { setupErased } from "./setups.ts";
 import { settleTrains } from "./settings.ts";
-import { aProject, projectGet } from "./store.ts";
+import { aProject, LEAVE_JOB, projectGet, worktreeGoes } from "./store.ts";
 
 /** Tables with the project's rows by `machine_id` and `project_id`. */
 const BY_PROJECT = [
@@ -133,6 +134,8 @@ export type EraseAsk = {
   readonly people?: readonly string[];
   /** The checkouts of its added repos, by their ids, as they were before its node was asked: each goes from the list as the node lets go of it. */
   readonly added?: readonly string[];
+  /** The other computers whose node can't tell whether another bot works in the bot's folder there: it stays. */
+  readonly folderStays?: readonly string[];
 };
 
 /**
@@ -290,6 +293,31 @@ async function threadsOf(tx: Tx, r: ProjectRef): Promise<string[]> {
   return [...threads].sort();
 }
 
+/**
+ * What a `LEAVE_JOB` takes off a computer: a project of its node, the erased bot's folder there when that is one, and the
+ * bot's sessions in it: its lead's, if it ran there last, and its agents' that have a worktree still. Without a
+ * `projectId` only the sessions, `tries` counting those at worktrees the computer kept.
+ */
+export type Leave = { machineId: string; projectId?: string; folder?: string; threads: string[]; removeWorktrees?: boolean; removeFolder?: boolean; tries?: number };
+
+/** The bot's projects on the team's other computers: its own folder's and its added repos', where its lead or an agent ran. */
+export async function elsewhere(tx: Tx, r: ProjectRef): Promise<Leave[]> {
+  const rows = await tx<{ m: string; p: string; folder: string | null; threads: string[] }[]>`
+    select x.m, x.p, max(x.folder) as folder, coalesce(jsonb_agg(distinct x.thread) filter (where x.thread is not null), '[]') as threads from (
+      select run_machine_id as m, node_project_id as p, case when repo_name = '' then workspace_root end as folder, null as thread
+      from project_checkouts where bot_machine_id = ${r.machineId} and bot_project_id = ${r.projectId}
+      union all
+      select thread_machine, project_id, null, thread_id from leads where machine_id = ${r.machineId} and project_id = ${r.projectId} and thread_machine is not null
+      union all
+      -- One just launched, of which its computer said nothing yet, is in its task's repo.
+      select k.data #>> '{threadRef,machineId}', coalesce(h.project_id, a.checkout_project_id, k.project_id), null, k.thread_id
+      from tasks k left join threads h on h.team_id = k.team_id and h.thread_id = k.thread_id and h.machine_id = k.data #>> '{threadRef,machineId}'
+        left join repos a on a.team_id = k.team_id and k.data ->> 'repoId' = 'R' || a.n
+      where k.machine_id = ${r.machineId} and k.project_id = ${r.projectId} and k.thread_id is not null and k.worktree is distinct from 'removed'
+    ) x where x.m not in (${r.machineId}, ${RUNNER_ID}) and x.m not like 'removed:%' group by 1, 2 order by 1, 2`;
+  return rows.map((row) => ({ machineId: row.m, projectId: row.p, ...(row.folder === null ? {} : { folder: row.folder }), threads: row.threads }));
+}
+
 type GoneSpan = { label_id: string | null; start_ms: string };
 
 /** Uncounts the spans `gone`, then deletes each of their labels no other span uses: one statement, not a round trip each. */
@@ -360,6 +388,10 @@ export async function erase(tx: Tx, erasing: Erasing, r: ProjectRef): Promise<vo
   // Its orders, as `W<n>`.
   const orders = await strings(tx<{ v: string }[]>`select 'W' || n as v from workstreams where machine_id = ${m} and project_id = ${p}`);
   const threads = await threadsOf(tx, r);
+  // The computers it also worked on, told once this commits, or once they are back. A bot whose own computer was
+  // removed has its folder there: what the delete asked of its folder and worktrees is asked there.
+  const asks = await askOf(tx, r);
+  const ask = r.machineId === RUNNER_ID ? asks : undefined;
   // Its lead session's copy (src/leads/copies.ts), read before its row goes.
   const leadCopies = await strings(tx<{ v: string }[]>`select thread_id as v from lead_copies where machine_id = ${m} and project_id = ${p}`);
   // What `hosted_copies` keeps of its folder off a computer of the team's, and of its Git history, dropped when no other bot shares `p`.
@@ -374,6 +406,16 @@ export async function erase(tx: Tx, erasing: Erasing, r: ProjectRef): Promise<vo
   );
   // The time writers' turn, before the first row it deletes (see the lock order above).
   await lockTimeWriter(tx);
+  // An agent being started either has its session in its task's row by now, or finds the row gone (../tasks/tasks.ts).
+  await tx`select 1 from tasks where machine_id = ${m} and project_id = ${p} order by n for update`;
+  for (const at of await elsewhere(tx, r)) {
+    await addJob(tx, LEAVE_JOB, { ...at, ...(ask?.removeWorktrees ? { removeWorktrees: true } : {}), ...(ask?.removeFolder && at.folder !== undefined && !ask.folderStays?.includes(at.machineId) ? { removeFolder: true } : {}) } satisfies Leave);
+  }
+  // What one being started leaves is told as its start ends, when the ask is gone: its worktree goes only if asked.
+  if (asks?.removeWorktrees) {
+    await tx`insert into leases (name, holder, expires_at) select ${worktreeGoes("T")}::text || k.n, 'erase', now() + interval '1 day'
+      from tasks k join leases l on l.name = 'start:T' || k.n and l.expires_at > now() where k.machine_id = ${m} and k.project_id = ${p} on conflict do nothing`;
+  }
   await tx`delete from queued_writes q using leads l where l.machine_id = ${m} and l.project_id = ${p}
     and l.thread_machine like 'removed:%' and q.machine_id = l.thread_machine and q.thread_id = l.thread_id`;
   await tx`delete from steers where machine_id like 'removed:%' and workstream_id in (select jsonb_array_elements_text(${ordersJson}::text::jsonb))`;

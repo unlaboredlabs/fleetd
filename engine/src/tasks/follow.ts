@@ -945,16 +945,18 @@ export async function recordRemoval(service: Service, team: string, taskId: stri
  * Has the machine stop the thread's claude and, with `remove`, remove its worktree. `idle`: `"ifIdle"`, only an agent
  * that may not go on by itself (the hub's `stopIdle`), and only once nothing is under way in it (`StopCall`);
  * `"sleep"`, whatever it does, its box asleep after (the hosted check's end). A machine with no such session has nothing
- * of it left to remove (the hub's `removeWorktree`), nor, with `gone`, to close.
+ * of it left to remove (the hub's `removeWorktree`), nor, with `gone`, to close: false.
  */
-export async function stopThread(service: Service, team: string, thread: ThreadRef, remove: boolean | "previous", idle: false | "ifIdle" | "sleep" = false, gone = false): Promise<void> {
+export async function stopThread(service: Service, team: string, thread: ThreadRef, remove: boolean | "previous", idle: false | "ifIdle" | "sleep" = false, gone = false): Promise<boolean> {
   try {
     const call: StopCall = idle
       ? { op: "stop", sessionId: thread.threadId, idle: true, ...(idle === "ifIdle" ? { ifIdle: true } : {}) }
       : { op: "stop", sessionId: thread.threadId, removeWorktree: !!remove, ...(remove === "previous" ? { superseded: true } : {}) };
     await executors(service).call(team, thread.machineId, "stop", call, STOP_TIMEOUT_MS);
+    return true;
   } catch (error) {
     if (!(remove || gone) || !(error instanceof ExecutorError) || error.kind !== "thread_not_found") throw error;
+    return false;
   }
 }
 
