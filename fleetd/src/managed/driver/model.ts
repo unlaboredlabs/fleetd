@@ -2,9 +2,9 @@ import type { SignIn } from "./program.ts";
 
 // Each HTTP request crosses its own gate. Several can share the same connection. Only the fixed
 // upstream socket can carry a request out of the VM, and the service supplies credentials there.
-export function modelDoor(path: string, upstream: string, signIn: SignIn | undefined, allow: (request: Request) => Promise<boolean>) {
+export function modelDoor(path: string | undefined, upstream: string, signIn: SignIn | undefined, allow: (request: Request) => Promise<boolean>, relay?: { url: string; token: string }) {
   return Bun.serve({
-    unix: path,
+    ...(path ? { unix: path } : { hostname: "127.0.0.1", port: 0 }),
     async fetch(request, server) {
       if (!signIn || request.headers.get(signIn.header) !== signIn.value) {
         return new Response(null, { status: 403 });
@@ -17,8 +17,13 @@ export function modelDoor(path: string, upstream: string, signIn: SignIn | undef
       // Only the checked stand-in goes on to the service, which replaces it with the real sign-in.
       for (const name of ["authorization", "x-api-key", "x-goog-api-key"]) if (name !== signIn.header) headers.delete(name);
       for (const name of ["host", "connection", "transfer-encoding"]) headers.delete(name);
-      return fetch("http://localhost" + pathname + search, {
-        unix: upstream, method: request.method, headers, body: request.body, redirect: "manual",
+      // OpenCode's existing relay accounts for usage, steering and endpoint failures.
+      if (relay) {
+        headers.delete(signIn.header);
+        headers.set("authorization", "Bearer " + relay.token);
+      }
+      return fetch((relay?.url ?? "http://localhost") + pathname + search, {
+        unix: relay ? undefined : upstream, method: request.method, headers, body: request.body, redirect: "manual",
         signal: request.signal, timeout: false, decompress: false,
       });
     },

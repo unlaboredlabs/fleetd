@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Launch, ProgramHost, programs } from "../src/managed/driver/index.ts";
@@ -7,6 +7,7 @@ import { checkHooks } from "../src/managed/driver/command.ts";
 import { Operations } from "../src/managed/driver/operations.ts";
 import { put, type Start } from "../src/managed/driver/program.ts";
 import { HostLink } from "../src/node/runner/host.ts";
+import * as oc from "../src/node/runner/opencode_spec.ts";
 import * as agy from "../src/node/runner/antigravity_spec.ts";
 import { Masker } from "../src/node/mask.ts";
 import * as claude from "../src/node/runner/claude_spec.ts";
@@ -109,7 +110,7 @@ class Service {
   }
 }
 
-type Kind = "claude" | "codex" | "antigravity";
+type Kind = "opencode" | "claude" | "codex" | "antigravity";
 async function fixture(kind: Kind, service = new Service(), auth: "key" | "account" | "none" = "key") {
   const dir = mkdtempSync(join(tmpdir(), "driver-"));
   const home = join(dir, "home");
@@ -143,6 +144,16 @@ async function fixture(kind: Kind, service = new Service(), auth: "key" | "accou
       auth: { kind: "key", key: local }, model: "gemini-4-neon", stateFile: "", approval: false, ask: [], deny: [], allow: [],
     })) }];
   }
+  if (kind === "opencode") {
+    start.env = { HOME: "/home/fleetd", [oc.ACP_ENV]: path };
+    start.args = oc.args();
+    start.files = [{ path, text: JSON.stringify(oc.spec({
+      ...base, env: {}, home: "/home/fleetd", auth: { kind: "key", key: local }, hostedRelay: true,
+      stateFile: "", approval: true, ask: [], deny: [], allow: [],
+      connection: { id: "abcdefgh", name: "Test", kind: "chat", address: endpoint + "/x", keyHeader: "bearer", hasKey: true,
+        model: { id: "model-1", name: "One", levels: ["high"], images: true, context: 131072 } },
+    })) }];
+  }
   const program = programs[kind].prepare(start, dir, endpoint);
   const launch = program.start;
   program.start = (...args) => {
@@ -151,7 +162,7 @@ async function fixture(kind: Kind, service = new Service(), auth: "key" | "accou
     if (isClaude && !apiKey) expect(prepared.env.ANTHROPIC_API_KEY).toBeUndefined();
     return prepared;
   };
-  const doors = { upstream: join(dir, "upstream"), commands: join(dir, "commands"), model: join(dir, "model") };
+  const doors = { served: join(dir, "served"), upstream: join(dir, "upstream"), commands: join(dir, "commands"), model: join(dir, "model") };
   const model = doors.upstream;
   const upstream = Bun.serve({
     unix: model,
@@ -163,6 +174,12 @@ async function fixture(kind: Kind, service = new Service(), auth: "key" | "accou
       expect(request.headers.get("authorization")).toBe(apiKey || isAgy ? null : `Bearer ${local}`);
       expect(request.headers.get("x-api-key")).toBe(apiKey ? local : null);
       if (isClaude && !apiKey) expect(request.headers.get("anthropic-beta")).toBe("account");
+      if (kind === "opencode") {
+        expect(new URL(request.url).pathname).toBe("/x/chat/completions");
+        expect(service.conversation.includes("[hidden]")).toBe(true);
+        service.order.push("model");
+        return new Response("data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+      }
       expect(new URL(request.url).search).toBe("?a=1");
       await request.json();
       service.order.push("model");
@@ -177,6 +194,7 @@ async function fixture(kind: Kind, service = new Service(), auth: "key" | "accou
       files: { private: home }, doors,
       program: { alive: () => alive, command(args) {
         argv = args;
+        if (kind === "opencode") return [process.execPath, join(import.meta.dir, "opencode-stand-in.ts"), home, doors.served, doors.model];
         return [process.execPath, join(import.meta.dir, "program-stand-in.ts"), home, file, thread, doors.model];
       } },
       command: { command() { throw new Error("unexpected hook lookup"); } },
@@ -200,6 +218,7 @@ async function fixture(kind: Kind, service = new Service(), auth: "key" | "accou
     await upstream.stop(true);
     server.stop();
     await server.done;
+    if (kind === "opencode") chmodSync(join(home, ".fleetd-opencode", oc.CONFIG_DIR), 0o700);
     rmSync(dir, { recursive: true, force: true });
     expect(alive).toBe(false);
   });
@@ -210,7 +229,7 @@ async function fixture(kind: Kind, service = new Service(), auth: "key" | "accou
     let output = "";
     const ended = Promise.withResolvers<number>();
     const stream = shell({ exe: "/bin/bash", argv, cwd: "/work", env: {
-      LANG: "C", GEMINI_API_KEY: "local", GOOGLE_GEMINI_BASE_URL: "local", AGY_ACP_FORCE_FILE_STORAGE: "1", CLAUDE_CODE_MESSAGING_TOKEN: "omitted", CLAUDE_CODE_MESSAGING_SOCKET: "/tmp/cc-socks/agent",
+      LANG: "C", OPENCODE_PASSWORD: "local", OPENCODE_DISABLE_PROJECT_CONFIG: "1", GEMINI_API_KEY: "local", GOOGLE_GEMINI_BASE_URL: "local", AGY_ACP_FORCE_FILE_STORAGE: "1", CLAUDE_CODE_MESSAGING_TOKEN: "omitted", CLAUDE_CODE_MESSAGING_SOCKET: "/tmp/cc-socks/agent",
       HTTP_PROXY: "local", https_proxy: "local", NO_PROXY: "localhost", ANTHROPIC_API_KEY: "local", CLAUDE_CODE_OAUTH_TOKEN: "local", [codex.AUTH_ENV]: "local",
     } }, {
       out() {}, err(bytes) { output += Buffer.from(bytes); }, exit: ended.resolve,
@@ -640,4 +659,44 @@ test("Antigravity refuses a database link and an invalid conversation id", async
   const bytes = f.service.conversation;
   const bad = Buffer.concat([Buffer.from('{"id":"../../outside"}\n'), bytes.subarray(bytes.indexOf(10) + 1)]);
   await expect(conversation.restore(bad)).rejects.toThrow("invalid Antigravity conversation id");
+});
+
+test("OpenCode starts the server once, waits for the recorded edit and restores the masked export", async () => {
+  const f = await fixture("opencode");
+  expect(f.argv).toEqual(["serve", "--stdio", "--port", "8809"]);
+  f.send("edit");
+  await until(() => f.events.some(e => e.PermissionRequest));
+  expect(f.seen()).toContain(JSON.stringify(["/bin/sh", "-c", 'exec "$@"', "tool-server", "test-tools"]));
+  expect(f.seen()).toContain('"variant":"high"');
+  const ask = f.events.find(e => e.PermissionRequest)!.PermissionRequest;
+  expect(ask.tool_name).toBe("Write");
+  f.client.send({ Answer: { request_id: ask.request_id, decision: { behavior: "allow" }, by: null } });
+  await until(() => f.service.order.includes("turn ended"));
+  expect(f.seen()).toContain("export running");
+  expect(f.service.order).toEqual(["hello", "gate", "talk", "model", "gate", "talk", "turn ended"]);
+  expect(f.events.find(e => e.Item?.status === "completed")?.Item.kind.path).toBe("/work/a");
+  expect(f.service.conversation.includes("private-value")).toBe(false);
+  f.service.notice = "Previous command finished.";
+  const again = await fixture("opencode", f.service);
+  again.send("hold");
+  await until(() => again.seen().includes("Previous command finished."));
+  expect(again.seen()).toContain("/session/import");
+  expect(again.seen()).toContain("[hidden]");
+  again.client.send("Interrupt");
+  await until(() => again.events.some(e => e.RunEnded));
+  expect(again.events.find(e => e.RunEnded)?.RunEnded.outcome).toBe("Interrupted");
+});
+
+test("OpenCode delivers a steer without starting a second turn and cancels an outstanding permission", async () => {
+  const f = await fixture("opencode");
+  f.send("hold");
+  await until(() => f.seen().includes('"text":"hold"'));
+  f.send("steer", "boundary");
+  await until(() => f.events.some(e => e.PermissionRequest));
+  expect(f.seen()).toContain('"delivery":"steer","resume":false');
+  f.client.send("Interrupt");
+  await until(() => f.events.filter(e => e.RunEnded).length === 2);
+  expect(f.seen()).toContain("/interrupt");
+  expect(f.seen()).not.toContain("/reply");
+  expect(f.service.order).not.toContain("model");
 });

@@ -1,6 +1,7 @@
 // Fetch on the workspace machine. No published image carries the programs.
 import { chmod, lstat, mkdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { ensure as ensureOpenCode } from "../node/runner/opencode.ts";
 import { TESTED } from "../node/runner/claude_pins.ts";
 import { TESTED as AGY } from "../node/runner/antigravity_spec.ts";
 import { DOWNLOAD_WAIT_MS, ensureCodex, untar } from "../node/runner/codex_install.ts";
@@ -10,8 +11,9 @@ import { fileSha256 } from "../update/index.ts";
 const root = "/data/programs";
 
 /** Called before mounting the program's version directory read-only in a new pair. */
-export async function ensureProgram(name: "claude" | "codex" | "antigravity"): Promise<void> {
+export async function ensureProgram(name: "claude" | "codex" | "antigravity" | "opencode"): Promise<void> {
   if (name === "codex") await ensureCodex(undefined, join(root, "codex"));
+  else if (name === "opencode") await ensureOpenCode(join(root, name));
   else if (name === "antigravity") await ensureAntigravity(join(root, name));
   else await ensureClaude(join(root, "claude"));
 }

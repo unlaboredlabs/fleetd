@@ -42,7 +42,7 @@ has merge pre-merge-commit prepare-commit-msg commit-msg post-merge reference-tr
 
 export type Box = {
   files: { private: string };
-  doors: { commands: string; model: string; upstream: string };
+  doors: { commands: string; model: string; upstream: string; served?: string };
   program: {
     alive(): boolean;
     command(argv: string[], options: { cwd: string }): string[];
@@ -76,7 +76,7 @@ export function handler(box: Box, program: Program, ops: Operations, refused: (p
       }
       // Never forward the program's model, proxy or messaging settings to a shell or the record.
       const env = Object.fromEntries(Object.entries(shell.env).filter(([name]) =>
-        !/^(?:CLAUDE|ANTHROPIC|OPENAI|CODEX|GEMINI_API_KEY$|GOOGLE_GEMINI_BASE_URL$|AGY_|FLEETD|HOME$|PATH$|SHELL$|(?:https?|all|no)_proxy$)/i.test(name)));
+        !/^(?:CLAUDE|ANTHROPIC|OPENAI|CODEX|OPENCODE|GEMINI_API_KEY$|GOOGLE_GEMINI_BASE_URL$|AGY_|FLEETD|HOME$|PATH$|SHELL$|(?:https?|all|no)_proxy$)/i.test(name)));
       return ops.begin({ ...origin, hooked, argv, cwd, tty, env, secrets: [], input: true, merge: !!tty },
         (fd, bytes) => { if (!closed) fd === 1 ? answer.out(bytes) : answer.err(bytes); });
     };

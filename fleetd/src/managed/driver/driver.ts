@@ -63,19 +63,21 @@ export class ProgramHost {
     this.#notice = notice;
     for (const file of start.files) await put(box.files.private, relative(start.env.HOME!, file.path), file.text, file.mode);
     const restored = await this.#conversation.restore(bytes);
-    const { args: given, env, driver, signIn } = program.start(restored);
-    const [executable, ...args] = box.program.command(given, { cwd: start.cwd });
-    if (!executable) throw new Error("no program launcher");
-    const model = modelDoor(box.doors.model, box.doors.upstream, signIn, request => this.#model(request));
+    const { args: given, env, driver, signIn, attach, relay } = program.start(restored, box.doors);
+    let model: ReturnType<typeof modelDoor> | undefined;
     let commands: { close(): void } | undefined;
     const cleanup = () => {
       if (this.#gone) return;
       this.#gone = true;
       commands?.close();
-      void model.stop(true);
+      relay?.stop();
+      void model?.stop(true);
     };
     const marker = crypto.randomUUID();
     try {
+      const [executable, ...args] = box.program.command(given, { cwd: start.cwd });
+      if (!executable) throw new Error("no program launcher");
+      model = modelDoor(box.doors.model, box.doors.upstream, signIn, request => this.#model(request), relay);
       commands = await serveCommands(box.doors.commands, handler(box, program, this.#ops, paths => this.#mark(paths)));
       const child = spawn(executable, args, { env, stdio: ["pipe", "pipe", "pipe"], detached: true });
       child.once("exit", cleanup);
@@ -84,7 +86,7 @@ export class ProgramHost {
         child.once("error", reject);
       });
       // Watches and writer checks belong to the command side. No local jobs to discover or stop.
-      const live = new Live(start.sessionId, child, marker, driver, {
+      const live = new Live(start.sessionId, attach ? attach(child) : child, marker, driver, {
         stop() {}, hasActive: () => true, arm: () => ({ ok: false, error: "Monitors run on the command side." }),
       }, dir, {}, e => this.#event(e));
       const session = this.#session = live.handle(false);
