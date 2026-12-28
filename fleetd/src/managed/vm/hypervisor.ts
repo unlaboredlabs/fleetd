@@ -1,0 +1,244 @@
+// Starts, resizes, freezes and ends workspace machines on one server, each a Cloud Hypervisor process of its own.
+// This is all a server's program needs of a machine, and it is the same on a rented server and on one of our own:
+// it needs /dev/kvm and nothing else of the server's Linux. What a machine is inside is ./guest.
+//
+// A machine's memory is a fixed first part (BOOT_MB) and a part that grows and shrinks while it runs. Growing is
+// done when asked. Shrinking takes the machine's own Linux moving things out of the way first, so `memoryMb` says
+// what the machine really still holds: the asked size at once after a grow, and after a shrink the old one until
+// the machine confirms the new.
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { chownSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { connect as dial, type Socket } from "node:net";
+import { join } from "node:path";
+
+/** What every machine starts with, and never goes below. */
+export const BOOT_MB = 256;
+/** The port on which a machine says whether it is ready and what memory it holds (one line, then closes). */
+export const STATUS_PORT = 1;
+/** The port of the one stream between a machine and our service. */
+export const LINK_PORT = 2;
+
+/** A stream of bytes to a port of a machine. */
+export type Stream = {
+  write(bytes: Uint8Array): Promise<void>;
+  [Symbol.asyncIterator](): AsyncIterator<Uint8Array>;
+  close(): void;
+};
+
+export type VmStart = {
+  /** 1 to 32 of a-z 0-9: the caller's own name for it on this server. */
+  name: string;
+  /** Paths of the pinned files (./image/pins.ts), of the machine's program, and of its disk. */
+  hypervisor: string;
+  kernel: string;
+  rootImage: string;
+  code: string;
+  /** A file as big as the disk is to be: the machine makes its file system on first use and keeps it after. */
+  dataDisk: string;
+  memoryMb: number;
+  /** The most `resize` can ever give this machine. */
+  maxMemoryMb: number;
+  cpus: number;
+  /** Its way out: a tap device that exists and is the caller's to wall in. Without one it has no network. */
+  net?: { tap: string; address: string; gateway: string; dns: string[] };
+};
+
+export interface Vms {
+  /** Resolves once the machine's program is ready. A machine that doesn't get there is ended, and this throws. */
+  start(vm: VmStart): Promise<void>;
+  resize(name: string, memoryMb: number): Promise<void>;
+  /** What the machine holds now. */
+  memoryMb(name: string): Promise<number>;
+  /** Once this resolves nothing in the machine runs, until `resume`. */
+  pause(name: string): Promise<void>;
+  resume(name: string): Promise<void>;
+  /** Ends it and removes all of it but the caller's files. At any time, also twice or for a name that isn't there. */
+  stop(name: string): Promise<void>;
+  list(): Promise<{ name: string; paused: boolean }[]>;
+  connect(name: string, port: number): Promise<Stream>;
+}
+
+const NAME = /^[a-z0-9]{1,32}$/;
+const READY_MS = 30_000;
+
+/** What a machine answers on STATUS_PORT. */
+export type Status = { ready: boolean; memoryMb: number };
+
+/**
+ * The machines of one server, kept in `dir`: a folder per machine with its sockets and its boot log. With `user`
+ * the machines run as that user, not as the caller: then no machine shares a user with the server's own program.
+ * A machine gets no environment and no open file of the caller's.
+ */
+export function vms(opts: { dir: string; user?: { uid: number; gid: number } }): Vms {
+  const at = (name: string) => {
+    if (!NAME.test(name)) throw new Error(`not a machine's name: ${name}`);
+    return join(opts.dir, name);
+  };
+  const stopping = new Map<string, Promise<void>>();
+
+  /** The hypervisor's process, if it still runs: the pid in its folder only counts while it is that very program. */
+  const pid = (name: string): number | null => {
+    try {
+      const pid = Number(readFileSync(join(at(name), "pid"), "utf8"));
+      return readFileSync(`/proc/${pid}/cmdline`, "utf8").includes(join(at(name), "api")) ? pid : null;
+    } catch {
+      return null;
+    }
+  };
+  const ask = async (name: string, call: string, body?: unknown): Promise<unknown> => {
+    const got = await fetch(`http://localhost/api/v1/${call}`, {
+      unix: join(at(name), "api"),
+      method: body === undefined && call.endsWith(".info") ? "GET" : "PUT",
+      body: body === undefined ? undefined : JSON.stringify(body),
+      headers: body === undefined ? undefined : { "content-type": "application/json" },
+    });
+    const text = await got.text();
+    if (!got.ok) throw new Error(`machine ${name}: ${call}: ${got.status} ${text}`);
+    return text ? JSON.parse(text) : null;
+  };
+  const connect = (name: string, port: number): Promise<Stream> =>
+    new Promise((resolve, reject) => {
+      const socket = dial(join(at(name), "vsock"));
+      let head = Buffer.alloc(0);
+      const failed = (error: Error) => reject(error);
+      const first = (chunk: Buffer) => {
+        head = Buffer.concat([head, chunk]);
+        const end = head.indexOf(10);
+        if (end < 0) return;
+        socket.off("data", first).off("error", failed).off("close", closed);
+        if (!head.subarray(0, end).toString().startsWith("OK ")) {
+          socket.destroy();
+          return reject(new Error(`machine ${name}: nothing listens on port ${port}`));
+        }
+        socket.pause();
+        if (end + 1 < head.length) socket.unshift(head.subarray(end + 1));
+        resolve(stream(socket));
+      };
+      const closed = () => reject(new Error(`machine ${name}: nothing listens on port ${port}`));
+      socket.on("data", first).on("error", failed).on("close", closed);
+      socket.write(`CONNECT ${port}\n`);
+    });
+  const status = async (name: string): Promise<Status> => {
+    const stream = await connect(name, STATUS_PORT);
+    let text = "";
+    for await (const chunk of stream) text += Buffer.from(chunk).toString();
+    return JSON.parse(text) as Status;
+  };
+  /** The size last asked for, kept beside the machine so it is known while the machine is frozen. */
+  const asked = (name: string, set?: number): number => {
+    const path = join(at(name), "asked");
+    if (set !== undefined) writeFileSync(path, String(set));
+    return Number(readFileSync(path, "utf8"));
+  };
+
+  const stop = (name: string): Promise<void> => {
+    const dir = at(name);
+    let going = stopping.get(name);
+    if (going) return going;
+    going = (async () => {
+      const process = pid(name);
+      if (process !== null) {
+        try {
+          globalThis.process.kill(process, "SIGKILL");
+        } catch {}
+        while (pid(name) !== null) await Bun.sleep(10);
+      }
+      rmSync(dir, { recursive: true, force: true });
+    })().finally(() => stopping.delete(name));
+    stopping.set(name, going);
+    return going;
+  };
+
+  return {
+    connect,
+    stop,
+    async start(vm) {
+      const dir = at(vm.name);
+      if (vm.memoryMb < BOOT_MB || vm.maxMemoryMb < vm.memoryMb) throw new Error(`machine ${vm.name}: memory below ${BOOT_MB} MB or above its most`);
+      if (existsSync(dir)) throw new Error(`machine ${vm.name} is there already`);
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      if (opts.user) chownSync(dir, opts.user.uid, opts.user.gid);
+      const net = vm.net ? ` fleetd.net=${vm.net.address},${vm.net.gateway},${vm.net.dns.join("+")}` : "";
+      // The same network card address for a name each time, in the range that is nobody's product.
+      const mac = [2, ...createHash("sha256").update(vm.name).digest().subarray(0, 5)].map((byte) => byte.toString(16).padStart(2, "0")).join(":");
+      const more = vm.maxMemoryMb - BOOT_MB;
+      const argv = [
+        ...[vm.hypervisor, "--api-socket", `path=${join(dir, "api")}`, "--kernel", vm.kernel],
+        ...["--cmdline", `console=ttyS0 root=/dev/vda ro rootfstype=squashfs quiet memory_hotplug.online_policy=auto-movable${net} init=/fleetd/init`],
+        ...["--cpus", `boot=${vm.cpus}`],
+        ...["--memory", more > 0 ? `size=${BOOT_MB}M,hotplug_method=virtio-mem,hotplug_size=${more}M` : `size=${BOOT_MB}M`],
+        // Pages the machine has freed go back to the server without anyone asking.
+        ...["--balloon", "size=0,free_page_reporting=on"],
+        ...["--disk", `path=${vm.rootImage},readonly=on,image_type=raw`, `path=${vm.code},readonly=on,image_type=raw`, `path=${vm.dataDisk},image_type=raw`],
+        ...["--vsock", `cid=3,socket=${join(dir, "vsock")}`],
+        ...(vm.net ? ["--net", `tap=${vm.net.tap},mac=${mac}`] : []),
+        ...["--serial", `file=${join(dir, "console")}`, "--console", "off"],
+      ];
+      const as = opts.user ? ["setpriv", `--reuid=${opts.user.uid}`, `--regid=${opts.user.gid}`, "--clear-groups", "--"] : [];
+      // What the hypervisor itself says goes beside the machine's boot log: the two are all a failed start leaves.
+      const said = openSync(join(dir, "hypervisor"), "a", 0o600);
+      const child = spawn([...as, ...argv][0]!, [...as, ...argv].slice(1), { detached: true, stdio: ["ignore", said, said], env: {} });
+      closeSync(said);
+      child.on("error", () => {});
+      child.unref();
+      if (child.pid === undefined) {
+        await stop(vm.name);
+        throw new Error(`machine ${vm.name}: the hypervisor did not start`);
+      }
+      writeFileSync(join(dir, "pid"), String(child.pid));
+      asked(vm.name, BOOT_MB);
+      const until = Date.now() + READY_MS;
+      for (;;) {
+        const ready = await status(vm.name).then((now) => now.ready, () => false);
+        if (ready) break;
+        if (pid(vm.name) === null || Date.now() > until || stopping.has(vm.name)) {
+          const log = (await Promise.all(["hypervisor", "console"].map((file) => Bun.file(join(dir, file)).text().catch(() => "")))).join("\n");
+          await stop(vm.name);
+          throw new Error(`machine ${vm.name} did not get ready: ${log.trim().split("\n").slice(-12).join("\n") || "no word from it"}`);
+        }
+        await Bun.sleep(20);
+      }
+      if (vm.memoryMb > BOOT_MB) await this.resize(vm.name, vm.memoryMb);
+    },
+    async resize(name, memoryMb) {
+      if (memoryMb < BOOT_MB) throw new Error(`machine ${name}: no machine goes below ${BOOT_MB} MB`);
+      await ask(name, "vm.resize", { desired_ram: memoryMb * 1048576 });
+      asked(name, memoryMb);
+    },
+    async memoryMb(name) {
+      const want = asked(name);
+      const held = join(at(name), "held");
+      // A frozen machine answers nothing, and changes nothing: it holds what it held.
+      const info = (await ask(name, "vm.info")) as { state: string };
+      const has = info.state === "Paused" ? Number(readFileSync(held, "utf8")) : (await status(name)).memoryMb;
+      writeFileSync(held, String(Math.max(want, has)));
+      return Math.max(want, has);
+    },
+    async pause(name) {
+      await this.memoryMb(name);
+      await ask(name, "vm.pause");
+    },
+    async resume(name) {
+      await ask(name, "vm.resume");
+    },
+    async list() {
+      const all: { name: string; paused: boolean }[] = [];
+      for (const name of existsSync(opts.dir) ? readdirSync(opts.dir) : []) {
+        if (!NAME.test(name) || pid(name) === null) continue;
+        const info = (await ask(name, "vm.info").catch(() => null)) as { state: string } | null;
+        if (info) all.push({ name, paused: info.state === "Paused" });
+      }
+      return all;
+    },
+  };
+}
+
+function stream(socket: Socket): Stream {
+  socket.on("error", () => {});
+  return {
+    write: (bytes) => new Promise((resolve, reject) => socket.write(bytes, (error) => (error ? reject(error) : resolve()))),
+    close: () => void socket.destroy(),
+    [Symbol.asyncIterator]: () => socket[Symbol.asyncIterator]() as AsyncIterator<Uint8Array>,
+  };
+}
