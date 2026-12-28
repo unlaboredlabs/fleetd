@@ -56,11 +56,10 @@ export class ProgramHost {
     this.#notice = notice;
     for (const file of start.files) await put(box.files.private, relative(start.env.HOME!, file.path), file.text, file.mode);
     const restored = await this.#conversation.restore(bytes);
-    const word = crypto.randomUUID();
-    const { args: given, env, driver } = program.start(restored, word);
+    const { args: given, env, driver, signIn } = program.start(restored);
     const [executable, ...args] = box.program.command(given, { cwd: start.cwd });
     if (!executable) throw new Error("no program launcher");
-    const model = modelDoor(box.doors.model, box.doors.upstream, word, request => this.#model(request));
+    const model = modelDoor(box.doors.model, box.doors.upstream, signIn, request => this.#model(request));
     let commands: { close(): void } | undefined;
     const cleanup = () => {
       if (this.#gone) return;

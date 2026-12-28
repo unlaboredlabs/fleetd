@@ -1,4 +1,4 @@
-import { TESTED, SPEC_ENV, type CodexSpec } from "../../node/runner/codex_spec.ts";
+import { AUTH_ENV, TESTED, SPEC_ENV, type CodexSpec } from "../../node/runner/codex_spec.ts";
 import { CodexDriver } from "../../node/runner/host/codex.ts";
 import { jsonLines } from "./conversation.ts";
 import { type Program, shell, type Start } from "./program.ts";
@@ -32,19 +32,21 @@ function codexApp(options: Start, _attachments: string, modelUrl: string): Progr
       },
       recorded: (line: any) => output(line.payload) ? [line.payload.call_id] : [],
     }),
-    start(restored, word) {
+    start(restored) {
       thread = restored && rollout.exec(restored)?.[1];
       const { [SPEC_ENV]: path, ...env } = options.env;
       const file = options.files.find(f => f.path === path);
       if (!file) throw new Error("missing Codex launch settings");
       const spec = JSON.parse(file.text) as CodexSpec;
+      if (spec.endpoint !== modelUrl + "/v2") throw new Error("unexpected Codex model door");
       spec.config.model_providers = { fleetd: {
-        name: "fleetd", base_url: modelUrl, env_key: "CODEX_LOCAL_KEY", wire_api: "responses", request_max_retries: 0, stream_max_retries: 0,
+        name: "fleetd", base_url: spec.endpoint, env_key: AUTH_ENV, wire_api: "responses", request_max_retries: 0, stream_max_retries: 0,
       } };
       spec.config.enable_request_compression = false;
       spec.config.projects = { [cwd]: { trust_level: "untrusted" } };
       return {
-        args: options.args, env: { ...env, CODEX_LOCAL_KEY: word },
+        args: options.args, env,
+        signIn: env[AUTH_ENV] ? { header: "authorization", value: `Bearer ${env[AUTH_ENV]}` } : undefined,
         driver: new CodexDriver(spec, thread, (id) => { thread = id; }, sessionId),
       };
     },

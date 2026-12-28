@@ -34,6 +34,7 @@ for await (const raw of console) {
   else if (method === "thread/start" || method === "thread/resume") {
     note(method);
     note(JSON.stringify(params.config.mcp_servers));
+    note(JSON.stringify(params.config.model_providers));
     emit({ id, result: {
       modelProvider: "fleetd", model: params.model, approvalPolicy: "untrusted", approvalsReviewer: "user", thread: { id: thread, cliVersion: "1" },
     } });

@@ -16,9 +16,12 @@ export type Start = {
   files: { path: string; text: string; mode?: number }[];
 };
 
+// The service supplies a per-start stand-in using the program's usual sign-in method.
+export type SignIn = { header: "authorization" | "x-api-key"; value: string };
+
 export interface Program {
   conversation(home: string, mask: (lines: string) => string, ops: Operations): Conversation;
-  start(restored: string | undefined, word: string): { args: string[]; env: Record<string, string>; driver: Driver };
+  start(restored: string | undefined): { signIn?: SignIn; args: string[]; env: Record<string, string>; driver: Driver };
   /** Only for placement. The original argv always goes to the command helper. */
   command(argv: string[]): { command?: string; by?: "program" };
 }

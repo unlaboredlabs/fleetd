@@ -101,7 +101,7 @@ class Service {
 }
 
 type Kind = "claude" | "codex";
-async function fixture(kind: Kind, service = new Service()) {
+async function fixture(kind: Kind, service = new Service(), auth: "key" | "account" | "none" = "key") {
   const dir = mkdtempSync(join(tmpdir(), "driver-"));
   const home = join(dir, "home");
   mkdirSync(home);
@@ -110,23 +110,27 @@ async function fixture(kind: Kind, service = new Service()) {
   const native = join(home, file);
   const base = { cwd: "/work", sessionId: "example", addDirs: [], effort: "high" as const, model: "gpt-6.3-astra", mcpConfig: tools };
   const path = "/home/fleetd/spec.json";
+  const endpoint = "http://127.0.0.1:8080";
+  const local = crypto.randomUUID();
+  const apiKey = isClaude && auth === "key";
+  const name = isClaude ? apiKey ? "ANTHROPIC_API_KEY" : "CLAUDE_CODE_OAUTH_TOKEN" : codex.AUTH_ENV;
   const start: Start = {
     ...base, program: "/program/" + kind, transcript: file,
     args: isClaude ? claude.args({
       ...base, runtimeMode: "full-access", allowedTools: [], disallowedTools: [], allowedOnly: false, pluginDirs: [],
       strictMcp: true, resume: false, mustResume: false, isolated: true, env: {},
     }) : codex.args(),
-    env: { HOME: "/home/fleetd", ...(!isClaude ? { [codex.SPEC_ENV]: path } : {}) },
+    env: { HOME: "/home/fleetd", ...(!isClaude ? { [codex.SPEC_ENV]: path } : {}), ...(auth === "none" ? {} : { [name]: local }) },
     files: isClaude ? [] : [{ path, text: JSON.stringify(codex.spec({
-      ...base, stateFile: "", apiKey: false, approval: false, ask: [], deny: [], allow: [],
+      ...base, endpoint: endpoint + "/v2", stateFile: "", apiKey: false, approval: false, ask: [], deny: [], allow: [],
     })) }],
   };
-  const program = programs[kind].prepare(start, dir, "http://127.0.0.1:8080");
-  let local = "";
+  const program = programs[kind].prepare(start, dir, endpoint);
   const launch = program.start;
-  program.start = (file, word) => {
-    const prepared = launch(file, word);
-    local = prepared.env[isClaude ? "ANTHROPIC_API_KEY" : "CODEX_LOCAL_KEY"]!;
+  program.start = (...args) => {
+    const prepared = launch(...args);
+    expect(prepared.env[name]).toBe(start.env[name]);
+    if (isClaude && !apiKey) expect(prepared.env.ANTHROPIC_API_KEY).toBeUndefined();
     return prepared;
   };
   const doors = { upstream: join(dir, "upstream"), commands: join(dir, "commands"), model: join(dir, "model") };
@@ -134,8 +138,9 @@ async function fixture(kind: Kind, service = new Service()) {
   const upstream = Bun.serve({
     unix: model,
     async fetch(request) {
-      expect(request.headers.get("authorization")).toBeNull();
-      expect(request.headers.get("x-api-key")).toBeNull();
+      expect(request.headers.get("authorization")).toBe(apiKey ? null : `Bearer ${local}`);
+      expect(request.headers.get("x-api-key")).toBe(apiKey ? local : null);
+      if (isClaude && !apiKey) expect(request.headers.get("anthropic-beta")).toBe("account");
       expect(new URL(request.url).search).toBe("?a=1");
       await request.json();
       service.order.push("model");
@@ -179,7 +184,7 @@ async function fixture(kind: Kind, service = new Service()) {
     const ended = Promise.withResolvers<number>();
     const stream = shell({ exe: "/bin/bash", argv: ["bash", "-c", "ls"], cwd: "/work", env: {
       LANG: "C", CLAUDE_CODE_MESSAGING_TOKEN: "omitted", CLAUDE_CODE_MESSAGING_SOCKET: "/tmp/cc-socks/agent",
-      HTTP_PROXY: "local", https_proxy: "local", NO_PROXY: "localhost", ANTHROPIC_API_KEY: "local", CODEX_LOCAL_KEY: "local",
+      HTTP_PROXY: "local", https_proxy: "local", NO_PROXY: "localhost", ANTHROPIC_API_KEY: "local", CLAUDE_CODE_OAUTH_TOKEN: "local", [codex.AUTH_ENV]: "local",
     } }, {
       out() {}, err(bytes) { output += Buffer.from(bytes); }, exit: ended.resolve,
     });
@@ -188,7 +193,7 @@ async function fixture(kind: Kind, service = new Service()) {
     return { code, output };
   };
   const request = (body: object, key = local) => fetch("http://localhost/model?a=1", {
-    unix: doors.model, method: "POST", headers: isClaude ? { "x-api-key": key } : { authorization: `Bearer ${key}` }, body: JSON.stringify(body),
+    unix: doors.model, method: "POST", headers: apiKey ? { "x-api-key": key } : { authorization: `Bearer ${key}`, "anthropic-beta": "account" }, body: JSON.stringify(body),
   });
   return { service, dir, upstream, argv, events, client, request, seen, send, command, native, program, closeShell: () => closeShell() };
 }
@@ -204,6 +209,10 @@ for (const kind of ["claude", "codex"] as const) {
     f.send(`private-value\n  - ${image} (F1, an image, image/png);`);
     await until(() => !!service.through);
     expect(f.seen()).toContain("iVBOR");
+    if (kind === "codex") {
+      expect(f.seen()).toContain("http://127.0.0.1:8080/v2");
+      expect(f.seen()).toContain(codex.AUTH_ENV);
+    }
     expect(kind === "claude" ? f.argv.join(" ") : f.seen()).toContain("test-tools");
     expect(service.conversation.length).toBe(0);
     service.hold = false;
@@ -399,3 +408,20 @@ test("a shell lost with its program leaves the command running for recovery", as
   f.service.place.running(f.service.place.ran[0]!).exit(0);
   f.service.end!();
 }, 15000);
+
+test("Claude account requests keep their bearer and beta headers through the model door", async () => {
+  const f = await fixture("claude", new Service(), "account");
+  f.send("hold");
+  await until(() => f.seen().includes("hold"));
+  expect((await f.request({}, "wrong")).status).toBe(403);
+  const response = await f.request({ messages: [] });
+  expect(response.status).toBe(200);
+  expect(f.service.order.filter(m => m === "model")).toHaveLength(1);
+  await response.body?.cancel();
+}, 15000);
+
+test("signed-out Claude starts without an invented key and the door lets no request out", async () => {
+  const f = await fixture("claude", new Service(), "none");
+  expect((await f.request({})).status).toBe(403);
+  expect(f.service.order).not.toContain("model");
+});

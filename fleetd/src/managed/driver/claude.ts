@@ -31,7 +31,7 @@ function claudeCode(options: Start, attachments: string, modelUrl: string): Prog
       results: (body: any) => results(body?.messages?.at(-1)),
       recorded: (line: any) => results(line.message),
     }),
-    start(restored, word) {
+    start(restored) {
       const args = [...options.args];
       const at = args.findIndex(arg => arg === "--resume" || arg === "--session-id");
       if (at < 0 || args[at + 1] !== sessionId) throw new Error("missing Claude session id");
@@ -53,7 +53,11 @@ function claudeCode(options: Start, attachments: string, modelUrl: string): Prog
         return out;
       };
       return {
-        args, env: { ...env, ANTHROPIC_BASE_URL: modelUrl, ANTHROPIC_API_KEY: word },
+        args, env: { ...env, ANTHROPIC_BASE_URL: modelUrl },
+        // With an account Claude also sets beta headers the API requires. Never switch it to key mode.
+        signIn: env.CLAUDE_CODE_OAUTH_TOKEN
+          ? { header: "authorization", value: `Bearer ${env.CLAUDE_CODE_OAUTH_TOKEN}` }
+          : env.ANTHROPIC_API_KEY ? { header: "x-api-key", value: env.ANTHROPIC_API_KEY } : undefined,
         driver: { ...driver, send: (...args) => attach(driver.send(...args)), line: (...args) => attach(driver.line(...args)) },
       };
     },
