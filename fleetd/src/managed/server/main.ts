@@ -1,7 +1,7 @@
 // `fleetd-server` as it runs on a server: ./cli.ts with the real parts. ./build.ts makes it one file, with the
-// machine's own program inside, so a server needs nothing else of fleetd: the machine's Linux and its root come by
-// checksum from where CI puts them, the hypervisor from its makers, and each counts only if its bytes are the
-// pinned ones (./files.ts).
+// machine's own program and fleetd's tools for its command boxes inside, so a server needs nothing else of fleetd:
+// the machine's Linux and its root come by checksum from where CI puts them, the hypervisor from its makers, and
+// each counts only if its bytes are the pinned ones (./files.ts).
 //
 // It runs as root and needs `ip`, `nft`, `setpriv`, `poweroff`, /dev/kvm and /dev/net/tun of the server's Linux.
 import { chmodSync, chownSync, existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
@@ -19,9 +19,10 @@ const FILES = "https://github.com/unlaboredlabs/fleetd/releases/download/managed
 const USER = "fleetd-vm";
 const GROUP = "kvm";
 
-/** The machine's program, as ./build.ts put it into this file. */
-const code = (Bun.embeddedFiles as File[]).find((file) => file.name === "machine.code");
-if (!code) {
+/** The machine's program and fleetd's tools for its command boxes, as ./build.ts put them into this file. */
+const inside = (name: string) => (Bun.embeddedFiles as File[]).find((file) => file.name === name);
+const [code, tools] = [inside("machine.code"), inside("tools.code")];
+if (!code || !tools) {
   console.error("fleetd-server: this isn't a built one. Build it: bun src/managed/server/build.ts <folder>");
   process.exit(2);
 }
@@ -34,9 +35,9 @@ function sh(...argv: string[]): string {
 }
 const there = (...argv: string[]): boolean => Bun.spawnSync(argv, { stdin: "ignore", stdout: "ignore", stderr: "ignore" }).exitCode === 0;
 
-/** The machine's program as a file under its own sum, beside the pinned ones. */
-async function written(dir: string): Promise<string> {
-  const bytes = await code!.bytes();
+/** One of them as a file under its own sum, beside the pinned ones. */
+async function written(dir: string, file: File): Promise<string> {
+  const bytes = await file.bytes();
   const path = join(dir, new Bun.CryptoHasher("sha256").update(bytes).digest("hex"));
   if (!existsSync(path)) {
     writeFileSync(`${path}.${process.pid}.part`, bytes, { mode: 0o644 });
@@ -71,7 +72,7 @@ cli(process.argv.slice(2), {
       kernel: { ...IMAGE.kernel, url: `${FILES}/${IMAGE.kernel.sha256}` },
       rootImage: { ...IMAGE.root, url: `${FILES}/${IMAGE.root.sha256}` },
     });
-    const all = async () => ({ ...(await fetched()), code: await written(dir) });
+    const all = async () => ({ ...(await fetched()), code: await written(dir, code), tools: await written(dir, tools) });
     // Fetched as the program starts, not when the first machine is asked for. What fails is tried again then.
     all().catch(() => {});
     return all;

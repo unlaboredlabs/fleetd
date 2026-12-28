@@ -4,15 +4,15 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-test("fleetd-server builds into one file that holds the machine's program, and the build says its sum", () => {
+test("fleetd-server builds into one file that holds the machine's program and fleetd's tools, and the build says its sum", () => {
   const folder = mkdtempSync(join(tmpdir(), "fleetd-server-build-"));
   try {
     const built = Bun.spawnSync([process.execPath, join(import.meta.dir, "../src/managed/server/build.ts"), folder], { stdout: "pipe", stderr: "pipe" });
     expect(built.stderr.toString()).toBe("");
     const file = readFileSync(join(folder, "fleetd-server"));
     expect(built.stdout.toString()).toBe(`fleetd-server ${new Bun.CryptoHasher("sha256").update(file).digest("hex")} ${file.length}\n`);
-    // With the machine's program inside it is the program: it knows its commands. Run from its source it has none
-    // to give a machine, and says so.
+    // With the machine's program and fleetd's tools inside it is the program: it knows its commands. Run from its
+    // source it has neither to give a machine, and says so.
     const run = (argv: string[]) => {
       const done = Bun.spawnSync(argv, { stdin: "ignore", stdout: "pipe", stderr: "pipe", env: {} });
       return `${done.exitCode} ${done.stderr.toString().trim()}`;
