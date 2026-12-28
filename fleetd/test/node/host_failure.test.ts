@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { classify, evidence as make, gatewayLimit, timestamp, type FailureEvidence } from "../../src/node/runner/host/failure.ts";
 import { START_TIMEOUT_MS } from "../../src/node/runner/host.ts";
 import { LIST_MS } from "../../src/node/runner/host/gemini_relay.ts";
-import { isModelRefused } from "../../src/node/sessions/state.ts";
+import { failureEnd, isModelRefused } from "../../src/node/sessions/state.ts";
 import { decode } from "../../src/node/runner/host/protocol.ts";
 
 /** 2026-10-18T10:00:00Z, before every reset in the fixtures. */
@@ -181,4 +181,13 @@ test("an answer that stops halfway each time is the network's, in claude's words
 
 test("a Gemini endpoint that hangs while asked for its models is given up on well before the node gives up on the launch", () => {
   expect(LIST_MS).toBeLessThanOrEqual(START_TIMEOUT_MS / 2);
+});
+
+test("a context that refills right after each compaction is a full context, not a rate limit", () => {
+  // 2026-12-26 16:58 UTC: the agent was parked as at a limit, and its model counted as limited.
+  const text =
+    "Autocompact is thrashing: the context refilled to the limit within 3 turns of the previous compact, 3 times in a row. A file being read or a tool output is likely too large for the context window. Try reading in smaller chunks, or use /clear to start fresh.";
+  const failure = classify(make({ isError: true, assistantError: "invalid_request", terminalReason: "rapid_refill_breaker", text, nowMs: NOW }))!;
+  expect(failure.class).toBe("invalid_request");
+  expect(failureEnd(failure)).toBe("context_full");
 });
