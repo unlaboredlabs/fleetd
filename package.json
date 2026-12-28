@@ -134,6 +134,7 @@
     "./shared/managed/wire": "./fleetd/src/shared/managed/wire.ts",
     "./shared/managed/operation": "./fleetd/src/shared/managed/operation.ts",
     "./shared/managed/driver": "./fleetd/src/shared/managed/driver.ts",
+    "./shared/managed/placement": "./fleetd/src/shared/managed/placement.ts",
     "./shared/managed/files": "./fleetd/src/shared/managed/files.ts",
     "./shared/managed/server": "./fleetd/src/shared/managed/server.ts",
     "./shared/personal_computer": "./fleetd/src/shared/personal_computer.ts",
