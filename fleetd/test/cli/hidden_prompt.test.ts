@@ -9,13 +9,14 @@ const setup = join(import.meta.dir, "../../src/cli/setup");
 const SEVERAL_LINES = "That was several lines at once, and this takes one line. None of it was used: paste or type it again.";
 
 /** Runs `code` in a fresh bun on a terminal of its own: its screen, what is typed at it, and what it printed as RESULT. */
-function atTerminal(code: string, without: string[] = []) {
+function atTerminal(code: string, without: string[] = [], also: Record<string, string> = {}) {
   const dir = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "fleetd-hidden-"));
   writeFileSync(join(dir, "child.ts"), code);
   let screen = "";
   const text = new TextDecoder();
   const env = { ...process.env, HOME: dir, NO_COLOR: "1", TERM: "xterm" } as Record<string, string>;
   for (const name of without) delete env[name];
+  Object.assign(env, also);
   const child = Bun.spawn([process.execPath, join(dir, "child.ts")], {
     cwd: dir,
     env,
@@ -131,3 +132,30 @@ console.log("RESULT " + JSON.stringify(await claudeLogin(new Ui(true), new Check
   expect(ran.screen).toContain("https://claude.com/cai/oauth/authorize?code=true&x=1");
   expect(ran.screen).not.toContain("good-code");
 }, 20_000);
+
+// With a screen the sign-in's program ends by itself once the person signed in on its page, while the prompt asks it
+// each moment whether it has. A code or an Enter that comes just then is no failure and no skip: the sign-in is in.
+test.skipIf(process.platform !== "linux")("a code or an Enter given as Claude's sign-in finishes in the browser ends signed in, never failed or skipped", async () => {
+  for (const [endsMs, afterMs, keys] of [[750, 520, "good-code#state\r"], [750, 680, "good-code#state\r"], [300, 100, "good-code#state\r"], [550, 570, "good-code#state\r"], [550, 560, "\r"]] as const) {
+    const dir = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "fleetd-hidden-claude-"));
+    const bin = join(dir, "claude");
+    // The page's sign-in ends it well, `endsMs` after its link was read; a code typed at it changes nothing.
+    writeFileSync(bin, `#!/bin/sh\necho "If the browser didn't open, visit: https://claude.com/cai/oauth/authorize?code=true&x=1"\nsleep ${(endsMs + 100) / 1000}\nexit 0\n`);
+    chmodSync(bin, 0o755);
+    const at = atTerminal(
+      `const { claudeLogin } = await import(${JSON.stringify(join(setup, "claude_login.ts"))});
+const { Ui } = await import(${JSON.stringify(join(setup, "wizard.ts"))});
+const { Checklist } = await import(${JSON.stringify(join(setup, "checklist.ts"))});
+console.log("RESULT " + JSON.stringify(await claudeLogin(new Ui(true), new Checklist(), [${JSON.stringify(bin)}, "auth", "login"], true)));`,
+      ["WAYLAND_DISPLAY"],
+      { DISPLAY: ":0", BROWSER: "true" },
+    );
+    await at.shows("Waiting for your sign-in");
+    await Bun.sleep(afterMs);
+    at.type(keys);
+    const ran = await at.done();
+    expect([endsMs, afterMs, ran.result]).toEqual([endsMs, afterMs, "in"]);
+    expect(ran.screen).not.toContain("couldn't give the login its code");
+    expect(ran.screen).not.toContain("good-code");
+  }
+}, 60_000);

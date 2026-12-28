@@ -117,14 +117,31 @@ async function hidden(prompt: string, ended?: () => Promise<boolean>): Promise<{
   // `ended` is asked beside the keys, never in their place: an answer of its own may take a second, and a key pressed
   // meanwhile (Ctrl-C) is read as it comes.
   let left = false;
+  /** The question under way, while one is. */
+  let asking: Promise<boolean> | undefined;
   const over = (async () => {
     while (ended !== undefined && !left) {
-      if (await ended()) return "over" as const;
+      asking = ended();
+      if (await asking) return "over" as const;
+      asking = undefined;
       await Bun.sleep(100);
     }
     return new Promise<never>(() => {});
   })();
   over.catch(() => {});
+  /** A line is only what was typed once the question under way says the wait isn't over: an answer that it is comes
+   * first, as whoever asks may have closed what the line was for with it. No other question is asked. Ctrl-C still stops. */
+  const overAfterAll = async (): Promise<"over" | "\u0003" | undefined> => {
+    left = true;
+    while (asking !== undefined) {
+      const got = await Promise.race([next, asking]);
+      if (typeof got === "boolean") return got ? "over" : undefined;
+      if (got.done) return undefined;
+      next = keys.read();
+      if (Buffer.from(got.value).includes(3)) return "\u0003";
+    }
+    return undefined;
+  };
   try {
     out(prompt);
     // A character's bytes may come in two reads: they are put together across them.
@@ -141,7 +158,10 @@ async function hidden(prompt: string, ended?: () => Promise<boolean>): Promise<{
         if (ch === "\r" || ch === "\n") {
           let rest = chars.slice(i + 1).join("");
           for (let more = await within(SAME_PASTE_MS); more !== undefined && !more.done; more = await within(SAME_PASTE_MS)) rest += decoder.write(Buffer.from(more.value));
-          if (/^[\r\n]*$/.test(rest)) return { typed: text };
+          if (/^[\r\n]*$/.test(rest)) {
+            const after = await overAfterAll();
+            return after === "over" ? { ended: true } : after === undefined ? { typed: text } : { stopped: after };
+          }
           [decoder, text] = [new StringDecoder("utf8"), ""];
           out(`\n${SEVERAL_LINES}\n${prompt}`);
           break;
