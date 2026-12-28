@@ -199,7 +199,13 @@ export function vms(opts: { dir: string; user?: { uid: number; gid: number } }):
         }
         await Bun.sleep(20);
       }
-      if (vm.memoryMb > BOOT_MB) await this.resize(vm.name, vm.memoryMb);
+      // One that can't be given its memory isn't the machine asked for: it goes, like one that didn't get ready.
+      if (vm.memoryMb > BOOT_MB) {
+        await this.resize(vm.name, vm.memoryMb).catch(async (error: Error) => {
+          await stop(vm.name);
+          throw error;
+        });
+      }
     },
     async resize(name, memoryMb) {
       if (memoryMb < BOOT_MB) throw new Error(`machine ${name}: no machine goes below ${BOOT_MB} MB`);

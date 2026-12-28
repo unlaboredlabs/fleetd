@@ -241,6 +241,16 @@ await wall("a box has no more processes than its limit", async () => {
   must(Number(text(`${pair.command.cgroup}/pids.peak`)) <= 48, "more than 48 ran");
 });
 
+await wall("background jobs that have ended don't count against a box", async () => {
+  const { pair } = small!;
+  const now = (): string => text(`${pair.command.cgroup}/pids.current`).trim();
+  const before = now();
+  // Each is left behind by the shell that started it, so the box's first process is the one to take it in.
+  const ran = await shell(pair, "for i in $(seq 200); do (true &); done; sleep 1; echo went on");
+  same([ran.out, ran.err], ["went on", ""], "200 short jobs, one after the other, in a box of 48");
+  same(now(), before, "the box's processes after them");
+});
+
 await wall("an agent fills only its own disk", async () => {
   const { pair } = small!;
   const big = await shell(pair, `head -c 100M /dev/zero > ${pair.work}/big`);
