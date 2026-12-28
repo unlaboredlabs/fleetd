@@ -12,9 +12,9 @@
 // retries and model fallback.
 import { AI_SETTINGS, GROK_SETTINGS } from "../../shared/settings_path.ts";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { mkdirPrivate, readConfig } from "../config.ts";
 import { Storage } from "../storage.ts";
 import { protectStorage, scratchBusy } from "../storage_guard.ts";
@@ -646,6 +646,21 @@ function markFailed(change: Change, run: RunInfo, cls: FailureClass, message: st
   run.failure = { class: cls, message: headUtf16(message, 4000) || "failed", retries: 0 };
   run.end = state.failureEnd(run.failure);
   if (cls === "sandbox" && change.row.local.setup) change.row.local.setupPending = true;
+}
+
+/** Whether `path` is the folder `root` or in it, by the folders themselves: however each is written, and through links. */
+function worksWithin(root: string, path: string): boolean {
+  try {
+    const folder = statSync(root);
+    for (let at = realpathSync(path); ; at = dirname(at)) {
+      const s = statSync(at);
+      if (s.dev === folder.dev && s.ino === folder.ino) return true;
+      if (dirname(at) === at) return false;
+    }
+  } catch (error) {
+    // One that isn't there has nothing to lose; one that can't be read may.
+    return (error as NodeJS.ErrnoException).code !== "ENOENT";
+  }
 }
 
 export class SessionService {
@@ -1908,7 +1923,11 @@ export class SessionService {
           }
           await warm.dropPool(this.home, project.workspaceRoot);
         }
-        if (erase && removeFolder && project) await rm(project.workspaceRoot, { recursive: true, force: true });
+        if (erase && removeFolder && project) {
+          const other = this.store.projects().find((p) => p.projectId !== projectId && worksWithin(project.workspaceRoot, p.workspaceRoot));
+          if (other) console.warn(`${nowIso()} WARN a removed bot's folder stays: another bot works in it {"project":"${projectId}","other":"${other.projectId}"}`);
+          else await rm(project.workspaceRoot, { recursive: true, force: true });
+        }
       } catch (error) {
         console.warn(`${nowIso()} WARN a removed bot's files weren't all removed: ${(error as Error).message} {"project":"${projectId}"}`);
       }

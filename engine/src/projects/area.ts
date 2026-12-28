@@ -31,11 +31,12 @@ import { aiPicksGet, aiPicksSet } from "./picks.ts";
 import { AI_CHIPS, checkChips, chipModels, presetAdd, presetDelete, presetRename, presetsGet } from "./presets.ts";
 import { cardSet, purchaseCalls, purchases } from "./purchases.ts";
 import { orderRefusal, orderVarSaved } from "./order_env.ts";
-import { DELETE_JOB, deleteJob, remove } from "./remove.ts";
+import { DELETE_JOB, deleteJob, leaveJob, remove } from "./remove.ts";
 import * as repos from "./repos.ts";
 import { envSet, settingsGet, settingsSet } from "./settings.ts";
 import { aiSetupPreview, aiSetupSet, aiSetupsGet } from "./setups.ts";
 import { ERASE_OBJECTS_JOB, type Seams, STAND_INS } from "./seams.ts";
+import { LEAVE_JOB } from "./store.ts";
 import { each, everyBot, labelled, REMOVED } from "../seeing.ts";
 
 export function projectsArea(seams: Seams): Area {
@@ -146,6 +147,8 @@ export function projectsArea(seams: Seams): Area {
       [INTRO_JOB]: introJob,
       // A bot's delete after its answer: its node takes it out, then the hub erases it (./remove.ts).
       [DELETE_JOB]: deleteJob(seams),
+      // An erased bot is taken off the other computers it worked on (./remove.ts).
+      [LEAVE_JOB]: leaveJob(seams),
       // What an erase leaves to other areas (./erased.ts), loaded when they run: it reaches areas that load this one.
       [ERASE_OBJECTS_JOB]: async (run, job) => (await import("./erased.ts")).eraseObjects(run, job),
     }),
