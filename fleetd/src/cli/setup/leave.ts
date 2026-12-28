@@ -1,8 +1,8 @@
 // The end of `fleetd uninstall`, once nothing of fleetd's runs here: what it downloaded goes, and what it changed
 // outside its own folder is undone, by the notes it kept (shared/installed.ts). Never a Claude Code, gh or setting
 // that was the person's before fleetd came. Their data (the workspace, the agents' folders) isn't touched here.
-import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmdirSync, rmSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { lstatSync, readdirSync, readlinkSync, realpathSync, rmdirSync, rmSync } from "node:fs";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { claudeFiles, installedFile, readInstalled } from "../../shared/installed.ts";
 import { autoupdaterOff, turnAutoupdaterOn } from "../../node/runner/install.ts";
 import { size } from "../transfer.ts";
@@ -22,6 +22,18 @@ export const downloads = (fleetd: string, nodeHome: string): [name: string, path
   // bin/fleetd would free nothing.
   ["copies of fleetd", [join(nodeHome, "bin")]],
 ];
+
+/** Stop at the first link below the install or home directory. A recursive remove will unlink
+ * a link at the end of a path, but would otherwise descend through one in the middle. */
+function firstLink(root: string, path: string): string | undefined {
+  let at = root;
+  for (const part of relative(root, path).split(sep)) {
+    at = join(at, part);
+    const file = lstatSync(at, { throwIfNoEntry: false });
+    if (!file) break;
+    if (file.isSymbolicLink()) return at;
+  }
+}
 
 /** The bytes under `path`, links counted as links; 0 when it isn't there. */
 function bytes(path: string): number {
@@ -58,11 +70,18 @@ export function leave(fleetd: string, nodeHome: string, home: string, shared: bo
     }
   };
 
+  // Check the same paths join() produces below, even for a home ending in / or /.
+  fleetd = resolve(fleetd);
+  nodeHome = resolve(nodeHome);
+  if (lstatSync(fleetd, { throwIfNoEntry: false })?.isSymbolicLink()) return;
   const gone: string[] = [];
   let freed = 0;
   for (const [name, paths] of downloads(fleetd, nodeHome)) {
     tried(name, () => {
-      const held = remove(paths);
+      const entries = new Set(paths.map((path) => firstLink(fleetd, path) ?? path));
+      // A linked node home leads to the enrollment and worktrees a plain uninstall keeps.
+      entries.delete(nodeHome);
+      const held = remove([...entries]);
       if (held > 0) gone.push(name);
       freed += held;
     });
@@ -70,46 +89,57 @@ export function leave(fleetd: string, nodeHome: string, home: string, shared: bo
   const { dir, bin } = nodeDirs(fleetd);
   for (const name of ["node", "npm", "npx"]) {
     try {
+      if (firstLink(fleetd, bin)) break;
       if (readlinkSync(join(bin, name)).startsWith(`${dir}/`)) rmSync(join(bin, name));
     } catch {}
   }
   for (const empty of [dirname(dir), join(nodeHome, "desktop")]) {
     try {
-      rmdirSync(empty);
+      if (!firstLink(fleetd, empty)) rmdirSync(empty);
     } catch {}
   }
   if (gone.length > 0) tell(`deleted what fleetd downloaded for its agents: ${listed(gone)} (${size(freed)})`);
   if (shared) return;
 
+  const note = installedFile(fleetd);
+  if (firstLink(fleetd, note)) return rmSync(note, { force: true });
   const noted = readInstalled(fleetd);
   if (noted.claude === true) {
     tried("Claude Code", () => {
       const at = claudeFiles(home);
+      if (firstLink(home, dirname(at.launcher)) || firstLink(home, at.versions)) return;
       // A launcher that points elsewhere was put there since, by the person.
       let ours = false;
       try {
         ours = realpathSync(at.launcher).startsWith(`${realpathSync(at.versions)}/`);
       } catch {}
       if (!ours) return;
-      const held = remove([at.launcher, at.versions, ...at.rest]);
+      const held = remove([at.launcher, at.versions, ...at.rest.filter((path) => !firstLink(home, dirname(path)))]);
       tell(`removed Claude Code, which fleetd had installed (${size(held)}); its sign-in and chats stay in ~/.claude`);
     });
   }
   for (const file of noted.files ?? []) {
     tried(short(file), () => {
+      if (firstLink(home, dirname(file))) return;
       const held = remove([file]);
       if (held > 0) tell(`removed ${short(file)}, which fleetd had installed (${size(held)})`);
     });
   }
   for (const settings of noted.updatesOff ?? []) {
     tried(`the line fleetd added to ${short(settings)}`, () => {
-      if (turnAutoupdaterOn(settings)) tell(`turned Claude Code's own updates on again in ${short(settings)}, as they were before fleetd`);
+      if (firstLink(home, settings)) {
+        tell(`Left ${short(settings)} linked. To turn Claude Code's own updates on again, take DISABLE_AUTOUPDATER out of it.`);
+      } else if (turnAutoupdaterOn(settings)) tell(`turned Claude Code's own updates on again in ${short(settings)}, as they were before fleetd`);
     });
   }
   // Setups from before fleetd kept these notes: whose line it is can't be told, so it is the person's to remove.
   const own = join(home, ".claude/settings.json");
-  if ((noted.updatesOff ?? []).length === 0 && autoupdaterOff(own)) {
-    tell(`Claude Code's own updates are off in ${short(own)}: to turn them on again, take DISABLE_AUTOUPDATER out of it`);
+  try {
+    if ((noted.updatesOff ?? []).length === 0 && !firstLink(home, own) && autoupdaterOff(own)) {
+      tell(`Claude Code's own updates are off in ${short(own)}: to turn them on again, take DISABLE_AUTOUPDATER out of it`);
+    }
+  } catch {
+    // An unreadable settings folder only costs this reminder.
   }
-  rmSync(installedFile(fleetd), { force: true });
+  rmSync(note, { force: true });
 }
