@@ -251,18 +251,22 @@ function answered(tx: Tx): Tx {
   });
 }
 
-/** The pool as `Db.sql`: a statement of no team, in no transaction, measured for the traffic's counts as a team's are. */
-const plainly = (sql: SQL): SQL =>
-  new Proxy(sql, {
-    apply(target, self, args) {
-      return measured(new Error(), () => {
-        const made: unknown = Reflect.apply(target, self, args);
-        if (made instanceof Promise) carried(made, args);
-        return made;
-      });
+/** A client whose statements are of no team, each on its own: measured for the traffic's counts as a team's are. */
+const plainly = (sql: SQL): SQL => {
+  const one = (make: () => unknown, args: readonly unknown[]) =>
+    measured(new Error(), () => {
+      const made = make();
+      if (made instanceof Promise) carried(made, args);
+      return made;
+    });
+  return new Proxy(sql, {
+    apply: (target, self, args) => one(() => Reflect.apply(target, self, args), args),
+    get(target, prop) {
+      if (prop === "unsafe") return (...args: Parameters<SQL["unsafe"]>) => one(() => target.unsafe(...args), args);
+      return Reflect.get(target, prop, target);
     },
-    get: (target, prop) => Reflect.get(target, prop, target),
   });
+};
 
 /** A statement just made from `args`: answered, measured for the traffic's counts (src/db_traffic.ts), and when a call is being timed, one of its steps from now until it is answered. */
 function statement<T>(made: T, args: readonly unknown[]): T {
@@ -389,9 +393,10 @@ export function connect(
       return measured(site, () => tried(() => turned(() => viewing(who, () => as(team, who, work, false, site))), site));
     },
     async plain(statement) {
+      const site = new Error();
       const { tx, release } = await reserve();
       try {
-        return await statement(tx);
+        return await measured(site, () => statement(tx));
       } finally {
         release();
       }
@@ -401,7 +406,7 @@ export function connect(
       if (prepare) turns.exit(() => kept.warm(name, (on) => viewing(who, () => front.run({ on, busy: false }, call))));
     },
     async live(statement) {
-      if (!own || !direct) return await statement(sql);
+      if (!own || !direct) return await statement(plainly(sql));
       const on = own;
       let timer: ReturnType<typeof setTimeout> | undefined;
       const late = new Promise<never>((_, reject) => {
@@ -416,7 +421,7 @@ export function connect(
         }, liveTimeoutMs);
       });
       try {
-        const result = await Promise.race([statement(on), late]).finally(() => clearTimeout(timer));
+        const result = await Promise.race([statement(plainly(on)), late]).finally(() => clearTimeout(timer));
         if (pooled) console.info("db: the liveness connection is open again");
         pooled = false;
         return result;
@@ -424,7 +429,7 @@ export function connect(
         if (!unopened(error)) throw error;
         if (!pooled) console.warn(`db: the liveness connection couldn't be opened, so the instance's row and leases go through the shared pool: ${error instanceof Error ? error.message : String(error)}`);
         pooled = true;
-        return await statement(sql);
+        return await statement(plainly(sql));
       }
     },
     close: async () => {
