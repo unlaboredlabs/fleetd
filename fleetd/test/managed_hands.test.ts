@@ -506,29 +506,59 @@ of two lines"; head -c 20000000 /dev/urandom > big`);
     await same();
   }, 30_000);
 
-  test("brings back what a program writes through a memory map, also while it still has the file", async () => {
+  // The system says nothing of these writes: only that the file was opened, and at some time that it was closed. `also`: what
+  // the program does right after the first write, before anyone here can have seen the file.
+  test.each([
+    { name: "that was there", path: "map", also: "" },
+    { name: "that others read meanwhile", path: "map", also: 'fs.readFileSync("map")' },
+    { name: "that it has just made", path: "new", also: "" },
+    { name: "that it has just made and read", path: "new", also: 'fs.readFileSync("new")' },
+    { name: "that it has just renamed", path: "new", as: "named", also: 'fs.renameSync("new", "named")' },
+    { name: "in a folder it has just made", path: "d/new", also: "" },
+  ])("brings back what a command writes through a memory map of a file $name", async ({ path, as = path, also }) => {
     const at = await setup();
-    const { b, step } = await relay(at.place);
-    writeFileSync(at.file("map"), "-".repeat(100_000));
-    await step();
-    // The system says nothing of these writes: only that the file was opened, and long after that it was closed.
-    const script = 'const m = Bun.mmap("map"); for await (const line of console) { m[5] = line.charCodeAt(0); console.log(line); }';
-    const child = Bun.spawn([process.execPath, "-e", script], { cwd: at.work, stdin: "pipe", stdout: "pipe" });
-    const says = child.stdout.getReader();
-    for (const letter of ["a", "b", "c"]) {
-      child.stdin.write(`${letter}\n`);
-      await says.read();
+    at.join();
+    at.begin("1.1", "head -c 100000 /dev/zero | tr '\\0' - > map");
+    await at.end("1.1");
+    const script = `const fs = require("node:fs");
+      if ("${path}" !== "map") { fs.mkdirSync("d"); fs.writeFileSync("${path}", "-".repeat(100_000)); }
+      const m = Bun.mmap("${path}");
+      m[5] = 65; ${also}
+      for (const go of ["B", "C"]) {
+        fs.writeFileSync("../ready" + go, "");
+        while (!fs.existsSync("../go" + go)) await Bun.sleep(5);
+        m[5] = go.charCodeAt(0);
+      }
+      fs.writeFileSync("../readyD", "");
+      while (!fs.existsSync("../goD")) await Bun.sleep(5);
+      m[5] = 68;`;
+    at.begin("1.2", `exec '${process.execPath}' -e '${script}'`);
+    for (const [has, go] of ["AB", "BC", "CD"].map((two) => [...two])) {
+      await waitFor(() => existsSync(at.file(`../ready${go}`)), 10_000);
+      await at.gate();
+      expect(at.has(as)?.slice(0, 7)).toBe(`-----${has}-`);
       // Longer than two changes can have the same time.
       await Bun.sleep(50);
-      await step();
-      expect(readFileSync(join(b.work, "map"), "utf8").slice(0, 7)).toBe(`-----${letter}-`);
+      writeFileSync(at.file(`../go${go}`), "");
     }
-    child.stdin.write("d\n");
-    child.stdin.end();
-    await child.exited;
-    await step();
-    expect(tree(b.work)).toEqual(tree(at.work));
+    expect((await at.end("1.2")).result).toEqual({ how: "exit", code: 0 });
+    expect(at.has(as)?.slice(0, 7)).toBe("-----D-");
   }, 30_000);
+
+  test("takes a file that a command has mapped and leaves alone for unchanged", async () => {
+    const at = await setup();
+    at.join();
+    at.begin("1.1", `exec '${process.execPath}' -e 'require("node:fs").writeFileSync("map", "small"); globalThis.m = Bun.mmap("map"); m[0] = 83; await Bun.write("../ready", ""); await Bun.sleep(60_000)'`);
+    await waitFor(() => existsSync(at.file("../ready")), 10_000);
+    await at.gate();
+    expect(at.has("map")).toBe("Small");
+    const { own } = at.record;
+    await at.gate();
+    expect(at.record.own).toBe(own);
+    at.keeper.edit({ [at.file("map")]: "edited" });
+    await waitFor(() => at.read("map") === "edited", 5_000);
+    expect(at.record.refused.size).toBe(0);
+  });
 
   test("sees what git does, and brings an old pack back by its time alone", async () => {
     const at = await setup();
