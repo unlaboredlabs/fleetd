@@ -182,6 +182,15 @@ try {
     must((await status("slow")).ready, "it doesn't answer");
     await all.stop("slow");
   });
+  await wall("a machine that can't be given its memory is ended, and leaves nothing", async () => {
+    // This hypervisor is started without the part of its memory that can grow, so the first resize is refused.
+    const fixed = join(dir, "fixed");
+    writeFileSync(fixed, `#!/bin/bash\nexec '${join(image, "cloud-hypervisor")}' "\${@/#size=*,hotplug_method=*/size=256M}"\n`, { mode: 0o755 });
+    const why = await start("fixed", join(dir, `${one}.code`), fixed).then(() => "it started", (error: Error) => error.message);
+    must(why !== "it started" && !why.includes("did not get ready"), why);
+    must(!existsSync(join(dir, "vms", "fixed")), "its folder is still there");
+    must(!(await all.list()).some(({ name }) => name === "fixed"), "it is still listed");
+  });
   await wall("a machine's end leaves nothing, and ending it again or one that never was is fine", async () => {
     const pid = readFileSync(join(dir, "vms", one, "pid"), "utf8");
     await all.stop(one);
@@ -205,7 +214,7 @@ try {
     });
   }
 } finally {
-  await Promise.all([...names, "bad", "slow"].map((name) => all.stop(name)));
+  await Promise.all([...names, "bad", "slow", "fixed"].map((name) => all.stop(name)));
   rmSync(dir, { recursive: true, force: true });
 }
 console.log(failed.length ? `${failed.length} failed` : "every wall held");
