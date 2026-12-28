@@ -2,6 +2,7 @@
 // and records what landed, bind.ts reads a project's repo and base, train/github.ts reads GitHub's merged PRs): their
 // caps, a landing and the lead's words for it, why a fetch failed, a commit as git prints it, where its message says it
 // came from, which claims it ends, and a merged PR as GitHub answers it. Exported as `fleetd/hub/work/landing_rules`.
+import { REFUSED } from "../../node/cmd/refusal.ts";
 import { githubRepoOfKey, prUrl as buildPrUrl, repoOfKey } from "../../shared/git_host.ts";
 import type { Claim, LandingRoute } from "../../shared/contracts.ts";
 import { parseMs } from "../store/time.ts";
@@ -91,7 +92,12 @@ export const gitOk = (o: GitOut) => o.code === 0;
  */
 export const LOCK_RETRY_MS = [1_000, 4_000];
 
-export type FetchError = { kind: "offline" | "busy" | "no_ssh" | "auth" | "no_access" | "other"; why: string };
+/**
+ * Why a base wasn't read. Of git on a machine: `gone` when the folder isn't there any more, `not_run` when the machine
+ * ran no git in it. Of a host asked as fleetd's App, with no machine between (a bot on fleetd's own computers):
+ * `no_app` when the App doesn't reach the repo, `unanswered`, and `refused` in the host's words.
+ */
+export type FetchError = { kind: "offline" | "busy" | "no_ssh" | "auth" | "no_access" | "gone" | "not_run" | "no_app" | "unanswered" | "refused" | "other"; why: string };
 
 /** Why a fetch failed, from git's output (node/worktree.rs `FetchError::of_text`), and its words. */
 export function fetchError(text: string): FetchError {
@@ -100,6 +106,11 @@ export function fetchError(text: string): FetchError {
   const at = text.indexOf(" failed: ");
   const rest = at < 0 ? text : text.slice(at + " failed: ".length);
   const line = (rest.split("\n").find((l) => l.trim() !== "") ?? "").trim();
+  // The node's own words for a command it never started, before any of git's.
+  if (text.startsWith(REFUSED)) {
+    const why = text.slice(REFUSED.length).trim();
+    return { kind: why.endsWith("does not exist on this machine") ? "gone" : "not_run", why };
+  }
   // The network first: a dropped or refused connection says nothing about access, whatever git adds after it.
   if (
     has([
@@ -158,6 +169,16 @@ export function scanFailedLine(scope: WorkScope, machine: string, root: string, 
       return `${unseen}git on ${machine} can't reach origin from ${root} (fetch failed: ${error.why}). ${until} it can (an SSH key in ssh-agent, or a credential helper).`;
     case "no_access":
       return `${unseen}origin doesn't show the repo to git on ${machine} from ${root} (${error.why}): check the remote's address and that its login can read the repo.`;
+    case "gone":
+      return `${unseen}its folder ${root} doesn't exist on ${machine} any more. ${until} it is back there.`;
+    case "not_run":
+      return `${unseen}${machine} runs no git in ${root} (${error.why}). ${until} it does.`;
+    case "no_app":
+      return `${unseen}fleetd's GitHub App doesn't reach the repo. ${until} it does: add the repo to the App's installation on GitHub.`;
+    case "unanswered":
+      return `${unseen}GitHub doesn't answer fleetd. ${until} it does.`;
+    case "refused":
+      return `${unseen}${error.why}. ${until} it lets fleetd's GitHub App read the repo.`;
     case "other":
       return `${unseen}git on ${machine} failed to read origin from ${root} (${error.why}). ${until} it can.`;
   }
