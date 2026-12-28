@@ -446,6 +446,7 @@ for (const { what, tests = [TEST, "ok"], edge = [], says = LINKED, unread, of = 
   // Nor does one hold back the job that really failed, or that job itself: CI and the check would wait for each other.
   { what: "fails again, the log of a job beside it never to be had", unread: Infinity, of: 100, tests: [TEST, TEST], engine: ["##[error]lost runner", "ok"], did: [["#2"], []], asked: ["12"] },
   { what: "passes, its own log never to be had", unread: Infinity, of: 200, did: [[], []], asked: ["tests", "edge"] },
+  { what: "fails again, its first log never to be had, a build beside the check broken", unread: Infinity, of: 2000, tests: [TEST, TEST], cli: ["error TS2304", "error TS2304"], did: [["#2"], []], asked: ["tests", "13"] },
   // And no merge is taken back on one: the job's first and second log are both read before it counts as failed again.
   { what: "fails on another test, its first log not to be had at first", unread: 4, of: 2000, tests: [TEST, OTHER], did: [[], []], asked: ["tests"] },
   { what: "fails again, its first log not to be had at first", unread: 4, of: 2000, tests: [TEST, TEST], did: [["#2"], []], asked: ["tests"] },
@@ -514,6 +515,29 @@ for (const { what, tests = [TEST, "ok"], edge = [], says = LINKED, unread, of = 
     time.ms += 6 * 60 * MINUTE;
     await settle(a);
     expect([(await watched()).length, h.reverts.length, (await fixOrders(a)).length]).toEqual([0, 0, 0]);
+  });
+}
+
+// The same test fails on two merges, and the one whose CI ends first has no readable log: only that one is left unjudged,
+// and the first merge is taken back on the other's (the hub's rows).
+for (const [unread, asked] of [[2000, [2000, 1000]], [1000, [1000, 2000]]] as const) {
+  ownTest(`a log not to be had on one merge (job ${unread}) holds back no other merge's failure`, async ({ a, time }) => {
+    await mergedInTurn(a, [1, 2]);
+    const h = hubOf(a);
+    h.base.set(BASE, [job(1, 10, "tests", "success")]);
+    h.unread = (id) => id === unread;
+    for (let i = 0; i < 8; i++) {
+      for (const [n, run, id] of [[1, 11, 1000], [2, 12, 2000]] as const) {
+        const now = h.reruns.includes(id) ? id + 1 : id;
+        h.logs.set(now, TEST);
+        // The other's CI still runs, or, the newer merge's, hasn't begun.
+        const early = id !== unread && i === 0;
+        h.base.set(sha("c", n), early && n === 2 ? [] : [job(now, run, "tests", early ? null : "failure")]);
+      }
+      time.ms += 4 * MINUTE;
+      await settle(a);
+    }
+    expect([h.reruns, h.reverts.map((r) => r.split(":")[0]), await fixOrders(a)]).toEqual([asked, ["#1"], []]);
   });
 }
 

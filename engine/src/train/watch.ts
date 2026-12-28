@@ -623,8 +623,18 @@ async function failedCheck(
     }
   }
   const active = await handleFailedCheck(p, w, check, onBatch, runs, events, reranNow, isDefault, known, now, toTell, thisOrdered, reds);
-  if (active) thisHandling?.add(name);
+  if (active && thisHandling && rerunGoing(name, runs, await p.write((tx) => ci.watchChecks(tx, repo, sha)))) thisHandling.add(name);
   return active;
+}
+
+/**
+ * Whether the run of `name` the watch asked for on a commit is still to end: its checks `runs` have one going, or none
+ * since the one it ran again (`seen`, what it did there). One that ended holds the check back on no other commit, even
+ * while its log can't be read.
+ */
+function rerunGoing(name: string, runs: CheckRun[], seen: { name: string; runId: number; did: string }[]): boolean {
+  const mine = runs.filter((r) => r.name === name).sort((a, b) => b.id - a.id);
+  return mine.some((r) => r.status !== "completed") || seen.some((s) => s.name === name && s.runId === mine[0]?.id && (s.did === RERAN || s.did === CUT));
 }
 
 async function handleFailedCheck(
@@ -692,7 +702,7 @@ async function handleFailedCheck(
   // They go again together: with one that repeats another run's result, once that run is done.
   if (isDefault && !mine && run !== undefined) {
     for (const r of reran ? [check] : [check, ...beside]) {
-      const what = await repeating(p, w, r, reran, runs, reds, events.read ?? []);
+      const what = await repeating(p, w, r, reran, runs, reds, events.read ?? [], r !== check);
       if (what === "waits") return true;
       if (what === "left" && r === check) {
         console.info(`train: ${name} failed after the merge of ${repo}@${sha} only for another workflow run's result; left to that`);
@@ -748,14 +758,15 @@ async function handleFailedCheck(
  * log, when that names no failing test. The log is read only while it matters: when no other run there could hold
  * `check` back, none it links does. One that can't be read settles nothing: `check` is run again once, which makes a new
  * log, and holds no job beside it back; red again, it waits, blamed on no merge, for the next pass to read it, until the
- * watch ends.
+ * watch ends. `beside`: `check` only goes again with another job, which waits for no run whose red jobs ran again already.
  */
-async function repeating(p: Pass, w: Watch, check: CheckRun, reran: boolean, runs: CheckRun[], failed: CheckRun[], events: [number, string][]): Promise<"waits" | "left" | undefined> {
+async function repeating(p: Pass, w: Watch, check: CheckRun, reran: boolean, runs: CheckRun[], failed: CheckRun[], events: [number, string][], beside: boolean): Promise<"waits" | "left" | undefined> {
   const { service, team, repo } = p;
   const job = jobOf(check);
   if (job === undefined || check.conclusion === "cancelled") return undefined;
   const [seen, ordered] = await p.write(async (tx) => [await ci.watchChecks(tx, repo, w.sha), await ci.orderedAt(tx, repo, w.sha)] as const);
-  const comes = (linked: number[]) => repeats(linked, check, reran, runs, failed, events, seen, ordered);
+  const open = beside ? failed.filter((r) => !seen.some((s) => s.name === r.name && s.did === RERAN) || rerunGoing(r.name, runs, seen)) : failed;
+  const comes = (linked: number[]) => repeats(linked, check, reran, runs, open, events, seen, ordered);
   if (comes(runs.flatMap((r) => workflowRun(r) ?? [])) === undefined) return undefined;
   try {
     const log = supported(await p.after.github.jobLog(service, team, repo, job), "read a job's log");

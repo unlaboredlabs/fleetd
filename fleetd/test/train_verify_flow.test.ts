@@ -399,6 +399,7 @@ test.each([
   // Nor does one hold back the job that really failed, or that job itself: CI and the check would wait for each other.
   { what: "fails again, the log of a job beside it never to be had", unread: Infinity, of: 100, kit: { tests: [TEST, TEST], engine: ["##[error]lost runner", "ok"] }, did: [[1], []], asked: [1111] },
   { what: "passes, its own log never to be had", unread: Infinity, of: 200, kit: {}, did: [[], []], asked: [1111, 2222] },
+  { what: "fails again, its first log never to be had, a build beside the check broken", unread: Infinity, of: 2000, kit: { tests: [TEST, TEST], cli: ["error TS2304", "error TS2304"] }, did: [[1], []], asked: [1111, 2222] },
   // And no merge is taken back on one: the job's first and second log are both read before it counts as failed again.
   { what: "fails on another test, its first log not to be had at first", unread: 6, of: 2000, kit: { tests: [TEST, OTHER] }, did: [[], []], asked: [1111] },
   { what: "fails again, its first log not to be had at first", unread: 6, of: 2000, kit: { tests: [TEST, TEST] }, did: [[1], []], asked: [1111] },
@@ -425,6 +426,37 @@ test.each([
   k.clock.ms += 6 * 60 * 60_000;
   await drain(k, 1);
   expect([k.train.records.watches(REPO), k.gh.reverted, k.host.orders]).toEqual([[], [], []]);
+});
+
+// The same test fails on two merges, and the one whose CI ends first has no readable log: only that one is left unjudged,
+// and the first merge is taken back on the other's.
+test.each([[2000, [2000, 1000]], [1000, [1000, 2000]]])("a log not to be had on one merge (job %i) holds back no other merge's failure", async (unread, asked) => {
+  const k = kit(() => false);
+  const runs = k.gh.runs!;
+  let done = unread === 1000;
+  const merges = new Map<string, number>();
+  k.gh.runs = (sha) => {
+    const [r] = runs(sha) as Record<string, unknown>[];
+    const head = headSha(k, sha);
+    if (!merges.has(head) && head === gitOut(k.origin, ["rev-parse", "main"]) && has(k, head, "a.txt")) merges.set(head, has(k, head, "b.txt") ? 2000 : 1000);
+    const run = merges.get(head);
+    if (!run) return [r!];
+    const at = (id: number) => ({ ...r, id, conclusion: "failure", html_url: `https://github.com/${REPO}/actions/runs/${run}/job/${id}` });
+    if (run === 1000 && !done) return [{ ...at(run), status: "in_progress", conclusion: null, completed_at: null }];
+    for (const id of [run, run + 1]) k.gh.jobLogs.set(id, TEST);
+    return [at(run), ...(k.gh.failedReruns.includes(run) ? [at(run + 1)] : [])];
+  };
+  failing(k, `jobs/${unread}/logs`, Infinity);
+  k.pr(1, "fleetd/T1-a", { "a.txt": "a\n" });
+  await k.enqueue(1);
+  await drain(k, 3);
+  k.pr(2, "fleetd/T2-b", { "b.txt": "b\n" });
+  await k.enqueue(2);
+  await drain(k, 4);
+  expect(k.change(2).state).toBe("merged");
+  done = true;
+  await drain(k, 14);
+  expect([k.gh.failedReruns, k.gh.reverted, k.host.orders]).toEqual([asked, [1], []]);
 });
 
 test("a check that reports another run waits for it only while the watch has something to do there", () => {
