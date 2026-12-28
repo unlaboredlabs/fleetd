@@ -9,7 +9,7 @@
 // inside and then once more from here, through the machine's real port.
 //
 // It needs /dev/kvm. A coding program's own check is one more file like ./inside.ts, named in ENTRIES.
-import { existsSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Duplex } from "node:stream";
@@ -128,7 +128,8 @@ async function overPort(name: string): Promise<void> {
   must(ran === "done", "not done in time");
 }
 
-const console_ = (name: string) => readFileSync(join(dir, "vms", name, "console"), "utf8").trim().split("\n").slice(-30).join("\n");
+// A machine that didn't start left its last words in the error; one that did still has its log.
+const console_ = (name: string) => (existsSync(join(dir, "vms", name, "console")) ? readFileSync(join(dir, "vms", name, "console"), "utf8").trim().split("\n").slice(-30).join("\n") : "");
 const names = process.argv.includes("--two") ? ["one", "two"] : ["one"];
 try {
   for (const entry of ENTRIES) {
@@ -176,7 +177,15 @@ try {
     const pid = readFileSync(join(dir, "vms", one, "pid"), "utf8");
     await all.stop(one);
     must(!existsSync(join(dir, "vms", one)), "its folder is still there");
-    await within(2000, "its process is gone", async () => !existsSync(`/proc/${pid}`));
+    // Nothing of its hypervisor runs any more, so its disk is free for the next machine at once.
+    const over = (thread: string) => {
+      try {
+        return "ZX".includes(/\) (\S)/.exec(readFileSync(`/proc/${pid}/task/${thread}/stat`, "utf8"))?.[1] ?? "");
+      } catch {
+        return true;
+      }
+    };
+    must(!existsSync(`/proc/${pid}/task`) || readdirSync(`/proc/${pid}/task`).every(over), "a thread of its hypervisor still runs");
     await Promise.all([all.stop(one), all.stop(one), all.stop("never")]);
     must(JSON.stringify(await all.list()) === JSON.stringify(two ? [{ name: two, paused: false }] : []), `the list: ${JSON.stringify(await all.list())}`);
   });

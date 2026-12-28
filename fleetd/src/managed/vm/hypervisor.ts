@@ -140,6 +140,26 @@ export function vms(opts: { dir: string; user?: { uid: number; gid: number } }):
     return { mb: (info.config.memory.size + (info.config.memory.hotplugged_size ?? 0)) / 1048576, paused: info.state === "Paused" };
   };
 
+  /**
+   * Whether anything of a process still runs. A killed hypervisor stops being recognisable at once, but holds its
+   * machine's disk until its last thread is through: a machine started on that disk before then is refused.
+   */
+  const runs = (process: number): boolean => {
+    try {
+      return readdirSync(`/proc/${process}/task`).some((thread) => {
+        try {
+          const stat = readFileSync(`/proc/${process}/task/${thread}/stat`, "utf8");
+          // Its state follows its name: Z and X are a thread that is over and only waits to be asked after.
+          return !"ZX".includes(stat.charAt(stat.lastIndexOf(")") + 2));
+        } catch {
+          return false;
+        }
+      });
+    } catch {
+      return false;
+    }
+  };
+
   const stop = (name: string): Promise<void> => {
     const dir = at(name);
     let going = stopping.get(name);
@@ -150,7 +170,7 @@ export function vms(opts: { dir: string; user?: { uid: number; gid: number } }):
         try {
           globalThis.process.kill(process, "SIGKILL");
         } catch {}
-        while (pid(name) !== null) await Bun.sleep(10);
+        while (runs(process)) await Bun.sleep(10);
       }
       rmSync(dir, { recursive: true, force: true });
     })().finally(() => stopping.delete(name));
