@@ -1688,6 +1688,30 @@ test("a repo whose line went to its folder alone, from before its bots were told
   }
 });
 
+test("a bot not told yet of a missing branch hears of that, not of a short outage in between, and GitHub is still asked once an hour", async () => {
+  const github = onGitHub(["web", "gone-head"]);
+  try {
+    const own = await hosted("gone-head", "gone-head");
+    await one.service.db.transaction(a.id, (tx) => lockScope(tx, own));
+    await project(db, a.id, RUNNER_ID, "gone-holder");
+    await holds(RUNNER_ID, "gone-holder", "gone-head");
+    await db.admin`update github_installations set read_ms = null, failed_ms = null, repos = '[]' where team_id = ${a.id}`;
+    github.state.branch = false;
+    clock.at += 86_400_000;
+    await db.admin`update work_projects set scan_failing = true, scan_why = 'no_branch', scan_failed_ms = ${clock.at - 3_600_000}, scan_told = null where team_id = ${a.id} and project_id = 'gone-head'`;
+    github.state.down = true;
+    await github.scan(own);
+    github.state.down = false;
+    github.gh.asked.length = 0;
+    for (let i = 0; i < 59; i++) await github.scan(own);
+    expect(github.gh.asked.filter((q) => q.path.includes("git/ref/heads"))).toHaveLength(1);
+    expect(await heard("gone-holder")).toEqual([expect.stringContaining("the repo has no branch main now")]);
+  } finally {
+    github.gh.stop();
+    await onlyShop();
+  }
+});
+
 test("a bot that takes over an archived bot's folder already failing is told why within the hour, and what lands is read as soon as it can be", async () => {
   const { root, scope: own } = await bot("no-login");
   privately.add(root);
