@@ -17,7 +17,7 @@ import { keepLink, keptStay, readLine, serverLink } from "./link.ts";
 import type { Nets } from "./net.ts";
 import { type Options, Server, TICK_MS } from "./server.ts";
 import { vmLinks } from "./vmlink.ts";
-import type { Vms } from "./vms.ts";
+import type { Vms } from "../vm/hypervisor.ts";
 
 /** What differs between a server and a test. */
 export type Parts = {
