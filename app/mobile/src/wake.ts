@@ -28,6 +28,7 @@ import {
   type TransientStatus,
   type Wake,
   type WakeIn,
+  mineOf,
 } from "./desktop";
 import { oursOnly } from "./machines";
 import type { Key, State } from "./store";
@@ -48,7 +49,7 @@ export const wakeIn = (s: WaitState, key: Key, writing = false, nowMs = Date.now
  */
 export const chatWakeIn = (s: WaitState, key: Key, writing = false, nowMs = Date.now()): Wake | undefined => chatWake(waitIn(s, key, writing, nowMs));
 
-type WaitState = Pick<State, "chatStates" | "leadActivity"> & Partial<Pick<State, "chats" | "sends" | "turnEnded" | "waitEnded" | "chatActivity" | "skewMs" | "hub" | "blocked" | "moved" | "leadActivitySince" | "machines">>;
+type WaitState = Pick<State, "chatStates" | "leadActivity"> & Partial<Pick<State, "chats" | "sends" | "me" | "turnEnded" | "waitEnded" | "chatActivity" | "skewMs" | "hub" | "blocked" | "moved" | "leadActivitySince" | "machines">>;
 
 /**
  * Whether `key`'s bot waits because no eligible machine is online: not while its lead moved elsewhere (Status's
@@ -65,9 +66,9 @@ const waitIn = (s: WaitState, key: Key, writing: boolean, nowMs: number): WakeIn
   const working = chat?.leadWorking === true;
   const activity = leadActivityOf(s, key);
   const messages = s.chats?.[key]?.messages;
-  const landed = replied(messages) && (s.sends?.[key]?.length ?? 0) === 0;
+  const landed = replied(messages) && mineOf(s.sends?.[key], s.me).length === 0;
   // One of yours on its way was asked just now: its own time comes with the hub's copy.
-  const sending = (s.sends?.[key] ?? []).some((r) => r.state.t !== "failed");
+  const sending = mineOf(s.sends?.[key], s.me).some((r) => r.state.t !== "failed");
   const asked = sending ? undefined : askedAt(messages);
   // Off the hub, whether the lead started can't be known: only a start already seen shows.
   const waiting = s.hub?.phase === "live" && waitingFor(messages, sending);
@@ -109,9 +110,9 @@ const waitIn = (s: WaitState, key: Key, writing: boolean, nowMs: number): WakeIn
  * When the wait in `key`'s chat for its lead to start goes stale (this device's epoch ms): the parent that draws the
  * thread draws again then, as nothing else may change. Undefined when no such wait runs.
  */
-export const staleAt = (s: Pick<State, "chatStates"> & Partial<Pick<State, "chats" | "sends" | "skewMs" | "turnEnded" | "waitEnded">>, key: Key, nowMs = Date.now()): number | undefined => {
+export const staleAt = (s: Pick<State, "chatStates"> & Partial<Pick<State, "chats" | "sends" | "me" | "skewMs" | "turnEnded" | "waitEnded">>, key: Key, nowMs = Date.now()): number | undefined => {
   const chat = s.chatStates[key];
-  if (chat?.leadWorking === true || (s.sends?.[key]?.length ?? 0) > 0) return undefined;
+  if (chat?.leadWorking === true || mineOf(s.sends?.[key], s.me).length > 0) return undefined;
   const messages = s.chats?.[key]?.messages;
   const asked = askedAt(messages);
   if (asked === undefined || !waitingFor(messages, false)) return undefined;
@@ -124,11 +125,11 @@ export const staleAt = (s: Pick<State, "chatStates"> & Partial<Pick<State, "chat
 };
 
 /** The active transient `chat.activity` status (or persisted wait-ending failure notice) for `key` at `nowMs`. */
-export const transientStatusIn = (s: Partial<Pick<State, "chatStates" | "chats" | "sends" | "chatActivity">>, key: Key, nowMs = Date.now()): TransientStatus | undefined => {
+export const transientStatusIn = (s: Partial<Pick<State, "chatStates" | "chats" | "sends" | "me" | "chatActivity">>, key: Key, nowMs = Date.now()): TransientStatus | undefined => {
   const status = pickTransientStatus(s.chatActivity?.[key], s.chatStates?.[key]?.waitEndedNotice);
   if (status === undefined) return undefined;
   const messages = s.chats?.[key]?.messages;
-  const sending = (s.sends?.[key] ?? []).some((r) => r.state.t !== "failed");
+  const sending = mineOf(s.sends?.[key], s.me).some((r) => r.state.t !== "failed");
   return activeTransientStatus(status, {
     nowMs,
     working: s.chatStates?.[key]?.leadWorking === true,

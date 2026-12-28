@@ -31,7 +31,7 @@ export type ClientMessage =
 const readable = (f: Fields): boolean => {
   switch (f["t"]) {
     case "ready":
-      return isInt(f["protocol"]) && isOptional(f["version"], (v) => isText(v, 0, 200)) && isOptional(f["features"], (v) => isList(v, 64, (x) => isText(x, 0, 64)));
+      return isInt(f["protocol"]) && isOptional(f["version"], (v) => isText(v, 0, 200)) && isOptional(f["features"], (v) => isList(v, 64, (x) => isText(x, 0, 64))) && isOptional(f["me"], isText);
     case "snapshot":
       return isInt(f["cursor"], 0);
     case "event":

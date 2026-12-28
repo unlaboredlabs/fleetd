@@ -748,7 +748,7 @@ export const createDataLayer = (
       if (!store.getState().fresh) store.setState({ starting: true });
       const quiet = setTimeout(() => store.setState({ starting: false }), CONNECT_QUIET_MS);
       const stopChat = store.subscribe((s, prev) => chat.onState(prev, s));
-      const stopKeep = hub.cache === undefined ? () => undefined : keepCache(store, hub.cache, chat.focus, now);
+      const stopKeep = hub.cache === undefined ? () => undefined : keepCache(store, hub.cache, chat.focus, now, chat.resendRestored);
       const stopCache = queryClient.getQueryCache().subscribe(onCache);
       const stop = hub.subscribe(onFrame);
       const minute = setInterval(eachMinute, CHECKS_READ_MS);

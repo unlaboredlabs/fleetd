@@ -31,7 +31,7 @@ import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { capsuleOf, findPinsShown } from "../messagePins";
 import { agentName, answersOf, directReplyOf, farFailure, farOpening, farStep, isBotRelay, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, foldPictures, sentStrip, type Picture, cardOf, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, returnOffset, sameRow, seenSeq, selectThread, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, typedOffset, unmarked, viaNote, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
-import { archivedWords, arrivalsOf, deletedWords, ENTER_MS, isArchived, messagePlaceholder, chatItems, blockedStatus, holds, leadRun, onlyHello, leadStart, pickTransientStatus, replied, rowKeyOf, showBlock, stoppedOf, transientStatusExpiryMs, useOwnTurn, useWakeHold, type Arrival, type Arrivals, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type TransientStatus, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem, type HumanRequest, type ProjectSummary, type SecretRequestItem, proposal, connectedLine, type Proposal, QUESTIONS_DISMISS } from "../desktop";
+import { mineOf, archivedWords, arrivalsOf, deletedWords, ENTER_MS, isArchived, messagePlaceholder, chatItems, blockedStatus, holds, leadRun, onlyHello, leadStart, pickTransientStatus, replied, rowKeyOf, showBlock, stoppedOf, transientStatusExpiryMs, useOwnTurn, useWakeHold, type Arrival, type Arrivals, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type TransientStatus, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem, type HumanRequest, type ProjectSummary, type SecretRequestItem, proposal, connectedLine, type Proposal, QUESTIONS_DISMISS } from "../desktop";
 import { shallowEqual, useHubMeta, useHubSelect, useSession, type RootParams } from "../hubContext";
 import { keptRunning } from "../machines";
 import { openPreview, type Stopped } from "../preview";
@@ -196,7 +196,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
         chatRaw,
         latest: chatRaw === undefined ? state.latest[chatKey] : undefined,
         olderError: state.olderErrors[chatKey],
-        sends: state.sends[chatKey],
+        sends: mineOf(state.sends[chatKey], state.me),
         opening: state.windows[chatKey],
         pins: state.messagePins[chatKey],
         worked: state.turnWorked[chatKey],
@@ -766,7 +766,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
       };
       if (pending === undefined) return session.send(chatKey, out.text, extra);
       const id = session.hold(chatKey, out.text, extra);
-      void pending.files.then((all) => (all === undefined ? session.discard(chatKey, id) : session.release(chatKey, id, all)));
+      void pending.files.then((all) => (all === undefined ? session.discard(chatKey, id) : all === "left" ? session.cut(chatKey, id) : session.release(chatKey, id, all)));
     };
     // A reply from further up goes in under the view, held still there, and the button down shows to go to it.
     if (sendStays(out.replyTo !== undefined, heldAt !== null || awayFrom !== null || opening !== undefined)) {
@@ -1013,9 +1013,10 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   );
   const onComposerUpload = useCallback(
     (bytes: Uint8Array, name: string, mime: NonNullable<ReturnType<typeof import("../upload").mimeOf>>, progress: (done: number) => void) =>
-      upload((tool, input, timeoutMs) => session.call(tool, input, timeoutMs), bytes, name, mime, progress),
+      upload((tool, input, timeoutMs) => session.call(tool, input, timeoutMs), bytes, name, mime, progress, undefined, session.state.me),
     [session],
   );
+  const ended = useCallback(() => session.state.hub.phase === "refused", [session]);
   // What to say first: in the empty chat, and under its hello until someone writes.
   const starters = useMemo(() => (putAway ? [] : chatStarters(project)), [putAway, project]);
   const sayStarter = useCallback((text: string) => now.current.send(text), []);
@@ -1200,6 +1201,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
                 placeholder={messagePlaceholder(project?.title)}
                 onSend={onComposerSend}
                 upload={onComposerUpload}
+                ended={ended}
                 bottomInset={insets.bottom}
                 onStop={own && stoppable ? stop : undefined}
                 onHeight={setComposerHeight}

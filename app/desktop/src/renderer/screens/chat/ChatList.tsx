@@ -16,7 +16,7 @@ import { replied as answeredIn } from "../../../shared/wake";
 import { useWakeHold } from "../../../shared/wakeHold";
 import { useChatWake, useTransientStatus } from "./wake";
 import { WakeRow } from "./WakeRow";
-import { Starters } from "./EmptyChat";
+import { Starters } from "./Starters";
 import { MessageView, useEnter } from "./Bubble";
 import { ChatShotsContext } from "./viewing";
 import { useGlide } from "./glide";

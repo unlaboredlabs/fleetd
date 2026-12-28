@@ -5,19 +5,19 @@
 // sections.ts, reads.ts). A project's or
 // agent's live screen is watched one at a time: its frames go to the live view's listener alone (onFrame), never
 // through the state, which would draw the whole app again with each.
-import { botsOf, holdSends, isPendingRequest, loadRun, serves, PREVIEW_SIDE, readFile, readPreview, resetFlow, toResend, withBotOrders, type ApprovalDecision, type AttachmentGetOutput, type AttachmentRef, type BrowserFrame, type BrowserInput, type ChatHistoryOutput, type ChatMention, type ChatMentionInput, type ChatMessage, type ChatReplyTo, type ChatSend, type ScreenThumb, type FlowDeps, type HubError, type HubEvent, type HubState, type ProjectRef, type Read, type ToolInput, type ToolName, type TransferCall } from "./desktop";
+import { ASK_AGAIN_MS, mineOf, uploadCut, botsOf, holdSends, isBehind, isPendingRequest, loadRun, serves, PREVIEW_SIDE, readFile, readPreview, resetFlow, toResend, withBotOrders, type ApprovalDecision, type AttachmentGetOutput, type AttachmentRef, type BrowserFrame, type BrowserInput, type ChatHistoryOutput, type ChatMention, type ChatMentionInput, type ChatMessage, type ChatReplyTo, type ChatSend, type ScreenThumb, type FlowDeps, type HubError, type HubEvent, type HubState, type ProjectRef, type Read, type ToolInput, type ToolName, type TransferCall } from "./desktop";
 import { screensOfAgents, type Navigation } from "./screen";
 import { HubClient, type HubFrame, type Transport, type Typed } from "./hub/client";
 import type { ChatChip } from "./desktop";
 import { memoryPins, Pins, type PinStore } from "./pins";
 import { memorySections, Sections, type Section, type SectionStore } from "./sections";
 import { deviceZone } from "./zone";
-import { memoryReads, Reads, type ReadCall, type ReadStore } from "./reads";
+import { memoryReads, readOwner, Reads, type ReadCall, type ReadStore } from "./reads";
 import { registerDevice, signOut, type PushDeps } from "./push";
 import { farPageFrom, unmarked } from "./chatView";
 import { FIND_PINS } from "./messagePins";
 import { FOUND_LIMIT } from "./found";
-import { cachedOf, parseCached, withCached, type Cached, type OpenAt } from "./cache";
+import { cachedOf, parseCached, waitingBy, withCached, type Cached, type OpenAt } from "./cache";
 import { perfMark, perfOn } from "./openPerf";
 import { PartReads } from "./partReads";
 import { initial, keyOf, LATEST, reduce, refOf, effectsOf, type Action, type Key, type State } from "./store";
@@ -213,12 +213,13 @@ export class Session {
     this.#hub = options.hub;
     this.#cache = options.cache;
     this.#previewStore = options.previews;
-    const empty = initial({ phase: "connecting", hub: options.hub, attempt: 0 });
+    const keyId = readOwner(options.hub, options.key);
+    const empty = initial({ phase: "connecting", hub: options.hub, attempt: 0, key: keyId });
     const cached = options.cache === undefined ? null : parseCached(options.cache.load(), options.hub);
     this.#state = cached === null ? empty : withCached(empty, cached);
     const open = cached?.open;
     if (open !== undefined && this.#state.projects?.[open.key] !== undefined) this.#reopen = { key: open.key, at: { offset: open.offset, rows: open.rows, oldestSeq: open.oldestSeq } };
-    this.#client = new HubClient({ hub: options.hub, key: options.key, transport: options.transport, emit: (f) => this.#onFrame(f) });
+    this.#client = new HubClient({ hub: options.hub, key: options.key, keyId, transport: options.transport, emit: (f) => this.#onFrame(f) });
     this.#pins = new Pins((tool, input) => this.#client.call(tool, input), options.pins ?? memoryPins(), (key) => this.#state.projects?.[key] !== undefined);
     this.#sections = new Sections((tool, input) => this.#client.call(tool, input), options.sections ?? memorySections(), (words) => {
       for (const listener of this.#sectionsRefusedListeners) listener(words);
@@ -574,6 +575,7 @@ export class Session {
     if (extra.mentions !== undefined && extra.mentions.length > 0) this.#sendMentions.set(clientRequestId, extra.mentions);
     if (extra.optimisticMentions !== undefined && extra.optimisticMentions.length > 0) this.#optimisticMentions.set(clientRequestId, extra.optimisticMentions);
     perfMark("send", { key });
+    const by = this.#state.me;
     return {
       clientRequestId,
       text,
@@ -582,6 +584,7 @@ export class Session {
       state: { t: "sending" },
       ...(extra.replyTo === undefined ? {} : { replyTo: extra.replyTo }),
       ...(extra.chips?.length ? { chips: extra.chips } : {}),
+      ...(by === undefined ? { unnamed: readOwner(this.#hub, this.#key) } : { by }),
     };
   }
 
@@ -609,6 +612,12 @@ export class Session {
     if (held?.uploading !== true) return;
     const { uploading: _, ...row } = held;
     this.#sendInOrder(key, { ...row, attachments });
+  }
+
+  /** A held message whose writer's sign-in ended while its files uploaded: kept for them, as not sent. */
+  cut(key: Key, clientRequestId: string): void {
+    const held = this.#state.sends[key]?.find((r) => r.clientRequestId === clientRequestId);
+    if (held?.uploading === true) this.#dispatch({ t: "send", key, row: uploadCut(held, "the sign-in ended") });
   }
 
   readonly #files = new Map<string, Promise<Typed<"attachment_get">>>();
@@ -911,10 +920,13 @@ export class Session {
 
   /** Each chat's messages on their way, one at a time, in the order they were written (the desktop's data/chat.ts). */
   readonly #held = holdSends({
-    rows: (key) => this.#state.sends[key] ?? [],
+    rows: (key) => mineOf(this.#state.sends[key], this.#state.me),
     put: (key, row) => this.#dispatch({ t: "send", key, row }),
     send: (key, row) => this.#send(key, row),
+    holds: (key, row) => this.#state.me === undefined && !this.#told && isBehind(this.#state.sends[key], row),
   });
+  /** This link's workspace has answered who is signed in (#readInfo), if it can. */
+  #told = false;
 
   /** The message goes now, or after those of its chat before it. */
   #sendInOrder(key: Key, row: ChatSend): void {
@@ -932,6 +944,7 @@ export class Session {
       ...(row.reached === true ? { again: true } : {}),
       ...(row.replyTo === undefined ? {} : { replyTo: row.replyTo }),
       ...(row.chips?.length ? { chips: [...row.chips] } : {}),
+      ...(row.by === undefined ? {} : { by: row.by }),
       ...(mentions === undefined || mentions.length === 0 ? {} : { mentions: [...mentions] }),
       ...deviceZone(),
     });
@@ -1121,15 +1134,31 @@ export class Session {
     return !this.#lookedBack.has(key) && !latest.some(sayable) && (latest[0]?.seq ?? 0) > 1;
   }
 
+  /** What waits for whoever is signed in goes, each chat's in order. */
+  #resendAll(): void {
+    for (const [key, rows] of Object.entries(this.#state.sends)) this.#held.resend(key, toResend(mineOf(rows, this.#state.me)));
+  }
+
   /**
    * Who this phone's person is, and whether an admin, who sees Update; then, for one, the hub's update, where the hub
    * serves it (not fleetd cloud, which leaves its update and restart out).
    */
   async #readInfo(): Promise<void> {
     const r = await this.#client.call("hub_info", {});
-    if (!r.ok) return;
+    if (!r.ok) {
+      // A failure says nothing about who it is, so what waits stays as it is. A link that went asks on the next one.
+      const again = () => {
+        if (!this.#stopped && !this.#told && this.#state.me === undefined && this.#state.hub.phase === "live") void this.#readInfo();
+      };
+      return void setTimeout(again, ASK_AGAIN_MS);
+    }
+    const first = !this.#told;
+    this.#told = true;
     const me = r.output.me;
+    const was = this.#state.me;
     this.#dispatch({ t: "admin", admin: r.output.admin === true, me: me?.personId, meName: me?.name, meAvatar: me?.avatar, meRole: me?.role, people: r.output.people, leftOut: r.output.leftOut });
+    // An older workspace says who a key is only now, after its snapshot: what waited for them goes.
+    if (first || me?.personId !== was) this.#resendAll();
     if (r.output.admin === true && serves(r.output, "hub_update_status")) void loadRun(this.updates);
   }
 
@@ -1264,7 +1293,7 @@ export class Session {
       };
       if (openPage === undefined) background();
       else void openPage.finally(background);
-      for (const [key, rows] of Object.entries(this.#state.sends)) this.#held.resend(key, toResend(rows));
+      this.#resendAll();
       // Not before: which chats muted or marked unread on this phone are this hub's, its list says.
       if (!this.#registered) {
         this.#registered = true;
@@ -1310,6 +1339,7 @@ export class Session {
   }
 
   #onState(state: HubState, wasLive: boolean): void {
+    if (!wasLive) this.#told = false;
     if (state.phase === "live") void this.#readInfo();
     if (state.phase === "live" && !wasLive) for (const listener of this.#liveListeners) listener();
   }
@@ -1359,7 +1389,10 @@ export class Session {
     if (this.#saveTimer !== null) clearTimeout(this.#saveTimer);
     this.#saveTimer = null;
     this.#cacheDirty = false;
-    this.#cache?.save(cachedOf(this.#hub, this.#state, this.#open === null ? undefined : { key: this.#open, at: this.#openAt }));
+    if (this.#cache === undefined) return;
+    const now = cachedOf(this.#hub, this.#state, this.#open === null ? undefined : { key: this.#open, at: this.#openAt });
+    // The file is every workspace's of this phone: what waits for the others stays in it.
+    this.#cache.save({ ...now, others: waitingBy(this.#cache.load(), [this.#hub]) });
   }
 
   #notify(): void {

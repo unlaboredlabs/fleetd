@@ -433,7 +433,7 @@ export const afterForget = (kept: readonly KeptHub[], gone: string | undefined, 
  * too, as on the desktop: a company's own sign-in brings its one workspace, and a sign-in another way every one but
  * that. One the person is no longer in says so itself, as its key is refused. `dropped`, each hub whose key goes: a
  * team's key a new one replaces, and another account's teams. `fresh`: another person's sign-in, so what the phone kept
- * of the last hub shown (its chats, the messages waiting to go) is cleared, or it would go out under the new name.
+ * of the last hub shown is cleared, but for the messages waiting to go, which stay their writer's (cacheStore.ts).
  */
 export const afterSignIn = (kept: readonly KeptHub[], teams: readonly TeamOutcome[], same = false): { hubs: KeptHub[]; dropped: KeptHub[]; fresh: boolean } => {
   const signedIn = teams.flatMap((t) => (t.ok ? [t.hub] : []));

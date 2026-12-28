@@ -93,6 +93,31 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe("whose key it is", () => {
+  it("is what the workspace said on connecting, in every state after, beside which key it is; not known for a new key, and left out by an older workspace", () => {
+    const { hub, frames, client } = setup();
+    const said = () => frames.flatMap((f) => (f.t === "state" && f.state.phase !== "unpaired" ? [f.state.me] : [])).at(-1);
+    client.start();
+    expect("me" in client.state).toBe(false);
+    hub.open();
+    hub.frame({ t: "ready", protocol: 1, me: "p_samsamsa" });
+    expect(said()).toBe("p_samsamsa");
+    hub.close(4401);
+    expect(client.state).toMatchObject({ phase: "refused", me: "p_samsamsa" });
+
+    const next = new HubClient({ hub: "http://devbox:4790", key: "k2", keyId: "id2", transport: hub.transport, emit: (f) => frames.push(f) });
+    next.start();
+    expect(next.state).toMatchObject({ key: "id2" });
+    expect(said()).toBeUndefined();
+    hub.open();
+    hub.frame({ t: "ready", protocol: 1 });
+    expect(said()).toBeUndefined();
+    hub.frame({ t: "ready", protocol: 1, me: "p_samsamsa" });
+    expect(next.state).toMatchObject({ phase: "live", key: "id2", me: "p_samsamsa" });
+    next.stop();
+  });
+});
+
 describe("HubClient", () => {
   it("authenticates, snapshots, then streams events from the snapshot's cursor", () => {
     const { hub, frames, client, states } = setup();

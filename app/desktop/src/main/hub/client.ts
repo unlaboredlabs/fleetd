@@ -14,7 +14,7 @@
 // doesn't answer in WAKE_PROBE_MS, as a plain unlock leaves a healthy link: an attempt that went out before the tailnet was
 // back would otherwise hold the next one off for all of READY_TIMEOUT_MS, though a fresh dial gets through at once.
 import type { BrowserInput } from "../../shared/contracts";
-import { MAX_CALL_INPUT_BYTES, refusedWords, WAKE_QUIET_MS, type CallOutcome, type HubError, type HubFrame, type HubState } from "../../shared/hub";
+import { KEY_REFUSED, MAX_CALL_INPUT_BYTES, refusedWords, WAKE_QUIET_MS, type CallOutcome, type HubError, type HubFrame, type HubState, type PairedState } from "../../shared/hub";
 import type { CallRequest, ChatScope, OrderFocus } from "../../shared/ipc";
 import {
   appUrl,
@@ -110,6 +110,8 @@ export interface HubClientOptions {
   /** The window that shows a live screen decodes H.264 (WebCodecs): the watch asks a hub that sends it
    * (`h264_frames`). */
   readonly video?: boolean;
+  /** HubState's `key`. */
+  readonly keyId?: string | undefined;
   /** A fleetd cloud workspace: a lost link is said without a machine or address of the person's own (explain.ts). */
   readonly cloud?: boolean;
 }
@@ -135,11 +137,13 @@ interface Waiting {
   readonly long: boolean;
 }
 
-const fail = (code: string, message: string, fix?: string): CallOutcome => ({ ok: false, error: { code, message, fix } });
+const fail = (code: string, message: string, fix?: string, reason?: string): CallOutcome => ({ ok: false, error: { code, message, fix, reason } });
 
 export class HubClient implements HubSource {
   readonly #options: HubClientOptions;
   #state: HubState;
+  /** HubState's `me`, in every state once said. */
+  #me: string | undefined;
   #connection: Connection | null = null;
   /** A second link dialled beside a silent live one (check()): it takes over once it opens, unless that one is heard first. */
   #spare: Dialled | null = null;
@@ -227,7 +231,7 @@ export class HubClient implements HubSource {
   constructor(options: HubClientOptions) {
     this.#options = options;
     this.#video = options.video === true;
-    this.#state = { phase: "connecting", hub: options.hub, attempt: 0 };
+    this.#state = this.#named({ phase: "connecting", hub: options.hub, attempt: 0 });
   }
 
   get state(): HubState {
@@ -663,6 +667,7 @@ export class HubClient implements HubSource {
         this.#restarting = null;
         this.#updatingTo = null;
         this.#cursor = null;
+        this.#me = frame.me;
         this.#presence = frame.features?.includes("presence") ?? false;
         this.#browser = frame.features?.includes("browser_sessions") ?? false;
         this.#frameAcks = frame.features?.includes("frame_acks") ?? false;
@@ -858,7 +863,7 @@ export class HubClient implements HubSource {
     const connection = this.#connection;
     this.#connection = null;
     connection?.close();
-    this.#failPending("forbidden", message);
+    this.#failPending("forbidden", message, KEY_REFUSED);
     this.#setState({ phase: "refused", hub: this.#options.hub, message });
   }
 
@@ -873,10 +878,10 @@ export class HubClient implements HubSource {
   }
 
   /** The link is gone, and with it what the hub ran for it: every call fails, and the next link starts with none. */
-  #failPending(code: string, message: string): void {
+  #failPending(code: string, message: string, reason?: string): void {
     this.#inFlight.clear();
     this.#waiting.clear();
-    for (const id of [...this.#pending.keys()]) this.#settle(id, fail(code, message));
+    for (const id of [...this.#pending.keys()]) this.#settle(id, fail(code, message, undefined, reason));
   }
 
   #clearTimers(): void {
@@ -937,8 +942,13 @@ export class HubClient implements HubSource {
     };
   }
 
-  #setState(state: HubState): void {
-    this.#state = state;
-    this.#options.emit({ t: "state", state });
+  #named(state: PairedState): PairedState {
+    const { keyId: key } = this.#options;
+    return { ...state, ...(key === undefined ? {} : { key }), ...(this.#me === undefined ? {} : { me: this.#me }) };
+  }
+
+  #setState(state: PairedState): void {
+    this.#state = this.#named(state);
+    this.#options.emit({ t: "state", state: this.#state });
   }
 }

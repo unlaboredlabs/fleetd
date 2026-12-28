@@ -26,7 +26,6 @@ import { Island, SimpleIsland } from "./Island";
 import { useScreenTimes, withScreens } from "./screenRows";
 import { useChatData } from "./data";
 import { CONNECT_MODEL_FIX } from "./ConnectModel";
-import { EmptyChat } from "./EmptyChat";
 import { foldRuns, localIdOf } from "./systemLines";
 import { pageStorage, takePlace } from "./keptPlace";
 import { heldLabel, isMine, prepareRows, rowIndexOf, type PreparedRows, type Row } from "./model";
@@ -56,6 +55,9 @@ import s from "./view.module.css";
 /** The search field preloads once idle so the first ⌘F opens without waiting on a chunk fetch. */
 const Find = preloadable(() => import("./find/Find").then((m) => m.Find));
 preloadWhenIdle(Find);
+/** What a chat with nothing said in it shows: the first chat has messages, so it comes once idle, before a new bot opens. */
+const EmptyChat = preloadable(() => import("./EmptyChat").then((m) => m.EmptyChat));
+preloadWhenIdle(EmptyChat);
 /** The bot's live screens over the composer, and the one asking for you: loaded only while one is live. */
 const ScreensPill = lazy(() => import("./ScreensPill").then((m) => ({ default: m.ScreensPill })));
 
@@ -628,7 +630,9 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
             </Button>
           </div>
         ) : empty ? (
-          <EmptyChat project={project} title={title} pictured={summary} connect={!held && connect} reading={data.leadWorking === true} />
+          <Suspense fallback={<div className={s.loading} />}>
+            <EmptyChat project={project} title={title} pictured={summary} connect={!held && connect} reading={data.leadWorking === true} />
+          </Suspense>
         ) : rows === undefined && offline ? (
           <div className={s.loading} role="status">
             <Text tone="quiet">Offline. The conversation shows once you’re connected.</Text>

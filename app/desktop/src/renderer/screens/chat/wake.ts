@@ -9,7 +9,7 @@ import { activeTransientStatus, keptStop, latestLeadAt, pickTransientStatus, tra
 import { leadLaneId } from "../../../shared/turnWords";
 import { askedAt, chatWake, checkModelHold, ColdTurns, endedAt, followUpUntil, heldWords, idleWait, leadWaitingFor, replied, START_STALE_MS, waitEndedAtOf, waitingFor, wakeOf, type Wake, type WakeIn } from "../../../shared/wake";
 import { useOwnTurn } from "../../../shared/wakeHold";
-import { resendsOf, retrying } from "../../src/data/chat";
+import { mineOf, resendsOf, retrying } from "../../src/data/chat";
 import { useCloudTeam, useData, useNoOwnMachine, useToolQuery } from "../../src/data/react";
 import { selectLeadAtWork, selectLeadParked } from "../../src/data/selectors";
 import type { DataState, ProjectKey } from "../../src/data/store";
@@ -32,7 +32,7 @@ const activitySinceOf = (s: DataState, key: ProjectKey) => {
 
 /** One of your messages is on its way to the hub (not one it refused, nor a resend after a failed turn: resendsOf). */
 const sendingTo = (s: DataState, key: ProjectKey) => {
-  const sends = s.chatSends[key] ?? [];
+  const sends = mineOf(s.chatSends[key], s.me);
   const again = resendsOf(sends, s.chats[key]?.messages ?? [], retrying(s.chatStates[key]));
   return sends.some((r) => r.state.t !== "failed" && !again.has(r.clientRequestId));
 };
@@ -71,7 +71,7 @@ function useWakeIn(key: ProjectKey, writing: boolean): WakeIn {
   const activity = useData((s) => activityOf(s, key));
   const activitySince = useData((s) => activitySinceOf(s, key));
   // Its reply landed (none of yours still on its way): the wake is over, though the lead may work on.
-  const landed = useData((s) => replied(s.chats[key]?.messages) && (s.chatSends[key]?.length ?? 0) === 0);
+  const landed = useData((s) => replied(s.chats[key]?.messages) && mineOf(s.chatSends[key], s.me).length === 0);
   const sending = useData((s) => sendingTo(s, key));
   // One of yours on its way was asked just now: its own time comes with the hub's copy.
   const asked = useData((s) => (sending ? undefined : askedAt(s.chats[key]?.messages)));

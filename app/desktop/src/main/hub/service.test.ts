@@ -39,6 +39,20 @@ describe("hub service", () => {
     service.stop();
   });
 
+  it("tells one key from another in every state, the same at each start, without saying the key", () => {
+    const start = (key: string) => {
+      const service = new HubService({ kind: "hub", id: "hub", credentials: {} as CredentialEnv, loaded: { saved: { url: "http://devbox:4790", key } }, ephemeral: true, transport: noSocket, cache: cacheFile().cache });
+      service.start();
+      const state = service.state();
+      service.stop();
+      return state.phase === "unpaired" ? undefined : state.key;
+    };
+    const [first, again, other] = [start("k1"), start("k1"), start("k2")];
+    expect(first).toMatch(/^[0-9a-f]{16}$/);
+    expect(again).toBe(first);
+    expect(other).not.toBe(first);
+  });
+
   it("reads the hub envelope via the fast path and keeps async writes serialized behind clear", async () => {
     const { cache } = cacheFile();
     expect(cacheHub(cacheText("http://devbox:4790"))).toBe("http://devbox:4790");

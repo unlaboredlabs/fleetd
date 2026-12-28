@@ -33,7 +33,8 @@ check(Problem.unreachable(paired!).retry && Problem.unreachable(paired!).message
 check(!Problem.refused(paired!).retry, "a refused key offers a retry")
 
 // Frames.
-if case .ready? = Frame.parse(json(#"{"t":"ready","protocol":9}"#)) {} else { check(false, "ready") }
+if case let .ready(me)? = Frame.parse(json(#"{"t":"ready","protocol":9}"#)), me == nil {} else { check(false, "ready") }
+if case let .ready(me)? = Frame.parse(json(#"{"t":"ready","protocol":9,"me":"p_sam"}"#)), me == "p_sam" {} else { check(false, "ready, naming the member") }
 if case let .result(id, output)? = Frame.parse(json(#"{"t":"result","id":"s2","output":{"attachmentId":"F7"}}"#)) {
   check(id == "s2" && output["attachmentId"] as? String == "F7", "result")
 } else { check(false, "result") }

@@ -1541,6 +1541,11 @@ export type AppServerMessage = {
   analytics?: AppAnalytics;
   /** The newer client messages it reads ([`APP_FEATURES`]). Absent from older hubs: send them none. */
   features?: string[];
+  /**
+   * The person the key belongs to, whose messages this link sends (chat_send's `by`). Absent for an agent key, and from
+   * older hubs.
+   */
+  me?: PersonId;
   protocol: number;
   t: "ready";
   /** The hub's fleetd version, as hub_info reports it. Absent from older hubs. */
@@ -1812,6 +1817,8 @@ export type KnownAttachmentMime =
 export type AttachmentMime = KnownAttachmentMime | (string & {});
 
 export type AttachmentPartInput = {
+  /** Who picked the file, as chat_send's `by`: every piece and the put carry it. */
+  by?: PersonId;
   /** Standard base64. */
   dataB64: string;
   /** With uploadId: the bytes sent so far, which must match the hub's count. */
@@ -1828,6 +1835,8 @@ export type AttachmentPartOutput = {
 };
 
 export type AttachmentPutInput = {
+  /** Who picked the file, as chat_send's `by`: every piece and the put carry it. */
+  by?: PersonId;
   /** Standard base64: the whole file, or with uploadId its last piece. At most 25 MiB decoded, all pieces together. */
   dataB64: string;
   mime: AttachmentMime;
@@ -3759,6 +3768,12 @@ export type ChatSendInput = {
   chips?: ChatChip[];
   /** From attachment_put. */
   attachments?: AttachmentId[];
+  /**
+   * Who the app wrote this message for, as `ready` named them. A key of anyone else is refused (`other_member`) before
+   * anything is stored: signed in as someone else since, the app sends no message as them. Absent: whoever holds the
+   * key wrote it.
+   */
+  by?: PersonId;
   /** A human key: where it is written. Absent means the app. */
   client?: ChatClient;
   clientRequestId: string;
@@ -4662,7 +4677,7 @@ export type EnvVarSet = {
 export type ErrorCode = "machine_offline" | "not_found" | "forbidden" | "invalid" | "failed";
 
 /** A refusal an app acts on. */
-export type KnownErrorReason = "no_project" | "same_repo_there" | "needs_https" | "claude_signin_needs_credits" | "not_now";
+export type KnownErrorReason = "no_project" | "same_repo_there" | "needs_https" | "claude_signin_needs_credits" | "not_now" | "other_member";
 /** `project_repo_add` of a url whose folder already holds that repo, used by no bot: add it as it is (`useExisting`) or as a separate copy (`copy`). */
 export const SAME_REPO_THERE = "same_repo_there" satisfies KnownErrorReason;
 /** `mcp_oauth_start` of a service that takes only an https sign-in address, from a workspace without one: the app offers `https_address_add`. */
@@ -4670,6 +4685,8 @@ export const NEEDS_HTTPS = "needs_https" satisfies KnownErrorReason;
 export const CLAUDE_SIGNIN_NEEDS_CREDITS = "claude_signin_needs_credits" satisfies KnownErrorReason;
 /** A refusal that passes by itself in a moment (a busy workspace's limit for this minute, an update going on): the app keeps the message and sends it again. */
 export const NOT_NOW = "not_now" satisfies KnownErrorReason;
+/** A message or file written by another member than the one whose key sends it: the app keeps it for its writer. */
+export const OTHER_MEMBER = "other_member" satisfies KnownErrorReason;
 /** KnownErrorReason, or a value from a newer hub. */
 export type ErrorReason = KnownErrorReason | (string & {});
 

@@ -61,7 +61,7 @@ describe("the hub client over the browser's WebSocket", () => {
 
   it("dials the address the page's first script opened, so that socket is taken", () => {
     FakeSocket.made = [];
-    const leave = new WebHub("https://acme.fleetd.dev", socketUrl("https://app.fleetd.dev", "t/1"), transport, () => undefined).subscribe(() => undefined);
+    const leave = new WebHub("https://acme.fleetd.dev", socketUrl("https://app.fleetd.dev", "t/1"), transport, () => undefined, () => undefined).subscribe(() => undefined);
     expect(FakeSocket.made.map((x) => x.url)).toEqual([earlySocketUrl("https://app.fleetd.dev", "t/1")]);
     leave();
   });
@@ -70,7 +70,7 @@ describe("the hub client over the browser's WebSocket", () => {
     vi.useFakeTimers();
     FakeSocket.made = [];
     const frames: HubFrame[] = [];
-    const leave = new WebHub("https://acme.fleetd.dev", socketUrl("https://app.fleetd.dev", "t/1"), transport, () => undefined).subscribe((f) => frames.push(f));
+    const leave = new WebHub("https://acme.fleetd.dev", socketUrl("https://app.fleetd.dev", "t/1"), transport, () => undefined, () => undefined).subscribe((f) => frames.push(f));
     FakeSocket.made[0]?.onclose?.({ code: 1006, reason: "" });
     const said = JSON.stringify(frames);
     expect(said).toContain("Can't reach fleetd's cloud");
@@ -81,7 +81,7 @@ describe("the hub client over the browser's WebSocket", () => {
   it("dials a lost link at once as the page comes back into view, and leaves one that dials as it is hidden", () => {
     vi.useFakeTimers();
     FakeSocket.made = [];
-    const hub = new WebHub("https://acme.fleetd.dev", socketUrl("https://app.fleetd.dev", "t/1"), transport, () => undefined);
+    const hub = new WebHub("https://acme.fleetd.dev", socketUrl("https://app.fleetd.dev", "t/1"), transport, () => undefined, () => undefined);
     const leave = hub.subscribe(() => undefined);
     const first = FakeSocket.made[0];
     first?.open();

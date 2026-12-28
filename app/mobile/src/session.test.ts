@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { chatStatus } from "./chatStatus";
-import { chatItems, deletedWords, emptyChat, leadLaneId, leadRun, leadStart, type Activity, type ChatMessage, type HumanRequest } from "./desktop";
+import { chatItems, deletedWords, emptyChat, leadLaneId, leadRun, leadStart, mineOf, type Activity, type ChatMessage, type HumanRequest } from "./desktop";
 import { botOf } from "./botState";
 import { leadActivityOf } from "./turn";
 import { chatWakeIn } from "./wake";
 import { fakeHub } from "./hub/fake";
+import { sendNote } from "./chatView";
 import { chatsState, lists, rowLine } from "./lists";
 import { Session, type SessionOptions } from "./session";
 import { initial, reduce } from "./store";
@@ -182,6 +183,141 @@ describe("Session", () => {
     again.ready();
     again.link.frame(snapshot);
     expect(again.sentOf("call").filter((c) => c.tool === "chat_send")).toMatchObject([{ input: { text: "Send both" } }]);
+  });
+
+  it("keeps a waiting message for the member who wrote it: neither shown nor sent as another, and sent once when they are back", async () => {
+    let kept: unknown = null;
+    const disk = { load: () => kept, save: (c: unknown) => void (kept = JSON.parse(JSON.stringify(c))) };
+    const open = (me: string | undefined, id: string) => {
+      const hub = fakeHub();
+      const session = new Session({ hub: "http://devbox:4790", key: `key_${id}`, transport: hub.transport, cache: disk, newId: () => id });
+      session.start();
+      hub.ready(undefined, me);
+      hub.link.frame(snapshot);
+      return { hub, session, sends: () => hub.sentOf("call").filter((c) => c.tool === "chat_send").map((c) => c.input) };
+    };
+    const shown = (s: Session) => lists(s.state)?.chats.find((r) => r.key === KEY)?.preview;
+    const sam = open("p_samsamsa", "c1");
+    sam.hub.link.close(1006);
+    sam.session.send(KEY, "From Sam");
+    await flush();
+    sam.session.sleep();
+    sam.session.stop();
+    const kim = open("p_kimkimki", "c2");
+    expect(shown(kim.session)).not.toBe("You: From Sam");
+    expect(kim.sends()).toEqual([]);
+    kim.session.send(KEY, "From Kim");
+    expect(kim.sends()).toMatchObject([{ text: "From Kim", by: "p_kimkimki" }]);
+    kim.hub.answer("chat_send", { message: message(3, "From Kim", { author: "human", clientRequestId: "key_1:c2" }) });
+    await flush();
+    kim.session.sleep();
+    kim.session.stop();
+    // A new key of the same member: the same message, under its own id.
+    const back = open("p_samsamsa", "c3");
+    expect(back.sends()).toMatchObject([{ text: "From Sam", clientRequestId: "c1", by: "p_samsamsa" }]);
+    expect(back.session.state.sends[KEY]).toHaveLength(1);
+  });
+
+  it("never sends a message by itself from a copy that doesn't say who wrote it: whose copy it was sees it as not sent, nobody else does", async () => {
+    const row = { clientRequestId: "c1", text: "Old words", attachments: [], at: AT, state: { t: "queued" } };
+    const kept = { hub: "http://devbox:4790", projects: undefined, chatStates: {}, latest: {}, sends: { [KEY]: [row] }, requests: undefined, me: "p_samsamsa", meName: "Sam" };
+    const sends = (hub: ReturnType<typeof fakeHub>) => hub.sentOf("call").filter((c) => c.tool === "chat_send");
+    for (const me of ["p_samsamsa", "p_kimkimki"]) {
+      const hub = fakeHub();
+      const session = new Session({ hub: "http://devbox:4790", key: "key_abc", transport: hub.transport, cache: { load: () => kept, save: () => undefined } });
+      session.start();
+      hub.ready(undefined, me);
+      hub.link.frame(snapshot);
+      expect(sends(hub)).toEqual([]);
+      expect(lists(session.state)?.chats.find((r) => r.key === KEY)?.notSent).toBe(me === "p_samsamsa");
+      if (me !== "p_samsamsa") continue;
+      expect(sendNote(chatItems(emptyChat, session.state.sends[KEY] ?? [])[0]!)).toBe("Not sent: it was written before the app was updated. Try again sends it.");
+      session.resend(KEY, "c1");
+      expect(sends(hub)).toMatchObject([{ input: { text: "Old words", clientRequestId: "c1", by: me } }]);
+    }
+    // Nor on an older workspace, which names nobody on connecting: it says who that is on their own read. One it has already is done, and says nothing.
+    const hub = fakeHub();
+    const session = new Session({ hub: "http://devbox:4790", key: "key_abc", transport: hub.transport, cache: { load: () => kept, save: () => undefined } });
+    session.start();
+    hub.ready();
+    hub.link.frame(snapshot);
+    const notSent = () => lists(session.state)?.chats.find((r) => r.key === KEY)?.notSent;
+    expect([sends(hub), notSent()]).toEqual([[], false]);
+    hub.answer("hub_info", { me: { personId: "p_samsamsa", name: "Sam" }, tools: [] });
+    await flush();
+    expect([sends(hub), notSent()]).toEqual([[], true]);
+    const has = message(2, "Old words", { author: "human", clientRequestId: "key_old:c1" });
+    const read = reduce(session.state, { t: "history", key: KEY, page: page([has]) as never, direction: "latest" });
+    expect(read.sends[KEY]).toEqual([]);
+    expect(reduce(session.state, { t: "latest_batch", entries: { [KEY]: [has] } }).sends[KEY]).toEqual([]);
+    const again = new Session({ hub: "http://devbox:4790", key: "key_abc", transport: hub.transport, cache: { load: () => ({ ...kept, latest: { [KEY]: [has] } }), save: () => undefined } });
+    expect(again.state.sends[KEY]).toEqual([]);
+  });
+
+  // Written before the workspace said whose the key is: whoever that very key is.
+  it.each([
+    ["the same key", "k1", "p_samsamsa", ["p_samsamsa"]],
+    ["the same key", "k1", "p_leeleele", ["p_leeleele"]],
+    ["another key", "k2", "p_samsamsa", []],
+    ["another key", "k2", "p_leeleele", []],
+  ])("a message written before its key was named, then the app opened with %s, %s, of %s, goes as %j", async (_, next, me, as) => {
+    let kept: unknown = null;
+    const cache = { load: () => kept, save: (c: unknown) => void (kept = JSON.parse(JSON.stringify(c))) };
+    const open = (key: string) => {
+      const hub = fakeHub();
+      const session = new Session({ hub: "http://devbox:4790", key, transport: hub.transport, cache });
+      session.start();
+      return { hub, session };
+    };
+    const first = open("k1");
+    first.session.send(KEY, "words");
+    await flush();
+    first.session.sleep();
+    first.session.stop();
+    const { hub, session } = open(next);
+    hub.ready(undefined, me);
+    hub.link.frame(snapshot);
+    expect(hub.sentOf("call").filter((c) => c.tool === "chat_send").map((c) => (c.input as { by?: string }).by)).toEqual(as);
+    expect(mineOf(session.state.sends[KEY], session.state.me)).toHaveLength(as.length);
+    session.stop();
+  });
+
+  it("sends two again in order, the key refused before the first answer, once the same member is back", async () => {
+    let kept: unknown = null;
+    const cache = { load: () => kept, save: (c: unknown) => void (kept = JSON.parse(JSON.stringify(c))) };
+    const open = () => {
+      const { hub, session } = setup({ cache });
+      hub.link.frame({ t: "ready", protocol: 1, me: "p_samsamsa" });
+      hub.link.frame(snapshot);
+      return { hub, session, sends: () => hub.sentOf("call").filter((c) => c.tool === "chat_send").map((c) => (c.input as { text: string }).text) };
+    };
+    const first = open();
+    first.session.send(KEY, "one");
+    first.session.send(KEY, "two");
+    first.hub.link.close(4401);
+    await flush();
+    expect(first.session.state.sends[KEY]?.map((r) => r.state.t)).toEqual(["reconnecting", "queued"]);
+    first.session.sleep();
+    first.session.stop();
+    const back = open();
+    expect(back.sends()).toEqual(["one"]);
+    back.hub.answer("chat_send", { message: message(3, "one", { author: "human", clientRequestId: "key_2:c1" }) });
+    await flush();
+    expect(back.sends()).toEqual(["one", "two"]);
+  });
+
+  it("keeps a message whose files stopped as its writer's sign-in ended, as not sent, with what was up", async () => {
+    const { hub, session } = setup();
+    hub.link.frame({ t: "ready", protocol: 1, me: "p_samsamsa" });
+    const up = { attachmentId: "F1", name: "a.png", mime: "image/png", bytes: 10 } as const;
+    const id = session.hold(KEY, "Look", { attachments: [up] });
+    session.cut(KEY, id);
+    const [row] = session.state.sends[KEY] ?? [];
+    expect(row).toMatchObject({ by: "p_samsamsa", attachments: [up], state: { t: "failed" } });
+    expect(row).not.toHaveProperty("uploading");
+    expect(sendNote(chatItems(emptyChat, [row!])[0]!)).toMatch(/^Not sent: the sign-in ended before its files finished uploading\./u);
+    session.resend(KEY, id);
+    expect(hub.sentOf("call").filter((c) => c.tool === "chat_send")).toMatchObject([{ input: { attachments: ["F1"], by: "p_samsamsa" } }]);
   });
 
   it("shows a message sent while its photo uploads as pending, and sends it with every file once released", async () => {

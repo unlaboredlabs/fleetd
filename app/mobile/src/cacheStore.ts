@@ -5,21 +5,26 @@
 // And the avatar's bar button picture as last drawn (ui/MeImage.tsx), so the app starts with it rather than drawing it
 // again on the main thread as the first screen comes up.
 import { Directory, File, Paths } from "expo-file-system";
+import { waitingIn, withoutHubs } from "./cache";
 import type { AttachmentGetOutput } from "./desktop";
 import type { CacheStore, PreviewRef, PreviewStore } from "./session";
 
 const file = (): File => new File(Paths.cache, "hub.json");
 
+/** What the file holds, once read or written: each save starts from it (session.ts). Undefined: not read yet. */
+let held: unknown;
 export const diskCache: CacheStore = {
   load: () => {
+    if (held !== undefined) return held;
     try {
       const f = file();
-      return f.exists ? (JSON.parse(f.textSync()) as unknown) : null;
+      return (held = f.exists ? (JSON.parse(f.textSync()) as unknown) : null);
     } catch {
       return null;
     }
   },
   save: (cached) => {
+    held = cached;
     void file()
       .write(JSON.stringify(cached))
       .catch(() => undefined);
@@ -160,13 +165,24 @@ export const forgetPreviews = (hubs: readonly string[]): void => {
   }
 };
 
-export const forgetCache = (): void => {
+/** Deletes all of it; `waiting`: but the messages waiting to go, each its writer's alone (someone else signed in). */
+export const forgetCache = (waiting = false): void => {
   previewsDirReady = false;
+  const kept = waiting ? waitingIn(diskCache.load()) : undefined;
+  held = kept ?? null;
   try {
     for (const f of [file(), meFile()]) if (f.exists) f.delete();
     const d = previews();
     if (d.exists) d.delete();
+    if (kept !== undefined) file().writeSync(JSON.stringify(kept));
   } catch {
     // Nothing kept, or nothing to keep it from.
   }
+};
+
+/** Disconnected from `gone`, or signed out of them: nothing of theirs stays; the `left` workspaces keep their own. */
+export const forgetHubs = (gone: readonly string[], left: number): void => {
+  if (left === 0) return forgetCache();
+  forgetPreviews(gone);
+  diskCache.save(withoutHubs(diskCache.load(), gone));
 };

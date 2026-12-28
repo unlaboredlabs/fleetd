@@ -77,7 +77,7 @@ export function PictureSetting({ project }: { project: Pictured }) {
     if (picked === null) return;
     setBusy(true);
     try {
-      const sent = await upload(layer, picked.file, picked.mime);
+      const sent = await upload(layer, picked.file, picked.mime, layer.store.getState().me);
       if (!sent.ok) throw new Error(sent.message);
       await hubCall("project_avatar_set", { ...ref, attachmentId: sent.ref.attachmentId, crop }, { timeoutMs: 120_000 });
       setPicked(null);

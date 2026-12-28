@@ -277,9 +277,10 @@ export const act = async (a: Act, p: PushPayload, link: HubLink, newId: () => st
     return { followUp: { title, body: `Open fleetd to review it on its full card: ${p.body}`, route: a.route } };
   }
   const r = await withHub(link, async (client) => {
+    const me = client.state.phase === "live" ? client.state.me : undefined;
     const done =
       a.t === "reply"
-        ? await client.call("chat_send", { projectRef: refOf(a.key), text: a.text, clientRequestId: newId(), ...deviceZone() })
+        ? await client.call("chat_send", { projectRef: refOf(a.key), text: a.text, clientRequestId: newId(), ...deviceZone(), ...(typeof me === "string" ? { by: me } : {}) })
         : await client.call("approval_answer", { requestId: a.requestId, decision: a.t });
     const badge = await client.call("push_badge", link.chats === undefined ? {} : { chats: link.chats() });
     return { done, badge: badge.ok ? badge.output.badge : undefined };

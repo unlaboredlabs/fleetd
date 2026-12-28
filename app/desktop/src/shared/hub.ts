@@ -38,8 +38,15 @@ export const WAKE_QUIET_MS = 10_000;
 export const CONNECT_QUIET_MS = 3_000;
 
 /** The connection as the UI should present it. The key itself never leaves main. */
-export type HubState =
-  | { readonly phase: "unpaired"; readonly note?: string | undefined }
+export type HubState = { readonly phase: "unpaired"; readonly note?: string | undefined } | PairedState;
+
+/**
+ * `key`: which key is in use, in every state for as long as it is: a digest, never the key itself. A key is one
+ * member's, so what was written under it is theirs. In a browser, which signs in with a cookie: which sign-in, absent
+ * once it isn't this page's. `me`: the member it is, as the workspace said on connecting (its ready frame); absent until
+ * then, or on a workspace that doesn't say.
+ */
+export type PairedState = { readonly key?: string | undefined; readonly me?: string | undefined } & (
   /**
    * `restarting`: when the hub closed the link to restart or stop (close 1001 or 1012), epoch ms; `updatingTo`: the
    * build it restarts into when the close said it updates ("updating to <version>"). Both stay until a link is ready
@@ -72,7 +79,8 @@ export type HubState =
       readonly waking?: number | undefined;
     }
   /** The hub refused the key (close 4401 or an auth error). Nothing retries until a new key is saved. */
-  | { readonly phase: "refused"; readonly hub: string; readonly message: string };
+  | { readonly phase: "refused"; readonly hub: string; readonly message: string }
+);
 
 /**
  * fleetd cloud's final word on an address whose workspace was deleted (close 4401 with this reason, on a link open
@@ -98,6 +106,9 @@ export const overHere = (state: HubState | undefined): boolean => notInWorkspace
 /** The workspace's refusal (`refused`'s message) for a close's reason: its deletion or the person's removal as said, else the key refused. */
 export const refusedWords = (reason: string): string =>
   reason.includes(NOT_IN_WORKSPACE.slice(0, -1)) ? NOT_IN_WORKSPACE : reason.includes(WORKSPACE_DELETED.slice(0, -1)) ? WORKSPACE_DELETED : `The workspace refused the key${reason === "" ? "" : ` (${reason})`}.`;
+
+/** HubError's `reason` for a call the link's end cut off as the key was refused: the hub never answered it, and may have done it. */
+export const KEY_REFUSED = "key_refused";
 
 export interface HubError {
   /** A hub ErrorCode (`invalid`, `forbidden`, `not_found`, …) or one of the shell's own: `timeout`, `offline`, `disconnected`. */

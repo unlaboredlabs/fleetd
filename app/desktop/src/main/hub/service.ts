@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { WebContents } from "electron";
 import { cloudDomain, inDomain } from "../../shared/accounts";
 import { builtCloudConfig } from "../cloud/config";
@@ -33,6 +34,9 @@ export type HubMode =
 
 /** At most this many events after the held snapshot are kept for a window still to subscribe; past it, it reads afresh. */
 export const HELD_EVENTS_MAX = 200;
+
+/** HubState's `key`, the same at each start. */
+const keyIdOf = (key: string): string => createHash("sha256").update(key).digest("hex").slice(0, 16);
 
 /**
  * One hub as main offers it to windows: one source (a connection or a fixture), fanned out to every subscriber, each
@@ -326,7 +330,7 @@ export class HubService {
     // The app's windows are Chromium's: WebCodecs decodes H.264 there.
     const config = builtCloudConfig();
     const cloud = config !== null && inDomain(hub, cloudDomain(config.accountsUrl));
-    const client = new HubClient({ hub, key, transport: this.#mode.transport, emit: (frame) => this.#broadcast(frame), video: true, cloud });
+    const client = new HubClient({ hub, key, keyId: keyIdOf(key), transport: this.#mode.transport, emit: (frame) => this.#broadcast(frame), video: true, cloud });
     this.#source = client;
     client.chat(this.#chat);
     client.focus(this.#focus);

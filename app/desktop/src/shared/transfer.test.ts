@@ -102,6 +102,20 @@ describe("sending a file", () => {
     expect(Buffer.from(hub.files.get("F1") ?? []).equals(Buffer.from(bytes))).toBe(true);
     expect(hub.calls.filter((c) => c.tool === "attachment_part" && c.input["uploadId"] === undefined)).toHaveLength(2);
   });
+
+  it("goes again from its start, once, when a new key doesn't know its upload: at a piece or at the put", async () => {
+    for (const cut of ["attachment_part", "attachment_put"]) {
+      const hub = fakeHub(true);
+      let gone = 0;
+      const call: TransferCall = (tool, input, ms) =>
+        tool === cut && input["uploadId"] !== undefined && gone++ === 0 ? Promise.resolve({ ok: false, error: { code: "not_found", message: "No upload." } }) : hub.call(tool, input, ms);
+      expect(await send(call, bytes)).toEqual({ ok: true, attachmentId: "F1", bytes: bytes.length });
+      expect(Buffer.from(hub.files.get("F1") ?? []).equals(Buffer.from(bytes))).toBe(true);
+      const never: TransferCall = (tool, input, ms) =>
+        input["uploadId"] !== undefined ? Promise.resolve({ ok: false, error: { code: "not_found", message: "No upload." } }) : hub.call(tool, input, ms);
+      expect(await send(never, bytes)).toEqual({ ok: false, message: "No upload." });
+    }
+  });
 });
 
 describe("reading a file", () => {

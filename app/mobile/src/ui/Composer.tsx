@@ -44,10 +44,10 @@ import { grows, quick, useReduceMotion } from "./motion";
 
 export type Upload = (bytes: Uint8Array, name: string, mime: NonNullable<ReturnType<typeof mimeOf>>, progress: (done: number) => void) => Promise<Uploaded>;
 
-/** A message's files while some still upload: how many, and all of them once up (undefined: one failed). */
+/** A message's files while some still upload: how many, and all of them once up (undefined: one failed; "left": so did the sign-in). */
 export interface PendingFiles {
   readonly count: number;
-  readonly files: Promise<readonly AttachmentRef[] | undefined>;
+  readonly files: Promise<readonly AttachmentRef[] | "left" | undefined>;
 }
 
 interface Picked {
@@ -69,6 +69,7 @@ export const Composer = memo(function Composer({
   chatKey,
   onSend,
   upload,
+  ended,
   bottomInset,
   onStop,
   onHeight,
@@ -80,7 +81,8 @@ export const Composer = memo(function Composer({
   /**
    * The words, the files the workspace has, the bubble they reply to, and chosen structured `@` mentions. Sent while
    * a file still uploads, `pending` says how many files it has and gives them all once up (`files` is then those up so
-   * far), or undefined when one failed: the message is back in the box then.
+   * far), or undefined when one failed: the message is back in the box then, unless the sign-in `ended`, as the box may next be another
+   * member's.
    */
   onSend: (
     text: string,
@@ -91,6 +93,7 @@ export const Composer = memo(function Composer({
     chips?: readonly DraftChip[],
   ) => void;
   upload: Upload;
+  ended: () => boolean;
   bottomInset: number;
   /** While the lead works: Stop in the send button's place, until something is written. */
   onStop?: (() => void) | undefined;
@@ -324,10 +327,11 @@ export const Composer = memo(function Composer({
     to: DraftReply | undefined,
     sentMentions: readonly DraftMention[] | undefined,
     sentChips: readonly DraftChip[] | undefined,
-  ): Promise<readonly AttachmentRef[] | undefined> => {
+  ): Promise<readonly AttachmentRef[] | "left" | undefined> => {
     const done = await Promise.all(sent.map((f) => (f.ref !== undefined ? ({ name: f.name, ref: f.ref, uploadedAt: f.uploadedAt ?? Date.now() } satisfies FileDone) : (uploads.get(f.id) ?? Promise.resolve<FileDone>({ name: f.name, error: `${f.name} didn't upload.` })))));
     const r = settled(sent, done);
     if (r.ok) return r.refs;
+    if (ended()) return "left";
     onDraft((d) => {
       const mergedText = d.text.trim() === "" ? words : `${words}\n${d.text}`;
       const restored = [...(sentMentions ?? []), ...shiftSpans(d.mentions ?? [], words.length + 1)];

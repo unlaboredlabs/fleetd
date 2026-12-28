@@ -3,7 +3,7 @@ import { type HubError, type HubFrame } from "../../../shared/hub";
 import { decodeCache, restoreCache, toCache, type HubCache } from "./cache";
 import { UPLOAD_CUT, type ChatSend } from "./chat";
 import type { ChatMessage } from "./chat-contract";
-import { AT, live, snapshot } from "./fixtures.test-util";
+import { AT, snapshot } from "./fixtures.test-util";
 import { createDataLayer, type HubApi } from "./queries";
 import { selectChat, selectShownProjects } from "./selectors";
 import { initialState, type DataState } from "./store";
@@ -45,7 +45,7 @@ const cache = (patch: Partial<HubCache> = {}): HubCache => ({
 describe("the disk cache", () => {
 
   it("writes a queue it read back as it was, to the byte: that its messages go as sent again is known in memory alone", () => {
-    const sends = { [KEY]: [send("c1", { t: "queued" }), send("c2", { t: "failed", error: { code: "invalid", message: "x" } }), { ...send("c3", { t: "queued" }), reached: true }] };
+    const sends = { [KEY]: [send("c1", { t: "queued" }), send("c2", { t: "failed", error: { code: "invalid", message: "x" } }), { ...send("c3", { t: "queued" }), reached: true }].map((r) => ({ ...r, by: "sam" })) };
     const s = restoreCache(initialState(), cache({ sends }));
     expect(s.chatSends[KEY]?.map((r) => r.restored)).toEqual([true, undefined, true]);
     expect(JSON.stringify(toCache(s, HUB, 0, null)?.sends)).toBe(JSON.stringify(sends));
@@ -79,7 +79,7 @@ describe("the layer and the cache", () => {
       focus: () => Promise.resolve(),
       chat: () => Promise.resolve(),
       cache: {
-        read: () => Promise.resolve(JSON.stringify(cache({ sends: { [KEY]: [send("c1", { t: "queued" })] } }))),
+        read: () => Promise.resolve(JSON.stringify(cache({ sends: { [KEY]: [{ ...send("c1", { t: "queued" }), unnamed: "k1" }] } }))),
         write: (text) => {
           written.push(text);
           return Promise.resolve();
@@ -88,10 +88,10 @@ describe("the layer and the cache", () => {
     };
     const layer = createDataLayer(hub, () => Date.parse(AT));
     layer.start();
-    listener({ t: "state", state: { phase: "retrying", hub: HUB, reason: "closed", retryAt: 1 } });
+    listener({ t: "state", state: { phase: "retrying", hub: HUB, reason: "closed", retryAt: 1, key: "k1" } });
     await vi.waitFor(() => expect(selectChat(KEY)(layer.store.getState())?.held).toBe(true));
     expect(calls).toHaveLength(0);
-    listener(live());
+    listener({ t: "state", state: { phase: "live", hub: HUB, protocol: 1, key: "k1" } });
     listener(snapshot(1));
     await vi.waitFor(() => expect(calls.filter((c) => c.tool === "chat_send")).toHaveLength(1));
     expect(calls.find((c) => c.tool === "chat_send")?.input).toMatchObject({ clientRequestId: "c1", text: "words c1", again: true });
@@ -104,23 +104,23 @@ describe("the layer and the cache", () => {
   it("read back, a message acts as any other: refused, its Resend before the first connection goes with it; one behind a cut-off one is queued", async () => {
     let listener: (frame: HubFrame) => void = () => undefined;
     const calls: { input: Record<string, unknown>; answer: (a: Answer) => void }[] = [];
-    const refused = send("c1", { t: "failed", error: { code: "invalid", message: "Message refused" } });
+    const refused = { ...send("c1", { t: "failed", error: { code: "invalid", message: "Message refused" } }), unnamed: "k1" };
     const hub: HubApi = {
       call: (tool, input) => new Promise((resolve) => tool === "chat_send" && calls.push({ input: input as Record<string, unknown>, answer: resolve })),
       subscribe: (l) => ((listener = l), () => undefined),
       resync: () => Promise.resolve(),
       focus: () => Promise.resolve(),
       chat: () => Promise.resolve(),
-      cache: { read: () => Promise.resolve(JSON.stringify(cache({ sends: { [KEY]: [refused, send("c2", { t: "queued" })] } }))), write: () => Promise.resolve() },
+      cache: { read: () => Promise.resolve(JSON.stringify(cache({ sends: { [KEY]: [refused, { ...send("c2", { t: "queued" }), unnamed: "k1" }] } }))), write: () => Promise.resolve() },
     };
     const layer = createDataLayer(hub, () => Date.parse(AT));
     const states = () => layer.store.getState().chatSends[KEY]?.map((r) => r.state.t);
     layer.start();
-    listener({ t: "state", state: { phase: "connecting", hub: HUB, attempt: 0 } });
+    listener({ t: "state", state: { phase: "connecting", hub: HUB, attempt: 0, key: "k1" } });
     await vi.waitFor(() => expect(states()).toEqual(["failed", "queued"]));
     await layer.chat.retry(KEY, "c1");
     expect(states()).toEqual(["queued", "queued"]);
-    listener(live());
+    listener({ t: "state", state: { phase: "live", hub: HUB, protocol: 1, key: "k1" } });
     listener(snapshot(1));
     await vi.waitFor(() => expect(calls.map((c) => c.input["clientRequestId"])).toEqual(["c1"]));
     calls[0]?.answer({ ok: false, error: { code: "disconnected", message: "x" } });

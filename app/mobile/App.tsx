@@ -29,7 +29,7 @@ import { sendAgain } from "./src/appErrors";
 import { appErrors, catchUncaught } from "./src/appErrorsDevice";
 import { metrics } from "./src/metricsDevice";
 import { readOwner } from "./src/reads";
-import { diskCache, diskPreviews, forgetCache, forgetPreviews } from "./src/cacheStore";
+import { diskCache, diskPreviews, forgetCache, forgetHubs, forgetPreviews } from "./src/cacheStore";
 import { watchNetwork } from "./src/networkWatch";
 import { registerFirstScreen } from "./src/firstScreen";
 import { perfMark, perfOn, recordUiFrames, startJsFrameMeter } from "./src/openPerf";
@@ -176,8 +176,8 @@ export default function App() {
   }, []);
   /**
    * Shows `next` (null: none, the first screen), `list` the hubs kept; a hub shown gets a notification key pair of its own.
-   * `fresh`: for another person, so nothing kept of the last hub shown opens or goes out there, messages waiting to go
-   * included.
+   * `fresh`: for another person, so nothing kept of the last hub shown opens there; messages waiting to go stay on the
+   * phone, unseen, for the one who wrote them.
    */
   const show = useCallback(async (next: KeptHub | null, list: readonly KeptHub[], fresh = false) => {
     try {
@@ -187,7 +187,7 @@ export default function App() {
       else await pairWith(next);
     } finally {
       // Last, as the session going may write its own until then.
-      if (next === null || fresh) forgetCache();
+      if (list.length === 0 || fresh) forgetCache(list.length > 0);
     }
     setPaired(next);
   }, []);
@@ -197,8 +197,10 @@ export default function App() {
     (why?: string, pairAgain = false) => {
       const { next, hubs: rest } = afterForget(hubs, paired?.hub, pairAgain);
       setNote(rest.length === 0 ? why : undefined);
-      forgetCache();
-      void show(next, rest).catch(() => setPaired(null));
+      // Again once its session is gone, which may write its own until then.
+      const clear = () => forgetHubs(paired == null ? [] : [paired.hub], rest.length);
+      clear();
+      void show(next, rest).catch(() => setPaired(null)).finally(clear);
     },
     [hubs, paired, show],
   );
@@ -235,9 +237,8 @@ export default function App() {
       } else if (paired?.cloud === true) writes.push(show(rest[0] ?? null, rest));
       else writes.push(saveHubs(rest).then(() => setHubs(rest)));
       await Promise.all(writes);
-      if (paired?.cloud === true && rest.length === 0) forgetCache();
-      // The teams' picture previews go with them; the hub that stays keeps its own.
-      else forgetPreviews(hubs.filter((h) => !rest.some((r) => r.hub === h.hub)).map((h) => h.hub));
+      // The teams' picture previews and waiting messages go with them; the hub that stays keeps its own.
+      forgetHubs(hubs.filter((h) => !rest.some((r) => r.hub === h.hub)).map((h) => h.hub), rest.length);
     },
     [hubs, paired, show],
   );

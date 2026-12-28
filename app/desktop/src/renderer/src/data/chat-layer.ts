@@ -8,11 +8,15 @@ import {
   applyHistory,
   CHAT_PAGE,
   holdSends,
+  isBehind,
+  mineOf,
   mergeOwn,
+  ASK_AGAIN_MS,
   parked,
   queued,
   settleSends,
   toResend,
+  uploadCut,
   upsertSend,
   holds as holdsMessage,
   joinWindow,
@@ -25,7 +29,7 @@ import {
 } from "./chat";
 import type { AttachmentRef, ChatHistoryOutput, ChatMention, ChatMentionInput, ChatMessage, ChatReplyTo, ChatSendInput, ChatStopInput, ChatStopOutput } from "./chat-contract";
 import { lacksTool } from "./errors";
-import { chatOf, withChatMessage, type DataState, type DataStore, type ProjectKey } from "./store";
+import { chatOf, keyOf, withChatMessage, type DataState, type DataStore, type ProjectKey } from "./store";
 
 /** "sent": the hub has it. "pending": queued, cut off or refused for the moment, it goes by itself. "failed": the hub refused
  *  it, its row says why. */
@@ -75,6 +79,8 @@ export interface ChatActions {
   ): void;
   /** A held message's files are all up: it goes with them, in its place. Undefined when it was taken back meanwhile. */
   release(key: ProjectKey, clientRequestId: string, attachments: readonly AttachmentRef[]): Promise<SendOutcome | undefined>;
+  /** A held message whose writer's sign-in ended while its files uploaded: kept for them, as not sent. */
+  cut(key: ProjectKey, clientRequestId: string): void;
   /** Sends a row again under its own id. */
   retry(key: ProjectKey, clientRequestId: string): Promise<SendOutcome | undefined>;
   discard(key: ProjectKey, clientRequestId: string): void;
@@ -248,10 +254,14 @@ export const createChatActions = (
       ...(row.skills !== undefined && row.skills.length > 0 ? { skills: [...row.skills] } : {}),
       ...(row.mentions !== undefined && row.mentions.length > 0 ? { mentions: mentionInputs(row.mentions) } : {}),
       ...(row.chips?.length ? { chips: [...row.chips] } : {}),
+      ...(row.by === undefined ? {} : { by: row.by }),
       // The person's zone, so their lead reads when they wrote on their clock and schedules in it.
       ...zone(),
     };
     for (let attempt = 0; ; attempt++) {
+      // Someone else signed in while it was tried: it waits for its writer.
+      const now = rowOf(key, row.clientRequestId) ?? row;
+      if (mineOf([now], store.getState().me).length === 0) return putRow(key, parked(now));
       const r = await call("chat_send", attempt > 0 || row.reached === true || row.restored === true ? { ...input, again: true } : input);
       if (!r.ok && r.error.code === "timeout" && attempt === 0) continue;
       // Cut off by a drop the link already came back from: that reconnect's resend has passed, so go again now.
@@ -288,7 +298,38 @@ export const createChatActions = (
     }
   };
 
-  const held = holdSends({ rows: (key) => store.getState().chatSends[key] ?? [], put: putRow, send: sendRow });
+  /** The snapshot under which an older workspace was asked who is signed in, and whether it has answered. */
+  let asked: number | undefined;
+  let told = false;
+  const ask = (generation: number): void =>
+    void call("hub_info", {}).then((r) => {
+      // Another snapshot since, whose own question replaces this one: asked here if nothing has yet.
+      if (store.getState().generation !== generation) return asked === generation ? resendAll() : undefined;
+      if (r.ok) {
+        told = true;
+        update(() => ({ me: r.output.me?.personId }));
+        return resendAll();
+      }
+      // A failure says nothing about who it is, so all stays as it is. The link went with it: the next snapshot asks.
+      if (r.error.code !== "disconnected" && r.error.code !== "offline") setTimeout(ask, ASK_AGAIN_MS, generation);
+    });
+  const holds = (key: string, row: ChatSend): boolean => {
+    const s = store.getState();
+    if (s.me !== undefined || !isBehind(s.chatSends[key], row)) return false;
+    if (!s.fresh || s.hub.phase !== "live") return true;
+    if (asked !== s.generation) {
+      asked = s.generation;
+      told = false;
+      ask(asked);
+    }
+    return !told;
+  };
+  const held = holdSends({ rows: (key) => mineOf(store.getState().chatSends[key], store.getState().me), put: putRow, send: sendRow, holds });
+  /** What waits for whoever is signed in goes, each chat's in order. */
+  const resendAll = (pick = toResend) => {
+    const s = store.getState();
+    if (s.fresh && s.hub.phase === "live") for (const [key, rows] of Object.entries(s.chatSends)) held.resend(key, pick(mineOf(rows, s.me)));
+  };
 
   /** The message goes now, or after those of its chat before it. */
   const sendInOrder = async (key: ProjectKey, row: ChatSend): Promise<SendOutcome> => {
@@ -297,7 +338,7 @@ export const createChatActions = (
     return left === undefined ? "sent" : left.state.t === "failed" ? "failed" : "pending";
   };
 
-  const rowFor = (id: string, input: Parameters<ChatActions["send"]>[1]): ChatSend => ({
+  const rowFor = (id: string, input: Parameters<ChatActions["send"]>[1], by = store.getState().me): ChatSend => ({
     clientRequestId: id,
     text: input.text,
     attachments: input.attachments ?? [],
@@ -308,6 +349,7 @@ export const createChatActions = (
     ...(input.skills !== undefined && input.skills.length > 0 ? { skills: input.skills } : {}),
     ...(input.mentions !== undefined && input.mentions.length > 0 ? { mentions: input.mentions } : {}),
     ...(input.chips?.length ? { chips: input.chips } : {}),
+    ...(by === undefined ? { unnamed: keyOf(store.getState().hub) } : { by }),
   });
 
   const hold: ChatActions["hold"] = (key, input, clientRequestId, names) =>
@@ -318,6 +360,11 @@ export const createChatActions = (
     if (uploaded?.uploading !== true) return undefined;
     const { uploading: _, names: __, ...row } = uploaded;
     return sendInOrder(key, { ...row, attachments });
+  };
+
+  const cut: ChatActions["cut"] = (key, id) => {
+    const row = rowOf(key, id);
+    if (row?.uploading === true) putRow(key, uploadCut(row, "the sign-in ended"));
   };
 
   const send: ChatActions["send"] = async (key, input, clientRequestId) => {
@@ -344,11 +391,12 @@ export const createChatActions = (
       // A resumed reconnect kept the chats loaded: the replayed events bring what they missed.
       if (focused !== null && next.chats[focused]?.loaded !== true) void readLatest(focused);
       if (focused !== null && next.chatWindows?.[focused]?.held === true) void rereadWindow(focused);
-      const resend = lost ? toResend : queued;
+      resendAll(lost ? toResend : queued);
       lost = false;
-      for (const [key, rows] of Object.entries(next.chatSends)) held.resend(key, resend(rows));
       return;
     }
+    // An older workspace says who a new key is only now (hub_info): what waited for them goes.
+    if (next.me !== prev.me) resendAll();
     for (const key of opened) {
       const chat = next.chats[key];
       const before = prev.chats[key];
@@ -357,6 +405,9 @@ export const createChatActions = (
       for (const seq of chat.missing) if (before?.missing.includes(seq) !== true) void readOne(key, seq);
     }
   };
+
+  /** The rows a copy brought back only after the snapshot (cache.ts) go now. */
+  const resendRestored = () => resendAll(queued);
 
   // Untyped by name for the probe's empty input, which the hub refuses as invalid; the stop itself is typed.
   const stopCall = (input: ChatStopInput | Record<string, never>) =>
@@ -487,6 +538,7 @@ export const createChatActions = (
     send,
     hold,
     release,
+    cut,
     retry,
     discard,
     probeStop,
@@ -497,6 +549,6 @@ export const createChatActions = (
   };
   /** The chat on screen, which the disk cache keeps first. */
   const focus = (): ProjectKey | null => focused;
-  return { actions, onState, focus };
+  return { actions, onState, focus, resendRestored };
 };
 

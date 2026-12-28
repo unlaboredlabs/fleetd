@@ -40,6 +40,8 @@ enum Stored {
 /// the events after the snapshot.
 @MainActor
 protocol HubCalls: AnyObject {
+  /// The member the phone's key is, as the workspace said on signing in; nil when it doesn't say.
+  var me: String? { get }
   func open() async throws -> [ChatTarget]
   func call(_ tool: String, _ input: [String: Any]) async throws -> [String: Any]
   func subscribe() async throws
@@ -49,9 +51,18 @@ protocol HubCalls: AnyObject {
 }
 
 extension HubCalls {
+  /// A send or a piece of a file, saying which member it is from: the workspace takes it from their key alone.
+  private func signed(_ input: [String: Any]) -> [String: Any] {
+    guard let me = me else { return input }
+    var out = input
+    out["by"] = me
+    return out
+  }
+
   /// chat_send as `client`; a hub from before it knew that sender takes it again as from the app (the same request id
   /// keeps it one message).
-  func chatSend(_ input: [String: Any], client: Client) async throws -> [String: Any] {
+  func chatSend(_ message: [String: Any], client: Client) async throws -> [String: Any] {
+    let input = signed(message)
     do {
       return try await call("chat_send", input)
     } catch let problem as Problem where Calls.olderHub(problem, client: client) {
@@ -74,13 +85,13 @@ extension HubCalls {
     var offset = from?.offset ?? 0
     let ranges = file.pieceRanges
     for range in ranges.dropLast() where range.lowerBound >= offset {
-      uploadId = try await call("attachment_part", Calls.part(file.data.subdata(in: range), uploadId: uploadId, offset: offset))["uploadId"] as? String
+      uploadId = try await call("attachment_part", signed(Calls.part(file.data.subdata(in: range), uploadId: uploadId, offset: offset)))["uploadId"] as? String
       offset += range.count
       if let uploadId { took(uploadId, offset) }
       sent(range.count)
     }
     let last = ranges.last.map { file.data.subdata(in: $0) } ?? Data()
-    guard let id = try await call("attachment_put", Calls.put(file, last: last, uploadId: uploadId))["attachmentId"] as? String else {
+    guard let id = try await call("attachment_put", signed(Calls.put(file, last: last, uploadId: uploadId)))["attachmentId"] as? String else {
       throw Problem.hub(code: "", message: "The workspace didn't store \(file.name).", fix: nil)
     }
     return id
@@ -157,7 +168,8 @@ struct Problem: Equatable, Error {
 
 /// The hub's frames the extension reads (src/hub/client.ts parseFrame); nil for any other.
 enum Frame {
-  case ready
+  /// Signed in, as the member it names.
+  case ready(me: String?)
   case snapshot([String: Any])
   case result(id: String, output: [String: Any])
   /// One of the hub's events, after an `events` subscription: its type ("chat.message") and data.
@@ -167,7 +179,7 @@ enum Frame {
   static func parse(_ text: Data) -> Frame? {
     guard let f = try? JSONSerialization.jsonObject(with: text) as? [String: Any], let t = f["t"] as? String else { return nil }
     switch t {
-    case "ready": return .ready
+    case "ready": return .ready(me: f["me"] as? String)
     case "snapshot": return .snapshot(f)
     case "event":
       guard let type = f["type"] as? String else { return nil }

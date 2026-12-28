@@ -720,6 +720,7 @@ export class AppChannel {
       protocol: PROTOCOL_VERSION,
       version: this.deps.version?.() ?? builtFrom().version,
       features: FEATURES,
+      ...(caller.person ? { me: caller.person.personId } : {}),
       ...(analytics ? { analytics } : {}),
     });
     conn.reviewSplit ||= features.includes(REVIEW_SPLIT);

@@ -171,7 +171,7 @@ export { AppMetrics } from "../../desktop/src/shared/appMetrics";
 export { REPORTS_PER_HOUR } from "../../desktop/src/shared/errorReport";
 export { analyticsKey, liveGrant, type MetricsAction } from "../../desktop/src/shared/metricsGrant";
 export { SHARE_USAGE } from "../../desktop/src/shared/shareUsage";
-export { ASK_OWNER, BOT_ADMIN_ONLY, botLocked, NOT_IN_WORKSPACE, notInWords, refusedWords, serves, WORKSPACE_DELETED } from "../../desktop/src/shared/hub";
+export { ASK_OWNER, BOT_ADMIN_ONLY, botLocked, NOT_IN_WORKSPACE, notInWords, KEY_REFUSED, refusedWords, serves, WORKSPACE_DELETED } from "../../desktop/src/shared/hub";
 export { FLEETD_COMPUTERS, machineLabel, noneOwn, RUNNER_ID } from "../../desktop/src/shared/providers";
 export { signInWait, WHY_COMPUTER, type SignInWait } from "../../desktop/src/shared/signInWait";
 export { CONNECT_NOTE, PICK_NOTE, SERVICE_ACCOUNTS, loginPicker, type PickedSignIn, type SignInPicker } from "../../desktop/src/shared/signInPicker";
