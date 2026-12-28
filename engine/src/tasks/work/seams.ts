@@ -10,6 +10,7 @@ import type { Task, ThreadRef } from "fleetd/contracts";
 import type { CmdCheck, CmdResult } from "fleetd/shared/node_link";
 import type { Clock } from "fleetd/shared/clock";
 import { failure, type Service, type Tx } from "../../area.ts";
+import { appBase, type BaseReads } from "../../github/base_reads.ts";
 import { forRepo } from "../../github/index.ts";
 import { type HostReads, readsOf } from "../../github/reads.ts";
 import { access, connected, onGithub } from "../../hosts/index.ts";
@@ -34,6 +35,11 @@ export type WorkNode = {
    * host's hour: a later round reads it.
    */
   git(service: Service, team: string, machineId: string, cwd: string, args: string[], repo?: string): Promise<GitOut | undefined>;
+  /**
+   * A GitHub repo's base read as the team's App, where no machine has a checkout; undefined when the App doesn't reach
+   * the repo. GitHub's refusals, and its silence, are thrown. Never in a transaction.
+   */
+  app(service: Service, team: string, repo: string): Promise<BaseReads | undefined>;
   /** Waits before the scanner retries a git lock race. */
   sleep(ms: number): Promise<void>;
   /** The repo's PRs merged since `sinceMs`; undefined when they could not be read. */
@@ -85,6 +91,7 @@ export const LINKED: WorkNode = {
       return undefined;
     }
   },
+  app: (service, team, repo) => appBase(service, team, repo),
   mergedPulls: (service, team, repo, sinceMs) => asApp(service, team, repo, "merged PRs", (host) => host.mergedPulls(repo, sinceMs)),
   mergedPullsOf: (service, team, repo, sha) => asApp(service, team, repo, "a commit's PRs", (host) => host.mergedPullsOf(repo, sha)),
   githubReached,
