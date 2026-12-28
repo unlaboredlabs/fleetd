@@ -11,13 +11,15 @@ import type { ToolError } from "fleetd/shared/errors";
 import type { SessionCall, SessionLaunch, SessionSummary } from "fleetd/shared/sessions";
 import { triedAgain } from "../../src/db.ts";
 import type { Instance } from "../../src/instance.ts";
+import { append } from "../../src/events.ts";
+import { addJob } from "../../src/jobs.ts";
 import { cancel } from "../../src/tasks/cancel.ts";
 import * as store from "../../src/tasks/executor/store.ts";
 import { follower, stopsSettled } from "../../src/tasks/follow.ts";
 import { linked, starts } from "../../src/tasks/launch.ts";
 import { LEAD_CALLS } from "../../src/tasks/lead_calls.ts";
 import { retriesSettled } from "../../src/tasks/retry.ts";
-import { tasks } from "../../src/tasks/tasks.ts";
+import { FOLLOW, tasks } from "../../src/tasks/tasks.ts";
 import { instance, key, mcpClient, project, type TestDb, stopTeamsCluster, beatAll, startPair } from "../harness.ts";
 import { clock, fresh, NOW, type TestTeam, until } from "../link/fixtures.ts";
 import { type Answer, completed, failure, LATER, type Machine, online, running, session, snapshot, settleTasks } from "./machine.ts";
@@ -300,5 +302,30 @@ test("a cancel that loses a deadlock over a done task, which runs again by its n
   const { result, endedAt } = await cancelled;
   const at = new Date(clock.at).toISOString();
   expect({ result, endedAt }).toEqual({ result: { status: "cancelled", tail: "Stop.", endCause: "requested", at, ...(now.branch !== undefined ? { branch: now.branch } : {}) }, endedAt: at });
+  m.node.close();
+});
+
+test("a task waiting to resume after a stall, whose stalled run never ended, has its agent stopped when it is cancelled", async () => {
+  const t = await a("cancel-stalled");
+  const m = await online(t, 0, agent().answer);
+  const { sessionId, runId } = await started(t, m, "Never ends");
+  // The watchdog gives the run up, and its machine never says that it ended.
+  const why = "no progress for 601 s outside a tool, so fleetd interrupted it";
+  await two.service.db.transaction(t.id, async (tx) => {
+    await append(tx, clock, {
+      at: LATER, type: "thread.failed", machineId: "devbox", projectId: "p1", threadId: sessionId, summary: `"T1: Never ends" on devbox stalled: ${why}`,
+      data: { status: "failed", runId, reason: "stalled", inTool: false, error: { class: "stalled", message: why } },
+    });
+    await addJob(tx, FOLLOW, {});
+  });
+  await work(two);
+  expect(await t.task()).toMatchObject({ state: "queued", threadRef: { threadId: sessionId }, recovery: { mode: "resume" } });
+  // Left as it is while it is to go on.
+  expect(stops(m)).toEqual([]);
+
+  expect(await cancel(one.service, t.id, t.lead, "T1", "No longer needed.")).toMatchObject({ state: "cancelled" });
+  await work(two);
+  expect(stops(m)).toEqual([{ op: "stop", sessionId, removeWorktree: false }]);
+  expect(await t.task()).toMatchObject({ state: "cancelled", result: { tail: "No longer needed." } });
   m.node.close();
 });
