@@ -54,7 +54,7 @@ export function keptStay(path: string): number | null | undefined {
   return kept.link.stayMs === undefined ? null : Number((JSON.parse(kept.raw) as { at: number }).at) + kept.link.stayMs;
 }
 
-function keptLink(path: string): { raw: string; link: Link } | undefined {
+export function keptLink(path: string): { raw: string; link: Link } | undefined {
   try {
     const raw = readFileSync(path, "utf8");
     return { raw, link: readLine(raw) };
@@ -72,10 +72,21 @@ const PING_MS = 10_000;
 const SILENT_MS = 30_000;
 const OPEN = 1;
 
-type Dial = {
+/** A link that is open. */
+export type Open = {
+  send(bytes: Uint8Array): void;
+  /** How many bytes of what was sent the other end hasn't taken yet. */
+  waiting(): number;
+  /** Stops what comes in, so the other end is held back, and lets it come again. */
+  hold(): void;
+  go(): void;
+  close(code: number): void;
+};
+
+export type Dial = {
   /** Where to, read before each dial. Nothing: there is nowhere yet. */
   to(): { url: string; bearer: string } | undefined;
-  opened(send: (bytes: Uint8Array) => void, close: (code: number) => void): void;
+  opened(link: Open): void;
   message(data: Uint8Array, binary: boolean): void;
   /** Of a link that was open. */
   closed(): void;
@@ -102,8 +113,10 @@ export function dial(on: Dial): { again(): void; end(): void } {
     let since: number | undefined;
     let heard = Date.now();
     let over = false;
+    let held = false;
     const pings = setInterval(() => {
-      if (Date.now() - heard >= SILENT_MS) ws.terminate();
+      // One that is held hears nothing because it doesn't listen.
+      if (!held && Date.now() - heard >= SILENT_MS) ws.terminate();
       else if (ws.readyState === OPEN) ws.ping();
     }, PING_MS);
     const end = (refused: boolean) => {
@@ -124,10 +137,20 @@ export function dial(on: Dial): { again(): void; end(): void } {
     });
     ws.on("open", () => {
       since = heard = Date.now();
-      on.opened(
-        (bytes) => void (ws.readyState === OPEN && ws.send(bytes)),
-        (code) => ws.close(code),
-      );
+      on.opened({
+        send: (bytes) => void (ws.readyState === OPEN && ws.send(bytes)),
+        waiting: () => ws.bufferedAmount,
+        hold() {
+          if (!held) ws.pause();
+          held = true;
+        },
+        go() {
+          if (held) ws.resume();
+          held = false;
+          heard = Date.now();
+        },
+        close: (code) => ws.close(code),
+      });
     });
     ws.on("pong", () => void (heard = Date.now()));
     ws.on("message", (data, binary) => {
@@ -178,9 +201,9 @@ export function serverLink(path: string, on: ServerLink): { end(): void } {
       server = kept?.link.server ?? "";
       return kept && { url: kept.link.url, bearer: `${kept.link.server}.${kept.link.secret}` };
     },
-    opened(send, close) {
-      shut = close;
-      on.opened(server, (message) => send(encode(message)));
+    opened(link) {
+      shut = link.close;
+      on.opened(server, (message) => link.send(encode(message)));
     },
     message(data, binary) {
       let order: Serverward;

@@ -32,6 +32,7 @@ import { randomBytes } from "node:crypto";
 import { PERMIT_MS, REPORT_EVERY_MS, type Poolward, type RefusedRun, type Report, type Run, type Serverward, type Vm } from "../../shared/managed/server.ts";
 import { PROTOCOL } from "../../shared/managed/wire.ts";
 import { type Kept, type KeptVm, load, save } from "./kept.ts";
+import { type Nets, SLOTS } from "./net.ts";
 import type { Vms, VmStart } from "./vms.ts";
 
 /** How often it looks at the permits. */
@@ -81,6 +82,9 @@ export type Options = {
   /** Until when it stays, on its clock, as it was joined: FIRST_STAY_MS after its start, the time the joining line
    * gave, or null for a server of our own, which has none. A `stay` order gives another. */
   stay: number | null;
+  nets: Nets;
+  /** Joins a ready machine's own stream to the service (./vmlink.ts); what it returns ends that. */
+  linked: (vm: Vm, name: string) => () => void;
   powerOff: (why: string) => void;
   log: (line: string) => void;
 };
@@ -98,6 +102,8 @@ type Machine = KeptVm & {
   /** The count at which the last call ended that changes what a list says of it: whether it is there, and frozen.
    * Without end while one is out. */
   acted?: number;
+  /** Ends its stream to the service. Not kept: a program that starts again joins it again. */
+  unlink?: () => void;
 };
 
 export const partOf = (vm: Pick<Vm, "workspace" | "part">): string => `${vm.workspace}/${vm.part}`;
@@ -135,6 +141,8 @@ export class Server {
   #sure = false;
   #looking = false;
   #looked = -Infinity;
+  /** The walls as they were last put up: a machine starts behind them or not at all. */
+  #walled: Promise<void> = Promise.resolve();
 
   constructor(options: Options) {
     this.#o = options;
@@ -145,13 +153,17 @@ export class Server {
    * runs without anybody answering for it, and what died meanwhile, the first look finds (`#look`): until it has,
    * orders wait, and until nothing unknown is left there is no room. */
   start(): void {
-    const { clock, log } = this.#o;
+    const { clock, nets, log } = this.#o;
     this.#kept = load(this.#o.kept, clock.boot) ?? { boot: clock.boot, n: Date.now(), reports: [], order: 0, stay: this.#o.stay, newest: {}, vms: [] };
+    // A machine that still runs has its walls back, and none starts without them.
+    this.#walled = nets.walls();
+    this.#walled.catch((e) => log(`the machines' walls aren't up: ${why(e)}`));
     let over = 0;
     for (const vm of this.#kept.vms as Machine[]) {
       // One that was starting when the program died never said it was ready.
       if (vm.state === "starting") vm.state = "ending";
       if (vm.state === "ending") over += 1;
+      else vm.unlink = this.#o.linked(vm, vm.name);
       this.#parts.set(partOf(vm), [...(this.#parts.get(partOf(vm)) ?? []), vm]);
     }
     if (this.#kept.vms.length) log(`started again: ${this.#kept.vms.length - over} machines taken back, ${over} to stop`);
@@ -243,6 +255,8 @@ export class Server {
     if (vm?.state === "ending") return;
     const more = m.memoryMb - (vm ? reserved(vm) : 0);
     if (more > 0 && more > this.#free().memoryMb) return "room";
+    const taken = new Set([...this.#all()].map((other) => other.slot));
+    if (!vm && taken.size >= SLOTS) return "room";
     if (vm) {
       if (vm.wantMb !== m.memoryMb) vm.again = 0;
       vm.wantMb = m.memoryMb;
@@ -250,9 +264,16 @@ export class Server {
       return;
     }
     const { workspace, number } = m;
-    const made: Machine = { workspace, part: m.part, number, name: newName(), state: "starting", runs: true, wantMb: m.memoryMb, hasMb: m.memoryMb, holdsMb: m.memoryMb, until: sent + PERMIT_MS };
+    let slot = 0;
+    while (taken.has(slot)) slot += 1;
+    const made: Machine = { workspace, part: m.part, number, name: newName(), state: "starting", runs: true, wantMb: m.memoryMb, hasMb: m.memoryMb, holdsMb: m.memoryMb, until: sent + PERMIT_MS, slot };
     this.#parts.set(part, [...(this.#parts.get(part) ?? []), made]);
     this.#changed();
+  }
+
+  #unlink(vm: Machine): void {
+    vm.unlink?.();
+    vm.unlink = undefined;
   }
 
   #end(part: string, upTo: number): void {
@@ -264,6 +285,7 @@ export class Server {
     vm.state = "ending";
     vm.again = undefined;
     vm.out?.fail(ENDED);
+    this.#unlink(vm);
     this.#changed();
   }
 
@@ -329,14 +351,15 @@ export class Server {
     this.#dirty = true;
     this.#flush();
     try {
-      const [files, dataDisk] = await this.#ask(Promise.all([this.#o.files(), this.#o.disks.path(part)]), vm);
+      const [files, dataDisk, net] = await this.#ask(Promise.all([this.#o.files(), this.#o.disks.path(part), this.#walled.then(() => this.#o.nets.up(vm.name, vm.slot))]), vm);
       const room = this.#o.room();
       const most = Math.max(memoryMb, room.memoryMb - HOST_MB) - VM_MB;
-      await this.#ask(this.#o.vms.start({ name: vm.name, ...files, dataDisk, memoryMb: memoryMb - VM_MB, maxMemoryMb: most, cpus: Math.min(room.cpus, MOST_CPUS) }), vm);
+      await this.#ask(this.#o.vms.start({ name: vm.name, ...files, dataDisk, net, memoryMb: memoryMb - VM_MB, maxMemoryMb: most, cpus: Math.min(room.cpus, MOST_CPUS) }), vm);
       if (vm.state !== "starting") return;
       vm.state = "ready";
       vm.sentMb = memoryMb;
       vm.hasMb = memoryMb;
+      vm.unlink = this.#o.linked(vm, vm.name);
       this.#changed();
     } catch (e) {
       // The stop clears what the start left. The report then lacks it, and the service orders again.
@@ -413,6 +436,7 @@ export class Server {
     try {
       await this.#ask(this.#o.vms.stop(vm.name), vm, now + SOON_MS);
       this.#gone(part, vm);
+      await this.#taps();
     } catch (e) {
       this.#o.log(`${label(vm)} isn't stopped: ${why(e)}`);
       vm.again = this.#o.clock.now() + AGAIN_MS;
@@ -420,10 +444,16 @@ export class Server {
   }
 
   #gone(part: string, vm: Machine): void {
+    this.#unlink(vm);
     const rest = (this.#parts.get(part) ?? []).filter((other) => other !== vm);
     if (rest.length) this.#parts.set(part, rest);
     else this.#parts.delete(part);
     this.#changed();
+  }
+
+  /** A machine that is gone leaves no tap. One that isn't removed now is at the next look. */
+  async #taps(): Promise<void> {
+    await this.#o.nets.only(() => [...this.#all()].map((vm) => vm.name)).catch((e) => this.#o.log(`a tap isn't removed: ${why(e)}`));
   }
 
   /** What died by itself is no longer reported, and what runs without anybody answering for it is stopped. A list
@@ -459,9 +489,13 @@ export class Server {
       if (sure !== this.#sure) this.#changed();
       this.#sure = sure;
       if (sure) this.#o.disks.spare(new Set(this.#parts.keys()));
-      if (this.#listed) return;
-      this.#listed = true;
-      for (const m of this.#early.splice(0)) this.order(m);
+      if (!this.#listed) {
+        this.#listed = true;
+        for (const m of this.#early.splice(0)) this.order(m);
+      }
+      this.#walled = this.#o.nets.walls();
+      await this.#walled.catch((e) => this.#o.log(`the machines' walls aren't put up again: ${why(e)}`));
+      await this.#taps();
     } finally {
       this.#looking = false;
     }
@@ -511,7 +545,7 @@ export class Server {
   #flush(): void {
     if (!this.#dirty) return;
     this.#dirty = false;
-    this.#kept.vms = [...this.#all()].map(({ sentMb: _, again: __, out: ___, acted: ____, ...vm }) => vm);
+    this.#kept.vms = [...this.#all()].map(({ sentMb: _, again: __, out: ___, acted: ____, unlink: _____, ...vm }) => vm);
     save(this.#o.kept, this.#kept);
   }
 }

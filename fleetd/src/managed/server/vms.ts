@@ -19,6 +19,17 @@ export type VmStart = {
   /** The most it may ever be resized to. */
   maxMemoryMb: number;
   cpus: number;
+  /** Its network (./net.ts): a tap that is there already, and what the guest sets on its end of it. */
+  net?: { tap: string; address: string; gateway: string; dns: string[] };
+};
+
+/** Bytes to and from a port inside a machine. */
+export type Stream = {
+  /** Resolves once the bytes are taken, which is what holds a sender back. Rejects when the stream is over. */
+  write(bytes: Uint8Array): Promise<void>;
+  /** What comes, in order; the next chunk is read only when it is asked for. Ends when the stream is over. */
+  [Symbol.asyncIterator](): AsyncIterator<Uint8Array>;
+  close(): void;
 };
 
 export interface Vms {
@@ -35,4 +46,6 @@ export interface Vms {
   stop(name: string): Promise<void>;
   /** Every machine that runs on this server, read from the system and not from what the caller remembers. */
   list(): Promise<{ name: string; paused: boolean }[]>;
+  /** A stream to a port the machine's program listens on. */
+  connect(name: string, port: number): Promise<Stream>;
 }

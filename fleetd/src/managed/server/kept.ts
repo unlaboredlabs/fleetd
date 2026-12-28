@@ -20,6 +20,8 @@ export type KeptVm = Vm & {
   holdsMb: number;
   /** Its permit's end, on the clock of `boot`. */
   until: number;
+  /** Which of the server's networks for machines is its own (./net.ts). */
+  slot: number;
 };
 
 export type Kept = {
