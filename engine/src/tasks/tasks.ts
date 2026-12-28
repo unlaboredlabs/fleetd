@@ -73,6 +73,8 @@ import type { Paused } from "../link/rows.ts";
 import { homeOnly } from "../machines/own.ts";
 import { sizeRefused, slotWait } from "../plugs/tasks.ts";
 import type { CapacitySwitch } from "../projects/capacity.ts";
+import type { Leave } from "../projects/erase.ts";
+import { LEAVE_JOB, worktreeGoes } from "../projects/store.ts";
 import { failure } from "../log.ts";
 import * as breaker from "./breaker_holds.ts";
 import { asking } from "./calls/question.ts";
@@ -87,6 +89,8 @@ import { type HeldSteer, steers } from "./steers.ts";
 export const START_SECONDS = 120;
 /** How often an instance keeps the lease of a start whose launch is out. */
 const KEEP_MS = (START_SECONDS / 3) * 1000;
+/** When a launch that ended without an answer is stopped once more: one its computer still made then is a session by now. */
+const LOST_AGAIN_SECONDS = 600;
 const TAIL_MAX = 2000;
 
 /** How often a team's queue is tried again while a task of it waits. */
@@ -838,14 +842,15 @@ export function tasks(
       await startsDue(tx);
       // The run its message starts, before the message is out: whichever run ends meanwhile is not the task's.
       if (thread && resume && !fresh) await tx`update tasks set continued_run = ${resume.run(task, monitor)}, continued_ms = ${clock.now()} where n = ${n}`;
-      if (!handoff) return { task, go: true, machine, fresh, resumes: thread !== undefined && !fresh, monitor };
+      const runs = hosted ? RUNNER_ID : machine;
+      if (!handoff) return { task, go: true, machine, runs, fresh, resumes: thread !== undefined && !fresh, monitor };
       // What is held for it goes after the handoff: the words an earlier launch of this attempt went with, as the
       // node starts the thread once (./resume.ts does the same for a note). What the earlier run did is kept with
       // them for its lead's line, once the fresh thread's run starts (./follow.ts).
       const [held] = await tx<LaunchMessages[]>`select pending_message as pending, resumed from tasks where n = ${n}`;
       const machineId = (await machines.runsOn?.(tx, task)) ?? machine;
       const { told, steer } = await launchMessages(tx, task, machineId, held!, handoff);
-      return { task, go: true, machine, fresh, resumes: false, handoff: withPending(handoff.text, told.carried), steer,
+      return { task, go: true, machine, runs, fresh, resumes: false, handoff: withPending(handoff.text, told.carried), steer,
         switched: capacity && capacity.thread === thread?.threadId ? { line: capacity.line, instructions: withPending(handoff.input, told.carried) } : undefined };
     });
     // The stop it waits for may be its worktree's removal: that ends early, and what is left stays for it.
@@ -875,8 +880,18 @@ export function tasks(
       const mine = await tx`delete from leases where name = ${lease} and holder = ${holder} returning 1`;
       if (!task || mine.length === 0 || task.state !== "queued" || task.attempt !== reservedTask.attempt) {
         // It was cancelled while this start was with its machine (./cancel.ts): what that started is stopped.
-        const thread = started instanceof Error ? undefined : started ? { machineId: started.machineId ?? reserved.machine, threadId: started.threadId } : task?.threadRef;
+        const thread = started instanceof Error ? undefined : started ? { machineId: started.machineId ?? reserved.machine, threadId: started.threadId } : (task ?? reservedTask).threadRef;
         if (task?.state === "cancelled" && thread) await addJob(tx, STOP, { thread, ...(task.kind !== "write" ? { removes: taskId } : {}) });
+        // Its bot was deleted meanwhile, its row gone with it (../projects/erase.ts). One whose answer was lost may run
+        // all the same, under the id it was asked for, or be a session only once its worktree is made: asked again later.
+        if (!task) {
+          const { runs = reserved.machine } = reserved;
+          const { machineId, threadId } = thread ?? (reserved.resumes ? reservedTask.threadRef : undefined) ??
+            { machineId: runs, threadId: launchIds(runs, requestId(reservedTask, [String(reservedTask.attempt)])).sessionId };
+          const goes = await tx`delete from leases where name = ${worktreeGoes(taskId)} returning 1`;
+          const leave: Leave = { machineId, threads: [threadId], ...(goes.length > 0 ? { removeWorktrees: true } : {}) };
+          for (const wait of started instanceof Error ? [0, LOST_AGAIN_SECONDS] : [0]) await addJob(tx, LEAVE_JOB, leave, wait);
+        }
         return { task, freed: false };
       }
       if (started instanceof Error) {

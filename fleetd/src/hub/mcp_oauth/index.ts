@@ -278,6 +278,18 @@ export async function oneFor<T>(hub: Hub, name: string, f: () => Promise<T>): Pr
   }
 }
 
+/** Every token change under way has ended and is saved: what the workspace's move waits for before it reads the sign-ins. */
+export async function settled(hub: Hub): Promise<void> {
+  for (let map = locks.get(hub); map !== undefined && map.size > 0; ) await Promise.allSettled([...map.values()]);
+}
+
+/**
+ * The workspace is moving to the cloud or has moved (the move's pause, transfer/move.ts): nothing is renewed here, as
+ * a service that answers a renewal with a new refresh token ends the one the move carries. From the pause on, and
+ * again by itself once the pause lifts.
+ */
+const resting = (hub: Hub): boolean => hub.peek<{ hold(): string | undefined }>("hub_move")?.hold() !== undefined;
+
 const RENEW_CONCURRENCY = 16;
 
 type PushContext = {
@@ -671,6 +683,7 @@ export function renew(hub: Hub, row: Row): Promise<Renewed> {
 }
 
 async function renewWith(hub: Hub, row: Row, ctx?: PushContext): Promise<Renewed> {
+  if (resting(hub)) return "later";
   const at = hub.clock.now();
   const client = row.record.client;
   if (!client) return "signed_out";
@@ -838,6 +851,7 @@ export async function teamScope(hub: Hub, server: McpServer, by?: string): Promi
 
 /** One round of the renewal loop: ends sign-ins left unfinished, renews tokens near their end, pushes missed ones. */
 export async function renewDue(hub: Hub): Promise<void> {
+  if (resting(hub)) return;
   try {
     await carryOver(hub);
   } catch (e) {
