@@ -1,0 +1,135 @@
+// A fresh restart's handoff (the hub's hub/tasks/index.ts `handoffReady` and `handoff`): what the agent of a task
+// restarted in a new thread reads after its brief, of the thread before it: its last words, its branch's commits,
+// what is uncommitted and its PR. It is read off the earlier thread's node, which takes its time, so the restart
+// waits queued until it is in.
+//
+// What the hub keeps in memory, and what does here:
+// - `handoffs`, the handoff of each task's attempt, and the background read that fills it. Here it is a column of
+//   the task's row (`tasks.handoff`: the attempt it was read for, its text and what the earlier thread did last)
+//   and a job of the team's (`tasks.handoff`, an outside job: it waits on the machine with no transaction held). The
+//   start that finds neither for the task's attempt adds the job, in its own transaction; an instance that dies
+//   while it reads leaves the job, which another runs. The text is written under the task's row and the queue is
+//   tried then: whichever instance tries launches with the same words.
+// The branch's PR is the PR lookup's (./pr.ts `prNow`: GitHub as the team's own App, else a PR URL in its report).
+import type { Task, ThreadRef } from "fleetd/contracts";
+import { withPending } from "fleetd/hub/tasks/launch";
+import { oneLine, tailOf } from "fleetd/hub/tasks/render";
+import { RUNNER_ID } from "fleetd/shared/sandbox";
+import { addJob, numberOf, outsideJob, type Service, type Tx } from "../area.ts";
+import { cmdCheck } from "../chat/cmd.ts";
+import { prompts } from "../leads/prompts.ts";
+import { computerRuns } from "../plugs.ts";
+import { executors } from "./executor/index.ts";
+import * as store from "./executor/store.ts";
+import { type PrPorts, prNow } from "./pr.ts";
+import { lastAction, type Told, within } from "./resume.ts";
+import { type Handoff, locked, retryDue } from "./tasks.ts";
+
+export const HANDOFF = "tasks.handoff";
+
+/** How much of the earlier thread's last words a fresh thread's handoff carries. */
+const HANDOFF_TAIL = 1500;
+/** The most each node read for a handoff may take. */
+const HANDOFF_STEP_MS = 20_000;
+
+/** `tasks.handoff`: the handoff of the task's attempt. */
+type Kept = Handoff & { attempt: number };
+
+/** Whether the task still waits to restart in a fresh thread, at that attempt. */
+const waits = (task: Task | undefined, attempt: number): task is Task & { threadRef: ThreadRef } =>
+  task?.state === "queued" && task.attempt === attempt && task.threadRef !== undefined && task.recovery?.nextAt !== undefined && task.recovery.mode === "fresh";
+
+/**
+ * The handoff read for the task's fresh restart at this attempt; else has it read, unless a job already does, and
+ * says undefined. In the start's transaction, which holds the task's row.
+ */
+export async function ready(tx: Tx, task: Task): Promise<Handoff | undefined> {
+  const [row] = await tx<{ handoff: Kept | null }[]>`select handoff from tasks where n = ${numberOf("T", task.taskId) ?? null}`;
+  if (row?.handoff?.attempt === task.attempt) {
+    const { attempt: _a, ...handoff } = row.handoff;
+    return handoff;
+  }
+  const [reading] = await tx`select 1 from jobs where kind = ${HANDOFF} and data ->> 'task' = ${task.taskId} and data ->> 'attempt' = ${String(task.attempt)} limit 1`;
+  if (!reading) await addJob(tx, HANDOFF, { task: task.taskId, attempt: task.attempt });
+  return undefined;
+}
+
+/** `tasks.handoff`: reads the earlier thread's node for the task's handoff, writes it, and has the queue tried. */
+export const handoffJob = (ports: PrPorts) =>
+  outsideJob(async ({ team, service }, job) => {
+    const { task: taskId, attempt } = job.data as { task: string; attempt: number };
+    const n = numberOf("T", taskId) ?? 0;
+    const { db } = service;
+    const found = await db.transaction(team, async (tx) => {
+      const [row] = await tx<{ data: Task; change: { input?: string; instructions?: string } | null }[]>`select data,
+        case when capacity_switch ->> 'thread' = thread_id then capacity_switch end as change from tasks where n = ${n}`;
+      if (!waits(row?.data, attempt)) return;
+      const thread = row.data.threadRef;
+      const run = row.change?.input;
+      let instructions = row.change?.instructions;
+      if (run && thread.machineId === RUNNER_ID) {
+        const [hosted] = await tx<{ text: string }[]>`select text from ${computerRuns(tx)} r where session_id = ${thread.threadId} and run_id = ${run}`;
+        instructions = hosted?.text;
+      }
+      return { task: row.data, run, instructions, stored: await store.thread(tx, thread) };
+    });
+    // It ended, or moved on to another attempt, meanwhile.
+    if (!found) return;
+    const { task, stored } = found;
+    const thread = task.threadRef;
+    const input = found.run && thread.machineId !== RUNNER_ID ? await within(HANDOFF_STEP_MS, executors(service).views.messages(team, thread)
+      .then((messages) => messages.find((message) => message.id === found.run && message.role === "user")?.text)) : found.instructions;
+    const read = await gathered(ports, service, team, task, thread);
+    const last = await lastAction(service, team, thread);
+    await db.transaction(team, async (tx) => {
+      if (!waits(await locked(tx, n), attempt)) return;
+      const rec = task.recovery;
+      const latest = stored?.thread.latestMessageTail.trim();
+      const doing = last ?? (stored?.thread.headline.trim() || undefined);
+      const text = (await prompts(tx).forThread(thread.machineId, thread.threadId)).render("task.handoff", {
+        why: rec?.lastCause === "context_full" ? "its context filled up again after `/compact`" : (rec?.lastCauseText ?? ""),
+        tail: latest ? tailOf(latest, HANDOFF_TAIL) : "(none)",
+        ...read,
+      });
+      // What its worktree was last rebuilt from, for its lead's line (./follow.ts `recovered`).
+      const before: Told["before"] = stored?.tracked?.recreatedFrom;
+      const kept: Kept = { attempt, input, text: withPending(text, input), doing: doing === undefined ? "nothing it said" : oneLine(doing, 200), ...(before ? { before } : {}) };
+      await tx`update tasks set handoff = ${kept}::jsonb where n = ${n}`;
+      await retryDue(tx);
+    });
+  });
+
+/** What the earlier thread's node says of its work: where it is, its branch's commits and what is uncommitted; and its PR. */
+async function gathered(ports: PrPorts, service: Service, team: string, task: Task, thread: ThreadRef): Promise<{ workspace: string; commits: string; uncommitted: string; pr: string }> {
+  const changes =
+    task.kind === "write"
+      ? await within(
+          HANDOFF_STEP_MS,
+          executors(service)
+            .call(team, thread.machineId, "read", { op: "changes", sessionId: thread.threadId }, HANDOFF_STEP_MS)
+            .then((out) => (out.kind === "changes" ? out : undefined)),
+        )
+      : undefined;
+  const path = changes?.worktreePath ?? task.worktreePath;
+  const branch = changes?.branch ?? task.branch;
+  const git = async (argv: string[]) => {
+    if (path === undefined) return undefined;
+    const out = await within(HANDOFF_STEP_MS, cmdCheck(service, team, thread.machineId, { cwd: path, argv, timeoutSec: 30 }));
+    if (!out || out.exitCode !== 0) return undefined;
+    const text = out.outputTail.trim();
+    return text === "" ? "none" : text;
+  };
+  const unknown = "(fleetd could not read them)";
+  let commits = "none";
+  let uncommitted = "none";
+  let workspace = "It changed no files.";
+  if (path !== undefined && branch !== undefined) {
+    // The branch's own commits: not on any remote's copy of another branch, so pushed ones count too.
+    commits = (await git(["git", "log", "--oneline", "-n", "20", "HEAD", "--not", `--exclude=*/${branch}`, "--remotes"])) ?? unknown;
+    uncommitted = (await git(["git", "status", "--short"])) ?? unknown;
+    workspace = `You work in its worktree ${path}, on its branch ${branch}.`;
+  }
+  // Its branch's PR, as the lookup after a writer's end reads it.
+  const pr = (task.kind === "write" ? await within(HANDOFF_STEP_MS, prNow(ports, service, team, task)) : undefined) ?? "none";
+  return { workspace, commits, uncommitted, pr };
+}

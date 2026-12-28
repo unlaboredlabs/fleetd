@@ -1,0 +1,507 @@
+// The landing scanner (the hub's hub/work/landings.ts): every commit that reaches a watched base is recorded, however
+// it got there (the merge train, a PR merged by hand or by another tool, or a direct push), with plain git on one of
+// the team's machines over the machine link. Each landing ends the active claims it matches exactly (branch, PR, a
+// closing reference to its issue), and a direct push ends its own author's claim when it strongly matches the
+// claim's title; outside the train it wakes every lead on the scope. The rules are the hub's own, imported
+// (`fleetd/hub/work/landing_rules`).
+//
+// What the hub keeps in memory or runs on its own timer, and what does here:
+// - Its pass every SCAN_EVERY_MS over every project: the job `tasks.landings`, one chain per team, its job named on
+//   the follower's row (`work_follow.pass_job`), which queues a bind of each machine with a project (./bind.ts) and
+//   a scan of each repo and base some project lands on. The chain ends when the team has no project, and the
+//   follower starts it again (./follow.ts) at a machine's next link.
+// - One scan of a base at a time: the job `tasks.scan`, an outside job keyed per repo and base, so no transaction is
+//   open while a node answers, two never run at once on any instance, and an offline machine holds up its own repo
+//   only. The scope's row of `work_scopes` names it while it is queued or runs (`scan_job`): one per scope, whoever
+//   queues it.
+// - How far each base was read: the hub's own `landing_watch` row, moved with each landing in the transaction that
+//   records it, and the landing its `landings` row, keyed by its commit. A scan whose instance dies runs again from
+//   there: what it recorded stays, a commit already recorded isn't read again, and a claim ends once.
+// - Its bounds: SCAN_MAX commits per base per scan, each answer of a node its last OUTPUT_TAIL_MAX characters, so no
+//   history is ever read whole.
+// - The failures to read a project's base (`scanFailures`): columns of its `work_projects` row, so its lead is told
+//   once per outage whichever instance scans.
+// - Whether git on a machine reaches GitHub (`down`, and the link's own flag): one column of the machine's link row,
+//   changed under that row's lock (./seams.ts `githubReached`), so the agents running there are told once
+//   (`githubReach`) whichever instances scan.
+// - What a pass found of each machine, gathered in a map over all its scans, where an answer from any of a machine's
+//   repos counts over another's failure. Here each scan is a job of its own, so a scan that reaches GitHub says so
+//   at once, and one whose git fails as offline only has the machine asked: the job `tasks.reach`, an outside job
+//   keyed per machine, asks its other GitHub repos with one `ls-remote` each until one answers (REACH_ASKS of them
+//   at most), and calls it down when none does. One repo that fails beside another that answers never tells the
+//   agents anything.
+// - Its probe of the machines no scan asked (`askTheRest`), while they have running agents or were found down: the
+//   pass queues `tasks.reach` for each machine found down, and for each with running agents that is the first root
+//   of no GitHub scope (a scan asks its scope's first root, and the next only when that one doesn't answer).
+import { prUrl as hostPrUrl, repoOfKey } from "fleetd/shared/git_host";
+import type { Change, Claim, LandingRoute, ProjectRef, Task } from "fleetd/contracts";
+import { trainLine } from "fleetd/hub/api/lead_lines";
+import { isoMs, parseMs } from "fleetd/hub/store/time";
+import { isLine, isWorkPath } from "fleetd/hub/work/view";
+import { jsPrefix } from "fleetd/shared/text";
+import { addJob, append, failure, type Job, type JobHandler, outsideJob, type Service, type Tx } from "../../area.ts";
+import { wakeLead } from "../../leads/lead_wakes.ts";
+import * as changes from "../../train/records.ts";
+import { runsOn } from "../github_reach.ts";
+import { BIND_JOB, git } from "./bind.ts";
+import {
+  claimMatch,
+  COMMIT_FORMAT,
+  cutLines,
+  fetchError,
+  type GitOut,
+  gitOk,
+  type Landing,
+  LANDING_PATHS_MAX,
+  landingEvent,
+  LOCK_RETRY_MS,
+  lsRemoteSha,
+  MERGED_CHANGES,
+  MERGED_LOOKBACK_MS,
+  type MergedPull,
+  MERGING_GRACE_MS,
+  onGithub,
+  originOf,
+  parseCommit,
+  prUrl,
+  rewriteKey,
+  SCAN_EVERY_MS,
+  SCAN_MAX,
+  scanFailedLine,
+  wakeLine,
+} from "fleetd/hub/work/landing_rules";
+import { end, renew } from "./ledger.ts";
+import { sameScope, type WorkScope } from "./rules.ts";
+import { taskById, type WorkNode } from "./seams.ts";
+import * as store from "./store.ts";
+
+export const PASS_JOB = "tasks.landings";
+export { SCAN_JOB } from "./store.ts";
+export const REACH_JOB = "tasks.reach";
+/** How many of a machine's repos one ask of it tries: its git is offline for all of GitHub or for none. */
+const REACH_ASKS = 3;
+/** A failure after this long without one is a new outage, told to the lead again (the hub's OUTAGE_GAP_MS). */
+const OUTAGE_GAP_MS = 3_600_000;
+
+/**
+ * Starts the team's pass unless one is queued or under way (the follower's row names its job, and the job still
+ * exists), when the team has a project: its first a pass's time from now, as the hub's. The caller holds the
+ * follower's row (./follow.ts).
+ */
+export async function startPass(tx: Tx): Promise<void> {
+  const [project] = await tx`select 1 from projects limit 1`;
+  if (!project) return;
+  const [row] = await tx<{ live: boolean }[]>`select exists (select 1 from jobs where job_id = f.pass_job) as live from work_follow f for update`;
+  if (!row || row.live) return;
+  const jobId = await addJob(tx, PASS_JOB, {}, SCAN_EVERY_MS / 1000);
+  await tx`update work_follow set pass_job = ${jobId}`;
+}
+
+/** Queues a bind of the machine's projects, due in `dueInSeconds`, unless one is queued already. */
+export async function queueBind(tx: Tx, machineId: string, dueInSeconds = 0): Promise<void> {
+  const [queued] = await tx`select 1 from jobs where kind = ${BIND_JOB} and data ->> 'machineId' = ${machineId} and (leased_until is null or leased_until < now()) limit 1`;
+  if (!queued) await addJob(tx, BIND_JOB, { machineId }, dueInSeconds);
+}
+
+/**
+ * Queues the machine's ask whether git there reaches GitHub, unless one is queued already. `but`: the scope a scan
+ * just found failing there, which is not asked again.
+ */
+async function queueReach(tx: Tx, machineId: string, but?: WorkScope): Promise<void> {
+  const [queued] = await tx`select 1 from jobs where kind = ${REACH_JOB} and data ->> 'machineId' = ${machineId} and (leased_until is null or leased_until < now()) limit 1`;
+  if (!queued) await addJob(tx, REACH_JOB, { machineId, ...(but ? { but } : {}) });
+}
+
+/**
+ * `tasks.landings`: one pass, then the next in SCAN_EVERY_MS while the team has a project. A run of a job the
+ * follower's row no longer names (a chain replaced while this one waited out its backoff) ends without one.
+ */
+export function passJob(node: WorkNode): JobHandler {
+  return async ({ tx }, job) => {
+    const [row] = await tx<{ pass_job: string | null }[]>`select pass_job from work_follow for update`;
+    if (row?.pass_job !== job.jobId) return;
+    const machines = await tx<{ machine_id: string }[]>`select distinct machine_id from projects order by machine_id`;
+    for (const { machine_id } of machines) await queueBind(tx, machine_id);
+    const scopes = await store.scopes(tx);
+    for (const scope of scopes) await store.queueScan(tx, scope);
+    await askTheRest(tx, node, scopes);
+    const next = machines.length > 0 ? await addJob(tx, PASS_JOB, {}, SCAN_EVERY_MS / 1000) : null;
+    await tx`update work_follow set pass_job = ${next}`;
+  };
+}
+
+/**
+ * Has each machine asked whether git there reaches GitHub that was found down, or that the pass's scans don't ask
+ * while it has running agents: else its agents would never hear that GitHub is down, or that it is back. One found
+ * down is asked whatever its scans do: a scan whose git fails for another reason says nothing of GitHub.
+ */
+async function askTheRest(tx: Tx, node: WorkNode, scopes: WorkScope[]): Promise<void> {
+  const scanned = new Set<string>();
+  const machines = new Set<string>();
+  for (const scope of scopes) {
+    if (!onGithub(scope)) continue;
+    const roots = await store.rootsIn(tx, scope);
+    if (roots[0]) scanned.add(roots[0].project.machineId);
+    for (const { project } of roots) machines.add(project.machineId);
+  }
+  for (const machine of machines) {
+    if ((await node.githubDown(tx, machine)) || (!scanned.has(machine) && (await runsOn(tx, machine)))) await queueReach(tx, machine);
+  }
+}
+
+/** `tasks.scan`: the scope's base read once, through the first of its projects whose node answers. */
+export function scanJob(node: WorkNode) {
+  return outsideJob(
+    async ({ team, service }, job) => {
+      const scope = job.data as WorkScope;
+      const roots = await service.db.transaction(team, (tx) => store.rootsIn(tx, scope));
+      // Whether git on each machine this scan asked reached GitHub: one answer from it is enough.
+      const reach = new Map<string, boolean>();
+      for (const { project, root } of roots) {
+        try {
+          if (await new Scanner(service, team, node, scope, project, root, reach).scan()) break;
+        } catch (error) {
+          console.warn(`landings: scan failed: ${failure(error)}`);
+          break;
+        }
+      }
+      for (const [machine, reached] of reach) {
+        try {
+          if (reached) await found(service, team, node, machine, true);
+          // One repo's failure isn't the machine's: its other repos are asked first, unless it is known down.
+          else await service.db.transaction(team, async (tx) => ((await node.githubDown(tx, machine)) ? undefined : queueReach(tx, machine, scope)));
+        } catch (error) {
+          console.warn(`landings: whether GitHub answers the machine was not kept: ${failure(error)}`);
+        }
+      }
+    },
+    { key: scanKey },
+  );
+}
+
+/** Keeps what was found of git on the machine reaching GitHub, and tells the agents running there when that flipped. */
+async function found(service: Service, team: string, node: WorkNode, machine: string, reached: boolean): Promise<void> {
+  if (await service.db.transaction(team, (tx) => node.githubReached(tx, service.clock, machine, reached))) await node.githubReach(service, team, machine, reached);
+}
+
+/**
+ * `tasks.reach`: whether git on the machine reaches GitHub, asked with one `ls-remote` in a root of each of its
+ * GitHub repos, REACH_ASKS at most, until one answers. Down when none does and one failed as offline (the scope of
+ * `but` did, in its scan). A node that doesn't answer says nothing of GitHub.
+ */
+export function reachJob(node: WorkNode) {
+  return outsideJob(
+    async ({ team, service }, job) => {
+      const { machineId, but } = job.data as { machineId: string; but?: WorkScope };
+      const bound = await service.db.transaction(team, (tx) => store.boundOn(tx, machineId));
+      let reached = but ? false : undefined;
+      let last: WorkScope | undefined;
+      let asks = 0;
+      for (const { scope, root } of bound) {
+        // One root of each repo and base, and not the one whose scan just failed.
+        if (!onGithub(scope) || sameScope(scope, last) || sameScope(scope, but)) continue;
+        if (asks++ === REACH_ASKS) break;
+        last = scope;
+        const out = await git(node, service, team, machineId, root, ["ls-remote", "origin", `refs/heads/${scope.base}`]);
+        if (!out) return;
+        if (gitOk(out)) {
+          reached = true;
+          break;
+        }
+        if (fetchError(out.out).kind === "offline") reached = false;
+      }
+      if (reached !== undefined) await found(service, team, node, machineId, reached);
+    },
+    { key: reachKey },
+  );
+}
+
+/** One ask of a machine at a time; the lease is the team's own row, so another team's machine of the name is apart. */
+const reachKey = (job: Job) => `tasks.reach:${(job.data as { machineId: string }).machineId}`;
+
+/** One scan of a base at a time; the lease is the team's own row, so another team's repo of the same name is apart. */
+const scanKey = (job: Job) => {
+  const { repoKey, base } = job.data as WorkScope;
+  return `tasks.scan:${repoKey}\n${base}`;
+};
+
+/** Notes whether git on `machine` reached GitHub: an answer from any of its repos counts over another's failure. */
+function note(reach: Map<string, boolean>, machine: string, reached: boolean): void {
+  reach.set(machine, (reach.get(machine) ?? reached) || reached);
+}
+
+/** What one scan of a base read once and reuses for each commit. */
+type Context = {
+  projects: ProjectRef[];
+  /** The scope's repo as fleetd names it, on a host it knows: where the train's Changes are. */
+  repo?: string;
+  merged: Change[];
+  /** The train has been merging a Change on the repo for under MERGING_GRACE_MS: a commit not recorded yet waits. */
+  merging: boolean;
+  pulls?: MergedPull[];
+};
+
+/** A commit read for a landing. */
+type Read = { landing: Landing; rewriteKey: string; body: string };
+
+class Scanner {
+  constructor(
+    private readonly service: Service,
+    private readonly team: string,
+    private readonly node: WorkNode,
+    private readonly scope: WorkScope,
+    private readonly project: ProjectRef,
+    private readonly root: string,
+    private readonly reach: Map<string, boolean>,
+  ) {}
+
+  private git(args: string[], repo?: string): Promise<GitOut | undefined> {
+    return git(this.node, this.service, this.team, this.project.machineId, this.root, args, repo);
+  }
+
+  /** Read origin with the team's token where needed. Retry only while another git holds a lock in this checkout. */
+  private async remote(args: string[]): Promise<GitOut | undefined> {
+    const repo = repoOfKey(this.scope.repoKey);
+    let out = await this.git(args, repo);
+    for (const ms of LOCK_RETRY_MS) {
+      if (!out || gitOk(out) || fetchError(out.out).kind !== "busy") return out;
+      await this.node.sleep(ms);
+      out = await this.git(args, repo);
+    }
+    return out;
+  }
+
+  private tx<T>(work: (tx: Tx) => Promise<T>): Promise<T> {
+    return this.service.db.transaction(this.team, work);
+  }
+
+  private now(): number {
+    return this.service.clock.now();
+  }
+
+  /** False when the node didn't answer (another project's root may). */
+  async scan(): Promise<boolean> {
+    const baseRef = `refs/heads/${this.scope.base}`;
+    const remote = await this.remote(["ls-remote", "origin", baseRef]);
+    if (!remote) return false;
+    if (!gitOk(remote)) {
+      await this.unreachable(remote);
+      return false;
+    }
+    this.reached(true);
+    const head = lsRemoteSha(remote.out, baseRef);
+    if (head === undefined) return true;
+    const watch = await this.tx((tx) => store.watch(tx, this.scope));
+    if (!watch) {
+      // The watch starts now: nothing older is reported.
+      await this.tx((tx) => store.watchAt(tx, this.scope, head, this.now()));
+      return true;
+    }
+    if (watch.lastSha === head) {
+      await this.tx((tx) => store.scanOk(tx, this.project));
+      return true;
+    }
+    const fetched = await this.remote(["fetch", "--no-tags", "--quiet", "origin", `+${baseRef}:refs/remotes/origin/${this.scope.base}`]);
+    if (!fetched) return false;
+    if (!gitOk(fetched)) {
+      await this.unreachable(fetched);
+      return false;
+    }
+    await this.tx((tx) => store.scanOk(tx, this.project));
+    const cx = await this.tx((tx) => this.context(tx));
+    let last = watch.lastSha;
+    let read = 0;
+    while (read < SCAN_MAX) {
+      const listed = await this.newCommits(last, head, watch.sinceMs);
+      if (!listed) return false;
+      const [shas, rewritten] = listed;
+      if (shas.length === 0) {
+        await this.tx((tx) => store.watchAt(tx, this.scope, head, this.now()));
+        break;
+      }
+      for (const sha of shas) {
+        const one = await this.read(sha, cx);
+        if (!one) return false;
+        // Likely the train's own merge, not recorded yet: the next scan reads it again.
+        if (cx.merging && one.landing.route !== "train") return true;
+        await this.land(one, cx, rewritten);
+        last = sha;
+        read++;
+      }
+    }
+    return true;
+  }
+
+  /** Git on this project's machine can't read the base: its lead is told once, with why. */
+  private async unreachable(out: GitOut): Promise<void> {
+    const error = fetchError(out.out);
+    if (error.kind === "offline") this.reached(false);
+    console.warn(`landings: the base was not read project=${this.project.projectId}: ${error.kind}`);
+    const line = scanFailedLine(this.scope, this.project.machineId, this.root, error);
+    await this.tx(async (tx) => {
+      if (await store.scanFailed(tx, this.project, error.why, this.now(), OUTAGE_GAP_MS)) await wakeLead(tx, this.service.clock, this.project, trainLine(line));
+    });
+  }
+
+  /** Notes whether git on this project's machine reached GitHub, for a scope there. */
+  private reached(reached: boolean): void {
+    if (onGithub(this.scope)) note(this.reach, this.project.machineId, reached);
+  }
+
+  private async context(tx: Tx): Promise<Context> {
+    const projects = await store.projectsIn(tx, this.scope);
+    const repo = repoOfKey(this.scope.repoKey);
+    if (repo === undefined) return { projects, merged: [], merging: false };
+    const now = this.now();
+    return {
+      projects,
+      repo,
+      merged: await changes.list(tx, { repo, state: "merged", limit: MERGED_CHANGES }),
+      merging: (await changes.inTrain(tx, repo, ["merging"])).some((c) => {
+        const at = parseMs(c.updatedAt);
+        return at !== undefined && now - at < MERGING_GRACE_MS;
+      }),
+    };
+  }
+
+  /**
+   * The base's first-parent commits after `last` that aren't recorded yet, oldest first, as many as the node's output
+   * kept, and whether the base was rewritten. Undefined when the node didn't answer.
+   */
+  private async newCommits(last: string, head: string, sinceMs: number): Promise<[string[], boolean] | undefined> {
+    const ancestor = await this.git(["merge-base", "--is-ancestor", last, head]);
+    if (!ancestor) return undefined;
+    let range: string;
+    if (gitOk(ancestor)) range = `${last}..${head}`;
+    else {
+      // Rewritten: the new line from where it left the old one, if git still has the old one; never older than the watch.
+      const fork = await this.git(["merge-base", last, head]);
+      const forkSha = fork && gitOk(fork) ? fork.out.trim() : undefined;
+      range = forkSha !== undefined && forkSha.length === head.length ? `${forkSha}..${head}` : head;
+    }
+    const args = ["rev-list", "--first-parent", range];
+    if (!gitOk(ancestor)) args.push(`--since=${Math.floor(sinceMs / 1000)}`);
+    const listed = await this.git(args);
+    if (!listed) return undefined;
+    if (!gitOk(listed)) return [[], false];
+    // Newest first, so the tail the node kept is the oldest; a cut first line is shorter than a sha.
+    const shas = listed.out
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l.length === head.length && /^[0-9a-fA-F]+$/.test(l))
+      .reverse();
+    const recorded = await this.tx((tx) => store.landed(tx, this.scope, shas));
+    return [shas.filter((sha) => !recorded.has(sha)), !gitOk(ancestor)];
+  }
+
+  /** The landing `sha` is, with its route and links; undefined when the node didn't answer. */
+  private async read(sha: string, cx: Context): Promise<Read | undefined> {
+    // The body first: when the node keeps only the tail, the fields after it are whole.
+    const header = await this.git(["show", "-s", COMMIT_FORMAT, sha]);
+    if (!header) return undefined;
+    const commit = parseCommit(header.out);
+    if (!commit) return undefined;
+    let paths: string[] = [];
+    const parent = commit.parents[0];
+    if (parent !== undefined) {
+      const diff = await this.git(["diff", "--name-only", "--no-renames", parent, sha]);
+      if (!diff) return undefined;
+      if (gitOk(diff)) paths = cutLines(diff.out);
+    }
+    const origin = originOf(commit.subject, commit.body);
+    let change = cx.merged.find((c) => c.mergedSha === commit.sha);
+    let route: LandingRoute = change ? "train" : origin.pr !== undefined ? "pr_outside" : "direct_push";
+    if (cx.repo !== undefined) {
+      const repo = cx.repo;
+      if (origin.head === undefined || origin.pr === undefined) {
+        cx.pulls ??= (await this.node.mergedPulls(this.service, this.team, repo, this.now() - MERGED_LOOKBACK_MS)) ?? [];
+        let pull = cx.pulls.find((p) => origin.pr === p.number || p.mergeSha?.toLowerCase() === commit.sha);
+        if (!pull && route === "direct_push") {
+          // A rebase merge's earlier commits: the host names only its last one as the merge commit.
+          pull = ((await this.node.mergedPullsOf(this.service, this.team, repo, commit.sha)) ?? []).find((p) => p.base === this.scope.base);
+        }
+        if (pull) {
+          origin.pr = pull.number;
+          origin.head ??= pull.head;
+          origin.host ??= "github";
+          if (route === "direct_push") route = "pr_outside";
+        }
+      }
+      if (!change && origin.pr !== undefined) {
+        const pr = origin.pr;
+        change = await this.tx((tx) => changes.latestFor(tx, repo, pr));
+        if (change?.state === "merged") route = "train";
+      }
+    }
+    const head = origin.head ?? change?.branch;
+    let task: Task | undefined;
+    try {
+      const taskId = change?.taskId;
+      if (taskId !== undefined) task = await this.tx((tx) => taskById(tx, taskId));
+      else if (head !== undefined) task = await this.tx((tx) => store.taskOnBranch(tx, cx.projects, head));
+    } catch {}
+    // A host beside GitHub words its merges as GitHub does, so which one it is comes from the repo, not the message.
+    const other = cx.repo !== undefined && !onGithub(this.scope) ? cx.repo : undefined;
+    const prUrlOf = origin.pr === undefined ? undefined : other !== undefined ? hostPrUrl(other, origin.pr) : prUrl(this.scope.repoKey, origin.host, origin.pr);
+    const email = jsPrefix(commit.email, 200);
+    const landing: Landing = {
+      repoKey: this.scope.repoKey,
+      base: this.scope.base,
+      sha: commit.sha,
+      at: isoMs(commit.atSecs * 1000),
+      seenAt: isoMs(this.now()),
+      route,
+      ...(origin.pr !== undefined && origin.pr >= 1 ? { prNumber: origin.pr } : {}),
+      ...(prUrlOf !== undefined ? { prUrl: prUrlOf } : {}),
+      ...(head !== undefined && isLine(head, 250) ? { headBranch: head } : {}),
+      subject: jsPrefix(commit.subject, 300),
+      ...(isLine(email, 200) ? { authorEmail: email } : {}),
+      paths: paths.filter(isWorkPath).slice(0, LANDING_PATHS_MAX),
+      ...(change ? { changeId: change.changeId } : {}),
+      ...(task ? { taskId: task.taskId } : {}),
+      claimIds: [],
+    };
+    return { landing, rewriteKey: rewriteKey(commit), body: commit.body };
+  }
+
+  /**
+   * In one transaction: records the landing and moves the watch to it, ends the claims it matches, renews those its
+   * author's push goes on with, and wakes the scope's leads for an outside route. A commit rewritten from one already
+   * recorded (after a force push) only moves the watch. A commit recorded already, by a scan before this one, ends
+   * nothing again. The scope's row is locked first, as a claim's decision does (./ledger.ts says the order).
+   */
+  private async land(read: Read, cx: Context, rewritten: boolean): Promise<void> {
+    const { clock } = this.service;
+    const landing = read.landing;
+    await this.tx(async (tx) => {
+      await store.lockScope(tx, this.scope);
+      await store.watchAt(tx, this.scope, landing.sha, this.now());
+      if (rewritten && (await store.rewriteOf(tx, this.scope, read.rewriteKey, landing.prNumber))) return;
+      const ending: [Claim, string][] = [];
+      const renewing: Claim[] = [];
+      for (const claim of await store.activeIn(tx, this.scope)) {
+        const m = claimMatch(claim, landing, read.body);
+        if (m?.ends !== undefined) ending.push([claim, m.ends]);
+        else if (m?.renews) renewing.push(claim);
+      }
+      landing.claimIds = ending.map(([c]) => c.claimId);
+      if (!(await store.insertLanding(tx, landing, read.rewriteKey))) return;
+      const how = landing.route === "train" ? "landed by the merge train" : landing.route === "pr_outside" ? "merged without the merge train" : `pushed straight to ${landing.base}`;
+      await append(tx, clock, {
+        at: isoMs(this.now()),
+        type: "work.landed",
+        machineId: this.project.machineId,
+        projectId: this.project.projectId,
+        summary: [...`${landing.sha.slice(0, 7)} ${how}: ${landing.subject}`].slice(0, 200).join(""),
+        data: landingEvent(landing),
+      });
+      const short = landing.sha.slice(0, 7);
+      for (const [claim, why] of ending) await end(tx, clock, claim.claimId, "landed", `${short} landed on ${landing.base}: ${why}`, landing.sha);
+      for (const claim of renewing) await renew(tx, clock, claim.claimId);
+      if (landing.route !== "train") {
+        const line = wakeLine(landing);
+        for (const project of cx.projects) await wakeLead(tx, clock, project, trainLine(line));
+      }
+    });
+  }
+}
