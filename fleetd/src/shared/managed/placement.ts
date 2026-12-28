@@ -6,7 +6,7 @@ export function commandPlace(
   hooked: ReadonlySet<string>,
   heavyRunning: boolean,
 ): "box" | "computer" {
-  if (heavyRunning || !command.trim()) return "computer";
+  if (heavyRunning || !command.trim() || command.includes("$'")) return "computer";
   // Keep quoted arguments together, including inline scripts. Only recognize literal words and simple
   // boundaries. A gap (e.g. an open quote or substitution inside double quotes) takes the whole line away.
   const tokens = /[ \t]+|#[^\n]*|\d*>&\d+|<<(['"]?)(\w+)\1|\$\(|[()\n;&|]|(?:[^ \t\n;&|()'"`\\]|'[^']*'|"(?:[^"`\\$]|\$(?!\()|\\.)*"|\\.)+/gy;
@@ -16,6 +16,7 @@ export function commandPlace(
     const match = tokens.exec(command);
     if (!match) return "computer";
     const [word, quote, delimiter] = match;
+    if (word.startsWith("#") && match.index && !/[ \t\n;&|]/.test(command[match.index - 1]!)) return "computer";
     if (/^[ \t#]/.test(word) || /^\d*>&\d+$/.test(word)) continue;
     if (delimiter) {
       // Only a simple here-document ending the line. Its contents are data unless the shell expands them.
@@ -44,7 +45,9 @@ export function commandPlace(
 
 const prefixes = new Set(["if", "then", "elif", "else", "while", "until", "do", "!", "{"]);
 const ends = new Set(["fi", "done", "}"]);
-const shells = new Set(["sh", "bash", "zsh", "eval", "source", "."]);
+const shells = new Set(["sh", "bash", "zsh", "ash", "dash", "rbash", "ksh", "eval", "source", ".", "trap", "enable", "fc"]);
+// xargs can fill in a program or subcommand from stdin. Only accept targets that take plain file names.
+const files = new Set(["wc", "cat", "head", "tail", "ls", "rm", "stat", "du"]);
 
 function fits(words: string[], programs: ReadonlySet<string>, hooked: ReadonlySet<string>, inline: boolean): boolean {
   let i = 0;
@@ -57,8 +60,12 @@ function fits(words: string[], programs: ReadonlySet<string>, hooked: ReadonlySe
     const arg = words[i];
     switch (name) {
       case "command":
-        if (arg === "-v" || arg === "-V") return true;
+        if (arg === "-v" || arg === "-V") return !!words[i + 1] && words.slice(i + 1).every(w => programs.has(w));
         continue;
+      case "which":
+      case "type":
+      case "hash":
+        return !!arg && words.slice(i).every(w => programs.has(w));
       case "env":
       case "exec":
       case "time":
@@ -74,7 +81,13 @@ function fits(words: string[], programs: ReadonlySet<string>, hooked: ReadonlySe
         continue;
       case "xargs":
         if (arg === "-n" && /^\d+$/.test(words[i + 1] ?? "")) i += 2;
-        continue;
+        return files.has(words[i]!) && programs.has(words[i]!);
+      case "rg":
+        return !words.some(w => w.includes("--pre") || w.startsWith("$"));
+      case "awk":
+      case "sed":
+      case "jq":
+        return !words.some(w => /^['"]?-(?:[a-zA-Z]*f|-file)/.test(w) || w.startsWith("$"));
       case "find":
         return !words.some((w) => /-(?:exec|ok)/.test(w) || w.includes("$"));
       case "git":
@@ -82,6 +95,8 @@ function fits(words: string[], programs: ReadonlySet<string>, hooked: ReadonlySe
           if (words[i] === "-c" && !/^color\./i.test(words[i + 1] ?? "")) return false;
           i += words[i] === "--no-pager" ? 1 : 2;
         }
+        // These modes can invoke arbitrary commands (bisect run, rebase --exec, submodule foreach).
+        if (["bisect", "rebase", "submodule"].includes(words[i]!)) return false;
         return !arg || arg === "--version" || (/^[a-z][a-z0-9-]*$/.test(words[i] ?? "") && !hooked.has(words[i]!));
       case "bun":
       case "node":

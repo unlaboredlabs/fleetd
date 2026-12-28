@@ -42,3 +42,32 @@ test("the inventory and ownership belong to the caller", () => {
   expect(commandPlace("ls", programs, none, true)).toBe("computer");
   expect(commandPlace("gh run watch 123", programs, none, true)).toBe("computer");
 });
+
+test("uncertain quoting or a fragment after a substitution cannot hide a later command", () => {
+  for (const command of [
+    "echo https://example.org/$(git rev-parse HEAD)#diff && bun test",
+    "echo $'don\\'t break' && bun test # can't skip",
+  ]) expect(commandPlace(command, programs, none, false), command).toBe("computer");
+});
+
+test("tool lookups need every target in the inventory", () => {
+  const box = new Set([...programs, "which", "type", "hash"]);
+  for (const lookup of ["command -v", "command -V", "type", "hash", "which"]) {
+    expect(commandPlace(lookup + " git bun", box, none, false)).toBe("box");
+    for (const target of ["cargo", "git docker", "$TOOL", ""]) {
+      expect(commandPlace(lookup + " " + target, box, none, false)).toBe("computer");
+    }
+  }
+});
+
+test("an installed command can still run another program or a script file", () => {
+  const box = new Set([...programs, "dash", "rbash", "ash", "ksh", "trap", "enable", "fc"]);
+  for (const command of [
+    "git bisect run bun test", "git -C lib rebase -x 'make' main", "git rebase --exec=make main",
+    "git submodule foreach git push", "rg --pre pdftotext hello", "rg --pre=convert pattern",
+    "sed -f clean.sed file", "awk -f lint.awk file", "jq -f filter.jq data", "sed -nfclean.sed",
+    "echo 'bun test' | xargs env", "echo push | xargs git", "echo make | xargs timeout 5",
+    "echo make | xargs command", "echo -exec make {} + | xargs find .",
+    "dash build.sh", "rbash run.sh", "ash -c make", "ksh check", "trap 'bun test' EXIT", "enable -f file name", "fc",
+  ]) expect(commandPlace(command, box, new Set(["push"]), false), command).toBe("computer");
+});
