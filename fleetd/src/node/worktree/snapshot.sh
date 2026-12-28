@@ -117,6 +117,12 @@ stage_one() {
     finish_git update-index --add --replace --cacheinfo "$mode,$oid,$path"
     return
   done
+  # A race on the last copy skips both the post-copy check and the next try.
+  after=$(file_stamp "$path")
+  if [[ -z $after ]]; then
+    finish_git update-index --force-remove -- "$path"
+    return
+  fi
   echo "Could not read '$path' while saving" >&2
   exit 1
 }

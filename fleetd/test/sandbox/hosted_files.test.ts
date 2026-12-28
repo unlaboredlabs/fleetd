@@ -329,11 +329,11 @@ exec "${Bun.which("cp")}" "$@"`, { mode: 0o755 });
   expect(sh(cwd, "cat active zz")).toBe("AAAA\nsteady");
 });
 
-test("the last try saves a larger replacement with its own executable bit", async () => {
-  const cwd = join(tmp, "replacement");
-  const root = join(tmp, "box-replacement");
-  const bin = join(tmp, "replacement-bin");
-  const opts = { cwd, root, session: "replacement", env: ENV };
+test.each(["replacement", "deletion"])("the last copy handles a build's final %s", async (change) => {
+  const cwd = join(tmp, change);
+  const root = join(tmp, `box-${change}`);
+  const bin = join(tmp, `${change}-bin`);
+  const opts = { cwd, root, session: change, env: ENV };
   sh(tmp, `git init -q -b main ${cwd}`);
   sh(cwd, "git commit -qm base --allow-empty");
   const base = await syncIn(local, opts);
@@ -346,7 +346,7 @@ test("the last try saves a larger replacement with its own executable bit", asyn
   writeFileSync(join(there, ".git/ready"), replacement, { mode: 0o755 });
   mkdirSync(bin);
   // Replace the file between the two real copies on every try. The build
-  // installs its final executable on the last one and stops.
+  // installs its executable or removes the file on the last one and stops.
   writeFileSync(join(bin, "cp"), `#!/bin/sh
 set -e
 "${Bun.which("cp")}" "$@"
@@ -355,12 +355,16 @@ case "$2:$3" in
     i=0
     if [ -f .git/i ]; then i=$(cat .git/i); fi
     echo $((i+1)) > .git/i
-    if [ "$i" = 19 ]; then mv .git/ready active
+    if [ "$i" = 19 ]; then ${change === "deletion" ? "rm active" : "mv .git/ready active"}
     else echo "rewrite $i" > .git/next && mv .git/next active; fi;;
 esac`, { mode: 0o755 });
   await syncOut(local, { ...opts, base, env: { ...ENV, PATH: `${bin}:${ENV.PATH}` } });
-  expect(readFileSync(join(cwd, "active")).equals(replacement)).toBe(true);
-  expect(sh(cwd, "test -x active && cat zz")).toBe("steady");
+  expect(sh(cwd, "cat zz")).toBe("steady");
+  if (change === "deletion") expect(existsSync(join(cwd, "active"))).toBe(false);
+  else {
+    expect(readFileSync(join(cwd, "active")).equals(replacement)).toBe(true);
+    sh(cwd, "test -x active");
+  }
 });
 
 test.each(["small", "filtered", "large", "paused"])("a file rewritten in place never holds back steady edits (%s)", async (kind) => {
