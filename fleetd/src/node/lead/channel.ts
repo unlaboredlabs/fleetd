@@ -6,7 +6,7 @@
 import { Duplex } from "node:stream";
 import type { Masker } from "../mask.ts";
 import { isCallId, LEAD_CALL_ONCE } from "../../shared/lead_once.ts";
-import { HUB_CAP_TASK_PLACEMENT, HUB_CAP_TASK_SIZE, type NodeFrame } from "../../shared/node_link.ts";
+import { HUB_CAP_OWN_ONLY, HUB_CAP_TASK_PLACEMENT, HUB_CAP_TASK_SIZE, type NodeFrame } from "../../shared/node_link.ts";
 import { headUtf16 } from "../text.ts";
 import type { GitTools } from "../../shared/git_agent.ts";
 import { BUILT_IN, forGitHost, SERVER_NAME, snapshotHash, withPersonalComputer, type Snapshot } from "../../cli/agent_mcp/tools.ts";
@@ -213,6 +213,15 @@ export function keptOut(only: readonly string[] | undefined, op: string): McpToo
   };
 }
 
+function ownMachines(snapshot: Snapshot): Snapshot {
+  const tools = snapshot.tools.filter((t) => !t.name.startsWith("job_")).map((t) => {
+    if (t.name !== "spawn_agent") return t;
+    const { placement, size, fresh, ...properties } = t.inputSchema.properties as Record<string, unknown>;
+    return { ...t, description: t.description.replace(" hosted: fleetd only.", ""), inputSchema: { ...t.inputSchema, properties } };
+  });
+  return { ...snapshot, tools };
+}
+
 const hashes = new Map<string, { hash: string; snapshot: Snapshot }>();
 /** `agent_tools`: the tools this build's agent-mcp serves, for a running one started from an older build to serve
  * instead (cli/agent_mcp/index.ts `serve`); only their hash when `have` is it already. A session kept to `only` is
@@ -222,11 +231,13 @@ export function agentTools(
   only?: readonly string[],
   git?: GitTools,
   personalComputer = false,
+  ownOnly = false,
 ): Record<string, unknown> {
-  const key = JSON.stringify([only, git, personalComputer]);
+  const key = JSON.stringify([only, git, personalComputer, ownOnly]);
   let served = hashes.get(key);
   if (!served) {
-    const all = git ? forGitHost(git, personalComputer) : withPersonalComputer(BUILT_IN, personalComputer);
+    const base = git ? forGitHost(git, personalComputer) : withPersonalComputer(BUILT_IN, personalComputer);
+    const all = ownOnly ? ownMachines(base) : base;
     const snapshot = only ? { ...all, tools: all.tools.filter((t) => listed(only, t.name)) } : all;
     // A handful of lists at most: the unkept one, a screen check's, a memory refresh's.
     if (hashes.size >= 32) hashes.clear();
@@ -274,7 +285,7 @@ export async function answerLine(line: string, caller: Caller, hooks: LeadSocket
     const who = hooks.only || hooks.gitTools || hooks.personalComputer ? peer() : undefined;
     const session = who && who.kind !== "outside" ? who.session : undefined;
     const pc = hooks.personalComputer ? await hooks.personalComputer(session) : false;
-    const tools = agentTools(frame.have, await kept(session), session ? hooks.gitTools?.(session) : undefined, pc);
+    const tools = agentTools(frame.have, await kept(session), session ? hooks.gitTools?.(session) : undefined, pc, hooks.relay?.hubCan(HUB_CAP_OWN_ONLY));
     return typeof caller === "object" && hooks.monitor ? { ...tools, serviceMonitor: true } : tools;
   }
   if (frame.t === "hold") {
