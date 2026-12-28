@@ -268,6 +268,12 @@ function note(reach: Map<string, boolean>, machine: string, reached: boolean): v
 /** git's or a host's words for the log, with nothing in them that names a repo, a folder or a login. */
 const unnamed = (why: string) => jsPrefix(redact(why).replace(/'[^']*'|"[^"]*"|\S*[/@\\]\S*/g, "…"), 200);
 
+/** Why GitHub's API gave no answer to use: "refused" is its word, the others pass. */
+function notRead(error: GithubError): FetchError {
+  const kind = unanswered(error) ? "unanswered" : rateLimitedUntil(error) !== undefined ? "rate_limited" : "refused";
+  return { kind, why: kind === "refused" ? error.message : kind };
+}
+
 /** What one scan of a base read once and reuses for each commit. */
 type Context = {
   projects: ProjectRef[];
@@ -374,7 +380,6 @@ class Scanner {
       await this.unreachable(fetched);
       return false;
     }
-    await this.tx((tx) => store.scanOk(tx, this.project));
     const cx = await this.tx((tx) => this.context(tx));
     let last = watch.lastSha;
     let missing = false;
@@ -385,6 +390,7 @@ class Scanner {
       if (!found) return false;
       [first, missing] = [found.shas, found.unsure];
     }
+    await this.tx((tx) => store.scanOk(tx, this.project));
     let read = 0;
     while (read < SCAN_MAX) {
       const listed: [string[], boolean] | undefined = first ? [first.slice(0, SCAN_MAX), false] : await this.newCommits(last, head, watch.sinceMs);
@@ -461,8 +467,7 @@ class Scanner {
       });
     } catch (error) {
       if (!(error instanceof GithubError)) throw error;
-      const kind = unanswered(error) ? "unanswered" : rateLimitedUntil(error) !== undefined ? "rate_limited" : "refused";
-      await this.failed({ kind, why: kind === "refused" ? error.message : kind }, projects);
+      await this.failed(notRead(error), projects);
     }
   }
 
@@ -667,7 +672,10 @@ class Scanner {
     const mergedAt = merged && parseMs(merged.mergedAt);
     if (mergedAt !== undefined) return mergedAt + 999;
     const made = (parseMs(landing.at) ?? 0) + 999;
-    if (cx.pushes === undefined) cx.pushes = (app ? await app.pushes(this.scope.base) : await this.pushes(cx)) ?? null;
+    if (cx.pushes === undefined) {
+      const pushes = app ? await app.pushes(this.scope.base) : await this.pushes(cx);
+      cx.pushes = Array.isArray(pushes) ? pushes : null;
+    }
     if (!cx.pushes?.length) return made;
     const line = await lineOf();
     if (!line) return undefined;
@@ -704,9 +712,21 @@ class Scanner {
     return line.reverse();
   }
 
-  /** What landed on a base never read since its first read failed, as git here lists it by GitHub's history of its pushes; undefined when the node didn't answer. */
+  /**
+   * What landed on a base never read since its first read failed, as git here lists it by GitHub's history of its
+   * pushes. Undefined when the node didn't answer, or GitHub doesn't now, which is said: the watch stays where it is,
+   * so a later scan finds it all.
+   */
   private async sinceFailed(head: string, sinceMs: number, cx: Context): Promise<{ shas: string[]; unsure: boolean } | undefined> {
-    cx.pushes = (await this.pushes(cx)) ?? null;
+    const pushes = await this.pushes(cx);
+    if (pushes instanceof GithubError) {
+      const error = notRead(pushes);
+      if (error.kind !== "refused") {
+        await this.failed(error, [this.project]);
+        return undefined;
+      }
+    }
+    cx.pushes = Array.isArray(pushes) ? pushes : null;
     let silent = false;
     const listed = async (range: string, ...only: string[]) => {
       const line = await this.firstParents(range, ...only);
@@ -728,14 +748,14 @@ class Scanner {
     return { shas: shas.filter((sha) => !recorded.has(sha)), unsure };
   }
 
-  /** GitHub's history of the base's pushes, for a base git on a machine reads; undefined when GitHub can't be asked. */
-  private async pushes({ repo }: Context): Promise<Push[] | undefined> {
+  /** GitHub's history of the base's pushes, for a base git on a machine reads: its error when it gave none, undefined when GitHub can't be asked. */
+  private async pushes({ repo }: Context): Promise<Push[] | GithubError | undefined> {
     if (repo === undefined || !onGithub(this.scope)) return undefined;
     try {
       return await (await this.node.app(this.service, this.team, repo))?.pushes(this.scope.base);
     } catch (error) {
       if (!(error instanceof GithubError)) throw error;
-      return undefined;
+      return error;
     }
   }
 
