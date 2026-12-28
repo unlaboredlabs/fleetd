@@ -17,7 +17,7 @@ export const NO_COMMIT = "0".repeat(40);
 const PAGE = 100;
 /** Pages of a branch's history of pushes read at most, to find where it was at a time. */
 const PUSH_PAGES = 10;
-/** Runs of pushes looked at most, the newest, when a branch was rewritten that often: before them, dates decide. */
+/** Commits runs of pushes begin at that are looked at most, the newest, when a branch was rewritten that often: before them, dates decide. */
 const RUNS = 10;
 
 export type BaseReads = {
@@ -114,7 +114,7 @@ export async function landedSince<C extends { sha: string; atSecs: number }>(pus
   }
   // The lowest of them the head still has.
   let run: { start: string; commits: C[] } | undefined;
-  for (const start of starts.slice(-RUNS).reverse()) {
+  for (const start of [...new Set(starts.reverse())].slice(0, RUNS)) {
     if (start === NO_COMMIT || start === run?.start || run?.commits.some((c) => c.sha === start)) continue;
     const after = await line.after(start);
     if (after?.on && after.commits.length >= (run?.commits.length ?? 0)) run = { start, commits: after.commits };

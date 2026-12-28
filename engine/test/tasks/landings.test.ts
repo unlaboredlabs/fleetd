@@ -1317,6 +1317,18 @@ test("the base rolled back, created again or left with a gap while its first rea
       kept: 2,
       missing: true,
     },
+    "rolled-often": {
+      during: async (merge) => {
+        const sha = merge();
+        for (let i = 0; i < 10; i++) {
+          await discard();
+          rollBack();
+        }
+        return [sha];
+      },
+      kept: 21,
+      missing: true,
+    },
     "rolled-below": { first: discard, during: async (merge) => (rollBack(), [merge(), merge()]), missing: false },
   };
   const github = onGitHub(["web", ...Object.keys(cases).flatMap((name) => [name, `${name}-here`])]);
