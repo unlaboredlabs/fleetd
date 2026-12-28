@@ -9,7 +9,7 @@
 // inside and then once more from here, through the machine's real port.
 //
 // It needs /dev/kvm. A coding program's own check is one more file like ./inside.ts, named in ENTRIES.
-import { existsSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Duplex } from "node:stream";
@@ -27,6 +27,9 @@ const MOST_MS = Number(process.env.MOST_MS ?? 240_000);
 const image = process.argv[2];
 if (!image) throw new Error("usage: run.ts <folder of the built image> [--two]");
 const dir = mkdtempSync(join(tmpdir(), "walls-"));
+// fleetd's own tools, as a machine's command boxes get them: this commit's.
+const tools = join(dir, "tools");
+await codeDisk(join(import.meta.dir, "../../../main.ts"), tools);
 const all = vms({ dir: join(dir, "vms") });
 const failed: string[] = [];
 const say = (ok: boolean, name: string, why?: string) => {
@@ -49,11 +52,11 @@ const status = async (name: string): Promise<Status> => {
   for await (const chunk of stream) text += Buffer.from(chunk).toString();
   return JSON.parse(text) as Status;
 };
-const start = async (name: string, code: string) => {
+const start = async (name: string, code: string, hypervisor = join(image, "cloud-hypervisor")) => {
   const dataDisk = join(dir, `${name}.disk`);
   writeFileSync(dataDisk, "");
   truncateSync(dataDisk, 4 * 2 ** 30);
-  await all.start({ name, hypervisor: join(image, "cloud-hypervisor"), kernel: join(image, "vmlinux"), rootImage: join(image, "root.squashfs"), code, dataDisk, memoryMb: 1024, maxMemoryMb: 2000, cpus: 2 });
+  await all.start({ name, hypervisor, kernel: join(image, "vmlinux"), rootImage: join(image, "root.squashfs"), code, tools, dataDisk, memoryMb: 1024, maxMemoryMb: 2000, cpus: 2 });
 };
 
 /** Runs one program's walls in a machine of its own, and leaves the machine running. */
@@ -125,7 +128,8 @@ async function overPort(name: string): Promise<void> {
   must(ran === "done", "not done in time");
 }
 
-const console_ = (name: string) => readFileSync(join(dir, "vms", name, "console"), "utf8").trim().split("\n").slice(-30).join("\n");
+// A machine that didn't start left its last words in the error; one that did still has its log.
+const console_ = (name: string) => (existsSync(join(dir, "vms", name, "console")) ? readFileSync(join(dir, "vms", name, "console"), "utf8").trim().split("\n").slice(-30).join("\n") : "");
 const names = process.argv.includes("--two") ? ["one", "two"] : ["one"];
 try {
   for (const entry of ENTRIES) {
@@ -169,11 +173,29 @@ try {
     must(why.includes("this program can't start"), why);
     must(!existsSync(join(dir, "vms", "bad")), "its folder is still there");
   });
+  await wall("a machine whose hypervisor is slow to show itself starts all the same", async () => {
+    // For half a second nothing of the new process names its machine, as with any process for a moment after its start.
+    const slow = join(dir, "slow");
+    const then = `sleep 0.5; mapfile -d "" -t words < "$1"; exec "$2" "\${words[@]}"`;
+    writeFileSync(slow, `#!/bin/bash\nprintf '%s\\0' "$@" > "$0.words"\nexec bash -c '${then}' bash "$0.words" '${join(image, "cloud-hypervisor")}'\n`, { mode: 0o755 });
+    await start("slow", join(dir, `${one}.code`), slow);
+    must((await status("slow")).ready, "it doesn't answer");
+    await all.stop("slow");
+  });
   await wall("a machine's end leaves nothing, and ending it again or one that never was is fine", async () => {
     const pid = readFileSync(join(dir, "vms", one, "pid"), "utf8");
     await all.stop(one);
     must(!existsSync(join(dir, "vms", one)), "its folder is still there");
-    await within(2000, "its process is gone", async () => !existsSync(`/proc/${pid}`));
+    // Nothing of its hypervisor runs any more, so its disk is free for the next machine at once: no thread is left
+    // but, at most, its first one, over and waiting to be asked after.
+    const left = existsSync(`/proc/${pid}/task`) ? readdirSync(`/proc/${pid}/task`).map((thread) => {
+      try {
+        return readFileSync(`/proc/${pid}/task/${thread}/stat`, "utf8").split(" ").slice(1, 3).join(" ");
+      } catch {
+        return "";
+      }
+    }).filter(Boolean) : [];
+    must(left.length === 0 || (left.length === 1 && /\) [ZX]$/.test(left[0]!)), `of its hypervisor still runs: ${left.join(", ")}`);
     await Promise.all([all.stop(one), all.stop(one), all.stop("never")]);
     must(JSON.stringify(await all.list()) === JSON.stringify(two ? [{ name: two, paused: false }] : []), `the list: ${JSON.stringify(await all.list())}`);
   });
@@ -183,7 +205,7 @@ try {
     });
   }
 } finally {
-  await Promise.all([...names, "bad"].map((name) => all.stop(name)));
+  await Promise.all([...names, "bad", "slow"].map((name) => all.stop(name)));
   rmSync(dir, { recursive: true, force: true });
 }
 console.log(failed.length ? `${failed.length} failed` : "every wall held");

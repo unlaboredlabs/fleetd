@@ -1,0 +1,66 @@
+// The way out, from inside a machine: this is the machine's program for ./out.ts, which gives the machine a real
+// cable and a real network behind it. Two agents get their boxes, and each kind of box is asked to reach what it
+// may and what it must not: a command box gets out to public addresses by name and to nothing below or beside its
+// machine; a program box gets nowhere. What is refused is first shown to answer when the machine itself asks.
+import { readFileSync } from "node:fs";
+import { cloneUrl } from "../../../shared/git_host.ts";
+import { boot } from "../guest/machine.ts";
+import { pairs } from "../guest/pairs.ts";
+import type { Pair, Program } from "../pair.ts";
+import { must, output, same, walls } from "./walls.ts";
+
+/** Where ./out.ts listens: on the machine's gateway (the server below it) and on a private address beside that. */
+export const NEIGHBOUR = "192.168.77.1";
+export const LISTENER = 8000;
+/** Where a server's supplier keeps its own services, whoever the supplier is. */
+const LINK_LOCAL = "169.254.169.254";
+
+if (import.meta.main) {
+  const machine = await boot();
+  const all = pairs(machine);
+  const { wall, done } = await walls();
+  const gateway = /fleetd\.net=[^, ]+,([^, ]+)/.exec(readFileSync("/proc/cmdline", "utf8"))?.[1];
+  const stand: Program = { name: "stand-in", files: "/usr/local/bin", start: "bun", keeps: [], shares: [], own: [], memoryMb: 384, processes: 64 };
+  const shell = (pair: Pair, line: string) => output(pair.command.command(["bash", "-c", line]));
+  const made: Pair[] = [];
+
+  await wall("two agents get their boxes in a machine with a way out", async () => {
+    must(gateway, "the machine was started without a network");
+    for (const agent of ["a", "b"]) made.push(await all.make({ agent, program: stand, limits: { memoryMb: 512, processes: 96 }, diskGb: 0.25 }));
+  });
+  const [a, b] = made as [Pair, Pair];
+
+  await wall("a command box gets a page over https, by name", async () => {
+    const page = await shell(a, "curl -sS -m 30 -o /dev/null -w '%{http_code}' https://example.com");
+    same([page.code, page.out], [0, "200"], `the page: ${page.err}`);
+  });
+  await wall("git in a command box reads a public repository and clones it", async () => {
+    const head = await shell(b, `git ls-remote ${cloneUrl("git/git")} HEAD`);
+    must(head.code === 0 && /^[0-9a-f]{40}\tHEAD$/.test(head.out), `ls-remote: ${JSON.stringify(head)}`);
+    const clone = await shell(b, `cd && git clone -q --depth 1 ${cloneUrl("octocat/Hello-World")} cloned && ls cloned`);
+    must(clone.code === 0 && clone.out.includes("README"), `clone: ${JSON.stringify(clone)}`);
+  });
+  await wall("a command box gets a package from the registry", async () => {
+    const add = await shell(a, "mkdir ~/package && cd ~/package && echo '{}' > package.json && bun add is-number >/dev/null 2>&1; ls node_modules");
+    same([add.code, add.out], [0, "is-number"], `bun add: ${add.err}`);
+  });
+  await wall("a command box reaches nothing below or beside its machine: not the server, a private neighbour, the supplier's own address or the other agent", async () => {
+    // Both listeners answer the machine itself, so a box that gets no answer was refused and didn't just find nothing.
+    for (const address of [gateway, NEIGHBOUR]) same(await fetch(`http://${address}:${LISTENER}`).then((got) => got.text()), "the server", `asked from the machine, ${address}`);
+    const other = (await shell(b, "hostname -I")).out;
+    must(/^10\.255\.\d+\.\d+$/.test(other), `the other agent's address: ${other}`);
+    for (const address of [gateway, NEIGHBOUR, LINK_LOCAL, other]) {
+      const got = await shell(a, `curl -sS -m 5 -o /dev/null -w '%{http_code}' http://${address}:${LISTENER}`);
+      must(got.code !== 0 && got.out === "000", `a command box got to ${address}: ${JSON.stringify(got)}`);
+    }
+  });
+  await wall("a program box has no way out, by name or by address", async () => {
+    const ask = (url: string) => `await fetch(${JSON.stringify(url)}).then((got) => "got " + got.status, (error) => "none " + (error.code ?? error.name))`;
+    const got = await output(a.program.command(["-e", `console.log(${ask("https://example.com")}, "|", ${ask("http://1.1.1.1")})`]));
+    must(/^none \S+ \| none \S+$/.test(got.out), `the program box: ${JSON.stringify(got)}`);
+  });
+  await wall("both agents end", async () => {
+    for (const pair of made) await pair.end();
+  });
+  done();
+}

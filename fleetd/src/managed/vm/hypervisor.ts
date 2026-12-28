@@ -43,6 +43,11 @@ export type VmStart = {
   /** The most `resize` is to give this machine: any number from `memoryMb` up. */
   maxMemoryMb: number;
   cpus: number;
+  /**
+   * fleetd's own tools for the machine's command boxes: one bundled file as `code` is (./code.ts), of the same commit.
+   * Without it the boxes have none.
+   */
+  tools?: string;
   /** Its way out: a tap device that exists and is the caller's to wall in. Without one it has no network. */
   net?: { tap: string; address: string; gateway: string; dns: string[] };
 };
@@ -135,6 +140,22 @@ export function vms(opts: { dir: string; user?: { uid: number; gid: number } }):
     return { mb: (info.config.memory.size + (info.config.memory.hotplugged_size ?? 0)) / 1048576, paused: info.state === "Paused" };
   };
 
+  /**
+   * Whether anything of a process still runs. A killed hypervisor stops being recognisable at once, but holds its
+   * machine's disk until its last thread is through: a machine started on that disk before then is refused. A
+   * thread that is still listed counts as running, whatever it says of itself. The first one stays listed, over
+   * (Z or X after its name), for as long as nobody asks after it; a state that can't be read isn't taken for that.
+   */
+  const runs = (process: number): boolean => {
+    try {
+      if (readdirSync(`/proc/${process}/task`).length > 1) return true;
+      const stat = readFileSync(`/proc/${process}/stat`, "utf8");
+      return !["Z", "X"].includes(stat.charAt(stat.lastIndexOf(")") + 2));
+    } catch {
+      return false;
+    }
+  };
+
   const stop = (name: string): Promise<void> => {
     const dir = at(name);
     let going = stopping.get(name);
@@ -145,7 +166,7 @@ export function vms(opts: { dir: string; user?: { uid: number; gid: number } }):
         try {
           globalThis.process.kill(process, "SIGKILL");
         } catch {}
-        while (pid(name) !== null) await Bun.sleep(10);
+        while (runs(process)) await Bun.sleep(10);
       }
       rmSync(dir, { recursive: true, force: true });
     })().finally(() => stopping.delete(name));
@@ -174,7 +195,7 @@ export function vms(opts: { dir: string; user?: { uid: number; gid: number } }):
         ...["--memory", more > 0 ? `size=${BOOT_MB}M,hotplug_method=virtio-mem,hotplug_size=${more}M` : `size=${BOOT_MB}M`],
         // Pages the machine has freed go back to the server without anyone asking.
         ...["--balloon", "size=0,free_page_reporting=on"],
-        ...["--disk", `path=${vm.rootImage},readonly=on,image_type=raw`, `path=${vm.code},readonly=on,image_type=raw`, `path=${vm.dataDisk},image_type=raw`],
+        ...["--disk", `path=${vm.rootImage},readonly=on,image_type=raw`, `path=${vm.code},readonly=on,image_type=raw`, `path=${vm.dataDisk},image_type=raw`, ...(vm.tools ? [`path=${vm.tools},readonly=on,image_type=raw`] : [])],
         ...["--vsock", `cid=3,socket=${join(dir, "vsock")}`],
         ...(vm.net ? ["--net", `tap=${vm.net.tap},mac=${mac}`] : []),
         ...["--serial", `file=${join(dir, "console")}`, "--console", "off"],
@@ -185,6 +206,10 @@ export function vms(opts: { dir: string; user?: { uid: number; gid: number } }):
       const child = spawn([...as, ...argv][0]!, [...as, ...argv].slice(1), { detached: true, stdio: ["ignore", said, said], env: {} });
       closeSync(said);
       child.on("error", () => {});
+      // A process just started doesn't show its command line yet, so the pid in the folder isn't recognised as this
+      // machine's for a moment: whether a new one is gone, only the process itself says.
+      let ended = false;
+      child.on("exit", () => (ended = true));
       child.unref();
       if (child.pid === undefined) {
         await stop(vm.name);
@@ -195,8 +220,10 @@ export function vms(opts: { dir: string; user?: { uid: number; gid: number } }):
       for (;;) {
         const ready = await status(vm.name).then((now) => now.ready, () => false);
         if (ready) break;
-        if (pid(vm.name) === null || Date.now() > until || stopping.has(vm.name)) {
+        if (ended || !existsSync(dir) || Date.now() > until || stopping.has(vm.name)) {
           const log = (await Promise.all(["hypervisor", "console"].map((file) => Bun.file(join(dir, file)).text().catch(() => "")))).join("\n");
+          child.kill("SIGKILL");
+          while (!ended && runs(child.pid)) await Bun.sleep(10);
           await stop(vm.name);
           throw new Error(`machine ${vm.name} did not get ready: ${log.trim().split("\n").slice(-12).join("\n") || "no word from it"}`);
         }

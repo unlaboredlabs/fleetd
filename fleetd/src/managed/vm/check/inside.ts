@@ -13,7 +13,7 @@ import { dirname } from "node:path";
 import { serveCommands } from "../guest/door.ts";
 import { DATA, GROUPS, RUN, STARTER, boot } from "../guest/machine.ts";
 import { pairs } from "../guest/pairs.ts";
-import { BOX_ENV, BOX_USER, HOME_IN_BOX, MODEL_URL, type Limits, type Make, type Pair, type Program } from "../pair.ts";
+import { BOX_ENV, BOX_USER, FLEETD_IN_BOX, HOME_IN_BOX, MODEL_URL, TOOLS_IN_BOX, type Limits, type Make, type Pair, type Program } from "../pair.ts";
 import { COMMAND_PROGRAMS } from "../programs.ts";
 import { PROBE_FILE, type Ask, type Seen, type Started } from "./probe.ts";
 import { held, must, output, same, text, walls } from "./walls.ts";
@@ -203,6 +203,18 @@ for (const me of agents) {
   });
 }
 
+// ---- fleetd's own program, for an agent's fleetd tools and git's hooks.
+
+await wall("fleetd's own program runs in each command box, can't be changed there, and is in no program box", async () => {
+  for (const { pair } of agents) {
+    const ran = await shell(pair, `${FLEETD_IN_BOX} --version`);
+    must(ran.code === 0 && /^fleetd \S+ \(protocol \d+\)$/.test(ran.out), `its start in a command box: ${JSON.stringify(ran)}`);
+    const after = await shell(pair, `echo x >> ${FLEETD_IN_BOX}; echo x > ${TOOLS_IN_BOX}/new; rm ${FLEETD_IN_BOX}.js; ls ${TOOLS_IN_BOX}`);
+    same(after.out, "fleetd\nfleetd.js", "the folder after a try to change it");
+    same((await script(pair, `console.log(require("node:fs").existsSync(${JSON.stringify(TOOLS_IN_BOX)}))`)).out, "false", "seen from the program box");
+  }
+});
+
 // ---- A program that needs no loader: it starts itself again only if it is let.
 
 for (const [agent, keeps, code] of [["kept", ["starter"], 0], ["unkept", [], 126]] as const) {
@@ -244,12 +256,13 @@ await wall("a box has no more processes than its limit", async () => {
 
 await wall("background jobs that have ended don't count against a box", async () => {
   const { pair } = small!;
-  const now = (): string => text(`${pair.command.cgroup}/pids.current`).trim();
+  const now = (): number => Number(text(`${pair.command.cgroup}/pids.current`));
   const before = now();
   // Each is left behind by the shell that started it, so the box's first process is the one to take it in.
   const ran = await shell(pair, "for i in $(seq 200); do (true &); done; sleep 1; echo went on");
   same([ran.out, ran.err], ["went on", ""], "200 short jobs, one after the other, in a box of 48");
-  same(now(), before, "the box's processes after them");
+  // Not more than before: the last of an earlier command may still have been ending then, and is gone now.
+  must(now() <= before, `the box's processes after them: ${now()}, and ${before} before`);
 });
 
 await wall("an agent fills only its own disk", async () => {

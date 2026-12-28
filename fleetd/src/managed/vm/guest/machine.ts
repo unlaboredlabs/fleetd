@@ -7,6 +7,7 @@
 import { existsSync, mkdirSync, openSync, readSync, closeSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { BOOT_MB, STATUS_PORT, type Status } from "../hypervisor.ts";
+import { TOOLS_IN_BOX } from "../pair.ts";
 
 /** The machine's own tools: in no box's sight. */
 export const TOOL = "/fleetd/bin";
@@ -16,6 +17,8 @@ export const SHELL = "/fleetd/shell";
 export const DATA = "/data";
 /** The machine's own working files, gone with every restart. */
 export const RUN = "/run/fleetd";
+/** fleetd's own tools for the command boxes: filled at the start from the tools disk, if the machine has one. */
+export const TOOLS = `${RUN}/tools`;
 /** The groups of all boxes. */
 export const GROUPS = "/sys/fs/cgroup/fleetd";
 /** Addresses of the boxes inside one machine: never an address of a machine itself. */
@@ -110,6 +113,13 @@ export async function boot(): Promise<Machine> {
   closeSync(disk);
   if (magic.readUInt16LE(0) !== 0xef53) run([`${TOOL}/mkfs.ext4`, "-q", "-F", "-m", "0", "-E", "lazy_itable_init=1,lazy_journal_init=1", "/dev/vdc"]);
   run([`${TOOL}/mount`, "-t", "ext4", "-o", "nosuid,nodev,noatime", "/dev/vdc", DATA]);
+
+  // fleetd's own tools: the fourth disk is their one file, as the second is this program. Bun starts it.
+  mkdirSync(TOOLS, { mode: 0o755 });
+  if (existsSync("/dev/vdd")) {
+    run(["/usr/bin/dd", "if=/dev/vdd", `of=${TOOLS}/fleetd.js`, "bs=1M", "status=none"]);
+    writeFileSync(`${TOOLS}/fleetd`, `#!/bin/sh\nexec bun ${TOOLS_IN_BOX}/fleetd.js "$@"\n`, { mode: 0o755 });
+  }
 
   // One user owns the files of every agent, so what the kernel counts per user is for all of them together:
   // enough watches for every agent's helper to watch every folder of a large repository.
