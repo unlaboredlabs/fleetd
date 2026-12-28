@@ -45,8 +45,10 @@ type Hub = {
   /** The jobs and workflow runs re-run, and each job's log by its id. */
   reruns: number[];
   logs: Map<number, string>;
-  /** No log can be read. */
-  unread?: boolean;
+  /** The event of each workflow run no push started. */
+  events?: [number, string][];
+  /** The jobs whose log can't be read. */
+  unread?: (job: number) => boolean;
   /** The jobs GitHub cut off at their time limit: each reads cancelled, as one somebody stopped does. */
   timedOut: Set<number>;
   /** Every run `cutOff` and the like showed, each attempt of its job too, by its id. */
@@ -124,11 +126,11 @@ const github: TrainGithub = {
   },
 };
 /** The jobs' logs, read as from GitHub: through its redirect to another host. That host refuses those of `unread`. */
-const logsAt = logs({ now: () => clock.now() }, (t, job) => (hubOf(t).unread ? { host: () => new Response("no", { status: 403 }) } : (hubOf(t).logs.get(job) ?? "")));
+const logsAt = logs({ now: () => clock.now() }, (t, job) => (hubOf(t).unread?.(job) ? { host: () => new Response("no", { status: 403 }) } : (hubOf(t).logs.get(job) ?? "")));
 const afterGithub: AfterGithub = {
   defaultBranch: async () => "main",
   checkRuns: async (_s, t, _repo, ref) => hubOf(t).base.get(ref) ?? [],
-  shaRunEvents: async () => [],
+  shaRunEvents: async (_s, t) => hubOf(t).events ?? [],
   rerunJob: async (_s, t, _repo, job) => {
     if (hubOf(t).down.rerun-- > 0) throw new GithubError("This workflow run is in progress", 403);
     hubOf(t).reruns.push(job);
@@ -407,6 +409,138 @@ for (const c of CASES) {
   });
 }
 
+type Ends = string[];
+const TEST = "(fail) guard > counts the commits [5028.00ms]";
+const OTHER = "(fail) breaker > follows [12.00ms]";
+/** What `edge` prints as it reports CI's red run: with its link in the error, in plain output before it, or nowhere. */
+const EXIT = "##[error]Process completed with exit code 1.";
+const PLAIN = `CI ended failure on 0123456789ab (https://github.com/${REPO}/actions/runs/12)\n${EXIT}`;
+const LINKED = `##[error]${PLAIN}`;
+const UNLINKED = `##[error]CI ended failure on 0123456789ab\n${EXIT}`;
+
+// On 2026-12-28 the re-run of `edge / ci` read the failure of a job that had not run again, and a sound merge got a revert
+// (the hub's rows, in its train_verify_flow.test.ts): a check whose error links another workflow run is run again only
+// once that one passed, and never blames a merge itself. On the second merge, CI (run 12) has `tests`, red at minute 6;
+// `edge` (run 13), first in GitHub's list, reports CI's result, red at 16, beside `cli`; `engine`, cut off, is CI's: running
+// it again alone carries `tests` over into the new attempt: a new id, its old times, not run. `compile` has a workflow of its
+// own; `nightly`, a scheduled run whose other job goes on. How each job's runs end: `ok`, `cut` or red with this in its log.
+for (const { what, tests = [TEST, "ok"], edge = [], says = LINKED, unread, of = 500, held, cli, compile, engine, nightly, before, refused, did, asked } of [
+  { what: "passes when run again", engine: ["cut", "ok"], did: [[], []], asked: ["engine", "tests", "edge"] },
+  { what: "fails again", engine: ["cut", "ok"], tests: [TEST, TEST], did: [["#2"], []], asked: ["engine", "tests"] },
+  { what: "fails on another test", tests: [TEST, OTHER], did: [[], []], asked: ["tests"] },
+  { what: "isn't run again, as GitHub refuses", refused: true, did: [[], ["tests"]], asked: [] },
+  { what: "passes, a job beside the check red first", cli: ["##[error]no space left", "ok"], did: [[], []], asked: ["tests", "13"] },
+  { what: "passes, the check itself cut off first", edge: ["cut"], did: [[], []], asked: ["edge", "tests", "edge"] },
+  { what: "passes, and the check then fails by itself", edge: [LINKED, "##[error]no space left"], did: [["#2"], []], asked: ["tests", "edge"] },
+  { what: "fails again, a nightly there still going", nightly: true, tests: [TEST, TEST], did: [["#2"], []], asked: ["tests"] },
+  { what: "is flaky, a build broken beside it", tests: [TEST, OTHER], compile: ["error TS2304", "error TS2304"], did: [["#2"], []], asked: ["compile", "tests"] },
+  { what: "fails again since the merge before", tests: [TEST, TEST], before: "failure", did: [["#1"], []], asked: ["tests", "90"] },
+  { what: "fails on another test, the merge before green", tests: [TEST, OTHER], before: "success", did: [[], []], asked: ["tests", "90"] },
+  { what: "passes, the link in plain output", says: PLAIN, did: [[], []], asked: ["tests", "edge"] },
+  // Nothing tells a report that names no run from a failure of its own: judged as one, the merge is taken back.
+  { what: "passes, the check linking no run", says: UNLINKED, did: [["#2"], []], asked: ["edge", "tests"] },
+  // A log GitHub doesn't give settles nothing: its job goes again once, then waits, unjudged, until it is read or the watch ends.
+  { what: "passes, the check's log not to be had at first", unread: 2, did: [[], []], asked: ["edge", "tests"] },
+  { what: "fails on another test, the check's log never to be had", unread: Infinity, held: true, tests: [TEST, OTHER], did: [[], []], asked: ["edge", "tests"] },
+  { what: "fails again, the check's log never to be had", unread: Infinity, tests: [TEST, TEST], did: [["#2"], []], asked: ["edge", "tests"] },
+  // Nor does one hold back the job that really failed, or that job itself: CI and the check would wait for each other.
+  { what: "fails again, the log of a job beside it never to be had", unread: Infinity, of: 100, tests: [TEST, TEST], engine: ["##[error]lost runner", "ok"], did: [["#2"], []], asked: ["12"] },
+  { what: "passes, its own log never to be had", unread: Infinity, of: 200, did: [[], []], asked: ["tests", "edge"] },
+  { what: "fails again, its first log never to be had, a build beside the check broken", unread: Infinity, of: 2000, tests: [TEST, TEST], cli: ["error TS2304", "error TS2304"], did: [["#2"], []], asked: ["tests", "13"] },
+  // And no merge is taken back on one: the job's first and second log are both read before it counts as failed again.
+  { what: "fails on another test, its first log not to be had at first", unread: 4, of: 2000, tests: [TEST, OTHER], did: [[], []], asked: ["tests"] },
+  { what: "fails again, its first log not to be had at first", unread: 4, of: 2000, tests: [TEST, TEST], did: [["#2"], []], asked: ["tests"] },
+  { what: "fails again, its first log never to be had", unread: Infinity, of: 2000, held: true, tests: [TEST, TEST], did: [[], []], asked: ["tests"] },
+  { what: "fails on another test, its second log not to be had at first", unread: 2, of: 2001, tests: [TEST, OTHER], edge: ["ok"], did: [[], []], asked: ["tests"] },
+] as { what: string; tests?: Ends; edge?: Ends; says?: string; unread?: number; of?: number; held?: true; cli?: Ends; compile?: Ends; engine?: Ends; nightly?: true; before?: string; refused?: true; did: [string[], string[]]; asked: string[] }[]) {
+  ownTest(`a check that reports another workflow's run, whose red job ${what}`, async ({ a, time }) => {
+    await mergedInTurn(a, [1, 2]);
+    const h = hubOf(a);
+    const names = ["tests", "engine", "edge", "cli", "compile"];
+    const green = names.map((name, i) => job(20 + i, 10, name, "success"));
+    if (before) h.base.set(BASE, green);
+    h.base.set(sha("c", 1), before ? [job(90, 11, "tests", "cancelled")] : green);
+    if (refused) h.down.rerun = Infinity;
+    if (nightly) h.events = [[15, "schedule"]];
+    let asks = 0;
+    if (unread) h.unread = (id) => String(id).startsWith(String(of)) && ++asks <= unread;
+    const start = time.ms - 16 * MINUTE;
+    const jobs: { name: string; run: number; ends: Ends; shown: CheckRun[]; n: number }[] = [];
+    const show = (j: (typeof jobs)[number], id: number, endMs: number) => {
+      const reads = j.name === "edge" && j.n >= j.ends.length;
+      const red = jobs.some((x) => x.run === 12 && x.shown.at(-1)?.conclusion !== "success");
+      const end = reads ? (red ? says : "ok") : j.ends[Math.min(j.n++, j.ends.length - 1)]!;
+      if (end === "cut") h.timedOut.add(id);
+      const conclusion = end === "ok" ? "success" : end === "cut" ? "cancelled" : "failure";
+      if (conclusion === "failure") h.logs.set(id, end);
+      j.shown.push(ranTo(endMs, job(id, j.run, j.name, conclusion)));
+      h.attempts.set(id, j.shown.at(-1)!);
+    };
+    const again = (j: (typeof jobs)[number]) => show(j, j.shown.at(-1)!.id + 1, time.ms);
+    for (const [name, run, id, minute, ends] of [["engine", 12, 1000, 15, engine], ["tests", 12, 2000, 6, tests], ["compile", 14, 3000, 9, compile], ["cli", 13, 4000, 3, cli], ["edge", 13, 5000, 16, edge]] as [string, number, number, number, Ends?][]) {
+      if (!ends) continue;
+      jobs.push({ name, run, ends, shown: [], n: 0 });
+      show(jobs.at(-1)!, id, start + minute * MINUTE);
+    }
+    const order: string[] = [];
+    let read = 0;
+    for (let i = 0; i < 14; i++) {
+      const extra = nightly ? [ranTo(start + MINUTE, job(6000, 15, "fast", "failure")), job(6001, 15, "slow", null)] : [];
+      h.base.set(sha("c", 2), [...extra, ...[...jobs].reverse().map((j) => j.shown.at(-1)!)]);
+      time.ms += 5 * MINUTE;
+      await settle(a);
+      for (const id of h.reruns.slice(read)) {
+        const of = jobs.find((j) => j.shown.some((r) => r.id === id));
+        order.push(of?.name ?? String(id));
+        if (id === 90) h.base.set(sha("c", 1), [job(91, 11, "tests", before!)]);
+        else if (of) {
+          again(of);
+          for (const j of jobs.filter((x) => x !== of && x.run === of.run)) {
+            const was = j.shown.at(-1)!;
+            j.shown.push({ ...was, id: was.id + 1 });
+            h.logs.set(was.id + 1, h.logs.get(was.id) ?? "");
+            h.attempts.set(was.id + 1, j.shown.at(-1)!);
+          }
+        } else for (const j of jobs.filter((x) => x.run === id && x.shown.at(-1)!.conclusion !== "success")) again(j);
+      }
+      read = h.reruns.length;
+    }
+    const orders = (await fixOrders(a)).map((o: unknown) => /`(tests|engine|edge|cli|compile)`/.exec(JSON.stringify(o))![1]!);
+    expect([h.reverts.map((r) => r.split(":")[0]!), orders]).toEqual(did);
+    expect(order).toEqual(asked);
+    if (!held) return;
+    // The watch's six hours end the wait.
+    const watched = () => db.admin`select 1 from train_watches where team_id = ${a} and sha = ${sha("c", 2)}`;
+    expect(await watched()).toHaveLength(1);
+    time.ms += 6 * 60 * MINUTE;
+    await settle(a);
+    expect([(await watched()).length, h.reverts.length, (await fixOrders(a)).length]).toEqual([0, 0, 0]);
+  });
+}
+
+// The same test fails on two merges, and the one whose CI ends first has no readable log: only that one is left unjudged,
+// and the first merge is taken back on the other's (the hub's rows).
+for (const [unread, asked] of [[2000, [2000, 1000]], [1000, [1000, 2000]]] as const) {
+  ownTest(`a log not to be had on one merge (job ${unread}) holds back no other merge's failure`, async ({ a, time }) => {
+    await mergedInTurn(a, [1, 2]);
+    const h = hubOf(a);
+    h.base.set(BASE, [job(1, 10, "tests", "success")]);
+    h.unread = (id) => id === unread;
+    for (let i = 0; i < 8; i++) {
+      for (const [n, run, id] of [[1, 11, 1000], [2, 12, 2000]] as const) {
+        const now = h.reruns.includes(id) ? id + 1 : id;
+        h.logs.set(now, TEST);
+        // The other's CI still runs, or, the newer merge's, hasn't begun.
+        const early = id !== unread && i === 0;
+        h.base.set(sha("c", n), early && n === 2 ? [] : [job(now, run, "tests", early ? null : "failure")]);
+      }
+      time.ms += 4 * MINUTE;
+      await settle(a);
+    }
+    expect([h.reruns, h.reverts.map((r) => r.split(":")[0]), await fixOrders(a)]).toEqual([asked, ["#1"], []]);
+  });
+}
+
 ownTest("a job cut off twice that somebody re-runs green before the check that repeated it is judged blames no merge", async ({ a, time }) => {
   const { h, show } = await packagedAndEdge(a, time);
   h.timedOut.add(111).add(112);
@@ -637,14 +771,18 @@ ownTest("the same Playwright test failing on the re-run is a failure, whatever i
   expect(hubOf(a).reverts.map((r) => r.split(":")[0])).toEqual(["#2"]);
 });
 
-ownTest("two reds whose logs can't be read count as the same failure, said in the log without the logs' address", async ({ a, time }) => {
+ownTest("two reds whose logs can't be read blame no merge until they are read, said in the log without the logs' address", async ({ a, time }) => {
   const warn = spyOn(console, "warn");
   try {
-    hubOf(a).unread = true;
-    await gatedRed(a, ["breaker > three agents dying on a machine", "cap pause > two limits on a machine's login pause it"], time);
-    expect(hubOf(a).reverts.map((r) => r.split(":")[0])).toEqual(["#2"]);
+    hubOf(a).unread = () => true;
+    await gatedRed(a, ["parser > reads a header", "parser > reads a header"], time);
+    expect(hubOf(a).reverts).toEqual([]);
     const said = warn.mock.calls.map((c) => String(c[0])).filter((l) => l.includes("job log not read"));
-    expect(said[0]).toMatch(/^train: job log not read \(acme\/web job \d+\), so \w+ red twice on \w+ counts as the same failure: Error: the log's host answered 403$/);
+    expect(said[0]).toMatch(/^train: job log not read \(acme\/web job \d+\), so \w+ red twice on \w+ is not confirmed yet: Error: the log's host answered 403$/);
+    hubOf(a).unread = undefined;
+    time.ms += MINUTE;
+    await settle(a);
+    expect(hubOf(a).reverts.map((r) => r.split(":")[0])).toEqual(["#2"]);
   } finally {
     warn.mockRestore();
   }
