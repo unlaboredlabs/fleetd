@@ -43,7 +43,7 @@ export type AcpSpec = {
   /** Where the agent's own session id is kept, for the next start's resume. */
   stateFile: string;
   /** The context, in tokens, past which the host has agy compact its conversation where agy doesn't by itself
-   * (./host/acp.ts `#passed`): the role's size, as Claude's sessions of the role compact (./claude/compact.ts
+   * (./host/acp.ts `#over`): the role's size, as Claude's sessions of the role compact (./claude/compact.ts
    * `compactAt`). None: agy's own. */
   compactAt?: number;
 };

@@ -399,11 +399,10 @@ export class AcpDriver {
   #stderrTail = "";
   #runStderr = "";
   #startError: string | undefined;
-  /** The context agy last told (`usage_update`'s `used`) is past the role's size (`spec.compactAt`) and agy won't
-   * compact it itself (`#passed`): fleetd does, at the turn's next call, else before the next turn's prompt. */
+  /** The context agy last told (`usage_update`'s `used`) is past the role's size (`spec.compactAt`): fleetd
+   * compacts it at the turn's next call, else before the next turn's prompt. Never for an agy that does by itself
+   * (COMPACTS_ITSELF), as a `/compact` beside its own would summarize its fresh summary again. */
   #over = false;
-  /** The step before told a context past where fleetd steps in. */
-  #past = false;
   /** A `/compact` fleetd sent for run `runId`: `then` goes as that run's prompt once the compaction and the run's
    * prompt it ended (`running` until it answers) have both answered (`done`), so the run goes on as one. */
   #compacting: { runId: string; then: string; running: boolean; done: boolean } | undefined;
@@ -820,7 +819,7 @@ export class AcpDriver {
         this.#compacting = undefined;
         return this.#next(now, out);
       }
-    } else if (str(result?.stopReason) !== "cancelled") this.#over = this.#past = false;
+    } else if (str(result?.stopReason) !== "cancelled") this.#over = false;
     if (!c.running) this.#afterCompact(now, out);
   }
 
@@ -1222,20 +1221,10 @@ export class AcpDriver {
         // A woken turn has no prompt whose answer ends it: a step that tells its usage with no call open is its last,
         // and it ends once agy goes quiet (`quiet`). A call that follows, as agy may send a step's usage first, undoes it.
         if (this.#woken !== undefined && this.#woken === runId && ![...this.#tools.values()].some((t) => t.runId === runId)) this.#wokeDone = true;
-        if (this.spec.compactAt !== undefined && typeof u.used === "number") this.#passed(u.used, this.spec.compactAt);
+        if (this.spec.compactAt !== undefined && typeof u.used === "number" && !Bun.semver.satisfies(this.#version, `>=${COMPACTS_ITSELF}`)) this.#over = u.used >= this.spec.compactAt;
         return;
       }
     }
-  }
-
-  /** Whether fleetd compacts a context of `used` tokens. agy before COMPACTS_ITSELF never does near the role's `size`, so
-   * fleetd does there. A later one does between two steps, so a `/compact` beside it would summarize its fresh summary
-   * again: fleetd steps in only when two steps in a row told a context a quarter past the size. */
-  #passed(used: number, size: number): void {
-    const itself = Bun.semver.satisfies(this.#version, `>=${COMPACTS_ITSELF}`);
-    const past = used >= (itself ? size * 1.25 : size);
-    this.#over = past && (!itself || this.#past);
-    this.#past = past;
   }
 
   /** The context the agent holds now, from a `usage_update`: a fall to under half of a large one is the agent having

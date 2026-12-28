@@ -172,21 +172,18 @@ test("a message after such an agy's turn ended past the size goes as it is, and 
   expect(texts(s)).toEqual(["Fix it.", "Go on.", COMPACT]);
 });
 
-test("such an agy that lets two steps in a row pass well over the size gets fleetd's /compact once", () => {
+test("such an agy gets no /compact either when it goes on past the role's size or is stopped before its summary's first step", () => {
   const s = session(200_000, false, "1.6.4");
   s.send(0, "run-1", "Fix it.");
-  // One large result: agy has had no chance to compact yet.
-  s.step(1, 260_000, "c1");
+  s.step(1, 260_005, "c1");
   s.done(2, "c1");
-  expect(texts(s)).toEqual(["Fix it."]);
-  s.step(3, 262_000, "c2");
+  // Its own summary call, then a stop before the next step told the smaller context.
+  s.step(3, 303_005, "c2");
   s.done(4, "c2");
-  expect(texts(s)).toEqual(["Fix it.", COMPACT]);
-  s.answer(5, 0, 500_000);
-  s.answer(30, 1, 260_000);
-  s.step(31, 30_000, "c3");
-  s.done(32, "c3");
-  expect(texts(s)).toEqual(["Fix it.", COMPACT, CARRY_ON]);
+  s.stop(5);
+  s.answer(6, 0, 520_310, "cancelled");
+  s.send(7, "run-2", "Go on.");
+  expect(texts(s)).toEqual(["Fix it.", "Go on."]);
 });
 
 test("an agy before 1.5.32 keeps fleetd's /compact at the size", () => {
